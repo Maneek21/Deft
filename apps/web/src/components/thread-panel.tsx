@@ -15,6 +15,8 @@ import { runThreadSlashCommand, THREAD_SLASH_COMMANDS } from '@/lib/quick-action
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
+import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
+import { KnowledgeDot } from './knowledge-dot';
 import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, shownFor } from '@/lib/chat-read-while-open';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { spaceJoined, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
@@ -283,6 +285,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   const spaceIdRef = useRef(spaceId);
   useEffect(() => { spaceIdRef.current = spaceId; }, [spaceId]);
   const { user, org, sessionCacheScope } = useAuth();
+  // The green dot (170), from the same reads as the channel: a reply captured as Knowledge shows it too.
+  const { marks: knowledgeMarks } = useMessageKnowledge(spaceId);
   const { orgMembers } = useChatContext();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const router = useRouter();
@@ -749,6 +753,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
             <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>
               {formatMessageTime(msg.created_at)}
             </span>
+            <KnowledgeDot mark={msg.is_deleted ? null : knowledgeMarks[msg.id]} className="self-center" />
           </div>
           {msg.is_deleted ? (
             <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>

@@ -17,6 +17,8 @@ import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { createNoteInChat, openDeftyDm } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
+import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
+import { KnowledgeDot } from './knowledge-dot';
 import { onMemberJoined } from '@/lib/public-spaces';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
@@ -174,20 +176,6 @@ function normalizeLiveMessage(msg: Message): Message {
   return { ...msg, reactions: msg.reactions ?? [], reply_count: msg.reply_count ?? 0, latest_reply_at: msg.latest_reply_at ?? null, file_ids: msg.file_ids ?? [] };
 }
 
-type WorkIntentReceipt = {
-  id: string;
-  kind: string;
-  status: 'proposed' | 'converted' | 'dismissed' | 'expired' | 'failed';
-  title: string | null;
-  source_message_id: string | null;
-  proposed_action: string | null;
-  converted_task_id: string | null;
-  failure_reason: string | null;
-  metadata: Record<string, unknown> | null;
-  created_at: string;
-  updated_at: string;
-};
-
 // formatTime, formatDayLabel, isSameDay imported from @/lib/time
 
 function renderSimpleMarkdown(text: string): string {
@@ -271,65 +259,6 @@ function displayEmoji(emoji: string): string {
   // Strip optional colons (e.g. ":thumbsup:")
   const key = emoji.replace(/^:|:$/g, '').toLowerCase();
   return SHORTCODE_TO_EMOJI[key] || emoji;
-}
-
-function compactReceiptTitle(title: string) {
-  const cleaned = title.replace(/\s+/g, ' ').trim();
-  return cleaned.length > 44 ? `${cleaned.slice(0, 41)}...` : cleaned;
-}
-
-function WorkIntentReceiptChips({
-  intents,
-  inline = false,
-  className = '',
-}: {
-  intents?: WorkIntentReceipt[];
-  inline?: boolean;
-  className?: string;
-}) {
-  const knowledgeReceipts = (intents ?? []).filter((intent) => {
-    const metadata = intent.metadata ?? {};
-    return intent.status === 'converted'
-      && typeof metadata.converted_wiki_slug === 'string'
-      && metadata.converted_wiki_slug.trim().length > 0;
-  });
-  if (knowledgeReceipts.length === 0) return null;
-
-  const receiptsByDestination = new Map<string, { intent: WorkIntentReceipt; count: number }>();
-  for (const intent of knowledgeReceipts) {
-    const metadata = intent.metadata ?? {};
-    const wikiPageId = typeof metadata.converted_wiki_page_id === 'string' ? metadata.converted_wiki_page_id : null;
-    const wikiSlug = typeof metadata.converted_wiki_slug === 'string' ? metadata.converted_wiki_slug : null;
-    if (!wikiSlug) continue;
-    const key = wikiPageId || wikiSlug;
-    const existing = receiptsByDestination.get(key);
-    receiptsByDestination.set(key, existing
-      ? { intent: existing.intent, count: existing.count + 1 }
-      : { intent, count: 1 });
-  }
-
-  const destinations = [...receiptsByDestination.values()];
-  const primary = destinations.reduce((best, candidate) => candidate.count > best.count ? candidate : best);
-  const primaryMetadata = primary.intent.metadata ?? {};
-  const wikiSlug = primaryMetadata.converted_wiki_slug as string;
-  const title = primary.intent.title ?? 'Work capture';
-  const isWikiUpdate = primary.intent.proposed_action === 'wiki_update' || primaryMetadata.update_kind === 'wiki_content';
-  const relatedLabel = destinations.length > 1 ? `, plus ${destinations.length - 1} related knowledge page${destinations.length === 2 ? '' : 's'}` : '';
-  const label = `${isWikiUpdate ? 'Knowledge updated' : 'Added to knowledge'}: ${compactReceiptTitle(title)}${relatedLabel}`;
-
-  return (
-    <div className={`${inline ? 'inline-flex' : 'mt-1 flex'} ${className} items-center`} aria-label="Knowledge receipt">
-      <a
-        href={`/knowledge?slug=${encodeURIComponent(wikiSlug)}`}
-        className={`${inline ? 'h-3.5 w-3.5' : 'h-4 w-4'} inline-flex items-center justify-center rounded-full opacity-70 transition hover:opacity-100`}
-        style={{ color: 'var(--success)', background: 'color-mix(in srgb, var(--success) 11%, transparent)' }}
-        title={label}
-        aria-label={label}
-      >
-        <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--success)' }} />
-      </a>
-    </div>
-  );
 }
 
 function isImageType(type: string) {
@@ -728,27 +657,12 @@ export function SpaceChat({
     [pendingByMessage],
   );
 
-  const workIntentBySpaceKey = spaceId
-    ? `/api/work-intents?space_id=${spaceId}&limit=100`
-    : null;
-
-  const { data: workIntentsByMessage } = useSWR(
-    workIntentBySpaceKey,
-    async (url: string) => {
-      const res = await api.get(url);
-      if (!res.ok) return {} as Record<string, WorkIntentReceipt[]>;
-      const data = await res.json();
-      const list = (data.intents ?? []) as WorkIntentReceipt[];
-      const map: Record<string, WorkIntentReceipt[]> = {};
-      for (const intent of list) {
-        if (!intent.source_message_id) continue;
-        if (intent.status === 'proposed') continue;
-        (map[intent.source_message_id] ??= []).push(intent);
-      }
-      return map;
-    },
-    { refreshInterval: 10000, fallbackData: {} },
-  );
+  // The green dot (170): which messages were captured as Knowledge, shared with the thread panel.
+  const { marks: knowledgeMarks, refresh: refreshKnowledgeSources, refreshReceipts: refreshKnowledgeReceipts } = useMessageKnowledge(spaceId);
+  const refreshKnowledgeDots = useCallback(() => {
+    refreshKnowledgeReceipts();
+    refreshKnowledgeSources();
+  }, [refreshKnowledgeReceipts, refreshKnowledgeSources]);
 
   // Load user's saved/bookmarked message IDs for this space
   useEffect(() => {
@@ -820,7 +734,10 @@ export function SpaceChat({
       content: plainMessageText(msg.content),
       source_message_id: msg.id,
     });
-    if (res.ok) say(messageHasAttachments(msg) ? 'Saved message text; attachments were not included' : 'Saved to knowledge');
+    if (res.ok) {
+      refreshKnowledgeSources();
+      say(messageHasAttachments(msg) ? 'Saved message text; attachments were not included' : 'Saved to knowledge');
+    }
     else sayFailed('Failed to save knowledge');
   };
 
@@ -1773,7 +1690,7 @@ export function SpaceChat({
             const isHovered = hoveredId === msg.id || focusedId === msg.id || moreMenuId === msg.id;
             const hasActions = !msg.is_deleted && editingId !== msg.id;
             const sender = messageSender(msg, deftyUserId);
-            const messageWorkIntents = workIntentsByMessage?.[msg.id];
+            const knowledgeMark = knowledgeMarks[msg.id];
 
             // Detect system messages (task status changes, BYOA mention notices, etc.)
             const msgMeta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
@@ -2128,7 +2045,7 @@ export function SpaceChat({
                                 <>
                                   <div className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
                                     {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human')}
-                                    <WorkIntentReceiptChips intents={messageWorkIntents} inline className="ml-1 align-middle" />
+                                    <KnowledgeDot mark={knowledgeMark} className="ml-1" />
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
@@ -2190,7 +2107,7 @@ export function SpaceChat({
                                   const body = await res.json().catch(() => ({ status: 'approved' }));
                                   retainFailure(msg.id, action, body);
                                   if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-                                  if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
+                                  refreshKnowledgeDots();
                                   return body;
                                 }}
                                 onReject={async () => {
@@ -2198,7 +2115,7 @@ export function SpaceChat({
                                   if (!res.ok) throw new Error(await apiErrorMessage(res, `Reject failed (${res.status})`));
                                   const body = await res.json().catch(() => ({ status: 'rejected' }));
                                   if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-                                  if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
+                                  refreshKnowledgeDots();
                                   return body;
                                 }}
                               />
@@ -2266,7 +2183,7 @@ export function SpaceChat({
                             title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
                             {formatMessageTime(msg.created_at)}
                           </span>
-                          <WorkIntentReceiptChips intents={messageWorkIntents} inline />
+                          <KnowledgeDot mark={knowledgeMark} className="self-center" />
                           {msg.is_pinned && (
                             <span className="text-[12px]" style={{ color: 'var(--outline)' }}>pinned</span>
                           )}
@@ -2359,7 +2276,7 @@ export function SpaceChat({
                                   const body = await res.json().catch(() => ({ status: 'approved' }));
                                   retainFailure(msg.id, action, body);
                                   if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-                                  if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
+                                  refreshKnowledgeDots();
                                   return body;
                                 }}
                                 onReject={async () => {
@@ -2367,7 +2284,7 @@ export function SpaceChat({
                                   if (!res.ok) throw new Error(await apiErrorMessage(res, `Reject failed (${res.status})`));
                                   const body = await res.json().catch(() => ({ status: 'rejected' }));
                                   if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-                                  if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
+                                  refreshKnowledgeDots();
                                   return body;
                                 }}
                               />
