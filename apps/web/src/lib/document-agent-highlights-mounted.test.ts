@@ -257,11 +257,11 @@ test('mounted: the live editor draws the agent-edit highlight, names Defty for a
       // stylesheet's .deft-agent-edit class for the block, which the old inline style didn't need).
       const expected = await tab.evaluate(() => {
         const probe = document.createElement('div');
-        probe.style.cssText = 'background-color: var(--agent-edit-label-bg); box-shadow: -3px 0 0 var(--agent-edit-bar)';
+        probe.style.cssText = 'background-color: var(--agent-edit-label-bg)';
         const tint = document.createElement('div');
         tint.style.cssText = 'background-color: var(--agent-edit-bg)';
         document.body.append(probe, tint);
-        const out = { label: getComputedStyle(probe).backgroundColor, bar: getComputedStyle(probe).boxShadow, tint: getComputedStyle(tint).backgroundColor };
+        const out = { label: getComputedStyle(probe).backgroundColor, tint: getComputedStyle(tint).backgroundColor };
         probe.remove();
         tint.remove();
         return out;
@@ -271,7 +271,8 @@ test('mounted: the live editor draws the agent-edit highlight, names Defty for a
       }));
       assert.equal(look.background, expected.label, `${theme}: the label's --agent-edit-label-bg`);
       assert.equal(block.tint, expected.tint, `${theme}: the block's --agent-edit-bg`);
-      assert.equal(block.bar, expected.bar, `${theme}: the block's --agent-edit-bar`);
+      // 170: the tint alone, with no bar on the block's edge.
+      assert.equal(block.bar, 'none', `${theme}: no bar on the block's edge`);
       assert.match(block.className, /\bdeft-agent-edit\b/);
     }
     await tab.evaluate(() => { document.documentElement.className = 'dark'; });

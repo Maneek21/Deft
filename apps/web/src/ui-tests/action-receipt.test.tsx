@@ -111,7 +111,11 @@ test('a room puts each receipt under its message, oldest first, with what the se
     const source = readFileSync(new URL(path, import.meta.url), 'utf8');
     assert.match(source, /useRoomReceipts\(spaceId\)/, path);
     assert.match(source, /roomActions\(pendingByMessage\?\.\[msgId\], receiptsFor\(msgId\), retainedFailures\(msgId\)\)/, path);
-    assert.match(source, /if \(receiptsKey\) swrMutate\(receiptsKey\);/, path);
+    // After a decision the receipts list is read again (refreshApprovals), marked stale first so a read already out
+    // cannot answer for it (lib/room-approvals-read.ts, 170 retest).
+    const refresh = source.slice(source.indexOf('const refreshApprovals = () => {'), source.indexOf('const refreshApprovals = () => {') + 400);
+    assert.match(refresh, /if \(receiptsKey\) \{ markRoomApprovalsStale\(receiptsKey\); swrMutate\(receiptsKey\); \}/, path);
+    assert.match(source, /decide\(msg(Id|\.id), action, '(approve|reject)', refreshApprovals\)/, `${path}: a decision runs it`);
   }
 });
 

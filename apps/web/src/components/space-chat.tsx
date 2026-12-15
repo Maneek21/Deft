@@ -78,6 +78,7 @@ import { AgentMessageBlocks, type AgentBlock, type AgentCitation } from './agent
 import { AgentActionCard } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { roomActions, roomReceiptsKey, useRoomPendingApprovals, useRoomReceipts } from '@/hooks/use-room-receipts';
+import { markRoomApprovalsStale, watchRoomApprovalsCatchUp } from '@/lib/room-approvals-read';
 import { mutate as swrMutate } from 'swr';
 import { ClipRecorder } from './clip-recorder';
 import { UserProfileCard } from './user-profile-card';
@@ -223,7 +224,8 @@ function renderSimpleMarkdown(text: string): string {
     // Check for blockquote
     if (trimmed.startsWith('> ')) {
       const quoteContent = lines.map(l => l.replace(/^> ?/, '')).join('<br/>');
-      htmlParts.push(`<blockquote style="border-left:3px solid var(--primary-container);padding-left:12px;margin:6px 0;color:var(--on-surface-variant)">${inlineFormat(quoteContent)}</blockquote>`);
+      // A soft panel (.deft-quote in globals.css), never a bar on one edge.
+      htmlParts.push(`<blockquote class="deft-quote">${inlineFormat(quoteContent)}</blockquote>`);
       continue;
     }
 
@@ -311,8 +313,7 @@ function renderFormattedText(text: string, keyPrefix: string): React.ReactNode[]
         result.push(
           <div
             key={`${keyPrefix}-bq-${i}`}
-            className="pl-3 my-1 text-[14px]"
-            style={{ borderLeft: '3px solid var(--border)', color: 'var(--foreground-secondary)' }}
+            className="deft-quote text-[14px]"
           >
             {quoteLines.map((ql, qi) => (
               <span key={qi}>{renderInlineFormatting(ql, `${keyPrefix}-bql-${qi}`)}{qi < quoteLines.length - 1 ? <br /> : null}</span>
@@ -641,8 +642,9 @@ export function SpaceChat({
   const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
   const actionsUnder = (msgId: string) => roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId));
   const refreshApprovals = () => {
-    if (receiptsKey) swrMutate(receiptsKey);
-    if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
+    // Fresh lists: a read already out (a poll) may be from before the decision (lib/room-approvals-read.ts).
+    if (receiptsKey) { markRoomApprovalsStale(receiptsKey); swrMutate(receiptsKey); }
+    if (pendingBySpaceKey) { markRoomApprovalsStale(pendingBySpaceKey); swrMutate(pendingBySpaceKey); }
     // An approved Knowledge card shows its dot at once (170).
     refreshKnowledgeDots();
   };
@@ -1223,13 +1225,19 @@ export function SpaceChat({
     // Messages sent while the socket was down never arrive as events. After a
     // reconnect, read the history again and merge it by id: nothing already
     // shown moves or doubles, and the composer and scroll are left alone.
+    // How each catch-up marks the room's approval lists: a re-add, a Retry or no connection reads them afresh.
+    const approvalsCatchUp = watchRoomApprovalsCatchUp(socket, spaceId, user?.id);
     const catchUp = async (): Promise<CatchUpResult> => {
       const reads = historyReadsRef.current;
       const ticket = reads.begin();
       const releaseCatchUp = trackReplacingRead(reads);
       void reloadPins();
-      void swrMutate(`/api/agent/actions/pending-by-space?space_id=${spaceId}`).catch(() => undefined);
-      void swrMutate(roomReceiptsKey(spaceId)).catch(() => undefined);
+      // Fresh lists: a read from before the approval events flowed on this connection, from before a re-add, or
+      // any read for a Retry or while disconnected never answers these; on a plain switch on a ready
+      // connection this join's own read does, so a switch reads each list once (lib/room-approvals-read.ts).
+      const approvalKeys = [`/api/agent/actions/pending-by-space?space_id=${spaceId}`, roomReceiptsKey(spaceId)].filter((key): key is string => Boolean(key));
+      approvalsCatchUp.mark(approvalKeys);
+      for (const key of approvalKeys) void swrMutate(key).catch(() => undefined);
       try {
         // Page back until the read reaches the oldest shown message (bounded by
         // CATCH_UP_MAX_PAGES), so a long outage leaves no hole and older shown
@@ -1270,11 +1278,17 @@ export function SpaceChat({
     // starts from its real connection state and remembers drops across
     // effect re-runs.
     const catchUpWatch = watchCatchUp(socket, `space:${spaceId}`, catchUp, () => spaceJoined(spaceId));
-    catchUpRetryRef.current = catchUpWatch.retry;
+    // The Retry reads the approval lists afresh too, whatever read is out.
+    const retryCatchUp = () => {
+      approvalsCatchUp.force();
+      return catchUpWatch.retry();
+    };
+    catchUpRetryRef.current = retryCatchUp;
 
     return () => {
       catchUpWatch.dispose();
-      if (catchUpRetryRef.current === catchUpWatch.retry) catchUpRetryRef.current = null;
+      approvalsCatchUp.dispose();
+      if (catchUpRetryRef.current === retryCatchUp) catchUpRetryRef.current = null;
       visit.dispose();
       unsubscribeFromSpace();
       socket.off('message:new', onNewAndNote);

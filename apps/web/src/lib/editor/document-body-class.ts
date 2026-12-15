@@ -17,7 +17,9 @@ const SPACING = [
 
 /** The same distances as padding inside a run of agent edits. A heading straight after a heading adds none of its own. */
 const RUN_SPACING = [
-  'not-print:[&>:is(p,ul,ol,blockquote,pre,table)+:is(p,ul,ol,blockquote):is([data-agent-run=middle],[data-agent-run=end])]:pt-3.5!',
+  'not-print:[&>:is(p,ul,ol,blockquote,pre,table)+:is(p,ul,ol):is([data-agent-run=middle],[data-agent-run=end])]:pt-3.5!',
+  // A quote's panel has 8px padding of its own: the gap goes on top of it, so its text sits where it does outside a run.
+  'not-print:[&>:is(p,ul,ol,blockquote,pre,table)+blockquote:is([data-agent-run=middle],[data-agent-run=end])]:pt-[22px]!',
   'not-print:[&>h1:is([data-agent-run=middle],[data-agent-run=end])]:pt-7!',
   'not-print:[&>h2:is([data-agent-run=middle],[data-agent-run=end])]:pt-6!',
   'not-print:[&>h3:is([data-agent-run=middle],[data-agent-run=end])]:pt-5.5!',
@@ -37,7 +39,6 @@ const TEXT = [
   'not-print:[&_h3]:leading-[22px]!',
   'not-print:[&_:is(ul,ol)]:pl-6!',
   'not-print:[&_li]:my-1!',
-  'not-print:[&_blockquote]:pl-4!',
   'not-print:[&_code]:rounded-sm',
   'not-print:[&_code]:bg-[var(--surface-container-high)]',
   'not-print:[&_code]:px-1',

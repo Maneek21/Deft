@@ -494,8 +494,10 @@ export default function LibraryPage() {
             </p>
           )}
           {!skillsData && !skillsErr && (
-            <div className="flex items-center justify-center py-12">
-              <Loader2 size={20} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
+            // A busy cue in words too: under reduced motion the spinner stands still (170 retest).
+            <div role="status" aria-busy="true" className="flex items-center justify-center gap-2 py-12 text-[13px]" style={{ color: 'var(--text-tertiary)' }}>
+              <Loader2 size={20} aria-hidden="true" className="animate-spin" />
+              Loading skills…
             </div>
           )}
           {skillsData && skills.length === 0 && (
@@ -580,8 +582,10 @@ export default function LibraryPage() {
             <LoadFailed what="templates" refused={templatesRefused} onRetry={() => void reloadTemplates()} />
           )}
           {!templatesData && !templatesErr && (
-            <div className="flex items-center justify-center py-12">
-              <Loader2 size={20} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
+            // A busy cue in words too: under reduced motion the spinner stands still (170 retest).
+            <div role="status" aria-busy="true" className="flex items-center justify-center gap-2 py-12 text-[13px]" style={{ color: 'var(--text-tertiary)' }}>
+              <Loader2 size={20} aria-hidden="true" className="animate-spin" />
+              Loading templates…
             </div>
           )}
           {!templatesErr && templatesData && templates.length === 0 && (

@@ -104,14 +104,15 @@ test('print uses the light violet set, whatever is on screen', () => {
   for (const name of ['--shadow-card', '--shadow-pop', '--shadow-dialog']) assert.equal(printed[name], light[name], name);
 });
 
-test('a chosen row of a floating list is told by heavier text, a bar on its leading edge and, in forced colours, an outline', () => {
+test('a chosen row of a floating list is told by a stronger fill, heavier text and, in forced colours, an outline; never a bar on its edge', () => {
   const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
   const rule = (selector: string, from = plain) => from.split(`\n${selector} {`)[1]?.split('}')[0] ?? '';
   const row = rule('.deft-option-chosen');
   assert.match(row, /font-weight: 600;/);
-  assert.match(row, /background: var\(--bg-active\);/);
-  const bar = rule('.deft-option-chosen::before');
-  for (const part of [/content: "";/, /position: absolute;/, /inset-inline-start: 0;/, /width: 2px;/, /background: var\(--primary-container\);/]) assert.match(bar, part);
+  assert.match(row, /background: var\(--bg-chosen\);/);
+  // 170: no bar on the leading edge.
+  assert.doesNotMatch(plain, /\.deft-option-chosen::before/);
+  assert.match(rule(':root'), /--bg-chosen: color-mix\(in srgb, var\(--primary-container\) 12%, var\(--bg-active\)\);/);
   const forced = plain.split('@media (forced-colors: active) {').slice(1).find((part) => part.trimStart().startsWith('.deft-option-chosen'));
   assert.match(forced?.split('}')[0] ?? '', /outline: 2px solid Highlight;/);
 
@@ -132,8 +133,65 @@ test('a chosen row of a floating list is told by heavier text, a bar on its lead
     // A label with a weight of its own would not get heavier with its row.
     assert.doesNotMatch(text, /<(?:div|span) [^>]*className="[^"]*\bfont-medium\b/, `${file}: the label takes the row's weight`);
   }
+  // The chosen fill (12% of the ring over the soft fill) stands further from the card than the soft fill did, and the
+  // row's text reads on it, in every highlight and mode.
   for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) {
-    assert.deepEqual(below(tokensFor(theme, highlight), 3, [['--primary-container', '--surface-container'], ['--primary-container', '--bg-active']]), [], `the bar, ${highlight} ${theme}`);
+    const tokens = tokensFor(theme, highlight);
+    const card = resolve(tokens, '--surface-container');
+    const chosenFill = over(resolve(tokens, '--primary-container'), resolve(tokens, '--bg-active'), 0.12);
+    assert.ok(ratio(chosenFill, card) > ratio(resolve(tokens, '--bg-active'), card), `stronger on a card, ${highlight} ${theme}`);
+    for (const ink of ['--on-surface', '--primary']) assert.ok(ratio(resolve(tokens, ink), chosenFill) >= 4.5, `${ink} on the chosen fill, ${highlight} ${theme}`);
+  }
+});
+
+test('small secondary text on a chosen row keeps 4.5:1 at rest, hovered, focused and pressed', () => {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  // Inside a chosen list row, chosen option or chosen task row, the quiet inks (--outline, --text-tertiary, --muted)
+  // sit halfway between the secondary ink and the main one: the mention and slash descriptions, the Share type and the
+  // task table's Updated date use them.
+  const scoped = /:is\(\.deft-list-row:is\(\[data-selected\]:not\(\[data-selected="false"\]\), \[aria-selected="true"\]\), \.deft-option-chosen, \.task-table-row\[data-selected="true"\]\):not\(:where\(:disabled, \[aria-disabled="true"\]\)\) \{([^}]*)\}/.exec(plain);
+  assert.ok(scoped, 'the chosen rows re-point the quiet ink');
+  // The chosen quiet ink is made on :root, from the page's own inks, so re-pointing the secondary ink to it is no cycle.
+  const root = plain.split('\n:root {')[1]!.split('\n}')[0]!;
+  assert.match(root, /--quiet-on-chosen: color-mix\(in srgb, var\(--on-surface\) 50%, var\(--on-surface-variant\)\);/);
+  assert.doesNotMatch(scoped[1]!, /--quiet-on-chosen:/, 'not made again inside the row, where --on-surface-variant is re-pointed');
+  // Every small secondary ink a chosen row writes with: the quiet ones and the secondary one with its aliases.
+  for (const name of ['--on-surface-variant', '--text-secondary', '--foreground-secondary', '--outline', '--text-tertiary', '--muted']) {
+    assert.match(scoped[1]!, new RegExp(`${name}: var\\(--quiet-on-chosen\\);`), name);
+  }
+  for (const [file, quiet] of [
+    ['components/editor/native-mention-popup.tsx', /text-\[var\(--outline\)\]">\{item\.description\}/],
+    ['components/editor/slash-menu-popup.tsx', /style=\{\{ color: 'var\(--outline\)' \}\}>\s*\{cmd\.description\}/],
+    ['components/documents/principal-picker.tsx', /style=\{\{ color: 'var\(--outline\)' \}\}>\{candidate\.type === 'space'/],
+    ['components/task-table.tsx', /data-column-id="updated_at"[\s\S]{0,160}text-\[var\(--outline\)\]/],
+  ] as const) assert.match(files.find((entry) => entry.file === file)!.text.replace(/\r\n/g, '\n'), quiet, `${file} writes its secondary text in the quiet ink`);
+
+  // The hover, focus and press fills of a chosen row or option, read from the stylesheet: --on-surface mixed into the chosen fill.
+  const share = (selector: RegExp) => {
+    const found = selector.exec(plain);
+    assert.ok(found, String(selector));
+    return Number(found[1]) / 100;
+  };
+  const states = {
+    rest: 0,
+    'row hover': share(/\[aria-selected="true"\]\):hover:not\(:where\(:disabled, \[aria-disabled="true"\]\)\) \{ background: color-mix\(in srgb, var\(--on-surface\) (\d+)%, var\(--bg-chosen\)\); \}/),
+    'row press': share(/\[aria-selected="true"\]\):active:not\(:where\(:disabled, \[aria-disabled="true"\]\)\) \{ background: color-mix\(in srgb, var\(--on-surface\) (\d+)%, var\(--bg-chosen\)\); \}/),
+    'option hover and focus': share(/\.deft-option-chosen:is\(:hover, :focus-visible\):not\(:where\(:disabled, \[aria-disabled="true"\]\)\) \{\s*background: color-mix\(in srgb, var\(--on-surface\) (\d+)%, var\(--bg-chosen\)\);/),
+    'option press': share(/\.deft-option-chosen:active:not\(:where\(:disabled, \[aria-disabled="true"\]\)\) \{\s*background: color-mix\(in srgb, var\(--on-surface\) (\d+)%, var\(--bg-chosen\)\);/),
+  };
+  assert.ok(states['row hover'] > 0 && states['row press'] > states['row hover'], 'a chosen row still answers to hover and press');
+  assert.ok(states['option hover and focus'] > 0 && states['option press'] > states['option hover and focus'], 'and so does a chosen option');
+  for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) {
+    const tokens = tokensFor(theme, highlight);
+    const main = resolve(tokens, '--on-surface');
+    const quiet = over(main, resolve(tokens, '--on-surface-variant'), 0.5);
+    for (const ground of ['--surface', '--surface-container']) {
+      const chosen = over(resolve(tokens, '--primary-container'), over(resolve(tokens, '--bg-active'), resolve(tokens, ground)), 0.12);
+      for (const [state, mix] of Object.entries(states)) {
+        const contrast = ratio(quiet, over(main, chosen, mix));
+        assert.ok(contrast >= 4.5, `secondary text on a chosen row, ${state}, over ${ground}, ${highlight} ${theme}: ${contrast.toFixed(2)}:1`);
+      }
+    }
   }
 });
 

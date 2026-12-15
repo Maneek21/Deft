@@ -62,7 +62,7 @@ function renderSimpleMarkdown(text: string): string {
     .replace(/^- (.+)$/gm, '<li>$1</li>')
     .replace(/^\d+\. (.+)$/gm, '<li>$1</li>')
     .replace(/((?:<li>.*<\/li>\n?)+)/g, '<ul style="list-style:disc;padding-left:20px;margin:4px 0">$1</ul>')
-    .replace(/^> (.+)$/gm, '<blockquote style="border-left:3px solid var(--accent);padding-left:12px;margin:6px 0">$1</blockquote>')
+    .replace(/^> (.+)$/gm, '<blockquote class="deft-quote">$1</blockquote>')
     .replace(/\n\n/g, '</p><p>')
     .replace(/\n/g, '<br/>');
   if (!html.startsWith('<')) html = '<p>' + html + '</p>';
@@ -409,8 +409,12 @@ function DashboardBody() {
 
   if (loading) {
     return (
-      <div style={{ height: '100%', display: 'grid', placeItems: 'center', background: 'var(--bg-primary)' }}>
-        <Loader2 size={20} className="animate-spin text-[var(--outline)]" />
+      // A busy cue in words too: under reduced motion the spinner stands still (170 retest).
+      <div role="status" aria-busy="true" style={{ height: '100%', display: 'grid', placeItems: 'center', background: 'var(--bg-primary)' }}>
+        <span className="inline-flex items-center gap-2 text-[13px] text-[var(--on-surface-variant)]">
+          <Loader2 size={20} aria-hidden="true" className="animate-spin text-[var(--outline)]" />
+          Loading Home…
+        </span>
       </div>
     );
   }

@@ -215,8 +215,8 @@ function shareGrants(userId: UserRef, documentId: SQL, drive: DriveRefs): GrantG
  *
  * Its shape is the one that costs the planner least (one column, one lookup
  * per table, each a one-row subquery, not a join): the Inbox's rule plans
- * two copies of the document check (document items, and mentions in
- * documents), and attention-visibility-narrowing-db.test.ts holds that
+ * the document check (once, for document items and for notices naming a
+ * document), and attention-visibility-narrowing-db.test.ts holds that
  * rule's budget. A walk up from the document rather than down from the
  * linked folders: it is the same few reads whatever the folder holds. The
  * folder grant reads it as an array (folderGrantOn), not as a table.

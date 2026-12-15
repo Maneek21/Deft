@@ -35,6 +35,7 @@ import { currentAgentState } from '@/lib/agent-state';
 import { read } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
 import { selectionInList } from '@/lib/people-selection';
+import { memberIdentityLine } from '@/lib/member-identity';
 
 const ROLE_OPTIONS = ['admin', 'member', 'guest'] as const;
 const FILTERS = ['all', 'humans', 'agents', 'pending', 'inactive'] as const;
@@ -971,11 +972,12 @@ export default function MembersPage() {
                     onClick={() => setSelectedId(m.id)}
                     className="deft-list-row group flex w-full min-w-0 items-start gap-3 rounded-none border-b border-[var(--ghost-border)] px-3 py-2 text-left font-normal last:border-b-0"
                     data-selected={selected}
+                    aria-current={selected ? 'true' : undefined}
                   >
                     <Avatar member={m} deftyUserId={deftyUserId} />
                     <div className="min-w-0 flex-1">
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <p title={m.name} className="truncate text-[14px] font-semibold" style={{ color: 'var(--on-surface)' }}>
+                        <p title={m.name} className={`truncate text-[14px] ${selected ? 'font-bold' : 'font-medium'}`} style={{ color: 'var(--on-surface)' }}>
                           {m.name}
                           {m.id === user?.id && <span className="ml-1 text-[11px] font-normal" style={{ color: 'var(--on-surface-variant)' }}>(you)</span>}
                         </p>
@@ -992,7 +994,9 @@ export default function MembersPage() {
                         {agentStateOf(m) && <Pill tone={stateTone(agentStateOf(m))}>{agentStateOf(m)}</Pill>}
                       </div>
                     </div>
-                    <ChevronDown size={14} className="-rotate-90 opacity-40" />
+                    {selected
+                      ? <Check size={14} aria-hidden="true" data-member-chosen="" className="flex-shrink-0" style={{ color: 'var(--primary)' }} />
+                      : <ChevronDown size={14} aria-hidden="true" className="-rotate-90 opacity-40" />}
                   </button>
                 );
               })}
@@ -1060,7 +1064,9 @@ export default function MembersPage() {
                       {detail.member.kind === 'agent' && <AIBadge />}
                       {agentStateOf(detail.member) && <Pill tone={stateTone(agentStateOf(detail.member))}>{agentStateOf(detail.member)}</Pill>}
                     </div>
-                    <p title={detail.member.email ?? undefined} className="mt-1 truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{detail.member.email || 'Agent employee'}</p>
+                    {memberIdentityLine(detail.member) && (
+                      <p title={detail.member.email ?? undefined} className="mt-1 truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{memberIdentityLine(detail.member)}</p>
+                    )}
                     <p className="mt-1 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{detail.member.title || 'No title set'}</p>
                   </div>
                 </div>
@@ -1080,7 +1086,7 @@ export default function MembersPage() {
                 <div className="grid grid-cols-2 gap-2">
                   <StatCard icon={Briefcase} label="Open tasks" value={detail.member.stats.assigned_tasks_open} />
                   <StatCard icon={Users} label="Spaces" value={detail.member.stats.spaces} />
-                  <StatCard icon={Activity} label="Wiki pages" value={detail.member.stats.wiki_pages} />
+                  <StatCard icon={Activity} label="Knowledge pages" value={detail.member.stats.wiki_pages} />
                   <StatCard icon={PlugZap} label="AI access" value={detail.member.stats.active_mcp_tokens + detail.member.stats.active_oauth_grants} />
                 </div>
 

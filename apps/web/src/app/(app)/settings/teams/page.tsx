@@ -1050,7 +1050,7 @@ export default function TeamsSettingsPage() {
                       <div className="grid grid-cols-2 gap-2">
                         <MetricCard icon={MessageSquare} label="Spaces" value={dashboard?.context.linked_spaces ?? '—'} />
                         <MetricCard icon={Briefcase} label="Projects" value={dashboard?.context.linked_projects ?? '—'} />
-                        <MetricCard icon={FileText} label="Wiki pages" value={dashboard?.context.linked_wiki_pages ?? '—'} />
+                        <MetricCard icon={FileText} label="Knowledge pages" value={dashboard?.context.linked_wiki_pages ?? '—'} />
                         <MetricCard icon={CalendarDays} label="Calendars" value={dashboard?.context.linked_calendar_feeds ?? '—'} />
                       </div>
                       <p className="mt-3 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>

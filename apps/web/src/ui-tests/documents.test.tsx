@@ -101,13 +101,14 @@ test('Ctrl or Command with Enter sends a comment once; Enter alone, a picked nam
   assert.equal(sendsComment(key(), { ...ready, busy: true }), false);
 });
 
-test('a waiting suggestion is drawn as an agent edit: sand ground, dark bar, the agent\'s square, the same words and action', () => {
+test('a waiting suggestion is drawn as an agent edit: sand ground with a soft line all round (no edge bar), the agent\'s square, the same words and action', () => {
   const html = renderToStaticMarkup(createElement(SuggestionBanner, {
     suggestions: { mine: [{ id: 's1', status: 'pending', summary: null, created_at: '2026-12-01T10:00:00.000Z', expires_at: '2026-12-31T10:00:00.000Z', block_count: 2, agent_user_id: 'u-scribe' }], others: [] } as never,
     names: new Map([['u-scribe', 'Scribe']]), onReview: noop,
   }));
-  assert.match(html, /--agent-edit-bg/);
-  assert.match(html, /--agent-edit-bar/);
+  // 170: .deft-agent-note is the --agent-edit-bg ground and a 1px --agent-edit-line all round, the same corner everywhere.
+  assert.match(html, /class="deft-agent-note [^"]*\brounded-xl\b/);
+  assert.doesNotMatch(html, /border-l-|rounded-[lr]-|--agent-edit-bar/);
   assert.match(html, /data-avatar="agent"/);
   assert.match(html, /Review changes/);
 });

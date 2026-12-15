@@ -28,7 +28,7 @@ import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
 import { WIKI_SCOPE_NAMES, WikiFilters } from '@/components/wiki-filters';
 import {
   ConfidenceMark, DecisionState, MemoryRouteBadge, WikiTypeTag, WikiTypeTile,
-  WIKI_TYPES, WIKI_TYPE_VISUALS, refusalWords, wikiTypeVisual, type MemoryRoutablePage,
+  WIKI_TYPES, WIKI_TYPE_VISUALS, linkCountLabel, refusalWords, wikiTypeVisual, type MemoryRoutablePage,
 } from '@/components/wiki-marks';
 import { AppIntegrationKnowledgeCitation } from '@/lib/app-experience-knowledge-citation';
 import { canWriteMemoryScope } from '@deft/shared';
@@ -1183,7 +1183,7 @@ export default function KnowledgePage() {
                     rows={12} aria-label="Content"
                     className="deft-input resize-y !text-[16px] !leading-[26px]" />
                 ) : (
-                  <div className="text-[16px] leading-[26px] max-w-none min-w-0 overflow-x-auto break-words [&_h1]:text-xl [&_h1]:font-semibold [&_h1]:mb-4 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:mt-6 [&_h2]:mb-3 [&_h3]:font-semibold [&_h3]:mt-4 [&_h3]:mb-2 [&_p]:mb-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:mb-4 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:mb-4 [&_li]:mb-1 [&_a]:text-[var(--primary)] [&_a]:underline [&_a]:underline-offset-2 [&_table]:w-full [&_table]:min-w-[680px] [&_table]:mb-4 [&_th]:text-left [&_th]:p-3 [&_td]:p-3 [&_td]:align-top [&_tr]:border-b [&_tr]:border-[var(--ghost-border)] [&_blockquote]:border-l-2 [&_blockquote]:pl-4 [&_blockquote]:my-4 [&_pre]:overflow-x-auto [&_pre]:p-3 [&_pre]:rounded-[var(--radius-md)] [&_pre]:bg-[var(--surface-container-low)]" style={{ color: 'var(--on-surface)' }}>
+                  <div className="text-[16px] leading-[26px] max-w-none min-w-0 overflow-x-auto break-words [&_h1]:text-xl [&_h1]:font-semibold [&_h1]:mb-4 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:mt-6 [&_h2]:mb-3 [&_h3]:font-semibold [&_h3]:mt-4 [&_h3]:mb-2 [&_p]:mb-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:mb-4 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:mb-4 [&_li]:mb-1 [&_a]:text-[var(--primary)] [&_a]:underline [&_a]:underline-offset-2 [&_table]:w-full [&_table]:min-w-[680px] [&_table]:mb-4 [&_th]:text-left [&_th]:p-3 [&_td]:p-3 [&_td]:align-top [&_tr]:border-b [&_tr]:border-[var(--ghost-border)] [&_blockquote]:rounded-[var(--radius-md)] [&_blockquote]:bg-[var(--quote-bg)] [&_blockquote]:px-3 [&_blockquote]:py-2 [&_blockquote]:my-4 [&_blockquote]:text-[var(--on-surface-variant)] [&_blockquote_p:last-child]:mb-0 [&_blockquote_p:first-child]:mt-0 [&_pre]:overflow-x-auto [&_pre]:p-3 [&_pre]:rounded-[var(--radius-md)] [&_pre]:bg-[var(--surface-container-low)]" style={{ color: 'var(--on-surface)' }}>
                     <NativeMentionMarkdown content={detail.content} />
                   </div>
                 )}
@@ -1944,7 +1944,7 @@ export default function KnowledgePage() {
                             {entry.link_count > 0 && (
                               <>
                                 <span className="inline-flex items-center gap-0.5">
-                                  <Link2 size={10} aria-hidden="true" /> {entry.link_count} links
+                                  <Link2 size={10} aria-hidden="true" /> {linkCountLabel(entry.link_count)}
                                 </span>{' '}
                               </>
                             )}

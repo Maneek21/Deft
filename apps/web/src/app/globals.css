@@ -91,6 +91,11 @@
   /* The focus ring, and the edge of a selected or checked control. */
   --primary-container: var(--hl-ring);
   --input-focus: var(--hl-ring);
+  /* A chosen row of a list or a floating list, and the selected row of the task table: a fill, never a bar on one edge.
+     A little stronger than --bg-active, so it reads on a card too; opaque, so a pinned column still hides what scrolls. */
+  --bg-chosen: color-mix(in srgb, var(--primary-container) 12%, var(--bg-active));
+  /* The selected day of the calendar: a soft wash of the highlight over the page. Today keeps its filled disc. */
+  --day-chosen-bg: color-mix(in srgb, var(--primary-container) 12%, var(--surface));
 
   /* ── Status ─────────────────────────────────────────────────
      Text and soft fill. These never follow the highlight. A status always shows its icon and its word too. */
@@ -144,6 +149,8 @@
   --agent-edit-bar: #B4AEA4;
   --agent-edit-label-fg: var(--on-surface);
   --agent-edit-label-bg: var(--agent-edit-bg);
+  /* The 1px line all round a box from an agent (the suggestion banner and card): the bar's colour, softened. */
+  --agent-edit-line: color-mix(in srgb, var(--agent-edit-bar) 35%, transparent);
   --callout-info: var(--primary);
   --callout-warn: var(--status-amber);
   --callout-error: var(--danger);
@@ -215,6 +222,9 @@
   --foreground-secondary: var(--on-surface-variant);
   --text-primary: var(--on-surface);
   --text-secondary: var(--on-surface-variant);
+  /* Small secondary text on a chosen row or option (below): halfway between the secondary ink and the main one. Made
+     here, from the page's own inks, so a chosen row can re-point --on-surface-variant to it without a cycle. */
+  --quiet-on-chosen: color-mix(in srgb, var(--on-surface) 50%, var(--on-surface-variant));
   --text-tertiary: var(--outline);
   --text-inverse: var(--on-primary-container);
   --muted: var(--outline);
@@ -240,6 +250,10 @@
   --avatar-bg: var(--accent-fill);
   --pinned-bg: var(--surface-container-low);
   --pinned-divider: var(--border-default);
+  /* A quote in chat, a thread, a document or Knowledge: a soft panel, never a bar on one edge. In dark a
+     well (container-low) is about 1.05:1 on the page and cannot be seen; container-high is about 1.17:1.
+     Light and print keep the well. */
+  --quote-bg: var(--surface-container-high);
 }
 
 /* ── Light ───────────────────────────────────────────────────── */
@@ -269,6 +283,8 @@
   --hl-text: #4A3BB0;
   --hl-ring: #5F4FD1;
   --accent-fill-line: transparent;
+  --day-chosen-bg: color-mix(in srgb, var(--primary-container) 9%, var(--surface));
+  --quote-bg: var(--surface-container-low);
 
   --status-neutral-fg: #57524A;
   --status-neutral-bg: #EEEAE3;
@@ -669,6 +685,27 @@ a.deft-soft-card:active,
 button.deft-soft-card:active { background: var(--surface-container-low); }
 button.deft-soft-card:disabled { background: var(--surface-container-low); color: var(--outline); box-shadow: none; cursor: not-allowed; }
 
+/* ── Tinted boxes (170): colour on the whole surface, a 1px line of the same colour all round, the same corner
+   everywhere. Never a bar on one edge. ─────────────────────────────────────────────────────────────────────────────
+   A calendar item: its source's pair, set as --cal-fg and --cal-bg where it is drawn (lib/calendar.ts ITEM_TINTS). The
+   line is inside the box (a shadow, not a border), so the text keeps its place; touching and overlapping events stay
+   apart in both modes. A 6px dot in --cal-fg goes before the title where the box is wide enough. */
+.deft-cal-item {
+  background: var(--cal-bg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cal-fg) 30%, transparent);
+}
+/* The month's task chip is the shared calendar task card: here it wears the task's pair, with its own 1px border. */
+.deft-cal-task > div > button {
+  background: var(--cal-bg);
+  border-color: color-mix(in srgb, var(--cal-fg) 30%, transparent);
+}
+.deft-cal-task > div > button:hover { border-color: color-mix(in srgb, var(--cal-fg) 60%, transparent); }
+/* A box from an agent: the suggestion banner and the suggestion card. Its avatar or pen says who it is from. */
+.deft-agent-note {
+  background: var(--agent-edit-bg);
+  border: 1px solid var(--agent-edit-line);
+}
+
 /* DOCS-UI polish3 P18: a change list (the phone review sheet, the approval card) on touch. The checkbox's 44 px target
    has 13 px of slack each side of its 18 px box; the target reaches 13 px into the padding on its left, so the box lines
    up with the text around it instead of sitting behind a gutter, and the comfortable row's left padding is 8 px. Unlayered,
@@ -899,7 +936,8 @@ textarea.deft-input { padding-block: 7px; }
 .deft-input[data-matched="true"] { border-color: var(--status-done-fg); }
 .deft-input:is(:disabled, [aria-disabled="true"]) { background: var(--surface-container-low); border-color: var(--outline-variant); color: var(--outline); -webkit-text-fill-color: currentColor; opacity: 1; cursor: not-allowed; }
 
-/* A row in a list that sits on white. Chosen: soft fill, heavier text and a bar on the leading edge. */
+/* A row in a list that sits on white. Chosen: a soft fill and heavier text (no bar on an edge); an outline when colours
+   are forced. */
 .deft-list-row {
   position: relative;
   min-height: 36px;
@@ -912,19 +950,22 @@ textarea.deft-input { padding-block: 7px; }
 }
 .deft-list-row:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--bg-hover); }
 .deft-list-row:active:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-high); }
-.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]) { background: var(--bg-active); font-weight: 600; }
-.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]):not(:where(:disabled, [aria-disabled="true"])) { color: var(--on-surface); }
-.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"])::before {
-  content: "";
-  position: absolute;
-  inset-block: 8px;
-  inset-inline-start: 0;
-  inline-size: 2px;
-  border-radius: 2px;
-  background: var(--primary-container);
+.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]) { background: var(--bg-chosen); font-weight: 600; }
+/* On the stronger chosen fill the quiet and secondary inks fall under 4.5:1 for small text, more so on the hover, focus
+   and press fills below (6% and 12% of --on-surface mixed in). Inside a chosen row or option every one of them is the
+   chosen row's quiet ink (made on :root, so this is no cycle), which keeps 4.5:1 in every state. A switched-off row
+   keeps its dim ink. */
+:is(.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]), .deft-option-chosen, .task-table-row[data-selected="true"]):not(:where(:disabled, [aria-disabled="true"])) {
+  --on-surface-variant: var(--quiet-on-chosen);
+  --text-secondary: var(--quiet-on-chosen);
+  --foreground-secondary: var(--quiet-on-chosen);
+  --outline: var(--quiet-on-chosen);
+  --text-tertiary: var(--quiet-on-chosen);
+  --muted: var(--quiet-on-chosen);
 }
-.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]):hover:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 6%, var(--bg-active)); }
-.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]):active:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 12%, var(--bg-active)); }
+.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]):not(:where(:disabled, [aria-disabled="true"])) { color: var(--on-surface); }
+.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]):hover:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 6%, var(--bg-chosen)); }
+.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]):active:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 12%, var(--bg-chosen)); }
 .deft-list-row:is(:disabled, [aria-disabled="true"]) { color: var(--outline); cursor: not-allowed; }
 
 /* A place in the side menu. The open one is raised off the ground, with no violet fill. */
@@ -1025,6 +1066,19 @@ textarea.deft-input { padding-block: 7px; }
     outline-offset: -3px;
   }
 }
+/* Choosing today: its disc stays, and a ring goes all round it, clear of it and in the main ink, so the cue is more than
+   a colour and apart from the header's rectangular focus ring. */
+[data-today-chosen] { outline: 2px solid var(--on-surface); outline-offset: 1px; }
+/* Forced colours drop the line a calendar item draws inside its edge (a shadow): an outline keeps touching items apart.
+   Keyboard focus is a thicker ring, so the focused item stands out from its neighbours. The chosen day (month cell,
+   week header) is a dashed outline: apart from today's solid disc and from the solid focus ring. Today, when chosen,
+   turns its disc's solid ring double, which shows while the header has keyboard focus too. */
+@media (forced-colors: active) {
+  .deft-cal-item:not(:focus-visible) { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .deft-cal-item:focus-visible { outline: 3px solid CanvasText; outline-offset: -3px; }
+  [data-day-chosen]:not(:focus-visible) { outline: 2px dashed Highlight; outline-offset: -3px; }
+  [data-today-chosen] { outline: 4px double CanvasText; outline-offset: 0; }
+}
 
 /* ── The page's panel, from 1024 px ──────────────────────────────
    The corner is a fifth of a pixel off a true circle, which no one can see. For a true circle Chrome takes a shortcut
@@ -1043,21 +1097,19 @@ textarea.deft-input { padding-block: 7px; }
 }
 
 /* ── The chosen row of a floating list ───────────────────────────
-   The slash menu, the document link list, the Share picker: the row Enter takes. Its tint alone is faint on a card, so
-   the text is heavier too and a bar runs down its leading edge. */
+   The slash menu, the document link list, the Share picker: the row Enter takes. Its fill is the stronger chosen tint,
+   so it reads on a card, and the text is heavier too. No bar on an edge; an outline when colours are forced. */
 .deft-option-chosen {
   position: relative;
-  background: var(--bg-active);
+  background: var(--bg-chosen);
   font-weight: 600;
 }
-.deft-option-chosen::before {
-  content: "";
-  position: absolute;
-  inset-block: 4px;
-  inset-inline-start: 0;
-  width: 2px;
-  border-radius: 1px;
-  background: var(--primary-container);
+/* A menu row's hover would replace the chosen fill: mix it in instead (the focus outline stays the menu row's). */
+:is(.deft-menu-item, .deft-control, .deft-option-chosen).deft-option-chosen:is(:hover, :focus-visible):not(:where(:disabled, [aria-disabled="true"])) {
+  background: color-mix(in srgb, var(--on-surface) 6%, var(--bg-chosen));
+}
+:is(.deft-menu-item, .deft-control, .deft-option-chosen).deft-option-chosen:active:not(:where(:disabled, [aria-disabled="true"])) {
+  background: color-mix(in srgb, var(--on-surface) 12%, var(--bg-chosen));
 }
 @media (forced-colors: active) {
   .deft-option-chosen {
@@ -1146,9 +1198,13 @@ textarea.deft-input { padding-block: 7px; }
   font-family: var(--font-mono); font-size: 0.75rem; line-height: 1.5;
   margin: 8px 0; overflow-x: auto;
 }
-.deft-editor blockquote {
-  border-left: 2px solid var(--primary-container);
-  padding-left: 12px; margin: 6px 0; color: var(--on-surface-variant);
+/* A quote: a soft rounded panel in the secondary text colour, never a bar on one edge (170). `.deft-quote` is the same
+   panel for quotes drawn outside an editor (chat's own markdown, the standup). */
+.deft-editor blockquote,
+.deft-quote {
+  background: var(--quote-bg);
+  border-radius: var(--radius-md);
+  padding: 8px 12px; margin: 6px 0; color: var(--on-surface-variant);
 }
 .deft-editor ul { list-style: disc; padding-left: 20px; margin: 4px 0; }
 .deft-editor ol { list-style: decimal; padding-left: 20px; margin: 4px 0; }
@@ -1182,14 +1238,14 @@ textarea.deft-input { padding-block: 7px; }
 
 /* ── Agent-edit highlight (design 3.7; lib/editor/agent-highlights.ts). Declared before the suggestion classes, which
    have the same specificity, so a suggestion under review draws over it on the same block. ── */
+/* 170: the tint alone marks it (the run's label names the agent); no bar on its leading edge. */
 .deft-agent-edit {
   background-color: var(--agent-edit-bg);
-  box-shadow: -3px 0 0 var(--agent-edit-bar);
   border-radius: 2px;
   transition: background-color 0.6s ease;
 }
 /* DOCS-UI polish2 r2 (review I1): the blocks of one run (one label: the same latest edit and count) read as one group.
-   No margin inside the run, so the tint and bar have no gap; padding keeps the text's spacing. The run's own label and
+   No margin inside the run, so the tint has no gap; padding keeps the text's spacing. The run's own label and
    margins set the next run apart. */
 .deft-agent-edit[data-agent-run="start"],
 .deft-agent-edit[data-agent-run="middle"] {
@@ -1204,7 +1260,7 @@ textarea.deft-input { padding-block: 7px; }
   border-top-left-radius: 0;
   border-top-right-radius: 0;
 }
-/* DOCS-UI polish3 P15: highlighted text is inset 10 px from the bar. The tint reaches 10 px out into the page's margin
+/* DOCS-UI polish3 P15: highlighted text is inset 10 px from the tint's edge. The tint reaches 10 px out into the page's margin
    (negative margin, the same padding back), so the text stays where it is when a highlight comes or goes. Paragraphs
    and headings only: lists and quotes already inset their text. */
 .deft-editor .deft-agent-edit:is(p, h1, h2, h3) {
@@ -1234,14 +1290,19 @@ textarea.deft-input { padding-block: 7px; }
   background: var(--diff-del-bg);
   text-decoration: line-through;
   text-decoration-color: var(--diff-del-fg);
-  box-shadow: -3px 0 0 var(--diff-del-fg);
 }
 .deft-sg-old--keep { text-decoration: none; }
-.deft-sg-conflict { box-shadow: -3px 0 0 var(--conflict-fg); }
+/* A quote and a code block paint a panel of their own (.deft-editor blockquote, .deft-editor .deft-code-block), which
+   would beat the marks above: give the marks the panel's place. A suggestion draws over a direct edit (declared after
+   it). Print still clears both (the print block's !important reset). */
+.deft-editor :is(blockquote, .deft-code-block).deft-agent-edit { background-color: var(--agent-edit-bg); }
+.deft-editor :is(blockquote, .deft-code-block):is(.deft-sg-old, .deft-sg-removed) { color: var(--diff-del-fg); background: var(--diff-del-bg); }
+/* Changed since the suggestion: a 1px line all round in the conflict colour, beside the marker's words. No edge bar. */
+.deft-sg-conflict { box-shadow: inset 0 0 0 1px var(--conflict-fg); }
+/* A proposed block: its tint and its "+" mark; no edge bar. */
 .deft-sg-new {
   color: var(--diff-ins-fg);
   background: var(--diff-ins-bg);
-  box-shadow: -3px 0 0 var(--diff-ins-fg);
   padding: 3px 6px 3px 22px;
   position: relative;
   margin: 0 0 .75em;
@@ -1312,9 +1373,15 @@ textarea.deft-input { padding-block: 7px; }
   font-family: var(--font-mono); font-size: 0.75rem; line-height: 1.5;
   margin: 8px 0; overflow-x: auto;
 }
+/* A quote: one rule, a soft rounded panel in the secondary text colour. No bar on its edge, even on a quote sent before
+   170 (its border-left was written inline, hence !important). */
 .message-content blockquote {
-  border-left: 2px solid var(--primary-container);
-  padding-left: 12px; margin: 6px 0; color: var(--on-surface-variant);
+  background: var(--quote-bg);
+  border: none !important;
+  border-radius: var(--radius-md);
+  padding: 8px 12px;
+  margin: 0.5rem 0;
+  color: var(--on-surface-variant);
 }
 .message-content ul { list-style: disc; padding-left: 20px; margin: 4px 0; }
 .message-content ol { list-style: decimal; padding-left: 20px; margin: 4px 0; }
@@ -1410,12 +1477,6 @@ textarea.deft-input { padding-block: 7px; }
 .message-content tr:nth-child(2n) td {
   background: var(--surface-container-low);
 }
-.message-content blockquote {
-  border-left: 3px solid var(--accent);
-  padding-left: 0.75rem;
-  margin: 0.5rem 0;
-  color: var(--foreground-secondary);
-}
 .message-content a {
   color: var(--accent);
   text-decoration: underline;
@@ -1476,11 +1537,13 @@ textarea.deft-input { padding-block: 7px; }
 .deft-callout {
   display: flex;
   gap: 12px;
-  padding: 12px 14px;
   margin: 12px 0;
   border-radius: 8px;
   background: var(--accent-muted);
-  border-left: 3px solid var(--accent);
+  /* A tinted box with a 1px line all round, never a bar on one edge. The padding takes back the old bar's room, so the
+     text stays where it was. */
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  padding: 11px 13px 11px 16px;
 }
 .deft-callout-emoji {
   font-size: 18px;
@@ -1581,8 +1644,10 @@ textarea.deft-input { padding-block: 7px; }
   --task-row-bg: color-mix(in srgb, var(--on-surface) 5%, var(--surface));
 }
 
-.task-table-row[data-selected="true"] > td:first-child {
-  box-shadow: inset 3px 0 0 var(--accent);
+/* The selected row: the whole row takes the chosen fill (opaque, so the pinned title column still hides what scrolls
+   under it). No bar on its first cell. */
+.task-table-row[data-selected="true"] {
+  --task-row-bg: var(--bg-chosen);
 }
 
 .task-table-frozen-title {
@@ -1622,6 +1687,7 @@ textarea.deft-input { padding-block: 7px; }
     --outline-variant: #d1d5db;
     --border: #d1d5db;
     --surface-variant: #e2e8f0;
+    --quote-bg: var(--surface-container-low);
     /* Everything below: the light set, whatever is on screen. */
     --surface-dim: #ECE8E0;
     --raised-bg: #FFFFFF;
@@ -1851,5 +1917,10 @@ textarea.deft-input { padding-block: 7px; }
   .skeleton::after { display: none; }
   :is(.deft-btn, .deft-icon-button, .deft-pill):active:not(:where(:disabled, [aria-disabled="true"])) { scale: none; }
   .deft-tab-indicator { display: none; }
+}
+/* Reduced motion: a spinner stands still (170 retest). Every spinner in the app is an `.animate-spin` icon or the busy
+   ring above; still, it is a static icon, and what holds it keeps its aria-busy or its status words. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-spin { animation: none; }
 }
 /* ── End of motion (170) ─────────────────────────────────────── */

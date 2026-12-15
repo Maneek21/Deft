@@ -5,8 +5,6 @@ import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
 import { HOME_NOTE, HOME_ROW, HOME_ROW_LINK } from '../lib/shared';
 import { PersonAvatar } from '@/components/person-avatar';
-// The Notifications preview's plain text: Markdown such as **bold** reads as words, not marks (Q01).
-import { attentionPreview } from '@/lib/attention-preview';
 
 function UnreadWidget(_props: WidgetProps) {
   const { core, coreError } = useDashboardData();
@@ -33,9 +31,11 @@ function UnreadWidget(_props: WidgetProps) {
           )}
           <div className="min-w-0 flex-1">
             <div className="truncate text-[13px] font-semibold">{s.space_name}</div>
+            {/* last_message is plain text the server made (the push alert's preview: HTML read once, Markdown
+                marks out, mentions named, cut on whole characters with "…"): shown as it is, never read again. */}
             {s.last_message && (
               <div className="truncate text-[12px] leading-4 text-[var(--on-surface-variant)]">
-                {s.last_message_by ? `${s.last_message_by.split(' ')[0]}: ` : ''}{attentionPreview(s.last_message)}
+                {s.last_message_by ? `${s.last_message_by.split(' ')[0]}: ` : ''}{s.last_message}
               </div>
             )}
           </div>

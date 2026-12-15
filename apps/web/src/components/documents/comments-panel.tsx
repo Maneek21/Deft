@@ -181,7 +181,8 @@ function Composer({ label, submitLabel, busy, onSubmit, onCancel, autoFocus }: {
 
 function Quote({ text }: { text: string }) {
   return (
-    <p className="line-clamp-2 break-words border-l-2 pl-2 text-[12px] italic" style={{ borderColor: 'var(--warning)', color: 'var(--on-surface-variant)' }} title={text}>
+    // The tint of a comment's highlight in the document, as a soft panel; never a bar on one edge (170).
+    <p className="line-clamp-2 break-words rounded-[var(--radius-md)] px-3 py-2 text-[12px] italic" style={{ background: 'var(--warning-subtle)', color: 'var(--on-surface-variant)' }} title={text}>
       {text}
     </p>
   );

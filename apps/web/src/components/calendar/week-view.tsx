@@ -82,15 +82,18 @@ export function WeekView({
             <button type="button" key={i} onClick={() => onSelectDay(key)}
               aria-current={isToday ? 'date' : undefined}
               aria-pressed={isSelected}
+              data-day-chosen={isSelected ? 'true' : undefined}
               className="relative flex-1 min-w-0 text-center py-2 cursor-pointer transition-colors"
-              style={{ background: isSelected ? 'var(--bg-active)' : 'transparent' }}>
-              {isSelected && <span aria-hidden="true" className="absolute inset-y-0 left-0 w-0.5" style={{ background: 'var(--primary-container)' }} />}
+              // The selected day is a soft wash of the highlight, never a bar on its edge; today keeps its disc.
+              style={{ background: isSelected ? 'var(--day-chosen-bg)' : 'transparent' }}>
               <span className="deft-label block">
                 {date.toLocaleDateString('en-US', { weekday: 'short' })}
               </span>
               <span
                 data-today={isToday ? 'true' : undefined}
-                className={`deft-num mx-auto flex h-8 w-8 items-center justify-center rounded-full text-[16px] ${isToday ? 'font-bold forced-colors:outline forced-colors:outline-2' : 'font-semibold'}`}
+                // Today keeps its disc either way, so choosing today adds a ring all round it (globals.css).
+                data-today-chosen={isToday && isSelected ? 'true' : undefined}
+                className={`deft-num mx-auto flex h-8 w-8 items-center justify-center rounded-full text-[16px] ${isToday ? 'font-bold forced-colors:outline forced-colors:outline-2' : isSelected ? 'font-semibold' : 'font-medium'}`}
                 style={{
                   color: isToday ? 'var(--on-primary-container)' : 'var(--on-surface)',
                   background: isToday ? 'var(--accent-fill)' : 'transparent',
@@ -111,21 +114,25 @@ export function WeekView({
             <span className="text-[11px]" style={{ color: 'var(--outline)' }}>All day</span>
           </div>
           {dayColumns.map((col, i) => (
-            <div key={i} className="flex-1 min-w-0 p-0.5 space-y-0.5 border-l"
-              style={{ borderColor: 'var(--ghost-border)', minHeight: ALL_DAY_MIN }}>
+            <div key={i} className="flex-1 min-w-0 p-0.5 space-y-0.5 border-l" data-all-day={col.key}
+              // The wash runs from the header through the all-day band into the column.
+              style={{ borderColor: 'var(--ghost-border)', minHeight: ALL_DAY_MIN, background: col.key === selectedDay ? 'var(--day-chosen-bg)' : undefined }}>
               {col.allDay.slice(0, 3).map((item) => {
                 const { event } = item;
-                const fill = { background: item.tint.bg, borderLeft: `2px solid ${item.tint.fg}`, color: 'var(--on-surface)' };
-                const shape = 'block w-full truncate rounded-[var(--radius-sm)] px-1 py-0.5 text-[11px] leading-4';
+                // The source's tint and a 1px line of its colour all round (no edge bar), and its dot where there is room.
+                // The left padding keeps the room the bar had, so the title starts where it did.
+                const fill = { '--cal-fg': item.tint.fg, '--cal-bg': item.tint.bg, color: 'var(--on-surface)' } as CSSProperties;
+                const shape = 'deft-cal-item @container block w-full truncate rounded-[var(--radius-sm)] pl-1.5 pr-1 py-0.5 text-[11px] leading-4';
+                const dot = <span aria-hidden="true" data-cal-dot="" className="mr-1 inline-block h-1.5 w-1.5 rounded-full align-middle @max-[112px]:hidden" style={{ background: item.tint.fg }} />;
                 return event ? (
                   <button type="button" key={item.id} data-testid="week-all-day-event" title={item.title}
                     className={`deft-control text-left cursor-pointer hover:brightness-95 ${shape}`} style={fill}
                     onClick={() => onEventClick?.(event)}>
-                    {item.title}
+                    {dot}{item.title}
                   </button>
                 ) : (
                   <div key={item.id} title={item.title} className={shape} style={fill}>
-                    {item.title}
+                    {dot}{item.title}
                   </div>
                 );
               })}
@@ -160,7 +167,9 @@ export function WeekView({
           const { boxes, more } = layoutDayEventsCapped(col.timed, ROW_HEIGHT, touchFloor ? 44 : 28, maxDayColumns(columnWidth));
           return (
             <div key={colIdx} ref={colIdx === 0 ? columnRef : undefined} className="flex-1 min-w-0 relative border-l"
-              style={{ borderColor: 'var(--ghost-border)', height: 24 * ROW_HEIGHT }}>
+              data-day-column={col.key}
+              // The chosen day's whole column takes the header's wash, so it reads as one column.
+              style={{ borderColor: 'var(--ghost-border)', height: 24 * ROW_HEIGHT, background: col.key === selectedDay ? 'var(--day-chosen-bg)' : undefined }}>
               {HOURS.map((h) => (
                 <div key={h} className="absolute w-full cursor-pointer hover:bg-[var(--bg-hover)]"
                   style={{ top: h * ROW_HEIGHT, height: ROW_HEIGHT, borderTop: '1px solid var(--ghost-border)' }}
@@ -192,18 +201,22 @@ export function WeekView({
                 const narrowLines = narrowTitleLines(place.height, hasStart ? 16 : 2);
                 return (
                   <button type="button" key={item.id} data-testid="week-event" aria-label={name} title={name}
-                    className="absolute z-[1] flex flex-col items-stretch justify-start overflow-hidden rounded-[var(--radius-sm)] text-left cursor-pointer hover:brightness-95"
+                    // The source's tint and a 1px line of its colour all round, never a bar on one edge (170). The 3px of
+                    // left padding is the room the bar had, so the text starts where it did.
+                    className="deft-cal-item absolute z-[1] flex flex-col items-stretch justify-start overflow-hidden rounded-[var(--radius-sm)] pl-[3px] text-left cursor-pointer hover:brightness-95"
                     style={{
                       top: place.top,
                       height: place.height,
                       ...boxPlacement(place),
-                      background: item.tint.bg,
-                      borderLeft: `3px solid ${item.tint.fg}`,
-                    }}
+                      '--cal-fg': item.tint.fg,
+                      '--cal-bg': item.tint.bg,
+                    } as CSSProperties}
                     onClick={() => onEventClick?.(item.event)}>
                     <span className="@container block w-full min-w-0">
                       <span className="block pl-1 pr-0.5 @min-[124px]:px-1">
                         <span data-event-title="" className={`line-clamp-[var(--narrow-lines)] text-[11px] font-medium leading-[14px] [overflow-wrap:anywhere] ${place.height < ONE_TITLE_LINE_BELOW ? '@min-[124px]:block @min-[124px]:truncate' : '@min-[124px]:line-clamp-2 @min-[124px]:break-words @min-[124px]:pt-0.5'}`} style={{ color: 'var(--on-surface)', '--narrow-lines': narrowLines } as CSSProperties}>
+                          {/* The source's dot before the title, as in Month; a narrow box gives its room to the title. */}
+                          <span aria-hidden="true" data-cal-dot="" className="mr-1 inline-block h-1.5 w-1.5 rounded-full align-middle @max-[112px]:hidden" style={{ background: item.tint.fg }} />
                           {item.title}
                         </span>
                         {hasStart && (

@@ -63,8 +63,9 @@ export function PendingCommentPreview({ actionId, canReview, scope, onState }: {
             {`Comment on ${comment.document.title.trim() || 'Untitled'}`}
           </p>
           {comment.quote && (
-            <p className="mt-1 whitespace-pre-wrap break-words border-l-2 pl-2 italic [overflow-wrap:anywhere]"
-              style={{ borderColor: 'var(--warning)', color: 'var(--on-surface-variant)' }}>
+            // The tint of a comment's highlight in the document, as a soft panel; never a bar on one edge (170).
+            <p className="mt-1 whitespace-pre-wrap break-words rounded-[var(--radius-md)] px-3 py-2 italic [overflow-wrap:anywhere]"
+              style={{ background: 'var(--warning-subtle)', color: 'var(--on-surface-variant)' }}>
               {comment.quote}
             </p>
           )}
