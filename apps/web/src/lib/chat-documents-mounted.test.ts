@@ -735,6 +735,8 @@ type DocsTabState = {
   documentReads?: number;
   /** GET …/folder-link/tree answers this refusal. */
   treeStatus?: number;
+  /** The next tree reads answer these, in order (0: the folder), before `treeStatus` applies. */
+  treeSequence?: number[];
   /** DELETE …/folder-link answers 404; with `goneOnUnlink`, the folder is gone too (someone else unlinked it). */
   unlinkStatus?: 404; goneOnUnlink?: boolean;
   /** POST …/folder-link waits for this. */
@@ -816,7 +818,8 @@ async function mountDocsTab(
       });
     }
     if (url.pathname === '/api/spaces/space-1/folder-link/tree') {
-      if (state.treeStatus) return json({ error: 'This chat has no linked folder', code: 'NOT_FOUND' }, state.treeStatus);
+      const next = state.treeSequence?.length ? state.treeSequence.shift()! : state.treeStatus;
+      if (next) return json({ error: next === 500 ? 'Internal error' : 'This chat has no linked folder', code: next === 500 ? 'INTERNAL' : 'NOT_FOUND' }, next);
       return json({
         folder: folder ?? LINKED_FOLDER,
         folders: [{ id: 'folder-sub', name: 'Specs', parent_folder_id: null, position: 0 }],
@@ -837,7 +840,7 @@ async function mountDocsTab(
     return route.abort();
   });
   await mount(tab, options.entry ?? 'docsTab', null, options.chat ? `window.__docsTab = ${JSON.stringify(options.chat)};` : undefined);
-  if (options.empty) await tab.getByTestId('space-docs-empty').waitFor();
+  if (options.empty) await tab.getByTestId(options.folder || options.linked ? 'space-docs-empty-line' : 'space-docs-empty').waitFor();
   else await tab.getByText('Checkout spec').waitFor();
   return { context, tab, membersRead, writes };
 }
@@ -1021,7 +1024,7 @@ test('170 piece 20: "New folder for #general" comes first and is chosen, in the 
     assert.equal(await form.getByRole('textbox', { name: 'Folder name' }).inputValue(), 'general');
     assert.match(await form.getByRole('button', { name: 'Chat members can' }).innerText(), /Can edit/);
     // Who can already open the drive, said plainly; a public channel in an open drive needs no warning.
-    assert.equal(await form.getByTestId('link-drive-audience').innerText(), 'Everyone in the workspace can already open this drive (can edit), whatever the chat’s members get here.');
+    assert.equal(await form.getByTestId('link-drive-audience').innerText(), 'Everyone in the workspace can already open this drive and can edit, whatever this chat gets.');
     assert.equal(await form.getByTestId('link-drive-warning').count(), 0);
     assert.match(await form.innerText(), /Give this chat a folder or drive/);
     assert.doesNotMatch(await form.innerText(), /only its members/i, 'no promise of more privacy than the drive gives');
@@ -1140,7 +1143,11 @@ test('170 piece 20 r2: a private channel’s folder defaults to the viewer’s o
     await form.waitFor();
     const goesIn = form.getByRole('button', { name: 'Folder goes in' });
     // While the viewer's own drive is being made, nothing else stands in for it and nothing can be submitted.
-    await form.getByTestId('link-drive-preparing').waitFor();
+    await form.getByTestId('link-drive-preparing').waitFor({ state: 'attached' });
+    assert.match(await goesIn.innerText(), /Preparing your drive…/);
+    const widths = await form.getByText('Preparing your drive…', { exact: true }).evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
+    assert.equal(widths.filter((width) => width > 1).length, 1, 'said once on screen, by the picker; the live status is screen-reader only');
+    assert.equal(await form.getByTestId('link-drive-preparing').evaluate((el) => el.getBoundingClientRect().width <= 1), true);
     assert.equal(await goesIn.isDisabled(), true);
     assert.equal(await form.getByRole('button', { name: 'Create folder and link' }).isDisabled(), true);
     assert.equal(await form.getByTestId('link-drive-warning').count(), 0);
@@ -1159,7 +1166,7 @@ test('170 piece 20 r2: a private channel’s folder defaults to the viewer’s o
     const groups = await menu.getByRole('group').evaluateAll((els: Element[]) => els.map((el) => el.getAttribute('aria-labelledby') && document.getElementById(el.getAttribute('aria-labelledby')!)?.textContent));
     assert.deepEqual(groups, ['Your drive', 'Workspace drive', 'Other drives']);
     await menu.getByRole('menuitemradio', { name: 'Workspace' }).click();
-    assert.equal(await form.getByTestId('link-drive-audience').innerText(), 'Everyone in the workspace can already open this drive (can edit), whatever the chat’s members get here.');
+    assert.equal(await form.getByTestId('link-drive-audience').innerText(), 'Everyone in the workspace can already open this drive and can edit, whatever this chat gets.');
     const warning = form.getByTestId('link-drive-warning');
     assert.equal(await warning.innerText(), 'This chat is private, but everyone who can open this drive will see the folder’s name and documents.');
     const box = (await warning.boundingBox())!;
@@ -1222,6 +1229,54 @@ test('170 piece 20 r3: a folder tree the server refuses hides the whole home (na
     await tab.waitForTimeout(300);
     assert.ok((state.documentReads ?? 0) > reads, 'the tab is read again');
     assert.ok(!writes.some((write) => write.method === 'DELETE'), 'nothing was unlinked');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('170 piece 20 r4: a refused tree stays hidden through a failed reread of the tab and a tree 500, until the tree answers for this folder again', async () => {
+  const browser = await launch();
+  try {
+    const state: DocsTabState = {};
+    const { tab, writes } = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }], { folder: true, state, chat: { spaceName: 'general', isDm: false } });
+    const home = tab.getByTestId('space-docs-folder');
+    await home.getByRole('link', { name: 'Kickoff notes' }).waitFor();
+    await home.getByRole('button', { name: 'Unlink general' }).click();
+    const dialog = tab.getByRole('dialog', { name: 'Unlink general?' });
+    await dialog.waitFor();
+    // The tree is refused; the tab's reread fails (so the tab keeps the old link) and the tree's retry answers 500.
+    state.documentsStatus = 500;
+    state.treeSequence = [404, 500];
+    state.treeStatus = 500;
+    await tab.waitForTimeout(5200); // SWR answers a focus only 5 s after mounting
+    await tab.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    await home.getByTestId('space-docs-folder-gone').waitFor();
+    await dialog.waitFor({ state: 'detached' });
+    await tab.waitForTimeout(800); // let the tree's 500 land
+    assert.equal(state.treeSequence.length, 0, 'the 404 and then the 500 were both served');
+    assert.equal(await home.innerText(), 'This folder is no longer available.', 'the 500 brings nothing back');
+    for (const name of ['Unlink general', 'New document']) assert.equal(await tab.getByRole('button', { name }).count(), 0, `no ${name}`);
+    assert.equal(await tab.getByRole('link', { name: 'Kickoff notes' }).count(), 0, 'no cached rows');
+    assert.ok(!writes.some((write) => write.method === 'DELETE'), 'nothing was unlinked');
+
+    // The tree answers for this folder again (SWR retries after an error): the home is back.
+    state.treeStatus = undefined;
+    state.documentsStatus = undefined;
+    await home.getByRole('link', { name: 'Kickoff notes' }).waitFor({ timeout: 20_000 });
+    await home.getByRole('button', { name: 'Unlink general' }).waitFor();
+    assert.equal(await home.getByTestId('space-docs-folder-gone').count(), 0);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('170 piece 20 r4: under a linked folder with nothing shared, one plain line stands for the empty card', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }], { folder: true, empty: true, chat: { spaceName: 'general', isDm: false } });
+    await tab.getByTestId('space-docs-folder').getByRole('link', { name: 'Kickoff notes' }).waitFor();
+    assert.equal(await tab.getByTestId('space-docs-empty').count(), 0, 'no empty card under the folder');
+    assert.equal(await tab.getByTestId('space-docs-empty-line').innerText(), 'No documents shared into #general yet.');
   } finally {
     await browser.close();
   }
@@ -1305,18 +1360,27 @@ test('170 piece 20 r3: a private chat whose own drive can’t be made: the card 
     assert.equal(await submit.isDisabled(), true);
     assert.equal(await form.getByTestId('link-drive-warning').count(), 0);
 
-    // An explicit choice of the open Workspace drive: allowed, with the warning.
+    // An explicit choice of the open Workspace drive: allowed, with the warning, and the failure line goes.
     await goesIn.click();
     await tab.getByRole('menu', { name: 'Folder goes in' }).getByRole('menuitemradio', { name: 'Workspace' }).click();
     assert.equal(await submit.isDisabled(), false);
     await form.getByTestId('link-drive-warning').waitFor();
-
-    // Retry asks again; once the drive is made, the explicit choice stays.
-    state.mineStatus = undefined;
-    await failed.getByRole('button', { name: 'Retry' }).click();
     await failed.waitFor({ state: 'detached' });
-    assert.equal(writes.filter((write) => write.path === '/api/drives/mine').length, 2);
-    assert.match(await goesIn.innerText(), /Workspace/);
+
+    // Another time, Retry asks again; once the drive is made it is the place, and the failure line goes.
+    const retryState: DocsTabState = { mineStatus: 500 };
+    const again = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }],
+      { empty: true, state: retryState, chat: { spaceName: 'secret-plans', isDm: false, isPublic: false } });
+    await again.tab.getByRole('button', { name: 'Link a folder or drive' }).click();
+    const againForm = again.tab.getByTestId('link-drive-form');
+    const againFailed = againForm.getByTestId('link-drive-mine-failed');
+    await againFailed.waitFor();
+    retryState.mineStatus = undefined;
+    await againFailed.getByRole('button', { name: 'Retry' }).click();
+    await againFailed.waitFor({ state: 'detached' });
+    assert.equal(again.writes.filter((write) => write.path === '/api/drives/mine').length, 2);
+    await againForm.getByRole('button', { name: 'Folder goes in' }).filter({ hasText: 'My drive' }).waitFor();
+    assert.ok(writes.filter((write) => write.path === '/api/drives/mine').length >= 1);
   } finally {
     await browser.close();
   }

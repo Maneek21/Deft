@@ -112,6 +112,9 @@ export function driveKindLine(drive: ListedDrive): string {
   return 'Drive';
 }
 
+/** What everyone in the workspace may do in an open drive, after "can already open this drive and". */
+const OPEN_DRIVE_CAN: Record<DocRole, string> = { view: 'can view', comment: 'can comment', edit: 'can edit', full: 'has full access' };
+
 /**
  * Who can already open `drive`, said plainly under the drive a chat's new
  * folder goes in. An open drive's own role is named, so the role the chat's
@@ -120,7 +123,7 @@ export function driveKindLine(drive: ListedDrive): string {
 export function driveAudienceLine(drive: ListedDrive): string {
   if (drive.kind === 'open') {
     const role = DRIVE_ROLES.find((value) => value === drive.default_role);
-    return role ? `Everyone in the workspace can already open this drive (${roleInSentence(role)}), whatever the chat’s members get here.`
+    return role ? `Everyone in the workspace can already open this drive and ${OPEN_DRIVE_CAN[role]}, whatever this chat gets.`
       : 'Everyone in the workspace can already open this drive.';
   }
   if (drive.kind === 'personal') {
@@ -325,7 +328,8 @@ function LinkCard({ editable, manageable, spaceId, spaceName, isDm, isPublic, my
   // A private chat's folder whose own drive isn't there yet: waiting for it, or (it couldn't be made) for a choice.
   const needsMine = newFolder && !isPublic && !mine && folderDrive === null;
   const preparingMine = newFolder && !isPublic && !mine && (myDriveState.status === 'idle' || myDriveState.status === 'preparing');
-  const mineFailed = newFolder && !isPublic && !mine && !preparingMine;
+  // Shown until the person picks a drive themselves (or Retry makes theirs).
+  const mineFailed = newFolder && !isPublic && !mine && !preparingMine && folderDrive === null;
   const blocked = newFolder && (preparingMine || needsMine || !drive);
 
   const link = async () => {
@@ -375,9 +379,8 @@ function LinkCard({ editable, manageable, spaceId, spaceName, isDm, isPublic, my
               options={driveOptions(editable, !isPublic)} fullWidth menuWidth={340}
               renderValue={(option) => option?.label ?? (preparingMine ? 'Preparing your drive…' : 'Choose a drive')} />
             {preparingMine && (
-              <p role="status" data-testid="link-drive-preparing" className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
-                Preparing your drive…
-              </p>
+              // The picker already says so on screen; this tells a screen reader, once.
+              <p role="status" data-testid="link-drive-preparing" className="sr-only">Preparing your drive…</p>
             )}
             {mineFailed && (
               <p role="alert" data-testid="link-drive-mine-failed" className="flex flex-wrap items-center gap-x-2 text-[12px]" style={{ color: 'var(--error)' }}>
@@ -463,17 +466,26 @@ function LinkedFolderHome({ scope, spaceId, folder, action, onChanged, onStale }
   const [open, setOpen] = useState(true);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
-  const tree = useSWR<FolderTree>(open ? spaceFolderTreeKey(scope, spaceId, folder.link_id) : null, fetchScoped);
+  // A refusal, or an answer for another folder, holds for this link (the component is keyed by it) until a
+  // successful read answers for this folder: a later 500 or network error, which leaves SWR's last good data in
+  // place, never brings the cached home back.
+  const [refusedHeld, setRefusedHeld] = useState(false);
+  const isThisFolder = (answer: FolderTree) => answer.folder?.id === folder.id && answer.folder?.link_id === folder.link_id;
+  const tree = useSWR<FolderTree>(open ? spaceFolderTreeKey(scope, spaceId, folder.link_id) : null, fetchScoped, {
+    onSuccess: (answer) => setRefusedHeld(!isThisFolder(answer)),
+    onError: (error) => { if (refused(error)) setRefusedHeld(true); },
+  });
   const gone = refused(tree.error);
-  const other = tree.data?.folder !== undefined && (tree.data.folder.id !== folder.id || tree.data.folder.link_id !== folder.link_id);
-  const stale = gone || other;
+  const other = tree.data?.folder !== undefined && !isThisFolder(tree.data);
+  const stale = refusedHeld || gone || other;
   const { mutate: rereadTree } = tree;
   useEffect(() => { onStale(stale); }, [stale, onStale]);
   useEffect(() => {
     if (!stale) return;
     let live = true;
     // The tab first (it may name another folder, or none), then this folder's tree again.
-    void onChanged().then(() => { if (live) void rereadTree(); });
+    // A failed read of the tab still reads the tree again.
+    void onChanged().catch(() => undefined).then(() => { if (live) void rereadTree(); });
     return () => { live = false; };
   }, [stale, onChanged, rereadTree]);
   const data = stale ? undefined : tree.data;
@@ -666,6 +678,7 @@ export function SpaceDocsTab({ sessionScope, spaceId, spaceName, isDm, isPublic 
   const where = isDm ? 'this conversation' : `#${spaceName}`;
   const heading = 'deft-label px-2 pb-1 pt-3';
   const empty = first !== undefined && shared.length === 0;
+  const hasHome = Boolean(first?.linked_folder || first?.linked_drive);
   const reload = useCallback(() => mutate(), [mutate]);
   const card = canLink && linkOpen ? (
     <LinkCard editable={editable} manageable={manageable} spaceId={spaceId} spaceName={spaceName} isDm={isDm} isPublic={isPublic}
@@ -749,7 +762,13 @@ export function SpaceDocsTab({ sessionScope, spaceId, spaceName, isDm, isPublic 
             </>
           )}
           <div className={heading}>Shared into {where}</div>
-          {empty && (
+          {/* Under a linked folder or drive the home is what the tab shows: nothing shared is one plain line, not the empty card. */}
+          {empty && hasHome && (
+            <p data-testid="space-docs-empty-line" className="px-2 py-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+              No documents shared into {where} yet.
+            </p>
+          )}
+          {empty && !hasHome && (
             <div className="flex min-w-0 flex-col items-center gap-2 px-4 py-8 text-center" data-testid="space-docs-empty">
               <span className="flex h-10 w-10 items-center justify-center rounded-md" style={{ background: 'var(--surface-container-high)' }}>
                 <FileText size={18} strokeWidth={1.5} style={{ color: 'var(--on-surface-variant)' }} />
