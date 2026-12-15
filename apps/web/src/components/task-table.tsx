@@ -535,7 +535,6 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                 }}
                 className="task-table-row group cursor-pointer focus-visible:outline-offset-[-2px]"
                 data-selected={isSelected || isChecked ? 'true' : 'false'}
-                style={isSelected || isChecked ? { '--task-row-bg': 'var(--bg-active)' } as React.CSSProperties : undefined}
               >
                 {/* Checkbox (selection mode) */}
                 {selectionMode && (

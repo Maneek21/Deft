@@ -162,6 +162,10 @@ test('D: the selected task row takes the chosen fill on the whole row (opaque un
   assert.doesNotMatch(plain, /task-table-row\[data-selected="true"\][^{]*\{[^}]*inset [0-9]+px 0 0/);
   assert.match(rule('.task-table-row[data-selected="true"]'), /--task-row-bg: var\(--bg-chosen\);/);
   assert.match(rule('.task-table-row > td'), /background: var\(--task-row-bg\);/, 'every cell, the pinned title too, paints the row fill');
+  // An inline --task-row-bg on the row would beat the stylesheet's chosen fill.
+  const table = read('components/task-table.tsx');
+  assert.match(table, /data-selected=\{isSelected \|\| isChecked \? 'true' : 'false'\}/);
+  assert.doesNotMatch(table, /'--task-row-bg':/, 'the row leaves its fill to the stylesheet');
   for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) {
     const tokens = tokensFor(theme, highlight);
     assert.equal(resolve(tokens, '--bg-active')[3], 1, `${highlight} ${theme}: the chosen fill is opaque`);
