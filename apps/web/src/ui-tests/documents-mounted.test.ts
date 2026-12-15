@@ -278,12 +278,20 @@ document.addEventListener('keydown', (event) => popup.current.onKeyDown(event));
     for (const [key, times, chosen] of [['ArrowDown', 22, 'Document 22'], ['ArrowUp', 21, 'Document 1']] as const) {
       for (let i = 0; i < times; i += 1) await tab.keyboard.press(key);
       const line = tab.locator('[role="option"][aria-selected="true"]');
-      const seen = await line.evaluate((el: HTMLElement) => {
+      const seen = await line.evaluate(async (el: HTMLElement) => {
+        // The menu item eases its background in; read it once the change has settled.
+        await Promise.all(el.getAnimations().map((motion) => motion.finished));
         const own = el.getBoundingClientRect();
         const list = el.closest('[role="listbox"]')!.getBoundingClientRect();
-        return { text: el.textContent, inside: own.top >= list.top - 0.5 && own.bottom <= list.bottom + 0.5, weight: window.getComputedStyle(el).fontWeight, bar: window.getComputedStyle(el, '::before').width };
+        // 170: the chosen line is a whole-row fill (--bg-chosen), with no bar on its edge.
+        const probe = document.createElement('div');
+        probe.style.background = 'var(--bg-chosen)';
+        el.parentElement!.appendChild(probe);
+        const want = window.getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return { text: el.textContent, inside: own.top >= list.top - 0.5 && own.bottom <= list.bottom + 0.5, weight: window.getComputedStyle(el).fontWeight, bar: window.getComputedStyle(el, '::before').content, filled: window.getComputedStyle(el).backgroundColor === want && want !== 'rgba(0, 0, 0, 0)' };
       });
-      assert.deepEqual(seen, { text: `${chosen}Engineering`, inside: true, weight: '600', bar: '2px' });
+      assert.deepEqual(seen, { text: `${chosen}Engineering`, inside: true, weight: '600', bar: 'none', filled: true });
     }
     await tab.close();
   } finally {
