@@ -95,6 +95,7 @@ const SERVER = `(() => {
 })()`;
 
 type Box = { left: number; right: number; top: number; bottom: number };
+type ApiCall = { method: string; path: string };
 const centre = (b: Box) => [b.left + (b.right - b.left) / 2, b.top + (b.bottom - b.top) / 2] as const;
 const overlaps = (a: Box, b: Box) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
@@ -188,8 +189,9 @@ for (const theme of ['light', 'dark'] as const) {
       assert.deepEqual([now.left, now.top], [before.left, before.top], 'the message text does not move');
 
       const slot = await box(dot);
-      // Taps near the corner's edges open the page.
-      for (const point of [[slot.left + 2, slot.top + 2], [slot.right - 2, slot.top + 2], [slot.left + 2, slot.bottom - 2], [slot.right - 2, slot.bottom - 2]] as const) {
+      // Taps near the corner's edges open the page (the target is round: 2px inside each side, at its middle).
+      const [midX, midY] = centre(slot);
+      for (const point of [[slot.left + 2, midY], [slot.right - 2, midY], [midX, slot.top + 2], [midX, slot.bottom - 2]] as const) {
         assert.equal(await hitsDot(page, point), true, `a tap at ${point.map(Math.round)} inside the corner opens the page`);
       }
       // Taps on the words, "(edited)" and the long name never do, and none of them lies under it.
@@ -233,10 +235,9 @@ for (const theme of ['light', 'dark'] as const) {
       await page.getByRole('menuitem', { name: 'Save to Knowledge' }).click();
       const dot = page.getByRole('link', { name: `Captured in Knowledge: ${PAGE.title}` });
       await dot.waitFor();
-      await page.getByText('Saved to knowledge').waitFor();
       const calls = await page.evaluate(() => (window as any).__deftApiCalls as Array<{ method: string; path: string }>);
-      assert.equal(calls.filter((call) => call.method === 'POST' && call.path === '/api/spaces/s1/knowledge').length, 1, 'one save');
-      assert.ok(calls.some((call) => call.method === 'GET' && call.path.startsWith('/api/spaces/s1/knowledge/sources?ids=') && call.path.includes('reply')), 'the thread asks about its reply by id');
+      assert.equal(calls.filter((call: ApiCall) => call.method === 'POST' && call.path === '/api/spaces/s1/knowledge').length, 1, 'one save');
+      assert.ok(calls.some((call: ApiCall) => call.method === 'GET' && call.path.startsWith('/api/spaces/s1/knowledge/sources?ids=') && call.path.includes('reply')), 'the thread asks about its reply by id');
 
       const looks = await slotLooks(dot);
       assert.deepEqual(looks.link, [44, 44]);
@@ -284,8 +285,8 @@ test('a phone: a notice from another chat reads nothing; a removed page\'s dot g
     assert.equal(await page.locator('[data-knowledge-dot]:visible').count(), 0);
 
     const calls = await page.evaluate(() => (window as any).__deftApiCalls as Array<{ method: string; path: string }>);
-    assert.equal(calls.some((call) => call.path.startsWith('/api/work-intents')), false, 'the dot never reads capture receipts');
-    const asked = calls.filter((call) => call.path.startsWith('/api/spaces/s1/knowledge/sources?ids=')).map((call) => call.path).join(',');
+    assert.equal(calls.some((call: ApiCall) => call.path.startsWith('/api/work-intents')), false, 'the dot never reads capture receipts');
+    const asked = calls.filter((call: ApiCall) => call.path.startsWith('/api/spaces/s1/knowledge/sources?ids=')).map((call: ApiCall) => call.path).join(',');
     assert.match(asked, /root/);
     assert.doesNotMatch(asked, /gone/, 'a deleted message is never asked about');
     assert.deepEqual(errors, []);

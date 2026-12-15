@@ -346,13 +346,8 @@ async function executeWikiIngest(
       });
 
       console.log("[memory-extract] Updated wiki page \"<redacted>\" (v<redacted>)");
-      emitKnowledgeChange('knowledge:updated', {
-        ...existing,
-        content: updatedContent,
-        previous_content: existing.content,
-        version: existing.version + 1,
-        updated_at: new Date(),
-      }, messageId, spaceId);
+      // The notice names the page only; its reach comes from the stored row.
+      emitKnowledgeChange('knowledge:updated', existing, messageId, spaceId);
 
       // Enqueue embedding regeneration for the updated page.
       try {
