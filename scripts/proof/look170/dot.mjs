@@ -205,9 +205,30 @@ try {
   const r = spawnSync('docker', ['logs', 'deft'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   result.capture_log = `${r.stdout ?? ''}\n${r.stderr ?? ''}`.split('\n').filter((l) => /\[chat-knowledge-batch\]/.test(l)).map((l) => l.slice(0, 200)).slice(-12);
 } catch { result.capture_log = ['no log']; }
+if (modelReady && result.capture_log.some((l) => /fallback/i.test(l))) incomplete('the capture fell back to keywords');
+
+// Each capture the proof relies on must come from a call to the chosen model, as the capture itself records it
+// (episode_classified_by 'model' and episode_model). A count of queued captures is not enough: the keyword
+// fallback queues captures too.
+const intentsOf = async (space) => ((await nadia.get(`/api/work-intents?space_id=${encodeURIComponent(space)}&limit=100`).catch(() => ({ intents: [] }))).intents ?? []);
+// The provider may name a dated version of the model it was asked for.
+const chosenModel = (named) => typeof named === 'string' && Boolean(result.model) && (named === result.model || named.startsWith(`${result.model}-`));
+result.capture_models = {};
 if (modelReady) {
-  if (result.capture_log.some((l) => /fallback/i.test(l))) incomplete('the capture fell back to keywords');
-  if (!result.capture_log.some((l) => /queued [1-9]/.test(l))) incomplete('the log shows no capture queued');
+  const targets = [
+    ['release-rules decision', dot.rules, dot.decision ?? []],
+    ['uptime-numbers thread reply', dot.numbers, dot.reply ? [dot.reply] : []],
+  ];
+  for (const [name, space, ids] of targets) {
+    const wanted = new Set(ids.filter(Boolean));
+    const records = (await intentsOf(space)).filter((i) => i.metadata?.source === 'chat_knowledge_batch'
+      && (wanted.has(i.source_message_id) || (Array.isArray(i.metadata?.batch_message_ids) && i.metadata.batch_message_ids.some((id) => wanted.has(id)))));
+    result.capture_models[name] = records.map((i) => ({ decided_by: i.metadata?.episode_classified_by ?? 'not recorded', model: i.metadata?.episode_model ?? null }));
+    if (!records.length) incomplete(`no capture record for the ${name}`);
+    else if (!records.every((i) => i.metadata?.episode_classified_by === 'model' && chosenModel(i.metadata?.episode_model))) {
+      incomplete(`the ${name} was not captured by a call to ${result.model}`);
+    }
+  }
 }
 // Background work settles before the app stops.
 await pause(5000);
