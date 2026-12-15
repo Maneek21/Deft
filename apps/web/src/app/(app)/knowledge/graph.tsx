@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef, useCallback, useState } from 'react';
 import {
   forceSimulation, forceLink, forceManyBody, forceCollide, forceX, forceY,
   type SimulationNodeDatum, type SimulationLinkDatum,
@@ -9,6 +9,7 @@ import { select } from 'd3-selection';
 import { drag as d3Drag } from 'd3-drag';
 import { zoom as d3Zoom, zoomIdentity, zoomTransform } from 'd3-zoom';
 import { WIKI_TYPES, WikiTypeTag, wikiTypeVisual } from '@/components/wiki-marks';
+import { GraphLineKey, LINE_COLOUR, dashFor, lineWords, linesOf, reasonOf, type GraphEdgeData } from './graph-lines';
 
 interface GraphNode extends SimulationNodeDatum {
   id: string;
@@ -23,11 +24,13 @@ interface GraphNode extends SimulationNodeDatum {
   named?: boolean;
 }
 
-interface GraphEdge extends SimulationLinkDatum<GraphNode> {
+interface GraphEdge extends SimulationLinkDatum<GraphNode>, Omit<GraphEdgeData, 'source' | 'target'> {
   source: string | GraphNode;
   target: string | GraphNode;
-  context: string | null;
 }
+
+/** What the readout under the map says: a line's reason, or a page's lines. */
+type Readout = { kind: 'line'; text: string } | { kind: 'page'; title: string; lines: string[]; more: number } | null;
 
 /** A circle grows with its page's links, up to 64 px across. */
 const radius = (node: GraphNode) => Math.min(32, 12 + node.linkCount * 4);
@@ -38,16 +41,25 @@ const PRESS = 22;
 
 interface Props {
   nodes: { id: string; slug: string; title: string; type: string; confidence: number }[];
-  edges: { source: string; target: string; context: string | null }[];
+  edges: GraphEdgeData[];
   onNodeClick: (slug: string) => void;
+  /** The page open beside the map: its lines and neighbours stay highlighted. */
+  selectedSlug?: string | null;
 }
 
-export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
+/** A page's lines listed in the readout; the rest are counted. */
+const READOUT_LINES = 6;
+
+export default function KnowledgeGraph({ nodes, edges, onNodeClick, selectedSlug = null }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   // Held in a ref: the page passes a new function each time it renders, and that must not draw the graph anew.
   const openRef = useRef(onNodeClick);
   openRef.current = onNodeClick;
+  const selectedRef = useRef(selectedSlug);
+  selectedRef.current = selectedSlug;
+  const [readout, setReadout] = useState<Readout>(null);
+  const graphRef = useRef<{ fit: () => void; stop: () => void; highlight: () => void } | null>(null);
 
   const render = useCallback(() => {
     const svg = svgRef.current;
@@ -78,20 +90,77 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
     const svgEl = select(svg);
     const g = svgEl.append('g');
 
-    // Draw edges
+    // Draw edges: a link a person or AI made is solid, a line the map found is dashed (graph-lines.ts), in one colour.
     const link = g.append('g')
       .selectAll('line')
       .data(simEdges)
       .enter()
       .append('line')
-      .style('stroke', 'var(--input-border)')
+      .attr('data-line-kind', d => d.kind ?? 'link')
+      .style('stroke', LINE_COLOUR)
       .attr('stroke-opacity', 1)
-      .attr('stroke-width', 1.5)
-      .attr('vector-effect', 'non-scaling-stroke');
+      // Width and dash are set against the zoom (paintLines), so that both keep their size on screen.
+      .attr('stroke-width', 1.5);
+
+    const idOf = (end: string | GraphNode) => (typeof end === 'object' ? end.id : end);
+    const byId = new Map(simNodes.map(n => [n.id, n]));
+    const titleOf = (id: string) => byId.get(id)?.title ?? 'A page';
+    const plain = (d: GraphEdge): GraphEdgeData => ({ source: idOf(d.source), target: idOf(d.target), kind: d.kind, reason: d.reason });
 
     let pointed: GraphNode | null = null;
     let focused: GraphNode | null = null;
+    /** The line under the pointer, and the one pressed last (touch has no hover): their reason shows. */
+    let pointedLine: GraphEdge | null = null;
+    let pressedLine: GraphEdge | null = null;
     let zoom = 1;
+
+    const selectedNode = () => (selectedRef.current ? simNodes.find(n => n.slug === selectedRef.current) ?? null : null);
+
+    /** The readout under the map: a line's reason first, else the lines of the page with the focus or open beside it. */
+    function speak() {
+      const line = pointedLine ?? pressedLine;
+      if (line) {
+        setReadout({ kind: 'line', text: lineWords(plain(line), titleOf) });
+        return;
+      }
+      const page = focused ?? selectedNode();
+      if (!page) {
+        setReadout(null);
+        return;
+      }
+      const lines = linesOf(edges, page.id);
+      setReadout({
+        kind: 'page',
+        title: page.title,
+        lines: lines.slice(0, READOUT_LINES).map(({ edge, other }) => `${titleOf(other)}: ${reasonOf(edge)}`),
+        more: Math.max(0, lines.length - READOUT_LINES),
+      });
+    }
+
+    // What is pressed for a line: a wide unseen stroke over it, under the pages.
+    const lineSpots = g.append('g')
+      .attr('aria-hidden', 'true')
+      .selectAll('line')
+      .data(simEdges)
+      .enter()
+      .append('line')
+      .attr('data-line-spot', '')
+      .style('stroke', 'transparent')
+      .attr('stroke-width', 18)
+      .attr('pointer-events', 'stroke')
+      .attr('vector-effect', 'non-scaling-stroke')
+      .attr('cursor', 'help')
+      .on('mouseenter', (_event, d) => { pointedLine = d; speak(); })
+      .on('mouseleave', () => { pointedLine = null; speak(); })
+      .on('click', (event: MouseEvent, d) => {
+        event.stopPropagation();
+        pressedLine = pressedLine === d ? null : d;
+        showLine();
+      });
+    /** A pressed line keeps its reason in the readout until the map or another line is pressed. */
+    function showLine() { speak(); }
+    // A press on the empty map lets go of a pressed line.
+    svgEl.on('click.lines', () => { if (!pressedLine) return; pressedLine = null; speak(); });
 
     // What is pressed, unseen and behind every drawn circle, so that a circle under the pointer always wins: each
     // page's 44 px circle, and over those the places of the names. Each is pressed, pointed at and dragged as its page is.
@@ -115,6 +184,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       .attr('cursor', 'pointer')
       .attr('tabindex', 0)
       .attr('role', 'button')
+      .attr('data-graph-node', d => d.slug)
       .attr('aria-label', d => `${d.title} (${wikiTypeVisual(d.type).label}, ${Math.round(d.confidence * 100)}% confidence)`)
       .style('outline', 'none')
       .on('click', (_event, d) => openRef.current(d.slug))
@@ -128,7 +198,8 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
         if (!node.matches(':focus-visible')) return;
         focused = d;
         select(node).select('[data-focus-ring]').attr('opacity', 1);
-        showNames();
+        highlight();
+        speak();
         // A page that was moved or zoomed out of the box comes back into it, or its ring is not seen.
         const view = zoomTransform(svg);
         const x = view.applyX(d.x!);
@@ -142,7 +213,8 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       .on('blur', function () {
         focused = null;
         select(this).select('[data-focus-ring]').attr('opacity', 0);
-        showNames();
+        highlight();
+        speak();
       });
 
     // Node circles
@@ -200,9 +272,15 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       .attr('font-family', 'inherit')
       .each(function (d) { d.wide = this.getComputedTextLength(); });
 
-    /** Draws the names that have room, and the one that is pointed at or has the focus. */
+    /** The page whose lines are shown: pointed at, else with the focus, else open beside the map. */
+    const active = () => pointed ?? focused ?? selectedNode();
+    /** The pages at the other end of the active page's lines. */
+    let neighbours = new Set<GraphNode>();
+
+    /** Draws the names that have room, the active page's and its neighbours'. */
     function showNames() {
-      names.attr('display', d => (d.named || d === pointed || d === focused ? null : 'none'));
+      const now = active();
+      names.attr('display', d => (d.named || d === now || d === pointed || d === focused || neighbours.has(d) ? null : 'none'));
       // A name shown only while its page is pointed at or has the focus may lie over another page: it is not pressed.
       nameSpots.attr('display', d => (d.named ? null : 'none'));
     }
@@ -242,6 +320,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
         .attr('width', d => d.wide! / zoom)
         .attr('height', 16 / zoom);
       names.attr('font-size', 12 / zoom).attr('dy', d => (onScreen(d, zoom) + 14) / zoom);
+      paintLines();
       giveNames();
     }
 
@@ -256,35 +335,48 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
 
     svgEl.call(zoomBehavior);
 
+    const touches = (line: GraphEdge, node: GraphNode) => idOf(line.source) === node.id || idOf(line.target) === node.id;
+
+    /**
+     * Lines keep their width and dash on screen at any zoom. With a page active, its lines take its kind's colour and
+     * are wider, and the others step back; the dash still tells a found line from a made one.
+     */
+    function paintLines() {
+      const now = active();
+      link
+        .attr('stroke-dasharray', d => {
+          const dash = dashFor(d.kind);
+          return dash ? `${dash[0] / zoom},${dash[1] / zoom}` : null;
+        })
+        .attr('stroke-width', d => (now ? (touches(d, now) ? 2.5 : 1) : 1.5) / zoom)
+        .attr('stroke-opacity', d => (now && !touches(d, now) ? 0.15 : 1))
+        .style('stroke', d => (now && touches(d, now) ? wikiTypeVisual(now.type).fg : LINE_COLOUR));
+      lineSpots.attr('display', d => (now && !touches(d, now) ? 'none' : null));
+    }
+
+    /** The page pointed at, with the focus or open beside the map stands out, with its lines and its neighbours. */
+    function highlight() {
+      const now = active();
+      neighbours = new Set(now ? linesOf(edges, now.id).map(({ other }) => byId.get(other)).filter((n): n is GraphNode => Boolean(n)) : []);
+      nodeGroup
+        .attr('data-active', d => (d === now ? '' : null))
+        .attr('data-neighbour', d => (neighbours.has(d) ? '' : null));
+      nodeGroup.select('[data-mark]')
+        // Only the active page has the wide edge, so that what is pointed at is never in doubt; its neighbours are
+        // filled in, keep their names and are reached by its coloured lines.
+        .attr('stroke-width', d => (d === now ? 3 : 2))
+        .attr('fill-opacity', d => (d === now || neighbours.has(d) ? 1 : 0.5 + d.confidence * 0.5));
+      names
+        .style('fill', d => (d === now || neighbours.has(d) ? 'var(--on-surface)' : 'var(--on-surface-variant)'))
+        .attr('font-weight', d => (d === now ? '600' : 'normal'));
+      paintLines();
+      showNames();
+    }
+
     // Hover effects
     nodeGroup
-      .on('mouseenter', function (_event, d) {
-        pointed = d;
-        showNames();
-        select(this).select('circle').attr('stroke-width', 3).attr('fill-opacity', 1);
-        names.filter(n => n === d).style('fill', 'var(--on-surface)').attr('font-weight', '600');
-        // Highlight connected edges
-        link.attr('stroke-opacity', l => {
-          const src = typeof l.source === 'object' ? l.source.id : l.source;
-          const tgt = typeof l.target === 'object' ? l.target.id : l.target;
-          return (src === d.id || tgt === d.id) ? 0.9 : 0.1;
-        }).attr('stroke-width', l => {
-          const src = typeof l.source === 'object' ? l.source.id : l.source;
-          const tgt = typeof l.target === 'object' ? l.target.id : l.target;
-          return (src === d.id || tgt === d.id) ? 2.5 : 1;
-        }).style('stroke', l => {
-          const src = typeof l.source === 'object' ? l.source.id : l.source;
-          const tgt = typeof l.target === 'object' ? l.target.id : l.target;
-          return (src === d.id || tgt === d.id) ? wikiTypeVisual(d.type).fg : 'var(--ghost-border)';
-        });
-      })
-      .on('mouseleave', function () {
-        pointed = null;
-        showNames();
-        select(this).select('circle').attr('stroke-width', 2).attr('fill-opacity', (d: any) => 0.5 + d.confidence * 0.5);
-        names.style('fill', 'var(--on-surface-variant)').attr('font-weight', 'normal');
-        link.attr('stroke-opacity', 1).attr('stroke-width', 1.5).style('stroke', 'var(--input-border)');
-      });
+      .on('mouseenter', (_event, d) => { pointed = d; highlight(); })
+      .on('mouseleave', () => { pointed = null; highlight(); });
 
     // Drag behavior
     const dragBehavior = d3Drag<SVGGElement, GraphNode>()
@@ -308,11 +400,13 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
     spots.call(dragBehavior as any);
 
     const draw = () => {
-      link
-        .attr('x1', d => (d.source as GraphNode).x!)
-        .attr('y1', d => (d.source as GraphNode).y!)
-        .attr('x2', d => (d.target as GraphNode).x!)
-        .attr('y2', d => (d.target as GraphNode).y!);
+      for (const lines of [link, lineSpots]) {
+        lines
+          .attr('x1', d => (d.source as GraphNode).x!)
+          .attr('y1', d => (d.source as GraphNode).y!)
+          .attr('x2', d => (d.target as GraphNode).x!)
+          .attr('y2', d => (d.target as GraphNode).y!);
+      }
 
       nodeGroup.attr('transform', d => `translate(${d.x},${d.y})`);
       spots.attr('transform', d => `translate(${d.x},${d.y})`);
@@ -390,13 +484,18 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
         .scale(scale));
     };
     fit();
+    // A page already open beside the map (the map was drawn anew) is shown with its lines at once.
+    highlight();
+    speak();
 
-    return { fit, stop: () => { simulation.stop(); } };
+    return { fit, stop: () => { simulation.stop(); }, highlight: () => { highlight(); speak(); } };
   }, [nodes, edges]);
 
   useEffect(() => {
     const graph = render();
-    // A new window size only fits the view again, at most once a frame: the layout is not worked out anew.
+    graphRef.current = graph ?? null;
+    // A new size of the window, or of the map when a panel opens beside it, only fits the view again, at most once a
+    // frame: the layout is not worked out anew.
     let frame = 0;
     const handleResize = () => {
       if (frame) return;
@@ -406,20 +505,51 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       });
     };
     window.addEventListener('resize', handleResize);
+    let seen = '';
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(([entry]) => {
+      const size = `${Math.round(entry!.contentRect.width)}x${Math.round(entry!.contentRect.height)}`;
+      if (seen && size !== seen) handleResize();
+      seen = size;
+    });
+    if (containerRef.current) observer?.observe(containerRef.current);
     return () => {
       cancelAnimationFrame(frame);
       graph?.stop();
+      graphRef.current = null;
+      observer?.disconnect();
       window.removeEventListener('resize', handleResize);
     };
   }, [render]);
+
+  useEffect(() => { graphRef.current?.highlight(); }, [selectedSlug]);
 
   return (
     <>
       <div ref={containerRef} data-graph-drawing className="relative min-h-[200px] w-full flex-1 overflow-hidden">
         <svg ref={svgRef} className="absolute inset-0 h-full w-full" />
+        {/* Why a line is drawn: for a pointer resting on it, a finger pressing it, and a page with the keyboard focus. */}
+        <div data-graph-reason role="status" aria-live="polite"
+          className={readout ? 'pointer-events-none absolute bottom-2 left-2 right-2 max-w-[28rem] rounded-[var(--radius-md)] border border-[var(--ghost-border)] bg-[var(--surface-container)] px-3 py-2 text-[13px] shadow-md [overflow-wrap:anywhere]' : 'sr-only'}
+          style={{ color: 'var(--on-surface)' }}>
+          {readout?.kind === 'line' && readout.text}
+          {readout?.kind === 'page' && (
+            <>
+              <span className="font-medium">{readout.title}</span>
+              {readout.lines.length === 0 ? (
+                <span style={{ color: 'var(--on-surface-variant)' }}>: no lines yet.</span>
+              ) : (
+                <ul className="mt-1 space-y-0.5" style={{ color: 'var(--on-surface-variant)' }}>
+                  {readout.lines.map((line, i) => <li key={i}>{line}</li>)}
+                  {readout.more > 0 && <li>and {readout.more} more</li>}
+                </ul>
+              )}
+            </>
+          )}
+        </div>
       </div>
       {/* Legend */}
       <div data-graph-legend className="flex flex-shrink-0 flex-wrap items-center gap-1.5 border-t border-[var(--ghost-border)] p-2">
+        <GraphLineKey />
         {WIKI_TYPES.map(type => <WikiTypeTag key={type} type={type} />)}
         <span className="deft-chip">Dashed ring: low confidence</span>
       </div>
