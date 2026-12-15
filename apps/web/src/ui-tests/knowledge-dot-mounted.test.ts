@@ -502,7 +502,8 @@ test('a mouse, the thread panel: a reply saved there shows its dot after its las
 /** A row's dot and the last word of its words, by a piece of its text. */
 async function endOf(page: any, words: string) {
   const row = page.locator('[data-knowledge-row]', { has: page.getByText(words, { exact: false }) }).last();
-  const dot = row.locator('[data-knowledge-dot]');
+  // The mouse dot, not the 44px line a touch tablet shows (hidden here).
+  const dot = row.locator('[data-knowledge-dot]:not([data-knowledge-line])');
   await dot.waitFor();
   return { dot: await box(dot), word: await lastWord(row.locator('.message-content').last()) };
 }
@@ -550,9 +551,9 @@ test('a mouse: the dot stays after the last word when the words end in a link, a
 test('a mouse: an agent reply whose approval resolves keeps its dot after the last word of the words shown', async () => {
   const { context, page, errors } = await openChat({ width: 1280, height: 1600, touch: false, endings: true });
   try {
-    await page.getByText('I drafted the task. Review the approval card below.').waitFor();
+    await page.getByText('I drafted the update. Review the approval card below.').waitFor();
     await mark(page, ['agent']);
-    let end = await endOf(page, 'I drafted the task');
+    let end = await endOf(page, 'I drafted the update');
     assert.ok(afterLastWord(end), `pending: after "below." (${JSON.stringify(end)})`);
     await page.evaluate(() => {
       const w = window as any;
