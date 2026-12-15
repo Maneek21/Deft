@@ -60,8 +60,8 @@ before(async () => {
 after(async () => {
   if (skip) return;
   if (fx) {
-    // A receipt points at its action, so it goes first.
-    for (const table of ['action_receipts', 'agent_actions', 'work_intents', 'wiki_citations', 'wiki_pages', 'message_classifications', 'messages']) {
+    // Rows that point at another go first: a receipt at its action, an ops log entry at its page.
+    for (const table of ['action_receipts', 'agent_actions', 'work_intents', 'wiki_citations', 'wiki_ops_log', 'wiki_pages', 'message_classifications', 'messages']) {
       await fx.client.query(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]);
     }
     await fx.teardown();
