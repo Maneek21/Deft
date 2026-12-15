@@ -209,10 +209,12 @@ if (modelReady && result.capture_log.some((l) => /fallback/i.test(l))) incomplet
 
 // Each capture the proof relies on must come from a call to the chosen model, as the capture itself records it
 // (episode_classified_by 'model' and episode_model). A count of queued captures is not enough: the keyword
-// fallback queues captures too.
+// fallback queues captures too. The record that counts is the converted one that made the page the target's dot
+// opens; every such record must name the chosen model exactly, or a dated form of it (<model>-YYYY-MM-DD).
 const intentsOf = async (space) => ((await nadia.get(`/api/work-intents?space_id=${encodeURIComponent(space)}&limit=100`).catch(() => ({ intents: [] }))).intents ?? []);
-// The provider may name a dated version of the model it was asked for.
-const chosenModel = (named) => typeof named === 'string' && Boolean(result.model) && (named === result.model || named.startsWith(`${result.model}-`));
+const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const chosenModel = (named) => typeof named === 'string' && Boolean(result.model)
+  && new RegExp(`^${escapeRe(result.model)}(?:-\\d{4}-\\d{2}-\\d{2})?$`).test(named);
 result.capture_models = {};
 if (modelReady) {
   const targets = [
@@ -221,10 +223,16 @@ if (modelReady) {
   ];
   for (const [name, space, ids] of targets) {
     const wanted = new Set(ids.filter(Boolean));
+    // The pages the target's dot opens.
+    const shown = (await sources(space, [...wanted]).catch(() => [])).filter((x) => wanted.has(x.message_id));
+    const pageIds = new Set(shown.map((x) => x.page_id));
+    const slugs = new Set(shown.map((x) => x.slug));
     const records = (await intentsOf(space)).filter((i) => i.metadata?.source === 'chat_knowledge_batch'
-      && (wanted.has(i.source_message_id) || (Array.isArray(i.metadata?.batch_message_ids) && i.metadata.batch_message_ids.some((id) => wanted.has(id)))));
+      && i.status === 'converted'
+      && (wanted.has(i.source_message_id) || (Array.isArray(i.metadata?.batch_message_ids) && i.metadata.batch_message_ids.some((id) => wanted.has(id))))
+      && (pageIds.has(i.metadata?.converted_wiki_page_id) || slugs.has(i.metadata?.converted_wiki_slug)));
     result.capture_models[name] = records.map((i) => ({ decided_by: i.metadata?.episode_classified_by ?? 'not recorded', model: i.metadata?.episode_model ?? null }));
-    if (!records.length) incomplete(`no capture record for the ${name}`);
+    if (!records.length) incomplete(`no converted capture record for the page of the ${name}`);
     else if (!records.every((i) => i.metadata?.episode_classified_by === 'model' && chosenModel(i.metadata?.episode_model))) {
       incomplete(`the ${name} was not captured by a call to ${result.model}`);
     }
