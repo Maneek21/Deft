@@ -1,7 +1,7 @@
 /**
- * The knowledge map (170): Knowledge opens on it, its lines say how they were made by their style and not by colour
- * alone, a key says what each style means, every line has a reason a finger can reach, the totals say when pages are
- * left out, and pages with no lines say how to join them. knowledge-mounted.test.ts holds the same in a browser.
+ * The knowledge map (170), the parts that run without a browser: what each kind of line looks like, the key, the words
+ * for a line, the totals, the "no lines" note, and what the address says about the view and the map's scope.
+ * knowledge-mounted.test.ts holds the drawing, the panel, the keyboard and the touch behaviour in a browser.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -9,13 +9,12 @@ import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
-  GraphLineKey, GraphNoLines, KEY_FOUND, KEY_MADE, LINE_COLOUR, dashFor, graphCountWords, isMadeLink, lineWords, linesOf,
+  GraphLineKey, GraphNoLines, KEY_FOUND, KEY_MADE, LINE_COLOUR, dashFor, graphCountWords, isMadeLink, lineWords, linesOf, reasonOf,
 } from '@/app/(app)/knowledge/graph-lines';
+import { viewOfAddress, withGraphScope } from '@/app/(app)/knowledge/knowledge-address';
 
-const source = (relative: string) => readFileSync(new URL(`../${relative}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-const KNOWLEDGE = source('app/(app)/knowledge/page.tsx');
-const GRAPH = source('app/(app)/knowledge/graph.tsx');
-const words = (html: string) => [...`>${html}<`.matchAll(/>([^<]+)</g)].map((found) => found[1]).join(' ').replace(/\s+/g, ' ').trim();
+const words = (html: string) => [...`>${html}<`.matchAll(/>([^<]+)</g)].map((found) => found[1]).join(' ').replace(/&#x27;/g, "'").replace(/\s+/g, ' ').trim();
+const address = (query: string) => new URLSearchParams(query);
 
 test('a link a person or AI made is solid; a line the map found is dashed; all in one token', () => {
   assert.equal(isMadeLink('link'), true);
@@ -25,69 +24,56 @@ test('a link a person or AI made is solid; a line the map found is dashed; all i
     assert.equal(isMadeLink(kind), false);
     assert.deepEqual(dashFor(kind), [6, 4]);
   }
-  assert.equal(LINE_COLOUR, 'var(--input-border)', 'the token knowledge-mounted.test.ts measures at 3:1');
-  // The drawing sets the dash from the kind and keeps one colour for both styles.
-  assert.match(GRAPH, /dashFor\(/);
-  assert.match(GRAPH, /LINE_COLOUR/);
-  assert.doesNotMatch(GRAPH, /#[0-9a-fA-F]{6}\b|rgba?\(/);
+  assert.equal(LINE_COLOUR, 'var(--input-border)');
+  // No colour of its own in the drawing: it takes the tokens.
+  const drawing = readFileSync(new URL('../app/(app)/knowledge/graph.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(drawing, /#[0-9a-fA-F]{6}\b|rgba?\(/);
 });
 
-test('the key says what a solid and a dashed line mean, and the map shows it', () => {
+test('the key says what a solid and a dashed line mean, in words and with a sample of each', () => {
   const html = renderToStaticMarkup(createElement(GraphLineKey));
   assert.match(words(html), new RegExp(`${KEY_MADE}.*${KEY_FOUND}`));
   assert.equal((html.match(/data-dashed/g) ?? []).length, 1, 'one dashed sample, one solid');
   assert.equal((html.match(/aria-hidden="true"/g) ?? []).length, 2, 'the samples are decoration: the words say it');
-  assert.match(GRAPH, /<GraphLineKey\s*\/>/);
 });
 
-test('a line has its reason in words, for a pointer, a finger and a keyboard', () => {
+test('a line has its reason in words, and a page lists every one of its lines', () => {
   const titles: Record<string, string> = { a: 'Pricing', b: 'Launch plan' };
   const edge = { source: 'a', target: 'b', kind: 'same_message' as const, reason: 'Both come from the same message in #launch.' };
   assert.equal(lineWords(edge, (id) => titles[id]!), 'Pricing and Launch plan: Both come from the same message in #launch.');
   assert.equal(lineWords({ source: 'a', target: 'b' }, (id) => titles[id]!), 'Pricing and Launch plan: One page lists the other as a related page.');
+  assert.equal(reasonOf({ source: 'a', target: 'b', reason: '' }), 'One page lists the other as a related page.');
+  const many = Array.from({ length: 9 }, (_, i) => ({ source: 'hub', target: `p${i}` }));
   assert.deepEqual(linesOf([edge, { source: 'c', target: 'a' }, { source: 'c', target: 'd' }], 'a').map((l) => l.other), ['b', 'c']);
-  // Hover, a press (touch has no hover) and the keyboard focus of a page all show the readout.
-  assert.match(GRAPH, /data-graph-reason/);
-  assert.match(GRAPH, /\.on\('mouseenter'[\s\S]*?showLine/);
-  assert.match(GRAPH, /\.on\('click'[\s\S]*?showLine/);
-  assert.match(GRAPH, /aria-live="polite"/);
-});
-
-test('a page that is pressed, focused or open highlights its lines and its neighbours', () => {
-  assert.match(GRAPH, /function highlight\(/);
-  assert.match(GRAPH, /selectedSlug/);
-  assert.match(GRAPH, /data-neighbour/);
+  assert.equal(linesOf(many, 'hub').length, 9, 'none left out, however many');
 });
 
 test('the totals say "showing N of M" only when pages were left out', () => {
   assert.equal(graphCountWords(3, 3, 2), '3 pages · 2 connections');
   assert.equal(graphCountWords(1, undefined, 1), '1 page · 1 connection');
   assert.equal(graphCountWords(200, 340, 0), 'showing 200 of 340 pages · 0 connections');
-  assert.match(KNOWLEDGE, /graphCountWords\(/);
 });
 
-test('pages with no lines say so and how to join them; a failed load is never an empty map', () => {
-  const note = words(renderToStaticMarkup(createElement(GraphNoLines)));
-  assert.match(note, /No lines between these pages yet\./);
-  assert.match(note, /Related pages/);
-  assert.match(note, /@-mention a page/);
-  assert.match(KNOWLEDGE, /edges\.length === 0 && <GraphNoLines \/>/);
-  // The error is decided before the empty state.
-  assert.ok(KNOWLEDGE.indexOf('The graph could not be loaded.') < KNOWLEDGE.indexOf('No graph data'));
+test('pages with no lines say so plainly; how to join them only where the editor offers mentions', () => {
+  const withMentions = words(renderToStaticMarkup(createElement(GraphNoLines, { mentions: true })));
+  assert.equal(withMentions, 'None of these pages are linked yet. To join two pages, @-mention one page in the other\'s text.');
+  const without = words(renderToStaticMarkup(createElement(GraphNoLines, { mentions: false })));
+  assert.equal(without, 'None of these pages are linked yet.');
+  assert.doesNotMatch(withMentions + without, /Related pages/);
 });
 
-test('Knowledge opens on the map, a tab writes ?view=, and the map opens a page beside it', () => {
-  assert.match(KNOWLEDGE, /return 'graph';/, 'no ?view= means the map');
-  assert.match(KNOWLEDGE, /next\.set\('view', view\)/);
-  assert.match(KNOWLEDGE, /<AppBottomSheet\b/, 'a phone opens the page in a sheet');
-  assert.match(KNOWLEDGE, /data-map-panel/, 'a laptop opens it in a side panel');
-  assert.match(KNOWLEDGE, /Back to map/);
+test('Knowledge opens on the map; ?view= picks a tab and ?type= the list', () => {
+  assert.equal(viewOfAddress(address('')), 'graph');
+  assert.equal(viewOfAddress(address('slug=page-1')), 'graph');
+  assert.equal(viewOfAddress(address('view=graph&slug=page-1')), 'graph');
+  assert.equal(viewOfAddress(address('type=decision')), 'pages', 'an older link to the filtered list');
+  assert.equal(viewOfAddress(address('view=stats&type=decision')), 'stats');
+  assert.equal(viewOfAddress(address('view=nonsense')), 'graph');
 });
 
-test('the create and edit forms send related_slugs, and a space page names its space', () => {
-  assert.match(KNOWLEDGE, /<RelatedPagesPicker\b[\s\S]*?<RelatedPagesPicker\b/, 'in both forms');
-  assert.match(KNOWLEDGE, /related_slugs: related\.map/);
-  assert.match(KNOWLEDGE, /related_slugs: editRelated\.map/);
-  assert.match(KNOWLEDGE, /space_id: scope === 'space' \? spaceId : undefined/);
-  assert.match(KNOWLEDGE, /aria-label="Space for the page"/);
+test('the map\'s scope is written with one name each, and the older names go', () => {
+  const channel = withGraphScope(address('view=graph&space=old&graph=org&includeOrg=1&slug=page-1'), { mode: 'space', spaceId: 's2', includeOrg: false });
+  assert.equal(channel.toString(), 'view=graph&slug=page-1&graphMode=space&space_id=s2&include_org=false');
+  const company = withGraphScope(address('view=graph&space_id=s2&include_org=false&graph_space_id=s9&spaceId=s8'), { mode: 'org', spaceId: 's2', includeOrg: false });
+  assert.equal(company.toString(), 'view=graph&graphMode=org', 'a company map names no channel');
 });

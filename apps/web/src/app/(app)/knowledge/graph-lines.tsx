@@ -21,7 +21,10 @@ export const isMadeLink = (kind: GraphEdgeKind | undefined) => kind === undefine
 /** The dash, in px on screen, for a line of this kind; null for a solid line. */
 export const dashFor = (kind: GraphEdgeKind | undefined): [number, number] | null => (isMadeLink(kind) ? null : [6, 4]);
 
-/** Every line is drawn in this token: 3:1 or better against the map in light and dark (knowledge-mounted.test.ts). */
+/**
+ * Every line is drawn in this token. On the map's card it measures about 4.0:1 in light and 4.4:1 in dark; the
+ * mounted tests in knowledge-mounted.test.ts measure a drawn line against the card at 3:1 or more in both themes.
+ */
 export const LINE_COLOUR = 'var(--input-border)';
 
 export const KEY_MADE = 'Linked by a person or AI';
@@ -65,12 +68,15 @@ export function GraphLineKey() {
   );
 }
 
-/** Pages but no lines: says so, and how to join them. */
-export function GraphNoLines() {
+/**
+ * Pages but no lines: says so plainly. Where the editor offers mentions, it also says how to join two pages; where it
+ * does not, it says nothing it cannot back.
+ */
+export function GraphNoLines({ mentions }: { mentions: boolean }) {
   return (
     <div data-graph-no-lines role="note" className="flex-shrink-0 border-b border-[var(--ghost-border)] px-3 py-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
-      <span className="font-medium" style={{ color: 'var(--on-surface)' }}>No lines between these pages yet.</span>{' '}
-      To join two pages, add one under Related pages when you edit a page, or @-mention a page in another page&apos;s text.
+      <span className="font-medium" style={{ color: 'var(--on-surface)' }}>None of these pages are linked yet.</span>
+      {mentions && <> To join two pages, @-mention one page in the other&apos;s text.</>}
     </div>
   );
 }
