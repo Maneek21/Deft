@@ -1,36 +1,53 @@
 'use client';
 
 // A chat's Docs tab (spec 5.3, mockup 3 option A; plan Tasks F13 and U14):
-// one centred column with the chat's linked drive, browsable, then the
-// documents shared into the chat (50 at a time, "Load more"). Each shared row
-// is two lines: the title, then "{home} · Edited {relative} by {name}", with
-// this viewer's role as a pill. "Link a drive" shows when the server says this
-// viewer may link one (`can_link`: the chat has no link at all and they hold
-// full on a drive). Everything comes from GET /api/spaces/:id/documents,
+// one centred column with the chat's home, browsable (a linked drive, or a
+// folder of a drive made for the chat), then the documents shared into the
+// chat (50 at a time, "Load more"). Each shared row is two lines: the title,
+// then "{home} · Edited {relative} by {name}", with this viewer's role as a
+// pill. "Link a drive" shows when the server says this viewer may link
+// something (`can_link`: the chat has no drive or folder and they hold edit
+// on a drive). It opens a compact card: "New folder for #chat" first (a
+// folder only the chat's members get, in a drive they can edit, the
+// Workspace drive by default), then whole drives they hold full on, each
+// with what kind of drive it is and who can see it. Everything comes from
+// GET /api/spaces/:id/documents,
 // which lists only what this viewer can open and leaves hidden drive and
 // folder names null. The last editor is named only through the viewer's own
 // /api/members (the people rule: someone it doesn't name gets no "by"), and
 // Defty through org.defty_user_id. Every read is cached under the signed-in
 // session (keys.ts).
 
-import { useContext, useMemo, useState, type ReactNode } from 'react';
+import { useContext, useId, useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import useSWR from 'swr';
 import useSWRInfinite from 'swr/infinite';
 import { ChevronDown, ChevronRight, FileText, Folder, HardDrive, Plus } from 'lucide-react';
 import { api } from '@/lib/api';
 import { AuthContext } from '@/lib/auth-context';
 import { namesWithDefty } from '@/lib/collab-people';
+import { driveWrite } from '@/lib/drive-actions';
 import { ROLE_LABEL, roleInSentence } from '@/lib/document-copy';
-import { buildDriveTree, type DocumentDto, type DriveTreeNode, type FolderDto } from '@/lib/drive-tree';
+import { buildDriveTree, driveLabel, type DocumentDto, type DriveTreeNode, type FolderDto } from '@/lib/drive-tree';
 import { formatRelative } from '@/lib/time';
 import { MenuSelect, type MenuSelectOption } from '../controls/menu-select';
+import { useToast } from '../toast';
 import { type DocRole } from './document-card';
 import { membersKey } from './document-keys';
-import { driveTreeKey, drivesKey, fetchScoped, spaceDocumentsPages, type SessionScope } from './keys';
+import { driveTreeKey, drivesKey, fetchScoped, spaceDocumentsPages, spaceFolderTreeKey, type SessionScope } from './keys';
+
+/** The chat's folder (GET /api/spaces/:id/documents): its drive's name is null for someone who can't view the drive. */
+export type LinkedFolderInfo = {
+  id: string; name: string; drive_id: string; drive_name: string | null; role: 'edit' | 'comment' | 'view';
+  /** The viewer may unlink it (edit on the drive). */
+  can_unlink: boolean;
+};
 
 export type SpaceDocumentsPage = {
   linked_drive: { id: string; name: string; role: DocRole } | null;
+  /** Absent from an older server: read as none. */
+  linked_folder?: LinkedFolderInfo | null;
   can_link: boolean;
   shared: Array<{
     id: string; title: string; home: { drive_name: string | null; folder_name: string | null }; role: DocRole;
@@ -42,10 +59,43 @@ export type SpaceDocumentsPage = {
   next_cursor: string | null;
 };
 
-type ListedDrive = { id: string; name: string; role: DocRole | null; frozen: boolean };
+/** A drive as GET /api/drives lists it: what the card needs to say which drive it is and who can see it. */
+export type ListedDrive = {
+  id: string; name: string; role: DocRole | null; frozen: boolean;
+  kind?: 'open' | 'private' | 'personal'; system_key?: string | null; default_role?: string | null;
+  is_mine?: boolean; owner_name?: string | null;
+};
 type LinkRole = 'view' | 'comment' | 'edit';
 const LINK_ROLE_OPTIONS: ReadonlyArray<MenuSelectOption<LinkRole>> = (['view', 'comment', 'edit'] as const)
   .map((value) => ({ value, label: ROLE_LABEL[value] }));
+/** A chat's new folder offers the two plain roles (the linker holds edit on its drive, so both are theirs to give). */
+const FOLDER_ROLE_OPTIONS: ReadonlyArray<MenuSelectOption<LinkRole>> = (['edit', 'view'] as const)
+  .map((value) => ({ value, label: ROLE_LABEL[value] }));
+const NEW_FOLDER = '__new_folder__';
+
+/** A drive's name on screen: "My drive" for the viewer's own (driveLabel). */
+function listedDriveName(drive: ListedDrive): string {
+  return drive.kind ? driveLabel({ name: drive.name, kind: drive.kind, is_mine: drive.is_mine ?? false, owner_name: drive.owner_name ?? null }) : drive.name;
+}
+
+/** What kind of drive it is and who can see it, the line under its name: "Workspace drive · everyone in the workspace". */
+export function driveKindLine(drive: ListedDrive): string {
+  if (drive.system_key === 'workspace') return 'Workspace drive · everyone in the workspace';
+  if (drive.kind === 'open') return 'Shared drive · open to all members';
+  if (drive.kind === 'private') return 'Private drive · members only';
+  if (drive.kind === 'personal') return drive.is_mine ? 'Personal drive · only you and people you share with' : 'Personal drive · its owner and people they share with';
+  return 'Drive';
+}
+
+/** Drives as menu options under two headings, the Workspace drive first: each with its kind and who can see it. */
+function driveOptions(drives: ListedDrive[]): Array<MenuSelectOption<string>> {
+  const workspace = drives.filter((drive) => drive.system_key === 'workspace');
+  const others = drives.filter((drive) => drive.system_key !== 'workspace');
+  return [
+    ...workspace.map((drive) => ({ value: drive.id, label: listedDriveName(drive), description: driveKindLine(drive), group: 'Workspace drive' })),
+    ...others.map((drive) => ({ value: drive.id, label: listedDriveName(drive), description: driveKindLine(drive), group: 'Other drives' })),
+  ];
+}
 
 export async function errorText(res: Response, fallback: string): Promise<string> {
   const body = await res.json().catch(() => null) as { error?: unknown } | null;
@@ -132,66 +182,204 @@ export function LinkedDrive({ scope, drive, action }: { scope: SessionScope; dri
   );
 }
 
-/** The drives this viewer may link (full on them, not frozen); read only when `scope` is given. */
-function useManageableDrives(scope: SessionScope): ListedDrive[] {
+/**
+ * The drives this viewer may use, read only when `scope` is given: `editable`
+ * (edit or full, not frozen: a new folder for the chat can go in them) and
+ * `manageable` (full, not frozen: linked whole).
+ */
+function useLinkableDrives(scope: SessionScope): { editable: ListedDrive[]; manageable: ListedDrive[] } {
   const drives = useSWR<{ drives: ListedDrive[] }>(drivesKey(scope), fetchScoped);
-  return useMemo(() => (drives.data?.drives ?? []).filter((drive) => drive.role === 'full' && !drive.frozen), [drives.data]);
+  return useMemo(() => {
+    const live = (drives.data?.drives ?? []).filter((drive) => !drive.frozen);
+    return {
+      editable: live.filter((drive) => drive.role === 'full' || drive.role === 'edit'),
+      manageable: live.filter((drive) => drive.role === 'full'),
+    };
+  }, [drives.data]);
 }
 
-/** "Link a drive": a trigger row (unless `trigger` is false), then the inline card with "Drive" and "Role" and "Link" / "Cancel". */
-function LinkDrive({ manageable, spaceId, open, onOpenChange, trigger, onLinked }: {
-  manageable: ListedDrive[]; spaceId: string; open: boolean; onOpenChange: (open: boolean) => void; trigger: boolean; onLinked: () => Promise<unknown>;
+/** A new folder's name for the chat: its own name without '#', or for a conversation the other people in it. */
+export function defaultFolderName(spaceName: string, isDm: boolean, viewerName: string | null | undefined): string {
+  const name = spaceName.replace(/^#+/, '').trim();
+  if (!isDm) return name || 'Chat documents';
+  const others = name.split(',').map((part) => part.trim()).filter((part) => part && part !== viewerName);
+  return others.length ? `Documents with ${others.join(', ')}` : 'Conversation documents';
+}
+
+/**
+ * The link card: compact (at most 400 px), labels above their controls and
+ * the buttons on their own row (at its right; full width on a phone). "Link
+ * to" lists "New folder for #chat" first when the viewer can edit some drive,
+ * then the drives they may link whole (full), grouped and each with its kind.
+ * A new folder takes a drive (the Workspace drive by default), a name (the
+ * chat's) and a role; one click makes it and links it.
+ */
+function LinkCard({ editable, manageable, spaceId, spaceName, isDm, onCancel, onLinked }: {
+  editable: ListedDrive[]; manageable: ListedDrive[]; spaceId: string; spaceName: string; isDm: boolean;
+  onCancel: () => void; onLinked: () => Promise<unknown>;
 }) {
-  const [driveId, setDriveId] = useState('');
+  const toast = useToast();
+  const viewerName = useContext(AuthContext)?.user?.name ?? null;
+  const ids = useId();
+  const where = isDm ? 'this conversation' : `#${spaceName.replace(/^#+/, '')}`;
+  const options: Array<MenuSelectOption<string>> = [
+    ...(editable.length > 0 ? [{
+      value: NEW_FOLDER, label: isDm ? 'New folder for this conversation' : `New folder for ${where}`,
+      description: 'A folder only its members get', group: isDm ? 'This conversation' : 'This chat',
+    }] : []),
+    ...driveOptions(manageable),
+  ];
+  const workspace = editable.find((drive) => drive.system_key === 'workspace');
+  const [choice, setChoice] = useState<string>(options[0]?.value ?? '');
+  const [folderDrive, setFolderDrive] = useState<string>((workspace ?? editable[0])?.id ?? '');
+  const [folderName, setFolderName] = useState(() => defaultFolderName(spaceName, isDm, viewerName));
   const [role, setRole] = useState<LinkRole>('edit');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (manageable.length === 0) return null;
-  const chosen = manageable.some((drive) => drive.id === driveId) ? driveId : manageable[0]!.id;
+  if (options.length === 0) return null;
+  const chosen = options.some((option) => option.value === choice) ? choice : options[0]!.value;
+  const newFolder = chosen === NEW_FOLDER;
+  const inDrive = editable.some((drive) => drive.id === folderDrive) ? folderDrive : (workspace ?? editable[0])?.id ?? '';
+  const roleOptions = newFolder ? FOLDER_ROLE_OPTIONS : LINK_ROLE_OPTIONS;
+  const chosenRole = roleOptions.some((option) => option.value === role) ? role : 'edit';
+  const name = folderName.trim();
 
   const link = async () => {
+    if (newFolder && !name) {
+      setError('Give the folder a name');
+      return;
+    }
     setBusy(true);
     setError(null);
+    const fallback = newFolder ? 'Could not create the folder' : 'Could not link the drive';
     try {
-      const res = await api.post(`/api/drives/${encodeURIComponent(chosen)}/link-space`, { space_id: spaceId, role });
+      const res = newFolder
+        ? await api.post(`/api/spaces/${encodeURIComponent(spaceId)}/folder-link`, { drive_id: inDrive, name, role: chosenRole })
+        : await api.post(`/api/drives/${encodeURIComponent(chosen)}/link-space`, { space_id: spaceId, role: chosenRole });
       if (!res.ok) {
-        setError(await errorText(res, 'Could not link the drive'));
+        setError(await errorText(res, fallback));
         return;
       }
-      onOpenChange(false);
+      toast({ message: newFolder ? `Folder linked to ${where}` : `Drive linked to ${where}` });
+      onCancel();
       await onLinked();
     } catch {
-      setError('Could not link the drive');
+      setError(fallback);
     } finally {
       setBusy(false);
     }
   };
 
-  if (!open) {
-    if (!trigger) return null;
-    return (
-      <button type="button" onClick={() => onOpenChange(true)} className={`${rowClass} mt-2 hover:bg-[var(--bg-hover)]`} style={{ color: 'var(--primary)' }}>
-        <Plus size={14} strokeWidth={1.8} /> <span className="text-[13px] font-medium">Link a drive</span>
-      </button>
-    );
-  }
+  const label = 'text-[12px] font-medium';
   return (
-    <div className="mt-2 flex min-w-0 flex-col gap-2 rounded-lg border p-3" style={{ background: 'var(--surface-container)', borderColor: 'var(--ghost-border)' }} data-testid="link-drive-form">
-      <div className="text-[12px] font-medium" style={{ color: 'var(--on-surface)' }}>Link a drive to this chat</div>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <MenuSelect ariaLabel="Drive" value={chosen} onChange={setDriveId} disabled={busy}
-          options={manageable.map((drive) => ({ value: drive.id, label: drive.name }))} />
-        <MenuSelect ariaLabel="Role" value={role} onChange={setRole} disabled={busy} options={LINK_ROLE_OPTIONS} />
+    <div className="flex w-full max-w-[400px] min-w-0 flex-col gap-3 rounded-lg border p-4 text-left" data-testid="link-drive-form"
+      style={{ background: 'var(--surface-container)', borderColor: 'var(--ghost-border)' }}>
+      <div className="text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>Documents for {where}</div>
+      <div className="flex min-w-0 flex-col gap-1">
+        <span className={label} style={{ color: 'var(--on-surface)' }}>Link to</span>
+        <MenuSelect ariaLabel="Link to" value={chosen} onChange={(value) => { setChoice(value); setError(null); }} disabled={busy}
+          options={options} fullWidth menuWidth={340} />
+      </div>
+      {newFolder && (
+        <>
+          <div className="flex min-w-0 flex-col gap-1">
+            <span className={label} style={{ color: 'var(--on-surface)' }}>Folder goes in</span>
+            <MenuSelect ariaLabel="Folder goes in" value={inDrive} onChange={setFolderDrive} disabled={busy}
+              options={driveOptions(editable)} fullWidth menuWidth={340} />
+          </div>
+          <div className="flex min-w-0 flex-col gap-1">
+            <label htmlFor={`${ids}-name`} className={label} style={{ color: 'var(--on-surface)' }}>Folder name</label>
+            <input id={`${ids}-name`} className="deft-input" value={folderName} maxLength={200} disabled={busy}
+              onChange={(event) => { setFolderName(event.target.value); setError(null); }}
+              onKeyDown={(event) => { if (event.key === 'Enter' && !busy) { event.preventDefault(); void link(); } }} />
+          </div>
+        </>
+      )}
+      <div className="flex min-w-0 flex-col gap-1">
+        <span className={label} style={{ color: 'var(--on-surface)' }}>Chat members can</span>
+        <MenuSelect ariaLabel="Chat members can" value={chosenRole} onChange={setRole} disabled={busy} options={roleOptions} fullWidth />
       </div>
       {error && <p role="alert" className="text-[12px]" style={{ color: 'var(--error)' }}>{error}</p>}
-      <div className="flex items-center gap-2">
-        <button type="button" disabled={busy} onClick={() => { void link(); }} className="deft-btn deft-btn-primary">
-          {busy ? 'Linking…' : 'Link'}
-        </button>
-        <button type="button" onClick={() => { onOpenChange(false); setError(null); }} className="deft-btn deft-btn-ghost">
+      <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+        <button type="button" onClick={() => { onCancel(); setError(null); }} className="deft-btn deft-btn-ghost">
           Cancel
         </button>
+        <button type="button" disabled={busy} onClick={() => { void link(); }} className="deft-btn deft-btn-primary">
+          {busy ? (newFolder ? 'Creating…' : 'Linking…') : (newFolder ? 'Create folder and link' : 'Link drive')}
+        </button>
       </div>
+    </div>
+  );
+}
+
+/**
+ * The chat's folder, browsable like a linked drive: its name, its drive's
+ * name where the viewer may see it, and the chat's role. When the chat's
+ * members can edit it, "New document" makes a document in it (the chat's
+ * home) and opens it.
+ */
+function LinkedFolderHome({ scope, spaceId, folder, action }: { scope: SessionScope; spaceId: string; folder: LinkedFolderInfo; action?: ReactNode }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const tree = useSWR<{ folders: FolderDto[]; documents: DocumentDto[] }>(open ? spaceFolderTreeKey(scope, spaceId) : null, fetchScoped);
+  const nodes = tree.data ? buildDriveTree(tree.data) : [];
+  const createHere = async () => {
+    setCreating(true);
+    setCreateError(null);
+    const created = await driveWrite<{ document?: { id?: string } }>(
+      () => api.post('/api/documents', { drive_id: folder.drive_id, folder_id: folder.id }), 'Could not create the document');
+    const id = created.ok ? created.body.document?.id : undefined;
+    if (id) {
+      router.push(`/d/${id}`);
+      return;
+    }
+    setCreating(false);
+    setCreateError(created.ok ? 'Could not create the document' : created.message);
+  };
+  return (
+    <div className="min-w-0" data-testid="space-docs-folder">
+      <div className="flex min-w-0 items-center gap-1">
+        <button
+          type="button"
+          onClick={() => setOpen((value) => !value)}
+          aria-expanded={open}
+          aria-label={open ? `Collapse ${folder.name}` : `Expand ${folder.name}`}
+          className="deft-icon-button flex-shrink-0"
+        >
+          {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        </button>
+        <div className="flex min-w-0 flex-1 items-center gap-2 py-1">
+          <Folder size={14} strokeWidth={1.5} className="flex-shrink-0" style={{ color: 'var(--on-surface-variant)' }} />
+          <span className="truncate text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>{folder.name}</span>
+          {folder.drive_name && (
+            <span className="hidden truncate text-[12px] sm:inline" style={{ color: 'var(--on-surface-variant)' }}>in {folder.drive_name}</span>
+          )}
+        </div>
+        <span className="flex-shrink-0 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Chat members {roleInSentence(folder.role)}</span>
+        {action}
+      </div>
+      {open && (
+        <div className="min-w-0">
+          {tree.error && <p className="px-2 py-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Couldn&apos;t load this folder.</p>}
+          {!tree.error && !tree.data && (
+            <div role="status" aria-label={`Loading ${folder.name}`} className="flex flex-col gap-2 px-2 py-1.5">
+              <div aria-hidden="true" className="skeleton h-4 w-3/5" />
+              <div aria-hidden="true" className="skeleton h-4 w-2/5" />
+            </div>
+          )}
+          {tree.data && nodes.length === 0 && <p className="px-2 py-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>This folder is empty.</p>}
+          <TreeRows nodes={nodes} depth={1} />
+          {folder.role === 'edit' && (
+            <button type="button" disabled={creating} onClick={() => { void createHere(); }}
+              className={`${rowClass} hover:bg-[var(--bg-hover)]`} style={{ paddingLeft: '1.375rem', color: 'var(--primary)' }}>
+              <Plus size={14} strokeWidth={1.8} /> <span className="text-[13px] font-medium">{creating ? 'Creating…' : 'New document'}</span>
+            </button>
+          )}
+          {createError && <p role="alert" className="px-2 py-1 text-[12px]" style={{ color: 'var(--error)' }}>{createError}</p>}
+        </div>
+      )}
     </div>
   );
 }
@@ -253,16 +441,40 @@ export function SpaceDocsTab({ sessionScope, spaceId, spaceName, isDm }: { sessi
     spaceDocumentsPages(sessionScope, spaceId), fetchScoped, { revalidateOnFocus: true, revalidateFirstPage: true },
   );
   const names = useEditorNames(sessionScope);
+  const toast = useToast();
   const [linkOpen, setLinkOpen] = useState(false);
+  const [unlinking, setUnlinking] = useState(false);
+  const [homeError, setHomeError] = useState<string | null>(null);
   const first = pages?.[0];
-  const manageable = useManageableDrives(first?.can_link ? sessionScope : null);
-  const canLink = Boolean(first?.can_link) && manageable.length > 0;
+  const { editable, manageable } = useLinkableDrives(first?.can_link ? sessionScope : null);
+  const canLink = Boolean(first?.can_link) && (editable.length > 0 || manageable.length > 0);
+  const linkedFolder = first?.linked_folder ?? null;
   const shared = (pages ?? []).flatMap((page) => page.shared);
   const last = pages?.[pages.length - 1];
   const loadingMore = isValidating && pages !== undefined && size > pages.length;
   const where = isDm ? 'this conversation' : `#${spaceName}`;
   const heading = 'deft-label px-2 pb-1 pt-3';
   const empty = first !== undefined && shared.length === 0;
+  const card = canLink && linkOpen ? (
+    <LinkCard editable={editable} manageable={manageable} spaceId={spaceId} spaceName={spaceName} isDm={isDm}
+      onCancel={() => setLinkOpen(false)} onLinked={() => mutate()} />
+  ) : null;
+
+  const unlinkFolder = async () => {
+    setUnlinking(true);
+    setHomeError(null);
+    try {
+      const res = await api.delete(`/api/spaces/${encodeURIComponent(spaceId)}/folder-link`);
+      // A link that is already gone is what was asked for.
+      if (!res.ok && res.status !== 404) setHomeError(await errorText(res, 'Could not unlink the folder'));
+      else toast({ message: `Folder unlinked from ${where}` });
+    } catch {
+      setHomeError('Could not unlink the folder');
+    } finally {
+      setUnlinking(false);
+      await mutate();
+    }
+  };
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2 md:px-4" data-testid="space-docs-tab">
       {error && !first && (
@@ -280,6 +492,18 @@ export function SpaceDocsTab({ sessionScope, spaceId, spaceName, isDm }: { sessi
               <LinkedDrive scope={sessionScope} drive={first.linked_drive} />
             </>
           )}
+          {linkedFolder && (
+            <>
+              <div className={heading}>Folder</div>
+              <LinkedFolderHome scope={sessionScope} spaceId={spaceId} folder={linkedFolder} action={linkedFolder.can_unlink ? (
+                <button type="button" disabled={unlinking} onClick={() => { void unlinkFolder(); }}
+                  aria-label={`Unlink ${linkedFolder.name}`} className="deft-btn deft-btn-ghost deft-btn-sm flex-shrink-0">
+                  {unlinking ? 'Unlinking…' : 'Unlink'}
+                </button>
+              ) : undefined} />
+              {homeError && <p role="alert" className="px-2 py-1 text-[12px]" style={{ color: 'var(--error)' }}>{homeError}</p>}
+            </>
+          )}
           <div className={heading}>Shared into {where}</div>
           {empty && (
             <div className="flex min-w-0 flex-col items-center gap-2 px-4 py-8 text-center" data-testid="space-docs-empty">
@@ -293,6 +517,7 @@ export function SpaceDocsTab({ sessionScope, spaceId, spaceName, isDm }: { sessi
               {canLink && !linkOpen && (
                 <button type="button" onClick={() => setLinkOpen(true)} className="deft-btn deft-btn-secondary mt-1">Link a drive</button>
               )}
+              {card && <div className="mt-2 flex w-full justify-center">{card}</div>}
             </div>
           )}
           {shared.map((doc) => <DocRow key={doc.id} doc={doc} names={names} />)}
@@ -303,10 +528,12 @@ export function SpaceDocsTab({ sessionScope, spaceId, spaceName, isDm }: { sessi
             </button>
           )}
           {error && first && <p role="alert" className="px-2 py-1 text-[12px]" style={{ color: 'var(--error)' }}>Couldn&apos;t load more documents.</p>}
-          {canLink && (
-            <LinkDrive manageable={manageable} spaceId={spaceId} open={linkOpen} onOpenChange={setLinkOpen} trigger={!empty}
-              onLinked={() => mutate()} />
+          {canLink && !empty && !linkOpen && (
+            <button type="button" onClick={() => setLinkOpen(true)} className={`${rowClass} mt-2 hover:bg-[var(--bg-hover)]`} style={{ color: 'var(--primary)' }}>
+              <Plus size={14} strokeWidth={1.8} /> <span className="text-[13px] font-medium">Link a drive</span>
+            </button>
           )}
+          {!empty && card && <div className="mt-2 flex w-full justify-start">{card}</div>}
         </div>
       )}
     </div>

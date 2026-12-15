@@ -178,14 +178,26 @@ function Harness() {
       createElement(MessageDocuments,{ metadata: msg.metadata, sessionScope: 'scope-a', text: msg.content, author: messageAuthor(msg, members), selfId: 'user-a' })))));
 }
 createRoot(document.getElementById('root')).render(createElement(Harness));`,
-  // A chat's Docs tab, read under a session scope as AuthProvider sets it (no AuthProvider: Defty's id is unknown).
+  // A chat's Docs tab, read under a session scope as AuthProvider sets it, inside an AuthContext whose org
+  // carries no Defty id (so Defty's id is unknown), with the toast column the (app) layout renders.
+  // window.__docsTab names the chat (and whether it is a DM) when a test sets it.
   docsTab: `import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { setActiveSessionCacheScope } from ${src('lib/session-cache.ts')};
+import { AuthContext } from ${src('lib/auth-context.tsx')};
+import { Toasts } from ${src('components/toast.tsx')};
 import { SpaceDocsTab } from ${src('components/documents/space-docs-tab.tsx')};
 setActiveSessionCacheScope('scope-a');
-createRoot(document.getElementById('root')).render(createElement('div', { style: { display: 'flex', flexDirection: 'column', height: '100vh' } },
-  createElement(SpaceDocsTab, { sessionScope: 'scope-a', spaceId: 'space-1', spaceName: 'design', isDm: false })));`,
+const chat = window.__docsTab || { spaceName: 'design', isDm: false };
+const auth = {
+  user: { id: 'user-a', name: 'Ana', email: 'user-a@example.test', timezone: 'UTC', role: 'member' },
+  org: { id: 'org', name: 'Org', slug: 'org' },
+  paused: null, loading: false, sessionCacheScope: 'scope-a',
+};
+createRoot(document.getElementById('root')).render(createElement(AuthContext.Provider, { value: auth },
+  createElement('div', { style: { display: 'flex', flexDirection: 'column', height: '100vh' } },
+    createElement(SpaceDocsTab, { sessionScope: 'scope-a', spaceId: 'space-1', spaceName: chat.spaceName, isDm: chat.isDm })),
+  createElement(Toasts)));`,
   // The same Docs tab inside an AuthContext whose org carries Defty's id (as GET /api/auth/me gives it, M9).
   docsTabDefty: `import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -250,12 +262,13 @@ async function launch() {
   return chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 }
 
-/** Opens the page, signs in with `access` when given, and runs the `name` bundle. */
-async function mount(tab: any, name: keyof typeof ENTRIES, access: string | null) {
+/** Opens the page, signs in with `access` when given, and runs the `name` bundle. `before` runs in the page first. */
+async function mount(tab: any, name: keyof typeof ENTRIES, access: string | null, before?: string) {
   await tab.goto('http://127.0.0.1/chat');
   if (access) {
     await tab.evaluate(`localStorage.setItem('deft-access-token', ${JSON.stringify(access)}); localStorage.setItem('deft-refresh-token', ${JSON.stringify(access)});`);
   }
+  if (before) await tab.evaluate(before);
   await tab.addScriptTag({ content: await bundle(name) });
 }
 
@@ -694,17 +707,34 @@ test('U14 (c): a pasted /d/<id> link unfurls through the viewer-scoped cards end
 
 const HOUR = 60 * 60 * 1000;
 
+/** The drives GET /api/drives lists for the Docs tab: the Workspace drive (edit), a shared drive and a private one (full), a frozen one. */
+const DOCS_DRIVES = [
+  { id: 'drive-ws', name: 'Workspace', kind: 'open', system_key: 'workspace', role: 'edit', default_role: 'edit', frozen: false, is_member: false, is_mine: false, owner_name: null },
+  { id: 'drive-1', name: 'Engineering', kind: 'open', system_key: null, role: 'full', default_role: 'view', frozen: false, is_member: true, is_mine: false, owner_name: null },
+  { id: 'drive-2', name: 'Leadership', kind: 'private', system_key: null, role: 'full', default_role: null, frozen: false, is_member: true, is_mine: false, owner_name: null },
+  { id: 'drive-3', name: 'Old team', kind: 'private', system_key: null, role: 'full', default_role: null, frozen: true, is_member: true, is_mine: false, owner_name: null },
+];
+/** The chat's folder as GET /api/spaces/:id/documents gives it once "Create folder and link" has run. */
+const LINKED_FOLDER = { id: 'folder-g', name: 'general', drive_id: 'drive-ws', drive_name: 'Workspace', role: 'edit', can_unlink: true };
+
 /**
  * Mounts the Docs tab; `/api/members` answers `members`. Resolves `membersRead` once the members list was served.
  * `entry` picks the harness (docsTabDefty adds an AuthContext with Defty's id); `editor` is doc-1's last editor.
- * With `linked`, the chat has a linked drive (Design, one document in its tree) and nothing more to link.
+ * With `linked`, the chat has a linked drive (Design, one document in its tree) and nothing more to link. With
+ * `empty`, nothing is shared into the chat. With `folder`, the chat starts with its folder; otherwise a POST to
+ * /api/spaces/space-1/folder-link links it. `chat` names the chat; `width` and `theme` override the viewport and page.
+ * Every POST and DELETE is kept in `writes`.
  */
 async function mountDocsTab(
   browser: any, members: Array<{ id: string; name: string }>,
-  options: { touch?: boolean; entry?: 'docsTab' | 'docsTabDefty'; editor?: string; linked?: boolean } = {},
+  options: {
+    touch?: boolean; entry?: 'docsTab' | 'docsTabDefty'; editor?: string; linked?: boolean; empty?: boolean; folder?: boolean;
+    chat?: { spaceName: string; isDm: boolean }; width?: number; theme?: 'light' | 'dark';
+  } = {},
 ) {
+  const width = options.width ?? (options.touch ? 390 : 1280);
   const context = await browser.newContext({
-    viewport: options.touch ? { width: 390, height: 844 } : { width: 1280, height: 800 },
+    viewport: { width, height: options.touch ? 844 : 800 },
     ...(options.touch ? { hasTouch: true, isMobile: true } : {}),
   });
   const tab = await context.newPage();
@@ -712,17 +742,23 @@ async function mountDocsTab(
   let served: () => void = () => {};
   const membersRead = new Promise<void>((resolve) => { served = resolve; });
   const editedAt = new Date(Date.now() - 2 * HOUR - 5 * 60 * 1000).toISOString();
+  const writes: Array<{ method: string; path: string; body: unknown }> = [];
+  let folder = options.folder ? LINKED_FOLDER : null;
+  const page = options.theme === 'light' ? PAGE.replace('<html class="dark">', '<html class="light">') : PAGE;
   await tab.route('**/*', (route: any) => {
     const request = route.request();
     const url = new URL(request.url());
-    const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (url.origin !== 'http://127.0.0.1') return route.abort();
-    if (url.pathname === '/chat') return route.fulfill({ contentType: 'text/html', body: PAGE });
+    if (url.pathname === '/chat') return route.fulfill({ contentType: 'text/html', body: page });
+    const method = request.method();
+    if (method === 'POST' || method === 'DELETE') writes.push({ method, path: url.pathname, body: request.postDataJSON?.() ?? null });
     if (url.pathname === '/api/spaces/space-1/documents') {
       return json({
         linked_drive: options.linked ? { id: 'drive-9', name: 'Design', role: 'edit' } : null,
-        can_link: !options.linked,
-        shared: [
+        linked_folder: folder,
+        can_link: !options.linked && !folder,
+        shared: options.empty ? [] : [
           { id: 'doc-1', title: 'Checkout spec', home: { drive_name: 'Engineering', folder_name: null }, role: 'edit',
             last_edited_at: editedAt, last_edited_by: options.editor ?? 'user-ana' },
           { id: 'doc-2', title: LONG_TITLE, home: { drive_name: null, folder_name: null }, role: 'view',
@@ -731,17 +767,36 @@ async function mountDocsTab(
         next_cursor: null,
       });
     }
+    if (url.pathname === '/api/spaces/space-1/folder-link' && method === 'POST') {
+      folder = LINKED_FOLDER;
+      return json({ linked_folder: folder }, 201);
+    }
+    if (url.pathname === '/api/spaces/space-1/folder-link' && method === 'DELETE') {
+      folder = null;
+      return json({ success: true });
+    }
+    if (url.pathname === '/api/spaces/space-1/folder-link/tree') {
+      return json({
+        folder: LINKED_FOLDER,
+        folders: [{ id: 'folder-sub', name: 'Specs', parent_folder_id: null, position: 0 }],
+        documents: [
+          { id: 'doc-f1', title: 'Kickoff notes', icon: null, folder_id: null, parent_document_id: null, position: 0, updated_at: editedAt },
+          { id: 'doc-f2', title: 'API spec', icon: null, folder_id: 'folder-sub', parent_document_id: null, position: 0, updated_at: editedAt },
+        ],
+      });
+    }
     if (url.pathname === '/api/members') { served(); return json(members); }
-    if (url.pathname === '/api/drives') return json({ drives: [{ id: 'drive-1', name: 'Engineering', role: 'full', frozen: false }] });
+    if (url.pathname === '/api/drives') return json({ drives: DOCS_DRIVES });
     if (url.pathname === '/api/drives/drive-9/tree') {
       return json({ folders: [], documents: [{ id: 'doc-t', title: 'Tree doc', icon: null, folder_id: null, parent_document_id: null,
         position: 0, updated_at: editedAt }] });
     }
     return route.abort();
   });
-  await mount(tab, options.entry ?? 'docsTab', null);
-  await tab.getByText('Checkout spec').waitFor();
-  return { context, tab, membersRead };
+  await mount(tab, options.entry ?? 'docsTab', null, options.chat ? `window.__docsTab = ${JSON.stringify(options.chat)};` : undefined);
+  if (options.empty) await tab.getByTestId('space-docs-empty').waitFor();
+  else await tab.getByText('Checkout spec').waitFor();
+  return { context, tab, membersRead, writes };
 }
 
 test('U14 (d): Docs tab rows read "Edited {relative} by {name}" with the name from /api/members, and drop "by" when it doesn’t name them', async () => {
@@ -790,9 +845,11 @@ test('U14 (e): the Docs tab at 390×844 with touch: rows at least 52 px, the lin
     await form.waitFor();
     assert.equal(await form.locator('select').count(), 0, 'no native select');
     const targets = {
-      drive: form.getByRole('button', { name: 'Drive' }),
-      role: form.getByRole('button', { name: 'Role' }),
-      link: form.getByRole('button', { name: 'Link', exact: true }),
+      linkTo: form.getByRole('button', { name: 'Link to' }),
+      folderGoesIn: form.getByRole('button', { name: 'Folder goes in' }),
+      folderName: form.getByRole('textbox', { name: 'Folder name' }),
+      role: form.getByRole('button', { name: 'Chat members can' }),
+      create: form.getByRole('button', { name: 'Create folder and link' }),
       cancel: form.getByRole('button', { name: 'Cancel' }),
     };
     for (const [name, target] of Object.entries(targets)) {
@@ -827,6 +884,186 @@ test('Final review I5: the linked drive\'s toggle and tree rows are 44 px on tou
       }
       await context.close();
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+// ── Release 170, piece 20: the compact link card and a folder for the chat ──
+
+/** Measures the link card and the Docs tab around it: boxes, the empty message's centre, and sideways scroll. */
+const CARD_MEASURE = `(() => {
+  const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; };
+  const card = document.querySelector('[data-testid="link-drive-form"]');
+  const empty = document.querySelector('[data-testid="space-docs-empty"]');
+  const column = card ? card.parentElement.closest('.mx-auto') || document.body : document.body;
+  const label = (text) => Array.from(card.querySelectorAll('span,label')).find((el) => (el.textContent || '').trim() === text);
+  const control = (name) => card.querySelector('[aria-label="' + name + '"]');
+  const buttons = Array.from(card.querySelectorAll('button')).filter((b) => ['Cancel', 'Create folder and link', 'Link drive'].includes((b.textContent || '').trim()));
+  return {
+    viewport: window.innerWidth, overflow: document.documentElement.scrollWidth,
+    card: box(card), empty: empty ? box(empty) : null, column: box(column),
+    linkToLabel: box(label('Link to')), linkTo: box(control('Link to')),
+    roleLabel: box(label('Chat members can')), role: box(control('Chat members can')),
+    buttons: buttons.map(box),
+    background: getComputedStyle(card).backgroundColor,
+  };
+})()`;
+
+test('170 piece 20: the empty Docs tab opens a compact card centred under its message, labels above controls, buttons on their own row (1280, 768, 390; light and dark)', async () => {
+  const browser = await launch();
+  try {
+    for (const theme of ['dark', 'light'] as const) {
+      for (const width of [1280, 768, 390]) {
+        const touch = width === 390;
+        const { context, tab } = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }], { empty: true, width, theme, touch });
+        await tab.getByRole('button', { name: 'Link a drive' }).click();
+        await tab.getByTestId('link-drive-form').waitFor();
+        const m = await tab.evaluate(CARD_MEASURE) as any;
+        const at = `${theme} ${width}`;
+        assert.ok(m.card.width <= 400 && m.card.width >= Math.min(320, width - 64), `${at}: the card is compact: ${m.card.width}`);
+        const centre = (m.card.left + m.card.right) / 2;
+        const emptyCentre = (m.empty.left + m.empty.right) / 2;
+        assert.ok(Math.abs(centre - emptyCentre) <= 2, `${at}: the card is centred under the message: ${centre} vs ${emptyCentre}`);
+        assert.ok(m.card.top >= m.empty.top, `${at}: the card is inside the empty message`);
+        assert.ok(m.linkToLabel.bottom <= m.linkTo.top + 1, `${at}: "Link to" sits above its control`);
+        assert.ok(m.roleLabel.bottom <= m.role.top + 1, `${at}: "Chat members can" sits above its control`);
+        assert.ok(Math.round(m.linkTo.width) === Math.round(m.role.width), `${at}: the controls fill the card`);
+        assert.equal(m.buttons.length, 2, `${at}: two buttons`);
+        const lowest = Math.max(m.role.bottom, m.linkTo.bottom);
+        for (const button of m.buttons) assert.ok(button.top >= lowest, `${at}: the buttons are on their own row under the controls`);
+        if (touch) {
+          for (const button of m.buttons) {
+            assert.ok(Math.abs(button.width - m.buttons[0].width) < 1 && button.height >= 44, `${at}: full-width buttons at least 44 px tall: ${JSON.stringify(button)}`);
+          }
+        } else {
+          const right = Math.max(...m.buttons.map((b: any) => b.right));
+          assert.ok(Math.abs(right - (m.card.right - 16)) <= 2, `${at}: the buttons end at the card's right: ${right} vs ${m.card.right}`);
+          assert.ok(Math.abs(m.buttons[0].top - m.buttons[1].top) < 1, `${at}: the buttons share a row`);
+        }
+        assert.ok(m.overflow <= width, `${at}: no sideways scroll: ${m.overflow}`);
+        assert.notEqual(m.background, 'rgba(0, 0, 0, 0)', `${at}: the card has its own surface`);
+        await context.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('170 piece 20: with documents, the card opens left-aligned in the column at the same compact width', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }]);
+    await tab.getByRole('button', { name: 'Link a drive' }).click();
+    const form = tab.getByTestId('link-drive-form');
+    await form.waitFor();
+    const card = (await form.boundingBox())!;
+    const row = (await tab.getByTestId('space-docs-row').nth(0).boundingBox())!;
+    assert.ok(card.width <= 400, `compact: ${card.width}`);
+    assert.ok(Math.abs(card.x - row.x) <= 2, `left-aligned with the rows: ${card.x} vs ${row.x}`);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('170 piece 20: "New folder for #general" comes first and is chosen, in the Workspace drive, named after the chat; drive options say their kind', async () => {
+  const browser = await launch();
+  try {
+    const { tab, writes } = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }], { empty: true, chat: { spaceName: 'general', isDm: false } });
+    await tab.getByRole('button', { name: 'Link a drive' }).click();
+    const form = tab.getByTestId('link-drive-form');
+    await form.waitFor();
+    assert.match(await form.getByRole('button', { name: 'Link to' }).innerText(), /New folder for #general/);
+    assert.match(await form.getByRole('button', { name: 'Folder goes in' }).innerText(), /Workspace/);
+    assert.equal(await form.getByRole('textbox', { name: 'Folder name' }).inputValue(), 'general');
+    assert.match(await form.getByRole('button', { name: 'Chat members can' }).innerText(), /Can edit/);
+
+    // The options: grouped, the new folder first, each drive with its kind on a second line; no frozen drive,
+    // no drive the viewer can't link whole (the Workspace drive is edit only, so it is only where a folder goes).
+    await form.getByRole('button', { name: 'Link to' }).click();
+    const menu = tab.getByRole('menu', { name: 'Link to' });
+    await menu.waitFor();
+    const items = menu.getByRole('menuitemradio');
+    const texts = await items.allInnerTexts();
+    // The second line is drawn from data-description (overlay-primitives), so it is read from there.
+    const lines = await menu.locator('[data-description]').evaluateAll((els: Element[]) => els.map((el) => el.getAttribute('data-description')));
+    assert.equal(texts.length, 3, `three options: ${JSON.stringify(texts)}`);
+    assert.match(texts[0]!, /New folder for #general/);
+    assert.match(texts[1]!, /Engineering/);
+    assert.match(texts[2]!, /Leadership/);
+    assert.deepEqual(lines, ['A folder only its members get', 'Shared drive · open to all members', 'Private drive · members only']);
+    const second = (await items.nth(1).boundingBox())!;
+    assert.ok(second.height >= 44, `an option with a second line is two lines tall: ${second.height}`);
+    const menuText = await menu.innerText();
+    assert.match(menuText, /This chat/i);
+    assert.match(menuText, /Other drives/i);
+    assert.ok(menuText.search(/This chat/i) < menuText.search(/Other drives/i), 'this chat first');
+    assert.doesNotMatch(menuText, /Old team/, 'no frozen drive');
+    await tab.keyboard.press('Escape');
+
+    await form.getByRole('button', { name: 'Folder goes in' }).click();
+    const where = tab.getByRole('menu', { name: 'Folder goes in' });
+    await where.waitFor();
+    const whereText = await where.innerText();
+    const whereLines = await where.locator('[data-description]').evaluateAll((els: Element[]) => els.map((el) => el.getAttribute('data-description')));
+    assert.deepEqual(whereLines, ['Workspace drive · everyone in the workspace', 'Shared drive · open to all members', 'Private drive · members only']);
+    assert.match(whereText, /Workspace drive/i);
+    assert.match(whereText, /Other drives/i);
+    assert.ok(whereText.search(/Workspace drive/i) < whereText.search(/Other drives/i), 'the Workspace drive group first');
+    await tab.keyboard.press('Escape');
+
+    // One click makes the folder and links it; the tab then shows it as the chat's home.
+    await form.getByRole('button', { name: 'Create folder and link' }).click();
+    await tab.getByTestId('space-docs-folder').waitFor();
+    const post = writes.find((write) => write.path === '/api/spaces/space-1/folder-link');
+    assert.deepEqual(post?.body, { drive_id: 'drive-ws', name: 'general', role: 'edit' });
+    await tab.getByText('Folder linked to #general').waitFor();
+    assert.equal(await tab.getByTestId('link-drive-form').count(), 0, 'the card closed');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('170 piece 20: in a DM the option reads "New folder for this conversation" and the name comes from the other people', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }], { empty: true, chat: { spaceName: 'Ana, Sam Lee', isDm: true } });
+    await tab.getByRole('button', { name: 'Link a drive' }).click();
+    const form = tab.getByTestId('link-drive-form');
+    await form.waitFor();
+    assert.match(await form.getByRole('button', { name: 'Link to' }).innerText(), /New folder for this conversation/);
+    assert.equal(await form.getByRole('textbox', { name: 'Folder name' }).inputValue(), 'Documents with Sam Lee');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('170 piece 20: a chat with a folder shows it as home: "Folder", its name, its drive, the role, its documents and subfolders; New document and Unlink', async () => {
+  const browser = await launch();
+  try {
+    const { tab, writes } = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }], { folder: true, chat: { spaceName: 'general', isDm: false } });
+    const home = tab.getByTestId('space-docs-folder');
+    await home.waitFor();
+    assert.equal(await tab.getByText('Linked drive', { exact: true }).count(), 0, 'no "Linked drive" heading');
+    await tab.getByText('Folder', { exact: true }).waitFor();
+    const text = await home.innerText();
+    assert.match(text, /general/);
+    assert.match(text, /in Workspace/);
+    assert.match(text, /Chat members can edit/);
+    await home.getByRole('link', { name: 'Kickoff notes' }).waitFor();
+    await home.getByText('Specs').waitFor();
+    assert.equal(await tab.getByRole('button', { name: 'Link a drive' }).count(), 0, 'nothing more to link');
+
+    await home.getByRole('button', { name: 'New document' }).click();
+    await tab.waitForTimeout(300);
+    const created = writes.find((write) => write.path === '/api/documents');
+    assert.deepEqual(created?.body, { drive_id: 'drive-ws', folder_id: 'folder-g' }, 'a new document lands in the chat\'s folder');
+
+    await home.getByRole('button', { name: 'Unlink general' }).click();
+    await tab.getByText('Folder unlinked from #general').waitFor();
+    assert.ok(writes.some((write) => write.method === 'DELETE' && write.path === '/api/spaces/space-1/folder-link'));
+    await tab.getByTestId('space-docs-folder').waitFor({ state: 'detached' });
   } finally {
     await browser.close();
   }
