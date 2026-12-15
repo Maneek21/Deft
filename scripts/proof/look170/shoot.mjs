@@ -44,6 +44,8 @@ for (const device of job.devices) {
         // Some states exist in one mode or on one size only; a signed-out page is the same for everyone.
         if ((route.devices && !route.devices.includes(device)) || (route.modes && !route.modes.includes(mode))) continue;
         if (route.who === 'signed out' && as !== job.as[0]) continue;
+        // A row that exists for some people only (a DM the guest is not in) names them.
+        if (Array.isArray(route.who) && !route.who.includes(as)) continue;
         const id = `${route.name}-${device}-${mode}${accent === 'violet' ? '' : `-${accent}`}${as === 'owner' ? '' : `-${as}`}`;
         const r = { id, page: route.name, as, device, mode, accent, errors: [], writes: [] };
         results.push(r);
