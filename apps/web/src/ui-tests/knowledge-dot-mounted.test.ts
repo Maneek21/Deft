@@ -388,7 +388,8 @@ test('a mouse: the dot ends the words, 16px, and the words do not move', async (
     assert.ok(at.left >= word.right || at.top >= word.bottom - 1, 'after the last word');
     const edited = await box(page.getByRole('button', { name: '(edited)' }).first());
     assert.ok(edited.left >= at.right && overlaps({ ...at, left: edited.left, right: edited.right }, edited), 'just before "(edited)", on its line');
-    assert.equal(await page.locator('[data-knowledge-badge]').count(), 0, 'no badge with a mouse in the channel');
+    // The badge is on the phone's "…", which a wider screen does not show.
+    assert.equal(await page.locator('[data-knowledge-badge]:visible').count(), 0, 'no badge seen with a mouse in the channel');
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
