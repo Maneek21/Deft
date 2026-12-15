@@ -407,12 +407,24 @@ test('Q06: an approval decided elsewhere is gone from a room seen a moment ago',
   assert.deepEqual(errors, []);
 });
 
+// Every text a room shows, kept by the page, so a failure shown for a moment is not missed. A script as text: tsx
+// names the functions it compiles with a helper the page lacks.
+const watchRoomTexts = (tab: any) => tab.evaluate(`
+  window.__roomTexts = [];
+  new MutationObserver(() => document.querySelectorAll('[data-room]').forEach((p) => window.__roomTexts.push(p.dataset.room + ' ' + p.textContent)))
+    .observe(document.body, { subtree: true, childList: true, characterData: true });
+`);
+const roomTexts = (tab: any): Promise<string[]> => tab.evaluate('window.__roomTexts');
+
 test('Q06: inside a Retry-After no list is read, whatever asks; then the room reads once and clears on its own', async (t) => {
   const { tab, server, errors, shows, go, event } = await openRooms(t);
+  await watchRoomTexts(tab);
   server.pending.c = ['y'];
   server.limited['pending c'] = 3;
   await go('c');
-  await shows('c', 'failed loading');
+  // Refused once: the read is tried again quietly after the Retry-After (170 retest), so no failure shows meanwhile.
+  await shows('c', 'loading');
+  await tab.waitForTimeout(300);
   const at = server.reads.length;
   // Inside the three seconds: back to A and to C again, a focus, an approval event.
   await go('a');
@@ -428,6 +440,27 @@ test('Q06: inside a Retry-After no list is read, whatever asks; then the room re
   const after = rooms(server.reads.slice(at));
   for (const key of new Set(after)) assert.equal(after.filter((read) => read === key).length, 1, `${key} read once: ${after.join(', ')}`);
   assert.ok(after.includes('pending c'));
+  assert.deepEqual((await roomTexts(tab)).filter((text) => text.includes('failed')), [], 'no failure was ever shown');
+  assert.deepEqual(errors, []);
+});
+
+test('Q06 (170 retest): a 429 whose quiet retry is refused too shows the failure; quick switches show none', async (t) => {
+  const { tab, server, errors, shows, go } = await openRooms(t);
+  await watchRoomTexts(tab);
+  // Quick switches A → B → C → A, faster than a read answers: a read cancelled on the switch is never a failure.
+  for (const room of ['b', 'c', 'a', 'b', 'a']) await go(room);
+  await shows('a', 'none');
+  await tab.waitForTimeout(500);
+  assert.deepEqual((await roomTexts(tab)).filter((text) => text.includes('failed')), [], 'no failure from a switch');
+  // A room not read before, refused, and refused again by its quiet retry: then, and only then, the failure shows.
+  server.limited['pending d'] = 1;
+  await go('d');
+  await tab.waitForTimeout(400);
+  assert.deepEqual(server.reads.filter((read) => read === 'pending d'), ['pending d'], 'refused once');
+  assert.deepEqual((await roomTexts(tab)).filter((text) => text.includes('failed')), [], 'no failure after the first refusal');
+  server.limited['pending d'] = 3;
+  await shows('d', 'failed loading');
+  assert.deepEqual(server.reads.filter((read) => read === 'pending d'), ['pending d', 'pending d'], 'one quiet retry, no more');
   assert.deepEqual(errors, []);
 });
 
@@ -447,7 +480,9 @@ test('Q06 (round 3, point 3): a read waiting out a Retry-After does not run in a
   server.pending.c = ['y'];
   server.limited['pending c'] = 4;
   await go('c');
-  await shows('c', 'failed loading');
+  // Refused once: no failure shows, the quiet retry waits out the Retry-After (170 retest).
+  await shows('c', 'loading');
+  await tab.waitForTimeout(300);
   // An approval event inside the Retry-After asks both lists again; they wait for its end. Then the tab is hidden.
   await event('attention:updated');
   await visibility('hidden');
