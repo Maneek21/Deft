@@ -13,6 +13,7 @@ import { threadParamId } from '@/components/message-link-navigation';
 import { api, isSameWebSession } from '@/lib/api';
 import { messageDeepLinkDestination } from '@/lib/message-deep-link';
 import { useChatContext } from '@/lib/chat-context';
+import { useAnnounceScreen } from '@/lib/motion';
 
 export default function ChatPage() {
   const searchParams = useSearchParams();
@@ -155,6 +156,9 @@ export default function ChatPage() {
   }, [urlThreadId, urlSpaceId, searchKey, threadMessage?.id, activeSpaceId, spaces, syncActiveSpaceIdFromUrl, setThreadMessage]);
 
   const effectiveSpaceId = urlSpaceId || threadMessage?.space_id || activeSpaceId;
+  // The screen enters once per channel shown here (motion 170): a deep link, a reload, a preview or Back. A link that
+  // names only a message has no channel yet (the lookup above replaces the URL with it), so it plays once, for that one.
+  useAnnounceScreen(effectiveSpaceId && !(urlMessageId && !urlSpaceId) ? `/chat#${effectiveSpaceId}` : null);
   const activeSpace = spaces.find((s) => s.id === effectiveSpaceId);
   // A space named in the URL that is not in the joined list is shown read-only
   // (a public space may be read before joining). Wait for the joined list

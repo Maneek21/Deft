@@ -1,3 +1,4 @@
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
@@ -84,8 +85,8 @@ type Reading = {
 };
 
 async function reading(browser: any, { width, highlights = [], plain = false, print = false }: { width: number; highlights?: unknown[]; plain?: boolean; print?: boolean }): Promise<Reading> {
-  const context = await browser.newContext(width === 390
-    ? { viewport: { width, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width, height: 800 } });
+  const context = await browser.newContext({ reducedMotion: 'reduce', ...(width === 390
+    ? { viewport: { width, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width, height: 800 } }) });
   const tab = await context.newPage();
   const errors: string[] = [];
   tab.on('pageerror', (error: Error) => errors.push(error.message));
@@ -172,8 +173,8 @@ new Editor({
 });`;
 
 async function body(browser: any, width: number, content: unknown, editable = true) {
-  const context = await browser.newContext(width === 390
-    ? { viewport: { width, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width, height: 800 } });
+  const context = await browser.newContext({ reducedMotion: 'reduce', ...(width === 390
+    ? { viewport: { width, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width, height: 800 } }) });
   const tab = await context.newPage();
   await show(tab, appHtml({ theme: 'light', css: await appStyles(['src/lib/editor']) }));
   await tab.evaluate(([json, live]: [unknown, boolean]) => { (window as any).__content = json; (window as any).__editable = live; }, [content, editable]);
@@ -263,7 +264,7 @@ test('on touch every box of a checklist is 44 px, and none covers the next', asy
 test('the arrow keys bring the chosen line of the mention list into view, with the shared chosen look', async () => {
   const browser = await launch();
   try {
-    const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const tab = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
     await show(tab, appHtml({ theme: 'light', css: await appStyles(['src/components/editor']) }));
     await tab.addScriptTag({ content: await bundleOf(`
 import { createRef } from 'react';
@@ -309,7 +310,7 @@ test('a list that cannot load says so and tries again: the folders of a drive, w
     const css = await appStyles(['src/components/documents']);
     const js = await bundleOf(DIALOGS);
     for (const dialog of ['move', 'pick']) {
-      const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      const tab = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
       let fail = true;
       const moves: unknown[] = [];
       await tab.route('**/*', async (route: any) => {
@@ -390,7 +391,7 @@ test('Ctrl or Command with Enter sends a comment once, Enter adds a line, and a 
     const css = await appStyles(['src/components/documents']);
     const js = await bundleOf(COMMENTS);
     for (const modifier of ['Control', 'Meta']) {
-      const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      const tab = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
       const errors: string[] = [];
       tab.on('pageerror', (error: Error) => errors.push(error.message));
       const posts: unknown[] = [];

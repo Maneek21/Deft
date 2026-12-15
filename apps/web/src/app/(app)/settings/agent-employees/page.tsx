@@ -428,14 +428,14 @@ export default function AgentEmployeesPage() {
                   aria-label={emp.is_active ? `Pause ${emp.name}` : `Resume ${emp.name}`}
                 >
                   <span
-                    className="relative block h-5 w-9 rounded-full border transition-colors"
+                    className="deft-switch relative block h-5 w-9 rounded-full border"
                     style={{
                       background: emp.is_active ? 'var(--accent-fill)' : 'var(--outline)',
                       borderColor: emp.is_active ? 'var(--primary-container)' : 'var(--input-border)',
                     }}
                   >
                     <span
-                      className="absolute h-4 w-4 rounded-full bg-white transition-transform"
+                      className="deft-switch-thumb absolute h-4 w-4 rounded-full bg-white"
                       style={{ top: 1, left: 1, transform: emp.is_active ? 'translateX(16px)' : 'translateX(0)' }}
                     />
                   </span>

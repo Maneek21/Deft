@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, type CSSProperties } from 'react';
 import {
   Clock, CheckSquare, Smile, BellOff, Bell, Moon, Search, FileText,
 } from 'lucide-react';
@@ -75,6 +75,8 @@ export function SlashCommandAutocomplete({
   return (
     <div ref={containerRef}
       className="absolute bottom-full mb-1 left-0 w-[320px] max-w-full max-h-[280px] overflow-y-auto deft-menu-surface p-1 z-50"
+      // Above the message box, it grows from the box's edge (motion 170).
+      style={{ '--motion-origin': 'bottom left' } as CSSProperties}
     >
       <div className="deft-label px-2 py-1.5">
         Commands

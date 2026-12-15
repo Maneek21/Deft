@@ -1,3 +1,4 @@
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
 import { createRequire } from 'node:module';
@@ -75,7 +76,7 @@ const ran = () => ({ success: true, result: { message_id: 'm9', space_id: 'room-
     can_undo: true, undo_until: new Date(Date.now() + 240_000).toISOString(), handed_to_name: null } });
 
 async function open(t: any, approvals: ReturnType<typeof approval>[], width: number, more: Record<string, unknown> = {}) {
-  const context = await browser.newContext({ viewport: { width, height: 900 }, hasTouch: width === 390 });
+  const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width, height: 900 }, hasTouch: width === 390 });
   t.after(() => context.close());
   const page = await context.newPage();
   page.setDefaultTimeout(8000);

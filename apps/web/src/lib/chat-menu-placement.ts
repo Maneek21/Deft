@@ -22,3 +22,12 @@ export function placeChatMenu(anchor: Rect, chat: Rect, viewport: Rect, desiredW
   return { width, left: Math.max(leftEdge, Math.min(anchor.right - width, rightEdge - width)),
     top: Math.max(topEdge, Math.min(rawTop, bottomEdge - height)), maxHeight, up };
 }
+
+/**
+ * The corner a placed menu grows from (motion 170): its bottom when it sits above its button, else its top; and the side
+ * whose edge is nearer the button's matching edge, so a menu pushed right by the conversation's edge grows from its left.
+ */
+export function chatMenuOrigin(anchor: Rect, menu: { top: number; left: number; width: number }): string {
+  const fromLeft = Math.abs(menu.left - anchor.left), fromRight = Math.abs(menu.left + menu.width - anchor.right);
+  return `${menu.top < anchor.top ? 'bottom' : 'top'} ${fromLeft < fromRight ? 'left' : 'right'}`;
+}

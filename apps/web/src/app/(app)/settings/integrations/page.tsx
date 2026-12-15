@@ -497,16 +497,15 @@ export default function IntegrationsPage() {
                                   title={isDisabled ? 'Enable tool' : 'Disable tool'}
                                 >
                                   <span
-                                    className="relative block h-[18px] w-8 rounded-full border"
+                                    className="deft-switch relative block h-[18px] w-8 rounded-full border"
                                     style={{
                                       background: isDisabled ? 'var(--outline)' : 'var(--accent-fill)',
                                       borderColor: isDisabled ? 'var(--input-border)' : 'var(--primary-container)',
-                                      transition: 'background 0.2s',
                                     }}
                                   >
                                     <span
-                                      className="absolute h-3.5 w-3.5 rounded-full"
-                                      style={{ top: 1, left: isDisabled ? 1 : 15, background: 'white', transition: 'left 0.2s' }}
+                                      className="deft-switch-thumb absolute h-3.5 w-3.5 rounded-full"
+                                      style={{ top: 1, left: 1, background: 'white', transform: isDisabled ? 'none' : 'translateX(14px)' }}
                                     />
                                   </span>
                                 </button>

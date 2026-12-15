@@ -105,7 +105,8 @@ export function AppearanceForm() {
               {/* `light` with its own data-accent takes that colour's light values from globals.css, in either mode. */}
               <span aria-hidden="true" data-swatch={value} data-accent={value}
                 className="light forced-color-adjust-none flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--hl-fill)] text-[var(--on-primary-container)] ring-1 ring-[var(--input-border)]">
-                {highlight === value && <Check size={11} strokeWidth={4} />}
+                {/* Always there, grown in on the chosen colour (motion 170). */}
+                <Check size={11} strokeWidth={4} className="deft-check-mark" data-on={highlight === value ? 'true' : 'false'} />
               </span>
               {COLOUR_NAMES[value]}
             </Choice>

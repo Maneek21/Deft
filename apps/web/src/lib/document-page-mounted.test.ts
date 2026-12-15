@@ -1,3 +1,4 @@
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
@@ -245,6 +246,8 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 
 type Reply = { status: number; body?: unknown; bytes?: Buffer; contentType?: string };
 type Options = {
+  /** The caret label's fade is motion, so a test of it asks for full motion; the rest measure at rest. */
+  motion?: 'reduce' | 'no-preference';
   document?: Record<string, unknown>;
   members?: unknown[];
   collab?: Collab;
@@ -317,7 +320,7 @@ const DRIVE_MEMBERS = [
 ];
 
 async function open(browser: any, width: number, options: Options = {}) {
-  const tab = await browser.newPage({
+  const tab = await browser.newPage({ reducedMotion: options.motion ?? 'reduce',
     viewport: { width, height: options.height ?? 800 },
     ...(options.touch ? { hasTouch: true } : {}),
     ...(options.permissions ? { permissions: options.permissions } : {}),
@@ -599,6 +602,7 @@ test('mounted (final review I1): a faded caret label shows again when its person
       // The harness re-sends this a few times as the editor comes up: the same place each time, so no move.
       collab: { mode: 'sync', doc, awareness: () => { clock += 1; return states(); } },
       ready: 'Shared spec for the launch',
+      motion: 'no-preference',
     });
     const opacity = () => tab.evaluate(() => {
       const label = document.querySelector('[data-document-caret] .deft-caret-label');
@@ -806,7 +810,7 @@ test('mounted: a long editable title measures itself again when its font arrives
 async function openWithClock(browser: any, text: string) {
   const { doc } = serverDoc(text, 'f-never');
   let requests = 0;
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
   await context.clock.install({ time: CLOCK_START });
   await context.addInitScript(() => {
     const realFetch = window.fetch.bind(window);
@@ -2133,7 +2137,8 @@ test('168 M4 (live): ?block= scrolls the live editor to that block once it has s
 test('168 M4 (read-only): ?block= scrolls the stored copy to that block when live editing is off', async () => {
   const browser = await launch();
   try {
-    const { tab, errors } = await open(browser, 1280, { document: { live: false, content_json: LINES_JSON }, path: '/d/doc1?block=b50', ready: 'Line 0 of the plan' });
+    // Full motion here: the reveal is a smooth scroll, and the page must still get there (the rest of the file measures at rest).
+    const { tab, errors } = await open(browser, 1280, { document: { live: false, content_json: LINES_JSON }, path: '/d/doc1?block=b50', ready: 'Line 0 of the plan', motion: 'no-preference' });
     await waitInView(tab, 'b50');
     assert.deepEqual(errors, []);
   } finally {

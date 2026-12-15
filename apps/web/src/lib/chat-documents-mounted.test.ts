@@ -1,3 +1,4 @@
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test, { before } from 'node:test';
 import { createRequire } from 'node:module';
@@ -293,7 +294,7 @@ type Seen = {
 };
 
 async function mountAt(browser: any, width: number): Promise<{ seen: Seen; shares: unknown[]; closed: boolean }> {
-  const tab = await browser.newPage({ viewport: { width, height: 800 } });
+  const tab = await browser.newPage({ reducedMotion: 'reduce', viewport: { width, height: 800 } });
   tab.setDefaultTimeout(6000);
   const shares: unknown[] = [];
   await tab.route('**/*', (route: any) => {
@@ -363,7 +364,7 @@ for (const width of [375, 1280]) {
 test('signing in as someone else in the same tab never shows them the previous person’s card title', async () => {
   const browser = await launch();
   try {
-    const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const tab = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
     tab.setDefaultTimeout(6000);
     let heldForB: any = null;
     let releaseB: (() => void) | null = null;
@@ -413,7 +414,7 @@ test('signing in as someone else in the same tab never shows them the previous p
 test('final review I6: after a sign-out, the next person signed in in the same tab never sees the previous person\'s cached drives', async () => {
   const browser = await launch();
   try {
-    const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const tab = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
     tab.setDefaultTimeout(6000);
     let heldForB: any = null;
     let releaseB: (() => void) | null = null;
@@ -469,7 +470,7 @@ test('final review I6: after a sign-out, the next person signed in in the same t
 test('the thread panel shows the document cards of the parent message and of its replies', async () => {
   const browser = await launch();
   try {
-    const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const tab = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
     tab.setDefaultTimeout(6000);
     const asked: string[] = [];
     await tab.route('**/*', (route: any) => {
@@ -513,7 +514,7 @@ test('the thread panel shows the document cards of the parent message and of its
 test('the composer can’t schedule a message while documents are attached', async () => {
   const browser = await launch();
   try {
-    const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const tab = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
     tab.setDefaultTimeout(6000);
     await tab.route('**/*', (route: any) => {
       const url = new URL(route.request().url());
@@ -543,7 +544,7 @@ type PlaceholderLook = { whiteSpace: string; textOverflow: string; position: str
 test('polish3 P14: at 390 px a long composer placeholder stays on one line with an ellipsis', async () => {
   const browser = await launch();
   try {
-    const tab = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const tab = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     tab.setDefaultTimeout(6000);
     await tab.route('**/*', (route: any) => {
       const url = new URL(route.request().url());
@@ -580,7 +581,7 @@ test('polish3 P14: at 390 px a long composer placeholder stays on one line with 
 
 /** Mounts the messages harness. `doc9` is what the cards endpoint answers for the linked doc-9. Every request path is kept. */
 async function mountMessages(browser: any, doc9: 'card' | 'null', options: { touch?: boolean } = {}) {
-  const context = await browser.newContext({
+  const context = await browser.newContext({ reducedMotion: 'reduce',
     viewport: options.touch ? { width: 390, height: 844 } : { width: 1280, height: 800 },
     ...(options.touch ? { hasTouch: true, isMobile: true } : {}),
   });
@@ -703,7 +704,7 @@ async function mountDocsTab(
   browser: any, members: Array<{ id: string; name: string }>,
   options: { touch?: boolean; entry?: 'docsTab' | 'docsTabDefty'; editor?: string; linked?: boolean } = {},
 ) {
-  const context = await browser.newContext({
+  const context = await browser.newContext({ reducedMotion: 'reduce',
     viewport: options.touch ? { width: 390, height: 844 } : { width: 1280, height: 800 },
     ...(options.touch ? { hasTouch: true, isMobile: true } : {}),
   });
@@ -1029,7 +1030,7 @@ const NOTE_API = `(() => {
 test('CONN-A4 r2: /note in the chat shows its card and the posting prompt from the post\'s answer with no socket event, and a later message:new for it adds nothing', async () => {
   const browser = await launch();
   try {
-    const tab = await browser.newPage({ viewport: { width: 1280, height: 844 } });
+    const tab = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 1280, height: 844 } });
     tab.setDefaultTimeout(8000);
     const errors: string[] = [];
     tab.on('pageerror', (error: Error) => errors.push(error.message));

@@ -201,6 +201,13 @@
 
   /* ── Motion: 120 to 200 ms, only on what moves ─────────────── */
   --transition-snappy: 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  /* Micro animations: press, hover and toggles; menus, tabs and panels; screens and sheets. 0 under reduced motion. */
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --motion-slow: 240ms;
+  --ease-enter: cubic-bezier(0.2, 0, 0, 1);   /* a standard ease-out: arrives quickly, settles softly, never overshoots */
+  --ease-leave: cubic-bezier(0.4, 0, 1, 1);   /* quicker away */
+  --motion-rise: 6px;                         /* how far a new screen, toast or message rises as it fades in */
 
   /* ── Names by use ──────────────────────────────────────────── */
   --background: var(--surface);
@@ -585,7 +592,8 @@ input:focus, textarea:focus {
   line-height: 1rem;
   max-width: 100%;
   overflow-wrap: anywhere;
-  transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy);
+  /* scale: the press gives a little (motion 170); this rule is outside the layers, so it says so here. */
+  transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy), scale var(--motion-fast) var(--ease-enter);
 }
 
 @media (pointer: coarse), (max-width: 720px) {
@@ -1077,10 +1085,27 @@ textarea.deft-input { padding-block: 7px; }
   100% { background-position: 200% 0; }
 }
 .skeleton {
-  background: linear-gradient(90deg, var(--surface-container) 25%, var(--surface-container-high) 50%, var(--surface-container) 75%);
-  background-size: 200% 100%;
-  animation: shimmer 1.5s ease infinite;
+  background: var(--surface-container);
   border-radius: var(--radius-md);
+}
+/* The shimmer (motion 170): a clipped highlight that moves across by translate, an idle loop that stops under reduced
+   motion. Position and clipping sit in the components layer, so a skeleton's own position utility still wins. */
+@keyframes deft-shimmer {
+  from { translate: -100% 0; }
+  to { translate: 100% 0; }
+}
+@layer components {
+  .skeleton { position: relative; overflow: hidden; }
+}
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, var(--surface-container-high), transparent);
+  translate: -100% 0;
+  animation: deft-shimmer 1.5s ease-in-out infinite;
+  animation-delay: inherit; /* a row of dots keeps its stagger */
+  pointer-events: none;
 }
 
 /* ── TipTap Editor ───────────────────────────────────────────── */
@@ -1753,3 +1778,78 @@ textarea.deft-input { padding-block: 7px; }
     text-decoration: underline !important;
   }
 }
+
+/* ── Motion (170) ──────────────────────────────────────────────
+   Quiet and quick: the tokens on :root (--motion-fast 120 ms, --motion-base 180 ms, --motion-slow 240 ms, --ease-enter,
+   --ease-leave, --motion-rise). Only transform and opacity move (colours fade on small controls), so nothing else on the
+   page shifts, and nothing overshoots. What opens animates in; what closes goes at once, so it is never clickable or
+   focusable after it has gone and the focus moves as before. Screens, the tab pill and the side menu are moved from
+   lib/motion.ts, which reads these same tokens. Under reduced motion one rule, at the end, stops all of it. */
+@keyframes deft-fade-in { from { opacity: 0; } }
+@keyframes deft-pop-in { from { opacity: 0; scale: 0.96; } }
+@keyframes deft-rise-in { from { opacity: 0; translate: 0 var(--motion-rise); } }
+@keyframes deft-sheet-in { from { translate: 0 100%; } }
+
+/* Menus, popovers and dropdowns grow from their button's side (AnchoredOverlay sets --motion-origin). */
+.deft-menu-surface {
+  animation: deft-pop-in var(--motion-base) var(--ease-enter);
+  transform-origin: var(--motion-origin, top center);
+}
+/* Dialogs fade and grow a little; a sheet on a phone slides up; the dimmed page behind them fades. */
+.deft-motion-dialog { animation: deft-pop-in var(--motion-base) var(--ease-enter); }
+.deft-motion-sheet { animation: deft-sheet-in var(--motion-slow) var(--ease-enter); }
+.deft-scrim { animation: deft-fade-in var(--motion-fast) var(--ease-enter); }
+/* A toast rises into the column. (A chat message that arrives while it is watched rises once, from lib/motion.ts.) */
+.deft-motion-rise { animation: deft-rise-in var(--motion-base) var(--ease-enter); }
+/* The Notifications panel is a sheet on a phone: it slides up as the other sheets do. On a desktop it grows from the bell. */
+@media (width < 48rem) and (prefers-reduced-motion: no-preference) {
+  .deft-menu-surface.deft-motion-panel { animation: deft-sheet-in var(--motion-slow) var(--ease-enter); }
+}
+
+@layer components {
+/* Press feedback. The colours keep their own fade. */
+:is(.deft-btn, .deft-icon-button, .deft-pill) {
+  transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy), scale var(--motion-fast) var(--ease-enter);
+}
+:is(.deft-btn, .deft-icon-button, .deft-pill):active:not(:where(:disabled, [aria-disabled="true"])) { scale: 0.98; }
+
+/* A switch: the thumb slides, the track's colour fades. */
+.deft-switch { transition: background-color var(--motion-fast) var(--ease-enter), border-color var(--motion-fast) var(--ease-enter); }
+.deft-switch-thumb { transition: transform var(--motion-fast) var(--ease-enter); }
+
+/* A checkbox, a radio and a chosen colour: the box or ring fills and the tick or dot grows in. */
+.deft-check-box { transition: background-color var(--motion-fast) var(--ease-enter), border-color var(--motion-fast) var(--ease-enter); }
+.deft-check-mark { transition: opacity var(--motion-fast) var(--ease-enter), scale var(--motion-fast) var(--ease-enter); }
+.deft-check-mark[data-on="false"] { opacity: 0; scale: 0.6; }
+}
+
+/* Segmented tabs and the board's statuses: at rest the chosen one draws its own raised pill. While the track has
+   data-sliding, one indicator carries the pill from the old choice to the new (lib/motion.ts), and the chosen one lends it
+   its fill; its fill changes at once then, so the hand-over never shows two pills. Outside the layers, because the tab
+   rules and the utilities they must beat are. The track isolates, so the indicator sits under the choices' text. */
+.deft-tabs:has(> .deft-tab-indicator) { position: relative; isolation: isolate; }
+.deft-tab-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  border-radius: 999px;
+  background: var(--indicator-bg, var(--raised-bg));
+  box-shadow: var(--indicator-shadow, 0 0 0 1px var(--ghost-border), var(--shadow-card));
+  opacity: 0;
+  pointer-events: none;
+}
+.deft-tabs[data-sliding] > .deft-tab-indicator { opacity: 1; }
+/* data-settling is the frame of the hand-over: the chosen fill comes back solid, not faded in from transparent. */
+.deft-tabs:is([data-sliding], [data-settling]) > :is(.deft-tab, button) { transition: color var(--transition-snappy); }
+.deft-tabs[data-sliding] > :is(.deft-tab, button):is([aria-selected="true"], [aria-pressed="true"], [aria-current]:not([aria-current="false"])) { background: transparent; box-shadow: none; }
+
+/* Reduced motion: the one central rule. Every duration is 0 and every motion above is off; JS reads the same 0. */
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion-fast: 0ms; --motion-base: 0ms; --motion-slow: 0ms; --motion-rise: 0px; }
+  .deft-menu-surface, .deft-motion-panel, .deft-scrim, .deft-motion-dialog, .deft-motion-sheet, .deft-motion-rise, .skeleton::after, .animate-pulse { animation: none; }
+  .skeleton::after { display: none; }
+  :is(.deft-btn, .deft-icon-button, .deft-pill):active:not(:where(:disabled, [aria-disabled="true"])) { scale: none; }
+  .deft-tab-indicator { display: none; }
+}
+/* ── End of motion (170) ─────────────────────────────────────── */

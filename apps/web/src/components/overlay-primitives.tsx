@@ -17,7 +17,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Check } from 'lucide-react';
-import { placeChatMenu } from '@/lib/chat-menu-placement';
+import { chatMenuOrigin, placeChatMenu } from '@/lib/chat-menu-placement';
 
 function useMounted() {
   const [mounted, setMounted] = useState(false);
@@ -402,7 +402,7 @@ export function AppDialog({
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
         aria-describedby={description ? descriptionId : undefined}
-        className={`relative flex w-full flex-col overflow-hidden outline-none ${presentation === 'editor' ? 'h-dvh max-h-dvh rounded-none sm:h-[min(80dvh,760px)] sm:max-h-[min(80dvh,760px)] sm:max-w-[var(--dialog-width)] sm:rounded-2xl' : 'max-h-[min(90vh,760px)] rounded-2xl'}`}
+        className={`deft-motion-dialog relative flex w-full flex-col overflow-hidden outline-none ${presentation === 'editor' ? 'h-dvh max-h-dvh rounded-none sm:h-[min(80dvh,760px)] sm:max-h-[min(80dvh,760px)] sm:max-w-[var(--dialog-width)] sm:rounded-2xl' : 'max-h-[min(90vh,760px)] rounded-2xl'}`}
         style={{
           maxWidth: presentation === 'editor' ? undefined : width,
           '--dialog-width': `${width}px`,
@@ -519,7 +519,7 @@ export function AppBottomSheet({
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
-        className="relative flex max-h-[82vh] w-full flex-col overflow-hidden rounded-t-2xl outline-none"
+        className="deft-motion-sheet relative flex max-h-[82vh] w-full flex-col overflow-hidden rounded-t-2xl outline-none"
         style={{
           background: 'var(--surface-container)',
           borderTop: '1px solid var(--ghost-border)',
@@ -599,10 +599,12 @@ export function AnchoredOverlay({
         bottom: (visual?.offsetTop ?? 0) + (visual?.height ?? window.innerHeight),
         right: (visual?.offsetLeft ?? 0) + (visual?.width ?? window.innerWidth) };
       const content = panelRef.current?.scrollHeight ?? 0;
-      const { up, ...measured } = placeChatMenu(anchorRef.current.getBoundingClientRect(), viewportRef.current.getBoundingClientRect(), viewport, width, content, sideRef.current ?? undefined);
+      const anchor = anchorRef.current.getBoundingClientRect();
+      const { up, ...measured } = placeChatMenu(anchor, viewportRef.current.getBoundingClientRect(), viewport, width, content, sideRef.current ?? undefined);
       // The side it is on stays when its content grows or shrinks, while that side has room (the first measure has no content yet).
       if (content > 0) sideRef.current = up ? 'up' : 'down';
-      setStyle({ position: 'fixed', ...measured, overscrollBehavior: 'contain', ...(insideModal(anchorRef.current) ? { zIndex: NESTED_OVERLAY_Z } : {}) });
+      // It grows from its button's corner (motion 170): upwards when above the button, and from the side it lines up with.
+      setStyle({ position: 'fixed', ...measured, overscrollBehavior: 'contain', '--motion-origin': chatMenuOrigin(anchor, measured), ...(insideModal(anchorRef.current) ? { zIndex: NESTED_OVERLAY_Z } : {}) } as CSSProperties);
       return;
     }
     const next = getAnchoredPosition(anchorRef.current, width, side, align);
@@ -613,8 +615,11 @@ export function AnchoredOverlay({
       top: next.top,
       transform: next.transform,
       maxHeight: next.maxHeight,
+      // It grows from its button's corner (motion 170). Above the button its translateY(-100%) comes first, so the top of
+      // its own box is still the edge at the button.
+      '--motion-origin': `top ${align === 'end' ? 'right' : 'left'}`,
       ...(insideModal(anchorRef.current) ? { zIndex: NESTED_OVERLAY_Z } : {}),
-    });
+    } as CSSProperties);
   }, [align, anchorRef, side, width, viewportRef]);
 
   useReturnFocus(open, anchorRef);

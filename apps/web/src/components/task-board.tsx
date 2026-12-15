@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useMemo, useRef, useState, useEffect, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useRef, useState, useEffect, useSyncExternalStore, type CSSProperties } from 'react';
 import {
   DndContext,
   DragOverlay,
@@ -25,6 +25,7 @@ import { pickMobileColumn } from '@/lib/task-board-mobile';
 import { boardDrop, createFoldedColumns } from '@/lib/task-board-columns';
 import type { ResolvedStatus } from '@/hooks/use-project-resolved-config';
 import { TASK_STATUS_COLUMNS } from '@/lib/task-visuals';
+import { useSlidingIndicator } from '@/lib/motion';
 
 type Task = {
   id: string;
@@ -96,6 +97,9 @@ const foldedColumns = createFoldedColumns(browserStorage);
 /** The phone's row of statuses: which column is open on the board below, and a way to each of the others. */
 function StatusRow({ columns, open, onOpen }: { columns: { id: string; label: string; count: number }[]; open: string | null; onOpen: (id: string) => void }) {
   const row = useRef<HTMLDivElement>(null);
+  const pill = useRef<HTMLSpanElement>(null);
+  // The pill slides to the status that opens (motion 170), drawn as the open status draws its own.
+  useSlidingIndicator(row, pill, open, (list) => list.querySelector<HTMLElement>('[aria-pressed="true"]'));
   // The open one stays in view; only the row moves, never the page.
   useEffect(() => {
     const button = row.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
@@ -108,6 +112,7 @@ function StatusRow({ columns, open, onOpen }: { columns: { id: string; label: st
   return (
     <div className="flex-shrink-0 px-4 pt-3">
       <div ref={row} role="group" aria-label="Statuses" className="deft-tabs no-scrollbar">
+        <span ref={pill} aria-hidden="true" className="deft-tab-indicator" style={{ '--indicator-bg': 'var(--surface-container)', '--indicator-shadow': 'var(--shadow-card)' } as CSSProperties} />
         {columns.map((column) => (
           <button
             key={column.id}

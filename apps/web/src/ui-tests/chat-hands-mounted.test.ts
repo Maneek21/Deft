@@ -3,6 +3,7 @@
  * one Tab stop, its "…" lies over nothing on a phone, popups take and give back the focus, the pins have one count, and a
  * panel never squeezes the conversation. The real chat page with only the network, socket and session replaced.
  */
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -43,7 +44,7 @@ after(() => browser?.close());
 
 /** Lee's three messages in a row, then Rahul's. `room` is the width the page has beside the sidebar. */
 async function open({ width = 1440, room = width, phone = false, thread = false, fileOn = '' }: { width?: number; room?: number; phone?: boolean; thread?: boolean; fileOn?: string } = {}) {
-  const context = await browser.newContext({ viewport: { width, height: 844 }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
+  const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width, height: 844 }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
   // tsx wraps named functions in this helper, also the ones sent to the page.
   await context.addInitScript('globalThis.__name = (value) => value;');
   const page = await context.newPage();

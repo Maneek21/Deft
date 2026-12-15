@@ -120,6 +120,7 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import { NativeMention } from '@/lib/editor/native-mention-extension';
 import StarterKit from '@tiptap/starter-kit';
 import Link from '@tiptap/extension-link';
+import { useArrivalMotion } from '@/lib/motion';
 
 type Reaction = {
   emoji: string;
@@ -1055,6 +1056,12 @@ export function SpaceChat({
   const historyReadsRef = useRef(new ConversationReads<MessageEvent<Message>>());
   const messagesRef = useRef<Message[]>([]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
+  // A message that arrives live rises into the list once (motion 170): from the socket or a post's answer, once the
+  // history is shown; never history, older pages, retries or a catch-up after a reconnect.
+  const markArrival = useArrivalMotion(spaceId, listContentRef);
+  const noteArrival = useCallback((id: string) => {
+    if (historyStatusRef.current === 'ready' && !messagesRef.current.some((message) => message.id === id)) markArrival(id);
+  }, [markArrival]);
   // Set when a catch-up stopped at its page bound and replaced the view:
   // older history exists but is not shown.
   const [hasEarlierHistory, setHasEarlierHistory] = useState(false);
@@ -1264,6 +1271,7 @@ export function SpaceChat({
       // top-level message for this space is also buffered for replay.
       if (!msg.parent_id && visit.accepts(msg.space_id)) {
         historyReadsRef.current.record({ type: 'new', message: normalizeLiveMessage(msg) });
+        if (visit.isCurrent()) noteArrival(msg.id);
       }
       onNew(msg);
     };
@@ -1391,7 +1399,7 @@ export function SpaceChat({
       socket.off('message:pinned', onMessagePinned);
       socket.off('message:unpinned', onMessageUnpinned);
     };
-  }, [spaceId, sessionCacheScope, user?.id, scrollToBottom, trackReplacingRead, setEarlierCursor]);
+  }, [spaceId, sessionCacheScope, user?.id, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival]);
 
   const serializeMentions = (html: string) => html.replace(
     /<span[^>]*data-mention-uuid="([^"]+)"[^>]*data-mention-name="([^"]+)"[^>]*>[^<]*<\/span>/g,
@@ -1470,6 +1478,7 @@ export function SpaceChat({
     if (quotedMessageToSend) {
       setQuotedMessage((current) => current === quotedMessageToSend ? null : current);
     }
+    noteArrival(createdMessage.id);
     setMessages((prev) => (
       prev.some((message) => message.id === createdMessage.id)
         ? prev
@@ -2556,6 +2565,7 @@ export function SpaceChat({
                   // kept by a history read in flight), so it appears even while the socket is down.
                   const posted = normalizeLiveMessage(outcome.message);
                   historyReadsRef.current.record({ type: 'new', message: posted });
+                  noteArrival(posted.id);
                   setMessages((prev) => (prev.some((message) => message.id === posted.id) ? prev : [...prev, posted]));
                   setPostingPrompts((current) => ({ ...current, [outcome.messageId]: [outcome.documentId] }));
                   setTimeout(scrollToBottom, 50);

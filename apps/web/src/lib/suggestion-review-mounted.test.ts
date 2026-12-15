@@ -1,3 +1,4 @@
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
@@ -156,7 +157,7 @@ let css: string | null = null;
 
 async function mount(browser: any, server: Server, config: Record<string, unknown>, width = 390) {
   css ??= await appStyles(['src/components', 'src/components/documents']);
-  const tab = await browser.newPage({ viewport: { width, height: 900 } });
+  const tab = await browser.newPage({ reducedMotion: 'reduce', viewport: { width, height: 900 } });
   tab.setDefaultTimeout(8000);
   const errors: string[] = [];
   tab.on('pageerror', (error: Error) => errors.push(error.message));
