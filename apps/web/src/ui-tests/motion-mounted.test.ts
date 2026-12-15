@@ -23,7 +23,7 @@ import { AppDialog } from './src/components/overlay-primitives';
 import { useArrivals, useScreenEnter } from './src/lib/motion';
 // Counts what the screen hook plays.
 const animate = Element.prototype.animate;
-Element.prototype.animate = function (...args) { if (this.dataset && this.dataset.probe) window.__screens = (window.__screens || 0) + 1; return animate.apply(this, args); };
+Element.prototype.animate = function (...args) { if (this.hasAttribute && this.hasAttribute("data-probe")) window.__screens = (window.__screens || 0) + 1; return animate.apply(this, args); };
 function Screen() {
   const [route, setRoute] = useState('/tasks'), [, setTick] = useState(0), box = useRef(null);
   useScreenEnter(box, route);

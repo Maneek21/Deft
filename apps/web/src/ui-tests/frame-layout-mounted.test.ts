@@ -387,6 +387,8 @@ for (const width of [390, 360]) test(`${width} px: the bar stays, and the menu d
     assert.ok(target.width >= 44 && target.height >= 44, `${name} is a 44 px target`);
   }
   await bellOf(page).click();
+  // Sheets and the drawer move as they open (motion 170): each is measured where it comes to rest.
+  await page.getByRole('dialog', { name: 'Notifications' }).evaluate((el: Element) => Promise.all(el.getAnimations().map((run) => run.finished)));
   const sheet = await box(page.getByRole('dialog', { name: 'Notifications' }));
   near(sheet.x, 0, 'the sheet is as wide as the phone'); near(sheet.width, width, 'the sheet is as wide as the phone'); near(sheet.y + sheet.height, 844, 'at the bottom');
   await page.keyboard.press('Escape');
@@ -394,6 +396,7 @@ for (const width of [390, 360]) test(`${width} px: the bar stays, and the menu d
   await page.getByRole('button', { name: 'Open navigation' }).click();
   const drawer = page.getByRole('dialog', { name: 'Navigation' });
   await drawer.waitFor();
+  await drawer.evaluate((el: Element) => Promise.all(el.getAnimations().map((run) => run.finished)));
   assert.equal(await searchOf(drawer).count(), 0);
   assert.equal(await drawer.getByRole('button', { name: /^Notifications/ }).count(), 0);
   // The last direct message scrolls clear of the person's row at the bottom.

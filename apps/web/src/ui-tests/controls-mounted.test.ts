@@ -688,6 +688,8 @@ test('568 x 320: a sheet titled with a 200-letter name shows its last action', a
   await page.getByRole('button', { name: 'Row menu' }).click();
   const sheet = page.getByRole('dialog');
   await sheet.waitFor();
+  // The sheet slides up as it opens (motion 170): measured where it comes to rest.
+  await sheet.evaluate((el: Element) => Promise.all(el.getAnimations().map((run) => run.finished)));
   await active(page, 'Open');
   const last = page.getByRole('menuitem', { name: 'Delete' });
   // As a finger would: the list scrolls, nothing else does.
