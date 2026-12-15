@@ -75,7 +75,7 @@ press, see), `fail` and `late` (one answer fails or comes late), `storage`, and
 same page open, `print` takes the page as it prints, and `call` starts a real call between two windows
 (`call.mjs`): `incoming`, `join`, `open`, `notices`. The documents and the outside app that asks for access
 are made by `papers.mjs`.
-`group` names a set of rows: `long` holds long and full content (`long.mjs`), and
+`group` names a set of rows: `retest` holds the 170 retest states (seeded by `retest.mjs`), `long` holds long and full content (`long.mjs`), and
 `apps-installed` the pages of a small made-up App with one screen
 (`app-package.mjs`, installed by `app.mjs` inside the throwaway stack). Also `calls`, `frame`, `all-docs`
 and `all-sign-in`. A job chooses `as` (owner, admin, member, guest), `devices`
@@ -86,4 +86,5 @@ and `accents`, and can be another `kind`:
   11px, small or covered touch targets, serious accessibility findings, console
   errors, and controls the "before" commit has and this one has not. The job is red
   when it finds something. `content: "hard"` adds long names, other scripts and big counts.
-- `video`: `journeys.mjs` films the journey `approval` or `theme` on "after".
+- `video`: `journeys.mjs` films the journey `approval`, `theme`, `motion`, `motion-reduced` or `dm-switch`
+  (quick switches between conversations, then the approval cards, with no "Could not load approvals.") on "after".

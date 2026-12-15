@@ -3,6 +3,8 @@
 //   theme     the Appearance page: dark, another highlight, then Chat, then a reload
 //   motion    the micro animations: a switch, a checkbox, tabs, screens, channels, a menu, a dialog, a toast, a new
 //             message, the side menu folding (motion-reduced: the same with reduced motion, where all is instant)
+//   dm-switch quick switches between conversations, Defty → Scout → Forge → Jonah, a reload, again, then the launch
+//             channel's approval cards: "Could not load approvals." must never show (170 retest, Q06)
 // The agent is a script that uses the public MCP calls. What the app does not offer is written down, not hidden.
 // Usage: node look170/journeys.mjs --base <url> --private <dir> --out <dir>   (env JOB)
 import fs from 'node:fs';
@@ -228,6 +230,52 @@ const motionSteps = async (page, note, device) => {
   });
 };
 
+// Quick switches between conversations at a person's speed (170 retest, Q06): Defty → Scout → Forge → Jonah from the
+// side menu, a reload, and again, three rounds; then the launch channel and its approval cards. After each switch the
+// film notes whether "Could not load approvals." shows; every answer of the two approval lists is counted by status,
+// and a read the app cancelled on a switch is counted apart.
+const dmSwitch = async (page, note, device) => {
+  const phone = (page.viewportSize()?.width ?? 1440) < 768;
+  const lists = /\/api\/agent\/actions\/(pending|settled)-by-space/;
+  note.answers = {}; note.cancelled = 0; note.switches = []; note.error_seen = [];
+  page.on('response', (s) => { if (lists.test(s.url())) note.answers[s.status()] = (note.answers[s.status()] ?? 0) + 1; });
+  page.on('requestfailed', (q) => { if (lists.test(q.url())) note.cancelled += 1; });
+  const banner = () => page.getByText('Could not load approvals.', { exact: true });
+  const first = async (locators) => {
+    for (const l of locators) if (await l.count()) { const one = l.first(); if (await one.isVisible()) return one; }
+    throw new Error('not on this screen');
+  };
+  const open = async (name) => {
+    if (phone) { await press(page, page.getByRole('button', { name: 'Open navigation', exact: true })).catch(() => {}); await pause(600); }
+    const by = new RegExp(`^${name}`);
+    const nav = page.getByRole('navigation');
+    await press(page, await first([nav.getByRole('link', { name: by }), nav.getByRole('button', { name: by }), page.getByRole('link', { name: by }), page.getByRole('button', { name: by })]));
+    await page.waitForURL((u) => u.pathname.startsWith('/chat'), { timeout: 15_000 });
+  };
+  for (let round = 1; round <= 3; round += 1) {
+    for (const name of ['Defty', 'Scout', 'Forge', 'Jonah']) {
+      const at = `${round}:${name}`;
+      try { await open(name); note.switches.push(at); } catch (e) { note.switches.push(`${at} not shown: ${String(e.message ?? e).split('\n')[0].slice(0, 100)}`); }
+      // A person's quick glance, then on to the next.
+      await pause(1100);
+      if (await banner().count() && await banner().first().isVisible()) note.error_seen.push(at);
+    }
+    await page.reload({ waitUntil: 'load' });
+    await pause(2500);
+    if (await banner().count() && await banner().first().isVisible()) note.error_seen.push(`${round}:after reload`);
+  }
+  // The approvals area: the launch channel's waiting card, read after all of that.
+  await page.goto(new URL(`/chat?space=${state.ids.spaces.launch}`, BASE).toString(), { waitUntil: 'load' });
+  const card = page.getByRole('button', { name: /^(Approve|Review)/ }).last();
+  await card.waitFor({ timeout: 30_000 }).then(async () => { await card.scrollIntoViewIfNeeded(); note.approval_card = true; }, () => { note.approval_card = false; });
+  // Long enough for a quiet retry after a Retry-After to have run.
+  await pause(8000);
+  note.error_at_end = Boolean(await banner().count() && await banner().first().isVisible());
+  if (note.error_at_end) note.error_seen.push('end');
+  if (note.error_seen.length) throw new Error(`"Could not load approvals." showed at ${note.error_seen.join(', ')}`);
+  void device;
+};
+
 const journeys = {
   approval: {
     path: '/chat?space={space}',
@@ -322,6 +370,7 @@ const journeys = {
   },
   motion: { path: '/settings/agent-employees', play: motionSteps },
   'motion-reduced': { path: '/settings/agent-employees', reducedMotion: 'reduce', play: motionSteps },
+  'dm-switch': { path: '/chat?space={space}', play: dmSwitch },
 };
 
 const which = journeys[job.journey];
