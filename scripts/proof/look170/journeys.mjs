@@ -62,12 +62,39 @@ const motionSteps = async (page, note, device) => {
     for (const l of locators) if (await l.count()) { const one = l.first(); if (await one.isVisible()) return one; }
     throw new Error('not on this screen');
   };
-  // The side menu: on a phone it opens first.
-  const nav = async (name) => {
-    if (phone) { const menu = await first([page.getByRole('button', { name: /^(Open menu|Menu|Open navigation)/ })]); await press(page, menu); await pause(700); }
-    await press(page, await first([page.getByRole('navigation').getByRole('link', { name, exact: true }), page.getByRole('link', { name, exact: true })]));
-    await page.waitForURL((u) => u.pathname.startsWith(`/${name === 'Chat' ? 'chat' : name.toLowerCase()}`), { timeout: 15_000 }).catch(() => {});
-    await pause(1400);
+  // What each screen shows once it is there.
+  const LANDMARK = {
+    '/tasks': () => page.getByRole('button', { name: 'Select', exact: true }),
+    '/knowledge': () => page.getByRole('tablist', { name: 'Knowledge views' }),
+    '/drive': () => page.getByRole('main'),
+    '/chat': () => page.getByRole('tablist', { name: 'Chat and documents' }),
+  };
+  const arrived = async (to) => {
+    const where = to.split('?')[0];
+    await page.waitForURL((u) => u.pathname.startsWith(where), { timeout: 15_000 });
+    await LANDMARK[where]().first().waitFor({ timeout: 15_000 });
+  };
+  // A place by its address: a fresh load, for when the move itself is not what is filmed.
+  const goTo = async (to) => { await page.goto(new URL(to, BASE).toString()); await arrived(to); await pause(1200); };
+  // On a phone the side menu is a drawer: open it first, and only while it is closed.
+  const openDrawer = async () => {
+    if (!phone) return;
+    await press(page, page.getByRole('button', { name: 'Open navigation', exact: true }));
+    await pause(700);
+  };
+  // The side menu, by a click: the screen change is what is filmed. If the click does not get there, the address does,
+  // so the steps after it still play on the right screen.
+  const nav = async (name, to) => {
+    try {
+      await openDrawer();
+      await press(page, await first([page.getByRole('navigation').getByRole('link', { name, exact: true }), page.getByRole('link', { name, exact: true })]));
+      await arrived(to);
+      await pause(1400);
+      return 'shown';
+    } catch (e) {
+      await goTo(to);
+      return `reached by address (the click did not get there: ${String(e.message ?? e).split('\n')[0].slice(0, 100)})`;
+    }
   };
   note.reduced = await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
   note.tokens = await page.evaluate(() => ['--motion-fast', '--motion-base', '--motion-slow'].map((t) => getComputedStyle(document.documentElement).getPropertyValue(t).trim()));
@@ -82,8 +109,8 @@ const motionSteps = async (page, note, device) => {
     await press(page, await first([page.getByRole('button', { name: /^(Pause|Resume) Scout/ }), page.getByRole('switch')]));
     await pause(1200);
   });
-  // 5 (first part). The side menu: to Tasks.
-  await step('nav-tasks', () => nav('Tasks'));
+  // Settings has its own side menu, so Tasks is reached by its address.
+  await step('to-tasks', async () => { await goTo('/tasks'); return 'reached by address (Settings has its own side menu)'; });
   // 2. A task's checkbox: Select, then one task.
   await step('checkbox', async () => {
     await press(page, await first([page.getByRole('button', { name: 'Select', exact: true })]));
@@ -95,8 +122,8 @@ const motionSteps = async (page, note, device) => {
     await pause(900);
     await press(page, await first([page.getByRole('button', { name: 'Select', exact: true })]));
   });
-  // 5. On to Knowledge, and 4. a Knowledge view switch.
-  await step('nav-knowledge', () => nav('Knowledge'));
+  // 5. The side menu, Tasks → Knowledge, and 4. a Knowledge view switch.
+  await step('nav-knowledge', () => nav('Knowledge', '/knowledge'));
   await step('knowledge-views', async () => {
     const views = page.getByRole('tablist', { name: 'Knowledge views' });
     for (const name of ['Activity', 'Stats', 'Pages']) { await press(page, views.getByRole('tab', { name, exact: true })); await pause(1300); }
@@ -116,19 +143,21 @@ const motionSteps = async (page, note, device) => {
     await pause(900);
     await press(page, await first([page.getByRole('menuitemradio').first()]));
   });
-  // 12. A grey placeholder, if one shows while Drive loads.
+  // 12. A grey placeholder, if one shows while Drive loads (Knowledge → Drive by the side menu).
   await step('skeleton', async () => {
-    const seen = page.waitForSelector('.skeleton, .animate-pulse', { state: 'visible', timeout: 4000 }).then(() => 'caught one', () => 'none showed long enough');
-    await nav('Drive');
-    return seen;
+    const seen = page.waitForSelector('.skeleton, .animate-pulse', { state: 'visible', timeout: 6000 }).then(() => 'caught one', () => 'none showed long enough');
+    const how = await nav('Drive', '/drive');
+    return `${await seen}; ${how}`;
   });
-  // 5. Back to Chat.
-  await step('nav-chat', () => nav('Chat'));
+  // 5. Drive → Chat by the side menu.
+  await step('nav-chat', () => nav('Chat', '/chat'));
   // 6. Channel to channel.
   await step('channels', async () => {
     for (const key of ['general', 'eng', 'launch']) {
-      if (phone) { const menu = await first([page.getByRole('button', { name: /^(Open menu|Menu|Open navigation)/ })]); await press(page, menu); await pause(600); }
+      await openDrawer();
       await press(page, await first([page.locator(`a[href="/chat?space=${state.ids.spaces[key]}"]`)]));
+      await page.waitForURL((u) => u.searchParams.get('space') === state.ids.spaces[key], { timeout: 15_000 });
+      await LANDMARK['/chat']().first().waitFor({ timeout: 15_000 });
       await pause(1600);
     }
   });
@@ -140,17 +169,22 @@ const motionSteps = async (page, note, device) => {
     await press(page, tabs.getByRole('tab', { name: 'Chat', exact: true }));
     await pause(1200);
   });
-  // 10. A new message arriving while the channel is watched, from Kai.
+  // 10. A new message arriving while the channel is watched, from Kai. What the page plays is noted as it starts
+  // (a string, so nothing in the page is a named function).
   await step('new-message', async () => {
+    if (new URL(page.url()).searchParams.get('space') !== state.ids.spaces.launch) await goTo(`/chat?space=${state.ids.spaces.launch}`);
+    await page.evaluate(`(() => { window.__arrivals = []; const animate = Element.prototype.animate; Element.prototype.animate = function (frames, options) { const run = animate.call(this, frames, options); queueMicrotask(() => { if (run.id === 'deft-arrive') window.__arrivals.push(this.getAttribute('data-message-id')); }); return run; }; })()`);
     const words = `Motion check: the status page is green (${device})`;
     await kai.post(`/api/messages/${state.ids.spaces.launch}`, { content: `<p>${words}</p>` });
     await page.getByText(words).last().waitFor({ timeout: 10_000 });
-    note.arrived_class = await page.getByText(words).last().evaluate((el) => Boolean(el.closest('.deft-motion-arrive')));
+    await pause(400);
+    note.arrival_played = await page.evaluate('window.__arrivals.length > 0');
     await pause(1500);
   });
   // 9. A toast: /mute then /unmute in the message box.
   await step('toast', async () => {
     const box = page.locator('[contenteditable="true"]').last();
+    await box.waitFor({ timeout: 10_000 });
     for (const command of ['/mute', '/unmute']) {
       await press(page, box);
       await page.keyboard.type(command, { delay: 80 });
@@ -163,12 +197,13 @@ const motionSteps = async (page, note, device) => {
   });
   // 8. A dialog: Create space, opened and closed.
   await step('dialog', async () => {
-    if (phone) { const menu = await first([page.getByRole('button', { name: /^(Open menu|Menu|Open navigation)/ })]); await press(page, menu); await pause(600); }
+    await openDrawer();
     await press(page, await first([page.getByRole('button', { name: 'Create space', exact: true })]));
-    await page.getByRole('dialog').waitFor({ timeout: 6000 });
+    await page.getByRole('dialog').first().waitFor({ timeout: 6000 });
     await pause(1800);
     await page.keyboard.press('Escape');
     await pause(1000);
+    if (phone) { await page.keyboard.press('Escape').catch(() => {}); await pause(600); }
   });
   // 11. The side menu folds and unfolds (wide screens).
   await step('sidebar-fold', async () => {
