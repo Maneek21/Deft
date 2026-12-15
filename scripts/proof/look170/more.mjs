@@ -98,6 +98,43 @@ const others = Object.fromEntries(['kai', 'mei'].map((k) => [k, sharedSession(st
 const paper = await papers({ base: BASE, nadia, as: (k) => others[k], state, scout, tool, sql, lit, step, drive: long.longDrive });
 const chat = await talk({ base: BASE, nadia, as: (k) => others[k], state, sql, lit, step, newId });
 
+// ---- what the no-stripes pictures need: calendar items, quotes and a callout ----
+// The week of 14 December gets a kickoff at 09:00, a 15-minute call and two calls at the same time on Thursday,
+// and a task due on Saturday (the all-day row and the month's task chip). The public API makes no all-day event,
+// so the all-day row shows the task. A quote waits in a thread of #design, a document holds a quote and a callout,
+// and a Knowledge page holds a quote.
+const stripes = {};
+await step('stripes: a week of calendar items', async () => {
+  for (const [title, from, to] of [['Kickoff', '09:00', '10:00'], ['Quick sync', '11:00', '11:15'], ['Pricing review', '13:00', '14:00'], ['Support handover', '13:30', '14:30']]) {
+    await nadia.post('/api/events', { title, start: `2026-12-17T${from}:00.000Z`, end: `2026-12-17T${to}:00.000Z` });
+  }
+  await nadia.post(`/api/projects/${state.ids.projects.launch}/tasks`, { title: 'Send the launch recap', status: 'todo', priority: 'p2', assignee_id: nadia.userId, due_date: '2026-12-19' });
+});
+await step('stripes: a quote in a thread', async () => {
+  const say = async (who, content, parent_id) => { const r = await who.post(`/api/messages/${chat.talk}`, { content, ...(parent_id ? { parent_id } : {}) }); return (r.message ?? r).id; };
+  stripes.quoteThread = await say(others.kai, '<p>Notes from the colour review are in. One line from the research stood out:</p><blockquote><p>People read the dot before they read the colour.</p></blockquote>');
+  await say(others.mei, '<blockquote><p>People read the dot before they read the colour.</p></blockquote><p>Then the dot carries the meaning, and the colour only helps.</p>', stripes.quoteThread);
+});
+await step('stripes: a document with a quote and a callout', async () => {
+  const md = [
+    '# Status strip notes', '',
+    'What we learned in the colour review on Thursday.', '',
+    '> People read the dot before they read the colour.', '',
+    '<div data-callout="" data-emoji="💡"><p>Every amber and red day also gets a dot, so colour is never the only sign.</p></div>', '',
+    'Mei checks the strip on a phone before the launch.', '',
+  ].join('\n');
+  const body = Buffer.from(md, 'utf8');
+  const r = await nadia.req('POST', `/api/documents/import?${new URLSearchParams({ drive_id: long.longDrive, filename: 'Status strip notes.md', format: 'markdown' })}`, undefined, { form: body, headers: { 'content-type': 'text/markdown', 'content-length': String(body.length) } });
+  stripes.quoteDoc = r.import.documents[0].id;
+  const content = JSON.stringify(await nadia.get(`/api/documents/${stripes.quoteDoc}?content=1`));
+  for (const kind of ['blockquote', 'callout']) if (!content.includes(`"type":"${kind}"`)) throw new Error(`the document has no ${kind}`);
+});
+await step('stripes: a Knowledge page with a quote', async () => {
+  const page = await nadia.post('/api/wiki', { title: 'How we show status', type: 'concept', scope: 'org',
+    content: 'Status is shown with a mark and a word, and colour only helps.\n\n> People read the dot before they read the colour.\n\nThis holds for the status strip, the incident list and the e-mails.' });
+  stripes.quoteWiki = page.slug;
+});
+
 // ---- Defty ----
 await step('a Defty answer', async () => {
   const defty = state.ids.defty ?? sql("SELECT id FROM users WHERE email = 'deft-agent@system.local' LIMIT 1;");
@@ -151,7 +188,7 @@ const vars = {
   wiki: one('SELECT slug FROM wiki_pages WHERE is_deleted = false ORDER BY slug LIMIT 1;') ?? one('SELECT slug FROM wiki_pages ORDER BY slug LIMIT 1;'),
   contact: Object.values(state.ids.contacts)[0]?.contactId,
   approval: one(`SELECT id FROM agent_actions WHERE approval_status = 'pending' AND params::text LIKE '%which day this week can you confirm%' ORDER BY created_at DESC LIMIT 1;`),
-  ...long, ...app, ...paper, ...chat,
+  ...long, ...app, ...paper, ...chat, ...stripes,
 };
 state.sessions = { ...state.sessions, nadia: nadia.toJSON(), ...Object.fromEntries(Object.entries(others).map(([k, s]) => [k, s.toJSON()])) };
 delete state.password;
