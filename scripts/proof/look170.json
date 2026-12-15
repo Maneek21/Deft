@@ -1,22 +1,15 @@
 {
-  "asked_at": "2026-12-15T05:38:39.980Z",
+  "asked_at": "2026-12-15T06:15:58.510Z",
   "jobs": [
     {
-      "name": "k18-map",
-      "before": "e85c4fd935c54c40c667ef15bc35a22e43db16f3",
-      "after": "2a1a223c1347f3f8eec236c1a71dda3b224d2fb1",
+      "name": "k20-docs-base",
+      "before": "de60dfb1f3fd6c1365ebc0abc2ce9810d2b8458a",
+      "after": "de60dfb1f3fd6c1365ebc0abc2ce9810d2b8458a",
       "pages": [
-        "knowledge",
-        "knowledge-graph",
-        "knowledge-page",
-        "knowledge-map-panel",
-        "knowledge-map-focus",
-        "knowledge-map-hover",
-        "knowledge-new",
-        "knowledge-edit",
-        "knowledge-edit-related",
-        "knowledge-activity",
-        "knowledge-decisions"
+        "chat-docs-empty",
+        "chat-docs-link-card",
+        "chat-docs-link-options",
+        "chat-docs-full"
       ],
       "modes": [
         "light",
