@@ -47,7 +47,7 @@ import test, { after, before } from 'node:test';
 import pg from 'pg';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { agentActions, attentionItems } from '@deft/db/schema';
+import { agentActions, attentionItems, notifications } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import {
   captureActionSql, currentRoleReviewableActionSql, employeeActionSql, reviewableActionSql, reviewsActionSql, type ReviewGateScope,
@@ -67,6 +67,9 @@ import {
   writeAttentionWithSourceTypes,
   type AttentionSourceScope,
 } from '../src/lib/attention.js';
+import {
+  nativeNotificationAccessSql as referenceNotificationAccessSql, visibleAttentionCondition as referenceVisibleAttentionCondition,
+} from './fixtures/attention-rule-170-reference.js';
 import { planningGrowth as statementPlanningGrowth, type Growth } from './fixtures/planning-growth.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -586,6 +589,123 @@ test('the delivery and list filter (filterVisibleAttentionItems) keeps exactly t
       assert.deepEqual(sorted(new Set(keptOfType.map((row) => row.id))), sorted(new Set(current.map((row) => row.id).filter((id) => whole.has(id)))),
         `${name}, ${type}: filtered alone`);
     }
+  }
+});
+
+/**
+ * Every scope shape a statement can pass: the whole rule, none, each type alone, each pair of ruled types, all
+ * ruled types but one, and what a read gives (all types, with each approval scope; approval items of Defty
+ * actions only).
+ */
+function everyScopeShape(): Array<[string, AttentionSourceScope]> {
+  const ruled = [...ATTENTION_SOURCE_TYPES_WITH_ACCESS_RULE];
+  const pairs = ruled.flatMap((first, at) => ruled.slice(at + 1).map((second): [string, AttentionSourceScope] => [`${first}+${second}`, [first, second]]));
+  const approvalScopes = [true, false].flatMap((employeeActions) => [true, false].map((captures) => ({ employeeActions, captures })));
+  return [
+    ['all', 'all'],
+    ['none', []],
+    ...ATTENTION_SOURCE_TYPES.map((type): [string, AttentionSourceScope] => [type, [type]]),
+    ...pairs,
+    ...ruled.map((left): [string, AttentionSourceScope] => [`all but ${left}`, ruled.filter((type) => type !== left)]),
+    ...approvalScopes.map((approvals): [string, AttentionSourceScope] => [`read, approvals ${JSON.stringify(approvals)}`,
+      { types: [...ATTENTION_SOURCE_TYPES], approvals }]),
+    ['read, approval items of Defty actions', { types: ['agent_action'], approvals: { employeeActions: false, captures: false } }],
+  ];
+}
+
+test('the notice rule other statements use is release 170\'s, character for character', () => {
+  const dialect = new PgDialect();
+  const shapes: Array<[string, (rule: typeof nativeNotificationAccessSql) => SQL]> = [
+    ['a notification, the reader a value', (rule) => rule(people.member, sql`${notifications.metadata}`, sql`${notifications.org_id}`)],
+    ['a notification, the reader a column', (rule) => rule(sql`${notifications.user_id}`, sql`${notifications.metadata}`, sql`${notifications.org_id}`)],
+    ['an attention item', (rule) => rule(people.member, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`,
+      sql`${attentionItems.link}`, sql`${attentionItems.kind}`)],
+  ];
+  for (const [name, build] of shapes) {
+    assert.deepEqual(dialect.sqlToQuery(build(nativeNotificationAccessSql)), dialect.sqlToQuery(build(referenceNotificationAccessSql)), name);
+  }
+  // A scope that asks none of the checks the rule now shares plans exactly the reference's statement.
+  for (const scope of [[], ['message'], ['space'], ['agent_action'], ['task'], ['agent_channel_event'],
+    { types: ['agent_action'], approvals: { employeeActions: false, captures: false } }] as AttentionSourceScope[]) {
+    assert.deepEqual(dialect.sqlToQuery(visibleAttentionCondition(people.member, scope)),
+      dialect.sqlToQuery(referenceVisibleAttentionCondition(people.member, scope)), JSON.stringify(scope));
+  }
+});
+
+test('the rule shows exactly what release 170\'s reference showed, for every viewer, item and scope shape', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  // Tasks, so the guest task checks (a task item, an agent's help request naming a task, a notice naming one)
+  // meet real tasks: in a project linked to the guest's room, in a project the guest is not in (one assigned to
+  // them, one not, one restricted to the owner), deleted, deleted and assigned to the guest alone in a project
+  // (the task names them, its project no longer does), and of another workspace.
+  const projects = { guestRoom: randomUUID(), unlinked: randomUUID(), deletedOnly: randomUUID(), otherOrg: randomUUID() };
+  const tasks = {
+    inGuestRoom: randomUUID(), assignedToGuest: randomUUID(), notTheGuests: randomUUID(), restricted: randomUUID(),
+    deleted: randomUUID(), deletedGuests: randomUUID(), otherOrg: randomUUID(),
+  };
+  const added: string[] = [];
+  try {
+    await q(`INSERT INTO projects(id,org_id,name,prefix,lead_id,task_counter) VALUES
+      ($1,$4,'guest room','EQG',$5,100),($2,$4,'unlinked','EQU',$5,100),($3,$6,'other','EQO',NULL,100),($7,$4,'deleted only','EQD',$5,100)`,
+    [projects.guestRoom, projects.unlinked, projects.otherOrg, orgId, people.owner, otherOrgId, projects.deletedOnly]);
+    await q('INSERT INTO project_spaces(id,project_id,space_id) VALUES($1,$2,$3)', [randomUUID(), projects.guestRoom, rooms.pubGuest]);
+    const task = (id: string, project: string, number: number, shape: { org?: string; assignee?: string; metadata?: unknown; deleted?: boolean } = {}) => q(
+      `INSERT INTO tasks(id,org_id,project_id,number,title,created_by,assignee_id,metadata,status,is_deleted) VALUES($1,$2,$3,$4,'task',$5,$6,$7,'todo',$8)`,
+      [id, shape.org ?? orgId, project, number, people.owner, shape.assignee ?? null, shape.metadata === undefined ? null : JSON.stringify(shape.metadata), shape.deleted ?? false]);
+    await task(tasks.inGuestRoom, projects.guestRoom, 1);
+    await task(tasks.assignedToGuest, projects.unlinked, 2, { assignee: people.guest });
+    await task(tasks.notTheGuests, projects.unlinked, 3);
+    await task(tasks.restricted, projects.guestRoom, 4, { metadata: { visibility: 'restricted', visible_user_ids: [people.owner] } });
+    await task(tasks.deleted, projects.guestRoom, 5, { deleted: true });
+    await task(tasks.deletedGuests, projects.deletedOnly, 7, { assignee: people.guest, deleted: true });
+    await task(tasks.otherOrg, projects.otherOrg, 6, { org: otherOrgId });
+    const taskIds = Object.values(tasks);
+    for (const person of Object.values(people)) {
+      for (const [at, taskId] of taskIds.entries()) {
+        const other = taskIds[(at + 1) % taskIds.length]!;
+        const rows: Array<[string, string, Record<string, unknown>]> = [
+          ['task', taskId, {}],
+          ['task', taskId, { legacy_notification_id: randomUUID(), task_id: other }],
+          ['agent_channel_event', randomUUID(), { task_id: taskId }],
+          ['agent_channel_event', randomUUID(), { task_id: taskId, legacy_notification_id: randomUUID(), project_id: projects.unlinked }],
+          ['native_mention', deliveries[at % deliveries.length]!, { legacy_notification_id: randomUUID(), task_id: taskId,
+            native_mention_delivery_id: deliveries[(at + 3) % deliveries.length] }],
+          ['document', Object.values(docs)[at % 3]!, { legacy_notification_id: randomUUID(), task_id: taskId, document_id: Object.values(docs)[(at + 1) % 3] }],
+        ];
+        for (const [type, source, metadata] of rows) {
+          const id = randomUUID();
+          added.push(id);
+          await q(`INSERT INTO attention_items(id,org_id,user_id,kind,lane,dedupe_key,source_type,source_id,title,metadata)
+            VALUES($1,$2,$3,'test','updates',$1,$4,$5,'item',$6::jsonb)`, [id, orgId, person, type, source, JSON.stringify(metadata)]);
+        }
+      }
+    }
+    // Every viewer the file makes, over every item of the workspace (anyone's: the rule is the viewer's access).
+    const viewers: Record<string, string> = { ...people, employee: employeeUser, 'other workspace\'s employee': otherEmployeeUser };
+    const shown = async (rule: typeof visibleAttentionCondition, viewer: string, scope: AttentionSourceScope) => (await db
+      .select({ id: attentionItems.id }).from(attentionItems)
+      .where(and(eq(attentionItems.org_id, orgId), sql`${attentionItems.id} NOT LIKE 'bulk-%'`, rule(viewer, scope))))
+      .map((row) => row.id).sort();
+    let compared = 0;
+    let shownTotal = 0;
+    for (const [scopeName, scope] of everyScopeShape()) {
+      for (const [viewerName, viewer] of Object.entries(viewers)) {
+        const now = await shown(visibleAttentionCondition, viewer, scope);
+        assert.deepEqual(now, await shown(referenceVisibleAttentionCondition, viewer, scope), `${viewerName}, ${scopeName}`);
+        compared += 1;
+        shownTotal += now.length;
+      }
+    }
+    assert.ok(compared >= 50 * 7 && shownTotal > 0, `compared ${compared} viewer and scope pairs, ${shownTotal} items shown`);
+    // The added items reach both outcomes for the guest, under the whole rule.
+    const guestWhole = new Set(await shown(visibleAttentionCondition, people.guest, 'all'));
+    const guestAdded = added.filter((id) => guestWhole.has(id)).length;
+    assert.ok(guestAdded > 0 && guestAdded < added.length, `the guest sees ${guestAdded} of the ${added.length} added items`);
+  } finally {
+    await q('DELETE FROM attention_items WHERE id = ANY($1::text[])', [added]);
+    await q('DELETE FROM tasks WHERE id = ANY($1::text[])', [Object.values(tasks)]);
+    await q('DELETE FROM project_spaces WHERE project_id = ANY($1::text[])', [Object.values(projects)]);
+    await q('DELETE FROM projects WHERE id = ANY($1::text[])', [Object.values(projects)]);
   }
 });
 
