@@ -1,12 +1,17 @@
 {
-  "asked_at": "2026-12-15T08:56:04.334Z",
+  "asked_at": "2026-12-15T09:27:31.693Z",
   "jobs": [
     {
-      "name": "qa-a-1",
-      "before": "7ba87c489e5fdc3c3d78cdc5045e0a8aa82dba41",
-      "after": "2ee4deaec71d51461a073c75bb5bd255bacca2c7",
+      "name": "k20-docs-2",
+      "before": "de60dfb1f3fd6c1365ebc0abc2ce9810d2b8458a",
+      "after": "f1b4b6227c81ea9eec3a7ec5959ce15b612c65bc",
       "pages": [
-        "all-qa-a"
+        "chat-docs-empty",
+        "chat-docs-link-card",
+        "chat-docs-link-options",
+        "chat-docs-new-folder",
+        "chat-docs-folder",
+        "chat-docs-full"
       ],
       "modes": [
         "light",
@@ -14,15 +19,14 @@
       ],
       "devices": [
         "laptop",
-        "phone"
+        "phone",
+        "w768"
       ],
       "accents": [
         "violet"
       ],
       "as": [
-        "owner",
-        "member",
-        "guest"
+        "owner"
       ],
       "kind": "pictures"
     }
