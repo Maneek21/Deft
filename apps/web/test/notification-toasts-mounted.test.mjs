@@ -55,8 +55,8 @@ const notice = (index) => ({
   link: `/chat?space=room-yard&message=m${index}`, metadata: { message_id: `m${index}`, space_id: 'room-yard' },
 });
 
-async function open(browser, { width, height, theme }) {
-  const page = await browser.newPage({ viewport: { width, height } });
+async function open(browser, { width, height, theme, reducedMotion = 'no-preference' }) {
+  const page = await browser.newPage({ viewport: { width, height }, reducedMotion });
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -147,6 +147,43 @@ test('pop-ups: a polite live region, three cards at most with "+N more", click o
 
     assert.deepEqual(errors, []);
     await page.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// Motion (170): a card whose time is up fades for 200 ms on the leave easing, and nothing on it can be reached while it
+// does; under reduced motion it goes at once, with no fade. The pause while focused, before it starts to leave, stays.
+test('pop-ups: a leaving card is inert at once, and under reduced motion it goes at once', async () => {
+  const browser = await launch();
+  try {
+    const { page, errors } = await open(browser, { width: 1440, height: 960, theme: 'light' });
+    await page.mouse.move(5, 5);
+    await page.evaluate((value) => window.__toast(value), notice(1));
+    const card = cards(page).first();
+    await card.waitFor();
+    assert.deepEqual(await card.evaluate((el) => [getComputedStyle(el).transitionProperty, getComputedStyle(el).transitionDuration]), ['opacity', '0.2s']);
+    for (let spent = 0; spent < 7000 && await card.getAttribute('inert') === null; spent += 250) await page.clock.runFor(250);
+    assert.notEqual(await card.getAttribute('inert'), null, 'inert as soon as it starts to leave');
+    assert.equal(await cards(page).count(), 1, 'still fading');
+    await page.evaluate(() => document.body.focus());
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => Boolean(document.activeElement?.closest('[data-notification-toast]'))), false, 'Tab does not reach its buttons');
+    assert.equal(await runUntilGone(page, 500), 0, 'then it goes');
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    const calm = await open(browser, { width: 1440, height: 960, theme: 'light', reducedMotion: 'reduce' });
+    await calm.page.mouse.move(5, 5);
+    await calm.page.evaluate((value) => window.__toast(value), notice(2));
+    const still = cards(calm.page).first();
+    await still.waitFor();
+    assert.equal(await still.evaluate((el) => getComputedStyle(el).transitionDuration), '0s', 'no fade under reduced motion');
+    for (let spent = 0; spent < 7000 && await cards(calm.page).count() > 0 && await still.getAttribute('inert') === null; spent += 250) await calm.page.clock.runFor(250);
+    // The clock stands still now: a card that waited for its 200 ms fade would stay.
+    await still.waitFor({ state: 'detached' });
+    assert.deepEqual(calm.errors, []);
+    await calm.page.close();
   } finally {
     await browser.close();
   }

@@ -1,3 +1,4 @@
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
@@ -317,7 +318,7 @@ const DRIVE_MEMBERS = [
 ];
 
 async function open(browser: any, width: number, options: Options = {}) {
-  const tab = await browser.newPage({
+  const tab = await browser.newPage({ reducedMotion: 'reduce',
     viewport: { width, height: options.height ?? 800 },
     ...(options.touch ? { hasTouch: true } : {}),
     ...(options.permissions ? { permissions: options.permissions } : {}),
@@ -782,7 +783,7 @@ test('mounted: a long editable title measures itself again when its font arrives
 async function openWithClock(browser: any, text: string) {
   const { doc } = serverDoc(text, 'f-never');
   let requests = 0;
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
   await context.clock.install({ time: CLOCK_START });
   await context.addInitScript(() => {
     const realFetch = window.fetch.bind(window);

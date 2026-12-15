@@ -1,4 +1,5 @@
 /** CI only: write these tests locally; run the mounted browser harness in CI. */
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
@@ -64,7 +65,7 @@ test('R2: in a 560px desktop pane with long names, counts and a huddle, the leve
   try {
     for (const theme of ['light', 'dark'] as const) {
       for (const dm of [false, true]) await t.test(`${theme} ${dm ? 'DM' : 'channel'}`, async () => {
-        const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+        const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1200, height: 800 } });
         try {
           const page = await context.newPage();
           const errors: string[] = [];
@@ -109,7 +110,7 @@ test('R3/R5: a 320px phone and a 390px phone expose exactly one checked radio, a
   try {
     for (const width of [320, 390]) {
       for (const dm of [false, true]) await t.test(`${width}px ${dm ? 'DM' : 'channel'}`, async () => {
-        const context = await browser.newContext({ viewport: { width, height: 844 }, hasTouch: true, isMobile: true });
+        const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width, height: 844 }, hasTouch: true, isMobile: true });
         try {
           const page = await context.newPage();
           const errors: string[] = [];
@@ -260,7 +261,7 @@ async function mountedChat() {
   const js = await bundle(CHAT_HARNESS, CHAT_STUBS);
   const browser = await launch();
   try {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
     const errors: string[] = [];
     page.on('pageerror', (error: Error) => errors.push(error.message));

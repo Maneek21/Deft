@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { block, css } from './theme-tokens';
-import { ArrivalTracker, MOTION_MS, screenChanged } from '../lib/motion';
+import { ArrivalQueue, MOTION_MS, screenChanged } from '../lib/motion';
 
 const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
 /** The motion block of globals.css, between its two marks. */
@@ -46,7 +46,7 @@ test('under reduced motion the central rule zeroes the durations and stops every
   assert.ok(classes.length >= 4, `the motion classes: ${classes}`);
   for (const name of classes) assert.ok(central!.includes(`.${name}`), `${name} stops under reduced motion`);
   assert.match(central!, /animation: none/);
-  for (const name of ['.skeleton', '.deft-menu-surface', '.deft-scrim']) assert.ok(central!.includes(name), `${name} stops under reduced motion`);
+  for (const name of ['.skeleton::after', '.deft-menu-surface', '.deft-scrim']) assert.ok(central!.includes(name), `${name} stops under reduced motion`);
 });
 
 test('only transform and opacity move: no keyframes of the motion block touch the layout', () => {
@@ -71,16 +71,48 @@ test('a screen changes on a new route or channel, not on the first load and not 
   assert.equal(screenChanged('/chat#a', null), false, 'not known yet');
 });
 
-test('a message is new when it arrives while the list is on screen; not the list at load, nor older pages, nor a burst', () => {
-  const list = new ArrivalTracker();
-  assert.deepEqual([...list.see('a', [])], [], 'still loading');
-  assert.deepEqual([...list.see('a', ['1', '2', '3'])], [], 'the list at load');
-  assert.deepEqual([...list.see('a', ['1', '2', '3', '4'])], ['4'], 'one that arrived');
-  assert.deepEqual([...list.see('a', ['1', '2', '3', '4'])], ['4'], 'a re-render keeps it, so its class stays');
-  assert.deepEqual([...list.see('a', ['-1', '0', '1', '2', '3', '4'])], ['4'], 'older pages read back');
-  assert.deepEqual([...list.see('a', ['-1', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'])], ['4'], 'a burst after a reconnect');
-  assert.deepEqual([...list.see('a', ['50', '51', '52'])], ['4'], 'a list that was replaced, as by a jump to an old message');
-  assert.deepEqual([...list.see('a', ['50', '51', '52', '53'])], ['4', '53']);
-  assert.deepEqual([...list.see('b', ['x', 'y'])], [], 'another channel starts afresh');
-  assert.deepEqual([...list.see('b', ['x', 'y', 'z'])], ['z']);
+test('the skeleton shimmer moves a clipped highlight by translate, not the background, and stops under reduced motion', () => {
+  const skeleton = /(?:^|\})\s*\.skeleton \{([^}]*)\}/.exec(plain)?.[1] ?? '';
+  assert.ok(skeleton.includes('background'), 'the skeleton rule');
+  assert.doesNotMatch(skeleton, /animation|background-(?:size|position)/, 'the box itself does not animate its background');
+  const highlight = /\.skeleton::after \{([^}]*)\}/.exec(plain)?.[1] ?? '';
+  assert.match(highlight, /animation: deft-shimmer /);
+  const shimmer = /@keyframes deft-shimmer \{((?:[^{}]|\{[^{}]*\})*)\}/.exec(plain)?.[1] ?? '';
+  const props = [...shimmer.replace(/^\s*(?:from|to|[\d.]+%)\s*/gm, '').matchAll(/([\w-]+):/g)].map((m) => m[1]!);
+  assert.deepEqual([...new Set(props)], ['translate'], 'the shimmer moves by translate only');
+  assert.match(plain, /@layer components \{\s*\.skeleton \{ position: relative; overflow: hidden; \}/, 'clipped, and a position utility still wins');
+});
+
+test('a live message plays once, when its row first shows; history, a hidden list and a burst never do', () => {
+  const rows = new Map<string, boolean>();
+  const find = (id: string) => (rows.has(id) ? { row: id, visible: rows.get(id)! } : null);
+  const queue = new ArrivalQueue();
+  rows.set('1', true).set('2', true);
+  assert.deepEqual(queue.take('a', find, 0), [], 'history is never marked, so it never plays');
+  queue.mark('a', '3', 0);
+  rows.set('3', true);
+  assert.deepEqual(queue.take('a', find, 10), ['3'], 'a live message, the first in an empty room too: nothing to prime');
+  assert.deepEqual(queue.take('a', find, 20), [], 'a later commit plays nothing again');
+  queue.mark('a', '3', 30);
+  assert.deepEqual(queue.take('a', find, 40), [], 'marked again (the socket echo of a post): still once');
+  queue.mark('a', '4', 50);
+  rows.set('4', false);
+  assert.deepEqual(queue.take('a', find, 60), [], 'it arrived while the list was hidden behind Docs');
+  rows.set('4', true);
+  queue.mark('a', '4', 65);
+  assert.deepEqual(queue.take('a', find, 70), [], 'showing the list again replays nothing');
+  queue.mark('a', '5', 100);
+  assert.deepEqual(queue.take('a', find, 110), [], 'its row is not there yet');
+  assert.equal(queue.pending, true);
+  rows.set('5', true);
+  assert.deepEqual(queue.take('a', find, 200), ['5'], 'it plays when its row comes');
+  queue.mark('a', '6', 300);
+  assert.deepEqual(queue.take('a', find, 300 + ArrivalQueue.WAIT_MS + 1), [], 'a row that never comes (a reply) is dropped');
+  assert.equal(queue.pending, false);
+  const burst = ['b1', 'b2', 'b3', 'b4', 'b5', 'b6'];
+  for (const id of burst) { queue.mark('a', id, 400); rows.set(id, true); }
+  assert.deepEqual(queue.take('a', find, 410), [], 'more than a few at once is a load, not people talking');
+  queue.mark('a', 'z', 500);
+  assert.deepEqual(queue.take('b', find, 510), [], 'another channel drops what waited for the last one');
+  assert.equal(queue.pending, false);
 });

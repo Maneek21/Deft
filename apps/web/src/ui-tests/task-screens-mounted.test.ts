@@ -484,6 +484,33 @@ test('on a phone a row of buttons says which column is open and jumps to another
   assert.deepEqual(errors, []);
 });
 
+// Motion (170): the open status's pill slides to the next one, as the tabs' pill does; the group keeps aria-pressed.
+test('on a phone the row of statuses slides its pill to the status that opens', async (t) => {
+  const { page, errors } = await open(t, { width: 390 });
+  const row = page.getByRole('group', { name: 'Statuses' });
+  await row.getByRole('button', { name: 'In Progress, 1 task', pressed: true }).waitFor();
+  // Pressed and read in one step, the slide paused: a slow runner cannot miss it.
+  const flight = await row.evaluate((el: HTMLElement) => {
+    el.querySelector<HTMLElement>('[aria-label="Done, 0 tasks"]')!.click();
+    const pill = el.querySelector<HTMLElement>('.deft-tab-indicator')!;
+    const run = pill.getAnimations()[0];
+    run?.pause();
+    const done = el.querySelector<HTMLElement>('[aria-label="Done, 0 tasks"]')!;
+    const frames = run ? (run.effect as KeyframeEffect).getKeyframes() : [];
+    return { sliding: el.hasAttribute('data-sliding'), pressed: done.getAttribute('aria-pressed'), fill: getComputedStyle(done).backgroundColor,
+      last: frames.at(-1) && [frames.at(-1)!.transform, frames.at(-1)!.width], at: [`translateX(${done.offsetLeft}px)`, `${done.offsetWidth}px`] };
+  });
+  assert.equal(flight.sliding, true);
+  assert.equal(flight.pressed, 'true', 'the group keeps its pressed button');
+  assert.equal(flight.fill, 'rgba(0, 0, 0, 0)', 'one pill while it slides');
+  assert.deepEqual(flight.last, flight.at, 'it ends on the open status, even far along the row');
+  await row.evaluate((el: HTMLElement) => el.querySelector<HTMLElement>('.deft-tab-indicator')!.getAnimations()[0]!.finish());
+  await page.waitForFunction(() => !document.querySelector('[aria-label="Statuses"]')!.hasAttribute('data-sliding'));
+  assert.notEqual(await row.getByRole('button', { name: 'Done, 0 tasks', pressed: true }).evaluate((el: Element) => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)', 'at rest it draws its own pill again');
+  assert.equal(await row.getByRole('button', { pressed: true }).count(), 1);
+  assert.deepEqual(errors, []);
+});
+
 test('on a phone the open task takes the keyboard, the board behind it is out of reach, and closing gives it back', async (t) => {
   const { page } = await open(t, { width: 390 });
   const title = page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' });
