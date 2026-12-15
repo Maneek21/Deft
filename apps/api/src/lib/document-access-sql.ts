@@ -10,7 +10,14 @@
 //   keeps granting its members, as messages do (lib/attention.ts);
 // - on an open drive: full for a human owner or admin of the workspace, the
 //   drive's default role for a human member. Worked out here, never stored;
-// - a share of the document, naming them or a chat they are in.
+// - a share of the document, naming them or a chat they are in;
+// - a chat's folder (doc_folder_links): the role a chat they are in holds on
+//   a folder of the document's drive that the document is under, at any
+//   depth (in it, in a folder under it, or a sub-page of a document there).
+//   Never full, and nothing on the rest of the drive: it gives no drive role
+//   (visibleDriveCondition never reads it). Like a chat's drive membership,
+//   the chat must be in the drive's workspace, an archived chat keeps
+//   granting, and the linked folder must be live.
 // A personal drive's owner holds a `full` drive_members row (F4's
 // ensurePersonalDrive); there is no rule of its own for it.
 //
@@ -23,7 +30,8 @@
 //   condition at all. Only visibleDocumentCondition, documentIdVisibleSql and
 //   documentViewersQuery carry it, and there is no parameter to turn it off;
 // - by a frozen drive's own grants (its members, its default role, owners and
-//   admins). A share out of a frozen drive gives view at most;
+//   admins, and its chat folders). A share out of a frozen drive gives view
+//   at most;
 // - to anyone who is not an active member of the document's workspace, nor,
 //   for an agent user, whose own agent employee (users.agent_employee_id) in
 //   that workspace is paused or deleted, nor to a user of any other kind
@@ -48,7 +56,8 @@
 // backend keeps that memory. An oversized condition ran a 512 MB database out
 // of memory in releases 145 to 149. document-access-planning-db.test.ts holds
 // every form to a budget. Besides drives and documents they read only:
-// - drive_members and document_shares (the grants);
+// - drive_members, document_shares and doc_folder_links (the grants), and
+//   doc_folders, for where a document sits (folderAncestorsSql);
 // - space_members (who is in a chat);
 // - spaces, because space_members has no org_id and a chat can move to
 //   another workspace after a grant was written (the principal triggers
@@ -190,6 +199,62 @@ function shareGrants(userId: UserRef, documentId: SQL, drive: DriveRefs): GrantG
   };
 }
 
+/**
+ * The folders a document or a folder sits in, at every depth: one column of
+ * folder ids. Start from a document (`documentId`) or from a folder
+ * (`folderId`, which is itself included); the other is null. It climbs one
+ * step a row: a document's parent page, or the folder it is in; a folder's
+ * parent folder. Each step reads one row by its primary key, so a document
+ * costs as many index reads as it is deep. UNION (not UNION ALL) drops a row
+ * already seen, so a cycle (which moves refuse) still ends. A page is in its
+ * parent's drive and a folder's parent in its drive (upgrade 155's keys), so
+ * the walk never leaves the drive.
+ *
+ * Why a walk up from the document rather than down from the linked folders:
+ * it is the same few reads whatever the folder holds, and the list
+ * conditions run it only for a drive that has a chat folder a chat of the
+ * person's links (the grant's other conditions are joined first).
+ */
+function folderAncestorsSql(start: { documentId: SQL } | { folderId: SQL }): SQL {
+  const [documentId, folderId] = 'documentId' in start ? [start.documentId, sql`NULL`] : [sql`NULL`, start.folderId];
+  return sql`(WITH RECURSIVE access_up(document_id, folder_id) AS (
+      SELECT (${documentId})::text, (${folderId})::text
+      UNION
+      SELECT access_up_doc.parent_document_id, COALESCE(access_up_doc.folder_id, access_up_folder.parent_folder_id)
+      FROM access_up
+      LEFT JOIN documents access_up_doc ON access_up_doc.id = access_up.document_id
+      LEFT JOIN doc_folders access_up_folder ON access_up_folder.id = access_up.folder_id
+      WHERE access_up_doc.id IS NOT NULL OR access_up_folder.id IS NOT NULL
+    )
+    SELECT access_up.folder_id FROM access_up WHERE access_up.folder_id IS NOT NULL)`;
+}
+
+/**
+ * A chat's folder (doc_folder_links), as a grant on what sits under it: a
+ * link of the drive to a live folder that `ancestors` holds, naming a chat of
+ * the drive's workspace that `userId` is in. A frozen drive gives nothing
+ * through it (the group's guard), as through its own members. Never full.
+ */
+function folderGrantOn(userId: UserRef, drive: DriveRefs, ancestors: SQL): Grant {
+  return {
+    from: sql`doc_folder_links access_folder_link
+      JOIN doc_folders access_linked_folder ON access_linked_folder.id = access_folder_link.folder_id
+      JOIN spaces access_folder_chat ON access_folder_chat.id = access_folder_link.principal_id
+      JOIN space_members access_folder_seat ON access_folder_seat.space_id = access_folder_chat.id`,
+    where: sql`access_folder_link.drive_id = ${drive.id} AND access_folder_link.principal_type = 'space'
+      AND access_linked_folder.drive_id = ${drive.id} AND access_linked_folder.is_deleted = false
+      AND access_folder_chat.org_id = ${drive.org} AND access_folder_seat.user_id = ${userId}
+      AND access_folder_link.folder_id IN ${ancestors}`,
+    role: sql`access_folder_link.role`,
+    highest: 'edit',
+  };
+}
+
+/** The document's chat folders: the folders it is under, linked to a chat the person is in. Nothing out of a frozen drive. */
+function folderGrants(userId: UserRef, documentId: SQL, drive: DriveRefs): GrantGroup {
+  return { guard: sql`${drive.frozenAt} IS NULL`, grants: [folderGrantOn(userId, drive, folderAncestorsSql({ documentId }))] };
+}
+
 /** The roles at least `min`, as an SQL list of literals (they come from DOC_ROLES). */
 function rolesAtLeastList(min: DocRole): SQL {
   return sql.raw(DOC_ROLES.filter((role) => roleAtLeast(role, min)).map((r) => `'${r}'`).join(', '));
@@ -238,7 +303,7 @@ function activeActorSql(userId: UserRef, orgId: OrgRef): SQL {
 
 /** The access rule for the document row `documentId` in the drive row `access_drive`, given the actor check is made. */
 function documentGrants(userId: UserRef, documentId: SQL): GrantGroup[] {
-  return [driveGrants(userId, accessDrive), shareGrants(userId, documentId, accessDrive)];
+  return [driveGrants(userId, accessDrive), shareGrants(userId, documentId, accessDrive), folderGrants(userId, documentId, accessDrive)];
 }
 
 /**
@@ -364,6 +429,25 @@ export function driveRoleQuery(userId: string, orgId: string, driveId: string): 
 }
 
 /**
+ * The statement folderLinkRoleFor runs: one row, the highest role `userId`
+ * holds on the live folder `folderId` of `orgId` through a chat's folder
+ * (the folder itself or one above it linked to a chat they are in), or a
+ * null role. The same grant the document rule reads (folderGrantOn), asked of
+ * a folder: what a document made in it would give them through the link.
+ * It is not a drive role and adds nothing to one. Exported for its planning
+ * test.
+ */
+export function folderLinkRoleQuery(userId: string, orgId: string, folderId: string): SQL {
+  return highestRoleSql((min) => sql`EXISTS (SELECT 1 FROM doc_folders access_target_folder
+    JOIN drives access_drive ON access_drive.id = access_target_folder.drive_id AND access_drive.org_id = access_target_folder.org_id
+    WHERE access_target_folder.id = ${folderId} AND access_target_folder.org_id = ${orgId} AND access_target_folder.is_deleted = false
+      AND access_drive.is_deleted = false
+      AND ${activeActorSql(userId, orgId)}
+      AND ${anyGrant([{ guard: sql`access_drive.frozen_at IS NULL`, grants: [folderGrantOn(userId, accessDrive,
+        folderAncestorsSql({ folderId: sql.raw('access_target_folder.id') }))] }], checkedRole(min))})`);
+}
+
+/**
  * For a query over the `drives` table (not aliased): the private drives of
  * `orgId` that `userId`, an active human owner or admin there, sees listed
  * and may manage the members of, whether or not they can open them (F4).
@@ -430,7 +514,9 @@ export function canHoldDocumentAccessSql(userId: SQL, orgId: string): SQL {
  *   of the workspace for an open drive, else the people its members name and
  *   the people in its member chats) held to the drive check;
  * - each document's share candidates (people, and the people in shared
- *   chats) are held to the full document check.
+ *   chats), and the people in the chats with a folder of its drive (a
+ *   superset of those its chat folders reach), are held to the full document
+ *   check.
  * Frozen drives, inactive members, paused employees, agent users without a
  * grant and chats of another workspace give nothing.
  *
@@ -474,6 +560,10 @@ export function documentViewersQuery(orgId: string, documentIds: readonly string
       SELECT viewer_share_seat.user_id FROM document_shares viewer_chat_share
         JOIN space_members viewer_share_seat ON viewer_share_seat.space_id = viewer_chat_share.principal_id
         WHERE viewer_chat_share.document_id = viewer_target.document_id AND viewer_chat_share.principal_type = 'space'
+      UNION
+      SELECT viewer_folder_seat.user_id FROM doc_folder_links viewer_folder_link
+        JOIN space_members viewer_folder_seat ON viewer_folder_seat.space_id = viewer_folder_link.principal_id
+        WHERE viewer_folder_link.drive_id = viewer_target.drive_id AND viewer_folder_link.principal_type = 'space'
     ) viewer_person
     WHERE ${documentIdVisibleSql(person, orgId, sql.raw('viewer_target.document_id'), 'view')}`;
 }

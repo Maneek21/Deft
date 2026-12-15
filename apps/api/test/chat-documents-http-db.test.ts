@@ -584,7 +584,7 @@ test('the Docs tab pages through every document shared into a chat, 50 at a time
   assert.equal((await call(member, 'GET', `/api/spaces/${chat}/documents?cursor=nonsense`, undefined, 400)).code, 'VALIDATION_ERROR');
 });
 
-test('"Link a drive" is offered only when the chat has no link at all and the viewer holds full on a drive', async (t) => {
+test('"Link a drive" is offered only when the chat has no link at all and the viewer holds edit on a drive (a new folder for the chat)', async (t) => {
   if (!fx) return t.skip(SKIP);
   const { member, guest } = fx.people;
   const manager = await fx.addPerson();
@@ -592,9 +592,11 @@ test('"Link a drive" is offered only when the chat has no link at all and the vi
   await fx.addDriveMember(managed, { user: manager }, 'full');
   const chat = await newChat([manager, member, guest], 'linkable');
 
-  // No link yet: the manager may link one; the member and the guest hold full on no drive.
+  // No link yet: the manager may link one. The member holds edit on the open Workspace drive, enough to make
+  // the chat a folder there (a whole drive still needs full: the web offers only those); the guest holds
+  // edit on no drive.
   assert.equal((await call(manager, 'GET', `/api/spaces/${chat}/documents`, undefined, 200)).can_link, true);
-  assert.equal((await call(member, 'GET', `/api/spaces/${chat}/documents`, undefined, 200)).can_link, false);
+  assert.equal((await call(member, 'GET', `/api/spaces/${chat}/documents`, undefined, 200)).can_link, true);
   assert.equal((await call(guest, 'GET', `/api/spaces/${chat}/documents`, undefined, 200)).can_link, false);
 
   // The chat is linked to a drive nobody in it can open (frozen): the link stays hidden, and no link is offered.

@@ -17,7 +17,8 @@
 // about. Agents are left out: the note is about people.
 //
 // A document reached through a grant the editor can't see (a share to, or a
-// drive membership of, a chat they can't read, or a person they can't see, or
+// drive membership of, or a folder in its drive linked to, a chat they can't
+// read, or a person they can't see, or
 // any drive grant at all unless they have full access to the drive) is
 // answered with no one: the share dialog shows such a grant without a
 // name, and a yes or no per person would tell who is behind it (M2 review
@@ -57,6 +58,9 @@ async function everyGrantVisible(orgId: string, userId: string, documentId: stri
       WHERE s.org_id = ${orgId} AND s.document_id = ${documentId}
     UNION
     SELECT m.principal_type, m.principal_id FROM drive_members m JOIN documents d ON d.drive_id = m.drive_id AND d.org_id = m.org_id
+      WHERE d.org_id = ${orgId} AND d.id = ${documentId}
+    UNION
+    SELECT f.principal_type, f.principal_id FROM doc_folder_links f JOIN documents d ON d.drive_id = f.drive_id AND d.org_id = f.org_id
       WHERE d.org_id = ${orgId} AND d.id = ${documentId}`));
   if (principals.some((row) => row.principal_type === 'user' && !canSeePerson(visible, row.principal_id))) return false;
   const chats = [...new Set(principals.filter((row) => row.principal_type === 'space').map((row) => row.principal_id))];
