@@ -222,6 +222,9 @@
   --foreground-secondary: var(--on-surface-variant);
   --text-primary: var(--on-surface);
   --text-secondary: var(--on-surface-variant);
+  /* Small secondary text on a chosen row or option (below): halfway between the secondary ink and the main one. Made
+     here, from the page's own inks, so a chosen row can re-point --on-surface-variant to it without a cycle. */
+  --quiet-on-chosen: color-mix(in srgb, var(--on-surface) 50%, var(--on-surface-variant));
   --text-tertiary: var(--outline);
   --text-inverse: var(--on-primary-container);
   --muted: var(--outline);
@@ -948,11 +951,14 @@ textarea.deft-input { padding-block: 7px; }
 .deft-list-row:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--bg-hover); }
 .deft-list-row:active:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-high); }
 .deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]) { background: var(--bg-chosen); font-weight: 600; }
-/* On the stronger chosen fill the quiet ink (--outline) falls under 4.5:1 for small text. The quiet ink there sits halfway
-   between the secondary ink and the main one, so small text keeps 4.5:1 at rest and on the hover, focus and press fills
-   below (6% and 12% of --on-surface mixed in). A switched-off row keeps its dim ink. */
+/* On the stronger chosen fill the quiet and secondary inks fall under 4.5:1 for small text, more so on the hover, focus
+   and press fills below (6% and 12% of --on-surface mixed in). Inside a chosen row or option every one of them is the
+   chosen row's quiet ink (made on :root, so this is no cycle), which keeps 4.5:1 in every state. A switched-off row
+   keeps its dim ink. */
 :is(.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]), .deft-option-chosen, .task-table-row[data-selected="true"]):not(:where(:disabled, [aria-disabled="true"])) {
-  --quiet-on-chosen: color-mix(in srgb, var(--on-surface) 50%, var(--on-surface-variant));
+  --on-surface-variant: var(--quiet-on-chosen);
+  --text-secondary: var(--quiet-on-chosen);
+  --foreground-secondary: var(--quiet-on-chosen);
   --outline: var(--quiet-on-chosen);
   --text-tertiary: var(--quiet-on-chosen);
   --muted: var(--quiet-on-chosen);
@@ -1060,13 +1066,18 @@ textarea.deft-input { padding-block: 7px; }
     outline-offset: -3px;
   }
 }
+/* Choosing today: its disc stays, and a ring goes all round it, clear of it and in the main ink, so the cue is more than
+   a colour and apart from the header's rectangular focus ring. */
+[data-today-chosen] { outline: 2px solid var(--on-surface); outline-offset: 1px; }
 /* Forced colours drop the line a calendar item draws inside its edge (a shadow): an outline keeps touching items apart.
    Keyboard focus is a thicker ring, so the focused item stands out from its neighbours. The chosen day (month cell,
-   week header) is a dashed outline: apart from today's solid disc and from the solid focus ring. */
+   week header) is a dashed outline: apart from today's solid disc and from the solid focus ring. Today, when chosen,
+   turns its disc's solid ring double, which shows while the header has keyboard focus too. */
 @media (forced-colors: active) {
   .deft-cal-item:not(:focus-visible) { outline: 1px solid CanvasText; outline-offset: -1px; }
   .deft-cal-item:focus-visible { outline: 3px solid CanvasText; outline-offset: -3px; }
   [data-day-chosen]:not(:focus-visible) { outline: 2px dashed Highlight; outline-offset: -3px; }
+  [data-today-chosen] { outline: 4px double CanvasText; outline-offset: 0; }
 }
 
 /* ── The page's panel, from 1024 px ──────────────────────────────

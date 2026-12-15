@@ -65,7 +65,9 @@ createRoot(document.getElementById('root')).render(h('div', { style: { width: wi
     h(DayView, { anchor: new Date(2026, 11, 16, 12), bucket })),
   h('div', { 'data-fixture': 'month' },
     h(MonthView, { anchor: new Date(2026, 11, 1), selectedDay: window.__chooseToday ? '2026-12-16' : '2026-12-18', onSelectDay() {}, onDrillDown() {},
-      buckets: new Map([['2026-12-17', { events: [], notes: [], reminders: [], tasks: [{ id: 't1', number: 3, title: 'Print run', status: 'todo', priority: 'p1', due_date: '2026-12-17', project_prefix: 'FEST', project_color: null }] }]]) })),
+      buckets: new Map([['2026-12-17', { events: [], notes: [], reminders: [], tasks: [{ id: 't1', number: 3, title: 'Print run', status: 'todo', priority: 'p1', due_date: '2026-12-17', project_prefix: 'FEST', project_color: null }] }],
+        // With today chosen, today has an item too: the ring round its disc must clear it.
+        ...(window.__chooseToday ? [['2026-12-16', { events: [], notes: [], reminders: [], tasks: [{ id: 't2', number: 4, title: 'Proof the poster', status: 'todo', priority: 'p2', due_date: '2026-12-16', project_prefix: 'FEST', project_color: null }] }]] : [])]) })),
   // E. The suggestion card, its review read from SWR's store.
   h(AuthContext.Provider, { value: { user: { id: 'user-sam', name: 'Sam' }, org: { id: 'org-1' }, sessionCacheScope: SCOPE } },
     h(SWRConfig, { value: { provider: () => new Map(), fallback: {
@@ -293,12 +295,17 @@ for (const theme of ['light', 'dark'] as const) test(`${theme}: every former str
   };
   const rest = await read('at rest');
   await line.hover();
-  assert.equal(await read('hovered'),
+  const hovered = await read('hovered');
+  assert.equal(hovered,
     await tab.evaluate(() => { const p = document.createElement('i'); p.style.backgroundColor = 'color-mix(in srgb, var(--on-surface) 6%, var(--bg-chosen))'; document.body.append(p); const c = getComputedStyle(p).backgroundColor; p.remove(); return c; }),
     'hover mixes into the chosen fill');
   await tab.mouse.down();
   const pressed = await read('pressed');
   assert.notEqual(pressed, rest, 'a press shows');
+  assert.notEqual(pressed, hovered, 'a press shows beyond hover');
+  assert.equal(pressed,
+    await tab.evaluate(() => { const p = document.createElement('i'); p.style.backgroundColor = 'color-mix(in srgb, var(--on-surface) 12%, var(--bg-chosen))'; document.body.append(p); const c = getComputedStyle(p).backgroundColor; p.remove(); return c; }),
+    'a press mixes in more');
   await tab.mouse.up();
   await tab.mouse.move(0, 0);
 
@@ -366,6 +373,10 @@ test('today, when chosen, gets a ring all round its disc in week and month, apar
     assert.equal(await disc.evaluate((el: Element) => getComputedStyle(el).outlineColor), await disc.evaluate((el: Element) => { const p = document.createElement('i'); p.style.color = 'var(--on-surface)'; el.append(p); const c = getComputedStyle(p).color; p.remove(); return c; }), 'in the main ink');
     assert.ok(await disc.evaluate((el: Element) => parseFloat(getComputedStyle(el).borderTopLeftRadius) >= el.getBoundingClientRect().height / 2), 'round, all the way');
   }
+  // The ring (2px, 1px clear of the disc) clears today's first item in the month.
+  const cell = tab.locator('[data-fixture="month"] [data-day-chosen="true"]');
+  const [discBottom, chipTop] = await cell.evaluate((el: Element) => [el.querySelector('[data-today]')!.getBoundingClientRect().bottom, el.querySelector('.deft-cal-task')!.getBoundingClientRect().top]);
+  assert.ok(chipTop - discBottom >= 3, `the ring clears the first item: ${chipTop - discBottom}px`);
   // Keyboard focus rings the whole header button; the today ring stays on the disc and looks the same with focus gone.
   const before = await ring(header);
   await tab.keyboard.press('Shift');
@@ -427,12 +438,28 @@ test('forced colours: the chosen list item of an installed App keeps its outline
   await context.close();
 });
 
-test('forced colours: today, when chosen, still reads as chosen (a dashed outline as well as its disc)', async () => {
+test('forced colours: today, when chosen, still reads as chosen (a dashed outline, and its disc ringed double, with focus too)', async () => {
   const { context, tab, errors } = await mount('light', 1280, 'active', true);
   const chosen = tab.locator('[data-fixture="week"] button[aria-pressed="true"]');
   assert.equal(await chosen.getAttribute('aria-current'), 'date', 'the chosen day is today');
+  const ring = (target: any) => target.evaluate((el: Element) => { const s = getComputedStyle(el); return `${s.outlineStyle} ${s.outlineWidth} ${s.outlineOffset}`; });
+  await tab.locator('body').focus();
   assert.equal(await chosen.evaluate((el: Element) => getComputedStyle(el).outlineStyle), 'dashed');
-  assert.equal(await chosen.locator('[data-today]').evaluate((el: Element) => getComputedStyle(el).outlineStyle), 'solid', 'its disc keeps its own outline');
+  // Today's disc has a solid ring of its own in forced colours; chosen, it turns double, in week and month.
+  for (const disc of [chosen.locator('[data-today]'), tab.locator('[data-fixture="month"] [data-day-chosen="true"] [data-today]')]) {
+    assert.equal(await ring(disc), 'double 4px 0px', 'chosen today: a double ring');
+  }
+  // With keyboard focus on the chosen header, the dashed outline gives way to focus; the double ring still says chosen.
+  await tab.keyboard.press('Shift');
+  await chosen.focus();
+  assert.equal(await chosen.evaluate((el: Element) => el.matches(':focus-visible')), true, 'keyboard focus is on the header');
+  assert.notEqual(await chosen.evaluate((el: Element) => getComputedStyle(el).outlineStyle), 'dashed', 'focus, not the dashed outline, on the header');
+  assert.equal(await ring(chosen.locator('[data-today]')), 'double 4px 0px', 'the double ring shows with focus on the header');
+  await chosen.blur();
+  // The ring clears today's first item in the month.
+  const cell = tab.locator('[data-fixture="month"] [data-day-chosen="true"]');
+  const [discBottom, chipTop] = await cell.evaluate((el: Element) => [el.querySelector('[data-today]')!.getBoundingClientRect().bottom, el.querySelector('.deft-cal-task')!.getBoundingClientRect().top]);
+  assert.ok(chipTop - discBottom >= 4, `the double ring (4px) clears the first item: ${chipTop - discBottom}px`);
   assert.deepEqual(errors, []);
   await context.close();
 });

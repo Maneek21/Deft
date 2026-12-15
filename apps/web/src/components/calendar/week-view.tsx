@@ -91,13 +91,13 @@ export function WeekView({
               </span>
               <span
                 data-today={isToday ? 'true' : undefined}
+                // Today keeps its disc either way, so choosing today adds a ring all round it (globals.css).
+                data-today-chosen={isToday && isSelected ? 'true' : undefined}
                 className={`deft-num mx-auto flex h-8 w-8 items-center justify-center rounded-full text-[16px] ${isToday ? 'font-bold forced-colors:outline forced-colors:outline-2' : isSelected ? 'font-semibold' : 'font-medium'}`}
                 style={{
                   color: isToday ? 'var(--on-primary-container)' : 'var(--on-surface)',
                   background: isToday ? 'var(--accent-fill)' : 'transparent',
                   boxShadow: isToday ? 'inset 0 0 0 1px var(--accent-fill-line)' : undefined,
-                  // Today keeps its disc either way, so choosing today adds a ring all round it, clear of the disc.
-                  ...(isToday && isSelected ? { outline: '2px solid var(--on-surface)', outlineOffset: '1px' } : {}),
                 }}>
                 {date.getDate()}
               </span>

@@ -201,12 +201,19 @@ test('B: the chosen day is more than a colour: a heavier date, the whole week co
 
 test('B: choosing today adds a ring all round its disc, in week and month; today not chosen has none', () => {
   const other = new Date(today.getFullYear(), today.getMonth(), today.getDate() + (today.getDay() === 6 ? -1 : 1));
-  const disc = (html: string) => /<span[^>]*data-today="true"[^>]*style="([^"]*)"/.exec(html)![1]!;
+  const disc = (html: string) => /<span[^>]*data-today="true"[^>]*>/.exec(html)![0];
   for (const [name, view] of [['week', week], ['month', month]] as const) {
-    assert.match(disc(view(todayKey)), /outline:2px solid var\(--on-surface\);outline-offset:1px/, `${name}: today chosen has the ring`);
-    assert.doesNotMatch(disc(view(toDateKey(other))), /outline/, `${name}: today not chosen has no ring`);
+    assert.match(disc(view(todayKey)), /data-today-chosen="true"/, `${name}: today chosen has the ring`);
+    assert.doesNotMatch(disc(view(toDateKey(other))), /data-today-chosen|style="[^"]*outline/, `${name}: today not chosen has no ring`);
     assert.match(disc(view(toDateKey(other))), /background:var\(--accent-fill\)/, `${name}: and keeps its disc`);
   }
+  // The ring: all round the disc, clear of it, in the main ink; in forced colours the disc's solid ring turns double,
+  // which still shows while the header has keyboard focus (the dashed chosen outline gives way to focus there).
+  assert.match(plain, /\n\[data-today-chosen\] \{ outline: 2px solid var\(--on-surface\); outline-offset: 1px; \}/);
+  assert.match(forced('[data-today-chosen]'), /\[data-today-chosen\] \{ outline: 4px double CanvasText; outline-offset: 0; \}/);
+  // In the month, today's cell keeps room under its disc for the ring, so it clears the first item.
+  assert.match(month(todayKey), /<div class="flex items-center justify-between mb-1\.5"><span[^>]*data-today="true"/);
+  assert.match(month(toDateKey(other)), /<div class="flex items-center justify-between mb-0\.5"><span(?![^>]*data-today)/);
 });
 
 // ── C. Selected list row and chosen option ────────────────────────────────────────────────────────────────────────────

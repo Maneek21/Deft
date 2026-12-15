@@ -151,8 +151,14 @@ test('small secondary text on a chosen row keeps 4.5:1 at rest, hovered, focused
   // task table's Updated date use them.
   const scoped = /:is\(\.deft-list-row:is\(\[data-selected\]:not\(\[data-selected="false"\]\), \[aria-selected="true"\]\), \.deft-option-chosen, \.task-table-row\[data-selected="true"\]\):not\(:where\(:disabled, \[aria-disabled="true"\]\)\) \{([^}]*)\}/.exec(plain);
   assert.ok(scoped, 'the chosen rows re-point the quiet ink');
-  assert.match(scoped[1]!, /--quiet-on-chosen: color-mix\(in srgb, var\(--on-surface\) 50%, var\(--on-surface-variant\)\);/);
-  for (const name of ['--outline', '--text-tertiary', '--muted']) assert.match(scoped[1]!, new RegExp(`${name}: var\\(--quiet-on-chosen\\);`), name);
+  // The chosen quiet ink is made on :root, from the page's own inks, so re-pointing the secondary ink to it is no cycle.
+  const root = plain.split('\n:root {')[1]!.split('\n}')[0]!;
+  assert.match(root, /--quiet-on-chosen: color-mix\(in srgb, var\(--on-surface\) 50%, var\(--on-surface-variant\)\);/);
+  assert.doesNotMatch(scoped[1]!, /--quiet-on-chosen:/, 'not made again inside the row, where --on-surface-variant is re-pointed');
+  // Every small secondary ink a chosen row writes with: the quiet ones and the secondary one with its aliases.
+  for (const name of ['--on-surface-variant', '--text-secondary', '--foreground-secondary', '--outline', '--text-tertiary', '--muted']) {
+    assert.match(scoped[1]!, new RegExp(`${name}: var\\(--quiet-on-chosen\\);`), name);
+  }
   for (const [file, quiet] of [
     ['components/editor/native-mention-popup.tsx', /text-\[var\(--outline\)\]">\{item\.description\}/],
     ['components/editor/slash-menu-popup.tsx', /style=\{\{ color: 'var\(--outline\)' \}\}>\s*\{cmd\.description\}/],
