@@ -19,7 +19,7 @@ import ConfirmDialog from '@/components/confirm-dialog';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { formatMessageTime, formatFullDateLong } from '@/lib/time';
 import { api } from '@/lib/api';
-import { openDeftyDm } from '@/lib/quick-actions';
+import { deftyOpenProblem, openDeftyDmOutcome } from '@/lib/quick-actions';
 
 import { DashboardDataProvider, useDashboardData } from './lib/data-provider';
 import { DashboardGrid } from './grid/dashboard-grid';
@@ -32,7 +32,9 @@ import {
   findFirstFreeSlot,
   hasWaitingApproval,
   heroLedeState,
+  isClearSlate,
   isGuestRole,
+  laneWaitingText,
   unreadSummary,
   waitingApprovalCount,
   withoutDecided,
@@ -41,7 +43,7 @@ import { useInboxCount } from '@/hooks/use-inbox-count';
 import { usePendingApprovals } from '@/hooks/use-pending-approvals';
 import type { BreakpointLayoutEntry, DashboardLayout } from './lib/widget-types';
 import { registerBuiltInWidgets } from './widgets';
-import { DEFTY_OPEN_ERROR, StarterCards } from './starter-cards';
+import { StarterCards } from './starter-cards';
 import { NeedsYouCard } from './widgets/needs-you';
 
 registerBuiltInWidgets();
@@ -78,7 +80,7 @@ function Hero({
   onStandup: () => void; standupGenerating: boolean; hasStandup: boolean; isGuest: boolean;
   editMode: boolean; onToggleEdit: () => void;
 }) {
-  const { openDmWith, unreadCounts } = useChatContext();
+  const { openDmWith, unreadCounts, unreadCountsLoaded } = useChatContext();
   // Defty by id: a guest's member list carries no one else's email (Q15).
   const deftyUserId = useAuth().org?.defty_user_id ?? null;
   const { core, coreError, refreshCore, agentActivity, agentLoading, agentError, agentBehind } = useDashboardData();
@@ -94,7 +96,8 @@ function Hero({
     setAskingDefty(true);
     setDeftyError(null);
     try {
-      if (!(await openDeftyDm(api, openDmWith, deftyUserId))) setDeftyError(DEFTY_OPEN_ERROR);
+      // A guest who shares no space with Defty is told how to reach it, not to try again (Q15).
+      setDeftyError(deftyOpenProblem(await openDeftyDmOutcome(api, openDmWith, deftyUserId), isGuest));
     } finally {
       setAskingDefty(false);
     }
@@ -103,21 +106,28 @@ function Hero({
   // The recent actions on screen: unread, out of date or holding a failure, they are not "nothing".
   const activityUnsure = agentLoading || Boolean(agentError) || agentBehind
     || agentActivity.some((action) => action.approval_status === 'approved' && action.executed_at !== null && action.error);
-  // The same counts as the Chat badge (Q18).
-  const { total: totalUnread, spaces } = unreadSummary(unreadCounts);
+  // The same counts as the Chat badge (Q18), once they are read: until then the map is empty, not "none
+  // unread", so the dashboard's own list stands in and the day is not called clear.
+  const unreadKnown = unreadCountsLoaded !== false;
+  const { total: totalUnread, spaces } = unreadSummary(unreadKnown
+    ? unreadCounts
+    : new Map((core?.unread_spaces ?? []).map((space) => [space.space_id, space.unread_count])));
   const overdueN = core?.overdue.length ?? 0;
   const dueTodayN = core?.due_today.length ?? 0;
   const inProgressN = core?.in_progress.length ?? 0;
   const { count: pendingApprovals, ids, denied: approvalsDenied, isLoading: approvalsLoading, failed: approvalsFailed } = usePendingApprovals();
   // A request decided since the page loaded is not waiting any more.
   const settled = withoutDecided(core, ids);
-  const ledeState = heroLedeState(settled, coreError, pendingApprovals, totalUnread);
+  const ledeState = heroLedeState(settled, coreError, pendingApprovals, unreadKnown ? totalUnread : undefined);
   const waiting = waitingApprovalCount(settled, pendingApprovals);
   const tasksAre = (n: number) => (n === 1 ? 'One task is' : `${n} tasks are`);
-  // The day is only called clear when every count is known, nothing waits and no agent action failed.
+  // The day is only called clear when every count is known and zero, nothing waits and no agent action failed.
   // Seen is not done: an open item in Notifications' Needs you lane still waits (Q17).
-  const clear = badgeKnown && badge === 0 && !((laneOpen ?? 0) > 0) && !approvalsLoading && !approvalsFailed && !approvalsDenied && !activityUnsure
-    && !settled?.attention?.some((item) => item.kind === 'agent_error');
+  const clear = isClearSlate({
+    badge, badgeKnown, laneOpen, unreadKnown,
+    approvalsLoading, approvalsFailed, approvalsDenied, activityUnsure,
+    agentError: Boolean(settled?.attention?.some((item) => item.kind === 'agent_error')),
+  });
 
   const handleRetry = async () => {
     if (retrying) return;
@@ -149,8 +159,13 @@ function Hero({
           <>
             {approvalsFailed && <span role="alert">Could not load approvals.{' '}</span>}
             {ledeState === 'empty' && badge === 0 ? (
-              // Nothing to name.
-              clear && <>A clear slate today: nothing is waiting on you.</>
+              (laneOpen ?? 0) > 0 ? (
+                // Seen, so the bell is quiet, but still open in Notifications (Q17).
+                <Link href="/inbox?tab=needs_you" className={SENTENCE_LINK}>{laneWaitingText(laneOpen!)}</Link>
+              ) : (
+                // Nothing to name.
+                clear && <>A clear slate today: nothing is waiting on you.</>
+              )
             ) : ledeState === 'empty' ? (
               <>
                 {/* Kept together, so that the full stop never starts a line of its own. */}

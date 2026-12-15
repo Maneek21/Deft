@@ -23,6 +23,7 @@ import { useEffect } from 'react';
 import { useSWRConfig } from 'swr';
 import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
+import { isRoomApprovalsKey } from '@/lib/room-approvals-read';
 
 /** The fallback poll of a room's pending approvals. */
 export const ROOM_PENDING_APPROVALS_REFRESH_MS = 30_000;
@@ -143,4 +144,41 @@ export function useRoomPendingApprovalsRefresh(key: string | null) {
       for (const event of APPROVAL_ATTENTION_EVENTS) socket.off(event, onAttention);
     };
   }, [key, mutate]);
+}
+
+/**
+ * After an approval event or decision, every room list this tab has read
+ * (`/api/agent/actions/(pending|settled)-by-space`): a room on screen re-reads
+ * (joining its own listener's re-read, so one read), and one not on screen
+ * loses its dedupe (SWR's mutate of a key nothing shows reads nothing and
+ * forgets the last read), so opening it again reads it (Q06). Without this a
+ * room left and re-opened within the dedupe kept a list from before the event:
+ * no card for an approval raised meanwhile, or Approve on one already decided.
+ */
+export function invalidateRoomApprovals(
+  cache: { keys(): IterableIterator<string> },
+  mutate: (key: string) => unknown,
+  timers: Timers = browserTimers,
+): void {
+  for (const key of [...cache.keys()]) {
+    if (isRoomApprovalsKey(key)) scheduleRoomPendingApprovalsRefresh(key, () => mutate(key), timers);
+  }
+}
+
+/** The listener behind invalidateRoomApprovals, always mounted (the app layout): approval events reach a room off screen too. */
+export function useRoomApprovalsInvalidation(viewer: string | null | undefined) {
+  const { cache, mutate } = useSWRConfig();
+  useEffect(() => {
+    if (!viewer) return;
+    const token = localStorage.getItem('deft-access-token');
+    if (!token) return;
+    const socket = getSocket(token);
+    const onAttention = (item: unknown) => {
+      if (isApprovalAttentionEvent(item)) invalidateRoomApprovals(cache, (key) => mutate(key));
+    };
+    for (const event of APPROVAL_ATTENTION_EVENTS) socket.on(event, onAttention);
+    return () => {
+      for (const event of APPROVAL_ATTENTION_EVENTS) socket.off(event, onAttention);
+    };
+  }, [viewer, cache, mutate]);
 }

@@ -32,9 +32,9 @@ import {
 } from '@/components/wiki-marks';
 import { AppIntegrationKnowledgeCitation } from '@/lib/app-experience-knowledge-citation';
 import { canWriteMemoryScope } from '@deft/shared';
-import { defaultWikiScope } from '@/lib/wiki-write-scope';
+import { defaultWikiScope, newPageScopes } from '@/lib/wiki-write-scope';
+import { INCLUDE_COMPANY_MEMORY_HINT, companyMemoryNote } from '@/lib/graph-company-memory';
 
-const WIKI_SCOPES = ['org', 'space', 'user'] as const;
 
 /** A link or a slider that stands alone is 44 px where a finger uses it. */
 const TOUCH_LINK = 'max-[720px]:min-h-11 pointer-coarse:min-h-11';
@@ -162,9 +162,9 @@ type AskKnowledgeResponse = {
 };
 
 function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
-  // Only the scopes the API lets this person write are offered (a guest never writes org memory, W2-AI-001).
+  // Only scopes the API accepts from this form, for this person (lib/wiki-write-scope.ts).
   const { user } = useAuth();
-  const scopes = WIKI_SCOPES.filter((s) => canWriteMemoryScope(user?.role, s));
+  const scopes = newPageScopes(user?.role);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [type, setType] = useState<string>('concept');
@@ -249,7 +249,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
           <span className="deft-label mb-1 block">Scope</span>
           <div className="flex gap-1.5" role="group" aria-label="Scope">
             {scopes.map(s => (
-              <button key={s} type="button" aria-pressed={scope === s} data-active={scope === s} onClick={() => setScope(s)} className="deft-pill capitalize">
+              <button key={s} type="button" aria-pressed={scope === s} data-active={scope === s} data-scope={s} onClick={() => setScope(s)} className="deft-pill capitalize">
                 {s}
               </button>
             ))}
@@ -1212,9 +1212,12 @@ export default function KnowledgePage() {
                     <option key={space.id} value={space.id}>{space.name}</option>
                   ))}
                 </select>
-                <button type="button" aria-pressed={graphIncludeOrg} data-active={graphIncludeOrg} onClick={() => setGraphIncludeOrg(v => !v)} className="deft-pill">
+                <button type="button" aria-pressed={graphIncludeOrg} data-active={graphIncludeOrg} onClick={() => setGraphIncludeOrg(v => !v)} className="deft-pill"
+                  title={INCLUDE_COMPANY_MEMORY_HINT} aria-describedby="graph-company-memory-hint">
                   Include company memory
                 </button>
+                {/* What the toggle adds (Q23): said, not only in a tooltip. */}
+                <span id="graph-company-memory-hint" className="deft-label">{INCLUDE_COMPANY_MEMORY_HINT}</span>
               </>
             )}
             <span className="deft-label">
@@ -1229,6 +1232,15 @@ export default function KnowledgePage() {
               <RefreshCw size={12} aria-hidden="true" /> Refresh
             </button>
           </div>
+          {(() => {
+            // Q23: on, and nothing from outside the channel came, say so: the press was not ignored.
+            const note = companyMemoryNote({
+              mode: graphMode, includeOrg: graphIncludeOrg, spaceId: graphSpaceId,
+              nodes: !graphLoading && !graphError && graphData?.space_id === graphSpaceId ? graphData.nodes : null,
+              channelName: spaces.find((space) => space.id === graphSpaceId)?.name,
+            });
+            return note && <p role="status" data-graph-company-note className="deft-label m-0 border-b border-[var(--ghost-border)] px-3 py-1.5">{note}</p>;
+          })()}
           {graphMode === 'space' && spacesFailed ? (
             <div className="p-3">{channelsFailed}</div>
           ) : graphLoading || (graphMode === 'space' && spacesLoading) ? (

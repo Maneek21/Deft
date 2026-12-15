@@ -2,11 +2,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { canWriteMemoryScope, isGuestRole } from '@deft/shared';
-import { defaultWikiScope } from '@/lib/wiki-write-scope';
+import * as shared from '@deft/shared';
+import { canWriteMemoryScope } from '@deft/shared';
+import { defaultWikiScope, newPageScopes } from '@/lib/wiki-write-scope';
 import { selectionInList } from '@/lib/people-selection';
-import { openDeftyDm } from '@/lib/quick-actions';
-import { ROOM_APPROVALS_READ_OPTIONS, isRateLimitedRead, roomApprovalsReadError, roomApprovalsRetryDelayMs } from '@/lib/room-approvals-read';
+import { DEFTY_GUEST_NOTE, DEFTY_OPEN_FAILED, deftyOpenProblem, openDeftyDm, openDeftyDmOutcome } from '@/lib/quick-actions';
+import {
+  ROOM_APPROVALS_READ_OPTIONS, isRateLimitedRead, readRoomApprovals, resetRoomApprovalsReads, roomApprovalsErrorRetry,
+  roomApprovalsReadError, roomApprovalsReadWorked, roomApprovalsRetryDelayMs, type Clock,
+} from '@/lib/room-approvals-read';
+import { invalidateRoomApprovals, ROOM_PENDING_APPROVALS_EVENT_DELAY_MS } from '@/hooks/use-room-pending-approvals-refresh';
+import { attentionPreview } from '@/lib/attention-preview';
+import { INBOX_COUNT_KEY, inboxCountsFrom, publishInboxCount } from '@/hooks/use-inbox-count';
 
 // ───── Q14: Knowledge shows write actions by the rule the API enforces (W2-AI-001, @deft/shared) ─────
 
@@ -17,14 +24,24 @@ test('Q14: a guest may not write company (org) memory; their own and space pages
   for (const role of ['owner', 'admin', 'member']) {
     for (const scope of ['org', 'space', 'user']) assert.equal(canWriteMemoryScope(role, scope), true, `${role} ${scope}`);
   }
-  assert.equal(isGuestRole('guest'), true);
-  assert.equal(isGuestRole('member'), false);
+  // A null or unknown role is not refused here; the API reads the caller's live role.
+  assert.equal(canWriteMemoryScope(null, 'org'), true);
+  // Round 2, point 11: only the rule is shared, not a second `isGuestRole` beside people-visibility-sql.ts's.
+  assert.equal('isGuestRole' in shared, false);
+  assert.equal('isGuestMemoryRole' in shared, false);
 });
 
 test('Q14: New starts in a scope the person may write: company for a member, their own for a guest', () => {
   assert.equal(defaultWikiScope('member'), 'org');
   assert.equal(defaultWikiScope('owner'), 'org');
   assert.equal(defaultWikiScope('guest'), 'user');
+});
+
+test('round 2, point 10: New offers no channel scope, which the form cannot fill, and no company scope to a guest', () => {
+  assert.deepEqual(newPageScopes('member'), ['org', 'user']);
+  assert.deepEqual(newPageScopes('owner'), ['org', 'user']);
+  assert.deepEqual(newPageScopes('guest'), ['user']);
+  for (const role of ['owner', 'admin', 'member', 'guest']) assert.ok(newPageScopes(role).includes(defaultWikiScope(role)), role);
 });
 
 // ───── Q11: Settings · People never keeps someone in the pane whom the list hides ─────
@@ -57,32 +74,201 @@ test('Q15: a guest\'s Ask Defty finds Defty by the workspace\'s Defty id: the me
   assert.equal(await openDeftyDm(members([DEFTY]), open, null), true);
 });
 
-// ───── Q06: a room's approval lists, read less often and recovering from a 429 on their own ─────
+// ───── Q15, round 2 (point 9): what a guest is told when Defty is not among the people they see ─────
 
-test('Q06: a 429 is always read again, never before its Retry-After; other failures as SWR does, then not', () => {
-  const limited = roomApprovalsReadError({ status: 429, headers: new Headers({ 'Retry-After': '12' }) }, 'receipts');
-  assert.equal(isRateLimitedRead(limited), true);
-  for (const count of [1, 2, 6, 20]) {
-    const wait = roomApprovalsRetryDelayMs(limited, count, () => 0)!;
-    assert.ok(wait >= 12_000 && wait <= 61_000, `retry ${count}: ${wait} ms`);
-  }
-  // No Retry-After: still read again, after a pause.
-  const bare = roomApprovalsReadError({ status: 429, headers: new Headers() }, 'pending actions');
-  assert.ok(roomApprovalsRetryDelayMs(bare, 1, () => 0)! >= 5_000);
-  const broken = roomApprovalsReadError({ status: 500, headers: new Headers() }, 'receipts');
-  assert.equal(isRateLimitedRead(broken), false);
-  assert.ok(roomApprovalsRetryDelayMs(broken, 1, () => 0.5)! > 0);
-  assert.equal(roomApprovalsRetryDelayMs(broken, 6), null);
+test('round 2, point 9: a guest who shares no space with Defty is told how to reach it, not to try again', async () => {
+  const members = (list: unknown[] | null) => ({ get: async () => (list ? json(list) : json({}, 500)) }) as never;
+  const open = async () => true;
+  const guestAlone = [{ id: 'u-guest', name: 'Gus Guest', email: 'gus@example.test', kind: 'human' }];
+  assert.equal(await openDeftyDmOutcome(members(guestAlone), open, 'u-defty'), 'not_listed');
+  assert.equal(deftyOpenProblem('not_listed', true), DEFTY_GUEST_NOTE);
+  assert.match(DEFTY_GUEST_NOTE, /once a member adds them to a space/);
+  // Anyone else, or a read that failed: trying again can help.
+  assert.equal(deftyOpenProblem('not_listed', false), DEFTY_OPEN_FAILED);
+  assert.equal(await openDeftyDmOutcome(members(null), open, 'u-defty'), 'failed');
+  assert.equal(deftyOpenProblem('failed', true), DEFTY_OPEN_FAILED);
+  assert.equal(await openDeftyDmOutcome(members([DEFTY]), open, 'u-defty'), 'opened');
+  assert.equal(deftyOpenProblem('opened', true), null);
+  assert.equal(await openDeftyDmOutcome(members([DEFTY]), async () => false, 'u-defty'), 'failed');
 });
 
-test('Q06: both lists, in the channel and in its thread panel, are read with the deduping and the 429 retry', () => {
-  assert.ok(ROOM_APPROVALS_READ_OPTIONS.dedupingInterval >= 15_000 && ROOM_APPROVALS_READ_OPTIONS.dedupingInterval < 30_000,
-    'longer than a quick round of DMs, shorter than the 30-second poll');
-  for (const file of ['components/space-chat.tsx', 'components/thread-panel.tsx', 'hooks/use-room-receipts.ts']) {
-    const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
-    assert.match(source, /refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS,[^\n]*\.\.\.ROOM_APPROVALS_READ_OPTIONS/, `${file}: read with the options`);
-    assert.match(source, /throw roomApprovalsReadError\(/, `${file}: a refusal keeps its status and Retry-After`);
+test('round 2, point 8: both composer menus ask for Defty by its id, as Home does', () => {
+  const chat = readFileSync(new URL('../components/space-chat.tsx', import.meta.url), 'utf8');
+  const ask = chat.slice(chat.indexOf('onAskDefty={'), chat.indexOf('spaceId={spaceId}', chat.indexOf('onAskDefty={')));
+  assert.match(ask, /openDeftyDmOutcome\(api, openDmWith, deftyUserId\)/);
+  assert.match(ask, /deftyOpenProblem\(outcome, user\?\.role === 'guest'\)/);
+  // The composer has one handler for its two menus (phone sheet and desktop menu).
+  const composer = readFileSync(new URL('../components/rich-composer.tsx', import.meta.url), 'utf8');
+  assert.equal([...composer.matchAll(/Action\(onAskDefty\)/g)].length, 2);
+});
+
+// ───── Q01, round 2 (point 7): a preview drops Markdown marks, never the person's own characters ─────
+
+test('round 2, point 7: previews keep signs, identifiers and lone tildes, and drop only Markdown marks', () => {
+  assert.equal(attentionPreview('-15% on plan_A'), '-15% on plan_A');
+  assert.equal(attentionPreview('snake_case_id is ready in ~5 min'), 'snake_case_id is ready in ~5 min');
+  assert.equal(attentionPreview('**Daily standup** \u2014 **In progress:** ship the _notes_'), 'Daily standup \u2014 In progress: ship the notes');
+  assert.equal(attentionPreview('## Standup\n- **Done:** the ~~old~~ new `flow`\n* Next: 2*3 rows'), 'Standup Done: the old new flow Next: 2*3 rows');
+  assert.equal(attentionPreview('<p>-15% on <b>plan_A</b></p><ul><li>first</li></ul>'), '-15% on plan_A first');
+  assert.equal(attentionPreview('> quoted __bold__ text, a [link](https://x.test) and ![a picture](p.png)'), 'quoted bold text, a link and a picture');
+  assert.equal(attentionPreview(null), '');
+});
+
+// ───── Q17, round 2 (point 6): Home and the bell take Notifications' newer counts ─────
+
+test('round 2, point 6: each Notifications read puts its counts in the shared count, without a read of its own', () => {
+  const written: unknown[][] = [];
+  const mutate = (...args: unknown[]) => { written.push(args); };
+  // Marked seen: the unseen count falls, the open count stays.
+  publishInboxCount({ needs_you: { count: 3, unseen: 1 } }, mutate as never);
+  // Resolved: the open count falls too.
+  publishInboxCount({ needs_you: { count: 2, unseen: 1 } }, mutate as never);
+  assert.deepEqual(written, [
+    [INBOX_COUNT_KEY, { unseen: 1, open: 3 }, { revalidate: false }],
+    [INBOX_COUNT_KEY, { unseen: 1, open: 2 }, { revalidate: false }],
+  ]);
+  // An answer without counts changes nothing.
+  publishInboxCount(undefined, mutate as never);
+  assert.equal(written.length, 2);
+  assert.deepEqual(inboxCountsFrom({ needs_you: { unseen: 4 } }), { unseen: 4, open: null });
+});
+
+// ───── Q06: a room's approval lists, read less often, never inside a Retry-After, never left stale ─────
+
+function fakeClock() {
+  let now = 0;
+  let waits: { at: number; resolve: () => void }[] = [];
+  let timers: { at: number; run: () => void }[] = [];
+  const clock: Clock & { advance: (ms: number) => Promise<void>; pendingTimers: () => number } = {
+    now: () => now,
+    wait: (ms) => new Promise<void>((resolve) => { waits.push({ at: now + ms, resolve }); }),
+    set: (run, ms) => { const timer = { at: now + ms, run }; timers.push(timer); return timer; },
+    clear: (timer) => { timers = timers.filter((t) => t !== timer); },
+    async advance(ms) {
+      now += ms;
+      const dueWaits = waits.filter((w) => w.at <= now);
+      waits = waits.filter((w) => w.at > now);
+      dueWaits.forEach((w) => w.resolve());
+      const dueTimers = timers.filter((t) => t.at <= now);
+      timers = timers.filter((t) => t.at > now);
+      dueTimers.forEach((t) => t.run());
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    },
+    pendingTimers: () => timers.length,
+  };
+  return clock;
+}
+const limited = (seconds: string) => roomApprovalsReadError({ status: 429, headers: new Headers({ 'Retry-After': seconds }) }, 'pending actions');
+
+test('Q06 (round 2, point 2): inside a Retry-After no room reads either list; then one read per room', async () => {
+  const clock = fakeClock();
+  resetRoomApprovalsReads(clock);
+  const calls: string[] = [];
+  const reader = (key: string, answer: () => Promise<unknown>) => () => { calls.push(key); return answer(); };
+  const A = '/api/agent/actions/pending-by-space?space_id=a';
+  const B = '/api/agent/actions/settled-by-space?space_id=b';
+  await assert.rejects(readRoomApprovals(A, reader(A, async () => { throw limited('10'); }), clock), (e) => isRateLimitedRead(e));
+  assert.deepEqual(calls, [A]);
+  // Switching back to A twice, a focus, and an event re-reading B, all inside the ten seconds.
+  const reads = [
+    readRoomApprovals(A, reader(A, async () => 'a1'), clock),
+    readRoomApprovals(A, reader(A, async () => 'a2'), clock),
+    readRoomApprovals(B, reader(B, async () => 'b'), clock),
+  ];
+  await clock.advance(5_000);
+  readRoomApprovals(A, reader(A, async () => 'a3'), clock).catch(() => undefined);
+  await clock.advance(4_000);
+  assert.deepEqual(calls, [A], 'nothing reached the server inside the Retry-After');
+  await clock.advance(1_000);
+  assert.deepEqual((await Promise.all(reads)), ['a1', 'a1', 'b']);
+  assert.deepEqual(calls, [A, A, B], 'then one read per room');
+  // A read after it reads at once.
+  assert.equal(await readRoomApprovals(A, reader(A, async () => 'later'), clock), 'later');
+  resetRoomApprovalsReads(clock);
+});
+
+test('Q06 (round 2, points 2 and 17): one retry per room, dropped once a read works, none from a hidden tab', async () => {
+  const clock = fakeClock();
+  resetRoomApprovalsReads(clock);
+  const runs: string[] = [];
+  const visible = { isVisible: () => true };
+  const key = '/api/agent/actions/pending-by-space?space_id=a';
+  // Two failures in a row (a remount, an event) leave one retry, not two.
+  roomApprovalsErrorRetry(limited('3'), key, visible, async () => { runs.push('first'); }, { retryCount: 1, dedupe: true }, clock);
+  roomApprovalsErrorRetry(limited('3'), key, visible, async () => { runs.push('second'); }, { retryCount: 2, dedupe: true }, clock);
+  assert.equal(clock.pendingTimers(), 1);
+  await clock.advance(5_000);
+  assert.deepEqual(runs, ['second']);
+  // A read that works meanwhile drops the retry.
+  roomApprovalsErrorRetry(limited('3'), key, visible, async () => { runs.push('stale'); }, { retryCount: 1, dedupe: true }, clock);
+  roomApprovalsReadWorked({}, key, undefined, clock);
+  await clock.advance(5_000);
+  assert.deepEqual(runs, ['second']);
+  // A hidden tab spends nothing; SWR reads again on focus.
+  roomApprovalsErrorRetry(limited('3'), key, { isVisible: () => false }, async () => { runs.push('hidden'); }, { retryCount: 1, dedupe: true }, clock);
+  assert.equal(clock.pendingTimers(), 0);
+  let shown = true;
+  roomApprovalsErrorRetry(limited('3'), key, { isVisible: () => shown }, async () => { runs.push('hidden later'); }, { retryCount: 1, dedupe: true }, clock);
+  shown = false;
+  await clock.advance(5_000);
+  assert.deepEqual(runs, ['second']);
+  resetRoomApprovalsReads(clock);
+});
+
+test('Q06 (round 2, point 3): a failure other than a 429 is read again however long it lasts, the wait capped', () => {
+  const broken = roomApprovalsReadError({ status: 500, headers: new Headers() }, 'receipts');
+  assert.equal(isRateLimitedRead(broken), false);
+  for (const count of [1, 6, 9, 40]) {
+    const wait = roomApprovalsRetryDelayMs(broken, count, () => 0.5);
+    assert.ok(wait > 0 && wait <= 5_000 * 2 ** 8, `retry ${count}: ${wait} ms`);
   }
-  const receipts = readFileSync(new URL('../hooks/use-room-receipts.ts', import.meta.url), 'utf8');
-  assert.match(receipts, /shouldRetryOnError: isRateLimitedRead/, 'receipts: a 429 is read again, no longer left failed');
+  // A 429 never before its Retry-After (honoured up to a minute).
+  for (const count of [1, 2, 6, 20]) {
+    const wait = roomApprovalsRetryDelayMs(limited('12'), count, () => 0);
+    assert.ok(wait >= 12_000 && wait <= 61_000, `429 retry ${count}: ${wait} ms`);
+  }
+  assert.ok(roomApprovalsRetryDelayMs(roomApprovalsReadError({ status: 429, headers: new Headers() }, 'x'), 1, () => 0) >= 5_000);
+  assert.equal(ROOM_APPROVALS_READ_OPTIONS.dedupingInterval, 20_000);
+});
+
+test('Q06 (round 2, point 1): an approval event or decision reaches every room this tab has read, once each', async () => {
+  const timers: { run: () => void; ms: number }[] = [];
+  const fake = { set: (run: () => void, ms: number) => { timers.push({ run, ms }); return timers.length; } };
+  const keys = new Map<string, unknown>([
+    ['/api/agent/actions/pending-by-space?space_id=a', {}], ['/api/agent/actions/settled-by-space?space_id=a', {}],
+    ['/api/agent/actions/pending-by-space?space_id=b', {}], ['/api/attention?lane=needs_you&limit=1', {}], ['$inf$/api/attention', {}],
+  ]);
+  const mutated: string[] = [];
+  invalidateRoomApprovals(keys, (key) => { mutated.push(key); }, fake);
+  // An event and the decision that caused it, together: one re-read per room list.
+  invalidateRoomApprovals(keys, (key) => { mutated.push(key); }, fake);
+  assert.equal(timers.length, 3);
+  assert.ok(timers.every((t) => t.ms === ROOM_PENDING_APPROVALS_EVENT_DELAY_MS));
+  timers.splice(0).forEach((t) => t.run());
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.deepEqual(mutated.sort(), [
+    '/api/agent/actions/pending-by-space?space_id=a', '/api/agent/actions/pending-by-space?space_id=b', '/api/agent/actions/settled-by-space?space_id=a',
+  ]);
+  // Each room let go once its re-read ran.
+  timers.splice(0).forEach((t) => t.run());
+});
+
+// ───── Q23, round 2 (point 19): what "Include company memory" adds, and when it adds nothing ─────
+
+test('round 2, point 19: with the toggle on and nothing from outside the channel, Knowledge says so', async () => {
+  const { companyMemoryNote, hasPagesFromOutside, INCLUDE_COMPANY_MEMORY_HINT } = await import('@/lib/graph-company-memory');
+  assert.match(INCLUDE_COMPANY_MEMORY_HINT, /company pages made from or citing this channel/);
+  const own = [{ space_id: 'general' }, { space_id: 'general' }];
+  const withCompany = [...own, { space_id: null }];
+  assert.equal(hasPagesFromOutside(own, 'general'), false);
+  assert.equal(hasPagesFromOutside(withCompany, 'general'), true);
+  const note = (over: Partial<Parameters<typeof companyMemoryNote>[0]>) =>
+    companyMemoryNote({ mode: 'space', includeOrg: true, nodes: own, spaceId: 'general', channelName: 'general', ...over });
+  assert.equal(note({}), 'No company pages come from or cite #general.');
+  assert.equal(note({ nodes: [] }), 'No company pages come from or cite #general.');
+  assert.equal(note({ nodes: withCompany }), null, 'company pages came: nothing to say');
+  assert.equal(note({ includeOrg: false }), null, 'off: nothing was asked for');
+  assert.equal(note({ mode: 'org' }), null);
+  assert.equal(note({ nodes: null }), null, 'not read yet');
+  assert.equal(note({ channelName: null }), 'No company pages come from or cite this channel.');
 });

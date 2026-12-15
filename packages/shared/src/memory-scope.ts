@@ -7,12 +7,17 @@
  * action with the same rule, so the two cannot drift apart.
  */
 
-/** True when `role` is a guest's. */
-export function isGuestRole(role: string | null | undefined): boolean {
+/**
+ * True when `role` is a guest's, for this rule only (a null or unknown role is
+ * not a guest here). Not exported: people-visibility-sql.ts has an
+ * `isGuestRole` of its own that treats any role but owner, admin and member as
+ * a guest, and one name with two meanings invites the wrong import.
+ */
+function isGuestMemoryRole(role: string | null | undefined): boolean {
   return role === 'guest';
 }
 
 /** True when a viewer with `role` may create, edit, delete or reverse memory in `scope`. */
 export function canWriteMemoryScope(role: string | null | undefined, scope: string | null | undefined): boolean {
-  return !(scope === 'org' && isGuestRole(role));
+  return !(scope === 'org' && isGuestMemoryRole(role));
 }

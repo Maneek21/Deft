@@ -14,12 +14,16 @@ import { db } from './db.js';
 export const GUEST_ORG_MEMORY_CODE = 'GUEST_ORG_MEMORY_WRITE';
 export const GUEST_ORG_MEMORY_ERROR = 'Guests cannot write team-wide (org) memory or wiki pages.';
 
+/** True when `role` is a guest's. Use the caller's live role where the request already carries it. */
+export function isGuestRole(role: string | null | undefined): boolean {
+  return role === 'guest';
+}
+
 /**
- * `isGuestRole` (use the caller's live role where the request already carries
- * it) and `canWriteMemoryScope` live in @deft/shared, so the web app hides the
- * write actions with the very rule these routes enforce.
+ * Who may write which memory scope lives in @deft/shared, so the web app hides
+ * the write actions with the very rule these routes enforce.
  */
-export { isGuestRole, canWriteMemoryScope } from '@deft/shared';
+export { canWriteMemoryScope } from '@deft/shared';
 
 /**
  * True when `userId` holds a guest membership in `orgId`. For executors that

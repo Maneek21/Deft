@@ -16,6 +16,7 @@ import { ExperienceNavigationProvider } from '@/components/apps/experience-navig
 import { api } from '@/lib/api';
 import { signedOutDestination } from '@/lib/two-step';
 import { getSocket } from '@/lib/socket';
+import { useRoomApprovalsInvalidation } from '@/hooks/use-room-pending-approvals-refresh';
 import { canBrowsePublicSpaces, onMemberJoined } from '@/lib/public-spaces';
 import {
   dropActiveSpace,
@@ -109,6 +110,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     file_ids?: string[];
   } | null>(null);
   const [unreadCounts, setUnreadCounts] = useState<Map<string, number>>(new Map());
+  // Whether unreadCounts holds the server's answer yet: an empty map before that is not "nothing unread" (Home, Q18).
+  const [unreadCountsLoaded, setUnreadCountsLoaded] = useState(false);
   const [mentionCounts, setMentionCounts] = useState<Map<string, number>>(new Map());
   const [orgMembers, setOrgMembers] = useState<{ id: string; name: string; email: string; avatar_url: string | null; status_emoji?: string | null; status_text?: string | null }[]>([]);
   const [showShortcuts, setShowShortcuts] = useState(false);
@@ -256,6 +259,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         }
         return next;
       });
+      setUnreadCountsLoaded(true);
     }
     return loadedSpaces;
   }, [user, notificationLevels]);
@@ -309,6 +313,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const refreshSpaces = useCallback(() => {
     return loadSpaces();
   }, [loadSpaces]);
+
+  // Q06: an approval event or decision reaches every room this tab has read, not only the one on screen.
+  useRoomApprovalsInvalidation(user?.id);
 
   // Socket: presence, notifications, unread
   useEffect(() => {
@@ -758,6 +765,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         threadMessage,
         setThreadMessage,
         unreadCounts,
+        unreadCountsLoaded,
         mentionCounts,
         markSpaceRead,
         refreshSpaces,

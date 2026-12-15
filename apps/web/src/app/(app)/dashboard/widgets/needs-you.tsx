@@ -8,7 +8,7 @@ import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
 import type { DashboardAttention } from '../lib/facade';
 import { AttentionChips } from '../attention-chips';
-import { waitingApprovalCount, withoutDecided } from '../lib/dashboard-helpers';
+import { laneWaitingText, waitingApprovalCount, withoutDecided } from '../lib/dashboard-helpers';
 import { HOME_NOTE, HOME_ROW, HOME_ROW_LINK } from '../lib/shared';
 import { useKeptFocus } from '../lib/use-kept-focus';
 
@@ -35,8 +35,9 @@ function useNeedsYou() {
   const ownRows = items.length > 0 || unlisted;
   return {
     core: data, coreFailed: Boolean(coreError) || !core, items, decisions, tasks: data?.overdue ?? [], unlisted, more,
-    waiting, plus, failed, denied, loading: isLoading || (lane.open === null && !lane.failed), retry,
-    laneOpen, ownRows, laneFailed: lane.open === null && lane.failed,
+    waiting, plus, failed, denied, loading: isLoading || (lane.open === null && !lane.openFailed), retry,
+    // Not read, or read without its open count: said, with a way on, never taken for none.
+    laneOpen, ownRows, laneFailed: lane.openFailed, laneRetry: lane.retry,
     any: ownRows || failed || laneOpen > 0,
   };
 }
@@ -57,13 +58,13 @@ function Rows({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
       {needs.laneOpen > 0 && (needs.ownRows ? (
         <Link href="/inbox?tab=needs_you"
           className="block text-[13px] font-medium leading-4 text-[var(--on-surface-variant)] no-underline hover:text-[var(--on-surface)] max-md:flex max-md:min-h-11 max-md:items-center pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center">
-          {`All ${needs.laneOpen} in Notifications`}
+          {needs.laneOpen === 1 ? 'See it in Notifications' : `All ${needs.laneOpen} in Notifications`}
         </Link>
       ) : (
         <Link href="/inbox?tab=needs_you" className={`${HOME_ROW} ${HOME_ROW_LINK}`}>
           <Inbox size={15} aria-hidden="true" className="shrink-0 text-[var(--outline)]" />
           <span className="min-w-0 flex-1">
-            {needs.laneOpen === 1 ? 'One item is waiting in Notifications.' : `${needs.laneOpen} items are waiting in Notifications.`}
+            {laneWaitingText(needs.laneOpen)}
           </span>
           <span className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Open</span>
         </Link>
@@ -111,6 +112,13 @@ function Trouble({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
     <>
       {needs.coreFailed && <p role="alert" className={HOME_NOTE}>Couldn’t load what needs you.</p>}
       {needs.denied && <p className={HOME_NOTE}>You don’t have access to approvals.</p>}
+      {needs.laneFailed && (
+        <div role="alert" className={HOME_ROW}>
+          <span className="min-w-0 flex-1">Couldn’t check what waits in Notifications.</span>
+          <button type="button" onClick={needs.laneRetry} className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Retry</button>
+          <Link href="/inbox?tab=needs_you" className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Open</Link>
+        </div>
+      )}
     </>
   );
 }
@@ -141,14 +149,14 @@ function NeedsYouWidget(_props: WidgetProps) {
 export function NeedsYouCard() {
   const needs = useNeedsYou();
   const keptFocus = useKeptFocus();
-  const state = needs.coreFailed || needs.denied || needs.loading;
+  const state = needs.coreFailed || needs.denied || needs.laneFailed || needs.loading;
   const titled = needs.any || state;
   if (!titled && needs.decisions.length === 0) return null;
   return (
     <section {...keptFocus} aria-labelledby="home-needs-you" className="deft-soft-card mb-3 px-[18px] pb-4 pt-4">
       <h2 id="home-needs-you" className="deft-section-title m-0 mb-3.5 text-[var(--on-surface)]">{titled ? 'Needs you' : 'Recent decisions'}</h2>
       <Trouble needs={needs} />
-      {needs.any ? <Rows needs={needs} /> : needs.loading && !needs.coreFailed && !needs.denied && LOADING}
+      {needs.any ? <Rows needs={needs} /> : needs.loading && !needs.coreFailed && !needs.denied && !needs.laneFailed && LOADING}
       <Decisions items={needs.decisions} titled={titled} />
     </section>
   );

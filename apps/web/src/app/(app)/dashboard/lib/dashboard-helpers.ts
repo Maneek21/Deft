@@ -28,6 +28,35 @@ export function unreadSummary(counts: ReadonlyMap<string, number>): { total: num
   return { total, spaces };
 }
 
+/** What Home says of the open items in Notifications' Needs you lane (Q17). */
+export function laneWaitingText(open: number): string {
+  return open === 1 ? 'One item is waiting in Notifications.' : `${open} items are waiting in Notifications.`;
+}
+
+/**
+ * Whether Home may say "A clear slate today": only when every count it rests
+ * on was read and is zero. A count that is loading, failed or was left out of
+ * an answer is not a zero (Q17, Q18), and neither is an approval queue still
+ * loading or refused.
+ */
+export function isClearSlate(state: {
+  badge: number;
+  badgeKnown: boolean;
+  /** Open items in the Needs you lane; null while not known. */
+  laneOpen: number | null;
+  /** Whether the Chat badge's unread counts have been read. */
+  unreadKnown: boolean;
+  approvalsLoading: boolean;
+  approvalsFailed: boolean;
+  approvalsDenied: boolean;
+  activityUnsure: boolean;
+  agentError: boolean;
+}): boolean {
+  return state.badgeKnown && state.badge === 0 && state.laneOpen === 0 && state.unreadKnown
+    && !state.approvalsLoading && !state.approvalsFailed && !state.approvalsDenied
+    && !state.activityUnsure && !state.agentError;
+}
+
 /**
  * Whether Home offers New task (Q16). A member with no project still lands
  * somewhere useful: Tasks offers Create project. A guest can't create a

@@ -5,8 +5,10 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
-// QA pass on 170 (piece 22a) in a browser: a guest's Knowledge offers no write on company pages (Q14), and
-// Settings · People never keeps someone in the pane whom the filter hides (Q11).
+// QA pass on 170 (piece 22a) in a browser: a guest's Knowledge offers no write on company pages (Q14), in the
+// chat's Knowledge panel too, Settings · People never keeps someone in the pane whom the filter hides (Q11), a
+// room's approval lists are never stale after an approval event and never read inside a Retry-After (Q06), and
+// Home's count of what waits follows Notifications (Q17).
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
@@ -39,9 +41,62 @@ import MembersPage from './src/app/(app)/settings/members/page';
 import { AuthProvider } from './src/lib/auth-context';
 createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(MembersPage)));`;
 
+const PANEL = `
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { KnowledgePanel } from './src/components/knowledge-panel';
+localStorage.setItem('deft-access-token', 'mounted-test-token');
+createRoot(document.getElementById('root')).render(<div style={{ height: '100vh', display: 'flex' }}><KnowledgePanel spaceId="s1" onClose={() => {}} /></div>);`;
+
+// The rooms' own hooks over the real SWR cache: one room on screen at a time, as a DM switch does, and the
+// layout's listener that reaches every room read before.
+const ROOMS = `
+import React, { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { useRoomPendingApprovals } from './src/hooks/use-room-receipts';
+import { useRoomApprovalsInvalidation } from './src/hooks/use-room-pending-approvals-refresh';
+import { setActiveSessionCacheScope } from './src/lib/session-cache';
+setActiveSessionCacheScope('mounted-session');
+localStorage.setItem('deft-access-token', 'mounted-test-token');
+function Room({ spaceId }) {
+  const { data, error } = useRoomPendingApprovals(spaceId);
+  const ids = data ? Object.values(data).flat().map((action) => action.id).join(',') || 'none' : 'loading';
+  return <p data-room={spaceId}>{error ? 'failed ' + ids : ids}</p>;
+}
+function App() {
+  const [room, setRoom] = useState('a');
+  window.__room = setRoom;
+  useRoomApprovalsInvalidation('u-priya');
+  return <Room spaceId={room} />;
+}
+createRoot(document.getElementById('root')).render(<App />);`;
+
+// Notifications' own list and the bell's count, side by side.
+const COUNTS = `
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { useAttention } from './src/hooks/use-attention';
+import { useInboxCount } from './src/hooks/use-inbox-count';
+import { setActiveSessionCacheScope } from './src/lib/session-cache';
+setActiveSessionCacheScope('mounted-session');
+localStorage.setItem('deft-access-token', 'mounted-test-token');
+function Lane() {
+  const lane = useAttention({ lane: 'needs_you' });
+  window.__lane = lane;
+  return <p data-lane>{lane.items.length + ' listed'}</p>;
+}
+function Bell() {
+  const { count, open } = useInboxCount();
+  return <p data-bell>{'unseen ' + count + ' open ' + open}</p>;
+}
+createRoot(document.getElementById('root')).render(<><Lane /><Bell /></>);`;
+
 let css = '';
 let knowledgeJs = '';
 let membersJs = '';
+let panelJs = '';
+let roomsJs = '';
+let countsJs = '';
 let browser: any;
 before(async () => {
   css = await appStyles(['src/app/(app)/knowledge', 'src/app/(app)/settings/members', 'src/components/wiki-marks.tsx', 'src/components/wiki-filters.tsx', 'src/components/page-header.tsx']);
@@ -66,6 +121,15 @@ before(async () => {
     alias: { '@': path.join(web, 'src') },
     plugins: [nextStubs],
   })).outputFiles[0].text;
+  const standIns = {
+    '@/lib/auth-context': path.join(web, 'test/mounted/deft-auth.tsx'),
+    '@/lib/socket': path.join(web, 'test/mounted/deft-socket.ts'),
+    '@': path.join(web, 'src'),
+  };
+  const bundle = async (contents: string) => (await build({
+    ...common, stdin: { resolveDir: web, loader: 'tsx', contents }, alias: standIns, plugins: [nextStubs],
+  })).outputFiles[0].text;
+  [panelJs, roomsJs, countsJs] = await Promise.all([bundle(PANEL), bundle(ROOMS), bundle(COUNTS)]);
   browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 });
 after(async () => { await browser?.close(); });
@@ -99,7 +163,8 @@ async function openKnowledge(t: any, role: 'guest' | 'member') {
     if (url.pathname === '/api/native-mentions/backlinks') return json({ backlinks: [], limited: false });
     return json([]);
   });
-  await tab.goto(`${ORIGIN}/knowledge`);
+  // Pages, by name: with the map as Knowledge's first view (piece 18) the list is not read until asked for.
+  await tab.goto(`${ORIGIN}/knowledge?view=pages`);
   await tab.getByText('Beacon architecture').waitFor();
   return { tab, errors };
 }
@@ -127,15 +192,20 @@ test('Q14: a guest\'s New page starts in their own scope and offers no Org; a me
   await guest.tab.getByRole('button', { name: 'New', exact: true }).click();
   const guestScopes = guest.tab.getByRole('group', { name: 'Scope' });
   await guestScopes.waitFor();
-  assert.deepEqual(await guestScopes.getByRole('button').allTextContents(), ['space', 'user']);
-  assert.equal(await guestScopes.getByRole('button', { name: 'user' }).getAttribute('aria-pressed'), 'true');
+  // By the scope each pill stands for, not its words, which another piece renames.
+  const scopesOf = (group: any) => group.getByRole('button').evaluateAll((pills: Element[]) => pills.map((pill) => pill.getAttribute('data-scope')));
+  const pressed = (group: any, scope: string) => group.locator(`button[data-scope="${scope}"]`).getAttribute('aria-pressed');
+  // No channel scope for anyone (round 2, point 10): the form cannot say which channel.
+  assert.deepEqual(await scopesOf(guestScopes), ['user']);
+  assert.equal(await pressed(guestScopes, 'user'), 'true');
 
   const member = await openKnowledge(t, 'member');
   await member.tab.getByRole('button', { name: 'New', exact: true }).click();
   const memberScopes = member.tab.getByRole('group', { name: 'Scope' });
   await memberScopes.waitFor();
-  assert.deepEqual(await memberScopes.getByRole('button').allTextContents(), ['org', 'space', 'user']);
-  assert.equal(await memberScopes.getByRole('button', { name: 'org' }).getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(await scopesOf(memberScopes), ['org', 'user']);
+  assert.equal(await pressed(memberScopes, 'org'), 'true');
+  assert.equal(await pressed(memberScopes, 'user'), 'false');
   // A member still has every action on a company page.
   await member.tab.keyboard.press('Escape');
   assert.equal(await rowOf(member.tab, 'Pricing principles').getByRole('button', { name: /Reverse/ }).count(), 1);
@@ -203,5 +273,236 @@ test('Q11: a filter that hides the selected person clears the pane or moves it t
     assert.equal(await paneHas('Recovery link'), 0, `${empty}: no Recovery link`);
     assert.equal(await paneHas('Remove'), 0, `${empty}: no Remove`);
   }
+  assert.deepEqual(errors, []);
+});
+
+// ───── Round 2, point 16: the chat's Knowledge panel ─────
+
+const entry = (id: string, scope: 'org' | 'user', title: string) => ({
+  id, type: 'decision', title, content: 'What the team agreed.', metadata: {}, source_message_id: null, source_space_id: null,
+  created_by: 'u1', created_at: '2026-12-01T09:00:00Z', updated_at: '2026-12-01T09:00:00Z', author_name: 'Ada', author_avatar: null,
+  slug: `${id}-slug`, scope, space_id: 's1',
+});
+
+async function openPanel(t: any, role: 'guest' | 'member') {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  t.after(() => context.close());
+  const tab = await context.newPage();
+  tab.setDefaultTimeout(8000);
+  const errors: string[] = [];
+  tab.on('pageerror', (e: Error) => errors.push(e.message));
+  await tab.addInitScript((who: string) => { (window as any).__deftTestUser = { role: who }; }, role);
+  await tab.route('**/*', async (request: any) => {
+    const url = new URL(request.request().url());
+    if (url.origin !== ORIGIN) return request.abort();
+    if (url.pathname === '/bundle.js') return request.fulfill({ contentType: 'text/javascript', body: panelJs });
+    if (!url.pathname.startsWith('/api/')) return request.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }).replace('</body>', '<script src="/bundle.js"></script></body>') });
+    const body = url.pathname === '/api/spaces/s1/knowledge'
+      ? { entries: [entry('k1', 'org', 'Pricing principles'), entry('k2', 'user', 'My own call')] } : [];
+    return request.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  await tab.goto(`${ORIGIN}/chat`);
+  await tab.getByText('Pricing principles').waitFor();
+  return { tab, errors };
+}
+
+test('round 2, point 16: in the chat\'s Knowledge panel a guest has no Edit or Delete on a company entry, and keeps them on their own', async (t) => {
+  const actions = async (tab: any, title: string) => {
+    await tab.getByRole('button', { name: new RegExp(title) }).click();
+    await tab.getByRole('link', { name: /View in Wiki/ }).waitFor();
+    const found = [await tab.getByRole('button', { name: 'Edit', exact: true }).count(), await tab.getByRole('button', { name: 'Delete', exact: true }).count()];
+    await tab.getByRole('button', { name: new RegExp(title) }).click();
+    return found;
+  };
+  const guest = await openPanel(t, 'guest');
+  assert.deepEqual(await actions(guest.tab, 'Pricing principles'), [0, 0]);
+  assert.deepEqual(await actions(guest.tab, 'My own call'), [1, 1]);
+  const member = await openPanel(t, 'member');
+  assert.deepEqual(await actions(member.tab, 'Pricing principles'), [1, 1]);
+  assert.deepEqual([...guest.errors, ...member.errors], []);
+});
+
+// ───── Q06, round 2 (points 1, 2 and 13): a room's approval lists over the real SWR cache ─────
+
+type RoomServer = { pending: Record<string, string[]>; reads: string[]; limited: Record<string, number> };
+
+async function openRooms(t: any, first: Record<string, string[]> = {}) {
+  const context = await browser.newContext({ viewport: { width: 900, height: 600 } });
+  t.after(() => context.close());
+  const tab = await context.newPage();
+  tab.setDefaultTimeout(8000);
+  const errors: string[] = [];
+  tab.on('pageerror', (e: Error) => errors.push(e.message));
+  const server: RoomServer = { pending: { a: [], b: [], c: [], ...first }, reads: [], limited: {} };
+  await tab.route('**/*', async (request: any) => {
+    const url = new URL(request.request().url());
+    if (url.origin !== ORIGIN) return request.abort();
+    if (url.pathname === '/bundle.js') return request.fulfill({ contentType: 'text/javascript', body: roomsJs });
+    if (!url.pathname.startsWith('/api/')) return request.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }).replace('</body>', '<script src="/bundle.js"></script></body>') });
+    const list = /^\/api\/agent\/actions\/(pending|settled)-by-space$/.exec(url.pathname);
+    if (list) {
+      const room = url.searchParams.get('space_id')!;
+      server.reads.push(`${list[1]} ${room}`);
+      const wait = server.limited[`${list[1]} ${room}`];
+      if (wait) {
+        delete server.limited[`${list[1]} ${room}`];
+        return request.fulfill({ status: 429, contentType: 'application/json', headers: { 'Retry-After': String(wait) }, body: JSON.stringify({ error: 'Too many requests', code: 'RATE_LIMITED' }) });
+      }
+      const rows = list[1] === 'pending' ? (server.pending[room] ?? []).map((id) => ({ id, action: 'create_task', params: { title: id }, approval_status: 'pending', message_id: `m-${id}` })) : [];
+      return request.fulfill({ contentType: 'application/json', body: JSON.stringify(rows) });
+    }
+    return request.fulfill({ contentType: 'application/json', body: '[]' });
+  });
+  await tab.goto(`${ORIGIN}/chat`);
+  const shows = (room: string, text: string) => tab.locator(`[data-room="${room}"]`).filter({ hasText: new RegExp(`^${text}$`) }).waitFor({ timeout: 4000 });
+  const go = (room: string) => tab.evaluate((r: string) => (window as any).__room(r), room);
+  const event = (name: string) => tab.evaluate((e: string) => (window as any).__deftDeliver(e, { source_type: 'agent_action' }), name);
+  await shows('a', server.pending.a!.join(',') || 'none');
+  return { tab, server, errors, shows, go, event };
+}
+
+test('Q06: an approval raised in a room left a moment ago is there on return, without waiting for the poll', async (t) => {
+  const { tab, server, errors, shows, go, event } = await openRooms(t);
+  await go('b');
+  await shows('b', 'none');
+  // Scout raises an approval in A while B is on screen; the viewer's Inbox event arrives.
+  server.pending.a = ['x'];
+  await event('attention:new');
+  await tab.waitForTimeout(1_200);
+  // Back to A well inside the 20-second dedupe: read again, the card is there.
+  await go('a');
+  await shows('a', 'x');
+  assert.deepEqual(errors, []);
+});
+
+test('Q06: an approval decided elsewhere is gone from a room seen a moment ago', async (t) => {
+  const { tab, server, errors, shows, go, event } = await openRooms(t, { a: ['x'] });
+  await go('b');
+  await shows('b', 'none');
+  // Approved in Notifications: the room's list no longer has it.
+  server.pending.a = [];
+  await event('attention:updated');
+  await tab.waitForTimeout(1_200);
+  await go('a');
+  await shows('a', 'none');
+  assert.deepEqual(errors, []);
+});
+
+test('Q06: inside a Retry-After no list is read, whatever asks; then the room reads once and clears on its own', async (t) => {
+  const { tab, server, errors, shows, go, event } = await openRooms(t);
+  server.pending.c = ['y'];
+  server.limited['pending c'] = 3;
+  await go('c');
+  await shows('c', 'failed loading');
+  const at = server.reads.length;
+  // Inside the three seconds: back to A and to C again, a focus, an approval event.
+  await go('a');
+  await go('c');
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await event('attention:updated');
+  await tab.waitForTimeout(1_800);
+  assert.deepEqual(server.reads.slice(at), [], 'nothing reached the server inside the Retry-After');
+  // Then the room reads and the failure clears, with nobody pressing anything.
+  await shows('c', 'y');
+  await tab.waitForTimeout(1_500);
+  const after = server.reads.slice(at);
+  for (const key of new Set(after)) assert.equal(after.filter((read) => read === key).length, 1, `${key} read once: ${after.join(', ')}`);
+  assert.ok(after.includes('pending c'));
+  assert.deepEqual(errors, []);
+});
+
+// ───── Q17, round 2 (point 6): the bell and Home follow Notifications at once ─────
+
+test('Q17: marking seen changes only the unseen count; resolving changes the open count too, without waiting for a poll', async (t) => {
+  const context = await browser.newContext({ viewport: { width: 900, height: 600 } });
+  t.after(() => context.close());
+  const tab = await context.newPage();
+  tab.setDefaultTimeout(8000);
+  const errors: string[] = [];
+  tab.on('pageerror', (e: Error) => errors.push(e.message));
+  const items = ['i1', 'i2', 'i3'].map((id) => ({
+    id, org_id: 'org-1', user_id: 'u-priya', kind: 'task_assigned', lane: 'needs_you', priority: 'normal', state: 'open_unseen',
+    source_type: 'task', source_id: `t-${id}`, title: `Task ${id}`, body: null, link: null, metadata: {}, last_event_at: '2026-12-14T10:00:00Z',
+    event_count: 1, snoozed_until: null, created_at: '2026-12-14T10:00:00Z', approval: null,
+  }));
+  await tab.route('**/*', async (request: any) => {
+    const url = new URL(request.request().url());
+    if (url.origin !== ORIGIN) return request.abort();
+    if (url.pathname === '/bundle.js') return request.fulfill({ contentType: 'text/javascript', body: countsJs });
+    if (!url.pathname.startsWith('/api/')) return request.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }).replace('</body>', '<script src="/bundle.js"></script></body>') });
+    const json = (body: unknown) => request.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+    const change = /^\/api\/attention\/([^/]+)\/(seen|resolve)$/.exec(url.pathname);
+    if (change) {
+      const item = items.find((i) => i.id === change[1])!;
+      item.state = change[2] === 'seen' ? 'open_seen' : 'resolved';
+      return json({ ok: true });
+    }
+    if (url.pathname === '/api/attention') {
+      const open = items.filter((i) => i.state === 'open_unseen' || i.state === 'open_seen');
+      return json({ items: open, counts: { needs_you: { count: open.length, unseen: open.filter((i) => i.state === 'open_unseen').length }, updates: { count: 0, unseen: 0 } }, next_cursor: null });
+    }
+    return json([]);
+  });
+  await tab.goto(`${ORIGIN}/inbox`);
+  const bell = (text: string) => tab.locator('[data-bell]').filter({ hasText: new RegExp(`^${text}$`) }).waitFor({ timeout: 3000 });
+  await bell('unseen 3 open 3');
+  await tab.locator('[data-lane]').filter({ hasText: '3 listed' }).waitFor();
+  await tab.evaluate(() => (window as any).__lane.markSeen('i1'));
+  await bell('unseen 2 open 3');
+  await tab.evaluate(() => (window as any).__lane.resolve('i2'));
+  await bell('unseen 1 open 2');
+  assert.deepEqual(errors, []);
+});
+
+// ───── Q23, round 2 (point 19): "Include company memory" on a channel's graph ─────
+
+async function openGraph(t: any, outside: boolean) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  t.after(() => context.close());
+  const tab = await context.newPage();
+  tab.setDefaultTimeout(8000);
+  const errors: string[] = [];
+  tab.on('pageerror', (e: Error) => errors.push(e.message));
+  await tab.addInitScript(() => { (window as any).__deftTestUser = { role: 'member' }; });
+  const node = (id: string, space_id: string | null, title: string) => ({ id, title, slug: id, type: 'concept', scope: space_id ? 'space' : 'org', space_id, origin_space_id: 'general', confidence: 1, link_count: 0 });
+  await tab.route('**/*', async (request: any) => {
+    const url = new URL(request.request().url());
+    if (url.origin !== ORIGIN) return request.abort();
+    if (url.pathname === '/bundle.js') return request.fulfill({ contentType: 'text/javascript', body: knowledgeJs });
+    if (!url.pathname.startsWith('/api/')) return request.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }).replace('</body>', '<script src="/bundle.js"></script></body>') });
+    const json = (body: unknown) => request.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+    if (url.pathname === '/api/spaces') return json([{ id: 'general', name: 'general', type: 'public' }]);
+    if (url.pathname === '/api/wiki/graph') {
+      const own = [node('g1', 'general', 'Launch plan'), node('g2', 'general', 'Room booking')];
+      const withOrg = url.searchParams.get('include_org') === 'true' && outside ? [...own, node('c1', null, 'Pricing principles')] : own;
+      return json({ nodes: withOrg, edges: [], mode: 'space', scope_label: 'general', space_id: 'general' });
+    }
+    if (url.pathname === '/api/wiki') return json({ pages: [], total: 0 });
+    return json([]);
+  });
+  await tab.goto(`${ORIGIN}/knowledge?view=graph&space=general&include_org=false`);
+  await tab.getByRole('button', { name: 'Include company memory' }).waitFor();
+  return { tab, errors };
+}
+
+test('Q23: the toggle says what it adds, and with nothing from outside the channel says that too', async (t) => {
+  const { tab, errors } = await openGraph(t, false);
+  const toggle = tab.getByRole('button', { name: 'Include company memory' });
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+  // What it adds, on screen and as the toggle's description.
+  await tab.getByText('Also shows company pages made from or citing this channel.').waitFor();
+  const described = await toggle.evaluate((el: Element) => document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent);
+  assert.equal(described, 'Also shows company pages made from or citing this channel.');
+  assert.equal(await tab.locator('[data-graph-company-note]').count(), 0, 'off: nothing to say');
+  await toggle.click();
+  await tab.locator('[data-graph-company-note]').filter({ hasText: 'No company pages come from or cite #general.' }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('Q23: when company pages do come from the channel, no note says otherwise', async (t) => {
+  const { tab, errors } = await openGraph(t, true);
+  await tab.getByRole('button', { name: 'Include company memory' }).click();
+  await tab.getByText('3 pages', { exact: false }).waitFor();
+  assert.equal(await tab.locator('[data-graph-company-note]').count(), 0);
   assert.deepEqual(errors, []);
 });

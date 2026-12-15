@@ -196,11 +196,15 @@ test('the rooms poll their approvals only as a fallback, every 30 seconds, and b
   const hook = readFileSync(new URL('./use-room-pending-approvals-refresh.ts', import.meta.url), 'utf8');
   assert.ok(hook.includes('scheduleRoomPendingApprovalsRefresh(key, () => mutate(key))'), 're-reads its own key');
   assert.ok(hook.includes('const { mutate } = useSWRConfig();'), 'with the global mutate');
+  // Both rooms read their pending approvals through one hook (Q06, round 2), which holds what this guarded.
   for (const file of ['../components/space-chat.tsx', '../components/thread-panel.tsx']) {
     const source = readFileSync(new URL(file, import.meta.url), 'utf8');
     assert.ok(!/pending-by-space[\s\S]{0,1200}refreshInterval: 5000/.test(source), `${file}: no 5-second poll`);
-    assert.ok(source.includes('refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS'), `${file}: the fallback interval`);
-    assert.ok(source.includes('useRoomPendingApprovalsRefresh(pendingBySpaceKey)'), `${file}: re-reads on the events`);
-    assert.ok(source.includes('const res = await roomPendingApprovalsRequest(url);'), `${file}: reads with the bounded request`);
+    assert.ok(source.includes('useRoomPendingApprovals(spaceId'), `${file}: reads through the shared hook`);
   }
+  const shared = readFileSync(new URL('./use-room-receipts.ts', import.meta.url), 'utf8');
+  const pending = shared.slice(shared.indexOf('async function readPendingByMessage'));
+  assert.ok(pending.includes('refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS'), 'the fallback interval');
+  assert.ok(pending.includes('useRoomPendingApprovalsRefresh(key)'), 're-reads on the events');
+  assert.ok(pending.includes('const res = await roomPendingApprovalsRequest(url);'), 'reads with the bounded request');
 });
