@@ -1536,6 +1536,13 @@ jobs:
             test -w apps/web/.next/cache
             pnpm --version
           '
+      - name: Measure document import worker cost in the image (prints numbers only)
+        # Splits the CPU of one import into thread start, loader hooks, module
+        # graph load and the import itself. Prints medians and ranges; it never
+        # fails on a number, because timing varies with the runner.
+        run: |
+          docker exec -u node deft-browser-app sh -c \
+            'cd /app/apps/api && node --import tsx src/scripts/measure-import-worker-cost.ts --runs 10'
       - name: Verify a container that cannot hand over to node can still write uploads
         run: |
           set -euo pipefail
