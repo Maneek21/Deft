@@ -487,24 +487,25 @@ test('versions and scopes: each bump shows up fresh in the first-class record on
     return { principal, record: tokens.firstClassMcpAuthentication(principal)! };
   };
 
-  await db.execute(sql`UPDATE mcp_tokens SET app_run_authorization_version = app_run_authorization_version + 1 WHERE id = ${first.token_id!}`);
-  let { record } = await hitWith();
+  // The three versions are kept by database triggers: each moves only when an
+  // authority column of its row changes, so each bump is a real change.
+  await db.execute(sql`UPDATE mcp_tokens SET scopes = array_append(scopes, 'read:apps') WHERE id = ${first.token_id!}`);
+  let { principal, record } = await hitWith();
   assert.equal(record.token_authorization_version, r0.token_authorization_version + 1);
+  assert.ok(principal.scopes.includes('read:apps'), 'scopes read fresh on a hit');
+  assert.ok(record.scopes.includes('read:apps'));
 
-  await db.execute(sql`UPDATE agent_employees SET app_run_authorization_version = app_run_authorization_version + 1 WHERE id = ${agent.employeeId}`);
-  ({ record } = await hitWith());
+  await db.execute(sql`UPDATE agent_employees SET disabled_tools = array_append(coalesce(disabled_tools, '{}'::text[]), 'task_create') WHERE id = ${agent.employeeId}`);
+  ({ principal, record } = await hitWith());
   assert.equal(record.employee_authorization_version, r0.employee_authorization_version! + 1);
+  assert.ok((principal as { gateway_employees: Array<{ disabled_tools: string[] }> }).gateway_employees[0]!.disabled_tools.includes('task_create'));
 
-  await db.execute(sql`UPDATE org_members SET app_run_authorization_version = app_run_authorization_version + 1 WHERE org_id = ${ORG_ID} AND user_id = ${agent.userId}`);
-  ({ record } = await hitWith());
+  await db.execute(sql`UPDATE org_members SET role = (CASE WHEN role = 'guest' THEN 'member' ELSE 'guest' END)::org_role WHERE org_id = ${ORG_ID} AND user_id = ${agent.userId}`);
+  ({ principal, record } = await hitWith());
   assert.equal(record.membership_authorization_version, r0.membership_authorization_version + 1, 'the agent membership version flows through on a hit');
 
-  await db.execute(sql`UPDATE mcp_tokens SET scopes = array_append(scopes, 'read:apps') WHERE id = ${first.token_id!}`);
-  const scoped = await hitWith();
-  assert.ok(scoped.principal.scopes.includes('read:apps'));
-  assert.ok(scoped.record.scopes.includes('read:apps'));
   assert.deepEqual(
-    { ...scoped.record },
+    { ...record },
     {
       ...r0,
       token_authorization_version: r0.token_authorization_version + 1,

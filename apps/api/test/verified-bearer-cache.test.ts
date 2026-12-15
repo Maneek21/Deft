@@ -54,11 +54,13 @@ test('a hit needs the same kind, the same row and a byte-identical stored hash',
   cache.remember(key, 'mcp_token', 'row-1', HASH_A);
   assert.equal(cache.confirm(key, 'mcp_token', 'row-1', `${HASH_A}x`), false);
 
-  // An entry of one kind never satisfies the other kind.
+  // An entry of one kind never satisfies the other kind, and a lookup of
+  // the other kind leaves it in place for its own path.
   cache.remember(key, 'agent_employee', 'row-1', HASH_A);
   assert.equal(cache.candidate(key, 'mcp_token'), null);
-  cache.remember(key, 'agent_employee', 'row-1', HASH_A);
   assert.equal(cache.confirm(key, 'mcp_token', 'row-1', HASH_A), false);
+  assert.equal(cache.candidate(key, 'agent_employee'), 'row-1');
+  assert.equal(cache.confirm(key, 'agent_employee', 'row-1', HASH_A), true);
 });
 
 test('sameStoredHash checks length first and compares bytes', () => {

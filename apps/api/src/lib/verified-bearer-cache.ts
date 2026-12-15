@@ -76,8 +76,9 @@ export class VerifiedBearerCache {
    */
   candidate(key: string, kind: VerifiedBearerKind): string | null {
     const entry = this.entries.get(key);
-    if (!entry) return null;
-    if (entry.kind !== kind || entry.expiresAt <= this.now()) {
+    // An entry of the other kind belongs to the other path: leave it alone.
+    if (!entry || entry.kind !== kind) return null;
+    if (entry.expiresAt <= this.now()) {
       this.entries.delete(key);
       return null;
     }
@@ -86,16 +87,16 @@ export class VerifiedBearerCache {
 
   /**
    * True only when a live entry of this kind names `rowId` and its hash is
-   * byte-identical to `freshStoredHash`. Any other outcome drops the entry.
+   * byte-identical to `freshStoredHash`. Any other outcome drops an entry of
+   * this kind; an entry of the other kind is left alone.
    * A true result counts one hit; the caller counts the compare loop it then
    * runs as a miss.
    */
   confirm(key: string, kind: VerifiedBearerKind, rowId: string, freshStoredHash: string | null | undefined): boolean {
     const entry = this.entries.get(key);
+    if (!entry || entry.kind !== kind) return false;
     const ok = Boolean(
-      entry
-      && entry.kind === kind
-      && entry.expiresAt > this.now()
+      entry.expiresAt > this.now()
       && entry.rowId === rowId
       && typeof freshStoredHash === 'string'
       && sameStoredHash(entry.storedHash, freshStoredHash),
@@ -106,7 +107,7 @@ export class VerifiedBearerCache {
     }
     // Least recently used goes first on eviction; the expiry is not extended.
     this.entries.delete(key);
-    this.entries.set(key, entry!);
+    this.entries.set(key, entry);
     this.hits += 1;
     return true;
   }
