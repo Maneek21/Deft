@@ -3,62 +3,90 @@
 //
 // A message is a page's source when the page cites it (wiki_citations,
 // source_type 'message': Save to Knowledge, Defty's own saves, quiet-discussion
-// capture) or names it as its origin (wiki_pages.origin_message_id). Thread
-// replies are messages of the same chat, so they are included. A page is
-// listed only while it is live, in the caller's workspace, and the caller can
-// open it (wiki-visibility.ts); the route checks first that the caller may
-// read the chat.
+// capture), names it as its origin (wiki_pages.origin_message_id), or a capture
+// receipt (a converted work intent) names the page it made from it. Thread
+// replies are messages of the same chat, so they are included.
+//
+// The caller names the messages it shows (at most MESSAGE_KNOWLEDGE_IDS_PER_READ
+// at a time), so an old message saved today gets its dot however busy the chat.
+// A page is listed only while it is live, in the caller's workspace, and the
+// caller can open it (wiki-visibility.ts). A room recorded beside the link (the
+// citation's source_space_id, the page's origin_space_id, the receipt's
+// space_id) must be readable too, as Knowledge's own provenance requires
+// (wiki-provenance.ts). The route checks first that the caller may read the
+// chat. A receipt's own copy of the page's title and slug, stored when it was
+// converted, is never sent: only the page's current ones are.
 
-import { and, desc, eq, isNull, or, type AnyColumn } from 'drizzle-orm';
-import { messages, wikiCitations, wikiPages } from '@deft/db/schema';
+import { and, eq, inArray, isNull, or, sql, type AnyColumn, type SQLWrapper } from 'drizzle-orm';
+import { messages, wikiCitations, wikiPages, workIntents } from '@deft/db/schema';
 import { db } from './db.js';
+import { readableSpaceIdsSubquerySql } from './wiki-provenance.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 
-/** The most source links one chat answers with, newest messages first. */
-export const MESSAGE_KNOWLEDGE_SOURCE_LIMIT = 1000;
+/** The most messages one read asks about; the web reads a longer chat in batches of this size. */
+export const MESSAGE_KNOWLEDGE_IDS_PER_READ = 100;
 
-export type MessageKnowledgeSource = { message_id: string; page_id: string; slug: string; title: string };
+/** `updated`: a capture receipt says this message changed the page rather than made it. */
+export type MessageKnowledgeSource = { message_id: string; page_id: string; slug: string; title: string; updated: boolean };
 
-export async function messageKnowledgeSources(orgId: string, userId: string, spaceId: string): Promise<MessageKnowledgeSource[]> {
+export async function messageKnowledgeSources(
+  orgId: string,
+  userId: string,
+  spaceId: string,
+  messageIds: readonly string[],
+): Promise<MessageKnowledgeSource[]> {
+  const ids = [...new Set(messageIds)].slice(0, MESSAGE_KNOWLEDGE_IDS_PER_READ);
+  if (ids.length === 0) return [];
+  const readableSpaces = readableSpaceIdsSubquerySql(userId, orgId);
+  const readableOrUnset = (spaceIdColumn: SQLWrapper) => sql`(${spaceIdColumn} IS NULL OR ${spaceIdColumn} IN (${readableSpaces}))`;
   const sourceMessage = (messageId: AnyColumn) => and(
     eq(messages.id, messageId),
+    inArray(messages.id, ids),
     eq(messages.org_id, orgId),
     eq(messages.space_id, spaceId),
     eq(messages.is_deleted, false),
   );
   const livePage = and(eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(userId, orgId));
-  const columns = { page_id: wikiPages.id, slug: wikiPages.slug, title: wikiPages.title, at: messages.created_at };
+  const columns = { message_id: messages.id, page_id: wikiPages.id, slug: wikiPages.slug, title: wikiPages.title };
+  // The page a receipt names: by id, or by slug for a receipt written before ids were kept.
+  const receiptPageId = sql`${workIntents.metadata}->>'converted_wiki_page_id'`;
+  const receiptNamesPage = or(
+    eq(wikiPages.id, receiptPageId),
+    and(sql`${receiptPageId} IS NULL`, eq(wikiPages.slug, sql`${workIntents.metadata}->>'converted_wiki_slug'`)),
+  );
 
-  const [cited, origins] = await Promise.all([
-    db.select({ message_id: wikiCitations.source_id, ...columns })
+  const [cited, origins, receipts] = await Promise.all([
+    db.select(columns)
       .from(wikiCitations)
       .innerJoin(wikiPages, eq(wikiPages.id, wikiCitations.page_id))
       .innerJoin(messages, sourceMessage(wikiCitations.source_id))
       .where(and(
         eq(wikiCitations.source_type, 'message'),
         or(eq(wikiCitations.org_id, orgId), isNull(wikiCitations.org_id)),
+        readableOrUnset(wikiCitations.source_space_id),
         livePage,
-      ))
-      .orderBy(desc(messages.created_at))
-      .limit(MESSAGE_KNOWLEDGE_SOURCE_LIMIT),
-    db.select({ message_id: messages.id, ...columns })
+      )),
+    db.select(columns)
       .from(wikiPages)
       .innerJoin(messages, sourceMessage(wikiPages.origin_message_id))
-      .where(livePage)
-      .orderBy(desc(messages.created_at))
-      .limit(MESSAGE_KNOWLEDGE_SOURCE_LIMIT),
+      .where(and(readableOrUnset(wikiPages.origin_space_id), livePage)),
+    db.select({
+      ...columns,
+      updated: sql<boolean>`(${workIntents.proposed_action} = 'wiki_update' OR ${workIntents.metadata}->>'update_kind' = 'wiki_content')`,
+    })
+      .from(workIntents)
+      .innerJoin(messages, sourceMessage(workIntents.source_message_id))
+      .innerJoin(wikiPages, and(receiptNamesPage, livePage))
+      .where(and(eq(workIntents.org_id, orgId), eq(workIntents.status, 'converted'), readableOrUnset(workIntents.space_id))),
   ]);
 
-  const seen = new Set<string>();
-  const sources: Array<MessageKnowledgeSource & { at: Date }> = [];
-  for (const row of [...cited, ...origins]) {
+  const byKey = new Map<string, MessageKnowledgeSource>();
+  for (const row of [...cited, ...origins, ...receipts]) {
     const key = `${row.message_id}:${row.page_id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    sources.push(row);
+    const updated = 'updated' in row && row.updated === true;
+    const known = byKey.get(key);
+    if (known) known.updated ||= updated;
+    else byKey.set(key, { message_id: row.message_id, page_id: row.page_id, slug: row.slug, title: row.title, updated });
   }
-  return sources
-    .sort((a, b) => b.at.getTime() - a.at.getTime())
-    .slice(0, MESSAGE_KNOWLEDGE_SOURCE_LIMIT)
-    .map(({ message_id, page_id, slug, title }) => ({ message_id, page_id, slug, title }));
+  return [...byKey.values()];
 }

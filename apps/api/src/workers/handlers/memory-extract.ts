@@ -9,7 +9,7 @@ import { eq, and, desc, sql, inArray } from 'drizzle-orm';
 import { llm } from '../../lib/llm.js';
 import { getOrgAIConfig, type OrgAIConfigRuntime } from '../../lib/org-ai-config.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
-import { getIO } from '../../socket.js';
+import { emitKnowledgeChange as emitRoomKnowledgeChange, type KnowledgeChangePage } from '../../lib/knowledge-events.js';
 
 interface MemoryExtractJobData {
   messageId: string;
@@ -90,31 +90,12 @@ async function readMockWikiAction(): Promise<WikiIngestResult | null> {
 
 function emitKnowledgeChange(
   event: 'knowledge:created' | 'knowledge:updated',
-  page: typeof wikiPages.$inferSelect,
+  page: KnowledgeChangePage,
   messageId: string,
   sourceSpaceId?: string,
 ): void {
-  if (!sourceSpaceId) return;
-  const io = getIO();
-  if (!io) return;
-
-  io.to(`space:${sourceSpaceId}`).emit(event, {
-    id: page.id,
-    type: page.type,
-    title: page.title,
-    content: page.content,
-    metadata: page.metadata ?? null,
-    source_message_id: messageId,
-    source_space_id: sourceSpaceId,
-    space_id: page.space_id,
-    created_by: page.user_id,
-    created_at: page.created_at,
-    updated_at: page.updated_at,
-    author_name: null,
-    author_avatar: null,
-    slug: page.slug,
-    scope: page.scope,
-  });
+  // The room hears which page, never the page, and only one it may read (lib/knowledge-events.ts).
+  void emitRoomKnowledgeChange(event, sourceSpaceId, page, messageId);
 }
 
 /**

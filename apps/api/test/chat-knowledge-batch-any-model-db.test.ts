@@ -1,0 +1,90 @@
+/**
+ * The quiet-discussion capture reads the episode classifier's answer whatever
+ * model gave it (170, lib/model-json.ts): an answer with a line before it, a
+ * fence and a thinking block still decides the capture. The model's title is
+ * one the keyword fallback never makes, so the page proves which path ran:
+ * reading the answer only as bare or fenced JSON falls back and fails this.
+ *
+ *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/chat-knowledge-batch-any-model-db.test.ts
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, before, mock, test } from 'node:test';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+const MODEL_TITLE = 'Frankfurt probe is the uptime reference (model title)';
+const EPISODE_SYSTEM = /You classify settled workspace chat episodes/;
+const calls: string[] = [];
+
+// Only the episode classifier gets an answer; any other model call fails, so its caller takes its own fallback.
+const actualLlm = await import('../src/lib/llm.js');
+mock.module(new URL('../src/lib/llm.ts', import.meta.url).href, {
+  namedExports: {
+    ...actualLlm,
+    llm: async (request: { system?: string }) => {
+      if (!EPISODE_SYSTEM.test(request.system ?? '')) throw new Error('no model in this test');
+      calls.push('episode');
+      return {
+        text: [
+          '<think>The episode records which probe the public numbers come from.</think>',
+          'Here is the classification:',
+          '```json',
+          JSON.stringify({
+            kind: 'durable_knowledge', confidence: 0.93, wikiType: 'decision', title: MODEL_TITLE,
+            summary: 'Public uptime numbers come from the Frankfurt probe.', content: 'Public uptime numbers come from the Frankfurt probe; the other regions only alert.', reason: 'a settled decision',
+          }),
+          '```',
+          'Let me know if you need more.',
+        ].join('\n'),
+      };
+    },
+  },
+});
+const actualAiConfig = await import('../src/lib/org-ai-config.js');
+mock.module(new URL('../src/lib/org-ai-config.ts', import.meta.url).href, {
+  namedExports: { ...actualAiConfig, hasAnyAIProvider: async () => true, getOrgAIConfig: async () => ({}) },
+});
+
+const { closeDb } = await import('../src/lib/db.js');
+const { handleChatKnowledgeBatch } = await import('../src/workers/handlers/chat-knowledge-batch.js');
+const { setupDrivesFixture } = await import('./fixtures/drives-fixture.js');
+
+const skip = !safeTestDatabaseUrl();
+let fx: Awaited<ReturnType<typeof setupDrivesFixture>>;
+
+before(async () => {
+  if (skip) return;
+  fx = await setupDrivesFixture('batch-any-model', { routes: [] });
+});
+
+after(async () => {
+  if (skip) return;
+  if (fx) {
+    for (const table of ['agent_actions', 'work_intents', 'wiki_citations', 'wiki_pages', 'message_classifications', 'messages']) {
+      await fx.client.query(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]);
+    }
+    await fx.teardown();
+  }
+  await closeDb();
+});
+
+test('a wrapped episode answer decides the capture: the model\'s own title, not the keyword fallback\'s', { skip }, async () => {
+  const ids: string[] = [];
+  for (const [i, [user, text]] of ([
+    [fx.people.member, 'Which probe region do we use for the public uptime numbers?'],
+    [fx.people.member2, 'We decided the Frankfurt probe is the canonical source of truth for the public uptime numbers. Virginia and Singapore only raise alerts.'],
+  ] as const).entries()) {
+    const id = randomUUID();
+    await fx.client.query(`INSERT INTO messages (id, org_id, space_id, user_id, content, created_at) VALUES ($1, $2, $3, $4, $5, now() - make_interval(secs => $6))`,
+      [id, fx.orgId, fx.spaces.team, user, text, 120 - i * 30]);
+    ids.push(id);
+  }
+
+  await handleChatKnowledgeBatch({ name: 'chat-knowledge-batch', data: { orgId: fx.orgId, spaceId: fx.spaces.team, lookbackMs: 60 * 60 * 1000, quietMs: 0 } } as any);
+
+  assert.ok(calls.includes('episode'), 'the episode classifier asked the model');
+  const { rows } = await fx.client.query(`SELECT title, metadata FROM work_intents WHERE org_id = $1 AND source_message_id = ANY($2::text[])`, [fx.orgId, ids]);
+  assert.equal(rows.length, 1, 'one capture from the episode');
+  assert.equal(rows[0].title, MODEL_TITLE);
+  assert.equal(rows[0].metadata.episode_confidence, 0.93, 'the model\'s confidence, not the fallback\'s');
+});
