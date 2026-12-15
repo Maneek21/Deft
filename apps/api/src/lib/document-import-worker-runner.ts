@@ -92,7 +92,7 @@ async function chooseImportWorkerEntry(): Promise<ImportWorkerEntry> {
   }));
   if (check.ok) {
     if (process.env.NODE_ENV === 'production') {
-      console.info(`[document-import] using the prebuilt import worker entry (${check.inputCount} sources verified)`);
+      console.info('[document-import] using the prebuilt import worker entry (manifest verified against its sources)');
     }
     return { kind: 'prebuilt', url: check.bundleUrl, execArgv: [] };
   }
@@ -100,11 +100,12 @@ async function chooseImportWorkerEntry(): Promise<ImportWorkerEntry> {
   // means the image was built without it; a stale bundle means sources
   // changed after the build. Either way imports keep working, with the same
   // isolation, from the source entry: say so loudly, once per process.
-  if (check.reason !== 'missing' || process.env.NODE_ENV === 'production') {
-    console.error(
-      `[document-import] prebuilt import worker entry not used (${check.reason}: ${check.detail}); `
-      + 'every import falls back to the slower source entry. Rebuild with src/scripts/build-import-worker.ts.',
-    );
+  if (check.reason === 'stale') {
+    console.error('[document-import] prebuilt import worker entry is stale (its sources changed after the build); every import falls back to the slower source entry. Rebuild with src/scripts/build-import-worker.ts.');
+  } else if (check.reason === 'invalid') {
+    console.error('[document-import] prebuilt import worker manifest is invalid; every import falls back to the slower source entry. Rebuild with src/scripts/build-import-worker.ts.');
+  } else if (process.env.NODE_ENV === 'production') {
+    console.error('[document-import] prebuilt import worker entry is missing from this build; every import falls back to the slower source entry. Rebuild with src/scripts/build-import-worker.ts.');
   }
   return sourceImportWorkerEntry();
 }
