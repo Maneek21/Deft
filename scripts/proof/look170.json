@@ -1,8 +1,8 @@
 {
-  "asked_at": "2026-12-15T18:41:36.653Z",
+  "asked_at": "2026-12-15T18:41:57.217Z",
   "jobs": [
     {
-      "name": "k25-retest-w820-3",
+      "name": "k25-guest-3",
       "before": "d6d09d6a74080c9918e7e3c005bb1d341e9a9e22",
       "after": "6aed333da268cc4eb6e6f1fb24c1b5459d6db181",
       "pages": [
@@ -12,13 +12,13 @@
         "light"
       ],
       "devices": [
-        "w820"
+        "laptop"
       ],
       "accents": [
         "violet"
       ],
       "as": [
-        "owner"
+        "guest"
       ],
       "kind": "pictures"
     }
