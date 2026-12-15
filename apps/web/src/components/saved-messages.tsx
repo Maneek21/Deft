@@ -3,9 +3,10 @@ import { useCallback, useState, useEffect } from 'react';
 import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
 import { formatShortDate } from '@/lib/time';
-import { Bookmark, X, Hash } from 'lucide-react';
+import { Bookmark, X, Hash, Paperclip } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { stripHtml } from '@/lib/strip-html';
+import { savedFilesLabel, type SavedFile } from '@/lib/saved-message-files';
 import { ChatLoadError } from './chat-load-error';
 import { EmptyState } from './empty-state';
 import { AppDialog } from './overlay-primitives';
@@ -18,6 +19,7 @@ type SavedMessage = {
   message_created_at: string;
   author_name: string;
   space_name: string;
+  files?: SavedFile[];
   created_at: string;
 };
 
@@ -93,6 +95,12 @@ export function SavedMessages({ onClose }: { onClose: () => void }) {
                     <span className="line-clamp-2 text-[14px] leading-5 [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
                       {text.slice(0, 200)}{text.length > 200 ? '…' : ''}
                     </span>
+                    {item.files && item.files.length > 0 && (
+                      <span className="mt-0.5 flex min-w-0 items-center gap-1 text-[12px] leading-4" style={{ color: 'var(--on-surface-variant)' }}>
+                        <Paperclip size={12} strokeWidth={1.5} aria-hidden="true" className="flex-shrink-0" />
+                        <span className="truncate">{savedFilesLabel(item.files)}</span>
+                      </span>
+                    )}
                   </button>
                   <button type="button" onClick={() => { void handleRemove(item.message_id); }} aria-label="Remove from saved" title="Remove from saved" className="deft-icon-button mt-1 flex-shrink-0">
                     <X size={14} strokeWidth={1.5} />

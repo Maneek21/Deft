@@ -6,6 +6,7 @@ import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { APPS_ENABLED, HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { agentConnectionStatus } from '@/lib/agent-employee-status';
+import { isListedUnderAgentEmployees, type EmployeeListState } from '@/lib/sidebar-agents';
 import { registerOpenCreateSpace } from '@/lib/quick-actions';
 import { TOGGLE_SIDEBAR_EVENT } from '@/lib/global-shortcuts';
 import { getSettingsNavGroups, isSettingsItemActive } from '@/lib/settings-navigation';
@@ -196,12 +197,20 @@ function ChatSidebarContent({
   const [createDmOpen, setCreateDmOpen] = useState(false);
   const [browseSpacesOpen, setBrowseSpacesOpen] = useState(false);
   const [agentEmployees, setAgentEmployees] = useState<AgentEmployee[]>([]);
+  const [employeeListState, setEmployeeListState] = useState<EmployeeListState>('loading');
 
   useEffect(() => {
     let active = true;
     const loadAgentEmployees = async () => {
-      const res = await api.get('/api/agent-employees?expand=stats');
-      if (active && res.ok) setAgentEmployees(await res.json());
+      const res = await api.get('/api/agent-employees?expand=stats').catch(() => null);
+      if (!active) return;
+      if (res?.ok) {
+        setAgentEmployees(await res.json());
+        setEmployeeListState('ready');
+      } else {
+        // Keep what was there; with nothing yet, agents stay in Direct messages.
+        setEmployeeListState((state) => (state === 'loading' ? 'failed' : state));
+      }
     };
 
     void loadAgentEmployees();
@@ -226,6 +235,7 @@ function ChatSidebarContent({
   }, []);
 
   const agentStates = agentStatesByUser(agentEmployees);
+  const employeeUserIds = new Set(agentEmployees.map((employee) => employee.user_id));
 
   const publicSpaces = spaces.filter((s) => s.type === 'public' || s.type === 'private');
   const dmSpaces = spaces.filter((s) => s.type === 'dm' || s.type === 'group_dm');
@@ -334,6 +344,8 @@ function ChatSidebarContent({
             const isGroup = space.type === 'group_dm' || others.length > 1;
             const primary = others[0];
             const isAgent = !isGroup && primary?.kind === 'agent';
+            // An agent employee is listed under Agent employees, once.
+            if (isAgent && isListedUnderAgentEmployees(primary, deftyUserId, employeeUserIds, employeeListState)) return null;
             const agentState = isAgent ? agentStates.get(primary.id) : undefined;
             const memberStatus = primary ? (presence.get(primary.id) || 'offline') : 'offline';
 
@@ -412,12 +424,18 @@ function ChatSidebarContent({
           <GroupLabel>Agent employees</GroupLabel>
           {agentEmployees.map((employee) => {
             const agentState = agentStates.get(employee.user_id);
+            // Its conversation is not listed under Direct messages, so what is new in it shows here.
+            const conversation = dmSpaces.find((space) => space.type === 'dm' && (space.member_ids ?? []).includes(employee.user_id));
+            const unread = conversation ? unreadCounts.get(conversation.id) || 0 : 0;
+            const mentions = conversation ? mentionCounts.get(conversation.id) || 0 : 0;
+            const active = Boolean(conversation && activeSpaceId === conversation.id && pathname.startsWith('/chat'));
             return (
               <button
                 key={employee.id}
                 onClick={() => openDmWith(employee.user_id)}
                 title={agentConnectionStatus(employee).label}
-                className="deft-nav-row"
+                aria-current={active ? 'page' : undefined}
+                className={`deft-nav-row ${rowWeight(unread > 0 || mentions > 0)}`}
               >
                 <PersonAvatar
                   name={employee.name}
@@ -426,6 +444,7 @@ function ChatSidebarContent({
                   size={24}
                 />
                 <span className="min-w-0 flex-1 truncate">{employee.name}</span>
+                <RowCount count={mentions || unread} forYou exact={mentions > 0} />
                 <RowCount count={employee.pending_action_count ?? 0} exact />
                 {agentState ? <AgentStateNote state={agentState} /> : <AIBadge />}
               </button>

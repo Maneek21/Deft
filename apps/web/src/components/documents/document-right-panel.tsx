@@ -5,13 +5,13 @@
 // only to someone who can edit (spec 5.6) and isn't a guest (G2). Comments
 // (comments-panel.tsx) and Mentions (mentions-panel.tsx) came with S6, as did
 // History's "Show changes". On a desktop the panel is a column beside the
-// document; at phone width (below 768 px) it is a bottom sheet.
+// document (1100 px and up); on a phone or tablet (below 1100 px) it is a bottom sheet.
 
 import { useId } from 'react';
 import { X } from 'lucide-react';
 import { AppBottomSheet } from '@/components/overlay-primitives';
 import { SegmentedTabs } from '@/components/segmented-tabs';
-import { useIsPhone } from '@/hooks/use-is-phone';
+import { usePanelAsSheet } from '@/hooks/use-is-phone';
 import { DocumentHistoryPanel } from './document-history-panel';
 import { CommentsPanel } from './comments-panel';
 import { MentionsPanel } from './mentions-panel';
@@ -77,8 +77,9 @@ export function DocumentRightPanel(props: {
   isSpreadsheet?: boolean;
   comments: PanelComments;
 }) {
-  const phone = useIsPhone();
-  if (phone) {
+  // A sheet on a phone and on a tablet: a side column there leaves the text a few words wide.
+  const asSheet = usePanelAsSheet();
+  if (asSheet) {
     return (
       // Polish2 P6: the sheet is named by its tab ("History"), not the generic "Document panel". Polish3 P18: the
       // selected tab right under it already shows that word, so the title names the sheet without being drawn.

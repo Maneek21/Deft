@@ -227,7 +227,7 @@ export function SpaceChatHeader({
               open={moreOpen}
               onClose={() => setMoreOpen(false)}
               anchorRef={moreRef}
-              ariaLabel="Channel actions"
+              ariaLabel="Space actions"
               header={about.length > 0 ? (
                 <div className="space-y-1 text-[12px] leading-[16px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
                   {about.map((line) => <p key={line}>{line}</p>)}

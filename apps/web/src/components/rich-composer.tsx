@@ -83,6 +83,7 @@ import {
   Bot,
 } from 'lucide-react';
 import { EmojiPicker } from './emoji-picker';
+import { isComposerLinkShortcut, shortcutHint, useIsMac } from '@/lib/editor/shortcut-hint';
 import { TaskAutocomplete } from './task-autocomplete';
 import { MentionAutocomplete } from './mention-autocomplete';
 import {
@@ -173,6 +174,7 @@ export function RichComposer({
   mentionReach = null,
   draftKey = null,
 }: Props) {
+  const isMac = useIsMac();
   // Kept draft: saved 400 ms after typing stops, and at once on unmount
   // (switching channel or thread), pagehide and a send that clears the box.
   // Each pending save carries the key it was typed under; chat-drafts refuses it
@@ -582,18 +584,18 @@ export function RichComposer({
     }
   }, [disabled, editor, onScheduleSend, pendingDocumentCount, pendingFiles.length, sending, settleSend, takeDraftForSend]);
 
-  // Cmd+K for link
+  // Ctrl/Cmd+K with text selected in the composer is Link; anywhere else it stays Search. Heard in the capture
+  // phase: Search listens on the same document, was set up first, and would otherwise open before this ran.
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k' && editor?.isFocused) {
-        e.preventDefault();
-        const existing = editor.getAttributes('link').href;
-        setLinkUrl(existing || '');
-        setLinkDialogOpen(true);
-      }
+      if (!editor?.isFocused || !isComposerLinkShortcut(e, editor.state.selection.empty)) return;
+      e.preventDefault();
+      const existing = editor.getAttributes('link').href;
+      setLinkUrl(existing || '');
+      setLinkDialogOpen(true);
     }
-    document.addEventListener('keydown', handleKey);
-    return () => document.removeEventListener('keydown', handleKey);
+    document.addEventListener('keydown', handleKey, true);
+    return () => document.removeEventListener('keydown', handleKey, true);
   }, [editor]);
 
   const applyLink = () => {
@@ -693,21 +695,21 @@ export function RichComposer({
           <ToolbarBtn
             active={editor.isActive('bold')}
             onClick={() => editor.chain().focus().toggleBold().run()}
-            title="Bold (Cmd+B)"
+            title={shortcutHint('Bold', 'Mod+B', isMac)}
           >
             <Bold size={16} strokeWidth={1.7} />
           </ToolbarBtn>
           <ToolbarBtn
             active={editor.isActive('italic')}
             onClick={() => editor.chain().focus().toggleItalic().run()}
-            title="Italic (Cmd+I)"
+            title={shortcutHint('Italic', 'Mod+I', isMac)}
           >
             <Italic size={16} strokeWidth={1.7} />
           </ToolbarBtn>
           <ToolbarBtn
             active={editor.isActive('strike')}
             onClick={() => editor.chain().focus().toggleStrike().run()}
-            title="Strikethrough (Cmd+Shift+X)"
+            title={shortcutHint('Strikethrough', 'Mod+Shift+X', isMac)}
           >
             <Strikethrough size={16} strokeWidth={1.7} />
           </ToolbarBtn>
@@ -717,7 +719,7 @@ export function RichComposer({
           <ToolbarBtn
             active={editor.isActive('code')}
             onClick={() => editor.chain().focus().toggleCode().run()}
-            title="Inline code (Cmd+E)"
+            title={shortcutHint('Inline code', 'Mod+E', isMac)}
           >
             <Code size={16} strokeWidth={1.7} />
           </ToolbarBtn>
@@ -762,7 +764,7 @@ export function RichComposer({
               setLinkUrl(existing || '');
               setLinkDialogOpen(true);
             }}
-            title="Link (Cmd+K)"
+            title={shortcutHint('Link', 'Mod+K', isMac)}
           >
             <LinkIcon size={16} strokeWidth={1.7} />
           </ToolbarBtn>
@@ -1122,28 +1124,28 @@ export function RichComposer({
               <ToolbarBtn
                 active={editor.isActive('bold')}
                 onClick={() => editor.chain().focus().toggleBold().run()}
-                title="Bold (Cmd+B)"
+                title={shortcutHint('Bold', 'Mod+B', isMac)}
               >
                 <Bold size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('italic')}
                 onClick={() => editor.chain().focus().toggleItalic().run()}
-                title="Italic (Cmd+I)"
+                title={shortcutHint('Italic', 'Mod+I', isMac)}
               >
                 <Italic size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('strike')}
                 onClick={() => editor.chain().focus().toggleStrike().run()}
-                title="Strikethrough (Cmd+Shift+X)"
+                title={shortcutHint('Strikethrough', 'Mod+Shift+X', isMac)}
               >
                 <Strikethrough size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('code')}
                 onClick={() => editor.chain().focus().toggleCode().run()}
-                title="Inline code (Cmd+E)"
+                title={shortcutHint('Inline code', 'Mod+E', isMac)}
               >
                 <Code size={16} strokeWidth={1.7} />
               </ToolbarBtn>
@@ -1175,7 +1177,7 @@ export function RichComposer({
                   setLinkUrl(existing || '');
                   setLinkDialogOpen(true);
                 }}
-                title="Link (Cmd+K)"
+                title={shortcutHint('Link', 'Mod+K', isMac)}
               >
                 <LinkIcon size={16} strokeWidth={1.7} />
               </ToolbarBtn>

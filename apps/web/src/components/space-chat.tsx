@@ -84,6 +84,7 @@ import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { useAgentStates } from '@/hooks/use-agent-states';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
+import { REMINDER_CHOICES, reminderTime, saveToKnowledgeLabel, type ReminderChoice } from '@/lib/message-reminders';
 import { parseReminderTime } from './slash-command-autocomplete';
 import ConfirmDialog from './confirm-dialog';
 import { useToast } from './toast';
@@ -638,6 +639,9 @@ export function SpaceChat({
   const [knowledgeLies, setKnowledgeLies] = useState<PanelLies>('beside');
   const [mobileActionMsg, setMobileActionMsg] = useState<Message | null>(null);
   const [reminderMenuId, setReminderMenuId] = useState<string | null>(null);
+  // The phone sheet's Remind me, open to its times.
+  const [mobileRemind, setMobileRemind] = useState(false);
+  useEffect(() => { if (!mobileActionMsg) setMobileRemind(false); }, [mobileActionMsg]);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const listContentRef = useRef<HTMLDivElement>(null);
@@ -817,6 +821,18 @@ export function SpaceChat({
       setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: pin } : m));
       void reloadPins();
     } else sayFailed(pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
+  };
+
+  // Remind me: the same call and the same confirmation from the laptop menu and the phone sheet.
+  const setMessageReminder = async (msg: Message, choice: ReminderChoice) => {
+    setReminderMenuId(null);
+    const response = await api.post('/api/reminders', {
+      remind_at: reminderTime(choice).toISOString(),
+      source_message_id: msg.id,
+    });
+    // A refusal (the workspace's reminder limit) says why; nothing was set.
+    if (response.ok) say(`Reminder set: ${choice.label.toLowerCase()}`);
+    else sayFailed(await apiErrorMessage(response, 'Failed to set reminder'));
   };
 
   const messageHasAttachments = (msg: Message) => Boolean(msg.file_ids?.length || msg.files?.length || getEmbeddedFiles(msg.content).length);
@@ -2032,7 +2048,7 @@ export function SpaceChat({
                               void saveMessageToKnowledge(msg);
                               setMoreMenuId(null);
                             }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                              <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {messageHasAttachments(msg) ? 'Save message text to Knowledge' : 'Save to Knowledge'}
+                              <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {saveToKnowledgeLabel(messageHasAttachments(msg))}
                             </button>
                             <button type="button" role="menuitem"
                               onClick={() => {
@@ -2044,39 +2060,18 @@ export function SpaceChat({
                             >
                               <ScrollText size={16} strokeWidth={1.7} aria-hidden /> Capture recent discussion
                             </button>
-                            <div className="relative">
-                              <button type="button" role="menuitem" className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
+                            <div>
+                              <button type="button" role="menuitem" aria-expanded={reminderMenuId === msg.id} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
                                 onClick={(e) => { e.stopPropagation(); setReminderMenuId(reminderMenuId === msg.id ? null : msg.id); }}>
                                 <Clock size={16} strokeWidth={1.7} aria-hidden /> Remind me
                               </button>
-                              {reminderMenuId === msg.id && (
-                                <div className="deft-menu-surface absolute right-full top-0 mr-1 w-44 py-1.5 z-50">
-                                  {[
-                                    { label: 'In 20 minutes', mins: 20 },
-                                    { label: 'In 1 hour', mins: 60 },
-                                    { label: 'In 3 hours', mins: 180 },
-                                    { label: 'Tomorrow 9 AM', mins: null as number | null },
-                                  ].map(opt => (
-                                    <button type="button" role="menuitem" key={opt.label} onClick={async () => {
-                                      const time = opt.mins
-                                        ? new Date(Date.now() + opt.mins * 60000)
-                                        : (() => { const d = new Date(); d.setDate(d.getDate()+1); d.setHours(9,0,0,0); return d; })();
-                                      const response = await api.post('/api/reminders', {
-                                        remind_at: time.toISOString(),
-                                        source_message_id: msg.id,
-                                      });
-                                      setMoreMenuId(null);
-                                      setReminderMenuId(null);
-                                      // A refusal (the workspace's reminder limit) says why; nothing was set.
-                                      if (response.ok) say(`Reminder set: ${opt.label.toLowerCase()}`);
-                                      else sayFailed(await apiErrorMessage(response, 'Failed to set reminder'));
-                                    }}
-                                      className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                                      {opt.label}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
+                              {/* The times open in the menu, under the button: a flyout beside it was cut off by the menu's edge. */}
+                              {reminderMenuId === msg.id && REMINDER_CHOICES.map((choice) => (
+                                <button type="button" role="menuitem" key={choice.label} onClick={() => { setMoreMenuId(null); void setMessageReminder(msg, choice); }}
+                                  className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 py-1.5 pl-10 pr-3 text-left text-[13px]">
+                                  {choice.label}
+                                </button>
+                              ))}
                             </div>
                             {msg.user_id === user?.id && (
                               <button type="button" role="menuitem"
@@ -2634,7 +2629,7 @@ export function SpaceChat({
             />
             <MobileMessageAction
               icon={<BookOpen size={18} strokeWidth={1.7} />}
-              label={messageHasAttachments(mobileActionMsg) ? 'Save message text to Knowledge' : 'Save to Knowledge'}
+              label={saveToKnowledgeLabel(messageHasAttachments(mobileActionMsg))}
               onClick={() => {
                 void saveMessageToKnowledge(mobileActionMsg);
                 setMobileActionMsg(null);
@@ -2648,6 +2643,40 @@ export function SpaceChat({
                 setMobileActionMsg(null);
               }}
             />
+            <MobileMessageAction
+              icon={<MessageSquare size={18} strokeWidth={1.7} />}
+              label="Quote"
+              onClick={() => {
+                setQuotedMessage({ userName: mobileActionMsg.user_name, content: plainMessageText(mobileActionMsg.content).slice(0, 200) });
+                setMobileActionMsg(null);
+              }}
+            />
+            <MobileMessageAction
+              icon={<Forward size={18} strokeWidth={1.7} />}
+              label="Forward"
+              onClick={() => {
+                setForwardMsgId(mobileActionMsg.id);
+                setMobileActionMsg(null);
+              }}
+            />
+            <MobileMessageAction
+              icon={<Clock size={18} strokeWidth={1.7} />}
+              label="Remind me"
+              expanded={mobileRemind}
+              onClick={() => setMobileRemind((open) => !open)}
+            />
+            {mobileRemind && REMINDER_CHOICES.map((choice) => (
+              <MobileMessageAction
+                key={choice.label}
+                indent
+                label={choice.label}
+                onClick={() => {
+                  const message = mobileActionMsg;
+                  setMobileActionMsg(null);
+                  void setMessageReminder(message, choice);
+                }}
+              />
+            ))}
             <MobileMessageAction
               icon={<Pin size={18} strokeWidth={1.7} />}
               label={mobileActionMsg.is_pinned ? 'Unpin message' : 'Pin message'}
@@ -2977,20 +3006,27 @@ function MobileMessageAction({
   label,
   onClick,
   danger = false,
+  expanded,
+  indent = false,
 }: {
-  icon: React.ReactNode;
+  icon?: React.ReactNode;
   label: string;
   onClick: () => void;
   danger?: boolean;
+  /** Set on a button that opens a list under it (Remind me). */
+  expanded?: boolean;
+  /** One of the choices under such a button: lined up with its label. */
+  indent?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className="deft-menu-item flex w-full items-center gap-3 px-3 py-2 text-left text-[14px]"
+      aria-expanded={expanded}
+      className={`deft-menu-item flex w-full items-center gap-3 py-2 pr-3 text-left text-[14px] ${indent ? 'pl-[3.25rem]' : 'pl-3'}`}
       style={{ color: danger ? 'var(--danger)' : 'var(--on-surface)' }}
     >
-      <span aria-hidden className="flex-shrink-0" style={{ color: danger ? undefined : 'var(--on-surface-variant)' }}>{icon}</span>
+      {icon && <span aria-hidden className="flex-shrink-0" style={{ color: danger ? undefined : 'var(--on-surface-variant)' }}>{icon}</span>}
       <span className="min-w-0 flex-1">{label}</span>
     </button>
   );

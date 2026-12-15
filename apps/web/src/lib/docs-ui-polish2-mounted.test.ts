@@ -142,14 +142,14 @@ test('polish2 D1: at 390 px the chat header clips nothing (no tab row, 44 px ico
       assert.equal(await tab.getByRole('combobox', { name: 'Channel alerts' }).isVisible(), false, `${theme}: no level picker on the bar`);
       assert.equal(await tab.locator('button[title="Mute channel"]').count(), 0, `${theme}: no mute toggle`);
       await tab.getByRole('button', { name: 'More channel actions' }).click();
-      await tab.getByRole('dialog', { name: 'Channel actions' }).waitFor();
+      await tab.getByRole('dialog', { name: 'Space actions' }).waitFor();
       for (const [label, checked] of [['All messages', 'true'], ['Mentions only', 'false'], ['Mute', 'false']]) {
         assert.equal(await tab.getByRole('menuitemradio', { name: label }).getAttribute('aria-checked'), checked, `${theme}: ${label} in More`);
       }
       await tab.getByRole('menuitemradio', { name: 'Mentions only' }).click();
       assert.equal(await tab.evaluate(() => (window as any).__level), 'mentions', `${theme}: More sets the level`);
       await tab.getByRole('button', { name: 'More channel actions' }).click();
-      await tab.getByRole('dialog', { name: 'Channel actions' }).waitFor();
+      await tab.getByRole('dialog', { name: 'Space actions' }).waitFor();
       assert.equal(await tab.getByRole('menuitemradio', { name: 'Mentions only' }).getAttribute('aria-checked'), 'true', `${theme}: the new level is checked`);
       await tab.getByRole('menuitem', { name: 'Members (3)' }).click();
       assert.equal(await tab.evaluate(() => (window as any).__members), 1);
@@ -369,7 +369,7 @@ test('polish2 D1 phone views: Chat and Docs are in More with the current one che
           // More: the views first, then Members and the notification level.
           const more = tab.getByRole('button', { name: 'More channel actions' });
           await more.click();
-          const sheet = tab.getByRole('dialog', { name: 'Channel actions' });
+          const sheet = tab.getByRole('dialog', { name: 'Space actions' });
           await sheet.waitFor();
           const entries = await sheet.locator('[role="menuitemradio"], [role="menuitem"], [role="separator"]').evaluateAll((els: HTMLElement[]) => els.map((el) => ({
             role: el.getAttribute('role'), name: el.textContent?.trim() ?? '', checked: el.getAttribute('aria-checked'),

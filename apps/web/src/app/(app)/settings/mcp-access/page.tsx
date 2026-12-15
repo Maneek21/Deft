@@ -1452,7 +1452,7 @@ export default function McpAccessPage() {
               </button>
               {setupStep === 2 && selectedClientOption.setupKind === 'agent' ? (
                 <Link href="/settings/agent-employees" className="deft-btn deft-btn-primary">
-                  Open Agent Employees
+                  Open Agent employees
                 </Link>
               ) : setupStep < 3 ? (
                 <button

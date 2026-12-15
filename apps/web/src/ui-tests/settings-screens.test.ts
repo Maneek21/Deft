@@ -260,7 +260,7 @@ test('the agents page: each agent is Deft’s square with the word for its state
     else assert.ok(!words.some((each) => ['Paused', 'Stopped', 'Over budget'].includes(each)), words.join(' | '));
   }
   const main = page.all('.deft-btn-primary');
-  assert.deepEqual(main.map((element) => [element.tagName, page.nameOf(element)]), [['A', 'Create Agent']]);
+  assert.deepEqual(main.map((element) => [element.tagName, page.nameOf(element)]), [['A', 'Create agent']]);
 });
 
 test('a provider is called by its name, not its code', async () => {

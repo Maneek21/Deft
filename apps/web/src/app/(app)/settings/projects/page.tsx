@@ -65,10 +65,10 @@ export default function ProjectsRecoveryPage() {
           className="text-[11px] font-semibold"
           style={{ color: 'var(--muted)' }}
         >
-          Recovery
+          Projects
         </span>
         <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere] mt-2">
-          Deleted projects
+          Project recovery
         </h1>
         <p className="text-[13px] mt-1 max-w-[620px]" style={{ color: 'var(--muted)' }}>
           Restore recently deleted projects without losing tasks, comments, or audit history. Projects deleted in the last 7 days are listed here.

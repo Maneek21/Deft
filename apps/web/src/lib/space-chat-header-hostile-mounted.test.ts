@@ -137,11 +137,11 @@ test('R3/R5: a 320px phone and a 390px phone expose exactly one checked radio, a
               .filter((el) => ['All messages', 'Mentions only', 'Mute'].includes(el.textContent?.trim() ?? '') && el.getAttribute('aria-checked') === 'true').length);
             assert.equal(checkedLevels, 1, 'exactly one level is checked');
             assert.equal(await page.getByRole('menuitemradio', { name: current, exact: true }).getAttribute('aria-checked'), 'true');
-            const menu = (await page.getByRole('dialog', { name: 'Channel actions' }).boundingBox())!;
+            const menu = (await page.getByRole('dialog', { name: 'Space actions' }).boundingBox())!;
             assert.ok(menu.x >= -0.5 && menu.x + menu.width <= width + 0.5, 'the open menu fits the phone');
             await page.getByRole('menuitemradio', { name: label, exact: true }).click();
             await page.waitForFunction((expected: string) => (window as any).__chosen === expected, next);
-            await page.getByRole('dialog', { name: 'Channel actions' }).waitFor({ state: 'hidden' });
+            await page.getByRole('dialog', { name: 'Space actions' }).waitFor({ state: 'hidden' });
           }
           await more.click();
           await page.getByRole('menuitem', { name: 'Members (4567)', exact: true }).click();

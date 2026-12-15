@@ -125,7 +125,7 @@ test('on a phone, the channel menu says "Members" until its own space\'s read re
     await page.goto('http://127.0.0.1/chat?space=s1');
     await page.addScriptTag({ content: js });
     await page.waitForFunction(() => window.memberReads.some((read) => read.space === 's1'));
-    const menuItem = () => page.getByRole('menu', { name: 'Channel actions' }).getByRole('menuitem', { name: /^Members/ });
+    const menuItem = () => page.getByRole('menu', { name: 'Space actions' }).getByRole('menuitem', { name: /^Members/ });
 
     await page.getByRole('button', { name: 'More channel actions' }).click();
     assert.equal((await menuItem().textContent()).trim(), 'Members', 'no count while the read is held');

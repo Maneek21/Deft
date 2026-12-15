@@ -1,4 +1,4 @@
-// Org-wide (workspace) trust level control for Settings > Agent governance.
+// Org-wide (workspace) trust level control for Settings > Policies & audit.
 //
 // What this setting actually governs today (apps/api):
 //   - Defty's approved plans that are not owned by an agent employee
