@@ -96,7 +96,23 @@ async function seedPeople() {
   state.ids.defty = deftyRow?.id ?? deftyRow?.user_id ?? null;
 }
 
+// Piece 23 pictures: four people use Deft's own default avatars (the profile
+// picker's pictures, served from /avatars/), so a change to those images shows
+// in chat, People and the header. Jonah keeps his photo.
+const DEFAULT_AVATARS = {
+  nadia: '/avatars/avatar-01-human-purple.png',
+  kai: '/avatars/avatar-07-wizard.png',
+  mei: '/avatars/avatar-12-unicorn.png',
+  aria: '/avatars/avatar-19-cactus.png',
+};
+
 async function seedAvatars() {
+  for (const [key, url] of Object.entries(DEFAULT_AVATARS)) {
+    if (!sessions[key]) continue;
+    await step(`default avatar ${key}`, async () => {
+      await sessions[key].patch('/api/auth/me', { avatar_url: url });
+    });
+  }
   let chromium;
   try { ({ chromium } = await import('playwright')); } catch { log('skip avatars: playwright missing'); return; }
   const browser = await chromium.launch();
