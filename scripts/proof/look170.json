@@ -1,8 +1,8 @@
 {
-  "asked_at": "2026-12-15T10:29:32.211Z",
+  "asked_at": "2026-12-15T10:30:22.624Z",
   "jobs": [
     {
-      "name": "k21-motion-2",
+      "name": "k21-motion-reduced-2",
       "before": "5fe6a6f8219025e2aa542d65eadb98320436ded9",
       "after": "5fe6a6f8219025e2aa542d65eadb98320436ded9",
       "pages": [
@@ -22,7 +22,7 @@
         "owner"
       ],
       "kind": "video",
-      "journey": "motion"
+      "journey": "motion-reduced"
     }
   ]
 }
