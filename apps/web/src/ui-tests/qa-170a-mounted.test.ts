@@ -334,7 +334,11 @@ test('round 2, point 16: in the chat\'s Knowledge panel a guest has no Edit or D
 
 // ───── Q06, round 2 (points 1, 2 and 13): a room's approval lists over the real SWR cache ─────
 
-type RoomServer = { pending: Record<string, string[]>; reads: string[]; limited: Record<string, number>; queue: string[] };
+type RoomServer = {
+  pending: Record<string, string[]>; reads: string[]; limited: Record<string, number>; queue: string[];
+  /** Lists whose answer waits until `release` is called, and the requests the page gave up (a switch cancels them). */
+  hold: Set<string>; release: () => void; aborted: string[];
+};
 
 async function openRooms(t: any, first: Record<string, string[]> = {}) {
   const context = await browser.newContext({ viewport: { width: 900, height: 600 } });
@@ -343,7 +347,16 @@ async function openRooms(t: any, first: Record<string, string[]> = {}) {
   tab.setDefaultTimeout(8000);
   const errors: string[] = [];
   tab.on('pageerror', (e: Error) => errors.push(e.message));
-  const server: RoomServer = { pending: { a: [], b: [], c: [], ...first }, reads: [], limited: {}, queue: [] };
+  const held: Array<() => void> = [];
+  const server: RoomServer = {
+    pending: { a: [], b: [], c: [], ...first }, reads: [], limited: {}, queue: [],
+    hold: new Set(), release: () => held.splice(0).forEach((run) => run()), aborted: [],
+  };
+  tab.on('requestfailed', (request: any) => {
+    const url = new URL(request.url());
+    const list = /^\/api\/agent\/actions\/(pending|settled)-by-space$/.exec(url.pathname);
+    if (list) server.aborted.push(`${list[1]} ${url.searchParams.get('space_id')}`);
+  });
   await tab.route('**/*', async (request: any) => {
     const url = new URL(request.request().url());
     if (url.origin !== ORIGIN) return request.abort();
@@ -358,8 +371,11 @@ async function openRooms(t: any, first: Record<string, string[]> = {}) {
         delete server.limited[`${list[1]} ${room}`];
         return request.fulfill({ status: 429, contentType: 'application/json', headers: { 'Retry-After': String(wait) }, body: JSON.stringify({ error: 'Too many requests', code: 'RATE_LIMITED' }) });
       }
+      // A held answer: the request has reached the server and waits, as a slow server's would.
+      if (server.hold.has(`${list[1]} ${room}`)) await new Promise<void>((resolve) => { held.push(resolve); });
       const rows = list[1] === 'pending' ? (server.pending[room] ?? []).map((id) => ({ id, action: 'create_task', params: { title: id }, approval_status: 'pending', message_id: `m-${id}` })) : [];
-      return request.fulfill({ contentType: 'application/json', body: JSON.stringify(rows) });
+      // The page may have given the request up meanwhile (a switch): nothing to answer then.
+      return request.fulfill({ contentType: 'application/json', body: JSON.stringify(rows) }).catch(() => undefined);
     }
     if (url.pathname === '/api/agent/actions/pending') {
       server.reads.push('queue');
@@ -461,6 +477,41 @@ test('Q06 (170 retest): a 429 whose quiet retry is refused too shows the failure
   server.limited['pending d'] = 3;
   await shows('d', 'failed loading');
   assert.deepEqual(server.reads.filter((read) => read === 'pending d'), ['pending d', 'pending d'], 'one quiet retry, no more');
+  assert.deepEqual(errors, []);
+});
+
+test('Q06 (round 2): switching away from two rooms whose reads are still out cancels both; back in one, its own card loads, nothing of the other', async (t) => {
+  const { tab, server, errors, shows, go } = await openRooms(t, { b: ['card-b'], c: ['card-c'] });
+  await watchRoomTexts(tab);
+  const reached = (key: string) => (async () => {
+    for (let n = 0; n < 80 && !server.reads.includes(key); n++) await tab.waitForTimeout(50);
+    assert.ok(server.reads.includes(key), `${key} reached the server`);
+  })();
+  // A slow server: B's and C's pending lists are answered only when the test says.
+  server.hold.add('pending b');
+  server.hold.add('pending c');
+  await go('b');
+  await reached('pending b');
+  await go('c');
+  await reached('pending c');
+  // On to A while both are still out.
+  await go('a');
+  await shows('a', 'none');
+  for (let n = 0; n < 40 && server.aborted.filter((key) => key.startsWith('pending ')).length < 2; n++) await tab.waitForTimeout(50);
+  assert.deepEqual(server.aborted.filter((key) => key.startsWith('pending ')).sort(), ['pending b', 'pending c'], 'both reads were cancelled in the browser');
+  // The server answers late; the page has let go of both.
+  server.hold.clear();
+  server.release();
+  await tab.waitForTimeout(300);
+  // Back to B, whose first read was cancelled in flight: read again, and its own waiting card shows.
+  const at = server.reads.length;
+  await go('b');
+  await shows('b', 'card-b');
+  assert.deepEqual(server.reads.slice(at).filter((key) => key === 'pending b'), ['pending b'], 'read once more');
+  const texts = await roomTexts(tab);
+  assert.deepEqual(texts.filter((text) => text.includes('failed')), [], 'no failure shown for a cancelled read');
+  assert.deepEqual(texts.filter((text) => text.startsWith('b ') && text.includes('card-c')), [], 'B never showed C\'s card');
+  assert.deepEqual(texts.filter((text) => text.startsWith('a ') && /card-/.test(text)), [], 'A never showed another room\'s card');
   assert.deepEqual(errors, []);
 });
 

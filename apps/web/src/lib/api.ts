@@ -133,8 +133,13 @@ export function refreshBackoffDelayMs(attempt: number, retryAfterMs: number, ran
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** A fresh timeout for one request, still cancelled by the caller's own signal. */
-function requestSignal(callerSignal: AbortSignal | null | undefined, timeoutMs: number): { signal: AbortSignal; cleanup?: () => void } {
+/**
+ * A fresh timeout for one request, still cancelled by the caller's own signal.
+ * Where AbortSignal.any is missing (Safari before 17.4, Chrome before 116,
+ * Firefox before 124) the two are joined by hand, and `cleanup` removes those
+ * listeners: call it once the request, body included, is done.
+ */
+export function requestSignal(callerSignal: AbortSignal | null | undefined, timeoutMs: number): { signal: AbortSignal; cleanup?: () => void } {
   const timeout = AbortSignal.timeout(timeoutMs);
   if (!callerSignal) return { signal: timeout };
   if (typeof AbortSignal.any === 'function') return { signal: AbortSignal.any([callerSignal, timeout]) };

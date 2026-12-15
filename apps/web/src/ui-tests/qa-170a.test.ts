@@ -149,22 +149,17 @@ test('round 2, point 6: each Notifications read puts its counts in the shared co
 
 function fakeClock() {
   let now = 0;
-  let waits: { at: number; resolve: () => void }[] = [];
   let timers: { at: number; run: () => void }[] = [];
   const clock: Clock & { advance: (ms: number) => Promise<void>; pendingTimers: () => number } = {
     now: () => now,
-    wait: (ms) => new Promise<void>((resolve) => { waits.push({ at: now + ms, resolve }); }),
     set: (run, ms) => { const timer = { at: now + ms, run }; timers.push(timer); return timer; },
     clear: (timer) => { timers = timers.filter((t) => t !== timer); },
     async advance(ms) {
       now += ms;
-      const dueWaits = waits.filter((w) => w.at <= now);
-      waits = waits.filter((w) => w.at > now);
-      dueWaits.forEach((w) => w.resolve());
       const dueTimers = timers.filter((t) => t.at <= now);
       timers = timers.filter((t) => t.at > now);
       dueTimers.forEach((t) => t.run());
-      for (let i = 0; i < 20; i++) await Promise.resolve();
+      for (let i = 0; i < 60; i++) await Promise.resolve();
     },
     pendingTimers: () => timers.length,
   };
@@ -210,9 +205,9 @@ test('Q06 (round 3, point 3): a read asked for during a Retry-After does not run
   clock.random = () => 0;
   let isHidden = false;
   const watchers: (() => void)[] = [];
-  const show = () => watchers.splice(0).forEach((resolve) => resolve());
+  const show = () => watchers.splice(0).forEach((run) => run());
   clock.hidden = () => isHidden;
-  clock.whenVisible = () => new Promise<void>((resolve) => { watchers.push(resolve); });
+  clock.onVisible = (run) => { watchers.push(run); return () => { const at = watchers.indexOf(run); if (at >= 0) watchers.splice(at, 1); }; };
   resetRoomApprovalsReads(clock);
   const calls: string[] = [];
   const reader = (key: string, answer: string) => () => { calls.push(key); return Promise.resolve(answer); };

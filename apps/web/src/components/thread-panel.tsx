@@ -36,6 +36,7 @@ import { useKeepAtEnd } from '@/hooks/use-keep-at-end';
 import { AgentActionCard } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { roomActions, useRoomPendingApprovals, useRoomReceipts } from '@/hooks/use-room-receipts';
+import { markRoomApprovalsStale } from '@/lib/room-approvals-read';
 import { AgentMessageBlocks, type AgentMessageBlocksProps } from './agent-message-blocks';
 import { resolveAgentCitationLink } from '@/lib/agent-citations';
 import { mutate as swrMutate } from 'swr';
@@ -688,8 +689,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   };
 
   const refreshApprovals = () => {
-    if (receiptsKey) swrMutate(receiptsKey);
-    if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
+    // Fresh lists: a read already out (a poll) may be from before the decision (lib/room-approvals-read.ts).
+    if (receiptsKey) { markRoomApprovalsStale(receiptsKey); swrMutate(receiptsKey); }
+    if (pendingBySpaceKey) { markRoomApprovalsStale(pendingBySpaceKey); swrMutate(pendingBySpaceKey); }
     // An approved Knowledge card shows its dot at once, as in the channel.
     refreshKnowledgeDots();
   };

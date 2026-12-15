@@ -409,8 +409,12 @@ function DashboardBody() {
 
   if (loading) {
     return (
-      <div style={{ height: '100%', display: 'grid', placeItems: 'center', background: 'var(--bg-primary)' }}>
-        <Loader2 size={20} className="animate-spin text-[var(--outline)]" />
+      // A busy cue in words too: under reduced motion the spinner stands still (170 retest).
+      <div role="status" aria-busy="true" style={{ height: '100%', display: 'grid', placeItems: 'center', background: 'var(--bg-primary)' }}>
+        <span className="inline-flex items-center gap-2 text-[13px] text-[var(--on-surface-variant)]">
+          <Loader2 size={20} aria-hidden="true" className="animate-spin text-[var(--outline)]" />
+          Loading Home…
+        </span>
       </div>
     );
   }

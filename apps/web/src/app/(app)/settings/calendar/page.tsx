@@ -749,11 +749,13 @@ function SubscriptionRow({
             type="button"
             onClick={sync}
             disabled={syncing}
+            aria-busy={syncing}
             title="Sync now"
             className="deft-btn deft-btn-secondary deft-btn-sm"
           >
-            <RefreshCw size={12} className={syncing ? 'animate-spin' : ''} />
-            Sync now
+            <RefreshCw size={12} aria-hidden="true" className={syncing ? 'animate-spin' : ''} />
+            {/* The label says it is busy too: under reduced motion the icon stands still (170 retest). */}
+            {syncing ? 'Syncing…' : 'Sync now'}
           </button>
           <button
             type="button"

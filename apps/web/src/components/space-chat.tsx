@@ -78,6 +78,7 @@ import { AgentMessageBlocks, type AgentBlock, type AgentCitation } from './agent
 import { AgentActionCard } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { roomActions, roomReceiptsKey, useRoomPendingApprovals, useRoomReceipts } from '@/hooks/use-room-receipts';
+import { markRoomApprovalsStale } from '@/lib/room-approvals-read';
 import { mutate as swrMutate } from 'swr';
 import { ClipRecorder } from './clip-recorder';
 import { UserProfileCard } from './user-profile-card';
@@ -641,8 +642,9 @@ export function SpaceChat({
   const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
   const actionsUnder = (msgId: string) => roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId));
   const refreshApprovals = () => {
-    if (receiptsKey) swrMutate(receiptsKey);
-    if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
+    // Fresh lists: a read already out (a poll) may be from before the decision (lib/room-approvals-read.ts).
+    if (receiptsKey) { markRoomApprovalsStale(receiptsKey); swrMutate(receiptsKey); }
+    if (pendingBySpaceKey) { markRoomApprovalsStale(pendingBySpaceKey); swrMutate(pendingBySpaceKey); }
     // An approved Knowledge card shows its dot at once (170).
     refreshKnowledgeDots();
   };
@@ -1228,8 +1230,12 @@ export function SpaceChat({
       const ticket = reads.begin();
       const releaseCatchUp = trackReplacingRead(reads);
       void reloadPins();
-      void swrMutate(`/api/agent/actions/pending-by-space?space_id=${spaceId}`).catch(() => undefined);
-      void swrMutate(roomReceiptsKey(spaceId)).catch(() => undefined);
+      // Fresh lists after the outage: no read from before it answers these (lib/room-approvals-read.ts).
+      for (const key of [`/api/agent/actions/pending-by-space?space_id=${spaceId}`, roomReceiptsKey(spaceId)]) {
+        if (!key) continue;
+        markRoomApprovalsStale(key);
+        void swrMutate(key).catch(() => undefined);
+      }
       try {
         // Page back until the read reaches the oldest shown message (bounded by
         // CATCH_UP_MAX_PAGES), so a long outage leaves no hole and older shown

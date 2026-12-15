@@ -20,17 +20,22 @@
  *   focus or an event inside it waits, and then reads once per room;
  * - a failed read is read again on its own, one retry per room at a time,
  *   dropped once a read works, and not while the tab is hidden;
- * - a read that waited out the cooldown does not run in a tab hidden by then:
- *   it waits until the tab is shown again and runs once then.
+ * - no read runs in a hidden tab: it waits until the tab is shown again, and
+ *   everything asked for meanwhile is that one read.
  *
  * And since the 170 retest (quick switches between DMs, with reloads, still
  * showed the error):
- * - one read per room list at a time, shared by everything that asks for it;
+ * - one read per room list at a time, shared by everything that asks for it,
+ *   unless fresh data was asked for after it went out (an approval event, a
+ *   decision, a reconnect: markRoomApprovalsStale); then one more read follows
+ *   it, and everyone waiting on the older read gets the newer one's answer;
  * - a switch to another conversation cancels the read of the room left, and
  *   a cancelled read is never shown as an error;
  * - a 429 is read again once, quietly, after its Retry-After with back-off;
  *   only if that also fails does the room show "Could not load approvals."
- *   with Retry.
+ *   with Retry;
+ * - each wait (a Retry-After, a hidden tab) lets go of its timer and its
+ *   listeners as soon as it ends or its read is cancelled.
  */
 import { parseRetryAfterMs, refreshBackoffDelayMs } from './api';
 
@@ -65,24 +70,32 @@ export function isRateLimitedRead(error: unknown): boolean {
 
 export type Clock = {
   now: () => number;
-  wait: (ms: number) => Promise<void>;
   set: (run: () => void, ms: number) => unknown;
   clear: (handle: unknown) => void;
   /** Whether nobody can see the tab; the page's visibility when left out. */
   hidden?: () => boolean;
-  /** Settles when the tab may be visible again; the page's next visibilitychange when left out. */
-  whenVisible?: () => Promise<void>;
+  /** Runs `run` once the tab may be visible again, and returns how to stop waiting; the page's visibilitychange when left out. */
+  onVisible?: (run: () => void) => () => void;
   /** The spread of a retry's wait; Math.random when left out. */
   random?: () => number;
 };
 const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
-const nextVisibilityChange = () => new Promise<void>((resolve) => {
-  if (typeof document === 'undefined') return resolve();
-  document.addEventListener('visibilitychange', () => resolve(), { once: true });
-});
+function onPageVisible(run: () => void): () => void {
+  if (typeof document === 'undefined') {
+    run();
+    return () => undefined;
+  }
+  const stop = () => document.removeEventListener('visibilitychange', listener);
+  const listener = () => {
+    if (document.visibilityState === 'hidden') return;
+    stop();
+    run();
+  };
+  document.addEventListener('visibilitychange', listener);
+  return stop;
+}
 const browserClock: Clock = {
   now: () => Date.now(),
-  wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   set: (run, ms) => setTimeout(run, ms),
   clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
@@ -91,17 +104,10 @@ const browserClock: Clock = {
 let cooldownUntil = 0;
 
 /**
- * How recently a read of a room must have been sent for a new ask to join it
- * rather than read again. Shorter than the delay after an approval event
- * (use-room-pending-approvals-refresh.ts, 750 ms), so the re-read an event
- * asks for never joins a read sent before the event.
- */
-export const ROOM_APPROVALS_JOIN_MS = 500;
-
-/**
- * How long after the last view of a room is gone its read in flight is
- * cancelled. A view that comes straight back (React remounting the room, the
- * thread panel opening beside it) keeps the read.
+ * How a room list's view comes and goes: how long after the last view of a
+ * room is gone its read in flight is cancelled. A view that comes straight
+ * back (React remounting the room, the thread panel opening beside it) keeps
+ * the read.
  */
 export const ROOM_APPROVALS_LEAVE_MS = 0;
 
@@ -123,45 +129,103 @@ export function shownRoomApprovalsError<E>(error: E): E | undefined {
   return isAbortedRead(error) ? undefined : error;
 }
 
-type Flight = { promise: Promise<unknown>; controller: AbortController; sentAt: number | null };
-/** The one read of each room list: waiting (a Retry-After, a hidden tab) or sent. */
+type Flight = {
+  /** Its own read: the request, its quiet retry and their waits. */
+  run: Promise<unknown>;
+  /** What its callers get: its own answer, or that of the read that followed it (`next`). */
+  result: Promise<unknown>;
+  controller: AbortController;
+  /** Whether its request is out, and how many times fresh data had been asked for when it went. */
+  sent: boolean;
+  covers: number;
+  /** The read still running before it (it starts once that one is done), and the one that follows it. */
+  prev?: Flight;
+  next?: Flight;
+};
+/** The newest read of each room list: waiting (a Retry-After, a hidden tab, the read before it) or sent. */
 const flights = new Map<string, Flight>();
+/** How many times fresh data was asked for, by room list. */
+const stale = new Map<string, number>();
 /** How many views show each room list, and the cancel waiting for a room nobody shows any more. */
 const views = new Map<string, number>();
 const leaving = new Map<string, unknown>();
 
-/** A promise that rejects when `signal` aborts, with the read's own reason. */
-function onAbort(signal: AbortSignal, key: string): Promise<never> {
-  return new Promise<never>((_resolve, reject) => {
-    const fail = () => reject(new RoomApprovalsReadAborted(key));
-    if (signal.aborted) fail();
-    else signal.addEventListener('abort', fail, { once: true });
+/**
+ * Fresh data was asked for (an approval event, a decision, a reconnect): a
+ * read of `key` already out may hold a list from before, so the next ask is
+ * not answered with it. One more read follows it instead (readRoomApprovals).
+ */
+export function markRoomApprovalsStale(key: string): void {
+  if (!isRoomApprovalsKey(key)) return;
+  stale.set(key, (stale.get(key) ?? 0) + 1);
+}
+
+/**
+ * Waits for what `arm` starts (a timer, the tab shown again), or the read's
+ * cancel, whichever comes first; either way the other is let go: the timer
+ * cleared, the listeners removed.
+ */
+function waitFor(signal: AbortSignal, key: string, arm: (done: () => void) => () => void): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new RoomApprovalsReadAborted(key));
+      return;
+    }
+    let disarm: (() => void) | null = null;
+    let over = false;
+    const finish = () => {
+      over = true;
+      signal.removeEventListener('abort', cancelled);
+      disarm?.();
+    };
+    const cancelled = () => {
+      finish();
+      reject(new RoomApprovalsReadAborted(key));
+    };
+    signal.addEventListener('abort', cancelled);
+    const stop = arm(() => {
+      if (over) return;
+      finish();
+      resolve();
+    });
+    if (over) stop();
+    else disarm = stop;
   });
 }
 
-/** `ms` on the clock, or the read's cancel, whichever is first. */
-function waitOrAbort(ms: number, signal: AbortSignal, key: string, clock: Clock): Promise<void> {
-  const aborted = onAbort(signal, key);
-  aborted.catch(() => undefined);
-  return Promise.race([clock.wait(ms), aborted]);
+/** `work`, or the read's cancel, whichever is first; the cancel's listener is removed either way. */
+function unlessCancelled<T>(work: Promise<T>, signal: AbortSignal, key: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    if (signal.aborted) {
+      work.catch(() => undefined);
+      reject(new RoomApprovalsReadAborted(key));
+      return;
+    }
+    const cancelled = () => reject(new RoomApprovalsReadAborted(key));
+    signal.addEventListener('abort', cancelled, { once: true });
+    work.then(
+      (value) => { signal.removeEventListener('abort', cancelled); resolve(value); },
+      (error: unknown) => { signal.removeEventListener('abort', cancelled); reject(signal.aborted ? new RoomApprovalsReadAborted(key) : error); },
+    );
+  });
 }
 
 /** Until the viewer's cooldown has passed and the tab is visible: nobody sees the list, and a read would spend the limit. */
-async function untilReadable(signal: AbortSignal, key: string, clock: Clock, waited = false): Promise<void> {
+async function untilReadable(signal: AbortSignal, key: string, clock: Clock): Promise<void> {
   const hidden = clock.hidden ?? pageHidden;
-  const whenVisible = clock.whenVisible ?? nextVisibilityChange;
+  const onVisible = clock.onVisible ?? onPageVisible;
   for (;;) {
     const ahead = cooldownUntil - clock.now();
     if (ahead > 0) {
-      await waitOrAbort(ahead, signal, key, clock);
-      waited = true;
+      await waitFor(signal, key, (done) => {
+        const timer = clock.set(done, ahead);
+        return () => clock.clear(timer);
+      });
       continue;
     }
-    // A read that waited (a Retry-After) does not run in a tab hidden by then.
-    if (!waited || !hidden()) break;
-    const aborted = onAbort(signal, key);
-    aborted.catch(() => undefined);
-    await Promise.race([whenVisible(), aborted]);
+    // No read in a hidden tab, fresh or after a wait: what is asked for meanwhile joins it, read once when shown.
+    if (!hidden()) break;
+    await waitFor(signal, key, onVisible);
   }
   if (signal.aborted) throw new RoomApprovalsReadAborted(key);
 }
@@ -173,35 +237,38 @@ function noteRateLimit(error: unknown, clock: Clock): number {
 }
 
 /**
- * One read of a room list: after the cooldown, and on a 429 once more, quietly,
- * after its Retry-After with back-off. Only a second failure reaches the list
- * (and its "Could not load approvals." with Retry). A cancel ends it at once.
+ * One read of a room list: after the read before it, after the cooldown, in a
+ * visible tab, and on a 429 once more, quietly, after its Retry-After with
+ * back-off. Only a second failure reaches the list (and its "Could not load
+ * approvals." with Retry). A cancel ends it at once.
  */
 async function runRead<T>(key: string, read: (signal: AbortSignal) => Promise<T>, flight: Flight, clock: Clock): Promise<T> {
   const { signal } = flight.controller;
-  const attempt = async (waited: boolean) => {
-    await untilReadable(signal, key, clock, waited);
-    flight.sentAt = clock.now();
-    try {
-      // A read that does not hear its signal still ends at the cancel.
-      const aborted = onAbort(signal, key);
-      aborted.catch(() => undefined);
-      return await Promise.race([read(signal), aborted]);
-    } catch (error) {
-      if (signal.aborted) throw new RoomApprovalsReadAborted(key);
-      throw error;
-    }
+  if (flight.prev) {
+    // The read before it holds a list from before the latest ask for fresh data: this one goes out after it.
+    await unlessCancelled(flight.prev.run.then(() => undefined, () => undefined), signal, key);
+    flight.prev = undefined;
+  }
+  const attempt = async () => {
+    await untilReadable(signal, key, clock);
+    flight.sent = true;
+    flight.covers = stale.get(key) ?? 0;
+    return unlessCancelled(read(signal), signal, key);
   };
   try {
-    return await attempt(false);
+    return await attempt();
   } catch (error) {
     if (!isRateLimitedRead(error)) throw error;
     const after = noteRateLimit(error, clock);
     // The quiet retry: no sooner than Retry-After, spread so limited tabs do not all come back together.
-    flight.sentAt = null;
-    await waitOrAbort(refreshBackoffDelayMs(0, after, clock.random), signal, key, clock);
+    flight.sent = false;
+    const delay = refreshBackoffDelayMs(0, after, clock.random);
+    await waitFor(signal, key, (done) => {
+      const timer = clock.set(done, delay);
+      return () => clock.clear(timer);
+    });
     try {
-      return await attempt(true);
+      return await attempt();
     } catch (again) {
       if (isRateLimitedRead(again)) noteRateLimit(again, clock);
       throw again;
@@ -209,15 +276,29 @@ async function runRead<T>(key: string, read: (signal: AbortSignal) => Promise<T>
   }
 }
 
+/** What a flight's callers get: its answer, or, once a read followed it, that read's. */
+function followed(flight: Flight): Promise<unknown> {
+  return flight.run.then(
+    (value) => (flight.next ? flight.next.result : value),
+    (error: unknown) => (flight.next ? flight.next.result : Promise.reject(error)),
+  );
+}
+
+/** Cancels the newest read of `key` and any read still running before it. */
+function cancelReads(key: string): void {
+  for (let flight = flights.get(key); flight; flight = flight.prev) flight.controller.abort();
+}
+
 /**
  * Reads the room list `key` with `read`, given a signal that a switch to
  * another conversation aborts (watchRoomApprovals):
- * - one read per room list at a time: an ask while a read waits (a
- *   Retry-After, a hidden tab), or within ROOM_APPROVALS_JOIN_MS of sending
- *   it, joins it; a later ask replaces it, and the older read is cancelled;
- * - not before the viewer's cooldown has passed, nor in a tab hidden by then
- *   (Q06, round 3): shown again, it reads once, joined by SWR's own
- *   revalidation on focus;
+ * - one read per room list at a time: an ask joins the read there is, unless
+ *   that read went out before the latest ask for fresh data
+ *   (markRoomApprovalsStale). Then one more read is sent once it is done, and
+ *   asks meanwhile join that one; everyone waiting on the older read gets the
+ *   newer one's answer, never the older list, nor an error for it;
+ * - not before the viewer's cooldown has passed, nor in a hidden tab: shown
+ *   again, it reads once, joined by SWR's own revalidation on focus;
  * - a 429 starts (or lengthens) the cooldown, and the read is tried once more,
  *   quietly, after its Retry-After with back-off; only if that fails too does
  *   the list show its error;
@@ -225,21 +306,25 @@ async function runRead<T>(key: string, read: (signal: AbortSignal) => Promise<T>
  */
 export function readRoomApprovals<T>(key: string, read: (signal: AbortSignal) => Promise<T>, clock: Clock = browserClock): Promise<T> {
   const current = flights.get(key);
-  if (current && (current.sentAt === null || clock.now() - current.sentAt < ROOM_APPROVALS_JOIN_MS)) return current.promise as Promise<T>;
-  if (current) current.controller.abort();
-  const flight: Flight = { promise: Promise.resolve(), controller: new AbortController(), sentAt: null };
-  flight.promise = runRead(key, read, flight, clock).finally(() => {
+  if (current && (!current.sent || current.covers === (stale.get(key) ?? 0))) return current.result as Promise<T>;
+  const flight: Flight = { run: Promise.resolve(), result: Promise.resolve(), controller: new AbortController(), sent: false, covers: 0, prev: current };
+  if (current) current.next = flight;
+  flight.run = runRead(key, read, flight, clock).finally(() => {
     if (flights.get(key) === flight) flights.delete(key);
   });
+  flight.run.catch(() => undefined);
+  flight.result = followed(flight);
+  flight.result.catch(() => undefined);
   flights.set(key, flight);
-  return flight.promise as Promise<T>;
+  return flight.result as Promise<T>;
 }
 
 /**
  * A view of the room list `key` (the channel, its thread panel): while one is
  * shown its read runs; once the last is gone (a switch to another
- * conversation) the read in flight, the one waiting out a Retry-After and the
- * retry waiting for SWR are cancelled. Returns the release.
+ * conversation) the read in flight, the one waiting out a Retry-After or a
+ * hidden tab, and the retry waiting for SWR are cancelled, and their timers
+ * and listeners let go. Returns the release.
  */
 export function watchRoomApprovals(key: string, clock: Clock = browserClock): () => void {
   clock.clear(leaving.get(key));
@@ -255,18 +340,19 @@ export function watchRoomApprovals(key: string, clock: Clock = browserClock): ()
     leaving.set(key, clock.set(() => {
       leaving.delete(key);
       if (views.has(key)) return;
-      flights.get(key)?.controller.abort();
+      cancelReads(key);
       clock.clear(retries.get(key));
       retries.delete(key);
     }, ROOM_APPROVALS_LEAVE_MS));
   };
 }
 
-/** For tests: forget the cooldown and the retries. */
+/** For tests: forget the cooldown, the reads, the asks for fresh data and the retries. */
 export function resetRoomApprovalsReads(clock: Clock = browserClock): void {
   cooldownUntil = 0;
-  for (const flight of flights.values()) flight.controller.abort();
+  for (const key of [...flights.keys()]) cancelReads(key);
   flights.clear();
+  stale.clear();
   views.clear();
   for (const handle of leaving.values()) clock.clear(handle);
   leaving.clear();

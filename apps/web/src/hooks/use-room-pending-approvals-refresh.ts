@@ -21,9 +21,9 @@
  */
 import { useEffect } from 'react';
 import { useSWRConfig } from 'swr';
-import { api } from '@/lib/api';
+import { api, requestSignal } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
-import { isRoomApprovalsKey } from '@/lib/room-approvals-read';
+import { isRoomApprovalsKey, markRoomApprovalsStale } from '@/lib/room-approvals-read';
 
 /** The fallback poll of a room's pending approvals. */
 export const ROOM_PENDING_APPROVALS_REFRESH_MS = 30_000;
@@ -48,23 +48,38 @@ export const ROOM_PENDING_APPROVALS_REQUEST_TIMEOUT_MS = 20_000;
  */
 export const ROOM_PENDING_APPROVALS_READ_TIMEOUT_MS = 30_000;
 
+/** Statuses whose response has no body. */
+const NO_BODY = new Set([101, 103, 204, 205, 304]);
+
 /**
  * The request for a room's pending approvals (`/api/agent/actions/pending-by-space?space_id=…`),
  * given up after the timeout. The signal aborts the fetch and its body; the
  * race also ends a wait the signal cannot reach, such as a session refresh
  * after a 401 waiting on another tab's lock (astra, review of 995f3401).
- * `cancel`, when given, aborts it as well: the room is no longer shown.
+ * `cancel`, when given, aborts it as well: the room is no longer shown. The
+ * two are joined as every request joins them (lib/api.ts, requestSignal, which
+ * also works where AbortSignal.any is missing). The body is read here, under
+ * both, so that once it is read every listener is removed; the response
+ * returned holds it.
  */
-export function roomPendingApprovalsRequest(url: string, timeoutMs = ROOM_PENDING_APPROVALS_REQUEST_TIMEOUT_MS, cancel?: AbortSignal): Promise<Response> {
-  const timeout = AbortSignal.timeout(timeoutMs);
+export async function roomPendingApprovalsRequest(url: string, timeoutMs = ROOM_PENDING_APPROVALS_REQUEST_TIMEOUT_MS, cancel?: AbortSignal): Promise<Response> {
   // A switch to another conversation cancels the read too (lib/room-approvals-read.ts, watchRoomApprovals).
-  const signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout;
+  const { signal, cleanup } = requestSignal(cancel, timeoutMs);
+  let ended: () => void = () => undefined;
   const timedOut = new Promise<never>((_resolve, reject) => {
-    if (signal.aborted) reject(signal.reason);
-    else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    ended = () => reject(signal.reason);
+    if (signal.aborted) ended();
+    else signal.addEventListener('abort', ended, { once: true });
   });
   timedOut.catch(() => undefined);
-  return Promise.race([api.fetch(url, { signal }), timedOut]);
+  try {
+    const response = await Promise.race([api.fetch(url, { signal }), timedOut]);
+    const body = await Promise.race([response.text(), timedOut]);
+    return new Response(NO_BODY.has(response.status) ? null : body, { status: response.status, statusText: response.statusText, headers: response.headers });
+  } finally {
+    signal.removeEventListener('abort', ended);
+    cleanup?.();
+  }
 }
 
 /** The Inbox events a room re-reads its approvals on (lib/attention.ts, emitAttention). */
@@ -96,6 +111,8 @@ const rooms = new Map<string, RoomRefresh>();
  * own key.
  */
 export function scheduleRoomPendingApprovalsRefresh(key: string, refresh: () => unknown, timers: Timers = browserTimers): void {
+  // From now on a read of this room that is already out does not answer the re-read (lib/room-approvals-read.ts).
+  markRoomApprovalsStale(key);
   const current = rooms.get(key);
   if (current) {
     current.refresh = refresh;
