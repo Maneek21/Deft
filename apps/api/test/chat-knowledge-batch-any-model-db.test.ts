@@ -57,6 +57,8 @@ const { setupDrivesFixture } = await import('./fixtures/drives-fixture.js');
 
 const skip = !safeTestDatabaseUrl();
 let fx: Awaited<ReturnType<typeof setupDrivesFixture>>;
+/** A public channel of its own for the empty-answer case (the scan reads public channels only, unless Defty is in one). */
+const quiet = randomUUID();
 
 before(async () => {
   if (skip) return;
@@ -70,6 +72,8 @@ after(async () => {
     for (const table of ['action_receipts', 'agent_actions', 'work_intents', 'wiki_citations', 'wiki_ops_log', 'wiki_pages', 'message_classifications', 'messages']) {
       await fx.client.query(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]);
     }
+    await fx.client.query('DELETE FROM space_members WHERE space_id = $1', [quiet]);
+    await fx.client.query('DELETE FROM spaces WHERE id = $1', [quiet]);
     await fx.teardown();
   }
   await closeDb();
@@ -102,6 +106,8 @@ test('a wrapped episode answer decides the capture: the model\'s own title, not 
 test('an empty answer decides nothing: the keyword fallback captures, and the capture does not credit the model', { skip }, async () => {
   answer = 'empty';
   calls.length = 0;
+  await fx.client.query("INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, 'public', $4)", [quiet, fx.orgId, `release-${quiet.slice(0, 8)}`, fx.people.member]);
+  await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), quiet, fx.people.member2]);
   const ids: string[] = [];
   for (const [i, [user, text]] of ([
     [fx.people.member2, 'Which day do we freeze the release branch?'],
@@ -109,11 +115,11 @@ test('an empty answer decides nothing: the keyword fallback captures, and the ca
   ] as const).entries()) {
     const id = randomUUID();
     await fx.client.query(`INSERT INTO messages (id, org_id, space_id, user_id, content, created_at) VALUES ($1, $2, $3, $4, $5, now() - make_interval(secs => $6))`,
-      [id, fx.orgId, fx.spaces.other, user, text, 120 - i * 30]);
+      [id, fx.orgId, quiet, user, text, 120 - i * 30]);
     ids.push(id);
   }
 
-  await handleChatKnowledgeBatch({ name: 'chat-knowledge-batch', data: { orgId: fx.orgId, spaceId: fx.spaces.other, lookbackMs: 60 * 60 * 1000, quietMs: 0 } } as any);
+  await handleChatKnowledgeBatch({ name: 'chat-knowledge-batch', data: { orgId: fx.orgId, spaceId: quiet, lookbackMs: 60 * 60 * 1000, quietMs: 0 } } as any);
 
   assert.ok(calls.includes('episode'), 'the model was asked');
   const { rows } = await fx.client.query(`SELECT title, metadata FROM work_intents WHERE org_id = $1 AND source_message_id = ANY($2::text[])`, [fx.orgId, ids]);

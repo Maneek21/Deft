@@ -68,7 +68,7 @@ export async function deliverKnowledgeChange(event: KnowledgeChangeEvent, spaceI
     }
     if (to) deps.send(to, event, knowledgeChangeNotice(page, spaceId, sourceMessageId));
   } catch {
-    console.warn(`[knowledge-events] ${event} notice not sent: the check or the send failed`);
+    console.warn('[knowledge-events] a Knowledge notice was not sent: the check or the send failed');
   }
 }
 
