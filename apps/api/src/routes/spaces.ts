@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { postgresTextSchema } from '../lib/input-text.js';
 import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
@@ -14,6 +14,10 @@ import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lo
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
 import { applyAccessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
 import { parseSharedCursor, spaceDocuments } from '../lib/chat-documents.js';
+import { chatFolderTree, linkChatFolder, unlinkChatFolder } from '../lib/chat-folder-links.js';
+import { ensureWorkspaceDrive, hasWorkspaceDrive } from '../lib/drives.js';
+import { DocumentRefusal } from '../lib/documents.js';
+import { jsonBody } from '../lib/request-body.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
 import { markChatMentionsSeen } from '../lib/chat-mention-seen.js';
 
@@ -496,15 +500,95 @@ spaceRoutes.get('/:id/documents', async (c) => {
     const rawCursor = c.req.query('cursor');
     const cursor = rawCursor === undefined ? null : parseSharedCursor(rawCursor);
     if (rawCursor !== undefined && !cursor) return c.json({ error: 'Invalid cursor', code: 'VALIDATION_ERROR' }, 400);
-    const listed = await db.transaction(async (tx) => {
+    const read = () => db.transaction(async (tx) => {
       if (!(await requireSpaceMembership(spaceId, user.id, user.org_id, tx))) return null;
+      // A first page in a workspace whose Workspace drive isn't made yet (nothing has asked for the drive
+      // list): `can_link` must count it, so it is made and the page read again.
+      if (cursor === null && !(await hasWorkspaceDrive(tx, user.org_id))) return 'no_workspace_drive' as const;
       return spaceDocuments(tx, user.id, user.org_id, spaceId, cursor);
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
-    if (!listed) return c.json(NOT_A_MEMBER, 403);
+    let listed = await read();
+    if (listed === 'no_workspace_drive') {
+      await ensureWorkspaceDrive(user.org_id);
+      listed = await read();
+    }
+    if (!listed || listed === 'no_workspace_drive') return c.json(NOT_A_MEMBER, 403);
     return c.json(listed);
   } catch (err) {
     console.error('Failed to list the space’s documents:');
     return c.json({ error: 'Failed to list the documents', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// The chat's folder (lib/chat-folder-links.ts holds the rules and the lock order).
+// POST /api/spaces/:id/folder-link { role, drive_id, name, parent_folder_id? } makes a
+// folder and links it in one transaction; { role, folder_id } links an existing one.
+// Needs a seat in the chat and edit on the drive; the role is edit, comment or view.
+const folderLinkRoleSchema = z.enum(['full', 'edit', 'comment', 'view']);
+const folderLinkSchema = z.union([
+  z.object({
+    role: folderLinkRoleSchema,
+    drive_id: z.string().trim().min(1).max(200),
+    name: z.string().trim().min(1).max(200),
+    parent_folder_id: z.string().trim().min(1).max(200).nullable().optional(),
+  }).strict(),
+  z.object({ role: folderLinkRoleSchema, folder_id: z.string().trim().min(1).max(200) }).strict(),
+]);
+
+function folderLinkFailure(c: Context, error: unknown, what: string) {
+  if (error instanceof DocumentRefusal) return c.json({ error: error.message, code: error.code }, error.status);
+  console.error('[spaces] a chat folder request failed');
+  return c.json({ error: `Failed to ${what}`, code: 'INTERNAL_ERROR' }, 500);
+}
+
+spaceRoutes.post('/:id/folder-link', async (c) => {
+  try {
+    const user = c.get('user');
+    const parsed = folderLinkSchema.safeParse(await jsonBody(c));
+    if (!parsed.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+    const body = parsed.data;
+    const target = 'folder_id' in body
+      ? { folderId: body.folder_id }
+      : { driveId: body.drive_id, name: body.name, parentFolderId: body.parent_folder_id ?? null };
+    // The home this request made, read under its own locks (lib/chat-folder-links.ts).
+    const folder = await linkChatFolder({ orgId: user.org_id, userId: user.id, spaceId: c.req.param('id'), role: body.role, target });
+    return c.json({ linked_folder: folder }, 201);
+  } catch (error) {
+    return folderLinkFailure(c, error, 'link the folder');
+  }
+});
+
+// DELETE /api/spaces/:id/folder-link { link_id }: unlinks the chat's folder that the caller saw
+// (a seat in the chat and edit on the drive). 409 LINK_CHANGED when the chat's folder is now another one.
+const folderUnlinkSchema = z.object({ link_id: z.string().trim().min(1).max(200) }).strict();
+spaceRoutes.delete('/:id/folder-link', async (c) => {
+  try {
+    const user = c.get('user');
+    const parsed = folderUnlinkSchema.safeParse(await jsonBody(c));
+    if (!parsed.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+    await unlinkChatFolder({ orgId: user.org_id, userId: user.id, spaceId: c.req.param('id'), linkId: parsed.data.link_id });
+    return c.json({ success: true });
+  } catch (error) {
+    return folderLinkFailure(c, error, 'unlink the folder');
+  }
+});
+
+// GET /api/spaces/:id/folder-link/tree: the chat's folder as a tree, for the Docs tab: its
+// folders, and the documents under it the caller can open. Needs a seat; one read-only,
+// repeatable-read snapshot. 404 when the chat has no folder that gives anything.
+spaceRoutes.get('/:id/folder-link/tree', async (c) => {
+  try {
+    const user = c.get('user');
+    const spaceId = c.req.param('id');
+    const tree = await db.transaction(async (tx) => {
+      if (!(await requireSpaceMembership(spaceId, user.id, user.org_id, tx))) return 'not_member' as const;
+      return chatFolderTree(tx, user.id, user.org_id, spaceId);
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+    if (tree === 'not_member') return c.json(NOT_A_MEMBER, 403);
+    if (!tree) return c.json({ error: 'This chat has no linked folder', code: 'NOT_FOUND' }, 404);
+    return c.json(tree);
+  } catch (error) {
+    return folderLinkFailure(c, error, 'list the folder');
   }
 });
 

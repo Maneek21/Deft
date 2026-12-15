@@ -5,7 +5,9 @@
 // Roles (the access check, lib/document-access.ts):
 // - creating a document needs edit on its drive: the drive named, the
 //   parent's drive for a sub-page, or else the caller's My drive
-//   (ensurePersonalDrive). A folder or parent page must be in that drive;
+//   (ensurePersonalDrive). A folder or parent page must be in that drive.
+//   In a folder, edit on that folder through a chat's folder
+//   (folderLinkRoleFor) is enough too;
 // - changing a document's title, icon or template flag, and deleting it,
 //   need edit on the document;
 // - a move needs edit on the document and on both drives;
@@ -49,7 +51,10 @@
 //
 // Access loss (rule C3): a move to another drive and a delete call
 // applyAccessLossInTx in their transaction and finishAccessLoss after the
-// commit. A move also tells listeners the target drive's people gained
+// commit. So do a move inside a drive that has a chat's folder, a folder
+// moved in such a drive and a folder deleted there, since a chat's folder
+// reaches only what is under it (hasFolderLinksInTx); deleting a folder also
+// removes its own link. A move also tells listeners the target drive's people gained
 // access, and a restore that access came back (emitDocumentAccessChanged).
 //
 // Events (rule C4): after a commit, `document:updated`, ids only, goes to each
@@ -72,7 +77,7 @@ import { and, asc, desc, eq, gte, inArray, isNull, ne, notExists, sql, type SQL 
 import { alias, type PgInsertValue } from 'drizzle-orm/pg-core';
 import { imageFileIds, replaceImagesExcept } from './document-images.js';
 import {
-  docFavorites, docFolders, documentAttachments, documentShares, documents, documentSpreadsheets, drives,
+  docFavorites, docFolderLinks, docFolders, documentAttachments, documentShares, documents, documentSpreadsheets, drives,
   type DocFolderRow, type DocRole, type DocumentKind, type DocumentRow,
 } from '@deft/db/documents';
 import {
@@ -87,7 +92,7 @@ import {
 import { encodedStateBytes, withinSizeCap } from '../collab/limits.js';
 import { sheetsEnabled, visibleDocumentKindCondition } from './sheets-flag.js';
 import { db } from './db.js';
-import { documentRoleFor, roleAtLeast, visibleDocumentCondition, visibleDocumentIdSql, visibleDriveIdSql, type Executor } from './document-access.js';
+import { documentRoleFor, folderLinkRoleFor, roleAtLeast, visibleDocumentCondition, visibleDocumentIdSql, visibleDriveIdSql, type Executor } from './document-access.js';
 import { accessLossInTx, finishAccessLoss, type PendingAccessLoss } from './document-access-change.js';
 import { emitDocumentAccessChanged, emitDocumentUpdated } from './document-access-events.js';
 import { emitDocumentEvent } from './document-events.js';
@@ -130,6 +135,26 @@ async function lockDriveForEditInTx(tx: Tx, actor: DriveActor, driveId: string, 
   if (!access || access.role === null) throw missing;
   if (!roleAtLeast(access.role, 'edit')) throw forbidden('You need edit access to this drive');
   return access;
+}
+
+/**
+ * lockDriveForEditInTx for a new document, which also passes with edit on
+ * `folderId` through a chat's folder (folderLinkRoleFor): a chat's members
+ * make documents in the chat's folder, and in the folders under it, without a
+ * role on the rest of the drive. The drive is locked either way; it can't be
+ * frozen, since a frozen drive's chat folders give nothing.
+ */
+async function lockDriveForCreateInTx(tx: Tx, actor: DriveActor, driveId: string, folderId: string | null, missing: DocumentRefusal): Promise<void> {
+  const access = await driveAccess(tx, actor, driveId, true);
+  if (!access) throw missing;
+  if (roleAtLeast(access.role, 'edit')) return;
+  const viaFolder = folderId ? await folderLinkRoleFor(actor.id, actor.org_id, folderId, tx) : null;
+  if (viaFolder && (await liveFolderInDrive(tx, actor.org_id, driveId, folderId!))) {
+    if (roleAtLeast(viaFolder, 'edit')) return;
+    throw forbidden('You need edit access to this folder');
+  }
+  if (access.role === null) throw missing;
+  throw forbidden('You need edit access to this drive');
 }
 
 /** The drive of a live document of `orgId`, or null: read before the locks, checked again under them. */
@@ -235,6 +260,42 @@ function deleteStampSql(orgId: string, treeIds: string[]): SQL {
     (SELECT max(stamp_doc.deleted_at) FROM documents stamp_doc
       WHERE stamp_doc.org_id = ${orgId} AND stamp_doc.id = ANY(${sql.param(treeIds)}::text[]) AND stamp_doc.is_deleted = true)
     + interval '1 microsecond')`;
+}
+
+/**
+ * True when the drive has a chat's folder (doc_folder_links). Then moving a
+ * document or a folder inside the drive, or deleting a folder, can change
+ * who may open what (the access check's folder grant), so it takes the
+ * access-loss path a move between drives takes. Read under the drive's FOR
+ * UPDATE: a link is written under the same lock (lib/chat-folder-links.ts).
+ */
+async function hasFolderLinksInTx(tx: Tx, orgId: string, driveId: string): Promise<boolean> {
+  const [link] = await tx.select({ id: docFolderLinks.id }).from(docFolderLinks)
+    .where(and(eq(docFolderLinks.org_id, orgId), eq(docFolderLinks.drive_id, driveId))).limit(1);
+  return Boolean(link);
+}
+
+/**
+ * The documents under the folder `folderId` of `driveId`, at any depth (in it,
+ * in a folder under it, or a sub-page of one there), the trash included: the
+ * ones a move or delete of that folder can change a chat folder's reach on,
+ * so the access-loss barrier names them rather than the whole workspace.
+ */
+async function documentsUnderFolderInTx(tx: Tx, orgId: string, driveId: string, folderId: string): Promise<string[]> {
+  const result = await tx.execute(sql`WITH RECURSIVE under_folder AS (
+      SELECT ${folderId}::text AS id
+      UNION
+      SELECT under_child.id FROM doc_folders under_child JOIN under_folder ON under_child.parent_folder_id = under_folder.id
+        WHERE under_child.org_id = ${orgId} AND under_child.drive_id = ${driveId}
+    ), under_doc AS (
+      SELECT under_top.id FROM documents under_top JOIN under_folder ON under_top.folder_id = under_folder.id
+        WHERE under_top.org_id = ${orgId} AND under_top.drive_id = ${driveId}
+      UNION
+      SELECT under_page.id FROM documents under_page JOIN under_doc ON under_page.parent_document_id = under_doc.id
+        WHERE under_page.org_id = ${orgId} AND under_page.drive_id = ${driveId}
+    )
+    SELECT id FROM under_doc`);
+  return (result.rows as Array<{ id: string }>).map((row) => row.id);
 }
 
 /** finishAccessLoss after a commit, on its own. */
@@ -356,7 +417,7 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
   if (parentDriveId && input.driveId && input.driveId !== parentDriveId) throw parentNotInDrive();
   await lockActorInTx(tx, actor);
   const driveId = input.driveId ?? parentDriveId ?? (await myDriveInTx(tx, orgId, userId));
-  await lockDriveForEditInTx(tx, actor, driveId, parentId ? notFound() : notFound('Drive'));
+  await lockDriveForCreateInTx(tx, actor, driveId, folderId, parentId ? notFound() : notFound('Drive'));
   if (parentId) {
     const [parentRow] = await tx.select({ drive_id: documents.drive_id, kind: documents.kind }).from(documents)
       .where(and(eq(documents.id, parentId), eq(documents.org_id, orgId), eq(documents.is_deleted, false))).limit(1);
@@ -594,11 +655,14 @@ export async function moveDocument(input: { orgId: string; userId: string; docum
       position: sql`CASE WHEN ${isRoot} THEN ${position}::double precision ELSE ${documents.position} END`,
       updated_at: new Date(),
     }).where(and(eq(documents.org_id, orgId), inArray(documents.id, ids)));
-    const loss = fromDriveId !== toDriveId ? await accessLossInTx(tx, { orgId, driveId: fromDriveId, documentIds: ids }) : null;
+    // Inside one drive, a move changes access only through a chat's folder: into one, out of one, or between two.
+    const changesAccess = fromDriveId !== toDriveId || await hasFolderLinksInTx(tx, orgId, fromDriveId);
+    const loss = changesAccess ? await accessLossInTx(tx, { orgId, driveId: fromDriveId, documentIds: ids }) : null;
     return { ids, fromDriveId, loss };
   });
   if (outcome.loss) await finishLoss(outcome.loss);
-  if (outcome.fromDriveId !== toDriveId) emitDocumentAccessChanged({ orgId, driveId: toDriveId, documentIds: outcome.ids });
+  // finishLoss told the old drive; a move to another drive tells the new one too.
+  if (outcome.loss && outcome.fromDriveId !== toDriveId) emitDocumentAccessChanged({ orgId, driveId: toDriveId, documentIds: outcome.ids });
   emitDocumentEvent({ type: 'moved', orgId, documentIds: outcome.ids, fromDriveId: outcome.fromDriveId, toDriveId, actorId: userId });
   await emitDocumentUpdated(orgId, outcome.ids);
   return { movedIds: outcome.ids };
@@ -702,26 +766,36 @@ async function lockFolderForEditInTx(tx: Tx, actor: DriveActor, folderId: string
 
 /** Creates a folder in `driveId`, at its root or in `parentFolderId` (edit on the drive). */
 export async function createFolder(input: { orgId: string; userId: string; driveId: string; parentFolderId?: string | null; name: string }): Promise<DocFolderRow> {
-  const { orgId, userId, driveId } = input;
-  const parentFolderId = input.parentFolderId ?? null;
-  const actor = actorOf(orgId, userId);
+  const actor = actorOf(input.orgId, input.userId);
   return db.transaction(async (tx) => {
     await lockActorInTx(tx, actor);
-    await lockDriveForEditInTx(tx, actor, driveId);
-    if (parentFolderId && !(await liveFolderInDrive(tx, orgId, driveId, parentFolderId))) throw folderNotInDrive();
-    const [folder] = await tx.insert(docFolders).values({
-      org_id: orgId, drive_id: driveId, parent_folder_id: parentFolderId, name: input.name,
-      position: await nextFolderPosition(tx, orgId, driveId, parentFolderId), created_by: userId,
-    }).returning();
-    return folder!;
+    await lockDriveForEditInTx(tx, actor, input.driveId);
+    return insertFolderInTx(tx, input);
   });
+}
+
+/**
+ * The folder insert, for a caller holding the drive FOR UPDATE with edit
+ * checked (createFolder, and a chat's new folder: lib/chat-folder-links.ts):
+ * at the drive's root or in its live folder `parentFolderId`, after its
+ * siblings.
+ */
+export async function insertFolderInTx(tx: Tx, input: { orgId: string; userId: string; driveId: string; parentFolderId?: string | null; name: string }): Promise<DocFolderRow> {
+  const { orgId, userId, driveId } = input;
+  const parentFolderId = input.parentFolderId ?? null;
+  if (parentFolderId && !(await liveFolderInDrive(tx, orgId, driveId, parentFolderId))) throw folderNotInDrive();
+  const [folder] = await tx.insert(docFolders).values({
+    org_id: orgId, drive_id: driveId, parent_folder_id: parentFolderId, name: input.name,
+    position: await nextFolderPosition(tx, orgId, driveId, parentFolderId), created_by: userId,
+  }).returning();
+  return folder!;
 }
 
 /** Renames, moves inside its drive, or reorders a folder (edit on the drive). Moving it under itself is 409 MOVE_CYCLE. */
 export async function updateFolder(input: { orgId: string; userId: string; folderId: string; name?: string; parentFolderId?: string | null;
   position?: number }): Promise<DocFolderRow> {
   const { orgId } = input;
-  return db.transaction(async (tx) => {
+  const outcome = await db.transaction(async (tx) => {
     const folder = await lockFolderForEditInTx(tx, actorOf(orgId, input.userId), input.folderId);
     const set: Partial<typeof docFolders.$inferInsert> = {};
     if (input.name !== undefined) set.name = input.name;
@@ -740,10 +814,18 @@ export async function updateFolder(input: { orgId: string; userId: string; folde
       }
       set.parent_folder_id = input.parentFolderId;
     }
-    if (Object.keys(set).length === 0) return folder;
+    if (Object.keys(set).length === 0) return { folder, loss: null };
     const [updated] = await tx.update(docFolders).set({ ...set, updated_at: new Date() }).where(eq(docFolders.id, folder.id)).returning();
-    return updated!;
+    // A folder moved into, out of or between chats' folders takes or gives their access to all under it.
+    const moved = set.parent_folder_id !== undefined && set.parent_folder_id !== folder.parent_folder_id;
+    const loss = moved && await hasFolderLinksInTx(tx, orgId, folder.drive_id)
+      ? await accessLossInTx(tx, { orgId, driveId: folder.drive_id, documentIds: await documentsUnderFolderInTx(tx, orgId, folder.drive_id, folder.id) })
+      : null;
+    return { folder: updated!, loss };
   });
+  // finishLoss emits the change for every document under the folder, gained or lost.
+  if (outcome.loss) await finishLoss(outcome.loss);
+  return outcome.folder;
 }
 
 /**
@@ -753,8 +835,13 @@ export async function updateFolder(input: { orgId: string; userId: string; folde
  */
 export async function deleteFolder(input: { orgId: string; userId: string; folderId: string }): Promise<void> {
   const { orgId } = input;
-  const movedIds = await db.transaction(async (tx) => {
+  const outcome = await db.transaction(async (tx) => {
     const folder = await lockFolderForEditInTx(tx, actorOf(orgId, input.userId), input.folderId);
+    // Its contents move up, out of it: a chat's folder at or above it may stop reaching them, and its own link goes.
+    const linked = await hasFolderLinksInTx(tx, orgId, folder.drive_id);
+    // Read before anything moves: what sits under the folder now is what its removal can change.
+    const under = linked ? await documentsUnderFolderInTx(tx, orgId, folder.drive_id, folder.id) : [];
+    await tx.delete(docFolderLinks).where(and(eq(docFolderLinks.org_id, orgId), eq(docFolderLinks.folder_id, folder.id)));
     const now = new Date();
     const moved = await tx.update(documents).set({ folder_id: folder.parent_folder_id, updated_at: now })
       .where(and(eq(documents.org_id, orgId), eq(documents.folder_id, folder.id)))
@@ -765,9 +852,11 @@ export async function deleteFolder(input: { orgId: string; userId: string; folde
     await tx.update(docFolders).set({ parent_folder_id: folder.parent_folder_id, updated_at: now })
       .where(and(eq(docFolders.org_id, orgId), eq(docFolders.parent_folder_id, folder.id)));
     await tx.update(docFolders).set({ is_deleted: true, deleted_at: now, updated_at: now }).where(eq(docFolders.id, folder.id));
-    return moved.filter((row) => !row.is_deleted).map((row) => row.id);
+    const loss = linked ? await accessLossInTx(tx, { orgId, driveId: folder.drive_id, documentIds: under }) : null;
+    return { movedIds: moved.filter((row) => !row.is_deleted).map((row) => row.id), loss };
   });
-  await emitDocumentUpdated(orgId, movedIds);
+  if (outcome.loss) await finishLoss(outcome.loss);
+  await emitDocumentUpdated(orgId, outcome.movedIds);
 }
 
 // ---------------------------------------------------------------------------

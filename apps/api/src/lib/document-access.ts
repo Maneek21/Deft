@@ -9,7 +9,7 @@
 import { sql } from 'drizzle-orm';
 import { db } from './db.js';
 import {
-  canHoldDocumentAccessSql, DOC_ROLE_RANK, documentRoleQuery, documentViewersQuery, driveRoleQuery,
+  canHoldDocumentAccessSql, DOC_ROLE_RANK, documentRoleQuery, documentViewersQuery, driveFileRoleQuery, driveRoleQuery, folderLinkRoleQuery,
   spaceMembersWhoCannotOpenQuery, type DocRole,
 } from './document-access-sql.js';
 
@@ -32,6 +32,24 @@ export async function documentRoleFor(userId: string, orgId: string, documentId:
 /** `userId`'s role on the drive `driveId` of `orgId`, or null. */
 export async function driveRoleFor(userId: string, orgId: string, driveId: string, executor: Executor = db): Promise<DocRole | null> {
   const result = await executor.execute(driveRoleQuery(userId, orgId, driveId));
+  return storedRole((result.rows[0] as { role?: unknown } | undefined)?.role);
+}
+
+/**
+ * `userId`'s role on the live drive file `driveFileId` of `orgId`: its drive
+ * role, or a chat folder it sits under (driveFileRoleQuery), or null.
+ */
+export async function driveFileRoleFor(userId: string, orgId: string, driveFileId: string, executor: Executor = db): Promise<DocRole | null> {
+  const result = await executor.execute(driveFileRoleQuery(userId, orgId, driveFileId));
+  return storedRole((result.rows[0] as { role?: unknown } | undefined)?.role);
+}
+
+/**
+ * `userId`'s role on the live folder `folderId` of `orgId` through a chat's
+ * folder (folderLinkRoleQuery), or null. Not a drive role.
+ */
+export async function folderLinkRoleFor(userId: string, orgId: string, folderId: string, executor: Executor = db): Promise<DocRole | null> {
+  const result = await executor.execute(folderLinkRoleQuery(userId, orgId, folderId));
   return storedRole((result.rows[0] as { role?: unknown } | undefined)?.role);
 }
 

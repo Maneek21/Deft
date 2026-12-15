@@ -17,7 +17,7 @@ import {
 } from '@deft/db/schema';
 import { db } from './db.js';
 import { documentAttachmentReadableForPersonSql } from './document-attachment-access.js';
-import { driveRoleFor, roleAtLeast, visibleDriveIdSql } from './document-access.js';
+import { driveFileRoleFor, roleAtLeast, visibleDriveFileIdSql } from './document-access.js';
 import { driveFilesEnabled } from './drive-files-flag.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { unjoinedPublicSpaceReadableSql } from './space-membership.js';
@@ -114,8 +114,9 @@ export async function driveFileOfAttachment(fileId: string, orgId: string, reade
 
 /**
  * The drive branch (spec 5.5, files in drives): a files row that is a
- * version of a drive file is read through that file's drive and nothing
- * else, the uploader included. Its current version needs view on the drive,
+ * version of a drive file is read through that file's drive, or a chat
+ * folder it sits under (visibleDriveFileIdSql, the one access check), and
+ * nothing else, the uploader included. Its current version needs view,
  * an older one edit and not a guest (history is edit-only and never a
  * guest's, as a document's: G2). A file in
  * the trash, in a deleted or frozen drive, or while files in drives are
@@ -135,7 +136,7 @@ async function canReadDriveFileAttachment(
     LIMIT 1`);
   if (other.rows.length > 0) return false;
   if (!link.current && await isGuest(orgId, userId)) return false;
-  return roleAtLeast(await driveRoleFor(userId, orgId, link.drive_id), link.current ? 'view' : 'edit');
+  return roleAtLeast(await driveFileRoleFor(userId, orgId, link.drive_file_id), link.current ? 'view' : 'edit');
 }
 
 /** A guest never reads a drive file's older versions, whatever their role on the drive (as a document's history). */
@@ -293,11 +294,14 @@ export async function authorizeAttachmentDownload(params: Readonly<{
       if (!driveFile || driveFile.is_deleted || !lockedDriveIds.has(driveFile.drive_id)) throw missing();
       const current = driveFile.current_file_id === file.id;
       if (!current && member.role === 'guest') throw missing();
+      // Chats holding a folder of the drive (doc_folder_links) are seats too: the file's folder may be under one.
       await tx.select({ space_id: spaceMembers.space_id }).from(spaceMembers)
         .where(and(eq(spaceMembers.user_id, params.user_id), sql`${spaceMembers.space_id} IN (SELECT ${driveMembers.principal_id} FROM ${driveMembers}
-          WHERE ${driveMembers.org_id} = ${params.org_id} AND ${driveMembers.principal_type} = 'space' AND ${driveMembers.drive_id} = ${driveFile.drive_id})`))
+          WHERE ${driveMembers.org_id} = ${params.org_id} AND ${driveMembers.principal_type} = 'space' AND ${driveMembers.drive_id} = ${driveFile.drive_id}
+          UNION SELECT file_folder_link.principal_id FROM doc_folder_links file_folder_link
+          WHERE file_folder_link.org_id = ${params.org_id} AND file_folder_link.principal_type = 'space' AND file_folder_link.drive_id = ${driveFile.drive_id})`))
         .orderBy(spaceMembers.space_id).for('share');
-      const admitted = await tx.execute(sql`SELECT ${visibleDriveIdSql(params.user_id, params.org_id, sql`${driveFile.drive_id}`,
+      const admitted = await tx.execute(sql`SELECT ${visibleDriveFileIdSql(params.user_id, params.org_id, sql`${driveFile.id}`,
         current ? 'view' : 'edit')} AS ok`);
       if ((admitted.rows[0] as { ok?: unknown } | undefined)?.ok !== true) throw missing();
     } else {
@@ -336,7 +340,8 @@ export async function authorizeAttachmentDownload(params: Readonly<{
         // and documents are SHARE-locked above, the caller's org_members row at
         // the start (a departure, a role change or an agent's pause updates
         // it), and here the caller's seats in the chats those drives and
-        // documents grant to, so a removal from one waits too. A document that
+        // documents grant to (chats holding a folder of those drives included),
+        // so a removal from one waits too. A document that
         // moved to a drive not locked above, or a link to a document not locked
         // there, counts for nothing.
         const lockedDriveIds = new Set(lockedDrives.map((drive) => drive.id));
@@ -346,7 +351,10 @@ export async function authorizeAttachmentDownload(params: Readonly<{
         const grantingChats = sql`(SELECT ${driveMembers.principal_id} FROM ${driveMembers}
           WHERE ${driveMembers.org_id} = ${params.org_id} AND ${driveMembers.principal_type} = 'space' AND ${inArray(driveMembers.drive_id, driveIds)}
           UNION SELECT ${documentShares.principal_id} FROM ${documentShares}
-          WHERE ${documentShares.org_id} = ${params.org_id} AND ${documentShares.principal_type} = 'space' AND ${inArray(documentShares.document_id, documentIds)})`;
+          WHERE ${documentShares.org_id} = ${params.org_id} AND ${documentShares.principal_type} = 'space' AND ${inArray(documentShares.document_id, documentIds)}
+          UNION SELECT doc_folder_link.principal_id FROM doc_folder_links doc_folder_link
+          WHERE doc_folder_link.org_id = ${params.org_id} AND doc_folder_link.principal_type = 'space'
+            AND doc_folder_link.drive_id IN (${sql.join(driveIds.map((id) => sql`${id}`), sql`, `)}))`;
         await tx.select({ space_id: spaceMembers.space_id }).from(spaceMembers)
           .where(and(eq(spaceMembers.user_id, params.user_id), sql`${spaceMembers.space_id} IN ${grantingChats}`))
           .orderBy(spaceMembers.space_id).for('share');

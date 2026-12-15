@@ -16,7 +16,9 @@
 //   recent ones as `admin_changes`, which the members panel shows as a notice.
 // - Links: linking a chat, or raising a link's role, needs full and
 //   membership of the chat (locked until commit); lowering or removing a
-//   link needs full. That holds whichever endpoint the change comes through:
+//   link needs full. A chat has one home: a linked drive or a folder
+//   (lib/chat-folder-links.ts), never both, so a chat with a folder is
+//   refused a drive (409 SPACE_ALREADY_LINKED). That holds whichever endpoint the change comes through:
 //   the admin path doesn't reach link rows.
 // - A grant, made or raised, can't name someone who could never hold access
 //   (canHoldDocumentAccess), nor a chat of this workspace the caller can't
@@ -88,7 +90,7 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { and, asc, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
-import { docFavorites, documents, driveMembers, drives, type DocRole, type DriveMemberRow, type DriveRow } from '@deft/db/documents';
+import { docFavorites, docFolderLinks, documents, driveMembers, drives, type DocRole, type DriveMemberRow, type DriveRow } from '@deft/db/documents';
 import { auditLog, orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from '../lib/db.js';
 import { DOC_ROLE_RANK, canHoldDocumentAccess, driveRoleFor, roleAtLeast } from '../lib/document-access.js';
@@ -96,6 +98,7 @@ import { accessLossInTx, finishAccessLoss } from '../lib/document-access-change.
 import { emitDocumentAccessChanged, type DocumentAccessChange } from '../lib/document-access-events.js';
 import { emitDocumentEvent } from '../lib/document-events.js';
 import { driveTrash, driveTree } from '../lib/documents.js';
+import { chatHasFolderInTx } from '../lib/chat-folder-links.js';
 import { driveAccess, lockAccountInTx, lockActorInTx, type DriveAccess } from '../lib/drive-locks.js';
 import { notesMovePending } from '../lib/drives-move/pending.js';
 import {
@@ -127,7 +130,7 @@ const CANNOT_HOLD = refusal(400, 'That person or chat can’t be given access to
 const MEMBER_NOT_FOUND = refusal(404, 'Member not found', 'NOT_FOUND');
 const PERSONAL_OWNER = refusal(409, 'The owner of a personal drive keeps full access to it', 'PERSONAL_DRIVE_OWNER');
 const ALREADY_MEMBER = refusal(409, 'Already a member of this drive; change their role instead', 'ALREADY_MEMBER');
-const ALREADY_LINKED = refusal(409, 'This chat is already linked to a drive', 'SPACE_ALREADY_LINKED');
+const ALREADY_LINKED = refusal(409, 'This chat already has a linked drive or folder', 'SPACE_ALREADY_LINKED');
 const NOT_IN_CHAT = refusal(403, 'You can only link a chat you are in', 'SPACE_MEMBERSHIP_REQUIRED');
 const OWNER_ONLY = refusal(403, 'Only the workspace owner can see or hand on a departed person’s drive', 'OWNER_ONLY');
 const OWNERS_AND_ADMINS = refusal(403, 'Only workspace owners and admins can see drives without a manager', 'FORBIDDEN');
@@ -650,8 +653,9 @@ driveRoutes.delete('/:id', async (c) => {
       ))).map((row) => row.id);
       const now = new Date();
       await tx.update(drives).set({ is_deleted: true, deleted_at: now, updated_at: now }).where(eq(drives.id, drive.id));
-      // A chat links one drive at most; free it for another.
+      // A chat links one drive or one folder at most; free it for another.
       await tx.delete(driveMembers).where(and(eq(driveMembers.drive_id, drive.id), eq(driveMembers.is_link, true)));
+      await tx.delete(docFolderLinks).where(and(eq(docFolderLinks.org_id, user.org_id), eq(docFolderLinks.drive_id, drive.id)));
       const loss = await accessLossInTx(tx, { orgId: user.org_id, driveId: drive.id, documentIds });
       return { drive, documentIds, loss };
     });
@@ -866,7 +870,7 @@ driveRoutes.post('/:id/link-space', async (c) => {
         eq(driveMembers.org_id, user.org_id), eq(driveMembers.principal_type, 'space'), eq(driveMembers.principal_id, spaceId),
         eq(driveMembers.is_link, true),
       )).limit(1);
-      if (linked) throw new Refused(ALREADY_LINKED);
+      if (linked || await chatHasFolderInTx(tx, user.org_id, spaceId)) throw new Refused(ALREADY_LINKED);
       // A chat that is already a plain member of this drive becomes its link.
       const [plain] = await tx.select().from(driveMembers).where(and(
         eq(driveMembers.drive_id, access.drive.id), eq(driveMembers.principal_type, 'space'), eq(driveMembers.principal_id, spaceId),

@@ -155,7 +155,11 @@ function reviewerCandidatesSql(orgId: string, documentId: string, step: Reviewer
     UNION ALL
     SELECT ask_seat.user_id, 2 FROM document_shares ask_share
       JOIN space_members ask_seat ON ask_seat.space_id = ask_share.principal_id
-      WHERE ask_share.document_id = ${documentId} AND ask_share.org_id = ${orgId} AND ask_share.principal_type = 'space'`;
+      WHERE ask_share.document_id = ${documentId} AND ask_share.org_id = ${orgId} AND ask_share.principal_type = 'space'
+    UNION ALL
+    SELECT ask_seat.user_id, 2 FROM doc_folder_links ask_folder
+      JOIN space_members ask_seat ON ask_seat.space_id = ask_folder.principal_id
+      WHERE ask_folder.drive_id = ${driveOf} AND ask_folder.org_id = ${orgId} AND ask_folder.principal_type = 'space'`;
 }
 
 /**

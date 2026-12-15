@@ -48,6 +48,10 @@ export function revalidateSpaceDocuments(scope: SessionScope, spaceId: string) {
 export const recentDocumentsKey = (scope: SessionScope) => sessionSWRKey(scope ?? null, '/api/documents/recent');
 export const drivesKey = (scope: SessionScope) => sessionSWRKey(scope ?? null, '/api/drives');
 export const driveTreeKey = (scope: SessionScope, driveId: string) => sessionSWRKey(scope ?? null, `/api/drives/${enc(driveId)}/tree`);
+/** A chat's folder as a tree (GET /api/spaces/:id/folder-link/tree). */
+/** The chat's folder tree, cached under the link it lists (`?link=`, which the server ignores), so a new home never shows the old one's tree. */
+export const spaceFolderTreeKey = (scope: SessionScope, spaceId: string, linkId: string) =>
+  sessionSWRKey(scope ?? null, `/api/spaces/${enc(spaceId)}/folder-link/tree?link=${enc(linkId)}`);
 
 /** The fetcher for a scoped key: GET of the path it names. */
 export async function fetchScoped<T>(key: string): Promise<T> {

@@ -24,7 +24,7 @@
 // (endDriveAccessOnDepartureInTx, handOverPersonalDriveInTx; spec 5.2, F6).
 import { randomUUID } from 'node:crypto';
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
-import { documents, driveMembers, drives, type DocRole, type DocShareRole, type DriveRow, type DriveSystemKey } from '@deft/db/documents';
+import { docFolderLinks, documents, driveMembers, drives, type DocRole, type DocShareRole, type DriveRow, type DriveSystemKey } from '@deft/db/documents';
 import { auditLog, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
@@ -59,8 +59,9 @@ async function liveDocumentIds(tx: Tx, orgId: string, driveId: string): Promise<
  * Their live personal drive is frozen first (spec 5.2, F6): its own grants
  * end for everyone, owners and admins included, and shares out of it give
  * view at most, until the workspace owner hands it on
- * (POST /api/drives/:id/handover). A chat link on it is removed, as deleting
- * a drive removes one, so that chat can link another drive. That is a loss
+ * (POST /api/drives/:id/handover). A chat link on it is removed, and a
+ * chat's folder in it, as deleting a drive removes them, so that chat can
+ * link another drive or folder. That is a loss
  * of its own, naming the drive and its documents; the person's own loss
  * follows. A removal that
  * handed the drive to a replacement (routes/members.ts
@@ -79,6 +80,7 @@ export async function endDriveAccessOnDepartureInTx(tx: Tx, orgId: string, userI
   const losses: PendingAccessLoss[] = [];
   for (const drive of frozen) {
     await tx.delete(driveMembers).where(and(eq(driveMembers.drive_id, drive.id), eq(driveMembers.is_link, true)));
+    await tx.delete(docFolderLinks).where(and(eq(docFolderLinks.org_id, orgId), eq(docFolderLinks.drive_id, drive.id)));
     losses.push(await accessLossInTx(tx, { orgId, driveId: drive.id, documentIds: await liveDocumentIds(tx, orgId, drive.id) }));
   }
   losses.push(await accessLossInTx(tx, { orgId, userIds: [userId] }));
@@ -215,6 +217,11 @@ export async function finishDriveHandover(handover: DriveHandover): Promise<void
   } catch {
     console.error('[drives] the handover notice could not be sent');
   }
+}
+
+/** True when the workspace has its live Workspace drive (GET /api/spaces/:id/documents asks before it makes one). */
+export async function hasWorkspaceDrive(executor: Executor, orgId: string): Promise<boolean> {
+  return (await liveSystemDrive(executor, orgId, 'workspace')) !== undefined;
 }
 
 async function liveSystemDrive(executor: Executor, orgId: string, key: DriveSystemKey): Promise<DriveRow | undefined> {
