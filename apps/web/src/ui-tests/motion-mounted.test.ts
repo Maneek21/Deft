@@ -143,15 +143,31 @@ test('the tab pill slides to the chosen tab by translate and width, then hands t
   assert.deepEqual(props(slide.frames), ['transform', 'width'], 'translate and the width of the lone indicator, nothing else');
   assert.deepEqual(slide.frames.map((frame) => [frame.transform, frame.width]), [[`translateX(${flight.fromLeft}px)`, `${flight.fromWidth}px`], [`translateX(${flight.left}px)`, `${flight.width}px`]]);
   assert.equal(slide.duration, 180);
-  await track.evaluate((el: HTMLElement) => el.querySelector<HTMLElement>('.deft-tab-indicator')!.getAnimations()[0]!.play());
-  await page.waitForFunction(() => !document.querySelector('[aria-label="Pair"]')!.hasAttribute('data-sliding'));
+  // The first frame of the hand-over: read as the track stops sliding, before anything paints. The chosen fill is back
+  // solid, with no background transition fading it in from transparent.
+  const handoff = await track.evaluate((el: HTMLElement) => new Promise<{ fill: string; transitions: string[] }>((resolve) => {
+    const watch = new MutationObserver(() => {
+      if (el.hasAttribute('data-sliding')) return;
+      watch.disconnect();
+      const chosen = el.querySelector('[aria-selected="true"]')!;
+      resolve({ fill: getComputedStyle(chosen).backgroundColor, transitions: chosen.getAnimations().map((run) => String((run as CSSTransition).transitionProperty ?? run.id)) });
+    });
+    watch.observe(el, { attributes: true, attributeFilter: ['data-sliding'] });
+    el.querySelector<HTMLElement>('.deft-tab-indicator')!.getAnimations()[0]!.play();
+  }));
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[aria-label="Pair"]')!;
+    return !el.hasAttribute('data-sliding') && !el.hasAttribute('data-settling');
+  });
   const rest = await track.evaluate((el: HTMLElement) => {
     const pill = el.querySelector<HTMLElement>('.deft-tab-indicator')!;
     const chosen = el.querySelector('[aria-selected="true"]')!;
-    return { ring: getComputedStyle(chosen).boxShadow !== 'none', pill: getComputedStyle(pill).opacity, width: pill.getBoundingClientRect().width, style: pill.getAttribute('style') ?? '', running: pill.getAnimations().length, hoverFade: getComputedStyle(chosen).transitionProperty };
+    return { fill: getComputedStyle(chosen).backgroundColor, ring: getComputedStyle(chosen).boxShadow !== 'none', pill: getComputedStyle(pill).opacity, width: pill.getBoundingClientRect().width, style: pill.getAttribute('style') ?? '', running: pill.getAnimations().length, hoverFade: getComputedStyle(chosen).transitionProperty };
   });
   assert.deepEqual([rest.ring, rest.pill, rest.width, rest.style, rest.running], [true, '0', 0, '', 0], 'the tab draws its own pill again; the indicator keeps no size');
   assert.match(rest.hoverFade, /background-color/, 'the hover fade of 169 is back at rest');
+  assert.notEqual(rest.fill, 'rgba(0, 0, 0, 0)');
+  assert.deepEqual(handoff, { fill: rest.fill, transitions: [] }, 'no blink: the fill is whole on the first frame, and nothing fades it in');
 });
 
 test('a new screen fades in on a route change, not on the first load and not on a re-render', async (t) => {

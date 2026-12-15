@@ -43,12 +43,20 @@ export function screenChanged(previous: string | null, next: string | null): boo
   return previous !== null && next !== null && previous !== next;
 }
 
+const FIXED_CANDIDATE = '[class*="fixed"], [style*="fixed"]';
+
 /** Fixed things (a task open full screen on a phone, a review bar, a page's scrim) inside `el`. Candidates by class or style, then checked. */
 export function holdsFixed(el: Element): boolean {
-  for (const candidate of el.querySelectorAll('[class*="fixed"], [style*="fixed"]')) {
+  for (const candidate of el.querySelectorAll(FIXED_CANDIDATE)) {
     if (getComputedStyle(candidate).position === 'fixed') return true;
   }
   return false;
+}
+
+/** Whether one change inside the screen made something fixed: a node added (or inside it), or a class or style changed on it. */
+function addsFixed(record: MutationRecord): boolean {
+  if (record.type === 'attributes') return record.target instanceof Element && record.target.matches(FIXED_CANDIDATE) && getComputedStyle(record.target).position === 'fixed';
+  return [...record.addedNodes].some((node) => node instanceof Element && ((node.matches(FIXED_CANDIDATE) && getComputedStyle(node).position === 'fixed') || holdsFixed(node)));
 }
 
 /** The screen box, and the last screen it showed. The layout makes one; the page that knows its destination announces it. */
@@ -81,8 +89,8 @@ export function useScreenEntrance(box: RefObject<HTMLElement | null>): ScreenEnt
       run.id = 'deft-screen-enter';
       if (fixedNow || typeof MutationObserver === 'undefined') return;
       // Something fixed that opens while the screen rises (a task link that resolves): from then on, only the fade.
-      const watch = new MutationObserver(() => {
-        if (!holdsFixed(el)) return;
+      const watch = new MutationObserver((records) => {
+        if (!records.some(addsFixed)) return;
         (run.effect as KeyframeEffect | null)?.setKeyframes(fadeOnly);
         watch.disconnect();
       });
@@ -121,13 +129,19 @@ export function slideTabIndicator(track: HTMLElement, pill: HTMLElement, from: H
   );
   latestSlide.set(pill, run);
   // The latest slide hands the fill back and leaves no size behind; one that a newer slide cancelled keeps the track sliding.
+  // The hand-over keeps colour-only transitions (data-settling) while the chosen fill comes back, and commits that style
+  // at once, so the fill is solid from its first frame instead of fading in from transparent; the hover fade returns a
+  // frame later.
   const done = () => {
     if (latestSlide.get(pill) !== run) return;
     latestSlide.delete(pill);
+    track.setAttribute('data-settling', '');
     track.removeAttribute('data-sliding');
     run.cancel();
     pill.style.top = '';
     pill.style.height = '';
+    getComputedStyle(to).getPropertyValue('background-color');
+    requestAnimationFrame(() => track.removeAttribute('data-settling'));
   };
   run.addEventListener('finish', done);
   run.addEventListener('cancel', done);

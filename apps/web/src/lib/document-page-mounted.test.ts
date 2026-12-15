@@ -2113,7 +2113,8 @@ test('168 M4 (live): ?block= scrolls the live editor to that block once it has s
 test('168 M4 (read-only): ?block= scrolls the stored copy to that block when live editing is off', async () => {
   const browser = await launch();
   try {
-    const { tab, errors } = await open(browser, 1280, { document: { live: false, content_json: LINES_JSON }, path: '/d/doc1?block=b50', ready: 'Line 0 of the plan' });
+    // Full motion here: the reveal is a smooth scroll, and the page must still get there (the rest of the file measures at rest).
+    const { tab, errors } = await open(browser, 1280, { document: { live: false, content_json: LINES_JSON }, path: '/d/doc1?block=b50', ready: 'Line 0 of the plan', motion: 'no-preference' });
     await waitInView(tab, 'b50');
     assert.deepEqual(errors, []);
   } finally {

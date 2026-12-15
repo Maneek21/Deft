@@ -1840,7 +1840,8 @@ textarea.deft-input { padding-block: 7px; }
   pointer-events: none;
 }
 .deft-tabs[data-sliding] > .deft-tab-indicator { opacity: 1; }
-.deft-tabs[data-sliding] > :is(.deft-tab, button) { transition: color var(--transition-snappy); }
+/* data-settling is the frame of the hand-over: the chosen fill comes back solid, not faded in from transparent. */
+.deft-tabs:is([data-sliding], [data-settling]) > :is(.deft-tab, button) { transition: color var(--transition-snappy); }
 .deft-tabs[data-sliding] > :is(.deft-tab, button):is([aria-selected="true"], [aria-pressed="true"], [aria-current]:not([aria-current="false"])) { background: transparent; box-shadow: none; }
 
 /* Reduced motion: the one central rule. Every duration is 0 and every motion above is off; JS reads the same 0. */

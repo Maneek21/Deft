@@ -17,7 +17,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Check } from 'lucide-react';
-import { placeChatMenu } from '@/lib/chat-menu-placement';
+import { chatMenuOrigin, placeChatMenu } from '@/lib/chat-menu-placement';
 
 function useMounted() {
   const [mounted, setMounted] = useState(false);
@@ -600,8 +600,7 @@ export function AnchoredOverlay({
       const anchor = anchorRef.current.getBoundingClientRect();
       const measured = placeChatMenu(anchor, viewportRef.current.getBoundingClientRect(), viewport, width, panelRef.current?.scrollHeight ?? 0);
       // It grows from its button's corner (motion 170): upwards when above the button, and from the side it lines up with.
-      const origin = `${measured.top < anchor.top ? 'bottom' : 'top'} ${measured.left + measured.width >= anchor.right - 1 ? 'right' : 'left'}`;
-      setStyle({ position: 'fixed', ...measured, overscrollBehavior: 'contain', '--motion-origin': origin, ...(insideModal(anchorRef.current) ? { zIndex: NESTED_OVERLAY_Z } : {}) } as CSSProperties);
+      setStyle({ position: 'fixed', ...measured, overscrollBehavior: 'contain', '--motion-origin': chatMenuOrigin(anchor, measured), ...(insideModal(anchorRef.current) ? { zIndex: NESTED_OVERLAY_Z } : {}) } as CSSProperties);
       return;
     }
     const next = getAnchoredPosition(anchorRef.current, width, side, align);

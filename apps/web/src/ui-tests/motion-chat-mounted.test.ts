@@ -41,6 +41,9 @@ window.__extra = {};
 window.__deftApiOverride = (method, bare) => {
   const read = /^\\/api\\/messages\\/(s[123])$/.exec(bare);
   if (read && method === 'GET') return { body: { messages: [...history[read[1]], ...(window.__extra[read[1]] || [])] } };
+  // A link that names only a message: the page asks where it lives, and the answer comes a moment later.
+  const lookup = /^\\/api\\/messages\\/(y1)\\/thread$/.exec(bare);
+  if (lookup && method === 'GET') return new Promise((resolve) => setTimeout(() => resolve({ body: { parent: { ...message('y1', 's2', 'The van is booked'), parent_id: null }, replies: [] } }), 400));
   const part = /^\\/api\\/spaces\\/(s[23])\\/(members|pins|documents)$/.exec(bare);
   if (part) return { body: part[2] === 'documents' ? { linked_drive: null, can_link: false, shared: [], next_cursor: null } : [] };
   return undefined;
@@ -151,6 +154,22 @@ test('the chat screen enters once per channel it shows: not on a deep link, once
   const all = await played(page);
   assert.deepEqual(all.filter((run) => run.screen).map((run) => run.search), ['?space=s1', '?space=s2', '', '?space=s1'], 'another place, then a channel: one each, never two');
   for (const run of all.filter((entry) => entry.screen)) assert.deepEqual(run.props, ['opacity', 'translate']);
+});
+
+test('a link that names only a message enters once, with the channel the lookup finds; on a first load, not at all', async (t) => {
+  const page = await open(t, '/tasks');
+  await page.getByRole('heading', { name: 'Tasks' }).waitFor();
+  await page.evaluate(() => (window as any).__deftRouter.push('/chat?message=y1'));
+  await page.getByText('The van is booked').waitFor();
+  await page.waitForFunction(() => new URLSearchParams(location.search).get('space') === 's2');
+  const from = await screens(page);
+  assert.equal(from.length, 1, `one entrance, not one for the last channel and another for the found one: ${from.join(' | ')}`);
+  assert.equal(new URLSearchParams(from[0]).get('space'), 's2', 'played once the found channel is in the address');
+
+  const cold = await open(t, '/chat?message=y1');
+  await cold.getByText('The van is booked').waitFor();
+  await cold.waitForFunction(() => new URLSearchParams(location.search).get('space') === 's2');
+  assert.deepEqual(await screens(cold), [], 'the first load does not play when the lookup answers');
 });
 
 test('a live message rises in once; behind Docs it is passed over, and showing the list again replays nothing; history and a catch-up never play', async (t) => {
