@@ -1,10 +1,10 @@
 {
-  "asked_at": "2026-12-15T17:09:06.305Z",
+  "asked_at": "2026-12-15T17:44:58.226Z",
   "jobs": [
     {
-      "name": "k24-stripes-1",
+      "name": "k24-stripes-2",
       "before": "d6d09d6a74080c9918e7e3c005bb1d341e9a9e22",
-      "after": "3c43f40a3021e41fc8c7686e11d9079c2d81fb63",
+      "after": "c77173f1785df15999123b2ca4f5fbad3e9021e7",
       "pages": [
         "stripes"
       ],
