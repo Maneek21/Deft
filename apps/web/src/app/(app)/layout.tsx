@@ -67,7 +67,7 @@ import {
 } from '@/lib/notification-toast';
 import { PausedBannerHost } from '@/components/paused-banner';
 import { OnboardingGate } from '@/lib/onboarding-gate';
-import { useScreenEnter } from '@/lib/motion';
+import { ScreenEntranceContext, useAnnounceScreen, useScreenEntrance } from '@/lib/motion';
 
 type Space = {
   id: string;
@@ -124,9 +124,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   spacesRef.current = spaces;
   const activeSpaceIdRef = useRef<string | null>(null);
   activeSpaceIdRef.current = activeSpaceId;
-  // A new screen fades in with a small rise (motion 170): another place, or another channel; never on a re-render.
+  // A new screen fades in with a small rise (motion 170): another place, or another channel; never on a re-render. The
+  // chat page announces the channel it shows (its URL first), so a channel plays once, when its own messages are there.
   const screenRef = useRef<HTMLDivElement>(null);
-  useScreenEnter(screenRef, pathname.startsWith('/chat') ? (activeSpaceId ? `/chat#${activeSpaceId}` : null) : pathname);
+  const screenEntrance = useScreenEntrance(screenRef);
+  useAnnounceScreen(pathname.startsWith('/chat') ? null : pathname, screenEntrance);
   // In-app pop-ups for arriving notifications (lib/notification-toast.ts, 169).
   const [notificationToasts, setNotificationToasts] = useState(EMPTY_NOTIFICATION_TOASTS);
   const ownMessageIds = useRef<Set<string>>(new Set());
@@ -798,7 +800,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               <PausedBannerHost />
               <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />
             </div>
-            <div ref={screenRef} data-print-shell-content="" className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
+            <div ref={screenRef} data-print-shell-content="" className="min-h-0 min-w-0 flex-1 overflow-hidden"><ScreenEntranceContext.Provider value={screenEntrance}>{children}</ScreenEntranceContext.Provider></div>
           </main>
           <CommandPalette />
           <KeyboardShortcuts open={showShortcuts} onClose={() => setShowShortcuts(false)} />

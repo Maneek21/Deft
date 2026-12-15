@@ -599,8 +599,8 @@ export function AnchoredOverlay({
         right: (visual?.offsetLeft ?? 0) + (visual?.width ?? window.innerWidth) };
       const anchor = anchorRef.current.getBoundingClientRect();
       const measured = placeChatMenu(anchor, viewportRef.current.getBoundingClientRect(), viewport, width, panelRef.current?.scrollHeight ?? 0);
-      // It grows from its button's side (motion 170): above the button it grows upwards.
-      const origin = `${measured.top < anchor.top ? 'bottom' : 'top'} right`;
+      // It grows from its button's corner (motion 170): upwards when above the button, and from the side it lines up with.
+      const origin = `${measured.top < anchor.top ? 'bottom' : 'top'} ${measured.left + measured.width >= anchor.right - 1 ? 'right' : 'left'}`;
       setStyle({ position: 'fixed', ...measured, overscrollBehavior: 'contain', '--motion-origin': origin, ...(insideModal(anchorRef.current) ? { zIndex: NESTED_OVERLAY_Z } : {}) } as CSSProperties);
       return;
     }

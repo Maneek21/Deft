@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useEffect, useCallback, useId, useState } from 'react';
+import { useRef, useEffect, useCallback, useId, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { Extension, Node, mergeAttributes, type JSONContent } from '@tiptap/core';
@@ -1067,6 +1067,7 @@ export function RichComposer({
                   ref={desktopActionMenuRef}
                   data-dock-popup=""
                   className="deft-menu-surface absolute bottom-full left-0 z-50 mb-2 w-72 p-1.5"
+                  style={{ '--motion-origin': 'bottom left' } as CSSProperties}
                 >
                   <div className="deft-label px-2.5 pb-1 pt-1.5">Work actions</div>
                   <div>
@@ -1242,7 +1243,9 @@ export function RichComposer({
                       top: schedulePos.top,
                       right: schedulePos.right,
                       transform: 'translateY(-100%)',
-                    }}
+                      // Its translate comes before the grow, so the top of its own box is the edge at the button (motion 170).
+                      '--motion-origin': 'top right',
+                    } as CSSProperties}
                   >
                     <div className="deft-label px-4 pb-1 pt-1.5">Schedule for</div>
                     {[

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FocusEvent } from 'react';
 import { X } from 'lucide-react';
 import { NOTIFICATION_TOAST_MS, type NotificationToast, type NotificationToastStack } from '@/lib/notification-toast';
+import { prefersReducedMotion } from '@/lib/motion';
 
 /** How long a card takes to fade out once its time is up. */
 const FADE_MS = 200;
@@ -81,6 +82,8 @@ function ToastCard({
 
   useEffect(() => {
     if (!leaving) return;
+    // Under reduced motion it goes at once (motion 170).
+    if (prefersReducedMotion()) { onDismiss(card.id); return; }
     const done = setTimeout(() => onDismiss(card.id), FADE_MS);
     return () => clearTimeout(done);
   }, [leaving, card.id, onDismiss]);
@@ -100,17 +103,16 @@ function ToastCard({
       onMouseLeave={() => { hovered.current = false; resume(); }}
       onFocus={() => { focused.current = true; pause(); }}
       onBlur={onBlur}
-      className="deft-motion-rise pointer-events-auto flex items-start gap-1 rounded-xl p-2 motion-safe:transition-opacity"
+      // Leaving (motion 170): nothing on it can be reached, by pointer or keyboard, while it fades.
+      inert={leaving}
+      className="deft-motion-rise pointer-events-auto flex items-start gap-1 rounded-xl p-2 motion-safe:transition-opacity motion-safe:duration-200 motion-safe:ease-[var(--ease-leave)]"
       style={{
         background: 'var(--surface-container)',
         border: '1px solid var(--ghost-border)',
         boxShadow: 'var(--shadow-pop)',
         color: 'var(--foreground)',
         opacity: leaving ? 0 : 1,
-        // Leaving (motion 170): the quicker easing, and nothing on it can be pressed while it fades.
         pointerEvents: leaving ? 'none' : undefined,
-        transitionDuration: `${FADE_MS}ms`,
-        transitionTimingFunction: 'var(--ease-leave)',
       }}
     >
       <button type="button" onClick={() => onOpen(card)} className="min-w-0 flex-1 rounded-lg px-1.5 py-1 text-left">

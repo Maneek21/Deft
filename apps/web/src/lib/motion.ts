@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
 
 // Motion (170): quiet and quick. The values live in globals.css (--motion-fast/base/slow, --ease-enter/leave, --motion-rise);
-// what JS animates reads them there, so the one reduced-motion rule, which sets them to 0, stops it too.
+// what JS animates reads them there, so the one reduced-motion rule, which sets them to 0, stops it too. Everything here
+// uses Element.animate: where a browser lacks it, nothing moves and the page simply appears.
 
 export type MotionSpeed = 'fast' | 'base' | 'slow';
 /** The same values as globals.css, for when the page's CSS cannot be read. */
@@ -30,6 +31,10 @@ export function motionEase(el: Element, kind: 'enter' | 'leave'): string {
   return getComputedStyle(el).getPropertyValue(`--ease-${kind}`).trim() || (kind === 'enter' ? 'cubic-bezier(0.2, 0, 0, 1)' : 'cubic-bezier(0.4, 0, 1, 1)');
 }
 
+function riseOf(el: Element): string {
+  return getComputedStyle(el).getPropertyValue('--motion-rise').trim() || '6px';
+}
+
 /**
  * Whether a screen changed between two keys. null is "not known yet" (a chat before its channel is known): it is no
  * change, and the first key ever known is not one either, so nothing plays on the first load.
@@ -38,98 +43,187 @@ export function screenChanged(previous: string | null, next: string | null): boo
   return previous !== null && next !== null && previous !== next;
 }
 
+/** Fixed things (a task open full screen on a phone, a review bar, a page's scrim) inside `el`. Candidates by class or style, then checked. */
+export function holdsFixed(el: Element): boolean {
+  for (const candidate of el.querySelectorAll('[class*="fixed"], [style*="fixed"]')) {
+    if (getComputedStyle(candidate).position === 'fixed') return true;
+  }
+  return false;
+}
+
+/** The screen box, and the last screen it showed. The layout makes one; the page that knows its destination announces it. */
+export type ScreenEntrance = { announce(screen: string | null): void };
+
+export const ScreenEntranceContext = createContext<ScreenEntrance | null>(null);
+
 /**
- * Fades the screen in `ref` in with a small rise when `screen` changes: a route, or a channel. Not on the first load and
- * not on a re-render. Opacity and translate only, on the screen's own box, so nothing else moves; it never blocks input.
+ * Fades a new screen in with a small rise: another place, or another channel. Not on the first load, not on a re-render,
+ * once per destination. Opacity and translate only, on the screen's own box, so nothing else moves; it never blocks input.
+ * A transform makes the box hold what is fixed inside it, so while something fixed is inside (or appears during the 240 ms)
+ * the screen only fades: what is fixed stays where it is, on the whole screen.
  */
-export function useScreenEnter(ref: RefObject<HTMLElement | null>, screen: string | null) {
+export function useScreenEntrance(box: RefObject<HTMLElement | null>): ScreenEntrance {
   const last = useRef<string | null>(null);
-  useBrowserLayoutEffect(() => {
-    if (screen === null) return;
-    const previous = last.current;
-    last.current = screen;
-    if (!screenChanged(previous, screen)) return;
-    const el = ref.current;
-    if (!el || typeof el.animate !== 'function') return;
-    const duration = motionMs(el, 'slow');
-    if (duration <= 0) return;
-    const rise = getComputedStyle(el).getPropertyValue('--motion-rise').trim() || '6px';
-    el.getAnimations?.().forEach((running) => { if (running.id === 'deft-screen-enter') running.cancel(); });
-    const run = el.animate([{ opacity: 0, translate: `0 ${rise}` }, { opacity: 1, translate: '0 0' }], { duration, easing: motionEase(el, 'enter') });
-    run.id = 'deft-screen-enter';
-  }, [screen]);
+  return useMemo<ScreenEntrance>(() => ({
+    announce(screen) {
+      if (screen === null) return;
+      const previous = last.current;
+      last.current = screen;
+      if (!screenChanged(previous, screen)) return;
+      const el = box.current;
+      if (!el || typeof el.animate !== 'function') return;
+      const duration = motionMs(el, 'slow');
+      el.getAnimations?.().forEach((running) => { if (running.id === 'deft-screen-enter') running.cancel(); });
+      if (duration <= 0) return;
+      const fadeOnly: Keyframe[] = [{ opacity: 0 }, { opacity: 1 }];
+      const fixedNow = holdsFixed(el);
+      const run = el.animate(fixedNow ? fadeOnly : [{ opacity: 0, translate: `0 ${riseOf(el)}` }, { opacity: 1, translate: '0 0' }], { duration, easing: motionEase(el, 'enter') });
+      run.id = 'deft-screen-enter';
+      if (fixedNow || typeof MutationObserver === 'undefined') return;
+      // Something fixed that opens while the screen rises (a task link that resolves): from then on, only the fade.
+      const watch = new MutationObserver(() => {
+        if (!holdsFixed(el)) return;
+        (run.effect as KeyframeEffect | null)?.setKeyframes(fadeOnly);
+        watch.disconnect();
+      });
+      watch.observe(el, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style'] });
+      const stop = () => watch.disconnect();
+      run.addEventListener('finish', stop);
+      run.addEventListener('cancel', stop);
+    },
+  }), [box]);
+}
+
+/** Tells the screen box which destination is on it now. `entrance` defaults to the one the layout provides. */
+export function useAnnounceScreen(screen: string | null, entrance?: ScreenEntrance | null) {
+  const provided = useContext(ScreenEntranceContext);
+  const target = entrance ?? provided;
+  useBrowserLayoutEffect(() => { target?.announce(screen); }, [target, screen]);
 }
 
 const latestSlide = new WeakMap<HTMLElement, Animation>();
 
 /**
- * Slides a segmented control's chosen pill from one tab to the next: one indicator, moved by transform. At rest the chosen
- * tab draws its own pill, as before; while `data-sliding` is on the track it gives it to the indicator.
+ * Slides a segmented control's chosen pill from one choice to the next: one indicator, moved by translate, its width
+ * eased on that lone absolute span (it moves nothing else and keeps its round ends). At rest the chosen choice draws its
+ * own pill, as before; while `data-sliding` is on the track it gives its fill to the indicator, which then goes away again.
  */
 export function slideTabIndicator(track: HTMLElement, pill: HTMLElement, from: HTMLElement, to: HTMLElement): Animation | null {
   pill.getAnimations?.().forEach((running) => running.cancel());
   const duration = motionMs(track, 'base');
-  if (duration <= 0 || typeof pill.animate !== 'function' || from === to || to.offsetWidth === 0) return null;
+  if (duration <= 0 || typeof pill.animate !== 'function' || from === to || to.offsetWidth === 0 || !from.isConnected) return null;
   pill.style.top = `${to.offsetTop}px`;
-  pill.style.width = `${to.offsetWidth}px`;
   pill.style.height = `${to.offsetHeight}px`;
-  pill.style.transform = `translateX(${to.offsetLeft}px)`;
   track.setAttribute('data-sliding', '');
   const run = pill.animate(
-    [{ transform: `translateX(${from.offsetLeft}px) scaleX(${from.offsetWidth / to.offsetWidth})` }, { transform: `translateX(${to.offsetLeft}px)` }],
-    { duration, easing: motionEase(track, 'enter') },
+    [{ transform: `translateX(${from.offsetLeft}px)`, width: `${from.offsetWidth}px` }, { transform: `translateX(${to.offsetLeft}px)`, width: `${to.offsetWidth}px` }],
+    { duration, easing: motionEase(track, 'enter'), fill: 'forwards' },
   );
   latestSlide.set(pill, run);
-  // A newer slide that cancelled this one keeps the track sliding.
-  const done = () => { if (latestSlide.get(pill) === run) track.removeAttribute('data-sliding'); };
+  // The latest slide hands the fill back and leaves no size behind; one that a newer slide cancelled keeps the track sliding.
+  const done = () => {
+    if (latestSlide.get(pill) !== run) return;
+    latestSlide.delete(pill);
+    track.removeAttribute('data-sliding');
+    run.cancel();
+    pill.style.top = '';
+    pill.style.height = '';
+  };
   run.addEventListener('finish', done);
   run.addEventListener('cancel', done);
   return run;
 }
 
 /**
- * Which messages of a list arrived while the person watched it: new ones after the last one they had, a few at a time.
- * The list at load, older pages read back, a list that was replaced and a burst after a reconnect are not arrivals.
+ * Keeps an indicator sliding under whichever choice `chosen` finds in `track` after `value` changes. Not on the first
+ * render. The choices keep their own roles (tabs with aria-selected, or a group of buttons with aria-pressed).
  */
-export class ArrivalTracker {
+export function useSlidingIndicator(track: RefObject<HTMLElement | null>, pill: RefObject<HTMLElement | null>, value: unknown, chosen: (track: HTMLElement) => HTMLElement | null) {
+  const shown = useRef<HTMLElement | null>(null);
+  useBrowserLayoutEffect(() => {
+    const list = track.current;
+    const now = list ? chosen(list) : null;
+    const was = shown.current;
+    shown.current = now;
+    if (list && pill.current && was && now && was !== now) slideTabIndicator(list, pill.current, was, now);
+  }, [value]); // eslint-disable-line react-hooks/exhaustive-deps -- only a new choice slides
+}
+
+/**
+ * Messages that arrived live (a socket `message:new`, a post's answer) and wait for their row. Each plays once: a row that
+ * is hidden when it appears (the list behind Docs) is passed over for good, so showing the list again replays nothing.
+ * History, older pages, retries and a catch-up after a reconnect are never marked, so they never play.
+ */
+export class ArrivalQueue {
   private scope: string | null | undefined = undefined;
-  private known = new Set<string>();
-  private last: string | null = null;
-  private primed = false;
-  private arrivals = new Set<string>();
+  private waiting = new Map<string, number>();
+  private handled = new Set<string>();
   /** More at once than this is a load, not people talking. */
   static readonly BURST = 5;
+  /** A mark whose row has not appeared by then is dropped (a reply, or a message this list does not show). */
+  static readonly WAIT_MS = 1000;
+  private static readonly KEEP = 200;
 
-  see(scope: string | null, ids: readonly string[]): ReadonlySet<string> {
-    if (scope !== this.scope) {
-      this.scope = scope;
-      this.known = new Set();
-      this.arrivals = new Set();
-      this.last = null;
-      this.primed = false;
+  private enter(scope: string | null) {
+    if (scope === this.scope) return;
+    this.scope = scope;
+    this.waiting.clear();
+    this.handled.clear();
+  }
+
+  get pending(): boolean { return this.waiting.size > 0; }
+
+  mark(scope: string | null, id: string, now: number) {
+    this.enter(scope);
+    if (!this.handled.has(id)) this.waiting.set(id, now);
+  }
+
+  /** The rows to play now. `find` gives a row and whether it shows, or null while it is not there yet. */
+  take<T>(scope: string | null, find: (id: string) => { row: T; visible: boolean } | null, now: number): T[] {
+    this.enter(scope);
+    const play: T[] = [];
+    for (const [id, at] of [...this.waiting]) {
+      const found = find(id);
+      if (!found) {
+        if (now - at > ArrivalQueue.WAIT_MS) this.waiting.delete(id);
+        continue;
+      }
+      this.waiting.delete(id);
+      this.handled.add(id);
+      if (found.visible) play.push(found.row);
     }
-    if (!this.primed) {
-      if (ids.length === 0) return this.arrivals;
-      ids.forEach((id) => this.known.add(id));
-      this.last = ids[ids.length - 1]!;
-      this.primed = true;
-      return this.arrivals;
-    }
-    const lastAt = this.last === null ? -1 : ids.indexOf(this.last);
-    const fresh = ids.filter((id, at) => at > lastAt && !this.known.has(id));
-    const replaced = this.last !== null && lastAt < 0;
-    ids.forEach((id) => this.known.add(id));
-    if (ids.length) this.last = ids[ids.length - 1]!;
-    if (!replaced && fresh.length <= ArrivalTracker.BURST) fresh.forEach((id) => this.arrivals.add(id));
-    return this.arrivals;
+    while (this.handled.size > ArrivalQueue.KEEP) this.handled.delete(this.handled.values().next().value!);
+    return play.length > ArrivalQueue.BURST ? [] : play;
   }
 }
 
-/** The ids, of the list in `scope` (a channel), that arrived while it was on screen. They keep their place for good. */
-export function useArrivals(scope: string | null, ids: readonly string[]): ReadonlySet<string> {
-  const tracker = useRef<ArrivalTracker | null>(null);
-  tracker.current ??= new ArrivalTracker();
-  return tracker.current.see(scope, ids);
+/**
+ * Rises a live message's row into the list in `box` once, when it first shows. Rows carry `data-message-id`. Returns
+ * `mark(id)` for the live paths. Nothing runs on a commit with nothing waiting.
+ */
+export function useArrivalMotion(scope: string | null, box: RefObject<HTMLElement | null>): (id: string) => void {
+  const queue = useRef<ArrivalQueue | null>(null);
+  queue.current ??= new ArrivalQueue();
+  const scopeRef = useRef(scope);
+  useBrowserLayoutEffect(() => { scopeRef.current = scope; }, [scope]);
+  useBrowserLayoutEffect(() => {
+    const waiting = queue.current;
+    const list = box.current;
+    if (!waiting?.pending || !list) return;
+    const rows = waiting.take(scope, (id) => {
+      const row = list.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`);
+      return row ? { row, visible: row.getClientRects().length > 0 } : null;
+    }, performance.now());
+    if (!rows.length) return;
+    const duration = motionMs(list, 'base');
+    if (duration <= 0) return;
+    const easing = motionEase(list, 'enter');
+    const rise = riseOf(list);
+    for (const row of rows) {
+      if (typeof row.animate === 'function') row.animate([{ opacity: 0, translate: `0 ${rise}` }, { opacity: 1, translate: '0 0' }], { duration, easing }).id = 'deft-arrive';
+    }
+  });
+  return useCallback((id: string) => { queue.current?.mark(scopeRef.current, id, performance.now()); }, []);
 }
 
 /** Fades in what is inside `box` after `key` changes (the side menu folded or unfolded). Not on the first render. */

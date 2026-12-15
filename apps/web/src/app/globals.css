@@ -592,7 +592,8 @@ input:focus, textarea:focus {
   line-height: 1rem;
   max-width: 100%;
   overflow-wrap: anywhere;
-  transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy);
+  /* scale: the press gives a little (motion 170); this rule is outside the layers, so it says so here. */
+  transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy), scale var(--motion-fast) var(--ease-enter);
 }
 
 @media (pointer: coarse), (max-width: 720px) {
@@ -1084,10 +1085,27 @@ textarea.deft-input { padding-block: 7px; }
   100% { background-position: 200% 0; }
 }
 .skeleton {
-  background: linear-gradient(90deg, var(--surface-container) 25%, var(--surface-container-high) 50%, var(--surface-container) 75%);
-  background-size: 200% 100%;
-  animation: shimmer 1.5s ease infinite;
+  background: var(--surface-container);
   border-radius: var(--radius-md);
+}
+/* The shimmer (motion 170): a clipped highlight that moves across by translate, an idle loop that stops under reduced
+   motion. Position and clipping sit in the components layer, so a skeleton's own position utility still wins. */
+@keyframes deft-shimmer {
+  from { translate: -100% 0; }
+  to { translate: 100% 0; }
+}
+@layer components {
+  .skeleton { position: relative; overflow: hidden; }
+}
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, var(--surface-container-high), transparent);
+  translate: -100% 0;
+  animation: deft-shimmer 1.5s ease-in-out infinite;
+  animation-delay: inherit; /* a row of dots keeps its stagger */
+  pointer-events: none;
 }
 
 /* ── TipTap Editor ───────────────────────────────────────────── */
@@ -1781,9 +1799,12 @@ textarea.deft-input { padding-block: 7px; }
 .deft-motion-dialog { animation: deft-pop-in var(--motion-base) var(--ease-enter); }
 .deft-motion-sheet { animation: deft-sheet-in var(--motion-slow) var(--ease-enter); }
 .deft-scrim { animation: deft-fade-in var(--motion-fast) var(--ease-enter); }
-/* A toast rises into the column; a chat message that arrives while it is watched rises into the list. */
-.deft-motion-rise,
-.deft-motion-arrive { animation: deft-rise-in var(--motion-base) var(--ease-enter); }
+/* A toast rises into the column. (A chat message that arrives while it is watched rises once, from lib/motion.ts.) */
+.deft-motion-rise { animation: deft-rise-in var(--motion-base) var(--ease-enter); }
+/* The Notifications panel is a sheet on a phone: it slides up as the other sheets do. On a desktop it grows from the bell. */
+@media (width < 48rem) and (prefers-reduced-motion: no-preference) {
+  .deft-menu-surface.deft-motion-panel { animation: deft-sheet-in var(--motion-slow) var(--ease-enter); }
+}
 
 @layer components {
 /* Press feedback. The colours keep their own fade. */
@@ -1796,35 +1817,37 @@ textarea.deft-input { padding-block: 7px; }
 .deft-switch { transition: background-color var(--motion-fast) var(--ease-enter), border-color var(--motion-fast) var(--ease-enter); }
 .deft-switch-thumb { transition: transform var(--motion-fast) var(--ease-enter); }
 
-/* A checkbox: the box fills and the tick grows in. */
+/* A checkbox, a radio and a chosen colour: the box or ring fills and the tick or dot grows in. */
 .deft-check-box { transition: background-color var(--motion-fast) var(--ease-enter), border-color var(--motion-fast) var(--ease-enter); }
 .deft-check-mark { transition: opacity var(--motion-fast) var(--ease-enter), scale var(--motion-fast) var(--ease-enter); }
 .deft-check-mark[data-on="false"] { opacity: 0; scale: 0.6; }
+}
 
-/* Segmented tabs: at rest the chosen tab draws its own raised pill. While the track has data-sliding, one indicator
-   carries the pill from the old tab to the new by transform, and the chosen tab lends it its fill. A tab's fill changes at
-   once, so the hand-over never shows two pills. */
-.deft-tabs:has(> .deft-tab-indicator) { position: relative; }
-.deft-tabs:has(> .deft-tab-indicator) > .deft-tab { transition: color var(--transition-snappy); }
+/* Segmented tabs and the board's statuses: at rest the chosen one draws its own raised pill. While the track has
+   data-sliding, one indicator carries the pill from the old choice to the new (lib/motion.ts), and the chosen one lends it
+   its fill; its fill changes at once then, so the hand-over never shows two pills. Outside the layers, because the tab
+   rules and the utilities they must beat are. The track isolates, so the indicator sits under the choices' text. */
+.deft-tabs:has(> .deft-tab-indicator) { position: relative; isolation: isolate; }
 .deft-tab-indicator {
   position: absolute;
   top: 0;
   left: 0;
+  z-index: -1;
   border-radius: 999px;
-  background: var(--raised-bg);
-  box-shadow: 0 0 0 1px var(--ghost-border), var(--shadow-card);
+  background: var(--indicator-bg, var(--raised-bg));
+  box-shadow: var(--indicator-shadow, 0 0 0 1px var(--ghost-border), var(--shadow-card));
   opacity: 0;
   pointer-events: none;
-  transform-origin: left center;
 }
 .deft-tabs[data-sliding] > .deft-tab-indicator { opacity: 1; }
-.deft-tabs[data-sliding] > .deft-tab:is([aria-selected="true"], [aria-current]:not([aria-current="false"])) { background: transparent; box-shadow: none; }
-}
+.deft-tabs[data-sliding] > :is(.deft-tab, button) { transition: color var(--transition-snappy); }
+.deft-tabs[data-sliding] > :is(.deft-tab, button):is([aria-selected="true"], [aria-pressed="true"], [aria-current]:not([aria-current="false"])) { background: transparent; box-shadow: none; }
 
 /* Reduced motion: the one central rule. Every duration is 0 and every motion above is off; JS reads the same 0. */
 @media (prefers-reduced-motion: reduce) {
   :root { --motion-fast: 0ms; --motion-base: 0ms; --motion-slow: 0ms; --motion-rise: 0px; }
-  .deft-menu-surface, .deft-scrim, .deft-motion-dialog, .deft-motion-sheet, .deft-motion-rise, .deft-motion-arrive, .skeleton, .animate-pulse { animation: none; }
+  .deft-menu-surface, .deft-motion-panel, .deft-scrim, .deft-motion-dialog, .deft-motion-sheet, .deft-motion-rise, .skeleton::after, .animate-pulse { animation: none; }
+  .skeleton::after { display: none; }
   :is(.deft-btn, .deft-icon-button, .deft-pill):active:not(:where(:disabled, [aria-disabled="true"])) { scale: none; }
   .deft-tab-indicator { display: none; }
 }

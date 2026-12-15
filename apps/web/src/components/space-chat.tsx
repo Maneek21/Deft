@@ -118,7 +118,7 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import { NativeMention } from '@/lib/editor/native-mention-extension';
 import StarterKit from '@tiptap/starter-kit';
 import Link from '@tiptap/extension-link';
-import { useArrivals } from '@/lib/motion';
+import { useArrivalMotion } from '@/lib/motion';
 
 type Reaction = {
   emoji: string;
@@ -589,8 +589,6 @@ export function SpaceChat({
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const { setThreadMessage, markSpaceRead, presence, spaces, notificationLevels, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
   const [messages, setMessages] = useState<Message[]>([]);
-  // Messages that arrive while the channel is on screen fade in (motion 170); the list at load and older pages do not.
-  const arrived = useArrivals(spaceId, messages.map((message) => message.id));
   const deftyUserId = org?.defty_user_id ?? null;
   // Defty has no such state; a connected agent in the list may be paused, stopped or over budget.
   const agentStates = useAgentStates(messages.some((message) => {
@@ -1029,6 +1027,12 @@ export function SpaceChat({
   const historyReadsRef = useRef(new ConversationReads<MessageEvent<Message>>());
   const messagesRef = useRef<Message[]>([]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
+  // A message that arrives live rises into the list once (motion 170): from the socket or a post's answer, once the
+  // history is shown; never history, older pages, retries or a catch-up after a reconnect.
+  const markArrival = useArrivalMotion(spaceId, listContentRef);
+  const noteArrival = useCallback((id: string) => {
+    if (historyStatusRef.current === 'ready' && !messagesRef.current.some((message) => message.id === id)) markArrival(id);
+  }, [markArrival]);
   // Set when a catch-up stopped at its page bound and replaced the view:
   // older history exists but is not shown.
   const [hasEarlierHistory, setHasEarlierHistory] = useState(false);
@@ -1238,6 +1242,7 @@ export function SpaceChat({
       // top-level message for this space is also buffered for replay.
       if (!msg.parent_id && visit.accepts(msg.space_id)) {
         historyReadsRef.current.record({ type: 'new', message: normalizeLiveMessage(msg) });
+        if (visit.isCurrent()) noteArrival(msg.id);
       }
       onNew(msg);
     };
@@ -1365,7 +1370,7 @@ export function SpaceChat({
       socket.off('message:pinned', onMessagePinned);
       socket.off('message:unpinned', onMessageUnpinned);
     };
-  }, [spaceId, sessionCacheScope, user?.id, scrollToBottom, trackReplacingRead, setEarlierCursor]);
+  }, [spaceId, sessionCacheScope, user?.id, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival]);
 
   const serializeMentions = (html: string) => html.replace(
     /<span[^>]*data-mention-uuid="([^"]+)"[^>]*data-mention-name="([^"]+)"[^>]*>[^<]*<\/span>/g,
@@ -1444,6 +1449,7 @@ export function SpaceChat({
     if (quotedMessageToSend) {
       setQuotedMessage((current) => current === quotedMessageToSend ? null : current);
     }
+    noteArrival(createdMessage.id);
     setMessages((prev) => (
       prev.some((message) => message.id === createdMessage.id)
         ? prev
@@ -1808,7 +1814,7 @@ export function SpaceChat({
               && msg.user_id !== user?.id;
 
             return (
-              <div key={msg.id} data-message-id={msg.id} className={arrived.has(msg.id) ? 'deft-motion-arrive' : undefined}>
+              <div key={msg.id} data-message-id={msg.id}>
                 {/* Day separator */}
                 {showDaySeparator && (
                   <div className={`my-5 flex items-center justify-center ${clearOfPanel}`}>
@@ -2053,7 +2059,7 @@ export function SpaceChat({
                                 <Clock size={16} strokeWidth={1.7} aria-hidden /> Remind me
                               </button>
                               {reminderMenuId === msg.id && (
-                                <div className="deft-menu-surface absolute right-full top-0 mr-1 w-44 py-1.5 z-50">
+                                <div className="deft-menu-surface absolute right-full top-0 mr-1 w-44 py-1.5 z-50" style={{ '--motion-origin': 'top right' } as React.CSSProperties}>
                                   {[
                                     { label: 'In 20 minutes', mins: 20 },
                                     { label: 'In 1 hour', mins: 60 },
@@ -2549,6 +2555,7 @@ export function SpaceChat({
                   // kept by a history read in flight), so it appears even while the socket is down.
                   const posted = normalizeLiveMessage(outcome.message);
                   historyReadsRef.current.record({ type: 'new', message: posted });
+                  noteArrival(posted.id);
                   setMessages((prev) => (prev.some((message) => message.id === posted.id) ? prev : [...prev, posted]));
                   setPostingPrompts((current) => ({ ...current, [outcome.messageId]: [outcome.documentId] }));
                   setTimeout(scrollToBottom, 50);
