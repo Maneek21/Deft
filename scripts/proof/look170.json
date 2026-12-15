@@ -1,10 +1,10 @@
 {
-  "asked_at": "2026-12-15T09:04:36.791Z",
+  "asked_at": "2026-12-15T10:11:49.912Z",
   "jobs": [
     {
-      "name": "kdot2",
+      "name": "kdot3",
       "before": "91c19bc1374d3d8138f4f05e5b39a43095cb5416",
-      "after": "d17f88d8cb96c1d641f6ca0dd38eb4230eeb7c26",
+      "after": "1cdeff9673ff997e9b705270bc7f46cd6af93bcc",
       "pages": [
         "all-knowledge-dot"
       ],
@@ -14,7 +14,8 @@
       ],
       "devices": [
         "laptop",
-        "phone"
+        "phone",
+        "w820"
       ],
       "accents": [
         "violet"
