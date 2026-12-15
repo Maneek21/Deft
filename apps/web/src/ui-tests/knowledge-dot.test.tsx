@@ -160,7 +160,7 @@ test('the channel and the thread draw the dot from the same read, and a document
   const chat = source('../components/space-chat.tsx');
   assert.match(chat, /useMessageKnowledge\(spaceId, knowledgeMessageIds\)/);
   assert.match(chat, /const knowledgeMark = msg\.is_deleted \? undefined : knowledgeMarks\[msg\.id\]/, 'a deleted message keeps no dot');
-  assert.equal([...chat.matchAll(/<MessageEndDot mark=\{knowledgeMark\} words=\{`\$\{msg\.edited_at \?\? ''\}:\$\{msg\.content\}`\} \/>/g)].length, 2, 'with a mouse the dot follows the last word, in both message kinds');
+  assert.equal([...chat.matchAll(/<MessageEndDot mark=\{knowledgeMark\} words=\{`\$\{msg\.edited_at \?\? ''\}:\$\{displayContentForMessage\(msg\)\}`\} \/>/g)].length, 2, 'with a mouse the dot follows the last word of the words drawn, in both message kinds');
   assert.equal([...chat.matchAll(/data-knowledge-row=""/g)].length, 2);
   assert.equal([...chat.matchAll(/data-knowledge-words=""/g)].length, 2);
   assert.equal([...chat.matchAll(/<span data-knowledge-time="" className="[^"]*empty:hidden max-md:hidden pointer-coarse:hidden" \/>/g)].length, 2, 'beside the time (or the hover time) when the end takes no dot');
@@ -189,6 +189,16 @@ test('the channel and the thread draw the dot from the same read, and a document
   assert.match(dot, /const NOT_INLINE = 'li, blockquote, pre, code, table';/, 'a list, a quote, code or a table sends it beside the time');
   assert.match(dot, /const END_SLOT = 'max-md:hidden pointer-coarse:hidden';/);
   assert.match(dot, /slot\.className = END_SLOT;/, 'on a phone or by touch the space before the dot is not in the words');
+  // Any later change in the words (a link drawn again after the slot) puts the slot back; never after a trailing break.
+  assert.match(dot, /new MutationObserver\(settle\)/);
+  assert.match(dot, /observe\(wordsEl, \{ childList: true, subtree: true, characterData: true \}\)/);
+  assert.match(dot, /block\.insertBefore\(slot, before\)/);
+  assert.doesNotMatch(dot, /appendChild\(slot\)/);
+  // The grouped gutter's dot has a place of its own, so the hover time never moves it.
+  assert.match(chat, /<span data-knowledge-time="" className="absolute left-2 top-3 inline-flex empty:hidden max-md:hidden pointer-coarse:hidden" \/>/);
+  const markdown = source('../components/native-mention-markdown.tsx');
+  assert.match(markdown, /const components = useMemo<Components>\(\(\) => \(\{[^]*\}\), \[chat, resolveHref\]\);/, 'links are not drawn again on every render');
+  assert.match(markdown, /components=\{components\}/);
   assert.match(thread, /knowledgeSaveRequest\(msg\)/);
   assert.match(thread, /if \(res\.ok\) \{\s*refreshKnowledgeDots\(\);/, 'a reply saved from the thread shows its dot at once');
   const hook = source('../hooks/use-message-knowledge.ts');

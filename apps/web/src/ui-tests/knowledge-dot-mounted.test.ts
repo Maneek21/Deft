@@ -79,6 +79,25 @@ const SERVER = `(() => {
     { ...base, id: 'reply', parent_id: 'root', created_at: at(5), user_id: 'u-asha', user_name: 'Asha Rao', content: text.reply },
     { ...base, id: 'reply2', parent_id: 'root', created_at: at(6), user_id: 'u-max', user_name: 'Max Field', content: text.reply2 },
   ];
+  // Only the tests that ask for them get these: words that end in a link, a mention, a task key or a hard break,
+  // and an agent reply whose words change when its approval resolves.
+  if (window.__endings) {
+    channel.push(
+      { ...base, id: 'link', created_at: at(40), user_id: 'u-asha', user_name: 'Asha Rao', content: 'Notes are at https://example.com/notes' },
+      { ...base, id: 'mention', created_at: at(41), user_id: 'u-asha', user_name: 'Asha Rao', content: 'Agreed with <@u-mei|Mei>' },
+      { ...base, id: 'task', created_at: at(42), user_id: 'u-asha', user_name: 'Asha Rao', content: 'Tracked in DEFT-12' },
+      { ...base, id: 'brk', created_at: at(50), user_id: 'u-rahul', user_name: 'Rahul Mehta', content: '<p>See you Friday<br></p>' },
+      { ...base, id: 'agent', created_at: at(55), user_id: 'u-defty', user_name: 'Defty', user_kind: 'agent', metadata: { is_agent_reply: true },
+        content: 'Pack the crates by Friday. This task will be queued for your approval. You can approve it for it to be created.' },
+    );
+    replies.push(
+      { ...base, id: 'replyMention', parent_id: 'root', created_at: at(7), user_id: 'u-asha', user_name: 'Asha Rao', content: 'Ask <@u-mei|Mei>' },
+      { ...base, id: 'replyBreak', parent_id: 'root', created_at: at(8), user_id: 'u-asha', user_name: 'Asha Rao', content: '<p>Bring the keys<br></p>' },
+    );
+  }
+  // The agent reply's approval, pending until a test resolves it.
+  window.__pending = window.__endings ? [{ id: 'act-agent', message_id: 'agent', action: 'create_task', params: { title: 'Pack the crates', description: 'For Friday.' },
+    approval_status: 'pending', approval_tier: 'quick', created_at: at(56), proposer: 'defty' }] : [];
   const row = (messageId, pageId) => ({ message_id: messageId, page_id: pageId, slug: 'page-' + pageId, title: 'Page ' + pageId });
   // A deleted message's page: the chat never asks about it, so it never shows.
   window.__pages = { gone: [row('gone', 'p-gone')] };
@@ -95,6 +114,7 @@ const SERVER = `(() => {
   window.__deftApiOverride = (method, path, full) => {
     if (method === 'GET' && path === '/api/messages/s1') return { body: { messages: channel } };
     if (method === 'GET' && path === '/api/messages/root/thread') return { body: { parent: channel[0], replies } };
+    if (method === 'GET' && path === '/api/agent/actions/pending-by-space') return { body: window.__pending };
     if (method === 'GET' && path === '/api/spaces/s1/knowledge/sources') {
       window.__sourceReads += 1;
       const asked = new Set((full.split('?ids=')[1] || '').split(',').map(decodeURIComponent));
@@ -204,13 +224,15 @@ after(() => browser?.close());
 
 /**
  * The chat page: a phone by default; `room` is the width the page has. `clipAndList` adds a clip and a
- * message ending in a list; pass a `height` that keeps the chat from scrolling with them.
+ * message ending in a list, `endings` messages and replies ending in a link, a mention, a task key or a hard
+ * break and an agent reply with an approval; pass a `height` that keeps the chat from scrolling with them.
  */
-async function openChat({ theme = 'light', query = '', width = 390, height = 844, room, touch = true, clipAndList = false }: { theme?: 'light' | 'dark'; query?: string; width?: number; height?: number; room?: number; touch?: boolean; clipAndList?: boolean } = {}) {
+async function openChat({ theme = 'light', query = '', width = 390, height = 844, room, touch = true, clipAndList = false, endings = false }: { theme?: 'light' | 'dark'; query?: string; width?: number; height?: number; room?: number; touch?: boolean; clipAndList?: boolean; endings?: boolean } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, ...(touch ? { hasTouch: true, isMobile: true } : {}) });
   // tsx wraps named functions in this helper, also the ones sent to the page.
   await context.addInitScript('globalThis.__name = (value) => value;');
   if (clipAndList) await context.addInitScript('globalThis.__clipAndList = true;');
+  if (endings) await context.addInitScript('globalThis.__endings = true;');
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
   const errors: string[] = [];
@@ -444,6 +466,14 @@ test('a mouse: the dot follows the last word on its line, 16px, and the words do
     assert.ok(listAt.right <= lastItem.left, 'the list\'s dot is in the time\'s place, left of the words, not in the list');
     assert.equal(await hitsDot(page, centre(listAt)), true);
     assert.equal(await page.locator('[data-message-id="list"] li [data-knowledge-dot]').count(), 0, 'never inside the list');
+    // In the gutter, the hover time coming does not move it, and it stays inside the gutter.
+    const gutter = await listDot.evaluate((el: Element) => (window as any).__box(el.closest('[data-knowledge-time]')!.parentElement!));
+    assert.ok(listAt.left >= gutter.left && listAt.right <= gutter.right, `inside the 32px gutter (dot ${JSON.stringify(listAt)}, gutter ${JSON.stringify(gutter)})`);
+    assert.equal(await page.locator('[data-message-id="list"] .deft-num').count(), 0, 'no time before the pointer comes');
+    await page.mouse.move(...centre(listAt));
+    await page.locator('[data-message-id="list"] .deft-num').first().waitFor();
+    assert.deepEqual(await box(listDot), listAt, 'the time showing does not move the dot');
+    assert.equal(await hitsDot(page, centre(listAt)), true, 'the point the pointer came to is still the dot');
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -465,6 +495,91 @@ test('a mouse, the thread panel: a reply saved there shows its dot after its las
     assert.deepEqual(await lastWord(text), word, 'the words do not move');
     assert.ok(sameLine(at, word) && at.left >= word.right && at.left - word.right < 12, 'on the last word\'s line, right after it');
     assert.equal(await page.locator('[data-knowledge-badge]:visible').count(), 0, 'no badge with a mouse at this width');
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+/** A row's dot and the last word of its words, by a piece of its text. */
+async function endOf(page: any, words: string) {
+  const row = page.locator('[data-knowledge-row]', { has: page.getByText(words, { exact: false }) }).last();
+  const dot = row.locator('[data-knowledge-dot]');
+  await dot.waitFor();
+  return { dot: await box(dot), word: await lastWord(row.locator('.message-content').last()) };
+}
+const afterLastWord = ({ dot, word }: { dot: Box; word: Box }) => sameLine(dot, word) && dot.left >= word.right && dot.left - word.right < 12;
+/** Marks messages as captured, each with a page of its own. */
+async function mark(page: any, ids: string[]) {
+  await page.evaluate((list: string[]) => {
+    const w = window as any;
+    for (const id of list) w.__pages[id] = [w.__row(id, 'p-' + id)];
+    w.__deftDeliver('knowledge:created', { id: 'p-' + list[0], space_id: 's1', source_message_id: list[0] });
+  }, ids);
+}
+
+test('a mouse: the dot stays after the last word when the words end in a link, a mention, a task key or a hard break, through hovers and later changes', async () => {
+  const { context, page, errors } = await openChat({ width: 1280, height: 1600, touch: false, endings: true });
+  try {
+    await page.getByText('Tracked in').last().waitFor();
+    await mark(page, ['link', 'mention', 'task', 'brk']);
+    const ends: Record<string, string> = { link: 'Notes are at', mention: 'Agreed with', task: 'Tracked in', brk: 'See you Friday' };
+    for (const [id, words] of Object.entries(ends)) {
+      const end = await endOf(page, words);
+      assert.ok(afterLastWord(end), `${id}: after the last word, on its line (${JSON.stringify(end)})`);
+    }
+    // Hovering other messages draws the list again: the links and the chip stay before the dot.
+    await page.getByText(TEXT.root).last().hover();
+    await page.getByText(TEXT.next).last().hover();
+    await page.getByText('Notes are at').last().hover();
+    for (const [id, words] of Object.entries(ends)) {
+      assert.ok(afterLastWord(await endOf(page, words)), `${id}: still after the last word after hovers`);
+    }
+    // Anything later drawn after the slot in the words (as a link drawn again would be) puts the slot back after it.
+    await page.evaluate(() => {
+      const slot = document.querySelector('[data-message-id="task"] [data-knowledge-end]')!;
+      const later = document.createElement('b');
+      later.textContent = ' later';
+      slot.parentElement!.appendChild(later);
+    });
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.ok(afterLastWord(await endOf(page, 'Tracked in')), 'after the word drawn later');
+    assert.equal(await page.evaluate(() => document.querySelector('[data-message-id="task"] [data-knowledge-end]')!.previousElementSibling?.textContent), ' later');
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('a mouse: an agent reply whose approval resolves keeps its dot after the last word of the words shown', async () => {
+  const { context, page, errors } = await openChat({ width: 1280, height: 1600, touch: false, endings: true });
+  try {
+    await page.getByText('I drafted the task. Review the approval card below.').waitFor();
+    await mark(page, ['agent']);
+    let end = await endOf(page, 'I drafted the task');
+    assert.ok(afterLastWord(end), `pending: after "below." (${JSON.stringify(end)})`);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__pending = [];
+      w.__deftDeliver('attention:updated', { source_type: 'agent_action' });
+    });
+    await page.getByText('Pack the crates by Friday.').waitFor();
+    end = await endOf(page, 'Pack the crates by Friday.');
+    assert.ok(afterLastWord(end), `resolved: after "created." (${JSON.stringify(end)})`);
+    assert.equal(await page.locator('[data-knowledge-end]').count(), 1, 'one slot, in the words shown');
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('a mouse, the thread panel: replies ending in a mention or a hard break keep their dot after the last word through hovers', async () => {
+  const { context, page, errors } = await openChat({ width: 1280, height: 1600, touch: false, query: '&thread=root', endings: true });
+  try {
+    await page.getByText('Bring the keys').last().waitFor();
+    await mark(page, ['replyMention', 'replyBreak']);
+    for (const words of ['Ask @Mei', 'Bring the keys']) {
+      assert.ok(afterLastWord(await endOf(page, words)), `"${words}…": after the last word`);
+    }
+    await page.getByText(TEXT.reply).last().hover();
+    await page.getByText(TEXT.reply2).last().hover();
+    for (const words of ['Ask @Mei', 'Bring the keys']) {
+      assert.ok(afterLastWord(await endOf(page, words)), `"${words}…": still after the last word after hovers`);
+    }
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
