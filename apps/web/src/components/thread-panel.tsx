@@ -16,7 +16,6 @@ import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
 import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, shownFor } from '@/lib/chat-read-while-open';
-import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { spaceJoined, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { useAuth } from '@/lib/auth-context';
 import { chatDraftKey } from '@/lib/chat-drafts';
@@ -29,13 +28,12 @@ import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
 import { useToast } from './toast';
 import { useKeepAtEnd } from '@/hooks/use-keep-at-end';
-import { AgentActionCard, type AgentAction } from './agent-action-card';
-import { actionFromApproval } from '@/lib/approval-action';
+import { AgentActionCard } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
-import { roomActions, useRoomReceipts } from '@/hooks/use-room-receipts';
+import { roomActions, useRoomPendingApprovals, useRoomReceipts } from '@/hooks/use-room-receipts';
 import { AgentMessageBlocks, type AgentMessageBlocksProps } from './agent-message-blocks';
 import { resolveAgentCitationLink } from '@/lib/agent-citations';
-import useSWR, { mutate as swrMutate } from 'swr';
+import { mutate as swrMutate } from 'swr';
 import { inlineApprovalDisplayContent } from '@/lib/agent-approval-copy';
 import { ConversationReads, mergeMessagesById } from '@/lib/chat-history-merge';
 import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib/chat-message-events';
@@ -319,26 +317,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   const toast = useToast();
 
   const { decide, retainedFor: retainedFailures } = useRetainedApprovalFailures();
-  const pendingBySpaceKey = spaceId
-    ? `/api/agent/actions/pending-by-space?space_id=${spaceId}`
-    : null;
-
-  const { data: pendingByMessage, error: pendingActionsError } = useSWR(
-    pendingBySpaceKey,
-    async (url: string) => {
-      const res = await roomPendingApprovalsRequest(url);
-      if (!res.ok) throw new Error(`Unable to load pending actions (${res.status})`);
-      const list: Array<AgentAction & { message_id: string }> = await res.json();
-      const map: Record<string, AgentAction[]> = {};
-      for (const action of list) {
-        if (!action.message_id) continue;
-        (map[action.message_id] ??= []).push(actionFromApproval(action));
-      }
-      return map;
-    },
-    { refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS, fallbackData: {} },
-  );
-  useRoomPendingApprovalsRefresh(pendingBySpaceKey);
+  // Q06: read as the channel reads it (hooks/use-room-receipts.ts).
+  const { key: pendingBySpaceKey, data: pendingByMessage, error: pendingActionsError } = useRoomPendingApprovals(spaceId, { fallbackData: {} });
   const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
 
   const closeThread = useCallback(() => {

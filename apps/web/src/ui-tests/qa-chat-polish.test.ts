@@ -93,7 +93,7 @@ test('Q04, Q13, Q20: Knowledge has one name, one name for each scope, and bands 
   const filters = read('components/wiki-filters.tsx');
   assert.match(filters, /WIKI_SCOPE_NAMES = \{ org: 'Company memory', space: 'Channel context', user: 'Personal' \} as const/);
   assert.deepEqual([...filters.matchAll(/label: WIKI_SCOPE_NAMES\.(\w+)/g)].map((m) => m[1]), ['org', 'space', 'user'], 'the filter uses the same names');
-  assert.match(page, /\{WIKI_SCOPE_NAMES\[s\]\}/, 'the create form uses the same names');
+  assert.match(page, /\{WIKI_SCOPE_NAMES\[s as keyof typeof WIKI_SCOPE_NAMES\] \?\? s\}/, 'the create form uses the same names');
   assert.match(read('components/wiki-filters.tsx'), /aria-label="Search Knowledge"/);
   // The server puts 80% and up in High, 50% up to 80% in Medium and the rest in Low.
   const labels = [...page.matchAll(/label: '((?:High|Medium|Low) \([^)]*\))'/g)].map((m) => m[1]);

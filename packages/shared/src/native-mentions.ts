@@ -509,6 +509,20 @@ function previewName(name: string): string {
   return line.slice(0, end).trimStart();
 }
 
+/**
+ * The ids of `kind`'s references in `content` that `among` holds, once each, in the order they appear. No limit
+ * applies before the filter, so a page full of other references never hides one that is asked for; `among` bounds it.
+ */
+export function nativeMentionIdsAmong(content: string, kind: NativeMentionKind, among: ReadonlySet<string>): string[] {
+  const ids = new Set<string>();
+  for (const [atomKind, atomId] of nativeMentionAtoms(content)) {
+    if (atomKind !== kind || typeof atomId !== 'string' || !among.has(atomId)) continue;
+    const ref = parsedAtom(atomKind, atomId);
+    if (ref) ids.add(atomId);
+  }
+  return [...ids];
+}
+
 /** The references `nativeMentionTokensToText` asks its `label` for: once each, in the order they appear. */
 export function nativeMentionTextRefs(content: string): NativeMentionRef[] {
   const refs = new Map<string, NativeMentionRef>();

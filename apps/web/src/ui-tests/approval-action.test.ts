@@ -59,8 +59,10 @@ test('an answer that leaves out a fact is confirmed, and one that says null is n
 test('the chat and a thread read approvals through the same place', () => {
   for (const file of ['space-chat', 'thread-panel']) {
     const source = readFileSync(new URL(`../components/${file}.tsx`, import.meta.url), 'utf8');
-    assert.ok(/\.push\(actionFromApproval\(\w+\)\)/.test(source), file);
+    assert.ok(/useRoomPendingApprovals\(spaceId\b/.test(source), file);
   }
+  const receipts = readFileSync(new URL('../hooks/use-room-receipts.ts', import.meta.url), 'utf8');
+  assert.ok(/\.push\(actionFromApproval\(\w+\)\)/.test(receipts), 'use-room-receipts maps pending rows through actionFromApproval');
 });
 
 test('the card names the place the server names, not the one the params hint at', () => {
