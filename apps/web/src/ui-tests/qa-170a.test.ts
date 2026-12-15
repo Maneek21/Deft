@@ -11,7 +11,7 @@ import {
   ROOM_APPROVALS_READ_OPTIONS, isRateLimitedRead, readRoomApprovals, resetRoomApprovalsReads, roomApprovalsErrorRetry,
   roomApprovalsReadError, roomApprovalsReadWorked, roomApprovalsRetryDelayMs, type Clock,
 } from '@/lib/room-approvals-read';
-import { invalidateRoomApprovals, ROOM_PENDING_APPROVALS_EVENT_DELAY_MS } from '@/hooks/use-room-pending-approvals-refresh';
+import { invalidateRoomApprovals, PENDING_APPROVALS_KEY, ROOM_PENDING_APPROVALS_EVENT_DELAY_MS } from '@/hooks/use-room-pending-approvals-refresh';
 import { attentionPreview } from '@/lib/attention-preview';
 import { INBOX_COUNT_KEY, inboxCountsFrom, publishInboxCount } from '@/hooks/use-inbox-count';
 
@@ -112,6 +112,13 @@ test('round 2, point 7: previews keep signs, identifiers and lone tildes, and dr
   assert.equal(attentionPreview('<p>-15% on <b>plan_A</b></p><ul><li>first</li></ul>'), '-15% on plan_A first');
   assert.equal(attentionPreview('> quoted __bold__ text, a [link](https://x.test) and ![a picture](p.png)'), 'quoted bold text, a link and a picture');
   assert.equal(attentionPreview(null), '');
+  // Round 3, points 2 and 13: a code span's inside is literal, and a star between two words is a product, not emphasis.
+  assert.equal(attentionPreview('Call `__init__` with *care*'), 'Call __init__ with care');
+  assert.equal(attentionPreview('Set ``a`_b_`` and `**x**` then _done_'), 'Set a`_b_ and **x** then done');
+  assert.equal(attentionPreview('2*3 and 4*5'), '2*3 and 4*5');
+  assert.equal(attentionPreview('a *b* c, ***both***, it`s'), 'a b c, both, it`s');
+  assert.equal(attentionPreview('`[x](y)` vs [x](y)'), '[x](y) vs x');
+  assert.equal(attentionPreview('held \u0000 0 \u0000 `k`'), 'held 0 k');
 });
 
 // ───── Q17, round 2 (point 6): Home and the bell take Notifications' newer counts ─────
@@ -130,6 +137,11 @@ test('round 2, point 6: each Notifications read puts its counts in the shared co
   // An answer without counts changes nothing.
   publishInboxCount(undefined, mutate as never);
   assert.equal(written.length, 2);
+  // Round 3, point 9: while the count's own read runs, nothing is written over it (SWR would drop that read).
+  publishInboxCount({ needs_you: { count: 9, unseen: 9 } }, mutate as never, () => true);
+  assert.equal(written.length, 2);
+  publishInboxCount({ needs_you: { count: 1, unseen: 0 } }, mutate as never, () => false);
+  assert.deepEqual(written[2], [INBOX_COUNT_KEY, { unseen: 0, open: 1 }, { revalidate: false }]);
   assert.deepEqual(inboxCountsFrom({ needs_you: { unseen: 4 } }), { unseen: 4, open: null });
 });
 
@@ -184,6 +196,38 @@ test('Q06 (round 2, point 2): inside a Retry-After no room reads either list; th
   assert.deepEqual(calls, [A, A, B], 'then one read per room');
   // A read after it reads at once.
   assert.equal(await readRoomApprovals(A, reader(A, async () => 'later'), clock), 'later');
+  resetRoomApprovalsReads(clock);
+});
+
+test('Q06 (round 3, point 3): a read asked for during a Retry-After does not run in a tab hidden by its end', async () => {
+  const clock = fakeClock();
+  let isHidden = false;
+  const watchers: (() => void)[] = [];
+  const show = () => watchers.splice(0).forEach((resolve) => resolve());
+  clock.hidden = () => isHidden;
+  clock.whenVisible = () => new Promise<void>((resolve) => { watchers.push(resolve); });
+  resetRoomApprovalsReads(clock);
+  const calls: string[] = [];
+  const reader = (key: string, answer: string) => () => { calls.push(key); return Promise.resolve(answer); };
+  const A = '/api/agent/actions/pending-by-space?space_id=a';
+  const B = '/api/agent/actions/settled-by-space?space_id=a';
+  await assert.rejects(readRoomApprovals(A, () => { calls.push(A); return Promise.reject(limited('5')); }, clock));
+  const pending = readRoomApprovals(A, reader(A, 'a'), clock);
+  const settled = readRoomApprovals(B, reader(B, 'b'), clock);
+  await clock.advance(2_000);
+  // The tab is hidden before the Retry-After ends, and stays hidden well past it.
+  isHidden = true;
+  await clock.advance(60_000);
+  assert.deepEqual(calls, [A], 'nothing read while hidden, the pending list nor the receipts');
+  // A focus while still hidden (SWR asks again) joins the read waiting for this room.
+  const again = readRoomApprovals(A, reader(A, 'a2'), clock);
+  await clock.advance(1_000);
+  assert.deepEqual(calls, [A]);
+  // Shown again: one read of each list.
+  isHidden = false;
+  show();
+  assert.deepEqual(await Promise.all([pending, settled, again]), ['a', 'b', 'a']);
+  assert.deepEqual(calls, [A, A, B]);
   resetRoomApprovalsReads(clock);
 });
 
@@ -242,13 +286,18 @@ test('Q06 (round 2, point 1): an approval event or decision reaches every room t
   invalidateRoomApprovals(keys, (key) => { mutated.push(key); }, fake);
   // An event and the decision that caused it, together: one re-read per room list.
   invalidateRoomApprovals(keys, (key) => { mutated.push(key); }, fake);
-  assert.equal(timers.length, 3);
+  // Three room lists and the viewer's whole queue (Home's hero, Needs you and agent card, round 3 point 1).
+  assert.equal(timers.length, 4);
   assert.ok(timers.every((t) => t.ms === ROOM_PENDING_APPROVALS_EVENT_DELAY_MS));
   timers.splice(0).forEach((t) => t.run());
   for (let i = 0; i < 10; i++) await Promise.resolve();
   assert.deepEqual(mutated.sort(), [
-    '/api/agent/actions/pending-by-space?space_id=a', '/api/agent/actions/pending-by-space?space_id=b', '/api/agent/actions/settled-by-space?space_id=a',
+    '/api/agent/actions/pending', '/api/agent/actions/pending-by-space?space_id=a', '/api/agent/actions/pending-by-space?space_id=b',
+    '/api/agent/actions/settled-by-space?space_id=a',
   ]);
+  // The key re-read is the one Home's queue reads.
+  const queue = readFileSync(new URL('../hooks/use-pending-approvals.ts', import.meta.url), 'utf8');
+  assert.ok(queue.includes(`'${PENDING_APPROVALS_KEY}',`), 'usePendingApprovals reads PENDING_APPROVALS_KEY');
   // Each room let go once its re-read ran.
   timers.splice(0).forEach((t) => t.run());
 });
@@ -271,4 +320,10 @@ test('round 2, point 19: with the toggle on and nothing from outside the channel
   assert.equal(note({ mode: 'org' }), null);
   assert.equal(note({ nodes: null }), null, 'not read yet');
   assert.equal(note({ channelName: null }), 'No company pages come from or cite this channel.');
+  // Round 3, point 7: a graph at the route's page limit may be cut, so the line speaks of this view only.
+  const { GRAPH_PAGE_LIMIT } = await import('@/lib/graph-company-memory');
+  const full = Array.from({ length: GRAPH_PAGE_LIMIT }, () => ({ space_id: 'general' }));
+  assert.equal(note({ nodes: full }), 'No company pages appear in this view of #general.');
+  assert.equal(note({ nodes: full.slice(1) }), 'No company pages come from or cite #general.');
+  assert.equal(note({ nodes: [...full, { space_id: null }] }), null);
 });

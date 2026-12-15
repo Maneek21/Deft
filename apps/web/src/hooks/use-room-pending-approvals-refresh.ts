@@ -147,6 +147,12 @@ export function useRoomPendingApprovalsRefresh(key: string | null) {
 }
 
 /**
+ * The viewer's whole queue of pending approvals (hooks/use-pending-approvals.ts),
+ * behind Home's hero, its Needs you card and its agent card.
+ */
+export const PENDING_APPROVALS_KEY = '/api/agent/actions/pending';
+
+/**
  * After an approval event or decision, every room list this tab has read
  * (`/api/agent/actions/(pending|settled)-by-space`): a room on screen re-reads
  * (joining its own listener's re-read, so one read), and one not on screen
@@ -154,6 +160,10 @@ export function useRoomPendingApprovalsRefresh(key: string | null) {
  * forgets the last read), so opening it again reads it (Q06). Without this a
  * room left and re-opened within the dedupe kept a list from before the event:
  * no card for an approval raised meanwhile, or Approve on one already decided.
+ * The viewer's queue (PENDING_APPROVALS_KEY) is re-read the same way, so Home
+ * stops saying an approval waits once it was decided elsewhere, without
+ * waiting for its 15-second poll. A decision and its own event make one read
+ * of each key, not two.
  */
 export function invalidateRoomApprovals(
   cache: { keys(): IterableIterator<string> },
@@ -163,6 +173,7 @@ export function invalidateRoomApprovals(
   for (const key of [...cache.keys()]) {
     if (isRoomApprovalsKey(key)) scheduleRoomPendingApprovalsRefresh(key, () => mutate(key), timers);
   }
+  scheduleRoomPendingApprovalsRefresh(PENDING_APPROVALS_KEY, () => mutate(PENDING_APPROVALS_KEY), timers);
 }
 
 /** The listener behind invalidateRoomApprovals, always mounted (the app layout): approval events reach a room off screen too. */

@@ -53,21 +53,31 @@ createRoot(document.getElementById('root')).render(<div style={{ height: '100vh'
 const ROOMS = `
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { useRoomPendingApprovals } from './src/hooks/use-room-receipts';
+import { useRoomPendingApprovals, useRoomReceipts } from './src/hooks/use-room-receipts';
 import { useRoomApprovalsInvalidation } from './src/hooks/use-room-pending-approvals-refresh';
+import { usePendingApprovals } from './src/hooks/use-pending-approvals';
+import { useRetainedApprovalFailures } from './src/hooks/use-retained-approval-failures';
 import { setActiveSessionCacheScope } from './src/lib/session-cache';
 setActiveSessionCacheScope('mounted-session');
 localStorage.setItem('deft-access-token', 'mounted-test-token');
 function Room({ spaceId }) {
   const { data, error } = useRoomPendingApprovals(spaceId);
+  useRoomReceipts(spaceId);
   const ids = data ? Object.values(data).flat().map((action) => action.id).join(',') || 'none' : 'loading';
   return <p data-room={spaceId}>{error ? 'failed ' + ids : ids}</p>;
+}
+// Home's queue (its hero, Needs you and agent card read it) and a decision made from the bell.
+function Queue() {
+  const { count, isLoading } = usePendingApprovals();
+  const { decide } = useRetainedApprovalFailures();
+  window.__decide = (id) => decide('bell', { id, action: 'create_task', params: {}, status: 'pending' }, 'approve');
+  return <p data-queue>{isLoading ? 'loading' : count + ' waiting'}</p>;
 }
 function App() {
   const [room, setRoom] = useState('a');
   window.__room = setRoom;
   useRoomApprovalsInvalidation('u-priya');
-  return <Room spaceId={room} />;
+  return <><Room spaceId={room} /><Queue /></>;
 }
 createRoot(document.getElementById('root')).render(<App />);`;
 
@@ -324,7 +334,7 @@ test('round 2, point 16: in the chat\'s Knowledge panel a guest has no Edit or D
 
 // ───── Q06, round 2 (points 1, 2 and 13): a room's approval lists over the real SWR cache ─────
 
-type RoomServer = { pending: Record<string, string[]>; reads: string[]; limited: Record<string, number> };
+type RoomServer = { pending: Record<string, string[]>; reads: string[]; limited: Record<string, number>; queue: string[] };
 
 async function openRooms(t: any, first: Record<string, string[]> = {}) {
   const context = await browser.newContext({ viewport: { width: 900, height: 600 } });
@@ -333,7 +343,7 @@ async function openRooms(t: any, first: Record<string, string[]> = {}) {
   tab.setDefaultTimeout(8000);
   const errors: string[] = [];
   tab.on('pageerror', (e: Error) => errors.push(e.message));
-  const server: RoomServer = { pending: { a: [], b: [], c: [], ...first }, reads: [], limited: {} };
+  const server: RoomServer = { pending: { a: [], b: [], c: [], ...first }, reads: [], limited: {}, queue: [] };
   await tab.route('**/*', async (request: any) => {
     const url = new URL(request.request().url());
     if (url.origin !== ORIGIN) return request.abort();
@@ -350,6 +360,15 @@ async function openRooms(t: any, first: Record<string, string[]> = {}) {
       }
       const rows = list[1] === 'pending' ? (server.pending[room] ?? []).map((id) => ({ id, action: 'create_task', params: { title: id }, approval_status: 'pending', message_id: `m-${id}` })) : [];
       return request.fulfill({ contentType: 'application/json', body: JSON.stringify(rows) });
+    }
+    if (url.pathname === '/api/agent/actions/pending') {
+      server.reads.push('queue');
+      return request.fulfill({ contentType: 'application/json', body: JSON.stringify(server.queue.map((id) => ({ id }))) });
+    }
+    const decided = /^\/api\/agent\/actions\/([^/]+)\/approve$/.exec(url.pathname);
+    if (decided && request.request().method() === 'POST') {
+      server.queue = server.queue.filter((id) => id !== decodeURIComponent(decided[1]!));
+      return request.fulfill({ contentType: 'application/json', body: JSON.stringify({ id: decided[1], status: 'approved', approval_status: 'approved' }) });
     }
     return request.fulfill({ contentType: 'application/json', body: '[]' });
   });
@@ -401,13 +420,69 @@ test('Q06: inside a Retry-After no list is read, whatever asks; then the room re
   await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
   await event('attention:updated');
   await tab.waitForTimeout(1_800);
-  assert.deepEqual(server.reads.slice(at), [], 'nothing reached the server inside the Retry-After');
+  const rooms = (reads: string[]) => reads.filter((read) => read !== 'queue');
+  assert.deepEqual(rooms(server.reads.slice(at)), [], 'no room list reached the server inside the Retry-After');
   // Then the room reads and the failure clears, with nobody pressing anything.
   await shows('c', 'y');
   await tab.waitForTimeout(1_500);
-  const after = server.reads.slice(at);
+  const after = rooms(server.reads.slice(at));
   for (const key of new Set(after)) assert.equal(after.filter((read) => read === key).length, 1, `${key} read once: ${after.join(', ')}`);
   assert.ok(after.includes('pending c'));
+  assert.deepEqual(errors, []);
+});
+
+test('Q06 (round 3, point 3): a read waiting out a Retry-After does not run in a tab hidden by then, for either list', async (t) => {
+  const { tab, server, errors, shows, go, event } = await openRooms(t);
+  // The page's visibility, as the test sets it.
+  await tab.evaluate(() => {
+    (window as any).__visibility = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (window as any).__visibility });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => (window as any).__visibility === 'hidden' });
+  });
+  const visibility = (state: 'visible' | 'hidden') => tab.evaluate((s: string) => {
+    (window as any).__visibility = s;
+    document.dispatchEvent(new Event('visibilitychange'));
+    if (s === 'visible') window.dispatchEvent(new Event('focus'));
+  }, state);
+  server.pending.c = ['y'];
+  server.limited['pending c'] = 4;
+  await go('c');
+  await shows('c', 'failed loading');
+  // An approval event inside the Retry-After asks both lists again; they wait for its end. Then the tab is hidden.
+  await event('attention:updated');
+  await visibility('hidden');
+  const at = server.reads.length;
+  await tab.waitForTimeout(6_500);
+  const rooms = (reads: string[]) => reads.filter((read) => read !== 'queue');
+  assert.deepEqual(rooms(server.reads.slice(at)), [], 'nothing read while hidden, past the end of the Retry-After');
+  // Shown again: each list read once, and the card is there.
+  await visibility('visible');
+  await shows('c', 'y');
+  await tab.waitForTimeout(1_500);
+  assert.deepEqual(rooms(server.reads.slice(at)).sort(), ['pending c', 'settled c']);
+  assert.deepEqual(errors, []);
+});
+
+// Round 3, point 1: Home's queue (`/api/agent/actions/pending`) follows a decision and an approval event at once.
+test('round 3, point 1: a decision from the bell clears Home\'s queue without waiting for its 15-second poll', async (t) => {
+  const { tab, server, errors, event } = await openRooms(t);
+  const queue = (text: string) => tab.locator('[data-queue]').filter({ hasText: new RegExp(`^${text}$`) }).waitFor({ timeout: 4000 });
+  await queue('0 waiting');
+  // Raised elsewhere: the viewer's Inbox event re-reads the queue.
+  server.queue = ['q1', 'q2'];
+  await event('attention:new');
+  await queue('2 waiting');
+  // Approved from the bell, its own event arriving as well: one more read of the queue, not two.
+  const at = server.reads.length;
+  await tab.evaluate(() => (window as any).__decide('q1'));
+  await event('attention:updated');
+  await queue('1 waiting');
+  await tab.waitForTimeout(1_500);
+  assert.equal(server.reads.slice(at).filter((read) => read === 'queue').length, 1, server.reads.slice(at).join(', '));
+  // Decided in another tab: only the event arrives.
+  server.queue = [];
+  await event('attention:updated');
+  await queue('0 waiting');
   assert.deepEqual(errors, []);
 });
 
@@ -475,7 +550,7 @@ async function openGraph(t: any, outside: boolean) {
     if (url.pathname === '/api/wiki/graph') {
       const own = [node('g1', 'general', 'Launch plan'), node('g2', 'general', 'Room booking')];
       const withOrg = url.searchParams.get('include_org') === 'true' && outside ? [...own, node('c1', null, 'Pricing principles')] : own;
-      return json({ nodes: withOrg, edges: [], mode: 'space', scope_label: 'general', space_id: 'general' });
+      return json({ nodes: withOrg, edges: [], mode: 'space', scope_label: 'general', space_id: 'general', include_org: url.searchParams.get('include_org') !== 'false' });
     }
     if (url.pathname === '/api/wiki') return json({ pages: [], total: 0 });
     return json([]);
@@ -489,20 +564,30 @@ test('Q23: the toggle says what it adds, and with nothing from outside the chann
   const { tab, errors } = await openGraph(t, false);
   const toggle = tab.getByRole('button', { name: 'Include company memory' });
   assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
-  // What it adds, on screen and as the toggle's description.
-  await tab.getByText('Also shows company pages made from or citing this channel.').waitFor();
+  // What it adds, as the toggle's description and title; on, the scope line says it on screen (round 3, point 8).
   const described = await toggle.evaluate((el: Element) => document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent);
   assert.equal(described, 'Also shows company pages made from or citing this channel.');
+  assert.equal(await toggle.getAttribute('title'), 'Also shows company pages made from or citing this channel.');
+  await tab.getByText('Channel-only context graph').waitFor();
   assert.equal(await tab.locator('[data-graph-company-note]').count(), 0, 'off: nothing to say');
   await toggle.click();
+  await tab.getByText('Channel pages and company pages made from or citing it').waitFor();
   await tab.locator('[data-graph-company-note]').filter({ hasText: 'No company pages come from or cite #general.' }).waitFor();
   assert.deepEqual(errors, []);
 });
 
-test('Q23: when company pages do come from the channel, no note says otherwise', async (t) => {
+test('Q23: when company pages do come from the channel, no note says otherwise, not even for the render after the press', async (t) => {
   const { tab, errors } = await openGraph(t, true);
+  await tab.getByText('2 pages', { exact: false }).waitFor();
+  // Round 3, point 6: the graph of the toggle off is still held for a moment after the press; nothing may read it as the answer.
+  await tab.evaluate(() => {
+    (window as any).__noteSeen = false;
+    new MutationObserver(() => { if (document.querySelector('[data-graph-company-note]')) (window as any).__noteSeen = true; })
+      .observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
   await tab.getByRole('button', { name: 'Include company memory' }).click();
   await tab.getByText('3 pages', { exact: false }).waitFor();
   assert.equal(await tab.locator('[data-graph-company-note]').count(), 0);
+  assert.equal(await tab.evaluate(() => (window as any).__noteSeen), false, 'no note flashed between the press and the new graph');
   assert.deepEqual(errors, []);
 });

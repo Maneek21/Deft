@@ -682,7 +682,8 @@ test('an unread count that did not load is not a count of none', async () => {
     '@/lib/socket': { getSocket: () => ({ on() {}, off() {} }) },
   });
   assert.deepEqual(plain(hook.useInboxCount()), { count: 0, hasUnread: false, known: false, open: null, failed: false, openFailed: false });
-  assert.equal(await fetcher(), null);
+  // A refused read throws, so SWR keeps the last counts that loaded (round 3, point 5).
+  await assert.rejects(fetcher());
   reply = { ok: true, json: async () => ({}) };
   assert.equal(await fetcher(), null);
   reply = { ok: true, json: async () => ({ counts: { needs_you: { unseen: 0 } } }) };
@@ -693,8 +694,13 @@ test('an unread count that did not load is not a count of none', async () => {
   swr = { data: null };
   assert.equal(hook.useInboxCount().known, false);
   assert.equal(hook.useInboxCount().failed, true);
-  swr = { data: { unseen: 0, open: 0 }, error: new Error('down') };
+  swr = { error: new Error('down') };
   assert.equal(hook.useInboxCount().known, false);
+  assert.equal(hook.useInboxCount().failed, true);
+  assert.equal(hook.useInboxCount().openFailed, true);
+  // Round 3, point 5: one failed poll over counts that loaded is no failure on screen; the last counts stand.
+  swr = { data: { unseen: 2, open: 5 }, error: new Error('down') };
+  assert.deepEqual(plain(hook.useInboxCount()), { count: 2, hasUnread: true, known: true, open: 5, failed: false, openFailed: false });
   swr = { data: { unseen: 0, open: 34 } };
   assert.equal(hook.useInboxCount().known, true);
   assert.equal(hook.useInboxCount().open, 34);

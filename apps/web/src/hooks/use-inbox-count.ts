@@ -27,20 +27,38 @@ export function inboxCountsFrom(counts: { needs_you?: { unseen?: unknown; count?
   return typeof unseen === 'number' ? { unseen, open: typeof open === 'number' ? open : null } : null;
 }
 
-// Null is a count that did not load. The bell shows none for it, and Home does not call that a day with nothing.
+/** The count's own reads still running in this tab. */
+let countReads = 0;
+
+// A read that fails throws, so SWR keeps the last count that loaded (one failed poll changes nothing on screen).
+// Null is an answer without the counts: the bell shows none for it, and Home does not call that a day with nothing.
 async function fetchCount(): Promise<InboxCounts | null> {
-  const res = await api.get(INBOX_COUNT_KEY);
-  if (!res.ok) return null;
-  const body = await res.json() as { counts?: { needs_you?: { unseen?: number; count?: number } } };
-  return inboxCountsFrom(body.counts);
+  countReads += 1;
+  try {
+    const res = await api.get(INBOX_COUNT_KEY);
+    if (!res.ok) throw new Error(`Unable to load the count (${res.status})`);
+    const body = await res.json() as { counts?: { needs_you?: { unseen?: number; count?: number } } };
+    return inboxCountsFrom(body.counts);
+  } finally {
+    countReads -= 1;
+  }
 }
 
 type Mutate = (key: string, data?: InboxCounts, options?: { revalidate: boolean }) => unknown;
 
-/** Puts the counts of a newer attention read in the shared count, without reading it again. */
-export function publishInboxCount(counts: Parameters<typeof inboxCountsFrom>[0], mutate: Mutate = globalMutate as unknown as Mutate): void {
+/**
+ * Puts the counts of a newer attention read in the shared count, without
+ * reading it again. Not while the count's own read is running: writing then
+ * would make SWR drop that read, which may have started after this answer
+ * left the server, and keep the older counts. That read lands on its own.
+ */
+export function publishInboxCount(
+  counts: Parameters<typeof inboxCountsFrom>[0],
+  mutate: Mutate = globalMutate as unknown as Mutate,
+  reading: () => boolean = () => countReads > 0,
+): void {
   const next = inboxCountsFrom(counts);
-  if (next) void mutate(INBOX_COUNT_KEY, next, { revalidate: false });
+  if (next && !reading()) void mutate(INBOX_COUNT_KEY, next, { revalidate: false });
 }
 
 /** Attention events that come together (seen, then resolved) make one re-read of the count. */
@@ -69,17 +87,18 @@ export function useInboxCount() {
     };
   }, []);
   const count = data?.unseen ?? 0;
-  const known = Boolean(data) && !error;
+  // The last counts that loaded stand through a failed poll: only with none held is the count unknown (round 3, point 5).
+  const known = Boolean(data);
   const settledRead = data !== undefined || Boolean(error);
-  const open = known ? data!.open : null;
+  const open = data ? data.open : null;
   return {
     count,
     hasUnread: count > 0,
     known,
     /** Open items in the Needs you lane (what Notifications lists there); null while not known. */
     open,
-    /** The count could not be read (not merely still loading). */
-    failed: Boolean(error) || data === null,
+    /** No count is held and none could be read (not merely still loading). */
+    failed: settledRead && !data,
     /** The open count is not known and will not be until a read works: failed, or the answer left it out. */
     openFailed: settledRead && open === null,
     /** Reads the count again. */

@@ -19,7 +19,9 @@
  *   (one cooldown for the viewer, since the limit is theirs): a switch back, a
  *   focus or an event inside it waits, and then reads once per room;
  * - a failed read is read again on its own, one retry per room at a time,
- *   dropped once a read works, and not while the tab is hidden.
+ *   dropped once a read works, and not while the tab is hidden;
+ * - a read that waited out the cooldown does not run in a tab hidden by then:
+ *   it waits until the tab is shown again and runs once then.
  */
 import { parseRetryAfterMs, refreshBackoffDelayMs } from './api';
 
@@ -57,7 +59,16 @@ export type Clock = {
   wait: (ms: number) => Promise<void>;
   set: (run: () => void, ms: number) => unknown;
   clear: (handle: unknown) => void;
+  /** Whether nobody can see the tab; the page's visibility when left out. */
+  hidden?: () => boolean;
+  /** Settles when the tab may be visible again; the page's next visibilitychange when left out. */
+  whenVisible?: () => Promise<void>;
 };
+const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+const nextVisibilityChange = () => new Promise<void>((resolve) => {
+  if (typeof document === 'undefined') return resolve();
+  document.addEventListener('visibilitychange', () => resolve(), { once: true });
+});
 const browserClock: Clock = {
   now: () => Date.now(),
   wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -73,14 +84,21 @@ const waiting = new Map<string, Promise<unknown>>();
 /**
  * Reads the room list `key` with `read`, but not before the viewer's
  * cooldown has passed: a read asked for meanwhile waits, and every ask for the
- * same key joins one read. A 429 starts (or lengthens) the cooldown.
+ * same key joins one read, until that read has run. A 429 starts (or
+ * lengthens) the cooldown. A tab hidden when the cooldown ends reads nothing
+ * until it is shown again: nobody sees the list, and the read would spend the
+ * viewer's limit (Q06, round 3). Shown again, it reads once, joined by SWR's
+ * own revalidation on focus.
  */
 export function readRoomApprovals<T>(key: string, read: () => Promise<T>, clock: Clock = browserClock): Promise<T> {
+  const joined = waiting.get(key) as Promise<T> | undefined;
+  if (joined) return joined;
   const ahead = cooldownUntil - clock.now();
   if (ahead > 0) {
-    const joined = waiting.get(key) as Promise<T> | undefined;
-    if (joined) return joined;
-    const later = clock.wait(ahead).then(() => {
+    const hidden = clock.hidden ?? pageHidden;
+    const whenVisible = clock.whenVisible ?? nextVisibilityChange;
+    const later = clock.wait(ahead).then(async () => {
+      while (hidden()) await whenVisible();
       waiting.delete(key);
       return readRoomApprovals(key, read, clock);
     }, (error) => { waiting.delete(key); throw error; });

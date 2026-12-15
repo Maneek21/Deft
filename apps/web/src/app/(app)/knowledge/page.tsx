@@ -33,7 +33,7 @@ import {
 import { AppIntegrationKnowledgeCitation } from '@/lib/app-experience-knowledge-citation';
 import { canWriteMemoryScope } from '@deft/shared';
 import { defaultWikiScope, newPageScopes } from '@/lib/wiki-write-scope';
-import { INCLUDE_COMPANY_MEMORY_HINT, companyMemoryNote } from '@/lib/graph-company-memory';
+import { CHANNEL_WITH_COMPANY_SCOPE, INCLUDE_COMPANY_MEMORY_HINT, companyMemoryNote } from '@/lib/graph-company-memory';
 
 
 /** A link or a slider that stands alone is 44 px where a finger uses it. */
@@ -126,7 +126,7 @@ function getMemoryProvenanceLabels(page: MemoryRoutablePage): string[] {
 
 function getGraphScopeHint(mode: 'org' | 'space', includeOrg: boolean): string {
   if (mode === 'org') return 'Company memory graph';
-  return includeOrg ? 'Channel context with company memory' : 'Channel-only context graph';
+  return includeOrg ? CHANNEL_WITH_COMPANY_SCOPE : 'Channel-only context graph';
 }
 
 type WikiPageDetail = WikiPage & {
@@ -351,7 +351,7 @@ export default function KnowledgePage() {
   const historyError = historyCurrent && historySnapshot.status === 'error';
   const [selectedVersion, setSelectedVersion] = useState<any>(null);
   const [showGraph, setShowGraph] = useState(false);
-  const [graphData, setGraphData] = useState<{ nodes: any[]; edges: any[]; mode?: string; scope_label?: string; space_id?: string | null } | null>(null);
+  const [graphData, setGraphData] = useState<{ nodes: any[]; edges: any[]; mode?: string; scope_label?: string; space_id?: string | null; include_org?: boolean } | null>(null);
   const [graphLoading, setGraphLoading] = useState(false);
   const [graphMode, setGraphMode] = useState<'org' | 'space'>('org');
   const [graphSpaceId, setGraphSpaceId] = useState<string>('');
@@ -668,7 +668,7 @@ export default function KnowledgePage() {
   ) => {
     const request = ++graphRequest.current;
     if (mode === 'space' && !spaceId) {
-      setGraphData({ nodes: [], edges: [], mode, scope_label: 'Channel', space_id: null });
+      setGraphData({ nodes: [], edges: [], mode, scope_label: 'Channel', space_id: null, include_org: includeOrg });
       setGraphError(false);
       setGraphLoading(false);
       return;
@@ -1216,8 +1216,8 @@ export default function KnowledgePage() {
                   title={INCLUDE_COMPANY_MEMORY_HINT} aria-describedby="graph-company-memory-hint">
                   Include company memory
                 </button>
-                {/* What the toggle adds (Q23): said, not only in a tooltip. */}
-                <span id="graph-company-memory-hint" className="deft-label">{INCLUDE_COMPANY_MEMORY_HINT}</span>
+                {/* What the toggle adds (Q23): its description; on, the scope line beside it says the same on screen. */}
+                <span id="graph-company-memory-hint" className="sr-only">{INCLUDE_COMPANY_MEMORY_HINT}</span>
               </>
             )}
             <span className="deft-label">
@@ -1236,7 +1236,8 @@ export default function KnowledgePage() {
             // Q23: on, and nothing from outside the channel came, say so: the press was not ignored.
             const note = companyMemoryNote({
               mode: graphMode, includeOrg: graphIncludeOrg, spaceId: graphSpaceId,
-              nodes: !graphLoading && !graphError && graphData?.space_id === graphSpaceId ? graphData.nodes : null,
+              // Only the graph read for this channel and this toggle: just after a press the old one is still held (round 3, point 6).
+              nodes: !graphLoading && !graphError && graphData?.space_id === graphSpaceId && graphData.include_org === graphIncludeOrg ? graphData.nodes : null,
               channelName: spaces.find((space) => space.id === graphSpaceId)?.name,
             });
             return note && <p role="status" data-graph-company-note className="deft-label m-0 border-b border-[var(--ghost-border)] px-3 py-1.5">{note}</p>;
