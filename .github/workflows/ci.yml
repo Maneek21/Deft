@@ -1536,6 +1536,12 @@ jobs:
             test -w apps/web/.next/cache
             pnpm --version
           '
+      - name: Import a document inside the image through the prebuilt worker entry
+        # Fails if the image lacks a fresh prebuilt entry or the import differs.
+        run: |
+          docker exec -u node deft-browser-app sh -c \
+            'cd /app/apps/api && node --import tsx src/scripts/import-worker-smoke.ts'
+          docker exec deft-browser-app sh -c 'test -s /app/apps/api/dist/import-worker/document-import-worker.mjs && test -s /app/apps/api/dist/import-worker/manifest.json'
       - name: Measure document import worker cost in the image (prints numbers only)
         # Splits the CPU of one import into thread start, loader hooks, module
         # graph load and the import itself. Prints medians and ranges; it never

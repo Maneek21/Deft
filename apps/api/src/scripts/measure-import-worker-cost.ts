@@ -12,6 +12,8 @@
 //   b  the same with `--import tsx`: tsx hook setup
 //   c  a Worker that only loads the import module graph, no import
 //   d  a full import of each sample through runImportWorker
+// Parts c and d run once per worker entry: the `.ts` source under tsx, and the
+// prebuilt bundle (if `dist/import-worker/` holds a fresh one) with no hooks.
 // The import work itself is (d) - (c). This prints numbers only and never fails
 // on them: timing varies with the machine.
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -19,13 +21,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { runImportWorker } from '../lib/document-import-worker-runner.js';
+import {
+  prebuiltImportWorkerEntry,
+  runImportWorker,
+  sourceImportWorkerEntry,
+  type ImportWorkerEntry,
+} from '../lib/document-import-worker-runner.js';
 import { importWorkerSamples } from './import-worker-samples.js';
 
 const TAG = '[import-worker-cost]';
 const SETTLE_MS = 250;
 const RESOURCE_LIMITS = { maxOldGenerationSizeMb: 200, maxYoungGenerationSizeMb: 32 };
-const SOURCE_WORKER_URL = new URL('../lib/document-import-worker.ts', import.meta.url);
 
 type Sample = { cpuMs: number; wallMs: number };
 
@@ -49,9 +55,9 @@ async function measure(fn: () => Promise<unknown>): Promise<Sample> {
   return { cpuMs: (cpu.user + cpu.system) / 1000, wallMs };
 }
 
-function workerUntilExit(url: URL, execArgv: string[], workerData?: unknown): Promise<void> {
+function workerUntilExit(url: URL, execArgv: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(url, { execArgv, resourceLimits: RESOURCE_LIMITS, ...(workerData === undefined ? {} : { workerData }) });
+    const worker = new Worker(url, { execArgv, resourceLimits: RESOURCE_LIMITS });
     worker.once('error', reject);
     worker.once('exit', (code) => (code === 0 ? resolve() : reject(new Error(`worker exited with ${code}`))));
   });
@@ -96,25 +102,36 @@ async function main(): Promise<void> {
     await part('idle (settle only)', runs, async () => undefined);
     await part('a bare worker', runs, () => workerUntilExit(emptyUrl, []));
     await part('b bare worker + tsx', runs, () => workerUntilExit(emptyUrl, ['--import', 'tsx']));
-    await part('c load graph (source .ts via tsx)', runs, () => workerUntilExit(SOURCE_WORKER_URL, ['--import', 'tsx']));
+    const entries: ImportWorkerEntry[] = [sourceImportWorkerEntry()];
+    const prebuilt = await prebuiltImportWorkerEntry();
+    if (prebuilt) entries.push(prebuilt);
+    else console.log(`${TAG} prebuilt entry not available (no fresh dist/import-worker/); measuring the source entry only`);
+    const label = (entry: ImportWorkerEntry) => (entry.kind === 'source' ? 'source .ts via tsx' : 'prebuilt .mjs, no hooks');
+
+    for (const entry of entries) {
+      console.log(`${TAG} entry=${entry.kind} execArgv=${JSON.stringify(entry.execArgv)}`);
+      await part(`c load graph (${label(entry)})`, runs, () => workerUntilExit(entry.url, entry.execArgv));
+    }
 
     for (const sample of importWorkerSamples()) {
       const inputPath = join(dir, sample.filename);
       await writeFile(inputPath, sample.bytes);
-      await part(`d import ${sample.name} (${sample.bytes.length} B, current runner)`, runs, async () => {
-        const runTemp = await mkdtemp(join(dir, 'run-'));
-        try {
-          await runImportWorker({
-            tempDir: runTemp,
-            inputPath,
-            filename: sample.filename,
-            formatHint: sample.formatHint,
-            compressedBytes: sample.bytes.length,
-          });
-        } finally {
-          await rm(runTemp, { recursive: true, force: true });
-        }
-      });
+      for (const entry of entries) {
+        await part(`d import ${sample.name} (${sample.bytes.length} B, ${label(entry)})`, runs, async () => {
+          const runTemp = await mkdtemp(join(dir, 'run-'));
+          try {
+            await runImportWorker({
+              tempDir: runTemp,
+              inputPath,
+              filename: sample.filename,
+              formatHint: sample.formatHint,
+              compressedBytes: sample.bytes.length,
+            }, { entry });
+          } finally {
+            await rm(runTemp, { recursive: true, force: true });
+          }
+        });
+      }
     }
 
     console.log(`${TAG} table`);
