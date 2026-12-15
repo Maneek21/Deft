@@ -1,6 +1,7 @@
 import { io, Socket } from 'socket.io-client';
 import { refreshAccessToken, SessionRefreshRateLimitedError, SessionRefreshUnavailableError } from './api';
 import { reportPausedRefusal } from './paused-notice';
+import { noteRoomApprovalEventsConnected } from './room-approvals-read';
 
 const WS_URL = process.env.NEXT_PUBLIC_WS_URL || 'http://localhost:3001';
 
@@ -79,6 +80,8 @@ export function getSocket(token: string): Socket {
 
   createdSocket.on('connect', () => {
     if (socket !== createdSocket) return;
+    // Before any conversation's catch-up runs on this connect: room approval reads out from before it may have missed an event.
+    noteRoomApprovalEventsConnected();
     if (authRetry) clearTimeout(authRetry);
     authRetry = null;
     notifyConnectionChange(true);

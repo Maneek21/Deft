@@ -138,14 +138,20 @@ type Flight = {
   /** Whether its request is out, and how many times fresh data had been asked for when it went. */
   sent: boolean;
   covers: number;
+  /** When its request went out (the clock's time). */
+  sentAt?: number;
   /** The read still running before it (it starts once that one is done), and the one that follows it. */
   prev?: Flight;
   next?: Flight;
+  /** Refused (429) with a read following it: when that read sends the one quiet retry in its place. */
+  retryAt?: number;
 };
 /** The newest read of each room list: waiting (a Retry-After, a hidden tab, the read before it) or sent. */
 const flights = new Map<string, Flight>();
 /** How many times fresh data was asked for, by room list. */
 const stale = new Map<string, number>();
+/** How many of those the last read that worked had gone out after, by room list. */
+const answered = new Map<string, number>();
 /** How many views show each room list, and the cancel waiting for a room nobody shows any more. */
 const views = new Map<string, number>();
 const leaving = new Map<string, unknown>();
@@ -158,6 +164,38 @@ const leaving = new Map<string, unknown>();
 export function markRoomApprovalsStale(key: string): void {
   if (!isRoomApprovalsKey(key)) return;
   stale.set(key, (stale.get(key) ?? 0) + 1);
+}
+
+/** When the socket the approval events come on last connected (lib/socket.ts); 0 until it has. */
+let eventsConnectedAt = 0;
+
+/** The socket the approval events come on connected, or connected again (lib/socket.ts). */
+export function noteRoomApprovalEventsConnected(at: number = Date.now()): void {
+  eventsConnectedAt = at;
+}
+
+/**
+ * A conversation's catch-up (a join, or a reconnect after the socket was
+ * down): a read of `key` that went out after the socket last connected missed
+ * no event, since every event after it marks it stale on its own; one that
+ * went out before (while the socket was down, or before it first connected)
+ * may have, so it is marked stale and one more read follows it. Every join
+ * marked it before, so each switch to a conversation read both lists twice.
+ */
+export function markRoomApprovalsStaleAfterOutage(key: string): void {
+  const flight = flights.get(key);
+  if (flight?.sent && flight.sentAt !== undefined && flight.sentAt > eventsConnectedAt) return;
+  markRoomApprovalsStale(key);
+}
+
+/**
+ * Whether the last read of `key` that worked went out after every ask for
+ * fresh data so far: a re-read queued for an event it already covered (an
+ * event while the tab was hidden, read once on return) would only read the
+ * same list again. Always false for a key that is not a room list.
+ */
+export function roomApprovalsUpToDate(key: string): boolean {
+  return isRoomApprovalsKey(key) && answered.has(key) && answered.get(key) === (stale.get(key) ?? 0);
 }
 
 /**
@@ -241,32 +279,57 @@ function noteRateLimit(error: unknown, clock: Clock): number {
  * visible tab, and on a 429 once more, quietly, after its Retry-After with
  * back-off. Only a second failure reaches the list (and its "Could not load
  * approvals." with Retry). A cancel ends it at once.
+ *
+ * After a 429 exactly one retry goes out. When a newer read follows this one,
+ * that read sends it, after the same wait (it is a fresh read, so it covers
+ * every ask for fresh data before it), and this one sends nothing more: its
+ * callers get the newer read's answer.
  */
 async function runRead<T>(key: string, read: (signal: AbortSignal) => Promise<T>, flight: Flight, clock: Clock): Promise<T> {
   const { signal } = flight.controller;
-  if (flight.prev) {
+  const pause = (ms: number) => waitFor(signal, key, (done) => {
+    const timer = clock.set(done, ms);
+    return () => clock.clear(timer);
+  });
+  /** This read is the one retry after a 429: a 429 now goes to the list. */
+  let retrying = false;
+  const prev = flight.prev;
+  if (prev) {
     // The read before it holds a list from before the latest ask for fresh data: this one goes out after it.
-    await unlessCancelled(flight.prev.run.then(() => undefined, () => undefined), signal, key);
+    await unlessCancelled(prev.run.then(() => undefined, () => undefined), signal, key);
     flight.prev = undefined;
+    if (prev.retryAt !== undefined) {
+      // That read was refused and left its quiet retry to this one.
+      retrying = true;
+      const ahead = prev.retryAt - clock.now();
+      if (ahead > 0) await pause(ahead);
+    }
   }
   const attempt = async () => {
     await untilReadable(signal, key, clock);
     flight.sent = true;
     flight.covers = stale.get(key) ?? 0;
-    return unlessCancelled(read(signal), signal, key);
+    flight.sentAt = clock.now();
+    const list = await unlessCancelled(read(signal), signal, key);
+    answered.set(key, flight.covers);
+    return list;
   };
   try {
     return await attempt();
   } catch (error) {
     if (!isRateLimitedRead(error)) throw error;
     const after = noteRateLimit(error, clock);
+    if (retrying) throw error;
     // The quiet retry: no sooner than Retry-After, spread so limited tabs do not all come back together.
-    flight.sent = false;
     const delay = refreshBackoffDelayMs(0, after, clock.random);
-    await waitFor(signal, key, (done) => {
-      const timer = clock.set(done, delay);
-      return () => clock.clear(timer);
-    });
+    if (flight.next) {
+      // A newer read follows: it sends the retry, and this read's callers get its answer (followed).
+      flight.retryAt = clock.now() + delay;
+      throw error;
+    }
+    // Until it goes out, every ask joins it: a retry is a fresh read.
+    flight.sent = false;
+    await pause(delay);
     try {
       return await attempt();
     } catch (again) {
@@ -350,9 +413,11 @@ export function watchRoomApprovals(key: string, clock: Clock = browserClock): ()
 /** For tests: forget the cooldown, the reads, the asks for fresh data and the retries. */
 export function resetRoomApprovalsReads(clock: Clock = browserClock): void {
   cooldownUntil = 0;
+  eventsConnectedAt = 0;
   for (const key of [...flights.keys()]) cancelReads(key);
   flights.clear();
   stale.clear();
+  answered.clear();
   views.clear();
   for (const handle of leaving.values()) clock.clear(handle);
   leaving.clear();

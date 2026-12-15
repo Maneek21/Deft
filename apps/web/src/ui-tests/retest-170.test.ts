@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getEventListeners } from 'node:events';
 import {
-  RoomApprovalsReadAborted, isAbortedRead, isRateLimitedRead, markRoomApprovalsStale, readRoomApprovals, resetRoomApprovalsReads,
+  RoomApprovalsReadAborted, isAbortedRead, isRateLimitedRead, markRoomApprovalsStale, markRoomApprovalsStaleAfterOutage,
+  noteRoomApprovalEventsConnected, readRoomApprovals, resetRoomApprovalsReads,
   roomApprovalsErrorRetry, roomApprovalsReadError, shownRoomApprovalsError, watchRoomApprovals, type Clock,
 } from '@/lib/room-approvals-read';
 import { ROOM_PENDING_APPROVALS_EVENT_DELAY_MS, roomPendingApprovalsRequest, scheduleRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
@@ -199,11 +200,12 @@ const abortListeners = (signals: Set<AbortSignal>) => [...signals].reduce((sum, 
 
 /** A read the test answers by hand, and the count of reads sent. */
 function heldReads<T>() {
-  const held: Array<(value: T) => void> = [];
+  const held: Array<{ resolve: (value: T) => void; reject: (error: unknown) => void }> = [];
   let sent = 0;
   return {
-    read: () => { sent += 1; return new Promise<T>((resolve) => { held.push(resolve); }); },
-    answer: (at: number, value: T) => held[at]!(value),
+    read: () => { sent += 1; return new Promise<T>((resolve, reject) => { held.push({ resolve, reject }); }); },
+    answer: (at: number, value: T) => held[at]!.resolve(value),
+    refuse: (at: number, error: unknown) => held[at]!.reject(error),
     sent: () => sent,
   };
 }
@@ -244,6 +246,159 @@ for (const [what, before, after] of [
     resetRoomApprovalsReads(clock);
   });
 }
+
+test('Q06 (round 3): a poll refused while a newer read follows sends no retry of its own; the newer read is the one retry, and both callers get the card', async () => {
+  const clock = fakeClock();
+  resetRoomApprovalsReads(clock);
+  const key = room('refused-poll');
+  const reads = heldReads<readonly string[]>();
+  const shown: Array<readonly string[]> = [];
+  const failed: unknown[] = [];
+  const timers = { set: clock.set, clear: clock.clear };
+  const event = () => scheduleRoomPendingApprovalsRefresh(key, () => readRoomApprovals(key, reads.read, clock).then((list) => { shown.push(list); }, (error) => { failed.push(error); }), timers);
+  // 0 ms: the poll goes out. 100 ms: an approval event. 750 ms: its re-read follows the poll.
+  const poll = readRoomApprovals(key, reads.read, clock);
+  poll.catch((error) => { failed.push(error); });
+  await clock.advance(0);
+  await clock.advance(100);
+  event();
+  await clock.advance(650);
+  assert.equal(reads.sent(), 1);
+  // 850 ms: the poll is refused, Retry-After 2 s.
+  await clock.advance(100);
+  reads.refuse(0, limited('2'));
+  await clock.advance(0);
+  // The one retry goes out after Retry-After plus the spread (half a second here): at 3,350 ms, once.
+  await clock.advance(2_000);
+  assert.equal(reads.sent(), 1, 'nothing inside the Retry-After');
+  await clock.advance(499);
+  assert.equal(reads.sent(), 1);
+  await clock.advance(1);
+  assert.equal(reads.sent(), 2, 'one retry, sent by the newer read');
+  reads.answer(1, ['card']);
+  await clock.advance(0);
+  assert.deepEqual(await poll, ['card'], 'the poll\'s caller gets the card');
+  assert.deepEqual(shown, [['card']], 'and so does the event\'s');
+  assert.deepEqual(failed, [], 'no "Could not load approvals."');
+  await clock.advance(60_000);
+  assert.equal(reads.sent(), 2, 'two requests in all');
+  resetRoomApprovalsReads(clock);
+});
+
+test('Q06 (round 3): an event before the quiet retry goes out joins it; one after it was sent gets one more read', async () => {
+  const clock = fakeClock();
+  resetRoomApprovalsReads(clock);
+  const key = room('retry-then-event');
+  const reads = heldReads<readonly string[]>();
+  const poll = readRoomApprovals(key, reads.read, clock);
+  await clock.advance(0);
+  reads.refuse(0, limited('2'));
+  await clock.advance(0);
+  // Waiting for its retry: an event now joins it, since the retry is a fresh read.
+  await clock.advance(1_000);
+  markRoomApprovalsStale(key);
+  assert.equal(readRoomApprovals(key, reads.read, clock), poll);
+  await clock.advance(1_500);
+  assert.equal(reads.sent(), 2, 'the retry, at Retry-After plus the spread');
+  // An event after the retry went out: the retry cannot answer it, so one more read follows.
+  markRoomApprovalsStale(key);
+  const fresh = readRoomApprovals(key, reads.read, clock);
+  reads.answer(1, ['old']);
+  await clock.advance(0);
+  assert.equal(reads.sent(), 3);
+  reads.answer(2, ['card']);
+  await clock.advance(0);
+  assert.deepEqual(await poll, ['card']);
+  assert.deepEqual(await fresh, ['card']);
+  await clock.advance(60_000);
+  assert.equal(reads.sent(), 3);
+  resetRoomApprovalsReads(clock);
+});
+
+test('Q06 (round 3): events in a hidden tab, through the scheduler: one read per list on return, none again 750 ms later', async () => {
+  const clock = fakeClock();
+  resetRoomApprovalsReads(clock);
+  const lists = [room('hidden-scheduler'), '/api/agent/actions/settled-by-space?space_id=hidden-scheduler'];
+  const calls: string[] = [];
+  const timers = { set: clock.set, clear: clock.clear };
+  const event = () => {
+    for (const key of lists) scheduleRoomPendingApprovalsRefresh(key, () => readRoomApprovals(key, async () => { calls.push(key); return key; }, clock), timers);
+  };
+  clock.hide();
+  event();
+  // 750 ms: the re-reads start, and wait for the tab.
+  await clock.advance(ROOM_PENDING_APPROVALS_EVENT_DELAY_MS);
+  // 1,000 ms: another event while they wait.
+  await clock.advance(250);
+  event();
+  // 2,000 ms: shown again. Each list is read once, after both events.
+  await clock.advance(1_000);
+  assert.deepEqual(calls, []);
+  await clock.show();
+  assert.deepEqual([...calls].sort(), [...lists].sort());
+  // Past the next 750 ms window and well beyond: no second round, since that read covered both events.
+  await clock.advance(ROOM_PENDING_APPROVALS_EVENT_DELAY_MS);
+  await clock.advance(30_000);
+  assert.deepEqual([...calls].sort(), [...lists].sort(), 'one read per list on return');
+  assert.equal(clock.pendingTimers(), 0, 'and the scheduler holds nothing');
+  // An event after that read went out still gets its own re-read.
+  event();
+  await clock.advance(ROOM_PENDING_APPROVALS_EVENT_DELAY_MS);
+  assert.equal(calls.length, 4);
+  resetRoomApprovalsReads(clock);
+});
+
+test('Q06 (round 3): a join\'s catch-up joins the read that went out on this connection; a read from before the socket connected is followed by one more', async () => {
+  const clock = fakeClock();
+  resetRoomApprovalsReads(clock);
+  // 10 ms: the socket the approval events come on connects.
+  await clock.advance(10);
+  noteRoomApprovalEventsConnected(clock.now());
+  // 20 ms: a switch opens the room, and SWR's mount read goes out.
+  const key = room('join-catch-up');
+  const reads = heldReads<readonly string[]>();
+  await clock.advance(10);
+  const mount = readRoomApprovals(key, reads.read, clock);
+  await clock.advance(0);
+  // 30 ms: the join's catch-up (space-chat): the mark, then SWR's mutate, here its fetcher.
+  await clock.advance(10);
+  markRoomApprovalsStaleAfterOutage(key);
+  const caughtUp = readRoomApprovals(key, reads.read, clock);
+  reads.answer(0, ['card']);
+  await clock.advance(0);
+  assert.deepEqual(await mount, ['card']);
+  assert.deepEqual(await caughtUp, ['card']);
+  await clock.advance(60_000);
+  assert.equal(reads.sent(), 1, 'a switch reads each list once, not twice: every event after the read marks it on its own');
+
+  // A reload: the room's read goes out before the socket has connected, so an event in between never arrived.
+  const reloaded = room('reload-catch-up');
+  const again = heldReads<readonly string[]>();
+  const first = readRoomApprovals(reloaded, again.read, clock);
+  await clock.advance(0);
+  await clock.advance(10);
+  noteRoomApprovalEventsConnected(clock.now());
+  markRoomApprovalsStaleAfterOutage(reloaded);
+  const caught = readRoomApprovals(reloaded, again.read, clock);
+  again.answer(0, []);
+  await clock.advance(0);
+  assert.equal(again.sent(), 2, 'one more read follows the one from before the connect');
+  again.answer(1, ['card']);
+  await clock.advance(0);
+  assert.deepEqual(await first, ['card'], 'and both callers get its list');
+  assert.deepEqual(await caught, ['card']);
+  resetRoomApprovalsReads(clock);
+});
+
+test('Q06 (round 3): the catch-up marks the lists through the connect-aware mark, and the socket notes each connect first', () => {
+  const chat = source('components/space-chat.tsx');
+  const catchUp = chat.slice(chat.indexOf('const catchUp = async'), chat.indexOf('const catchUpWatch'));
+  assert.match(catchUp, /markRoomApprovalsStaleAfterOutage\(key\);\s*void swrMutate\(key\)/);
+  assert.doesNotMatch(catchUp, /markRoomApprovalsStale\(/, 'a plain mark on every join read both lists twice per switch');
+  const socket = source('lib/socket.ts');
+  const onConnect = socket.slice(socket.indexOf("createdSocket.on('connect'"), socket.indexOf("createdSocket.on('disconnect'"));
+  assert.match(onConnect, /noteRoomApprovalEventsConnected\(\);[\s\S]*notifyConnectionChange\(true\)/);
+});
 
 test('Q06 (round 2): a decision marks the list stale, so a read already out is followed, not joined', async () => {
   const clock = fakeClock();
@@ -329,7 +484,8 @@ test('Q06 (round 2): without AbortSignal.any a room read still cancels and times
   }
   // The fallback is the one every request uses (lib/api.ts), not a copy.
   const hook = source('hooks/use-room-pending-approvals-refresh.ts');
-  assert.match(hook, /import \{ api, requestSignal \} from '@\/lib\/api';/);
+  assert.match(hook, /import \{ requestSignal \} from '@\/lib\/request-signal';/);
+  assert.match(source('lib/api.ts'), /import \{ requestSignal \} from '\.\/request-signal';/, 'the API client uses the same one');
   assert.doesNotMatch(hook, /AbortSignal\.any\(/, 'no call of its own');
 });
 
@@ -400,6 +556,17 @@ test('Q06 (round 2): a room let go leaves no timer and no listener: not a Retry-
     await clock.advance(0);
     assert.equal(clock.pendingWatchers(), 0, 'its visibility listener removed');
     assert.equal(clock.pendingTimers(), 0);
+    // An approval event in the hidden tab: the scheduler's re-read waits for the tab, with its watchdog set.
+    const eventRoom = room('event-hidden');
+    const leaveEvent = watchRoomApprovals(eventRoom, clock);
+    scheduleRoomPendingApprovalsRefresh(eventRoom, () => readRoomApprovals(eventRoom, async () => 'never', clock), { set: clock.set, clear: clock.clear });
+    await clock.advance(ROOM_PENDING_APPROVALS_EVENT_DELAY_MS);
+    assert.equal(clock.pendingTimers(), 1, 'the scheduler\'s watchdog');
+    assert.equal(clock.pendingWatchers(), 1);
+    leaveEvent();
+    await clock.advance(0);
+    assert.equal(clock.pendingTimers(), 0, 'the watchdog cleared with the cancelled re-read, not left to fire at 30 s');
+    assert.equal(clock.pendingWatchers(), 0);
     await clock.show();
   });
   assert.ok(signals.size >= 3, `the reads' signals were listened on (${signals.size})`);

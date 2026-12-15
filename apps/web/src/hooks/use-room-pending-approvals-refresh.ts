@@ -21,9 +21,10 @@
  */
 import { useEffect } from 'react';
 import { useSWRConfig } from 'swr';
-import { api, requestSignal } from '@/lib/api';
+import { api } from '@/lib/api';
+import { requestSignal } from '@/lib/request-signal';
 import { getSocket } from '@/lib/socket';
-import { isRoomApprovalsKey, markRoomApprovalsStale } from '@/lib/room-approvals-read';
+import { isRoomApprovalsKey, markRoomApprovalsStale, roomApprovalsUpToDate } from '@/lib/room-approvals-read';
 
 /** The fallback poll of a room's pending approvals. */
 export const ROOM_PENDING_APPROVALS_REFRESH_MS = 30_000;
@@ -90,8 +91,8 @@ export function isApprovalAttentionEvent(item: unknown): boolean {
   return typeof item === 'object' && item !== null && (item as { source_type?: unknown }).source_type === 'agent_action';
 }
 
-type Timers = { set: (run: () => void, ms: number) => unknown };
-const browserTimers: Timers = { set: (run, ms) => setTimeout(run, ms) };
+type Timers = { set: (run: () => void, ms: number) => unknown; clear?: (handle: unknown) => void };
+const browserTimers: Timers = { set: (run, ms) => setTimeout(run, ms), clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) };
 
 type RoomRefresh = { refresh: () => unknown; reading: boolean; again: boolean };
 
@@ -127,15 +128,17 @@ export function scheduleRoomPendingApprovalsRefresh(key: string, refresh: () => 
     const release = () => {
       if (released) return;
       released = true;
+      // The watchdog below is not needed once the refresh has settled (or was cancelled).
+      timers.clear?.(watchdog);
       entry.reading = false;
-      if (entry.again) {
-        entry.again = false;
-        read();
-      } else {
-        rooms.delete(key);
-      }
+      // Events during the read queue one more, unless the read that worked went out after all of them (a hidden
+      // tab reads once on return, covering every event while it was hidden).
+      const again = entry.again && !roomApprovalsUpToDate(key);
+      entry.again = false;
+      if (again) read();
+      else rooms.delete(key);
     };
-    timers.set(release, ROOM_PENDING_APPROVALS_READ_TIMEOUT_MS);
+    const watchdog = timers.set(release, ROOM_PENDING_APPROVALS_READ_TIMEOUT_MS);
     Promise.resolve()
       .then(() => entry.refresh())
       .catch(() => undefined)

@@ -78,7 +78,7 @@ import { AgentMessageBlocks, type AgentBlock, type AgentCitation } from './agent
 import { AgentActionCard } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { roomActions, roomReceiptsKey, useRoomPendingApprovals, useRoomReceipts } from '@/hooks/use-room-receipts';
-import { markRoomApprovalsStale } from '@/lib/room-approvals-read';
+import { markRoomApprovalsStale, markRoomApprovalsStaleAfterOutage } from '@/lib/room-approvals-read';
 import { mutate as swrMutate } from 'swr';
 import { ClipRecorder } from './clip-recorder';
 import { UserProfileCard } from './user-profile-card';
@@ -1230,10 +1230,11 @@ export function SpaceChat({
       const ticket = reads.begin();
       const releaseCatchUp = trackReplacingRead(reads);
       void reloadPins();
-      // Fresh lists after the outage: no read from before it answers these (lib/room-approvals-read.ts).
+      // Fresh lists after an outage: no read from before the socket connected again answers these; a read
+      // out since then (this join's own) does, so a switch reads each list once (lib/room-approvals-read.ts).
       for (const key of [`/api/agent/actions/pending-by-space?space_id=${spaceId}`, roomReceiptsKey(spaceId)]) {
         if (!key) continue;
-        markRoomApprovalsStale(key);
+        markRoomApprovalsStaleAfterOutage(key);
         void swrMutate(key).catch(() => undefined);
       }
       try {
