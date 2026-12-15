@@ -219,6 +219,11 @@ export async function finishDriveHandover(handover: DriveHandover): Promise<void
   }
 }
 
+/** True when the workspace has its live Workspace drive (GET /api/spaces/:id/documents asks before it makes one). */
+export async function hasWorkspaceDrive(executor: Executor, orgId: string): Promise<boolean> {
+  return (await liveSystemDrive(executor, orgId, 'workspace')) !== undefined;
+}
+
 async function liveSystemDrive(executor: Executor, orgId: string, key: DriveSystemKey): Promise<DriveRow | undefined> {
   const [drive] = await executor.select().from(drives)
     .where(and(eq(drives.org_id, orgId), eq(drives.system_key, key), eq(drives.is_deleted, false))).limit(1);

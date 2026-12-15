@@ -27,7 +27,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from './db.js';
-import { documentRoleFor, driveRoleFor, roleAtLeast, visibleDocumentIdSql } from './document-access.js';
+import { documentFolderLinksQuery, documentRoleFor, driveRoleFor, roleAtLeast, visibleDocumentIdSql } from './document-access.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { unjoinedPublicSpaceReadableSql } from './space-visibility.js';
 
@@ -60,8 +60,7 @@ async function everyGrantVisible(orgId: string, userId: string, documentId: stri
     SELECT m.principal_type, m.principal_id FROM drive_members m JOIN documents d ON d.drive_id = m.drive_id AND d.org_id = m.org_id
       WHERE d.org_id = ${orgId} AND d.id = ${documentId}
     UNION
-    SELECT f.principal_type, f.principal_id FROM doc_folder_links f JOIN documents d ON d.drive_id = f.drive_id AND d.org_id = f.org_id
-      WHERE d.org_id = ${orgId} AND d.id = ${documentId}`));
+    SELECT 'space', reach_folder.space_id FROM (${documentFolderLinksQuery(orgId, documentId)}) reach_folder`));
   if (principals.some((row) => row.principal_type === 'user' && !canSeePerson(visible, row.principal_id))) return false;
   const chats = [...new Set(principals.filter((row) => row.principal_type === 'space').map((row) => row.principal_id))];
   if (chats.length === 0) return true;

@@ -14,9 +14,10 @@ import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lo
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
 import { applyAccessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
 import { parseSharedCursor, spaceDocuments } from '../lib/chat-documents.js';
-import { chatFolderTree, linkChatFolder, linkedFolderFor, unlinkChatFolder } from '../lib/chat-folder-links.js';
+import { chatFolderTree, linkChatFolder, unlinkChatFolder } from '../lib/chat-folder-links.js';
+import { ensureWorkspaceDrive, hasWorkspaceDrive } from '../lib/drives.js';
 import { DocumentRefusal } from '../lib/documents.js';
-import { jsonBody, noBodyOrJson } from '../lib/request-body.js';
+import { jsonBody } from '../lib/request-body.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
 import { markChatMentionsSeen } from '../lib/chat-mention-seen.js';
 
@@ -497,11 +498,19 @@ spaceRoutes.get('/:id/documents', async (c) => {
     const rawCursor = c.req.query('cursor');
     const cursor = rawCursor === undefined ? null : parseSharedCursor(rawCursor);
     if (rawCursor !== undefined && !cursor) return c.json({ error: 'Invalid cursor', code: 'VALIDATION_ERROR' }, 400);
-    const listed = await db.transaction(async (tx) => {
+    const read = () => db.transaction(async (tx) => {
       if (!(await requireSpaceMembership(spaceId, user.id, user.org_id, tx))) return null;
+      // A first page in a workspace whose Workspace drive isn't made yet (nothing has asked for the drive
+      // list): `can_link` must count it, so it is made and the page read again.
+      if (cursor === null && !(await hasWorkspaceDrive(tx, user.org_id))) return 'no_workspace_drive' as const;
       return spaceDocuments(tx, user.id, user.org_id, spaceId, cursor);
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
-    if (!listed) return c.json(NOT_A_MEMBER, 403);
+    let listed = await read();
+    if (listed === 'no_workspace_drive') {
+      await ensureWorkspaceDrive(user.org_id);
+      listed = await read();
+    }
+    if (!listed || listed === 'no_workspace_drive') return c.json(NOT_A_MEMBER, 403);
     return c.json(listed);
   } catch (err) {
     console.error('Failed to list the space’s documents:');
@@ -539,20 +548,23 @@ spaceRoutes.post('/:id/folder-link', async (c) => {
     const target = 'folder_id' in body
       ? { folderId: body.folder_id }
       : { driveId: body.drive_id, name: body.name, parentFolderId: body.parent_folder_id ?? null };
-    await linkChatFolder({ orgId: user.org_id, userId: user.id, spaceId: c.req.param('id'), role: body.role, target });
-    const folder = await linkedFolderFor(db, user.id, user.org_id, c.req.param('id'));
+    // The home this request made, read under its own locks (lib/chat-folder-links.ts).
+    const folder = await linkChatFolder({ orgId: user.org_id, userId: user.id, spaceId: c.req.param('id'), role: body.role, target });
     return c.json({ linked_folder: folder }, 201);
   } catch (error) {
     return folderLinkFailure(c, error, 'link the folder');
   }
 });
 
-// DELETE /api/spaces/:id/folder-link: unlinks the chat's folder (a seat in the chat and edit on the drive).
+// DELETE /api/spaces/:id/folder-link { link_id }: unlinks the chat's folder that the caller saw
+// (a seat in the chat and edit on the drive). 409 LINK_CHANGED when the chat's folder is now another one.
+const folderUnlinkSchema = z.object({ link_id: z.string().trim().min(1).max(200) }).strict();
 spaceRoutes.delete('/:id/folder-link', async (c) => {
   try {
     const user = c.get('user');
-    if (!(await noBodyOrJson(c))) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
-    await unlinkChatFolder({ orgId: user.org_id, userId: user.id, spaceId: c.req.param('id') });
+    const parsed = folderUnlinkSchema.safeParse(await jsonBody(c));
+    if (!parsed.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+    await unlinkChatFolder({ orgId: user.org_id, userId: user.id, spaceId: c.req.param('id'), linkId: parsed.data.link_id });
     return c.json({ success: true });
   } catch (error) {
     return folderLinkFailure(c, error, 'unlink the folder');

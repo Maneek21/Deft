@@ -16,8 +16,9 @@
 //   depth (in it, in a folder under it, or a sub-page of a document there).
 //   Never full, and nothing on the rest of the drive: it gives no drive role
 //   (visibleDriveCondition never reads it). Like a chat's drive membership,
-//   the chat must be in the drive's workspace, an archived chat keeps
-//   granting, and the linked folder must be live.
+//   the chat must be in the drive's workspace and an archived chat keeps
+//   granting. Deleting the folder deletes its link in the same transaction
+//   (lib/documents.ts deleteFolder), so a link always names a live folder.
 // A personal drive's owner holds a `full` drive_members row (F4's
 // ensurePersonalDrive); there is no rule of its own for it.
 //
@@ -208,43 +209,47 @@ function shareGrants(userId: UserRef, documentId: SQL, drive: DriveRefs): GrantG
  * costs as many index reads as it is deep. UNION (not UNION ALL) drops a row
  * already seen, so a cycle (which moves refuse) still ends. A page is in its
  * parent's drive and a folder's parent in its drive (upgrade 155's keys), so
- * the walk never leaves the drive.
+ * the walk never leaves the drive. Each step reads its rows through one-row
+ * subqueries rather than a join: the Inbox rule holds two copies of the
+ * document check, and this form costs the planner less
+ * (attention-visibility-narrowing-db.test.ts holds that rule's budget).
  *
  * Why a walk up from the document rather than down from the linked folders:
- * it is the same few reads whatever the folder holds, and the list
- * conditions run it only for a drive that has a chat folder a chat of the
- * person's links (the grant's other conditions are joined first).
+ * it is the same few reads whatever the folder holds, and the grant asks it
+ * last, only once a link of the drive to a chat the person is in is found
+ * (folderGrantOn reads it through ARRAY, so it is not joined first).
  */
 function folderAncestorsSql(start: { documentId: SQL } | { folderId: SQL }): SQL {
   const [documentId, folderId] = 'documentId' in start ? [start.documentId, sql`NULL`] : [sql`NULL`, start.folderId];
   return sql`(WITH RECURSIVE access_up(document_id, folder_id) AS (
       SELECT (${documentId})::text, (${folderId})::text
       UNION
-      SELECT access_up_doc.parent_document_id, COALESCE(access_up_doc.folder_id, access_up_folder.parent_folder_id)
+      SELECT (SELECT access_up_doc.parent_document_id FROM documents access_up_doc WHERE access_up_doc.id = access_up.document_id),
+        COALESCE((SELECT access_up_doc.folder_id FROM documents access_up_doc WHERE access_up_doc.id = access_up.document_id),
+          (SELECT access_up_folder.parent_folder_id FROM doc_folders access_up_folder WHERE access_up_folder.id = access_up.folder_id))
       FROM access_up
-      LEFT JOIN documents access_up_doc ON access_up_doc.id = access_up.document_id
-      LEFT JOIN doc_folders access_up_folder ON access_up_folder.id = access_up.folder_id
-      WHERE access_up_doc.id IS NOT NULL OR access_up_folder.id IS NOT NULL
+      WHERE access_up.document_id IS NOT NULL OR access_up.folder_id IS NOT NULL
     )
     SELECT access_up.folder_id FROM access_up WHERE access_up.folder_id IS NOT NULL)`;
 }
 
 /**
  * A chat's folder (doc_folder_links), as a grant on what sits under it: a
- * link of the drive to a live folder that `ancestors` holds, naming a chat of
- * the drive's workspace that `userId` is in. A frozen drive gives nothing
- * through it (the group's guard), as through its own members. Never full.
+ * link of the drive to a folder that `ancestors` holds, naming a chat of the
+ * drive's workspace that `userId` is in (`chat`: only that chat). The folder
+ * is not read: a link names a live folder of its drive (the key, and
+ * deleteFolder removes the link). A frozen drive gives nothing through it
+ * (the group's guard), as through its own members. Never full.
  */
-function folderGrantOn(userId: UserRef, drive: DriveRefs, ancestors: SQL): Grant {
+function folderGrantOn(userId: UserRef, drive: DriveRefs, ancestors: SQL, chat?: SQL): Grant {
   return {
     from: sql`doc_folder_links access_folder_link
-      JOIN doc_folders access_linked_folder ON access_linked_folder.id = access_folder_link.folder_id
       JOIN spaces access_folder_chat ON access_folder_chat.id = access_folder_link.principal_id
       JOIN space_members access_folder_seat ON access_folder_seat.space_id = access_folder_chat.id`,
     where: sql`access_folder_link.drive_id = ${drive.id} AND access_folder_link.principal_type = 'space'
-      AND access_linked_folder.drive_id = ${drive.id} AND access_linked_folder.is_deleted = false
-      AND access_folder_chat.org_id = ${drive.org} AND access_folder_seat.user_id = ${userId}
-      AND access_folder_link.folder_id IN ${ancestors}`,
+      AND access_folder_chat.org_id = ${drive.org} AND access_folder_seat.user_id = ${userId}${
+        chat === undefined ? sql`` : sql` AND access_folder_link.principal_id = ${chat}`}
+      AND access_folder_link.folder_id = ANY(ARRAY${ancestors})`,
     role: sql`access_folder_link.role`,
     highest: 'edit',
   };
@@ -253,6 +258,15 @@ function folderGrantOn(userId: UserRef, drive: DriveRefs, ancestors: SQL): Grant
 /** The document's chat folders: the folders it is under, linked to a chat the person is in. Nothing out of a frozen drive. */
 function folderGrants(userId: UserRef, documentId: SQL, drive: DriveRefs): GrantGroup {
   return { guard: sql`${drive.frozenAt} IS NULL`, grants: [folderGrantOn(userId, drive, folderAncestorsSql({ documentId }))] };
+}
+
+/**
+ * The chat folders a drive file sits under: the folders above `folderId` (the
+ * file's folder, null at the drive's root) linked to a chat the person is in.
+ * The same grant as a document's (folderGrantOn). Nothing out of a frozen drive.
+ */
+function folderFileGrants(userId: UserRef, folderId: SQL, drive: DriveRefs): GrantGroup {
+  return { guard: sql`${drive.frozenAt} IS NULL`, grants: [folderGrantOn(userId, drive, folderAncestorsSql({ folderId }))] };
 }
 
 /** The roles at least `min`, as an SQL list of literals (they come from DOC_ROLES). */
@@ -438,13 +452,97 @@ export function driveRoleQuery(userId: string, orgId: string, driveId: string): 
  * test.
  */
 export function folderLinkRoleQuery(userId: string, orgId: string, folderId: string): SQL {
-  return highestRoleSql((min) => sql`EXISTS (SELECT 1 FROM doc_folders access_target_folder
+  return highestRoleSql((min) => folderIdLinkVisibleSql(userId, orgId, sql`${folderId}`, min));
+}
+
+/**
+ * True when `userId` holds at least `min` on the live folder `folderId` of
+ * `orgId` through a chat's folder (folderLinkRoleQuery's condition). Any of
+ * the three may be a column of the statement; they are bound first, in
+ * `access_target`, as in documentIdVisibleSql.
+ */
+export function folderIdLinkVisibleSql(userId: UserRef, orgId: OrgRef, folderId: SQL, min: DocRole = 'view'): SQL {
+  const user = sql.raw('access_target.user_id');
+  return sql`EXISTS (SELECT 1
+    FROM (SELECT (${folderId})::text AS id, (${orgId})::text AS org_id, (${userId})::text AS user_id) access_target
+    JOIN doc_folders access_target_folder ON access_target_folder.id = access_target.id AND access_target_folder.org_id = access_target.org_id
     JOIN drives access_drive ON access_drive.id = access_target_folder.drive_id AND access_drive.org_id = access_target_folder.org_id
-    WHERE access_target_folder.id = ${folderId} AND access_target_folder.org_id = ${orgId} AND access_target_folder.is_deleted = false
-      AND access_drive.is_deleted = false
-      AND ${activeActorSql(userId, orgId)}
-      AND ${anyGrant([{ guard: sql`access_drive.frozen_at IS NULL`, grants: [folderGrantOn(userId, accessDrive,
-        folderAncestorsSql({ folderId: sql.raw('access_target_folder.id') }))] }], checkedRole(min))})`);
+    WHERE access_target_folder.is_deleted = false AND access_drive.is_deleted = false
+      AND ${activeActorSql(user, sql.raw('access_target.org_id'))}
+      AND ${anyGrant([{ guard: sql`access_drive.frozen_at IS NULL`, grants: [folderGrantOn(user, accessDrive,
+        folderAncestorsSql({ folderId: sql.raw('access_target_folder.id') }))] }], checkedRole(min))})`;
+}
+
+/**
+ * The rule for a file in a drive (lib/drive-files.ts): its drive's role, or
+ * a chat folder it sits under (the folder rule, as for a document), for a
+ * live file in a live drive. With the person as a value or a column; the
+ * caller's expressions are bound first, in `access_target`, as in
+ * documentIdVisibleSql.
+ */
+export function visibleDriveFileIdSql(userId: string | SQL, orgId: OrgRef, driveFileId: SQL, min: DocRole = 'view'): SQL {
+  const user = sql.raw('access_target.user_id');
+  return sql`EXISTS (SELECT 1
+    FROM (SELECT (${driveFileId})::text AS id, (${orgId})::text AS org_id, (${userId})::text AS user_id) access_target
+    JOIN drive_files access_file ON access_file.id = access_target.id AND access_file.org_id = access_target.org_id
+    JOIN drives access_drive ON access_drive.id = access_file.drive_id AND access_drive.org_id = access_file.org_id
+    WHERE access_file.is_deleted = false AND access_drive.is_deleted = false
+      AND ${activeActorSql(user, sql.raw('access_target.org_id'))}
+      AND ${anyGrant([driveGrants(user, accessDrive), folderFileGrants(user, sql.raw('access_file.folder_id'), accessDrive)], checkedRole(min))})`;
+}
+
+/**
+ * The statement driveFileRoleFor runs: one row, the highest role `userId`
+ * holds on the live drive file `driveFileId` (visibleDriveFileIdSql), or a
+ * null role. Exported for its planning test.
+ */
+export function driveFileRoleQuery(userId: string, orgId: string, driveFileId: string): SQL {
+  return highestRoleSql((min) => visibleDriveFileIdSql(userId, orgId, sql`${driveFileId}`, min));
+}
+
+/**
+ * True when `userId` holds the folder grant of the chat `spaceId` on its
+ * linked folder `folderId` (the folder rule, folderGrantOn, held through that
+ * chat alone): an active actor of `orgId` (activeActorSql: an active member,
+ * an agent whose employee is active), with a seat in that chat, on a live
+ * folder of a live, unfrozen drive. Every value may be a column of the
+ * statement; they are bound first, in `access_target`. The Docs tab names
+ * the folder and lists what is in it only while this holds.
+ */
+export function chatFolderHeldSql(userId: UserRef, orgId: OrgRef, spaceId: SQL, folderId: SQL): SQL {
+  const user = sql.raw('access_target.user_id');
+  return sql`EXISTS (SELECT 1
+    FROM (SELECT (${folderId})::text AS folder_id, (${orgId})::text AS org_id, (${userId})::text AS user_id,
+      (${spaceId})::text AS space_id) access_target
+    JOIN doc_folders access_target_folder ON access_target_folder.id = access_target.folder_id
+      AND access_target_folder.org_id = access_target.org_id
+    JOIN drives access_drive ON access_drive.id = access_target_folder.drive_id AND access_drive.org_id = access_target_folder.org_id
+    WHERE access_target_folder.is_deleted = false AND access_drive.is_deleted = false
+      AND ${activeActorSql(user, sql.raw('access_target.org_id'))}
+      AND ${anyGrant([{ guard: sql`access_drive.frozen_at IS NULL`, grants: [folderGrantOn(user, accessDrive,
+        folderAncestorsSql({ folderId: sql.raw('access_target_folder.id') }), sql.raw('access_target.space_id'))] }], 'view')})`;
+}
+
+/**
+ * The chat folders that grant on the document `documentId` of `orgId`: each
+ * live link of its drive (unfrozen, live) to a live folder the document sits
+ * under, with the chat, its role and the folder. The same reach as the
+ * folder rule (folderGrantOn over folderAncestorsSql), before anyone's seat:
+ * who the link names, not who holds it. For "Who has access", mention reach
+ * and access-request reviewers.
+ */
+export function documentFolderLinksQuery(orgId: string, documentId: string): SQL {
+  return sql`SELECT access_folder_link.id AS link_id, access_folder_link.principal_id AS space_id, access_folder_link.role,
+      access_linked_folder.id AS folder_id, access_linked_folder.name AS folder_name
+    FROM documents access_doc
+    JOIN drives access_drive ON access_drive.id = access_doc.drive_id AND access_drive.org_id = access_doc.org_id
+    JOIN doc_folder_links access_folder_link ON access_folder_link.drive_id = access_drive.id AND access_folder_link.principal_type = 'space'
+    JOIN doc_folders access_linked_folder ON access_linked_folder.id = access_folder_link.folder_id
+      AND access_linked_folder.drive_id = access_drive.id AND access_linked_folder.is_deleted = false
+    JOIN spaces access_folder_chat ON access_folder_chat.id = access_folder_link.principal_id AND access_folder_chat.org_id = access_drive.org_id
+    WHERE access_doc.id = ${documentId} AND access_doc.org_id = ${orgId} AND access_doc.is_deleted = false
+      AND access_drive.is_deleted = false AND access_drive.frozen_at IS NULL
+      AND access_folder_link.folder_id IN ${folderAncestorsSql({ documentId: sql.raw('access_doc.id') })}`;
 }
 
 /**

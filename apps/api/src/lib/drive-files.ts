@@ -3,9 +3,12 @@
 // The routes are routes/drive-files.ts; the bytes are streamed to and from
 // the uploads volume by lib/drive-file-store.ts.
 //
-// Access. A drive file has no access of its own (no shares; folders carry
-// none either): its drive's role decides, read with driveAccess
-// (lib/drive-locks.ts, the one access check in lib/document-access.ts).
+// Access. A drive file has no access of its own (no shares): its drive's
+// role decides, read with driveAccess (lib/drive-locks.ts, the one access
+// check in lib/document-access.ts), and for reading, a chat folder it sits
+// under does too (driveFileRoleFor: the folder rule, as for a document). A
+// chat folder gives reading (details, preview, download, and the versions at
+// edit) and nothing else: every write below needs the drive role.
 // - listing, reading details, previewing and downloading the current
 //   version need view;
 // - the version list and older versions need edit, and are never a guest's
@@ -25,13 +28,13 @@
 // Audit: every write records its audit_log row in its own transaction, so
 // it never commits without one. Downloads are logged by the route.
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, sql, type SQL } from 'drizzle-orm';
 import { docFolders, drives, type DocRole } from '@deft/db/documents';
 import { driveFileFavorites, driveFiles, driveFileVersions, type DriveFileRow } from '@deft/db/drive-files';
 import { attachmentDerivatives, auditLog, files, orgMembers } from '@deft/db/schema';
 import type { AttachmentProcessingResult } from './attachment-processor.js';
 import { db } from './db.js';
-import { roleAtLeast, visibleDriveCondition } from './document-access.js';
+import { driveFileRoleFor, folderLinkRoleFor, roleAtLeast, visibleDriveCondition } from './document-access.js';
 import { driveAccess, lockActorInTx, type DriveAccess, type DriveActor } from './drive-locks.js';
 import { localFileStore } from './file-store.js';
 import { logNumber } from './log-metadata.js';
@@ -213,6 +216,23 @@ export function driveFilesQuery(orgId: string, driveId: string, reader: Reader =
     .orderBy(asc(driveFiles.name), asc(driveFiles.id));
 }
 
+/**
+ * The live files of `driveId` that `where` (an SQL condition over
+ * `drive_files`) keeps, by name, in the list shape: a chat folder's tree
+ * (lib/chat-folder-links.ts) passes its subtree and the access check.
+ */
+export async function driveFilesWhere(reader: Reader, orgId: string, driveId: string, where: SQL): Promise<DriveFileShape[]> {
+  return (await driveFilesWhereQuery(reader, orgId, driveId, where)).map(shapeRow);
+}
+
+/** The statement driveFilesWhere runs. Exported for its planning test. */
+export function driveFilesWhereQuery(reader: Reader, orgId: string, driveId: string, where: SQL) {
+  return reader.select(driveFileColumns()).from(driveFiles)
+    .innerJoin(files, and(eq(files.org_id, driveFiles.org_id), eq(files.id, driveFiles.current_file_id)))
+    .where(and(eq(driveFiles.org_id, orgId), eq(driveFiles.drive_id, driveId), eq(driveFiles.is_deleted, false), where))
+    .orderBy(asc(driveFiles.name), asc(driveFiles.id));
+}
+
 /** The live files of a drive the caller can view, through `reader` (the route's snapshot); null when they can't. */
 export async function listDriveFiles(reader: Reader, actor: DriveActor, driveId: string): Promise<DriveFileShape[] | null> {
   const access = await driveAccess(reader, actor, driveId);
@@ -318,26 +338,41 @@ async function liveDriveFile(reader: Reader, orgId: string, fileId: string, dele
 }
 
 /**
- * A live drive file the caller can view, with their role on it (their
- * drive role), its drive and the folders above it, top first; null when
- * they can't see it.
+ * A live drive file the caller can view, with their role on it (their drive
+ * role, or a chat folder it sits under: driveFileRoleFor), their drive role
+ * alone (what writes need), its drive and the folders above it, top first;
+ * null when they can't see it. Someone who reaches it only through a chat
+ * folder isn't told the drive's name (null) nor the folders above the
+ * linked one.
  */
 export async function driveFileForViewer(reader: Reader, actor: DriveActor, fileId: string) {
   const file = await liveDriveFile(reader, actor.org_id, fileId);
   if (!file) return null;
   const access = await driveAccess(reader, actor, file.drive_id);
-  if (!access || !roleAtLeast(access.role, 'view')) return null;
+  if (!access) return null;
+  const role = await driveFileRoleFor(actor.id, actor.org_id, file.id, reader);
+  if (!roleAtLeast(role, 'view')) return null;
   const [row] = await reader.select(driveFileColumns()).from(driveFiles)
     .innerJoin(files, and(eq(files.org_id, driveFiles.org_id), eq(files.id, driveFiles.current_file_id)))
     .where(and(eq(driveFiles.org_id, actor.org_id), eq(driveFiles.id, file.id), eq(driveFiles.is_deleted, false))).limit(1);
   if (!row) return null;
   const shape = shapeRow(row);
-  const folders = shape.folder_id ? await folderPath(reader, actor.org_id, access.drive.id, shape.folder_id) : [];
+  const driveRole = roleAtLeast(access.role, 'view') ? access.role : null;
+  let folders = shape.folder_id ? await folderPath(reader, actor.org_id, access.drive.id, shape.folder_id) : [];
+  if (!driveRole) {
+    // From the outermost folder on the path a chat folder of theirs reaches.
+    let top = folders.length;
+    for (let i = 0; i < folders.length; i += 1) {
+      if (await folderLinkRoleFor(actor.id, actor.org_id, folders[i]!.id, reader)) { top = i; break; }
+    }
+    folders = folders.slice(top);
+  }
   return {
     file: shape,
-    role: access.role!,
+    role: role!,
+    driveRole,
     currentFileId: file.current_file_id,
-    drive: { id: access.drive.id, name: access.drive.name, kind: access.drive.kind },
+    drive: { id: access.drive.id, name: driveRole ? access.drive.name : null, kind: access.drive.kind },
     folders,
   };
 }

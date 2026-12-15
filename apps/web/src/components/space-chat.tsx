@@ -1669,7 +1669,7 @@ export function SpaceChat({
         {/* Pinned messages bar — persistent at top of chat */}
         {activeTab === 'chat' && <PinnedBar spaceId={spaceId} />}
 
-        {activeTab === 'docs' && <SpaceDocsTab sessionScope={sessionCacheScope} spaceId={spaceId} spaceName={spaceName} isDm={isDm} />}
+        {activeTab === 'docs' && <SpaceDocsTab sessionScope={sessionCacheScope} spaceId={spaceId} spaceName={spaceName} isDm={isDm} isPublic={spaceType === 'public'} />}
 
         {/* Messages (kept mounted, and hidden, while the Docs tab shows) */}
         <div className={`flex-1 overflow-y-auto px-2 md:px-4 py-0.5 relative ${activeTab === 'docs' ? 'hidden' : ''}`} ref={scrollContainerRef} onScroll={(e) => {

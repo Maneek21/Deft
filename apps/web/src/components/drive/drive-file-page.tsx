@@ -248,10 +248,13 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
         <nav aria-label="Where this file is" className="flex min-w-0 flex-wrap items-center gap-1 pt-6 text-[12.5px] md:pt-8" style={{ color: 'var(--on-surface-variant)' }}>
           {/* Not deft-row-link: on touch its ::after fills the nearest positioned ancestor, which here
               covered the whole page and took every tap. The link's own padding makes it 44 px tall. */}
-          <Link href={driveHref} className="block max-w-[40vw] truncate py-3 leading-5 md:max-w-[240px] md:py-0">{drive.kind === 'personal' ? 'My drive' : drive.name}</Link>
-          {folders.map((folder) => (
+          {/* No drive crumb for someone who reaches the file only through a chat's folder: they can't open the drive. */}
+          {drive.name !== null && (
+            <Link href={driveHref} className="block max-w-[40vw] truncate py-3 leading-5 md:max-w-[240px] md:py-0">{drive.kind === 'personal' ? 'My drive' : drive.name}</Link>
+          )}
+          {folders.map((folder, index) => (
             <span key={folder.id} className="flex min-w-0 items-center gap-1">
-              <ChevronRight size={12} aria-hidden="true" />
+              {(drive.name !== null || index > 0) && <ChevronRight size={12} aria-hidden="true" />}
               <span className="max-w-[30vw] truncate md:max-w-[200px]">{folder.name}</span>
             </span>
           ))}

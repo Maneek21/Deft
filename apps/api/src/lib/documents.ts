@@ -275,6 +275,29 @@ async function hasFolderLinksInTx(tx: Tx, orgId: string, driveId: string): Promi
   return Boolean(link);
 }
 
+/**
+ * The documents under the folder `folderId` of `driveId`, at any depth (in it,
+ * in a folder under it, or a sub-page of one there), the trash included: the
+ * ones a move or delete of that folder can change a chat folder's reach on,
+ * so the access-loss barrier names them rather than the whole workspace.
+ */
+async function documentsUnderFolderInTx(tx: Tx, orgId: string, driveId: string, folderId: string): Promise<string[]> {
+  const result = await tx.execute(sql`WITH RECURSIVE under_folder AS (
+      SELECT ${folderId}::text AS id
+      UNION
+      SELECT under_child.id FROM doc_folders under_child JOIN under_folder ON under_child.parent_folder_id = under_folder.id
+        WHERE under_child.org_id = ${orgId} AND under_child.drive_id = ${driveId}
+    ), under_doc AS (
+      SELECT under_top.id FROM documents under_top JOIN under_folder ON under_top.folder_id = under_folder.id
+        WHERE under_top.org_id = ${orgId} AND under_top.drive_id = ${driveId}
+      UNION
+      SELECT under_page.id FROM documents under_page JOIN under_doc ON under_page.parent_document_id = under_doc.id
+        WHERE under_page.org_id = ${orgId} AND under_page.drive_id = ${driveId}
+    )
+    SELECT id FROM under_doc`);
+  return (result.rows as Array<{ id: string }>).map((row) => row.id);
+}
+
 /** finishAccessLoss after a commit, on its own. */
 async function finishLoss(loss: PendingAccessLoss): Promise<void> {
   try {
@@ -638,7 +661,8 @@ export async function moveDocument(input: { orgId: string; userId: string; docum
     return { ids, fromDriveId, loss };
   });
   if (outcome.loss) await finishLoss(outcome.loss);
-  if (outcome.loss) emitDocumentAccessChanged({ orgId, driveId: toDriveId, documentIds: outcome.ids });
+  // finishLoss told the old drive; a move to another drive tells the new one too.
+  if (outcome.loss && outcome.fromDriveId !== toDriveId) emitDocumentAccessChanged({ orgId, driveId: toDriveId, documentIds: outcome.ids });
   emitDocumentEvent({ type: 'moved', orgId, documentIds: outcome.ids, fromDriveId: outcome.fromDriveId, toDriveId, actorId: userId });
   await emitDocumentUpdated(orgId, outcome.ids);
   return { movedIds: outcome.ids };
@@ -795,14 +819,12 @@ export async function updateFolder(input: { orgId: string; userId: string; folde
     // A folder moved into, out of or between chats' folders takes or gives their access to all under it.
     const moved = set.parent_folder_id !== undefined && set.parent_folder_id !== folder.parent_folder_id;
     const loss = moved && await hasFolderLinksInTx(tx, orgId, folder.drive_id)
-      ? await accessLossInTx(tx, { orgId, driveId: folder.drive_id })
+      ? await accessLossInTx(tx, { orgId, driveId: folder.drive_id, documentIds: await documentsUnderFolderInTx(tx, orgId, folder.drive_id, folder.id) })
       : null;
     return { folder: updated!, loss };
   });
-  if (outcome.loss) {
-    await finishLoss(outcome.loss);
-    emitDocumentAccessChanged({ orgId, driveId: outcome.folder.drive_id });
-  }
+  // finishLoss emits the change for every document under the folder, gained or lost.
+  if (outcome.loss) await finishLoss(outcome.loss);
   return outcome.folder;
 }
 
@@ -817,6 +839,8 @@ export async function deleteFolder(input: { orgId: string; userId: string; folde
     const folder = await lockFolderForEditInTx(tx, actorOf(orgId, input.userId), input.folderId);
     // Its contents move up, out of it: a chat's folder at or above it may stop reaching them, and its own link goes.
     const linked = await hasFolderLinksInTx(tx, orgId, folder.drive_id);
+    // Read before anything moves: what sits under the folder now is what its removal can change.
+    const under = linked ? await documentsUnderFolderInTx(tx, orgId, folder.drive_id, folder.id) : [];
     await tx.delete(docFolderLinks).where(and(eq(docFolderLinks.org_id, orgId), eq(docFolderLinks.folder_id, folder.id)));
     const now = new Date();
     const moved = await tx.update(documents).set({ folder_id: folder.parent_folder_id, updated_at: now })
@@ -828,7 +852,7 @@ export async function deleteFolder(input: { orgId: string; userId: string; folde
     await tx.update(docFolders).set({ parent_folder_id: folder.parent_folder_id, updated_at: now })
       .where(and(eq(docFolders.org_id, orgId), eq(docFolders.parent_folder_id, folder.id)));
     await tx.update(docFolders).set({ is_deleted: true, deleted_at: now, updated_at: now }).where(eq(docFolders.id, folder.id));
-    const loss = linked ? await accessLossInTx(tx, { orgId, driveId: folder.drive_id }) : null;
+    const loss = linked ? await accessLossInTx(tx, { orgId, driveId: folder.drive_id, documentIds: under }) : null;
     return { movedIds: moved.filter((row) => !row.is_deleted).map((row) => row.id), loss };
   });
   if (outcome.loss) await finishLoss(outcome.loss);

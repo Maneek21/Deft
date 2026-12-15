@@ -34,8 +34,9 @@ import {
   visibleDriveCondition,
 } from '../src/lib/document-access.js';
 import { breadcrumbChainQuery, driveTreeDocumentsQuery, favoriteDocumentsQuery, recentDocumentsQuery, sharedDocumentsQuery, templateDocumentsQuery } from '../src/lib/documents.js';
-import { favoriteDriveFilesQuery, recentDriveFilesQuery } from '../src/lib/drive-files.js';
+import { driveFilesWhereQuery, favoriteDriveFilesQuery, recentDriveFilesQuery } from '../src/lib/drive-files.js';
 import { documentCardsQuery, fullDriveQuery, postableDocumentsQuery, spaceSharedDocumentsQuery } from '../src/lib/chat-documents.js';
+import { chatFolderTreeQueries, linkedFolderQuery } from '../src/lib/chat-folder-links.js';
 import { newlyReachedQuery } from '../src/lib/document-shares.js';
 import { accessRequestReviewersQuery } from '../src/lib/document-access-requests.js';
 import { projectLinkedDrivesQuery, targetLinkedDocumentsQuery } from '../src/lib/linked-documents.js';
@@ -227,6 +228,34 @@ test('Defty\'s document tools and the shared-chat rule plan within budget (M3)',
       ['drives visible to a chat (4 members)', query(drivesVisibleToAllQuery(fx.orgId, driveIds, audience))],
       // Run details: the cited documents a viewer can open now, with their titles.
       ['run details, cited documents (50 ids)', openableDocumentTitlesQuery(member, fx.orgId, ids).toSQL()],
+    ];
+  });
+});
+
+test('a chat folder\'s home and tree plan within budget, over a large subtree', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await withinBudget(t, async (fx) => {
+    const { member } = fx.people;
+    const { rows: [link] } = await fx.client.query('SELECT folder_id, drive_id FROM doc_folder_links WHERE org_id = $1 AND principal_id = $2',
+      [fx.orgId, fx.spaces.team]);
+    // A large subtree under the linked folder: 12 folders, each with 10 more, and the drive's documents spread over them.
+    const below: string[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      const child = await fx.insertFolder({ driveId: link.drive_id, parentFolderId: link.folder_id });
+      below.push(child);
+      for (let j = 0; j < 10; j += 1) below.push(await fx.insertFolder({ driveId: link.drive_id, parentFolderId: child }));
+    }
+    await fx.client.query(`UPDATE documents SET folder_id = ($3::text[])[1 + abs(hashtext(id)) % array_length($3::text[], 1)]
+      WHERE org_id = $1 AND drive_id = $2 AND parent_document_id IS NULL`, [fx.orgId, link.drive_id, below]);
+    await fx.client.query('ANALYZE doc_folders, documents');
+    const tree = chatFolderTreeQueries(member, fx.orgId, { id: link.folder_id, drive_id: link.drive_id });
+    return [
+      // GET /api/spaces/:id/documents and the tree: the chat's folder as the viewer holds it.
+      ['the chat\'s folder (linkedFolderFor)', linkedFolderQuery(db, member, fx.orgId, fx.spaces.team).toSQL()],
+      // GET /api/spaces/:id/folder-link/tree: its folders, its documents, its drive files.
+      ['folder tree: folders', query(tree.folders)],
+      ['folder tree: documents', query(tree.documents)],
+      ['folder tree: drive files', driveFilesWhereQuery(db, fx.orgId, link.drive_id, tree.files).toSQL()],
     ];
   });
 });

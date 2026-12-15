@@ -40,7 +40,9 @@ export type DriveFileTrashItem = {
 
 export type DriveFileDetail = {
   file: DriveFileDto;
-  drive: { id: string; name: string; kind: string };
+  /** `name` is null for someone who reaches the file only through a chat's folder (no role on the drive): no drive crumb. */
+  drive: { id: string; name: string | null; kind: string };
+  /** For that person, from the chat's folder down. */
   folders: Array<{ id: string; name: string }>;
   role: 'full' | 'edit' | 'comment' | 'view';
   can_edit: boolean; can_see_versions: boolean; can_delete_forever: boolean;

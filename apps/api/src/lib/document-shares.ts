@@ -91,7 +91,8 @@ import { documentShares, documents, drives, type DocRole, type DocShareRole, typ
 import { spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from './db.js';
 import {
-  documentRoleFor, documentViewers, DOC_ROLE_RANK, roleAtLeast, spaceMembersWhoCannotOpen, visibleDocumentCondition, visibleDocumentIdSql,
+  documentFolderLinksQuery, documentRoleFor, documentViewers, DOC_ROLE_RANK, folderIdLinkVisibleSql, roleAtLeast, spaceMembersWhoCannotOpen,
+  visibleDocumentCondition, visibleDocumentIdSql, visibleDriveIdSql,
 } from './document-access.js';
 import { accessLossInTx, finishAccessLoss, type PendingAccessLoss } from './document-access-change.js';
 import { emitDocumentAccessChanged, sendDocumentEvent, type DocumentAccessChange } from './document-access-events.js';
@@ -555,17 +556,46 @@ export async function removeShare(input: { orgId: string; userId: string; docume
   return { removedSubpages: outcome.removed.length, skippedSubpages: outcome.skipped };
 }
 
+/** A chat's folder that reaches the document, for "Who has access": hidden names are null, as a share's are. */
+export type ListedFolderLink = {
+  /** The chat, or null when the viewer can't read it (its name is then null too). */
+  space_id: string | null; space_name: string | null;
+  role: DocShareRole;
+  /** The linked folder's name, or null when the viewer can't see that folder. */
+  folder_name: string | null;
+};
+
 /**
- * A document's shares, oldest first, for someone with edit on it, as they
- * may see them (header). The role and the rows come from one snapshot.
+ * "Who has access" for someone with edit on the document: its shares,
+ * oldest first, as they may see them (header), and the chats whose folder it sits under
+ * (documentFolderLinksQuery, the reach of the folder rule), each chat named
+ * only where the viewer can read it, as a share's, and each folder named
+ * only where they can see it (the drive, or a chat folder of theirs). One
+ * snapshot.
  */
-export async function listDocumentShares(orgId: string, userId: string, documentId: string) {
+export async function listDocumentAccess(orgId: string, userId: string, documentId: string) {
   return db.transaction(async (tx) => {
     await requireEditInTx(tx, actorOf(orgId, userId), documentId);
     const rows = await tx.select().from(documentShares)
       .where(and(eq(documentShares.org_id, orgId), eq(documentShares.document_id, documentId)))
       .orderBy(asc(documentShares.created_at), asc(documentShares.id));
-    return listedSharesInTx(tx, orgId, userId, rows);
+    const shares = await listedSharesInTx(tx, orgId, userId, rows);
+    const links = (await tx.execute(sql`SELECT access_link.space_id, access_link.role,
+        CASE WHEN ${visibleDriveIdSql(userId, orgId, sql.raw('access_link_folder.drive_id'))}
+          OR ${folderIdLinkVisibleSql(userId, orgId, sql.raw('access_link.folder_id'))} THEN access_link.folder_name END AS folder_name,
+        CASE WHEN EXISTS (SELECT 1 FROM ${spaces} WHERE ${spaces.id} = access_link.space_id AND ${spaces.org_id} = ${orgId}
+            AND (EXISTS (SELECT 1 FROM space_members access_link_seat
+                WHERE access_link_seat.space_id = access_link.space_id AND access_link_seat.user_id = ${userId})
+              OR ${unjoinedPublicSpaceReadableSql(userId)}))
+          THEN access_link_chat.name END AS space_name
+      FROM (${documentFolderLinksQuery(orgId, documentId)}) access_link
+      JOIN doc_folders access_link_folder ON access_link_folder.id = access_link.folder_id
+      JOIN spaces access_link_chat ON access_link_chat.id = access_link.space_id
+      ORDER BY access_link.link_id`)).rows as Array<{ space_id: string; role: DocShareRole; folder_name: string | null; space_name: string | null }>;
+    const folderLinks: ListedFolderLink[] = links.map((link) => ({
+      space_id: link.space_name === null ? null : link.space_id, space_name: link.space_name, role: link.role, folder_name: link.folder_name,
+    }));
+    return { shares, folderLinks };
   }, READ_SNAPSHOT);
 }
 

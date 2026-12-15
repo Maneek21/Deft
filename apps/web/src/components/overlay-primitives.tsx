@@ -673,6 +673,21 @@ export type AppMenuItem = {
   groupLabel?: string;
 };
 
+/**
+ * The menu's items in runs: each item with a `groupLabel` starts a run named
+ * by it, up to the next one; items before the first heading are a run with no
+ * name. Each item keeps its index (the keyboard order).
+ */
+function menuSegments(items: AppMenuItem[]): Array<{ label?: string; indexes: number[] }> {
+  const segments: Array<{ label?: string; indexes: number[] }> = [];
+  items.forEach((item, index) => {
+    const current = segments[segments.length - 1];
+    if (item.groupLabel !== undefined || !current) segments.push({ label: item.groupLabel, indexes: [index] });
+    else current.indexes.push(index);
+  });
+  return segments;
+}
+
 export function AppMenu({
   open,
   onClose,
@@ -711,14 +726,8 @@ export function AppMenu({
     requestAnimationFrame(()=>{if(element.isConnected)itemRefs.current.find(item=>item&&!item.disabled)?.focus();});
   },[anchorRef]);
 
-  const content = useMemo(() => (
-    <div ref={focusMenu} data-overlay="" role={isMobile ? 'menu' : undefined} aria-label={isMobile ? ariaLabel : undefined}>
-      {header && (
-        <div className="px-3 py-2" style={{ borderBottom: '1px solid var(--ghost-border)' }}>
-          {header}
-        </div>
-      )}
-      {items.map((item, index) => {
+  const content = useMemo(() => {
+    const renderItem = (item: AppMenuItem, index: number, startsGroup: boolean) => {
         // An item's description describes it and never names it (CONN-B2 fix round 3): the button is
         // labelled by its label alone and described by a hidden copy of the description outside it, so its
         // accessible name and its text are the label. The description shows as the label's second line,
@@ -727,8 +736,7 @@ export function AppMenu({
         const descriptionId = `${menuId}-item-${index}-description`;
         return (
         <Fragment key={index}>
-        {item.separatorBefore && <div role="separator" className="my-1 h-px" style={{ background: 'var(--ghost-border)' }}/>}
-        {item.groupLabel && <div role="presentation" className="deft-label px-4 pb-1 pt-2">{item.groupLabel}</div>}
+        {item.separatorBefore && !startsGroup && <div role="separator" className="my-1 h-px" style={{ background: 'var(--ghost-border)' }}/>}
         {item.description && <span id={descriptionId} hidden>{item.description}</span>}
         <button
           type="button"
@@ -768,9 +776,32 @@ export function AppMenu({
         </button>
         </Fragment>
         );
+    };
+    return (
+    <div ref={focusMenu} data-overlay="" role={isMobile ? 'menu' : undefined} aria-label={isMobile ? ariaLabel : undefined}>
+      {header && (
+        <div className="px-3 py-2" style={{ borderBottom: '1px solid var(--ghost-border)' }}>
+          {header}
+        </div>
+      )}
+      {menuSegments(items).map((segment) => {
+        const rows = segment.indexes.map((index) => renderItem(items[index]!, index, segment.label !== undefined && index === segment.indexes[0]));
+        if (segment.label === undefined) return <Fragment key={segment.indexes[0]}>{rows}</Fragment>;
+        // A heading names its items for a screen reader too: they sit in a group it labels.
+        const headingId = `${menuId}-group-${segment.indexes[0]}-label`;
+        return (
+          <Fragment key={segment.indexes[0]}>
+            {items[segment.indexes[0]!]!.separatorBefore && <div role="separator" className="my-1 h-px" style={{ background: 'var(--ghost-border)' }}/>}
+            <div role="group" aria-labelledby={headingId}>
+              <div id={headingId} role="presentation" className="deft-label px-4 pb-1 pt-2">{segment.label}</div>
+              {rows}
+            </div>
+          </Fragment>
+        );
       })}
     </div>
-  ), [anchorRef, ariaLabel, focusMenu, header, isMobile, items, menuId, onClose]);
+    );
+  }, [anchorRef, ariaLabel, focusMenu, header, isMobile, items, menuId, onClose]);
 
   if (isMobile) {
     return (
