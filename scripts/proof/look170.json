@@ -1,12 +1,12 @@
 {
-  "asked_at": "2026-12-15T08:37:00.990Z",
+  "asked_at": "2026-12-15T08:56:04.334Z",
   "jobs": [
     {
-      "name": "qa-b-1",
+      "name": "qa-a-1",
       "before": "7ba87c489e5fdc3c3d78cdc5045e0a8aa82dba41",
-      "after": "cd702139db5d6dfa0fa71d813ee991d6c484c267",
+      "after": "2ee4deaec71d51461a073c75bb5bd255bacca2c7",
       "pages": [
-        "all-qa-b"
+        "all-qa-a"
       ],
       "modes": [
         "light",
@@ -14,15 +14,15 @@
       ],
       "devices": [
         "laptop",
-        "phone",
-        "w820",
-        "w768"
+        "phone"
       ],
       "accents": [
         "violet"
       ],
       "as": [
-        "owner"
+        "owner",
+        "member",
+        "guest"
       ],
       "kind": "pictures"
     }
