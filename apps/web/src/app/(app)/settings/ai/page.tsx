@@ -132,8 +132,12 @@ export default function AISettingsPage() {
 
   if (loading) {
     return (
-      <div className="h-full grid place-items-center">
-        <Loader2 size={20} className="animate-spin" style={{ color: 'var(--muted)' }} />
+      // A busy cue in words too: under reduced motion the spinner stands still (170 retest).
+      <div role="status" aria-busy="true" className="h-full grid place-items-center">
+        <span className="inline-flex items-center gap-2 text-[13px]" style={{ color: 'var(--muted)' }}>
+          <Loader2 size={20} aria-hidden="true" className="animate-spin" />
+          Loading AI settings…
+        </span>
       </div>
     );
   }

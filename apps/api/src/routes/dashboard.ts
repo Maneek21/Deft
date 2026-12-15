@@ -11,7 +11,7 @@ import { generateDailyStandup, standupReadableBy } from '../lib/standup-automati
 import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
-import { mentionPreviewStarts } from '../lib/mention-preview-text.js';
+import { messagePreviewTexts } from '../lib/message-preview-text.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { calendarDayInZone, dueDaySql, eventOnDaysSql, getDayBoundaries, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
@@ -206,11 +206,13 @@ dashboardRoutes.get('/', async (c) => {
         });
       }
     }
-    // The card previews the start of each last message. A mention is stored as
-    // `[[deft:kind:id]]`: it is sent as the name this reader may be told, or its
-    // kind, as in the Inbox, and the length is counted after naming, so a stored
-    // token is never cut in half (lib/mention-preview-text.ts).
-    const unreadPreviews = await mentionPreviewStarts(
+    // The card previews each last message as plain text, the same text a push
+    // alert carries (lib/message-preview-text.ts): the whole message is read
+    // first (HTML once, Markdown marks out, each mention named as this reader
+    // may be told, or its kind, as in the Inbox), then cut on whole characters,
+    // with "…" only when cut. A cut never lands in markup, so the card shows the
+    // text as it is.
+    const unreadPreviews = await messagePreviewTexts(
       { orgId: user.org_id, userId: user.id }, unreadSpaces.map((space) => space.last_message), UNREAD_PREVIEW_LENGTH,
     );
     unreadSpaces.forEach((space, at) => { space.last_message = unreadPreviews[at] || null; });
