@@ -38,15 +38,16 @@ export function KnowledgeDot({ mark, className = '' }: { mark: KnowledgeMark | n
 }
 
 /**
- * The dot as a badge on a message's "…", top right of its icon, inside the
- * button's own target. Only a mark: the button's name says it, and its first
- * action opens the page. The caller says where it shows (by touch, on a phone).
+ * The dot as a badge on a message's "…", above the right of its icon, inside
+ * the button's own target. Only a mark: the button's name says it, and its
+ * first action opens the page. The caller places it for its button's size, so
+ * it never covers the icon, and says where it shows (by touch, on a phone).
  */
 export function KnowledgeBadge({ mark, className = '' }: { mark: KnowledgeMark | null | undefined; className?: string }) {
   if (!mark) return null;
   return (
     <span aria-hidden="true" data-knowledge-badge=""
-      className={`pointer-events-none absolute right-2.5 top-2.5 h-2 w-2 rounded-full print:hidden ${className}`}
+      className={`pointer-events-none absolute h-2 w-2 rounded-full print:hidden ${className}`}
       style={{ background: KNOWLEDGE_DOT_COLOR }} />
   );
 }

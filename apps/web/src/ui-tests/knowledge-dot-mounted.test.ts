@@ -14,7 +14,8 @@
  * - A touch tablet with Knowledge lying over the chat and a message's tools
  *   showing: the dot's 44px line lies clear of both and a tap there opens it.
  * - A mouse: the dot ends the words, 16px, just before "(edited)" (both after
- *   the words' block), and the words do not move.
+ *   the words' block), and the words do not move. A saved clip has its dot
+ *   after the card; by touch on a tablet, on a 44px line under it.
  * - A notice from another chat reads nothing; a removed page's dot goes at
  *   once, before the read comes back; a capture receipt alone and a deleted
  *   message never show a dot.
@@ -63,6 +64,9 @@ const SERVER = `(() => {
     { ...base, id: 'after', created_at: at(20), user_id: 'u-asha', user_name: 'Asha Rao', content: text.after },
     { ...base, id: 'fit', created_at: at(21), user_id: 'u-asha', user_name: 'Asha Rao', content: text.fit },
     { ...base, id: 'last', created_at: at(22), user_id: 'u-asha', user_name: 'Asha Rao', content: text.last },
+    // A recorded clip, its summary already in the message (so the card reads nothing).
+    { ...base, id: 'clip', created_at: at(30), user_id: 'u-rahul', user_name: 'Rahul Mehta', content: '[[clip:clip-1:ready]]',
+      metadata: { clip_status: 'ready', clip_summary: { tldr: 'Standup recap', decisions: [], actions: [], blockers: [] }, clip_duration_s: 42, clip_user_name: 'Rahul Mehta', clip_has_transcript: false } },
   ];
   const replies = [
     { ...base, id: 'reply', parent_id: 'root', created_at: at(5), user_id: 'u-asha', user_name: 'Asha Rao', content: text.reply },
@@ -362,6 +366,20 @@ test('a touch tablet, Knowledge lying over the chat and the message\'s tools sho
     for (const point of [[midX, midY], [at.left + 2, midY], [at.right - 2, midY], [midX, at.top + 2], [midX, at.bottom - 2]] as const) {
       assert.equal(await hitsDot(page, point), true, `a tap at ${point.map(Math.round)} opens the page`);
     }
+
+    // A saved clip: its dot is a 44px line under the card.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__pages.clip = [w.__row('clip', 'p-clip')];
+      w.__deftDeliver('knowledge:created', { id: 'p-clip', space_id: 's1', source_message_id: 'clip' });
+    });
+    const clipDot = page.getByRole('link', { name: 'Captured in Knowledge: Page p-clip' });
+    await clipDot.waitFor();
+    assert.equal(await clipDot.getAttribute('data-knowledge-line'), '');
+    const clipAt = await box(clipDot);
+    assert.deepEqual([Math.round(clipAt.right - clipAt.left), Math.round(clipAt.bottom - clipAt.top)], [44, 44]);
+    assert.equal(overlaps(clipAt, await box(panel)), false, 'clear of the panel');
+    assert.equal(await hitsDot(page, centre(clipAt)), true, 'a tap on it opens the page');
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -390,6 +408,21 @@ test('a mouse: the dot ends the words, 16px, and the words do not move', async (
     assert.ok(edited.left >= at.right && overlaps({ ...at, left: edited.left, right: edited.right }, edited), 'just before "(edited)", on its line');
     // The badge is on the phone's "…", which a wider screen does not show.
     assert.equal(await page.locator('[data-knowledge-badge]:visible').count(), 0, 'no badge seen with a mouse in the channel');
+
+    // A saved clip: its dot comes after the card.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__pages.clip = [w.__row('clip', 'p-clip')];
+      w.__deftDeliver('knowledge:created', { id: 'p-clip', space_id: 's1', source_message_id: 'clip' });
+    });
+    const clipDot = page.getByRole('link', { name: 'Captured in Knowledge: Page p-clip' });
+    await clipDot.waitFor();
+    assert.equal(await clipDot.getAttribute('data-knowledge-line'), null, 'the inline dot');
+    const clipAt = await box(clipDot);
+    assert.deepEqual([Math.round(clipAt.right - clipAt.left), Math.round(clipAt.bottom - clipAt.top)], [16, 16]);
+    const card = await box(page.getByText('Standup recap').last());
+    assert.ok(clipAt.top >= card.bottom - 1, 'under the card\'s words, not over them');
+    assert.equal(await hitsDot(page, centre(clipAt)), true, 'a click on it opens the page');
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

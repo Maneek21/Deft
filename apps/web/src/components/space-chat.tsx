@@ -1777,7 +1777,7 @@ export function SpaceChat({
                       }}
                     >
                       <MoreHorizontal size={16} strokeWidth={1.8} />
-                      <KnowledgeBadge mark={knowledgeMark} />
+                      <KnowledgeBadge mark={knowledgeMark} className="right-2.5 top-2.5" />
                     </button>
                   )}
 
@@ -2026,15 +2026,20 @@ export function SpaceChat({
                               const clipInfo = parseClipMarker(msg.content);
                               const meta = (msg as any).metadata;
                               if (clipInfo) {
+                                // A saved clip has its dot too: after the card with a mouse, on a line under it by touch.
                                 return (
-                                  <ClipCard
-                                    clipId={clipInfo.clipId}
-                                    clipStatus={meta?.clip_status || clipInfo.status}
-                                    clipSummary={meta?.clip_summary}
-                                    clipDuration={meta?.clip_duration_s}
-                                    clipUserName={meta?.clip_user_name}
-                                    clipHasTranscript={meta?.clip_has_transcript}
-                                  />
+                                  <>
+                                    <ClipCard
+                                      clipId={clipInfo.clipId}
+                                      clipStatus={meta?.clip_status || clipInfo.status}
+                                      clipSummary={meta?.clip_summary}
+                                      clipDuration={meta?.clip_duration_s}
+                                      clipUserName={meta?.clip_user_name}
+                                      clipHasTranscript={meta?.clip_has_transcript}
+                                    />
+                                    <KnowledgeDot mark={knowledgeMark} className="mt-1 max-md:hidden pointer-coarse:hidden" />
+                                    <KnowledgeDotLine mark={knowledgeMark} />
+                                  </>
                                 );
                               }
                               return (
@@ -2196,15 +2201,20 @@ export function SpaceChat({
                               const clipInfo = parseClipMarker(msg.content);
                               const meta = (msg as any).metadata;
                               if (clipInfo) {
+                                // A saved clip has its dot too: after the card with a mouse, on a line under it by touch.
                                 return (
-                                  <ClipCard
-                                    clipId={clipInfo.clipId}
-                                    clipStatus={meta?.clip_status || clipInfo.status}
-                                    clipSummary={meta?.clip_summary}
-                                    clipDuration={meta?.clip_duration_s}
-                                    clipUserName={meta?.clip_user_name}
-                                    clipHasTranscript={meta?.clip_has_transcript}
-                                  />
+                                  <>
+                                    <ClipCard
+                                      clipId={clipInfo.clipId}
+                                      clipStatus={meta?.clip_status || clipInfo.status}
+                                      clipSummary={meta?.clip_summary}
+                                      clipDuration={meta?.clip_duration_s}
+                                      clipUserName={meta?.clip_user_name}
+                                      clipHasTranscript={meta?.clip_has_transcript}
+                                    />
+                                    <KnowledgeDot mark={knowledgeMark} className="mt-1 max-md:hidden pointer-coarse:hidden" />
+                                    <KnowledgeDotLine mark={knowledgeMark} />
+                                  </>
                                 );
                               }
                               return (

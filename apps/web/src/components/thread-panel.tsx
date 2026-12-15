@@ -783,7 +783,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
                 }}
               >
                 <MoreHorizontal size={16} strokeWidth={1.5} aria-hidden />
-                <KnowledgeBadge mark={knowledgeMark} className="hidden max-md:block pointer-coarse:block" />
+                {/* 4px from the corner: clear of the icon in a 32px button (a narrow window with a mouse) and a 44px one. */}
+                <KnowledgeBadge mark={knowledgeMark} className="right-1 top-1 hidden max-md:block pointer-coarse:block" />
               </button>
               {moreMenuId === msg.id && (
                 <AnchoredOverlay open onClose={() => setMoreMenuId(null)} anchorRef={moreButtonRef} viewportRef={listRef} width={236} role="menu" ariaLabel="More message actions">

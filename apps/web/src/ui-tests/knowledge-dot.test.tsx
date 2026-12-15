@@ -58,7 +58,7 @@ test('the dot: 8px, the success token at full strength, in a 16px link that is 4
 test('on a phone the dot is a badge on the "…", which names it; the first action opens the page', () => {
   const badge = renderToStaticMarkup(createElement(KnowledgeBadge, { mark }));
   assert.equal(attr(badge, 'aria-hidden'), 'true', 'a mark only: the button says it');
-  assert.match(attr(badge, 'class')!, /pointer-events-none absolute right-2\.5 top-2\.5 h-2 w-2 rounded-full/, 'inside the button, beside its icon');
+  assert.match(attr(badge, 'class')!, /pointer-events-none absolute h-2 w-2 rounded-full/, 'on the button; the caller places it');
   assert.match(badge, /background:var\(--success\)/);
   assert.equal(renderToStaticMarkup(createElement(KnowledgeBadge, { mark: null })), '');
   assert.equal(knowledgeActionsLabel('Open message actions', mark), 'Open message actions, Captured in Knowledge');
@@ -161,9 +161,10 @@ test('the channel and the thread draw the dot from the same read, and a document
   assert.match(chat, /useMessageKnowledge\(spaceId, knowledgeMessageIds\)/);
   assert.match(chat, /const knowledgeMark = msg\.is_deleted \? undefined : knowledgeMarks\[msg\.id\]/, 'a deleted message keeps no dot');
   assert.equal([...chat.matchAll(/<KnowledgeDot mark=\{knowledgeMark\} className="ml-1 max-md:hidden pointer-coarse:hidden" \/>\s*\{msg\.edited_at/g)].length, 2, 'with a mouse the dot ends the words, before "(edited)"');
-  assert.equal([...chat.matchAll(/<KnowledgeDotLine mark=\{knowledgeMark\} \/>/g)].length, 2, 'by touch on a wider screen, a line under the words');
+  assert.equal([...chat.matchAll(/<KnowledgeDotLine mark=\{knowledgeMark\} \/>/g)].length, 4, 'by touch on a wider screen, a line under the words or the clip, in both message kinds');
   assert.match(chat, /aria-label=\{knowledgeActionsLabel\('Open message actions', knowledgeMark\)\}/);
-  assert.match(chat, /<KnowledgeBadge mark=\{knowledgeMark\} \/>/);
+  assert.match(chat, /<KnowledgeBadge mark=\{knowledgeMark\} className="right-2\.5 top-2\.5" \/>/, 'the 44px phone "…"');
+  assert.equal([...chat.matchAll(/<ClipCard[^]*?\/>\s*<KnowledgeDot mark=\{knowledgeMark\} className="mt-1 max-md:hidden pointer-coarse:hidden" \/>\s*<KnowledgeDotLine mark=\{knowledgeMark\} \/>/g)].length, 2, 'a saved clip has its dot, in both message kinds');
   assert.equal([...chat.matchAll(/data-phone-room="" className="float-right h-10 w-8 md:hidden"/g)].length, 2, 'the phone corner is the same with a dot');
   assert.doesNotMatch(chat, /KnowledgeDotSlot|data-knowledge-room/);
   assert.match(chat, /label=\{knowledgeOpenLabel\(mark\)\}\s*href=\{knowledgeHref\(mark\.slug\)\}/, 'the sheet opens the page first');
@@ -174,7 +175,7 @@ test('the channel and the thread draw the dot from the same read, and a document
   assert.match(thread, /const knowledgeMark = msg\.is_deleted \? null : knowledgeMarks\[msg\.id\]/);
   assert.match(thread, /aria-label=\{knowledgeActionsLabel\('More message actions', knowledgeMark\)\}/);
   assert.match(thread, /data-thread-room="" className="float-right h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11"/, 'the corner is the same with a dot');
-  assert.match(thread, /<KnowledgeBadge mark=\{knowledgeMark\} className="hidden max-md:block pointer-coarse:block" \/>/);
+  assert.match(thread, /<KnowledgeBadge mark=\{knowledgeMark\} className="right-1 top-1 hidden max-md:block pointer-coarse:block" \/>/, '4px from the corner: clear of the icon in a 32px button');
   assert.match(thread, /\{knowledgeOpenLabel\(knowledgeMark\)\}/, 'the menu opens the page first');
   assert.doesNotMatch(thread, /KnowledgeDotSlot/);
   assert.match(thread, /knowledgeSaveRequest\(msg\)/);
