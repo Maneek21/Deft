@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { ExperienceComposeRichEditor } from './experience-compose-controls-rich-editor';
 import { ChevronDown } from 'lucide-react';
 import { AppDialog } from '@/components/overlay-primitives';
+import { RecoveredDraftNotice } from './recovered-draft-notice';
 import { api } from '@/lib/api';
 import { composerCompletion, composerFields, composerValidationError, composerRecoveryMode, createComposerSaver, mergeComposerDraft, type ComposerField, type ComposerInput, type ExperienceComposeRequest } from '@/lib/app-experience-action-composer';
 import { createDraftRecoveryJournal, type DraftRecoveryScope } from '@/lib/app-experience-draft-recovery';
@@ -475,13 +476,13 @@ export function ExperienceActionComposer({ request, sessionId, draftScope, ensur
       <button ref={closeButton} type="button" className="deft-btn deft-btn-ghost" disabled={busy || fileBusy} onClick={close}>Close</button>
   </div>}>
     <div ref={writingSurface} className="flex min-h-full min-w-0 flex-col">
-      {recovered && <div role="status" className="mb-4 space-y-3 border-l-2 border-[var(--error)] pl-3 text-sm"><p>This draft changed in another tab. Your edits are kept below.</p>
+      {recovered && <RecoveredDraftNotice>
         <div className="space-y-2">{Object.entries(recovered.value).map(([key,value])=><label key={key} className="block"><span className="block text-xs text-[var(--on-surface-variant)]">{fields.find(field => field.key === key)?.label ?? key.replaceAll('_',' ')}</span><textarea readOnly className="deft-input min-h-20!" value={String(value??'')} /></label>)}</div>
         <div className="flex flex-wrap gap-2">
           <button type="button" className="deft-btn deft-btn-secondary" disabled={busy || uncertain} onClick={()=>{void copyRecovered();}}>Save edits as a copy</button>
           <button type="button" className="deft-btn deft-btn-secondary" disabled={busy || uncertain} onClick={() => { void discardRecovery(); }}>Use saved version</button>
         </div>
-      </div>}
+      </RecoveredDraftNotice>}
       <div className="min-w-0">
         {visibleFields.filter(field => field.format === 'mailbox_list' && !field.readOnly).map(fieldControl)}
         {visibleFields.filter(field => !isPlainEditor(field) && !(field.format === 'mailbox_list' && !field.readOnly)).map(fieldControl)}

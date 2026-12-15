@@ -139,7 +139,7 @@ export function highlightPlan(doc: ProseMirrorNode, highlights: readonly AgentHi
   return plan;
 }
 /**
- * The highlighted block's class (globals.css: the --agent-edit-bg tint and --agent-edit-bar bar). A class, not an
+ * The highlighted block's class (globals.css: the --agent-edit-bg tint; since 170 no bar on its edge). A class, not an
  * inline style, so a suggestion under review (.deft-sg-old, .deft-sg-removed, .deft-sg-conflict, declared after it)
  * draws over it on the same block (U5 review fix round 1).
  */
