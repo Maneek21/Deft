@@ -18,7 +18,8 @@ import { createNoteInChat, openDeftyDm } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
 import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
-import { KnowledgeDot } from './knowledge-dot';
+import { KnowledgeDot, KnowledgeDotSlot } from './knowledge-dot';
+import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
 import { onMemberJoined } from '@/lib/public-spaces';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
@@ -657,12 +658,9 @@ export function SpaceChat({
     [pendingByMessage],
   );
 
-  // The green dot (170): which messages were captured as Knowledge, shared with the thread panel.
-  const { marks: knowledgeMarks, refresh: refreshKnowledgeSources, refreshReceipts: refreshKnowledgeReceipts } = useMessageKnowledge(spaceId);
-  const refreshKnowledgeDots = useCallback(() => {
-    refreshKnowledgeReceipts();
-    refreshKnowledgeSources();
-  }, [refreshKnowledgeReceipts, refreshKnowledgeSources]);
+  // The green dot (170): which of the messages shown were captured as Knowledge, read as the thread panel reads them.
+  const knowledgeMessageIds = React.useMemo(() => messages.filter((m) => !m.is_deleted).map((m) => m.id), [messages]);
+  const { marks: knowledgeMarks, refresh: refreshKnowledgeDots } = useMessageKnowledge(spaceId, knowledgeMessageIds);
 
   // Load user's saved/bookmarked message IDs for this space
   useEffect(() => {
@@ -727,16 +725,10 @@ export function SpaceChat({
   const messageHasAttachments = (msg: Message) => Boolean(msg.file_ids?.length || msg.files?.length || getEmbeddedFiles(msg.content).length);
 
   const saveMessageToKnowledge = async (msg: Message) => {
-    const title = plainMessageText(msg.content).split(/[.!?\n]/)[0]?.trim().slice(0, 100) || 'Decision';
-    const res = await api.post(`/api/spaces/${spaceId}/knowledge`, {
-      type: 'decision',
-      title,
-      content: plainMessageText(msg.content),
-      source_message_id: msg.id,
-    });
+    const res = await api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg));
     if (res.ok) {
-      refreshKnowledgeSources();
-      say(messageHasAttachments(msg) ? 'Saved message text; attachments were not included' : 'Saved to knowledge');
+      refreshKnowledgeDots();
+      say(knowledgeSavedNotice(messageHasAttachments(msg)));
     }
     else sayFailed('Failed to save knowledge');
   };
@@ -1690,7 +1682,8 @@ export function SpaceChat({
             const isHovered = hoveredId === msg.id || focusedId === msg.id || moreMenuId === msg.id;
             const hasActions = !msg.is_deleted && editingId !== msg.id;
             const sender = messageSender(msg, deftyUserId);
-            const knowledgeMark = knowledgeMarks[msg.id];
+            // A deleted message keeps no dot.
+            const knowledgeMark = msg.is_deleted ? undefined : knowledgeMarks[msg.id];
 
             // Detect system messages (task status changes, BYOA mention notices, etc.)
             const msgMeta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
@@ -1769,6 +1762,8 @@ export function SpaceChat({
                   }}
                   onMouseLeave={() => { if (moreMenuId !== msg.id) setHoveredId(null); }}
                 >
+                  {/* By touch the green dot has its own 44px corner beside the "…", kept free of words below. */}
+                  {hasActions && <KnowledgeDotSlot mark={knowledgeMark} className="absolute right-11 top-0 z-[1] md:right-0" />}
                   {/* Mobile action button — always visible on touch */}
                   {hasActions && (
                     <button
@@ -1939,7 +1934,7 @@ export function SpaceChat({
                               void saveMessageToKnowledge(msg);
                               setMoreMenuId(null);
                             }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                              <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {messageHasAttachments(msg) ? 'Save message text to Knowledge' : 'Save to Knowledge'}
+                              <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {knowledgeSaveLabel(messageHasAttachments(msg))}
                             </button>
                             <button type="button" role="menuitem"
                               onClick={() => {
@@ -2019,7 +2014,10 @@ export function SpaceChat({
                       </div>
                       <div className="flex-1 min-w-0">
                         {/* A phone's "…" has this corner to itself: the words go round it, and the message is as high as it. */}
-                        {hasActions && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
+                        {hasActions && (knowledgeMark
+                          // With a dot, the corner holds the dot's 44px too (and by touch on a wider screen, the dot alone).
+                          ? <span aria-hidden="true" data-phone-room="" data-knowledge-room="" className="float-right hidden h-11 w-8 max-md:block max-md:w-19 pointer-coarse:block" />
+                          : <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />)}
                         {msg.is_deleted ? (
                           <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
                         ) : editingId === msg.id ? (
@@ -2045,7 +2043,7 @@ export function SpaceChat({
                                 <>
                                   <div className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
                                     {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human')}
-                                    <KnowledgeDot mark={knowledgeMark} className="ml-1" />
+                                    <KnowledgeDot mark={knowledgeMark} className="ml-1 max-md:hidden pointer-coarse:hidden" />
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
@@ -2163,7 +2161,10 @@ export function SpaceChat({
                         )}
                       </div>
                       <div className="flex-1 min-w-0">
-                        {hasActions && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
+                        {hasActions && (knowledgeMark
+                          // With a dot, the corner holds the dot's 44px too (and by touch on a wider screen, the dot alone).
+                          ? <span aria-hidden="true" data-phone-room="" data-knowledge-room="" className="float-right hidden h-11 w-8 max-md:block max-md:w-19 pointer-coarse:block" />
+                          : <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />)}
                         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                           <button
                             type="button"
@@ -2179,11 +2180,14 @@ export function SpaceChat({
                           </button>
                           {sender.isAgent && <AIBadge />}
                           {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
+                          {/* The time and the dot wrap together, so a long name never leaves the dot on a line of its own. */}
+                          <span className="inline-flex items-baseline gap-x-2 whitespace-nowrap">
                           <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}
                             title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
                             {formatMessageTime(msg.created_at)}
                           </span>
-                          <KnowledgeDot mark={knowledgeMark} className="self-center" />
+                          <KnowledgeDot mark={knowledgeMark} className="self-center max-md:hidden pointer-coarse:hidden" />
+                          </span>
                           {msg.is_pinned && (
                             <span className="text-[12px]" style={{ color: 'var(--outline)' }}>pinned</span>
                           )}
@@ -2569,7 +2573,7 @@ export function SpaceChat({
             />
             <MobileMessageAction
               icon={<BookOpen size={18} strokeWidth={1.7} />}
-              label={messageHasAttachments(mobileActionMsg) ? 'Save message text to Knowledge' : 'Save to Knowledge'}
+              label={knowledgeSaveLabel(messageHasAttachments(mobileActionMsg))}
               onClick={() => {
                 void saveMessageToKnowledge(mobileActionMsg);
                 setMobileActionMsg(null);

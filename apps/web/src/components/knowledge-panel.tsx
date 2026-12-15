@@ -2,6 +2,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
+import { noticeConcernsChat } from '@/lib/knowledge-dot';
 import { X, Plus, BookOpen, Pencil, Trash2, ExternalLink, ChevronDown, RefreshCw, CircleCheck, RotateCcw } from 'lucide-react';
 import { Callout } from '@/components/controls/callout';
 import { WikiTypeTile, refusalWords, wikiTypeVisual } from '@/components/wiki-marks';
@@ -74,10 +75,8 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [deleteFailedId, setDeleteFailedId] = useState<string | null>(null);
-  // Only the newest load counts, and a live entry joins only a list it belongs in.
+  // Only the newest load counts.
   const request = useRef(0);
-  const filterRef = useRef(filter);
-  filterRef.current = filter;
 
   const loadEntries = useCallback(async () => {
     const url = filter === 'all'
@@ -107,33 +106,32 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
   useEffect(() => { setLoading(true); loadEntries(); }, [loadEntries]);
   const retry = () => { setLoading(true); void loadEntries(); };
 
-  // Real-time updates
+  // Real-time updates. The room hears only which page changed in which chat
+  // (no title or text), so a change in this chat reads the list again through
+  // the checked read; a removed page leaves at once.
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token');
     if (!token) return;
     const socket = getSocket(token);
     if (!socket) return;
 
-    const onCreated = (entry: KnowledgeEntry) => {
-      if (filterRef.current !== 'all' && entry.type !== filterRef.current) return;
-      setEntries(prev => [entry, ...prev]);
+    const onChanged = (notice: unknown) => {
+      if (noticeConcernsChat(notice, spaceId)) void loadRef.current();
     };
-    const onUpdated = (entry: KnowledgeEntry) => {
-      setEntries(prev => prev.map(e => e.id === entry.id ? { ...e, ...entry } : e));
-    };
-    const onDeleted = ({ id }: { id: string }) => {
-      setEntries(prev => prev.filter(e => e.id !== id));
+    const onDeleted = (notice: unknown) => {
+      const id = notice && typeof notice === 'object' ? (notice as { id?: unknown }).id : undefined;
+      if (typeof id === 'string') setEntries(prev => prev.filter(e => e.id !== id));
     };
 
-    socket.on('knowledge:created', onCreated);
-    socket.on('knowledge:updated', onUpdated);
+    socket.on('knowledge:created', onChanged);
+    socket.on('knowledge:updated', onChanged);
     socket.on('knowledge:deleted', onDeleted);
     return () => {
-      socket.off('knowledge:created', onCreated);
-      socket.off('knowledge:updated', onUpdated);
+      socket.off('knowledge:created', onChanged);
+      socket.off('knowledge:updated', onChanged);
       socket.off('knowledge:deleted', onDeleted);
     };
-  }, []);
+  }, [spaceId]);
 
   // A row leaves only when the server agreed.
   const handleDelete = async (id: string) => {

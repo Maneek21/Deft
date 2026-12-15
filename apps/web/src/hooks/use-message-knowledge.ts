@@ -1,63 +1,92 @@
 'use client';
 
 // The green dot's data for one chat (170), shared by the channel and its
-// threads: which messages were captured as Knowledge (lib/knowledge-dot.ts).
-// Two reads, both checked for the viewer by the server: the messages that are
-// the source of a page they can open, and the capture receipts (converted work
-// intents). A page saved from this chat ('knowledge:created', sent to the
-// chat's room) refreshes the first at once, so Save to Knowledge shows its dot
-// without a reload.
+// threads: which of the messages shown were captured as Knowledge
+// (lib/knowledge-dot.ts). One read, checked for the viewer by the server: the
+// messages shown (in batches of KNOWLEDGE_IDS_PER_READ) that are the source of
+// a page they can open. Capture receipts are never read here; the server
+// checks them and lists their pages as sources.
+//
+// The chat's room hears a notice when a page is saved, changed or removed
+// ('knowledge:created' | 'knowledge:updated' | 'knowledge:deleted': page id,
+// chat id and message id only). A notice about this chat reads the sources
+// again; a removed page's dot goes at once. Notices from other chats are
+// ignored.
 
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import useSWR, { mutate as swrMutate } from 'swr';
 import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
-import { knowledgeMarksByMessage, type KnowledgeMark, type KnowledgeReceipt, type KnowledgeSource } from '@/lib/knowledge-dot';
+import {
+  knowledgeIdBatches,
+  knowledgeMarksByMessage,
+  knowledgeSourcesBase,
+  knowledgeSourcesUrl,
+  noticeConcernsChat,
+  withoutKnowledgePage,
+  type KnowledgeMark,
+  type KnowledgeSource,
+} from '@/lib/knowledge-dot';
 
-export const knowledgeSourcesKey = (spaceId: string) => `/api/spaces/${encodeURIComponent(spaceId)}/knowledge/sources`;
-export const workIntentReceiptsKey = (spaceId: string) => `/api/work-intents?space_id=${spaceId}&limit=100`;
-
-async function readSources(url: string): Promise<KnowledgeSource[]> {
+async function readBatch(url: string): Promise<KnowledgeSource[]> {
   const res = await api.get(url);
   if (!res.ok) return [];
   const data = await res.json().catch(() => null);
   return Array.isArray(data?.sources) ? data.sources as KnowledgeSource[] : [];
 }
 
-async function readReceipts(url: string): Promise<KnowledgeReceipt[]> {
-  const res = await api.get(url);
-  if (!res.ok) return [];
-  const data = await res.json().catch(() => null);
-  const list = Array.isArray(data?.intents) ? data.intents as KnowledgeReceipt[] : [];
-  return list.filter((intent) => intent.source_message_id && intent.status !== 'proposed');
+/** The SWR key for the messages shown: the chat's sources path, then their ids. */
+export function messageKnowledgeKey(spaceId: string, messageIds: readonly string[]): string {
+  return knowledgeSourcesUrl(spaceId, [...new Set(messageIds)].sort());
 }
 
-export function useMessageKnowledge(spaceId: string | null | undefined): {
+export function useMessageKnowledge(spaceId: string | null | undefined, messageIds: readonly string[]): {
   marks: Record<string, KnowledgeMark>;
   /** Reads the sources again now, e.g. after this person's own Save to Knowledge. */
   refresh: () => void;
-  /** Reads the capture receipts again, e.g. after an approval changed one. */
-  refreshReceipts: () => void;
 } {
-  const sourcesKey = spaceId ? knowledgeSourcesKey(spaceId) : null;
-  const receiptsKey = spaceId ? workIntentReceiptsKey(spaceId) : null;
-  const { data: sources } = useSWR(sourcesKey, readSources, { refreshInterval: 30000, fallbackData: [] });
-  const { data: receipts } = useSWR(receiptsKey, readReceipts, { refreshInterval: 10000, fallbackData: [] });
+  const batches = useMemo(() => knowledgeIdBatches(messageIds), [messageIds]);
+  const key = spaceId && batches.length > 0 ? messageKnowledgeKey(spaceId, batches.flat()) : null;
+  const { data: sources } = useSWR(
+    key,
+    async () => {
+      if (!spaceId) return [];
+      const read = await Promise.all(batches.map((ids) => readBatch(knowledgeSourcesUrl(spaceId, ids))));
+      return read.flat();
+    },
+    { refreshInterval: 30000, keepPreviousData: true },
+  );
 
-  const refresh = useCallback(() => { if (sourcesKey) void swrMutate(sourcesKey); }, [sourcesKey]);
-  const refreshReceipts = useCallback(() => { if (receiptsKey) void swrMutate(receiptsKey); }, [receiptsKey]);
+  const base = spaceId ? knowledgeSourcesBase(spaceId) : null;
+  const isThisChat = useCallback((cacheKey: unknown) => typeof cacheKey === 'string' && base !== null && cacheKey.startsWith(`${base}?`), [base]);
+  const refresh = useCallback(() => { if (base) void swrMutate(isThisChat); }, [base, isThisChat]);
+
+  const shown = useRef<ReadonlySet<string>>(new Set());
+  shown.current = useMemo(() => new Set(batches.flat()), [batches]);
 
   useEffect(() => {
-    if (!sourcesKey) return;
+    if (!spaceId) return;
     let token: string | null = null;
     try { token = localStorage.getItem('deft-access-token'); } catch { token = null; }
     if (!token) return;
     const socket = getSocket(token);
-    const onCreated = () => { void swrMutate(sourcesKey); };
-    socket.on('knowledge:created', onCreated);
-    return () => { socket.off('knowledge:created', onCreated); };
-  }, [sourcesKey]);
+    const onChanged = (notice: unknown) => {
+      if (noticeConcernsChat(notice, spaceId, shown.current)) void swrMutate(isThisChat);
+    };
+    const onDeleted = (notice: unknown) => {
+      if (!noticeConcernsChat(notice, spaceId, shown.current)) return;
+      void swrMutate(isThisChat, (current: KnowledgeSource[] | undefined) => withoutKnowledgePage(current, notice.id), { revalidate: true });
+    };
+    socket.on('knowledge:created', onChanged);
+    socket.on('knowledge:updated', onChanged);
+    socket.on('knowledge:deleted', onDeleted);
+    return () => {
+      socket.off('knowledge:created', onChanged);
+      socket.off('knowledge:updated', onChanged);
+      socket.off('knowledge:deleted', onDeleted);
+    };
+  }, [spaceId, isThisChat]);
 
-  const marks = useMemo(() => knowledgeMarksByMessage(sources, receipts), [sources, receipts]);
-  return { marks, refresh, refreshReceipts };
+  const marks = useMemo(() => knowledgeMarksByMessage(key ? sources : []), [key, sources]);
+  return { marks, refresh };
 }

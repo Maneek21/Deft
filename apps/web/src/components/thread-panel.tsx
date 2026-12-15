@@ -7,7 +7,7 @@ import { NativeMentionContent } from '@/components/native-mention-content';
 
 import { formatChatInline } from '@/lib/chat-links';
 
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
@@ -16,13 +16,15 @@ import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
 import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
-import { KnowledgeDot } from './knowledge-dot';
+import { KnowledgeDot, KnowledgeDotSlot } from './knowledge-dot';
+import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
+import { MenuKeys } from './message-tools';
 import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, shownFor } from '@/lib/chat-read-while-open';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { spaceJoined, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { useAuth } from '@/lib/auth-context';
 import { chatDraftKey } from '@/lib/chat-drafts';
-import { X, Smile, ArrowLeft, FileText } from 'lucide-react';
+import { X, Smile, ArrowLeft, FileText, MoreHorizontal, BookOpen } from 'lucide-react';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { RichComposer } from './rich-composer';
@@ -51,7 +53,7 @@ import { CALL_ROOM } from '@/lib/bottom-dock';
 import { useAgentStates } from '@/hooks/use-agent-states';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { MESSAGE_TEXT } from './message-text';
-import { useOverlayDismiss } from './overlay-primitives';
+import { AnchoredOverlay, useOverlayDismiss } from './overlay-primitives';
 import { adoptFetchedThreadParent, applyThreadParentEvent, refreshThreadParent, type ScopedMessageEvent } from '@/lib/thread-parent';
 
 type Reaction = {
@@ -285,12 +287,16 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   const spaceIdRef = useRef(spaceId);
   useEffect(() => { spaceIdRef.current = spaceId; }, [spaceId]);
   const { user, org, sessionCacheScope } = useAuth();
-  // The green dot (170), from the same reads as the channel: a reply captured as Knowledge shows it too.
-  const { marks: knowledgeMarks } = useMessageKnowledge(spaceId);
   const { orgMembers } = useChatContext();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const router = useRouter();
   const [replies, setReplies] = useState<Message[]>([]);
+  // The green dot (170), read as the channel reads it: the thread's own messages, so a reply captured as Knowledge shows it too.
+  const knowledgeMessageIds = useMemo(() => [shownParent, ...replies].filter((m) => !m.is_deleted).map((m) => m.id), [shownParent, replies]);
+  const { marks: knowledgeMarks, refresh: refreshKnowledgeDots } = useMessageKnowledge(spaceId, knowledgeMessageIds);
+  // A message's "…" menu: Save to Knowledge, as in the channel.
+  const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
+  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const deftyUserId = org?.defty_user_id ?? null;
   const agentStates = useAgentStates([shownParent, ...replies].some((message) => {
     const sender = messageSender(message, deftyUserId);
@@ -715,6 +721,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
               const body = await res.json().catch(() => ({ status: 'approved' }));
               retainFailure(msgId, action, body);
               if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
+              // An approved Knowledge card shows its dot at once, as in the channel.
+              refreshKnowledgeDots();
               return body;
             }}
             onReject={async () => {
@@ -722,6 +730,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
               if (!res.ok) throw new Error(await apiErrorMessage(res, `Reject failed (${res.status})`));
               const body = await res.json().catch(() => ({ status: 'rejected' }));
               if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
+              refreshKnowledgeDots();
               return body;
             }}
           />
@@ -730,17 +739,65 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     );
   };
 
+  const saveToKnowledge = async (msg: Message, hasFiles: boolean) => {
+    const res = await api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg));
+    if (res.ok) {
+      refreshKnowledgeDots();
+      toast({ message: knowledgeSavedNotice(hasFiles) });
+    }
+    else toast({ message: 'Failed to save knowledge', tone: 'error' });
+  };
+
   const renderMessage = (msg: Message, isParent = false) => {
     const sender = messageSender(msg, deftyUserId);
     const legacyContent = parseLegacyFileMarkers(msg.content);
     const displayContent = inlineApprovalDisplayContent(msg, legacyContent.text, pendingByMessage);
     const messageFiles = [...(msg.files ?? []), ...legacyContent.files];
+    const hasFiles = Boolean(msg.file_ids?.length || messageFiles.length);
+    const knowledgeMark = msg.is_deleted ? null : knowledgeMarks[msg.id];
     return (
       <div className={`flex gap-3 ${isParent ? 'py-3' : 'py-2'}`}>
         <div className="flex-shrink-0">
           <PersonAvatar name={msg.user_name} avatarUrl={msg.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={32} fontSize={12} />
         </div>
-        <div className="flex-1 min-w-0">
+        <div className="relative flex-1 min-w-0">
+          {!msg.is_deleted && (
+            <>
+              {/* The "…" and, by touch, the green dot's 44px share the top corner; the words go round it. */}
+              <span aria-hidden="true" data-thread-room=""
+                className={`float-right h-8 w-8 pointer-coarse:h-11 ${knowledgeMark ? 'max-md:h-11 max-md:w-22 pointer-coarse:w-22' : 'pointer-coarse:w-11'}`} />
+              <KnowledgeDotSlot mark={knowledgeMark} className="absolute right-11 top-0 z-[1]" />
+              <button
+                type="button"
+                className="deft-icon-button absolute right-0 top-0 z-[1]"
+                style={{ color: 'var(--outline)' }}
+                aria-label="More message actions"
+                aria-expanded={moreMenuId === msg.id}
+                title="More"
+                onClick={(event) => {
+                  if (moreMenuId === msg.id) setMoreMenuId(null);
+                  else {
+                    moreButtonRef.current = event.currentTarget;
+                    setMoreMenuId(msg.id);
+                  }
+                }}
+              >
+                <MoreHorizontal size={16} strokeWidth={1.5} aria-hidden />
+              </button>
+              {moreMenuId === msg.id && (
+                <AnchoredOverlay open onClose={() => setMoreMenuId(null)} anchorRef={moreButtonRef} viewportRef={listRef} width={236} role="menu" ariaLabel="More message actions">
+                  <MenuKeys returnRef={moreButtonRef} onLeave={() => setMoreMenuId(null)}>
+                    <button type="button" role="menuitem" onClick={() => {
+                      void saveToKnowledge(msg, hasFiles);
+                      setMoreMenuId(null);
+                    }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                      <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {knowledgeSaveLabel(hasFiles)}
+                    </button>
+                  </MenuKeys>
+                </AnchoredOverlay>
+              )}
+            </>
+          )}
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
             <span
               className="min-w-0 break-words text-[14px] font-semibold leading-[21px]"
@@ -750,10 +807,13 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
             </span>
             {sender.isAgent && <AIBadge />}
             {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
-            <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>
-              {formatMessageTime(msg.created_at)}
+            {/* The time and the dot wrap together, so a long name never leaves the dot on a line of its own. */}
+            <span className="inline-flex items-baseline gap-x-2 whitespace-nowrap">
+              <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>
+                {formatMessageTime(msg.created_at)}
+              </span>
+              <KnowledgeDot mark={knowledgeMark} className="self-center max-md:hidden pointer-coarse:hidden" />
             </span>
-            <KnowledgeDot mark={msg.is_deleted ? null : knowledgeMarks[msg.id]} className="self-center" />
           </div>
           {msg.is_deleted ? (
             <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>
