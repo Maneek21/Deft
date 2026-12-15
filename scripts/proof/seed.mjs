@@ -229,6 +229,17 @@ async function seedDrives() {
     });
   }
   await step('share brand voice with the guest', () => sessions.jonah.post(`/api/documents/${state.ids.docs.voice}/shares`, { principal_type: 'user', principal_id: sessions.aria.userId, role: 'comment' }));
+  // A chat with its own folder (piece 20; the call exists only on builds that have it, so on others the step is skipped).
+  await step('a folder for the design chat', async () => {
+    const r = await sessions.nadia.post(`/api/spaces/${state.ids.spaces.design}/folder-link`, { role: 'edit', drive_id: state.ids.drives.company, name: 'design' });
+    const folderId = r.linked_folder?.id;
+    if (!folderId) return;
+    for (const [title, md] of [['Design review notes', '# Design review notes\n\nWhat we changed in the sign-in screens, and why.\n'], ['Brand colours', '# Brand colours\n\nViolet first, then the greys.\n']]) {
+      const q = new URLSearchParams({ drive_id: state.ids.drives.company, folder_id: folderId, filename: `${title}.md`, format: 'markdown' });
+      const body = Buffer.from(md, 'utf8');
+      await sessions.nadia.req('POST', `/api/documents/import?${q}`, undefined, { form: body, headers: { 'content-type': 'text/markdown', 'content-length': String(body.length) } });
+    }
+  });
   // A chat with documents shared into it, for its Docs tab (#general stays without any).
   for (const [key, role] of [['brief', 'edit'], ['research', 'comment']]) {
     await step(`share ${key} into the launch chat`, () => sessions.nadia.post(`/api/documents/${state.ids.docs[key]}/shares`, { principal_type: 'space', principal_id: state.ids.spaces.launch, role }));
