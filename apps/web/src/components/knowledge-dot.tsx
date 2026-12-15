@@ -88,6 +88,8 @@ export function DocumentKnowledgeDot({ pages, className = '' }: { pages: readonl
 /** The blocks a dot may end: a paragraph or a heading, not inside a list, a quote, code or a table. */
 const ENDABLE = 'p, h1, h2, h3, h4, h5, h6';
 const NOT_INLINE = 'li, blockquote, pre, code, table';
+/** The end-of-words slot, shown with a mouse only. */
+const END_SLOT = 'max-md:hidden pointer-coarse:hidden';
 
 /**
  * Where the dot may follow the last word in a message's words: the block holding
@@ -133,6 +135,8 @@ export function MessageEndDot({ mark, words, inline = true }: { mark: KnowledgeM
     if (block) {
       const slot = document.createElement('span');
       slot.setAttribute('data-knowledge-end', '');
+      // Mouse only: on a phone or by touch the space and the dot leave nothing in the words (no width, no copied space).
+      slot.className = END_SLOT;
       block.appendChild(slot);
       setPlace({ slot, afterWord: true });
       return () => { slot.remove(); };

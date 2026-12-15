@@ -187,6 +187,8 @@ test('the channel and the thread draw the dot from the same read, and a document
   const dot = source('../components/knowledge-dot.tsx');
   assert.match(dot, /const ENDABLE = 'p, h1, h2, h3, h4, h5, h6';/, 'only a paragraph or a heading takes the dot after its last word');
   assert.match(dot, /const NOT_INLINE = 'li, blockquote, pre, code, table';/, 'a list, a quote, code or a table sends it beside the time');
+  assert.match(dot, /const END_SLOT = 'max-md:hidden pointer-coarse:hidden';/);
+  assert.match(dot, /slot\.className = END_SLOT;/, 'on a phone or by touch the space before the dot is not in the words');
   assert.match(thread, /knowledgeSaveRequest\(msg\)/);
   assert.match(thread, /if \(res\.ok\) \{\s*refreshKnowledgeDots\(\);/, 'a reply saved from the thread shows its dot at once');
   const hook = source('../hooks/use-message-knowledge.ts');
