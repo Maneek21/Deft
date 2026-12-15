@@ -14,7 +14,7 @@ import { RecoveredDraftNotice } from '@/components/apps/recovered-draft-notice';
 import { serializeQuotedMessage } from '@/lib/message-presentation';
 import { DOCUMENT_BODY_CLASS } from '@/lib/editor/document-body-class';
 import { toDateKey, type DayBucket } from '@/lib/calendar';
-import { setUserTimezone } from '@/lib/time';
+import { dateKeyInUserTimezone, setUserTimezone } from '@/lib/time';
 import { css, over, ratio, resolve, tokensFor } from './theme-tokens';
 
 // Release 170, piece 24: no coloured stripe on one edge of a box, anywhere. Colour goes on the whole surface (a soft
@@ -32,13 +32,13 @@ const forced = (selector: string) => plain.split('@media (forced-colors: active)
  * A one-edge bar the way it is written in a stylesheet, an inline style or a class name. 1px lines are dividers and
  * gridlines, so a bar is 2px or more:
  * - a border on one side, in CSS (`border-left: 3px`), camelCase (`borderInlineStart: '3px …'`) or a logical name;
- * - Tailwind's one-side border widths (`border-l-2`, `border-s-[3px]`);
+ * - Tailwind's one-side border widths (`border-l-2`, `border-b-4`, `border-s-[3px]`);
  * - a hard shadow (no blur) offset on one axis, inset or not, then a colour (`var`, `#`, `rgb`, `color-mix` …), with
  *   spaces or Tailwind's underscores: `inset 3px 0 var(--x)`, `inset 0 2px …`, `inset -3px 0 0 …`, `-3px 0 0 #hex`.
  */
 const EDGE_BAR = new RegExp([
   String.raw`border-?(?:left|right|top|bottom|inline-?start|inline-?end|block-?start|block-?end)(?:-?width)?\s*:\s*['"\x60]?\s*[2-9]\d*(?:\.\d+)?px`,
-  String.raw`\bborder-[lrtse]-(?:[2-9]\b|\[[2-9]\d*(?:\.\d+)?px\])`,
+  String.raw`\bborder-[lrtbse]-(?:[2-9]\b|\[[2-9]\d*(?:\.\d+)?px\])`,
   String.raw`shadow[^;{}]*?[:,'"\x60\[][\s_]*(?:inset[\s_]+)?(?:-?[2-9]\d*(?:\.\d+)?px[\s_]+0(?:px)?|0(?:px)?[\s_]+-?[2-9]\d*(?:\.\d+)?px)(?:[\s_]+0(?:px)?){0,2}[\s_]+(?:var\(|#|rgba?\(|hsla?\(|color-mix\(|color\(|currentcolor)`,
 ].join('|'), 'i');
 /** A thin absolutely placed span (or Tailwind ::before/::after) pinned to one edge with a fill. */
@@ -62,9 +62,9 @@ function pseudoBars(sheet: string): string[] {
   return bars;
 }
 
-const now = new Date();
-const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-const todayKey = toDateKey(today);
+// One clock and one zone: today is the calendar's own today (the user's zone, UTC here), as a local date for the grids.
+const todayKey = dateKeyInUserTimezone(new Date());
+const today = (([y, m, d]) => new Date(y!, m! - 1, d!))(todayKey.split('-').map(Number));
 const at = (time: string) => `${todayKey}T${time}:00.000Z`;
 const event = (id: string, title: string, start: string, end: string, extra: Record<string, unknown> = {}) => ({
   id, title, body: null, event_type: 'calendar_event', url: null, timestamp: start, source: 'native', viewer_is_owner: true,
@@ -191,10 +191,22 @@ test('B: the chosen day is more than a colour: a heavier date, the whole week co
     }
     assert.match(html, new RegExp(`data-day-column="${chosen}"[^>]*style="[^"]*background:var\\(--day-chosen-bg\\)`), `${chosen}: the whole column is washed`);
     assert.equal([...html.matchAll(/data-day-column="[^"]*"[^>]*style="[^"]*background:var\(--day-chosen-bg\)/g)].length, 1, 'only that column');
+    assert.match(html, new RegExp(`data-all-day="${chosen}"[^>]*style="[^"]*background:var\\(--day-chosen-bg\\)`), `${chosen}: the all-day band is washed too`);
+    assert.equal([...html.matchAll(/data-all-day="[^"]*"[^>]*style="[^"]*background:var\(--day-chosen-bg\)/g)].length, 1, 'only that band');
     assert.match(month(chosen), /data-day-chosen="true"/);
   }
   const block = plain.split('@media (forced-colors: active) {').slice(1).map((part) => part.split('\n}')[0]!).find((part) => part.includes('[data-day-chosen]')) ?? '';
   assert.match(block, /\[data-day-chosen\]:not\(:focus-visible\) \{ outline: 2px dashed Highlight; outline-offset: -3px; \}/);
+});
+
+test('B: choosing today adds a ring all round its disc, in week and month; today not chosen has none', () => {
+  const other = new Date(today.getFullYear(), today.getMonth(), today.getDate() + (today.getDay() === 6 ? -1 : 1));
+  const disc = (html: string) => /<span[^>]*data-today="true"[^>]*style="([^"]*)"/.exec(html)![1]!;
+  for (const [name, view] of [['week', week], ['month', month]] as const) {
+    assert.match(disc(view(todayKey)), /outline:2px solid var\(--on-surface\);outline-offset:1px/, `${name}: today chosen has the ring`);
+    assert.doesNotMatch(disc(view(toDateKey(other))), /outline/, `${name}: today not chosen has no ring`);
+    assert.match(disc(view(toDateKey(other))), /background:var\(--accent-fill\)/, `${name}: and keeps its disc`);
+  }
 });
 
 // ── C. Selected list row and chosen option ────────────────────────────────────────────────────────────────────────────
@@ -365,7 +377,8 @@ test('an installed App\'s chosen list item and current account have no edge bar:
   assert.ok(chosen.length >= 3, 'the chosen rule in every layout');
   for (const line of chosen) assert.doesNotMatch(line, /box-shadow/, line);
   assert.ok(chosen.some((line: string) => /\.ex-button-list\[aria-pressed=true\] \.ex-button-label \{ font-weight:600 \}/.test(line)), 'the chosen label is heavier');
-  assert.ok(chosen.some((line: string) => /@media \(forced-colors: active\) \{[^}]*\[aria-pressed=true\] \{ outline:2px solid Highlight; outline-offset:-2px \}/.test(line)), 'an outline in forced colours');
+  assert.ok(chosen.some((line: string) => /@media \(forced-colors: active\) \{[^}]*\[aria-pressed=true\]:not\(:focus-visible\) \{ outline:2px solid Highlight; outline-offset:-2px \}/.test(line)), 'an outline in forced colours');
+  assert.ok(chosen.some((line: string) => /\[aria-pressed=true\]:focus-visible \{ outline:3px solid CanvasText; outline-offset:-3px \}/.test(line)), 'and a thicker ring for keyboard focus');
   const settings = read('components/apps/experience-settings.tsx');
   assert.doesNotMatch(settings, /boxShadow: selected/);
   assert.match(settings, /<Check size=\{14\} aria-hidden="true" \/> Current account/, 'the check and the words stay');
@@ -426,6 +439,8 @@ test('the re-grep catches every way a bar has been written, and leaves lines all
     'BORDER-INLINE-END: 2px solid red;',
     '<div className="border-l-[3px] border-l-[var(--primary)]">',
     '<div className="border-s-2 border-[var(--accent)]">',
+    '<div className="border-b-[3px] border-b-[var(--primary)]">',
+    '<div className="border-b-4 border-primary">',
     '<div className="shadow-[inset_3px_0_var(--primary)]">',
     '<span className="absolute inset-y-0 left-0 w-0.5" style={{ background: "var(--primary-container)" }} />',
     '<span className="before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-[var(--primary)]">',

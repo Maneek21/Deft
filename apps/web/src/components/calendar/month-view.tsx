@@ -96,6 +96,8 @@ export function MonthView({
                       color: isToday ? 'var(--on-primary-container)' : inMonth ? 'var(--on-surface)' : 'var(--outline)',
                       background: isToday ? 'var(--accent-fill)' : 'transparent',
                       boxShadow: isToday ? 'inset 0 0 0 1px var(--accent-fill-line)' : undefined,
+                      // Today keeps its disc either way, so choosing today adds a ring all round it, clear of the disc.
+                      ...(isToday && isSelected ? { outline: '2px solid var(--on-surface)', outlineOffset: '1px' } : {}),
                     }}
                   >
                     {date.getDate()}

@@ -96,6 +96,8 @@ export function WeekView({
                   color: isToday ? 'var(--on-primary-container)' : 'var(--on-surface)',
                   background: isToday ? 'var(--accent-fill)' : 'transparent',
                   boxShadow: isToday ? 'inset 0 0 0 1px var(--accent-fill-line)' : undefined,
+                  // Today keeps its disc either way, so choosing today adds a ring all round it, clear of the disc.
+                  ...(isToday && isSelected ? { outline: '2px solid var(--on-surface)', outlineOffset: '1px' } : {}),
                 }}>
                 {date.getDate()}
               </span>
@@ -112,8 +114,9 @@ export function WeekView({
             <span className="text-[11px]" style={{ color: 'var(--outline)' }}>All day</span>
           </div>
           {dayColumns.map((col, i) => (
-            <div key={i} className="flex-1 min-w-0 p-0.5 space-y-0.5 border-l"
-              style={{ borderColor: 'var(--ghost-border)', minHeight: ALL_DAY_MIN }}>
+            <div key={i} className="flex-1 min-w-0 p-0.5 space-y-0.5 border-l" data-all-day={col.key}
+              // The wash runs from the header through the all-day band into the column.
+              style={{ borderColor: 'var(--ghost-border)', minHeight: ALL_DAY_MIN, background: col.key === selectedDay ? 'var(--day-chosen-bg)' : undefined }}>
               {col.allDay.slice(0, 3).map((item) => {
                 const { event } = item;
                 // The source's tint and a 1px line of its colour all round (no edge bar), and its dot where there is room.

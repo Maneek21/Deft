@@ -82,7 +82,7 @@ export const EXPERIENCE_RENDERER_CSS = `
 .deft-experience .ex-button-list:hover { background:var(--surface-container-low); filter:none }
 .deft-experience .ex-button-list[aria-pressed=true] { background:var(--accent-subtle) }
 .deft-experience .ex-button-list[aria-pressed=true], .deft-experience .ex-button-list[aria-pressed=true] .ex-button-label { font-weight:600 }
-@media (forced-colors: active) { .deft-experience .ex-button-list[aria-pressed=true] { outline:2px solid Highlight; outline-offset:-2px } }
+@media (forced-colors: active) { .deft-experience .ex-button-list[aria-pressed=true]:not(:focus-visible) { outline:2px solid Highlight; outline-offset:-2px } .deft-experience .ex-button-list[aria-pressed=true]:focus-visible { outline:3px solid CanvasText; outline-offset:-3px } }
 .deft-experience .ex-button-description { grid-column:1/-1; color:var(--on-surface-variant); font-weight:400; font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere }
 .deft-experience .ex-button-meta { color:var(--on-surface-variant); font-size:11px; font-weight:400 }
 .deft-experience .ex-button-label { overflow-wrap:anywhere }

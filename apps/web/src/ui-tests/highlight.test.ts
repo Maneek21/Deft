@@ -144,13 +144,15 @@ test('a chosen row of a floating list is told by a stronger fill, heavier text a
   }
 });
 
-test('small secondary text on a chosen row keeps 4.5:1: the quiet ink there is the secondary one', () => {
+test('small secondary text on a chosen row keeps 4.5:1 at rest, hovered, focused and pressed', () => {
   const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
   // Inside a chosen list row, chosen option or chosen task row, the quiet inks (--outline, --text-tertiary, --muted)
-  // are the secondary ink: the mention and slash descriptions, the Share type and the task table's Updated date use them.
+  // sit halfway between the secondary ink and the main one: the mention and slash descriptions, the Share type and the
+  // task table's Updated date use them.
   const scoped = /:is\(\.deft-list-row:is\(\[data-selected\]:not\(\[data-selected="false"\]\), \[aria-selected="true"\]\), \.deft-option-chosen, \.task-table-row\[data-selected="true"\]\):not\(:where\(:disabled, \[aria-disabled="true"\]\)\) \{([^}]*)\}/.exec(plain);
   assert.ok(scoped, 'the chosen rows re-point the quiet ink');
-  for (const name of ['--outline', '--text-tertiary', '--muted']) assert.match(scoped[1]!, new RegExp(`${name}: var\\(--on-surface-variant\\);`), name);
+  assert.match(scoped[1]!, /--quiet-on-chosen: color-mix\(in srgb, var\(--on-surface\) 50%, var\(--on-surface-variant\)\);/);
+  for (const name of ['--outline', '--text-tertiary', '--muted']) assert.match(scoped[1]!, new RegExp(`${name}: var\\(--quiet-on-chosen\\);`), name);
   for (const [file, quiet] of [
     ['components/editor/native-mention-popup.tsx', /text-\[var\(--outline\)\]">\{item\.description\}/],
     ['components/editor/slash-menu-popup.tsx', /style=\{\{ color: 'var\(--outline\)' \}\}>\s*\{cmd\.description\}/],
@@ -158,12 +160,31 @@ test('small secondary text on a chosen row keeps 4.5:1: the quiet ink there is t
     ['components/task-table.tsx', /data-column-id="updated_at"[\s\S]{0,160}text-\[var\(--outline\)\]/],
   ] as const) assert.match(files.find((entry) => entry.file === file)!.text.replace(/\r\n/g, '\n'), quiet, `${file} writes its secondary text in the quiet ink`);
 
+  // The hover, focus and press fills of a chosen row or option, read from the stylesheet: --on-surface mixed into the chosen fill.
+  const share = (selector: RegExp) => {
+    const found = selector.exec(plain);
+    assert.ok(found, String(selector));
+    return Number(found[1]) / 100;
+  };
+  const states = {
+    rest: 0,
+    'row hover': share(/\[aria-selected="true"\]\):hover:not\(:where\(:disabled, \[aria-disabled="true"\]\)\) \{ background: color-mix\(in srgb, var\(--on-surface\) (\d+)%, var\(--bg-chosen\)\); \}/),
+    'row press': share(/\[aria-selected="true"\]\):active:not\(:where\(:disabled, \[aria-disabled="true"\]\)\) \{ background: color-mix\(in srgb, var\(--on-surface\) (\d+)%, var\(--bg-chosen\)\); \}/),
+    'option hover and focus': share(/\.deft-option-chosen:is\(:hover, :focus-visible\):not\(:where\(:disabled, \[aria-disabled="true"\]\)\) \{\s*background: color-mix\(in srgb, var\(--on-surface\) (\d+)%, var\(--bg-chosen\)\);/),
+    'option press': share(/\.deft-option-chosen:active:not\(:where\(:disabled, \[aria-disabled="true"\]\)\) \{\s*background: color-mix\(in srgb, var\(--on-surface\) (\d+)%, var\(--bg-chosen\)\);/),
+  };
+  assert.ok(states['row hover'] > 0 && states['row press'] > states['row hover'], 'a chosen row still answers to hover and press');
+  assert.ok(states['option hover and focus'] > 0 && states['option press'] > states['option hover and focus'], 'and so does a chosen option');
   for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) {
     const tokens = tokensFor(theme, highlight);
+    const main = resolve(tokens, '--on-surface');
+    const quiet = over(main, resolve(tokens, '--on-surface-variant'), 0.5);
     for (const ground of ['--surface', '--surface-container']) {
-      const fill = over(resolve(tokens, '--primary-container'), over(resolve(tokens, '--bg-active'), resolve(tokens, ground)), 0.12);
-      const contrast = ratio(resolve(tokens, '--on-surface-variant'), fill);
-      assert.ok(contrast >= 4.5, `secondary text on a chosen row over ${ground}, ${highlight} ${theme}: ${contrast.toFixed(2)}:1`);
+      const chosen = over(resolve(tokens, '--primary-container'), over(resolve(tokens, '--bg-active'), resolve(tokens, ground)), 0.12);
+      for (const [state, mix] of Object.entries(states)) {
+        const contrast = ratio(quiet, over(main, chosen, mix));
+        assert.ok(contrast >= 4.5, `secondary text on a chosen row, ${state}, over ${ground}, ${highlight} ${theme}: ${contrast.toFixed(2)}:1`);
+      }
     }
   }
 });
