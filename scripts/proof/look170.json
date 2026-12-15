@@ -1,14 +1,12 @@
 {
-  "asked_at": "2026-12-15T18:16:44.641Z",
+  "asked_at": "2026-12-15T18:52:33.577Z",
   "jobs": [
     {
-      "name": "k24-stripes-3b",
+      "name": "k24-stripes-4",
       "before": "d6d09d6a74080c9918e7e3c005bb1d341e9a9e22",
-      "after": "983597c4649ad7908ad9c9e48cda05a4a4042e31",
+      "after": "8380c0961cc6187258460bb2c439a030fe1f9dc9",
       "pages": [
-        "stripes-b-week-today-chosen",
-        "stripes-b-month-today-chosen",
-        "stripes-e-app-list-chosen"
+        "stripes"
       ],
       "modes": [
         "light",
