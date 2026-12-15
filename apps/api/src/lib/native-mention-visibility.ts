@@ -188,6 +188,38 @@ export function nativeNotificationAccessSql(
   userId: string | SQL, metadata: SQL, orgId: SQL, link: SQL = sql`${notifications.link}`,
   type: SQL = sql`${notifications.type}`,
 ): SQL {
+  return noticeAccessSql(userId, metadata, orgId, link, type, { delivery: false, document: false }).condition;
+}
+
+/**
+ * The checks of a notice that nativeNotificationAccessSqlLeaving leaves to
+ * its caller: the mention delivery it names (null when it names none), and
+ * the document it names with whether view suffices there (null when it
+ * names none; never null where a document is named).
+ */
+export type NoticeLeftChecks = Readonly<{ deliveryId: SQL; documentId: SQL; documentViewSuffices: SQL }>;
+
+/**
+ * nativeNotificationAccessSql with its mention delivery check
+ * (`leave.delivery`) or its document check (`leave.document`) taken as
+ * passed, for a caller that makes that check itself, once for this notice
+ * and its other uses of the same check (the Inbox rule, lib/attention.ts).
+ * The result is exactly the whole rule when the caller ANDs, for the checks
+ * it left out:
+ * - `deliveryId IS NULL OR nativeDeliveryAccessSql(userId, deliveryId, orgId)`;
+ * - `documentId IS NULL OR visibleDocumentIdViewOrEditSql(userId, orgId, documentId, documentViewSuffices)`.
+ * Each check sits in a CASE of the whole rule whose other branches it does
+ * not touch, and is never null, so the rule is the rest AND those.
+ */
+export function nativeNotificationAccessSqlLeaving(
+  userId: string | SQL, metadata: SQL, orgId: SQL, link: SQL, type: SQL, leave: Readonly<{ delivery: boolean; document: boolean }>,
+): { condition: SQL; left: NoticeLeftChecks } {
+  return noticeAccessSql(userId, metadata, orgId, link, type, leave);
+}
+
+function noticeAccessSql(
+  userId: string | SQL, metadata: SQL, orgId: SQL, link: SQL, type: SQL, leave: Readonly<{ delivery: boolean; document: boolean }>,
+): { condition: SQL; left: NoticeLeftChecks } {
   const spaceId = sql`coalesce(${metadata}->>'space_id',
     substring(${link} from '^/chat\\?(?:[^#]*&)?space=([^&#]+)'),
     substring(${link} from '^/spaces/([^/?#]+)$'))`;
@@ -211,18 +243,30 @@ export function nativeNotificationAccessSql(
       AND ${visibleWikiPageCondition(userId)}
       AND EXISTS (SELECT 1 FROM org_members wiki_member WHERE wiki_member.org_id = ${orgId}
         AND wiki_member.user_id = ${userId} AND wiki_member.is_active = true))`;
-  return sql`((${type} IS DISTINCT FROM 'wiki_update' OR ${wikiAccess}) AND (CASE WHEN ${metadata}->>'native_mention_delivery_id' IS NOT NULL
-    THEN ${nativeDeliveryAccessSql(userId, sql`${metadata}->>'native_mention_delivery_id'`, orgId, { planOnce: true })}
+  const deliveryId = sql`${metadata}->>'native_mention_delivery_id'`;
+  const documentViewSuffices = sql`NOT ${accessRequest}`;
+  const deliveryCheck = leave.delivery ? sql`true` : nativeDeliveryAccessSql(userId, deliveryId, orgId, { planOnce: true });
+  const documentCheck = leave.document ? sql`` : sql`
+        AND ${visibleDocumentIdViewOrEditSql(userId, orgId, documentId, documentViewSuffices)}`;
+  const condition = sql`((${type} IS DISTINCT FROM 'wiki_update' OR ${wikiAccess}) AND (CASE WHEN ${deliveryId} IS NOT NULL
+    THEN ${deliveryCheck}
     ELSE (${spaceId} IS NULL OR ${planOnceSql(readableSpaceSql(userId, spaceId, orgId))})
       AND (${messageId} IS NULL OR EXISTS (
         SELECT 1 FROM messages nlm WHERE nlm.id = ${messageId} AND nlm.org_id = ${orgId}
           AND nlm.is_deleted = false AND ${planOnceSql(readableSpaceSql(userId, sql`nlm.space_id`, orgId))}))
     END)
-    AND (CASE WHEN ${documentId} IS NOT NULL THEN (NOT ${accessRequest} OR ${requestPending})
-        AND ${visibleDocumentIdViewOrEditSql(userId, orgId, documentId, sql`NOT ${accessRequest}`)}
+    AND (CASE WHEN ${documentId} IS NOT NULL THEN (NOT ${accessRequest} OR ${requestPending})${documentCheck}
       WHEN ${driveId} IS NOT NULL THEN ${visibleDriveIdSql(userId, orgId, driveId)}
       ELSE true END)
     AND NOT ${noticeNamesGuestHiddenTaskSql(userId, metadata, orgId, link)})`;
+  return {
+    condition,
+    left: {
+      deliveryId: leave.delivery ? sql`(${deliveryId})` : sql`NULL::text`,
+      documentId: leave.document ? documentId : sql`NULL::text`,
+      documentViewSuffices,
+    },
+  };
 }
 
 /**
