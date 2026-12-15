@@ -1,6 +1,8 @@
 // Short videos of a named journey, played at a person's speed on the running app:
 //   approval  a question to the agent in chat, its approval card, the receipt, Undo
 //   theme     the Appearance page: dark, another highlight, then Chat, then a reload
+//   motion    the micro animations: a switch, a checkbox, tabs, screens, channels, a menu, a dialog, a toast, a new
+//             message, the side menu folding (motion-reduced: the same with reduced motion, where all is instant)
 // The agent is a script that uses the public MCP calls. What the app does not offer is written down, not hidden.
 // Usage: node look170/journeys.mjs --base <url> --private <dir> --out <dir>   (env JOB)
 import fs from 'node:fs';
@@ -19,6 +21,7 @@ const tokens = JSON.parse(fs.readFileSync(path.join(PRIVATE, 'look-tokens.json')
 state.sessions.nadia = { ...state.sessions.nadia, ...tokens.nadia };
 const cam = camera({ base: BASE, privateDir: PRIVATE, clock: null });
 const nadia = sharedSession(state, BASE, 'nadia', people.nadia);
+const kai = sharedSession(state, BASE, 'kai', people.kai);
 const scout = state.ids.agents.scout;
 const agent = new McpClient(BASE, scout.token, { label: 'Scout (scripted client)' });
 const tool = (name, args) => agent.call(name, { caller_employee_slug: scout.slug, ...args });
@@ -43,6 +46,139 @@ async function press(page, target) {
   if (b) { await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 24 }); await pause(350); }
   await target.click({ timeout: 8000 });
 }
+
+// The micro animations of 170 at a person's speed: a switch, a checkbox, the Chat/Docs tabs, a Knowledge view, the side
+// menu Chat → Tasks → Knowledge → Drive, channel to channel, a menu, a dialog, a toast, a message arriving, the side menu
+// folding, and a grey placeholder if one shows. Each step that cannot be found is written down and the film goes on.
+// `motion-reduced` plays the same with reduced motion, where all of it is instant.
+const motionSteps = async (page, note, device) => {
+  const phone = device !== 'laptop' && (page.viewportSize()?.width ?? 1440) < 768;
+  note.steps = {};
+  const step = async (name, run) => {
+    try { note.steps[name] = (await run()) ?? 'shown'; } catch (e) { note.steps[name] = `not shown: ${String(e.message ?? e).split('\n')[0].slice(0, 160)}`; }
+    await pause(900);
+  };
+  const first = async (locators) => {
+    for (const l of locators) if (await l.count()) { const one = l.first(); if (await one.isVisible()) return one; }
+    throw new Error('not on this screen');
+  };
+  // The side menu: on a phone it opens first.
+  const nav = async (name) => {
+    if (phone) { const menu = await first([page.getByRole('button', { name: /^(Open menu|Menu|Open navigation)/ })]); await press(page, menu); await pause(700); }
+    await press(page, await first([page.getByRole('navigation').getByRole('link', { name, exact: true }), page.getByRole('link', { name, exact: true })]));
+    await page.waitForURL((u) => u.pathname.startsWith(`/${name === 'Chat' ? 'chat' : name.toLowerCase()}`), { timeout: 15_000 }).catch(() => {});
+    await pause(1400);
+  };
+  note.reduced = await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
+  note.tokens = await page.evaluate(() => ['--motion-fast', '--motion-base', '--motion-slow'].map((t) => getComputedStyle(document.documentElement).getPropertyValue(t).trim()));
+
+  // 1. A switch in Settings: Scout paused and resumed again.
+  await step('switch', async () => {
+    await pause(1500);
+    const toggle = await first([page.getByRole('button', { name: /^(Pause|Resume) Scout/ }), page.getByRole('switch')]);
+    await toggle.scrollIntoViewIfNeeded();
+    await press(page, toggle);
+    await pause(1600);
+    await press(page, await first([page.getByRole('button', { name: /^(Pause|Resume) Scout/ }), page.getByRole('switch')]));
+    await pause(1200);
+  });
+  // 5 (first part). The side menu: to Tasks.
+  await step('nav-tasks', () => nav('Tasks'));
+  // 2. A task's checkbox: Select, then one task.
+  await step('checkbox', async () => {
+    await press(page, await first([page.getByRole('button', { name: 'Select', exact: true })]));
+    await pause(900);
+    const box = await first([page.getByRole('checkbox', { name: /^Select / })]);
+    await box.check({ force: true });
+    await pause(1200);
+    await box.uncheck({ force: true });
+    await pause(900);
+    await press(page, await first([page.getByRole('button', { name: 'Select', exact: true })]));
+  });
+  // 5. On to Knowledge, and 4. a Knowledge view switch.
+  await step('nav-knowledge', () => nav('Knowledge'));
+  await step('knowledge-views', async () => {
+    const views = page.getByRole('tablist', { name: 'Knowledge views' });
+    for (const name of ['Activity', 'Stats', 'Pages']) { await press(page, views.getByRole('tab', { name, exact: true })); await pause(1300); }
+  });
+  // 7. A menu (MenuSelect) opening and closing: the Type filter.
+  await step('menu', async () => {
+    const button = await first([page.getByRole('button', { name: /^Type/ })]);
+    await press(page, button);
+    await pause(1500);
+    await page.keyboard.press('Escape');
+    await pause(900);
+    await press(page, button);
+    await pause(1200);
+    await press(page, await first([page.getByRole('menuitemradio').nth(1)]));
+    await pause(1200);
+    await press(page, button);
+    await pause(900);
+    await press(page, await first([page.getByRole('menuitemradio').first()]));
+  });
+  // 12. A grey placeholder, if one shows while Drive loads.
+  await step('skeleton', async () => {
+    const seen = page.waitForSelector('.skeleton, .animate-pulse', { state: 'visible', timeout: 4000 }).then(() => 'caught one', () => 'none showed long enough');
+    await nav('Drive');
+    return seen;
+  });
+  // 5. Back to Chat.
+  await step('nav-chat', () => nav('Chat'));
+  // 6. Channel to channel.
+  await step('channels', async () => {
+    for (const key of ['general', 'eng', 'launch']) {
+      if (phone) { const menu = await first([page.getByRole('button', { name: /^(Open menu|Menu|Open navigation)/ })]); await press(page, menu); await pause(600); }
+      await press(page, await first([page.locator(`a[href="/chat?space=${state.ids.spaces[key]}"]`)]));
+      await pause(1600);
+    }
+  });
+  // 3. The Chat and Docs tabs.
+  await step('chat-docs-tabs', async () => {
+    const tabs = page.getByRole('tablist', { name: 'Chat and documents' });
+    await press(page, tabs.getByRole('tab', { name: 'Docs', exact: true }));
+    await pause(1500);
+    await press(page, tabs.getByRole('tab', { name: 'Chat', exact: true }));
+    await pause(1200);
+  });
+  // 10. A new message arriving while the channel is watched, from Kai.
+  await step('new-message', async () => {
+    const words = `Motion check: the status page is green (${device})`;
+    await kai.post(`/api/messages/${state.ids.spaces.launch}`, { content: `<p>${words}</p>` });
+    await page.getByText(words).last().waitFor({ timeout: 10_000 });
+    note.arrived_class = await page.getByText(words).last().evaluate((el) => Boolean(el.closest('.deft-motion-arrive')));
+    await pause(1500);
+  });
+  // 9. A toast: /mute then /unmute in the message box.
+  await step('toast', async () => {
+    const box = page.locator('[contenteditable="true"]').last();
+    for (const command of ['/mute', '/unmute']) {
+      await press(page, box);
+      await page.keyboard.type(command, { delay: 80 });
+      await pause(500);
+      await page.keyboard.press('Escape').catch(() => {});
+      await page.keyboard.press('Enter');
+      await page.locator('[data-toast]').first().waitFor({ timeout: 6000 });
+      await pause(2200);
+    }
+  });
+  // 8. A dialog: Create space, opened and closed.
+  await step('dialog', async () => {
+    if (phone) { const menu = await first([page.getByRole('button', { name: /^(Open menu|Menu|Open navigation)/ })]); await press(page, menu); await pause(600); }
+    await press(page, await first([page.getByRole('button', { name: 'Create space', exact: true })]));
+    await page.getByRole('dialog').waitFor({ timeout: 6000 });
+    await pause(1800);
+    await page.keyboard.press('Escape');
+    await pause(1000);
+  });
+  // 11. The side menu folds and unfolds (wide screens).
+  await step('sidebar-fold', async () => {
+    if (phone) return 'a phone has no folded menu';
+    await press(page, await first([page.getByRole('button', { name: 'Collapse sidebar', exact: true })]));
+    await pause(1500);
+    await press(page, await first([page.getByRole('button', { name: 'Expand sidebar', exact: true })]));
+    await pause(1500);
+  });
+};
 
 const journeys = {
   approval: {
@@ -136,6 +272,8 @@ const journeys = {
       note.after_reload = await page.evaluate(() => ({ mode: localStorage.getItem('deft-theme'), dark: document.documentElement.classList.contains('dark') || !document.documentElement.classList.contains('light'), highlight: document.documentElement.dataset.accent ?? null }));
     },
   },
+  motion: { path: '/settings/agent-employees', play: motionSteps },
+  'motion-reduced': { path: '/settings/agent-employees', reducedMotion: 'reduce', play: motionSteps },
 };
 
 const which = journeys[job.journey];
@@ -147,7 +285,7 @@ for (const device of job.devices) {
   const dir = path.join(OUT, '.video');
   let visit;
   try {
-    visit = await cam.open(browser, { route: { path: which.path, who: 'everyone' }, as: 'owner', device: { ...DEVICES[device], deviceScaleFactor: 1 }, mode: job.modes[0], r, more: { recordVideo: { dir, size }, reducedMotion: 'no-preference' }, init: pointer });
+    visit = await cam.open(browser, { route: { path: which.path, who: 'everyone' }, as: 'owner', device: { ...DEVICES[device], deviceScaleFactor: 1 }, mode: job.modes[0], r, more: { recordVideo: { dir, size }, reducedMotion: which.reducedMotion ?? 'no-preference' }, init: pointer });
     if (r.missing) throw new Error('this page does not exist in this commit');
     await which.play(visit.page, r.note, device);
   } catch (e) {
