@@ -30,3 +30,31 @@ export function attentionPreview(value: string | null | undefined) {
     .replace(new RegExp(`${HOLD}(\\d+)${HOLD}`, 'g'), (_held, index: string) => (code[Number(index)] ?? '').replace(/\s+/g, ' '))
     .trim();
 }
+
+/**
+ * A preview that may have been cut off before it got here (the Home Unread
+ * card is sent the first characters of each last message, its markup
+ * included): a tag or an entity cut in half at the end ("…from me.</",
+ * "…we've had.</p", "&am") is dropped, so it is never shown as text.
+ */
+export function dropCutMarkup(value: string): string {
+  return value
+    .replace(/<(?:\/?[A-Za-z!][^<>]*)?\/?$/, '')
+    .replace(/&(?:#x?[0-9A-Fa-f]*|[A-Za-z][A-Za-z0-9]{0,31})$/, '');
+}
+
+/** The ellipsis that ends a cut preview. */
+const CUT = '…';
+
+/**
+ * One line for the Home Unread card: the markup is stripped first (a tag cut
+ * in half included) and the Markdown flattened (attentionPreview), and only
+ * then is the text cut to `limit` characters, on a whole character, ending
+ * in "…" when cut. No "<" of a tag is ever left in it.
+ */
+export function unreadPreview(value: string | null | undefined, limit = 80): string {
+  const text = attentionPreview(dropCutMarkup(value ?? ''));
+  const chars = Array.from(text);
+  if (chars.length <= limit) return text;
+  return `${chars.slice(0, Math.max(0, limit - 1)).join('').trimEnd()}${CUT}`;
+}

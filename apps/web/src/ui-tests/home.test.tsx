@@ -25,7 +25,7 @@ import { WidgetShell, needsKeyboardScroll } from '@/app/(app)/dashboard/grid/wid
 import { buildDefaultLayout } from '@/app/(app)/dashboard/grid/default-layout';
 import * as presentation from '@/lib/agent-action-presentation';
 import * as time from '@/lib/time';
-import { attentionPreview } from '@/lib/attention-preview';
+import { attentionPreview, unreadPreview } from '@/lib/attention-preview';
 
 const html = (element: React.ReactElement) => renderToStaticMarkup(element);
 const plain = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -376,7 +376,7 @@ function widget(file: string, name: string, data: unknown, queue = approvals()) 
     '../lib/use-dialog-a11y': { useDialogA11y: () => {} },
     '@/lib/time': time,
     '@/lib/strip-html': { stripHtml: (value: string) => value },
-    '@/lib/attention-preview': { attentionPreview },
+    '@/lib/attention-preview': { attentionPreview, unreadPreview },
     '@/lib/agent-action-presentation': presentation,
     '@/components/person-avatar': { PersonAvatar },
     '@/components/status-mark': { StatusMark },

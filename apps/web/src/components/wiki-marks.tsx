@@ -107,3 +107,8 @@ export async function refusalWords(res: Response, otherwise: string): Promise<st
   const said = await res.json().catch(() => null);
   return said?.code === 'TEXT_TOO_LONG' && typeof said.error === 'string' ? said.error : otherwise;
 }
+
+/** A page's link count under its title in the Pages list: "1 link", "2 links" (170 retest). */
+export function linkCountLabel(count: number): string {
+  return `${count} ${count === 1 ? 'link' : 'links'}`;
+}

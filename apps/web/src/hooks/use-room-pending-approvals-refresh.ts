@@ -53,11 +53,15 @@ export const ROOM_PENDING_APPROVALS_READ_TIMEOUT_MS = 30_000;
  * given up after the timeout. The signal aborts the fetch and its body; the
  * race also ends a wait the signal cannot reach, such as a session refresh
  * after a 401 waiting on another tab's lock (astra, review of 995f3401).
+ * `cancel`, when given, aborts it as well: the room is no longer shown.
  */
-export function roomPendingApprovalsRequest(url: string, timeoutMs = ROOM_PENDING_APPROVALS_REQUEST_TIMEOUT_MS): Promise<Response> {
-  const signal = AbortSignal.timeout(timeoutMs);
+export function roomPendingApprovalsRequest(url: string, timeoutMs = ROOM_PENDING_APPROVALS_REQUEST_TIMEOUT_MS, cancel?: AbortSignal): Promise<Response> {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  // A switch to another conversation cancels the read too (lib/room-approvals-read.ts, watchRoomApprovals).
+  const signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout;
   const timedOut = new Promise<never>((_resolve, reject) => {
-    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    if (signal.aborted) reject(signal.reason);
+    else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
   });
   timedOut.catch(() => undefined);
   return Promise.race([api.fetch(url, { signal }), timedOut]);

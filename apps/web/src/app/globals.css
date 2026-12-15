@@ -1852,4 +1852,9 @@ textarea.deft-input { padding-block: 7px; }
   :is(.deft-btn, .deft-icon-button, .deft-pill):active:not(:where(:disabled, [aria-disabled="true"])) { scale: none; }
   .deft-tab-indicator { display: none; }
 }
+/* Reduced motion: a spinner stands still (170 retest). Every spinner in the app is an `.animate-spin` icon or the busy
+   ring above; still, it is a static icon, and what holds it keeps its aria-busy or its status words. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-spin { animation: none; }
+}
 /* ── End of motion (170) ─────────────────────────────────────── */

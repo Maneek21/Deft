@@ -174,12 +174,16 @@ const limited = (seconds: string) => roomApprovalsReadError({ status: 429, heade
 
 test('Q06 (round 2, point 2): inside a Retry-After no room reads either list; then one read per room', async () => {
   const clock = fakeClock();
+  clock.random = () => 0;
   resetRoomApprovalsReads(clock);
   const calls: string[] = [];
   const reader = (key: string, answer: () => Promise<unknown>) => () => { calls.push(key); return answer(); };
   const A = '/api/agent/actions/pending-by-space?space_id=a';
   const B = '/api/agent/actions/settled-by-space?space_id=b';
-  await assert.rejects(readRoomApprovals(A, reader(A, async () => { throw limited('10'); }), clock), (e) => isRateLimitedRead(e));
+  // Refused, then read again once, quietly, after the Retry-After (170 retest): the list sees no error.
+  const answers: Array<() => Promise<unknown>> = [async () => { throw limited('10'); }, async () => 'a0'];
+  const first = readRoomApprovals(A, reader(A, () => answers.shift()!()), clock);
+  await clock.advance(0);
   assert.deepEqual(calls, [A]);
   // Switching back to A twice, a focus, and an event re-reading B, all inside the ten seconds.
   const reads = [
@@ -192,7 +196,9 @@ test('Q06 (round 2, point 2): inside a Retry-After no room reads either list; th
   await clock.advance(4_000);
   assert.deepEqual(calls, [A], 'nothing reached the server inside the Retry-After');
   await clock.advance(1_000);
-  assert.deepEqual((await Promise.all(reads)), ['a1', 'a1', 'b']);
+  // A's asks joined its one read, which was tried again quietly; B read once.
+  assert.equal(await first, 'a0');
+  assert.deepEqual((await Promise.all(reads)), ['a0', 'a0', 'b']);
   assert.deepEqual(calls, [A, A, B], 'then one read per room');
   // A read after it reads at once.
   assert.equal(await readRoomApprovals(A, reader(A, async () => 'later'), clock), 'later');
@@ -201,6 +207,7 @@ test('Q06 (round 2, point 2): inside a Retry-After no room reads either list; th
 
 test('Q06 (round 3, point 3): a read asked for during a Retry-After does not run in a tab hidden by its end', async () => {
   const clock = fakeClock();
+  clock.random = () => 0;
   let isHidden = false;
   const watchers: (() => void)[] = [];
   const show = () => watchers.splice(0).forEach((resolve) => resolve());
@@ -211,14 +218,16 @@ test('Q06 (round 3, point 3): a read asked for during a Retry-After does not run
   const reader = (key: string, answer: string) => () => { calls.push(key); return Promise.resolve(answer); };
   const A = '/api/agent/actions/pending-by-space?space_id=a';
   const B = '/api/agent/actions/settled-by-space?space_id=a';
-  await assert.rejects(readRoomApprovals(A, () => { calls.push(A); return Promise.reject(limited('5')); }, clock));
-  const pending = readRoomApprovals(A, reader(A, 'a'), clock);
+  const answers: Array<() => Promise<string>> = [() => Promise.reject(limited('5')), () => Promise.resolve('a')];
+  const first = readRoomApprovals(A, () => { calls.push(A); return answers.shift()!(); }, clock);
+  await clock.advance(0);
+  const pending = readRoomApprovals(A, reader(A, 'not read: joins the first'), clock);
   const settled = readRoomApprovals(B, reader(B, 'b'), clock);
   await clock.advance(2_000);
   // The tab is hidden before the Retry-After ends, and stays hidden well past it.
   isHidden = true;
   await clock.advance(60_000);
-  assert.deepEqual(calls, [A], 'nothing read while hidden, the pending list nor the receipts');
+  assert.deepEqual(calls, [A], 'nothing read while hidden, the pending list nor the receipts, nor the quiet retry');
   // A focus while still hidden (SWR asks again) joins the read waiting for this room.
   const again = readRoomApprovals(A, reader(A, 'a2'), clock);
   await clock.advance(1_000);
@@ -226,8 +235,8 @@ test('Q06 (round 3, point 3): a read asked for during a Retry-After does not run
   // Shown again: one read of each list.
   isHidden = false;
   show();
-  assert.deepEqual(await Promise.all([pending, settled, again]), ['a', 'b', 'a']);
-  assert.deepEqual(calls, [A, A, B]);
+  assert.deepEqual(await Promise.all([first, pending, settled, again]), ['a', 'a', 'b', 'a']);
+  assert.deepEqual([...calls].sort(), [A, A, B].sort());
   resetRoomApprovalsReads(clock);
 });
 

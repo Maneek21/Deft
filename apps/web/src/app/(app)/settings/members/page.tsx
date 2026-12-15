@@ -35,6 +35,7 @@ import { currentAgentState } from '@/lib/agent-state';
 import { read } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
 import { selectionInList } from '@/lib/people-selection';
+import { memberIdentityLine } from '@/lib/member-identity';
 
 const ROLE_OPTIONS = ['admin', 'member', 'guest'] as const;
 const FILTERS = ['all', 'humans', 'agents', 'pending', 'inactive'] as const;
@@ -1060,7 +1061,9 @@ export default function MembersPage() {
                       {detail.member.kind === 'agent' && <AIBadge />}
                       {agentStateOf(detail.member) && <Pill tone={stateTone(agentStateOf(detail.member))}>{agentStateOf(detail.member)}</Pill>}
                     </div>
-                    <p title={detail.member.email ?? undefined} className="mt-1 truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{detail.member.email || 'Agent employee'}</p>
+                    {memberIdentityLine(detail.member) && (
+                      <p title={detail.member.email ?? undefined} className="mt-1 truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{memberIdentityLine(detail.member)}</p>
+                    )}
                     <p className="mt-1 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{detail.member.title || 'No title set'}</p>
                   </div>
                 </div>
@@ -1080,7 +1083,7 @@ export default function MembersPage() {
                 <div className="grid grid-cols-2 gap-2">
                   <StatCard icon={Briefcase} label="Open tasks" value={detail.member.stats.assigned_tasks_open} />
                   <StatCard icon={Users} label="Spaces" value={detail.member.stats.spaces} />
-                  <StatCard icon={Activity} label="Wiki pages" value={detail.member.stats.wiki_pages} />
+                  <StatCard icon={Activity} label="Knowledge pages" value={detail.member.stats.wiki_pages} />
                   <StatCard icon={PlugZap} label="AI access" value={detail.member.stats.active_mcp_tokens + detail.member.stats.active_oauth_grants} />
                 </div>
 
