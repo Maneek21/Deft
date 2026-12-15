@@ -728,7 +728,7 @@ export function AppMenu({
         return (
         <Fragment key={index}>
         {item.separatorBefore && <div role="separator" className="my-1 h-px" style={{ background: 'var(--ghost-border)' }}/>}
-        {item.groupLabel && <div role="presentation" className="px-4 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-[0.04em]" style={{ color: 'var(--on-surface-variant)' }}>{item.groupLabel}</div>}
+        {item.groupLabel && <div role="presentation" className="deft-label px-4 pb-1 pt-2">{item.groupLabel}</div>}
         {item.description && <span id={descriptionId} hidden>{item.description}</span>}
         <button
           type="button"

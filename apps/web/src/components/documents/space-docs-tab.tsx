@@ -300,12 +300,13 @@ function LinkCard({ editable, manageable, spaceId, spaceName, isDm, onCancel, on
         <MenuSelect ariaLabel="Chat members can" value={chosenRole} onChange={setRole} disabled={busy} options={roleOptions} fullWidth />
       </div>
       {error && <p role="alert" className="text-[12px]" style={{ color: 'var(--error)' }}>{error}</p>}
-      <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-        <button type="button" onClick={() => { onCancel(); setError(null); }} className="deft-btn deft-btn-ghost">
-          Cancel
-        </button>
+      {/* The main action first: on top on a phone (full width), at the card's right otherwise. */}
+      <div className="flex flex-col gap-2 sm:flex-row-reverse sm:justify-start">
         <button type="button" disabled={busy} onClick={() => { void link(); }} className="deft-btn deft-btn-primary">
           {busy ? (newFolder ? 'Creating…' : 'Linking…') : (newFolder ? 'Create folder and link' : 'Link drive')}
+        </button>
+        <button type="button" onClick={() => { onCancel(); setError(null); }} className="deft-btn deft-btn-ghost">
+          Cancel
         </button>
       </div>
     </div>

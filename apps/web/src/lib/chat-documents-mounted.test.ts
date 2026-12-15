@@ -896,13 +896,12 @@ const CARD_MEASURE = `(() => {
   const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; };
   const card = document.querySelector('[data-testid="link-drive-form"]');
   const empty = document.querySelector('[data-testid="space-docs-empty"]');
-  const column = card ? card.parentElement.closest('.mx-auto') || document.body : document.body;
   const label = (text) => Array.from(card.querySelectorAll('span,label')).find((el) => (el.textContent || '').trim() === text);
-  const control = (name) => card.querySelector('[aria-label="' + name + '"]');
+  const control = (name) => card.querySelector('[aria-label^="' + name + ':"]');
   const buttons = Array.from(card.querySelectorAll('button')).filter((b) => ['Cancel', 'Create folder and link', 'Link drive'].includes((b.textContent || '').trim()));
   return {
     viewport: window.innerWidth, overflow: document.documentElement.scrollWidth,
-    card: box(card), empty: empty ? box(empty) : null, column: box(column),
+    card: box(card), empty: empty ? box(empty) : null,
     linkToLabel: box(label('Link to')), linkTo: box(control('Link to')),
     roleLabel: box(label('Chat members can')), role: box(control('Chat members can')),
     buttons: buttons.map(box),
@@ -934,7 +933,7 @@ test('170 piece 20: the empty Docs tab opens a compact card centred under its me
         for (const button of m.buttons) assert.ok(button.top >= lowest, `${at}: the buttons are on their own row under the controls`);
         if (touch) {
           for (const button of m.buttons) {
-            assert.ok(Math.abs(button.width - m.buttons[0].width) < 1 && button.height >= 44, `${at}: full-width buttons at least 44 px tall: ${JSON.stringify(button)}`);
+            assert.ok(Math.abs(button.width - m.role.width) < 1 && button.height >= 44, `${at}: full-width buttons at least 44 px tall: ${JSON.stringify(button)}`);
           }
         } else {
           const right = Math.max(...m.buttons.map((b: any) => b.right));
