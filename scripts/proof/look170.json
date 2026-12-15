@@ -1,10 +1,10 @@
 {
-  "asked_at": "2026-12-15T13:39:37.454Z",
+  "asked_at": "2026-12-15T13:56:50.110Z",
   "jobs": [
     {
-      "name": "kdot6",
+      "name": "kdot7",
       "before": "91c19bc1374d3d8138f4f05e5b39a43095cb5416",
-      "after": "52bb56c936daf4fec20a2d3ac611bad1b1075985",
+      "after": "bb872006a4d494ba6c6127cd965796e4d81ac7cc",
       "pages": [
         "all-knowledge-dot"
       ],
