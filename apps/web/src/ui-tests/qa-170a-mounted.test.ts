@@ -127,14 +127,14 @@ test('Q14: a guest\'s New page starts in their own scope and offers no Org; a me
   await guest.tab.getByRole('button', { name: 'New', exact: true }).click();
   const guestScopes = guest.tab.getByRole('group', { name: 'Scope' });
   await guestScopes.waitFor();
-  assert.deepEqual(await guestScopes.getByRole('button').allInnerTexts(), ['space', 'user']);
+  assert.deepEqual(await guestScopes.getByRole('button').allTextContents(), ['space', 'user']);
   assert.equal(await guestScopes.getByRole('button', { name: 'user' }).getAttribute('aria-pressed'), 'true');
 
   const member = await openKnowledge(t, 'member');
   await member.tab.getByRole('button', { name: 'New', exact: true }).click();
   const memberScopes = member.tab.getByRole('group', { name: 'Scope' });
   await memberScopes.waitFor();
-  assert.deepEqual(await memberScopes.getByRole('button').allInnerTexts(), ['org', 'space', 'user']);
+  assert.deepEqual(await memberScopes.getByRole('button').allTextContents(), ['org', 'space', 'user']);
   assert.equal(await memberScopes.getByRole('button', { name: 'org' }).getAttribute('aria-pressed'), 'true');
   // A member still has every action on a company page.
   await member.tab.keyboard.press('Escape');
