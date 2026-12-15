@@ -139,7 +139,7 @@ export function ExperienceSettings({
               {accounts.map(account => {
                 const selected = account.key === selectedAccountKey;
                 return <li key={account.key} className="flex flex-wrap items-center gap-3 rounded-xl px-4 py-3"
-                  style={{ background: selected ? 'color-mix(in srgb, var(--accent) 5%, var(--surface))' : 'var(--surface-container-low)', boxShadow: selected ? 'inset 2px 0 var(--accent)' : undefined }}>
+                  style={{ background: selected ? 'color-mix(in srgb, var(--accent) 5%, var(--surface))' : 'var(--surface-container-low)' }}>
                   <div className="min-w-0 w-full sm:flex-1 sm:basis-36">
                     <p className="min-w-0 break-all text-sm font-medium sm:truncate" title={account.label}>{account.label}</p>
                     <p className="mt-1 text-xs leading-5" style={{ color: 'var(--text-secondary)' }}>{account.statusLabel ?? 'Reviewed source'}</p>

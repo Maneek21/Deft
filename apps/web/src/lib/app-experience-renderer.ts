@@ -80,7 +80,9 @@ export const EXPERIENCE_RENDERER_CSS = `
 .deft-experience .ex-button-ghost { background:transparent; border-color:transparent; color:var(--on-surface-variant) }
 .deft-experience .ex-button-list { width:100%; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:5px 12px; text-align:left; border:0; border-radius:0; background:var(--surface); color:var(--on-surface); padding:16px }
 .deft-experience .ex-button-list:hover { background:var(--surface-container-low); filter:none }
-.deft-experience .ex-button-list[aria-pressed=true] { background:var(--accent-subtle); box-shadow:inset 3px 0 var(--primary) }
+.deft-experience .ex-button-list[aria-pressed=true] { background:var(--accent-subtle) }
+.deft-experience .ex-button-list[aria-pressed=true], .deft-experience .ex-button-list[aria-pressed=true] .ex-button-label { font-weight:600 }
+@media (forced-colors: active) { .deft-experience .ex-button-list[aria-pressed=true] { outline:2px solid Highlight; outline-offset:-2px } }
 .deft-experience .ex-button-description { grid-column:1/-1; color:var(--on-surface-variant); font-weight:400; font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere }
 .deft-experience .ex-button-meta { color:var(--on-surface-variant); font-size:11px; font-weight:400 }
 .deft-experience .ex-button-label { overflow-wrap:anywhere }
@@ -113,7 +115,7 @@ export const EXPERIENCE_RENDERER_CSS = `
 .deft-experience .ex-stack-sidebar > .ex-field-search { margin:12px 16px }
 .deft-experience .ex-text-body { max-width:68ch; font-size:14px; line-height:1.8; color:var(--on-surface) }
 .deft-experience .ex-button-list { padding:16px 20px; gap:4px 16px; background:transparent }
-.deft-experience .ex-button-list[aria-pressed=true] { background:var(--accent-subtle); box-shadow:inset 2px 0 var(--primary) }
+.deft-experience .ex-button-list[aria-pressed=true] { background:var(--accent-subtle) }
 .deft-experience .ex-button-list .ex-button-label { grid-column:1/-1; font-size:14px; font-weight:500; line-height:1.5 }
 .deft-experience .ex-button-eyebrow { grid-column:1; grid-row:1; font-size:12px; font-weight:650; color:var(--on-surface); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .deft-experience .ex-button-list .ex-button-meta { grid-column:2; grid-row:1; align-self:center }
@@ -183,7 +185,7 @@ export const EXPERIENCE_RENDERER_CSS = `
 .deft-experience .ex-button-eyebrow { font-size:13px; font-weight:600 }
 .deft-experience .ex-button-list .ex-button-label { font-size:13px; line-height:1.5 }
 .deft-experience .ex-button-list .ex-button-description { font-size:12px; line-height:1.5; -webkit-line-clamp:1 }
-.deft-experience .ex-button-list[aria-pressed=true] { background:color-mix(in srgb,var(--primary-container) 8%,var(--surface)); box-shadow:inset 2px 0 var(--primary) }
+.deft-experience .ex-button-list[aria-pressed=true] { background:color-mix(in srgb,var(--primary-container) 8%,var(--surface)) }
 /* List items use rhythm and selection rather than a rule after every row. */
 .deft-experience .ex-stack-document .ex-stack-list > .ex-stack { padding:20px 0; gap:8px }
 .deft-experience .ex-stack-document .ex-stack-list > .ex-stack + .ex-stack { margin-top:4px }

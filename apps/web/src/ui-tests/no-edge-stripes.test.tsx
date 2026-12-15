@@ -28,8 +28,39 @@ const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
 /** The body of the first rule whose selector list is exactly `selector`. */
 const rule = (selector: string) => plain.split(`\n${selector} {`)[1]?.split('}')[0] ?? '';
 const forced = (selector: string) => plain.split('@media (forced-colors: active) {').slice(1).map((part) => part.split('\n}')[0]!).find((part) => part.includes(selector)) ?? '';
-/** A one-edge bar in inline styles or class names. */
-const EDGE_BAR = /border-?(?:left|right|top|inline-start)\s*:\s*['`]?[2-9]px|border-[lrts]-(?:[2-9]|\[[2-9]px\])|inset -?[2-9]px 0 0|-[2-9]px 0 0 var|inset-y-0 (?:left|right)-0 w-0\.5/i;
+/**
+ * A one-edge bar the way it is written in a stylesheet, an inline style or a class name. 1px lines are dividers and
+ * gridlines, so a bar is 2px or more:
+ * - a border on one side, in CSS (`border-left: 3px`), camelCase (`borderInlineStart: '3px …'`) or a logical name;
+ * - Tailwind's one-side border widths (`border-l-2`, `border-s-[3px]`);
+ * - a hard shadow (no blur) offset on one axis, inset or not, then a colour (`var`, `#`, `rgb`, `color-mix` …), with
+ *   spaces or Tailwind's underscores: `inset 3px 0 var(--x)`, `inset 0 2px …`, `inset -3px 0 0 …`, `-3px 0 0 #hex`.
+ */
+const EDGE_BAR = new RegExp([
+  String.raw`border-?(?:left|right|top|bottom|inline-?start|inline-?end|block-?start|block-?end)(?:-?width)?\s*:\s*['"\x60]?\s*[2-9]\d*(?:\.\d+)?px`,
+  String.raw`\bborder-[lrtse]-(?:[2-9]\b|\[[2-9]\d*(?:\.\d+)?px\])`,
+  String.raw`shadow[^;{}]*?[:,'"\x60\[][\s_]*(?:inset[\s_]+)?(?:-?[2-9]\d*(?:\.\d+)?px[\s_]+0(?:px)?|0(?:px)?[\s_]+-?[2-9]\d*(?:\.\d+)?px)(?:[\s_]+0(?:px)?){0,2}[\s_]+(?:var\(|#|rgba?\(|hsla?\(|color-mix\(|color\(|currentcolor)`,
+].join('|'), 'i');
+/** A thin absolutely placed span (or Tailwind ::before/::after) pinned to one edge with a fill. */
+function pinnedSpan(line: string): boolean {
+  const flat = line.replace(/\b(?:before|after):/g, '');
+  return /\babsolute\b/.test(flat) && /\b(?:inset-[xy]-0|left-0|right-0|top-0|bottom-0|start-0|end-0)\b/.test(flat)
+    && /(?:^|[\s"'`])[wh]-(?:0\.5|1|\[[2-4]px\])(?=[\s"'`]|$)/.test(flat) && /\bbg-|background/.test(flat);
+}
+/** Is this line a one-edge bar? */
+const edgeBar = (line: string) => EDGE_BAR.test(line) || pinnedSpan(line);
+/** Every ::before or ::after in a stylesheet that is pinned to one edge, 1–4px thin, and filled: a bar drawn by a pseudo-element. */
+function pseudoBars(sheet: string): string[] {
+  const bars: string[] = [];
+  for (const [, selector, body] of sheet.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!/::?(?:before|after)\b/.test(selector!)) continue;
+    const pinned = /(?:^|[;{\s])(?:left|right|top|bottom|inset-inline-start|inset-inline-end|inset-block-start|inset-block-end)\s*:\s*0(?:px)?\s*(?:;|$)/m.test(body!);
+    const thin = /(?:^|[;{\s])(?:width|height|inline-size|block-size)\s*:\s*[1-4](?:\.\d+)?px/m.test(body!);
+    const filled = /(?:^|[;{\s])background(?:-color)?\s*:\s*(?!none|transparent)/m.test(body!);
+    if (pinned && thin && filled) bars.push(selector!.trim().split('\n').pop()!.trim());
+  }
+  return bars;
+}
 
 const now = new Date();
 const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -267,12 +298,29 @@ test('an agent\'s edit and a suggestion shown in place have no edge bar; a confl
   assert.match(rule('.deft-sg-new::before'), /content: "\+";/, 'a proposed block keeps its + mark');
 });
 
+// ── Found by the wider re-grep (round 2): installed Apps ─────────────────────────────────────────────────────────────
+
+test('an installed App\'s chosen list item and current account have no edge bar: a fill, a heavier label and a forced-colours outline', async () => {
+  const { EXPERIENCE_RENDERER_CSS } = await import('@/lib/app-experience-renderer');
+  const chosen = EXPERIENCE_RENDERER_CSS.split('\n').filter((line: string) => line.includes('.ex-button-list[aria-pressed=true]'));
+  assert.ok(chosen.length >= 3, 'the chosen rule in every layout');
+  for (const line of chosen) assert.doesNotMatch(line, /box-shadow/, line);
+  assert.ok(chosen.some((line: string) => /\.ex-button-list\[aria-pressed=true\] \.ex-button-label \{ font-weight:600 \}/.test(line)), 'the chosen label is heavier');
+  assert.ok(chosen.some((line: string) => /@media \(forced-colors: active\) \{[^}]*\[aria-pressed=true\] \{ outline:2px solid Highlight; outline-offset:-2px \}/.test(line)), 'an outline in forced colours');
+  const settings = read('components/apps/experience-settings.tsx');
+  assert.doesNotMatch(settings, /boxShadow: selected/);
+  assert.match(settings, /<Check size=\{14\} aria-hidden="true" \/> Current account/, 'the check and the words stay');
+});
+
 // ── The re-grep ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** Not highlights (the spec's LEAVE ALONE list, and resize grips): each by file and the line that draws it. */
 const LEFT_ALONE: Array<[string, string, string]> = [
   ['lib/editor/document-extensions.ts', 'border-left:2px solid ${color}', "a collaborator's text caret"],
   ['app/(app)/dashboard/page.tsx', 'border-right: 2px solid var(--text-tertiary);', 'the corner grip that resizes a widget in edit mode'],
+  ['app/(app)/dashboard/page.tsx', 'border-bottom: 2px solid var(--text-tertiary);', 'the same corner grip, its lower stroke'],
+  ['app/globals.css', 'border-block-end: 2px solid Highlight;', 'in forced colours, the underline under a pressed icon: a mark under a glyph, not a box edge'],
+  ['lib/editor/comment-highlights.ts', 'border-bottom: 2px solid var(--warning);', 'the underline under commented text: a text mark, not a box edge'],
 ];
 
 function* files(dir: string): Generator<string> {
@@ -291,11 +339,62 @@ test('the re-grep: no file in the web app draws a coloured bar on one edge, apar
     if (relative === 'lib/sanitize.ts') continue; // Pasted content may keep a border of its own.
     text.split('\n').forEach((line, index) => {
       if (/^\s*(?:\/\/|\*|\/\*)/.test(line)) return;
-      if (!EDGE_BAR.test(line)) return;
+      if (!edgeBar(line)) return;
       const allowed = LEFT_ALONE.some(([where, drawn]) => where === relative && line.includes(drawn));
       if (!allowed) hits.push(`${relative}:${index + 1}: ${line.trim().slice(0, 140)}`);
     });
   }
   assert.deepEqual(hits, []);
+  assert.deepEqual(pseudoBars(css), [], 'no ::before or ::after in globals.css draws a bar on one edge');
   for (const [where, drawn, why] of LEFT_ALONE) assert.ok(read(where).includes(drawn), `${where}: ${why}`);
+});
+
+test('the re-grep catches every way a bar has been written, and leaves lines all round, dividers and gridlines alone', () => {
+  const bars = [
+    // The four left in installed Apps and their settings until round 2.
+    '.deft-experience .ex-button-list[aria-pressed=true] { background:var(--accent-subtle); box-shadow:inset 3px 0 var(--primary) }',
+    '.deft-experience .ex-button-list[aria-pressed=true] { background:var(--accent-subtle); box-shadow:inset 2px 0 var(--primary) }',
+    '.deft-experience .ex-button-list[aria-pressed=true] { background:color-mix(in srgb,var(--primary-container) 8%,var(--surface)); box-shadow:inset 2px 0 var(--primary) }',
+    "style={{ background: 'var(--surface)', boxShadow: selected ? 'inset 2px 0 var(--accent)' : undefined }}",
+    // Other forms: a top stripe, both axes, other colours and quotes, logical names, Tailwind.
+    'border-top: 3px solid var(--primary);',
+    'box-shadow: inset 0 2px var(--primary);',
+    'box-shadow: inset -3px 0 0 color-mix(in srgb, var(--accent) 60%, transparent);',
+    'box-shadow: -3px 0 0 #7c3aed;',
+    'boxShadow: "inset 3px 0 0 rgb(124, 58, 237)",',
+    'style={{ borderInlineStart: `3px solid ${color}` }}',
+    "style={{ borderLeft: '4px solid var(--accent)' }}",
+    'BORDER-INLINE-END: 2px solid red;',
+    '<div className="border-l-[3px] border-l-[var(--primary)]">',
+    '<div className="border-s-2 border-[var(--accent)]">',
+    '<div className="shadow-[inset_3px_0_var(--primary)]">',
+    '<span className="absolute inset-y-0 left-0 w-0.5" style={{ background: "var(--primary-container)" }} />',
+    '<span className="before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-[var(--primary)]">',
+  ];
+  for (const line of bars) assert.ok(edgeBar(line), `a bar: ${line}`);
+  assert.deepEqual(pseudoBars(`.chosen::before {
+  content: "";
+  position: absolute;
+  inset-block: 4px;
+  inset-inline-start: 0;
+  width: 2px;
+  background: var(--primary-container);
+}
+.tab::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px; background-color: var(--primary); }`), ['.chosen::before', '.tab::after']);
+
+  const notBars = [
+    'box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cal-fg) 30%, transparent);',
+    "style={{ background: 'var(--surface)', borderLeft: isMobile ? 'none' : '1px solid var(--ghost-border)' }}",
+    "style={{ top: h * ROW_HEIGHT, height: ROW_HEIGHT, borderTop: '1px solid var(--ghost-border)' }}",
+    "borderRight: lastColumn ? undefined : '1px solid var(--ghost-border)',",
+    '--shadow-pop: 0 4px 12px rgba(0, 0, 0, 0.18);',
+    'box-shadow: 0 1px 0 var(--ghost-border);',
+    '<div className="w-4 h-4 rounded-full border-2 border-t-transparent animate-spin" />',
+    '<div className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-[var(--primary-container)]" />',
+    '<span className="absolute inset-y-0 left-0 w-px" style={{ background: "var(--ghost-border)" }} />',
+  ];
+  for (const line of notBars) assert.ok(!edgeBar(line), `not a bar: ${line}`);
+  assert.deepEqual(pseudoBars(`.skeleton::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, var(--x), transparent); }
+.deft-tab-label::after { content: attr(data-label); height: 0; overflow: hidden; visibility: hidden; }
+.ring::before { content: ""; position: absolute; left: 0; top: 0; width: 16px; height: 16px; border: 1px solid; background: none; }`), []);
 });
