@@ -1,22 +1,22 @@
 {
-  "asked_at": "2026-12-15T13:04:52.957Z",
+  "asked_at": "2026-12-15T13:38:32.835Z",
   "jobs": [
     {
-      "name": "qa-b-5",
-      "before": "7ba87c489e5fdc3c3d78cdc5045e0a8aa82dba41",
-      "after": "597f7ed5ce98c9a9db2a98aacccc8aad960f604f",
+      "name": "qa-a-map-1",
+      "before": "27289dff5a297689ffc97161058d6903d7775397",
+      "after": "3d50bab3e4a309075a673f936214aeac465a7d84",
       "pages": [
-        "all-qa-b"
+        "knowledge",
+        "knowledge-map-panel"
       ],
       "modes": [
         "light",
         "dark"
       ],
       "devices": [
-        "laptop",
         "phone",
-        "w820",
-        "w768"
+        "w768",
+        "laptop"
       ],
       "accents": [
         "violet"
