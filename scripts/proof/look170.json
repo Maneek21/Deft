@@ -1,22 +1,26 @@
 {
-  "asked_at": "2026-12-15T13:38:32.835Z",
+  "asked_at": "2026-12-15T14:09:13.167Z",
   "jobs": [
     {
-      "name": "qa-a-map-1",
-      "before": "27289dff5a297689ffc97161058d6903d7775397",
-      "after": "3d50bab3e4a309075a673f936214aeac465a7d84",
+      "name": "k20-docs-6",
+      "before": "1212af3e9b3ea08635ed249774f27697a883f270",
+      "after": "44c7ae9471e41776d84a8f1234eaf328f7d320e1",
       "pages": [
-        "knowledge",
-        "knowledge-map-panel"
+        "chat-docs-empty",
+        "chat-docs-folder",
+        "chat-docs-full",
+        "chat-docs-link-card",
+        "chat-docs-link-options",
+        "chat-docs-new-folder"
       ],
       "modes": [
         "light",
         "dark"
       ],
       "devices": [
+        "laptop",
         "phone",
-        "w768",
-        "laptop"
+        "w768"
       ],
       "accents": [
         "violet"
