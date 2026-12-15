@@ -1,18 +1,20 @@
 {
-  "asked_at": "2026-12-15T18:40:51.767Z",
+  "asked_at": "2026-12-15T18:41:14.120Z",
   "jobs": [
     {
-      "name": "k25-dmswitch-after3",
-      "before": "6aed333da268cc4eb6e6f1fb24c1b5459d6db181",
+      "name": "k25-retest-3",
+      "before": "d6d09d6a74080c9918e7e3c005bb1d341e9a9e22",
       "after": "6aed333da268cc4eb6e6f1fb24c1b5459d6db181",
       "pages": [
-        "chat"
+        "retest"
       ],
       "modes": [
+        "light",
         "dark"
       ],
       "devices": [
-        "laptop"
+        "laptop",
+        "phone"
       ],
       "accents": [
         "violet"
@@ -20,8 +22,7 @@
       "as": [
         "owner"
       ],
-      "kind": "video",
-      "journey": "dm-switch"
+      "kind": "pictures"
     }
   ]
 }
