@@ -51,17 +51,25 @@ export type KnowledgeChangeDeps = {
   send: (to: string, event: KnowledgeChangeEvent, notice: KnowledgeChangeNotice) => void;
 };
 
-/** Sends the notice to whoever may hear it (knowledgeChangeAudience), checking an author first. */
+/**
+ * Sends the notice to whoever may hear it (knowledgeChangeAudience), checking an author first. Never rejects: the
+ * senders call it without waiting, and an unhandled rejection stops the API. On any failure nothing is sent and the
+ * warning names no page, person, room or error text.
+ */
 export async function deliverKnowledgeChange(event: KnowledgeChangeEvent, spaceId: string | null | undefined, page: KnowledgeChangePage, sourceMessageId: string | null | undefined, deps: KnowledgeChangeDeps): Promise<void> {
-  if (!spaceId) return;
-  const audience = knowledgeChangeAudience(page, spaceId);
-  if (!audience) return;
-  let to = typeof audience === 'string' ? audience : null;
-  if (typeof audience === 'object') {
-    if (!(await deps.authorMayHear(page.id, audience.org, audience.author, spaceId))) return;
-    to = `org-user:${audience.org}:${audience.author}`;
+  try {
+    if (!spaceId) return;
+    const audience = knowledgeChangeAudience(page, spaceId);
+    if (!audience) return;
+    let to = typeof audience === 'string' ? audience : null;
+    if (typeof audience === 'object') {
+      if (!(await deps.authorMayHear(page.id, audience.org, audience.author, spaceId))) return;
+      to = `org-user:${audience.org}:${audience.author}`;
+    }
+    if (to) deps.send(to, event, knowledgeChangeNotice(page, spaceId, sourceMessageId));
+  } catch {
+    console.warn(`[knowledge-events] ${event} notice not sent: the check or the send failed`);
   }
-  if (to) deps.send(to, event, knowledgeChangeNotice(page, spaceId, sourceMessageId));
 }
 
 // Loaded when first needed, as the MCP tools load the socket server, so this file adds no import cycle and needs no
@@ -78,8 +86,7 @@ async function authorMayHear(pageId: string, orgId: string, userId: string, spac
 
 /** Tells whoever may hear (knowledgeChangeAudience) that the page changed. No room, no server: nothing is sent. */
 export async function emitKnowledgeChange(event: KnowledgeChangeEvent, spaceId: string | null | undefined, page: KnowledgeChangePage, sourceMessageId?: string | null): Promise<void> {
-  const { getIO } = await import('../socket.js');
-  const io = getIO();
+  const io = await import('../socket.js').then(({ getIO }) => getIO(), () => null);
   if (!io) return;
   await deliverKnowledgeChange(event, spaceId, page, sourceMessageId, {
     authorMayHear,

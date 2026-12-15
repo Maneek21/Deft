@@ -56,6 +56,26 @@ test('the author hears only when they may open the page and read the chat; else 
   assert.deepEqual(sent, [['space:room-1', 'knowledge:created', { id: 'q', space_id: 'room-1', source_message_id: null }]]);
 });
 
+test('a failed author check or send never rejects: nothing is sent, and the warning names no content', async (t) => {
+  const warned: string[] = [];
+  t.mock.method(console, 'warn', (...args: unknown[]) => { warned.push(args.map(String).join(' ')); });
+  const page = { id: 'p-secret', org_id: 'org-1', user_id: 'owner-1', scope: 'user' };
+  const sent: unknown[] = [];
+  await deliverKnowledgeChange('knowledge:created', 'room-1', page, 'm-1', {
+    authorMayHear: async () => { throw new Error('connection reset: Budget freeze'); },
+    send: (to, event, notice) => { sent.push([to, event, notice]); },
+  });
+  assert.deepEqual(sent, [], 'nothing is sent');
+  await deliverKnowledgeChange('knowledge:created', 'room-1', { id: 'q', scope: 'org' }, null, {
+    authorMayHear: async () => true,
+    send: () => { throw new Error('socket closed'); },
+  });
+  assert.equal(warned.length, 2, 'each failure is warned about once');
+  for (const line of warned) {
+    assert.doesNotMatch(line, /Budget|p-secret|owner-1|room-1|connection reset|socket closed/, 'no page, person, room or error text');
+  }
+});
+
 test('every knowledge event the API sends goes through the notice; no sender builds its own', () => {
   const files: string[] = [];
   const walk = (dir: string) => {

@@ -78,10 +78,12 @@ async function latestMessageCitation(
   pageId: string,
   userId: string,
   orgId: string,
-): Promise<{ source_message_id: string | null; source_space_id: string | null }> {
+): Promise<{ source_message_id: string | null; source_space_id: string | null; recorded_space_id: string | null; message_space_id: string | null }> {
   const [row] = await db.select({
     source_message_id: wikiCitations.source_id,
     source_space_id: sql<string | null>`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id})`,
+    recorded_space_id: wikiCitations.source_space_id,
+    message_space_id: messages.space_id,
   })
     .from(wikiCitations)
     .leftJoin(messages, and(
@@ -108,6 +110,8 @@ async function latestMessageCitation(
   return {
     source_message_id: row?.source_message_id ?? null,
     source_space_id: row?.source_space_id ?? null,
+    recorded_space_id: row?.recorded_space_id ?? null,
+    message_space_id: row?.message_space_id ?? null,
   };
 }
 
@@ -510,7 +514,7 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
       .leftJoin(spaces, and(eq(wikiPages.space_id, spaces.id), eq(spaces.org_id, user.org_id)))
       .where(and(eq(wikiPages.id, updated.id), eq(wikiPages.org_id, user.org_id)))
       .limit(1);
-    const citation = await latestMessageCitation(updated.id, user.id, user.org_id);
+    const { recorded_space_id: recordedSpaceId, message_space_id: messageSpaceId, ...citation } = await latestMessageCitation(updated.id, user.id, user.org_id);
     const result = toKnowledgeEntry({
       ...updated,
       ...(guardedUpdated ?? {}),
@@ -520,9 +524,10 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
       ...citation,
     });
 
-    // The notice names a message only of the room it goes to: a page cited from another chat names none.
-    void emitKnowledgeChange('knowledge:updated', spaceId, updated,
-      citation.source_space_id === spaceId ? citation.source_message_id : null);
+    // The notice names a message only of the room it goes to: the message must be in this room, and a room recorded
+    // beside the citation, if any, must be this room too. Otherwise it names none.
+    const ownMessage = messageSpaceId === spaceId && (recordedSpaceId === null || recordedSpaceId === spaceId);
+    void emitKnowledgeChange('knowledge:updated', spaceId, updated, ownMessage ? citation.source_message_id : null);
 
     return c.json(result);
   } catch (err) {

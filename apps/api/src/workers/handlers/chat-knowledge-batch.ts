@@ -406,6 +406,8 @@ function deterministicEpisodeClassification(episode: KnowledgeEpisode): EpisodeC
   };
 }
 
+const EPISODE_KINDS: readonly EpisodeKind[] = ['durable_knowledge', 'task_only', 'social_ephemeral', 'noise'];
+
 function coerceEpisodeClassification(
   raw: Partial<EpisodeClassification>,
   fallback: EpisodeClassification,
@@ -506,9 +508,16 @@ Rules:
     });
     // Any model: a fence, a line around the object or a <think> block is read past (lib/model-json.ts).
     const parsed = parseModelJsonObject(response.text) as Partial<EpisodeClassification>;
-    // Recorded on the capture, so a reader can tell a model's decision from the keyword fallback.
+    const classification = coerceEpisodeClassification(parsed, fallback, episode);
+    // Recorded on the capture, so a reader can tell a model's decision from the keyword fallback. The model decided
+    // only when its answer gave both a kind and a confidence; otherwise both came from the fallback.
+    const decided = EPISODE_KINDS.includes(parsed?.kind as EpisodeKind)
+      && typeof parsed?.confidence === 'number' && Number.isFinite(parsed.confidence)
+      // A guardrail that overrode the answer's kind decided it, not the model.
+      && classification.kind === parsed.kind;
+    if (!decided) return classification;
     const model = typeof response.model === 'string' && response.model.trim() ? response.model.trim() : 'unnamed model';
-    return { ...coerceEpisodeClassification(parsed, fallback, episode), classifiedBy: model };
+    return { ...classification, classifiedBy: model };
   } catch (err) {
     console.warn('[chat-knowledge-batch] Episode classifier failed, using deterministic fallback:');
     return fallback;

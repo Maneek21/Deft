@@ -190,6 +190,25 @@ test('an edit names the source message only when it came from this room', { skip
     assert.deepEqual(last.data, { id: page.id, space_id: fx.spaces.team, source_message_id: null }, `${person} is not told of the DM's message`);
     assert.ok(!JSON.stringify(rooms!.heard(person)).includes(dmSource), `${person} never hears the DM message id`);
   }
+
+  // A recorded room and the message's own room that disagree: either way, no message is named.
+  const cases = [
+    // The DM's message, recorded as this room's.
+    { messageId: await message(dm, fx.people.member, 'Standups: 10:45 then.'), recorded: fx.spaces.team },
+    // This room's message, recorded as the DM's.
+    { messageId: await message(fx.spaces.team, fx.people.member, 'Standups: 11 it is.'), recorded: dm },
+  ];
+  for (const [i, { messageId, recorded }] of cases.entries()) {
+    await fx.client.query(`INSERT INTO wiki_citations (id, org_id, page_id, source_type, source_id, source_space_id, created_at)
+      VALUES ($1, $2, $3, 'message', $4, $5, now() + make_interval(mins => $6))`, [randomUUID(), fx.orgId, page.id, messageId, recorded, 2 + i]);
+    const res = await fx.request(fx.people.member, 'PATCH', `/api/spaces/${fx.spaces.team}/knowledge/${page.id}`, { content: `Standups, take ${3 + i}.` });
+    assert.equal(res.status, 200);
+    for (const person of [fx.people.member2, fx.people.guest]) {
+      await waitUntil(() => rooms!.heard(person).filter((h) => h.event === 'knowledge:updated' && h.data.id === page.id).length === 3 + i, `${person} heard edit ${3 + i}`);
+      const last = rooms!.heard(person).filter((h) => h.event === 'knowledge:updated' && h.data.id === page.id)[2 + i]!;
+      assert.equal(last.data.source_message_id, null, `${person}: edit ${3 + i} names no message when the rooms disagree`);
+    }
+  }
 });
 
 test('a private page announced by a capture path: its author is told; the room hears nothing of it', { skip }, async () => {

@@ -4,6 +4,8 @@
  * fence and a thinking block still decides the capture. The model's title is
  * one the keyword fallback never makes, so the page proves which path ran:
  * reading the answer only as bare or fenced JSON falls back and fails this.
+ * An answer with no valid kind or confidence (an empty object) leaves the
+ * keyword fallback deciding, and the capture says so: not the model.
  *
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/chat-knowledge-batch-any-model-db.test.ts
  */
@@ -15,6 +17,8 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 const MODEL_TITLE = 'Frankfurt probe is the uptime reference (model title)';
 const EPISODE_SYSTEM = /You classify settled workspace chat episodes/;
 const calls: string[] = [];
+/** What the model answers: the wrapped classification, or an empty object. */
+let answer: 'wrapped' | 'empty' = 'wrapped';
 
 // Only the episode classifier gets an answer; any other model call fails, so its caller takes its own fallback.
 const actualLlm = await import('../src/lib/llm.js');
@@ -24,6 +28,7 @@ mock.module(new URL('../src/lib/llm.ts', import.meta.url).href, {
     llm: async (request: { system?: string }) => {
       if (!EPISODE_SYSTEM.test(request.system ?? '')) throw new Error('no model in this test');
       calls.push('episode');
+      if (answer === 'empty') return { text: '{}', model: 'any-model-1' };
       return {
         text: [
           '<think>The episode records which probe the public numbers come from.</think>',
@@ -92,4 +97,28 @@ test('a wrapped episode answer decides the capture: the model\'s own title, not 
   // The capture says which model decided it, so a proof can tell it from the keyword fallback.
   assert.equal(rows[0].metadata.episode_classified_by, 'model');
   assert.equal(rows[0].metadata.episode_model, 'any-model-1');
+});
+
+test('an empty answer decides nothing: the keyword fallback captures, and the capture does not credit the model', { skip }, async () => {
+  answer = 'empty';
+  calls.length = 0;
+  const ids: string[] = [];
+  for (const [i, [user, text]] of ([
+    [fx.people.member2, 'Which day do we freeze the release branch?'],
+    [fx.people.member2, 'We decided the release branch freezes every Tuesday at noon. Fixes after that wait for the next train.'],
+  ] as const).entries()) {
+    const id = randomUUID();
+    await fx.client.query(`INSERT INTO messages (id, org_id, space_id, user_id, content, created_at) VALUES ($1, $2, $3, $4, $5, now() - make_interval(secs => $6))`,
+      [id, fx.orgId, fx.spaces.other, user, text, 120 - i * 30]);
+    ids.push(id);
+  }
+
+  await handleChatKnowledgeBatch({ name: 'chat-knowledge-batch', data: { orgId: fx.orgId, spaceId: fx.spaces.other, lookbackMs: 60 * 60 * 1000, quietMs: 0 } } as any);
+
+  assert.ok(calls.includes('episode'), 'the model was asked');
+  const { rows } = await fx.client.query(`SELECT title, metadata FROM work_intents WHERE org_id = $1 AND source_message_id = ANY($2::text[])`, [fx.orgId, ids]);
+  assert.equal(rows.length, 1, 'the keyword fallback still captures the durable episode');
+  assert.notEqual(rows[0].title, MODEL_TITLE);
+  assert.equal(rows[0].metadata.episode_classified_by, 'keywords', 'an answer with no kind or confidence is not the model\'s decision');
+  assert.equal(rows[0].metadata.episode_model, null);
 });
