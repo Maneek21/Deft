@@ -64,6 +64,8 @@ after(async () => {
     await c.query(`DELETE FROM messages WHERE id = ANY($1)`, [messageIds]);
     await c.query(`DELETE FROM space_members WHERE space_id = ANY($1)`, [[MAP_SPACE, CUT_SPACE, HIDDEN_SPACE]]);
     await c.query(`DELETE FROM spaces WHERE id = ANY($1)`, [[MAP_SPACE, CUT_SPACE, HIDDEN_SPACE]]);
+    // Creating and editing pages notifies the org's wiki readers, these two included.
+    await c.query(`DELETE FROM notifications WHERE user_id = ANY($1)`, [[VIEWER, INSIDER]]);
     await c.query(`DELETE FROM org_members WHERE user_id = ANY($1)`, [[VIEWER, INSIDER]]);
     await c.query(`DELETE FROM users WHERE id = ANY($1)`, [[VIEWER, INSIDER]]);
   });
