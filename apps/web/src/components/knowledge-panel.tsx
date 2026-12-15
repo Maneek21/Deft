@@ -108,7 +108,9 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
 
   // Real-time updates. The room hears only which page changed in which chat
   // (no title or text), so a change in this chat reads the list again through
-  // the checked read; a removed page leaves at once.
+  // the checked read. A removed page leaves at once, and the list is read
+  // again: a read still on its way began before the delete and could bring the
+  // page back, so it no longer counts (loadEntries keeps only the newest).
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token');
     if (!token) return;
@@ -120,7 +122,9 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
     };
     const onDeleted = (notice: unknown) => {
       const id = notice && typeof notice === 'object' ? (notice as { id?: unknown }).id : undefined;
-      if (typeof id === 'string') setEntries(prev => prev.filter(e => e.id !== id));
+      if (typeof id !== 'string') return;
+      setEntries(prev => prev.filter(e => e.id !== id));
+      void loadRef.current();
     };
 
     socket.on('knowledge:created', onChanged);
@@ -141,6 +145,8 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
       if (!res.ok) throw new Error('refused');
       setEntries(prev => prev.filter(e => e.id !== id));
       if (expandedId === id) setExpandedId(null);
+      // A read begun before the delete may still bring the page: only a new one counts.
+      void loadRef.current();
     } catch {
       setDeleteFailedId(id);
     }

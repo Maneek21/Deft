@@ -1,19 +1,24 @@
 /**
- * CI only (a browser). The green dot (170) on a phone, by touch, in light and
- * dark. The real chat page with only the network, socket and session replaced;
- * the stand-in server lists a message's pages only when the chat asks about
- * that message by id, as the real one does.
+ * CI only (a browser). The green dot (170) in the real chat page, with only the
+ * network, socket and session replaced; the stand-in server lists a message's
+ * pages only when the chat asks about that message by id, as the real one does.
  *
- * - Channel: a page saved in this chat (the room hears an id-only notice)
- *   shows the dot at once in the message's own 44px corner beside the "…".
- *   A tap on the last word, on "(edited)" or on a long name never opens it;
- *   taps near the corner's edges do; it ends above the next message; the
- *   message's text does not move.
- * - Thread: "…" > Save to Knowledge on a reply shows its dot with the socket
- *   silent (the save reads the dots again itself).
+ * - A phone, light and dark: a page saved in this chat (the room hears an
+ *   id-only notice) shows at once as a green badge on the message's "…",
+ *   whose name says "Captured in Knowledge"; the sheet's first row opens the
+ *   page. Nothing moves when it arrives: not the last word, not "(edited)",
+ *   not the next message, also for a line that just fits beside the "…".
+ * - A phone thread: "…" > Save to Knowledge on a reply shows the badge with
+ *   the socket silent; the reply's last word and the next reply stay put, also
+ *   for a line that just fits; the menu's first item opens the page.
+ * - A touch tablet with Knowledge lying over the chat and a message's tools
+ *   showing: the dot's 44px line lies clear of both and a tap there opens it.
+ * - A mouse: the dot ends the words, 16px, and the words do not move.
  * - A notice from another chat reads nothing; a removed page's dot goes at
  *   once, before the read comes back; a capture receipt alone and a deleted
  *   message never show a dot.
+ * - The Knowledge panel: a list read begun before a delete, answering after
+ *   it, does not bring the page back.
  */
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -34,10 +39,15 @@ const TEXT = {
   next: 'Crates go out at noon',
   long: 'Pallets are wrapped and labelled',
   after: 'Doors open at nine',
+  fit: 'Keys are at the front desk',
+  last: 'Lights off at ten',
   reply: 'The van is booked for Thursday',
+  reply2: 'Driver confirmed',
 } as const;
 const LONG_NAME = 'Maximiliana Alexandra Konstantinopoulou Featherstonehaugh';
 const PAGE = { slug: 'ship-on-friday', title: 'Ship on Friday' } as const;
+const CAPTURED = 'Open message actions, Captured in Knowledge';
+const THREAD_CAPTURED = 'More message actions, Captured in Knowledge';
 
 // The stand-in server, and the page-side probes the test asks for (kept in a script, so nothing is compiled into it).
 const SERVER = `(() => {
@@ -45,13 +55,18 @@ const SERVER = `(() => {
   const base = { space_id: 's1', user_avatar: null, is_deleted: false, edited_at: null, reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [], user_kind: 'human' };
   const text = ${JSON.stringify(TEXT)};
   const channel = [
-    { ...base, id: 'root', created_at: at(0), user_id: 'u-rahul', user_name: 'Rahul Mehta', content: text.root, edited_at: at(1), reply_count: 1 },
+    { ...base, id: 'root', created_at: at(0), user_id: 'u-rahul', user_name: 'Rahul Mehta', content: text.root, edited_at: at(1), reply_count: 2 },
     { ...base, id: 'next', created_at: at(1), user_id: 'u-rahul', user_name: 'Rahul Mehta', content: text.next },
     { ...base, id: 'long', created_at: at(10), user_id: 'u-max', user_name: ${JSON.stringify(LONG_NAME)}, content: text.long },
     { ...base, id: 'gone', created_at: at(11), user_id: 'u-asha', user_name: 'Asha Rao', content: '', is_deleted: true },
     { ...base, id: 'after', created_at: at(20), user_id: 'u-asha', user_name: 'Asha Rao', content: text.after },
+    { ...base, id: 'fit', created_at: at(21), user_id: 'u-asha', user_name: 'Asha Rao', content: text.fit },
+    { ...base, id: 'last', created_at: at(22), user_id: 'u-asha', user_name: 'Asha Rao', content: text.last },
   ];
-  const reply = { ...base, id: 'reply', parent_id: 'root', created_at: at(5), user_id: 'u-asha', user_name: 'Asha Rao', content: text.reply };
+  const replies = [
+    { ...base, id: 'reply', parent_id: 'root', created_at: at(5), user_id: 'u-asha', user_name: 'Asha Rao', content: text.reply },
+    { ...base, id: 'reply2', parent_id: 'root', created_at: at(6), user_id: 'u-max', user_name: 'Max Field', content: text.reply2 },
+  ];
   const row = (messageId, pageId) => ({ message_id: messageId, page_id: pageId, slug: 'page-' + pageId, title: 'Page ' + pageId });
   // A deleted message's page: the chat never asks about it, so it never shows.
   window.__pages = { gone: [row('gone', 'p-gone')] };
@@ -60,14 +75,26 @@ const SERVER = `(() => {
   window.__hold = null;
   window.__holdSources = () => { window.__hold = new Promise((resolve) => { window.__release = resolve; }); };
   window.__saveFor = null;
+  // The Knowledge panel's list: each read answers with the list as it is when asked; one read can be held.
+  window.__entries = [];
+  window.__listReads = 0;
+  window.__listHold = null;
+  window.__holdList = () => { window.__listHold = new Promise((resolve) => { window.__releaseList = resolve; }); };
   window.__deftApiOverride = (method, path, full) => {
     if (method === 'GET' && path === '/api/messages/s1') return { body: { messages: channel } };
-    if (method === 'GET' && path === '/api/messages/root/thread') return { body: { parent: channel[0], replies: [reply] } };
+    if (method === 'GET' && path === '/api/messages/root/thread') return { body: { parent: channel[0], replies } };
     if (method === 'GET' && path === '/api/spaces/s1/knowledge/sources') {
       window.__sourceReads += 1;
       const asked = new Set((full.split('?ids=')[1] || '').split(',').map(decodeURIComponent));
       const answer = () => ({ body: { sources: Object.values(window.__pages).flat().filter((one) => asked.has(one.message_id)) } });
       return window.__hold ? window.__hold.then(answer) : answer();
+    }
+    if (method === 'GET' && path === '/api/spaces/s1/knowledge') {
+      window.__listReads += 1;
+      const answer = { body: { entries: JSON.parse(JSON.stringify(window.__entries)) } };
+      const held = window.__listHold;
+      window.__listHold = null;
+      return held ? held.then(() => answer) : answer;
     }
     // A capture receipt naming a page for 'next': the dot never reads it.
     if (method === 'GET' && path === '/api/work-intents') return { body: { intents: [{ id: 'wi-1', status: 'converted', title: 'Noon', source_message_id: 'next', proposed_action: 'wiki_create', metadata: { converted_wiki_slug: 'noon', converted_wiki_page_id: 'p-noon' } }] } };
@@ -79,6 +106,8 @@ const SERVER = `(() => {
   };
   // What a tap at (x, y) lands on: a dot, or not.
   window.__hitsDot = (x, y) => Boolean(document.elementFromPoint(x, y)?.closest('[data-knowledge-dot]'));
+  // Whether a tap at (x, y) lands on el.
+  window.__hits = (el, x, y) => el.contains(document.elementFromPoint(x, y));
   // The box of the last word in an element's text.
   window.__lastWord = (el) => {
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
@@ -92,10 +121,50 @@ const SERVER = `(() => {
     return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
   };
   window.__box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
+  // A message's corner (the room its "…" keeps) and the column it floats in.
+  const cornerOf = (el) => {
+    for (let at = el.parentElement; at; at = at.parentElement) {
+      const corner = [...at.children].find((child) => child.matches('[data-phone-room], [data-thread-room]'));
+      if (corner) return { column: at, corner };
+    }
+    return null;
+  };
+  // How a message's words lie: their lines, and the room left between the last word and the corner.
+  window.__lineRoom = (el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const tops = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top)));
+    const { corner } = cornerOf(el);
+    return { lines: tops.size, spare: corner.getBoundingClientRect().left - range.getBoundingClientRect().right };
+  };
+  // Narrows the message's column until its one line just fits beside the corner, less than 1px to spare.
+  window.__justFit = (el) => {
+    const { column } = cornerOf(el);
+    const { spare } = window.__lineRoom(el);
+    const padding = parseFloat(getComputedStyle(column).paddingRight) || 0;
+    column.style.paddingRight = (padding + spare - 0.5) + 'px';
+    return window.__lineRoom(el);
+  };
+  // The badge on a "…": its size, colour, and whether it lies inside the button.
+  window.__badge = (button) => {
+    const badge = button.querySelector('[data-knowledge-badge]');
+    if (!badge) return null;
+    const b = badge.getBoundingClientRect();
+    const o = button.getBoundingClientRect();
+    return {
+      size: [Math.round(b.width), Math.round(b.height)],
+      button: [Math.round(o.width), Math.round(o.height)],
+      inside: b.left >= o.left && b.right <= o.right && b.top >= o.top && b.bottom <= o.bottom,
+      colour: getComputedStyle(badge).backgroundColor,
+      hidden: badge.getAttribute('aria-hidden'),
+      tapGoesToButton: button.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)),
+    };
+  };
 })()`;
 
 type Box = { left: number; right: number; top: number; bottom: number };
 type ApiCall = { method: string; path: string };
+type LineRoom = { lines: number; spare: number };
 const centre = (b: Box) => [b.left + (b.right - b.left) / 2, b.top + (b.bottom - b.top) / 2] as const;
 const overlaps = (a: Box, b: Box) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
@@ -121,13 +190,17 @@ before(async () => {
 });
 after(() => browser?.close());
 
-async function openPhone(theme: 'light' | 'dark', query = '') {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+/** The chat page: a phone by default; `room` is the width the page has. */
+async function openChat({ theme = 'light', query = '', width = 390, room, touch = true }: { theme?: 'light' | 'dark'; query?: string; width?: number; room?: number; touch?: boolean } = {}) {
+  const context = await browser.newContext({ viewport: { width, height: 844 }, ...(touch ? { hasTouch: true, isMobile: true } : {}) });
+  // tsx wraps named functions in this helper, also the ones sent to the page.
+  await context.addInitScript('globalThis.__name = (value) => value;');
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
   const errors: string[] = [];
   page.on('pageerror', (error: Error) => errors.push(error.message));
-  await page.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: appHtml({ theme, css }) }));
+  const sized = room ? `${css}\n#root{width:${room}px}` : css;
+  await page.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: appHtml({ theme, css: sized }) }));
   await page.goto(`http://127.0.0.1/chat?space=s1${query}`);
   await page.addScriptTag({ content: SERVER });
   await page.addScriptTag({ content: js });
@@ -136,33 +209,40 @@ async function openPhone(theme: 'light' | 'dark', query = '') {
 
 const box = (locator: any): Promise<Box> => locator.evaluate((el: Element) => (window as any).__box(el));
 const lastWord = (locator: any): Promise<Box> => locator.evaluate((el: Element) => (window as any).__lastWord(el));
+const lineRoom = (locator: any): Promise<LineRoom> => locator.evaluate((el: Element) => (window as any).__lineRoom(el));
+const justFit = (locator: any): Promise<LineRoom> => locator.evaluate((el: Element) => (window as any).__justFit(el));
+const badge = (locator: any) => locator.evaluate((el: Element) => (window as any).__badge(el));
 const hitsDot = (page: any, [x, y]: readonly [number, number]): Promise<boolean> => page.evaluate(([px, py]: [number, number]) => (window as any).__hitsDot(px, py), [x, y]);
 
-/** The 44px corner's link, its 8px dot and their colours. */
-async function slotLooks(link: any) {
-  return link.evaluate((el: Element) => {
-    const mark = el.querySelector('span')!;
-    const outer = el.getBoundingClientRect();
-    const inner = mark.getBoundingClientRect();
-    return {
-      link: [Math.round(outer.width), Math.round(outer.height)],
-      dot: [Math.round(inner.width), Math.round(inner.height)],
-      centred: Math.abs(outer.left + outer.width / 2 - (inner.left + inner.width / 2)) < 1 && Math.abs(outer.top + outer.height / 2 - (inner.top + inner.height / 2)) < 1,
-      colour: getComputedStyle(mark).backgroundColor,
-      opacity: getComputedStyle(el).opacity,
-    };
-  });
+/** Whatever must not move when a dot arrives. */
+async function positions(entries: Array<[string, Promise<Box>]>) {
+  const out: Record<string, Box> = {};
+  for (const [name, at] of entries) out[name] = await at;
+  return out;
 }
 
 for (const theme of ['light', 'dark'] as const) {
-  test(`a phone, ${theme}: a page saved in this chat shows its dot at once in the message's own 44px corner, over no words`, async () => {
-    const { context, page, errors } = await openPhone(theme);
+  test(`a phone, ${theme}: a page saved in this chat is a green badge on the message's "…"; nothing moves`, async () => {
+    const { context, page, errors } = await openChat({ theme });
     try {
-      const text = page.getByText(TEXT.root).last();
-      await text.waitFor();
-      await page.getByText(TEXT.after).waitFor();
-      assert.equal(await page.locator('[data-knowledge-dot]:visible').count(), 0, 'no dot before the save; none for a deleted message or a receipt alone');
-      const before = await box(text);
+      const root = page.getByText(TEXT.root).last();
+      const fit = page.getByText(TEXT.fit).last();
+      await root.waitFor();
+      await fit.waitFor();
+      assert.equal(await page.locator('[data-knowledge-dot]:visible, [data-knowledge-badge]').count(), 0, 'no dot before the save; none for a deleted message or a receipt alone');
+      // A line that just fits beside the "…".
+      const fitted = await justFit(fit);
+      assert.equal(fitted.lines, 1, 'one line');
+      assert.ok(fitted.spare >= 0 && fitted.spare < 1, `it just fits (${fitted.spare}px to spare)`);
+      const watch = () => positions([
+        ['root, last word', lastWord(root)],
+        ['"(edited)"', box(page.getByRole('button', { name: '(edited)' }).first())],
+        ['the next message', box(page.getByText(TEXT.next).last())],
+        ['the long name', lastWord(page.getByRole('button', { name: LONG_NAME }))],
+        ['the line that just fits, last word', lastWord(fit)],
+        ['the message after it', box(page.getByText(TEXT.last).last())],
+      ]);
+      const before = await watch();
 
       // Saved by someone in this chat: the server lists it, and the room hears ids only.
       await page.evaluate(() => {
@@ -170,92 +250,149 @@ for (const theme of ['light', 'dark'] as const) {
         w.__pages.root = [{ message_id: 'root', page_id: 'p-1', slug: 'ship-on-friday', title: 'Ship on Friday' }];
         w.__pages.next = [w.__row('next', 'p-2')];
         w.__pages.long = [w.__row('long', 'p-3')];
+        w.__pages.fit = [w.__row('fit', 'p-4')];
         w.__deftDeliver('knowledge:created', { id: 'p-1', space_id: 's1', source_message_id: 'root' });
       });
-      const dot = page.getByRole('link', { name: `Captured in Knowledge: ${PAGE.title}` });
-      await dot.waitFor();
-      await page.getByRole('link', { name: 'Captured in Knowledge: Page p-3' }).waitFor();
-      assert.equal(await page.locator('[data-knowledge-dot]:visible').count(), 3, 'root, its grouped follow-up and the long name; not the deleted message');
-      assert.equal(await dot.getAttribute('href'), `/knowledge?slug=${PAGE.slug}`);
-      assert.equal(await dot.getAttribute('data-knowledge-slot'), '', 'its own corner, not the inline dot');
+      const more = page.locator('[data-message-id="root"]').getByRole('button', { name: CAPTURED });
+      await more.waitFor();
+      await page.locator('[data-message-id="fit"]').getByRole('button', { name: CAPTURED }).waitFor();
+      assert.equal(await page.getByRole('button', { name: CAPTURED }).count(), 4, 'root, its grouped follow-up, the long name and the line that fits; not the deleted message');
+      assert.equal(await page.locator('[data-knowledge-dot]:visible').count(), 0, 'no dot in the words on a phone');
 
-      const looks = await slotLooks(dot);
-      assert.deepEqual(looks.link, [44, 44], '44px by touch');
-      assert.deepEqual(looks.dot, [8, 8]);
-      assert.equal(looks.centred, true);
+      assert.deepEqual(await watch(), before, 'nothing moved: the words, "(edited)", the next message');
+      assert.deepEqual(await lineRoom(fit), fitted, 'the line that just fits still fits, as before');
+
+      const looks = await badge(more);
+      assert.deepEqual(looks.size, [8, 8]);
+      assert.deepEqual(looks.button, [44, 44], 'the "…" keeps its 44px');
+      assert.equal(looks.inside, true, 'the badge lies on the "…"');
       assert.equal(looks.colour, GREEN[theme], 'the success token, full strength');
-      assert.equal(looks.opacity, '1');
-      const now = await box(text);
-      assert.deepEqual([now.left, now.top], [before.left, before.top], 'the message text does not move');
+      assert.equal(looks.hidden, 'true', 'the button\'s name says it');
+      assert.equal(looks.tapGoesToButton, true, 'a tap on the badge is a tap on the "…"');
 
-      const slot = await box(dot);
-      // Taps near the corner's edges open the page (the target is round: 2px inside each side, at its middle).
-      const [midX, midY] = centre(slot);
-      for (const point of [[slot.left + 2, midY], [slot.right - 2, midY], [midX, slot.top + 2], [midX, slot.bottom - 2]] as const) {
-        assert.equal(await hitsDot(page, point), true, `a tap at ${point.map(Math.round)} inside the corner opens the page`);
-      }
-      // Taps on the words, "(edited)" and the long name never do, and none of them lies under it.
-      const word = await lastWord(text);
-      const edited = await box(page.getByRole('button', { name: '(edited)' }).first());
-      const nextDot = await box(page.getByRole('link', { name: 'Captured in Knowledge: Page p-2' }));
-      const longDot = await box(page.getByRole('link', { name: 'Captured in Knowledge: Page p-3' }));
-      const name = await lastWord(page.getByRole('button', { name: LONG_NAME }));
-      const probes = [
-        ['the last word', word, slot], ['"(edited)"', edited, slot],
-        ['the last word, by the grouped message\'s corner', word, nextDot], ['"(edited)", by the grouped message\'s corner', edited, nextDot],
-        ['the long name', name, longDot],
-      ] as const;
-      for (const [label, target, against] of probes) {
-        assert.equal(overlaps(target, against), false, `${label} lies clear of the dot's corner`);
-        assert.equal(await hitsDot(page, centre(target)), false, `a tap on ${label} does not open a page`);
-      }
-      const urlBefore = page.url();
-      await page.touchscreen.tap(...centre(word));
-      assert.equal(page.url(), urlBefore, 'tapping the last word stays in the chat');
-
-      // Each corner ends above the next message's words.
-      const nextText = await box(page.getByText(TEXT.next).last());
-      const afterText = await box(page.getByText(TEXT.after).last());
-      assert.ok(slot.bottom <= nextText.top + 0.5, `the first corner (bottom ${slot.bottom}) ends above the grouped message (top ${nextText.top})`);
-      assert.ok(longDot.bottom <= afterText.top + 0.5, `the long name's corner (bottom ${longDot.bottom}) ends above the next message (top ${afterText.top})`);
+      // The "…" opens the sheet; its first row opens the page.
+      await more.tap();
+      const first = page.locator('[role="dialog"][aria-modal="true"]').last().locator('.deft-menu-item').first();
+      await first.waitFor();
+      assert.equal(await first.evaluate((el: Element) => el.tagName), 'A');
+      assert.equal(await first.getAttribute('href'), `/knowledge?slug=${PAGE.slug}`);
+      assert.equal((await first.innerText()).trim(), `Open in Knowledge: ${PAGE.title}`);
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });
 
-  test(`a phone, ${theme}: "…" > Save to Knowledge on a thread reply shows its dot, with the socket silent`, async () => {
-    const { context, page, errors } = await openPhone(theme, '&thread=root');
+  test(`a phone, ${theme}: "…" > Save to Knowledge on a thread reply shows its badge, with the socket silent; nothing moves`, async () => {
+    const { context, page, errors } = await openChat({ theme, query: '&thread=root' });
     try {
       const text = page.getByText(TEXT.reply).last();
       await text.waitFor();
-      const before = await box(text);
+      await page.getByText(TEXT.reply2).last().waitFor();
+      const fitted = await justFit(text);
+      assert.equal(fitted.lines, 1, 'one line');
+      assert.ok(fitted.spare >= 0 && fitted.spare < 1, `it just fits (${fitted.spare}px to spare)`);
+      const watch = () => positions([
+        ['the reply, last word', lastWord(text)],
+        ['the next reply', box(page.getByText(TEXT.reply2).last())],
+      ]);
+      const before = await watch();
       await page.evaluate(() => { (window as any).__saveFor = 'reply'; });
       // The reply's own "…": in the nearest block that holds one.
-      const row = text.locator('xpath=ancestor::div[.//button[@aria-label="More message actions"]][1]');
+      const row = text.locator('xpath=ancestor::div[.//button[starts-with(@aria-label, "More message actions")]][1]');
       await row.getByRole('button', { name: 'More message actions' }).click();
       await page.getByRole('menuitem', { name: 'Save to Knowledge' }).click();
-      const dot = page.getByRole('link', { name: `Captured in Knowledge: ${PAGE.title}` });
-      await dot.waitFor();
+      const more = row.getByRole('button', { name: THREAD_CAPTURED });
+      await more.waitFor();
       const calls = await page.evaluate(() => (window as any).__deftApiCalls as Array<{ method: string; path: string }>);
       assert.equal(calls.filter((call: ApiCall) => call.method === 'POST' && call.path === '/api/spaces/s1/knowledge').length, 1, 'one save');
       assert.ok(calls.some((call: ApiCall) => call.method === 'GET' && call.path.startsWith('/api/spaces/s1/knowledge/sources?ids=') && call.path.includes('reply')), 'the thread asks about its reply by id');
 
-      const looks = await slotLooks(dot);
-      assert.deepEqual(looks.link, [44, 44]);
-      assert.deepEqual(looks.dot, [8, 8]);
+      assert.deepEqual(await watch(), before, 'the reply\'s words and the next reply stay put');
+      assert.deepEqual(await lineRoom(text), fitted, 'the line that just fits still fits');
+      const looks = await badge(more);
+      assert.deepEqual(looks.size, [8, 8]);
+      assert.deepEqual(looks.button, [44, 44]);
+      assert.equal(looks.inside, true);
       assert.equal(looks.colour, GREEN[theme]);
-      const slot = await box(dot);
-      const word = await lastWord(text);
-      assert.equal(overlaps(word, slot), false, 'the last word lies clear of the corner');
-      assert.equal(await hitsDot(page, centre(word)), false, 'a tap on the last word does not open the page');
-      const now = await box(text);
-      assert.deepEqual([now.left, now.top], [before.left, before.top], 'the reply text does not move');
+      assert.equal(looks.tapGoesToButton, true);
+      assert.equal(await page.locator('[data-knowledge-dot]:visible').count(), 0, 'no dot in the words by touch');
+
+      await more.click();
+      const first = page.getByRole('menuitem').first();
+      await first.waitFor();
+      assert.equal(await first.getAttribute('href'), `/knowledge?slug=${PAGE.slug}`);
+      assert.equal((await first.innerText()).trim(), `Open in Knowledge: ${PAGE.title}`);
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });
 }
 
+test('a touch tablet, Knowledge lying over the chat and the message\'s tools showing: the dot\'s 44px line lies clear of both', async () => {
+  const { context, page, errors } = await openChat({ width: 1024, room: 774 });
+  try {
+    const root = page.getByText(TEXT.root).last();
+    await root.waitFor();
+    const word = await lastWord(root);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__pages.root = [{ message_id: 'root', page_id: 'p-1', slug: 'ship-on-friday', title: 'Ship on Friday' }];
+      w.__deftDeliver('knowledge:created', { id: 'p-1', space_id: 's1', source_message_id: 'root' });
+    });
+    const dot = page.getByRole('link', { name: `Captured in Knowledge: ${PAGE.title}` });
+    await dot.waitFor();
+    assert.equal(await dot.getAttribute('data-knowledge-line'), '', 'a line of its own, not the inline dot');
+    assert.equal(await page.locator('[data-knowledge-dot]:visible').count(), 1);
+    assert.deepEqual(await lastWord(root), word, 'the words do not move');
+
+    await page.getByRole('button', { name: 'Open knowledge panel' }).click();
+    const panel = page.locator('[data-side-panel="over"]');
+    await panel.waitFor();
+    // The message's tools, by keyboard (after a press, focus() alone does not show them).
+    await page.locator('[data-message-id="root"]').getByRole('button', { name: 'More message actions' }).focus();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    const tools = page.locator('[data-message-id="root"]').getByRole('toolbar', { name: 'Message actions' });
+    await tools.waitFor();
+
+    const at = await box(dot);
+    assert.deepEqual([Math.round(at.right - at.left), Math.round(at.bottom - at.top)], [44, 44], '44px');
+    assert.equal(overlaps(at, await box(tools)), false, 'clear of the message\'s tools');
+    assert.equal(overlaps(at, await box(panel)), false, 'clear of the panel');
+    const [midX, midY] = centre(at);
+    for (const point of [[midX, midY], [at.left + 2, midY], [at.right - 2, midY], [midX, at.top + 2], [midX, at.bottom - 2]] as const) {
+      assert.equal(await hitsDot(page, point), true, `a tap at ${point.map(Math.round)} opens the page`);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('a mouse: the dot ends the words, 16px, and the words do not move', async () => {
+  const { context, page, errors } = await openChat({ width: 1280, touch: false });
+  try {
+    const root = page.getByText(TEXT.root).last();
+    await root.waitFor();
+    const word = await lastWord(root);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__pages.root = [{ message_id: 'root', page_id: 'p-1', slug: 'ship-on-friday', title: 'Ship on Friday' }];
+      w.__deftDeliver('knowledge:created', { id: 'p-1', space_id: 's1', source_message_id: 'root' });
+    });
+    const dot = page.getByRole('link', { name: `Captured in Knowledge: ${PAGE.title}` });
+    await dot.waitFor();
+    assert.equal(await page.locator('[data-knowledge-dot]:visible').count(), 1, 'the inline dot only');
+    assert.equal(await dot.getAttribute('data-knowledge-line'), null);
+    const at = await box(dot);
+    assert.deepEqual([Math.round(at.right - at.left), Math.round(at.bottom - at.top)], [16, 16]);
+    assert.deepEqual(await lastWord(root), word, 'the words do not move');
+    assert.ok(at.left >= word.right, 'after the last word');
+    const edited = await box(page.getByRole('button', { name: '(edited)' }).first());
+    assert.ok(edited.left >= at.right, 'before "(edited)"');
+    assert.equal(await page.locator('[data-knowledge-badge]').count(), 0, 'no badge with a mouse in the channel');
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test('a phone: a notice from another chat reads nothing; a removed page\'s dot goes at once; a receipt alone never draws one', async () => {
-  const { context, page, errors } = await openPhone('light');
+  const { context, page, errors } = await openChat();
   try {
     await page.getByText(TEXT.root).last().waitFor();
     await page.waitForFunction(() => (window as any).__sourceReads > 0);
@@ -267,28 +404,70 @@ test('a phone: a notice from another chat reads nothing; a removed page\'s dot g
     });
     await page.waitForTimeout(400);
     assert.equal(await page.evaluate(() => (window as any).__sourceReads), reads, 'another chat\'s notice reads nothing');
-    assert.equal(await page.locator('[data-knowledge-dot]:visible').count(), 0);
+    assert.equal(await page.locator('[data-knowledge-badge]').count(), 0);
 
     await page.evaluate(() => { (window as any).__deftDeliver('knowledge:created', { id: 'p-1', space_id: 's1', source_message_id: 'root' }); });
-    const dot = page.getByRole('link', { name: 'Captured in Knowledge: Ship on Friday' });
-    await dot.waitFor();
+    const more = page.getByRole('button', { name: CAPTURED });
+    await more.waitFor();
 
-    // Removed: the dot goes before the read comes back (the read is held, and would still list it).
+    // Removed: the badge goes before the read comes back (the read is held, and would still list it).
     await page.evaluate(() => {
       const w = window as any;
       w.__holdSources();
       w.__deftDeliver('knowledge:deleted', { id: 'p-1', space_id: 's1', source_message_id: null });
     });
-    await dot.waitFor({ state: 'detached' });
+    await more.waitFor({ state: 'detached' });
     await page.evaluate(() => { const w = window as any; delete w.__pages.root; w.__hold = null; w.__release(); });
     await page.waitForTimeout(200);
-    assert.equal(await page.locator('[data-knowledge-dot]:visible').count(), 0);
+    assert.equal(await page.locator('[data-knowledge-badge], [data-knowledge-dot]:visible').count(), 0);
 
     const calls = await page.evaluate(() => (window as any).__deftApiCalls as Array<{ method: string; path: string }>);
     assert.equal(calls.some((call: ApiCall) => call.path.startsWith('/api/work-intents')), false, 'the dot never reads capture receipts');
     const asked = calls.filter((call: ApiCall) => call.path.startsWith('/api/spaces/s1/knowledge/sources?ids=')).map((call: ApiCall) => call.path).join(',');
     assert.match(asked, /root/);
     assert.doesNotMatch(asked, /gone/, 'a deleted message is never asked about');
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('the Knowledge panel: a list read begun before a delete and answering after it does not bring the page back', async () => {
+  const { context, page, errors } = await openChat({ width: 1280, touch: false });
+  try {
+    await page.getByText(TEXT.root).last().waitFor();
+    await page.evaluate(() => {
+      (window as any).__entries = [{
+        id: 'p-1', type: 'decision', title: 'Ship on Friday', content: 'We ship on Friday.', metadata: null, source_message_id: 'root', source_space_id: 's1',
+        created_by: 'u-rahul', created_at: '2026-12-15T09:00:00.000Z', updated_at: '2026-12-15T09:00:00.000Z', author_name: 'Rahul Mehta', author_avatar: null,
+        slug: 'ship-on-friday', scope: 'space', space_id: 's1',
+      }];
+    });
+    await page.getByRole('button', { name: 'Open knowledge panel' }).click();
+    const entry = page.getByText(PAGE.title, { exact: true });
+    await entry.waitFor();
+
+    // A change in this chat starts a read; it is held, and will answer with the list as it was (the page still in it).
+    const reads = await page.evaluate(() => (window as any).__listReads as number);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__holdList();
+      w.__deftDeliver('knowledge:created', { id: 'p-2', space_id: 's1', source_message_id: 'next' });
+    });
+    await page.waitForFunction((n: number) => (window as any).__listReads > n, reads);
+    const held = await page.evaluate(() => (window as any).__listReads as number);
+
+    // The page is removed while that read is on its way.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__entries = [];
+      w.__deftDeliver('knowledge:deleted', { id: 'p-1', space_id: 's1', source_message_id: null });
+    });
+    await entry.waitFor({ state: 'detached' });
+    await page.waitForFunction((n: number) => (window as any).__listReads > n, held);
+
+    // The older answer arrives last.
+    await page.evaluate(() => { (window as any).__releaseList(); });
+    await page.waitForTimeout(400);
+    assert.equal(await entry.count(), 0, 'the deleted page stays gone');
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

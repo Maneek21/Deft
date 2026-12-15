@@ -16,7 +16,8 @@ import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
 import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
-import { KnowledgeDot, KnowledgeDotSlot } from './knowledge-dot';
+import { KnowledgeBadge, KnowledgeDot } from './knowledge-dot';
+import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel } from '@/lib/knowledge-dot';
 import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
 import { MenuKeys } from './message-tools';
 import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, shownFor } from '@/lib/chat-read-while-open';
@@ -763,15 +764,14 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
         <div className="relative flex-1 min-w-0">
           {!msg.is_deleted && (
             <>
-              {/* The "…" and, by touch, the green dot's 44px share the top corner; the words go round it. */}
-              <span aria-hidden="true" data-thread-room=""
-                className={`float-right h-8 w-8 pointer-coarse:h-11 ${knowledgeMark ? 'max-md:h-11 max-md:w-22 pointer-coarse:w-22' : 'pointer-coarse:w-11'}`} />
-              <KnowledgeDotSlot mark={knowledgeMark} className="absolute right-11 top-0 z-[1]" />
+              {/* The "…" has the top corner; the words go round it. The corner is the same with a green dot
+                  (a badge on the "…" by touch or on a phone), so a capture moves no word. */}
+              <span aria-hidden="true" data-thread-room="" className="float-right h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11" />
               <button
                 type="button"
                 className="deft-icon-button absolute right-0 top-0 z-[1]"
                 style={{ color: 'var(--outline)' }}
-                aria-label="More message actions"
+                aria-label={knowledgeActionsLabel('More message actions', knowledgeMark)}
                 aria-expanded={moreMenuId === msg.id}
                 title="More"
                 onClick={(event) => {
@@ -783,10 +783,20 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
                 }}
               >
                 <MoreHorizontal size={16} strokeWidth={1.5} aria-hidden />
+                <KnowledgeBadge mark={knowledgeMark} className="hidden max-md:block pointer-coarse:block" />
               </button>
               {moreMenuId === msg.id && (
                 <AnchoredOverlay open onClose={() => setMoreMenuId(null)} anchorRef={moreButtonRef} viewportRef={listRef} width={236} role="menu" ariaLabel="More message actions">
                   <MenuKeys returnRef={moreButtonRef} onLeave={() => setMoreMenuId(null)}>
+                    {knowledgeMark && (
+                      <a role="menuitem" href={knowledgeHref(knowledgeMark.slug)} onClick={() => setMoreMenuId(null)}
+                        className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                        <span aria-hidden className="flex h-4 w-4 flex-shrink-0 items-center justify-center">
+                          <span className="block h-2 w-2 rounded-full" style={{ background: 'var(--success)' }} />
+                        </span>
+                        <span className="min-w-0 truncate">{knowledgeOpenLabel(knowledgeMark)}</span>
+                      </a>
+                    )}
                     <button type="button" role="menuitem" onClick={() => {
                       void saveToKnowledge(msg, hasFiles);
                       setMoreMenuId(null);
@@ -807,12 +817,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
             </span>
             {sender.isAgent && <AIBadge />}
             {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
-            {/* The time and the dot wrap together, so a long name never leaves the dot on a line of its own. */}
-            <span className="inline-flex items-baseline gap-x-2 whitespace-nowrap">
-              <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>
-                {formatMessageTime(msg.created_at)}
-              </span>
-              <KnowledgeDot mark={knowledgeMark} className="self-center max-md:hidden pointer-coarse:hidden" />
+            <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>
+              {formatMessageTime(msg.created_at)}
             </span>
           </div>
           {msg.is_deleted ? (
@@ -826,6 +832,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
                 style={{ color: 'var(--on-surface)' }}
               >
                 <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} asTyped={sender.kind === 'human'} />
+                {/* With a mouse the dot ends the words, as "(edited)" does; by touch it is the badge on the "…". */}
+                <KnowledgeDot mark={knowledgeMark} className="ml-1 max-md:hidden pointer-coarse:hidden" />
                 {msg.edited_at && (
                   <span className="text-[12px] ml-1.5" style={{ color: 'var(--outline)' }}>
                     (edited)

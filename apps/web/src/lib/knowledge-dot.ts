@@ -41,6 +41,16 @@ export function knowledgeDotLabel(mark: KnowledgeMark): string {
   return `${mark.updated ? 'Knowledge updated' : 'Captured in Knowledge'}: ${mark.title}${more}`;
 }
 
+/** A message's "…" when the message has a page: its own name, then what the badge on it means. */
+export function knowledgeActionsLabel(name: string, mark: KnowledgeMark | null | undefined): string {
+  return mark ? `${name}, ${mark.updated ? 'Knowledge updated' : 'Captured in Knowledge'}` : name;
+}
+
+/** The first row of a message's actions when it has a page: the link to that page. */
+export function knowledgeOpenLabel(mark: KnowledgeMark): string {
+  return `Open in Knowledge: ${mark.title}`;
+}
+
 // A read that is not a list (a stand-in, an old cache entry) counts as no page.
 const listOf = <T,>(value: readonly T[] | undefined): readonly T[] => (Array.isArray(value) ? value : []);
 

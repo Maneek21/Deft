@@ -4,7 +4,9 @@
  *
  * - The dot is 8px in the "done" green token, full strength, in a 16px link
  *   that grows to 44px by touch without taking room; its words name the page.
- *   In a chat, by touch, it has its own 44px corner beside the "…" instead.
+ *   In a chat, on a phone, it is a badge on the message's "…" (whose corner is
+ *   the same with or without it), the "…" names it and the first action opens
+ *   the page; by touch on a wider screen it takes a 44px line under the words.
  * - A message gets one only when the server lists it as the source of a page
  *   the viewer can open; the server checks capture receipts and sends the
  *   page's current title. The web never reads a receipt's own copy.
@@ -18,12 +20,14 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { DocumentKnowledgeDot, KNOWLEDGE_DOT_COLOR, KnowledgeDot, KnowledgeDotSlot } from '@/components/knowledge-dot';
+import { DocumentKnowledgeDot, KNOWLEDGE_DOT_COLOR, KnowledgeBadge, KnowledgeDot, KnowledgeDotLine } from '@/components/knowledge-dot';
 import {
   KNOWLEDGE_IDS_PER_READ,
   documentKnowledgeMark,
+  knowledgeActionsLabel,
   knowledgeDotLabel,
   knowledgeIdBatches,
+  knowledgeOpenLabel,
   knowledgeMarksByMessage,
   knowledgeSourcesUrl,
   noticeConcernsChat,
@@ -51,16 +55,28 @@ test('the dot: 8px, the success token at full strength, in a 16px link that is 4
   assert.equal(words(html), '', 'no visible text: the label is its accessible name');
 });
 
-test('in a chat, by touch, the dot has its own 44px corner, and is hidden with a fine pointer', () => {
-  const html = renderToStaticMarkup(createElement(KnowledgeDotSlot, { mark, className: 'absolute right-11 top-0' }));
+test('on a phone the dot is a badge on the "…", which names it; the first action opens the page', () => {
+  const badge = renderToStaticMarkup(createElement(KnowledgeBadge, { mark }));
+  assert.equal(attr(badge, 'aria-hidden'), 'true', 'a mark only: the button says it');
+  assert.match(attr(badge, 'class')!, /pointer-events-none absolute right-2\.5 top-2\.5 h-2 w-2 rounded-full/, 'inside the button, beside its icon');
+  assert.match(badge, /background:var\(--success\)/);
+  assert.equal(renderToStaticMarkup(createElement(KnowledgeBadge, { mark: null })), '');
+  assert.equal(knowledgeActionsLabel('Open message actions', mark), 'Open message actions, Captured in Knowledge');
+  assert.equal(knowledgeActionsLabel('Open message actions', { ...mark, updated: true }), 'Open message actions, Knowledge updated');
+  assert.equal(knowledgeActionsLabel('Open message actions', undefined), 'Open message actions');
+  assert.equal(knowledgeOpenLabel(mark), 'Open in Knowledge: Ship on Friday');
+});
+
+test('by touch on a wider screen the dot takes a 44px line of its own, and is hidden otherwise', () => {
+  const html = renderToStaticMarkup(createElement(KnowledgeDotLine, { mark }));
   const link = attr(html, 'class')!;
   assert.match(link, /\bh-11 w-11\b/, '44px');
-  assert.match(link, /(^| )hidden /);
-  assert.match(link, /max-md:flex pointer-coarse:flex/);
+  assert.match(link, /^hidden /);
+  assert.match(link, /md:pointer-coarse:flex/);
   assert.match(html, /class="block h-2 w-2 rounded-full" style="background:var\(--success\)"/);
   assert.equal(attr(html, 'aria-label'), 'Captured in Knowledge: Ship on Friday');
   assert.equal(attr(html, 'href'), '/knowledge?slug=ship-on-friday');
-  assert.equal(renderToStaticMarkup(createElement(KnowledgeDotSlot, { mark: null })), '');
+  assert.equal(renderToStaticMarkup(createElement(KnowledgeDotLine, { mark: null })), '');
 });
 
 test('its words name the page, and it opens the page', () => {
@@ -144,14 +160,23 @@ test('the channel and the thread draw the dot from the same read, and a document
   const chat = source('../components/space-chat.tsx');
   assert.match(chat, /useMessageKnowledge\(spaceId, knowledgeMessageIds\)/);
   assert.match(chat, /const knowledgeMark = msg\.is_deleted \? undefined : knowledgeMarks\[msg\.id\]/, 'a deleted message keeps no dot');
-  assert.equal([...chat.matchAll(/<KnowledgeDot mark=\{knowledgeMark\} className="[^"]*max-md:hidden pointer-coarse:hidden"/g)].length, 2, 'inline only with a fine pointer');
-  assert.match(chat, /<KnowledgeDotSlot mark=\{knowledgeMark\}/);
+  assert.equal([...chat.matchAll(/<KnowledgeDot mark=\{knowledgeMark\} className="ml-1 max-md:hidden pointer-coarse:hidden" \/>\s*\{msg\.edited_at/g)].length, 2, 'with a mouse the dot ends the words, before "(edited)"');
+  assert.equal([...chat.matchAll(/<KnowledgeDotLine mark=\{knowledgeMark\} \/>/g)].length, 2, 'by touch on a wider screen, a line under the words');
+  assert.match(chat, /aria-label=\{knowledgeActionsLabel\('Open message actions', knowledgeMark\)\}/);
+  assert.match(chat, /<KnowledgeBadge mark=\{knowledgeMark\} \/>/);
+  assert.equal([...chat.matchAll(/data-phone-room="" className="float-right h-10 w-8 md:hidden"/g)].length, 2, 'the phone corner is the same with a dot');
+  assert.doesNotMatch(chat, /KnowledgeDotSlot|data-knowledge-room/);
+  assert.match(chat, /label=\{knowledgeOpenLabel\(mark\)\}\s*href=\{knowledgeHref\(mark\.slug\)\}/, 'the sheet opens the page first');
   assert.match(chat, /if \(res\.ok\) \{\s*refreshKnowledgeDots\(\);/, 'Save to Knowledge reads the dots again at once');
   assert.doesNotMatch(chat, /work-intents|refreshKnowledgeReceipts/);
   const thread = source('../components/thread-panel.tsx');
   assert.match(thread, /useMessageKnowledge\(spaceId, knowledgeMessageIds\)/);
   assert.match(thread, /const knowledgeMark = msg\.is_deleted \? null : knowledgeMarks\[msg\.id\]/);
-  assert.match(thread, /aria-label="More message actions"/);
+  assert.match(thread, /aria-label=\{knowledgeActionsLabel\('More message actions', knowledgeMark\)\}/);
+  assert.match(thread, /data-thread-room="" className="float-right h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11"/, 'the corner is the same with a dot');
+  assert.match(thread, /<KnowledgeBadge mark=\{knowledgeMark\} className="hidden max-md:block pointer-coarse:block" \/>/);
+  assert.match(thread, /\{knowledgeOpenLabel\(knowledgeMark\)\}/, 'the menu opens the page first');
+  assert.doesNotMatch(thread, /KnowledgeDotSlot/);
   assert.match(thread, /knowledgeSaveRequest\(msg\)/);
   assert.match(thread, /if \(res\.ok\) \{\s*refreshKnowledgeDots\(\);/, 'a reply saved from the thread shows its dot at once');
   const hook = source('../hooks/use-message-knowledge.ts');
@@ -161,6 +186,8 @@ test('the channel and the thread draw the dot from the same read, and a document
   const panel = source('../components/knowledge-panel.tsx');
   assert.match(panel, /noticeConcernsChat\(notice, spaceId\)/, 'the panel reads again for its own chat; it never inserts what the room sent');
   assert.doesNotMatch(panel, /setEntries\(prev => \[entry/);
+  assert.equal([...panel.matchAll(/setEntries\(prev => prev\.filter\(e => e\.id !== id\)\);[^]*?void loadRef\.current\(\);/g)].length, 2,
+    'a delete, heard or made here, reads the list again so an older read cannot bring the page back');
   const page = source('../components/documents/document-page.tsx');
   assert.equal([...page.matchAll(/<DocumentKnowledgeDot pages=\{knowledgePages\} \/>/g)].length, 2, 'a document and a spreadsheet');
   assert.match(page, /refreshInterval: DOCUMENT_KNOWLEDGE_REFRESH_MS/);

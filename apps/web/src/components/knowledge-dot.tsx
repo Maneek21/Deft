@@ -9,10 +9,13 @@
 // by touch through a ring around it that takes no room. The words are its
 // accessible name and its tooltip.
 //
-// In a chat, a phone or a touch screen shows the dot in its own 44px corner
-// instead (KnowledgeDotSlot), beside the message's "…": the message keeps that
-// corner free, so the target lies over no words, no "edited" and no other
-// message, and the inline dot is hidden there.
+// In a chat, a phone or a touch screen shows no dot in the words. The dot is a
+// badge on the message's "…" instead (KnowledgeBadge), whose corner the message
+// keeps free with or without a dot, so a capture never moves a word; the "…"
+// names it and its first action opens the page. By touch on a wider screen
+// (a tablet) the dot takes a line of its own under the words, its 44px
+// target over nothing else (KnowledgeDotLine); with a mouse it ends the words,
+// as "(edited)" does.
 
 import { documentKnowledgeMark, knowledgeDotLabel, knowledgeHref, type DocumentKnowledgePage, type KnowledgeMark } from '@/lib/knowledge-dot';
 
@@ -35,12 +38,26 @@ export function KnowledgeDot({ mark, className = '' }: { mark: KnowledgeMark | n
 }
 
 /**
- * The dot in a message's own corner, by touch (a phone, or any coarse
- * pointer): a 44px link with the 8px dot in its middle. The caller places it
- * and keeps the room for it; with a fine pointer it is hidden and the inline
- * dot shows.
+ * The dot as a badge on a message's "…", top right of its icon, inside the
+ * button's own target. Only a mark: the button's name says it, and its first
+ * action opens the page. The caller says where it shows (by touch, on a phone).
  */
-export function KnowledgeDotSlot({ mark, className = '' }: { mark: KnowledgeMark | null | undefined; className?: string }) {
+export function KnowledgeBadge({ mark, className = '' }: { mark: KnowledgeMark | null | undefined; className?: string }) {
+  if (!mark) return null;
+  return (
+    <span aria-hidden="true" data-knowledge-badge=""
+      className={`pointer-events-none absolute right-2.5 top-2.5 h-2 w-2 rounded-full print:hidden ${className}`}
+      style={{ background: KNOWLEDGE_DOT_COLOR }} />
+  );
+}
+
+/**
+ * The dot on a line of its own under a message's words: by touch on a wider
+ * screen only, where the message has no "…" of its own. A 44px link at the
+ * start of the line, clear of the message's tools at the top right and of a
+ * panel lying over the right of the chat.
+ */
+export function KnowledgeDotLine({ mark }: { mark: KnowledgeMark | null | undefined }) {
   if (!mark) return null;
   const label = knowledgeDotLabel(mark);
   return (
@@ -49,8 +66,8 @@ export function KnowledgeDotSlot({ mark, className = '' }: { mark: KnowledgeMark
       aria-label={label}
       title={label}
       data-knowledge-dot=""
-      data-knowledge-slot=""
-      className={`hidden h-11 w-11 items-center justify-center rounded-full hover:bg-[var(--success-container)] max-md:flex pointer-coarse:flex print:hidden ${className}`}
+      data-knowledge-line=""
+      className="hidden h-11 w-11 items-center justify-center rounded-full hover:bg-[var(--success-container)] md:pointer-coarse:flex print:hidden"
     >
       <span aria-hidden="true" className="block h-2 w-2 rounded-full" style={{ background: KNOWLEDGE_DOT_COLOR }} />
     </a>
