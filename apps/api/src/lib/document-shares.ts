@@ -566,6 +566,27 @@ export type ListedFolderLink = {
 };
 
 /**
+ * The chats whose folder `documentId` sits under, for "Who has access"
+ * (listDocumentAccess): each chat's name only where `userId` can read the
+ * chat, each folder's name only where they can see it. Exported for its
+ * planning test.
+ */
+export function documentAccessFolderLinksQuery(orgId: string, userId: string, documentId: string): SQL {
+  return sql`SELECT access_link.space_id, access_link.role,
+        CASE WHEN ${visibleDriveIdSql(userId, orgId, sql.raw('access_link_folder.drive_id'))}
+          OR ${folderIdLinkVisibleSql(userId, orgId, sql.raw('access_link.folder_id'))} THEN access_link.folder_name END AS folder_name,
+        CASE WHEN EXISTS (SELECT 1 FROM ${spaces} WHERE ${spaces.id} = access_link.space_id AND ${spaces.org_id} = ${orgId}
+            AND (EXISTS (SELECT 1 FROM space_members access_link_seat
+                WHERE access_link_seat.space_id = access_link.space_id AND access_link_seat.user_id = ${userId})
+              OR ${unjoinedPublicSpaceReadableSql(userId)}))
+          THEN access_link_chat.name END AS space_name
+      FROM (${documentFolderLinksQuery(orgId, documentId)}) access_link
+      JOIN doc_folders access_link_folder ON access_link_folder.id = access_link.folder_id
+      JOIN spaces access_link_chat ON access_link_chat.id = access_link.space_id
+      ORDER BY access_link.link_id`;
+}
+
+/**
  * "Who has access" for someone with edit on the document: its shares,
  * oldest first, as they may see them (header), and the chats whose folder it sits under
  * (documentFolderLinksQuery, the reach of the folder rule), each chat named
@@ -580,18 +601,7 @@ export async function listDocumentAccess(orgId: string, userId: string, document
       .where(and(eq(documentShares.org_id, orgId), eq(documentShares.document_id, documentId)))
       .orderBy(asc(documentShares.created_at), asc(documentShares.id));
     const shares = await listedSharesInTx(tx, orgId, userId, rows);
-    const links = (await tx.execute(sql`SELECT access_link.space_id, access_link.role,
-        CASE WHEN ${visibleDriveIdSql(userId, orgId, sql.raw('access_link_folder.drive_id'))}
-          OR ${folderIdLinkVisibleSql(userId, orgId, sql.raw('access_link.folder_id'))} THEN access_link.folder_name END AS folder_name,
-        CASE WHEN EXISTS (SELECT 1 FROM ${spaces} WHERE ${spaces.id} = access_link.space_id AND ${spaces.org_id} = ${orgId}
-            AND (EXISTS (SELECT 1 FROM space_members access_link_seat
-                WHERE access_link_seat.space_id = access_link.space_id AND access_link_seat.user_id = ${userId})
-              OR ${unjoinedPublicSpaceReadableSql(userId)}))
-          THEN access_link_chat.name END AS space_name
-      FROM (${documentFolderLinksQuery(orgId, documentId)}) access_link
-      JOIN doc_folders access_link_folder ON access_link_folder.id = access_link.folder_id
-      JOIN spaces access_link_chat ON access_link_chat.id = access_link.space_id
-      ORDER BY access_link.link_id`)).rows as Array<{ space_id: string; role: DocShareRole; folder_name: string | null; space_name: string | null }>;
+    const links = (await tx.execute(documentAccessFolderLinksQuery(orgId, userId, documentId))).rows as Array<{ space_id: string; role: DocShareRole; folder_name: string | null; space_name: string | null }>;
     const folderLinks: ListedFolderLink[] = links.map((link) => ({
       space_id: link.space_name === null ? null : link.space_id, space_name: link.space_name, role: link.role, folder_name: link.folder_name,
     }));

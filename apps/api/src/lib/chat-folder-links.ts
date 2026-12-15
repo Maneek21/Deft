@@ -49,11 +49,12 @@ import { driveFiles as driveFilesTable } from '@deft/db/drive-files';
 import { spaceMembers, spaces } from '@deft/db/schema';
 import { db } from './db.js';
 import {
-  chatFolderHeldSql, DOC_ROLE_RANK, folderIdLinkVisibleSql, roleAtLeast, visibleDocumentIdSql, visibleDriveFileIdSql, visibleDriveIdSql,
+  canHoldDocumentAccessSql, chatFolderHeldSql, DOC_ROLE_RANK, folderIdLinkVisibleSql, roleAtLeast, visibleDocumentIdSql, visibleDriveFileIdSql, visibleDriveIdSql,
 } from './document-access.js';
 import { accessLossInTx, finishAccessLoss } from './document-access-change.js';
 import { emitDocumentAccessChanged } from './document-access-events.js';
 import { DocumentRefusal, insertFolderInTx } from './documents.js';
+import { driveFilesEnabled } from './drive-files-flag.js';
 import { driveFilesWhere } from './drive-files.js';
 import { driveAccess, lockActorInTx, type DriveActor } from './drive-locks.js';
 import { andSpreadsheetsHiddenSql } from './sheets-enabled.js';
@@ -90,14 +91,17 @@ async function lockChatInTx(tx: Tx, actor: DriveActor, spaceId: string): Promise
 }
 
 /**
- * A plain seat check, before anything else is read: someone outside the chat
- * gets the same answer whatever the chat, folder or link is (the locked check,
- * requireSeatLockedInTx, still runs under the locks).
+ * A seat check before anything else is read: someone outside the chat, or an
+ * actor who can't hold access (a paused agent, an inactive member: the
+ * grant's own active-actor rule), gets the same answer whatever the chat,
+ * folder or link is. The locked check, requireSeatLockedInTx, still runs
+ * under the locks.
  */
 async function requireSeatFirstInTx(tx: Tx, actor: DriveActor, spaceId: string): Promise<void> {
   const [seat] = await tx.select({ id: spaceMembers.id }).from(spaceMembers)
     .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
-    .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, actor.id), eq(spaces.org_id, actor.org_id))).limit(1);
+    .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, actor.id), eq(spaces.org_id, actor.org_id),
+      canHoldDocumentAccessSql(sql`${actor.id}`, actor.org_id))).limit(1);
   if (!seat) throw NOT_IN_CHAT();
 }
 
@@ -295,7 +299,8 @@ export function chatFolderTreeQueries(userId: string, orgId: string, folder: { i
 /**
  * The chat's folder as a tree for `userId`: its folders at every depth (the
  * folder's own children at the top, `parent_folder_id` null), the documents
- * and the drive files under it the viewer can open, in the shapes GET
+ * and the drive files under it the viewer can open (none while files in
+ * drives are switched off), in the shapes GET
  * /api/drives/:id/tree answers (and `files`). Null when the chat has no
  * folder that gives them anything (linkedFolderFor). Every id stays in SQL:
  * one statement per set, each walking down from the linked folder
@@ -310,7 +315,8 @@ export async function chatFolderTree(reader: Reader, userId: string, orgId: stri
       id: string; kind: string; title: string; icon: string | null; folder_id: string | null; parent_document_id: string | null;
       position: number; updated_at: Date | string; last_edited_at: Date | string | null; last_edited_by: string | null;
     }>;
-  const treeFiles = await driveFilesWhere(reader, orgId, linked.drive_id, statements.files);
+  // Files in drives switched off: none are listed, and none are read (lib/drive-files-flag.ts).
+  const treeFiles = driveFilesEnabled() ? await driveFilesWhere(reader, orgId, linked.drive_id, statements.files) : [];
   const visibleIds = new Set(docs.map((doc) => doc.id));
   const iso = (value: Date | string | null) => (value === null ? null : new Date(value).toISOString());
   return {

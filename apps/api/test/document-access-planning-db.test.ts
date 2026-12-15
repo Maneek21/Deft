@@ -26,6 +26,7 @@ import { closeDb, db } from '../src/lib/db.js';
 import {
   documentRoleQuery,
   documentViewersQuery,
+  driveFileRoleQuery,
   driveRoleQuery,
   folderLinkRoleQuery,
   spaceMembersWhoCannotOpenQuery,
@@ -37,7 +38,7 @@ import { breadcrumbChainQuery, driveTreeDocumentsQuery, favoriteDocumentsQuery, 
 import { driveFilesWhereQuery, favoriteDriveFilesQuery, recentDriveFilesQuery } from '../src/lib/drive-files.js';
 import { documentCardsQuery, fullDriveQuery, postableDocumentsQuery, spaceSharedDocumentsQuery } from '../src/lib/chat-documents.js';
 import { chatFolderTreeQueries, linkedFolderQuery } from '../src/lib/chat-folder-links.js';
-import { newlyReachedQuery } from '../src/lib/document-shares.js';
+import { documentAccessFolderLinksQuery, newlyReachedQuery } from '../src/lib/document-shares.js';
 import { accessRequestReviewersQuery } from '../src/lib/document-access-requests.js';
 import { projectLinkedDrivesQuery, targetLinkedDocumentsQuery } from '../src/lib/linked-documents.js';
 import { visibleDriveFileVersionsSql, visibleFilesSql } from '../src/lib/workspace-export/attachments.js';
@@ -249,6 +250,8 @@ test('a chat folder\'s home and tree plan within budget, over a large subtree', 
       WHERE org_id = $1 AND drive_id = $2 AND parent_document_id IS NULL`, [fx.orgId, link.drive_id, below]);
     await fx.client.query('ANALYZE doc_folders, documents');
     const tree = chatFolderTreeQueries(member, fx.orgId, { id: link.folder_id, drive_id: link.drive_id });
+    const { rows: [inFolder] } = await fx.client.query('SELECT id FROM documents WHERE org_id = $1 AND folder_id = $2 LIMIT 1',
+      [fx.orgId, below[below.length - 1]]);
     return [
       // GET /api/spaces/:id/documents and the tree: the chat's folder as the viewer holds it.
       ['the chat\'s folder (linkedFolderFor)', linkedFolderQuery(db, member, fx.orgId, fx.spaces.team).toSQL()],
@@ -256,6 +259,10 @@ test('a chat folder\'s home and tree plan within budget, over a large subtree', 
       ['folder tree: folders', query(tree.folders)],
       ['folder tree: documents', query(tree.documents)],
       ['folder tree: drive files', driveFilesWhereQuery(db, fx.orgId, link.drive_id, tree.files).toSQL()],
+      // A drive file's role, a point lookup (the file page and the attachment check), through the chat folder too.
+      ['drive file role (point lookup)', query(driveFileRoleQuery(member, fx.orgId, 'planning-drive-file'))],
+      // GET /api/documents/:id/shares: the chats whose folder the document sits under, deep in the subtree.
+      ['who has access: the chat folders', query(documentAccessFolderLinksQuery(fx.orgId, member, inFolder?.id ?? 'planning-document'))],
     ];
   });
 });

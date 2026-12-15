@@ -372,7 +372,9 @@ export async function driveFileForViewer(reader: Reader, actor: DriveActor, file
     role: role!,
     driveRole,
     currentFileId: file.current_file_id,
-    drive: { id: access.drive.id, name: driveRole ? access.drive.name : null, kind: access.drive.kind },
+    // Someone who reaches the file only through a chat's folder gets the drive's id (the folder's address) but not
+    // its name or kind, as GET /api/documents/:id answers them.
+    drive: { id: access.drive.id, name: driveRole ? access.drive.name : null, kind: driveRole ? access.drive.kind : null },
     folders,
   };
 }

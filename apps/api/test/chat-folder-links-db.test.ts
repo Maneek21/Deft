@@ -15,14 +15,16 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import { authorizeAttachmentDownload, AttachmentDownloadAuthorityError } from '../src/lib/attachment-access.js';
-import { closeDb } from '../src/lib/db.js';
+import { closeDb, db } from '../src/lib/db.js';
 import { documentRoleFor, driveFileRoleFor, driveRoleFor, folderLinkRoleFor } from '../src/lib/document-access.js';
 import { onDocumentAccessChanged, type DocumentAccessChange } from '../src/lib/document-access-events.js';
-import { onAccessLossInTx } from '../src/lib/document-access-change.js';
+import { accessLossInTx, finishAccessLoss, onAccessLossInTx } from '../src/lib/document-access-change.js';
+import '../src/lib/document-suggestions.js';
 import { mentionReach } from '../src/lib/mention-reach.js';
 import { createWebSession, verifyWebAccess } from '../src/lib/web-sessions.js';
 import { docFolderRoutes } from '../src/routes/doc-folders.js';
 import { documentRoutes } from '../src/routes/documents.js';
+import { driveFileRoutes } from '../src/routes/drive-files.js';
 import { driveRoutes } from '../src/routes/drives.js';
 import { spaceRoutes } from '../src/routes/spaces.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
@@ -44,6 +46,7 @@ before(async () => {
       { path: '/api/drives', app: driveRoutes },
       { path: '/api/documents', app: documentRoutes },
       { path: '/api/doc-folders', app: docFolderRoutes },
+      { path: '/api/drive-files', app: driveFileRoutes },
     ],
   });
   onAccessLossInTx(async (_tx, change) => { lossesInTx.push(change); return []; });
@@ -375,6 +378,22 @@ test('an agent holds it only while active and in the chat: a paused agent sees n
     assert.equal(await documentRoleFor(agentUser, fx.orgId, doc), null, 'paused');
     assert.equal((await call(agentUser, 'GET', `/api/spaces/${chat}/documents`, undefined, 200)).linked_folder, null);
     assert.equal((await call(agentUser, 'GET', `/api/spaces/${chat}/folder-link/tree`, undefined, 404)).code, 'NOT_FOUND');
+    // Both writes answer a paused agent as someone outside the chat, before reading the link: the same 403 whether
+    // the link it names is this chat's, another one, or there is none at all.
+    const { rows: [held] } = await fx.client.query<{ id: string }>('SELECT id FROM doc_folder_links WHERE principal_id = $1', [chat]);
+    const refusedWith = new Set<string>();
+    for (const linkId of [held!.id, randomUUID()]) {
+      const body = await call(agentUser, 'DELETE', `/api/spaces/${chat}/folder-link`, { link_id: linkId }, 403);
+      refusedWith.add(`${body.code}: ${body.error}`);
+    }
+    const bare = await setting();
+    for (const target of [chat, bare.chat]) {
+      const body = await call(agentUser, 'DELETE', `/api/spaces/${target}/folder-link`, { link_id: randomUUID() }, 403);
+      refusedWith.add(`${body.code}: ${body.error}`);
+      const made = await call(agentUser, 'POST', `/api/spaces/${target}/folder-link`, { drive_id: bare.drive, name: 'x', role: 'view' }, 403);
+      refusedWith.add(`${made.code}: ${made.error}`);
+    }
+    assert.deepEqual([...refusedWith], ['SPACE_MEMBERSHIP_REQUIRED: You can only change the folder of a chat you are in']);
   } finally {
     await fx.client.query('UPDATE agent_employees SET is_active = true WHERE user_id = $1', [agentUser]);
   }
@@ -514,6 +533,46 @@ test('drive files under the folder: read through it, listed in the tree, gone on
   await fx.client.query('UPDATE drive_files SET folder_id = NULL WHERE id = $1', [inside]);
   assert.equal(await driveFileRoleFor(member, fx.orgId, inside), null, 'moved out');
   assert.deepEqual((await call(member, 'GET', `/api/spaces/${chat}/folder-link/tree`, undefined, 200)).files, []);
+});
+
+test('a file reached only through a chat folder: the drive is its id alone; a drive member gets its name and kind', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { owner, member } = fx.people;
+  const { drive, chat } = await setting();
+  const folder = await linkNewFolder(drive, chat, 'view');
+  const file = await insertDriveFile(drive, folder, 'brief.pdf');
+  const throughFolder = await call(member, 'GET', `/api/drive-files/${file}`, undefined, 200);
+  assert.deepEqual(throughFolder.drive, { id: drive, name: null, kind: null });
+  const asMember = await call(owner, 'GET', `/api/drive-files/${file}`, undefined, 200);
+  assert.deepEqual(asMember.drive, { id: drive, name: 'Team files', kind: 'private' });
+});
+
+test('files in drives switched off: the folder’s tree lists none of its stored files', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  const { drive, chat } = await setting();
+  const folder = await linkNewFolder(drive, chat, 'edit');
+  const file = await insertDriveFile(drive, folder, 'stored.pdf');
+  assert.deepEqual((await call(member, 'GET', `/api/spaces/${chat}/folder-link/tree`, undefined, 200)).files.map((f: { id: string }) => f.id), [file]);
+  const before = process.env.DEFT_DRIVE_FILES_ENABLED;
+  process.env.DEFT_DRIVE_FILES_ENABLED = 'false';
+  try {
+    const tree = await call(member, 'GET', `/api/spaces/${chat}/folder-link/tree`, undefined, 200);
+    assert.deepEqual(tree.files, []);
+    assert.equal(tree.folder.id, folder, 'the folder itself is still there');
+  } finally {
+    if (before === undefined) delete process.env.DEFT_DRIVE_FILES_ENABLED;
+    else process.env.DEFT_DRIVE_FILES_ENABLED = before;
+  }
+});
+
+test('an access loss over a very large subtree: the open suggestions are found with one typed array, not one bind per document', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  // More ids than PostgreSQL takes as binds in one statement (65535): one bind each would fail the transaction.
+  const documentIds = Array.from({ length: 70_000 }, () => randomUUID());
+  const change = { orgId: fx.orgId, documentIds, userIds: [fx.people.member] };
+  const pending = await db.transaction((tx) => accessLossInTx(tx, change));
+  await finishAccessLoss(change, pending.result);
 });
 
 test('a picture in a document reached only through a chat folder downloads', async (t) => {
