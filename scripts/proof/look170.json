@@ -1,15 +1,15 @@
 {
-  "asked_at": "2026-12-15T18:41:57.217Z",
+  "asked_at": "2026-12-15T19:16:40.361Z",
   "jobs": [
     {
-      "name": "k25-guest-3",
-      "before": "d6d09d6a74080c9918e7e3c005bb1d341e9a9e22",
-      "after": "6aed333da268cc4eb6e6f1fb24c1b5459d6db181",
+      "name": "k25-dm429-after4",
+      "before": "af9f4bb2942fb22f9f5adf73e4db7172c1ef548a",
+      "after": "af9f4bb2942fb22f9f5adf73e4db7172c1ef548a",
       "pages": [
-        "retest"
+        "chat"
       ],
       "modes": [
-        "light"
+        "dark"
       ],
       "devices": [
         "laptop"
@@ -18,9 +18,10 @@
         "violet"
       ],
       "as": [
-        "guest"
+        "owner"
       ],
-      "kind": "pictures"
+      "kind": "video",
+      "journey": "dm-switch-429"
     }
   ]
 }
