@@ -1396,12 +1396,12 @@ export default function KnowledgePage() {
 
       {/* Entries */}
       <div id="knowledge-view" role="tabpanel" aria-labelledby={segmentedTabId('knowledge-view', activeView)}
-        className={`flex flex-col px-4 pb-4 md:min-h-0 md:flex-1 md:overflow-hidden md:pb-6 ${showGraph ? 'min-h-[480px] flex-1' : 'shrink-0'}`}>
+        className={`flex flex-col px-4 pb-4 md:min-h-0 md:flex-1 md:overflow-hidden md:pb-6 ${showGraph ? 'min-h-[480px] flex-1 max-md:shrink-0 max-md:basis-auto' : 'shrink-0'}`}>
       {/* Graph View — interactive force-directed graph */}
       {showGraph && (
         // The map, and a page opened from it beside it. Where the map would be left under 640 px wide, the page lies
-        // over the map instead of squeezing it.
-        <div ref={mapArea} className="@container relative flex min-h-0 flex-1 gap-3"
+        // over the map instead of squeezing it. On a phone the map grows with what it holds, and the page scrolls.
+        <div ref={mapArea} className="@container relative flex flex-1 gap-3 md:min-h-0 max-md:shrink-0 max-md:basis-auto"
           onKeyDown={e => {
             // Escape closes the page beside the map, unless it is being edited or a choice is waiting.
             if (e.key !== 'Escape' || e.defaultPrevented || !mapPanel || isPhone) return;
@@ -1476,10 +1476,10 @@ export default function KnowledgePage() {
               ? nothing('No channel graph data yet', 'Choose Company, or add knowledge in this channel.')
               : nothing('No graph data', 'Pages that link to each other draw it. Add pages on the Pages tab.')
           ) : (
-            // On a phone the card can be shorter than the map needs (a 200 px drawing, the readout and the legend), for
-            // instance under the company-memory note: the map's body then scrolls, so the whole legend can be reached.
-            // The drawing keeps its own pan and zoom (d3-zoom takes its touches and wheel); wider screens are unchanged.
-            <div className="flex min-h-0 flex-1 flex-col max-md:overflow-y-auto">
+            // On a phone the map's body is never shorter than it needs (a 200 px drawing, the readout and the legend),
+            // for instance under the company-memory note: the card grows and the page scrolls (the drawing takes its own
+            // touches and wheel, so a swipe outside it moves the page). It still fills a tall phone; wider screens are unchanged.
+            <div className="flex flex-1 flex-col md:min-h-0 max-md:shrink-0 max-md:basis-auto">
               {graphData.edges.length === 0 && <GraphNoLines mentions={mentionsOn} />}
               <Suspense fallback={spinner('Loading graph')}>
                 <KnowledgeGraph
