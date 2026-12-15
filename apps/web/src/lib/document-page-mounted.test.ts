@@ -246,6 +246,8 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 
 type Reply = { status: number; body?: unknown; bytes?: Buffer; contentType?: string };
 type Options = {
+  /** The caret label's fade is motion, so a test of it asks for full motion; the rest measure at rest. */
+  motion?: 'reduce' | 'no-preference';
   document?: Record<string, unknown>;
   members?: unknown[];
   collab?: Collab;
@@ -318,7 +320,7 @@ const DRIVE_MEMBERS = [
 ];
 
 async function open(browser: any, width: number, options: Options = {}) {
-  const tab = await browser.newPage({ reducedMotion: 'reduce',
+  const tab = await browser.newPage({ reducedMotion: options.motion ?? 'reduce',
     viewport: { width, height: options.height ?? 800 },
     ...(options.touch ? { hasTouch: true } : {}),
     ...(options.permissions ? { permissions: options.permissions } : {}),
@@ -576,6 +578,7 @@ test('mounted (final review I1): a faded caret label shows again when its person
       // The harness re-sends this a few times as the editor comes up: the same place each time, so no move.
       collab: { mode: 'sync', doc, awareness: () => { clock += 1; return states(); } },
       ready: 'Shared spec for the launch',
+      motion: 'no-preference',
     });
     const opacity = () => tab.evaluate(() => {
       const label = document.querySelector('[data-document-caret] .deft-caret-label');
