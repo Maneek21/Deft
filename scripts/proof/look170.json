@@ -1,10 +1,10 @@
 {
-  "asked_at": "2026-12-15T16:14:18.747Z",
+  "asked_at": "2026-12-15T16:39:59.000Z",
   "jobs": [
     {
-      "name": "k23-avatars-1",
+      "name": "k23-avatars-2",
       "before": "d6d09d6a74080c9918e7e3c005bb1d341e9a9e22",
-      "after": "8e50d277b30a0ee6de2cf670e8bd958f43ccec13",
+      "after": "2550d5cf3b2466d312275721556887a956ed321b",
       "pages": [
         "profile",
         "chat",
