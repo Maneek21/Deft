@@ -1254,6 +1254,11 @@ function treeAnswer(tab: any, status: number) {
   return tab.waitForResponse((response: any) => response.url().includes('/folder-link/tree') && response.status() === status);
 }
 
+/** Waits for the next read of the tab's documents the server answers with `status`. */
+function documentsAnswer(tab: any, status: number) {
+  return tab.waitForResponse((response: any) => new URL(response.url()).pathname === '/api/spaces/space-1/documents' && response.status() === status);
+}
+
 /** Lets the page take in what it was sent: two frames. */
 async function frames(tab: any) {
   await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(null)))));
@@ -1328,7 +1333,7 @@ test('170 piece 20 r5: a refused tree stays hidden through failed rereads and a 
   }
 });
 
-test('170 piece 20 r5: on recovery the home shows what the tree says now: with the tab still failing, a withheld drive name and actions stay withheld', async () => {
+test('170 piece 20 r5: on recovery the home shows what the tree says now: with the tab still failing, a withheld drive name and actions stay withheld, collapsed or expanded', async () => {
   const browser = await launch();
   try {
     const state: DocsTabState = {};
@@ -1353,14 +1358,60 @@ test('170 piece 20 r5: on recovery the home shows what the tree says now: with t
 
     state.treeStatus = undefined;
     const recovered = treeAnswer(tab, 200);
+    const tabFailed = documentsAnswer(tab, 500);
     await readAllAgain(tab);
     await recovered;
+    await tabFailed; // the tab was read again in this round, and failed: it still names the drive and offers both actions
     await home.getByRole('link', { name: 'Kickoff notes' }).waitFor();
     await frames(tab);
-    assert.ok((state.documentReads ?? 0) > 0 && state.documentsStatus === 500, 'the tab is still failing');
-    assert.equal(await home.getByTestId('space-docs-folder-meta').innerText(), 'Chat members can edit', 'no drive name');
-    assert.equal(await tab.getByRole('button', { name: 'Unlink general' }).count(), 0, 'no Unlink');
-    assert.equal(await tab.getByRole('button', { name: 'New document' }).count(), 0, 'no New document');
+    const withheld = async (when: string) => {
+      assert.equal(await home.getByTestId('space-docs-folder-meta').innerText(), 'Chat members can edit', `${when}: no drive name`);
+      assert.equal(await tab.getByRole('button', { name: 'Unlink general' }).count(), 0, `${when}: no Unlink`);
+      assert.equal(await tab.getByRole('button', { name: 'New document' }).count(), 0, `${when}: no New document`);
+    };
+    await withheld('recovered');
+
+    // Collapsed (the tab still failing), the header keeps following the tree; expanding reads the tree again.
+    await home.getByRole('button', { name: 'Collapse general' }).click();
+    await home.getByRole('button', { name: 'Expand general' }).waitFor();
+    await frames(tab);
+    assert.equal(await home.getByRole('link', { name: 'Kickoff notes' }).count(), 0, 'collapsed: no rows');
+    await withheld('collapsed');
+    const expandRead = treeAnswer(tab, 200);
+    await home.getByRole('button', { name: 'Expand general' }).click();
+    await expandRead;
+    await home.getByRole('link', { name: 'Kickoff notes' }).waitFor();
+    await frames(tab);
+    await withheld('expanded');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('170 piece 20 r6: a refusal that lands while the folder is collapsed hides the home too', async () => {
+  const browser = await launch();
+  try {
+    const state: DocsTabState = {};
+    const { tab, writes } = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }], { folder: true, state, chat: { spaceName: 'general', isDm: false } });
+    const home = tab.getByTestId('space-docs-folder');
+    await home.getByRole('link', { name: 'Kickoff notes' }).waitFor();
+    await home.getByRole('button', { name: 'Collapse general' }).click();
+    await home.getByRole('button', { name: 'Expand general' }).waitFor();
+    assert.equal(await home.getByTestId('space-docs-folder-meta').innerText(), 'in Workspace · Chat members can edit');
+
+    // The tree is refused while collapsed (and stays refused when the tab reads it again).
+    state.treeSequence = [404];
+    state.treeStatus = 500;
+    const refusedRead = treeAnswer(tab, 404);
+    await readAllAgain(tab);
+    await refusedRead;
+    await home.getByTestId('space-docs-folder-gone').waitFor();
+    await frames(tab);
+    assert.equal(await home.innerText(), 'This folder is no longer available.', 'nothing of the cached home');
+    for (const name of ['Unlink general', 'Expand general', 'Collapse general', 'New document']) {
+      assert.equal(await tab.getByRole('button', { name }).count(), 0, `no ${name}`);
+    }
+    assert.ok(!writes.some((write) => write.method === 'DELETE'), 'nothing was unlinked');
   } finally {
     await browser.close();
   }
@@ -1554,16 +1605,24 @@ test('170 piece 20 r2: a menu’s headings name their items (role="group"), and 
     await menu.waitFor();
     assert.equal(await menu.getByRole('group', { name: 'This chat' }).getByRole('menuitemradio').count(), 1);
     assert.equal(await menu.getByRole('group', { name: 'Other drives' }).getByRole('menuitemradio').count(), 2);
-    const focused = () => tab.evaluate('document.activeElement && document.activeElement.textContent') as Promise<string>;
-    await tab.waitForFunction('document.activeElement && /New folder/.test(document.activeElement.textContent)');
+    // The menu moves the focus in a frame after a key (and after it opens, motion 170): wait for it to land.
+    const focusOn = async (pattern: RegExp, message?: string) => {
+      await tab.waitForFunction((source: string) => new RegExp(source).test(document.activeElement?.textContent ?? ''), pattern.source, { timeout: 2000 })
+        .catch(() => undefined);
+      assert.match(await tab.evaluate('document.activeElement && document.activeElement.textContent') as string, pattern, message);
+    };
+    await focusOn(/New folder/);
+    // The menu focuses its first item in a frame after it opens; let those frames pass before the first key.
+    await frames(tab);
+    await frames(tab);
     await tab.keyboard.press('ArrowDown');
-    assert.match(await focused(), /Engineering/, 'down crosses into the next group');
+    await focusOn(/Engineering/, 'down crosses into the next group');
     await tab.keyboard.press('End');
-    assert.match(await focused(), /Leadership/);
+    await focusOn(/Leadership/);
     await tab.keyboard.press('ArrowDown');
-    assert.match(await focused(), /New folder/, 'and wraps');
+    await focusOn(/New folder/, 'and wraps');
     await tab.keyboard.press('ArrowUp');
-    assert.match(await focused(), /Leadership/);
+    await focusOn(/Leadership/);
     await tab.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached' });
     // The menu gives the focus back in the frame after it closes (useReturnFocus), so wait for it rather than read at once.

@@ -504,7 +504,9 @@ function LinkedFolderHome({ scope, spaceId, folder, action, onChanged, onStale }
   // A refusal replaces the cached tree with UNAVAILABLE_TREE, under this session, chat and link. SWR keeps data
   // through a later 500 or network error, and the cache outlives this component (the Chat tab unmounts the Docs
   // tab), so only a successful read replaces it, and the home shows only if that answer is for this folder.
-  const tree = useSWR<FolderTree>(open ? treeKey : null, fetchScoped, {
+  // The tree stays subscribed while the folder is collapsed (`open` shows or hides the rows only): the header
+  // keeps following it, and a refusal that lands then still hides the home. Expanding reads it again.
+  const tree = useSWR<FolderTree>(treeKey, fetchScoped, {
     onError: (error) => { if (refused(error)) void mutateCache(treeKey, UNAVAILABLE_TREE, { revalidate: false }); },
   });
   const gone = refused(tree.error);
@@ -556,7 +558,7 @@ function LinkedFolderHome({ scope, spaceId, folder, action, onChanged, onStale }
       <div className="flex min-w-0 flex-wrap items-center gap-x-1 sm:flex-nowrap">
         <button
           type="button"
-          onClick={() => setOpen((value) => !value)}
+          onClick={() => { if (!open) void rereadTree(); setOpen(!open); }}
           aria-expanded={open}
           aria-label={open ? `Collapse ${current.name}` : `Expand ${current.name}`}
           className="deft-control deft-control-sm inline-flex flex-shrink-0 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}
