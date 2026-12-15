@@ -1606,7 +1606,7 @@ test('170 piece 20 r2: a menu’s headings name their items (role="group"), and 
     assert.equal(await menu.getByRole('group', { name: 'This chat' }).getByRole('menuitemradio').count(), 1);
     assert.equal(await menu.getByRole('group', { name: 'Other drives' }).getByRole('menuitemradio').count(), 2);
     // The menu moves the focus in a frame after a key (and after it opens, motion 170): wait for it to land.
-    const focusOn = async (pattern: RegExp, message?: string) => {
+    const focusOn = async (pattern: RegExp, message = `the focus is on ${pattern.source}`) => {
       await tab.waitForFunction((source: string) => new RegExp(source).test(document.activeElement?.textContent ?? ''), pattern.source, { timeout: 2000 })
         .catch(() => undefined);
       assert.match(await tab.evaluate('document.activeElement && document.activeElement.textContent') as string, pattern, message);
