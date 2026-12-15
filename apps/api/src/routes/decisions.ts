@@ -3,7 +3,7 @@ import { eq, and, desc, ilike, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { wikiPages } from '@deft/db/schema';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
-import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestRole } from '../lib/guest-org-memory.js';
+import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, canWriteMemoryScope } from '../lib/guest-org-memory.js';
 import { guardedSpaceIdSql, readableSpaceIdsSubquerySql } from '../lib/wiki-provenance.js';
 
 export const decisionRoutes = new Hono();
@@ -124,7 +124,7 @@ decisionRoutes.patch('/:id', async (c) => {
     return c.json({ error: 'Decision not found', code: 'NOT_FOUND' }, 404);
   }
   // W2-AI-001: a guest never writes team-wide (org) memory.
-  if (existing.scope === 'org' && isGuestRole(user.role)) {
+  if (!canWriteMemoryScope(user.role, existing.scope)) {
     return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
   }
 

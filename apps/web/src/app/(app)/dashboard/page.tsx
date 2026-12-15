@@ -28,10 +28,12 @@ import { useLayoutStorage } from './lib/use-layout-storage';
 import { useDialogA11y } from './lib/use-dialog-a11y';
 import { getWidget } from './lib/registry';
 import {
+  canOfferNewTask,
   findFirstFreeSlot,
   hasWaitingApproval,
   heroLedeState,
   isGuestRole,
+  unreadSummary,
   waitingApprovalCount,
   withoutDecided,
 } from './lib/dashboard-helpers';
@@ -76,21 +78,23 @@ function Hero({
   onStandup: () => void; standupGenerating: boolean; hasStandup: boolean; isGuest: boolean;
   editMode: boolean; onToggleEdit: () => void;
 }) {
-  const { openDmWith } = useChatContext();
+  const { openDmWith, unreadCounts } = useChatContext();
+  // Defty by id: a guest's member list carries no one else's email (Q15).
+  const deftyUserId = useAuth().org?.defty_user_id ?? null;
   const { core, coreError, refreshCore, agentActivity, agentLoading, agentError, agentBehind } = useDashboardData();
   const [retrying, setRetrying] = useState(false);
 
   const [askingDefty, setAskingDefty] = useState(false);
   const [deftyError, setDeftyError] = useState<string | null>(null);
   // The bell's own number: the day is not called clear while it shows one, or while it is not known.
-  const { count: badge, known: badgeKnown } = useInboxCount();
+  const { count: badge, known: badgeKnown, open: laneOpen } = useInboxCount();
 
   const askDefty = async () => {
     if (askingDefty) return;
     setAskingDefty(true);
     setDeftyError(null);
     try {
-      if (!(await openDeftyDm(api, openDmWith))) setDeftyError(DEFTY_OPEN_ERROR);
+      if (!(await openDeftyDm(api, openDmWith, deftyUserId))) setDeftyError(DEFTY_OPEN_ERROR);
     } finally {
       setAskingDefty(false);
     }
@@ -99,19 +103,20 @@ function Hero({
   // The recent actions on screen: unread, out of date or holding a failure, they are not "nothing".
   const activityUnsure = agentLoading || Boolean(agentError) || agentBehind
     || agentActivity.some((action) => action.approval_status === 'approved' && action.executed_at !== null && action.error);
-  const totalUnread = core?.unread_spaces.reduce((s, u) => s + u.unread_count, 0) ?? 0;
+  // The same counts as the Chat badge (Q18).
+  const { total: totalUnread, spaces } = unreadSummary(unreadCounts);
   const overdueN = core?.overdue.length ?? 0;
   const dueTodayN = core?.due_today.length ?? 0;
   const inProgressN = core?.in_progress.length ?? 0;
   const { count: pendingApprovals, ids, denied: approvalsDenied, isLoading: approvalsLoading, failed: approvalsFailed } = usePendingApprovals();
   // A request decided since the page loaded is not waiting any more.
   const settled = withoutDecided(core, ids);
-  const ledeState = heroLedeState(settled, coreError, pendingApprovals);
+  const ledeState = heroLedeState(settled, coreError, pendingApprovals, totalUnread);
   const waiting = waitingApprovalCount(settled, pendingApprovals);
   const tasksAre = (n: number) => (n === 1 ? 'One task is' : `${n} tasks are`);
-  const spaces = core?.unread_spaces.length ?? 0;
   // The day is only called clear when every count is known, nothing waits and no agent action failed.
-  const clear = badgeKnown && badge === 0 && !approvalsLoading && !approvalsFailed && !approvalsDenied && !activityUnsure
+  // Seen is not done: an open item in Notifications' Needs you lane still waits (Q17).
+  const clear = badgeKnown && badge === 0 && !((laneOpen ?? 0) > 0) && !approvalsLoading && !approvalsFailed && !approvalsDenied && !activityUnsure
     && !settled?.attention?.some((item) => item.kind === 'agent_error');
 
   const handleRetry = async () => {
@@ -191,10 +196,12 @@ function Hero({
       </p>
 
       <div className="flex flex-wrap items-center gap-2">
-        <Link href="/tasks?new=1" className="deft-btn deft-btn-primary">
-          <Plus size={14} aria-hidden="true" />
-          New task
-        </Link>
+        {canOfferNewTask(isGuest, core?.projects) && (
+          <Link href="/tasks?new=1" className="deft-btn deft-btn-primary">
+            <Plus size={14} aria-hidden="true" />
+            New task
+          </Link>
+        )}
         <Link href="/chat" className="deft-btn deft-btn-secondary">Message</Link>
         <button type="button" onClick={() => { void askDefty(); }} disabled={askingDefty} aria-busy={askingDefty || undefined} className="deft-btn deft-btn-secondary">
           Ask Defty

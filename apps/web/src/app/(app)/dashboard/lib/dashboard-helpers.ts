@@ -14,6 +14,33 @@ export function isGuestRole(role?: string | null): boolean {
 }
 
 /**
+ * Home's unread summary from the very counts the Chat badge adds up (the app
+ * layout's per-space counts from /api/spaces/unread, kept live by the socket),
+ * so the two never disagree (Q18). The dashboard's own list is only its eight
+ * busiest spaces, so a sum of it fell short of the badge.
+ */
+export function unreadSummary(counts: ReadonlyMap<string, number>): { total: number; spaces: number } {
+  let total = 0;
+  let spaces = 0;
+  for (const count of counts.values()) {
+    if (count > 0) { total += count; spaces += 1; }
+  }
+  return { total, spaces };
+}
+
+/**
+ * Whether Home offers New task (Q16). A member with no project still lands
+ * somewhere useful: Tasks offers Create project. A guest can't create a
+ * project (Tasks says so and offers nothing), so a guest is offered New task
+ * only once Home knows they have a project to add it to. `projects` is the
+ * dashboard's list, read with the same visibility rule as Tasks' own list.
+ */
+export function canOfferNewTask(isGuest: boolean, projects: readonly unknown[] | null | undefined): boolean {
+  if (!isGuest) return true;
+  return (projects?.length ?? 0) > 0;
+}
+
+/**
  * Strip retired/unknown widget placements from a persisted layout without
  * losing positions or configs of any remaining widgets. Returns null only if
  * the saved layout had placements and every single one was unknown, so callers
@@ -103,9 +130,11 @@ export function heroLedeState(
   core: DashboardCore | null,
   coreError: string | null,
   pendingApprovals = 0,
+  /** The Chat badge's total (unreadSummary); without it, the dashboard's own list. */
+  unreadTotal?: number,
 ): 'error' | 'empty' | 'summary' {
   if (coreError || !core) return 'error';
-  const totalUnread = core.unread_spaces.reduce((s, u) => s + u.unread_count, 0);
+  const totalUnread = unreadTotal ?? core.unread_spaces.reduce((s, u) => s + u.unread_count, 0);
   if (
     core.due_today.length === 0 &&
     core.in_progress.length === 0 &&

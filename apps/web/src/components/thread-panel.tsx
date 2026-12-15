@@ -33,6 +33,7 @@ import { AgentActionCard, type AgentAction } from './agent-action-card';
 import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { roomActions, useRoomReceipts } from '@/hooks/use-room-receipts';
+import { ROOM_APPROVALS_READ_OPTIONS, roomApprovalsReadError } from '@/lib/room-approvals-read';
 import { AgentMessageBlocks, type AgentMessageBlocksProps } from './agent-message-blocks';
 import { resolveAgentCitationLink } from '@/lib/agent-citations';
 import useSWR, { mutate as swrMutate } from 'swr';
@@ -327,7 +328,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     pendingBySpaceKey,
     async (url: string) => {
       const res = await roomPendingApprovalsRequest(url);
-      if (!res.ok) throw new Error(`Unable to load pending actions (${res.status})`);
+      if (!res.ok) throw roomApprovalsReadError(res, 'pending actions');
       const list: Array<AgentAction & { message_id: string }> = await res.json();
       const map: Record<string, AgentAction[]> = {};
       for (const action of list) {
@@ -336,7 +337,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
       }
       return map;
     },
-    { refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS, fallbackData: {} },
+    // Q06: read as the channel reads it (lib/room-approvals-read.ts).
+    { refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS, fallbackData: {}, ...ROOM_APPROVALS_READ_OPTIONS },
   );
   useRoomPendingApprovalsRefresh(pendingBySpaceKey);
   const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);

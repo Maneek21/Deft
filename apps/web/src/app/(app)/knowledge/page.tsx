@@ -31,6 +31,8 @@ import {
   WIKI_TYPES, WIKI_TYPE_VISUALS, refusalWords, wikiTypeVisual, type MemoryRoutablePage,
 } from '@/components/wiki-marks';
 import { AppIntegrationKnowledgeCitation } from '@/lib/app-experience-knowledge-citation';
+import { canWriteMemoryScope } from '@deft/shared';
+import { defaultWikiScope } from '@/lib/wiki-write-scope';
 
 const WIKI_SCOPES = ['org', 'space', 'user'] as const;
 
@@ -160,10 +162,13 @@ type AskKnowledgeResponse = {
 };
 
 function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  // Only the scopes the API lets this person write are offered (a guest never writes org memory, W2-AI-001).
+  const { user } = useAuth();
+  const scopes = WIKI_SCOPES.filter((s) => canWriteMemoryScope(user?.role, s));
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [type, setType] = useState<string>('concept');
-  const [scope, setScope] = useState<string>('org');
+  const [scope, setScope] = useState<string>(() => defaultWikiScope(user?.role));
   const [summary, setSummary] = useState('');
   const [confidence, setConfidence] = useState(1.0);
   const [tags, setTags] = useState('');
@@ -243,7 +248,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
         <div>
           <span className="deft-label mb-1 block">Scope</span>
           <div className="flex gap-1.5" role="group" aria-label="Scope">
-            {WIKI_SCOPES.map(s => (
+            {scopes.map(s => (
               <button key={s} type="button" aria-pressed={scope === s} data-active={scope === s} onClick={() => setScope(s)} className="deft-pill capitalize">
                 {s}
               </button>
@@ -302,7 +307,7 @@ export default function KnowledgePage() {
   const [scopeFilter, setScopeFilter] = useState<string>('all');
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
-  const { sessionCacheScope } = useAuth();
+  const { sessionCacheScope, user } = useAuth();
   const exportSessionRef = useRef(sessionCacheScope);
   useLayoutEffect(() => {
     exportSessionRef.current = sessionCacheScope;
@@ -836,7 +841,7 @@ export default function KnowledgePage() {
             <ArrowLeft size={14} aria-hidden="true" />
             Back to Knowledge
           </button>
-          {detail && !editing && (
+          {detail && !editing && canWriteMemoryScope(user?.role, detail.scope) && (
             <div className="flex items-center gap-2">
               <button type="button" onClick={startEditing} className="deft-btn deft-btn-secondary deft-btn-sm">
                 <Pencil size={12} aria-hidden="true" /> Edit
@@ -1697,8 +1702,8 @@ export default function KnowledgePage() {
                       </span>
                     </span>
                   </button>
-                  {/* Decision reverse / re-activate actions */}
-                  {isDecision && (
+                  {/* Decision reverse / re-activate actions, only where this person may write (W2-AI-001) */}
+                  {isDecision && canWriteMemoryScope(user?.role, entry.scope) && (
                     <div className="flex-shrink-0 pr-1 pt-1 md:pr-4 md:pt-3">
                       <button type="button"
                         onClick={() => setReversing({ entry, title: entry.title, to: !reversed })}

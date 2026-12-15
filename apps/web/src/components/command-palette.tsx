@@ -86,9 +86,11 @@ function isSafeInternalPath(value: unknown): value is string {
 export function CommandPalette() {
   const router = useRouter();
   const pathname = usePathname();
-  const { user } = useAuth();
+  const { user, org } = useAuth();
   const { saveStatus } = useOwnStatus();
   const { openDmWith } = useChatContext();
+  // Defty by id: a guest's member list carries no one else's email (Q15).
+  const deftyUserId = org?.defty_user_id ?? null;
   const { toggleTheme } = useTheme();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -200,7 +202,7 @@ export function CommandPalette() {
     {
       label: 'Ask Defty',
       icon: Bot,
-      action: async () => { await openDeftyDm(api, openDmWith); close(); },
+      action: async () => { await openDeftyDm(api, openDmWith, deftyUserId); close(); },
     },
     {
       label: 'Open settings',
@@ -223,7 +225,7 @@ export function CommandPalette() {
         }, 0);
       },
     },
-  ], [router, pathname, toggleTheme, user?.status_text, saveStatus, openDmWith, close]);
+  ], [router, pathname, toggleTheme, user?.status_text, saveStatus, openDmWith, deftyUserId, close]);
 
   // Keyboard shortcut: Cmd/Ctrl+K or Cmd/Ctrl+P (respects editor selection link handler via defaultPrevented)
   useEffect(() => {

@@ -3,6 +3,7 @@ import { useId } from 'react';
 import Link from 'next/link';
 import { Inbox } from 'lucide-react';
 import { usePendingApprovals } from '@/hooks/use-pending-approvals';
+import { useInboxCount } from '@/hooks/use-inbox-count';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
 import type { DashboardAttention } from '../lib/facade';
@@ -15,6 +16,9 @@ import { useKeptFocus } from '../lib/use-kept-focus';
 function useNeedsYou() {
   const { core, coreError } = useDashboardData();
   const { count, ids, denied, isLoading, failed, retry } = usePendingApprovals();
+  // Q17: what the Notifications lane of the same name holds. "Nothing" is said only when that lane is empty too.
+  const lane = useInboxCount();
+  const laneOpen = lane.open ?? 0;
   const data = coreError ? null : withoutDecided(core, ids);
   const attention = data?.attention ?? [];
   // A decision asks nothing of the person, so it stands under its own name.
@@ -27,10 +31,13 @@ function useNeedsYou() {
   const more = listed > 0 ? Math.max(0, waiting - listed) : 0;
   // The queue holds 50, so a full one is at least that many.
   const plus = count >= 50 ? '+' : '';
+  // Rows of its own here, or else one row for the lane: never both an approvals row and a lane row saying the same.
+  const ownRows = items.length > 0 || unlisted;
   return {
     core: data, coreFailed: Boolean(coreError) || !core, items, decisions, tasks: data?.overdue ?? [], unlisted, more,
-    waiting, plus, failed, denied, loading: isLoading, retry,
-    any: items.length > 0 || unlisted || failed,
+    waiting, plus, failed, denied, loading: isLoading || (lane.open === null && !lane.failed), retry,
+    laneOpen, ownRows, laneFailed: lane.open === null && lane.failed,
+    any: ownRows || failed || laneOpen > 0,
   };
 }
 
@@ -47,6 +54,20 @@ function Rows({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
           <span className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Review</span>
         </Link>
       )}
+      {needs.laneOpen > 0 && (needs.ownRows ? (
+        <Link href="/inbox?tab=needs_you"
+          className="block text-[13px] font-medium leading-4 text-[var(--on-surface-variant)] no-underline hover:text-[var(--on-surface)] max-md:flex max-md:min-h-11 max-md:items-center pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center">
+          {`All ${needs.laneOpen} in Notifications`}
+        </Link>
+      ) : (
+        <Link href="/inbox?tab=needs_you" className={`${HOME_ROW} ${HOME_ROW_LINK}`}>
+          <Inbox size={15} aria-hidden="true" className="shrink-0 text-[var(--outline)]" />
+          <span className="min-w-0 flex-1">
+            {needs.laneOpen === 1 ? 'One item is waiting in Notifications.' : `${needs.laneOpen} items are waiting in Notifications.`}
+          </span>
+          <span className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Open</span>
+        </Link>
+      ))}
       {needs.more > 0 && (
         <Link href="/inbox?tab=approvals" aria-label={`${needs.more}${needs.plus} more approvals`}
           className="block text-[13px] font-medium leading-4 text-[var(--on-surface-variant)] no-underline hover:text-[var(--on-surface)] max-md:flex max-md:min-h-11 max-md:items-center pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center">
@@ -100,7 +121,7 @@ function NeedsYouWidget(_props: WidgetProps) {
   const needs = useNeedsYou();
   const keptFocus = useKeptFocus();
   // "Nothing" is only said when it is known.
-  const unknown = needs.coreFailed || needs.denied;
+  const unknown = needs.coreFailed || needs.denied || needs.laneFailed;
   return (
     <div {...keptFocus}>
       <Trouble needs={needs} />

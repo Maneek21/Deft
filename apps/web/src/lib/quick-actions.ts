@@ -331,14 +331,21 @@ export async function openDirectMessage({
   }
 }
 
-/** Find Defty and open its DM. Returns true only when the DM actually opened. */
+/**
+ * Find Defty and open its DM. Returns true only when the DM actually opened.
+ * Defty is found by the workspace's Defty user id (the session's
+ * `org.defty_user_id`) when the caller has it: a guest's member list carries
+ * no one else's email, so the email alone never finds Defty for a guest (Q15).
+ */
 export async function openDeftyDm(
   api: Api,
   openDmWith: (memberId: string, memberName?: string) => Promise<boolean>,
+  deftyUserId?: string | null,
 ): Promise<boolean> {
   try {
     const members = await fetchMembers(api);
-    const defty = members?.find(m => m.email === DEFTY_EMAIL);
+    const defty = (deftyUserId ? members?.find(m => m.id === deftyUserId) : undefined)
+      ?? members?.find(m => m.email === DEFTY_EMAIL);
     if (!defty) return false;
     return (await openDmWith(defty.id, defty.name)) === true;
   } catch {

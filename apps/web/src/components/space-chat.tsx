@@ -74,6 +74,7 @@ import { AgentMessageBlocks, type AgentBlock, type AgentCitation } from './agent
 import { AgentActionCard, type AgentAction } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { roomActions, roomReceiptsKey, useRoomReceipts } from '@/hooks/use-room-receipts';
+import { ROOM_APPROVALS_READ_OPTIONS, roomApprovalsReadError } from '@/lib/room-approvals-read';
 import { actionFromApproval } from '@/lib/approval-action';
 import useSWR, { mutate as swrMutate } from 'swr';
 import { ClipRecorder } from './clip-recorder';
@@ -708,7 +709,7 @@ export function SpaceChat({
     pendingBySpaceKey,
     async (url: string) => {
       const res = await roomPendingApprovalsRequest(url);
-      if (!res.ok) throw new Error(`Unable to load pending actions (${res.status})`);
+      if (!res.ok) throw roomApprovalsReadError(res, 'pending actions');
       const list: Array<AgentAction & { message_id: string }> = await res.json();
       const map: Record<string, AgentAction[]> = {};
       for (const a of list) {
@@ -717,7 +718,8 @@ export function SpaceChat({
       }
       return map;
     },
-    { refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS },
+    // Q06: one read per room for a while, and a 429 read again once it may be (lib/room-approvals-read.ts).
+    { refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS, ...ROOM_APPROVALS_READ_OPTIONS },
   );
   useRoomPendingApprovalsRefresh(pendingBySpaceKey);
   // What waits under a message, then the receipts of what is finished.

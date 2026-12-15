@@ -12,6 +12,7 @@ import useSWR from 'swr';
 import type { AgentAction } from '@/components/agent-action-card';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { actionFromApproval } from '@/lib/approval-action';
+import { ROOM_APPROVALS_READ_OPTIONS, isRateLimitedRead, roomApprovalsReadError } from '@/lib/room-approvals-read';
 
 export const roomReceiptsKey = (spaceId: string | null | undefined) =>
   spaceId ? `/api/agent/actions/settled-by-space?space_id=${encodeURIComponent(spaceId)}` : null;
@@ -39,11 +40,12 @@ export function roomActions(waiting: readonly AgentAction[] = [], receipts: read
 
 export function useRoomReceipts(spaceId: string | null | undefined) {
   const key = roomReceiptsKey(spaceId);
+  // Q06: of the failures only a 429 is read again on its own (SWR polls no key whose last read failed, so it stayed failed).
   const { data } = useSWR(key, async (url: string) => {
     const response = await roomPendingApprovalsRequest(url);
-    if (!response.ok) throw new Error(`Unable to load receipts (${response.status})`);
+    if (!response.ok) throw roomApprovalsReadError(response, 'receipts');
     return receiptsByMessage(await response.json());
-  }, { refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS, shouldRetryOnError: false });
+  }, { refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS, ...ROOM_APPROVALS_READ_OPTIONS, shouldRetryOnError: isRateLimitedRead });
   useRoomPendingApprovalsRefresh(key);
 
   const receiptsFor = useCallback((messageId: string): readonly AgentAction[] => data?.[messageId] ?? [], [data]);
