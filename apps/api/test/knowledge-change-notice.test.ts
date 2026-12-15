@@ -9,7 +9,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { knowledgeChangeAudience, knowledgeChangeNotice } from '../src/lib/knowledge-events.js';
+import { deliverKnowledgeChange, knowledgeChangeAudience, knowledgeChangeNotice } from '../src/lib/knowledge-events.js';
 
 const src = fileURLToPath(new URL('../src', import.meta.url));
 
@@ -23,15 +23,37 @@ test('a notice holds the page id, the chat and the source message, and nothing e
   assert.ok(!JSON.stringify(knowledgeChangeNotice(privatePage, 'room-1')).match(/Salary|salary|140k|owner-1/));
 });
 
-test('the room hears about a page only when the room may read it; a private page tells its owner alone', () => {
+test('the room hears about a page only when the room may read it; otherwise its author is the only one who might', () => {
   const page = { id: 'p', org_id: 'org-1', user_id: 'owner-1', agent_employee_id: null, space_id: 'room-1' };
+  const author = { author: 'owner-1', org: 'org-1' };
   assert.deepEqual(knowledgeChangeAudience({ ...page, scope: 'org' }, 'room-1'), 'space:room-1', 'a workspace page');
   assert.deepEqual(knowledgeChangeAudience({ ...page, scope: 'space' }, 'room-1'), 'space:room-1', 'a page of this room');
-  assert.deepEqual(knowledgeChangeAudience({ ...page, scope: 'space', space_id: 'room-2' }, 'room-1'), 'org-user:org-1:owner-1', 'another room\'s page');
-  assert.deepEqual(knowledgeChangeAudience({ ...page, scope: 'user' }, 'room-1'), 'org-user:org-1:owner-1', 'a private page');
+  assert.deepEqual(knowledgeChangeAudience({ ...page, scope: 'space', space_id: 'room-2' }, 'room-1'), author, 'another room\'s page: its author, if they may');
+  assert.deepEqual(knowledgeChangeAudience({ ...page, scope: 'user' }, 'room-1'), author, 'a private page: its author, if they may');
   assert.deepEqual(knowledgeChangeAudience({ ...page, scope: 'user', user_id: null }, 'room-1'), 'space:room-1', 'a private page with no author is read through its room');
   assert.equal(knowledgeChangeAudience({ ...page, scope: 'user', user_id: null, agent_employee_id: 'emp-1' }, 'room-1'), null, 'an employee\'s private page: nobody');
   assert.equal(knowledgeChangeAudience({ id: 'p' }, 'room-1'), null, 'a page whose reach is not known: nobody');
+});
+
+test('the author hears only when they may open the page and read the chat; else nobody does', async () => {
+  const page = { id: 'p', org_id: 'org-1', user_id: 'owner-1', scope: 'space', space_id: 'room-2' };
+  for (const [may, heard] of [[false, []], [true, [['org-user:org-1:owner-1', 'knowledge:updated', { id: 'p', space_id: 'room-1', source_message_id: 'm-1' }]]]] as const) {
+    const sent: unknown[] = [];
+    const asked: unknown[] = [];
+    await deliverKnowledgeChange('knowledge:updated', 'room-1', page, 'm-1', {
+      authorMayHear: async (pageId, orgId, userId, spaceId) => { asked.push([pageId, orgId, userId, spaceId]); return may; },
+      send: (to, event, notice) => { sent.push([to, event, notice]); },
+    });
+    assert.deepEqual(asked, [['p', 'org-1', 'owner-1', 'room-1']], 'the author is checked against the page and the chat');
+    assert.deepEqual(sent, heard, may ? 'told' : 'nobody is told');
+  }
+  // A page the room may read is told to the room with no author check.
+  const sent: unknown[] = [];
+  await deliverKnowledgeChange('knowledge:created', 'room-1', { id: 'q', scope: 'org' }, null, {
+    authorMayHear: async () => { throw new Error('not asked'); },
+    send: (to, event, notice) => { sent.push([to, event, notice]); },
+  });
+  assert.deepEqual(sent, [['space:room-1', 'knowledge:created', { id: 'q', space_id: 'room-1', source_message_id: null }]]);
 });
 
 test('every knowledge event the API sends goes through the notice; no sender builds its own', () => {

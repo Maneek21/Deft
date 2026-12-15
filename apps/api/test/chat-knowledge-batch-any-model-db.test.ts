@@ -36,6 +36,7 @@ mock.module(new URL('../src/lib/llm.ts', import.meta.url).href, {
           '```',
           'Let me know if you need more.',
         ].join('\n'),
+        model: 'any-model-1',
       };
     },
   },
@@ -88,4 +89,7 @@ test('a wrapped episode answer decides the capture: the model\'s own title, not 
   assert.equal(rows.length, 1, 'one capture from the episode');
   assert.equal(rows[0].title, MODEL_TITLE);
   assert.equal(rows[0].metadata.episode_confidence, 0.93, 'the model\'s confidence, not the fallback\'s');
+  // The capture says which model decided it, so a proof can tell it from the keyword fallback.
+  assert.equal(rows[0].metadata.episode_classified_by, 'model');
+  assert.equal(rows[0].metadata.episode_model, 'any-model-1');
 });

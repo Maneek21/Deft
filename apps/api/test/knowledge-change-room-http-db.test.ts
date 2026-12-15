@@ -5,7 +5,8 @@
  * for a page they can open or not. Covered: Save to Knowledge in a channel and
  * in a DM, a delete, and a private page (or another room's page) announced the
  * way the capture paths announce it: the room hears nothing of it, not even its
- * id, and only its author is told (lib/knowledge-events.ts).
+ * id. Its author is told only when the author may open the page and read the
+ * chat the notice names; otherwise nobody is (lib/knowledge-events.ts).
  *
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/knowledge-change-room-http-db.test.ts
  */
@@ -26,6 +27,7 @@ const { io: connectSocket } = createRequire(new URL('../../web/package.json', im
 const skip = !safeTestDatabaseUrl();
 let fx: DrivesFixture;
 let dm: string;
+let dm2: string;
 const NOTICE_KEYS = ['id', 'source_message_id', 'space_id'];
 const EVENTS = ['knowledge:created', 'knowledge:updated', 'knowledge:deleted'];
 
@@ -107,9 +109,15 @@ before(async () => {
   for (const user of [fx.people.member, fx.people.member2]) {
     await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), dm, user]);
   }
+  // A DM the member is not in.
+  dm2 = randomUUID();
+  await fx.client.query("INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'member2, owner', 'dm', $3)", [dm2, fx.orgId, fx.people.member2]);
+  for (const user of [fx.people.member2, fx.people.owner]) {
+    await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), dm2, user]);
+  }
   rooms = await listen({
     [fx.people.member]: [fx.spaces.team, dm],
-    [fx.people.member2]: [fx.spaces.team, dm],
+    [fx.people.member2]: [fx.spaces.team, dm, dm2],
     [fx.people.guest]: [fx.spaces.team],
   });
 });
@@ -121,8 +129,8 @@ after(async () => {
     await fx.client.query('DELETE FROM wiki_citations WHERE org_id = $1', [fx.orgId]);
     await fx.client.query('DELETE FROM wiki_pages WHERE org_id = $1', [fx.orgId]);
     await fx.client.query('DELETE FROM messages WHERE org_id = $1', [fx.orgId]);
-    await fx.client.query('DELETE FROM space_members WHERE space_id = $1', [dm]);
-    await fx.client.query('DELETE FROM spaces WHERE id = $1', [dm]);
+    await fx.client.query('DELETE FROM space_members WHERE space_id = ANY($1::text[])', [[dm, dm2]]);
+    await fx.client.query('DELETE FROM spaces WHERE id = ANY($1::text[])', [[dm, dm2]]);
     await fx.teardown();
   }
   await closeDb();
@@ -159,29 +167,75 @@ test('Save to Knowledge in a direct message: the other participant hears only th
   assert.ok(!rooms!.heard(fx.people.guest).some((h) => h.data.id === page.id), 'the guest is not in the DM');
 });
 
-test('a private page, or another room\'s page, announced by a capture path: its author is told; the room hears nothing of it', { skip }, async () => {
+test('an edit names the source message only when it came from this room', { skip }, async () => {
+  const source = await message(fx.spaces.team, fx.people.member, 'Standups move to 10.');
+  const res = await fx.request(fx.people.member, 'POST', `/api/spaces/${fx.spaces.team}/knowledge`,
+    { type: 'decision', title: 'Standups at 10', content: 'Standups move to 10.', source_message_id: source });
+  assert.equal(res.status, 201);
+  const page = await res.json();
+  const edited = await fx.request(fx.people.member, 'PATCH', `/api/spaces/${fx.spaces.team}/knowledge/${page.id}`, { content: 'Standups move to 10:15.' });
+  assert.equal(edited.status, 200);
+  await waitUntil(() => rooms!.heard(fx.people.guest).some((h) => h.event === 'knowledge:updated' && h.data.id === page.id), 'the guest heard the first edit');
+  assert.equal(rooms!.heard(fx.people.guest).find((h) => h.event === 'knowledge:updated' && h.data.id === page.id)!.data.source_message_id, source);
+
+  // Its newest citation is now a message of a DM the guest is not in.
+  const dmSource = await message(dm, fx.people.member, 'Standups: 10:30 suits us better.');
+  await fx.client.query(`INSERT INTO wiki_citations (id, org_id, page_id, source_type, source_id, source_space_id, created_at)
+    VALUES ($1, $2, $3, 'message', $4, $5, now() + interval '1 minute')`, [randomUUID(), fx.orgId, page.id, dmSource, dm]);
+  const again = await fx.request(fx.people.member, 'PATCH', `/api/spaces/${fx.spaces.team}/knowledge/${page.id}`, { content: 'Standups move to 10:30.' });
+  assert.equal(again.status, 200);
+  for (const person of [fx.people.member2, fx.people.guest]) {
+    await waitUntil(() => rooms!.heard(person).filter((h) => h.event === 'knowledge:updated' && h.data.id === page.id).length === 2, `${person} heard the second edit`);
+    const last = rooms!.heard(person).filter((h) => h.event === 'knowledge:updated' && h.data.id === page.id)[1]!;
+    assert.deepEqual(last.data, { id: page.id, space_id: fx.spaces.team, source_message_id: null }, `${person} is not told of the DM's message`);
+    assert.ok(!JSON.stringify(rooms!.heard(person)).includes(dmSource), `${person} never hears the DM message id`);
+  }
+});
+
+test('a private page announced by a capture path: its author is told; the room hears nothing of it', { skip }, async () => {
   const source = await message(fx.spaces.team, fx.people.member, 'Note to self about the reorg.');
   const id = randomUUID();
   const { rows: [page] } = await fx.client.query(`INSERT INTO wiki_pages (id, org_id, scope, user_id, type, title, slug, content, origin_message_id, origin_space_id)
     VALUES ($1, $2, 'user', $3, 'fact', 'Reorg notes', $4, 'Team B moves to Lisbon', $5, $6) RETURNING *`,
   [id, fx.orgId, fx.people.member, `reorg-notes-${id.slice(0, 8)}`, source, fx.spaces.team]);
-  const elsewhere = randomUUID();
-  const { rows: [otherRoomPage] } = await fx.client.query(`INSERT INTO wiki_pages (id, org_id, scope, space_id, user_id, type, title, slug, content, origin_message_id, origin_space_id)
-    VALUES ($1, $2, 'space', $3, $4, 'fact', 'Hiring plan', $5, 'Two hires in Q1', $6, $7) RETURNING *`,
-  [elsewhere, fx.orgId, fx.spaces.other, fx.people.member, `hiring-plan-${elsewhere.slice(0, 8)}`, source, fx.spaces.team]);
   // The capture paths (memory extraction, the MCP wiki tool) hand the whole stored page to the sender.
   await emitKnowledgeChange('knowledge:created', fx.spaces.team, page, source);
-  await emitKnowledgeChange('knowledge:updated', fx.spaces.team, otherRoomPage, source);
   await waitUntil(() => rooms!.heard(fx.people.member).some((h) => h.data.id === id), 'the author heard about the private page');
-  await waitUntil(() => rooms!.heard(fx.people.member).some((h) => h.data.id === elsewhere), 'the author heard about the other room\'s page');
-  onlyNotices(rooms!.heard(fx.people.member), ['Reorg', 'Lisbon', page.slug, 'Hiring', otherRoomPage.slug]);
-  // A save the room may hear, sent after, arrives: so by then the private ones would have too.
+  onlyNotices(rooms!.heard(fx.people.member), ['Reorg', 'Lisbon', page.slug]);
+  // A save the room may hear, sent after, arrives: so by then the private one would have too.
   const later = await message(fx.spaces.team, fx.people.member, 'Public rule: retro every other Friday.');
   const res = await fx.request(fx.people.member, 'POST', `/api/spaces/${fx.spaces.team}/knowledge`,
     { type: 'decision', title: 'Retro every other Friday', content: 'Retro every other Friday.', source_message_id: later });
   const laterPage = await res.json();
   for (const person of [fx.people.member2, fx.people.guest]) {
     await waitUntil(() => rooms!.heard(person).some((h) => h.data.id === laterPage.id), `${person} heard the later save`);
-    assert.ok(!rooms!.heard(person).some((h) => h.data.id === id || h.data.id === elsewhere), `${person} heard nothing of the private or other room's page`);
+    assert.ok(!rooms!.heard(person).some((h) => h.data.id === id), `${person} heard nothing of the private page`);
+  }
+});
+
+test('the author is not told of a page they cannot open, nor of a chat they cannot read', { skip }, async () => {
+  const source = await message(fx.spaces.team, fx.people.member, 'Hiring talk.');
+  // A page of the private chat `other`, which the member (its author) is not in.
+  const elsewhere = randomUUID();
+  const { rows: [otherRoomPage] } = await fx.client.query(`INSERT INTO wiki_pages (id, org_id, scope, space_id, user_id, type, title, slug, content, origin_message_id, origin_space_id)
+    VALUES ($1, $2, 'space', $3, $4, 'fact', 'Hiring plan', $5, 'Two hires in Q1', $6, $7) RETURNING *`,
+  [elsewhere, fx.orgId, fx.spaces.other, fx.people.member, `hiring-plan-${elsewhere.slice(0, 8)}`, source, fx.spaces.team]);
+  // The member's own private page, announced from a DM the member is not in.
+  const dmSource = await message(dm2, fx.people.member2, 'Between us: the budget is frozen.');
+  const mine = randomUUID();
+  const { rows: [minePage] } = await fx.client.query(`INSERT INTO wiki_pages (id, org_id, scope, user_id, type, title, slug, content, origin_message_id, origin_space_id)
+    VALUES ($1, $2, 'user', $3, 'fact', 'Budget freeze', $4, 'The budget is frozen', $5, $6) RETURNING *`,
+  [mine, fx.orgId, fx.people.member, `budget-freeze-${mine.slice(0, 8)}`, dmSource, dm2]);
+  await emitKnowledgeChange('knowledge:updated', fx.spaces.team, otherRoomPage, source);
+  await emitKnowledgeChange('knowledge:created', dm2, minePage, dmSource);
+  // A save everyone here may hear, sent after, arrives: so by then the others would have too.
+  const later = await message(fx.spaces.team, fx.people.member, 'Public rule: demo on Thursdays.');
+  const res = await fx.request(fx.people.member, 'POST', `/api/spaces/${fx.spaces.team}/knowledge`,
+    { type: 'decision', title: 'Demo on Thursdays', content: 'Demo on Thursdays.', source_message_id: later });
+  assert.equal(res.status, 201);
+  const laterPage = await res.json();
+  for (const person of [fx.people.member, fx.people.member2, fx.people.guest]) {
+    await waitUntil(() => rooms!.heard(person).some((h) => h.data.id === laterPage.id), `${person} heard the later save`);
+    assert.ok(!rooms!.heard(person).some((h) => h.data.id === elsewhere || h.data.id === mine), `${person} heard nothing of the other chat's page or the DM's`);
   }
 });

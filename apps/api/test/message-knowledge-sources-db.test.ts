@@ -298,3 +298,24 @@ test('a guest, a direct message and an agent conversation: each sees the dots of
     }
   }
 });
+
+test('a message\'s pages come newest first, ties by page id, the same on every read', { skip }, async () => {
+  const source = await message('order', fx.spaces.team, fx.people.member);
+  const made = async (key: string, at: string, link: 'cite' | 'origin' | 'receipt') => {
+    const id = await page(fx.orgId, key, { userId: fx.people.member, originMessageId: link === 'origin' ? source : undefined });
+    await fx.client.query('UPDATE wiki_pages SET created_at = $1 WHERE id = $2', [at, id]);
+    if (link === 'cite') await cite(fx.orgId, id, source);
+    if (link === 'receipt') await receipt(source, { pageId: id, slug: await slugOf(id) });
+    return id;
+  };
+  const oldest = await made('order-old', '2026-01-01T00:00:00Z', 'receipt');
+  const tieA = await made('order-tie-a', '2026-06-01T00:00:00Z', 'cite');
+  const tieB = await made('order-tie-b', '2026-06-01T00:00:00Z', 'origin');
+  const newest = await made('order-new', '2026-09-01T00:00:00Z', 'cite');
+  const ties = [tieA, tieB].sort();
+  for (let read = 0; read < 3; read += 1) {
+    const { status, body } = await sourcesFor(fx.people.member, fx.spaces.team, [source]);
+    assert.equal(status, 200);
+    assert.deepEqual(pagesOf(body.sources, source), [newest, ...ties, oldest]);
+  }
+});

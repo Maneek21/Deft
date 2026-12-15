@@ -16,6 +16,9 @@
 // (wiki-provenance.ts). The route checks first that the caller may read the
 // chat. A receipt's own copy of the page's title and slug, stored when it was
 // converted, is never sent: only the page's current ones are.
+//
+// The list is in a fixed order, newest page first and then by page id, so a
+// message's first page (the one its dot opens) stays the same from read to read.
 
 import { and, eq, inArray, isNull, or, sql, type AnyColumn, type SQLWrapper } from 'drizzle-orm';
 import { messages, wikiCitations, wikiPages, workIntents } from '@deft/db/schema';
@@ -47,7 +50,7 @@ export async function messageKnowledgeSources(
     eq(messages.is_deleted, false),
   );
   const livePage = and(eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(userId, orgId));
-  const columns = { message_id: messages.id, page_id: wikiPages.id, slug: wikiPages.slug, title: wikiPages.title };
+  const columns = { message_id: messages.id, page_id: wikiPages.id, slug: wikiPages.slug, title: wikiPages.title, created_at: wikiPages.created_at };
   // The page a receipt names: by id, or by slug for a receipt written before ids were kept.
   const receiptPageId = sql`${workIntents.metadata}->>'converted_wiki_page_id'`;
   const receiptNamesPage = or(
@@ -80,13 +83,15 @@ export async function messageKnowledgeSources(
       .where(and(eq(workIntents.org_id, orgId), eq(workIntents.status, 'converted'), readableOrUnset(workIntents.space_id))),
   ]);
 
-  const byKey = new Map<string, MessageKnowledgeSource>();
+  const byKey = new Map<string, MessageKnowledgeSource & { created: number }>();
   for (const row of [...cited, ...origins, ...receipts]) {
     const key = `${row.message_id}:${row.page_id}`;
     const updated = 'updated' in row && row.updated === true;
     const known = byKey.get(key);
     if (known) known.updated ||= updated;
-    else byKey.set(key, { message_id: row.message_id, page_id: row.page_id, slug: row.slug, title: row.title, updated });
+    else byKey.set(key, { message_id: row.message_id, page_id: row.page_id, slug: row.slug, title: row.title, updated, created: new Date(row.created_at).getTime() });
   }
-  return [...byKey.values()];
+  return [...byKey.values()]
+    .sort((a, b) => (b.created - a.created) || (a.page_id < b.page_id ? -1 : a.page_id > b.page_id ? 1 : 0))
+    .map(({ created: _created, ...source }) => source);
 }

@@ -520,7 +520,9 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
       ...citation,
     });
 
-    void emitKnowledgeChange('knowledge:updated', spaceId, updated, citation.source_message_id);
+    // The notice names a message only of the room it goes to: a page cited from another chat names none.
+    void emitKnowledgeChange('knowledge:updated', spaceId, updated,
+      citation.source_space_id === spaceId ? citation.source_message_id : null);
 
     return c.json(result);
   } catch (err) {
