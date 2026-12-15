@@ -10,7 +10,7 @@
  */
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { format } from 'node:util';
 import { performance } from 'node:perf_hooks';
 import { Hono } from 'hono';
@@ -31,6 +31,7 @@ let closeDb: (() => Promise<void>) | undefined;
 let sql: typeof import('drizzle-orm').sql;
 let bcrypt: typeof import('bcryptjs').default;
 let tokens: TokenModule;
+let verifiedBearerKey: typeof import('../src/lib/verified-bearer-cache.js').verifiedBearerKey;
 let agentEmployeeRoutes: typeof import('../src/routes/agent-employees.js').agentEmployeeRoutes;
 let mcpServerV1Routes: typeof import('../src/routes/mcp-server-v1.js').mcpServerV1Routes;
 const employeeUserIds: string[] = [];
@@ -52,7 +53,7 @@ function report(line: string) {
 }
 function rememberSecretBearer(raw: string) {
   secrets.add(raw);
-  secrets.add(createHash('sha256').update(raw, 'utf8').digest('hex'));
+  secrets.add(verifiedBearerKey(raw)); // the cache key
   secrets.add(raw.slice(0, 18));
 }
 function rememberSecretHash(hash: string | null | undefined) {
@@ -70,6 +71,7 @@ before(async () => {
   ({ sql } = await import('drizzle-orm'));
   bcrypt = (await import('bcryptjs')).default;
   tokens = await import('../src/lib/mcp-token.js');
+  ({ verifiedBearerKey } = await import('../src/lib/verified-bearer-cache.js'));
   ({ agentEmployeeRoutes } = await import('../src/routes/agent-employees.js'));
   ({ mcpServerV1Routes } = await import('../src/routes/mcp-server-v1.js'));
   await db.execute(sql`INSERT INTO orgs (id, name, slug) VALUES (${ORG_ID}, 'Token Cache Org', ${'tcache-' + ORG_ID.slice(0, 8)})`);
