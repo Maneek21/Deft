@@ -13,7 +13,8 @@
  *   for a line that just fits; the menu's first item opens the page.
  * - A touch tablet with Knowledge lying over the chat and a message's tools
  *   showing: the dot's 44px line lies clear of both and a tap there opens it.
- * - A mouse: the dot ends the words, 16px, and the words do not move.
+ * - A mouse: the dot ends the words, 16px, just before "(edited)" (both after
+ *   the words' block), and the words do not move.
  * - A notice from another chat reads nothing; a removed page's dot goes at
  *   once, before the read comes back; a capture receipt alone and a deleted
  *   message never show a dot.
@@ -383,9 +384,10 @@ test('a mouse: the dot ends the words, 16px, and the words do not move', async (
     const at = await box(dot);
     assert.deepEqual([Math.round(at.right - at.left), Math.round(at.bottom - at.top)], [16, 16]);
     assert.deepEqual(await lastWord(root), word, 'the words do not move');
-    assert.ok(at.left >= word.right, 'after the last word');
+    // The words are a block, so the dot ends them as "(edited)" does: after the last word, on its line or the next.
+    assert.ok(at.left >= word.right || at.top >= word.bottom - 1, 'after the last word');
     const edited = await box(page.getByRole('button', { name: '(edited)' }).first());
-    assert.ok(edited.left >= at.right, 'before "(edited)"');
+    assert.ok(edited.left >= at.right && overlaps({ ...at, left: edited.left, right: edited.right }, edited), 'just before "(edited)", on its line');
     assert.equal(await page.locator('[data-knowledge-badge]').count(), 0, 'no badge with a mouse in the channel');
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
