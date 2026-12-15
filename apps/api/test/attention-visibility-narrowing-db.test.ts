@@ -987,7 +987,7 @@ test('planning the rule for message items costs a backend a few MB, not the whol
   const message = await planningGrowth(['message']);
   if (message === null) return t.skip('this test database does not let a session read /proc/self/status');
   const whole = (await planningGrowth('all'))!;
-  const mb = (kb: number) => Math.round(kb / 1024);
+  const mb = (kb: number) => `${Math.round(kb / 1024)} [${kb} kB]`;
   t.diagnostic(`backend growth planning the rule: message items ${mb(message.anon)} MB private, ${mb(message.peak)} MB peak; `
     + `whole rule ${mb(whole.anon)} MB private, ${mb(whole.peak)} MB peak`);
   assert.ok(message.anon < 16 * 1024, `message-only rule, private memory: ${message.anon} kB`);
@@ -1010,7 +1010,7 @@ test('planning an approval item\'s review gate costs a backend about a third of 
     id: agentActions.id,
     reviewable: sql<boolean>`coalesce((${reviewableActionSql({ id: people.member, org_id: orgId, role: 'member' })}), false)`,
   }).from(agentActions).where(inArray(agentActions.id, actions)).toSQL()))!;
-  const mb = (kb: number) => Math.round(kb / 1024);
+  const mb = (kb: number) => `${Math.round(kb / 1024)} [${kb} kB]`;
   const measured: Array<[string, Growth, number, number]> = [
     ['approval items', approval, 40, 64],
     ['whole rule', whole, 48, 72],
@@ -1040,7 +1040,7 @@ test('planning a room\'s pending approvals, and an Inbox approval of a Defty act
   if (deftyRoom === null) return t.skip('this test database does not let a session read /proc/self/status');
   const employeeRoom = (await roomPoll({ employeeActions: true, captures: false }))!;
   const deftyApproval = (await planningGrowth({ types: ['agent_action'], approvals: { employeeActions: false, captures: false } }))!;
-  const mb = (kb: number) => Math.round(kb / 1024);
+  const mb = (kb: number) => `${Math.round(kb / 1024)} [${kb} kB]`;
   const measured: Array<[string, Growth, number, number]> = [
     ['a room with only Defty actions pending', deftyRoom, 12, 28],
     ['a room with an outside agent\'s action pending', employeeRoom, 26, 50],
