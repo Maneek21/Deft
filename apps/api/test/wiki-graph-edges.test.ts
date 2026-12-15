@@ -99,3 +99,18 @@ test('a big group of pages from one message is drawn as a star, not every pair',
   assert.equal(edges.length, 19);
   assert.ok(edges.every((e) => e.source === 'p0' || e.target === 'p0'));
 });
+
+test('a pair a big group leaves out of its star still gets its strongest shared fact', () => {
+  // Seven pages from one message: a star joins p0 to the rest. p1 and p2 also share a rare tag, so the tag chooses
+  // that pair, but what the two share most strongly is the message, and the line says so.
+  const nodes = Array.from({ length: 7 }, (_, i) => node(`p${i}`, {
+    origin: { message: 'm', root: 'm', place: 'launch' },
+    tags: i === 1 || i === 2 ? ['rare'] : [],
+  }));
+  const edges = buildWikiGraphEdges({ nodes, links: [] });
+  const byPair = new Map(edges.map((e) => [pair(e), e]));
+  assert.equal(edges.length, 7, 'six star lines and the pair the tag chose');
+  assert.equal(byPair.get('p1+p2')?.kind, 'same_message');
+  assert.equal(byPair.get('p1+p2')?.reason, 'Both come from the same message in #launch.');
+  assert.ok(edges.every((e) => e.kind === 'same_message'));
+});

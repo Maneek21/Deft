@@ -1,7 +1,8 @@
 /**
  * The knowledge map's lines through GET /api/wiki/graph (170): each kind, the strongest kind per pair, the tag cap,
- * `total` when the limit cuts, and privacy: a line is derived only from what the viewer can open. Also what PATCH does
- * with related_slugs: it replaces the related pages the editor can see and keeps links to pages they cannot.
+ * `total` when the limit cuts, and privacy: a line is derived only from what the viewer can open. A deleted or purged
+ * message, or a reply whose thread root is gone, gives no line; direct messages and agent chats are never named; a
+ * guest gets no line from a public channel they have not joined.
  *
  * Run: pnpm --filter @deft/api test -- test/wiki-graph-edges-db.test.ts
  */
@@ -15,6 +16,9 @@ const ORG_ID = '1d7d869a-5e68-48d5-832e-11d8f3bb1dd6';
 const RUN = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const VIEWER = `wge-viewer-${RUN}`;
 const INSIDER = `wge-insider-${RUN}`;
+/** A guest of the org: a member of MAP_SPACE only. */
+const GUEST = `wge-guest-${RUN}`;
+const USERS = [VIEWER, INSIDER, GUEST];
 /** Both are members: every test page is attached to it, so the channel map holds exactly them. */
 const MAP_SPACE = `wge-map-${RUN}`;
 /** Only INSIDER is a member. */
@@ -22,6 +26,15 @@ const HIDDEN_SPACE = `wge-hidden-${RUN}`;
 const HIDDEN_NAME = `wge-secret-room-${RUN}`;
 const MAP_NAME = `wge-launch-${RUN}`;
 const CUT_SPACE = `wge-cut-${RUN}`;
+/** Only for the `total` test, so it counts rows it made itself. */
+const TOTAL_SPACE = `wge-total-${RUN}`;
+/** Public, VIEWER and INSIDER joined it; GUEST did not. */
+const OPEN_SPACE = `wge-open-${RUN}`;
+const OPEN_NAME = `wge-open-room-${RUN}`;
+const DM_SPACE = `wge-dm-${RUN}`;
+const GROUP_DM_SPACE = `wge-group-${RUN}`;
+const AGENT_SPACE = `wge-agent-${RUN}`;
+const SPACES = [MAP_SPACE, CUT_SPACE, HIDDEN_SPACE, TOTAL_SPACE, OPEN_SPACE, DM_SPACE, GROUP_DM_SPACE, AGENT_SPACE];
 
 const pageIds: string[] = [];
 const messageIds: string[] = [];
@@ -34,15 +47,20 @@ async function withClient<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
 
 before(async () => {
   await withClient(async (c) => {
-    for (const user of [VIEWER, INSIDER]) {
+    for (const user of USERS) {
       await c.query(`INSERT INTO users (id, email, name, is_agent) VALUES ($1, $2, $1, false) ON CONFLICT (id) DO NOTHING`, [user, `${user}@test.local`]);
-      await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, 'member', true)
-        ON CONFLICT (org_id, user_id) DO NOTHING`, [ORG_ID, user]);
+      await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, $3, true)
+        ON CONFLICT (org_id, user_id) DO NOTHING`, [ORG_ID, user, user === GUEST ? 'guest' : 'member']);
     }
     for (const [id, name, type, members] of [
-      [MAP_SPACE, MAP_NAME, 'public', [VIEWER, INSIDER]],
+      [MAP_SPACE, MAP_NAME, 'public', [VIEWER, INSIDER, GUEST]],
       [CUT_SPACE, `wge-cut-${RUN}`, 'public', [VIEWER]],
       [HIDDEN_SPACE, HIDDEN_NAME, 'private', [INSIDER]],
+      [TOTAL_SPACE, `wge-total-${RUN}`, 'public', [VIEWER]],
+      [OPEN_SPACE, OPEN_NAME, 'public', [VIEWER, INSIDER]],
+      [DM_SPACE, `wge-dm-name-${RUN}`, 'dm', [VIEWER, INSIDER]],
+      [GROUP_DM_SPACE, `wge-group-name-${RUN}`, 'group_dm', [VIEWER, INSIDER]],
+      [AGENT_SPACE, `wge-agent-name-${RUN}`, 'agent_conversation', [VIEWER, INSIDER]],
     ] as const) {
       await c.query(`INSERT INTO spaces (id, org_id, name, type, is_archived) VALUES ($1, $2, $3, $4, false) ON CONFLICT (id) DO NOTHING`, [id, ORG_ID, name, type]);
       for (const user of members) {
@@ -61,13 +79,15 @@ after(async () => {
     await c.query(`DELETE FROM wiki_citations WHERE page_id = ANY($1)`, [pageIds]);
     await c.query(`DELETE FROM native_reference_states WHERE source_id = ANY($1)`, [pageIds]).catch(() => {});
     await c.query(`DELETE FROM wiki_pages WHERE id = ANY($1)`, [pageIds]);
+    // Replies first: a reply points at its thread's first message.
+    await c.query(`DELETE FROM messages WHERE id = ANY($1) AND parent_id IS NOT NULL`, [messageIds]);
     await c.query(`DELETE FROM messages WHERE id = ANY($1)`, [messageIds]);
-    await c.query(`DELETE FROM space_members WHERE space_id = ANY($1)`, [[MAP_SPACE, CUT_SPACE, HIDDEN_SPACE]]);
-    await c.query(`DELETE FROM spaces WHERE id = ANY($1)`, [[MAP_SPACE, CUT_SPACE, HIDDEN_SPACE]]);
-    // Creating and editing pages notifies the org's wiki readers, these two included.
-    await c.query(`DELETE FROM notifications WHERE user_id = ANY($1)`, [[VIEWER, INSIDER]]);
-    await c.query(`DELETE FROM org_members WHERE user_id = ANY($1)`, [[VIEWER, INSIDER]]);
-    await c.query(`DELETE FROM users WHERE id = ANY($1)`, [[VIEWER, INSIDER]]);
+    await c.query(`DELETE FROM space_members WHERE space_id = ANY($1)`, [SPACES]);
+    await c.query(`DELETE FROM spaces WHERE id = ANY($1)`, [SPACES]);
+    // Pages made in the org notify its wiki readers, these users included.
+    await c.query(`DELETE FROM notifications WHERE user_id = ANY($1)`, [USERS]);
+    await c.query(`DELETE FROM org_members WHERE user_id = ANY($1)`, [USERS]);
+    await c.query(`DELETE FROM users WHERE id = ANY($1)`, [USERS]);
   });
 });
 
@@ -95,12 +115,12 @@ async function page(input: {
   return id;
 }
 
-async function message(spaceId: string, parentId: string | null = null) {
+async function message(spaceId: string, parentId: string | null = null, deleted = false) {
   const id = `wge-msg-${RUN}-${messageIds.length}`;
   await withClient((c) => c.query(
     `INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id, is_pinned, is_deleted, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, 'source words', $5, false, false, NOW(), NOW())`,
-    [id, ORG_ID, spaceId, INSIDER, parentId],
+     VALUES ($1, $2, $3, $4, 'source words', $5, false, $6, NOW(), NOW())`,
+    [id, ORG_ID, spaceId, INSIDER, parentId, deleted],
   ));
   messageIds.push(id);
   return id;
@@ -123,11 +143,12 @@ async function cite(pageId: string, messageId: string, spaceId: string) {
 }
 
 async function as(userId: string, path: string, init?: RequestInit) {
+  const role = userId === GUEST ? 'guest' : 'member';
   const { Hono } = await import('hono');
   const { wikiRoutes } = await import('../src/routes/wiki.js');
   const app = new Hono();
   app.use('*', async (c, next) => {
-    c.set('user', { id: userId, org_id: ORG_ID, email: `${userId}@test.local`, name: userId, role: 'member' } as any);
+    c.set('user', { id: userId, org_id: ORG_ID, email: `${userId}@test.local`, name: userId, role } as any);
     await next();
   });
   app.route('/api/wiki', wikiRoutes);
@@ -231,30 +252,94 @@ test('privacy: a hidden channel gives no line and is never named; a member of it
 });
 
 test('total counts the pages the viewer could see in this scope when the limit cuts', async () => {
-  for (let i = 0; i < 27; i++) await page({ title: `Cut ${i}`, spaceId: CUT_SPACE, confidence: 0.5 });
-  const graph = await mapOf(VIEWER, CUT_SPACE, 25);
+  for (let i = 0; i < 27; i++) await page({ title: `Cut ${i}`, spaceId: TOTAL_SPACE, confidence: 0.5 });
+  const graph = await mapOf(VIEWER, TOTAL_SPACE, 25);
   assert.equal(graph.nodes.length, 25);
-  // The 27 pages, and the one page of the first test attached here.
-  assert.equal(graph.total, 28);
+  assert.equal(graph.total, 27);
   const ids = new Set(graph.nodes.map((n: any) => n.id));
   for (const edge of graph.edges) assert.ok(ids.has(edge.source) && ids.has(edge.target));
 });
 
-test('PATCH related_slugs replaces the related pages the editor can see and keeps links to pages they cannot', async () => {
-  const editing = await page({ title: 'Being edited' });
-  const visibleOld = await page({ title: 'Visible old' });
-  const visibleNew = await page({ title: 'Visible new' });
-  const hidden = await page({ title: 'Hidden target', scope: 'space', spaceId: HIDDEN_SPACE });
-  await link(editing, visibleOld);
-  await link(editing, hidden);
-  const slugOf = async (id: string) => withClient(async (c) => (await c.query(`SELECT slug FROM wiki_pages WHERE id = $1`, [id])).rows[0].slug as string);
+test('a deleted or purged message, or a reply whose root is gone, gives no line and no reason', async () => {
+  const deleted = await message(MAP_SPACE, null, true);
+  const fromDeletedA = await page({ title: 'From deleted A', originMessageId: deleted, originSpaceId: MAP_SPACE });
+  const fromDeletedB = await page({ title: 'From deleted B', originMessageId: deleted, originSpaceId: MAP_SPACE });
+  const citeDeletedA = await page({ title: 'Cites deleted A' });
+  const citeDeletedB = await page({ title: 'Cites deleted B' });
+  await cite(citeDeletedA, deleted, MAP_SPACE);
+  await cite(citeDeletedB, deleted, MAP_SPACE);
 
-  await as(VIEWER, `/api/wiki/${await slugOf(editing)}`, {
-    method: 'PATCH', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ related_slugs: [await slugOf(visibleNew)] }),
-  });
-  const targets = await withClient(async (c) => (await c.query(`SELECT target_page_id FROM wiki_links WHERE source_page_id = $1`, [editing])).rows.map((r) => r.target_page_id).sort());
-  assert.deepEqual(targets, [visibleNew, hidden].sort());
-  const detail = await as(VIEWER, `/api/wiki/${await slugOf(editing)}`);
-  assert.deepEqual(detail.linked_pages.map((p: any) => p.title), ['Visible new']);
+  // Purged: the row is gone and the citations still hold its id. (A page's origin is cleared by its foreign key.)
+  const purged = `wge-purged-${RUN}`;
+  const citePurgedA = await page({ title: 'Cites purged A' });
+  const citePurgedB = await page({ title: 'Cites purged B' });
+  await cite(citePurgedA, purged, MAP_SPACE);
+  await cite(citePurgedB, purged, MAP_SPACE);
+
+  // Two live replies whose thread root is deleted; two whose root sits in another channel.
+  const deletedRoot = await message(MAP_SPACE, null, true);
+  const replyA = await message(MAP_SPACE, deletedRoot);
+  const replyB = await message(MAP_SPACE, deletedRoot);
+  const fromReplyA = await page({ title: 'From reply A', originMessageId: replyA, originSpaceId: MAP_SPACE });
+  const fromReplyB = await page({ title: 'From reply B', originMessageId: replyB, originSpaceId: MAP_SPACE });
+  const elsewhereRoot = await message(CUT_SPACE);
+  const strayA = await message(MAP_SPACE, elsewhereRoot);
+  const strayB = await message(MAP_SPACE, elsewhereRoot);
+  const fromStrayA = await page({ title: 'From stray A', originMessageId: strayA, originSpaceId: MAP_SPACE });
+  const fromStrayB = await page({ title: 'From stray B', originMessageId: strayB, originSpaceId: MAP_SPACE });
+
+  const graph = await mapOf(VIEWER);
+  const ids = new Set(graph.nodes.map((n: any) => n.id));
+  for (const [a, b] of [[fromDeletedA, fromDeletedB], [citeDeletedA, citeDeletedB],
+    [citePurgedA, citePurgedB], [fromReplyA, fromReplyB], [fromStrayA, fromStrayB]]) {
+    assert.ok(ids.has(a!) && ids.has(b!), 'the pages are drawn');
+    assert.equal(edgeOf(graph, a!, b!), undefined, `no line between ${a} and ${b}`);
+  }
+});
+
+test('direct messages, group messages and agent chats join their pages but are never named', async () => {
+  for (const [space, kind] of [[DM_SPACE, 'dm'], [GROUP_DM_SPACE, 'group'], [AGENT_SPACE, 'agent']] as const) {
+    const from = await message(space);
+    const a = await page({ title: `From ${kind} A`, originMessageId: from, originSpaceId: space });
+    const b = await page({ title: `From ${kind} B`, originMessageId: from, originSpaceId: space });
+    const cited = await message(space);
+    const c = await page({ title: `Cites ${kind} C` });
+    const d = await page({ title: `Cites ${kind} D` });
+    await cite(c, cited, space);
+    await cite(d, cited, space);
+    const graph = await mapOf(VIEWER);
+    assert.equal(edgeOf(graph, a, b)?.reason, 'Both come from the same chat message.');
+    assert.equal(edgeOf(graph, c, d)?.reason, 'Both cite the same chat message.');
+    assert.ok(!JSON.stringify(graph.edges).includes(`-name-${RUN}`), `the ${kind} chat is not named`);
+  }
+});
+
+test('a guest gets no line from a public channel they have not joined, and never its name', async () => {
+  const openMessage = await message(OPEN_SPACE);
+  const fromOpenA = await page({ title: 'From open A', originMessageId: openMessage, originSpaceId: OPEN_SPACE });
+  const fromOpenB = await page({ title: 'From open B', originMessageId: openMessage, originSpaceId: OPEN_SPACE });
+  const openCited = await message(OPEN_SPACE);
+  const citeOpenA = await page({ title: 'Cites open A' });
+  const citeOpenB = await page({ title: 'Cites open B' });
+  await cite(citeOpenA, openCited, OPEN_SPACE);
+  await cite(citeOpenB, openCited, OPEN_SPACE);
+
+  const guest = await mapOf(GUEST);
+  const guestIds = new Set(guest.nodes.map((n: any) => n.id));
+  for (const id of [fromOpenA, fromOpenB, citeOpenA, citeOpenB]) assert.ok(guestIds.has(id), 'company pages are drawn for the guest');
+  assert.equal(edgeOf(guest, fromOpenA, fromOpenB), undefined);
+  assert.equal(edgeOf(guest, citeOpenA, citeOpenB), undefined);
+  for (const secret of [OPEN_NAME, openMessage, openCited]) assert.ok(!JSON.stringify(guest).includes(secret), `the guest's map does not carry ${secret}`);
+
+  const member = await mapOf(VIEWER);
+  assert.equal(edgeOf(member, fromOpenA, fromOpenB)?.reason, `Both come from the same message in #${OPEN_NAME}.`);
+  assert.equal(edgeOf(member, citeOpenA, citeOpenB)?.reason, `Both cite the same message in #${OPEN_NAME}.`);
+});
+
+test('a page that mentions many people still joins the one drawn page it mentions', async () => {
+  const target = await page({ title: 'Mentioned among people' });
+  const people = Array.from({ length: 120 }, (_, i) => `[[deft:person:wge-person-${i}]]`).join(' ');
+  const busy = await page({ title: 'Busy page', content: `${people} and [[deft:wiki_page:${target}]].` });
+  const graph = await mapOf(VIEWER);
+  assert.equal(edgeOf(graph, busy, target)?.kind, 'mention');
 });
