@@ -115,13 +115,18 @@ test('a chosen row of a floating list is told by heavier text, a bar on its lead
   const forced = plain.split('@media (forced-colors: active) {').slice(1).find((part) => part.trimStart().startsWith('.deft-option-chosen'));
   assert.match(forced?.split('}')[0] ?? '', /outline: 2px solid Highlight;/);
 
+  // The two lists that float over the text stand on the shared menu surface, with no ground or shadow of their own.
+  const menu = rule('.deft-menu-surface');
+  assert.match(menu, /background: var\(--surface-container\);/);
+  assert.match(menu, /box-shadow: var\(--shadow-pop\);/);
   for (const [file, ground, rows] of [
-    ['editor/slash-menu-popup.tsx', /max-h-\[320px\]"\s*style=\{\{\s*background: '([^']+)'/, 1],
-    ['editor/wiki-link-popup.tsx', /role="listbox"[\s\S]*?background: '([^']+)'/, 2],
+    ['editor/slash-menu-popup.tsx', /className="(deft-menu-surface) [^"]*max-h-\[320px\]"\s*>/, 1],
+    ['editor/wiki-link-popup.tsx', /role="listbox"\s*aria-label="[^"]*"\s*className="(deft-menu-surface) [^"]*"\s*>/, 2],
     ['documents/principal-picker.tsx', /role="listbox"[\s\S]*?background: '([^']+)'/, 1],
   ] as const) {
     const text = files.find((entry) => entry.file === `components/${file}`)!.text.replace(/\r\n/g, '\n');
-    assert.equal(ground.exec(text)?.[1], 'var(--surface-container)', `${file} is a card`);
+    assert.match(ground.exec(text)?.[1] ?? '', /^(?:deft-menu-surface|var\(--surface-container\))$/, `${file} is a card`);
+    if (file.startsWith('editor/')) assert.doesNotMatch(text, /\bshadow-|background: 'var\(--surface-container\)'/, `${file}: no surface of its own`);
     const chosen = [...text.matchAll(/className=\{`([^`]*)\$\{(?:isSelected|index === current) \? 'deft-option-chosen' : ''\}`\}/g)];
     assert.equal(chosen.length, rows, `${file}: every kind of row`);
     // A label with a weight of its own would not get heavier with its row.

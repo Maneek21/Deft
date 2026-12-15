@@ -565,7 +565,9 @@ type PageServer = {
   rejects: number;
 };
 
-async function openPage(browser: any, css: string, js: string, url: string, viewport: { width: number; height: number }, mobile = false) {
+async function openPage(browser: any, css: string, js: string, url: string, viewport: { width: number; height: number }, mobile = false,
+  /** GET …/suggestions, in place of the server's `mine`; may wait. */
+  list?: () => Promise<Reply>) {
   const doc = serverDoc();
   const outbound: Uint8Array[] = [];
   const server: PageServer = {
@@ -594,7 +596,7 @@ async function openPage(browser: any, css: string, js: string, url: string, view
     if (target.pathname === '/api/members' && method === 'GET') {
       return send({ status: 200, body: [{ id: 'viewer', name: 'Viewer', kind: 'human' }, { id: 'u-defty', name: 'Defty', kind: 'agent' }] });
     }
-    if (target.pathname === '/api/documents/doc1/suggestions' && method === 'GET') return send({ status: 200, body: { mine: server.mine, others: [] } });
+    if (target.pathname === '/api/documents/doc1/suggestions' && method === 'GET') return send(list ? await list() : { status: 200, body: { mine: server.mine, others: [] } });
     const one = /^\/api\/documents\/doc1\/suggestions\/([^/]+)$/.exec(target.pathname);
     if (one && method === 'GET') {
       server.reviewGets[one[1]!] = (server.reviewGets[one[1]!] ?? 0) + 1;
@@ -896,6 +898,34 @@ test('mounted page (U6): the review beside the document shares its selection wit
   }
 });
 
+test('mounted page (170): opened from a link, the review names its agent only once the list of suggestions is in or has failed', async () => {
+  const css = await pageStyles();
+  const js = await pageBundle();
+  const browser = await launchBrowser();
+  try {
+    const cases: Array<[Reply, RegExp]> = [
+      [{ status: 200, body: { mine: [MINE_S1], others: [] } }, /^From Defty · \S/],
+      [{ status: 500, body: { error: 'Server error', code: 'INTERNAL_ERROR' } }, /^From an agent · \S/],
+    ];
+    for (const [answer, line] of cases) {
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const { context, tab, errors } = await openPage(browser, css, js, '/d/doc1?review=s1', { width: 390, height: 844 }, true, async () => { await held; return answer; });
+      const bar = tab.getByRole('region', { name: 'Suggested changes' });
+      await bar.getByText('3 of 3').waitFor();
+      assert.equal(await bar.locator('[data-suggestion-byline]').count(), 0, 'nobody is named yet');
+      release();
+      const byline = bar.locator('[data-suggestion-byline]');
+      await byline.waitFor();
+      assert.match(await byline.innerText(), line);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test('mounted page (U6 e): on a phone, a bar with "{n} of {m} changes", "List" in a bottom sheet, 44 px targets and nothing sideways', async () => {
   const css = await pageStyles();
   const js = await pageBundle();
@@ -910,6 +940,9 @@ test('mounted page (U6 e): on a phone, a bar with "{n} of {m} changes", "List" i
     await tab.locator('.deft-sg-marker').nth(2).waitFor();
     assert.equal(await tab.locator('aside[aria-label="Suggested changes"]').count(), 0);
     assert.match(await bar.innerText(), /3 of 3 changes/);
+    // 170: who suggested it and when, as beside the document on a desktop.
+    const said = await bar.locator('[data-suggestion-byline]').innerText();
+    assert.match(said, /^From Defty · \S/);
     assert.match((await tab.locator('main').getAttribute('class')) ?? '', /\bpb-24\b/, 'the page leaves room for the bar');
     await same('phone: open', 0, initial);
 
@@ -946,6 +979,7 @@ test('mounted page (U6 e): on a phone, a bar with "{n} of {m} changes", "List" i
     const sheet = tab.getByRole('dialog', { name: 'Suggested changes' });
     await sheet.waitFor();
     assert.equal(await sheet.getByRole('button', { name: 'Reject' }).count(), 1);
+    assert.equal(await sheet.locator('[data-suggestion-byline]').innerText(), said, 'the list says it too');
     // Polish2 D3: the sheet's footer has the desktop panel's pair, the primary first and then Reject, both on screen
     // and 44 px, so Accept isn't left on the bar behind the open sheet.
     const sheetPair = async (step: string, primaryName: string) => {

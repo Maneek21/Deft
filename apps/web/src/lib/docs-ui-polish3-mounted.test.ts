@@ -48,7 +48,7 @@ import { DocumentHeader } from './src/components/documents/document-header';
 const noop = () => {};
 createRoot(document.getElementById('root')).render(
   <div style={{ width: window.__width || '100%' }}>
-    <DocumentHeader title={window.__title} breadcrumb={window.__crumbs} role="edit" guest={false} driveKind="open" presence={[]} status={null} isTemplate={false}
+    <DocumentHeader title={window.__title} breadcrumb={window.__crumbs} titleInBar={window.__inBar !== false} role="edit" guest={false} driveKind="open" presence={[]} status={null} isTemplate={false}
       onHistory={noop} onShare={noop} onCopyLink={noop} onMove={noop} onToggleTemplate={noop} onDelete={noop} />
   </div>);`;
 
@@ -74,10 +74,13 @@ test('polish3 D6: with a long title the parent crumb keeps a readable width (who
           const errors: string[] = [];
           tab.on('pageerror', (e: Error) => errors.push(e.message));
           await tab.setContent(appHtml({ theme, css }));
-          await tab.evaluate(({ title, crumbs }: { title: string; crumbs: unknown }) => {
+          // 170: on a phone the place is named while the title is on the page. Once the title is in the bar the place is an
+          // arrow (document-page-mounted.test.ts, "on a phone with three people here").
+          await tab.evaluate(({ title, crumbs, inBar }: { title: string; crumbs: unknown; inBar: boolean }) => {
             (window as any).__title = title;
             (window as any).__crumbs = crumbs;
-          }, { title: LONG_TITLE, crumbs: [{ type: 'drive', id: 'd1', title: parent }, { type: 'document', id: 'doc1', title: LONG_TITLE }] });
+            (window as any).__inBar = inBar;
+          }, { title: LONG_TITLE, crumbs: [{ type: 'drive', id: 'd1', title: parent }, { type: 'document', id: 'doc1', title: LONG_TITLE }], inBar: !phone });
           await tab.addScriptTag({ content: js });
           const nav = tab.getByRole('navigation', { name: 'Breadcrumb' });
           const link = nav.getByRole('link', { name: parent });
@@ -105,7 +108,7 @@ test('polish3 D6: with a long title the parent crumb keeps a readable width (who
           // The title still gets the rest of the line and truncates; nothing scrolls sideways.
           const current: { shown: number; needed: number } = await nav.locator('[aria-current="page"]')
             .evaluate((el: HTMLElement): { shown: number; needed: number } => ({ shown: el.clientWidth, needed: el.scrollWidth }));
-          assert.ok(current.shown >= 40, `${where}: the title keeps room (${JSON.stringify(current)})`);
+          if (!phone) assert.ok(current.shown >= 40, `${where}: the title keeps room (${JSON.stringify(current)})`);
           assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${where}: no sideways scroll`);
           assert.deepEqual(errors, []);
           await context.close();

@@ -40,22 +40,22 @@ test('the banner renders only when the viewer is the asker', () => {
   assert.equal(text(undefined), '');
 });
 
-test('the banner names the agent through the viewer\'s own members list, "A collaborator" when hidden, and counts every change', () => {
+test('the banner names the agent through the viewer\'s own members list, "An agent" when hidden, and counts every change', () => {
   assert.match(text({ mine: [mine('s1', 'u-defty', 2), mine('s2', 'u-defty', 3)], others: [] }), /Defty has 5 suggested changes for you/);
-  assert.match(text({ mine: [mine('s1', 'u-hidden', 1)], others: [] }), /A collaborator has 1 suggested change for you/);
+  assert.match(text({ mine: [mine('s1', 'u-hidden', 1)], others: [] }), /An agent has 1 suggested change for you/);
   assert.match(text({ mine: [mine('s1', 'u-defty', 1), mine('s2', 'u-bot', 1)], others: [] }), /Agents have 2 suggested changes for you/);
   // An older server without agent_user_id still shows the banner, naming nobody.
   const { agent_user_id: _agent, ...legacy } = mine('s1', 'u-defty', 1);
-  assert.match(text({ mine: [legacy as never], others: [] }), /A collaborator has 1 suggested change for you/);
+  assert.match(text({ mine: [legacy as never], others: [] }), /An agent has 1 suggested change for you/);
 });
 
-test('fix round 1 (I2): a guest whose members list hides Defty still reads "Defty"; a hidden person stays "A collaborator"', () => {
+test('fix round 1 (I2): a guest whose members list hides Defty still reads "Defty"; a hidden agent stays "An agent"', () => {
   // The guest's own members list: only someone they share a chat with. Defty's id comes from GET /api/auth/me (org.defty_user_id).
   const guestNames = namesWithDefty(new Map([['u-ana', 'Ana']]), 'u-defty');
   assert.match(text({ mine: [mine('s1', 'u-defty', 2)], others: [] }, guestNames), /Defty has 2 suggested changes for you/);
-  assert.match(text({ mine: [mine('s1', 'u-bot', 1)], others: [] }, guestNames), /A collaborator has 1 suggested change for you/);
+  assert.match(text({ mine: [mine('s1', 'u-bot', 1)], others: [] }, guestNames), /An agent has 1 suggested change for you/);
   // No Defty id known (an older server): nothing is guessed.
-  assert.match(text({ mine: [mine('s1', 'u-defty', 2)], others: [] }, namesWithDefty(new Map(), null)), /A collaborator has 2 suggested changes/);
+  assert.match(text({ mine: [mine('s1', 'u-defty', 2)], others: [] }, namesWithDefty(new Map(), null)), /An agent has 2 suggested changes/);
   // The map passed in is left as it was.
   const base = new Map([['u-ana', 'Ana']]);
   assert.equal(namesWithDefty(base, 'u-defty').get('u-defty'), 'Defty');

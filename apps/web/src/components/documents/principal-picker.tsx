@@ -57,6 +57,7 @@ export function PrincipalPicker({ scope, selfId, excludeSelf, exclude, picked, o
   const inputRef = useRef<HTMLInputElement>(null);
   const chipRef = useRef<HTMLButtonElement>(null);
   const listId = useId();
+  const listRef = useRef<HTMLUListElement>(null);
 
   const avatars = useMemo(() => new Map((Array.isArray(members.data) ? members.data : []).map((m) => [m.id, m])), [members.data]);
 
@@ -88,6 +89,9 @@ export function PrincipalPicker({ scope, selfId, excludeSelf, exclude, picked, o
   const optionId = (index: number) => `${listId}-option-${index}`;
   const current = candidates.length > 0 ? Math.min(active, candidates.length - 1) : -1;
 
+  // The arrow keys can reach a match the list has scrolled away.
+  useEffect(() => { listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [current]);
+
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (candidates.length === 0) return;
@@ -106,7 +110,7 @@ export function PrincipalPicker({ scope, selfId, excludeSelf, exclude, picked, o
     }
   };
 
-  const field = { background: 'var(--surface)', border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' } as const;
+  const field = { background: 'var(--surface)', border: '1px solid var(--input-border)', color: 'var(--on-surface)' } as const;
 
   if (picked) {
     const person = picked.type === 'user' ? avatars.get(picked.id) : undefined;
@@ -141,7 +145,7 @@ export function PrincipalPicker({ scope, selfId, excludeSelf, exclude, picked, o
         style={field}
       />
       {expanded && (
-        <ul id={listId} role="listbox" aria-label="Matches" className="flex max-h-56 min-w-0 flex-col overflow-y-auto rounded-[10px] p-1"
+        <ul ref={listRef} id={listId} role="listbox" aria-label="Matches" className="flex max-h-56 min-w-0 flex-col overflow-y-auto rounded-[10px] p-1"
           style={{ background: 'var(--surface-container)', border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}>
           {candidates.map((candidate, index) => {
             const person = candidate.type === 'user' ? avatars.get(candidate.id) : undefined;

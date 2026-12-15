@@ -89,7 +89,7 @@ export function AgentEditSetting({ scope }: { scope: SessionScope }) {
 
   return (
     <section id="agent-edits" aria-labelledby="agent-edits-heading" className="min-w-0 scroll-mt-6">
-      <h2 id="agent-edits-heading" className="text-[15px] font-semibold" style={{ color: 'var(--on-surface)', fontFamily: 'var(--font-heading)' }}>
+      <h2 id="agent-edits-heading" className="deft-section-title" style={{ color: 'var(--on-surface)' }}>
         Agent edits to shared documents
       </h2>
       <p className="mt-1 text-[13px] leading-5" style={{ color: 'var(--on-surface-variant)' }}>
