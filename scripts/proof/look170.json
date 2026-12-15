@@ -1,12 +1,11 @@
 {
-  "asked_at": "2026-12-15T14:09:13.167Z",
+  "asked_at": "2026-12-15T14:35:35.680Z",
   "jobs": [
     {
-      "name": "k20-docs-6",
-      "before": "1212af3e9b3ea08635ed249774f27697a883f270",
+      "name": "k20-docs-final6",
+      "before": "44c7ae9471e41776d84a8f1234eaf328f7d320e1",
       "after": "44c7ae9471e41776d84a8f1234eaf328f7d320e1",
       "pages": [
-        "chat-docs-empty",
         "chat-docs-folder",
         "chat-docs-full",
         "chat-docs-link-card",
@@ -19,8 +18,7 @@
       ],
       "devices": [
         "laptop",
-        "phone",
-        "w768"
+        "phone"
       ],
       "accents": [
         "violet"
