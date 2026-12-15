@@ -65,6 +65,9 @@ function receiptPage(intent: KnowledgeReceipt): Page | null {
  * once. The dot opens the page named most often (a source the server listed
  * wins a tie, being checked for the viewer now).
  */
+// A read that is not a list (a stand-in, an old cache entry) counts as no page.
+const listOf = <T,>(value: readonly T[] | undefined): readonly T[] => (Array.isArray(value) ? value : []);
+
 export function knowledgeMarksByMessage(
   sources: readonly KnowledgeSource[] | undefined,
   receipts: readonly KnowledgeReceipt[] | undefined,
@@ -79,11 +82,11 @@ export function knowledgeMarksByMessage(
     } else pages.set(page.key, page);
     pagesByMessage.set(messageId, pages);
   };
-  for (const source of sources ?? []) {
+  for (const source of listOf(sources)) {
     if (!source.message_id || !source.slug) continue;
     add(source.message_id, { key: source.page_id, slug: source.slug, title: source.title, updated: false, weight: 1.5 });
   }
-  for (const intent of receipts ?? []) {
+  for (const intent of listOf(receipts)) {
     if (!intent.source_message_id) continue;
     const page = receiptPage(intent);
     if (page) add(intent.source_message_id, page);
@@ -99,7 +102,7 @@ export function knowledgeMarksByMessage(
 
 /** The mark for a document: its newest page, or null when none was made from it. */
 export function documentKnowledgeMark(pages: readonly DocumentKnowledgePage[] | undefined): KnowledgeMark | null {
-  const [first, ...rest] = pages ?? [];
+  const [first, ...rest] = listOf(pages);
   if (!first) return null;
   return { slug: first.slug, title: first.title, updated: false, more: rest.length };
 }

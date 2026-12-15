@@ -83,6 +83,14 @@ test('a document has a dot only when the server lists a page made from it', () =
   assert.match(html, /background:var\(--success\)/);
 });
 
+test('an answer that is not a list (a stand-in, an old cache entry) gives no dot and does not break the chat', () => {
+  const odd = [{}, null, 'x', { sources: [] }] as unknown as KnowledgeSource[][];
+  for (const value of odd) {
+    assert.deepEqual(knowledgeMarksByMessage(value, value as unknown as KnowledgeReceipt[]), {});
+    assert.equal(documentKnowledgeMark(value as never), null);
+  }
+});
+
 test('the channel and the thread draw the dot from the same reads, and a document by its title', () => {
   const chat = source('../components/space-chat.tsx');
   assert.match(chat, /useMessageKnowledge\(spaceId\)/);
