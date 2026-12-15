@@ -107,6 +107,19 @@ function evenAllRound(look: Edges, where: string) {
   assert.equal(new Set(look.radii).size, 1, `${where}: the same corner everywhere (${look.radii})`);
   assert.doesNotMatch(look.shadow, /(?:^|, )(?:rgba?\([^)]*\)|color\([^)]*\)) -?[1-9]\d*px 0px 0px(?! \d)|inset -?[1-9]\d*px 0px 0px/, `${where}: no one-sided shadow (${look.shadow})`);
 }
+/** An opaque computed colour, rgb(…) or color(srgb …), as 0–255 channels. */
+function rgb(value: string): [number, number, number] {
+  const srgb = value.match(/^color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)/);
+  if (srgb) return [1, 2, 3].map((i) => Number(srgb[i]) * 255) as [number, number, number];
+  const plain = value.match(/^rgba?\((\d+), (\d+), (\d+)(?:, 1)?\)$/);
+  assert.ok(plain, `an opaque colour (${value})`);
+  return [1, 2, 3].map((i) => Number(plain![i])) as [number, number, number];
+}
+function luminanceRatio(a: [number, number, number], b: [number, number, number]): number {
+  const lum = (c: [number, number, number]) => { const [r, g, bl] = c.map((v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * bl; };
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
 const token = (tab: any, name: string) => tab.evaluate((v: string) => { const p = document.createElement('i'); p.style.backgroundColor = `var(${v})`; document.body.append(p); const c = getComputedStyle(p).backgroundColor; p.remove(); return c; }, name);
 
 for (const theme of ['light', 'dark'] as const) test(`${theme}: every former stripe is a fill, a line all round, a dot or an icon`, async () => {
@@ -165,6 +178,24 @@ for (const theme of ['light', 'dark'] as const) test(`${theme}: every former str
     assert.equal(look.widths[0], '0px', `${which} quote: no border at all`);
     assert.equal(look.background, await token(tab, '--quote-bg'), `${which} quote: the soft panel`);
     assert.equal(look.radii[0], '10px', `${which} quote: radius-md`);
+  }
+  if (theme === 'dark') {
+    // The dark quote panel must read against what it sits on. Chat, a thread, a document and Knowledge all sit on
+    // the page (--surface), and a chat message has no fill of its own.
+    const seen = await tab.evaluate(() => {
+      const ground = document.createElement('div');
+      ground.style.background = 'var(--surface)';
+      ground.innerHTML = '<div class="message-content"><blockquote>Chat</blockquote></div><div class="deft-editor"><blockquote>Document</blockquote></div><blockquote class="deft-quote">Thread</blockquote>';
+      document.body.append(ground);
+      const out = { ground: getComputedStyle(ground).backgroundColor, quotes: [...ground.querySelectorAll('blockquote')].map((el) => getComputedStyle(el).backgroundColor) };
+      ground.remove();
+      return out;
+    });
+    const ground = rgb(seen.ground);
+    for (const [i, quote] of seen.quotes.entries()) {
+      const contrast = luminanceRatio(rgb(quote), ground);
+      assert.ok(contrast >= 1.12, `dark quote ${i}: the panel reads against the page (${contrast.toFixed(3)}:1)`);
+    }
   }
 
   // G. The recovered-draft notice: the warning notice with a line all round and its alert icon.

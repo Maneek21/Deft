@@ -247,8 +247,10 @@
   --avatar-bg: var(--accent-fill);
   --pinned-bg: var(--surface-container-low);
   --pinned-divider: var(--border-default);
-  /* A quote in chat, a thread, a document or Knowledge: a soft panel, never a bar on one edge. */
-  --quote-bg: var(--surface-container-low);
+  /* A quote in chat, a thread, a document or Knowledge: a soft panel, never a bar on one edge. In dark a
+     well (container-low) is about 1.05:1 on the page and cannot be seen; container-high is about 1.17:1.
+     Light and print keep the well. */
+  --quote-bg: var(--surface-container-high);
 }
 
 /* ── Light ───────────────────────────────────────────────────── */
@@ -279,6 +281,7 @@
   --hl-ring: #5F4FD1;
   --accent-fill-line: transparent;
   --day-chosen-bg: color-mix(in srgb, var(--primary-container) 9%, var(--surface));
+  --quote-bg: var(--surface-container-low);
 
   --status-neutral-fg: #57524A;
   --status-neutral-bg: #EEEAE3;
@@ -1648,6 +1651,7 @@ textarea.deft-input { padding-block: 7px; }
     --outline-variant: #d1d5db;
     --border: #d1d5db;
     --surface-variant: #e2e8f0;
+    --quote-bg: var(--surface-container-low);
     /* Everything below: the light set, whatever is on screen. */
     --surface-dim: #ECE8E0;
     --raised-bg: #FFFFFF;
