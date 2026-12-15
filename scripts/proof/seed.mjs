@@ -229,6 +229,10 @@ async function seedDrives() {
     });
   }
   await step('share brand voice with the guest', () => sessions.jonah.post(`/api/documents/${state.ids.docs.voice}/shares`, { principal_type: 'user', principal_id: sessions.aria.userId, role: 'comment' }));
+  // A chat with documents shared into it, for its Docs tab (#general stays without any).
+  for (const [key, role] of [['brief', 'edit'], ['research', 'comment']]) {
+    await step(`share ${key} into the launch chat`, () => sessions.nadia.post(`/api/documents/${state.ids.docs[key]}/shares`, { principal_type: 'space', principal_id: state.ids.spaces.launch, role }));
+  }
 
   const sheetAuthor = { pricing: 'mei', beta: 'jonah', budget: 'nadia' };
   for (const [key, s] of Object.entries(C.sheets)) {
