@@ -201,36 +201,37 @@ function shareGrants(userId: UserRef, documentId: SQL, drive: DriveRefs): GrantG
 }
 
 /**
- * The folders a document or a folder sits in, at every depth: one column of
- * folder ids. Start from a document (`documentId`) or from a folder
- * (`folderId`, which is itself included); the other is null. It climbs one
- * step a row: a document's parent page, or the folder it is in; a folder's
- * parent folder. Each step reads one row by its primary key, so a document
- * costs as many index reads as it is deep. UNION (not UNION ALL) drops a row
- * already seen, so a cycle (which moves refuse) still ends. A page is in its
- * parent's drive and a folder's parent in its drive (upgrade 155's keys), so
- * the walk never leaves the drive. Each step reads its rows through one-row
- * subqueries rather than a join: the Inbox rule holds two copies of the
- * document check, and this form costs the planner less
- * (attention-visibility-narrowing-db.test.ts holds that rule's budget).
+ * Everything a document or a folder sits in, at every depth, as one column
+ * of ids: the start itself, a document's parent pages, and the folders above
+ * them. Start from a document (`documentId`) or a folder (`folderId`). It
+ * climbs one step a row: from a document to its parent page or the folder it
+ * is in (never both), from a folder to its parent folder. Each step reads one
+ * row by its primary key, so a document costs as many index reads as it is
+ * deep. Document and folder ids never meet (each table makes its own), so a
+ * caller compares the column with folder ids. UNION (not UNION ALL) drops a
+ * row already seen, so a cycle (which moves refuse) still ends. A page is in
+ * its parent's drive and a folder's parent in its drive (upgrade 155's keys),
+ * so the walk never leaves the drive.
  *
- * Why a walk up from the document rather than down from the linked folders:
- * it is the same few reads whatever the folder holds, and the grant asks it
- * last, only once a link of the drive to a chat the person is in is found
- * (folderGrantOn reads it through ARRAY, so it is not joined first).
+ * Its shape is the one that costs the planner least (one column, one lookup
+ * per table, each a one-row subquery, not a join): the Inbox's rule plans
+ * two copies of the document check (document items, and mentions in
+ * documents), and attention-visibility-narrowing-db.test.ts holds that
+ * rule's budget. A walk up from the document rather than down from the
+ * linked folders: it is the same few reads whatever the folder holds.
  */
 function folderAncestorsSql(start: { documentId: SQL } | { folderId: SQL }): SQL {
-  const [documentId, folderId] = 'documentId' in start ? [start.documentId, sql`NULL`] : [sql`NULL`, start.folderId];
-  return sql`(WITH RECURSIVE access_up(document_id, folder_id) AS (
-      SELECT (${documentId})::text, (${folderId})::text
+  const node = 'documentId' in start ? start.documentId : start.folderId;
+  return sql`(WITH RECURSIVE access_up(node_id) AS (
+      SELECT (${node})::text
       UNION
-      SELECT (SELECT access_up_doc.parent_document_id FROM documents access_up_doc WHERE access_up_doc.id = access_up.document_id),
-        COALESCE((SELECT access_up_doc.folder_id FROM documents access_up_doc WHERE access_up_doc.id = access_up.document_id),
-          (SELECT access_up_folder.parent_folder_id FROM doc_folders access_up_folder WHERE access_up_folder.id = access_up.folder_id))
+      SELECT COALESCE(
+          (SELECT COALESCE(access_up_doc.parent_document_id, access_up_doc.folder_id) FROM documents access_up_doc WHERE access_up_doc.id = access_up.node_id),
+          (SELECT access_up_folder.parent_folder_id FROM doc_folders access_up_folder WHERE access_up_folder.id = access_up.node_id))
       FROM access_up
-      WHERE access_up.document_id IS NOT NULL OR access_up.folder_id IS NOT NULL
+      WHERE access_up.node_id IS NOT NULL
     )
-    SELECT access_up.folder_id FROM access_up WHERE access_up.folder_id IS NOT NULL)`;
+    SELECT access_up.node_id FROM access_up WHERE access_up.node_id IS NOT NULL)`;
 }
 
 /**
@@ -239,17 +240,18 @@ function folderAncestorsSql(start: { documentId: SQL } | { folderId: SQL }): SQL
  * drive's workspace that `userId` is in (`chat`: only that chat). The folder
  * is not read: a link names a live folder of its drive (the key, and
  * deleteFolder removes the link). A frozen drive gives nothing through it
- * (the group's guard), as through its own members. Never full.
+ * (the group's guard), as through its own members. Never full. The chat's
+ * workspace and the person's seat are one-row lookups, not joins, for the
+ * planner's sake (folderAncestorsSql).
  */
 function folderGrantOn(userId: UserRef, drive: DriveRefs, ancestors: SQL, chat?: SQL): Grant {
   return {
-    from: sql`doc_folder_links access_folder_link
-      JOIN spaces access_folder_chat ON access_folder_chat.id = access_folder_link.principal_id
-      JOIN space_members access_folder_seat ON access_folder_seat.space_id = access_folder_chat.id`,
-    where: sql`access_folder_link.drive_id = ${drive.id} AND access_folder_link.principal_type = 'space'
-      AND access_folder_chat.org_id = ${drive.org} AND access_folder_seat.user_id = ${userId}${
+    from: sql`${ancestors} access_up_node(node_id) JOIN doc_folder_links access_folder_link ON access_folder_link.folder_id = access_up_node.node_id`,
+    where: sql`access_folder_link.drive_id = ${drive.id} AND access_folder_link.principal_type = 'space'${
         chat === undefined ? sql`` : sql` AND access_folder_link.principal_id = ${chat}`}
-      AND access_folder_link.folder_id = ANY(ARRAY${ancestors})`,
+      AND (SELECT access_folder_chat.org_id FROM spaces access_folder_chat WHERE access_folder_chat.id = access_folder_link.principal_id) = ${drive.org}
+      AND (SELECT true FROM space_members access_folder_seat
+        WHERE access_folder_seat.space_id = access_folder_link.principal_id AND access_folder_seat.user_id = ${userId} LIMIT 1)`,
     role: sql`access_folder_link.role`,
     highest: 'edit',
   };
