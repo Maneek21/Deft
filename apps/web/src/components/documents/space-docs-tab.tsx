@@ -25,7 +25,7 @@
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import useSWR from 'swr';
+import useSWR, { useSWRConfig } from 'swr';
 import useSWRInfinite from 'swr/infinite';
 import { ChevronDown, ChevronRight, File, FileText, Folder, HardDrive, Plus } from 'lucide-react';
 import { api } from '@/lib/api';
@@ -54,8 +54,33 @@ export type LinkedFolderInfo = {
   can_create: boolean;
 };
 
-/** GET /api/spaces/:id/folder-link/tree: the folder it lists, its subfolders, documents and drive files. */
-type FolderTree = { folder?: LinkedFolderInfo; folders: FolderDto[]; documents: DocumentDto[]; files?: DriveFileDto[] };
+/**
+ * GET /api/spaces/:id/folder-link/tree: the folder it lists, its subfolders, documents and drive files.
+ * `unavailable` is never sent: the tab writes it over the cached tree when the server refuses the folder
+ * (UNAVAILABLE_TREE), so nothing cached shows again until a fresh answer for this folder replaces it.
+ */
+type FolderTree = { folder?: LinkedFolderInfo; folders: FolderDto[]; documents: DocumentDto[]; files?: DriveFileDto[]; unavailable?: true };
+
+/** What a refused folder tree leaves in the cache: no names, no rows. */
+const UNAVAILABLE_TREE: FolderTree = { unavailable: true, folders: [], documents: [], files: [] };
+
+const FOLDER_ROLE_RANK: Record<LinkedFolderInfo['role'], number> = { view: 0, comment: 1, edit: 2 };
+
+/**
+ * The folder as both the tab and the tree's answer for it allow: the tree's current name, and the
+ * stricter of the two for everything else (no drive name if either withholds it, the lower role, an
+ * action only if both allow it). Exported for tests.
+ */
+export function stricterFolder(tab: LinkedFolderInfo, tree: LinkedFolderInfo): LinkedFolderInfo {
+  return {
+    ...tab,
+    name: tree.name,
+    drive_name: tab.drive_name === null || tree.drive_name === null ? null : tree.drive_name,
+    role: FOLDER_ROLE_RANK[tree.role] < FOLDER_ROLE_RANK[tab.role] ? tree.role : tab.role,
+    can_unlink: tab.can_unlink && tree.can_unlink,
+    can_create: tab.can_create && tree.can_create,
+  };
+}
 
 /** True for a read the server refused or no longer finds (fetchScoped's error): what was cached must not show. */
 function refused(error: unknown): boolean {
@@ -456,30 +481,43 @@ function UnlinkFolderDialog({ folder, where, busy, onConfirm, onClose }: {
  * for this link's folder: a refusal or another folder hides all of it (names,
  * role, actions; `onStale` lets the tab close its dialog), reads the tab
  * again (`onChanged`), then the tree; it shows again only once a fresh read
- * answers for this folder.
+ * answers for this folder. A refusal is kept in the cache (UNAVAILABLE_TREE),
+ * so a later error, or the tab mounting again, shows nothing cached either.
+ * The name, drive, role and actions come from the tree's answer and the tab
+ * together, the stricter winning (stricterFolder).
  */
 function LinkedFolderHome({ scope, spaceId, folder, action, onChanged, onStale }: {
-  scope: SessionScope; spaceId: string; folder: LinkedFolderInfo; action?: ReactNode;
-  onChanged: () => Promise<unknown>; onStale: (stale: boolean) => void;
+  scope: SessionScope; spaceId: string; folder: LinkedFolderInfo;
+  /** The header's action (Unlink), for the folder as it is now. */
+  action?: (current: LinkedFolderInfo) => ReactNode;
+  onChanged: () => Promise<unknown>;
+  /** True while the home is hidden, or while the folder can't be unlinked here: the tab's dialog closes. */
+  onStale: (stale: boolean) => void;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(true);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
-  // A refusal, or an answer for another folder, holds for this link (the component is keyed by it) until a
-  // successful read answers for this folder: a later 500 or network error, which leaves SWR's last good data in
-  // place, never brings the cached home back.
-  const [refusedHeld, setRefusedHeld] = useState(false);
+  const { mutate: mutateCache } = useSWRConfig();
+  const treeKey = spaceFolderTreeKey(scope, spaceId, folder.link_id);
   const isThisFolder = (answer: FolderTree) => answer.folder?.id === folder.id && answer.folder?.link_id === folder.link_id;
-  const tree = useSWR<FolderTree>(open ? spaceFolderTreeKey(scope, spaceId, folder.link_id) : null, fetchScoped, {
-    onSuccess: (answer) => setRefusedHeld(!isThisFolder(answer)),
-    onError: (error) => { if (refused(error)) setRefusedHeld(true); },
+  // A refusal replaces the cached tree with UNAVAILABLE_TREE, under this session, chat and link. SWR keeps data
+  // through a later 500 or network error, and the cache outlives this component (the Chat tab unmounts the Docs
+  // tab), so only a successful read replaces it, and the home shows only if that answer is for this folder.
+  const tree = useSWR<FolderTree>(open ? treeKey : null, fetchScoped, {
+    onError: (error) => { if (refused(error)) void mutateCache(treeKey, UNAVAILABLE_TREE, { revalidate: false }); },
   });
   const gone = refused(tree.error);
-  const other = tree.data?.folder !== undefined && !isThisFolder(tree.data);
-  const stale = refusedHeld || gone || other;
+  const unavailable = tree.data?.unavailable === true;
+  // An answer without this folder (another one, or none named) is not this folder's: the home hides too.
+  const other = tree.data !== undefined && !unavailable && !isThisFolder(tree.data);
+  const stale = gone || unavailable || other;
+  const answer = !stale && tree.data?.folder && isThisFolder(tree.data) ? tree.data.folder : undefined;
+  // What the server says now: the tree's answer for this folder, and the tab where it is stricter.
+  const current = answer ? stricterFolder(folder, answer) : folder;
   const { mutate: rereadTree } = tree;
-  useEffect(() => { onStale(stale); }, [stale, onStale]);
+  const hidden = stale || !current.can_unlink;
+  useEffect(() => { onStale(hidden); }, [hidden, onStale]);
   useEffect(() => {
     if (!stale) return;
     let live = true;
@@ -503,7 +541,7 @@ function LinkedFolderHome({ scope, spaceId, folder, action, onChanged, onStale }
     setCreating(false);
     setCreateError(created.ok ? 'Could not create the document' : created.message);
   };
-  const meta = `${folder.drive_name ? `in ${folder.drive_name} · ` : ''}Chat members ${roleInSentence(folder.role)}`;
+  const meta = `${current.drive_name ? `in ${current.drive_name} · ` : ''}Chat members ${roleInSentence(current.role)}`;
   if (stale) {
     return (
       <div className="min-w-0" data-testid="space-docs-folder">
@@ -520,32 +558,32 @@ function LinkedFolderHome({ scope, spaceId, folder, action, onChanged, onStale }
           type="button"
           onClick={() => setOpen((value) => !value)}
           aria-expanded={open}
-          aria-label={open ? `Collapse ${folder.name}` : `Expand ${folder.name}`}
+          aria-label={open ? `Collapse ${current.name}` : `Expand ${current.name}`}
           className="deft-control deft-control-sm inline-flex flex-shrink-0 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}
         >
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </button>
         <div className="flex min-w-0 flex-1 items-center gap-2 py-1">
           <Folder size={14} strokeWidth={1.5} className="flex-shrink-0" style={{ color: 'var(--on-surface-variant)' }} />
-          <span data-testid="space-docs-folder-name" className="truncate text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>{folder.name}</span>
+          <span data-testid="space-docs-folder-name" className="truncate text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>{current.name}</span>
         </div>
         {/* Below 640 px the drive and the role take a second line, under the name; from there they sit before the action. */}
         <span data-testid="space-docs-folder-meta" className="order-last w-full truncate pb-1 pl-9 text-[12px] sm:order-none sm:w-auto sm:max-w-[50%] sm:flex-shrink sm:pb-0 sm:pl-0"
           style={{ color: 'var(--on-surface-variant)' }}>{meta}</span>
-        {action}
+        {action?.(current)}
       </div>
       {open && (
         <div className="min-w-0">
           {tree.error && <p className="px-2 py-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Couldn&apos;t load this folder.</p>}
           {!tree.error && !data && (
-            <div role="status" aria-label={`Loading ${folder.name}`} className="flex flex-col gap-2 px-2 py-1.5">
+            <div role="status" aria-label={`Loading ${current.name}`} className="flex flex-col gap-2 px-2 py-1.5">
               <div aria-hidden="true" className="skeleton h-4 w-3/5" />
               <div aria-hidden="true" className="skeleton h-4 w-2/5" />
             </div>
           )}
           {data && nodes.length === 0 && <p className="px-2 py-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>This folder is empty.</p>}
           <TreeRows nodes={nodes} depth={1} />
-          {folder.can_create && (
+          {current.can_create && (
             <button type="button" disabled={creating} onClick={() => { void createHere(); }}
               className={`${rowClass} hover:bg-[var(--bg-hover)]`} style={{ paddingLeft: '1.375rem', color: 'var(--primary)' }}>
               <Plus size={14} strokeWidth={1.8} /> <span className="text-[13px] font-medium">{creating ? 'Creating…' : 'New document'}</span>
@@ -623,7 +661,7 @@ export function SpaceDocsTab({ sessionScope, spaceId, spaceName, isDm, isPublic 
   const [linkOpen, setLinkOpen] = useState(false);
   // The folder the unlink dialog opened on: Confirm names that link, and the dialog closes if the link changes.
   const [confirmFolder, setConfirmFolder] = useState<LinkedFolderInfo | null>(null);
-  // The link whose home is hidden (its tree was refused, or answered for another folder).
+  // The link whose home is hidden (its tree was refused, or answered for another folder), or whose tree says it can't be unlinked.
   const [staleLink, setStaleLink] = useState<string | null>(null);
   const [unlinking, setUnlinking] = useState(false);
   const [homeError, setHomeError] = useState<string | null>(null);
@@ -748,12 +786,12 @@ export function SpaceDocsTab({ sessionScope, spaceId, spaceName, isDm, isPublic 
               <div ref={homeRef} tabIndex={-1} className={`${heading} outline-none`}>Folder</div>
               <LinkedFolderHome key={linkedFolder.link_id} scope={sessionScope} spaceId={spaceId} folder={linkedFolder} onChanged={reload}
                 onStale={onStale}
-                action={linkedFolder.can_unlink ? (
-                  <button type="button" disabled={unlinking} onClick={() => { setHomeError(null); setConfirmFolder(linkedFolder); }}
-                    aria-label={`Unlink ${linkedFolder.name}`} className="deft-btn deft-btn-ghost deft-btn-sm flex-shrink-0">
+                action={(current) => (current.can_unlink ? (
+                  <button type="button" disabled={unlinking} onClick={() => { setHomeError(null); setConfirmFolder(current); }}
+                    aria-label={`Unlink ${current.name}`} className="deft-btn deft-btn-ghost deft-btn-sm flex-shrink-0">
                     {unlinking ? 'Unlinking…' : 'Unlink'}
                   </button>
-                ) : undefined} />
+                ) : undefined)} />
               {homeError && <p role="alert" className="px-2 py-1 text-[12px]" style={{ color: 'var(--error)' }}>{homeError}</p>}
               {dialogFolder && (
                 <UnlinkFolderDialog folder={dialogFolder} where={where} busy={unlinking}

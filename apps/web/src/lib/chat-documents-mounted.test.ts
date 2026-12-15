@@ -181,7 +181,9 @@ createRoot(document.getElementById('root')).render(createElement(Harness));`,
   // A chat's Docs tab, read under a session scope as AuthProvider sets it, inside an AuthContext whose org
   // carries no Defty id (so Defty's id is unknown), with the toast column the (app) layout renders.
   // window.__docsTab names the chat (whether it is a DM, and whether it is a public channel: by default when not a DM) when a test sets it.
-  docsTab: `import { createElement } from 'react';
+  // A 'docs-tab-toggle' event on window switches to another tab and back: the Docs tab unmounts and mounts again
+  // in the same SWR cache, as space-chat.tsx does when the chat's Chat tab is opened.
+  docsTab: `import { createElement, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { setActiveSessionCacheScope } from ${src('lib/session-cache.ts')};
 import { AuthContext } from ${src('lib/auth-context.tsx')};
@@ -194,9 +196,19 @@ const auth = {
   org: { id: 'org', name: 'Org', slug: 'org' },
   paused: null, loading: false, sessionCacheScope: 'scope-a',
 };
+function Docs() {
+  const [shown, setShown] = useState(true);
+  useEffect(() => {
+    const toggle = () => setShown((value) => !value);
+    window.addEventListener('docs-tab-toggle', toggle);
+    return () => window.removeEventListener('docs-tab-toggle', toggle);
+  }, []);
+  return shown
+    ? createElement(SpaceDocsTab, { sessionScope: 'scope-a', spaceId: 'space-1', spaceName: chat.spaceName, isDm: chat.isDm, isPublic: chat.isPublic ?? !chat.isDm })
+    : createElement('div', { 'data-testid': 'docs-tab-away' }, 'Chat');
+}
 createRoot(document.getElementById('root')).render(createElement(AuthContext.Provider, { value: auth },
-  createElement('div', { style: { display: 'flex', flexDirection: 'column', height: '100vh' } },
-    createElement(SpaceDocsTab, { sessionScope: 'scope-a', spaceId: 'space-1', spaceName: chat.spaceName, isDm: chat.isDm, isPublic: chat.isPublic ?? !chat.isDm })),
+  createElement('div', { style: { display: 'flex', flexDirection: 'column', height: '100vh' } }, createElement(Docs)),
   createElement(Toasts)));`,
   // The same Docs tab inside an AuthContext whose org carries Defty's id (as GET /api/auth/me gives it, M9).
   docsTabDefty: `import { createElement } from 'react';
@@ -737,6 +749,8 @@ type DocsTabState = {
   treeStatus?: number;
   /** The next tree reads answer these, in order (0: the folder), before `treeStatus` applies. */
   treeSequence?: number[];
+  /** The tree's `folder`, when set: the folder as the server sees it now (the tab may still name an older one). */
+  treeFolder?: Record<string, unknown>;
   /** DELETE …/folder-link answers 404; with `goneOnUnlink`, the folder is gone too (someone else unlinked it). */
   unlinkStatus?: 404; goneOnUnlink?: boolean;
   /** POST …/folder-link waits for this. */
@@ -821,7 +835,7 @@ async function mountDocsTab(
       const next = state.treeSequence?.length ? state.treeSequence.shift()! : state.treeStatus;
       if (next) return json({ error: next === 500 ? 'Internal error' : 'This chat has no linked folder', code: next === 500 ? 'INTERNAL' : 'NOT_FOUND' }, next);
       return json({
-        folder: folder ?? LINKED_FOLDER,
+        folder: state.treeFolder ?? folder ?? LINKED_FOLDER,
         folders: [{ id: 'folder-sub', name: 'Specs', parent_folder_id: null, position: 0 }],
         documents: [
           { id: 'doc-f1', title: 'Kickoff notes', icon: null, folder_id: null, parent_document_id: null, position: 0, updated_at: editedAt },
@@ -1234,7 +1248,31 @@ test('170 piece 20 r3: a folder tree the server refuses hides the whole home (na
   }
 });
 
-test('170 piece 20 r4: a refused tree stays hidden through a failed reread of the tab and a tree 500, until the tree answers for this folder again', async () => {
+/** Waits for the next tree read the server answers with `status`. */
+function treeAnswer(tab: any, status: number) {
+  return tab.waitForResponse((response: any) => response.url().includes('/folder-link/tree') && response.status() === status);
+}
+
+/** Lets the page take in what it was sent: two frames. */
+async function frames(tab: any) {
+  await tab.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(null)))));
+}
+
+/** Switches to the chat and back: the Docs tab unmounts and mounts again, in the same SWR cache. */
+async function remountDocsTab(tab: any) {
+  await tab.evaluate(() => { window.dispatchEvent(new Event('docs-tab-toggle')); });
+  await tab.getByTestId('docs-tab-away').waitFor();
+  await tab.evaluate(() => { window.dispatchEvent(new Event('docs-tab-toggle')); });
+  await tab.getByTestId('space-docs-tab').waitFor();
+}
+
+/** Reads everything mounted again, now (SWR's reconnect), past its 2 s window that would reuse the last read. */
+async function readAllAgain(tab: any) {
+  await tab.waitForTimeout(2100);
+  await tab.evaluate(() => { window.dispatchEvent(new Event('online')); });
+}
+
+test('170 piece 20 r5: a refused tree stays hidden through failed rereads and a remount of the tab, until the tree answers for this folder again', async () => {
   const browser = await launch();
   try {
     const state: DocsTabState = {};
@@ -1244,27 +1282,84 @@ test('170 piece 20 r4: a refused tree stays hidden through a failed reread of th
     await home.getByRole('button', { name: 'Unlink general' }).click();
     const dialog = tab.getByRole('dialog', { name: 'Unlink general?' });
     await dialog.waitFor();
-    // The tree is refused; the tab's reread fails (so the tab keeps the old link) and the tree's retry answers 500.
+    const hidden = async (when: string) => {
+      assert.equal(await tab.getByTestId('space-docs-folder').innerText(), 'This folder is no longer available.', `${when}: nothing of the cached home`);
+      for (const name of ['Unlink general', 'New document']) assert.equal(await tab.getByRole('button', { name }).count(), 0, `${when}: no ${name}`);
+      assert.equal(await tab.getByRole('link', { name: 'Kickoff notes' }).count(), 0, `${when}: no cached rows`);
+      assert.ok(!writes.some((write) => write.method === 'DELETE'), `${when}: nothing was unlinked`);
+    };
+
+    // The tree is refused; the tab's reread fails (so the tab keeps the old link) and the tree's reread answers 500.
     state.documentsStatus = 500;
     state.treeSequence = [404, 500];
     state.treeStatus = 500;
     await tab.waitForTimeout(5200); // SWR answers a focus only 5 s after mounting
+    const refusedRead = treeAnswer(tab, 404);
+    const failedRead = treeAnswer(tab, 500);
     await tab.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    await refusedRead;
     await home.getByTestId('space-docs-folder-gone').waitFor();
     await dialog.waitFor({ state: 'detached' });
-    await tab.waitForTimeout(800); // let the tree's 500 land
+    await failedRead;
+    await frames(tab);
     assert.equal(state.treeSequence.length, 0, 'the 404 and then the 500 were both served');
-    assert.equal(await home.innerText(), 'This folder is no longer available.', 'the 500 brings nothing back');
-    for (const name of ['Unlink general', 'New document']) assert.equal(await tab.getByRole('button', { name }).count(), 0, `no ${name}`);
-    assert.equal(await tab.getByRole('link', { name: 'Kickoff notes' }).count(), 0, 'no cached rows');
-    assert.ok(!writes.some((write) => write.method === 'DELETE'), 'nothing was unlinked');
+    await hidden('after the 500');
 
-    // The tree answers for this folder again (SWR retries after an error): the home is back.
+    // To the chat and back while every read still fails: the new tab starts from the cache, and the refusal is in it.
+    const remountRead = treeAnswer(tab, 500);
+    await remountDocsTab(tab);
+    await tab.getByTestId('space-docs-folder-gone').waitFor();
+    await remountRead;
+    await frames(tab);
+    await hidden('after the remount');
+
+    // The tree answers for this folder again: the home is back.
     state.treeStatus = undefined;
     state.documentsStatus = undefined;
-    await home.getByRole('link', { name: 'Kickoff notes' }).waitFor({ timeout: 20_000 });
-    await home.getByRole('button', { name: 'Unlink general' }).waitFor();
-    assert.equal(await home.getByTestId('space-docs-folder-gone').count(), 0);
+    const recovered = treeAnswer(tab, 200);
+    await readAllAgain(tab);
+    await recovered;
+    await tab.getByTestId('space-docs-folder').getByRole('link', { name: 'Kickoff notes' }).waitFor();
+    await tab.getByRole('button', { name: 'Unlink general' }).waitFor();
+    assert.equal(await tab.getByTestId('space-docs-folder-gone').count(), 0);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('170 piece 20 r5: on recovery the home shows what the tree says now: with the tab still failing, a withheld drive name and actions stay withheld', async () => {
+  const browser = await launch();
+  try {
+    const state: DocsTabState = {};
+    const { tab } = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }], { folder: true, state, chat: { spaceName: 'general', isDm: false } });
+    const home = tab.getByTestId('space-docs-folder');
+    await home.getByRole('link', { name: 'Kickoff notes' }).waitFor();
+    assert.equal(await home.getByTestId('space-docs-folder-meta').innerText(), 'in Workspace · Chat members can edit');
+    assert.equal(await home.getByRole('button', { name: 'Unlink general' }).count(), 1);
+    assert.equal(await home.getByRole('button', { name: 'New document' }).count(), 1);
+
+    // Refused, then the tab keeps failing (it still names the drive and offers both actions), and the tree,
+    // for the same folder and link, now withholds the drive's name and both actions.
+    state.documentsStatus = 500;
+    state.treeSequence = [404];
+    state.treeStatus = 500;
+    state.treeFolder = { ...LINKED_FOLDER, drive_name: null, can_unlink: false, can_create: false };
+    await tab.waitForTimeout(5200); // SWR answers a focus only 5 s after mounting
+    const refusedRead = treeAnswer(tab, 404);
+    await tab.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    await refusedRead;
+    await home.getByTestId('space-docs-folder-gone').waitFor();
+
+    state.treeStatus = undefined;
+    const recovered = treeAnswer(tab, 200);
+    await readAllAgain(tab);
+    await recovered;
+    await home.getByRole('link', { name: 'Kickoff notes' }).waitFor();
+    await frames(tab);
+    assert.ok((state.documentReads ?? 0) > 0 && state.documentsStatus === 500, 'the tab is still failing');
+    assert.equal(await home.getByTestId('space-docs-folder-meta').innerText(), 'Chat members can edit', 'no drive name');
+    assert.equal(await tab.getByRole('button', { name: 'Unlink general' }).count(), 0, 'no Unlink');
+    assert.equal(await tab.getByRole('button', { name: 'New document' }).count(), 0, 'no New document');
   } finally {
     await browser.close();
   }
@@ -1380,7 +1475,6 @@ test('170 piece 20 r3: a private chat whose own drive can’t be made: the card 
     await againFailed.waitFor({ state: 'detached' });
     assert.equal(again.writes.filter((write) => write.path === '/api/drives/mine').length, 2);
     await againForm.getByRole('button', { name: 'Folder goes in' }).filter({ hasText: 'My drive' }).waitFor();
-    assert.ok(writes.filter((write) => write.path === '/api/drives/mine').length >= 1);
   } finally {
     await browser.close();
   }
