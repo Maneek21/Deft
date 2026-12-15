@@ -12,7 +12,6 @@ import { REMINDER_CHOICES, reminderTime, saveToKnowledgeLabel } from '../lib/mes
 import { savedFilesLabel } from '../lib/saved-message-files';
 import { isListedUnderAgentEmployees } from '../lib/sidebar-agents';
 import { settingsNavGroups } from '../lib/settings-navigation';
-import { WIKI_SCOPE_FILTERS, WIKI_SCOPE_NAMES } from '../components/wiki-filters';
 
 const read = (relative: string) => readFileSync(fileURLToPath(new URL(`../${relative}`, import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
 const key = (over: Partial<Parameters<typeof isComposerLinkShortcut>[0]>) => ({ key: 'k', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...over });
@@ -67,9 +66,10 @@ test('Q26: Remind me offers the same times on the laptop and the phone, and each
 test('Q24: the phone sheet has the laptop menu\'s actions under the same names', () => {
   const chat = read('components/space-chat.tsx');
   const sheet = chat.slice(chat.indexOf('<MobileActionSheet'), chat.indexOf('</MobileActionSheet>'));
-  for (const label of ['Quote', 'Forward', 'Remind me', 'Save for later', 'Pin message', 'Copy link', 'Mark unread']) {
+  for (const label of ['Quote', 'Forward', 'Remind me', 'Copy link', 'Mark unread']) {
     assert.ok(sheet.includes(`label="${label}"`), `phone sheet: ${label}`);
   }
+  for (const label of ['Save for later', 'Pin message']) assert.ok(sheet.includes(`'${label}'`), `phone sheet: ${label}`);
   assert.equal(saveToKnowledgeLabel(false), 'Save to Knowledge');
   assert.equal(saveToKnowledgeLabel(true), 'Save message text to Knowledge');
   // One helper names it on both, so the two can never say different things for one message.
@@ -91,8 +91,9 @@ test('Q04, Q13, Q20: Knowledge has one name, one name for each scope, and bands 
   assert.match(page, /title="Knowledge"/);
   assert.doesNotMatch(page, /Knowledge Wiki|Create Wiki Page|No wiki pages/);
   assert.match(page, /title="Create page"/);
-  assert.deepEqual(WIKI_SCOPE_NAMES, { org: 'Company memory', space: 'Channel context', user: 'Personal' });
-  assert.deepEqual(WIKI_SCOPE_FILTERS.slice(1).map((filter) => filter.label), Object.values(WIKI_SCOPE_NAMES));
+  const filters = read('components/wiki-filters.tsx');
+  assert.match(filters, /WIKI_SCOPE_NAMES = \{ org: 'Company memory', space: 'Channel context', user: 'Personal' \} as const/);
+  assert.deepEqual([...filters.matchAll(/label: WIKI_SCOPE_NAMES\.(\w+)/g)].map((m) => m[1]), ['org', 'space', 'user'], 'the filter uses the same names');
   assert.match(page, /\{WIKI_SCOPE_NAMES\[s\]\}/, 'the create form uses the same names');
   assert.match(read('components/wiki-filters.tsx'), /aria-label="Search Knowledge"/);
   // The server puts 80% and up in High, 50% up to 80% in Medium and the rest in Low.

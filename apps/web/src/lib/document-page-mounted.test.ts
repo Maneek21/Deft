@@ -490,6 +490,30 @@ test('mounted: History lists the versions (side panel on a desktop, bottom sheet
   }
 });
 
+// Q12 (QA, tablet): at 820 px a side column beside the rail left the text a few words wide, so Comments and History
+// open as a sheet over the page there, as on a phone, and the text keeps its width. From 1100 px they are a column.
+test('mounted: at a tablet width (820 px) History is a sheet and the text keeps its width; at 1280 px it stays a column', async () => {
+  const browser = await launch();
+  try {
+    const tablet = await open(browser, 820, { height: 1180 });
+    const before = (await tablet.tab.locator('.ProseMirror').boundingBox())!;
+    await tablet.tab.getByRole('button', { name: 'History' }).click();
+    await tablet.tab.getByRole('dialog', { name: 'History' }).waitFor();
+    assert.equal(await tablet.tab.getByRole('complementary', { name: 'Document panel' }).count(), 0, 'no side column at 820 px');
+    const after = (await tablet.tab.locator('.ProseMirror').boundingBox())!;
+    assert.ok(after.width >= before.width - 1, `the text is as wide as before (${before.width} -> ${after.width})`);
+    assert.ok(after.width >= 400, `a readable column (${after.width}px)`);
+    assert.deepEqual(tablet.errors, []);
+    await tablet.tab.close();
+    const desktop = await open(browser, 1280);
+    await desktop.tab.getByRole('button', { name: 'History' }).click();
+    await desktop.tab.getByRole('complementary', { name: 'Document panel' }).waitFor();
+    await desktop.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('mounted: a guest with edit has no History and never asks for the version list; a member with edit has it as today (390 px and 1280 px)', async () => {
   const browser = await launch();
   try {
