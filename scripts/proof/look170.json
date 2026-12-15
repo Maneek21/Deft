@@ -1,12 +1,14 @@
 {
-  "asked_at": "2026-12-15T18:12:50.613Z",
+  "asked_at": "2026-12-15T18:16:44.641Z",
   "jobs": [
     {
-      "name": "k24-stripes-3",
+      "name": "k24-stripes-3b",
       "before": "d6d09d6a74080c9918e7e3c005bb1d341e9a9e22",
       "after": "983597c4649ad7908ad9c9e48cda05a4a4042e31",
       "pages": [
-        "stripes"
+        "stripes-b-week-today-chosen",
+        "stripes-b-month-today-chosen",
+        "stripes-e-app-list-chosen"
       ],
       "modes": [
         "light",
