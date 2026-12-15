@@ -280,7 +280,8 @@ function agentHelpTaskSql(userId: string): SQL {
  * whose id is null is left out (a notice naming no delivery or document),
  * unless `evenNull`: then the check runs on the null id and fails, as the
  * item's own rule did (an access request that is no longer pending names no
- * document). Each check is never null, so this is the AND of the checks.
+ * document). Each check is never null, so this is the AND of the checks; a
+ * check that ever answered null would hide the item (fail closed).
  */
 function sharedChecksSql(
   entries: Array<{ id: SQL; view?: SQL; when: SQL; evenNull?: boolean }>,
@@ -288,9 +289,9 @@ function sharedChecksSql(
 ): SQL {
   const withView = entries.some((entry) => entry.view !== undefined);
   const rows = entries.map((entry) => sql`SELECT (${entry.id})::text AS id${
-    withView ? sql`, (${entry.view ?? sql`true`})::boolean AS view` : sql``} WHERE ${entry.when}${
+    withView ? sql`, (${entry.view ?? sql`true`})::boolean AS view` : sql``} WHERE (${entry.when})${
     entry.evenNull ? sql`` : sql` AND (${entry.id}) IS NOT NULL`}`);
-  return sql`COALESCE((SELECT bool_and(${check(sql.raw('shared_check.id'), withView ? sql.raw('shared_check.view') : undefined)})
+  return sql`COALESCE((SELECT bool_and(COALESCE(${check(sql.raw('shared_check.id'), withView ? sql.raw('shared_check.view') : undefined)}, false))
     FROM (${sql.join(rows, sql` UNION ALL `)}) shared_check), true)`;
 }
 

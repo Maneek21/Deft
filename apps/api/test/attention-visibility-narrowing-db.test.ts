@@ -93,6 +93,8 @@ const actions: string[] = [];
 const actionByTitle = new Map<string, string>();
 const plans: string[] = [];
 const employeeUser = randomUUID();
+/** Defty's user in the workspace (ensureDeftyEmployee), a viewer the reference comparison covers. */
+let deftyUser = '';
 const employeeId = randomUUID();
 const otherOrgId = randomUUID();
 const otherEmployeeUser = randomUUID();
@@ -257,7 +259,9 @@ before(async () => {
   await action(people.removed, null, { title: 'employee, no source, departed requester' }, 'mcp', { employee: employeeId });
   // The canonical Defty envelope is a Defty action: its rooms decide, not an employee's source rule.
   const { ensureDeftyEmployee } = await import('../src/lib/ensure-defty-membership.js');
-  const deftyEmployee = (await ensureDeftyEmployee(orgId)).employeeId;
+  const defty = await ensureDeftyEmployee(orgId);
+  const deftyEmployee = defty.employeeId;
+  deftyUser = defty.userId;
   await action(people.member, messagesByRoom[rooms.priv]!, { title: 'Defty envelope, private room' }, 'mention', { employee: deftyEmployee });
   await action(people.member, messagesByRoom[rooms.adminOnly]!, { title: 'Defty envelope, admin room' }, 'mention', { employee: deftyEmployee });
   for (const room of [rooms.priv, rooms.adminOnly]) {
@@ -607,9 +611,15 @@ function everyScopeShape(): Array<[string, AttentionSourceScope]> {
     ...ATTENTION_SOURCE_TYPES.map((type): [string, AttentionSourceScope] => [type, [type]]),
     ...pairs,
     ...ruled.map((left): [string, AttentionSourceScope] => [`all but ${left}`, ruled.filter((type) => type !== left)]),
-    ...approvalScopes.map((approvals): [string, AttentionSourceScope] => [`read, approvals ${JSON.stringify(approvals)}`,
-      { types: [...ATTENTION_SOURCE_TYPES], approvals }]),
-    ['read, approval items of Defty actions', { types: ['agent_action'], approvals: { employeeActions: false, captures: false } }],
+    ...approvalScopes.flatMap((approvals): Array<[string, AttentionSourceScope]> => [
+      [`read, approvals ${JSON.stringify(approvals)}`, { types: [...ATTENTION_SOURCE_TYPES], approvals }],
+      [`read of approval items, approvals ${JSON.stringify(approvals)}`, { types: ['agent_action'], approvals }],
+      // The look-alike stored types of the approval-scope read (a read narrows by the kinds it read, never by them).
+      [`read of approval items and look-alike types, approvals ${JSON.stringify(approvals)}`,
+        { types: ['agent_action', 'agent_action:no-captures', 'agent_action:no-employee-actions'], approvals }],
+    ]),
+    ['look-alike types as a list', ['agent_action', 'agent_action:no-captures']],
+    ['read of task items', { types: ['task'], approvals: { employeeActions: true, captures: true } }],
   ];
 }
 
@@ -1145,8 +1155,36 @@ test('the rule shows exactly what release 170\'s reference showed, for every vie
         }
       }
     }
+    // A notice naming both a mention delivery and a document must pass both checks: on a notification item, a
+    // mention item of that delivery and a document item of that document, each otherwise visible to the member.
+    const memberAt = Object.values(people).indexOf(people.member);
+    const memberDelivery = { visible: deliveries[memberAt]!, hidden: deliveries[5 + memberAt]! };
+    const pairs = {
+      both: { delivery: memberDelivery.visible, document: docs.open, shown: true },
+      onlyDelivery: { delivery: memberDelivery.visible, document: docs.private, shown: false },
+      onlyDocument: { delivery: memberDelivery.hidden, document: docs.open, shown: false },
+    };
+    const pairItems: Array<[string, string, boolean]> = [];
+    for (const [pairName, pair] of Object.entries(pairs)) {
+      for (const [type, source] of [['notification', randomUUID()], ['native_mention', pair.delivery], ['document', pair.document]] as const) {
+        const id = randomUUID();
+        added.push(id);
+        pairItems.push([`${pairName}, ${type} item`, id, pair.shown]);
+        await q(`INSERT INTO attention_items(id,org_id,user_id,kind,lane,dedupe_key,source_type,source_id,title,metadata)
+          VALUES($1,$2,$3,'test','updates',$1,$4,$5,'item',$6::jsonb)`, [id, orgId, people.member, type, source, JSON.stringify({
+          legacy_notification_id: randomUUID(), native_mention_delivery_id: pair.delivery, document_id: pair.document })]);
+      }
+    }
+    for (const rule of [visibleAttentionCondition, referenceVisibleAttentionCondition]) {
+      const whole = new Set((await db.select({ id: attentionItems.id }).from(attentionItems).where(and(eq(attentionItems.org_id, orgId),
+        inArray(attentionItems.id, pairItems.map(([, id]) => id)), rule(people.member, 'all')))).map((row) => row.id));
+      for (const [label, id, expected] of pairItems) {
+        assert.equal(whole.has(id), expected, `${rule === visibleAttentionCondition ? 'rule' : 'reference'}, ${label}: ${expected ? 'shown' : 'hidden'}`);
+      }
+    }
     // Every viewer the file makes, over every item of the workspace (anyone's: the rule is the viewer's access).
-    const viewers: Record<string, string> = { ...people, employee: employeeUser, 'other workspace\'s employee': otherEmployeeUser };
+    assert.ok(deftyUser, 'Defty\'s user is known');
+    const viewers: Record<string, string> = { ...people, employee: employeeUser, 'other workspace\'s employee': otherEmployeeUser, defty: deftyUser };
     const shown = async (rule: typeof visibleAttentionCondition, viewer: string, scope: AttentionSourceScope) => (await db
       .select({ id: attentionItems.id }).from(attentionItems)
       .where(and(eq(attentionItems.org_id, orgId), sql`${attentionItems.id} NOT LIKE 'bulk-%'`, rule(viewer, scope))))
@@ -1161,7 +1199,7 @@ test('the rule shows exactly what release 170\'s reference showed, for every vie
         shownTotal += now.length;
       }
     }
-    assert.ok(compared >= 50 * 7 && shownTotal > 0, `compared ${compared} viewer and scope pairs, ${shownTotal} items shown`);
+    assert.ok(compared >= 60 * 8 && shownTotal > 0, `compared ${compared} viewer and scope pairs, ${shownTotal} items shown`);
     // The added items reach both outcomes for the guest, under the whole rule.
     const guestWhole = new Set(await shown(visibleAttentionCondition, people.guest, 'all'));
     const guestAdded = added.filter((id) => guestWhole.has(id)).length;
