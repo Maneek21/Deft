@@ -1,20 +1,18 @@
 {
-  "asked_at": "2026-12-15T19:17:20.913Z",
+  "asked_at": "2026-12-15T19:17:41.663Z",
   "jobs": [
     {
-      "name": "k25-retest-4",
+      "name": "k25-retest-w820-4",
       "before": "d6d09d6a74080c9918e7e3c005bb1d341e9a9e22",
       "after": "af9f4bb2942fb22f9f5adf73e4db7172c1ef548a",
       "pages": [
         "retest"
       ],
       "modes": [
-        "light",
-        "dark"
+        "light"
       ],
       "devices": [
-        "laptop",
-        "phone"
+        "w820"
       ],
       "accents": [
         "violet"
