@@ -2,12 +2,14 @@ name: Look pictures
 # Real pictures of the app before and after a change, on a made-up company.
 # A push that changes scripts/proof/look170.json runs exactly the jobs in it.
 # Each job copies one seeded database for both sides, fixes the browser clock,
-# takes the same stills and compares them. No model key, no paid calls.
+# takes the same stills and compares them. This branch (the Knowledge dot) also
+# runs one capture with a real model on the "after" app: the model key goes only
+# to that step and to the secret check, and is never written.
 # Artifacts of a public repository can be downloaded by anyone signed in, so every
 # file is checked for this run's secrets before upload (the secret check).
 on:
   push:
-    branches: [evidence/170-look]
+    branches: [evidence/170-dot]
     paths: [scripts/proof/look170.json]
 
 permissions:
@@ -156,6 +158,7 @@ jobs:
           PGPASSWORD=postgres psql -h localhost -U postgres -d deft_proof -v ON_ERROR_STOP=1 -q -f "$PRIVATE/backdate.sql"
           node standup.mjs --base "$BASE" --state "$PRIVATE/state.json"
           node look170/more.mjs --base "$BASE" --private "$PRIVATE" --out "$OUT"
+          node look170/dot.mjs --phase make --base "$BASE" --private "$PRIVATE" --out "$OUT"
           [ "${{ matrix.job.content }}" != hard ] || node look170/hard.mjs --base "$BASE" --private "$PRIVATE" --out "$OUT"
           bash look170/stack.sh stop
       - name: Two copies of it, at one fixed time
@@ -171,6 +174,16 @@ jobs:
           set -euo pipefail
           bash look170/stack.sh start "look170:$BEFORE" look_before before
           node look170/shoot.mjs --side before --base "$BASE" --private "$PRIVATE" --out "$OUT"
+          bash look170/stack.sh stop
+      - name: Knowledge capture with a real model, on the "after" app
+        if: matrix.job.kind == 'pictures'
+        working-directory: scripts/proof
+        env:
+          AI_EVIDENCE_OPENAI_KEY: ${{ secrets.AI_EVIDENCE_OPENAI_KEY }}
+        run: |
+          set -euo pipefail
+          bash look170/stack.sh start "look170:$AFTER" look_after after live
+          node look170/dot.mjs --phase capture --base "$BASE" --private "$PRIVATE" --out "$OUT"
           bash look170/stack.sh stop
       - name: Pictures of "after"
         if: matrix.job.kind == 'pictures'
@@ -220,6 +233,8 @@ jobs:
         id: secretcheck
         if: always()
         working-directory: scripts/proof
+        env:
+          PROOF_MODEL_KEY: ${{ secrets.AI_EVIDENCE_OPENAI_KEY }}
         run: node lib/secret-check.mjs "$PRIVATE" "$OUT"
       - uses: actions/upload-artifact@v7
         if: always() && steps.secretcheck.outcome == 'success'
