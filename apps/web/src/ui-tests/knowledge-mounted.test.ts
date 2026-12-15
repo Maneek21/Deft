@@ -180,6 +180,54 @@ test('390 x 844: the graph, its totals and its legend all fit, nothing lies over
   assert.deepEqual(errors, []);
 });
 
+test('390 x 844: with the company-memory note over a channel map, the whole legend can still be reached', async (t) => {
+  // A channel name long enough to put the select on a row of its own, two linked pages from it, none from outside.
+  const channel = { id: 's-long', name: 'customer-success-escalations-europe', type: 'public' };
+  const from = (i: number) => ({ id: `c${i}`, slug: `c-${i}`, title: `Channel page ${i}`, type: 'concept', confidence: 0.9, scope: 'space', space_id: channel.id, origin_space_id: channel.id });
+  const { page, errors } = await open(t, `/knowledge?view=graph&space=${channel.id}&include_org=false`, {
+    width: 390, height: 844, touch: true,
+    answers: (method, url) => {
+      if (method !== 'GET') return undefined;
+      if (url.pathname === '/api/spaces') return { body: [channel] };
+      if (url.pathname === '/api/wiki/graph') {
+        return { body: { mode: 'space', scope_label: channel.name, space_id: channel.id, include_org: url.searchParams.get('include_org') !== 'false',
+          nodes: [from(0), from(1)], edges: [{ source: 'c0', target: 'c1', context: null }] } };
+      }
+      return undefined;
+    },
+  });
+  await page.locator('svg text').first().waitFor();
+  await page.getByRole('button', { name: 'Include company memory' }).click();
+  await page.locator('[data-graph-company-note]').waitFor();
+  await page.locator('svg text').first().waitFor();
+  const select = await box(page.getByRole('combobox', { name: 'Channel for the graph' }));
+  const pills = await box(page.getByRole('button', { name: 'Channel', exact: true }));
+  assert.ok(select.y >= pills.y + pills.height - 1, 'the channel select has a row of its own');
+  // A wheel on the drawing is the drawing's own zoom: it scrolls nothing around it.
+  const body = page.locator('[data-graph-legend]').locator('xpath=..');
+  const drawn = await box(page.locator('[data-graph-drawing]'));
+  const zoomBefore = await page.locator('[data-graph-drawing] svg > g').first().getAttribute('transform');
+  await page.mouse.move(drawn.x + drawn.width / 2, drawn.y + Math.min(drawn.height / 2, 60));
+  await page.mouse.wheel(0, 200);
+  await page.waitForTimeout(150);
+  assert.equal(await body.evaluate((el: Element) => el.scrollTop), 0, 'a wheel on the drawing does not scroll the map');
+  assert.notEqual(await page.locator('[data-graph-drawing] svg > g').first().getAttribute('transform'), zoomBefore, 'it zooms the drawing');
+  // A person scrolls with the legend under their finger (never on the drawing, whose drags pan it).
+  const last = page.locator('[data-graph-legend]').getByText('Dashed ring: low confidence');
+  const legend = await box(page.locator('[data-graph-legend]'));
+  const card = page.locator('[data-graph-card]');
+  const cardBox = await box(card);
+  await page.mouse.move(legend.x + legend.width / 2, Math.min(legend.y + 4, cardBox.y + cardBox.height - 4, 840));
+  for (let i = 0; i < 6; i += 1) { await page.mouse.wheel(0, 200); await page.waitForTimeout(80); }
+  const chip = await box(last);
+  const seen = await box(card);
+  assert.ok(chip.y + chip.height <= seen.y + seen.height + 0.5, `the last legend chip is inside the card (${chip.y + chip.height} > ${seen.y + seen.height})`);
+  assert.ok(chip.y >= seen.y - 0.5 && chip.y + chip.height <= 844, 'and on the screen');
+  // The drawing keeps its room to draw.
+  assert.ok((await box(page.locator('[data-graph-drawing]'))).height >= 200);
+  assert.deepEqual(errors, []);
+});
+
 test('the graph by keyboard: each page has a name and a ring, and Enter opens it beside the map', async (t) => {
   const { page, errors } = await open(t, '/knowledge?view=graph');
   const node = page.getByRole('button', { name: 'Beacon architecture (Entity, 60% confidence)' });

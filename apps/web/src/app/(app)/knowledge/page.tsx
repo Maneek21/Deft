@@ -1476,7 +1476,10 @@ export default function KnowledgePage() {
               ? nothing('No channel graph data yet', 'Choose Company, or add knowledge in this channel.')
               : nothing('No graph data', 'Pages that link to each other draw it. Add pages on the Pages tab.')
           ) : (
-            <div className="flex min-h-0 flex-1 flex-col">
+            // On a phone the card can be shorter than the map needs (a 200 px drawing, the readout and the legend), for
+            // instance under the company-memory note: the map's body then scrolls, so the whole legend can be reached.
+            // The drawing keeps its own pan and zoom (d3-zoom takes its touches and wheel); wider screens are unchanged.
+            <div className="flex min-h-0 flex-1 flex-col max-md:overflow-y-auto">
               {graphData.edges.length === 0 && <GraphNoLines mentions={mentionsOn} />}
               <Suspense fallback={spinner('Loading graph')}>
                 <KnowledgeGraph
