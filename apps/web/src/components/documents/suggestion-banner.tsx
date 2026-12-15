@@ -2,8 +2,8 @@
 
 // The suggestion banner on the document page (spec 5.7, mockup 2; plan Task
 // M9; DOCS-UI U6, design 3.8). Only the person who asked for an agent's edit
-// sees "{agent} has {N} suggested changes for you", on the ground and bar of an
-// agent's edit with the agent's square (170) and the button "Review changes": M6's list gives each viewer their own pending
+// sees "{agent} has {N} suggested changes for you", on the tint of an agent's
+// edit with a 1px line all round, never a bar on one edge, and the agent's square (170) and the button "Review changes": M6's list gives each viewer their own pending
 // suggestions in `mine`, and everyone else's only as a count and a name
 // (`others`), so another person sees just that the edit is pending. The agent
 // is named by id through the viewer's own members list, "An agent" when it is
@@ -31,7 +31,7 @@ export function SuggestionBanner({ suggestions, names, onReview }: {
     const agent = agents.size === 1 ? (agentId && names.get(agentId)) || UNKNOWN_AGENT : null;
     const count = mine.reduce((sum, s) => sum + (Number.isFinite(s.block_count) && s.block_count > 0 ? s.block_count : 1), 0);
     return (
-      <div role="status" className="mb-4 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2 rounded-r-xl rounded-l-sm border-l-[3px] border-[var(--agent-edit-bar)] bg-[var(--agent-edit-bg)] px-3.5 py-3 text-[13px] leading-[18px] text-[var(--on-surface)]">
+      <div role="status" className="deft-agent-note mb-4 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2 rounded-xl py-[11px] pl-4 pr-[13px] text-[13px] leading-[18px] text-[var(--on-surface)]">
         <PersonAvatar name={agent ?? 'Agents'} kind="agent" isDefty={!!agentId && agentId === deftyUserId} size={22} />
         <span className="min-w-0 flex-1 basis-40 break-words">{suggestionBannerText(agent, count)}</span>
         <button type="button" onClick={() => onReview(mine[0]!.id)} className="deft-btn deft-btn-primary deft-btn-sm flex-shrink-0">

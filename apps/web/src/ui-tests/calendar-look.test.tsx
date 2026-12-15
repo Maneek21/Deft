@@ -71,7 +71,7 @@ test('every calendar source takes one of the six fixed tint pairs, readable in b
     for (const theme of ['light', 'dark'] as const) {
       const tokens = tokensFor(theme);
       assert.deepEqual(below(tokens, 4.5, [[pair.fg, pair.bg], ['--on-surface', pair.bg], ['--on-surface-variant', pair.bg]]), [], `${kind} in ${theme}`);
-      // The dot and the leading bar against the card they sit on.
+      // The dot against the card it sits on.
       assert.deepEqual(below(tokens, 3, [[pair.fg, '--surface-container']]), [], `${kind} mark in ${theme}`);
     }
   }
@@ -129,8 +129,11 @@ test('day list: section labels are sentence case, a done task is struck but not 
 test('day view: an event is filled with its source pair over the card, so the hour lines never show through', () => {
   const html = renderToStaticMarkup(createElement(DayView, { anchor: today, bucket: BUCKET }));
   const box = /<button[^>]*data-testid="day-event"[^>]*>/.exec(html)?.[0] ?? '';
-  assert.match(box, /var\(--person-tint-[1-6]-bg\)/);
-  assert.match(box, /border-left:\s*4px solid var\(--person-tint-[1-6]-fg\)/);
+  assert.match(box, /--cal-bg:var\(--person-tint-[1-6]-bg\)/);
+  // 170: a 1px line of the source's colour all round (.deft-cal-item), never a bar on one edge.
+  assert.match(box, /class="deft-cal-item /);
+  assert.match(box, /--cal-fg:var\(--person-tint-[1-6]-fg\)/);
+  assert.doesNotMatch(box, /border-left/);
   assert.match(html, /11:00 AM – 11:30 AM/);
 });
 
@@ -274,7 +277,9 @@ test('new event: a chosen agent keeps its tag, long addresses wrap, and remove i
 
 test('month: the task chip has no text under 11px, and tasks keep the blue of Week', () => {
   assert.doesNotMatch(month(), /text-\[9px\]|text-\[10px\]/);
-  assert.match(month(), /border-left:2px solid var\(--person-tint-5-fg\)[^>]*>(?:(?!<\/button>)[\s\S])*Print run/);
+  // 170: the chip wears the task pair all over (.deft-cal-task), with no bar on its edge.
+  assert.match(month(), /class="deft-cal-task [^"]*"[^>]*--cal-fg:var\(--person-tint-5-fg\);--cal-bg:var\(--person-tint-5-bg\)[^>]*>(?:(?!<\/button>)[\s\S])*Print run/);
+  assert.doesNotMatch(month(), /border-left/);
 });
 
 // Second look.
@@ -283,7 +288,8 @@ test('week: an all-day event, the count of more and the date heading are buttons
   const holiday = (id: string, title: string) => event(id, title, at('00:00'), at('23:00'), { metadata: { allDay: true, start: at('00:00'), attendees: [] } });
   const crowd = bucketOf([holiday('a', 'Holiday'), holiday('b', 'Offsite'), holiday('c', 'Fair'), holiday('d', 'Audit')]);
   const html = renderToStaticMarkup(createElement(WeekView, { anchor: today, buckets: new Map([[todayKey, crowd]]), selectedDay: null, onSelectDay() {} }));
-  assert.match(html, /<button[^>]*data-testid="week-all-day-event"[^>]*>Holiday<\/button>/);
+  // 170: the source's dot leads the title (hidden in a narrow day).
+  assert.match(html, /<button[^>]*data-testid="week-all-day-event"[^>]*><span aria-hidden="true" data-cal-dot=""[^>]*><\/span>Holiday<\/button>/);
   assert.match(html, /<button[^>]*data-testid="week-all-day-more"[^>]*aria-label="1 more all-day item"/);
   assert.match(html, /<button type="button" aria-current="date" aria-pressed="false"/);
 });

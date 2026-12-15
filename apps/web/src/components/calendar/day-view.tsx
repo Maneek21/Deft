@@ -19,10 +19,16 @@ const TWO_LINE_MIN_HEIGHT = 48;
 
 /**
  * Polish3 D8 (c): an event's fill is opaque (its source's tint), so the hour lines below it never show through its
- * text.
+ * text. 170: a 1px line of its colour all round (`.deft-cal-item`), never a bar on one edge; the 4px of left padding is
+ * the room the bar had, so the text starts where it did.
  */
 function eventFill(tint: ItemTint) {
-  return { background: tint.bg, borderLeft: `4px solid ${tint.fg}` };
+  return { '--cal-fg': tint.fg, '--cal-bg': tint.bg, paddingLeft: 4 } as CSSProperties;
+}
+
+/** The source's dot before the title, as in Month; a narrow box gives its room to the title. */
+function EventDot({ tint }: { tint: ItemTint }) {
+  return <span aria-hidden="true" data-cal-dot="" className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full align-middle @max-[112px]:hidden" style={{ background: tint.fg }} />;
 }
 
 export function DayView({
@@ -206,7 +212,7 @@ export function DayView({
             const shortStart = durationMin >= START_TIME_FROM_MIN ? shortTime(startTime) : null;
             // A narrow box keeps 2 px above and below, so its title gets the lines.
             const narrowLines = narrowTitleLines(place.height, shortStart ? 18 : 4);
-            // A wide box's side padding; a narrow one keeps 4 px beside its edge bar.
+            // A wide box's side padding; a narrow one keeps 4 px beside its edge.
             const wide = place.columns > 2 ? '@min-[136px]:px-1.5' : '@min-[136px]:px-3';
             const start = shortStart && (
               <span data-event-start="" className="deft-num block whitespace-nowrap text-[11px] leading-[14px] @min-[136px]:hidden" style={{ color: 'var(--on-surface-variant)' }}>
@@ -217,13 +223,13 @@ export function DayView({
             if (place.height < TWO_LINE_MIN_HEIGHT) {
               return (
                 <button type="button" key={e.id} data-testid="day-event" data-compact="" aria-label={name} title={name}
-                  className="absolute flex items-center rounded-[var(--radius-sm)] overflow-hidden text-left cursor-pointer hover:opacity-90 z-[1]"
+                  className="deft-cal-item absolute flex items-center rounded-[var(--radius-sm)] overflow-hidden text-left cursor-pointer hover:opacity-90 z-[1]"
                   style={{ top: place.top, height: place.height, ...boxPlacement(place), ...eventFill(tint) }}
                   onClick={() => onEventClick?.(e)}>
                   <span className="@container block w-full min-w-0">
                     <span className={`flex min-w-0 flex-col pl-1 pr-0.5 @min-[136px]:flex-row @min-[136px]:items-baseline @min-[136px]:gap-1.5 @min-[136px]:whitespace-nowrap ${wide}`}>
                       <span data-event-title="" className="line-clamp-[var(--narrow-lines)] min-w-0 text-[11px] font-medium leading-[14px] [overflow-wrap:anywhere] @min-[136px]:block @min-[136px]:truncate @min-[136px]:text-[13px] @min-[136px]:leading-[18px]" style={{ color: 'var(--on-surface)', '--narrow-lines': narrowLines } as CSSProperties}>
-                        {e.title}
+                        <EventDot tint={tint} />{e.title}
                       </span>
                       {start}
                       <span aria-hidden className="hidden flex-shrink-0 text-[11px] @min-[136px]:block" style={{ color: 'var(--on-surface-variant)' }}>·</span>
@@ -240,7 +246,7 @@ export function DayView({
             const titleLines = Math.max(1, Math.floor((place.height - 23) / 18));
             return (
               <button type="button" key={e.id} data-testid="day-event" aria-label={name} title={name}
-                className="absolute flex flex-col items-stretch justify-start rounded-[var(--radius-sm)] overflow-hidden text-left cursor-pointer hover:opacity-90 z-[1]"
+                className="deft-cal-item absolute flex flex-col items-stretch justify-start rounded-[var(--radius-sm)] overflow-hidden text-left cursor-pointer hover:opacity-90 z-[1]"
                 style={{ top: place.top, height: place.height, ...boxPlacement(place), ...eventFill(tint) }}
                 onClick={() => onEventClick?.(e)}>
                 <span className="@container block w-full min-w-0">
@@ -248,7 +254,7 @@ export function DayView({
                     style={{ '--box-height': `${place.height}px` } as CSSProperties}>
                     <span data-event-title="" className="line-clamp-[var(--narrow-lines)] text-[11px] font-medium leading-[14px] [overflow-wrap:anywhere] @min-[136px]:line-clamp-[var(--title-lines)] @min-[136px]:w-full @min-[136px]:text-[13px] @min-[136px]:leading-[18px]"
                       style={{ color: 'var(--on-surface)', '--narrow-lines': narrowLines, '--title-lines': titleLines } as CSSProperties}>
-                      {e.title}
+                      <EventDot tint={tint} />{e.title}
                     </span>
                     {start}
                     <span data-event-time="" className="deft-num hidden truncate text-[11px] leading-[15px] @min-[136px]:block @min-[136px]:w-full" style={{ color: 'var(--on-surface-variant)' }}>

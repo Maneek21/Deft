@@ -104,14 +104,15 @@ test('print uses the light violet set, whatever is on screen', () => {
   for (const name of ['--shadow-card', '--shadow-pop', '--shadow-dialog']) assert.equal(printed[name], light[name], name);
 });
 
-test('a chosen row of a floating list is told by heavier text, a bar on its leading edge and, in forced colours, an outline', () => {
+test('a chosen row of a floating list is told by a stronger fill, heavier text and, in forced colours, an outline; never a bar on its edge', () => {
   const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
   const rule = (selector: string, from = plain) => from.split(`\n${selector} {`)[1]?.split('}')[0] ?? '';
   const row = rule('.deft-option-chosen');
   assert.match(row, /font-weight: 600;/);
-  assert.match(row, /background: var\(--bg-active\);/);
-  const bar = rule('.deft-option-chosen::before');
-  for (const part of [/content: "";/, /position: absolute;/, /inset-inline-start: 0;/, /width: 2px;/, /background: var\(--primary-container\);/]) assert.match(bar, part);
+  assert.match(row, /background: var\(--bg-chosen\);/);
+  // 170: no bar on the leading edge.
+  assert.doesNotMatch(plain, /\.deft-option-chosen::before/);
+  assert.match(rule(':root'), /--bg-chosen: color-mix\(in srgb, var\(--primary-container\) 12%, var\(--bg-active\)\);/);
   const forced = plain.split('@media (forced-colors: active) {').slice(1).find((part) => part.trimStart().startsWith('.deft-option-chosen'));
   assert.match(forced?.split('}')[0] ?? '', /outline: 2px solid Highlight;/);
 
@@ -132,8 +133,14 @@ test('a chosen row of a floating list is told by heavier text, a bar on its lead
     // A label with a weight of its own would not get heavier with its row.
     assert.doesNotMatch(text, /<(?:div|span) [^>]*className="[^"]*\bfont-medium\b/, `${file}: the label takes the row's weight`);
   }
+  // The chosen fill (12% of the ring over the soft fill) stands further from the card than the soft fill did, and the
+  // row's text reads on it, in every highlight and mode.
   for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) {
-    assert.deepEqual(below(tokensFor(theme, highlight), 3, [['--primary-container', '--surface-container'], ['--primary-container', '--bg-active']]), [], `the bar, ${highlight} ${theme}`);
+    const tokens = tokensFor(theme, highlight);
+    const card = resolve(tokens, '--surface-container');
+    const chosenFill = over(resolve(tokens, '--primary-container'), resolve(tokens, '--bg-active'), 0.12);
+    assert.ok(ratio(chosenFill, card) > ratio(resolve(tokens, '--bg-active'), card), `stronger on a card, ${highlight} ${theme}`);
+    for (const ink of ['--on-surface', '--primary']) assert.ok(ratio(resolve(tokens, ink), chosenFill) >= 4.5, `${ink} on the chosen fill, ${highlight} ${theme}`);
   }
 });
 

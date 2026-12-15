@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { CalBrief, CalEvent, CalTask, DayBucket, toDateKey, buildMonthGrid, CAL_DAYS, ITEM_COLORS, ITEM_TINTS, getEventTint, isAllDayEvent, daySummary, type ItemTint } from '@/lib/calendar';
 import { CalendarItem } from './calendar-item';
 import { TaskCardUnified } from '@/components/task-card-unified';
@@ -185,14 +185,14 @@ function DroppableDay({ dateKey, inMonth, isToday, isSelected, lastColumn, lastR
       className="relative flex flex-col p-1 cursor-pointer transition-colors overflow-hidden"
       style={{
         // A day outside the month sits on the well, with quiet numbers; its items stay readable.
-        background: isOver || isSelected ? 'var(--bg-active)' : inMonth ? 'transparent' : 'var(--surface-container-low)',
+        // The selected day is a soft wash of the highlight, never a bar on its edge; today keeps its disc (170).
+        background: isOver ? 'var(--bg-active)' : isSelected ? 'var(--day-chosen-bg)' : inMonth ? 'transparent' : 'var(--surface-container-low)',
         borderRight: lastColumn ? undefined : '1px solid var(--ghost-border)',
         borderBottom: lastRow ? undefined : '1px solid var(--ghost-border)',
         outline: isOver ? '2px solid var(--primary-container)' : undefined,
         outlineOffset: '-2px',
       }}
     >
-      {isSelected && <span aria-hidden="true" className="absolute inset-y-0 left-0 w-0.5" style={{ background: 'var(--primary-container)' }} />}
       {children}
     </div>
   );
@@ -202,9 +202,10 @@ function DraggableTask({ id, children }: { id: string; children: React.ReactNode
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id });
   return (
     <div ref={setNodeRef} {...listeners} {...attributes}
-      // The task blue of Week, as a leading bar beside the shared chip.
-      className="rounded-[var(--radius-sm)]"
-      style={{ opacity: isDragging ? 0.3 : 1, borderLeft: `2px solid ${ITEM_TINTS.task.fg}` }}>
+      // The task blue of Week: the shared chip wears the task's tint and a 1px line of it all round (.deft-cal-task), never
+      // a bar on its edge (170). Its status mark leads the title.
+      className="deft-cal-task rounded-[var(--radius-sm)]"
+      style={{ opacity: isDragging ? 0.3 : 1, '--cal-fg': ITEM_TINTS.task.fg, '--cal-bg': ITEM_TINTS.task.bg } as CSSProperties}>
       {children}
     </div>
   );

@@ -83,8 +83,8 @@ export function WeekView({
               aria-current={isToday ? 'date' : undefined}
               aria-pressed={isSelected}
               className="relative flex-1 min-w-0 text-center py-2 cursor-pointer transition-colors"
-              style={{ background: isSelected ? 'var(--bg-active)' : 'transparent' }}>
-              {isSelected && <span aria-hidden="true" className="absolute inset-y-0 left-0 w-0.5" style={{ background: 'var(--primary-container)' }} />}
+              // The selected day is a soft wash of the highlight, never a bar on its edge; today keeps its disc.
+              style={{ background: isSelected ? 'var(--day-chosen-bg)' : 'transparent' }}>
               <span className="deft-label block">
                 {date.toLocaleDateString('en-US', { weekday: 'short' })}
               </span>
@@ -115,17 +115,20 @@ export function WeekView({
               style={{ borderColor: 'var(--ghost-border)', minHeight: ALL_DAY_MIN }}>
               {col.allDay.slice(0, 3).map((item) => {
                 const { event } = item;
-                const fill = { background: item.tint.bg, borderLeft: `2px solid ${item.tint.fg}`, color: 'var(--on-surface)' };
-                const shape = 'block w-full truncate rounded-[var(--radius-sm)] px-1 py-0.5 text-[11px] leading-4';
+                // The source's tint and a 1px line of its colour all round (no edge bar), and its dot where there is room.
+                // The left padding keeps the room the bar had, so the title starts where it did.
+                const fill = { '--cal-fg': item.tint.fg, '--cal-bg': item.tint.bg, color: 'var(--on-surface)' } as CSSProperties;
+                const shape = 'deft-cal-item @container block w-full truncate rounded-[var(--radius-sm)] pl-1.5 pr-1 py-0.5 text-[11px] leading-4';
+                const dot = <span aria-hidden="true" data-cal-dot="" className="mr-1 inline-block h-1.5 w-1.5 rounded-full align-middle @max-[112px]:hidden" style={{ background: item.tint.fg }} />;
                 return event ? (
                   <button type="button" key={item.id} data-testid="week-all-day-event" title={item.title}
                     className={`deft-control text-left cursor-pointer hover:brightness-95 ${shape}`} style={fill}
                     onClick={() => onEventClick?.(event)}>
-                    {item.title}
+                    {dot}{item.title}
                   </button>
                 ) : (
                   <div key={item.id} title={item.title} className={shape} style={fill}>
-                    {item.title}
+                    {dot}{item.title}
                   </div>
                 );
               })}
@@ -192,18 +195,22 @@ export function WeekView({
                 const narrowLines = narrowTitleLines(place.height, hasStart ? 16 : 2);
                 return (
                   <button type="button" key={item.id} data-testid="week-event" aria-label={name} title={name}
-                    className="absolute z-[1] flex flex-col items-stretch justify-start overflow-hidden rounded-[var(--radius-sm)] text-left cursor-pointer hover:brightness-95"
+                    // The source's tint and a 1px line of its colour all round, never a bar on one edge (170). The 3px of
+                    // left padding is the room the bar had, so the text starts where it did.
+                    className="deft-cal-item absolute z-[1] flex flex-col items-stretch justify-start overflow-hidden rounded-[var(--radius-sm)] pl-[3px] text-left cursor-pointer hover:brightness-95"
                     style={{
                       top: place.top,
                       height: place.height,
                       ...boxPlacement(place),
-                      background: item.tint.bg,
-                      borderLeft: `3px solid ${item.tint.fg}`,
-                    }}
+                      '--cal-fg': item.tint.fg,
+                      '--cal-bg': item.tint.bg,
+                    } as CSSProperties}
                     onClick={() => onEventClick?.(item.event)}>
                     <span className="@container block w-full min-w-0">
                       <span className="block pl-1 pr-0.5 @min-[124px]:px-1">
                         <span data-event-title="" className={`line-clamp-[var(--narrow-lines)] text-[11px] font-medium leading-[14px] [overflow-wrap:anywhere] ${place.height < ONE_TITLE_LINE_BELOW ? '@min-[124px]:block @min-[124px]:truncate' : '@min-[124px]:line-clamp-2 @min-[124px]:break-words @min-[124px]:pt-0.5'}`} style={{ color: 'var(--on-surface)', '--narrow-lines': narrowLines } as CSSProperties}>
+                          {/* The source's dot before the title, as in Month; a narrow box gives its room to the title. */}
+                          <span aria-hidden="true" data-cal-dot="" className="mr-1 inline-block h-1.5 w-1.5 rounded-full align-middle @max-[112px]:hidden" style={{ background: item.tint.fg }} />
                           {item.title}
                         </span>
                         {hasStart && (

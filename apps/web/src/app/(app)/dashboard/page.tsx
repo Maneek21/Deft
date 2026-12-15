@@ -62,7 +62,7 @@ function renderSimpleMarkdown(text: string): string {
     .replace(/^- (.+)$/gm, '<li>$1</li>')
     .replace(/^\d+\. (.+)$/gm, '<li>$1</li>')
     .replace(/((?:<li>.*<\/li>\n?)+)/g, '<ul style="list-style:disc;padding-left:20px;margin:4px 0">$1</ul>')
-    .replace(/^> (.+)$/gm, '<blockquote style="border-left:3px solid var(--accent);padding-left:12px;margin:6px 0">$1</blockquote>')
+    .replace(/^> (.+)$/gm, '<blockquote class="deft-quote">$1</blockquote>')
     .replace(/\n\n/g, '</p><p>')
     .replace(/\n/g, '<br/>');
   if (!html.startsWith('<')) html = '<p>' + html + '</p>';

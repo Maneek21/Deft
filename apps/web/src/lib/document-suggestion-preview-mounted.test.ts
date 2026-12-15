@@ -302,7 +302,7 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
       probe.remove();
       return out;
     }, [declaration, property]);
-    /** A block's tint and left bar, once any transition (the highlight's 0.6 s) has ended. */
+    /** A block's tint and its box-shadow (since 170 no edge bar; a conflict's 1px line all round), once any transition (the highlight's 0.6 s) has ended. */
     const look = async (id: string) => {
       await tab.waitForTimeout(800);
       return tab.locator(`.ProseMirror > [data-id="${id}"]`).evaluate((el: Element) => {
@@ -310,11 +310,12 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
         return { background: style.backgroundColor, bar: style.boxShadow };
       });
     };
-    /** The highlight's, a suggestion's and a conflict's tint and bar in the theme on the page now. */
+    /** The highlight's, a suggestion's and a conflict's look in the theme on the page now: a tint, and (170) no edge bar;
+     *  a conflict is a 1px line all round. */
     const tokens = async () => {
-      const AGENT = { background: await computed('background-color: var(--agent-edit-bg)', 'backgroundColor'), bar: await computed('box-shadow: -3px 0 0 var(--agent-edit-bar)', 'boxShadow') };
-      const OLD = { background: await computed('background-color: var(--diff-del-bg)', 'backgroundColor'), bar: await computed('box-shadow: -3px 0 0 var(--diff-del-fg)', 'boxShadow') };
-      const CONFLICT_BAR = await computed('box-shadow: -3px 0 0 var(--conflict-fg)', 'boxShadow');
+      const AGENT = { background: await computed('background-color: var(--agent-edit-bg)', 'backgroundColor'), bar: 'none' };
+      const OLD = { background: await computed('background-color: var(--diff-del-bg)', 'backgroundColor'), bar: 'none' };
+      const CONFLICT_BAR = await computed('box-shadow: inset 0 0 0 1px var(--conflict-fg)', 'boxShadow');
       assert.notEqual(AGENT.background, OLD.background);
       assert.notEqual(AGENT.bar, CONFLICT_BAR);
       return { AGENT, OLD, CONFLICT_BAR };

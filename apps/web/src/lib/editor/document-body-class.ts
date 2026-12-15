@@ -37,7 +37,6 @@ const TEXT = [
   'not-print:[&_h3]:leading-[22px]!',
   'not-print:[&_:is(ul,ol)]:pl-6!',
   'not-print:[&_li]:my-1!',
-  'not-print:[&_blockquote]:pl-4!',
   'not-print:[&_code]:rounded-sm',
   'not-print:[&_code]:bg-[var(--surface-container-high)]',
   'not-print:[&_code]:px-1',

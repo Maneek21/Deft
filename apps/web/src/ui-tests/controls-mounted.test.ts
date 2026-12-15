@@ -258,8 +258,9 @@ for (const theme of ['light', 'dark'] as const) test(`${theme}: what is chosen i
   const filter = await style(page.getByRole('button', { name: 'Filter on' }), 'background-color', 'color', 'font-weight');
   assert.deepEqual(filter, { 'background-color': await value('--bg-active'), color: await value('--primary'), 'font-weight': '600' });
   const row = page.getByRole('button', { name: 'Chosen row' });
-  assert.equal((await style(row, 'background-color'))['background-color'], await value('--bg-active'));
-  assert.equal(await row.evaluate((el: Element) => getComputedStyle(el, '::before').width), '2px');
+  // 170: the stronger chosen fill and no bar on the leading edge.
+  assert.equal((await style(row, 'background-color'))['background-color'], await value('--bg-chosen'));
+  assert.equal(await row.evaluate((el: Element) => getComputedStyle(el, '::before').content), 'none');
   assert.equal(await page.getByRole('button', { name: 'Other row' }).evaluate((el: Element) => getComputedStyle(el, '::before').content), 'none');
 });
 
