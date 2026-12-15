@@ -1,19 +1,31 @@
 {
-  "asked_at": "2026-12-15T00:04:07.440Z",
+  "asked_at": "2026-12-15T05:38:39.980Z",
   "jobs": [
     {
-      "name": "film-t9-theme",
-      "before": "7ba87c489e5fdc3c3d78cdc5045e0a8aa82dba41",
-      "after": "7ba87c489e5fdc3c3d78cdc5045e0a8aa82dba41",
+      "name": "k18-map",
+      "before": "e85c4fd935c54c40c667ef15bc35a22e43db16f3",
+      "after": "2a1a223c1347f3f8eec236c1a71dda3b224d2fb1",
       "pages": [
-        "chat"
+        "knowledge",
+        "knowledge-graph",
+        "knowledge-page",
+        "knowledge-map-panel",
+        "knowledge-map-focus",
+        "knowledge-map-hover",
+        "knowledge-new",
+        "knowledge-edit",
+        "knowledge-edit-related",
+        "knowledge-activity",
+        "knowledge-decisions"
       ],
       "modes": [
-        "light"
+        "light",
+        "dark"
       ],
       "devices": [
         "laptop",
-        "phone"
+        "phone",
+        "w768"
       ],
       "accents": [
         "violet"
@@ -21,8 +33,7 @@
       "as": [
         "owner"
       ],
-      "kind": "video",
-      "journey": "theme"
+      "kind": "pictures"
     }
   ]
 }
