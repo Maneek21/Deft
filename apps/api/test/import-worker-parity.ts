@@ -1,7 +1,8 @@
 // Parity between today's document-import worker entry (the `.ts` source) and
-// the prebuilt bundle. Each helper runs the same request through both and
-// asserts the same result: the same plan and the same bytes in every file
-// written under `out/`, or the same error status, code and message.
+// the prebuilt bundle. Each helper runs the same request through both (the
+// bundle always in a real Worker) and asserts the same result: the same plan
+// and the same bytes in every file written under `out/`, or the same error
+// status, code and message.
 //
 // Only UUIDs are normalised. The worker makes them with `crypto.randomUUID()`
 // (document ids, which also name `out/doc-<id>.json` and fill `/d/<id>` links,
@@ -30,8 +31,7 @@ import {
 } from '../src/lib/document-import-worker-runner.js';
 import { buildImportWorkerBundle } from '../src/scripts/build-import-worker.js';
 
-type BundleModule = { executeImportWorkerTask: typeof executeFromSource };
-export type TestPrebuiltWorker = { dir: string; entry: ImportWorkerEntry; module: BundleModule };
+export type TestPrebuiltWorker = { dir: string; entry: ImportWorkerEntry };
 
 let building: Promise<TestPrebuiltWorker> | null = null;
 
@@ -43,13 +43,12 @@ export function testPrebuiltImportWorker(): Promise<TestPrebuiltWorker> {
     await buildImportWorkerBundle(dir);
     const entry = await prebuiltImportWorkerEntry(pathToFileURL(dir + sep));
     assert.ok(entry, 'the freshly built bundle passes its manifest check');
-    const module = await import(entry.url.href) as BundleModule;
-    return { dir, entry, module };
+    return { dir, entry };
   })();
   return building;
 }
 
-type ErrorShape = { name: string; status?: unknown; code?: unknown; message: string };
+type ErrorShape = { status?: unknown; code?: unknown; message: string };
 type Outcome =
   | { ok: true; plan: WorkerImportPlan; tempDir: string; files: string[] }
   | { ok: false; error: ErrorShape; thrown: unknown };
@@ -73,6 +72,20 @@ async function listFiles(dir: string): Promise<string[]> {
   return out.sort();
 }
 
+/**
+ * What the worker entrypoint sends back for an error thrown by
+ * `executeImportWorkerTask` (document-import-worker.ts, the `parentPort`
+ * block), so an in-thread source run compares with a Worker run.
+ */
+function asWorkerError(thrown: unknown): ErrorShape {
+  const e = thrown as { name?: unknown; status?: unknown; code?: unknown; message?: unknown } | null;
+  if (e?.code === 'ENOSPC' || e?.code === 'EDQUOT') return { status: 413, code: 'WORKSPACE_STORAGE_FULL', message: 'Workspace storage is full' };
+  if (e?.name === 'ZipSecurityError' || e?.name === 'ImportParseError' || e?.name === 'ImportWorkerError') {
+    return { status: e.status, code: e.code, message: String(e.message) };
+  }
+  return { status: 400, code: 'IMPORT_PARSE_FAILED', message: 'Could not parse the uploaded file' };
+}
+
 async function settle(tempDir: string, run: () => Promise<WorkerImportPlan>): Promise<Outcome> {
   const outDir = join(tempDir, 'out');
   const before = new Set(await listFiles(outDir));
@@ -81,12 +94,7 @@ async function settle(tempDir: string, run: () => Promise<WorkerImportPlan>): Pr
     const files = (await listFiles(outDir)).filter((f) => !before.has(f));
     return { ok: true, plan, tempDir, files };
   } catch (thrown) {
-    const e = thrown as { name?: unknown; status?: unknown; code?: unknown; message?: unknown };
-    return {
-      ok: false,
-      thrown,
-      error: { name: String(e?.name), status: e?.status, code: e?.code, message: String(e?.message) },
-    };
+    return { ok: false, thrown, error: asWorkerError(thrown) };
   }
 }
 
@@ -170,16 +178,16 @@ function rethrow(o: Outcome): WorkerImportPlan {
 }
 
 /**
- * `executeImportWorkerTask` from the `.ts` source, checked against the same
- * function from the prebuilt bundle (both in this thread). Returns or throws
- * the source result, so existing assertions are unchanged.
+ * `executeImportWorkerTask` from the `.ts` source in this thread, checked
+ * against a Worker started on the prebuilt entry. Returns or throws the
+ * source result, so existing assertions are unchanged.
  */
 export async function executeImportWorkerTaskWithParity(req: WorkerImportRequest): Promise<WorkerImportPlan> {
-  const { module } = await testPrebuiltImportWorker();
+  const { entry } = await testPrebuiltImportWorker();
   const twin = await twinRequest(req);
   try {
     const source = await settle(req.tempDir, () => executeFromSource(req));
-    const prebuilt = await settle(twin.req.tempDir, () => module.executeImportWorkerTask(twin.req));
+    const prebuilt = await settle(twin.req.tempDir, () => runImportWorker(twin.req, { entry }));
     await assertSameImportOutcome(source, prebuilt, `executeImportWorkerTask(${req.filename})`);
     return rethrow(source);
   } finally {

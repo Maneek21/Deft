@@ -4,8 +4,8 @@
  *
  * Covers:
  * - Isolated worker_threads execution (`runImportWorker`) under tsx
- * - Parity: every import here also runs from the prebuilt worker bundle and
- *   must produce the same plan and `out/` bytes, or the same error
+ * - Parity: every import here also runs in a Worker on the prebuilt bundle
+ *   and must produce the same plan and `out/` bytes, or the same error
  * - Markdown export -> import round-trip (headings, inline marks, links, lists,
  *   checklists, tables, code blocks, quotes, callouts, toggles, images)
  * - Word (.docx) export (`buildDocxBuffer`) -> import (`mammoth`) round-trip
@@ -54,8 +54,8 @@ import {
   type JSONContent,
 } from '../src/lib/document-import-sanitize.js';
 import { ImportWorkerError } from '../src/lib/document-import-worker-runner.js';
-// Every import below runs from the `.ts` source as before and, again, from the
-// prebuilt bundle the Docker image uses; the two results must be identical
+// Every import below runs from the `.ts` source as before and, again, in a
+// Worker on the prebuilt bundle the Docker image uses; the results must match
 // (see import-worker-parity.ts). The source result is what the test checks.
 import {
   executeImportWorkerTaskWithParity as executeImportWorkerTask,
