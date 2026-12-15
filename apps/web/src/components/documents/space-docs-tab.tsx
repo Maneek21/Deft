@@ -112,11 +112,19 @@ export function driveKindLine(drive: ListedDrive): string {
   return 'Drive';
 }
 
-/** Who can already open `drive`, said plainly under the drive a chat's new folder goes in. */
+/**
+ * Who can already open `drive`, said plainly under the drive a chat's new
+ * folder goes in. An open drive's own role is named, so the role the chat's
+ * members get can't read as taking anything from the workspace's people.
+ */
 export function driveAudienceLine(drive: ListedDrive): string {
-  if (drive.kind === 'open') return 'Everyone in the workspace can already open this drive.';
+  if (drive.kind === 'open') {
+    const role = DRIVE_ROLES.find((value) => value === drive.default_role);
+    return role ? `Everyone in the workspace can already open this drive (${roleInSentence(role)}), whatever the chat’s members get here.`
+      : 'Everyone in the workspace can already open this drive.';
+  }
   if (drive.kind === 'personal') {
-    return drive.is_mine ? 'Only you, plus the chat’s members through this folder.'
+    return drive.is_mine ? 'Only you and the people you share your drive with, plus the chat’s members through this folder.'
       : 'Only its owner and the people they share with, plus the chat’s members through this folder.';
   }
   return 'Only this drive’s members, plus the chat’s members through this folder.';
@@ -200,7 +208,7 @@ export function LinkedDrive({ scope, drive, action }: { scope: SessionScope; dri
           onClick={() => setOpen((value) => !value)}
           aria-expanded={open}
           aria-label={open ? `Collapse ${drive.name}` : `Expand ${drive.name}`}
-          className="deft-icon-button flex-shrink-0"
+          className="deft-control deft-control-sm inline-flex flex-shrink-0 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}
         >
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </button>
@@ -248,6 +256,13 @@ function useLinkableDrives(scope: SessionScope): { editable: ListedDrive[]; mana
   }, [drives.data, reload]);
 }
 
+/**
+ * The viewer's own drive, made for a private chat's folder when they have
+ * none (POST /api/drives/mine): `idle` before asking, `preparing` while asked,
+ * `ready` once made and listed, `failed` when it couldn't be (with `retry`).
+ */
+type MyDriveState = { status: 'idle' | 'preparing' | 'ready' | 'failed'; retry: () => void };
+
 /** A new folder's name for the chat: its own name without '#', or for a conversation the other people in it. */
 export function defaultFolderName(spaceName: string, isDm: boolean, viewerName: string | null | undefined): string {
   const name = spaceName.replace(/^#+/, '').trim();
@@ -265,12 +280,16 @@ export function defaultFolderName(spaceName: string, isDm: boolean, viewerName: 
  * channel, the viewer's own drive for a private chat or a conversation), a
  * name (the chat's) and a role; one click makes it and links it. Under the
  * drive, who can already open it; a private chat put in an open drive is
- * warned that the drive's people see the folder. While a link is on its way
- * nothing in the card can be changed or cancelled.
+ * warned that the drive's people see the folder. A private chat's folder
+ * never falls back to an open drive by itself: while the viewer's own drive
+ * is being made the destination waits ("Preparing your drive…", nothing to
+ * submit), and if it can't be made the card says so, offers Retry, and waits
+ * for the viewer to choose a drive. While a link is on its way nothing in the
+ * card can be changed or cancelled.
  */
-function LinkCard({ editable, manageable, spaceId, spaceName, isDm, isPublic, onCancel, onLinked }: {
+function LinkCard({ editable, manageable, spaceId, spaceName, isDm, isPublic, myDriveState, onCancel, onLinked }: {
   editable: ListedDrive[]; manageable: ListedDrive[]; spaceId: string; spaceName: string; isDm: boolean; isPublic: boolean;
-  onCancel: () => void; onLinked: () => Promise<unknown>;
+  myDriveState: MyDriveState; onCancel: () => void; onLinked: () => Promise<unknown>;
 }) {
   const toast = useToast();
   const viewerName = useContext(AuthContext)?.user?.name ?? null;
@@ -285,8 +304,9 @@ function LinkCard({ editable, manageable, spaceId, spaceName, isDm, isPublic, on
   ];
   const workspace = editable.find((drive) => drive.system_key === 'workspace');
   const mine = myDrive(editable);
-  // A public channel's folder goes in the Workspace drive; a private chat's or a conversation's in the viewer's own drive.
-  const preferred = (isPublic ? workspace ?? mine : mine ?? workspace) ?? editable[0];
+  // A public channel's folder goes in the Workspace drive; a private chat's or a conversation's in the viewer's own
+  // drive, and in nothing else unless the viewer chooses it.
+  const preferred = isPublic ? workspace ?? mine ?? editable[0] : mine;
   const [choice, setChoice] = useState<string>(options[0]?.value ?? '');
   const [folderDrive, setFolderDrive] = useState<string | null>(null);
   const [folderName, setFolderName] = useState(() => defaultFolderName(spaceName, isDm, viewerName));
@@ -302,8 +322,14 @@ function LinkCard({ editable, manageable, spaceId, spaceName, isDm, isPublic, on
   const chosenRole = roleOptions.some((option) => option.value === role) ? role : 'edit';
   const name = folderName.trim();
   const seenByDrive = !isPublic && drive?.kind === 'open';
+  // A private chat's folder whose own drive isn't there yet: waiting for it, or (it couldn't be made) for a choice.
+  const needsMine = newFolder && !isPublic && !mine && folderDrive === null;
+  const preparingMine = newFolder && !isPublic && !mine && (myDriveState.status === 'idle' || myDriveState.status === 'preparing');
+  const mineFailed = newFolder && !isPublic && !mine && !preparingMine;
+  const blocked = newFolder && (preparingMine || needsMine || !drive);
 
   const link = async () => {
+    if (blocked) return;
     if (newFolder && !name) {
       setError('Give the folder a name');
       return;
@@ -345,8 +371,20 @@ function LinkCard({ editable, manageable, spaceId, spaceName, isDm, isPublic, on
         <>
           <div className="flex min-w-0 flex-col gap-1">
             <span className={label} style={{ color: 'var(--on-surface)' }}>Folder goes in</span>
-            <MenuSelect ariaLabel="Folder goes in" value={inDrive} onChange={setFolderDrive} disabled={busy}
-              options={driveOptions(editable, !isPublic)} fullWidth menuWidth={340} />
+            <MenuSelect ariaLabel="Folder goes in" value={inDrive} onChange={setFolderDrive} disabled={busy || preparingMine}
+              options={driveOptions(editable, !isPublic)} fullWidth menuWidth={340}
+              renderValue={(option) => option?.label ?? (preparingMine ? 'Preparing your drive…' : 'Choose a drive')} />
+            {preparingMine && (
+              <p role="status" data-testid="link-drive-preparing" className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+                Preparing your drive…
+              </p>
+            )}
+            {mineFailed && (
+              <p role="alert" data-testid="link-drive-mine-failed" className="flex flex-wrap items-center gap-x-2 text-[12px]" style={{ color: 'var(--error)' }}>
+                Couldn&apos;t prepare your drive. Try again, or choose a drive above.
+                <button type="button" disabled={busy} onClick={myDriveState.retry} className="deft-btn deft-btn-ghost deft-btn-sm">Retry</button>
+              </p>
+            )}
             {drive && (
               <p data-testid="link-drive-audience" className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{driveAudienceLine(drive)}</p>
             )}
@@ -360,7 +398,7 @@ function LinkCard({ editable, manageable, spaceId, spaceName, isDm, isPublic, on
             <label htmlFor={`${ids}-name`} className={label} style={{ color: 'var(--on-surface)' }}>Folder name</label>
             <input id={`${ids}-name`} className="deft-input" value={folderName} maxLength={200} disabled={busy}
               onChange={(event) => { setFolderName(event.target.value); setError(null); }}
-              onKeyDown={(event) => { if (event.key === 'Enter' && !busy) { event.preventDefault(); void link(); } }} />
+              onKeyDown={(event) => { if (event.key === 'Enter' && !busy && !blocked) { event.preventDefault(); void link(); } }} />
           </div>
         </>
       )}
@@ -371,7 +409,7 @@ function LinkCard({ editable, manageable, spaceId, spaceName, isDm, isPublic, on
       {error && <p role="alert" className="text-[12px]" style={{ color: 'var(--error)' }}>{error}</p>}
       {/* The main action first: on top below 768 px (full width), at the card's right from there. */}
       <div className="flex flex-col gap-2 md:flex-row-reverse md:justify-start">
-        <button type="button" disabled={busy} onClick={() => { void link(); }} className="deft-btn deft-btn-primary">
+        <button type="button" disabled={busy || blocked} onClick={() => { void link(); }} className="deft-btn deft-btn-primary">
           {busy ? (newFolder ? 'Creating…' : 'Linking…') : (newFolder ? 'Create folder and link' : 'Link drive')}
         </button>
         <button type="button" disabled={busy} onClick={() => { setError(null); onCancel(); }} className="deft-btn deft-btn-ghost">
@@ -411,11 +449,15 @@ function UnlinkFolderDialog({ folder, where, busy, onConfirm, onClose }: {
  * name where the viewer may see it, and the chat's role (on a phone under the
  * name, so Unlink never squeezes it). Where the viewer may make a document in
  * it (`can_create`), "New document" makes one there and opens it. The tree is
- * cached under the link, and shown only while it is this link's folder: a
- * refusal or another folder clears it and reloads the tab (`onChanged`).
+ * cached under the link, and the home is shown only while the tree answers
+ * for this link's folder: a refusal or another folder hides all of it (names,
+ * role, actions; `onStale` lets the tab close its dialog), reads the tab
+ * again (`onChanged`), then the tree; it shows again only once a fresh read
+ * answers for this folder.
  */
-function LinkedFolderHome({ scope, spaceId, folder, action, onChanged }: {
-  scope: SessionScope; spaceId: string; folder: LinkedFolderInfo; action?: ReactNode; onChanged: () => void;
+function LinkedFolderHome({ scope, spaceId, folder, action, onChanged, onStale }: {
+  scope: SessionScope; spaceId: string; folder: LinkedFolderInfo; action?: ReactNode;
+  onChanged: () => Promise<unknown>; onStale: (stale: boolean) => void;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(true);
@@ -424,8 +466,17 @@ function LinkedFolderHome({ scope, spaceId, folder, action, onChanged }: {
   const tree = useSWR<FolderTree>(open ? spaceFolderTreeKey(scope, spaceId, folder.link_id) : null, fetchScoped);
   const gone = refused(tree.error);
   const other = tree.data?.folder !== undefined && (tree.data.folder.id !== folder.id || tree.data.folder.link_id !== folder.link_id);
-  useEffect(() => { if (gone || other) onChanged(); }, [gone, other, onChanged]);
-  const data = gone || other ? undefined : tree.data;
+  const stale = gone || other;
+  const { mutate: rereadTree } = tree;
+  useEffect(() => { onStale(stale); }, [stale, onStale]);
+  useEffect(() => {
+    if (!stale) return;
+    let live = true;
+    // The tab first (it may name another folder, or none), then this folder's tree again.
+    void onChanged().then(() => { if (live) void rereadTree(); });
+    return () => { live = false; };
+  }, [stale, onChanged, rereadTree]);
+  const data = stale ? undefined : tree.data;
   const nodes = data ? buildDriveTree(data) : [];
   const createHere = async () => {
     setCreating(true);
@@ -441,6 +492,15 @@ function LinkedFolderHome({ scope, spaceId, folder, action, onChanged }: {
     setCreateError(created.ok ? 'Could not create the document' : created.message);
   };
   const meta = `${folder.drive_name ? `in ${folder.drive_name} · ` : ''}Chat members ${roleInSentence(folder.role)}`;
+  if (stale) {
+    return (
+      <div className="min-w-0" data-testid="space-docs-folder">
+        <p data-testid="space-docs-folder-gone" className="px-2 py-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+          This folder is no longer available.
+        </p>
+      </div>
+    );
+  }
   return (
     <div className="min-w-0" data-testid="space-docs-folder">
       <div className="flex min-w-0 flex-wrap items-center gap-x-1 sm:flex-nowrap">
@@ -449,7 +509,7 @@ function LinkedFolderHome({ scope, spaceId, folder, action, onChanged }: {
           onClick={() => setOpen((value) => !value)}
           aria-expanded={open}
           aria-label={open ? `Collapse ${folder.name}` : `Expand ${folder.name}`}
-          className="deft-icon-button flex-shrink-0"
+          className="deft-control deft-control-sm inline-flex flex-shrink-0 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}
         >
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </button>
@@ -464,8 +524,7 @@ function LinkedFolderHome({ scope, spaceId, folder, action, onChanged }: {
       </div>
       {open && (
         <div className="min-w-0">
-          {gone && <p className="px-2 py-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>This folder is no longer available.</p>}
-          {tree.error && !gone && <p className="px-2 py-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Couldn&apos;t load this folder.</p>}
+          {tree.error && <p className="px-2 py-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Couldn&apos;t load this folder.</p>}
           {!tree.error && !data && (
             <div role="status" aria-label={`Loading ${folder.name}`} className="flex flex-col gap-2 px-2 py-1.5">
               <div aria-hidden="true" className="skeleton h-4 w-3/5" />
@@ -474,7 +533,7 @@ function LinkedFolderHome({ scope, spaceId, folder, action, onChanged }: {
           )}
           {data && nodes.length === 0 && <p className="px-2 py-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>This folder is empty.</p>}
           <TreeRows nodes={nodes} depth={1} />
-          {folder.can_create && !gone && (
+          {folder.can_create && (
             <button type="button" disabled={creating} onClick={() => { void createHere(); }}
               className={`${rowClass} hover:bg-[var(--bg-hover)]`} style={{ paddingLeft: '1.375rem', color: 'var(--primary)' }}>
               <Plus size={14} strokeWidth={1.8} /> <span className="text-[13px] font-medium">{creating ? 'Creating…' : 'New document'}</span>
@@ -550,45 +609,69 @@ export function SpaceDocsTab({ sessionScope, spaceId, spaceName, isDm, isPublic 
   const names = useEditorNames(sessionScope);
   const toast = useToast();
   const [linkOpen, setLinkOpen] = useState(false);
-  const [confirmUnlink, setConfirmUnlink] = useState(false);
+  // The folder the unlink dialog opened on: Confirm names that link, and the dialog closes if the link changes.
+  const [confirmFolder, setConfirmFolder] = useState<LinkedFolderInfo | null>(null);
+  // The link whose home is hidden (its tree was refused, or answered for another folder).
+  const [staleLink, setStaleLink] = useState<string | null>(null);
   const [unlinking, setUnlinking] = useState(false);
   const [homeError, setHomeError] = useState<string | null>(null);
-  // Where the focus goes once the next render has the element: back to the trigger after Cancel or an unlink,
-  // to the chat's new home after a link.
-  const pendingFocus = useRef<'trigger' | 'home' | null>(null);
+  // Where the focus goes, asked once the page shows what follows (after Cancel, an unlink or a link): the trigger,
+  // or the chat's new home. Tried on the next render only, then dropped, so it can't jump there later.
+  const [focusRequest, setFocusRequest] = useState<{ to: 'trigger' | 'home' } | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const homeRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    const target = pendingFocus.current === 'trigger' ? triggerRef.current : pendingFocus.current === 'home' ? homeRef.current : null;
-    if (target) {
-      target.focus();
-      pendingFocus.current = null;
-    }
-  });
+    if (!focusRequest) return;
+    (focusRequest.to === 'trigger' ? triggerRef.current : homeRef.current)?.focus();
+    setFocusRequest(null);
+  }, [focusRequest]);
   // A refusal (this viewer left the chat, or it is gone): nothing cached may show.
   const gone = refused(error);
   const first = gone ? undefined : pages?.[0];
   const { editable, manageable, loaded: drivesLoaded, reload: reloadDrives } = useLinkableDrives(first?.can_link ? sessionScope : null);
   const canLink = Boolean(first?.can_link) && (editable.length > 0 || manageable.length > 0);
   // A private chat's folder goes in the viewer's own drive: make it when they have none yet (POST /api/drives/mine).
-  const askedForMine = useRef(false);
+  const [myDriveStatus, setMyDriveStatus] = useState<MyDriveState['status']>('idle');
+  const prepareMyDrive = useCallback(async () => {
+    setMyDriveStatus('preparing');
+    try {
+      const res = await api.post('/api/drives/mine', {});
+      if (!res.ok) {
+        setMyDriveStatus('failed');
+        return;
+      }
+      await reloadDrives();
+      setMyDriveStatus('ready');
+    } catch {
+      setMyDriveStatus('failed');
+    }
+  }, [reloadDrives]);
   useEffect(() => {
-    if (!linkOpen || isPublic || !drivesLoaded || askedForMine.current || myDrive(editable)) return;
-    askedForMine.current = true;
-    void api.post('/api/drives/mine', {}).then((res) => (res.ok ? reloadDrives() : undefined)).catch(() => undefined);
-  }, [linkOpen, isPublic, drivesLoaded, editable, reloadDrives]);
+    if (!linkOpen || isPublic || !drivesLoaded || myDriveStatus !== 'idle' || myDrive(editable)) return;
+    void prepareMyDrive();
+  }, [linkOpen, isPublic, drivesLoaded, myDriveStatus, editable, prepareMyDrive]);
+  const myDriveState = useMemo<MyDriveState>(() => ({ status: myDriveStatus, retry: () => { void prepareMyDrive(); } }), [myDriveStatus, prepareMyDrive]);
   const linkedFolder = first?.linked_folder ?? null;
+  // The dialog belongs to the link it opened on: another link, none, or no right to unlink closes it.
+  const dialogFolder = confirmFolder && linkedFolder && linkedFolder.link_id === confirmFolder.link_id && linkedFolder.can_unlink
+    && staleLink !== confirmFolder.link_id ? confirmFolder : null;
+  useEffect(() => { if (confirmFolder && !dialogFolder && !unlinking) setConfirmFolder(null); }, [confirmFolder, dialogFolder, unlinking]);
+  const linkId = linkedFolder?.link_id ?? null;
+  const onStale = useCallback((stale: boolean) => {
+    setStaleLink((current) => (stale ? linkId : current === linkId ? null : current));
+  }, [linkId]);
   const shared = gone ? [] : (pages ?? []).flatMap((page) => page.shared);
   const last = gone ? undefined : pages?.[pages.length - 1];
   const loadingMore = isValidating && pages !== undefined && size > pages.length;
   const where = isDm ? 'this conversation' : `#${spaceName}`;
   const heading = 'deft-label px-2 pb-1 pt-3';
   const empty = first !== undefined && shared.length === 0;
-  const reload = useCallback(() => { void mutate(); }, [mutate]);
+  const reload = useCallback(() => mutate(), [mutate]);
   const card = canLink && linkOpen ? (
     <LinkCard editable={editable} manageable={manageable} spaceId={spaceId} spaceName={spaceName} isDm={isDm} isPublic={isPublic}
-      onCancel={() => { pendingFocus.current = 'trigger'; setLinkOpen(false); }}
-      onLinked={async () => { pendingFocus.current = 'home'; setLinkOpen(false); await mutate(); }} />
+      myDriveState={myDriveState}
+      onCancel={() => { setLinkOpen(false); setFocusRequest({ to: 'trigger' }); }}
+      onLinked={async () => { setLinkOpen(false); await mutate(); setFocusRequest({ to: 'home' }); }} />
   ) : null;
 
   const unlinkFolder = async (folder: LinkedFolderInfo) => {
@@ -597,23 +680,23 @@ export function SpaceDocsTab({ sessionScope, spaceId, spaceName, isDm, isPublic 
     try {
       const res = await api.delete(`/api/spaces/${encodeURIComponent(spaceId)}/folder-link`, { link_id: folder.link_id });
       if (res.ok) {
-        setConfirmUnlink(false);
-        pendingFocus.current = 'trigger';
+        setConfirmFolder(null);
         toast({ message: `Folder unlinked from ${where}` });
         await mutate();
+        setFocusRequest({ to: 'trigger' });
       } else if (res.status === 404) {
-        // Gone already: say so only once the tab, read again, has no folder.
-        setConfirmUnlink(false);
+        // Gone already: say so only once the tab, read again, answers and has no folder.
+        setConfirmFolder(null);
         const now = await mutate();
-        if (now?.[0]?.linked_folder) setHomeError('Could not unlink the folder');
+        if (!now?.[0] || now[0].linked_folder) setHomeError('Could not unlink the folder');
         else toast({ message: `The folder was already unlinked from ${where}` });
       } else {
-        setConfirmUnlink(false);
+        setConfirmFolder(null);
         setHomeError(await errorText(res, 'Could not unlink the folder'));
         await mutate();
       }
     } catch {
-      setConfirmUnlink(false);
+      setConfirmFolder(null);
       setHomeError('Could not unlink the folder');
     } finally {
       setUnlinking(false);
@@ -651,16 +734,17 @@ export function SpaceDocsTab({ sessionScope, spaceId, spaceName, isDm, isPublic 
             <>
               <div ref={homeRef} tabIndex={-1} className={`${heading} outline-none`}>Folder</div>
               <LinkedFolderHome key={linkedFolder.link_id} scope={sessionScope} spaceId={spaceId} folder={linkedFolder} onChanged={reload}
+                onStale={onStale}
                 action={linkedFolder.can_unlink ? (
-                  <button type="button" disabled={unlinking} onClick={() => setConfirmUnlink(true)}
+                  <button type="button" disabled={unlinking} onClick={() => { setHomeError(null); setConfirmFolder(linkedFolder); }}
                     aria-label={`Unlink ${linkedFolder.name}`} className="deft-btn deft-btn-ghost deft-btn-sm flex-shrink-0">
                     {unlinking ? 'Unlinking…' : 'Unlink'}
                   </button>
                 ) : undefined} />
               {homeError && <p role="alert" className="px-2 py-1 text-[12px]" style={{ color: 'var(--error)' }}>{homeError}</p>}
-              {confirmUnlink && (
-                <UnlinkFolderDialog folder={linkedFolder} where={where} busy={unlinking}
-                  onConfirm={() => { void unlinkFolder(linkedFolder); }} onClose={() => setConfirmUnlink(false)} />
+              {dialogFolder && (
+                <UnlinkFolderDialog folder={dialogFolder} where={where} busy={unlinking}
+                  onConfirm={() => { void unlinkFolder(dialogFolder); }} onClose={() => setConfirmFolder(null)} />
               )}
             </>
           )}
