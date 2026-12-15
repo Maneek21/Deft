@@ -228,6 +228,18 @@ export const wiki = [
   { title: 'Customer call summaries', type: 'procedure', content: '# Customer call summaries\n\nTwo lines in the customers channel the same day: who, what they need, what we promised.' },
 ];
 
+// Real relations between the pages, so Knowledge shows a map: links people made, pages that mention another page, and tags a few pages share.
+export const wikiRelations = [
+  { title: 'How we deploy', related: ['On-call'], mentions: ['Incident write-ups'], tags: ['release'] },
+  { title: 'On-call', related: ['Incident write-ups'], tags: ['reliability'] },
+  { title: 'Incident write-ups', tags: ['reliability'] },
+  { title: 'Beacon architecture', mentions: ['Glossary'], tags: ['product'] },
+  { title: 'Glossary', tags: ['product'] },
+  { title: 'Ideal customer', related: ['Pricing principles'], tags: ['customers'] },
+  { title: 'Pricing principles', tags: ['customers'] },
+  { title: 'Customer call summaries', related: ['Ideal customer'], tags: ['customers'] },
+];
+
 export const contacts = [
   ['Fernhill Analytics', 'Ola Brandt', 'Head of platform'],
   ['Northgate Labs', 'Sam Achebe', 'SRE lead'],

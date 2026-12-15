@@ -280,8 +280,22 @@ async function seedWiki() {
     await step(`wiki ${w.title}`, async () => {
       const page = await sessions.nadia.post('/api/wiki', { title: w.title, content: w.content, type: w.type, scope: 'org' });
       state.ids.wiki[w.title] = page.id;
+      (state.ids.wikiSlug ??= {})[w.title] = page.slug;
     });
   }
+  await step('wiki relations', async () => {
+    const id = state.ids.wiki, slug = state.ids.wikiSlug ?? {};
+    for (const r of C.wikiRelations ?? []) {
+      const w = C.wiki.find((x) => x.title === r.title);
+      if (!w || !slug[r.title]) continue;
+      const body = {};
+      if (r.tags?.length) body.tags = r.tags;
+      if (r.related?.length) body.related_slugs = r.related.map((t) => slug[t]).filter(Boolean);
+      const seen = (r.mentions ?? []).filter((t) => id[t]);
+      if (seen.length) body.content = `${w.content}\n\n${seen.map((t) => `See [[deft:wiki_page:${id[t]}]].`).join(' ')}`;
+      await sessions.nadia.patch(`/api/wiki/${slug[r.title]}`, body);
+    }
+  });
 }
 
 async function seedContacts() {
