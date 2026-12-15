@@ -176,6 +176,27 @@ test('B: a selected day is a soft wash of the highlight in month and week, with 
   }
 });
 
+test('B: the chosen day is more than a colour: a heavier date, the whole week column washed, a dashed outline in forced colours', () => {
+  const other = new Date(today.getFullYear(), today.getMonth(), today.getDate() + (today.getDay() === 6 ? -1 : 1));
+  const otherKey = toDateKey(other);
+  for (const chosen of [otherKey, todayKey]) {
+    const html = week(chosen);
+    const header = [...html.matchAll(/<button[^>]*aria-pressed="true"[^>]*>[\s\S]*?<\/button>/g)].map((m) => m[0]);
+    assert.equal(header.length, 1, `${chosen}: one chosen header`);
+    assert.match(header[0]!, /data-day-chosen="true"/);
+    if (chosen === otherKey) assert.match(header[0]!, /class="deft-num [^"]*font-semibold/, 'the chosen date is heavier');
+    else assert.match(header[0]!, /data-today="true"[^>]*class="[^"]*font-bold/, 'today keeps its bold disc');
+    for (const [, cls] of html.matchAll(/<button[^>]*aria-pressed="false"[^>]*>[\s\S]*?<span[^>]*class="(deft-num [^"]*)"/g)) {
+      if (!/font-bold/.test(cls!)) assert.match(cls!, /font-medium/, 'the other dates are lighter');
+    }
+    assert.match(html, new RegExp(`data-day-column="${chosen}"[^>]*style="[^"]*background:var\\(--day-chosen-bg\\)`), `${chosen}: the whole column is washed`);
+    assert.equal([...html.matchAll(/data-day-column="[^"]*"[^>]*style="[^"]*background:var\(--day-chosen-bg\)/g)].length, 1, 'only that column');
+    assert.match(month(chosen), /data-day-chosen="true"/);
+  }
+  const block = plain.split('@media (forced-colors: active) {').slice(1).map((part) => part.split('\n}')[0]!).find((part) => part.includes('[data-day-chosen]')) ?? '';
+  assert.match(block, /\[data-day-chosen\]:not\(:focus-visible\) \{ outline: 2px dashed Highlight; outline-offset: -3px; \}/);
+});
+
 // ── C. Selected list row and chosen option ────────────────────────────────────────────────────────────────────────────
 
 test('C: a chosen list row and a chosen option have no ::before bar; the fill, the weight and the forced-colours outline tell them', () => {
@@ -296,6 +317,44 @@ test('an agent\'s edit and a suggestion shown in place have no edge bar; a confl
   assert.doesNotMatch(plain.split('\n.deft-sg-old,\n.deft-sg-removed {')[1]?.split('}')[0] ?? 'missing', /box-shadow/);
   assert.match(rule('.deft-sg-conflict'), /box-shadow: inset 0 0 0 1px var\(--conflict-fg\);/);
   assert.match(rule('.deft-sg-new::before'), /content: "\+";/, 'a proposed block keeps its + mark');
+});
+
+// ── Round 2 ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test('forced colours: a focused calendar item has a thicker ring than its neighbours\' resting line', () => {
+  const block = plain.split('@media (forced-colors: active) {').slice(1).map((part) => part.split('\n}')[0]!).find((part) => part.includes('.deft-cal-item')) ?? '';
+  assert.match(block, /\.deft-cal-item:not\(:focus-visible\) \{ outline: 1px solid CanvasText; outline-offset: -1px; \}/);
+  assert.match(block, /\.deft-cal-item:focus-visible \{ outline: 3px solid CanvasText; outline-offset: -3px; \}/);
+});
+
+test('an agent\'s edit and a suggestion keep their mark on a quote and a code block; a suggestion draws over an edit; print clears both', () => {
+  const edit = plain.indexOf('\n.deft-editor :is(blockquote, .deft-code-block).deft-agent-edit {');
+  const removal = plain.indexOf('\n.deft-editor :is(blockquote, .deft-code-block):is(.deft-sg-old, .deft-sg-removed) {');
+  assert.ok(edit > plain.indexOf('\n.deft-editor blockquote,') && edit > plain.indexOf('\n.deft-editor .deft-code-block {'), 'after the panels');
+  assert.ok(removal > edit, 'a suggestion after a direct edit');
+  assert.match(plain.slice(edit, edit + 140), /background-color: var\(--agent-edit-bg\);/);
+  assert.match(plain.slice(removal, removal + 160), /color: var\(--diff-del-fg\); background: var\(--diff-del-bg\);/);
+  assert.match(plain, /\.deft-agent-edit,\s*\.deft-comment-highlight,\s*\.deft-sg-old,\s*\.deft-sg-removed \{\s*background: transparent !important;/, 'the print reset');
+  // In a run, a quote's own 8px padding stays inside the gap, so its text sits where it does outside a run.
+  assert.ok(DOCUMENT_BODY_CLASS.includes('not-print:[&>:is(p,ul,ol,blockquote,pre,table)+blockquote:is([data-agent-run=middle],[data-agent-run=end])]:pt-[22px]!'));
+  assert.ok(DOCUMENT_BODY_CLASS.includes('not-print:[&>:is(p,ul,ol,blockquote,pre,table)+:is(p,ul,ol):is([data-agent-run=middle],[data-agent-run=end])]:pt-3.5!'));
+});
+
+test('hovering or focusing the chosen option mixes into its fill instead of replacing it', () => {
+  assert.match(plain, /:is\(\.deft-menu-item, \.deft-control, \.deft-option-chosen\)\.deft-option-chosen:is\(:hover, :focus-visible\):not\(:where\(:disabled, \[aria-disabled="true"\]\)\) \{\s*background: color-mix\(in srgb, var\(--on-surface\) 6%, var\(--bg-chosen\)\);/);
+  assert.ok(plain.indexOf('.deft-option-chosen).deft-option-chosen:is(:hover') > plain.indexOf('\n.deft-menu-item:hover'), 'after the menu row\'s hover');
+});
+
+test('People: the chosen member is said on the button and shown beyond the fill, by a heavier name and a check', () => {
+  const page = read('app/(app)/settings/members/page.tsx');
+  assert.match(page, /data-selected=\{selected\}\s*aria-current=\{selected \? 'true' : undefined\}/);
+  assert.match(page, /className=\{`truncate text-\[14px\] \$\{selected \? 'font-bold' : 'font-medium'\}`\}/);
+  assert.match(page, /\{selected\s*\? <Check size=\{14\} aria-hidden="true" data-member-chosen=""[^>]*\/>\s*: <ChevronDown size=\{14\} aria-hidden="true" className="-rotate-90 opacity-40" \/>\}/);
+});
+
+test('Knowledge: a quote\'s first and last paragraphs have no outer margin, so the panel\'s padding is even', () => {
+  const page = read('app/(app)/knowledge/page.tsx');
+  assert.match(page, /\[&_blockquote_p:last-child\]:mb-0 \[&_blockquote_p:first-child\]:mt-0/);
 });
 
 // ── Found by the wider re-grep (round 2): installed Apps ─────────────────────────────────────────────────────────────

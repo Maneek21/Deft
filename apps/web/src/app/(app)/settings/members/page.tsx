@@ -971,11 +971,12 @@ export default function MembersPage() {
                     onClick={() => setSelectedId(m.id)}
                     className="deft-list-row group flex w-full min-w-0 items-start gap-3 rounded-none border-b border-[var(--ghost-border)] px-3 py-2 text-left font-normal last:border-b-0"
                     data-selected={selected}
+                    aria-current={selected ? 'true' : undefined}
                   >
                     <Avatar member={m} deftyUserId={deftyUserId} />
                     <div className="min-w-0 flex-1">
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <p title={m.name} className="truncate text-[14px] font-semibold" style={{ color: 'var(--on-surface)' }}>
+                        <p title={m.name} className={`truncate text-[14px] ${selected ? 'font-bold' : 'font-medium'}`} style={{ color: 'var(--on-surface)' }}>
                           {m.name}
                           {m.id === user?.id && <span className="ml-1 text-[11px] font-normal" style={{ color: 'var(--on-surface-variant)' }}>(you)</span>}
                         </p>
@@ -992,7 +993,9 @@ export default function MembersPage() {
                         {agentStateOf(m) && <Pill tone={stateTone(agentStateOf(m))}>{agentStateOf(m)}</Pill>}
                       </div>
                     </div>
-                    <ChevronDown size={14} className="-rotate-90 opacity-40" />
+                    {selected
+                      ? <Check size={14} aria-hidden="true" data-member-chosen="" className="flex-shrink-0" style={{ color: 'var(--primary)' }} />
+                      : <ChevronDown size={14} aria-hidden="true" className="-rotate-90 opacity-40" />}
                   </button>
                 );
               })}

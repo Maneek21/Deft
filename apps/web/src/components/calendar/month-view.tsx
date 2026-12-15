@@ -180,6 +180,7 @@ function DroppableDay({ dateKey, inMonth, isToday, isSelected, lastColumn, lastR
   return (
     <div ref={setNodeRef}
       aria-current={isToday ? 'date' : undefined}
+      data-day-chosen={isSelected ? 'true' : undefined}
       data-outside={inMonth ? undefined : 'true'}
       onClick={onClick} onDoubleClick={onDoubleClick}
       className="relative flex flex-col p-1 cursor-pointer transition-colors overflow-hidden"
@@ -190,7 +191,8 @@ function DroppableDay({ dateKey, inMonth, isToday, isSelected, lastColumn, lastR
         borderRight: lastColumn ? undefined : '1px solid var(--ghost-border)',
         borderBottom: lastRow ? undefined : '1px solid var(--ghost-border)',
         outline: isOver ? '2px solid var(--primary-container)' : undefined,
-        outlineOffset: '-2px',
+        // Only with its outline: forced colours outline the chosen day with an offset of their own.
+        outlineOffset: isOver ? '-2px' : undefined,
       }}
     >
       {children}

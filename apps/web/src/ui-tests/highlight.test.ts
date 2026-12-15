@@ -144,6 +144,30 @@ test('a chosen row of a floating list is told by a stronger fill, heavier text a
   }
 });
 
+test('small secondary text on a chosen row keeps 4.5:1: the quiet ink there is the secondary one', () => {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  // Inside a chosen list row, chosen option or chosen task row, the quiet inks (--outline, --text-tertiary, --muted)
+  // are the secondary ink: the mention and slash descriptions, the Share type and the task table's Updated date use them.
+  const scoped = /:is\(\.deft-list-row:is\(\[data-selected\]:not\(\[data-selected="false"\]\), \[aria-selected="true"\]\), \.deft-option-chosen, \.task-table-row\[data-selected="true"\]\):not\(:where\(:disabled, \[aria-disabled="true"\]\)\) \{([^}]*)\}/.exec(plain);
+  assert.ok(scoped, 'the chosen rows re-point the quiet ink');
+  for (const name of ['--outline', '--text-tertiary', '--muted']) assert.match(scoped[1]!, new RegExp(`${name}: var\\(--on-surface-variant\\);`), name);
+  for (const [file, quiet] of [
+    ['components/editor/native-mention-popup.tsx', /text-\[var\(--outline\)\]">\{item\.description\}/],
+    ['components/editor/slash-menu-popup.tsx', /style=\{\{ color: 'var\(--outline\)' \}\}>\s*\{cmd\.description\}/],
+    ['components/documents/principal-picker.tsx', /style=\{\{ color: 'var\(--outline\)' \}\}>\{candidate\.type === 'space'/],
+    ['components/task-table.tsx', /data-column-id="updated_at"[\s\S]{0,160}text-\[var\(--outline\)\]/],
+  ] as const) assert.match(files.find((entry) => entry.file === file)!.text.replace(/\r\n/g, '\n'), quiet, `${file} writes its secondary text in the quiet ink`);
+
+  for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) {
+    const tokens = tokensFor(theme, highlight);
+    for (const ground of ['--surface', '--surface-container']) {
+      const fill = over(resolve(tokens, '--primary-container'), over(resolve(tokens, '--bg-active'), resolve(tokens, ground)), 0.12);
+      const contrast = ratio(resolve(tokens, '--on-surface-variant'), fill);
+      assert.ok(contrast >= 4.5, `secondary text on a chosen row over ${ground}, ${highlight} ${theme}: ${contrast.toFixed(2)}:1`);
+    }
+  }
+});
+
 test('a place in the side menu is raised from the window ground, not tinted', () => {
   const menu = files.find((entry) => entry.file === 'components/sidebar.tsx')!.text;
   assert.match(menu, /className="deft-nav-row"/);

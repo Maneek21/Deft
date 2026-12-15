@@ -948,6 +948,12 @@ textarea.deft-input { padding-block: 7px; }
 .deft-list-row:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--bg-hover); }
 .deft-list-row:active:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-high); }
 .deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]) { background: var(--bg-chosen); font-weight: 600; }
+/* On the stronger chosen fill the quiet ink (--outline) falls under 4.5:1 for small text; the secondary ink holds it. A switched-off row keeps its dim ink. */
+:is(.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]), .deft-option-chosen, .task-table-row[data-selected="true"]):not(:where(:disabled, [aria-disabled="true"])) {
+  --outline: var(--on-surface-variant);
+  --text-tertiary: var(--on-surface-variant);
+  --muted: var(--on-surface-variant);
+}
 .deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]):not(:where(:disabled, [aria-disabled="true"])) { color: var(--on-surface); }
 .deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]):hover:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 6%, var(--bg-chosen)); }
 .deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]):active:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 12%, var(--bg-chosen)); }
@@ -1051,9 +1057,13 @@ textarea.deft-input { padding-block: 7px; }
     outline-offset: -3px;
   }
 }
-/* Forced colours drop the line a calendar item draws inside its edge (a shadow): an outline keeps touching items apart. */
+/* Forced colours drop the line a calendar item draws inside its edge (a shadow): an outline keeps touching items apart.
+   Keyboard focus is a thicker ring, so the focused item stands out from its neighbours. The chosen day (month cell,
+   week header) is a dashed outline: apart from today's solid disc and from the solid focus ring. */
 @media (forced-colors: active) {
-  .deft-cal-item { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .deft-cal-item:not(:focus-visible) { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .deft-cal-item:focus-visible { outline: 3px solid CanvasText; outline-offset: -3px; }
+  [data-day-chosen]:not(:focus-visible) { outline: 2px dashed Highlight; outline-offset: -3px; }
 }
 
 /* ── The page's panel, from 1024 px ──────────────────────────────
@@ -1079,6 +1089,13 @@ textarea.deft-input { padding-block: 7px; }
   position: relative;
   background: var(--bg-chosen);
   font-weight: 600;
+}
+/* A menu row's hover would replace the chosen fill: mix it in instead (the focus outline stays the menu row's). */
+:is(.deft-menu-item, .deft-control, .deft-option-chosen).deft-option-chosen:is(:hover, :focus-visible):not(:where(:disabled, [aria-disabled="true"])) {
+  background: color-mix(in srgb, var(--on-surface) 6%, var(--bg-chosen));
+}
+:is(.deft-menu-item, .deft-control, .deft-option-chosen).deft-option-chosen:active:not(:where(:disabled, [aria-disabled="true"])) {
+  background: color-mix(in srgb, var(--on-surface) 12%, var(--bg-chosen));
 }
 @media (forced-colors: active) {
   .deft-option-chosen {
@@ -1261,6 +1278,11 @@ textarea.deft-input { padding-block: 7px; }
   text-decoration-color: var(--diff-del-fg);
 }
 .deft-sg-old--keep { text-decoration: none; }
+/* A quote and a code block paint a panel of their own (.deft-editor blockquote, .deft-editor .deft-code-block), which
+   would beat the marks above: give the marks the panel's place. A suggestion draws over a direct edit (declared after
+   it). Print still clears both (the print block's !important reset). */
+.deft-editor :is(blockquote, .deft-code-block).deft-agent-edit { background-color: var(--agent-edit-bg); }
+.deft-editor :is(blockquote, .deft-code-block):is(.deft-sg-old, .deft-sg-removed) { color: var(--diff-del-fg); background: var(--diff-del-bg); }
 /* Changed since the suggestion: a 1px line all round in the conflict colour, beside the marker's words. No edge bar. */
 .deft-sg-conflict { box-shadow: inset 0 0 0 1px var(--conflict-fg); }
 /* A proposed block: its tint and its "+" mark; no edge bar. */

@@ -82,6 +82,7 @@ export function WeekView({
             <button type="button" key={i} onClick={() => onSelectDay(key)}
               aria-current={isToday ? 'date' : undefined}
               aria-pressed={isSelected}
+              data-day-chosen={isSelected ? 'true' : undefined}
               className="relative flex-1 min-w-0 text-center py-2 cursor-pointer transition-colors"
               // The selected day is a soft wash of the highlight, never a bar on its edge; today keeps its disc.
               style={{ background: isSelected ? 'var(--day-chosen-bg)' : 'transparent' }}>
@@ -90,7 +91,7 @@ export function WeekView({
               </span>
               <span
                 data-today={isToday ? 'true' : undefined}
-                className={`deft-num mx-auto flex h-8 w-8 items-center justify-center rounded-full text-[16px] ${isToday ? 'font-bold forced-colors:outline forced-colors:outline-2' : 'font-semibold'}`}
+                className={`deft-num mx-auto flex h-8 w-8 items-center justify-center rounded-full text-[16px] ${isToday ? 'font-bold forced-colors:outline forced-colors:outline-2' : isSelected ? 'font-semibold' : 'font-medium'}`}
                 style={{
                   color: isToday ? 'var(--on-primary-container)' : 'var(--on-surface)',
                   background: isToday ? 'var(--accent-fill)' : 'transparent',
@@ -163,7 +164,9 @@ export function WeekView({
           const { boxes, more } = layoutDayEventsCapped(col.timed, ROW_HEIGHT, touchFloor ? 44 : 28, maxDayColumns(columnWidth));
           return (
             <div key={colIdx} ref={colIdx === 0 ? columnRef : undefined} className="flex-1 min-w-0 relative border-l"
-              style={{ borderColor: 'var(--ghost-border)', height: 24 * ROW_HEIGHT }}>
+              data-day-column={col.key}
+              // The chosen day's whole column takes the header's wash, so it reads as one column.
+              style={{ borderColor: 'var(--ghost-border)', height: 24 * ROW_HEIGHT, background: col.key === selectedDay ? 'var(--day-chosen-bg)' : undefined }}>
               {HOURS.map((h) => (
                 <div key={h} className="absolute w-full cursor-pointer hover:bg-[var(--bg-hover)]"
                   style={{ top: h * ROW_HEIGHT, height: ROW_HEIGHT, borderTop: '1px solid var(--ghost-border)' }}

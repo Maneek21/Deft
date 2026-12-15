@@ -14,6 +14,7 @@ const { chromium } = require('playwright');
 const { build } = require('esbuild');
 
 const NEXT_LINK = "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }";
+const NEXT_NAVIGATION = 'export const usePathname = () => window.location.pathname; export const useRouter = () => ({ push() {}, replace() {}, refresh() {}, back() {}, prefetch() {} }); export const useSearchParams = () => new URLSearchParams(window.location.search);';
 const ORIGIN = 'http://stripes.test';
 
 let css = '';
@@ -21,7 +22,8 @@ let js = '';
 let browser: any;
 before(async () => {
   css = await appStyles(['src/components/calendar', 'src/components/apps/recovered-draft-notice.tsx', 'src/components/documents/suggestion-banner.tsx',
-    'src/components/person-avatar.tsx', 'src/components/task-card-unified.tsx', 'src/components/status-mark.tsx', 'src/components/record-key.tsx']);
+    'src/components/person-avatar.tsx', 'src/components/task-card-unified.tsx', 'src/components/status-mark.tsx', 'src/components/record-key.tsx',
+    'src/components/documents', 'src/components/editor/native-mention-popup.tsx', 'src/lib/editor/document-body-class.ts', 'src/components/ai-badge.tsx']);
   const source = (file: string) => JSON.stringify(path.join(web, 'src', file));
   const result = await build({
     stdin: {
@@ -30,6 +32,14 @@ import { createRoot } from 'react-dom/client';
 import { WeekView } from ${source('components/calendar/week-view.tsx')};
 import { RecoveredDraftNotice } from ${source('components/apps/recovered-draft-notice.tsx')};
 import { SuggestionBanner } from ${source('components/documents/suggestion-banner.tsx')};
+import { DayView } from ${source('components/calendar/day-view.tsx')};
+import { MonthView } from ${source('components/calendar/month-view.tsx')};
+import { DocumentSuggestionCard } from ${source('components/documents/document-suggestion-card.tsx')};
+import { documentKey, documentSuggestionKey } from ${source('components/documents/document-keys.ts')};
+import { NativeMentionPopup } from ${source('components/editor/native-mention-popup.tsx')};
+import { DOCUMENT_BODY_CLASS } from ${source('lib/editor/document-body-class.ts')};
+import { AuthContext } from ${source('lib/auth-context.tsx')};
+import { SWRConfig } from 'swr';
 import { setUserTimezone } from ${source('lib/time.ts')};
 setUserTimezone('UTC');
 const at = (time) => '2026-12-16T' + time + ':00.000Z';
@@ -37,9 +47,37 @@ const event = (id, title, start, end) => ({ id, title, body: null, event_type: '
 const bucket = { events: [event('kickoff', 'Kickoff', at('09:00'), at('10:00')), event('sync', 'Quick sync', at('10:30'), at('10:45')),
   event('review', 'Design review', at('13:00'), at('14:00')), event('vendor', 'Vendor call', at('13:30'), at('14:30'))], tasks: [], notes: [], reminders: [] };
 const html = (markup) => h('div', { dangerouslySetInnerHTML: { __html: markup } });
+const SCOPE = 'org-1:user-sam:session-a:0';
+const paragraph = (id, text) => ({ type: 'paragraph', attrs: { id }, content: [{ type: 'text', text }] });
+const REVIEW = { id: 'sug-1', status: 'pending', asker: { id: 'user-sam', name: 'Sam' }, revision: 4, summary: 'Tighten the retry section',
+  created_at: at('09:00'), expires_at: at('23:00'),
+  blocks: [{ block_id: 'b1', before: paragraph('b1', 'Retries stop after five attempts'), after: paragraph('b1', 'Retries stop after three attempts'), conflict: false }] };
 createRoot(document.getElementById('root')).render(h('div', { style: { width: window.__width } },
-  h('div', { style: { height: '600px', display: 'flex', flexDirection: 'column' } },
-    h(WeekView, { anchor: new Date(2026, 11, 16, 12), buckets: new Map([['2026-12-16', bucket]]), selectedDay: '2026-12-17', onSelectDay() {} })),
+  h('div', { 'data-fixture': 'week', style: { height: '600px', display: 'flex', flexDirection: 'column' } },
+    h(WeekView, window.__chooseToday
+      ? { anchor: new Date(), buckets: new Map(), selectedDay: (() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })(), onSelectDay() {} }
+      : { anchor: new Date(2026, 11, 16, 12), buckets: new Map([['2026-12-16', bucket]]), selectedDay: '2026-12-17', onSelectDay() {} })),
+  // A. The day view of the same events, and the month's task chip (on a day of tasks only: a cell shows three items).
+  h('div', { 'data-fixture': 'day', style: { height: '600px', display: 'flex', flexDirection: 'column' } },
+    h(DayView, { anchor: new Date(2026, 11, 16, 12), bucket })),
+  h('div', { 'data-fixture': 'month' },
+    h(MonthView, { anchor: new Date(2026, 11, 1), selectedDay: '2026-12-18', onSelectDay() {}, onDrillDown() {},
+      buckets: new Map([['2026-12-17', { events: [], notes: [], reminders: [], tasks: [{ id: 't1', number: 3, title: 'Print run', status: 'todo', priority: 'p1', due_date: '2026-12-17', project_prefix: 'FEST', project_color: null }] }]]) })),
+  // E. The suggestion card, its review read from SWR's store.
+  h(AuthContext.Provider, { value: { user: { id: 'user-sam', name: 'Sam' }, org: { id: 'org-1' }, sessionCacheScope: SCOPE } },
+    h(SWRConfig, { value: { provider: () => new Map(), fallback: {
+      [documentSuggestionKey(SCOPE, 'doc-1', 'sug-1')]: { suggestion: REVIEW }, [documentKey(SCOPE, 'doc-1')]: { document: { id: 'doc-1', title: 'Retry policy' } } } } },
+      h(DocumentSuggestionCard, { variant: 'compact', canReview: true, scope: SCOPE, busy: false, error: null,
+        action: { id: 'act-1', action: 'edit_document', params: { document_id: 'doc-1', suggestion_id: 'sug-1', summary: 'Tighten the retry section' }, created_at: at('09:00'), employee_name: 'Hermes', source: 'mcp', proposer: 'employee' },
+        onAcceptAll: async () => undefined, onReject: async () => undefined, onPartiallyAccepted() {}, onRefused() {} }))),
+  // An agent's edit on a paragraph, a quote and a code block, in one run; a quote suggested for removal.
+  h('div', { className: DOCUMENT_BODY_CLASS, dangerouslySetInnerHTML: { __html: '<p class="deft-agent-edit" data-agent-run="start" data-mark="edit-p">Edited paragraph</p>'
+    + '<blockquote class="deft-agent-edit" data-agent-run="middle" data-mark="edit-quote"><p>Edited quote</p></blockquote>'
+    + '<pre class="deft-code-block deft-agent-edit" data-agent-run="end" data-mark="edit-code"><code>retry(3)</code></pre>'
+    + '<blockquote class="deft-sg-old" data-mark="removed-quote"><p>Removed quote</p></blockquote>' } }),
+  // C. A real floating list: its first line is the chosen one.
+  h('div', { 'data-fixture': 'mention', style: { position: 'relative' } },
+    h(NativeMentionPopup, { items: [0, 1, 2].map((i) => ({ ref: { resource_type: 'document', resource_id: 'd' + i }, group: 'Documents', label: 'Document ' + i, description: 'Engineering' })), command() {} })),
   h('div', { style: { padding: '16px', background: 'var(--surface-container)' } },
     h('button', { type: 'button', className: 'deft-list-row', 'data-selected': '' }, 'Chosen row'),
     h('div', { role: 'option', 'aria-selected': true, className: 'deft-option-chosen' }, 'Chosen option')),
@@ -58,8 +96,8 @@ createRoot(document.getElementById('root')).render(h('div', { style: { width: wi
     alias: { '@': path.join(web, 'src') },
     define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN) },
     plugins: [{ name: 'next-stubs', setup(b: any) {
-      b.onResolve({ filter: /^next\/link$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
-      b.onLoad({ filter: /.*/, namespace: 'next-stub' }, () => ({ contents: NEXT_LINK, loader: 'js', resolveDir: web }));
+      b.onResolve({ filter: /^next\/(?:link|navigation)$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
+      b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: args.path === 'next/link' ? NEXT_LINK : NEXT_NAVIGATION, loader: 'js', resolveDir: web }));
     } }],
   });
   js = result.outputFiles[0].text;
@@ -67,7 +105,7 @@ createRoot(document.getElementById('root')).render(h('div', { style: { width: wi
 });
 after(async () => { await browser?.close(); });
 
-async function mount(theme: 'light' | 'dark', width: number, forcedColors: 'active' | 'none' = 'none') {
+async function mount(theme: 'light' | 'dark', width: number, forcedColors: 'active' | 'none' = 'none', chooseToday = false) {
   const context = await browser.newContext({ viewport: { width, height: 900 }, timezoneId: 'UTC', forcedColors });
   const tab = await context.newPage();
   tab.setDefaultTimeout(6000);
@@ -80,7 +118,7 @@ async function mount(theme: 'light' | 'dark', width: number, forcedColors: 'acti
     return route.fulfill({ contentType: 'text/html', body: appHtml({ theme, css }) });
   });
   await tab.goto(`${ORIGIN}/`);
-  await tab.evaluate((w: number) => { (window as any).__width = `${w}px`; }, width);
+  await tab.evaluate(([w, todayChosen]: [number, boolean]) => { (window as any).__width = `${w}px`; (window as any).__chooseToday = todayChosen; }, [width, chooseToday] as [number, boolean]);
   await tab.addScriptTag({ content: js });
   await tab.getByText('Kept edits').waitFor().catch((error: Error) => { throw new Error(`${error.message}\n${errors.join('\n')}`); });
   // Colours ease for 150 ms (the agent tint 0.6 s): read them once they have settled.
@@ -105,7 +143,33 @@ function evenAllRound(look: Edges, where: string) {
   assert.equal(new Set(look.widths).size, 1, `${where}: one edge width (${look.widths})`);
   if (look.widths[0] !== '0px') assert.equal(new Set(look.colours).size, 1, `${where}: one edge colour (${look.colours})`);
   assert.equal(new Set(look.radii).size, 1, `${where}: the same corner everywhere (${look.radii})`);
-  assert.doesNotMatch(look.shadow, /(?:^|, )(?:rgba?\([^)]*\)|color\([^)]*\)) -?[1-9]\d*px 0px 0px(?! \d)|inset -?[1-9]\d*px 0px 0px/, `${where}: no one-sided shadow (${look.shadow})`);
+  for (const shadow of shadows(look.shadow)) {
+    assert.ok(shadow.blur > 0 || (shadow.x === 0 && shadow.y === 0), `${where}: no hard shadow offset to one side (${look.shadow})`);
+  }
+}
+type Shadow = { x: number; y: number; blur: number; spread: number; inset: boolean };
+/** A computed box-shadow list: colour, then x y blur spread, then inset. */
+function shadows(value: string): Shadow[] {
+  if (!value || value === 'none') return [];
+  const list: string[] = [];
+  let depth = 0; let part = '';
+  for (const ch of value) {
+    if (ch === '(') depth += 1;
+    if (ch === ')') depth -= 1;
+    if (ch === ',' && depth === 0) { list.push(part); part = ''; } else part += ch;
+  }
+  list.push(part);
+  return list.map((one) => {
+    const lengths = one.replace(/[a-z-]+\([^)]*\)/gi, '').match(/-?\d+(?:\.\d+)?px/g)!.map(parseFloat);
+    const [x = 0, y = 0, blur = 0, spread = 0] = lengths;
+    return { x, y, blur, spread, inset: /\binset\b/.test(one) };
+  });
+}
+/** The 1px line a calendar item draws inside its edge: one inset shadow, no offset, no blur, a 1px spread. */
+function hairline(value: string, where: string) {
+  const list = shadows(value);
+  assert.equal(list.length, 1, `${where}: one shadow (${value})`);
+  assert.deepEqual({ ...list[0]! }, { x: 0, y: 0, blur: 0, spread: 1, inset: true }, `${where}: a 1px line all round (${value})`);
 }
 /** An opaque computed colour, rgb(…) or color(srgb …), as 0–255 channels. */
 function rgb(value: string): [number, number, number] {
@@ -120,7 +184,7 @@ function luminanceRatio(a: [number, number, number], b: [number, number, number]
   const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
   return (hi + 0.05) / (lo + 0.05);
 }
-const token = (tab: any, name: string) => tab.evaluate((v: string) => { const p = document.createElement('i'); p.style.backgroundColor = `var(${v})`; document.body.append(p); const c = getComputedStyle(p).backgroundColor; p.remove(); return c; }, name);
+const token = (tab: any, name: string, on?: any) => on ? on.evaluate((el: Element, v: string) => { const p = document.createElement('i'); p.style.backgroundColor = `var(${v})`; el.append(p); const c = getComputedStyle(p).backgroundColor; p.remove(); return c; }, name) : tab.evaluate((v: string) => { const p = document.createElement('i'); p.style.backgroundColor = `var(${v})`; document.body.append(p); const c = getComputedStyle(p).backgroundColor; p.remove(); return c; }, name);
 
 for (const theme of ['light', 'dark'] as const) test(`${theme}: every former stripe is a fill, a line all round, a dot or an icon`, async () => {
   const { context, tab, errors } = await mount(theme, 1280);
@@ -132,7 +196,7 @@ for (const theme of ['light', 'dark'] as const) test(`${theme}: every former str
     const box = events.nth(i);
     const look = await edges(box);
     evenAllRound(look, `event ${i}`);
-    assert.match(look.shadow, /inset$|^.*0px 0px 0px 1px inset$/, `event ${i}: a 1px line all round (${look.shadow})`);
+    hairline(look.shadow, `event ${i}`);
     assert.notEqual(look.background, 'rgba(0, 0, 0, 0)');
     const dot = box.locator('[data-cal-dot]');
     if ((await box.boundingBox())!.width >= 116) assert.ok(await dot.isVisible(), `event ${i}: the dot in a wide box`);
@@ -141,10 +205,28 @@ for (const theme of ['light', 'dark'] as const) test(`${theme}: every former str
   const [a, b] = [(await events.nth(2).boundingBox())!, (await events.nth(3).boundingBox())!];
   assert.ok(Math.min(a.x + a.width, b.x + b.width) <= Math.max(a.x, b.x) + 0.5, 'the overlapping pair sit side by side');
 
+  // A. The day view's boxes and the month's task chip: the same tint and line all round.
+  const dayEvents = tab.locator('[data-fixture="day"] [data-testid="day-event"]');
+  assert.ok(await dayEvents.count() >= 3, 'the day view shows the events');
+  for (let i = 0; i < await dayEvents.count(); i += 1) {
+    const look = await edges(dayEvents.nth(i));
+    evenAllRound(look, `day event ${i}`);
+    hairline(look.shadow, `day event ${i}`);
+    assert.notEqual(look.background, 'rgba(0, 0, 0, 0)');
+  }
+  const chip = tab.locator('[data-fixture="month"] .deft-cal-task > div > button').first();
+  const chipLook = await edges(chip);
+  evenAllRound(chipLook, 'month task chip');
+  assert.equal(chipLook.widths[0], '1px');
+  assert.equal(chipLook.background, await token(tab, '--cal-bg', chip), 'the chip wears the task tint');
+
   // B. The selected day is the wash, with no bar; today keeps its disc.
-  const selected = tab.locator('button[aria-pressed="true"]');
+  const selected = tab.locator('[data-fixture="week"] button[aria-pressed="true"]');
   assert.equal(await edges(selected).then((look) => look.background), await token(tab, '--day-chosen-bg'));
   assert.equal(await selected.locator('span[aria-hidden="true"]').count(), 0, 'no bar element');
+  assert.equal(await tab.locator('[data-day-column="2026-12-17"]').evaluate((el: Element) => getComputedStyle(el).backgroundColor), await token(tab, '--day-chosen-bg'), 'the whole column is washed');
+  assert.equal(await selected.locator('.deft-num').evaluate((el: Element) => getComputedStyle(el).fontWeight), '600', 'the chosen date is heavier');
+  assert.equal(await tab.locator('[data-fixture="week"] button[aria-pressed="false"]:not([aria-current]) .deft-num').first().evaluate((el: Element) => getComputedStyle(el).fontWeight), '500');
 
   // C. A chosen row and a chosen option: the chosen fill, no ::before bar.
   for (const name of ['Chosen row', 'Chosen option']) {
@@ -167,6 +249,33 @@ for (const theme of ['light', 'dark'] as const) test(`${theme}: every former str
   assert.equal(note.widths[0], '1px');
   assert.equal(note.background, await token(tab, '--agent-edit-bg'));
   assert.equal(await banner.locator('[data-avatar="agent"]').count(), 1);
+  const card = tab.locator('[data-approval-card]');
+  const cardLook = await edges(card);
+  evenAllRound(cardLook, 'suggestion card');
+  assert.equal(cardLook.widths[0], '1px');
+  assert.equal(cardLook.colours[0], await tab.evaluate(() => { const p = document.createElement('i'); p.style.color = 'var(--agent-edit-line)'; document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c; }));
+  assert.equal(cardLook.background, await token(tab, '--agent-edit-bg'));
+
+  // An agent's edit keeps its tint on a quote and a code block; a suggested removal keeps its own; a quote in a run
+  // keeps its 8px inside the 14px gap.
+  for (const mark of ['edit-p', 'edit-quote', 'edit-code']) {
+    assert.equal(await tab.locator(`[data-mark="${mark}"]`).evaluate((el: Element) => getComputedStyle(el).backgroundColor), await token(tab, '--agent-edit-bg'), mark);
+  }
+  assert.equal(await tab.locator('[data-mark="edit-quote"]').evaluate((el: Element) => getComputedStyle(el).paddingTop), '22px', 'the quote in a run');
+  const removed = tab.locator('[data-mark="removed-quote"]');
+  assert.equal(await removed.evaluate((el: Element) => getComputedStyle(el).backgroundColor), await token(tab, '--diff-del-bg'));
+  assert.equal(await removed.evaluate((el: Element) => getComputedStyle(el).color), await tab.evaluate(() => { const p = document.createElement('i'); p.style.color = 'var(--diff-del-fg)'; document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c; }));
+
+  // C. A real floating list: the chosen line keeps a fill when hovered (mixed in), and its description the secondary ink.
+  const line = tab.locator('[data-fixture="mention"] [role="option"][aria-selected="true"]');
+  const ink = await line.locator('span').nth(1).evaluate((el: Element) => getComputedStyle(el).color);
+  assert.equal(ink, await tab.evaluate(() => { const p = document.createElement('i'); p.style.color = 'var(--on-surface-variant)'; document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c; }), 'the description in the secondary ink');
+  await line.hover();
+  await line.evaluate(async (el: Element) => { await Promise.all(el.getAnimations().map((motion) => motion.finished)); });
+  assert.equal(await line.evaluate((el: Element) => getComputedStyle(el).backgroundColor),
+    await tab.evaluate(() => { const p = document.createElement('i'); p.style.backgroundColor = 'color-mix(in srgb, var(--on-surface) 6%, var(--bg-chosen))'; document.body.append(p); const c = getComputedStyle(p).backgroundColor; p.remove(); return c; }),
+    'hover mixes into the chosen fill');
+  await tab.mouse.move(0, 0);
 
   // F. The callout and H. the quotes: a line all round, or none; never one edge.
   const callout = await edges(tab.locator('.deft-callout'));
@@ -226,6 +335,30 @@ test('forced colours: a chosen row, a chosen option and a calendar event keep an
   for (const target of [tab.getByText('Chosen row', { exact: true }), tab.getByText('Chosen option', { exact: true }), tab.getByTestId('week-event').first()]) {
     assert.equal((await edges(target)).outline, 'solid');
   }
+  // A focused event: a thicker ring than its neighbours' resting line.
+  const outline = (target: any) => target.evaluate((el: Element) => { const s = getComputedStyle(el); return `${s.outlineStyle} ${s.outlineWidth} ${s.outlineOffset}`; });
+  const [first, second] = [tab.getByTestId('week-event').nth(0), tab.getByTestId('week-event').nth(1)];
+  await tab.keyboard.press('Shift');
+  await first.focus();
+  assert.equal(await outline(first), 'solid 3px -3px', 'the focused event');
+  assert.equal(await outline(second), 'solid 1px -1px', 'its neighbour');
+
+  // The chosen day, with focus moved away: a dashed outline on its header and its month cell, apart from today's disc.
+  await tab.locator('body').focus();
+  await first.blur();
+  for (const chosen of [tab.locator('[data-fixture="week"] button[aria-pressed="true"]'), tab.locator('[data-fixture="month"] [data-day-chosen="true"]')]) {
+    assert.equal(await outline(chosen), 'dashed 2px -3px');
+  }
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('forced colours: today, when chosen, still reads as chosen (a dashed outline as well as its disc)', async () => {
+  const { context, tab, errors } = await mount('light', 1280, 'active', true);
+  const chosen = tab.locator('[data-fixture="week"] button[aria-pressed="true"]');
+  assert.equal(await chosen.getAttribute('aria-current'), 'date', 'the chosen day is today');
+  assert.equal(await chosen.evaluate((el: Element) => getComputedStyle(el).outlineStyle), 'dashed');
+  assert.equal(await chosen.locator('[data-today]').evaluate((el: Element) => getComputedStyle(el).outlineStyle), 'solid', 'its disc keeps its own outline');
   assert.deepEqual(errors, []);
   await context.close();
 });
