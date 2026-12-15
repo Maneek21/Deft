@@ -37,10 +37,10 @@ export function ExperienceComposeFilesControl({ label, files, onSelectFiles, onR
   return <div className="min-w-0 space-y-2 pt-3">
     <div className="flex flex-wrap items-center gap-2">
       {files.length>0&&<span className="mr-auto text-xs text-[var(--on-surface-variant)]">{label}</span>}
-      {onArchive && files.length > 0 && <button type="button" className="deft-pill min-h-11 px-3 text-xs" disabled={disabled} onClick={onArchive}>Download all files (.zip)</button>}
-      {archiveBusy && onCancelArchive && <button type="button" className="deft-pill min-h-11 px-3 text-xs" onClick={onCancelArchive}>Cancel ZIP</button>}
+      {onArchive && files.length > 0 && <button type="button" className="deft-btn deft-btn-secondary" disabled={disabled} onClick={onArchive}>Download all files (.zip)</button>}
+      {archiveBusy && onCancelArchive && <button type="button" className="deft-btn deft-btn-secondary" onClick={onCancelArchive}>Cancel ZIP</button>}
       {onSelectFiles && <ExperienceFilePicker label="Add files" multiple disabled={disabled} accept={acceptedMediaTypes?.join(',')} onSelect={onSelectFiles}
-        className="flex min-h-10 items-center gap-2 rounded-full px-3 text-xs text-[var(--on-surface-variant)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] hover:bg-[var(--surface-container-high)] disabled:opacity-50">
+        className="flex min-h-10 max-[720px]:min-h-11! pointer-coarse:min-h-11! items-center gap-2 rounded-full px-3 text-xs text-[var(--on-surface-variant)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] hover:bg-[var(--surface-container-high)] disabled:opacity-50">
         <Paperclip size={16} aria-hidden="true"/>Add files
       </ExperienceFilePicker>}
       {extraActions}
@@ -55,11 +55,11 @@ export function ExperienceComposeFilesControl({ label, files, onSelectFiles, onR
         </div>
         {file.status === 'uploading' && <LoaderCircle size={15} aria-hidden="true" className="shrink-0 animate-spin text-[var(--on-surface-variant)]" />}
         {file.status === 'ready' && <Check size={15} aria-hidden="true" className="shrink-0 text-[var(--on-surface-variant)]" />}
-        {onRetry && (file.status === 'failed' || file.status === 'pending') && <button type="button" className="deft-pill min-h-11 shrink-0 px-3 text-sm"
+        {onRetry && (file.status === 'failed' || file.status === 'pending') && <button type="button" className="deft-btn deft-btn-secondary shrink-0"
           disabled={disabled} onClick={() => onRetry(file.key)}>{file.status === 'failed' ? 'Retry' : 'Upload'}</button>}
-        {onInsertImage && file.status === 'ready' && ['image/png','image/jpeg','image/gif','image/webp'].includes(file.mediaType??'') && <button type="button" className="deft-pill min-h-11 shrink-0 px-3 text-sm" disabled={disabled} aria-label={`Insert ${file.filename} in message`} onClick={() => {if(!disabled)onInsertImage(file.key);}}>Insert in message</button>}
-        {onDownload && file.status === 'ready' && <button type="button" className="deft-pill min-h-11 shrink-0 px-3 text-sm" disabled={disabled} aria-label={`Download ${file.filename}`} onClick={() => onDownload(file.key)}>Download</button>}
-        {onRemove && <button type="button" className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-50"
+        {onInsertImage && file.status === 'ready' && ['image/png','image/jpeg','image/gif','image/webp'].includes(file.mediaType??'') && <button type="button" className="deft-btn deft-btn-secondary shrink-0" disabled={disabled} aria-label={`Insert ${file.filename} in message`} onClick={() => {if(!disabled)onInsertImage(file.key);}}>Insert in message</button>}
+        {onDownload && file.status === 'ready' && <button type="button" className="deft-btn deft-btn-secondary shrink-0" disabled={disabled} aria-label={`Download ${file.filename}`} onClick={() => onDownload(file.key)}>Download</button>}
+        {onRemove && <button type="button" className="deft-icon-button shrink-0"
           disabled={disabled} aria-label={`Remove ${file.filename}`} onClick={() => onRemove(file.key)}><X size={16} aria-hidden="true" /></button>}
       </li>)}
     </ul>}
@@ -75,8 +75,8 @@ export function ExperienceComposeRevisionNotice({ status, onUseSavedVersion, onS
     <p>{status === 'conflict' ? 'This draft changed in another tab. Your edits are kept; review the saved version before sending.'
       : status === 'saving' ? 'Saving your latest changes…' : 'The current draft could not be verified. Reopen it to check the saved version.'}</p>
     {status === 'conflict' && (onUseSavedVersion || onSaveAsCopy) && <div className="flex flex-wrap gap-2">
-      {onSaveAsCopy && <button type="button" className="deft-pill min-h-11 px-3" onClick={onSaveAsCopy}>Save edits as a copy</button>}
-      {onUseSavedVersion && <button type="button" className="deft-pill min-h-11 px-3" onClick={onUseSavedVersion}>Use saved version</button>}
+      {onSaveAsCopy && <button type="button" className="deft-btn deft-btn-secondary" onClick={onSaveAsCopy}>Save edits as a copy</button>}
+      {onUseSavedVersion && <button type="button" className="deft-btn deft-btn-secondary" onClick={onUseSavedVersion}>Use saved version</button>}
     </div>}
   </div>;
 }

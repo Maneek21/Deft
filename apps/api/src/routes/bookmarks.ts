@@ -3,6 +3,7 @@ import { eq, and, desc } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { messageBookmarks, messages, users, spaces } from '@deft/db/schema';
 import { loadMessageForMember, loadMessagesForReader } from '../lib/space-membership.js';
+import { getMessageAttachments } from '../lib/message-attachments.js';
 
 const MESSAGE_NOT_FOUND = { error: 'Message not found', code: 'NOT_FOUND' } as const;
 
@@ -32,7 +33,13 @@ bookmarkRoutes.get('/', async (c) => {
     .orderBy(desc(messageBookmarks.created_at));
 
   const readable = await loadMessagesForReader(saved.map((row) => row.message_id), user.id, user.org_id);
-  return c.json(saved.filter((row) => readable.has(row.message_id)));
+  const visible = saved.filter((row) => readable.has(row.message_id));
+  // The files on each saved message, so the list can say a file is attached (name, type and size only).
+  const attachments = await getMessageAttachments(visible.map((row) => row.message_id), user.org_id);
+  return c.json(visible.map((row) => ({
+    ...row,
+    files: (attachments.get(row.message_id) ?? []).map(({ id, name, type, size }) => ({ id, name, type, size })),
+  })));
 });
 
 // POST /api/bookmarks — save a message

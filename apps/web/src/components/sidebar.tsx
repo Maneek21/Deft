@@ -6,6 +6,7 @@ import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { APPS_ENABLED, HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { agentConnectionStatus } from '@/lib/agent-employee-status';
+import { isListedUnderAgentEmployees, type EmployeeListState } from '@/lib/sidebar-agents';
 import { registerOpenCreateSpace } from '@/lib/quick-actions';
 import { TOGGLE_SIDEBAR_EVENT } from '@/lib/global-shortcuts';
 import { getSettingsNavGroups, isSettingsItemActive } from '@/lib/settings-navigation';
@@ -78,6 +79,7 @@ import { AppDialog, AppMenu, type AppMenuItem } from './overlay-primitives';
 import { useToast } from './toast';
 import { getSocket } from '@/lib/socket';
 import { agentStatesByUser } from '@/lib/agent-state';
+import { useFadeChildrenOnChange } from '@/lib/motion';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { PersonAvatar } from './person-avatar';
@@ -181,13 +183,17 @@ function ChatSidebarContent({
   onSpaceClick,
   presence,
   onOpenCreateSpace,
+  onChatOpened,
 }: {
   spaces: Space[];
   activeSpaceId: string | null;
   onSpaceClick: (id: string) => void;
   presence: Map<string, 'online' | 'idle' | 'offline'>;
   onOpenCreateSpace: () => void;
+  /** A chat was opened without a link (a first chat with an agent): the phone's menu closes. */
+  onChatOpened?: () => void;
 }) {
+  const toast = useToast();
   const { user, org } = useAuth();
   const deftyUserId = org?.defty_user_id ?? null;
   const { unreadCounts, mentionCounts, orgMembers, openDmWith, activeHuddles, huddleBusy, joinHuddleBySpace } = useChatContext();
@@ -196,12 +202,20 @@ function ChatSidebarContent({
   const [createDmOpen, setCreateDmOpen] = useState(false);
   const [browseSpacesOpen, setBrowseSpacesOpen] = useState(false);
   const [agentEmployees, setAgentEmployees] = useState<AgentEmployee[]>([]);
+  const [employeeListState, setEmployeeListState] = useState<EmployeeListState>('loading');
 
   useEffect(() => {
     let active = true;
     const loadAgentEmployees = async () => {
-      const res = await api.get('/api/agent-employees?expand=stats');
-      if (active && res.ok) setAgentEmployees(await res.json());
+      const res = await api.get('/api/agent-employees?expand=stats').catch(() => null);
+      if (!active) return;
+      if (res?.ok) {
+        setAgentEmployees(await res.json());
+        setEmployeeListState('ready');
+      } else {
+        // Keep what was there; with nothing yet, agents stay in Direct messages.
+        setEmployeeListState((state) => (state === 'loading' ? 'failed' : state));
+      }
     };
 
     void loadAgentEmployees();
@@ -226,6 +240,7 @@ function ChatSidebarContent({
   }, []);
 
   const agentStates = agentStatesByUser(agentEmployees);
+  const employeeUserIds = new Set(agentEmployees.map((employee) => employee.user_id));
 
   const publicSpaces = spaces.filter((s) => s.type === 'public' || s.type === 'private');
   const dmSpaces = spaces.filter((s) => s.type === 'dm' || s.type === 'group_dm');
@@ -334,6 +349,8 @@ function ChatSidebarContent({
             const isGroup = space.type === 'group_dm' || others.length > 1;
             const primary = others[0];
             const isAgent = !isGroup && primary?.kind === 'agent';
+            // An agent employee is listed under Agent employees, once.
+            if (isAgent && isListedUnderAgentEmployees(primary, deftyUserId, employeeUserIds, employeeListState)) return null;
             const agentState = isAgent ? agentStates.get(primary.id) : undefined;
             const memberStatus = primary ? (presence.get(primary.id) || 'offline') : 'offline';
 
@@ -412,13 +429,15 @@ function ChatSidebarContent({
           <GroupLabel>Agent employees</GroupLabel>
           {agentEmployees.map((employee) => {
             const agentState = agentStates.get(employee.user_id);
-            return (
-              <button
-                key={employee.id}
-                onClick={() => openDmWith(employee.user_id)}
-                title={agentConnectionStatus(employee).label}
-                className="deft-nav-row"
-              >
+            // Its conversation is not listed under Direct messages, so what is new in it shows here.
+            const conversation = dmSpaces.find((space) => space.type === 'dm' && (space.member_ids ?? []).includes(employee.user_id));
+            const unread = conversation ? unreadCounts.get(conversation.id) || 0 : 0;
+            const mentions = conversation ? mentionCounts.get(conversation.id) || 0 : 0;
+            const active = Boolean(conversation && activeSpaceId === conversation.id && pathname.startsWith('/chat'));
+            const hasUnread = unread > 0 || mentions > 0;
+            const approvals = employee.pending_action_count ?? 0;
+            const content = (
+              <>
                 <PersonAvatar
                   name={employee.name}
                   avatarUrl={employee.avatar_url}
@@ -426,8 +445,40 @@ function ChatSidebarContent({
                   size={24}
                 />
                 <span className="min-w-0 flex-1 truncate">{employee.name}</span>
-                <RowCount count={employee.pending_action_count ?? 0} exact />
-                {agentState ? <AgentStateNote state={agentState} /> : <AIBadge />}
+                <RowCount count={mentions || unread} forYou exact={mentions > 0} title={`${mentions || unread} unread ${(mentions || unread) === 1 ? 'message' : 'messages'}`} />
+                {/* A title on a span is not part of the row's name: the words are there for a screen reader. */}
+                {(mentions || unread) > 0 && <span className="sr-only">{(mentions || unread) === 1 ? 'unread message' : 'unread messages'}</span>}
+                <RowCount count={approvals} exact title={`${approvals} awaiting approval`} />
+                {approvals > 0 && <span className="sr-only">awaiting approval</span>}
+                {agentState ? <AgentStateNote state={agentState} /> : !hasUnread && <AIBadge />}
+              </>
+            );
+            // A chat that exists is an ordinary link (open in a new tab, the phone's menu closes); the first chat is made on press.
+            return conversation ? (
+              <Link
+                key={employee.id}
+                href={`/chat?space=${conversation.id}`}
+                onClick={(event) => handleSpaceLinkClick(event, conversation.id)}
+                title={agentConnectionStatus(employee).label}
+                aria-current={active ? 'page' : undefined}
+                className={`deft-nav-row ${rowWeight(hasUnread)}`}
+              >
+                {content}
+              </Link>
+            ) : (
+              <button
+                key={employee.id}
+                type="button"
+                onClick={async () => {
+                  const opened = await openDmWith(employee.user_id, employee.name).catch(() => false);
+                  // On a phone the menu and its scrim lie over the notice column: it closes first, so the failure can be read.
+                  onChatOpened?.();
+                  if (!opened) toast({ tone: 'error', message: `Could not open a chat with ${employee.name}. Try again.` });
+                }}
+                title={agentConnectionStatus(employee).label}
+                className="deft-nav-row"
+              >
+                {content}
               </button>
             );
           })}
@@ -855,6 +906,8 @@ export function Sidebar({
       return next;
     });
   };
+  // Folding changes the menu's width at once (it is layout); what is inside fades in (motion 170).
+  useFadeChildrenOnChange(navigationRef, collapsed && !mobileOpen);
 
   const mobileOpenRef = useRef(mobileOpen);
   const setMobileOpenRef = useRef(setMobileOpen);
@@ -917,6 +970,7 @@ export function Sidebar({
         onSpaceClick={handleSpaceClick}
         presence={presence}
         onOpenCreateSpace={() => setCreateSpaceOpen(true)}
+        onChatOpened={() => setMobileOpen(false)}
       />
     );
   };
@@ -1126,9 +1180,11 @@ export function Sidebar({
           // A phone's notch, held sideways, is added to the width, so it takes nothing from the menu.
           width: `calc(${collapsed && !mobileOpen ? '56px' : '240px'} + env(safe-area-inset-left, 0px))`,
           background: 'var(--sidebar-bg)',
-          transitionProperty: 'transform, width',
-          transitionDuration: '200ms',
-          transitionTimingFunction: 'cubic-bezier(0.16, 1, 0.3, 1)',
+          // A phone's menu slides in (Tailwind's translate-x is the translate property). The width is never animated:
+          // it would move the page beside it.
+          transitionProperty: 'transform, translate',
+          transitionDuration: 'var(--motion-slow)',
+          transitionTimingFunction: 'var(--ease-enter)',
           overflow: 'hidden',
           paddingLeft: 'env(safe-area-inset-left, 0px)',
         }}

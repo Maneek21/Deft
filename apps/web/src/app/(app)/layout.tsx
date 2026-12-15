@@ -16,6 +16,7 @@ import { ExperienceNavigationProvider } from '@/components/apps/experience-navig
 import { api } from '@/lib/api';
 import { signedOutDestination } from '@/lib/two-step';
 import { getSocket } from '@/lib/socket';
+import { useRoomApprovalsInvalidation } from '@/hooks/use-room-pending-approvals-refresh';
 import { canBrowsePublicSpaces, onMemberJoined } from '@/lib/public-spaces';
 import {
   dropActiveSpace,
@@ -67,6 +68,7 @@ import {
 } from '@/lib/notification-toast';
 import { PausedBannerHost } from '@/components/paused-banner';
 import { OnboardingGate } from '@/lib/onboarding-gate';
+import { ScreenEntranceContext, useAnnounceScreen, useScreenEntrance } from '@/lib/motion';
 
 type Space = {
   id: string;
@@ -109,6 +111,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     file_ids?: string[];
   } | null>(null);
   const [unreadCounts, setUnreadCounts] = useState<Map<string, number>>(new Map());
+  // Whether unreadCounts holds the server's answer yet: an empty map before that is not "nothing unread" (Home, Q18).
+  const [unreadCountsLoaded, setUnreadCountsLoaded] = useState(false);
   const [mentionCounts, setMentionCounts] = useState<Map<string, number>>(new Map());
   const [orgMembers, setOrgMembers] = useState<{ id: string; name: string; email: string; avatar_url: string | null; status_emoji?: string | null; status_text?: string | null }[]>([]);
   const [showShortcuts, setShowShortcuts] = useState(false);
@@ -123,6 +127,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   spacesRef.current = spaces;
   const activeSpaceIdRef = useRef<string | null>(null);
   activeSpaceIdRef.current = activeSpaceId;
+  // A new screen fades in with a small rise (motion 170): another place, or another channel; never on a re-render. The
+  // chat page announces the channel it shows (its URL first), so a channel plays once, when its own messages are there.
+  const screenRef = useRef<HTMLDivElement>(null);
+  const screenEntrance = useScreenEntrance(screenRef);
+  useAnnounceScreen(pathname.startsWith('/chat') ? null : pathname, screenEntrance);
   // In-app pop-ups for arriving notifications (lib/notification-toast.ts, 169).
   const [notificationToasts, setNotificationToasts] = useState(EMPTY_NOTIFICATION_TOASTS);
   const ownMessageIds = useRef<Set<string>>(new Set());
@@ -256,6 +265,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         }
         return next;
       });
+      setUnreadCountsLoaded(true);
     }
     return loadedSpaces;
   }, [user, notificationLevels]);
@@ -309,6 +319,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const refreshSpaces = useCallback(() => {
     return loadSpaces();
   }, [loadSpaces]);
+
+  // Q06: an approval event or decision reaches every room this tab has read, not only the one on screen.
+  useRoomApprovalsInvalidation(user?.id);
 
   // Socket: presence, notifications, unread
   useEffect(() => {
@@ -758,6 +771,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         threadMessage,
         setThreadMessage,
         unreadCounts,
+        unreadCountsLoaded,
         mentionCounts,
         markSpaceRead,
         refreshSpaces,
@@ -794,7 +808,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               <PausedBannerHost />
               <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />
             </div>
-            <div data-print-shell-content="" className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
+            <div data-print-shell-content="" ref={screenRef} className="min-h-0 min-w-0 flex-1 overflow-hidden"><ScreenEntranceContext.Provider value={screenEntrance}>{children}</ScreenEntranceContext.Provider></div>
           </main>
           <CommandPalette />
           <KeyboardShortcuts open={showShortcuts} onClose={() => setShowShortcuts(false)} />

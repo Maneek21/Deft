@@ -38,14 +38,14 @@ type EmployeeSummary = {
 };
 
 const OUTCOME_LABELS: Record<string, { label: string; tone: string }> = {
-  queued: { label: 'Queued', tone: 'text-[var(--on-surface-variant)] bg-[var(--surface-container-low)] border-[var(--outline-variant)]' },
-  dispatched: { label: 'Dispatched', tone: 'text-emerald-600 bg-emerald-50 border-emerald-200' },
-  no_op: { label: 'No-op', tone: 'text-[var(--on-surface-variant)] bg-[var(--surface-container-low)] border-[var(--outline-variant)]' },
-  skipped_budget: { label: 'Skipped (budget)', tone: 'text-amber-600 bg-amber-50 border-amber-200' },
-  skipped_idempotent: { label: 'Skipped (idempotent)', tone: 'text-[var(--on-surface-variant)] bg-[var(--surface-container-low)] border-[var(--outline-variant)]' },
-  skipped_unhealthy: { label: 'Skipped (unhealthy)', tone: 'text-red-600 bg-red-50 border-red-200' },
-  skipped_disconnected: { label: 'Skipped (disconnected)', tone: 'text-red-600 bg-red-50 border-red-200' },
-  error: { label: 'Error', tone: 'text-red-700 bg-red-50 border-red-200' },
+  queued: { label: 'Queued', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
+  dispatched: { label: 'Dispatched', tone: 'text-[var(--status-done-fg)] bg-[var(--status-done-bg)] border-transparent' },
+  no_op: { label: 'No-op', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
+  skipped_budget: { label: 'Skipped (budget)', tone: 'text-[var(--status-review-fg)] bg-[var(--status-review-bg)] border-transparent' },
+  skipped_idempotent: { label: 'Skipped (idempotent)', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
+  skipped_unhealthy: { label: 'Skipped (unhealthy)', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
+  skipped_disconnected: { label: 'Skipped (disconnected)', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
+  error: { label: 'Error', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
 };
 
 function fmtWhen(iso: string): string {
@@ -128,15 +128,15 @@ export default function HeartbeatsPage() {
     <div className="max-w-5xl mx-auto px-6 py-8">
       <Link
         href="/settings/agent-employees"
-        className="inline-flex items-center text-sm text-[var(--on-surface-variant)] hover:text-[var(--on-surface)] mb-4"
+        className="deft-btn deft-btn-ghost deft-btn-sm mb-4"
       >
         <ArrowLeft size={14} className="mr-1" />
         All agent employees
       </Link>
 
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
         <div>
-          <h1 className="text-2xl font-semibold text-[var(--on-surface)] flex items-center">
+          <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere] flex items-center">
             <Activity size={22} className="mr-2" />
             Heartbeats
           </h1>
@@ -147,7 +147,8 @@ export default function HeartbeatsPage() {
         <select
           value={filterOutcome}
           onChange={(e) => setFilterOutcome(e.target.value)}
-          className="border border-[var(--outline-variant)] bg-[var(--surface)] text-[var(--on-surface)] rounded-md px-3 py-1.5 text-sm"
+          aria-label="Filter by outcome"
+          className="deft-input w-auto"
         >
           <option value="all">All outcomes</option>
           <option value="queued">Queued</option>
@@ -159,8 +160,8 @@ export default function HeartbeatsPage() {
       </div>
 
       {employee && (
-        <div className="border border-[var(--outline-variant)] rounded-lg p-4 bg-[var(--surface)] mb-4">
-          <div className="flex items-center justify-between mb-3">
+        <div className="deft-soft-card p-4 mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div className="text-sm font-medium text-[var(--on-surface)]">
               Today&apos;s usage
             </div>
@@ -188,7 +189,7 @@ export default function HeartbeatsPage() {
                       setResettingBudget(false);
                     }
                   }}
-                  className="text-xs px-3 py-1 border border-[var(--outline-variant)] text-[var(--on-surface)] bg-[var(--surface)] rounded-md hover:bg-[var(--surface-container-low)] disabled:opacity-50"
+                  className="deft-btn deft-btn-secondary deft-btn-sm"
                 >
                   {resettingBudget ? 'Resetting...' : 'Reset action count'}
                 </button>
@@ -208,7 +209,7 @@ export default function HeartbeatsPage() {
                       setMarkHealing(false);
                     }
                   }}
-                  className="text-xs px-3 py-1 border border-[var(--error)] text-[var(--error)] bg-[var(--surface)] rounded-md hover:bg-[var(--danger-subtle)] disabled:opacity-50"
+                  className="deft-btn deft-btn-secondary deft-btn-sm"
                 >
                   {markHealing ? 'Clearing...' : 'Mark healthy'}
                 </button>
@@ -216,7 +217,7 @@ export default function HeartbeatsPage() {
             </div>
           </div>
           {employee.unhealthy && (
-            <div className="mb-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2">
+            <div className="mb-3 text-xs rounded-[10px] bg-[var(--danger-subtle)] px-3 py-2 text-[var(--on-surface)] [overflow-wrap:anywhere]">
               Circuit breaker tripped
               {employee.unhealthy_reason ? `: ${employee.unhealthy_reason}` : '.'}
             </div>
@@ -236,28 +237,28 @@ export default function HeartbeatsPage() {
 
       {loading && <div className="text-sm text-[var(--outline)]">Loading heartbeats...</div>}
       {error && (
-        <div className="border border-red-200 bg-red-50 rounded-md p-3 text-sm text-red-800">
+        <div role="alert" className="rounded-xl bg-[var(--danger-subtle)] p-3 text-sm text-[var(--on-surface)]">
           {error}
         </div>
       )}
 
       {!loading && !error && turns.length === 0 && (
-        <div className="border border-dashed border-[var(--outline-variant)] rounded-lg p-12 text-center text-sm text-[var(--outline)]">
+        <div className="border border-dashed border-[var(--outline-variant)] rounded-2xl p-12 text-center text-sm text-[var(--outline)]">
           No heartbeat turns yet. They will appear here after the next scheduled tick.
         </div>
       )}
 
       <div className="space-y-2">
         {turns.map((t) => {
-          const o = OUTCOME_LABELS[t.outcome] ?? { label: t.outcome, tone: 'text-[var(--on-surface-variant)] bg-[var(--surface-container-low)] border-[var(--outline-variant)]' };
+          const o = OUTCOME_LABELS[t.outcome] ?? { label: t.outcome, tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' };
           const isOpen = !!expanded[t.id];
           return (
             <div
               key={t.id}
-              className="border border-[var(--outline-variant)] rounded-md bg-[var(--surface)]"
+              className="deft-soft-card overflow-hidden"
             >
               <button
-                className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-[var(--surface-container-low)]"
+                className="w-full flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-left hover:bg-[var(--surface-container-low)]"
                 onClick={() => setExpanded({ ...expanded, [t.id]: !isOpen })}
               >
                 <div className="flex items-center gap-3">
@@ -267,7 +268,7 @@ export default function HeartbeatsPage() {
                     <ChevronRight size={14} className="text-[var(--outline)]" />
                   )}
                   <span
-                    className={`inline-flex items-center border text-xs rounded px-2 py-0.5 ${o.tone}`}
+                    className={`inline-flex items-center border text-xs rounded-full px-2 py-0.5 ${o.tone}`}
                   >
                     {o.label}
                   </span>

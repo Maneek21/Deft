@@ -24,7 +24,7 @@ function deferred<T>() {
 function fixture(api: any) {
   const state = { task: { id: 'A', description: 'Initial' } as any, description: 'Edited', notice: '', updates: [] as any[] };
   const context: any = { api, taskId: 'A', task: state.task, descValue: 'Edited',
-    activeTaskId: { current: 'A' }, descriptionRevision: { current: 1 }, descriptionDirty: { current: true },
+    leaveIfGone: { current() {} }, access: { current: { refused: false } }, startRead: () => () => context.activeTaskId.current === 'A', stillOpen: () => context.activeTaskId.current === 'A', activeTaskId: { current: 'A' }, descriptionRevision: { current: 1 }, descriptionDirty: { current: true },
     descriptionQueue: { current: Promise.resolve() }, savedDescriptionContents: { current: new Map() },
     pendingDescriptionSave: { current: null }, descriptionDebounce: { current: undefined },
     clearTimeout, useCallback: (fn: any) => fn, normalizeTaskDetailPayload: (value: any) => value,

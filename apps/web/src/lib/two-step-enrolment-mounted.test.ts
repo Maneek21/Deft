@@ -204,7 +204,8 @@ test('the setup step shows a QR code of exactly the otpauth URL, drawn in the pa
     // After confirm the QR and the key are gone, and the page no longer holds the secret.
     assert.equal(await f.tab.getByRole('img', { name: 'QR code for your authenticator app' }).count(), 0);
     assert.equal(await f.tab.getByTestId('two-step-secret').count(), 0);
-    assert.equal(await f.tab.locator('svg').count(), 0);
+    // The "I have saved these" box keeps its tick mounted, unshown, while it is unticked (motion 170).
+    assert.equal(await f.tab.locator('svg:not(.deft-check-mark)').count(), 0);
     assert.ok(!(await f.tab.content()).includes(SECRET));
   } finally {
     await f.close();

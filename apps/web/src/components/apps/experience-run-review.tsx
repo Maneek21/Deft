@@ -110,9 +110,9 @@ export function ExperienceRunReview({ initial, refresh, onClose, returnFocusRef 
   return <AppDialog open onClose={onClose} returnFocusRef={returnFocusRef} title={target.approvalId ? 'Review request' : 'Request status'}
     description={target.approvalId ? 'Check the request details before approving. Approval allows the provider to carry out this request.'
       : 'Review the latest outcome and recovery details.'} width={620}
-    footer={<div className="flex flex-wrap justify-end gap-2"><button className="deft-pill min-h-11" onClick={onClose}>Close</button>
-      {target.approvalId && <><button className="deft-pill min-h-11" disabled={busy || uncertain} onClick={() => void decide('reject')}>Reject request</button>
-        <button className="deft-pill min-h-11 disabled:opacity-50" style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)' }} disabled={busy || uncertain || reviewed?.runId !== target.runId || reviewed.bindingId !== target.bindingId} onClick={() => void decide('approve')}>Approve request</button></>}
+    footer={<div className="flex flex-wrap justify-end gap-2"><button className="deft-btn deft-btn-secondary" onClick={onClose}>Close</button>
+      {target.approvalId && <><button className="deft-btn deft-btn-secondary" disabled={busy || uncertain} onClick={() => void decide('reject')}>Reject request</button>
+        <button className="deft-btn deft-btn-primary" disabled={busy || uncertain || reviewed?.runId !== target.runId || reviewed.bindingId !== target.bindingId} onClick={() => void decide('approve')}>Approve request</button></>}
     </div>}>
     <ExperienceRequestStatus state={target.state} uncertain={uncertain} />
     {target.approvalId && !uncertain && <RuntimeAppInputReview compact key={reviewEpoch} runId={target.runId} bindingId={target.bindingId} busy={busy} onReviewed={onReviewed} />}
@@ -125,12 +125,12 @@ export function ExperienceRunReview({ initial, refresh, onClose, returnFocusRef 
         <dd className="whitespace-pre-wrap break-words leading-relaxed [overflow-wrap:anywhere]">{field.value === null ? '—' : String(field.value)}</dd>
       </div>)}</dl>
     </section>}
-    <div className="mt-4 flex flex-wrap gap-2"><button className="deft-pill min-h-11" disabled={busy} onClick={() => void check()}>Check status</button>
-      <button className="deft-pill min-h-11" disabled={busy} onClick={() => void viewResult()}>View provider result</button></div>
+    <div className="mt-4 flex flex-wrap gap-2"><button className="deft-btn deft-btn-secondary" disabled={busy} onClick={() => void check()}>Check status</button>
+      <button className="deft-btn deft-btn-secondary" disabled={busy} onClick={() => void viewResult()}>View provider result</button></div>
     <details className="mt-6" style={{ borderColor: 'var(--border-default)' }}>
       <summary className="flex min-h-11 cursor-pointer items-center text-xs" style={{ color: 'var(--text-secondary)' }}>Request history and recovery</summary>
       <p className="mb-3 text-xs leading-5" style={{ color: 'var(--text-secondary)' }}>Receipts show what Deft recorded for this request. Use them to investigate a failed or uncertain outcome.</p>
-      <button className="deft-pill min-h-11" disabled={busy} onClick={() => { setResult(null); setReceipts(true); }}>View receipts</button>
+      <button className="deft-btn deft-btn-secondary" disabled={busy} onClick={() => { setResult(null); setReceipts(true); }}>View receipts</button>
     </details>
   </AppDialog>;
 }

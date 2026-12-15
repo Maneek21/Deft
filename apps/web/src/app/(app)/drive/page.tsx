@@ -40,8 +40,8 @@ function DriveCard({ drive }: { drive: DriveListItem }) {
       <Link
         href={`/drive/${drive.id}`}
         data-drive-card=""
-        className="flex min-h-16 min-w-0 items-center gap-3 rounded-xl border px-3 py-2 hover:bg-[var(--bg-hover)]"
-        style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+        className="deft-soft-card flex min-h-16 min-w-0 items-center gap-3 px-3 py-2"
+        style={{ color: 'var(--on-surface)' }}
       >
         <span
           aria-hidden="true"
@@ -54,12 +54,7 @@ function DriveCard({ drive }: { drive: DriveListItem }) {
           <span className="flex min-w-0 items-center gap-2">
             {/* Polish3 P17: on a phone a long name gets two lines before it is cut short; one line from md. */}
             <span title={label} data-drive-name="" className="line-clamp-2 text-[14px] font-medium leading-5 [overflow-wrap:anywhere] md:block md:truncate">{label}</span>
-            <span
-              className="shrink-0 rounded-full border px-2 py-px text-[11px] font-medium"
-              style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface-variant)' }}
-            >
-              {KIND_LABEL[drive.kind]}
-            </span>
+            <span className="deft-chip shrink-0">{KIND_LABEL[drive.kind]}</span>
           </span>
           <span className="truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{accessText(drive)}</span>
         </span>
@@ -75,7 +70,7 @@ function DriveCard({ drive }: { drive: DriveListItem }) {
 function DriveSection({ title, drives }: { title: string; drives: DriveListItem[] }) {
   return (
     <section aria-label={title} className="flex flex-col gap-2">
-      <h2 className="text-[0.9375rem] font-semibold" style={{ color: 'var(--on-surface)' }}>{title}</h2>
+      <h2 className="deft-section-title" style={{ color: 'var(--on-surface)' }}>{title}</h2>
       {/* grid-cols-1 is minmax(0, 1fr): an implicit auto column grows to a long name's unwrapped width (CI: 585 px at 390). */}
       <ul className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         {drives.map((drive) => <DriveCard key={drive.id} drive={drive} />)}
@@ -84,7 +79,7 @@ function DriveSection({ title, drives }: { title: string; drives: DriveListItem[
   );
 }
 
-const sectionTitle = 'text-[0.9375rem] font-semibold';
+const sectionTitle = 'deft-section-title';
 
 const FILTER_OPTIONS: ReadonlyArray<{ value: HomeFilter; label: string }> = [
   { value: 'all', label: 'All types' }, { value: 'documents', label: 'Documents' }, { value: 'files', label: 'Files' },
@@ -101,7 +96,7 @@ function FavoritesStrip({ favorites, drives }: { favorites: DriveFavorites; driv
           <Star size={15} strokeWidth={1.5} aria-hidden="true" style={{ color: 'var(--warning)' }} /> Favourites
         </h2>
         {favorites.items.length > FAVORITES_STRIP_LIMIT && (
-          <Link href="/drive/favorites" className="deft-control deft-control-sm inline-flex items-center rounded-lg px-2 text-[0.8125rem] font-medium" style={{ color: 'var(--primary)' }}>
+          <Link href="/drive/favorites" className="deft-btn deft-btn-ghost deft-btn-sm" style={{ color: 'var(--primary)' }}>
             {`See all ${favorites.items.length}`}
           </Link>
         )}
@@ -121,8 +116,8 @@ function FavoritesStrip({ favorites, drives }: { favorites: DriveFavorites; driv
               <Link
                 href={item.href}
                 data-favorite-card={item.kind}
-                className="flex min-h-16 min-w-0 items-center gap-2 rounded-xl border py-2 pl-3 pr-12 hover:bg-[var(--bg-hover)]"
-                style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+                className="deft-soft-card flex min-h-16 min-w-0 items-center gap-2 py-2 pl-3 pr-12"
+                style={{ color: 'var(--on-surface)' }}
               >
                 <ItemIcon item={item} />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -138,7 +133,7 @@ function FavoritesStrip({ favorites, drives }: { favorites: DriveFavorites; driv
         </ul>
       )}
       {favorites.filesFailed && <p className="text-[0.8125rem]" style={{ color: 'var(--outline)' }}>Starred files couldn’t be loaded.</p>}
-      <p role="status" aria-live="polite" className="text-[12.5px] empty:hidden" style={{ color: 'var(--on-surface-variant)' }}>{status}</p>
+      <p role="status" aria-live="polite" className="text-[13px] empty:hidden" style={{ color: 'var(--on-surface-variant)' }}>{status}</p>
     </section>
   );
 }
@@ -199,14 +194,14 @@ export default function DrivePage() {
       <div className="mx-auto w-full max-w-[1120px] pt-4 md:px-4 md:pt-6">
         <PageHeader
           title={DRIVES}
-          description="Your favourites, recent work and every drive you can open."
-          primary={!isGuest ? (
+          note="Your favourites, recent work and every drive you can open."
+          actions={!isGuest ? (
             <button type="button" onClick={() => setCreating(true)} className="deft-btn deft-btn-primary">
               <Plus size={14} strokeWidth={1.5} aria-hidden="true" /> New drive
             </button>
           ) : undefined}
         />
-        <div className="flex flex-col gap-6 px-4 pb-8">
+        <div className="flex flex-col gap-6 px-4 pb-8 pt-2">
           {unmanagedCount >= 1 && (
             <Callout tone="warn">
               {unmanagedCount} private drive{unmanagedCount === 1 ? '' : 's'} {unmanagedCount === 1 ? 'has' : 'have'} no manager.{' '}

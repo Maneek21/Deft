@@ -5,6 +5,11 @@
 // and action checkboxes (add_comment / assign_to / add_label / notify).
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
+import { read, send } from '@/lib/settings-request';
+import { LoadFailed } from '@/components/load-failed';
+import { useToast } from '@/components/toast';
+import ConfirmDialog from '@/components/confirm-dialog';
+import { EmptyState } from '@/components/empty-state';
 import { useAuth } from '@/lib/auth-context';
 import { canWriteWorkflowRules, workflowRulesReadOnlyReason } from '@/lib/workflow-rules-access';
 import { Bell, CheckSquare, Loader2, MessageSquare, Plus, Tags, Trash2, Zap, X } from 'lucide-react';
@@ -25,6 +30,9 @@ type Member = { id: string; name: string; email: string };
 
 type ActionKind = 'add_comment' | 'assign_to' | 'add_label' | 'notify';
 
+/** A list a picker is filled from. Until it has come, an empty picker is not "there are none". */
+type Lookup = 'loading' | 'ok' | { refused: boolean };
+
 const TARGET_STATUSES: Array<{ value: string; label: string }> = [
   { value: 'todo', label: 'To Do' },
   { value: 'in_progress', label: 'In Progress' },
@@ -43,6 +51,9 @@ export default function TaskRulesPage() {
   const [rules, setRules] = useState<WorkflowRule[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
+  const toast = useToast();
+  const [ruleToDelete, setRuleToDelete] = useState<WorkflowRule | null>(null);
 
   const [name, setName] = useState('');
   const [toStatus, setToStatus] = useState('done');
@@ -54,29 +65,34 @@ export default function TaskRulesPage() {
 
   const [labels, setLabels] = useState<Label[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
+  const [labelsLookup, setLabelsLookup] = useState<Lookup>('loading');
+  const [membersLookup, setMembersLookup] = useState<Lookup>('loading');
+
+  const loadLabels = useCallback(async () => {
+    setLabelsLookup('loading');
+    const answer = await read<Label[] | { labels?: Label[] }>(api.get('/api/tasks/labels'));
+    if (answer.ok) setLabels(Array.isArray(answer.data) ? answer.data : (answer.data.labels || []));
+    setLabelsLookup(answer.ok ? 'ok' : { refused: answer.refused });
+  }, []);
+
+  const loadMembers = useCallback(async () => {
+    setMembersLookup('loading');
+    const answer = await read<Member[] | { members?: Member[] }>(api.get('/api/members'));
+    if (answer.ok) setMembers(Array.isArray(answer.data) ? answer.data : (answer.data.members || []));
+    setMembersLookup(answer.ok ? 'ok' : { refused: answer.refused });
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
-    try {
-      const [rulesRes, labelsRes, membersRes] = await Promise.all([
-        api.get('/api/workflows'),
-        api.get('/api/tasks/labels'),
-        api.get('/api/members'),
-      ]);
-      if (rulesRes.ok) setRules(await rulesRes.json());
-      if (labelsRes.ok) {
-        const labelsData = await labelsRes.json();
-        setLabels(Array.isArray(labelsData) ? labelsData : (labelsData.labels || []));
-      }
-      if (membersRes.ok) {
-        const m = await membersRes.json();
-        const list: Member[] = Array.isArray(m) ? m : (m.members || []);
-        setMembers(list);
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    const [list] = await Promise.all([
+      read<WorkflowRule[]>(api.get('/api/workflows')),
+      loadLabels(),
+      loadMembers(),
+    ]);
+    setLoadFailed(list.ok ? null : { refused: list.refused });
+    if (list.ok) setRules(list.data);
+    setLoading(false);
+  }, [loadLabels, loadMembers]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -99,35 +115,43 @@ export default function TaskRulesPage() {
     });
   };
 
+  // A chosen action whose list has not come would be left out of the rule without a word.
+  const lookupMissing = (selectedActions.has('add_label') && labelsLookup !== 'ok')
+    || ((selectedActions.has('assign_to') || selectedActions.has('notify')) && membersLookup !== 'ok');
+  // Every ticked action needs its value: one without it would be left out of the rule without a word.
+  const unfilled = [
+    selectedActions.has('add_comment') && !commentTemplate.trim() && 'write the comment',
+    selectedActions.has('assign_to') && !members.some((m) => m.id === assignToUserId) && 'choose who to assign it to',
+    selectedActions.has('add_label') && !labels.some((l) => l.id === labelId) && 'choose a label',
+    selectedActions.has('notify') && !members.some((m) => m.id === notifyUserId) && 'choose who to notify',
+  ].filter(Boolean);
+  const firstOption = (lookup: Lookup, pick: string) => (lookup === 'ok' ? pick : lookup === 'loading' ? 'Loading...' : 'Not loaded');
+
   const handleCreate = async () => {
-    if (!name.trim() || selectedActions.size === 0) return;
+    if (!name.trim() || selectedActions.size === 0 || lookupMissing || unfilled.length > 0) return;
     const actions: Array<Record<string, unknown>> = [];
     for (const kind of selectedActions) {
       if (kind === 'add_comment') {
-        if (!commentTemplate.trim()) continue;
         actions.push({ kind: 'add_comment', template: commentTemplate.trim() });
       } else if (kind === 'assign_to') {
-        if (!assignToUserId) continue;
         actions.push({ kind: 'assign_to', user_id: assignToUserId });
       } else if (kind === 'add_label') {
-        if (!labelId) continue;
         actions.push({ kind: 'add_label', label_id: labelId });
       } else if (kind === 'notify') {
-        if (!notifyUserId) continue;
         actions.push({ kind: 'notify', user_id: notifyUserId });
       }
     }
-    if (actions.length === 0) return;
 
-    const res = await api.post('/api/workflows', {
+    const saved = await send(api.post('/api/workflows', {
       name: name.trim(),
       trigger_type: 'task.status_changed',
       trigger_config: { to_status: toStatus },
       action_type: actions.length === 1 ? actions[0].kind : 'composite',
       action_config: actions.length === 1 ? actions[0] : { actions },
       is_active: true,
-    });
-    if (res.ok) {
+    }));
+    if (!saved.ok) toast({ message: `Could not create the task rule. ${saved.reason}`, tone: 'error' });
+    else {
       resetForm();
       setCreating(false);
       await load();
@@ -135,14 +159,16 @@ export default function TaskRulesPage() {
   };
 
   const handleToggleActive = async (rule: WorkflowRule) => {
-    const res = await api.patch(`/api/workflows/${rule.id}`, { is_active: !rule.is_active });
-    if (res.ok) await load();
+    const changed = await send(api.patch(`/api/workflows/${rule.id}`, { is_active: !rule.is_active }));
+    if (changed.ok) await load();
+    else toast({ message: `Could not change ${rule.name}. ${changed.reason}`, tone: 'error' });
   };
 
   const handleDelete = async (rule: WorkflowRule) => {
-    if (!window.confirm(`Delete task rule "${rule.name}"?`)) return;
-    const res = await api.delete(`/api/workflows/${rule.id}`);
-    if (res.ok) setRules((prev) => prev.filter((r) => r.id !== rule.id));
+    setRuleToDelete(null);
+    const deleted = await send(api.delete(`/api/workflows/${rule.id}`));
+    if (deleted.ok) setRules((prev) => prev.filter((r) => r.id !== rule.id));
+    else toast({ message: `Could not delete ${rule.name}. ${deleted.reason}`, tone: 'error' });
   };
 
   return (
@@ -150,22 +176,21 @@ export default function TaskRulesPage() {
       <div className="max-w-[820px] mx-auto px-6 py-8">
         <div className="mb-6 flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
           <div>
-            <h1 className="section-title" style={{ fontFamily: 'var(--font-heading)' }}>
+            <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">
               Task rules
             </h1>
             <p className="lede mt-0.5">
               Run deterministic task automations for simple, repeatable handoffs.
             </p>
             {readOnlyReason && (
-              <p className="text-[12px] mt-2" style={{ color: 'var(--muted)' }}>
+              <p className="text-[12px] mt-2 text-[var(--on-surface-variant)]">
                 {readOnlyReason}
               </p>
             )}
           </div>
           {canWrite && !creating && (
             <button onClick={() => setCreating(true)}
-              className="flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-1.5 rounded-lg text-[13px] font-medium text-white"
-              style={{ background: 'var(--accent-fill)' }}>
+              className="deft-btn deft-btn-primary shrink-0">
               <Plus size={14} /> New task rule
             </button>
           )}
@@ -178,42 +203,38 @@ export default function TaskRulesPage() {
         </div>
 
         {canWrite && creating && (
-          <div className="mb-6 p-4 rounded-xl"
-            style={{ background: 'var(--surface-container)', border: '1px solid var(--border)' }}>
+          <div className="deft-soft-card mb-6 p-4">
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
-                <Zap size={14} style={{ color: 'var(--accent)' }} />
-                <h3 className="text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>
+                <Zap size={14} className="text-[var(--primary)]" />
+                <h3 className="text-[13px] font-semibold text-[var(--on-surface)]">
                   New task rule
                 </h3>
               </div>
-              <button onClick={() => { resetForm(); setCreating(false); }} className="p-1 rounded-lg"
-                style={{ color: 'var(--muted)' }}>
+              <button onClick={() => { resetForm(); setCreating(false); }} className="deft-icon-button" aria-label="Close the new task rule">
                 <X size={16} />
               </button>
             </div>
 
-            <label className="text-[11px] font-medium block mb-1" style={{ color: 'var(--muted)' }}>Name</label>
+            <label className="deft-label block mb-1">Name</label>
             <input value={name} onChange={(e) => setName(e.target.value)}
               placeholder="e.g. Mark shipped on done"
-              className="w-full h-9 px-3 rounded-lg text-[13px] outline-none mb-3"
-              style={{ background: 'var(--input-bg)', color: 'var(--foreground)', border: '1px solid var(--input-border)' }} />
+              className="deft-input w-full mb-3" />
 
-            <label className="text-[11px] font-medium block mb-1" style={{ color: 'var(--muted)' }}>
+            <label className="deft-label block mb-1">
               Trigger
             </label>
-            <div className="flex items-center gap-2 mb-4">
-              <span className="text-[12px]" style={{ color: 'var(--foreground)' }}>When task status changes to</span>
+            <div className="flex flex-wrap items-center gap-2 mb-4">
+              <span className="text-[12px] text-[var(--on-surface)]">When task status changes to</span>
               <select value={toStatus} onChange={(e) => setToStatus(e.target.value)}
-                className="h-8 px-2 rounded-lg text-[12px] outline-none"
-                style={{ background: 'var(--input-bg)', color: 'var(--foreground)', border: '1px solid var(--input-border)' }}>
+                aria-label="Status that starts the rule" className="deft-input w-auto">
                 {TARGET_STATUSES.map((s) => (
                   <option key={s.value} value={s.value}>{s.label}</option>
                 ))}
               </select>
             </div>
 
-            <label className="text-[11px] font-medium block mb-2" style={{ color: 'var(--muted)' }}>
+            <label className="deft-label block mb-2">
               Actions (pick one or more)
             </label>
             <div className="space-y-2">
@@ -222,50 +243,55 @@ export default function TaskRulesPage() {
                 <input value={commentTemplate} onChange={(e) => setCommentTemplate(e.target.value)}
                   placeholder="Comment text..."
                   disabled={!selectedActions.has('add_comment')}
-                  className="w-full h-8 px-2 rounded text-[12px] outline-none"
-                  style={{ background: 'var(--input-bg)', color: 'var(--foreground)', border: '1px solid var(--input-border)' }} />
+                  className="deft-input w-full" />
               </ActionRow>
               <ActionRow label="Assign to user" enabled={selectedActions.has('assign_to')}
                 onToggle={() => toggleAction('assign_to')}>
                 <select value={assignToUserId} onChange={(e) => setAssignToUserId(e.target.value)}
-                  disabled={!selectedActions.has('assign_to')}
-                  className="w-full h-8 px-2 rounded text-[12px] outline-none"
-                  style={{ background: 'var(--input-bg)', color: 'var(--foreground)', border: '1px solid var(--input-border)' }}>
-                  <option value="">Pick a user...</option>
+                  disabled={!selectedActions.has('assign_to') || membersLookup !== 'ok'}
+                  className="deft-input w-full">
+                  <option value="">{firstOption(membersLookup, 'Pick a user...')}</option>
                   {members.map((m) => <option key={m.id} value={m.id}>{m.name || m.email}</option>)}
                 </select>
               </ActionRow>
               <ActionRow label="Add label" enabled={selectedActions.has('add_label')}
                 onToggle={() => toggleAction('add_label')}>
                 <select value={labelId} onChange={(e) => setLabelId(e.target.value)}
-                  disabled={!selectedActions.has('add_label')}
-                  className="w-full h-8 px-2 rounded text-[12px] outline-none"
-                  style={{ background: 'var(--input-bg)', color: 'var(--foreground)', border: '1px solid var(--input-border)' }}>
-                  <option value="">Pick a label...</option>
+                  disabled={!selectedActions.has('add_label') || labelsLookup !== 'ok'}
+                  className="deft-input w-full">
+                  <option value="">{firstOption(labelsLookup, 'Pick a label...')}</option>
                   {labels.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
                 </select>
               </ActionRow>
               <ActionRow label="Notify user" enabled={selectedActions.has('notify')}
                 onToggle={() => toggleAction('notify')}>
                 <select value={notifyUserId} onChange={(e) => setNotifyUserId(e.target.value)}
-                  disabled={!selectedActions.has('notify')}
-                  className="w-full h-8 px-2 rounded text-[12px] outline-none"
-                  style={{ background: 'var(--input-bg)', color: 'var(--foreground)', border: '1px solid var(--input-border)' }}>
-                  <option value="">Pick a user...</option>
+                  disabled={!selectedActions.has('notify') || membersLookup !== 'ok'}
+                  className="deft-input w-full">
+                  <option value="">{firstOption(membersLookup, 'Pick a user...')}</option>
                   {members.map((m) => <option key={m.id} value={m.id}>{m.name || m.email}</option>)}
                 </select>
               </ActionRow>
             </div>
 
+            {unfilled.length > 0 && (
+              <p className="mt-3 text-[12px] text-[var(--on-surface-variant)]">To create the rule: {unfilled.join(', ')}.</p>
+            )}
+            {typeof membersLookup === 'object' && (
+              <LoadFailed what="people" refused={membersLookup.refused} onRetry={() => void loadMembers()} className="mt-3" />
+            )}
+            {typeof labelsLookup === 'object' && (
+              <LoadFailed what="labels" refused={labelsLookup.refused} onRetry={() => void loadLabels()} className="mt-3" />
+            )}
+
             <div className="flex justify-end gap-2 mt-4">
               <button onClick={() => { resetForm(); setCreating(false); }}
-                className="px-3 h-9 rounded-lg text-[13px]" style={{ color: 'var(--muted)' }}>
+                className="deft-btn deft-btn-ghost">
                 Cancel
               </button>
               <button onClick={handleCreate}
-                disabled={!name.trim() || selectedActions.size === 0}
-                className="px-4 h-9 rounded-lg text-[13px] font-medium text-white disabled:opacity-40"
-                style={{ background: 'var(--accent-fill)' }}>
+                disabled={!name.trim() || selectedActions.size === 0 || lookupMissing || unfilled.length > 0}
+                className="deft-btn deft-btn-primary">
                 Create task rule
               </button>
             </div>
@@ -273,21 +299,18 @@ export default function TaskRulesPage() {
         )}
 
         {loading ? (
-          <div className="flex items-center justify-center py-16">
-            <Loader2 size={22} className="animate-spin" style={{ color: 'var(--muted)' }} />
+          <div className="flex items-center justify-center py-16" role="status" aria-label="Loading task rules">
+            <Loader2 size={22} className="animate-spin text-[var(--on-surface-variant)]" />
           </div>
+        ) : loadFailed ? (
+          <LoadFailed what="task rules" refused={loadFailed.refused} onRetry={() => void load()} />
         ) : rules.length === 0 ? (
-          <div
-            className="py-14 px-6 text-center rounded-xl"
-            style={{ background: 'var(--surface-container-low)', border: '1px dashed var(--border-default, var(--outline-variant))' }}
-          >
-            <Zap size={28} className="mx-auto mb-3" style={{ color: 'var(--muted)' }} />
-            <p className="text-[13px] font-medium" style={{ color: 'var(--foreground)' }}>No task rules yet.</p>
-            {canWrite && (
-            <p className="text-[12px] mt-1" style={{ color: 'var(--muted)' }}>
-              Start with a small rule like adding a label or notifying a lead when work moves to review.
-            </p>
-            )}
+          <div className="deft-soft-card">
+            <EmptyState
+              icon={<Zap size={18} />}
+              title="No task rules yet."
+              description={canWrite ? 'Start with a small rule like adding a label or notifying a lead when work moves to review.' : 'Rules run when task status changes to a selected state.'}
+            />
           </div>
         ) : (
           <div className="space-y-2">
@@ -299,38 +322,28 @@ export default function TaskRulesPage() {
                 .map((a: any) => a?.kind || rule.action_type)
                 .join(', ');
               return (
-                <div key={rule.id} className="p-3 rounded-lg flex items-center justify-between"
-                  style={{ background: 'var(--surface-container)', border: '1px solid var(--border)' }}>
+                <div key={rule.id} className="deft-soft-card p-3 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-[13px] font-medium truncate" style={{ color: 'var(--foreground)' }}>
+                    <div className="text-[13px] font-medium truncate text-[var(--on-surface)]">
                       {rule.name}
                     </div>
-                    <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
+                    <div className="text-[11px] mt-0.5 text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
                       When status → <strong>{toStatus}</strong>, do <strong>{actionSummary}</strong>
                     </div>
                   </div>
                   {canWrite && (
                   <div className="flex items-center gap-2">
-                    <button onClick={() => handleToggleActive(rule)}
-                      className="text-[11px] px-2 py-1 rounded"
-                      style={{
-                        background: rule.is_active ? 'var(--accent-subtle)' : 'var(--surface-container-low)',
-                        color: rule.is_active ? 'var(--accent)' : 'var(--muted)',
-                      }}>
+                    <button onClick={() => handleToggleActive(rule)} data-selected={rule.is_active} className="deft-chip">
                       {rule.is_active ? 'Active' : 'Paused'}
                     </button>
-                    <button onClick={() => handleDelete(rule)}
-                      className="p-1.5 rounded" style={{ color: 'var(--muted)' }} title="Delete">
+                    <button onClick={() => setRuleToDelete(rule)}
+                      className="deft-icon-button" title="Delete" aria-label={`Delete ${rule.name}`}>
                       <Trash2 size={13} />
                     </button>
                   </div>
                   )}
                   {!canWrite && (
-                    <span className="text-[11px] px-2 py-1 rounded shrink-0"
-                      style={{
-                        background: rule.is_active ? 'var(--accent-subtle)' : 'var(--surface-container-low)',
-                        color: rule.is_active ? 'var(--accent)' : 'var(--muted)',
-                      }}>
+                    <span className="deft-chip" data-selected={rule.is_active}>
                       {rule.is_active ? 'Active' : 'Paused'}
                     </span>
                   )}
@@ -338,6 +351,16 @@ export default function TaskRulesPage() {
               );
             })}
           </div>
+        )}
+        {ruleToDelete && (
+          <ConfirmDialog
+            danger
+            title="Delete task rule?"
+            message={`"${ruleToDelete.name}" will be deleted and will stop running when tasks change.`}
+            confirmLabel="Delete task rule"
+            onCancel={() => setRuleToDelete(null)}
+            onConfirm={() => void handleDelete(ruleToDelete)}
+          />
         )}
       </div>
     </div>
@@ -354,13 +377,10 @@ function WorkflowNote({
   body: string;
 }) {
   return (
-    <div
-      className="rounded-xl p-4"
-      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default, var(--outline-variant))' }}
-    >
-      <Icon size={16} strokeWidth={1.75} style={{ color: 'var(--accent)' }} />
-      <p className="text-[13px] font-semibold mt-3" style={{ color: 'var(--foreground)' }}>{title}</p>
-      <p className="text-[12px] leading-relaxed mt-1" style={{ color: 'var(--muted)' }}>{body}</p>
+    <div className="deft-soft-card p-4">
+      <Icon size={16} strokeWidth={1.75} className="text-[var(--primary)]" />
+      <p className="text-[13px] font-semibold mt-3 text-[var(--on-surface)]">{title}</p>
+      <p className="text-[12px] leading-relaxed mt-1 text-[var(--on-surface-variant)]">{body}</p>
     </div>
   );
 }
@@ -377,13 +397,12 @@ function ActionRow({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex items-start gap-3 p-2 rounded-lg"
-      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border)' }}>
+    <div className="flex flex-wrap items-center gap-3 p-2 rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)]">
       <label className="flex items-center gap-2 min-w-[130px] flex-shrink-0 cursor-pointer">
         <input type="checkbox" checked={enabled} onChange={onToggle} />
-        <span className="text-[12px]" style={{ color: 'var(--foreground)' }}>{label}</span>
+        <span className="text-[12px] text-[var(--on-surface)]">{label}</span>
       </label>
-      <div className="flex-1 min-w-0">{children}</div>
+      <div className="flex-1 min-w-[180px]">{children}</div>
     </div>
   );
 }

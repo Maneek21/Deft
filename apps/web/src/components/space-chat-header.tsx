@@ -71,7 +71,7 @@ export function SpaceChatHeader({
   const [moreOpen, setMoreOpen] = useState(false);
   const isMuted = notifyLevel === 'nothing';
   const [LevelIcon, levelIcon] = LEVEL_ICONS[notifyLevel];
-  const alerts = `${isDm ? 'Alerts' : 'Channel alerts'}: ${NOTIFY_LEVELS.find(([level]) => level === notifyLevel)?.[1]}`;
+  const alerts = `${isDm ? 'Alerts' : 'Space alerts'}: ${NOTIFY_LEVELS.find(([level]) => level === notifyLevel)?.[1]}`;
   // One quiet line says what the channel is for: its topic, or else its description. What is not shown is read by pointing
   // at the line, and on a phone in More.
   const about = isDm ? [] : [topic, spaceDescription].filter((line, index, lines): line is string => Boolean(line) && lines.indexOf(line) === index);
@@ -215,7 +215,7 @@ export function SpaceChatHeader({
               ref={moreRef}
               type="button"
               onClick={() => setMoreOpen((open) => !open)}
-              aria-label="More channel actions"
+              aria-label="More space actions"
               aria-haspopup="menu"
               aria-expanded={moreOpen}
               className="deft-pill deft-pill-icon"
@@ -227,7 +227,7 @@ export function SpaceChatHeader({
               open={moreOpen}
               onClose={() => setMoreOpen(false)}
               anchorRef={moreRef}
-              ariaLabel="Channel actions"
+              ariaLabel="Space actions"
               header={about.length > 0 ? (
                 <div className="space-y-1 text-[12px] leading-[16px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
                   {about.map((line) => <p key={line}>{line}</p>)}

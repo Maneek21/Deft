@@ -24,6 +24,8 @@ test('Pair Codex is hidden unless pairing is available, and members get no uploa
   assert.doesNotMatch(hidden, /Pair Codex/);
   const shown = renderToStaticMarkup(<BuildYourOwnPanel canManage busy={false} pairingAvailable onUpload={noop} onPair={noop} />);
   assert.match(shown, /Pair Codex/);
+  // Beside the text the buttons keep their width: a label may wrap anywhere, so a squeezed one stands on its end.
+  assert.match(shown, /<div class="[^"]*\bmd:shrink-0 [^"]*"><button id="apps-upload-button"/);
   const member = renderToStaticMarkup(<BuildYourOwnPanel canManage={false} busy={false} pairingAvailable onUpload={noop} onPair={noop} />);
   assert.doesNotMatch(member, /Upload an app|Pair Codex/);
   assert.match(member, /Owners and admins add apps/);

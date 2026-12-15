@@ -10,8 +10,7 @@ export function ModuleRecordActivity({ resourceId, fields }: { resourceId: strin
 
   return (
     <section
-      className="overflow-hidden rounded-xl"
-      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}
+      className="overflow-hidden rounded-xl border border-[var(--ghost-border)]"
       aria-labelledby="module-activity-heading"
     >
       <header className="flex items-center gap-2 px-4 py-3" style={{ borderBottom: '1px solid var(--ghost-border)' }}>
@@ -27,7 +26,7 @@ export function ModuleRecordActivity({ resourceId, fields }: { resourceId: strin
       ) : state.error ? (
         <div className="px-4 py-4 text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>
           <p>Activity is temporarily unavailable.</p>
-          <button type="button" onClick={() => void state.mutate()} className="mt-2 inline-flex min-h-9 items-center gap-1.5 font-medium" style={{ color: 'var(--primary)' }}>
+          <button type="button" onClick={() => void state.mutate()} className="mt-2 inline-flex min-h-9 max-[720px]:min-h-11! pointer-coarse:min-h-11! items-center gap-1.5 font-medium" style={{ color: 'var(--primary)' }}>
             <RefreshCw size={12} /> Retry
           </button>
         </div>
@@ -48,7 +47,7 @@ export function ModuleRecordActivity({ resourceId, fields }: { resourceId: strin
                     {changed.join(', ')}
                   </p>
                 )}
-                <p className="mt-1 text-[0.625rem]" style={{ color: 'var(--on-surface-variant)' }}>
+                <p className="mt-1 text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>
                   {event.createdAt ? new Date(event.createdAt).toLocaleString() : 'Time unavailable'}
                   {event.actorName
                     ? ` · ${event.actorName}${event.actorType === 'agent_employee' ? ' (AI)' : ''}`

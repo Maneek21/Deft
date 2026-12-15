@@ -14,7 +14,7 @@ import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
-import { createNoteInChat, openDeftyDm } from '@/lib/quick-actions';
+import { createNoteInChat, deftyOpenProblem, openDeftyDmOutcome } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
 import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
@@ -22,7 +22,6 @@ import { KnowledgeBadge, KnowledgeDotLine, MessageEndDot } from './knowledge-dot
 import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel } from '@/lib/knowledge-dot';
 import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
 import { onMemberJoined } from '@/lib/public-spaces';
-import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
 import { spaceJoined, subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { announceShown, newestShown, setRoomListShown } from '@/lib/chat-read-while-open';
@@ -39,6 +38,7 @@ import {
   X,
   Smile,
   MessageSquare,
+  Quote,
   Pin,
   MoreHorizontal,
   Copy,
@@ -75,9 +75,9 @@ import { MobileActionSheet } from './mobile-action-sheet';
 import { ClipCard } from './clip-card';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { AgentMessageBlocks, type AgentBlock, type AgentCitation } from './agent-message-blocks';
-import { AgentActionCard, type AgentAction } from './agent-action-card';
+import { AgentActionCard } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
-import { actionFromApproval } from '@/lib/approval-action';
+import { roomActions, roomReceiptsKey, useRoomPendingApprovals, useRoomReceipts } from '@/hooks/use-room-receipts';
 import useSWR, { mutate as swrMutate } from 'swr';
 import { ClipRecorder } from './clip-recorder';
 import { UserProfileCard } from './user-profile-card';
@@ -87,6 +87,7 @@ import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { useAgentStates } from '@/hooks/use-agent-states';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
+import { REMINDER_CHOICES, reminderTime, type ReminderChoice } from '@/lib/message-reminders';
 import { parseReminderTime } from './slash-command-autocomplete';
 import ConfirmDialog from './confirm-dialog';
 import { useToast } from './toast';
@@ -121,6 +122,7 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import { NativeMention } from '@/lib/editor/native-mention-extension';
 import StarterKit from '@tiptap/starter-kit';
 import Link from '@tiptap/extension-link';
+import { useArrivalMotion } from '@/lib/motion';
 
 type Reaction = {
   emoji: string;
@@ -568,6 +570,9 @@ export function SpaceChat({
   const [knowledgeLies, setKnowledgeLies] = useState<PanelLies>('beside');
   const [mobileActionMsg, setMobileActionMsg] = useState<Message | null>(null);
   const [reminderMenuId, setReminderMenuId] = useState<string | null>(null);
+  // The phone sheet's Remind me, open to its times.
+  const [mobileRemind, setMobileRemind] = useState(false);
+  useEffect(() => { if (!mobileActionMsg) setMobileRemind(false); }, [mobileActionMsg]);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const listContentRef = useRef<HTMLDivElement>(null);
@@ -629,27 +634,19 @@ export function SpaceChat({
 
   // P4-4 — pending agent_actions keyed by message_id for this space, re-read
   // when the viewer's approval Inbox events arrive (hooks/use-room-pending-approvals-refresh.ts).
-  const { retain: retainFailure, retainedFor: retainedFailures } = useRetainedApprovalFailures();
-  const pendingBySpaceKey = spaceId
-    ? `/api/agent/actions/pending-by-space?space_id=${spaceId}`
-    : null;
-
-  const { data: pendingByMessage, error: pendingActionsError, isLoading: pendingActionsLoading } = useSWR(
-    pendingBySpaceKey,
-    async (url: string) => {
-      const res = await roomPendingApprovalsRequest(url);
-      if (!res.ok) throw new Error(`Unable to load pending actions (${res.status})`);
-      const list: Array<AgentAction & { message_id: string }> = await res.json();
-      const map: Record<string, AgentAction[]> = {};
-      for (const a of list) {
-        if (!a.message_id) continue;
-        (map[a.message_id] ??= []).push(actionFromApproval(a));
-      }
-      return map;
-    },
-    { refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS },
-  );
-  useRoomPendingApprovalsRefresh(pendingBySpaceKey);
+  const { decide, retainedFor: retainedFailures } = useRetainedApprovalFailures();
+  // Q06: one read per room for a while, never inside a Retry-After, and a 429 read again once it may be (hooks/use-room-receipts.ts).
+  const { key: pendingBySpaceKey, data: pendingByMessage, error: pendingActionsError, isLoading: pendingActionsLoading } = useRoomPendingApprovals(spaceId);
+  // What waits under a message, then the receipts of what is finished.
+  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
+  const actionsUnder = (msgId: string) => roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId));
+  const refreshApprovals = () => {
+    if (receiptsKey) swrMutate(receiptsKey);
+    if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
+    if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
+    // An approved Knowledge card shows its dot at once (170).
+    refreshKnowledgeDots();
+  };
   const pendingActionsLoaded = pendingByMessage !== undefined
     && !pendingActionsLoading
     && !pendingActionsError;
@@ -722,6 +719,30 @@ export function SpaceChat({
       void reloadPins();
     } else sayFailed(pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
   };
+
+  // Remind me: the same call and the same confirmation from the laptop menu and the phone sheet.
+  const setMessageReminder = async (msg: Message, choice: ReminderChoice) => {
+    setReminderMenuId(null);
+    try {
+      const response = await api.post('/api/reminders', {
+        remind_at: reminderTime(choice).toISOString(),
+        source_message_id: msg.id,
+      });
+      // A refusal (the workspace's reminder limit) says why; nothing was set.
+      if (response.ok) say(`Reminder set: ${choice.label.toLowerCase()}`);
+      else sayFailed(await apiErrorMessage(response, 'Failed to set reminder'));
+    } catch {
+      // The request never arrived (offline, a dropped connection).
+      sayFailed("Couldn't set the reminder. Try again.");
+    }
+  };
+
+  // Opening the times makes the menu taller: bring the first one into view when it opens past the menu's edge.
+  useEffect(() => {
+    if (!reminderMenuId) return;
+    const frame = window.requestAnimationFrame(() => document.querySelector('[data-reminder-first]')?.scrollIntoView({ block: 'nearest' }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [reminderMenuId]);
 
   const messageHasAttachments = (msg: Message) => Boolean(msg.file_ids?.length || msg.files?.length || getEmbeddedFiles(msg.content).length);
 
@@ -927,6 +948,12 @@ export function SpaceChat({
   const historyReadsRef = useRef(new ConversationReads<MessageEvent<Message>>());
   const messagesRef = useRef<Message[]>([]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
+  // A message that arrives live rises into the list once (motion 170): from the socket or a post's answer, once the
+  // history is shown; never history, older pages, retries or a catch-up after a reconnect.
+  const markArrival = useArrivalMotion(spaceId, listContentRef);
+  const noteArrival = useCallback((id: string) => {
+    if (historyStatusRef.current === 'ready' && !messagesRef.current.some((message) => message.id === id)) markArrival(id);
+  }, [markArrival]);
   // Set when a catch-up stopped at its page bound and replaced the view:
   // older history exists but is not shown.
   const [hasEarlierHistory, setHasEarlierHistory] = useState(false);
@@ -1136,6 +1163,7 @@ export function SpaceChat({
       // top-level message for this space is also buffered for replay.
       if (!msg.parent_id && visit.accepts(msg.space_id)) {
         historyReadsRef.current.record({ type: 'new', message: normalizeLiveMessage(msg) });
+        if (visit.isCurrent()) noteArrival(msg.id);
       }
       onNew(msg);
     };
@@ -1202,6 +1230,7 @@ export function SpaceChat({
       const releaseCatchUp = trackReplacingRead(reads);
       void reloadPins();
       void swrMutate(`/api/agent/actions/pending-by-space?space_id=${spaceId}`).catch(() => undefined);
+      void swrMutate(roomReceiptsKey(spaceId)).catch(() => undefined);
       try {
         // Page back until the read reaches the oldest shown message (bounded by
         // CATCH_UP_MAX_PAGES), so a long outage leaves no hole and older shown
@@ -1262,7 +1291,7 @@ export function SpaceChat({
       socket.off('message:pinned', onMessagePinned);
       socket.off('message:unpinned', onMessageUnpinned);
     };
-  }, [spaceId, sessionCacheScope, user?.id, scrollToBottom, trackReplacingRead, setEarlierCursor]);
+  }, [spaceId, sessionCacheScope, user?.id, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival]);
 
   const serializeMentions = (html: string) => html.replace(
     /<span[^>]*data-mention-uuid="([^"]+)"[^>]*data-mention-name="([^"]+)"[^>]*>[^<]*<\/span>/g,
@@ -1341,6 +1370,7 @@ export function SpaceChat({
     if (quotedMessageToSend) {
       setQuotedMessage((current) => current === quotedMessageToSend ? null : current);
     }
+    noteArrival(createdMessage.id);
     setMessages((prev) => (
       prev.some((message) => message.id === createdMessage.id)
         ? prev
@@ -1680,7 +1710,9 @@ export function SpaceChat({
             const grouped = prev ? shouldGroup(prev, msg) : false;
             const showDaySeparator = !prev || !isSameDay(prev.created_at, msg.created_at);
             // Under the pointer, or where the keyboard is.
-            const isHovered = hoveredId === msg.id || focusedId === msg.id || moreMenuId === msg.id;
+            // The row's actions stay while its menu or emoji picker is open: the picker draws on the page, so the pointer
+            // leaves the row to reach it, and the toolbar it hangs from must not unmount under it.
+            const isHovered = hoveredId === msg.id || focusedId === msg.id || moreMenuId === msg.id || emojiPickerMsgId === msg.id;
             const hasActions = !msg.is_deleted && editingId !== msg.id;
             const sender = messageSender(msg, deftyUserId);
             // A deleted message keeps no dot.
@@ -1761,7 +1793,7 @@ export function SpaceChat({
                     if (row.contains(event.relatedTarget) || row.contains(document.activeElement)) return;
                     setFocusedId((current) => (current === msg.id ? null : current));
                   }}
-                  onMouseLeave={() => { if (moreMenuId !== msg.id) setHoveredId(null); }}
+                  onMouseLeave={() => { if (moreMenuId !== msg.id && emojiPickerMsgId !== msg.id) setHoveredId(null); }}
                 >
                   {/* Mobile action button — always visible on touch. A captured message's green dot is a badge on it. */}
                   {hasActions && (
@@ -1806,8 +1838,8 @@ export function SpaceChat({
                         </button>
                         {emojiPickerMsgId === msg.id && (
                           <EmojiPicker
-                            onSelect={(emoji) => handleReaction(msg.id, emoji)}
-                            onClose={() => setEmojiPickerMsgId(null)}
+                            onSelect={(emoji) => { setHoveredId(null); void handleReaction(msg.id, emoji); }}
+                            onClose={() => { setEmojiPickerMsgId(null); setHoveredId(null); }}
                           />
                         )}
                       </div>
@@ -1922,7 +1954,7 @@ export function SpaceChat({
                               setQuotedMessage({ userName: msg.user_name, content: plain });
                               setMoreMenuId(null);
                             }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                              <MessageSquare size={16} strokeWidth={1.7} aria-hidden /> Quote
+                              <Quote size={16} strokeWidth={1.7} aria-hidden /> Quote
                             </button>
                             <button type="button" role="menuitem" onClick={() => {
                               setForwardMsgId(msg.id);
@@ -1946,39 +1978,18 @@ export function SpaceChat({
                             >
                               <ScrollText size={16} strokeWidth={1.7} aria-hidden /> Capture recent discussion
                             </button>
-                            <div className="relative">
-                              <button type="button" role="menuitem" className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
+                            <div>
+                              <button type="button" role="menuitem" aria-expanded={reminderMenuId === msg.id} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
                                 onClick={(e) => { e.stopPropagation(); setReminderMenuId(reminderMenuId === msg.id ? null : msg.id); }}>
                                 <Clock size={16} strokeWidth={1.7} aria-hidden /> Remind me
                               </button>
-                              {reminderMenuId === msg.id && (
-                                <div className="deft-menu-surface absolute right-full top-0 mr-1 w-44 py-1.5 z-50">
-                                  {[
-                                    { label: 'In 20 minutes', mins: 20 },
-                                    { label: 'In 1 hour', mins: 60 },
-                                    { label: 'In 3 hours', mins: 180 },
-                                    { label: 'Tomorrow 9 AM', mins: null as number | null },
-                                  ].map(opt => (
-                                    <button type="button" role="menuitem" key={opt.label} onClick={async () => {
-                                      const time = opt.mins
-                                        ? new Date(Date.now() + opt.mins * 60000)
-                                        : (() => { const d = new Date(); d.setDate(d.getDate()+1); d.setHours(9,0,0,0); return d; })();
-                                      const response = await api.post('/api/reminders', {
-                                        remind_at: time.toISOString(),
-                                        source_message_id: msg.id,
-                                      });
-                                      setMoreMenuId(null);
-                                      setReminderMenuId(null);
-                                      // A refusal (the workspace's reminder limit) says why; nothing was set.
-                                      if (response.ok) say(`Reminder set: ${opt.label.toLowerCase()}`);
-                                      else sayFailed(await apiErrorMessage(response, 'Failed to set reminder'));
-                                    }}
-                                      className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                                      {opt.label}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
+                              {/* The times open in the menu, under the button: a flyout beside it was cut off by the menu's edge. */}
+                              {reminderMenuId === msg.id && REMINDER_CHOICES.map((choice, index) => (
+                                <button type="button" role="menuitem" key={choice.label} data-reminder-first={index === 0 ? '' : undefined} onClick={() => { setMoreMenuId(null); void setMessageReminder(msg, choice); }}
+                                  className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 py-1.5 pl-10 pr-3 text-left text-[13px]">
+                                  {choice.label}
+                                </button>
+                              ))}
                             </div>
                             {msg.user_id === user?.id && (
                               <button type="button" role="menuitem"
@@ -2102,28 +2113,14 @@ export function SpaceChat({
                               disabled={continuationGate.disabled}
                               onContinue={() => { void continueAfterApproval(msg.id); }}
                             />
-                            {[...(pendingByMessage?.[msg.id] ?? []), ...retainedFailures(msg.id, pendingByMessage?.[msg.id])].map((action) => (
+                            {actionsUnder(msg.id).map((action) => (
                               <AgentActionCard
                                 key={action.id}
                                 action={action}
                                 variant="compact"
-                                onApprove={async () => {
-                                  const res = await api.post(`/api/agent/actions/${action.id}/approve`, {});
-                                  if (!res.ok) throw new Error(await apiErrorMessage(res, `Approve failed (${res.status})`));
-                                  const body = await res.json().catch(() => ({ status: 'approved' }));
-                                  retainFailure(msg.id, action, body);
-                                  if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-                                  refreshKnowledgeDots();
-                                  return body;
-                                }}
-                                onReject={async () => {
-                                  const res = await api.post(`/api/agent/actions/${action.id}/reject`, {});
-                                  if (!res.ok) throw new Error(await apiErrorMessage(res, `Reject failed (${res.status})`));
-                                  const body = await res.json().catch(() => ({ status: 'rejected' }));
-                                  if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-                                  refreshKnowledgeDots();
-                                  return body;
-                                }}
+                                onApprove={() => decide(msg.id, action, 'approve', refreshApprovals)}
+                                onReject={() => decide(msg.id, action, 'reject', refreshApprovals)}
+                                keepIn={msg.id}
                               />
                             ))}
                             <MessageReactions
@@ -2282,28 +2279,14 @@ export function SpaceChat({
                               disabled={continuationGate.disabled}
                               onContinue={() => { void continueAfterApproval(msg.id); }}
                             />
-                            {[...(pendingByMessage?.[msg.id] ?? []), ...retainedFailures(msg.id, pendingByMessage?.[msg.id])].map((action) => (
+                            {actionsUnder(msg.id).map((action) => (
                               <AgentActionCard
                                 key={action.id}
                                 action={action}
                                 variant="compact"
-                                onApprove={async () => {
-                                  const res = await api.post(`/api/agent/actions/${action.id}/approve`, {});
-                                  if (!res.ok) throw new Error(await apiErrorMessage(res, `Approve failed (${res.status})`));
-                                  const body = await res.json().catch(() => ({ status: 'approved' }));
-                                  retainFailure(msg.id, action, body);
-                                  if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-                                  refreshKnowledgeDots();
-                                  return body;
-                                }}
-                                onReject={async () => {
-                                  const res = await api.post(`/api/agent/actions/${action.id}/reject`, {});
-                                  if (!res.ok) throw new Error(await apiErrorMessage(res, `Reject failed (${res.status})`));
-                                  const body = await res.json().catch(() => ({ status: 'rejected' }));
-                                  if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-                                  refreshKnowledgeDots();
-                                  return body;
-                                }}
+                                onApprove={() => decide(msg.id, action, 'approve', refreshApprovals)}
+                                onReject={() => decide(msg.id, action, 'reject', refreshApprovals)}
+                                keepIn={msg.id}
                               />
                             ))}
                             <MessageReactions
@@ -2412,8 +2395,10 @@ export function SpaceChat({
           onViewScheduled={() => setShowScheduled(true)}
           onClipRecord={() => setClipRecording(true)}
           onAskDefty={() => {
-            void openDeftyDm(api, openDmWith).then((opened) => {
-              if (!opened) sayFailed('Could not open a chat with Defty. Try again.');
+            // By Defty's id, as on Home: a guest's member list carries no email (Q15).
+            void openDeftyDmOutcome(api, openDmWith, deftyUserId).then((outcome) => {
+              const problem = deftyOpenProblem(outcome, user?.role === 'guest');
+              if (problem) sayFailed(problem);
             });
           }}
           spaceId={spaceId}
@@ -2498,6 +2483,7 @@ export function SpaceChat({
                   // kept by a history read in flight), so it appears even while the socket is down.
                   const posted = normalizeLiveMessage(outcome.message);
                   historyReadsRef.current.record({ type: 'new', message: posted });
+                  noteArrival(posted.id);
                   setMessages((prev) => (prev.some((message) => message.id === posted.id) ? prev : [...prev, posted]));
                   setPostingPrompts((current) => ({ ...current, [outcome.messageId]: [outcome.documentId] }));
                   setTimeout(scrollToBottom, 50);
@@ -2611,6 +2597,40 @@ export function SpaceChat({
                 setMobileActionMsg(null);
               }}
             />
+            <MobileMessageAction
+              icon={<Quote size={18} strokeWidth={1.7} />}
+              label="Quote"
+              onClick={() => {
+                setQuotedMessage({ userName: mobileActionMsg.user_name, content: plainMessageText(mobileActionMsg.content).slice(0, 200) });
+                setMobileActionMsg(null);
+              }}
+            />
+            <MobileMessageAction
+              icon={<Forward size={18} strokeWidth={1.7} />}
+              label="Forward"
+              onClick={() => {
+                setForwardMsgId(mobileActionMsg.id);
+                setMobileActionMsg(null);
+              }}
+            />
+            <MobileMessageAction
+              icon={<Clock size={18} strokeWidth={1.7} />}
+              label="Remind me"
+              expanded={mobileRemind}
+              onClick={() => setMobileRemind((open) => !open)}
+            />
+            {mobileRemind && REMINDER_CHOICES.map((choice) => (
+              <MobileMessageAction
+                key={choice.label}
+                indent
+                label={choice.label}
+                onClick={() => {
+                  const message = mobileActionMsg;
+                  setMobileActionMsg(null);
+                  void setMessageReminder(message, choice);
+                }}
+              />
+            ))}
             <MobileMessageAction
               icon={<Pin size={18} strokeWidth={1.7} />}
               label={mobileActionMsg.is_pinned ? 'Unpin message' : 'Pin message'}
@@ -2941,25 +2961,32 @@ function MobileMessageAction({
   onClick,
   href,
   danger = false,
+  expanded,
+  indent = false,
 }: {
-  icon: React.ReactNode;
+  icon?: React.ReactNode;
   label: string;
   onClick: () => void;
   /** A row that goes somewhere is a link. */
   href?: string;
   danger?: boolean;
+  /** Set on a button that opens a list under it (Remind me). */
+  expanded?: boolean;
+  /** One of the choices under such a button: lined up with its label. */
+  indent?: boolean;
 }) {
   const inner = <>
-    <span aria-hidden className="flex-shrink-0" style={{ color: danger ? undefined : 'var(--on-surface-variant)' }}>{icon}</span>
+    {icon && <span aria-hidden className="flex-shrink-0" style={{ color: danger ? undefined : 'var(--on-surface-variant)' }}>{icon}</span>}
     <span className="min-w-0 flex-1">{label}</span>
   </>;
-  const className = 'deft-menu-item flex w-full items-center gap-3 px-3 py-2 text-left text-[14px]';
+  const className = `deft-menu-item flex w-full items-center gap-3 py-2 pr-3 text-left text-[14px] ${indent ? 'pl-[3.25rem]' : 'pl-3'}`;
   const style = { color: danger ? 'var(--danger)' : 'var(--on-surface)' };
   if (href) return <a href={href} onClick={onClick} className={className} style={style}>{inner}</a>;
   return (
     <button
       type="button"
       onClick={onClick}
+      aria-expanded={expanded}
       className={className}
       style={style}
     >

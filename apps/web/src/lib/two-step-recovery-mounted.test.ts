@@ -85,7 +85,7 @@ test('15.1: a recovery code at sign-in installs no session and sends the person 
   const f = await mount(path.join(web, 'src/app/login/page.tsx'), 'http://127.0.0.1/login', seen);
   try {
     await f.tab.getByLabel(/email/i).fill('owner@example.test');
-    await f.tab.getByPlaceholder('••••••••').fill('a-password');
+    await f.tab.locator('#login-password').fill('a-password');
     await f.tab.getByRole('button', { name: 'Sign in' }).click();
     await f.tab.getByRole('button', { name: 'Use a recovery code instead' }).click();
     await f.tab.getByText(/set up a new authenticator before you can continue/).waitFor();

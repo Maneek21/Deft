@@ -27,11 +27,10 @@ const tailwind = require('@tailwindcss/postcss');
 // - the card's title and description are the size of the page's row titles and descriptions;
 // - nothing overflows sideways.
 
-/** Files whose class names Tailwind must see, relative to src/app/globals.css. The last one arrives with the fix. */
+/** Files whose class names Tailwind must see, relative to src/app/globals.css. */
 const SOURCES = [
   '../components/browser-notification-settings.tsx',
   '../../test/mounted/notification-card-harness.tsx',
-  '../components/control-sizes.ts',
 ].filter((file) => existsSync(path.join(web, 'src/app', file)));
 
 async function assets() {

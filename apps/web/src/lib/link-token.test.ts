@@ -123,6 +123,8 @@ function inviteScreen(responses: Response[]) {
   let cursor = 0;
   let effect: (() => void) | undefined;
   let effectDeps: unknown[] = [];
+  // The page's frame draws what is inside it; the frame itself is tested in ui-tests/sign-in-screens.test.tsx.
+  const Frame = ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children);
   const component = runInNewContext(ts.transpileModule(`(${declaration.getText(source).replace(/^export /, '')})`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
   }).outputText, {
@@ -141,7 +143,7 @@ function inviteScreen(responses: Response[]) {
     useRouter: () => ({ push: () => assert.fail('rate-limited invites must not navigate') }),
     useAuth: () => ({ refreshUser: () => assert.fail('rate-limited invites must not sign in') }),
     api: { setTokens: () => assert.fail('rate-limited invites must not set tokens') },
-    Logo: () => null, Eye: () => null, EyeOff: () => null,
+    AuthScreen: Frame, AuthCard: Frame, AuthAlert: Frame, RevealButton: () => null,
     fetch: async () => { const response = responses.shift(); assert.ok(response); return response; },
   }) as (props: { token: string }) => React.ReactElement;
   const view = () => { cursor = 0; return component({ token: 'synthetic-invite-token' }); };

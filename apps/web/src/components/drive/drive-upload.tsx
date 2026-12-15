@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type JSX, type ReactNode } from 'react';
 import useSWR from 'swr';
-import { CheckCircle2, Upload, X, XCircle } from 'lucide-react';
+import { CheckCircle2, FileUp, X, XCircle } from 'lucide-react';
 import { fetchJson, HttpError } from '@/lib/drive-actions';
 import {
   DRIVE_FILES_CAPABILITIES_KEY, formatBytes, uploadDriveFile, uploadProblem, type DriveFileDto,
@@ -176,9 +176,9 @@ export function DriveUploadButton({ disabled, onFiles, compact = false }: {
         aria-label="Upload files"
         disabled={disabled}
         onClick={() => input.current?.click()}
-        className="deft-btn deft-btn-secondary"
+        className="deft-btn deft-btn-secondary deft-control-md px-3"
       >
-        <Upload size={14} strokeWidth={1.5} aria-hidden="true" />
+        <FileUp size={14} strokeWidth={1.5} aria-hidden="true" />
         <span className={compact ? 'hidden md:inline' : undefined}>Upload</span>
       </button>
       <input
@@ -243,7 +243,7 @@ export function DriveDropZone({ enabled, onFiles, onFolders, children }: {
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 z-[2] flex items-center justify-center rounded-xl border-2 border-dashed text-[13px] font-medium"
-          style={{ borderColor: 'var(--primary)', background: 'color-mix(in srgb, var(--surface) 85%, transparent)', color: 'var(--on-surface)' }}
+          style={{ borderColor: 'var(--primary-container)', background: 'color-mix(in srgb, var(--surface) 85%, transparent)', color: 'var(--on-surface)' }}
         >
           Drop files to upload
         </div>
@@ -263,11 +263,11 @@ export function DriveUploadList({ items, onCancel, onDismiss }: {
     ? `Uploading ${active} ${active === 1 ? 'file' : 'files'}`
     : failed > 0 ? `${failed} ${failed === 1 ? 'upload' : 'uploads'} failed` : 'Uploads finished';
   return (
-    <section aria-label="Uploads" className="rounded-xl border p-3" style={{ borderColor: 'var(--outline-variant)', background: 'var(--surface-container-low)' }}>
+    <section aria-label="Uploads" className="deft-soft-card p-3">
       <div className="flex items-center justify-between gap-2 pb-2">
         <p role="status" aria-live="polite" className="text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>{summary}</p>
         {active === 0 && (
-          <button type="button" onClick={onDismiss} className="deft-btn deft-btn-ghost text-[12.5px]">Clear</button>
+          <button type="button" onClick={onDismiss} className="deft-btn deft-btn-ghost text-[13px]">Clear</button>
         )}
       </div>
       <ul className="flex flex-col gap-2">
@@ -282,7 +282,7 @@ export function DriveUploadList({ items, onCancel, onDismiss }: {
               <div className="min-w-0 flex-1">
                 <div className="flex min-w-0 items-baseline gap-2">
                   <span className="truncate text-[13px]" style={{ color: 'var(--on-surface)' }} title={item.name}>{item.name}</span>
-                  <span className="shrink-0 text-[11.5px]" style={{ color: 'var(--outline)' }}>{formatBytes(item.size)}</span>
+                  <span className="shrink-0 text-[12px]" style={{ color: 'var(--outline)' }}>{formatBytes(item.size)}</span>
                 </div>
                 {item.status === 'failed' && item.message ? (
                   <p className="text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--danger)' }}>{item.message}</p>
@@ -296,7 +296,7 @@ export function DriveUploadList({ items, onCancel, onDismiss }: {
                     className="mt-1 h-1 w-full overflow-hidden rounded-full"
                     style={{ background: 'var(--surface-container-high)' }}
                   >
-                    <div className="h-full rounded-full transition-[width]" style={{ width: `${percent}%`, background: 'var(--primary)' }} />
+                    <div className="h-full rounded-full transition-[width]" style={{ width: `${percent}%`, background: 'var(--primary-container)' }} />
                   </div>
                 ) : null}
               </div>

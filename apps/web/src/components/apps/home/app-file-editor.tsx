@@ -127,15 +127,15 @@ export function AppFileEditor({
   };
 
   return (
-    <section aria-labelledby={`${editorId}-title`} className="rounded-xl p-4 md:p-5" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--primary-container)' }}>
+    <section aria-labelledby={`${editorId}-title`} className="deft-soft-card border-[var(--primary-container)]! p-4 md:p-5">
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
-          <p className="text-[0.6875rem] font-medium uppercase tracking-wide" style={{ color: 'var(--primary)' }}>{readOnlyReason ? 'View app file' : 'Edit app file'}</p>
-          <h2 id={`${editorId}-title`} ref={headingRef} tabIndex={-1} className="text-[0.9375rem] font-semibold" style={{ color: 'var(--on-surface)', outline: 'none' }}>
+          <p className="deft-label text-[var(--primary)]">{readOnlyReason ? 'View app file' : 'Edit app file'}</p>
+          <h2 id={`${editorId}-title`} ref={headingRef} tabIndex={-1} className="deft-section-title [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)', outline: 'none' }}>
             {name} <span className="font-normal" style={{ color: 'var(--on-surface-variant)' }}>v{base.version || '—'}</span>
           </h2>
         </div>
-        <button type="button" onClick={onClose} disabled={busy !== null} aria-label={`Close the ${name} file`} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg md:h-9 md:w-9" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
+        <button type="button" onClick={onClose} disabled={busy !== null} aria-label={`Close the ${name} file`} className="deft-icon-button shrink-0">
           <X size={15} aria-hidden />
         </button>
       </div>
@@ -153,8 +153,8 @@ export function AppFileEditor({
         autoCapitalize="off"
         autoCorrect="off"
         rows={18}
-        className="mt-3 block w-full resize-y rounded-lg border p-3 text-[0.75rem] leading-[1.55]"
-        style={{ fontFamily: 'var(--font-mono)', background: 'var(--surface-container-high)', borderColor: 'var(--ghost-border)', color: 'var(--on-surface)', tabSize: 2 }}
+        className="deft-input mt-3 block resize-y p-3! text-[0.75rem]! leading-[1.55]!"
+        style={{ fontFamily: 'var(--font-mono)', tabSize: 2 }}
       />
       {changedElsewhere && dirty && !readOnlyReason && (
         <div role="status" className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2 text-[0.8125rem]" style={{ background: 'var(--warning-subtle)', color: 'var(--on-surface)' }}>
@@ -163,21 +163,21 @@ export function AppFileEditor({
         </div>
       )}
       {result && (
-        <p role={result.tone === 'error' ? 'alert' : 'status'} className="mt-3 whitespace-pre-line rounded-lg px-3 py-2 text-[0.8125rem] leading-relaxed" style={{ background: result.tone === 'error' ? 'var(--danger-subtle)' : 'rgba(48,164,108,.12)', color: result.tone === 'error' ? 'var(--error)' : 'var(--status-green)' }}>
+        <p role={result.tone === 'error' ? 'alert' : 'status'} className="mt-3 whitespace-pre-line rounded-lg px-3 py-2 text-[0.8125rem] leading-relaxed" style={{ background: result.tone === 'error' ? 'var(--danger-subtle)' : 'var(--status-done-bg)', color: result.tone === 'error' ? 'var(--error)' : 'var(--status-done-fg)' }}>
           {result.text}
         </p>
       )}
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <button type="button" onClick={() => downloadAppFile(module)} className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-[0.8125rem] font-medium md:min-h-9" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}>
+        <button type="button" onClick={() => downloadAppFile(module)} className="deft-btn deft-btn-secondary">
           <Download size={14} aria-hidden /> Download
         </button>
         {!readOnlyReason && (
           <div className="ml-auto flex flex-wrap gap-2">
-            {dirty && <button type="button" onClick={() => { if (changedElsewhere) loadNewest(); else { setSource(base.text); setResult(null); } }} disabled={busy !== null} className="inline-flex min-h-11 items-center rounded-lg px-3 text-[0.8125rem] font-medium md:min-h-9" style={{ color: 'var(--on-surface-variant)' }}>Undo changes</button>}
-            <button type="button" onClick={() => void check()} disabled={busy !== null} className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-[0.8125rem] font-medium md:min-h-9" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}>
+            {dirty && <button type="button" onClick={() => { if (changedElsewhere) loadNewest(); else { setSource(base.text); setResult(null); } }} disabled={busy !== null} className="deft-btn deft-btn-ghost">Undo changes</button>}
+            <button type="button" onClick={() => void check()} disabled={busy !== null} className="deft-btn deft-btn-secondary">
               {busy === 'check' ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Check size={14} aria-hidden />} Check
             </button>
-            <button type="button" onClick={() => void save()} disabled={busy !== null || locked || !dirty} className="inline-flex min-h-11 items-center gap-2 rounded-lg px-4 text-[0.8125rem] font-medium text-white disabled:opacity-50 md:min-h-9" style={{ background: 'var(--accent-fill)' }}>
+            <button type="button" onClick={() => void save()} disabled={busy !== null || locked || !dirty} className="deft-btn deft-btn-primary">
               {busy === 'save' ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Save size={14} aria-hidden />} Save
             </button>
           </div>

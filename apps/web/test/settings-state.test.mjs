@@ -85,6 +85,8 @@ async function pendingAction(t, action) {
     '@/lib/buy-seats': {}, '@/components/bulk-invite-panel': {}, './personal-drive-note': {},
     '@/components/person-avatar': { PersonAvatar: () => null }, '@/components/ai-badge': { AIBadge: () => null },
     '@/hooks/use-agent-states': { useAgentStates: () => new Map() }, '@/lib/agent-state': { agentStateLabel: () => null },
+    '@/lib/settings-request': component('lib/settings-request.ts', {}), '@/components/load-failed': { LoadFailed: () => null },
+    '@/lib/people-selection': component('lib/people-selection.ts', {}),
   });
   const root = mount(t);
   await act(() => root.render(createElement(MembersPage)));

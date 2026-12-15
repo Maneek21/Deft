@@ -72,13 +72,13 @@ function TextPreview({ file, csv }: { file: DriveFileDto; csv: ',' | '\t' | null
   return (
     <div className="flex flex-col gap-2">
       {table ? (
-        <div className="max-h-[70vh] overflow-auto rounded-lg border" style={{ borderColor: 'var(--outline-variant)' }}>
-          <table className="min-w-full border-collapse text-[12.5px]" style={{ color: 'var(--on-surface)' }}>
+        <div className="deft-soft-card max-h-[70vh] overflow-auto">
+          <table className="min-w-full border-collapse text-[13px]" style={{ color: 'var(--on-surface)' }}>
             <tbody>
               {table.rows.map((row, r) => (
                 <tr key={r} style={r === 0 ? { background: 'var(--surface-container-high)', fontWeight: 600 } : undefined}>
                   {row.map((cell, c) => (
-                    <td key={c} className="max-w-[320px] truncate border-b border-r px-2 py-1" style={{ borderColor: 'var(--outline-variant)' }} title={cell}>{cell}</td>
+                    <td key={c} className="max-w-[320px] truncate border-b border-r px-2 py-1" style={{ borderColor: 'var(--ghost-border)' }} title={cell}>{cell}</td>
                   ))}
                 </tr>
               ))}
@@ -86,8 +86,8 @@ function TextPreview({ file, csv }: { file: DriveFileDto; csv: ',' | '\t' | null
           </table>
         </div>
       ) : (
-        <pre className="max-h-[70vh] overflow-auto whitespace-pre-wrap rounded-lg border p-3 text-[12.5px] [overflow-wrap:anywhere]"
-          style={{ borderColor: 'var(--outline-variant)', background: 'var(--surface-container-low)', color: 'var(--on-surface)' }}>
+        <pre className="deft-soft-card max-h-[70vh] overflow-auto whitespace-pre-wrap p-3 text-[13px] [overflow-wrap:anywhere]"
+          style={{ color: 'var(--on-surface)' }}>
           {preview.data.text}
         </pre>
       )}
@@ -109,7 +109,7 @@ function Preview({ file, onDownload }: { file: DriveFileDto; onDownload: () => v
       ? 'This kind of file is kept for download only.'
       : 'There’s no preview for this kind of file.';
   return (
-    <div data-preview="download" className="flex flex-col items-center gap-3 rounded-xl border px-4 py-12 text-center" style={{ borderColor: 'var(--outline-variant)' }}>
+    <div data-preview="download" className="deft-soft-card flex flex-col items-center gap-3 px-4 py-12 text-center">
       <span style={{ color: 'var(--on-surface-variant)' }}><DriveFileIcon name={file.name} mimeType={file.mime_type} size={36} /></span>
       <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{reason}</p>
       <button type="button" onClick={onDownload} className="deft-btn deft-btn-primary">
@@ -245,7 +245,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
   return (
     <div className="flex-1 overflow-y-auto">
       <div className={`${CONTAINER} flex flex-col gap-4 pb-10`}>
-        <nav aria-label="Where this file is" className="flex min-w-0 flex-wrap items-center gap-1 pt-6 text-[12.5px] md:pt-8" style={{ color: 'var(--on-surface-variant)' }}>
+        <nav aria-label="Where this file is" className="flex min-w-0 flex-wrap items-center gap-1 pt-6 text-[13px] md:pt-8" style={{ color: 'var(--on-surface-variant)' }}>
           {/* Not deft-row-link: on touch its ::after fills the nearest positioned ancestor, which here
               covered the whole page and took every tap. The link's own padding makes it 44 px tall. */}
           <Link href={driveHref} className="block max-w-[40vw] truncate py-3 leading-5 md:max-w-[240px] md:py-0">{drive.kind === 'personal' ? 'My drive' : drive.name}</Link>
@@ -256,14 +256,14 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
             </span>
           ))}
         </nav>
-        <header className="flex min-w-0 flex-col gap-3 md:flex-row md:items-start md:justify-between">
+        <header className="flex min-w-0 flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
           <div className="flex min-w-0 items-center gap-3">
             <div aria-hidden="true" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
               <DriveFileIcon name={file.name} mimeType={file.mime_type} size={20} />
             </div>
             <div className="min-w-0">
-              <h1 title={file.name} className="line-clamp-2 text-[1.375rem] font-semibold leading-tight [overflow-wrap:anywhere] md:truncate" style={{ color: 'var(--on-surface)' }}>{file.name}</h1>
-              <p className="text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>{CATEGORY_LABEL[category]} · {formatBytes(file.size_bytes)}</p>
+              <h1 title={file.name} className="deft-page-title -mb-1 line-clamp-2 pb-1 pr-0.5 [overflow-wrap:anywhere] lg:truncate" style={{ color: 'var(--on-surface)' }}>{file.name}</h1>
+              <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{CATEGORY_LABEL[category]} · {formatBytes(file.size_bytes)}</p>
             </div>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -305,11 +305,11 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
         {message && <Callout tone="error" urgent onClose={() => setMessage(null)}>{message}</Callout>}
         {uploading && (
           <div role="status" aria-live="polite" className="flex flex-col gap-1">
-            <span className="text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>Uploading the new version…</span>
+            <span className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Uploading the new version…</span>
             <div role="progressbar" aria-label="Uploading the new version" aria-valuemin={0} aria-valuemax={100}
               aria-valuenow={uploading.total > 0 ? Math.round((uploading.sent / uploading.total) * 100) : 0}
               className="h-1 w-full overflow-hidden rounded-full" style={{ background: 'var(--surface-container-high)' }}>
-              <div className="h-full rounded-full" style={{ width: `${uploading.total > 0 ? (uploading.sent / uploading.total) * 100 : 0}%`, background: 'var(--primary)' }} />
+              <div className="h-full rounded-full" style={{ width: `${uploading.total > 0 ? (uploading.sent / uploading.total) * 100 : 0}%`, background: 'var(--primary-container)' }} />
             </div>
           </div>
         )}
@@ -318,8 +318,8 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
             <Preview file={file} onDownload={() => download()} />
           </section>
           <aside className="flex min-w-0 flex-col gap-6">
-            <section aria-labelledby="file-details-heading">
-              <h2 id="file-details-heading" className="pb-2 text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>Details</h2>
+            <section aria-labelledby="file-details-heading" className="deft-soft-card p-4">
+              <h2 id="file-details-heading" className="deft-section-title pb-2" style={{ color: 'var(--on-surface)' }}>Details</h2>
               <dl className="grid grid-cols-2 gap-3 lg:grid-cols-1">
                 <Detail label="Type">{CATEGORY_LABEL[category]}</Detail>
                 <Detail label="Size">{formatBytes(file.size_bytes)}</Detail>
@@ -335,16 +335,16 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
               </dl>
             </section>
             {canSeeVersions && (
-              <section aria-labelledby="file-versions-heading">
-                <h2 id="file-versions-heading" className="pb-2 text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>Versions</h2>
+              <section aria-labelledby="file-versions-heading" className="deft-soft-card p-4">
+                <h2 id="file-versions-heading" className="deft-section-title pb-2" style={{ color: 'var(--on-surface)' }}>Versions</h2>
                 {versions.error ? (
-                  <p role="alert" className="text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>Couldn&apos;t load the versions.</p>
+                  <p role="alert" className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Couldn&apos;t load the versions.</p>
                 ) : !versions.data ? (
                   <div className="skeleton h-16 w-full" aria-busy="true" aria-label="Loading versions" />
                 ) : (
                   <ul className="flex flex-col">
                     {versions.data.versions.map((version) => (
-                      <li key={version.id} data-version-row="" className="flex min-h-[44px] min-w-0 items-center gap-2 border-b py-1 last:border-b-0" style={{ borderColor: 'var(--outline-variant)' }}>
+                      <li key={version.id} data-version-row="" className="flex min-h-[44px] min-w-0 items-center gap-2 border-b py-1 last:border-b-0" style={{ borderColor: 'var(--ghost-border)' }}>
                         <div className="min-w-0 flex-1">
                           <div className="text-[13px]" style={{ color: 'var(--on-surface)' }}>
                             Version {version.version_number}{version.current ? ' · Current' : ''}

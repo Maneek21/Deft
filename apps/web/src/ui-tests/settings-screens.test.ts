@@ -1,0 +1,1027 @@
+/**
+ * Settings and agents (170). Two kinds of check:
+ *
+ * - source rules for the look: page titles, no text under 11px, no forced capitals, no colour of a page's own, no
+ *   browser confirm boxes;
+ * - the real pages, with only the network, session and address replaced, drawn in an in-memory page: the confirm
+ *   boxes name the thing, placeholders are not buttons, counts read "1 space", a provider is called by its name, and
+ *   an agent looks and reads like an agent.
+ */
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { build } = require('esbuild');
+const { Window } = createRequire(path.join(web, '../../packages/doc-schema/package.json'))('happy-dom');
+const src = (relative: string) => path.join(web, 'src', relative);
+
+// ── Source rules ────────────────────────────────────────────────
+
+/** Every Settings page and every component only Settings shows. Appearance, and the two-step pieces, are built elsewhere. */
+const SETTINGS_FILES = [
+  ...(readdirSync(src('app/(app)/settings'), { recursive: true }) as string[])
+    .map((file) => file.replaceAll('\\', '/'))
+    .filter((file) => file.endsWith('.tsx') && !file.endsWith('.test.tsx') && !file.startsWith('appearance/'))
+    .map((file) => `app/(app)/settings/${file}`),
+  ...['agent-employee-access-form', 'browser-notification-settings', 'bulk-invite-panel', 'mcp-connection-form',
+    'session-turn-card', 'settings-section-nav', 'settings-steps', 'trust-level-control'].map((name) => `components/${name}.tsx`),
+];
+const sources = SETTINGS_FILES.map((file) => ({ file, text: readFileSync(src(file), 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '') }));
+
+/** Lines of the settings files that match, as `file:line  text`. */
+function hits(pattern: RegExp, skip: (file: string, line: string) => boolean = () => false): string[] {
+  return sources.flatMap(({ file, text }) => text.split('\n').flatMap((line, index) =>
+    pattern.test(line) && !skip(file, line) ? [`${file}:${index + 1}  ${line.trim().slice(0, 120)}`] : []));
+}
+
+test('every page title uses the one title style', () => {
+  const titles = sources.flatMap(({ file, text }) => [...text.matchAll(/<h1\b[^>]*>/g)].map((match) => ({ file, tag: match[0] })));
+  assert.ok(titles.length >= 15, `found ${titles.length} titles`);
+  assert.deepEqual(titles.filter(({ tag }) => !/deft-page-title/.test(tag)).map(({ file }) => file), []);
+});
+
+test('no browser confirm, prompt or alert', () => {
+  assert.deepEqual(hits(/(?:\bwindow\.(?:confirm|prompt|alert)\b|(?<![.\w])(?:confirm|alert|prompt)\(\s*['"`])/), []);
+});
+
+test('no text below 11px', () => {
+  assert.deepEqual(hits(/text-\[(?:[0-9](?:\.\d+)?|10(?:\.\d+)?)px\]|text-\[0\.(?:[0-5]\d*|6[0-7]\d*)rem\]|fontSize:\s*['"]?(?:[0-9]|10)(?:\.\d+)?(?:px)?['"]?\s*[,}]/), []);
+});
+
+test('labels are in sentence case: nothing forces capitals', () => {
+  assert.deepEqual(hits(/\buppercase\b|textTransform:\s*['"]uppercase/), []);
+});
+
+test('no colour of a page’s own: hex, rgb or a Tailwind palette', () => {
+  // Colours a person picks for a tag are data, not interface.
+  const picked = (file: string, line: string) => /tags\/page\.tsx$/.test(file) && /'#[0-9A-Fa-f]{6}'/.test(line);
+  assert.deepEqual(hits(/(?<![&\w])#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b|\brgba?\(|\b(?:text|bg|border)-(?:red|amber|green|emerald|blue|violet|purple|gray|zinc|slate|yellow|orange|indigo)-\d{2,3}/, picked), []);
+});
+
+test('no class that names a colour the app does not define', () => {
+  assert.deepEqual(hits(/(?<!--)\b(?:text|bg|border)-(?:muted-foreground|card|primary-foreground|border|background|accent|destructive|primary)\b(?![-(])/), []);
+});
+
+test('a red button is filled with the delete colour, never the error text colour', () => {
+  assert.deepEqual(hits(/background:\s*[^,}]*var\(--(?:error|danger)\b[^)]*\)[^}]*color:\s*['"]white|bg-\[var\(--(?:error|danger)\)\]/), []);
+});
+
+test('a task priority in Teams takes the priority colours', () => {
+  const teams = sources.find(({ file }) => file.endsWith('settings/teams/page.tsx'))!.text;
+  assert.match(teams, /priorityVisual\(task\.priority\)/);
+  assert.doesNotMatch(teams, /task\.priority === 'p0' \|\| task\.priority === 'p1'/);
+});
+
+// ── The real pages ──────────────────────────────────────────────
+
+/** `wait`: the answer is held back until this is let go. */
+type Reply = { status?: number; body: unknown; wait?: Promise<unknown> };
+type Call = { method: string; path: string; body?: unknown };
+
+const bundles = new Map<string, Promise<string>>();
+function bundle(page: string, named = 'default'): Promise<string> {
+  const key = `${page}#${named}`;
+  if (!bundles.has(key)) bundles.set(key, build({
+    stdin: {
+      contents: `
+        import { createElement } from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { ${named} as Page } from ${JSON.stringify(src(page))};
+        import { Toasts } from ${JSON.stringify(src('components/toast.tsx'))};
+        window.__root = createRoot(document.getElementById('root'));
+        window.__root.render(createElement('div', null, createElement(Page), createElement(Toasts)));`,
+      resolveDir: web, loader: 'tsx',
+    },
+    bundle: true, write: false, outdir: 'out', platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic',
+    define: { 'process.env.NODE_ENV': '"test"' },
+    banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
+    alias: { 'next/navigation': path.join(web, 'test/mounted/next-navigation.tsx'), '@': path.join(web, 'src') },
+    plugins: [{
+      name: 'boundaries',
+      setup(b: any) {
+        b.onResolve({ filter: /^@\/lib\/auth-context$/ }, () => ({ path: 'session', namespace: 'session' }));
+        b.onLoad({ filter: /.*/, namespace: 'session' }, () => ({ loader: 'js', contents: `
+          export function useAuth() {
+            return { user: window.__user, org: { id: 'o1', name: 'Northwind', slug: 'northwind', defty_user_id: 'u-defty' },
+              paused: null, loading: false, sessionCacheScope: 'settings-test', replaceUser() {}, refreshUser: async () => {},
+              logout: async () => {}, sessionTicket: () => ({ generation: 0, identity: null }), adoptSession: () => true };
+          }` }));
+        b.onResolve({ filter: /^@\/lib\/api$/ }, () => ({ path: 'api', namespace: 'api' }));
+        b.onLoad({ filter: /.*/, namespace: 'api' }, () => ({ loader: 'js', resolveDir: web, contents: `
+          export * from ${JSON.stringify(src('lib/api.ts'))};
+          const send = async (method, path, body) => {
+            const reply = window.__api(method, path, body);
+            if (reply.wait) await reply.wait;
+            if (reply.status === 0) throw new TypeError('Failed to fetch');
+            const status = reply.status ?? 200;
+            return { ok: status < 300, status, json: async () => reply.body, text: async () => JSON.stringify(reply.body) };
+          };
+          export const api = {
+            get: (path) => send('GET', path), post: (path, body) => send('POST', path, body),
+            patch: (path, body) => send('PATCH', path, body), put: (path, body) => send('PUT', path, body),
+            delete: (path, body) => send('DELETE', path, body), fetch: (path, init) => send(init?.method ?? 'GET', path),
+            getAccessToken: () => null,
+          };` }));
+      },
+    }],
+  }).then((result: any) => result.outputFiles.find((output: { path: string }) => !output.path.endsWith('.css')).text));
+  return bundles.get(key)!;
+}
+
+const open: Array<() => Promise<void>> = [];
+after(async () => { for (const close of open) await close(); });
+
+async function show(page: string, options: {
+  api: (method: string, path: string) => Reply | undefined;
+  role?: 'owner' | 'admin' | 'member';
+  address?: string;
+  params?: Record<string, string>;
+  named?: string;
+}) {
+  const code = await bundle(page, options.named);
+  const window = new Window({ url: `http://127.0.0.1${options.address ?? '/settings'}`, settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
+  window.document.body.innerHTML = '<div id="root"></div>';
+  const calls: Call[] = [];
+  window.__user = { id: 'u-me', name: 'Ines Okafor', email: 'ines@example.test', role: options.role ?? 'owner', avatar_url: null, timezone: 'UTC' };
+  window.__deftTestParams = options.params ?? {};
+  window.__api = (method: string, full: string, body?: unknown) => {
+    const bare = full.split('?')[0]!;
+    calls.push({ method, path: bare, body });
+    return options.api(method, bare) ?? { body: [] };
+  };
+  const problems: string[] = [];
+  window.console.error = (...args: unknown[]) => { problems.push(args.map(String).join(' ').slice(0, 400)); };
+  window.console.timeStamp = () => {};
+  window.confirm = () => { problems.push('window.confirm was called'); return false; };
+  window.addEventListener('error', (event: any) => problems.push(String(event.error?.stack ?? event.message).slice(0, 400)));
+  window.eval(code);
+  open.push(async () => { window.__root?.unmount(); await window.happyDOM.close(); });
+  const { document } = window;
+
+  const until = async <T>(what: string, look: () => T | null | undefined | false): Promise<T> => {
+    const started = Date.now();
+    for (;;) {
+      const found = look();
+      if (found) return found;
+      assert.ok(Date.now() - started < 10_000, `${what}\n${document.body.textContent.slice(0, 600)}\n${problems.join('\n')}`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+  const all = (selector: string): any[] => [...document.querySelectorAll(selector)];
+  const nameOf = (element: any) => (element.getAttribute('aria-label') ?? element.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const button = (name: string | RegExp, within: any = document) => [...within.querySelectorAll('button')]
+    .find((candidate: any) => (typeof name === 'string' ? nameOf(candidate) === name : name.test(nameOf(candidate))));
+  const click = async (name: string | RegExp, within?: any) => {
+    const target: any = await until(`a button named ${name}`, () => button(name, within ?? document));
+    target.click();
+  };
+  const text = () => (document.body.textContent ?? '').replace(/\s+/g, ' ');
+  return { document, window, calls, until, all, button, click, text, nameOf };
+}
+
+const GROUP = { id: 'g1', name: 'Press crew', handle: 'press', description: null, member_count: 2 };
+
+test('deleting a mention group asks in Deft’s own box, naming it', async () => {
+  const page = await show('app/(app)/settings/groups/page.tsx', {
+    api: (method, at) => at === '/api/groups' ? { body: [GROUP] } : method === 'DELETE' ? { body: {} } : undefined,
+  });
+  const deletes = () => page.calls.filter((call) => call.method === 'DELETE').map((call) => call.path);
+  await page.click('Delete Press crew');
+  const dialog: any = await page.until('a confirm box', () => page.document.querySelector('[role="dialog"], [role="alertdialog"]'));
+  assert.match(dialog.textContent, /Press crew/);
+  assert.deepEqual(deletes(), []);
+  await page.click('Cancel', dialog);
+  await page.until('the box closes', () => !page.document.querySelector('[role="dialog"], [role="alertdialog"]'));
+  assert.deepEqual(deletes(), []);
+  await page.click('Delete Press crew');
+  await page.click('Delete group', await page.until('the box again', () => page.document.querySelector('[role="dialog"], [role="alertdialog"]')));
+  await page.until('the group is deleted', () => deletes().length === 1);
+  assert.deepEqual(deletes(), ['/api/groups/g1']);
+});
+
+test('deleting a task rule asks in Deft’s own box, naming it', async () => {
+  const rule = { id: 'r1', name: 'Ship on done', trigger_config: { to_status: 'done' }, action_type: 'notify', action_config: { kind: 'notify' }, is_active: true };
+  const page = await show('app/(app)/settings/workflows/page.tsx', {
+    api: (method, at) => at === '/api/workflows' ? { body: [rule] } : method === 'DELETE' ? { body: {} } : undefined,
+  });
+  await page.click('Delete Ship on done');
+  const dialog: any = await page.until('a confirm box', () => page.document.querySelector('[role="dialog"], [role="alertdialog"]'));
+  assert.match(dialog.textContent, /Ship on done/);
+  await page.click('Delete task rule', dialog);
+  await page.until('the rule is deleted', () => page.calls.some((call) => call.method === 'DELETE' && call.path === '/api/workflows/r1'));
+});
+
+test('revoking a webhook asks in Deft’s own box, naming it and saying what stops', async () => {
+  const hook = { id: 'h1', label: 'Stripe events', slug: 'abc', fire_count: 0, last_fired_at: null, created_at: '2026-12-01T00:00:00Z' };
+  const page = await show('app/(app)/settings/agent-employees/[id]/webhooks/page.tsx', {
+    params: { id: 'e1' },
+    api: (method, at) => method === 'DELETE' ? { body: {} }
+      : at === '/api/agent-webhooks' ? { body: { webhooks: [hook] } }
+        : at === '/api/agent-employees/e1' ? { body: { id: 'e1', name: 'Forge', management: { can_manage: true } } } : undefined,
+  });
+  await page.click('Revoke webhook Stripe events');
+  const dialog: any = await page.until('a confirm box', () => page.document.querySelector('[role="dialog"], [role="alertdialog"]'));
+  assert.match(dialog.textContent, /Stripe events/);
+  assert.match(dialog.textContent, /404/);
+  await page.click('Revoke webhook', dialog);
+  await page.until('the webhook is revoked', () => page.calls.some((call) => call.method === 'DELETE' && call.path === '/api/agent-webhooks/h1'));
+});
+
+const agent = (id: string, name: string, extra: object = {}) => ({
+  id, user_id: `u-${id}`, name, slug: id, role: 'custom', is_active: true, is_byoa: true, trust_level: 'standard', max_daily_actions: 50,
+  daily_action_count: 0, avatar_url: null, created_at: '2026-12-01T00:00:00Z', last_heartbeat_at: null, last_mcp_call_at: null,
+  last_work_outcome_at: null, byoa_model_info: null, heartbeat_enabled: false, heartbeat_interval_min: 30, runtime_kind: 'custom_mcp',
+  wake_mode: 'manual', certification_status: 'verified', unhealthy: false, unhealthy_reason: null, daily_cost_cents: 0,
+  daily_budget_cents: 10_000, management: { can_manage: true }, ...extra,
+});
+
+test('the agents page: each agent is Deft’s square with the word for its state, and one main button', async () => {
+  const page = await show('app/(app)/settings/agent-employees/page.tsx', {
+    address: '/settings/agent-employees',
+    api: (_method, at) => at === '/api/agent-employees'
+      ? { body: [agent('a', 'Forge'), agent('b', 'Fern', { is_active: false }), agent('c', 'Finch', { unhealthy: true }), agent('d', 'Flint', { daily_cost_cents: 10_000 })] }
+      : undefined,
+  });
+  await page.until('the agents', () => page.text().includes('Flint'));
+  for (const [name, word] of [['Forge', null], ['Fern', 'Paused'], ['Finch', 'Stopped'], ['Flint', 'Over budget']] as const) {
+    const square: any = [...page.document.querySelectorAll('[data-avatar="agent"]')]
+      .find((each: any) => each.closest('a')?.textContent.includes(name));
+    assert.ok(square, `${name} has an avatar`);
+    assert.match(square.className, /rounded-\[10px\]/, `${name} is a square`);
+    assert.equal(square.getAttribute('aria-hidden'), 'true', `${name} is written beside its avatar, so the avatar is silent`);
+    const link = square.closest('a');
+    const words = [...link.querySelectorAll('span')].map((span: any) => span.textContent.trim());
+    if (word) assert.ok(words.includes(word), `${name} says ${word}: ${words.join(' | ')}`);
+    else assert.ok(!words.some((each) => ['Paused', 'Stopped', 'Over budget'].includes(each)), words.join(' | '));
+  }
+  const main = page.all('.deft-btn-primary');
+  assert.deepEqual(main.map((element) => [element.tagName, page.nameOf(element)]), [['A', 'Create agent']]);
+});
+
+test('a provider is called by its name, not its code', async () => {
+  const route = { provider: 'openai', model: 'gpt-test' };
+  const cfg = {
+    api_keys: { openai: { configured: true }, anthropic: { configured: false }, openrouter: { configured: false }, ollama: { configured: false } },
+    ai_models: { classify: route }, ollama_url: null, env_fallback: { anthropic: false, openai: false, openrouter: false, ollama: false },
+    has_provider: true, reason_provider: { ready: true, provider: 'openrouter', model: 'auto' },
+    embed: { provider: 'openai', model: 'text-embedding', ollama_url: null, dimensions: 1536 },
+    transcription: { provider: 'openai' },
+  };
+  const page = await show('app/(app)/settings/ai/page.tsx', { api: (_method, at) => at === '/api/org/ai-config' ? { body: cfg } : undefined });
+  await page.click('Model routing');
+  await page.until('the routes', () => page.text().includes('gpt-test'));
+  assert.match(page.text(), /OpenAI · gpt-test/);
+  assert.match(page.text(), /Default · OpenRouter · auto/);
+  assert.doesNotMatch(page.text(), /openai · |openrouter · /);
+});
+
+test('a runtime that is coming later is plain information, not a button', async () => {
+  const page = await show('app/(app)/settings/agent-employees/create/page.tsx', {
+    api: (_method, at) => at === '/api/agent-employees/templates' ? { body: [] } : undefined,
+  });
+  await page.until('the runtimes', () => page.text().includes('I want Deft to manage the runtime'));
+  assert.match(page.text(), /Coming later/);
+  assert.equal(page.button(/I want Deft to manage the runtime/), undefined);
+  assert.ok(page.button(/I have a generic MCP agent/), 'the runtimes that work are still buttons');
+});
+
+for (const [count, words] of [[0, '0 spaces'], [1, '1 space'], [2, '2 spaces']] as const) {
+  test(`People says “${words}”`, async () => {
+    const person = {
+      id: 'p1', name: 'Ari', email: 'ari@example.test', role: 'member', kind: 'human', is_active: true, lifecycle_status: 'active',
+      stats: { active_mcp_tokens: 0, active_oauth_grants: 0, assigned_tasks_open: 0, spaces: count }, expertise_tags: [],
+    };
+    const page = await show('app/(app)/settings/members/page.tsx', {
+      api: (_method, at) => at === '/api/members/directory' ? { body: { members: [person], invites: [], summary: {} } }
+        : at === '/api/members/seats' ? { body: { hosted: false } }
+          : at.startsWith('/api/members/p1') ? { body: { member: person, spaces: [], open_tasks: [], mcp_tokens: [], oauth_grants: [], pending_invites: [] } } : undefined,
+    });
+    await page.until('the row', () => page.all('button').some((element) => element.textContent.includes('Ari')));
+    const row = page.all('button').find((element) => element.textContent.includes('Ari'));
+    const pills = [...row.querySelectorAll('span')].map((span: any) => span.textContent.replace(/\s+/g, ' ').trim());
+    assert.ok(pills.includes(words), pills.join(' | '));
+  });
+}
+
+// ── A request that fails never reads as "none" and never loads for ever ─────
+
+/** [what the page lists, its file, the request that fails, what it must say, what it must not say] */
+const LISTS: Array<[string, string, string, RegExp, RegExp]> = [
+  ['task rules', 'app/(app)/settings/workflows/page.tsx', '/api/workflows', /Could not load task rules/, /No task rules yet|Loading/],
+  ['teams', 'app/(app)/settings/teams/page.tsx', '/api/teams', /Could not load teams/, /No teams match|Loading teams/],
+  ['mention groups', 'app/(app)/settings/groups/page.tsx', '/api/groups', /Could not load mention groups/, /No mention groups|Loading/],
+  ['tool servers', 'app/(app)/settings/integrations/page.tsx', '/api/mcp-connections', /Could not load tool servers/, /No MCP connections yet|Loading/],
+  ['agents in Governance', 'app/(app)/settings/agent/page.tsx', '/api/agent-employees', /Could not load agent employees/, /No agent employees yet/],
+  ['the action log', 'app/(app)/settings/agent/page.tsx', '/api/agent/actions', /Could not load the action log/, /No agent actions yet/],
+  ['service keys', 'app/(app)/settings/api-access/page.tsx', '/api/api-keys', /Could not load service keys/, /No service keys yet|Loading/],
+  ['calendar connections', 'app/(app)/settings/calendar/page.tsx', '/api/ics/subscriptions', /Could not load calendar connections/, /No calendars connected|Loading/],
+  ['deleted projects', 'app/(app)/settings/projects/page.tsx', '/api/projects/recently-deleted', /Could not load deleted projects/, /Nothing is in recovery|Loading/],
+  ['tags', 'app/(app)/settings/tags/page.tsx', '/api/tags', /Could not load tags/, /No tags yet/],
+];
+
+for (const [what, file, failing, says, never] of LISTS) {
+  for (const [how, status] of [['is rejected', 0], ['answers 500', 500]] as const) {
+    test(`${what}: a request that ${how} says it could not load`, async () => {
+      const page = await show(file, {
+        api: (_method, at) => at === failing ? { status, body: { error: 'Broken' } } : at === '/api/ics/my-feed-url' ? { body: { url: 'http://x.test/a.ics' } } : undefined,
+      });
+      await page.until(`the failure of ${what}`, () => says.test(page.text()));
+      assert.doesNotMatch(page.text(), never);
+      assert.ok(page.button('Try again'), 'and it can be asked again');
+    });
+  }
+}
+
+test('tags: the counts are dashes until they are known', async () => {
+  const page = await show('app/(app)/settings/tags/page.tsx', { api: (_method, at) => at === '/api/tags' ? { status: 500, body: {} } : undefined });
+  await page.until('the failure', () => /Could not load tags/.test(page.text()));
+  assert.match(page.text(), /—\s*Tags\s*—\s*Tagged items\s*—\s*In use/);
+});
+
+test('tags: a second tag never shows the first one’s items', async () => {
+  const tags = [{ id: 't1', name: 'launch', color: '#6366f1', count: 1 }, { id: 't2', name: 'blocked', color: '#ef4444', count: 1 }];
+  const page = await show('app/(app)/settings/tags/page.tsx', {
+    api: (_method, at) => at === '/api/tags' ? { body: tags }
+      : at === '/api/tags/t1/entities' ? { body: [{ id: 'x1', entity_type: 'task', entity_id: 'k1', title: 'Ship the launch page' }] }
+        : at === '/api/tags/t2/entities' ? { status: 500, body: {} } : undefined,
+  });
+  await page.click(/launch/);
+  await page.until('the first items', () => page.text().includes('Ship the launch page'));
+  await page.click(/^#blocked/);
+  await page.until('the failure', () => /Could not load the items tagged/.test(page.text()));
+  assert.doesNotMatch(page.text(), /Ship the launch page|No items tagged/);
+});
+
+test('a person who cannot be loaded is not "no one chosen"', async () => {
+  const member = { id: 'u1', name: 'Ada', email: 'ada@example.test', title: null, role: 'member', kind: 'human', is_active: true,
+    lifecycle_status: 'active', profile_summary: null, expertise_tags: [], avatar_url: null, timezone: null, status_text: null, status_emoji: null,
+    stats: { assigned_tasks_open: 1, spaces: 1, wiki_pages: 0, active_mcp_tokens: 0, active_oauth_grants: 0 } };
+  const page = await show('app/(app)/settings/members/page.tsx', {
+    api: (_method, at) => at === '/api/members/directory' ? { body: { members: [member], invites: [], summary: { active: 1, pending: 0, inactive: 0, agents: 0 } } }
+      : at === '/api/members/u1/detail' ? { status: 500, body: {} } : undefined,
+  });
+  await page.click(/Ada/);
+  await page.until('the failure', () => /Could not load this person/.test(page.text()));
+  assert.doesNotMatch(page.text(), /Select a person/);
+  assert.match(page.text(), /1 open task(?!s)/);
+});
+
+test('a team that cannot be loaded is not "no team chosen"', async () => {
+  const page = await show('app/(app)/settings/teams/page.tsx', {
+    api: (_method, at) => at === '/api/teams' ? { body: [{ id: 'tm1', name: 'Press', handle: 'press', type: 'function', visibility: 'org', is_archived: false, member_count: 0, resource_count: 0 }] }
+      : at === '/api/teams/tm1' ? { status: 500, body: {} } : undefined,
+  });
+  await page.until('the failure', () => /Could not load this team/.test(page.text()));
+  assert.doesNotMatch(page.text(), /Select a team/);
+});
+
+/** A refused delete leaves the thing on the page and says so. */
+const REFUSALS: Array<[string, string, string, object, string[]]> = [
+  ['a tool server', 'app/(app)/settings/integrations/page.tsx', '/api/mcp-connections', { id: 'c1', name: 'Zapier MCP', transport: 'sse', is_active: true, last_connected_at: null, connection_error: null, tools_cache: [], default_trust_tier: 'quick' }, ['Delete Zapier MCP', 'Confirm']],
+  ['a mention group', 'app/(app)/settings/groups/page.tsx', '/api/groups', { id: 'g1', name: 'Zapier MCP', handle: 'press', description: null, member_count: 0 }, ['Delete Zapier MCP', 'Delete group']],
+  ['a task rule', 'app/(app)/settings/workflows/page.tsx', '/api/workflows', { id: 'r1', name: 'Zapier MCP', trigger_config: { to_status: 'done' }, action_type: 'notify', action_config: { kind: 'notify' }, is_active: true }, ['Delete Zapier MCP', 'Delete task rule']],
+];
+
+for (const [what, file, list, row, clicks] of REFUSALS) {
+  test(`deleting ${what} that is refused keeps it and says so`, async () => {
+    const page = await show(file, { api: (method, at) => method === 'DELETE' ? { status: 403, body: { error: 'Only an owner can do that' } } : at === list ? { body: [row] } : undefined });
+    for (const name of clicks) await page.click(name);
+    await page.until('the refusal', () => /Only an owner can do that/.test(page.text()));
+    assert.ok(page.button(clicks[0]!), 'it is still listed');
+  });
+}
+
+// ── Second round ───────────────────────────────────────────────
+
+const held = () => {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => { release = resolve; });
+  return { wait, release };
+};
+const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+/** Types into a React field. */
+function fill(page: { window: any }, field: any, value: string) {
+  Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+  field.dispatchEvent(new page.window.Event('input', { bubbles: true }));
+}
+const key = (page: { window: any }, on: any, name: string) => {
+  const event = new page.window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true });
+  on.dispatchEvent(event);
+  return event;
+};
+
+const INTEGRATIONS = 'app/(app)/settings/integrations/page.tsx';
+const server = (extra: object = {}) => ({
+  id: 'c1', name: 'Zapier MCP', transport: 'sse', server_url: 'http://x.test/sse', is_active: true, last_connected_at: null,
+  connection_error: null, tools_cache: [{ name: 'search_issues' }], default_trust_tier: 'quick', ...extra,
+});
+
+test('the tool server box has a Close button in its header', async () => {
+  const page = await show(INTEGRATIONS, { api: () => undefined });
+  await page.click('Add tool server');
+  const dialog: any = await page.until('the box', () => page.document.querySelector('[role="dialog"]'));
+  await page.click('Close', dialog);
+  await page.until('the box closes', () => !page.document.querySelector('[role="dialog"]'));
+});
+
+for (const [what, button, at_, words] of [
+  ['test', 'Test', '/api/mcp-connections/c1/test', 'Could not test the connection.'],
+  ['refresh', 'Refresh tools', '/api/mcp-connections/c1/refresh-tools', 'Could not refresh the tools.'],
+] as const) {
+  test(`a ${what} that fails leaves the saved reason on the card`, async () => {
+    let reason: string | null = null;
+    const page = await show(INTEGRATIONS, {
+      api: (_method, at) => {
+        if (at === at_) {
+          reason = 'Connection refused by host';
+          return { status: 502, body: { success: false, error: reason } };
+        }
+        return at === '/api/mcp-connections' ? { body: [server({ connection_error: reason })] } : undefined;
+      },
+    });
+    await page.click(button);
+    await page.until('the reason on the card', () => page.all('div').some((element) => element.textContent === 'Connection refused by host'));
+    assert.ok(page.text().includes(`${words} Connection refused by host`), 'and the message says what failed');
+  });
+}
+
+test('a server’s tools have no switches until its own settings have come', async () => {
+  const gate = held();
+  const page = await show(INTEGRATIONS, {
+    api: (_method, at) => at === '/api/mcp-connections' ? { body: [server()] }
+      : at === '/api/mcp-connections/c1' ? { wait: gate.wait, body: server({ tool_overrides: [{ id: 'o1', tool_name: 'search_issues', is_disabled: true, trust_tier_override: null }] }) } : undefined,
+  });
+  await page.click(/^Zapier MCP/);
+  await page.until('the wait', () => page.text().includes('Loading...'));
+  assert.equal(page.all('[role="switch"]').length, 0, 'nothing bound to defaults');
+  gate.release();
+  const toggle: any = await page.until('the switch', () => page.document.querySelector('[role="switch"]'));
+  assert.equal(toggle.getAttribute('aria-checked'), 'false', 'as it was saved');
+});
+
+test('a server whose detail fails says so instead of showing switches', async () => {
+  const page = await show(INTEGRATIONS, {
+    api: (_method, at) => at === '/api/mcp-connections' ? { body: [server()] } : at === '/api/mcp-connections/c1' ? { status: 500, body: {} } : undefined,
+  });
+  await page.click(/^Zapier MCP/);
+  await page.until('the failure', () => page.text().includes('Could not load this server’s tools.'));
+  assert.equal(page.all('[role="switch"]').length, 0);
+});
+
+const TEAMS = 'app/(app)/settings/teams/page.tsx';
+const team = (id: string, name: string) => ({
+  id, name, handle: id, type: 'function', visibility: 'org', is_archived: false, member_count: 0, resource_count: 0,
+  description: null, color: null, lead_user_id: null, avatar_url: null, default_space_id: null, current_user_role: null,
+});
+const teamDetail = (id: string, name: string) => ({ team: team(id, name), lead: null, members: [], resources: [], summary: { member_count: 0, agent_count: 0 } });
+const TWO_TEAMS = [team('ta', 'Alpha'), team('tb', 'Beta')];
+
+for (const [how, late] of [['answers', { body: teamDetail('ta', 'Alpha') }], ['fails', { status: 500, body: {} }]] as const) {
+  test(`teams: when the first team ${how} last, the chosen one stays on screen`, async () => {
+    const gate = held();
+    const page = await show(TEAMS, {
+      api: (_method, at) => at === '/api/teams' ? { body: TWO_TEAMS }
+        : at === '/api/teams/ta' ? { ...late, wait: gate.wait }
+          : at === '/api/teams/tb' ? { body: teamDetail('tb', 'Beta') }
+            : at.endsWith('/dashboard') ? { status: 500, body: {} } : undefined,
+    });
+    await page.click(/Beta/);
+    const heading = () => page.all('h3[title]').map((element) => element.textContent);
+    await page.until('Beta', () => heading().includes('Beta'));
+    gate.release();
+    await settle();
+    assert.deepEqual(heading(), ['Beta']);
+    assert.doesNotMatch(page.text(), /Could not load this team\./);
+  });
+}
+
+test('teams: a list that did not come is not “everyone” or “none”', async () => {
+  const page = await show(TEAMS, {
+    api: (_method, at) => at === '/api/teams' ? { body: TWO_TEAMS }
+      : at === '/api/teams/ta' ? { body: teamDetail('ta', 'Alpha') }
+        : at === '/api/members' ? { status: 500, body: {} }
+          : at === '/api/projects' ? { status: 403, body: {} }
+            : at.endsWith('/dashboard') ? { status: 500, body: {} } : undefined,
+  });
+  await page.until('the failures', () => page.text().includes('Could not load people.') && page.text().includes('You don’t have access to projects.'));
+  assert.ok(page.text().includes('Could not load this team’s figures.'));
+  assert.doesNotMatch(page.text(), /Everyone is on this team|No available projects/);
+});
+
+const GROUPS = 'app/(app)/settings/groups/page.tsx';
+const person = (id: string, name: string) => ({ user_id: id, name, email: `${id}@example.test` });
+
+test('mention groups: members still on their way are not “no members”', async () => {
+  const gate = held();
+  const page = await show(GROUPS, {
+    api: (_method, at) => at === '/api/groups' ? { body: [GROUP] } : at === '/api/groups/g1' ? { wait: gate.wait, status: 500, body: {} } : undefined,
+  });
+  await page.click(/Press crew@press/);
+  await page.until('the wait', () => page.text().includes('Loading members…'));
+  assert.doesNotMatch(page.text(), /No members yet/);
+  gate.release();
+  await page.until('the failure', () => page.text().includes('Could not load the members.'));
+  assert.doesNotMatch(page.text(), /No members yet|Loading members/);
+});
+
+test('mention groups: the members stay after one is removed and the list is read again', async () => {
+  let members = [person('u1', 'Ada'), person('u2', 'Bo')];
+  const page = await show(GROUPS, {
+    api: (method, at) => {
+      if (method === 'DELETE') {
+        members = members.slice(1);
+        return { body: {} };
+      }
+      return at === '/api/groups' ? { body: [{ ...GROUP, member_count: members.length }] } : at === '/api/groups/g1' ? { body: { ...GROUP, members } } : undefined;
+    },
+  });
+  await page.click(/Press crew@press/);
+  await page.click('Remove Ada');
+  await page.until('the new count', () => page.text().includes('1 members') || page.text().includes('1 member'));
+  await settle();
+  assert.ok(page.button('Remove Bo'), 'Bo is still listed');
+  assert.doesNotMatch(page.text(), /No members yet/);
+});
+
+test('task rules: a rule is not saved while the people it needs have not come', async () => {
+  const page = await show('app/(app)/settings/workflows/page.tsx', {
+    api: (_method, at) => at === '/api/members' ? { status: 500, body: {} } : undefined,
+  });
+  await page.click('New task rule');
+  await page.until('the failure', () => page.text().includes('Could not load people.'));
+  fill(page, page.document.querySelector('input[placeholder^="e.g."]'), 'Ship it');
+  const boxes = page.all('input[type="checkbox"]');
+  boxes[0].click(); // Add a comment: needs no list
+  fill(page, page.document.querySelector('input[placeholder="Comment text..."]'), 'Shipped');
+  await page.until('it can be saved', () => !page.button('Create task rule')!.disabled);
+  boxes[1].click(); // Assign to user: needs the people
+  await page.until('it cannot', () => page.button('Create task rule')!.disabled);
+});
+
+for (const [status, says] of [[500, 'Could not load this agent.'], [403, 'You don’t have access to this agent.']] as const) {
+  test(`agent access: a ${status} is said once, with no “Loading” under it`, async () => {
+    const page = await show('app/(app)/settings/agent-employees/[id]/access/page.tsx', {
+      params: { id: 'e1' },
+      api: (_method, at) => at === '/api/agent-employees/e1' ? { status, body: {} } : undefined,
+    });
+    await page.until('the failure', () => page.text().includes(says));
+    assert.doesNotMatch(page.text(), /Loading|HTTP/);
+  });
+}
+
+/** A 403 on a list or a panel is “no access”, never “could not load” and never “none”. */
+for (const [what, file, failing, says, never] of [
+  ['the calendar feed address', 'app/(app)/settings/calendar/page.tsx', '/api/ics/my-feed-url', 'You don’t have access to your calendar feed address.', /Failed to load feed/],
+  ['the People directory', 'app/(app)/settings/members/page.tsx', '/api/members/directory', 'You don’t have access to people.', /Could not load people|No people match/],
+  ['the agents list', 'app/(app)/settings/agent-employees/page.tsx', '/api/agent-employees', 'You don’t have access to agent employees.', /Could not load agent employees|No agent employees yet/],
+  ['the template library', 'app/(app)/settings/library/page.tsx', '/api/task-templates', 'You don’t have access to templates.', /Failed to load|No templates available/],
+] as const) {
+  test(`${what}: a 403 says so`, async () => {
+    const page = await show(file, { api: (_method, at) => at === failing ? { status: 403, body: { error: 'Forbidden' } } : undefined });
+    await page.until('the refusal', () => page.text().includes(says));
+    assert.doesNotMatch(page.text(), never);
+  });
+}
+
+/** A list read again and not answered keeps its rows and says so; refused, the rows go. */
+const PROJECTS = [{ id: 'p1', name: 'Atlas', prefix: 'ATL', color: null, deleted_at: '2026-12-01T00:00:00Z' }, { id: 'p2', name: 'Borealis', prefix: 'BOR', color: null, deleted_at: '2026-12-01T00:00:00Z' }];
+const AGAIN: Array<[string, string, string, unknown[], (page: Awaited<ReturnType<typeof show>>) => Promise<void>, string]> = [
+  ['deleted projects', 'app/(app)/settings/projects/page.tsx', '/api/projects/recently-deleted', PROJECTS, async (page) => page.click(/Restore/), 'Borealis'],
+  ['tool servers', INTEGRATIONS, '/api/mcp-connections', [server()], async (page) => page.click('Test'), 'Zapier MCP'],
+  ['teams', TEAMS, '/api/teams', TWO_TEAMS, async (page) => { (await page.until('the box', () => page.document.querySelector('input[type="checkbox"]')) as any).click(); }, 'Beta'],
+  ['tags', 'app/(app)/settings/tags/page.tsx', '/api/tags', [{ id: 't1', name: 'launch', color: '#6366f1', count: 1 }], async (page) => {
+    await page.click(/New Tag/);
+    fill(page, page.document.querySelector('[aria-label="Tag name"]'), 'urgent');
+    await page.click('Create');
+  }, 'launch'],
+];
+for (const [what, file, list, rows, again, stays] of AGAIN) {
+  for (const status of [500, 403]) {
+    test(`${what}: read again and ${status === 403 ? 'refused, the rows go' : 'failed, the rows stay under a notice'}`, async () => {
+      // Teams reads its list twice as it opens, so the trouble starts only once the rows are up.
+      let broken = false;
+      const page = await show(file, {
+        api: (method, at) => at === list && method === 'GET' ? (broken ? { status, body: {} } : { body: rows })
+          : method !== 'GET' ? { body: {} } : at.startsWith('/api/teams/') ? { status: 500, body: {} } : undefined,
+      });
+      await page.until('the rows', () => page.text().includes(stays));
+      await settle();
+      broken = true;
+      await again(page);
+      const says = status === 403 ? `You don’t have access to ${what}.` : `Could not load ${what}.`;
+      await page.until('the notice', () => page.text().includes(says));
+      assert.equal(page.text().includes(stays), status !== 403);
+    });
+  }
+}
+
+test('a receipt opened from an agent’s drawer holds the keyboard, takes Escape first and gives the focus back', async () => {
+  const turn = { id: 'n1', trigger_kind: 'mention', space_id: null, input_messages_json: [], tool_calls_json: [], raw_reply_text: 'Done', latency_ms: 12, model_name: null, tokens_in: 1, tokens_out: 1, result: 'success', error: null, created_at: '2026-12-01T00:00:00Z' };
+  const page = await show('app/(app)/settings/agent/page.tsx', {
+    api: (_method, at) => at === '/api/agent-employees' ? { body: [agent('e1', 'Forge')] }
+      : at === '/api/agent-employees/e1/turns' ? { body: { turns: [turn] } }
+        : at === '/api/agent-employees/e1/turns/n1/receipt' ? { body: { action_id: 'a1' } }
+          : at === '/api/agent/actions/a1/receipt' ? { status: 404, body: {} } : undefined,
+  });
+  await page.until('the agent', () => page.document.querySelector('[data-testid="employee-row-e1"] button'));
+  (page.document.querySelector('[data-testid="employee-row-e1"] button') as any).click();
+  const open: any = await page.until('the turn', () => page.all('button[aria-expanded="false"]').find((element) => element.textContent.includes('mention')));
+  open.click();
+  const view: any = await page.until('the receipt button', () => page.document.querySelector('[data-testid="turn-view-receipt-n1"]'));
+  view.focus();
+  view.click();
+  const receipt = () => page.document.querySelector('[data-testid="receipt-close"]')?.closest('[role="dialog"]');
+  const box: any = await page.until('the receipt', receipt);
+  const active = () => page.document.activeElement as any;
+  await page.until('focus in the receipt', () => box.contains(active()));
+  assert.ok(key(page, active(), 'Tab').defaultPrevented, 'Tab stays in the receipt');
+  assert.ok(box.contains(active()));
+  key(page, active(), 'Escape');
+  await page.until('the receipt closes', () => !receipt());
+  assert.ok(page.document.querySelector('[data-testid="drawer-close"]'), 'the drawer is still open');
+  // The focus is given back just after the box has gone.
+  await page.until('the focus is back', () => active() === view);
+});
+
+// ── Last round: what is on screen after a write, a refusal or a late answer ─
+
+test('a server’s switches are off limits after a change until a read of it has worked', async () => {
+  let written = false;
+  let broken = true;
+  const page = await show(INTEGRATIONS, {
+    api: (method, at) => {
+      if (method === 'PUT') { written = true; return { body: {} }; }
+      if (at === '/api/mcp-connections') return { body: [server()] };
+      if (at === '/api/mcp-connections/c1') return written && broken ? { status: 500, body: {} } : { body: server({ tool_overrides: [] }) };
+      return undefined;
+    },
+  });
+  await page.click(/^Zapier MCP/);
+  const toggle = () => page.document.querySelector('[role="switch"]') as any;
+  (await page.until('the switch', toggle)).click();
+  await page.until('the failure', () => page.text().includes('Could not load this server’s tools.'));
+  assert.ok(toggle().disabled, 'the old switch cannot be pressed');
+  assert.ok((page.document.querySelector('select') as any).disabled, 'nor its level');
+  broken = false;
+  await page.click('Try again');
+  await page.until('the switch is back', () => !toggle().disabled && toggle().getAttribute('aria-disabled') === 'false');
+});
+
+test('an answer asked for before a failed test does not take the reason off the card', async () => {
+  const gate = held();
+  let reason: string | null = null;
+  let reads = 0;
+  const page = await show(INTEGRATIONS, {
+    api: (_method, at) => {
+      if (at === '/api/mcp-connections/c1/test') { reason = 'Connection refused by host'; return { status: 502, body: { error: reason } }; }
+      if (at === '/api/mcp-connections') return { body: [server({ connection_error: reason })] };
+      if (at !== '/api/mcp-connections/c1') return undefined;
+      return reads++ === 0 ? { wait: gate.wait, body: server({ tool_overrides: [] }) } : { body: server({ connection_error: reason, tool_overrides: [] }) };
+    },
+  });
+  const card = () => page.all('div').some((element) => element.textContent === 'Connection refused by host');
+  await page.click(/^Zapier MCP/);
+  await page.click('Test');
+  await page.until('the reason', card);
+  gate.release();
+  await settle();
+  assert.ok(card(), 'the older answer was dropped');
+});
+
+/** Chooses in a React select. */
+function choose(page: { window: any }, field: any, value: string) {
+  Object.getOwnPropertyDescriptor(page.window.HTMLSelectElement.prototype, 'value')!.set!.call(field, value);
+  field.dispatchEvent(new page.window.Event('change', { bubbles: true }));
+}
+
+test('mention groups: after a member is added, a read that fails is never “No members yet”', async () => {
+  let added = false;
+  const page = await show(GROUPS, {
+    api: (method, at) => {
+      if (method === 'POST') { added = true; return { body: {} }; }
+      if (at === '/api/members') return { body: [{ id: 'u1', name: 'Ada', email: 'ada@example.test' }] };
+      if (at === '/api/groups') return { body: [{ ...GROUP, member_count: added ? 1 : 0 }] };
+      return at === '/api/groups/g1' ? (added ? { status: 500, body: {} } : { body: { ...GROUP, member_count: 0, members: [] } }) : undefined;
+    },
+  });
+  await page.click(/Press crew@press/);
+  await page.until('the empty group', () => page.text().includes('No members yet.'));
+  choose(page, await page.until('the picker', () => page.document.querySelector('[aria-label="Add a member"]:not([disabled])')), 'u1');
+  await page.click('Add');
+  await page.until('the failure', () => page.text().includes('Could not load the members.'));
+  assert.doesNotMatch(page.text(), /No members yet|Loading members/);
+  assert.ok(page.button('Try again'));
+});
+
+test('mention groups: a removed member is not left on screen when the read after it fails', async () => {
+  let removed = false;
+  const page = await show(GROUPS, {
+    api: (method, at) => {
+      if (method === 'DELETE') { removed = true; return { body: {} }; }
+      if (at === '/api/groups') return { body: [{ ...GROUP, member_count: removed ? 1 : 2 }] };
+      return at === '/api/groups/g1' ? (removed ? { status: 500, body: {} } : { body: { ...GROUP, members: [person('u1', 'Ada'), person('u2', 'Bo')] } }) : undefined;
+    },
+  });
+  await page.click(/Press crew@press/);
+  await page.click('Remove Ada');
+  await page.until('the failure', () => page.text().includes('Could not load the members.'));
+  assert.ok(!page.button('Remove Ada') && !page.button('Remove Bo'));
+});
+
+test('mention groups: after a refused list and a retry, no group is left on “Loading”', async () => {
+  let refused = false;
+  const page = await show(GROUPS, {
+    api: (method, at) => {
+      if (method === 'DELETE') { refused = true; return { body: {} }; }
+      if (at === '/api/groups') return refused ? { status: 403, body: {} } : { body: [GROUP] };
+      return at === '/api/groups/g1' ? { body: { ...GROUP, members: [person('u1', 'Ada')] } } : undefined;
+    },
+  });
+  await page.click(/Press crew@press/);
+  await page.click('Remove Ada');
+  await page.until('the refusal', () => page.text().includes('You don’t have access to mention groups.'));
+  refused = false;
+  await page.click('Try again');
+  await page.until('the group', () => page.text().includes('@press'));
+  await settle();
+  assert.doesNotMatch(page.text(), /Loading members/);
+  await page.click(/Press crew@press/);
+  await page.until('its members', () => page.button('Remove Ada'));
+});
+
+test('task rules: a ticked action without its value keeps Create off and says so', async () => {
+  const page = await show('app/(app)/settings/workflows/page.tsx', { api: () => undefined });
+  await page.click('New task rule');
+  fill(page, await page.until('the form', () => page.document.querySelector('input[placeholder^="e.g."]')), 'Ship it');
+  const boxes = page.all('input[type="checkbox"]');
+  boxes[0].click(); // Add a comment
+  fill(page, page.document.querySelector('input[placeholder="Comment text..."]'), 'Shipped');
+  await page.until('it can be saved', () => !page.button('Create task rule')!.disabled);
+  boxes[2].click(); // Add label, and there is none to choose
+  await page.until('it cannot', () => page.button('Create task rule')!.disabled);
+  assert.ok(page.text().includes('To create the rule: choose a label.'));
+});
+
+const PEOPLE_PAGE = 'app/(app)/settings/members/page.tsx';
+const ADA = { id: 'u1', name: 'Ada', email: 'ada@example.test', title: null, role: 'member', kind: 'human', is_active: true,
+  lifecycle_status: 'active', profile_summary: null, expertise_tags: [], avatar_url: null, timezone: null, status_text: null, status_emoji: null,
+  stats: { assigned_tasks_open: 1, spaces: 1, wiki_pages: 0, active_mcp_tokens: 0, active_oauth_grants: 0 } };
+const INVITE = { id: 'i1', email: 'new.hire@example.test', role: 'member', status: 'pending', user_id: null, inviter_name: 'Ines', accepted_at: null, expires_at: null, created_at: null };
+const DIRECTORY = { members: [ADA], invites: [INVITE], summary: { active: 1, pending: 1, inactive: 0, agents: 0 } };
+
+/** The People page whose directory answers well until something is done, then `then`. */
+async function people(then: number) {
+  const state = { changed: false };
+  const page = await show(PEOPLE_PAGE, {
+    api: (method, at) => {
+      if (method === 'DELETE') { state.changed = true; return { body: {} }; }
+      if (at === '/api/members/directory') return state.changed ? { status: then, body: {} } : { body: DIRECTORY };
+      return at === '/api/members/u1/detail' ? { status: 500, body: {} } : at === '/api/members/seats' ? { status: 500, body: {} } : undefined;
+    },
+  });
+  await page.until('the invitation', () => page.text().includes(INVITE.email));
+  return { page, state };
+}
+
+test('People: a refusal takes the pending invitations with their addresses too', async () => {
+  const { page } = await people(403);
+  await page.click('Revoke');
+  await page.until('the refusal', () => page.text().includes('You don’t have access to people.'));
+  assert.ok(!page.text().includes(INVITE.email) && !page.button('Reissue') && !page.button('Revoke'));
+  assert.doesNotMatch(page.text(), /Ada/);
+});
+
+test('People: a reload that fails keeps the people and says so above them', async () => {
+  const { page } = await people(500);
+  await page.click('Revoke');
+  await page.until('the notice', () => page.text().includes('Could not load people.'));
+  assert.match(page.text(), /Ada/);
+});
+
+test('People: the bulk check follows the same rule on a refusal', async () => {
+  const { page, state } = await people(403);
+  (page.document.querySelector('[data-testid="open-bulk-invite-btn"]') as any).click();
+  const area: any = await page.until('the box', () => page.document.querySelector('[data-testid="bulk-invite-textarea"]'));
+  Object.getOwnPropertyDescriptor(page.window.HTMLTextAreaElement.prototype, 'value')!.set!.call(area, 'someone@example.test');
+  area.dispatchEvent(new page.window.Event('input', { bubbles: true }));
+  state.changed = true;
+  const review: any = await page.until('the review button', () => page.document.querySelector('[data-testid="bulk-invite-review-btn"]:not([disabled])'));
+  review.click();
+  await page.until('the refusal', () => page.text().includes('You don’t have access to people.'));
+  assert.ok(!page.text().includes(INVITE.email) && !page.button('Reissue'));
+});
+
+test('teams: read once at the start, and a late answer without archived teams does not undo “Show archived”', async () => {
+  const gate = held();
+  let reads = 0;
+  const gone = { ...team('tg', 'Gamma'), is_archived: true };
+  const page = await show(TEAMS, {
+    api: (_method, at) => at === '/api/teams' ? (reads++ === 0 ? { wait: gate.wait, body: TWO_TEAMS } : { body: [...TWO_TEAMS, gone] })
+      : at.startsWith('/api/teams/') ? { status: 500, body: {} } : undefined,
+  });
+  const box: any = await page.until('the box', () => page.document.querySelector('input[type="checkbox"]'));
+  await settle();
+  assert.equal(reads, 1);
+  box.click();
+  await page.until('the archived team', () => page.text().includes('Gamma'));
+  gate.release();
+  await settle();
+  assert.match(page.text(), /Gamma/);
+});
+
+// ── Final fixes: what a refusal, a slow write or an old list must not do ─────
+
+const SEATS = { hosted: false, growth_frozen: false, invites_allowed: true, active_members: 1, pending_invites: 2, seat_limit: null, guests: 0, guest_limit: null };
+const SECOND = { ...INVITE, id: 'i2', email: 'second.hire@example.test' };
+const FRESH = { invite_url: 'https://deft.example.test/invite/fresh', expires_at: null };
+const linkShown = (page: any) => !!page.document.querySelector('input[readonly]') || page.text().includes('Fresh invite link');
+const buttons = (page: any, name: string) => page.all('button').filter((element: any) => element.textContent.trim() === name);
+
+test('People: a refusal after “Reissue” closes the link panel with the rest', async () => {
+  let sent = false;
+  const page = await show(PEOPLE_PAGE, {
+    api: (method, at) => {
+      if (method === 'POST') { sent = true; return { body: FRESH }; }
+      if (at === '/api/members/directory') return sent ? { status: 403, body: {} } : { body: DIRECTORY };
+      return at.startsWith('/api/members/') ? { status: 500, body: {} } : undefined;
+    },
+  });
+  await page.click('Reissue');
+  await page.until('the refusal', () => page.text().includes('You don’t have access to people.'));
+  assert.ok(!linkShown(page) && !page.text().includes(INVITE.email));
+});
+
+test('People: a reissue that answers after a refused “Revoke” brings no link back', async () => {
+  const gate = held();
+  let revoked = false;
+  let reads = 0;
+  const page = await show(PEOPLE_PAGE, {
+    api: (method, at) => {
+      if (method === 'POST') return { wait: gate.wait, body: FRESH };
+      if (method === 'DELETE') { revoked = true; return { body: {} }; }
+      if (at === '/api/members/directory') {
+        if (revoked) { revoked = false; return { status: 403, body: {} }; }
+        // The read after the late reissue fails for another reason, so nothing else would close the panel.
+        return reads++ === 0 ? { body: { ...DIRECTORY, invites: [INVITE, SECOND] } } : { status: 500, body: {} };
+      }
+      return at.startsWith('/api/members/') ? { status: 500, body: {} } : undefined;
+    },
+  });
+  await page.until('both invitations', () => page.text().includes(SECOND.email));
+  buttons(page, 'Reissue')[0].click();
+  await settle();
+  buttons(page, 'Revoke')[1].click();
+  await page.until('the refusal', () => page.text().includes('You don’t have access to people.'));
+  gate.release();
+  await settle();
+  assert.ok(!linkShown(page));
+});
+
+/** Opens the bulk invite box, writes one address and presses “review”. */
+async function reviewOneAddress(page: any) {
+  (page.document.querySelector('[data-testid="open-bulk-invite-btn"]') as any).click();
+  const area: any = await page.until('the box', () => page.document.querySelector('[data-testid="bulk-invite-textarea"]'));
+  Object.getOwnPropertyDescriptor(page.window.HTMLTextAreaElement.prototype, 'value')!.set!.call(area, 'someone@example.test');
+  area.dispatchEvent(new page.window.Event('input', { bubbles: true }));
+  const review: any = await page.until('the review button', () => page.document.querySelector('[data-testid="bulk-invite-review-btn"]:not([disabled])'));
+  review.click();
+}
+
+test('People: the bulk check takes a refusal in even when the seat read fails', async () => {
+  let refused = false;
+  const page = await show(PEOPLE_PAGE, {
+    api: (_method, at) => {
+      if (at === '/api/members/directory') return refused ? { status: 403, body: {} } : { body: DIRECTORY };
+      if (at === '/api/members/seats') return refused ? { status: 0, body: {} } : { body: SEATS };
+      return at === '/api/members/u1/detail' ? { status: 500, body: {} } : undefined;
+    },
+  });
+  await page.until('the invitation', () => page.text().includes(INVITE.email));
+  refused = true;
+  await reviewOneAddress(page);
+  await page.until('the refusal', () => page.text().includes('You don’t have access to people.'));
+  assert.ok(!page.text().includes(INVITE.email));
+});
+
+test('People: the bulk check takes a refusal in while the seat read still hangs', async () => {
+  const gate = held();
+  let refused = false;
+  const page = await show(PEOPLE_PAGE, {
+    api: (_method, at) => {
+      if (at === '/api/members/directory') return refused ? { status: 403, body: {} } : { body: DIRECTORY };
+      if (at === '/api/members/seats') return refused ? { wait: gate.wait, body: SEATS } : { body: SEATS };
+      return at === '/api/members/u1/detail' ? { status: 500, body: {} } : undefined;
+    },
+  });
+  await page.until('the invitation', () => page.text().includes(INVITE.email));
+  refused = true;
+  await reviewOneAddress(page);
+  await page.until('the refusal', () => page.text().includes('You don’t have access to people.'));
+  assert.ok(!page.text().includes(INVITE.email));
+  gate.release();
+});
+
+test('People: a bulk check that was overtaken gives no plan to send', async () => {
+  const gate = held();
+  let next: 'ok' | 'slow' | 'refused' = 'ok';
+  const page = await show(PEOPLE_PAGE, {
+    api: (method, at) => {
+      if (method === 'DELETE') { next = 'refused'; return { body: {} }; }
+      if (at === '/api/members/directory') return next === 'refused' ? { status: 403, body: {} } : next === 'slow' ? { wait: gate.wait, body: DIRECTORY } : { body: DIRECTORY };
+      if (at === '/api/members/seats') return { body: SEATS };
+      return at === '/api/members/u1/detail' ? { status: 500, body: {} } : undefined;
+    },
+  });
+  await page.until('the invitation', () => page.text().includes(INVITE.email));
+  next = 'slow';
+  await reviewOneAddress(page);
+  await settle();
+  await page.click('Revoke');
+  await page.until('the refusal', () => page.text().includes('You don’t have access to people.'));
+  gate.release();
+  const send: any = await page.until('the review', () => page.document.querySelector('[data-testid="bulk-invite-send-btn"]'));
+  assert.ok(send.disabled);
+});
+
+test('a server’s switches wait for a write, also after closing and opening it again', async () => {
+  const gate = held();
+  let puts = 0;
+  const page = await show(INTEGRATIONS, {
+    api: (method, at) => {
+      if (method === 'PUT') { puts++; return { wait: gate.wait, body: {} }; }
+      if (at === '/api/mcp-connections') return { body: [server()] };
+      return at === '/api/mcp-connections/c1' ? { body: server({ tool_overrides: [] }) } : undefined;
+    },
+  });
+  await page.click(/^Zapier MCP/);
+  const toggle = () => page.document.querySelector('[role="switch"]') as any;
+  (await page.until('the switch', toggle)).click();
+  await settle();
+  await page.click(/^Zapier MCP/);
+  await page.click(/^Zapier MCP/);
+  await settle();
+  assert.equal(toggle().getAttribute('aria-disabled'), 'true', 'the switch still waits');
+  assert.equal(page.document.querySelector('select')!.getAttribute('aria-disabled'), 'true', 'and its level');
+  toggle().click();
+  await settle();
+  assert.equal(puts, 1);
+  gate.release();
+  await page.until('the switch is back', () => toggle().getAttribute('aria-disabled') === 'false');
+});
+
+test('mention groups: an older list does not overwrite a newer one', async () => {
+  const gate = held();
+  let count = 0;
+  let listReads = 0;
+  const page = await show(GROUPS, {
+    api: (method, at) => {
+      if (method === 'POST') { count = 1; return { body: {} }; }
+      if (method === 'DELETE') { count = 0; return { body: {} }; }
+      if (at === '/api/members') return { body: [{ id: 'u1', name: 'Ada', email: 'ada@example.test' }] };
+      // The second list, the one after the add, is slow and says one member.
+      if (at === '/api/groups') return ++listReads === 2 ? { wait: gate.wait, body: [{ ...GROUP, member_count: 1 }] } : { body: [{ ...GROUP, member_count: count }] };
+      return at === '/api/groups/g1' ? { body: { ...GROUP, member_count: count, members: count ? [person('u1', 'Ada')] : [] } } : undefined;
+    },
+  });
+  await page.click(/Press crew@press/);
+  choose(page, await page.until('the picker', () => page.document.querySelector('[aria-label="Add a member"]:not([disabled])')), 'u1');
+  await page.click('Add');
+  await page.click('Remove Ada');
+  await page.until('the empty group', () => page.text().includes('No members yet.'));
+  gate.release();
+  await settle();
+  assert.match(page.text(), /0 members/);
+});
+
+test('mention groups: “Add” waits with its picker, and a choice from an old list is not sent', async () => {
+  const gate = held();
+  let removed = false;
+  let posts = 0;
+  const page = await show(GROUPS, {
+    api: (method, at) => {
+      if (method === 'POST') { posts++; return { body: {} }; }
+      if (method === 'DELETE') { removed = true; return { body: {} }; }
+      if (at === '/api/members') return { body: [{ id: 'u3', name: 'Cy', email: 'cy@example.test' }] };
+      if (at === '/api/groups') return { body: [GROUP] };
+      // After the removal someone else has added Cy in the meantime.
+      if (at !== '/api/groups/g1') return undefined;
+      return removed ? { wait: gate.wait, body: { ...GROUP, members: [person('u2', 'Bo'), person('u3', 'Cy')] } } : { body: { ...GROUP, members: [person('u1', 'Ada'), person('u2', 'Bo')] } };
+    },
+  });
+  await page.click(/Press crew@press/);
+  choose(page, await page.until('the picker', () => page.document.querySelector('[aria-label="Add a member"]:not([disabled])')), 'u3');
+  await page.click('Remove Ada');
+  await settle();
+  assert.ok(page.button('Add')!.disabled, 'Add waits with the picker');
+  gate.release();
+  await page.until('the new list', () => page.button('Remove Cy'));
+  assert.ok(page.button('Add')!.disabled, 'and the old choice is not offered again');
+  page.button('Add')!.click();
+  await settle();
+  assert.equal(posts, 0);
+});

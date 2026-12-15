@@ -13,3 +13,4 @@ export * from './message-limits';
 export * from './slack-payload';
 export * from './task-view-config';
 export * from './appearance';
+export * from './memory-scope';

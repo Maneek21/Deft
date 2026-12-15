@@ -62,6 +62,8 @@ type ChatContextType = {
   threadMessage: ThreadMessage | null;
   setThreadMessage: (msg: ThreadMessage | null) => void;
   unreadCounts: Map<string, number>;
+  /** False until unreadCounts holds the server's answer (an empty map before that says nothing). Absent: a provider that does not track it, taken as loaded. */
+  unreadCountsLoaded?: boolean;
   mentionCounts: Map<string, number>;
   markSpaceRead: (spaceId: string, through?: string) => void;
   refreshSpaces: () => void;

@@ -9,16 +9,16 @@ export function TaskReferenceItem({ reference: ref, onOpen }: { reference: TaskR
   if (row.kind === 'document') {
     return (
       <Link href={row.href}
-        className="flex items-start gap-2.5 px-3 py-2 rounded-lg bg-[var(--surface-container)] hover:bg-[var(--bg-hover)] transition-colors">
-        <span className="mt-0.5 w-6 shrink-0 text-center text-[15px] leading-6 text-[var(--muted)]">
-          {row.icon ?? <FileText size={16} className="inline" />}
+        className="flex items-start gap-2.5 min-h-11 px-3 py-2 rounded-[var(--radius-md)] hover:bg-[var(--bg-hover)] transition-colors">
+        <span className="mt-0.5 w-6 shrink-0 text-center text-[16px] leading-6 text-[var(--on-surface-variant)]">
+          {row.icon ?? <FileText size={16} aria-hidden="true" className="inline" />}
         </span>
         <div className="flex-1 min-w-0">
-          <span className="block text-[12px] font-medium truncate text-[var(--foreground)]">
+          <span className="block text-[13px] leading-5 font-medium truncate text-[var(--on-surface)]">
             {row.title}
           </span>
           {row.preview && (
-            <p className="text-[11px] truncate leading-[1.4] text-[var(--muted)]">
+            <p className="text-[12px] truncate leading-4 text-[var(--outline)]">
               {row.preview}
             </p>
           )}
@@ -28,37 +28,41 @@ export function TaskReferenceItem({ reference: ref, onOpen }: { reference: TaskR
   }
   if (row.kind === 'other') {
     return (
-      <div className="px-3 py-2 rounded-lg text-[12px] bg-[var(--surface-container)] text-[var(--muted)]">
+      <div className="px-3 py-2 rounded-[var(--radius-md)] text-[13px] leading-5 text-[var(--outline)]">
         {ref.author_name || 'Unknown'}
       </div>
     );
   }
-  return (
-    <div
-      onClick={() => {
-        if (row.href) onOpen(row.href);
-      }}
-      className="flex items-start gap-2.5 px-3 py-2 rounded-lg cursor-pointer hover:bg-[var(--bg-hover)] transition-colors"
-      style={{ background: 'var(--surface-container)' }}>
-      <PersonAvatar name={ref.author_name} avatarUrl={ref.author_avatar} size={24} fontSize={9} className="mt-0.5" />
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2 mb-0.5">
-          <span className="text-[12px] font-medium" style={{ color: 'var(--foreground)' }}>
+  const { href } = row;
+  const ground = 'flex w-full min-h-11 items-start gap-2.5 rounded-[var(--radius-md)] px-3 py-2 text-left';
+  const body = (
+    <>
+      {/* Nobody to name, nobody to draw. */}
+      {ref.author_name && <PersonAvatar name={ref.author_name} avatarUrl={ref.author_avatar} kind={ref.author_kind} size={24} className="mt-0.5" />}
+      <span className="min-w-0 flex-1">
+        <span className="mb-0.5 flex items-center gap-2">
+          <span className="min-w-0 truncate text-[13px] leading-5 font-medium text-[var(--on-surface)]">
             {ref.author_name || 'Unknown'}
           </span>
           {ref.space_name && (
-            <span className="text-[10px] px-1.5 py-0.5 rounded"
-              style={{ background: 'var(--surface-container-high)', color: 'var(--muted)' }}>
+            <span className="deft-chip min-w-0 truncate">
               #{ref.space_name}
             </span>
           )}
-        </div>
+        </span>
         {ref.message_preview && (
-          <p className="text-[11px] truncate" style={{ color: 'var(--muted)', lineHeight: '1.4' }}>
+          <span className="block truncate text-[12px] leading-4 text-[var(--outline)]">
             {ref.message_preview}
-          </p>
+          </span>
         )}
-      </div>
-    </div>
+      </span>
+    </>
+  );
+  // A message this person can open is a button, so the keyboard opens it too.
+  if (!href) return <div className={ground}>{body}</div>;
+  return (
+    <button type="button" onClick={() => onOpen(href)} className={`${ground} transition-colors hover:bg-[var(--bg-hover)]`}>
+      {body}
+    </button>
   );
 }

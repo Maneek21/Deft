@@ -1,72 +1,10 @@
 'use client';
 
-import { useEffect, useRef, useState, useLayoutEffect, useMemo } from 'react';
-import { EMOJI_DATA, EMOJI_KEYWORDS } from '@/lib/emoji-data';
+import { useEffect, useRef, useState, useLayoutEffect, useMemo, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
+import { emojiCategories, firstFilledCategory, searchEmoji } from '@/lib/emoji-data';
+import { PICKER_WIDTH, pickerHeight, placePicker, type PickerPlace } from '@/lib/emoji-picker-place';
 import { useOverlayDismiss } from './overlay-primitives';
-
-// ═══ Expanded emoji set (~500 emoji) ═══
-
-const CORRUPTED_EMOJI_DATA_UNUSED: Record<string, { emoji: string[]; icon: string }> = {
-  'Frequent': { icon: '🕐', emoji: [] }, // Populated from localStorage
-  'Smileys': { icon: '😀', emoji: [
-    '😀','😃','����','😁','😆','😅','🤣','��','🙂','🙃','😉','😊','😇','🥰','😍','🤩','😘','😗','😚','😙',
-    '����','����','😛','😜','🤪','😝','🤑','🤗','🤭','🤫','🤔','🫡','🤐','🤨','😐','😑','😶','🫥','😏','😒',
-    '🙄','😬','🤥','😌','😔','😪','🤤','😴','😷','🤒','🤕','🤢','����','🥴','😵','🤯','🥱','😤','😠','😡',
-    '🤬','😈','👿','💀','☠️','💩','🤡','👹','👺','👻','👽','👾','🤖','😺','😸','😹','😻','😼','😽','🙀','😿','😾',
-  ]},
-  'People': { icon: '👋', emoji: [
-    '👋','🤚','🖐️','✋','🖖','🫱','🫲','🫳','🫴','👌','🤌','🤏','✌️','🤞','🫰','🤟','🤘','🤙','👈','👉',
-    '👆','🖕','👇','☝️','🫵','👍','👎','✊','👊','🤛','🤜','👏','🙌','🫶','🤝','🙏','✍️','💅','🤳','💪',
-    '👶','👧','🧒','👦','👩','🧑','👨','👵','🧓','👴','👮','🕵️','💂','🥷','👷','🤴','👸','🧙','🦸','🧑‍💻',
-  ]},
-  'Nature': { icon: '🌿', emoji: [
-    '🐶','🐱','🐭','🐹','🐰','🦊','🐻','🐼','🐨','🐯','🦁','🐮','🐷','🐸','🐵','🐔','🐧','🐦','🦅','🦆',
-    '🦉','🐝','🐛','🦋','🐌','🐞','🐜','🪲','🕷️','🦂','🐢','🐍','🦎','🦕','🐙','🦑','🦐','🦀','🐡','🐠',
-    '🌸','💐','🌷','🌹','🥀','🌺','🌻','🌼','🌱','🪴','🌲','🌳','🌴','🌵','🍀','🍁','🍂','🍃','🌍','🌎','🌏',
-  ]},
-  'Food': { icon: '🍕', emoji: [
-    '🍎','��','🍊','��','🍌','🍉','🍇','🍓','🫐','🍈','🍒','🍑','🥭','🍍','🥥','🥝','🍅','🍆','🥑','🥦',
-    '🌶️','🫑','🥕','🧅','🌽','🥔','🍠','🥐','🍞','🥖','🥨','🧀','🥚','🍳','🥞','🧇','🥓','🥩','🍗','🍖',
-    '🍔','🍟','��','🌭','🥪','🌮','🌯','🫔','🥗','🍝','🍜','🍲','🍛','🍣','🍱','🥟','🍩','🍪','🎂','🍰',
-    '☕','🍵','🧃','🥤','🧋','🍺','🍻','🥂','🍷','🍸','🍹','🧉',
-  ]},
-  'Activity': { icon: '⚽', emoji: [
-    '⚽','🏀','🏈','⚾','🥎','🎾','🏐','🏉','🥏','���','🏓','🏸','🏒','🥍','🏑','🥅','⛳','🏹','🎣','🤿',
-    '🥊','🥋','🎽','🛹','🛼','🛷','⛸️','🥌','🎿','⛷️','🏂','🏋️','🤸','🤺','🤾','🏌️','🏇','🧘','🏄','🏊',
-    '🎪','🎭','🎨','🎬','🎤','🎧','🎼','🎹','🥁','🎷','🎺','🎸','🎻','🎲','♟️','🎯','🎳','🎮','🕹️','🧩',
-  ]},
-  'Travel': { icon: '✈️', emoji: [
-    '🚗','🚕','🚙','🚌','🚎','🏎️','🚓','🚑','🚒','🚐','🛻','🚚','🚛','🚜','🛵','🏍️','🛺','🚲','🛴','🛹',
-    '🚁','🛸','🚀','🛩️','✈️','🚂','🚆','🚇','🚊','🚉','🏠','🏡','🏢','🏣','🏥','🏦','🏨','🏩','🏪','🏫',
-    '⛪','🕌','🕍','⛩️','🕋','⛲','⛺','🌁','🌃','🌄','🌅','🌆','🌇','🌉','♨️','🎠','🎡','🎢','🗽','🗼','🏰',
-  ]},
-  'Objects': { icon: '💡', emoji: [
-    '🔥','✨','⭐','🌟','💡','💯','✅','❌','❓','❗','💬','💭','🎉','🎊','🎯','🏆','🥇','🏅','🎖️','🚀',
-    '💻','📱','⌨️','🖥️','🖨️','📷','📹','🎥','📺','📻','⏰','⏱️','⏲️','🕰️','📌','📎','✏️','📝','📊','📈',
-    '📉','📁','📂','🗂️','📰','🔑','🔒','🔓','🔧','🔨','⚙️','🧲','🔬','🔭','📡','💉','💊','🩹','🪣','🧴',
-    '❤️','🧡','💛','💚','💙','💜','🖤','🤍','🤎','💔','❤️‍🔥','��','💞','💓','💗','����','💘','💝',
-  ]},
-  'Symbols': { icon: '🔣', emoji: [
-    '⚠️','🚫','⛔','🔴','🟠','🟡','🟢','🔵','🟣','⚫','⚪','🟤','🔶','🔷','🔸','🔹','▪️','▫️','◻️','◼️',
-    '♻️','💲','💱','©️','®️','™️','✔️','☑️','✖️','❕','❔','‼️','⁉️','➡️','⬅️','⬆️','⬇️','↗️','↘️','↙️','↖️',
-    '🔀','🔁','🔂','▶️','⏩','⏭️','⏯️','◀️','⏪','⏮️','🔼','⏫','🔽','⏬','⏸️','⏹️','⏺️','⏏️','🎦','🔅','🔆',
-  ]},
-};
-
-// Emoji keyword search data (partial — covers common emoji)
-const CORRUPTED_EMOJI_KEYWORDS_UNUSED: Record<string, string> = {
-  '😀': 'grin happy smile', '😂': 'laugh cry joy', '😍': 'love heart eyes', '🤔': 'think hmm',
-  '👍': 'thumbs up yes good ok', '👎': 'thumbs down no bad', '❤️': 'heart love red', '���': 'fire hot lit',
-  '✨': 'sparkle stars magic', '🎉': 'party celebrate tada', '✅': 'check done yes complete',
-  '❌': 'cross no wrong', '🚀': 'rocket launch ship', '💡': 'idea bulb light', '💯': 'hundred perfect',
-  '👏': 'clap applause', '🙏': 'pray please thank', '💪': 'muscle strong flex',
-  '😊': 'blush shy smile', '🤣': 'rofl rolling laugh', '😢': 'cry sad tear', '😤': 'angry huff',
-  '🥰': 'love hearts smiling', '🤝': 'handshake deal agree', '🎯': 'target bullseye goal',
-  '☕': 'coffee cup drink', '🍕': 'pizza food', '🍺': 'beer drink cheers', '🏆': 'trophy winner champion',
-  '💻': 'laptop computer code', '📱': 'phone mobile', '⏰': 'alarm clock time', '📝': 'memo note write',
-  '🔑': 'key password', '🔒': 'lock secure', '⭐': 'star favorite', '💬': 'speech chat message',
-  '📊': 'chart graph data', '📈': 'trend up growth', '🐛': 'bug insect', '🤖': 'robot bot ai',
-};
 
 const FREQUENT_KEY = 'deft-frequent-emoji';
 const MAX_FREQUENT = 16;
@@ -89,10 +27,6 @@ function recordEmojiUse(emoji: string) {
   } catch {}
 }
 
-const CATEGORY_NAMES = Object.keys(EMOJI_DATA);
-const PICKER_WIDTH = 300;
-const PICKER_HEIGHT = 400;
-
 type Props = {
   onSelect: (emoji: string) => void;
   onClose: () => void;
@@ -104,55 +38,43 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
   // The button that opened it, or the place that holds both.
   const placeRef = useRef<HTMLElement | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
-  const [activeCategory, setActiveCategory] = useState(CATEGORY_NAMES[0]);
+  const [pos, setPos] = useState<PickerPlace | null>(null);
+  const [height, setHeight] = useState(() => (typeof window === 'undefined' ? 400 : pickerHeight(window.innerHeight)));
+  // Where it sits in the tree, so the button's own wrapper is found even though the picker draws on the page.
+  const markerRef = useRef<HTMLSpanElement>(null);
   const [search, setSearch] = useState('');
 
-  // Load frequent emoji on mount
-  const [frequent, setFrequent] = useState<string[]>([]);
-  useEffect(() => { setFrequent(getFrequentEmoji()); }, []);
+  // What this person used most; read once, when the picker opens.
+  const [frequent] = useState<string[]>(getFrequentEmoji);
+  const categories = useMemo(() => emojiCategories(frequent), [frequent]);
+  const categoryNames = Object.keys(categories);
+  // Open on the first category that has emoji: Frequent is empty until something has been picked.
+  const [activeCategory, setActiveCategory] = useState(() => firstFilledCategory(categories));
 
-  // Update the Frequent category
-  EMOJI_DATA['Frequent']!.emoji = frequent;
+  // Search results: each symbol once, even if it sits in two categories.
+  const searchResults = useMemo(() => (search.trim() ? searchEmoji(search, categories) : null), [search, categories]);
 
-  // Search results
-  const searchResults = useMemo(() => {
-    if (!search.trim()) return null;
-    const q = search.toLowerCase();
-    const results: string[] = [];
-    // Search all categories
-    for (const cat of Object.values(EMOJI_DATA)) {
-      for (const emoji of cat.emoji) {
-        if (results.length >= 50) break;
-        const keywords = EMOJI_KEYWORDS[emoji] || '';
-        if (emoji.includes(q) || keywords.includes(q)) {
-          results.push(emoji);
-        }
-      }
-    }
-    return results;
-  }, [search]);
-
-  // Position
+  // Position: against its button, from a height that never changes, again when the window or a scroller moves it.
   useLayoutEffect(() => {
-    const anchor = anchorRef?.current || ref.current?.parentElement;
+    const anchor = anchorRef?.current || markerRef.current?.parentElement;
     placeRef.current = anchor ?? null;
     if (!anchor) return;
-    const rect = anchor.getBoundingClientRect();
-    let top = rect.top - PICKER_HEIGHT - 8;
-    let left = rect.left;
-    if (top < 8) top = rect.bottom + 8;
-    const isMobile = window.innerWidth < 480;
-    if (isMobile) {
-      top = Math.max(8, (window.innerHeight - PICKER_HEIGHT) / 2);
-      left = Math.max(8, (window.innerWidth - Math.min(PICKER_WIDTH, window.innerWidth - 16)) / 2);
-    } else {
-      if (top + PICKER_HEIGHT > window.innerHeight - 8) top = window.innerHeight - PICKER_HEIGHT - 8;
-      if (top < 8) top = 8;
-      if (left + PICKER_WIDTH > window.innerWidth - 8) left = window.innerWidth - PICKER_WIDTH - 8;
-      if (left < 8) left = 8;
-    }
-    setPos({ top, left });
+    const place = () => {
+      const rect = anchor.getBoundingClientRect();
+      setHeight(pickerHeight(window.innerHeight));
+      const next = placePicker(rect, { width: window.innerWidth, height: window.innerHeight });
+      // The same place is the same object: nothing is drawn again.
+      setPos((now) => (now && now.top === next.top && now.left === next.left && now.above === next.above ? now : next));
+    };
+    // What scrolls inside the picker (its own list) does not move the button.
+    const onScroll = (event: Event) => { if (!(event.target instanceof Node && ref.current?.contains(event.target))) place(); };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', onScroll, true);
+    };
   }, [anchorRef]);
 
   // Auto-focus search
@@ -172,10 +94,12 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
     onSelect(emoji);
   };
 
-  const displayEmoji = searchResults || EMOJI_DATA[activeCategory!]?.emoji || [];
+  const displayEmoji = searchResults || categories[activeCategory]?.emoji || [];
   const showFrequentTab = frequent.length > 0;
 
-  return (
+  // It draws on the page itself, not inside the message toolbar or composer: a clipped, transformed or
+  // scrolling parent would otherwise move or cut it.
+  const picker = (
     <div ref={ref}
       role="dialog"
       aria-label="Emoji"
@@ -183,11 +107,13 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
       style={{
         borderRadius: 'var(--radius-lg)',
         width: `min(${PICKER_WIDTH}px, calc(100vw - 1rem))`,
-        maxHeight: `${PICKER_HEIGHT}px`,
+        height: `${height}px`,
+        // Opening upwards, it grows from the button's corner (a pop-in scales about this point).
+        '--motion-origin': pos?.above ? 'bottom left' : 'top left',
         top: pos ? `${pos.top}px` : '-9999px',
         left: pos ? `${pos.left}px` : '-9999px',
         visibility: pos ? 'visible' : 'hidden',
-      }}
+      } as CSSProperties}
     >
       {/* Search input */}
       <div className="flex-shrink-0 px-2 pt-2">
@@ -204,7 +130,7 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
       {!searchResults && (
         <div className="no-scrollbar flex flex-shrink-0 items-center gap-0.5 overflow-x-auto px-2 py-1.5"
           style={{ borderBottom: '1px solid var(--ghost-border)' }}>
-          {CATEGORY_NAMES.map((cat) => {
+          {categoryNames.map((cat) => {
             if (cat === 'Frequent' && !showFrequentTab) return null;
             return (
               <button key={cat}
@@ -216,7 +142,7 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
                 aria-label={cat}
                 title={cat}
               >
-                {EMOJI_DATA[cat]?.icon}
+                {categories[cat]?.icon}
               </button>
             );
           })}
@@ -224,7 +150,7 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
       )}
 
       {/* Emoji grid */}
-      <div className="flex-1 overflow-y-auto p-2">
+      <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {searchResults && searchResults.length === 0 && (
           <div className="py-4 text-center text-[13px]" style={{ color: 'var(--outline)' }}>No emoji found</div>
         )}
@@ -241,5 +167,12 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
         </div>
       </div>
     </div>
+  );
+
+  return (
+    <>
+      <span ref={markerRef} hidden />
+      {typeof document === 'undefined' ? picker : createPortal(picker, document.body)}
+    </>
   );
 }

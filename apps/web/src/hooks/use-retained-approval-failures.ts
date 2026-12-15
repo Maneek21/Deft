@@ -1,30 +1,41 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
+import { useSWRConfig } from 'swr';
 import type { AgentAction } from '@/components/agent-action-card';
-import { failedApprovalSnapshot } from '@/lib/agent-action-presentation';
+import { invalidateRoomApprovals } from '@/hooks/use-room-pending-approvals-refresh';
+import { decideApproval, keptActions, watchApprovals, type ApprovalAnswer, type ApprovalDecision, type KeptAction } from '@/lib/approval-decision';
 
-type Retained = { group: string; action: AgentAction };
+const NONE: readonly KeptAction[] = [];
+const waits = (action: { status?: string; approval_status?: string }) => (action.status ?? action.approval_status ?? 'pending') === 'pending';
 
 /**
- * Keeps an approval card whose approve answered "failed" on screen after the
- * list it came from drops the settled action, so the reason stays visible
- * while the page is open. `group` is where the card was shown (an Inbox lane,
- * a message id).
+ * Approve and dismiss for one place that shows approvals, and what was decided
+ * there: an approval stays on screen after the list it came from drops it,
+ * until the person leaves the app (lib/approval-decision.ts). A failed one
+ * with its reason, a finished one as its receipt, a running one until it ends.
+ * `group` is where the card was shown (an Inbox lane, a message id).
  */
 export function useRetainedApprovalFailures() {
-  const [retained, setRetained] = useState<Retained[]>([]);
+  const retained = useSyncExternalStore(watchApprovals, keptActions, () => NONE);
+  const { cache, mutate } = useSWRConfig();
 
-  const retain = useCallback((group: string, action: AgentAction, result: unknown) => {
-    const failed = failedApprovalSnapshot(action, result);
-    if (!failed) return;
-    setRetained((current) => [...current.filter((entry) => entry.action.id !== action.id), { group, action: failed }]);
-  }, []);
+  /** Sends the decision, then reads the list again with `refresh`. */
+  const decide = useCallback(async (group: string, action: AgentAction, decision: ApprovalDecision, refresh?: () => unknown): Promise<ApprovalAnswer> => {
+    try {
+      return await decideApproval(group, action, decision);
+    } finally {
+      // The decision stands when the list cannot be read again.
+      await Promise.resolve(refresh?.()).catch(() => undefined);
+      // Every room this tab has read drops what it showed of it too (Q06), joined with the decision's own event.
+      invalidateRoomApprovals(cache, (key) => mutate(key));
+    }
+  }, [cache, mutate]);
 
-  /** The retained failures for `group` that `live` no longer lists. */
-  const retainedFor = useCallback((group: string, live: readonly { id: string }[] = []) => retained
-    .filter((entry) => entry.group === group && !live.some((action) => action.id === entry.action.id))
+  /** What is kept for `group`, unless `live` has it as something that no longer waits: a list read before the decision is older than it. */
+  const retainedFor = useCallback((group: string, live: readonly { id: string; status?: string; approval_status?: string }[] = []) => retained
+    .filter((entry) => entry.group === group && !live.some((action) => action.id === entry.action.id && !waits(action)))
     .map((entry) => entry.action), [retained]);
 
-  return { retain, retainedFor };
+  return { decide, retainedFor };
 }

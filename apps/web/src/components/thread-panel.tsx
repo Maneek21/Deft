@@ -21,7 +21,6 @@ import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel } from '@/lib/
 import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
 import { MenuKeys } from './message-tools';
 import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, shownFor } from '@/lib/chat-read-while-open';
-import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { spaceJoined, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { useAuth } from '@/lib/auth-context';
 import { chatDraftKey } from '@/lib/chat-drafts';
@@ -34,12 +33,12 @@ import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
 import { useToast } from './toast';
 import { useKeepAtEnd } from '@/hooks/use-keep-at-end';
-import { AgentActionCard, type AgentAction } from './agent-action-card';
-import { actionFromApproval } from '@/lib/approval-action';
+import { AgentActionCard } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
+import { roomActions, useRoomPendingApprovals, useRoomReceipts } from '@/hooks/use-room-receipts';
 import { AgentMessageBlocks, type AgentMessageBlocksProps } from './agent-message-blocks';
 import { resolveAgentCitationLink } from '@/lib/agent-citations';
-import useSWR, { mutate as swrMutate } from 'swr';
+import { mutate as swrMutate } from 'swr';
 import { inlineApprovalDisplayContent } from '@/lib/agent-approval-copy';
 import { ConversationReads, mergeMessagesById } from '@/lib/chat-history-merge';
 import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib/chat-message-events';
@@ -328,27 +327,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   const [postingPrompts, setPostingPrompts] = useState<Record<string, string[]>>({});
   const toast = useToast();
 
-  const { retain: retainFailure, retainedFor: retainedFailures } = useRetainedApprovalFailures();
-  const pendingBySpaceKey = spaceId
-    ? `/api/agent/actions/pending-by-space?space_id=${spaceId}`
-    : null;
-
-  const { data: pendingByMessage, error: pendingActionsError } = useSWR(
-    pendingBySpaceKey,
-    async (url: string) => {
-      const res = await roomPendingApprovalsRequest(url);
-      if (!res.ok) throw new Error(`Unable to load pending actions (${res.status})`);
-      const list: Array<AgentAction & { message_id: string }> = await res.json();
-      const map: Record<string, AgentAction[]> = {};
-      for (const action of list) {
-        if (!action.message_id) continue;
-        (map[action.message_id] ??= []).push(actionFromApproval(action));
-      }
-      return map;
-    },
-    { refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS, fallbackData: {} },
-  );
-  useRoomPendingApprovalsRefresh(pendingBySpaceKey);
+  const { decide, retainedFor: retainedFailures } = useRetainedApprovalFailures();
+  // Q06: read as the channel reads it (hooks/use-room-receipts.ts).
+  const { key: pendingBySpaceKey, data: pendingByMessage, error: pendingActionsError } = useRoomPendingApprovals(spaceId, { fallbackData: {} });
+  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
 
   const closeThread = useCallback(() => {
     router.replace(spaceId ? `/chat?space=${spaceId}` : '/chat');
@@ -705,9 +687,14 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     }
   };
 
+  const refreshApprovals = () => {
+    if (receiptsKey) swrMutate(receiptsKey);
+    if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
+    // An approved Knowledge card shows its dot at once, as in the channel.
+    refreshKnowledgeDots();
+  };
   const renderPendingActions = (msgId: string) => {
-    const liveActions = pendingByMessage?.[msgId] ?? [];
-    const actions = [...liveActions, ...retainedFailures(msgId, liveActions)];
+    const actions = roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId));
     if (actions.length === 0) return null;
     return (
       <div className="mt-3 space-y-2">
@@ -716,24 +703,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
             key={action.id}
             action={action}
             variant="compact"
-            onApprove={async () => {
-              const res = await api.post(`/api/agent/actions/${action.id}/approve`, {});
-              if (!res.ok) throw new Error(await apiErrorMessage(res, `Approve failed (${res.status})`));
-              const body = await res.json().catch(() => ({ status: 'approved' }));
-              retainFailure(msgId, action, body);
-              if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-              // An approved Knowledge card shows its dot at once, as in the channel.
-              refreshKnowledgeDots();
-              return body;
-            }}
-            onReject={async () => {
-              const res = await api.post(`/api/agent/actions/${action.id}/reject`, {});
-              if (!res.ok) throw new Error(await apiErrorMessage(res, `Reject failed (${res.status})`));
-              const body = await res.json().catch(() => ({ status: 'rejected' }));
-              if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-              refreshKnowledgeDots();
-              return body;
-            }}
+            onApprove={() => decide(msgId, action, 'approve', refreshApprovals)}
+            onReject={() => decide(msgId, action, 'reject', refreshApprovals)}
+            keepIn={msgId}
           />
         ))}
       </div>

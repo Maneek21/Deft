@@ -73,19 +73,18 @@ function ReviewWorkspace({ app }: { app: AppInstallation }) {
       } catch { /* Preserve the original failure and require a fresh review. */ }
       if (current === generation.current) { setError(reason instanceof Error ? reason.message : 'Unable to confirm activation.'); setNotice('Review the current App version again before activating.'); }
     } finally { if (current === generation.current) setBusy(false); }
-  };
-  const buttonStyle = { minHeight: 44 };
+  };
   return <section aria-label="Resource App activation" className="mt-4 min-w-0 space-y-3 rounded-lg border p-3 text-sm" style={{ borderColor: 'var(--ghost-border)' }}>
     {error && <p role="alert" className="break-words" style={{ color: 'var(--error)' }}>{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {busy && <p role="status">Checking the current App version…</p>}
-    {active ? <><p role="status">This App version is active. Review a private connection to start syncing.</p><Link className="deft-pill" style={buttonStyle} href="/settings/apps/private-resources">Connect private resources</Link></> : review ? <>
+    {active ? <><p role="status">This App version is active. Review a private connection to start syncing.</p><Link className="deft-btn deft-btn-secondary" href="/settings/apps/private-resources">Connect private resources</Link></> : review ? <>
       <h3 className="font-semibold">Activate {app.name} {app.version}?</h3>
       <p>This review activates the exact package below and installs the app files it declares. Private connections require their own consent after activation.</p>
       <dl className="space-y-2"><div><dt className="text-xs" style={{ color: 'var(--on-surface-variant)' }}>Apps to install or turn on</dt><dd>{review.authority.modules.length ? review.authority.modules.map(module => `${module.module_id} ${module.version}`).join(', ') : 'None'}</dd></div><div><dt className="text-xs" style={{ color: 'var(--on-surface-variant)' }}>Private resources available to connect</dt><dd className="break-words">{review.authority.sync_descriptors.map(resource => `${resource.key} (${resource.resource_type})`).join(', ') || 'None'}</dd></div></dl>
       {review.authority.experiences.length > 0 && <p>Private access for this App’s Experiences requires a separate supported access review.</p>}
       <details><summary className="cursor-pointer py-2 text-xs">Package identity</summary><code className="block break-all text-xs">{request?.expected_package_digest}</code></details>
-      <div className="flex flex-wrap gap-2"><button className="deft-pill" style={buttonStyle} disabled={busy} onClick={() => void activate()}>Accept review and activate</button><button className="deft-pill" style={buttonStyle} disabled={busy} onClick={() => { generation.current += 1; setReview(null); setRequest(null); }}>Cancel App review</button></div>
-    </> : <><p>Review this version before enabling its declared App features. Resource consent and provider credentials are separate steps.</p><button className="deft-pill" style={buttonStyle} disabled={busy} onClick={() => void prepare()}>Review App activation</button></>}
+      <div className="flex flex-wrap gap-2"><button className="deft-btn deft-btn-primary" disabled={busy} onClick={() => void activate()}>Accept review and activate</button><button className="deft-btn deft-btn-secondary" disabled={busy} onClick={() => { generation.current += 1; setReview(null); setRequest(null); }}>Cancel App review</button></div>
+    </> : <><p>Review this version before enabling its declared App features. Resource consent and provider credentials are separate steps.</p><button className="deft-btn deft-btn-secondary" disabled={busy} onClick={() => void prepare()}>Review App activation</button></>}
   </section>;
 }

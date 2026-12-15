@@ -150,8 +150,7 @@ export function ModuleRecordFormDialog({
             type="button"
             onClick={onClose}
             disabled={busy}
-            className="min-h-10 rounded-full px-4 text-[0.8125rem] font-medium disabled:opacity-50"
-            style={{ color: 'var(--on-surface-variant)', background: 'var(--surface-container-low)' }}
+            className="deft-btn deft-btn-secondary"
           >
             Cancel
           </button>
@@ -159,8 +158,7 @@ export function ModuleRecordFormDialog({
             type="submit"
             form="module-record-form"
             disabled={busy}
-            className="flex min-h-10 items-center justify-center gap-2 rounded-full px-4 text-[0.8125rem] font-medium text-white disabled:opacity-60"
-            style={{ background: 'var(--accent-fill)' }}
+            className="deft-btn deft-btn-primary"
           >
             {busy && <Loader2 size={14} className="animate-spin" />}
             {record ? 'Save changes' : `Create ${collection.singularName.toLowerCase()}`}
@@ -249,11 +247,8 @@ function ModuleFieldInput({
 }) {
   const inputId = `module-field-${field.key}`;
   const helpId = `${inputId}-help`;
-  const inputStyle = {
-    background: 'var(--surface-container-low)',
-    color: 'var(--on-surface)',
-    border: `1px solid ${error ? 'var(--error)' : 'var(--outline-variant)'}`,
-  };
+  // The two boxes of ticks wear the field's edge and fill; a .deft-input takes them from its class.
+  const boxClass = `border bg-[var(--input-bg)] ${error ? 'border-[var(--error)]' : 'border-[var(--input-border)]'}`;
 
   let control: ReactNode;
   if (field.type === 'long_text') {
@@ -266,16 +261,14 @@ function ModuleFieldInput({
         rows={5}
         aria-invalid={Boolean(error)}
         aria-describedby={field.description || error ? helpId : undefined}
-        className="w-full resize-y rounded-lg px-3 py-2.5 text-[0.875rem] outline-none focus:ring-2 focus:ring-[var(--input-focus)]"
-        style={inputStyle}
+        className="deft-input resize-y"
       />
     );
   } else if (field.type === 'boolean') {
     control = (
       <label
         htmlFor={inputId}
-        className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-lg px-3"
-        style={inputStyle}
+        className={`flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-lg px-3 ${boxClass}`}
       >
         <span className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>
           {Boolean(value) ? 'Enabled' : 'Disabled'}
@@ -298,8 +291,7 @@ function ModuleFieldInput({
         required={field.required}
         aria-invalid={Boolean(error)}
         aria-describedby={field.description || error ? helpId : undefined}
-        className="min-h-11 w-full rounded-lg px-3 text-[0.875rem] outline-none focus:ring-2 focus:ring-[var(--input-focus)]"
-        style={inputStyle}
+        className="deft-input"
       >
         <option value="">Select an option</option>
         {field.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -311,7 +303,7 @@ function ModuleFieldInput({
       ? members.map((member) => ({ value: member.id, label: member.name }))
       : field.options;
     control = (
-      <div className="grid max-h-64 gap-2 overflow-y-auto rounded-lg p-2 sm:grid-cols-2" style={inputStyle}>
+      <div className={`grid max-h-64 gap-2 overflow-y-auto rounded-lg p-2 sm:grid-cols-2 ${boxClass}`}>
         {options.length === 0 ? (
           <p className="px-2 py-1 text-[0.75rem] sm:col-span-2" style={{ color: 'var(--on-surface-variant)' }}>
             {field.type === 'member' ? 'No workspace members are available.' : 'No options are configured.'}
@@ -321,7 +313,7 @@ function ModuleFieldInput({
           return (
             <label
               key={option.value}
-              className="flex min-h-10 cursor-pointer items-center gap-2 rounded-md px-2 text-[0.8125rem]"
+              className="flex min-h-10 max-[720px]:min-h-11! pointer-coarse:min-h-11! cursor-pointer items-center gap-2 rounded-md px-2 text-[0.8125rem]"
               style={{ background: checked ? 'var(--bg-active)' : 'transparent' }}
             >
               <input
@@ -347,8 +339,7 @@ function ModuleFieldInput({
         required={field.required}
         aria-invalid={Boolean(error)}
         aria-describedby={field.description || error ? helpId : undefined}
-        className="min-h-11 w-full rounded-lg px-3 text-[0.875rem] outline-none focus:ring-2 focus:ring-[var(--input-focus)]"
-        style={inputStyle}
+        className="deft-input"
       >
         <option value="">Select a member</option>
         {members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
@@ -368,8 +359,7 @@ function ModuleFieldInput({
           aria-invalid={Boolean(error)}
           aria-describedby={field.description || error ? helpId : undefined}
           placeholder="Add tags, separated by commas"
-          className="min-h-11 w-full rounded-lg px-3 text-[0.875rem] outline-none focus:ring-2 focus:ring-[var(--input-focus)]"
-          style={inputStyle}
+          className="deft-input"
         />
         {tags.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-1.5">
@@ -400,8 +390,7 @@ function ModuleFieldInput({
         required={field.required}
         aria-invalid={Boolean(error)}
         aria-describedby={field.description || error ? helpId : undefined}
-        className="min-h-11 w-full rounded-lg px-3 text-[0.875rem] outline-none focus:ring-2 focus:ring-[var(--input-focus)]"
-        style={inputStyle}
+        className="deft-input"
       />
     );
   }

@@ -6,7 +6,6 @@ import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, ExternalLink, Pencil, Trash2 } from 'lucide-react';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { AnchoredOverlay } from '@/components/overlay-primitives';
-import { useSetPageContext } from '@/components/app-header-context';
 import { ModuleRecordActivity } from '@/components/modules/module-record-activity';
 import { ModuleAppRunHistory } from '@/components/modules/module-app-run-history';
 import { ModuleRecordAppActions } from '@/components/modules/module-record-app-actions';
@@ -66,7 +65,6 @@ export default function ModuleRecordDetailPage() {
   const actionsRef = useRef<HTMLButtonElement>(null);
   const title = record && collection ? getModuleRecordTitle(record, collection) : 'Record';
   useModuleRealtime(slug);
-  useSetPageContext(<span className="max-w-[55vw] truncate text-[0.875rem] font-semibold">{title}</span>, [title]);
 
   const canWrite = Boolean(
     installedModule?.enabled
@@ -151,16 +149,16 @@ export default function ModuleRecordDetailPage() {
   return (
     <div className="h-full overflow-y-auto pb-[max(1.5rem,env(safe-area-inset-bottom))]">
       <div className="mx-auto max-w-6xl px-4 py-3 md:px-6 md:py-6">
-        <Link href={backHref} className="inline-flex min-h-9 items-center gap-1.5 text-[0.75rem] font-medium" style={{ color: 'var(--on-surface-variant)' }}>
+        <Link href={backHref} className="inline-flex min-h-9 max-[720px]:min-h-11! pointer-coarse:min-h-11! items-center gap-1.5 text-[0.75rem] font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
           <ArrowLeft size={14} /> {collection.name}
         </Link>
 
         <div className="mt-2 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0">
-            <p className="text-[0.6875rem] font-medium uppercase tracking-[0.06em]" style={{ color: 'var(--primary)' }}>
+            <p className="deft-label" style={{ color: 'var(--primary)' }}>
               {collection.singularName}
             </p>
-            <h1 className="mt-1 break-words text-[1.5rem] font-semibold leading-tight" style={{ color: 'var(--on-surface)' }}>{title}</h1>
+            <h1 className="deft-page-title mt-1 [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{title}</h1>
             {getModuleRecordSubtitle(record, collection) && <p className="mt-2 break-words text-sm text-[var(--on-surface-variant)]">{getModuleRecordSubtitle(record, collection)}</p>}
             <p className="mt-1 text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>
               {record.updatedAt ? `Updated ${new Date(record.updatedAt).toLocaleString()}` : ''}
@@ -172,12 +170,11 @@ export default function ModuleRecordDetailPage() {
               <button
                 type="button"
                 onClick={() => { setNotice(null); setActionError(null); setEditingRecord(record); }}
-                className="flex min-h-11 items-center justify-center gap-2 rounded-full px-4 text-[0.8125rem] font-medium"
-                style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}
+                className="deft-btn deft-btn-secondary"
               >
                 <Pencil size={14} /> Edit
               </button>
-              <button ref={actionsRef} type="button" aria-label="More record actions" aria-haspopup="menu" aria-expanded={actionsOpen} onClick={() => setActionsOpen((current) => !current)} className="flex min-h-11 items-center rounded-full px-4 text-sm text-[var(--on-surface-variant)]">More</button>
+              <button ref={actionsRef} type="button" aria-label="More record actions" aria-haspopup="menu" aria-expanded={actionsOpen} onClick={() => setActionsOpen((current) => !current)} className="deft-btn deft-btn-ghost">More</button>
               <AnchoredOverlay open={actionsOpen} onClose={() => setActionsOpen(false)} anchorRef={actionsRef} role="menu" ariaLabel="Record actions" width={180}>
               <button
                 type="button"
@@ -187,8 +184,7 @@ export default function ModuleRecordDetailPage() {
                   setArchiveIntentKey(createIntentKey());
                   setConfirmingDelete(true);
                 }}
-                className="flex min-h-11 w-full items-center gap-2 rounded-lg px-4 text-[0.8125rem] font-medium"
-                style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}
+                className="deft-menu-item flex w-full items-center gap-2 px-3 text-[13px] text-[var(--danger)]!"
               >
                 <Trash2 size={14} /> Archive
               </button>
@@ -201,7 +197,7 @@ export default function ModuleRecordDetailPage() {
           <div
             role={actionError ? 'alert' : 'status'}
             className="mt-4 rounded-lg px-3 py-2 text-[0.8125rem]"
-            style={{ color: actionError ? 'var(--error)' : 'var(--status-green)', background: actionError ? 'var(--danger-subtle)' : 'rgba(48,164,108,0.12)' }}
+            style={{ color: actionError ? 'var(--error)' : 'var(--status-green)', background: actionError ? 'var(--danger-subtle)' : 'var(--status-done-bg)' }}
           >
             {actionError ?? notice}
           </div>
@@ -216,7 +212,7 @@ export default function ModuleRecordDetailPage() {
             <ModuleRecordTaskLinks key={`tasks:${record.id}`} slug={installedModule.slug} recordId={record.id} resourceId={record.resourceId} title={title} returnHref={recordReturnHref} canWrite={canWrite} />
           {collection.hasRelatedLatest && <ModuleRelatedLatest key={`latest:${record.id}`} slug={installedModule.slug} recordId={record.id} />}
           <ModuleIncomingRecords key={`incoming:${record.id}`} installedModule={installedModule} collection={collection} record={record} canWrite={canWrite} />
-          <details className="rounded-xl border border-[var(--ghost-border)]">
+          <details className="deft-soft-card">
             <summary className="min-h-11 cursor-pointer px-4 py-3 text-sm font-medium text-[var(--on-surface-variant)]">Record history and receipts</summary>
             <div className="space-y-3 px-3 pb-3">
               <ModuleAppRunHistory key={`history:${record.id}`} resourceRef={resourceRef} />
@@ -228,8 +224,7 @@ export default function ModuleRecordDetailPage() {
 
           <aside className="min-w-0 space-y-4">
           <section
-            className="overflow-hidden rounded-xl"
-            style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}
+            className="deft-soft-card overflow-hidden"
             aria-label={`${collection.singularName} fields`}
           >
             <h2 className="border-b border-[var(--ghost-border)] px-4 py-3 text-sm font-semibold">{collection.singularName} details</h2>
@@ -240,7 +235,7 @@ export default function ModuleRecordDetailPage() {
               <summary className="min-h-11 cursor-pointer px-4 py-3 text-xs" style={{ color: 'var(--on-surface-variant)' }}>Show {emptyFields.length} empty {emptyFields.length === 1 ? 'field' : 'fields'}</summary>
               <RecordFieldRows fields={emptyFields} record={record} members={memberState.members} />
             </details>}
-            <footer className="flex flex-wrap gap-x-5 gap-y-1 border-t border-[var(--ghost-border)] px-4 py-3 text-[0.625rem]" style={{ color: 'var(--on-surface-variant)' }}>
+            <footer className="flex flex-wrap gap-x-5 gap-y-1 border-t border-[var(--ghost-border)] px-4 py-3 text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>
               {record.createdAt && <span>Created {new Date(record.createdAt).toLocaleString()}</span>}
               <span>Revision {record.revision}</span>
             </footer>
@@ -339,7 +334,7 @@ function RecordFieldValue({ field, value, members }: { field: ModuleField; value
 function RecordFieldRows({ fields, record, members }: { fields: ModuleField[]; record: ModuleRecord; members: ModuleMember[] }) {
   return <dl className="divide-y divide-[var(--ghost-border)]">
     {fields.map((field) => <div key={field.key} className="grid gap-1.5 px-4 py-3.5">
-      <dt className="text-[0.6875rem] font-semibold uppercase tracking-[0.04em]" style={{ color: 'var(--on-surface-variant)' }}>{field.label}</dt>
+      <dt className="deft-label">{field.label}</dt>
       <dd className="min-w-0 break-words text-[0.8125rem] leading-relaxed" style={{ color: 'var(--on-surface)' }}><RecordFieldValue field={field} value={record.data[field.key]} members={members} /></dd>
     </div>)}
   </dl>;

@@ -6,14 +6,9 @@
   --settings-action: var(--accent-fill);
 }
 
-.settings :is(button, a, input, textarea, select, summary):focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 3px;
-}
-
 .settings :is(input, textarea, select) {
   max-width: 100%;
-  accent-color: var(--accent);
+  accent-color: var(--accent-fill);
 }
 
 .settings :is(input:not([type='checkbox']):not([type='radio']):not([type='file']), select) {
@@ -32,6 +27,7 @@
    under white text: a main button takes the hover fill instead, as everywhere. */
 .settings button:not(
   :disabled,
+  [class*='deft-'],
   [class*='deft-btn-primary'],
   [class*='deft-pill'][data-active='true'],
   [style*='--accent-fill'],

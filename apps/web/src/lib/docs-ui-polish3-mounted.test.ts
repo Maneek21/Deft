@@ -1,3 +1,4 @@
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
@@ -67,9 +68,9 @@ test('polish3 D6: with a long title the parent crumb keeps a readable width (who
     for (const theme of ['dark', 'light'] as const) {
       for (const phone of [true, false]) {
         for (const { parent, whole } of cases) {
-          const context = await browser.newContext(phone
+          const context = await browser.newContext({ reducedMotion: 'reduce', ...(phone
             ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }
-            : { viewport: { width: 1280, height: 800 } });
+            : { viewport: { width: 1280, height: 800 } }) });
           const tab = await context.newPage();
           const errors: string[] = [];
           tab.on('pageerror', (e: Error) => errors.push(e.message));
@@ -154,9 +155,9 @@ test('polish3 P15: highlighted text is inset from the bar without moving; a head
     for (const theme of ['dark', 'light'] as const) {
       for (const width of [1280, 390]) {
         const mount = async (highlights: unknown[]) => {
-          const context = await browser.newContext(width === 390
+          const context = await browser.newContext({ reducedMotion: 'reduce', ...(width === 390
             ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }
-            : { viewport: { width: 1280, height: 800 } });
+            : { viewport: { width: 1280, height: 800 } }) });
           const tab = await context.newPage();
           const errors: string[] = [];
           tab.on('pageerror', (e: Error) => errors.push(e.message));
@@ -242,9 +243,9 @@ test('polish3 P18: on a phone a change list\'s checkbox box lines up with the te
   try {
     for (const phone of [true, false]) {
       for (const density of ['comfortable', 'compact'] as const) {
-        const context = await browser.newContext(phone
+        const context = await browser.newContext({ reducedMotion: 'reduce', ...(phone
           ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }
-          : { viewport: { width: 1280, height: 800 } });
+          : { viewport: { width: 1280, height: 800 } }) });
         const tab = await context.newPage();
         const errors: string[] = [];
         tab.on('pageerror', (e: Error) => errors.push(e.message));
@@ -291,7 +292,7 @@ test('polish3 r1 (I1): a deep path at 1280 keeps the title readable and collapse
         ...Array.from({ length: depth - 1 }, (_, i) => ({ type: i % 2 ? 'document' : 'folder', id: `a${i}`, title: `Long ancestor number ${i + 1} with a name` })),
         { type: 'document', id: 'doc1', title: 'Checkout redesign retry policy' },
       ];
-      const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
       const tab = await context.newPage();
       const errors: string[] = [];
       tab.on('pageerror', (e: Error) => errors.push(e.message));

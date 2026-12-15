@@ -1,3 +1,4 @@
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
@@ -245,6 +246,8 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 
 type Reply = { status: number; body?: unknown; bytes?: Buffer; contentType?: string };
 type Options = {
+  /** The caret label's fade is motion, so a test of it asks for full motion; the rest measure at rest. */
+  motion?: 'reduce' | 'no-preference';
   document?: Record<string, unknown>;
   members?: unknown[];
   collab?: Collab;
@@ -317,7 +320,7 @@ const DRIVE_MEMBERS = [
 ];
 
 async function open(browser: any, width: number, options: Options = {}) {
-  const tab = await browser.newPage({
+  const tab = await browser.newPage({ reducedMotion: options.motion ?? 'reduce',
     viewport: { width, height: options.height ?? 800 },
     ...(options.touch ? { hasTouch: true } : {}),
     ...(options.permissions ? { permissions: options.permissions } : {}),
@@ -490,6 +493,30 @@ test('mounted: History lists the versions (side panel on a desktop, bottom sheet
   }
 });
 
+// Q12 (QA, tablet): at 820 px a side column beside the rail left the text a few words wide, so Comments and History
+// open as a sheet over the page there, as on a phone, and the text keeps its width. From 1024 px they are a column.
+test('mounted: at a tablet width (820 px) History is a sheet and the text keeps its width; at 1280 px it stays a column', async () => {
+  const browser = await launch();
+  try {
+    const tablet = await open(browser, 820, { height: 1180 });
+    const before = (await tablet.tab.locator('.ProseMirror').boundingBox())!;
+    await tablet.tab.getByRole('button', { name: 'History' }).click();
+    await tablet.tab.getByRole('dialog', { name: 'History' }).waitFor();
+    assert.equal(await tablet.tab.getByRole('complementary', { name: 'Document panel' }).count(), 0, 'no side column at 820 px');
+    const after = (await tablet.tab.locator('.ProseMirror').boundingBox())!;
+    assert.ok(after.width >= before.width - 1, `the text is as wide as before (${before.width} -> ${after.width})`);
+    assert.ok(after.width >= 400, `a readable column (${after.width}px)`);
+    assert.deepEqual(tablet.errors, []);
+    await tablet.tab.close();
+    const desktop = await open(browser, 1280);
+    await desktop.tab.getByRole('button', { name: 'History' }).click();
+    await desktop.tab.getByRole('complementary', { name: 'Document panel' }).waitFor();
+    await desktop.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('mounted: a guest with edit has no History and never asks for the version list; a member with edit has it as today (390 px and 1280 px)', async () => {
   const browser = await launch();
   try {
@@ -575,6 +602,7 @@ test('mounted (final review I1): a faded caret label shows again when its person
       // The harness re-sends this a few times as the editor comes up: the same place each time, so no move.
       collab: { mode: 'sync', doc, awareness: () => { clock += 1; return states(); } },
       ready: 'Shared spec for the launch',
+      motion: 'no-preference',
     });
     const opacity = () => tab.evaluate(() => {
       const label = document.querySelector('[data-document-caret] .deft-caret-label');
@@ -782,7 +810,7 @@ test('mounted: a long editable title measures itself again when its font arrives
 async function openWithClock(browser: any, text: string) {
   const { doc } = serverDoc(text, 'f-never');
   let requests = 0;
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
   await context.clock.install({ time: CLOCK_START });
   await context.addInitScript(() => {
     const realFetch = window.fetch.bind(window);
@@ -2109,7 +2137,8 @@ test('168 M4 (live): ?block= scrolls the live editor to that block once it has s
 test('168 M4 (read-only): ?block= scrolls the stored copy to that block when live editing is off', async () => {
   const browser = await launch();
   try {
-    const { tab, errors } = await open(browser, 1280, { document: { live: false, content_json: LINES_JSON }, path: '/d/doc1?block=b50', ready: 'Line 0 of the plan' });
+    // Full motion here: the reveal is a smooth scroll, and the page must still get there (the rest of the file measures at rest).
+    const { tab, errors } = await open(browser, 1280, { document: { live: false, content_json: LINES_JSON }, path: '/d/doc1?block=b50', ready: 'Line 0 of the plan', motion: 'no-preference' });
     await waitInView(tab, 'b50');
     assert.deepEqual(errors, []);
   } finally {
@@ -2288,11 +2317,13 @@ test('170: on a phone with three people here the title can be read in the bar: t
   }
 });
 
-test('170: a long title is shown whole when a side panel makes the page narrow, and closes up again after it', async () => {
+// At 1024 px: the narrowest width where the side panel sits beside the document (below it, the panel is a sheet);
+// the page is not squeezed there, so what is checked is that the title stays whole and goes back as it was.
+test('170: at 1024 px a long title stays whole beside the side panel, and is as it was once the panel closes', async () => {
   const browser = await launch();
   try {
     const { doc } = serverDoc('A spec with a long name');
-    const { tab, errors } = await open(browser, 768, {
+    const { tab, errors } = await open(browser, 1024, {
       document: { live: true, content_json: undefined, title: 'Checkout redesign: the plan for the spring launch and everything that follows it in the summer' },
       collab: { mode: 'sync', doc }, comments: [], ready: 'A spec with a long name',
     });
@@ -2304,8 +2335,9 @@ test('170: a long title is shown whole when a side panel makes the page narrow, 
     await tab.getByRole('complementary', { name: 'Document panel' }).waitFor();
     await tab.waitForTimeout(200);
     const beside = await size();
-    assert.ok(beside.width < before.width - 100, `the panel takes room (${JSON.stringify({ before, beside })})`);
-    assert.ok(beside.height > before.height && beside.needed <= beside.height + 1, `whole beside the panel (${JSON.stringify({ before, beside })})`);
+    // At 1024 px the column is already at its widest, so the panel need not narrow the title; if it ever does, it grows to fit.
+    assert.ok(beside.width <= before.width, `the panel never widens the title (${JSON.stringify({ before, beside })})`);
+    assert.ok(beside.needed <= beside.height + 1, `whole beside the panel (${JSON.stringify({ before, beside })})`);
     await tab.getByRole('button', { name: 'Close panel' }).click();
     await tab.waitForTimeout(200);
     assert.deepEqual(await size(), before, 'as it was once the panel closes');

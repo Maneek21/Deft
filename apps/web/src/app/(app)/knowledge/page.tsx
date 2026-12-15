@@ -3,7 +3,7 @@ import { NativeMentionTextarea } from '@/components/native-mention-textarea';
 import { NativeMentionMarkdown } from '@/components/native-mention-markdown';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 
-import { useState, useEffect, useLayoutEffect, useCallback, useRef, lazy, Suspense } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, useSyncExternalStore, lazy, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
@@ -12,44 +12,60 @@ import { loadWikiDetail, type WikiDetailSnapshot } from '@/lib/wiki-detail-loade
 import { loadWikiHistory, type WikiHistorySnapshot } from '@/lib/wiki-history-loader';
 import { WikiDetailStateCard } from '@/components/wiki-detail-state-card';
 import { formatRelative } from '@/lib/time';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 
 const KnowledgeGraph = lazy(() => import('./graph'));
 import {
-  Loader2, BookOpen, ArrowLeft, Link2, ArrowUpRight,
-  Brain, Users, Scale, LinkIcon, Cog, Heart, Lightbulb,
-  Plus, Pencil, Trash2, X, Check, History, GitBranch,
-  Activity, Download, BarChart3, AlertTriangle, RotateCcw, RefreshCw,
-  Sparkles,
+  Loader2, BookOpen, ArrowLeft, Link2, Link as LinkIcon, ArrowUpRight,
+  Plus, Pencil, Trash2, X, Check, History,
+  AlertTriangle, RotateCcw, RefreshCw, MessageCircleQuestion, CircleCheck, Info,
 } from 'lucide-react';
 import { PageHeader } from '@/components/page-header';
 import { OverflowMenu } from '@/components/overflow-menu';
+import { AppBottomSheet, AppDialog } from '@/components/overlay-primitives';
+import ConfirmDialog from '@/components/confirm-dialog';
+import { Callout } from '@/components/controls/callout';
+import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
+import { WIKI_SCOPE_NAMES, WikiFilters } from '@/components/wiki-filters';
+import {
+  ConfidenceMark, DecisionState, MemoryRouteBadge, WikiTypeTag, WikiTypeTile,
+  WIKI_TYPES, WIKI_TYPE_VISUALS, refusalWords, wikiTypeVisual, type MemoryRoutablePage,
+} from '@/components/wiki-marks';
 import { AppIntegrationKnowledgeCitation } from '@/lib/app-experience-knowledge-citation';
+import { canWriteMemoryScope } from '@deft/shared';
+import { defaultWikiScope, newPageScopes } from '@/lib/wiki-write-scope';
+import { CHANNEL_WITH_COMPANY_SCOPE, INCLUDE_COMPANY_MEMORY_HINT, companyMemoryNote } from '@/lib/graph-company-memory';
+import { GraphNoLines, graphCountWords, linesOf, reasonOf, type GraphEdgeData } from './graph-lines';
+import { graphKeyOf, scopeOfAddress, viewOfAddress, withGraphScope, type GraphScope, type KnowledgeView } from './knowledge-address';
+import { useNativeMentionsCapability } from '@/lib/native-mentions';
 
-const TYPE_CONFIG: Record<string, { label: string; color: string; icon: React.ComponentType<any> }> = {
-  concept: { label: 'Concepts', color: '#8B5CF6', icon: Brain },
-  entity: { label: 'Entities', color: '#06B6D4', icon: Users },
-  decision: { label: 'Decisions', color: '#D4A853', icon: Scale },
-  resource: { label: 'Resources', color: '#5B8FA8', icon: LinkIcon },
-  procedure: { label: 'Procedures', color: '#C97B6B', icon: Cog },
-  preference: { label: 'Preferences', color: '#EC4899', icon: Heart },
-  fact: { label: 'Facts', color: '#7C9885', icon: Lightbulb },
-};
 
-const WIKI_TYPE_LABELS: Record<string, { singular: string; plural: string }> = {
-  concept: { singular: 'Concept', plural: 'Concepts' },
-  entity: { singular: 'Entity', plural: 'Entities' },
-  decision: { singular: 'Decision', plural: 'Decisions' },
-  resource: { singular: 'Resource', plural: 'Resources' },
-  procedure: { singular: 'Procedure', plural: 'Procedures' },
-  preference: { singular: 'Preference', plural: 'Preferences' },
-  fact: { singular: 'Fact', plural: 'Facts' },
-};
+/** A link or a slider that stands alone is 44 px where a finger uses it. */
+const TOUCH_LINK = 'max-[720px]:min-h-11 pointer-coarse:min-h-11';
+const TOUCH_SLIDER = 'h-8 max-[720px]:h-11 pointer-coarse:h-11';
 
-const WIKI_TYPES = ['concept', 'entity', 'decision', 'resource', 'procedure', 'preference', 'fact'] as const;
-const WIKI_SCOPES = ['org', 'space', 'user'] as const;
+
+const VIEWS: ReadonlyArray<{ id: KnowledgeView; label: string }> = [
+  { id: 'pages', label: 'Pages' },
+  { id: 'graph', label: 'Graph' },
+  { id: 'activity', label: 'Activity' },
+  { id: 'stats', label: 'Stats' },
+  { id: 'doctor', label: 'Doctor' },
+];
+
+const PHONE = '(max-width: 767px)';
+
+/** True below 768 px: the page opened from the map is a sheet there, a side panel above. False on the server. */
+function useIsPhone(): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      const query = window.matchMedia(PHONE);
+      query.addEventListener('change', onChange);
+      return () => query.removeEventListener('change', onChange);
+    },
+    () => window.matchMedia(PHONE).matches,
+    () => false,
+  );
+}
 
 function formatActivityDetails(operation: string, details: any): string {
   if (!details) return '';
@@ -98,24 +114,6 @@ function getMetadataString(metadata: Record<string, unknown> | null | undefined,
   return typeof value === 'string' && value.trim() ? value : null;
 }
 
-type MemoryRoutablePage = Pick<WikiPage, 'scope' | 'space_id' | 'origin_space_id' | 'origin_message_id' | 'created_via'>;
-
-function getMemoryRoute(page: MemoryRoutablePage): { label: string; color: string } {
-  if (page.scope === 'user') {
-    return { label: 'Personal memory', color: '#EC4899' };
-  }
-  if (page.scope === 'space' || page.space_id) {
-    return { label: 'Channel memory', color: '#7C9885' };
-  }
-  if (page.origin_space_id) {
-    return { label: 'Company memory from channel', color: '#D4A853' };
-  }
-  if (page.origin_message_id) {
-    return { label: 'Company memory from chat', color: '#D4A853' };
-  }
-  return { label: 'Company memory', color: '#5B8FA8' };
-}
-
 function getCreatedViaLabel(createdVia: string | null | undefined): string | null {
   switch (createdVia) {
     case 'email_knowledge_auto':
@@ -145,17 +143,7 @@ function getMemoryProvenanceLabels(page: MemoryRoutablePage): string[] {
 
 function getGraphScopeHint(mode: 'org' | 'space', includeOrg: boolean): string {
   if (mode === 'org') return 'Company memory graph';
-  return includeOrg ? 'Channel context with company memory' : 'Channel-only context graph';
-}
-
-function MemoryRouteBadge({ page }: { page: MemoryRoutablePage }) {
-  const route = getMemoryRoute(page);
-  return (
-    <span className="text-[9px] font-medium px-1.5 py-0.5 rounded-full flex-shrink-0"
-      style={{ background: `${route.color}18`, color: route.color, border: `1px solid ${route.color}35` }}>
-      {route.label}
-    </span>
-  );
+  return includeOrg ? CHANNEL_WITH_COMPANY_SCOPE : 'Channel-only context graph';
 }
 
 type WikiPageDetail = WikiPage & {
@@ -190,28 +178,26 @@ type AskKnowledgeResponse = {
   sources: AskKnowledgeSource[];
 };
 
-function ConfidenceBar({ value }: { value: number }) {
-  const color = value > 0.7 ? '#22C55E' : value > 0.5 ? '#EAB308' : '#EF4444';
-  return (
-    <div className="w-12 h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--border-default)' }}>
-      <div className="h-full rounded-full transition-all" style={{ width: `${value * 100}%`, background: color }} />
-    </div>
-  );
-}
-
 function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  // Only scopes the API accepts from this form, for this person (lib/wiki-write-scope.ts).
+  const { user } = useAuth();
+  const scopes = newPageScopes(user?.role);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [type, setType] = useState<string>('concept');
-  const [scope, setScope] = useState<string>('org');
+  const [scope, setScope] = useState<string>(() => defaultWikiScope(user?.role));
   const [summary, setSummary] = useState('');
   const [confidence, setConfidence] = useState(1.0);
   const [tags, setTags] = useState('');
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // A click outside or Escape must not throw away what was typed; Cancel and the cross still close.
+  const dirty = Boolean(title || content || summary || tags);
 
   const handleSubmit = async () => {
     if (!title.trim() || !content.trim()) return;
     setSaving(true);
+    setError(null);
     const parsedTags = tags.split(',').map(t => t.trim()).filter(Boolean).filter((t, i, arr) => arr.indexOf(t) === i);
     try {
       const res = await api.post('/api/wiki', {
@@ -226,68 +212,62 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
       if (res.ok) {
         onCreated();
         onClose();
-      }
+      } else setError(await refusalWords(res, 'The page could not be created. What you wrote is still here.'));
     } catch {
+      setError('The page could not be created. What you wrote is still here.');
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ background: 'rgba(0,0,0,0.5)' }}>
-      <div className="w-full max-w-lg mx-4 rounded-xl p-5 space-y-4 max-h-[85vh] overflow-y-auto"
-        style={{ background: 'var(--surface-container)', border: '1px solid var(--border-default)' }}>
-        <div className="flex items-center justify-between">
-          <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text-primary)' }}>Create Wiki Page</h2>
-          <button type="button" onClick={onClose} aria-label="Close create page" className="p-1 rounded-lg hover:opacity-70">
-            <X size={16} style={{ color: 'var(--text-tertiary)' }} />
+    <AppDialog
+      title="Create page"
+      width={520}
+      onClose={() => { if (!dirty) onClose(); }}
+      headerActions={
+        <button type="button" onClick={onClose} aria-label="Close create page" className="deft-icon-button">
+          <X size={16} aria-hidden="true" />
+        </button>
+      }
+      footer={
+        // The line shows that the form goes on below it: on a phone a field is cut at this edge.
+        <div className="-mx-5 flex justify-end gap-2 border-t border-[var(--ghost-border)] px-5 pt-3">
+          <button type="button" onClick={onClose} className="deft-btn deft-btn-secondary">
+            Cancel
+          </button>
+          <button type="button" onClick={handleSubmit} disabled={saving || !title.trim() || !content.trim()} aria-busy={saving} className="deft-btn deft-btn-primary">
+            {saving ? <Loader2 size={14} className="animate-spin" aria-label="Creating" /> : 'Create'}
           </button>
         </div>
-
+      }
+    >
+      <div className="space-y-4">
         {/* Title */}
         <div>
-          <label className="text-[11px] font-medium mb-1 block" style={{ color: 'var(--text-secondary)' }}>Title</label>
-          <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Page title..."
-            className="w-full px-3 py-2 rounded-lg text-[13px] outline-none"
-            style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }} />
+          <label className="deft-label mb-1 block">Title</label>
+          <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Page title..." aria-label="Title" className="deft-input" />
         </div>
 
-        {/* Type & Scope */}
-        <div className="flex gap-3">
-          <div className="flex-1">
-            <label className="text-[11px] font-medium mb-1 block" style={{ color: 'var(--text-secondary)' }}>Type</label>
-            <div className="flex flex-wrap gap-1">
-              {WIKI_TYPES.map(t => {
-                const cfg = TYPE_CONFIG[t]!;
-                return (
-                  <button key={t} onClick={() => setType(t)}
-                    className="px-2 py-1 rounded-md text-[10px] font-medium transition-colors"
-                    style={{
-                      background: type === t ? `${cfg.color}30` : 'var(--surface-container-low)',
-                      color: type === t ? cfg.color : 'var(--text-tertiary)',
-                      border: `1px solid ${type === t ? cfg.color : 'var(--border-default)'}`,
-                    }}>
-                    {WIKI_TYPE_LABELS[t]?.singular ?? cfg.label.replace(/s$/, '')}
-                  </button>
-                );
-              })}
-            </div>
+        {/* Type */}
+        <div>
+          <span className="deft-label mb-1 block">Type</span>
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Type">
+            {WIKI_TYPES.map(t => (
+              <button key={t} type="button" aria-pressed={type === t} onClick={() => setType(t)} className="deft-chip">
+                {WIKI_TYPE_VISUALS[t].label}
+              </button>
+            ))}
           </div>
         </div>
 
         {/* Scope */}
         <div>
-          <label className="text-[11px] font-medium mb-1 block" style={{ color: 'var(--text-secondary)' }}>Scope</label>
-          <div className="flex gap-1">
-            {WIKI_SCOPES.map(s => (
-              <button key={s} onClick={() => setScope(s)}
-                className="px-3 py-1 rounded-md text-[11px] font-medium capitalize transition-colors"
-                style={{
-                  background: scope === s ? 'var(--accent-fill)' : 'var(--surface-container-low)',
-                  color: scope === s ? 'white' : 'var(--text-tertiary)',
-                  border: `1px solid ${scope === s ? 'var(--accent)' : 'var(--border-default)'}`,
-                }}>
-                {s}
+          <span className="deft-label mb-1 block">Scope</span>
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Scope">
+            {scopes.map(s => (
+              <button key={s} type="button" aria-pressed={scope === s} data-active={scope === s} data-scope={s} onClick={() => setScope(s)} className="deft-pill">
+                {WIKI_SCOPE_NAMES[s as keyof typeof WIKI_SCOPE_NAMES] ?? s}
               </button>
             ))}
           </div>
@@ -295,54 +275,36 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
 
         {/* Summary */}
         <div>
-          <label className="text-[11px] font-medium mb-1 block" style={{ color: 'var(--text-secondary)' }}>Summary (optional)</label>
-          <input value={summary} onChange={e => setSummary(e.target.value)} placeholder="Brief summary..."
-            className="w-full px-3 py-2 rounded-lg text-[13px] outline-none"
-            style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }} />
+          <label className="deft-label mb-1 block">Summary (optional)</label>
+          <input value={summary} onChange={e => setSummary(e.target.value)} placeholder="Brief summary..." aria-label="Summary" className="deft-input" />
         </div>
 
         {/* Tags */}
         <div>
-          <label className="text-[11px] font-medium mb-1 block" style={{ color: 'var(--text-secondary)' }}>Tags (optional, comma-separated)</label>
-          <input value={tags} onChange={e => setTags(e.target.value)} placeholder="e.g. security, workflow, audit"
-            className="w-full px-3 py-2 rounded-lg text-[13px] outline-none"
-            style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }} />
+          <label className="deft-label mb-1 block">Tags (optional, comma-separated)</label>
+          <input value={tags} onChange={e => setTags(e.target.value)} placeholder="e.g. security, workflow, audit" aria-label="Tags" className="deft-input" />
         </div>
 
         {/* Content */}
         <div>
-          <label className="text-[11px] font-medium mb-1 block" style={{ color: 'var(--text-secondary)' }}>Content</label>
+          <label className="deft-label mb-1 block">Content</label>
           <NativeMentionTextarea value={content} onChange={e => setContent(e.target.value)} placeholder="Write page content..."
-            rows={6}
-            className="w-full px-3 py-2 rounded-lg text-[13px] outline-none resize-y"
-            style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }} />
+            rows={6} aria-label="Content" className="deft-input resize-y" />
         </div>
 
         {/* Confidence */}
         <div>
-          <label className="text-[11px] font-medium mb-1 block" style={{ color: 'var(--text-secondary)' }}>
+          <label className="deft-label deft-num mb-1 block">
             Confidence: {Math.round(confidence * 100)}%
           </label>
           <input type="range" min="0" max="100" value={Math.round(confidence * 100)} aria-label="Confidence"
             onChange={e => setConfidence(parseInt(e.target.value) / 100)}
-            className="w-full" />
+            className={`w-full accent-[var(--accent-fill)] ${TOUCH_SLIDER}`} />
         </div>
 
-        {/* Actions */}
-        <div className="flex justify-end gap-2 pt-2">
-          <button onClick={onClose}
-            className="px-4 py-2 rounded-lg text-[12px] font-medium"
-            style={{ background: 'var(--surface-container-low)', color: 'var(--text-secondary)', border: '1px solid var(--border-default)' }}>
-            Cancel
-          </button>
-          <button onClick={handleSubmit} disabled={saving || !title.trim() || !content.trim()}
-            className="px-4 py-2 rounded-lg text-[12px] font-medium disabled:opacity-40"
-            style={{ background: 'var(--accent-fill)', color: 'white' }}>
-            {saving ? <Loader2 size={14} className="animate-spin" /> : 'Create'}
-          </button>
-        </div>
+        {error && <p role="alert" className="text-[13px]" style={{ color: 'var(--error)' }}>{error}</p>}
       </div>
-    </div>
+    </AppDialog>
   );
 }
 
@@ -362,7 +324,7 @@ export default function KnowledgePage() {
   const [scopeFilter, setScopeFilter] = useState<string>('all');
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
-  const { sessionCacheScope } = useAuth();
+  const { sessionCacheScope, user } = useAuth();
   const exportSessionRef = useRef(sessionCacheScope);
   useLayoutEffect(() => {
     exportSessionRef.current = sessionCacheScope;
@@ -376,7 +338,8 @@ export default function KnowledgePage() {
     currentSession: () => exportSessionRef.current,
     state: (busy, error) => { setExporting(busy); setExportError(error); },
   });
-  const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
+  // A page in the address is open from the first render: nothing under it is fetched first.
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(() => searchParams.get('slug'));
   const activeSlug = useRef(selectedSlug);
   useEffect(() => { activeSlug.current = selectedSlug; }, [selectedSlug]);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -405,21 +368,76 @@ export default function KnowledgePage() {
   const historyLoading = !historyCurrent || historySnapshot.status === 'loading';
   const historyError = historyCurrent && historySnapshot.status === 'error';
   const [selectedVersion, setSelectedVersion] = useState<any>(null);
-  const [showGraph, setShowGraph] = useState(false);
-  const [graphData, setGraphData] = useState<{ nodes: any[]; edges: any[]; mode?: string; scope_label?: string; space_id?: string | null } | null>(null);
-  const [graphLoading, setGraphLoading] = useState(false);
-  const [graphMode, setGraphMode] = useState<'org' | 'space'>('org');
-  const [graphSpaceId, setGraphSpaceId] = useState<string>('');
-  const [graphIncludeOrg, setGraphIncludeOrg] = useState(true);
+  // Knowledge opens on the map; the address says otherwise (viewOfAddress).
+  const [showGraph, setShowGraph] = useState(() => viewOfAddress(searchParams) === 'graph');
+  /** `key` says which scope the map was fetched for (graphKeyOf). */
+  const [graphData, setGraphData] = useState<{ key: string; nodes: any[]; edges: GraphEdgeData[]; total?: number; mode?: string; scope_label?: string; space_id?: string | null; include_org?: boolean } | null>(null);
+  // The map starts as loading, never as an empty map before its first answer.
+  const [graphLoading, setGraphLoading] = useState(() => viewOfAddress(searchParams) === 'graph');
+  // The map's scope starts from the address, so a link to a channel's map fetches only that map.
+  const [graphMode, setGraphMode] = useState<'org' | 'space'>(() => scopeOfAddress(searchParams).mode ?? 'org');
+  const [graphSpaceId, setGraphSpaceId] = useState<string>(() => scopeOfAddress(searchParams).spaceId ?? '');
+  const [graphIncludeOrg, setGraphIncludeOrg] = useState(() => scopeOfAddress(searchParams).includeOrg ?? true);
   const [spaces, setSpaces] = useState<SpaceOption[]>([]);
   const [spacesLoading, setSpacesLoading] = useState(false);
-  const [viewMode, setViewMode] = useState<'pages' | 'activity' | 'stats' | 'doctor'>('pages');
+  const [spacesFailed, setSpacesFailed] = useState(false);
+  const [spacesReload, setSpacesReload] = useState(0);
+  const [deleteError, setDeleteError] = useState(false);
+  // An answer or a graph that comes back after a newer request is thrown away.
+  const askRequest = useRef(0);
+  const graphRequest = useRef(0);
+  const [viewMode, setViewMode] = useState<'pages' | 'activity' | 'stats' | 'doctor'>(() => {
+    const view = viewOfAddress(searchParams);
+    return view === 'graph' ? 'pages' : view;
+  });
+  // A page pressed on the map opens beside it (a sheet on a phone) and the map stays. The address then holds
+  // ?view=graph&slug=…, so Back closes the page and a link opens it the same way. A bare ?slug= opens the whole page.
+  const [inPanel, setInPanel] = useState(() => Boolean(searchParams.get('slug')) && searchParams.get('view') === 'graph');
+  const pushedPanel = useRef(false);
+  const addressSlug = useRef<string | null>(null);
+  const isPhone = useIsPhone();
+  // A page opened from the map stands beside it (a sheet on a phone); any other opens as the whole page.
+  const mapPanel = showGraph && inPanel && selectedSlug !== null;
+  /** A key press opened the page beside the map: the focus moves to it. */
+  const focusPanel = useRef(false);
+  // Only what is on screen is fetched: the map unless a page covers it, the list on the Pages tab.
+  const graphShown = showGraph && !(selectedSlug !== null && !mapPanel);
+  const pagesShown = !showGraph && viewMode === 'pages' && selectedSlug === null;
+  const shown = useRef({ graph: graphShown, pages: pagesShown });
+  shown.current = { graph: graphShown, pages: pagesShown };
+  const graphScope = useRef<GraphScope>({ mode: graphMode, spaceId: graphSpaceId, includeOrg: graphIncludeOrg });
+  graphScope.current = { mode: graphMode, spaceId: graphSpaceId, includeOrg: graphIncludeOrg };
+  /** The map's scope as it is fetched. */
+  const graphKey = graphKeyOf(graphScope.current);
+  /**
+   * The scope chosen while a page the map opened stood beside it. That page's step in the history sits on the map as it
+   * was, so whichever Back closes the page lands there; the address is then set to this scope.
+   */
+  const scopeAfterBack = useRef<GraphScope | null>(null);
+  const mentionsOn = useNativeMentionsCapability();
+  /** Under 1052 px the page lies over the map (as the container query in the markup says). */
+  const [panelOver, setPanelOver] = useState(false);
+  // Watched from whenever the map's box is in the page, however the map came to be shown.
+  const mapObserver = useRef<ResizeObserver | null>(null);
+  const mapArea = useCallback((area: HTMLDivElement | null) => {
+    mapObserver.current?.disconnect();
+    mapObserver.current = null;
+    if (!area || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => setPanelOver(entry!.contentRect.width < 1052));
+    observer.observe(area);
+    mapObserver.current = observer;
+  }, []);
   const [activityLog, setActivityLog] = useState<any[]>([]);
   const [activityLoading, setActivityLoading] = useState(false);
   const [stats, setStats] = useState<any>(null);
   const [statsLoading, setStatsLoading] = useState(false);
   const [doctor, setDoctor] = useState<any>(null);
   const [doctorLoading, setDoctorLoading] = useState(false);
+  const [activityError, setActivityError] = useState(false);
+  const [statsError, setStatsError] = useState(false);
+  const [doctorError, setDoctorError] = useState(false);
+  const [graphError, setGraphError] = useState(false);
+  const [reversing, setReversing] = useState<{ entry: WikiPage; title: string; to: boolean } | null>(null);
   const [reversingId, setReversingId] = useState<string | null>(null);
   const [reverseError, setReverseError] = useState<string | null>(null);
   const [askQuery, setAskQuery] = useState('');
@@ -451,7 +469,7 @@ export default function KnowledgePage() {
       if (requestId !== pagesRequestIdRef.current) return;
 
       if (!res.ok) {
-        let message = 'Could not load wiki pages.';
+        let message = 'Could not load Knowledge pages.';
         try {
           const data = await res.json();
           message = data.error || message;
@@ -472,7 +490,7 @@ export default function KnowledgePage() {
     } catch (err) {
       if (controller.signal.aborted) return;
       if (requestId === pagesRequestIdRef.current) {
-        setPagesError(err instanceof Error ? err.message : 'Could not load wiki pages.');
+        setPagesError(err instanceof Error ? err.message : 'Could not load Knowledge pages.');
       }
     } finally {
       if (requestId === pagesRequestIdRef.current) {
@@ -493,38 +511,47 @@ export default function KnowledgePage() {
     }
 
     const viewParam = searchParams.get('view');
-    if (viewParam === 'graph') {
+    const addressView = viewOfAddress(searchParams);
+    if (addressView === 'graph') {
       setShowGraph(true);
       setViewMode('pages');
-    } else if (viewParam === 'activity' || viewParam === 'stats' || viewParam === 'doctor' || viewParam === 'pages') {
+    } else {
       setShowGraph(false);
-      setViewMode(viewParam);
+      setViewMode(addressView);
     }
 
-    const graphModeParam = searchParams.get('graphMode') ?? searchParams.get('graph');
-    const spaceParam = searchParams.get('space_id') ?? searchParams.get('space') ?? searchParams.get('graph_space_id');
-    const includeOrgParam = searchParams.get('include_org') ?? searchParams.get('includeOrg');
-    if (viewParam === 'graph' || graphModeParam || spaceParam) {
-      setShowGraph(true);
-      setViewMode('pages');
-    }
-    if (graphModeParam === 'org' || graphModeParam === 'space') {
-      setGraphMode(graphModeParam);
-    } else if (spaceParam) {
-      setGraphMode('space');
-    }
-    if (spaceParam) {
-      setGraphSpaceId(spaceParam);
-    }
-    if (includeOrgParam !== null) {
-      setGraphIncludeOrg(!['0', 'false', 'no'].includes(includeOrgParam.toLowerCase()));
+    // Back from a page beside the map, after the map's scope was changed: the map stays as chosen, and the address
+    // says so. Otherwise the address sets the scope.
+    const held = scopeAfterBack.current;
+    const landed = held !== null && !searchParams.get('slug');
+    if (landed) scopeAfterBack.current = null;
+    if (held && landed && addressView === 'graph') {
+      router.replace(`/knowledge?${withGraphScope(searchParams, held).toString()}`);
+    } else {
+      const scope = scopeOfAddress(searchParams);
+      if (scope.mode) setGraphMode(scope.mode);
+      if (scope.spaceId) setGraphSpaceId(scope.spaceId);
+      if (scope.includeOrg !== undefined) setGraphIncludeOrg(scope.includeOrg);
     }
 
     const slugParam = searchParams.get('slug');
     if (slugParam) {
       setSelectedSlug(slugParam);
+      setInPanel(viewParam === 'graph');
+    } else if (addressSlug.current) {
+      // Back from a page the address had opened: the view under it shows again, and the page pressed on the map has
+      // the focus again (unless the focus is already somewhere).
+      const was = addressSlug.current;
+      setSelectedSlug(null);
+      setInPanel(false);
+      pushedPanel.current = false;
+      window.setTimeout(() => {
+        if (document.activeElement && document.activeElement !== document.body) return;
+        document.querySelector<SVGGElement>(`[data-graph-node="${CSS.escape(was)}"]`)?.focus();
+      }, 0);
     }
-  }, [searchParams]);
+    addressSlug.current = slugParam;
+  }, [router, searchParams]);
 
   useEffect(() => {
     const handle = window.setTimeout(() => {
@@ -533,33 +560,40 @@ export default function KnowledgePage() {
     return () => window.clearTimeout(handle);
   }, [searchQuery]);
 
-  // Fetch wiki pages list
+  // Fetch wiki pages list, once the Pages tab shows it.
   useEffect(() => {
+    if (!pagesShown) return;
     fetchPages();
     return () => {
       pagesAbortRef.current?.abort();
     };
-  }, [fetchPages]);
+  }, [fetchPages, pagesShown]);
+  /** After a change: the list is fetched again only while it is shown; the Pages tab fetches it when it opens. */
+  const refreshPages = () => { if (shown.current.pages) void fetchPages(); };
 
   useEffect(() => {
     let cancelled = false;
     setSpacesLoading(true);
+    setSpacesFailed(false);
     api.get('/api/spaces').then(async res => {
-      if (!res.ok) return;
+      if (!res.ok) {
+        if (!cancelled) setSpacesFailed(true);
+        return;
+      }
       const data = await res.json();
       if (cancelled) return;
       const nextSpaces = (Array.isArray(data) ? data : [])
         .filter((s: any) => s && s.type !== 'dm' && s.type !== 'group_dm')
         .map((s: any) => ({ id: s.id, name: s.name, type: s.type }));
       setSpaces(nextSpaces);
-      setGraphSpaceId(prev => prev || nextSpaces[0]?.id || '');
+      setGraphSpaceId(prev => (nextSpaces.some((s: { id: string }) => s.id === prev) ? prev : nextSpaces[0]?.id || ''));
     }).catch(() => {
-      if (!cancelled) setSpaces([]);
+      if (!cancelled) setSpacesFailed(true);
     }).finally(() => {
       if (!cancelled) setSpacesLoading(false);
     });
     return () => { cancelled = true; };
-  }, []);
+  }, [spacesReload]);
 
   const handleBackToKnowledge = useCallback(() => {
     setSelectedSlug(null);
@@ -568,6 +602,7 @@ export default function KnowledgePage() {
     setShowDeleteConfirm(false);
     setShowHistory(false);
     setSaveError(null);
+    setDeleteError(false);
     if (searchParams.get('slug')) {
       const next = new URLSearchParams(searchParams.toString());
       next.delete('slug');
@@ -576,12 +611,83 @@ export default function KnowledgePage() {
     }
   }, [router, searchParams]);
 
+  /** Opens a page beside the map, and writes it and the map's scope to the address: Back then closes it. */
+  const openFromMap = useCallback((slug: string, how: 'key' | 'pointer' = 'pointer') => {
+    const next = withGraphScope(searchParams, graphScope.current);
+    focusPanel.current = how === 'key';
+    next.set('view', 'graph');
+    next.set('slug', slug);
+    // A page already open beside the map is swapped for this one in the same step; else this is a new step, which
+    // Back undoes. Decided by what is open now, not by the address, which may still be catching up with a Back.
+    const swapping = inPanel && selectedSlug !== null;
+    setInPanel(true);
+    setSelectedSlug(slug);
+    if (swapping) {
+      router.replace(`/knowledge?${next.toString()}`);
+    } else {
+      pushedPanel.current = true;
+      router.push(`/knowledge?${next.toString()}`);
+    }
+  }, [router, searchParams, inPanel, selectedSlug]);
+
+  /** The panel's own Back: as the browser's Back when the map opened it, else the address loses the page. */
+  const closePanel = useCallback(() => {
+    const slug = selectedSlug;
+    setSelectedSlug(null);
+    setInPanel(false);
+    if (pushedPanel.current) {
+      pushedPanel.current = false;
+      router.back();
+    } else {
+      const next = withGraphScope(searchParams, graphScope.current);
+      next.delete('slug');
+      next.set('view', 'graph');
+      router.replace(`/knowledge?${next.toString()}`);
+    }
+    // The page that was pressed has the focus again.
+    if (slug) window.setTimeout(() => document.querySelector<SVGGElement>(`[data-graph-node="${CSS.escape(slug)}"]`)?.focus(), 0);
+  }, [router, searchParams, selectedSlug]);
+
+  /** A linked page opened from a page: beside the map it takes the place in the panel and in the address. */
+  const openPage = (slug: string) => {
+    if (showGraph && inPanel) {
+      const next = new URLSearchParams(searchParams.toString());
+      next.set('slug', slug);
+      router.replace(`/knowledge?${next.toString()}`);
+      // The row pressed goes with the page it was on: the focus starts the new page.
+      focusPanel.current = true;
+    }
+    setSelectedSlug(slug);
+  };
+
+  /**
+   * A change of the map's scope is written to the address, so that Back and a page opened from the map keep it. With a
+   * page the map opened beside it, the step under that page still holds the old scope: either Back lands there and is
+   * set to this scope (scopeAfterBack).
+   */
+  const changeGraphScope = (patch: Partial<GraphScope>) => {
+    const scope = { ...graphScope.current, ...patch };
+    if (patch.mode !== undefined) setGraphMode(patch.mode);
+    if (patch.spaceId !== undefined) setGraphSpaceId(patch.spaceId);
+    if (patch.includeOrg !== undefined) setGraphIncludeOrg(patch.includeOrg);
+    if (mapPanel && pushedPanel.current) scopeAfterBack.current = scope;
+    router.replace(`/knowledge?${withGraphScope(searchParams, scope).toString()}`);
+  };
+
+  // A page opened by a key press: the focus goes to the panel's Back, so the page is the next thing the keyboard reaches.
+  useEffect(() => {
+    if (!mapPanel || isPhone || !focusPanel.current) return;
+    focusPanel.current = false;
+    document.querySelector<HTMLElement>('[data-map-panel] [data-panel-back]')?.focus();
+  }, [mapPanel, isPhone, selectedSlug]);
+
   // Fetch page detail when selected
   useEffect(() => {
     setEditing(false);
     setShowDeleteConfirm(false);
     setShowHistory(false);
     setSaveError(null);
+    setDeleteError(false);
     if (!selectedSlug) {
       setDetailSnapshot(null);
       return;
@@ -629,18 +735,26 @@ export default function KnowledgePage() {
       if (res.ok) {
         if (activeSlug.current !== savedSlug) return;
         setEditing(false);
-        // Refetch detail
-        const detailRes = await api.get(`/api/wiki/${encodeURIComponent(detail.slug)}`);
-        if (detailRes.ok) {
+        refreshPages();
+        // A new mention draws a new line.
+        if (shown.current.graph) refreshGraph();
+        // The edit is saved. If the page cannot be read again, the load says so and offers Try again.
+        try {
+          const detailRes = await api.get(`/api/wiki/${encodeURIComponent(detail.slug)}`);
+          if (!detailRes.ok) throw new Error('reload');
           const payload = await detailRes.json();
           if (activeSlug.current === savedSlug) {
             setDetailSnapshot({ slug: savedSlug, status: 'ready', detail: payload });
           }
+        } catch {
+          if (activeSlug.current === savedSlug) setDetailReloadToken((n) => n + 1);
         }
-        fetchPages();
-      } else if (activeSlug.current === savedSlug) setSaveError('Wiki could not be saved. Your edit is still open.');
+      } else {
+        const words = await refusalWords(res, 'Page could not be saved. Your edit is still open.');
+        if (activeSlug.current === savedSlug) setSaveError(words);
+      }
     } catch {
-      if (activeSlug.current === savedSlug) setSaveError('Wiki could not be saved. Your edit is still open.');
+      if (activeSlug.current === savedSlug) setSaveError('Page could not be saved. Your edit is still open.');
     } finally {
       setSaving(false);
     }
@@ -664,13 +778,15 @@ export default function KnowledgePage() {
 
   const fetchActivity = async () => {
     setActivityLoading(true);
+    setActivityError(false);
     try {
       const res = await api.get('/api/wiki/log?limit=30');
       if (res.ok) {
         const data = await res.json();
         setActivityLog(data.entries || []);
-      }
+      } else setActivityError(true);
     } catch {
+      setActivityError(true);
     } finally {
       setActivityLoading(false);
     }
@@ -678,27 +794,30 @@ export default function KnowledgePage() {
 
   const fetchStats = async () => {
     setStatsLoading(true);
+    setStatsError(false);
     try {
       const res = await api.get('/api/wiki/stats');
       if (res.ok) {
         setStats(await res.json());
-      }
+      } else setStatsError(true);
     } catch {
+      setStatsError(true);
     } finally {
       setStatsLoading(false);
     }
   };
 
-  const fetchGraph = useCallback(async (
-    mode: 'org' | 'space' = graphMode,
-    spaceId: string = graphSpaceId,
-    includeOrg: boolean = graphIncludeOrg,
-  ) => {
+  const fetchGraph = useCallback(async (mode: 'org' | 'space', spaceId: string, includeOrg: boolean) => {
+    const request = ++graphRequest.current;
+    const key = graphKeyOf({ mode, spaceId, includeOrg });
     if (mode === 'space' && !spaceId) {
-      setGraphData({ nodes: [], edges: [], mode, scope_label: 'Channel', space_id: null });
+      setGraphData({ key, nodes: [], edges: [], mode, scope_label: 'Channel', space_id: null, include_org: includeOrg });
+      setGraphError(false);
+      setGraphLoading(false);
       return;
     }
     setGraphLoading(true);
+    setGraphError(false);
     try {
       const params = new URLSearchParams({ mode });
       if (mode === 'space') {
@@ -706,26 +825,31 @@ export default function KnowledgePage() {
         params.set('include_org', String(includeOrg));
       }
       const res = await api.get(`/api/wiki/graph?${params.toString()}`);
-      if (res.ok) {
-        setGraphData(await res.json());
+      if (!res.ok) {
+        if (request === graphRequest.current) setGraphError(true);
+        return;
       }
+      const data = await res.json();
+      if (request === graphRequest.current) setGraphData({ ...data, key });
     } catch {
+      if (request === graphRequest.current) setGraphError(true);
     } finally {
-      setGraphLoading(false);
+      if (request === graphRequest.current) setGraphLoading(false);
     }
-  }, [graphIncludeOrg, graphMode, graphSpaceId]);
+  }, []);
+  /** The map of the scope chosen now (also after an await). */
+  const refreshGraph = useCallback(() => {
+    const { mode, spaceId, includeOrg } = graphScope.current;
+    void fetchGraph(mode, spaceId, includeOrg);
+  }, [fetchGraph]);
 
+  // One fetch for each scope shown: a channel loading in the background does not fetch the company map again.
   useEffect(() => {
-    if (!showGraph) return;
-    fetchGraph(graphMode, graphSpaceId, graphIncludeOrg);
-  }, [fetchGraph, showGraph, graphMode, graphSpaceId, graphIncludeOrg]);
+    if (!graphShown) return;
+    refreshGraph();
+  }, [refreshGraph, graphShown, graphKey]);
 
   const reverseDecision = async (entry: WikiPage, targetReversed: boolean) => {
-    const confirmMsg = targetReversed
-      ? 'Mark this decision as reversed? This will lower its confidence and tag it as reversed.'
-      : 'Re-activate this decision? This will restore its confidence and remove the reversed tag.';
-    if (!window.confirm(confirmMsg)) return;
-
     setReversingId(entry.id);
     setReverseError(null);
     try {
@@ -754,14 +878,21 @@ export default function KnowledgePage() {
 
   const deletePage = async () => {
     if (!detail) return;
+    // A late answer acts only on the page it was for: another page opened meanwhile stays open, with no error.
+    const deletedSlug = detail.slug;
+    const fromMap = mapPanel;
     setDeleting(true);
+    setDeleteError(false);
     try {
-      const res = await api.delete(`/api/wiki/${encodeURIComponent(detail.slug)}`);
+      const res = await api.delete(`/api/wiki/${encodeURIComponent(deletedSlug)}`);
       if (res.ok) {
-        handleBackToKnowledge();
-        fetchPages();
-      }
+        refreshPages();
+        if (shown.current.graph) refreshGraph();
+        if (activeSlug.current !== deletedSlug) return;
+        if (fromMap) closePanel(); else handleBackToKnowledge();
+      } else if (activeSlug.current === deletedSlug) setDeleteError(true);
     } catch {
+      if (activeSlug.current === deletedSlug) setDeleteError(true);
     } finally {
       setDeleting(false);
     }
@@ -769,22 +900,36 @@ export default function KnowledgePage() {
 
   const fetchDoctor = async () => {
     setDoctorLoading(true);
+    setDoctorError(false);
     try {
       const res = await api.get('/api/wiki/doctor');
       if (res.ok) {
         setDoctor(await res.json());
-      }
+      } else setDoctorError(true);
     } catch {
+      setDoctorError(true);
     } finally {
       setDoctorLoading(false);
     }
   };
 
+  // A link can name a channel that is not there, or the list may not have come: then there is nothing to ask about.
+  const askReady = !askLoading && askQuery.trim() !== '' && (askScope !== 'channel' || spaces.some(space => space.id === graphSpaceId));
+  const askAbout = askScope === 'channel' ? `${graphSpaceId}|${graphIncludeOrg}` : 'company';
+  useEffect(() => {
+    askRequest.current += 1;
+    setAskResult(null);
+    setAskError(null);
+    setAskLoading(false);
+  }, [askAbout]);
+
   const askKnowledge = async () => {
+    if (!askReady) return;
     const query = askQuery.trim();
-    if (!query) return;
+    const request = ++askRequest.current;
     setAskLoading(true);
     setAskError(null);
+    setAskResult(null);
     try {
       const body: Record<string, unknown> = {
         query,
@@ -796,99 +941,127 @@ export default function KnowledgePage() {
       }
       const res = await api.post('/api/wiki/ask', body);
       const data = await res.json().catch(() => null);
+      if (request !== askRequest.current) return;
       if (!res.ok) {
         setAskError(data?.error || 'Could not ask knowledge.');
         return;
       }
       setAskResult(data);
     } catch (err) {
-      setAskError(err instanceof Error ? err.message : 'Could not ask knowledge.');
+      if (request === askRequest.current) setAskError(err instanceof Error ? err.message : 'Could not ask knowledge.');
     } finally {
-      setAskLoading(false);
+      if (request === askRequest.current) setAskLoading(false);
     }
   };
 
-  const typeFilters = [
-    { value: 'all', label: 'All' },
-    { value: 'concept', label: 'Concepts' },
-    { value: 'entity', label: 'Entities' },
-    { value: 'decision', label: 'Decisions' },
-    { value: 'resource', label: 'Resources' },
-    { value: 'procedure', label: 'Procedures' },
-    { value: 'preference', label: 'Preferences' },
-    { value: 'fact', label: 'Facts' },
-  ];
-
-  const scopeFilters = [
-    { value: 'all', label: 'All' },
-    { value: 'org', label: 'Org' },
-    { value: 'space', label: 'Space' },
-    { value: 'user', label: 'Personal' },
-  ];
-
-  const mobileViewFilters: Array<{ value: 'pages' | 'activity' | 'stats' | 'doctor' | 'graph'; label: string }> = [
-    { value: 'pages', label: 'Pages' },
-    { value: 'graph', label: 'Graph' },
-    { value: 'activity', label: 'Activity' },
-    { value: 'stats', label: 'Stats' },
-    { value: 'doctor', label: 'Doctor' },
-  ];
-
-  const openKnowledgeView = (next: 'pages' | 'activity' | 'stats' | 'doctor' | 'graph') => {
-    if (next === 'graph') {
+  const openKnowledgeView = (view: KnowledgeView) => {
+    if (view === (showGraph ? 'graph' : viewMode)) return;
+    // A page open beside the map closes with it, in the same render: the whole page never shows in between.
+    setSelectedSlug(null);
+    setInPanel(false);
+    pushedPanel.current = false;
+    if (view === 'graph') {
       setShowGraph(true);
       setViewMode('pages');
-      return;
+    } else {
+      setShowGraph(false);
+      setViewMode(view);
     }
-    setShowGraph(false);
-    setViewMode(next);
-    if (next === 'activity' && activityLog.length === 0) fetchActivity();
-    if (next === 'stats' && !stats) fetchStats();
-    if (next === 'doctor' && !doctor) fetchDoctor();
+    // Each tab is a step in the history, so Back returns to the one before; a shared link opens the same view.
+    const next = view === 'graph' ? withGraphScope(searchParams, graphScope.current) : new URLSearchParams(searchParams.toString());
+    next.set('view', view);
+    next.delete('slug');
+    router.push(`/knowledge?${next.toString()}`);
   };
+
+  // Whichever way a view was opened, a tab or a link, it loads what it shows.
+  useEffect(() => {
+    if (showGraph) return;
+    if (viewMode === 'activity' && activityLog.length === 0) void fetchActivity();
+    if (viewMode === 'stats' && !stats) void fetchStats();
+    if (viewMode === 'doctor' && !doctor) void fetchDoctor();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode, showGraph]);
 
   const detailResourceUrl = getMetadataString(detail?.metadata, 'url');
 
-  // Detail view
-  if (selectedSlug) {
+  // A filter or a search with nothing under it is not an empty wiki.
+  const filtered = filter !== 'all' || scopeFilter !== 'all' || debouncedSearchQuery !== '';
+  const clearFilters = () => {
+    setFilter('all');
+    setScopeFilter('all');
+    setSearchQuery('');
+    setDebouncedSearchQuery('');
+    setPage(1);
+  };
+
+  /**
+   * The lines of the page open beside the map, with the page at the other end and the reason for each. Only from a map
+   * that loaded for the scope chosen now: while it loads or after it fails, no lines of an older map are offered.
+   */
+  const renderConnections = (slug: string) => {
+    if (!graphData || graphData.key !== graphKey || graphLoading || graphError) return null;
+    const nodes: Array<{ id: string; slug: string; title: string; type: string }> = graphData.nodes;
+    const self = nodes.find(n => n.slug === slug);
+    if (!self) return null;
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const rows = linesOf(graphData.edges, self.id).flatMap(({ edge, other }) => {
+      const page = byId.get(other);
+      return page ? [{ edge, page }] : [];
+    });
     return (
-      <div className="flex flex-col h-full p-4 md:p-6 overflow-hidden">
+      <div data-map-connections>
+        <h3 className="deft-section-title mb-2 flex items-center gap-1.5" style={{ color: 'var(--on-surface)' }}>
+          <Link2 size={14} aria-hidden="true" />
+          On the map ({rows.length})
+        </h3>
+        {rows.length === 0 ? (
+          <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>No lines to other pages on this map yet.</p>
+        ) : (
+          <ul className="deft-soft-card overflow-hidden divide-y divide-[var(--ghost-border)]">
+            {rows.map(({ edge, page }) => (
+              <li key={page.id}>
+                <button type="button" onClick={() => openPage(page.slug)}
+                  className="flex w-full min-h-11 flex-col items-start justify-center gap-0.5 px-3 py-2 text-left hover:bg-[var(--bg-hover)] focus-visible:[outline-offset:-2px]">
+                  <span className="flex min-w-0 items-center gap-2">
+                    <WikiTypeTag type={page.type} />
+                    <span className="min-w-0 text-[13px] font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{page.title}</span>
+                  </span>
+                  <span className="text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>{reasonOf(edge)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    );
+  };
+
+  const renderDetail = (panel: boolean) => (
+      <div className={panel ? 'flex min-h-0 flex-1 flex-col overflow-hidden p-3 md:p-4' : 'flex flex-col h-full p-4 md:p-6 overflow-hidden'}>
         {/* Back button + actions */}
-        <div className="flex items-center justify-between mb-4 flex-shrink-0">
-          <button
-            type="button"
-            onClick={handleBackToKnowledge}
-            className="flex items-center gap-1.5 text-[13px] font-medium"
-            style={{ color: 'var(--accent)' }}
-          >
-            <ArrowLeft size={14} />
-            Back to Knowledge
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4 flex-shrink-0">
+          <button type="button" onClick={panel ? closePanel : handleBackToKnowledge} data-panel-back={panel ? '' : undefined} className="deft-btn deft-btn-ghost deft-btn-sm">
+            <ArrowLeft size={14} aria-hidden="true" />
+            {panel ? 'Back to map' : 'Back to Knowledge'}
           </button>
-          {detail && !editing && (
+          {detail && !editing && canWriteMemoryScope(user?.role, detail.scope) && (
             <div className="flex items-center gap-2">
-              <button onClick={startEditing}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors"
-                style={{ background: 'var(--surface-container-low)', color: 'var(--text-secondary)', border: '1px solid var(--border-default)' }}>
-                <Pencil size={12} /> Edit
+              <button type="button" onClick={startEditing} className="deft-btn deft-btn-secondary deft-btn-sm">
+                <Pencil size={12} aria-hidden="true" /> Edit
               </button>
-              <button onClick={() => setShowDeleteConfirm(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors"
-                style={{ background: 'var(--surface-container-low)', color: '#EF4444', border: '1px solid var(--border-default)' }}>
-                <Trash2 size={12} /> Delete
+              <button type="button" onClick={() => { setDeleteError(false); setShowDeleteConfirm(true); }} className="deft-btn deft-btn-secondary deft-btn-sm" style={{ color: 'var(--danger)' }}>
+                <Trash2 size={12} aria-hidden="true" /> Delete
               </button>
             </div>
           )}
           {editing && (
             <div className="flex items-center gap-2">
-              <button onClick={() => setEditing(false)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium"
-                style={{ background: 'var(--surface-container-low)', color: 'var(--text-secondary)', border: '1px solid var(--border-default)' }}>
-                <X size={12} /> Cancel
+              <button type="button" onClick={() => setEditing(false)} className="deft-btn deft-btn-secondary deft-btn-sm">
+                <X size={12} aria-hidden="true" /> Cancel
               </button>
-              <button onClick={saveEdit} disabled={saving}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-40"
-                style={{ background: 'var(--accent-fill)', color: 'white' }}>
-                {saving ? <Loader2 size={12} className="animate-spin" /> : <><Check size={12} /> Save</>}
+              <button type="button" onClick={saveEdit} disabled={saving} aria-busy={saving} className="deft-btn deft-btn-primary deft-btn-sm">
+                {saving ? <Loader2 size={12} className="animate-spin" aria-label="Saving" /> : <><Check size={12} aria-hidden="true" /> Save</>}
               </button>
             </div>
           )}
@@ -896,397 +1069,297 @@ export default function KnowledgePage() {
 
         {/* Delete confirmation */}
         {showDeleteConfirm && detail && (
-          <div className="mb-4 p-3 rounded-lg flex items-center justify-between"
-            style={{ background: '#EF444415', border: '1px solid #EF444440' }}>
-            <span className="text-[12px]" style={{ color: '#EF4444' }}>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] p-3" style={{ background: 'var(--danger-subtle)' }}>
+            <span className="text-[13px] [overflow-wrap:anywhere]" style={{ color: 'var(--danger)' }}>
               Delete &ldquo;{detail?.title}&rdquo;? This can&apos;t be undone.
             </span>
             <div className="flex gap-2">
-              <button onClick={() => setShowDeleteConfirm(false)}
-                className="px-3 py-1 rounded-md text-[11px] font-medium"
-                style={{ background: 'var(--surface-container-low)', color: 'var(--text-secondary)' }}>
+              <button type="button" onClick={() => setShowDeleteConfirm(false)} className="deft-btn deft-btn-secondary deft-btn-sm">
                 Cancel
               </button>
-              <button onClick={deletePage} disabled={deleting}
-                className="px-3 py-1 rounded-md text-[11px] font-medium disabled:opacity-40"
-                style={{ background: '#EF4444', color: 'white' }}>
+              <button type="button" onClick={deletePage} disabled={deleting} aria-busy={deleting} className="deft-btn deft-btn-danger deft-btn-sm">
                 {deleting ? 'Deleting...' : 'Delete'}
               </button>
             </div>
+            {deleteError && <p role="alert" className="basis-full text-[13px]" style={{ color: 'var(--danger)' }}>This page could not be deleted.</p>}
           </div>
         )}
 
         {detailStatus === 'not_found' ? (
-          <WikiDetailStateCard status="not_found" onBack={handleBackToKnowledge} />
+          <WikiDetailStateCard status="not_found" onBack={panel ? closePanel : handleBackToKnowledge} />
         ) : detailStatus === 'error' ? (
           <WikiDetailStateCard
             status="error"
-            onBack={handleBackToKnowledge}
+            onBack={panel ? closePanel : handleBackToKnowledge}
             onRetry={() => setDetailReloadToken((n) => n + 1)}
           />
         ) : detailStatus === 'loading' || !detail ? (
-          <div className="flex items-center justify-center py-12">
-            <Loader2 size={20} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
+          <div className="flex items-center justify-center py-12" role="status" aria-label="Loading page">
+            <Loader2 size={20} className="animate-spin" style={{ color: 'var(--outline)' }} />
           </div>
         ) : (
-          <div className="flex-1 overflow-y-auto space-y-4">
-            {/* Page header */}
-            <div>
-              {editing ? (
-                <>
-                  {/* Edit: type selector */}
-                  <div className="flex flex-wrap gap-1 mb-2">
-                    {WIKI_TYPES.map(t => {
-                      const cfg = TYPE_CONFIG[t]!;
-                      return (
-                        <button key={t} onClick={() => setEditForm(f => ({ ...f, type: t }))}
-                          className="px-2 py-0.5 rounded-md text-[9px] font-medium"
-                          style={{
-                            background: editForm.type === t ? `${cfg.color}30` : 'var(--surface-container-low)',
-                            color: editForm.type === t ? cfg.color : 'var(--text-tertiary)',
-                            border: `1px solid ${editForm.type === t ? cfg.color : 'var(--border-default)'}`,
-                          }}>
-                          {WIKI_TYPE_LABELS[t]?.singular ?? cfg.label.replace(/s$/, '')}
+          <div className="flex-1 overflow-y-auto">
+            <div className="mx-auto w-full max-w-[40rem] space-y-4 px-px pb-1">
+              {/* Page header */}
+              <div>
+                {editing ? (
+                  <>
+                    {/* Edit: type selector */}
+                    <div className="mb-2 flex flex-wrap gap-1.5" role="group" aria-label="Type">
+                      {WIKI_TYPES.map(t => (
+                        <button key={t} type="button" aria-pressed={editForm.type === t} onClick={() => setEditForm(f => ({ ...f, type: t }))} className="deft-chip">
+                          {WIKI_TYPE_VISUALS[t].label}
                         </button>
-                      );
-                    })}
-                  </div>
-                  {/* Edit: title */}
-                  <input value={editForm.title} onChange={e => setEditForm(f => ({ ...f, title: e.target.value }))} aria-label="Page title"
-                    className="w-full text-[20px] font-semibold mb-1 px-2 py-1 rounded-lg outline-none"
-                    style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }} />
-                  {/* Edit: summary */}
-                  <input value={editForm.summary} onChange={e => setEditForm(f => ({ ...f, summary: e.target.value }))}
-                    placeholder="Summary (optional)..."
-                    className="w-full text-[13px] px-2 py-1 rounded-lg outline-none mt-1"
-                    style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)', color: 'var(--text-secondary)' }} />
-                  {/* Edit: confidence */}
-                  <div className="mt-2 flex items-center gap-2">
-                    <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-                      Confidence: {Math.round(editForm.confidence * 100)}%
-                    </span>
-                    <input type="range" min="0" max="100" value={Math.round(editForm.confidence * 100)} aria-label="Confidence"
-                      onChange={e => setEditForm(f => ({ ...f, confidence: parseInt(e.target.value) / 100 }))}
-                      className="flex-1" />
-                  </div>
-                  {/* Edit: tags */}
-                  <div className="mt-2">
-                    <label className="text-[11px] font-medium mb-1 block" style={{ color: 'var(--text-tertiary)' }}>
-                      Tags (comma-separated)
-                    </label>
-                    <input value={editForm.tags} onChange={e => setEditForm(f => ({ ...f, tags: e.target.value }))}
-                      placeholder="e.g. security, workflow, audit"
-                      className="w-full px-2 py-1 rounded-lg text-[12px] outline-none"
-                      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }} />
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="flex items-center gap-2 mb-2">
-                    <span className="text-[9px] font-medium px-1.5 py-0.5 rounded-full"
-                      style={{ background: `${(TYPE_CONFIG[detail.type] || TYPE_CONFIG.fact!).color}20`, color: (TYPE_CONFIG[detail.type] || TYPE_CONFIG.fact!).color }}>
-                      {WIKI_TYPE_LABELS[detail.type]?.singular ?? (TYPE_CONFIG[detail.type] || TYPE_CONFIG.fact!).label.replace(/s$/, '')}
-                    </span>
-                    <MemoryRouteBadge page={detail} />
-                    <span className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>v{detail.version}</span>
-                    <ConfidenceBar value={detail.confidence} />
-                    <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-                      {Math.round(detail.confidence * 100)}% confidence
-                    </span>
-                  </div>
-                  <h1 className="text-[20px] font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
-                    {detail.title}
-                  </h1>
-                  {detail.summary && (
-                    <p className="text-[13px]" style={{ color: 'var(--text-secondary)' }}>{detail.summary}</p>
-                  )}
-                  {detailResourceUrl && (
-                    <a href={detailResourceUrl} target="_blank" rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 mt-2 text-[12px] hover:underline"
-                      style={{ color: 'var(--accent)' }}>
-                      <LinkIcon size={12} />
-                      {detailResourceUrl.replace(/^https?:\/\/(www\.)?/, '').slice(0, 80)}
-                      <ArrowUpRight size={11} />
-                    </a>
-                  )}
-                  {detail.tags && detail.tags.length > 0 && (
-                    <div className="flex flex-wrap gap-1 mt-2">
-                      {detail.tags.map(tag => (
-                        <span key={tag} className="text-[9px] font-medium px-1.5 py-0.5 rounded-full"
-                          style={{ background: 'var(--surface-container)', color: 'var(--text-tertiary)', border: '1px solid var(--border-default)' }}>
-                          {tag}
-                        </span>
                       ))}
                     </div>
-                  )}
-                  <p className="text-[11px] mt-2" style={{ color: 'var(--text-tertiary)' }}>
-                    Updated {formatRelative(detail.updated_at)}
-                  </p>
-                  {getMemoryProvenanceLabels(detail).length > 0 && (
-                    <p className="text-[11px] mt-1" style={{ color: 'var(--text-tertiary)' }}>
-                      {getMemoryProvenanceLabels(detail).join(' / ')}
-                    </p>
-                  )}
-                </>
-              )}
-            </div>
-
-            {/* Content */}
-            {saveError && <p role="alert" className="text-sm">{saveError}</p>}
-            <div className="p-4 rounded-lg" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-              {editing ? (
-                <NativeMentionTextarea value={editForm.content} onChange={e => setEditForm(f => ({ ...f, content: e.target.value }))}
-                  rows={12}
-                  className="w-full text-[13px] leading-relaxed outline-none resize-y bg-transparent"
-                  style={{ color: 'var(--text-primary)' }} />
-              ) : (
-                <div className="text-[13px] leading-relaxed max-w-none min-w-0 overflow-x-auto break-words [&_h1]:text-xl [&_h1]:font-semibold [&_h1]:mb-4 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:mt-6 [&_h2]:mb-3 [&_h3]:font-semibold [&_h3]:mt-4 [&_h3]:mb-2 [&_p]:mb-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:mb-4 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:mb-4 [&_li]:mb-1 [&_a]:text-[var(--primary)] [&_a]:underline [&_a]:underline-offset-2 [&_table]:w-full [&_table]:min-w-[680px] [&_table]:mb-4 [&_th]:text-left [&_th]:p-3 [&_td]:p-3 [&_td]:align-top [&_tr]:border-b [&_tr]:border-[var(--border-default)] [&_blockquote]:border-l-2 [&_blockquote]:pl-4 [&_blockquote]:my-4 [&_pre]:overflow-x-auto [&_pre]:p-3 [&_pre]:rounded-lg [&_pre]:bg-[var(--surface-container)]" style={{ color: 'var(--text-primary)' }}>
-                  <NativeMentionMarkdown content={detail.content} />
-                </div>
-              )}
-            </div>
-
-            {/* Linked Pages */}
-            {!editing && <NativeMentionBacklinks kind="wiki_page" id={detail.id} />}
-            {!editing && detail.linked_pages.length > 0 && (
-              <div>
-                <h3 className="text-[12px] font-semibold mb-2 flex items-center gap-1.5"
-                  style={{ color: 'var(--text-secondary)' }}>
-                  <Link2 size={13} />
-                  Linked Pages ({detail.linked_pages.length})
-                </h3>
-                <div className="space-y-1">
-                  {detail.linked_pages.map(lp => {
-                    const lpConfig = TYPE_CONFIG[lp.type] || TYPE_CONFIG.fact!;
-                    return (
-                      <button key={lp.slug} onClick={() => setSelectedSlug(lp.slug)}
-                        className="w-full text-left p-2.5 rounded-lg flex items-center gap-2 transition-colors"
-                        style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}
-                        onMouseEnter={e => (e.currentTarget.style.borderColor = 'var(--accent)')}
-                        onMouseLeave={e => (e.currentTarget.style.borderColor = 'var(--border-default)')}>
-                        <span className="text-[9px] font-medium px-1.5 py-0.5 rounded-full flex-shrink-0"
-                          style={{ background: `${lpConfig.color}20`, color: lpConfig.color }}>
-                          {WIKI_TYPE_LABELS[lp.type]?.singular ?? lpConfig.label.replace(/s$/, '')}
-                        </span>
-                        <span className="text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>{lp.title}</span>
-                        {lp.summary && (
-                          <span className="text-[11px] truncate flex-1" style={{ color: 'var(--text-tertiary)' }}>— {lp.summary}</span>
-                        )}
-                        <ArrowUpRight size={11} style={{ color: 'var(--text-tertiary)' }} />
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Backlinks */}
-            {!editing && detail.backlinks.length > 0 && (
-              <div>
-                <h3 className="text-[12px] font-semibold mb-2 flex items-center gap-1.5"
-                  style={{ color: 'var(--text-secondary)' }}>
-                  <ArrowLeft size={13} />
-                  Referenced By ({detail.backlinks.length})
-                </h3>
-                <div className="space-y-1">
-                  {detail.backlinks.map(bl => {
-                    const blConfig = TYPE_CONFIG[bl.type] || TYPE_CONFIG.fact!;
-                    return (
-                      <button key={bl.slug} onClick={() => setSelectedSlug(bl.slug)}
-                        className="w-full text-left p-2.5 rounded-lg flex items-center gap-2 transition-colors"
-                        style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}
-                        onMouseEnter={e => (e.currentTarget.style.borderColor = 'var(--accent)')}
-                        onMouseLeave={e => (e.currentTarget.style.borderColor = 'var(--border-default)')}>
-                        <span className="text-[9px] font-medium px-1.5 py-0.5 rounded-full flex-shrink-0"
-                          style={{ background: `${blConfig.color}20`, color: blConfig.color }}>
-                          {WIKI_TYPE_LABELS[bl.type]?.singular ?? blConfig.label.replace(/s$/, '')}
-                        </span>
-                        <span className="text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>{bl.title}</span>
-                        <ArrowUpRight size={11} style={{ color: 'var(--text-tertiary)' }} />
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Citations / Sources */}
-            {!editing && detail.citations.length > 0 && (
-              <div>
-                <h3 className="text-[12px] font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>
-                  Sources ({detail.citations.length})
-                </h3>
-                <div className="space-y-1">
-                  {detail.citations.map(cit => (
-                    <div key={cit.id} className="p-2 rounded-lg text-[11px]"
-                      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-                      {cit.source_type === 'app_integration' ? (
-                        <AppIntegrationKnowledgeCitation source_url={cit.source_url} source_label={cit.source_label} />
-                      ) : cit.source_type === 'email' && cit.source_url ? (
-                        <a href={cit.source_url} className="inline-flex items-center gap-1 font-medium hover:underline"
-                          style={{ color: 'var(--accent)' }} title="Opening the original email requires mailbox access">
-                          Source email <ArrowUpRight size={10} />
-                        </a>
-                      ) : cit.source_type === 'message' && cit.source_space_id ? (
-                        <a href={`/chat?space=${cit.source_space_id}&message=${cit.source_id}`}
-                          className="inline-flex items-center gap-1 font-medium hover:underline"
-                          style={{ color: 'var(--accent)' }}>
-                          Chat message <ArrowUpRight size={10} />
-                        </a>
-                      ) : (
-                        <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
-                          {cit.source_type === 'message' ? 'Chat message' : cit.source_type === 'email' ? 'Email \u00b7 original requires mailbox access' : cit.source_type}
-                        </span>
-                      )}
-                      {cit.excerpt && (
-                        <p className="mt-0.5 line-clamp-2" style={{ color: 'var(--text-tertiary)' }}>
-                          &ldquo;{cit.excerpt}&rdquo;
-                        </p>
-                      )}
-                      <span style={{ color: 'var(--text-tertiary)' }}> &middot; {formatRelative(cit.created_at)}</span>
+                    {/* Edit: title */}
+                    <input value={editForm.title} onChange={e => setEditForm(f => ({ ...f, title: e.target.value }))} aria-label="Page title"
+                      className="deft-doc-title w-full mb-1 rounded-[var(--radius-md)] border border-[var(--input-border)] bg-[var(--input-bg)] px-3 py-1 text-[var(--on-surface)] outline-none" />
+                    {/* Edit: summary */}
+                    <input value={editForm.summary} onChange={e => setEditForm(f => ({ ...f, summary: e.target.value }))}
+                      placeholder="Summary (optional)..." aria-label="Summary"
+                      className="deft-input mt-1" />
+                    {/* Edit: confidence */}
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <span className="deft-label deft-num">
+                        Confidence: {Math.round(editForm.confidence * 100)}%
+                      </span>
+                      <input type="range" min="0" max="100" value={Math.round(editForm.confidence * 100)} aria-label="Confidence"
+                        onChange={e => setEditForm(f => ({ ...f, confidence: parseInt(e.target.value) / 100 }))}
+                        className={`min-w-40 flex-1 accent-[var(--accent-fill)] ${TOUCH_SLIDER}`} />
                     </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Version History */}
-            {!editing && detail.version > 1 && (
-              <div>
-                <button
-                  onClick={() => setShowHistory(!showHistory)}
-                  className="text-[12px] font-semibold flex items-center gap-1.5 mb-2"
-                  style={{ color: 'var(--text-secondary)' }}>
-                  <History size={13} />
-                  Version History ({detail.version} versions)
-                </button>
-                {showHistory && (
-                  <div className="space-y-1">
-                    {historyLoading ? (
-                      <Loader2 size={14} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
-                    ) : historyError ? (
-                      <p className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>Version history could not be loaded. Close and reopen to retry.</p>
-                    ) : historyVersions.length === 0 ? (
-                      <p className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>No previous versions</p>
+                    {/* Edit: tags */}
+                    <div className="mt-2">
+                      <label className="deft-label mb-1 block">
+                        Tags (comma-separated)
+                      </label>
+                      <input value={editForm.tags} onChange={e => setEditForm(f => ({ ...f, tags: e.target.value }))}
+                        placeholder="e.g. security, workflow, audit" aria-label="Tags"
+                        className="deft-input" />
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {/* Beside the map the page is part of Knowledge, under its heading: a second-level heading, the same look. */}
+                    {panel ? (
+                      <h2 className="deft-doc-title mb-1 text-[var(--on-surface)] [overflow-wrap:anywhere]">{detail.title}</h2>
                     ) : (
-                      historyVersions.map(v => (
-                        <button key={v.id}
-                          onClick={() => setSelectedVersion(selectedVersion?.id === v.id ? null : v)}
-                          className="w-full text-left p-2 rounded-lg text-[11px]"
-                          style={{
-                            background: selectedVersion?.id === v.id ? 'var(--accent-muted, var(--surface-container))' : 'var(--surface-container-low)',
-                            border: `1px solid ${selectedVersion?.id === v.id ? 'var(--accent)' : 'var(--border-default)'}`,
-                          }}>
-                          <span className="font-medium" style={{ color: 'var(--text-primary)' }}>v{v.version}</span>
-                          <span style={{ color: 'var(--text-tertiary)' }}> &middot; {v.title} &middot; {formatRelative(v.created_at)}</span>
-                        </button>
-                      ))
+                      <h1 className="deft-doc-title mb-1 text-[var(--on-surface)] [overflow-wrap:anywhere]">
+                        {detail.title}
+                      </h1>
                     )}
-                    {historyCurrent && !historyLoading && !historyError && selectedVersion && (
-                      <div className="mt-2 p-3 rounded-lg" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-                        <div className="text-[10px] font-medium mb-1" style={{ color: 'var(--text-tertiary)' }}>
-                          v{selectedVersion.version} content:
-                        </div>
-                        <div className="text-[12px] whitespace-pre-wrap" style={{ color: 'var(--text-secondary)' }}>
-                          {selectedVersion.content}
-                        </div>
-                      </div>
+                    <div data-wiki-meta className="deft-label deft-num flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="inline-flex items-center gap-1.5"><WikiTypeTile type={detail.type} size={18} />{wikiTypeVisual(detail.type).label}</span>
+                      <MemoryRouteBadge page={detail} />
+                      <span>v{detail.version}</span>
+                      <ConfidenceMark value={detail.confidence} />
+                      {detail.tags?.map(tag => (
+                        <span key={tag} className="deft-chip !whitespace-normal [overflow-wrap:anywhere]">{tag}</span>
+                      ))}
+                      <span>Updated {formatRelative(detail.updated_at)}</span>
+                      {getMemoryProvenanceLabels(detail).length > 0 && <span>{getMemoryProvenanceLabels(detail).join(' / ')}</span>}
+                    </div>
+                    {detail.summary && (
+                      <p className="mt-3 text-[14px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>{detail.summary}</p>
                     )}
+                    {detailResourceUrl && (
+                      <a href={detailResourceUrl} target="_blank" rel="noopener noreferrer"
+                        className={`mt-2 inline-flex max-w-full items-center gap-1.5 break-all text-[13px] hover:underline ${TOUCH_LINK}`}
+                        style={{ color: 'var(--primary)' }}>
+                        <LinkIcon size={12} className="shrink-0" aria-hidden="true" />
+                        {detailResourceUrl.replace(/^https?:\/\/(www\.)?/, '').slice(0, 80)}
+                        <ArrowUpRight size={11} className="shrink-0" aria-hidden="true" />
+                      </a>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {/* Content */}
+              {saveError && <p role="alert" className="text-[13px]" style={{ color: 'var(--error)' }}>{saveError}</p>}
+              <div data-wiki-body>
+                {editing ? (
+                  <NativeMentionTextarea value={editForm.content} onChange={e => setEditForm(f => ({ ...f, content: e.target.value }))}
+                    rows={12} aria-label="Content"
+                    className="deft-input resize-y !text-[16px] !leading-[26px]" />
+                ) : (
+                  <div className="text-[16px] leading-[26px] max-w-none min-w-0 overflow-x-auto break-words [&_h1]:text-xl [&_h1]:font-semibold [&_h1]:mb-4 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:mt-6 [&_h2]:mb-3 [&_h3]:font-semibold [&_h3]:mt-4 [&_h3]:mb-2 [&_p]:mb-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:mb-4 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:mb-4 [&_li]:mb-1 [&_a]:text-[var(--primary)] [&_a]:underline [&_a]:underline-offset-2 [&_table]:w-full [&_table]:min-w-[680px] [&_table]:mb-4 [&_th]:text-left [&_th]:p-3 [&_td]:p-3 [&_td]:align-top [&_tr]:border-b [&_tr]:border-[var(--ghost-border)] [&_blockquote]:border-l-2 [&_blockquote]:pl-4 [&_blockquote]:my-4 [&_pre]:overflow-x-auto [&_pre]:p-3 [&_pre]:rounded-[var(--radius-md)] [&_pre]:bg-[var(--surface-container-low)]" style={{ color: 'var(--on-surface)' }}>
+                    <NativeMentionMarkdown content={detail.content} />
                   </div>
                 )}
               </div>
-            )}
+
+              {/* Beside the map: every line of this page and why it is drawn, a row each, reached without a mouse. */}
+              {!editing && panel && renderConnections(detail.slug)}
+
+              {/* Linked Pages */}
+              {!editing && <NativeMentionBacklinks kind="wiki_page" id={detail.id} />}
+              {!editing && detail.linked_pages.length > 0 && (
+                <div>
+                  <h3 className="deft-section-title mb-2 flex items-center gap-1.5" style={{ color: 'var(--on-surface)' }}>
+                    <Link2 size={14} aria-hidden="true" />
+                    Linked Pages ({detail.linked_pages.length})
+                  </h3>
+                  <div className="deft-soft-card overflow-hidden divide-y divide-[var(--ghost-border)]">
+                    {detail.linked_pages.map(lp => (
+                      <button key={lp.slug} type="button" onClick={() => openPage(lp.slug)}
+                        className={`flex w-full min-h-10 items-center gap-2 px-3 py-2 text-left hover:bg-[var(--bg-hover)] focus-visible:[outline-offset:-2px] ${TOUCH_LINK}`}>
+                        <WikiTypeTag type={lp.type} />
+                        <span className="min-w-0 text-[13px] font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{lp.title}</span>
+                        {lp.summary && (
+                          <span className="min-w-0 flex-1 truncate text-[12px]" style={{ color: 'var(--outline)' }}>{lp.summary}</span>
+                        )}
+                        <ArrowUpRight size={12} className="ml-auto shrink-0" style={{ color: 'var(--outline)' }} aria-hidden="true" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Backlinks */}
+              {!editing && detail.backlinks.length > 0 && (
+                <div>
+                  <h3 className="deft-section-title mb-2 flex items-center gap-1.5" style={{ color: 'var(--on-surface)' }}>
+                    <ArrowLeft size={14} aria-hidden="true" />
+                    Referenced By ({detail.backlinks.length})
+                  </h3>
+                  <div className="deft-soft-card overflow-hidden divide-y divide-[var(--ghost-border)]">
+                    {detail.backlinks.map(bl => (
+                      <button key={bl.slug} type="button" onClick={() => openPage(bl.slug)}
+                        className={`flex w-full min-h-10 items-center gap-2 px-3 py-2 text-left hover:bg-[var(--bg-hover)] focus-visible:[outline-offset:-2px] ${TOUCH_LINK}`}>
+                        <WikiTypeTag type={bl.type} />
+                        <span className="min-w-0 text-[13px] font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{bl.title}</span>
+                        <ArrowUpRight size={12} className="ml-auto shrink-0" style={{ color: 'var(--outline)' }} aria-hidden="true" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Citations / Sources */}
+              {!editing && detail.citations.length > 0 && (
+                <div>
+                  <h3 className="deft-section-title mb-2" style={{ color: 'var(--on-surface)' }}>
+                    Sources ({detail.citations.length})
+                  </h3>
+                  <div className="deft-soft-card divide-y divide-[var(--ghost-border)]">
+                    {detail.citations.map(cit => (
+                      <div key={cit.id} className="px-3 py-2 text-[12px]">
+                        {cit.source_type === 'app_integration' ? (
+                          <span className="max-[720px]:[&_a]:min-h-11 pointer-coarse:[&_a]:min-h-11">
+                            <AppIntegrationKnowledgeCitation source_url={cit.source_url} source_label={cit.source_label} />
+                          </span>
+                        ) : cit.source_type === 'email' && cit.source_url ? (
+                          <a href={cit.source_url} className={`inline-flex items-center gap-1 font-medium hover:underline ${TOUCH_LINK}`}
+                            style={{ color: 'var(--primary)' }} title="Opening the original email requires mailbox access">
+                            Source email <ArrowUpRight size={10} aria-hidden="true" />
+                          </a>
+                        ) : cit.source_type === 'message' && cit.source_space_id ? (
+                          <a href={`/chat?space=${cit.source_space_id}&message=${cit.source_id}`}
+                            className={`inline-flex items-center gap-1 font-medium hover:underline ${TOUCH_LINK}`}
+                            style={{ color: 'var(--primary)' }}>
+                            Chat message <ArrowUpRight size={10} aria-hidden="true" />
+                          </a>
+                        ) : (
+                          <span className="font-medium" style={{ color: 'var(--on-surface-variant)' }}>
+                            {cit.source_type === 'message' ? 'Chat message' : cit.source_type === 'email' ? 'Email · original requires mailbox access' : cit.source_type}
+                          </span>
+                        )}
+                        {cit.excerpt && (
+                          <p className="mt-0.5 line-clamp-2" style={{ color: 'var(--outline)' }}>
+                            &ldquo;{cit.excerpt}&rdquo;
+                          </p>
+                        )}
+                        <span style={{ color: 'var(--outline)' }}> &middot; {formatRelative(cit.created_at)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Version History */}
+              {!editing && detail.version > 1 && (
+                <div>
+                  <button type="button" aria-expanded={showHistory} onClick={() => setShowHistory(!showHistory)} className="deft-btn deft-btn-ghost deft-btn-sm mb-2">
+                    <History size={14} aria-hidden="true" />
+                    Version History ({detail.version} versions)
+                  </button>
+                  {showHistory && (
+                    <div className="deft-soft-card space-y-1 p-2">
+                      {historyLoading ? (
+                        <Loader2 size={14} className="m-2 animate-spin" style={{ color: 'var(--outline)' }} aria-label="Loading version history" />
+                      ) : historyError ? (
+                        <p className="p-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Version history could not be loaded. Close and reopen to retry.</p>
+                      ) : historyVersions.length === 0 ? (
+                        <p className="p-2 text-[12px]" style={{ color: 'var(--outline)' }}>No previous versions</p>
+                      ) : (
+                        historyVersions.map(v => (
+                          <button key={v.id} type="button"
+                            onClick={() => setSelectedVersion(selectedVersion?.id === v.id ? null : v)}
+                            aria-pressed={selectedVersion?.id === v.id}
+                            data-selected={selectedVersion?.id === v.id ? 'true' : undefined}
+                            className="deft-list-row block w-full text-left !text-[12px]">
+                            <span className="deft-num font-medium">v{v.version}</span>
+                            <span className="[overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}> &middot; {v.title} &middot; {formatRelative(v.created_at)}</span>
+                          </button>
+                        ))
+                      )}
+                      {historyCurrent && !historyLoading && !historyError && selectedVersion && (
+                        <div className="rounded-[var(--radius-md)] p-3" style={{ background: 'var(--surface-container-low)' }}>
+                          <div className="deft-label deft-num mb-1">
+                            v{selectedVersion.version} content:
+                          </div>
+                          <div className="whitespace-pre-wrap text-[13px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
+                            {selectedVersion.content}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
-    );
-  }
+  );
+  if (selectedSlug && !mapPanel) return renderDetail(false);
 
-  // List view
+  const activeView: KnowledgeView = showGraph ? 'graph' : viewMode;
+  const spinner = (label: string) => (
+    <div className="flex items-center justify-center py-12" role="status" aria-label={label}>
+      <Loader2 size={20} className="animate-spin" style={{ color: 'var(--outline)' }} />
+    </div>
+  );
+  const loadFailed = (message: string, retry: () => void) => (
+    <Callout tone="error" action={<button type="button" onClick={retry} className="deft-btn deft-btn-secondary deft-btn-sm"><RefreshCw size={12} aria-hidden="true" /> Retry</button>}>
+      {message}
+    </Callout>
+  );
+
+  const channelsFailed = (
+    <div className="w-full">{loadFailed('Channels could not be loaded.', () => setSpacesReload((n) => n + 1))}</div>
+  );
+  const nothing = (title: string, next: string) => (
+    <div className="flex flex-1 flex-col items-center justify-center gap-1 px-4 py-10 text-center">
+      <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{title}</p>
+      <p className="text-[12px]" style={{ color: 'var(--outline)' }}>{next}</p>
+    </div>
+  );
+
+  // List view. On a phone the whole page scrolls, so what stands above the list goes with it.
   return (
-    <div className="flex flex-col h-full overflow-hidden">
-      {/* Page header — mobile-trimmed */}
+    <div className="flex flex-col h-full overflow-y-auto md:overflow-hidden">
       <PageHeader
-        title="Knowledge Wiki"
-        compact
-        primary={
+        title="Knowledge"
+        note={<>What your workspace knows<span className="max-md:hidden">: decisions, facts and how things are done</span>.</>}
+        actions={
           <>
-            {/* + New */}
-            <button
-              onClick={() => setShowCreate(true)}
-              className="hidden md:flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors"
-              style={{ background: 'var(--accent-fill)', color: 'white' }}
-            >
-              <Plus size={12} /> New
+            <button type="button" onClick={() => setShowCreate(true)} className="deft-btn deft-btn-primary">
+              <Plus size={14} aria-hidden="true" /> New
             </button>
-            {/* Pages (primary view toggle — always visible) */}
-            <button
-              onClick={() => { setViewMode('pages'); setShowGraph(false); }}
-              className="hidden md:flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-colors"
-              style={{
-                background: viewMode === 'pages' && !showGraph ? 'var(--surface-container-high)' : 'transparent',
-                color: viewMode === 'pages' && !showGraph ? 'var(--text-primary)' : 'var(--text-tertiary)',
-              }}
-            >
-              <BookOpen size={12} /> Pages
-            </button>
-            {/* Graph toggle */}
-            <button
-              onClick={() => { setShowGraph(prev => !prev); setViewMode('pages'); }}
-              className="hidden md:flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-colors"
-              style={{
-                background: showGraph ? 'var(--surface-container-high)' : 'transparent',
-                color: showGraph ? 'var(--text-primary)' : 'var(--text-tertiary)',
-              }}
-            >
-              <GitBranch size={12} /> Graph
-            </button>
-            {/* Search */}
-            <input
-              value={searchQuery}
-              onChange={e => {
-                const val = e.target.value;
-                // Auto-clear type filter when starting a search so results span all types
-                if (val && !searchQuery) setFilter('all');
-                setSearchQuery(val);
-                setPage(1);
-              }}
-              placeholder="Search wiki..."
-              title="Search returns results across all types — clear the search to refine by type."
-              className="hidden md:block md:w-44 px-3 py-1.5 rounded-lg text-[12px] outline-none"
-              style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}
-            />
-            {/* Overflow menu — Activity, Stats, Graph (mobile), Export */}
             <OverflowMenu
               items={[
-                {
-                  label: 'Activity',
-                  onClick: () => {
-                    setViewMode('activity');
-                    setShowGraph(false);
-                    if (activityLog.length === 0) fetchActivity();
-                  },
-                },
-                {
-                  label: 'Stats',
-                  onClick: () => {
-                    setViewMode('stats');
-                    setShowGraph(false);
-                    if (!stats) fetchStats();
-                  },
-                },
-                {
-                  label: 'Doctor',
-                  onClick: () => {
-                    setViewMode('doctor');
-                    setShowGraph(false);
-                    if (!doctor) fetchDoctor();
-                  },
-                },
-                {
-                  label: 'Graph',
-                  onClick: () => { setShowGraph(true); setViewMode('pages'); },
-                },
                 {
                   label: exporting ? 'Exporting…' : 'Export',
                   disabled: exporting,
@@ -1296,289 +1369,65 @@ export default function KnowledgePage() {
             />
           </>
         }
-        secondary={
-          <div className="flex flex-col gap-1.5 px-1">
-            {exportError && <p role="alert" className="text-[12px]" style={{ color: 'var(--error)' }}>{exportError}</p>}
-            <input
-              value={searchQuery}
-              onChange={e => {
-                const val = e.target.value;
-                if (val && !searchQuery) setFilter('all');
-                setSearchQuery(val);
-                setPage(1);
-              }}
-              placeholder="Search wiki..."
-              title="Search returns results across all types — clear the search to refine by type."
-              className="md:hidden w-full px-3 py-2 rounded-xl text-[13px] outline-none"
-              style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}
-            />
-            <div className="md:hidden flex items-center gap-1 overflow-x-auto pb-0.5" style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' } as React.CSSProperties}>
-              {mobileViewFilters.map(f => {
-                const active = f.value === 'graph' ? showGraph : !showGraph && viewMode === f.value;
-                return (
-                  <button
-                    key={f.value}
-                    onClick={() => openKnowledgeView(f.value)}
-                    className="flex-shrink-0 rounded-full px-3 py-1.5 text-[12px] font-medium transition-colors"
-                    style={{
-                      background: active ? 'var(--accent-fill)' : 'var(--surface-container-low)',
-                      color: active ? 'white' : 'var(--text-secondary)',
-                    }}
-                  >
-                    {f.label}
-                  </button>
-                );
-              })}
-              <button
-                onClick={() => setShowCreate(true)}
-                className="flex-shrink-0 rounded-full px-3 py-1.5 text-[12px] font-medium"
-                style={{ background: 'var(--accent-fill)', color: 'white' }}
-              >
-                New
-              </button>
-            </div>
-            {/* Scope axis: <select> on mobile, inline tab strip on md+ */}
-            <div className="flex gap-1">
-              {/* Mobile: pill strip */}
-              <div className="md:hidden flex min-w-0 gap-1 overflow-x-auto pb-0.5" style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' } as React.CSSProperties}>
-                {scopeFilters.map(f => (
-                  <button
-                    key={f.value}
-                    onClick={() => { setScopeFilter(f.value); setPage(1); }}
-                    className="flex-shrink-0 rounded-full px-3 py-1.5 text-[12px] font-medium transition-colors"
-                    style={{
-                      background: scopeFilter === f.value ? 'var(--accent-fill)' : 'var(--surface-container-low)',
-                      color: scopeFilter === f.value ? 'white' : 'var(--text-secondary)',
-                    }}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
-              {/* Desktop: inline pill buttons */}
-              <div className="hidden md:flex gap-1">
-                {scopeFilters.map(f => (
-                  <button
-                    key={f.value}
-                    onClick={() => { setScopeFilter(f.value); setPage(1); }}
-                    className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors"
-                    style={{
-                      background: scopeFilter === f.value ? 'var(--surface-container-high)' : 'transparent',
-                      color: scopeFilter === f.value ? 'var(--text-primary)' : 'var(--text-tertiary)',
-                    }}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Type axis: scrollable tab strip on both mobile + desktop */}
-            <div className="flex flex-nowrap gap-1 overflow-x-auto pb-1" style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' } as React.CSSProperties}>
-              {typeFilters.map(f => (
-                <button
-                  key={f.value}
-                  onClick={() => { setFilter(f.value); setPage(1); }}
-                  className="px-3 py-1.5 rounded-full text-[12px] font-medium transition-colors flex-shrink-0"
-                  style={{
-                    background: filter === f.value ? 'var(--accent-fill)' : 'var(--surface-container-low)',
-                    color: filter === f.value ? 'white' : 'var(--text-secondary)',
+        tabs={
+          <div className="flex flex-col items-start gap-2">
+            {exportError && <p role="alert" className="text-[13px]" style={{ color: 'var(--error)' }}>{exportError}</p>}
+            <SegmentedTabs label="Knowledge views" items={VIEWS} value={activeView} onChange={openKnowledgeView} panelId="knowledge-view" className="max-w-full max-sm:[&_.deft-tab]:px-2.5" />
+            {activeView === 'pages' && (
+              <div className="w-full">
+                <WikiFilters
+                  search={searchQuery}
+                  onSearch={val => {
+                    // Auto-clear type filter when starting a search so results span all types
+                    if (val && !searchQuery) setFilter('all');
+                    setSearchQuery(val);
+                    setPage(1);
                   }}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
+                  type={filter}
+                  onType={value => { setFilter(value); setPage(1); }}
+                  scope={scopeFilter}
+                  onScope={value => { setScopeFilter(value); setPage(1); }}
+                />
+              </div>
+            )}
           </div>
         }
       />
 
       {/* Entries */}
-      <div className="flex flex-col flex-1 overflow-hidden px-4 md:px-6 pb-4 md:pb-6">
-      {viewMode === 'pages' && !showGraph && (
-        <div className="mb-2 rounded-xl p-2 flex-shrink-0 md:mb-3 md:rounded-lg md:p-3"
-          style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-          <div className="flex flex-col md:flex-row md:items-center gap-1.5 md:gap-2">
-            <div className="flex items-center gap-2 flex-1 min-w-0">
-              <span className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 md:h-8 md:w-8"
-                style={{ background: 'var(--accent-muted, rgba(91, 143, 168, 0.16))', color: 'var(--accent)' }}>
-                <Sparkles size={14} />
-              </span>
-              <input
-                value={askQuery}
-                onChange={e => setAskQuery(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    void askKnowledge();
-                  }
-                }}
-                placeholder="Ask what the workspace knows..."
-                className="flex-1 min-w-0 px-3 py-1.5 rounded-lg text-[12px] outline-none md:py-2 md:text-[13px]"
-                style={{ background: 'var(--surface-container)', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}
-              />
-            </div>
-            <div className="flex items-center gap-1.5 flex-nowrap md:gap-2 md:flex-wrap">
-              <select
-                aria-label="Ask from"
-                value={askScope}
-                onChange={e => setAskScope(e.target.value as 'company' | 'channel')}
-                className="min-w-0 flex-1 px-2 py-1.5 rounded-lg text-[12px] outline-none md:flex-none md:py-2"
-                style={{ background: 'var(--surface-container)', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}
-              >
-                <option value="company">Company memory</option>
-                <option value="channel">Channel context</option>
-              </select>
-              {askScope === 'channel' && (
-                <>
-                  <select
-                    aria-label="Channel to ask about"
-                    value={graphSpaceId}
-                    onChange={e => setGraphSpaceId(e.target.value)}
-                    disabled={spacesLoading || spaces.length === 0}
-                    className="px-2 py-2 rounded-lg text-[12px] outline-none max-w-[180px]"
-                    style={{ background: 'var(--surface-container)', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}
-                  >
-                    {spaces.length === 0 ? (
-                      <option value="">{spacesLoading ? 'Loading channels...' : 'No channels'}</option>
-                    ) : spaces.map(space => (
-                      <option key={space.id} value={space.id}>{space.name}</option>
-                    ))}
-                  </select>
-                  <button
-                    onClick={() => setGraphIncludeOrg(v => !v)}
-                    className="px-2 py-2 rounded-lg text-[11px] font-medium"
-                    style={{
-                      background: graphIncludeOrg ? 'var(--surface-container-high)' : 'transparent',
-                      border: '1px solid var(--border-default)',
-                      color: graphIncludeOrg ? 'var(--text-primary)' : 'var(--text-tertiary)',
-                    }}
-                  >
-                    Include company
-                  </button>
-                </>
-              )}
-              <button
-                onClick={() => void askKnowledge()}
-                disabled={askLoading || !askQuery.trim() || (askScope === 'channel' && !graphSpaceId)}
-                className="px-3 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-40 flex items-center gap-1.5 md:py-2"
-                style={{ background: 'var(--accent-fill)', color: 'white' }}
-              >
-                {askLoading ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-                Ask
-              </button>
-            </div>
-          </div>
-          {askError && (
-            <p className="mt-2 text-[12px]" style={{ color: '#EF4444' }}>{askError}</p>
-          )}
-          {askResult && (
-            <div className="mt-3 rounded-lg p-3"
-              style={{ background: 'var(--surface-container)', border: '1px solid var(--border-default)' }}>
-              <div className="flex items-center gap-2 mb-2">
-                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full"
-                  style={{ background: askResult.mode === 'answered' ? '#22C55E20' : '#EAB30820', color: askResult.mode === 'answered' ? '#22C55E' : '#A16207' }}>
-                  {askResult.mode === 'answered' ? 'Answered from sources' : 'Sources only'}
-                </span>
-                {askResult.model && (
-                  <span className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>{askResult.model}</span>
-                )}
-              </div>
-              <div className="text-[13px] leading-relaxed" style={{ color: 'var(--text-primary)' }}>
-                <NativeMentionMarkdown content={askResult.answer} />
-              </div>
-              {askResult.sources.length > 0 && (
-                <div className="mt-3 grid gap-2 md:grid-cols-2">
-                  {askResult.sources.map(source => (
-                    <div key={`${source.source_type}:${source.source_id}`} className="p-2 rounded-lg"
-                      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-                      <div className="flex items-start gap-2">
-                        <span className="text-[10px] font-semibold w-5 h-5 rounded-full flex items-center justify-center flex-shrink-0"
-                          style={{ background: 'var(--surface-container)', color: 'var(--text-secondary)' }}>
-                          {source.index}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          {source.slug ? (
-                            <button onClick={() => setSelectedSlug(source.slug)}
-                              className="text-left text-[12px] font-medium hover:underline"
-                              style={{ color: 'var(--accent)' }}>
-                              {source.title}
-                            </button>
-                          ) : (
-                            <p className="text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>{source.title}</p>
-                          )}
-                          <div className="flex flex-wrap items-center gap-1 mt-1">
-                            <span className="text-[9px] px-1.5 py-0.5 rounded-full"
-                              style={{ background: 'var(--surface-container)', color: 'var(--text-tertiary)' }}>
-                              {source.type}
-                            </span>
-                            <span className="text-[9px] px-1.5 py-0.5 rounded-full"
-                              style={{ background: 'var(--surface-container)', color: 'var(--text-tertiary)' }}>
-                              {source.scope || 'workspace'}
-                            </span>
-                            <span className="text-[9px]" style={{ color: 'var(--text-tertiary)' }}>
-                              {Math.round(source.score * 100)}% match
-                            </span>
-                          </div>
-                          {source.excerpt && (
-                            <p className="mt-1 text-[11px] line-clamp-2" style={{ color: 'var(--text-tertiary)' }}>
-                              {source.excerpt}
-                            </p>
-                          )}
-                          {source.origin_message_id && (source.space_id || source.origin_space_id) && (
-                            <a href={`/chat?space=${source.space_id || source.origin_space_id}&message=${source.origin_message_id}`}
-                              className="inline-flex items-center gap-1 mt-1 text-[10px] hover:underline"
-                              style={{ color: 'var(--accent)' }}>
-                              Open source message <ArrowUpRight size={10} />
-                            </a>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+      <div id="knowledge-view" role="tabpanel" aria-labelledby={segmentedTabId('knowledge-view', activeView)}
+        className={`flex flex-col px-4 pb-4 md:min-h-0 md:flex-1 md:overflow-hidden md:pb-6 ${showGraph ? 'min-h-[480px] flex-1 max-md:shrink-0 max-md:basis-auto' : 'shrink-0'}`}>
       {/* Graph View — interactive force-directed graph */}
       {showGraph && (
-        <div className="flex-1 rounded-lg overflow-hidden flex flex-col"
-          style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-          <div className="flex flex-wrap items-center gap-2 px-3 py-2 flex-shrink-0"
-            style={{ background: 'var(--surface-container)', borderBottom: '1px solid var(--border-default)' }}>
-            <div className="flex items-center gap-1 rounded-lg p-0.5" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-              <button
-                onClick={() => setGraphMode('org')}
-                className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors"
-                style={{
-                  background: graphMode === 'org' ? 'var(--accent-fill)' : 'transparent',
-                  color: graphMode === 'org' ? 'white' : 'var(--text-secondary)',
-                }}
-              >
+        // The map, and a page opened from it beside it. Where the map would be left under 640 px wide, the page lies
+        // over the map instead of squeezing it. On a phone the map grows with what it holds, and the page scrolls.
+        <div ref={mapArea} className="@container relative flex flex-1 gap-3 md:min-h-0 max-md:shrink-0 max-md:basis-auto"
+          onKeyDown={e => {
+            // Escape closes the page beside the map, unless it is being edited or a choice is waiting.
+            if (e.key !== 'Escape' || e.defaultPrevented || !mapPanel || isPhone) return;
+            if (editing || showDeleteConfirm || saving || deleting) return;
+            e.preventDefault();
+            closePanel();
+          }}>
+        <div data-graph-card inert={mapPanel && !isPhone && panelOver ? true : undefined}
+          className="deft-soft-card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="flex flex-shrink-0 flex-wrap items-center gap-2 border-b border-[var(--ghost-border)] px-3 py-2">
+            <div className="flex items-center gap-1.5" role="group" aria-label="Graph of">
+              <button type="button" aria-pressed={graphMode === 'org'} data-active={graphMode === 'org'} onClick={() => changeGraphScope({ mode: 'org' })} className="deft-pill">
                 Company
               </button>
-              <button
-                onClick={() => setGraphMode('space')}
-                className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors"
-                style={{
-                  background: graphMode === 'space' ? 'var(--accent-fill)' : 'transparent',
-                  color: graphMode === 'space' ? 'white' : 'var(--text-secondary)',
-                }}
-              >
+              <button type="button" aria-pressed={graphMode === 'space'} data-active={graphMode === 'space'} onClick={() => changeGraphScope({ mode: 'space' })} className="deft-pill">
                 Channel
               </button>
             </div>
-            {graphMode === 'space' && (
+            {graphMode === 'space' && !spacesFailed && (
               <>
                 <select
                   aria-label="Channel for the graph"
                   value={graphSpaceId}
-                  onChange={e => setGraphSpaceId(e.target.value)}
+                  onChange={e => changeGraphScope({ spaceId: e.target.value })}
                   disabled={spacesLoading || spaces.length === 0}
-                  className="px-2 py-1 rounded-lg text-[11px] outline-none"
-                  style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}
+                  className="deft-input !w-auto max-w-[200px]"
                 >
                   {spaces.length === 0 ? (
                     <option value="">{spacesLoading ? 'Loading channels...' : 'No channels'}</option>
@@ -1586,118 +1435,130 @@ export default function KnowledgePage() {
                     <option key={space.id} value={space.id}>{space.name}</option>
                   ))}
                 </select>
-                <button
-                  onClick={() => setGraphIncludeOrg(v => !v)}
-                  className="px-2 py-1 rounded-lg text-[11px] font-medium transition-colors"
-                  style={{
-                    background: graphIncludeOrg ? 'var(--surface-container-high)' : 'transparent',
-                    border: '1px solid var(--border-default)',
-                    color: graphIncludeOrg ? 'var(--text-primary)' : 'var(--text-tertiary)',
-                  }}
-                >
+                <button type="button" aria-pressed={graphIncludeOrg} data-active={graphIncludeOrg} onClick={() => changeGraphScope({ includeOrg: !graphIncludeOrg })} className="deft-pill"
+                  title={INCLUDE_COMPANY_MEMORY_HINT} aria-describedby="graph-company-memory-hint">
                   Include company memory
                 </button>
+                {/* What the toggle adds (Q23): its description; on, the scope line beside it says the same on screen. */}
+                <span id="graph-company-memory-hint" className="sr-only">{INCLUDE_COMPANY_MEMORY_HINT}</span>
               </>
             )}
-            <span className="text-[11px] px-2 py-1 rounded-lg"
-              style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)', color: 'var(--text-tertiary)' }}>
+            <span className="deft-label">
               {getGraphScopeHint(graphMode, graphIncludeOrg)}
             </span>
-            <button
-              onClick={() => fetchGraph(graphMode, graphSpaceId, graphIncludeOrg)}
-              className="ml-auto flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors"
-              style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)', color: 'var(--text-secondary)' }}
-            >
-              <RefreshCw size={11} /> Refresh
+            {!graphLoading && !graphError && graphData && graphData.nodes.length > 0 && (
+              <span className="deft-label deft-num">
+                {graphData.scope_label || (graphMode === 'space' ? 'Channel' : 'Company')} &middot; {graphCountWords(graphData.nodes.length, graphData.total, graphData.edges.length)}
+              </span>
+            )}
+            <button type="button" onClick={() => fetchGraph(graphMode, graphSpaceId, graphIncludeOrg)} className="deft-btn deft-btn-ghost deft-btn-sm ml-auto">
+              <RefreshCw size={12} aria-hidden="true" /> Refresh
             </button>
           </div>
-          {graphLoading ? (
-            <div className="flex-1 flex items-center justify-center py-12">
-              <Loader2 size={20} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
-            </div>
+          {(() => {
+            // Q23: on, and nothing from outside the channel came, say so: the press was not ignored.
+            const note = companyMemoryNote({
+              mode: graphMode, includeOrg: graphIncludeOrg, spaceId: graphSpaceId,
+              // Only the graph read for this channel and this toggle: just after a press the old one is still held (round 3, point 6).
+              nodes: !graphLoading && !graphError && graphData?.space_id === graphSpaceId && graphData.include_org === graphIncludeOrg ? graphData.nodes : null,
+              channelName: spaces.find((space) => space.id === graphSpaceId)?.name,
+            });
+            return note && <p role="status" data-graph-company-note className="deft-label m-0 border-b border-[var(--ghost-border)] px-3 py-1.5">{note}</p>;
+          })()}
+          {graphMode === 'space' && spacesFailed ? (
+            <div className="p-3">{channelsFailed}</div>
+          ) : graphLoading || (!graphData && !graphError) || (graphMode === 'space' && spacesLoading) ? (
+            <div className="flex-1">{spinner('Loading graph')}</div>
+          ) : graphError ? (
+            <div className="p-3">{loadFailed('The graph could not be loaded.', () => void fetchGraph(graphMode, graphSpaceId, graphIncludeOrg))}</div>
           ) : !graphData || graphData.nodes.length === 0 ? (
-            <p className="flex-1 flex items-center justify-center text-[13px]" style={{ color: 'var(--text-tertiary)' }}>
-              {graphMode === 'space' ? 'No channel graph data yet' : 'No graph data'}
-            </p>
+            graphMode === 'space'
+              ? nothing('No channel graph data yet', 'Choose Company, or add knowledge in this channel.')
+              : nothing('No graph data', 'Pages that link to each other draw it. Add pages on the Pages tab.')
           ) : (
-            <div className="relative w-full h-full min-h-[450px]">
-              {/* Legend */}
-              <div className="absolute top-3 left-3 z-10 flex flex-wrap gap-2">
-                {Object.entries(TYPE_CONFIG).map(([key, cfg]) => (
-                  <span key={key} className="flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full"
-                    style={{ background: `${cfg.color}15`, color: cfg.color }}>
-                    <span className="w-2 h-2 rounded-full" style={{ background: cfg.color }} />
-                    {WIKI_TYPE_LABELS[key]?.singular ?? cfg.label.replace(/s$/, '')}
-                  </span>
-                ))}
-              </div>
-              {/* Stats */}
-              <div className="absolute top-3 right-3 z-10 text-[11px] px-2 py-1 rounded-lg"
-                style={{ background: 'var(--surface-container)', color: 'var(--text-tertiary)' }}>
-                {graphData.scope_label || (graphMode === 'space' ? 'Channel' : 'Company')} &middot; {graphData.nodes.length} pages &middot; {graphData.edges.length} connections
-              </div>
-              <Suspense fallback={<div className="flex items-center justify-center py-12"><Loader2 size={20} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} /></div>}>
+            // On a phone the map's body is never shorter than it needs (a 200 px drawing, the readout and the legend),
+            // for instance under the company-memory note: the card grows and the page scrolls (the drawing takes its own
+            // touches and wheel, so a swipe outside it moves the page). It still fills a tall phone; wider screens are unchanged.
+            <div className="flex flex-1 flex-col md:min-h-0 max-md:shrink-0 max-md:basis-auto">
+              {graphData.edges.length === 0 && <GraphNoLines mentions={mentionsOn} />}
+              <Suspense fallback={spinner('Loading graph')}>
                 <KnowledgeGraph
                   nodes={graphData.nodes}
                   edges={graphData.edges}
-                  onNodeClick={(slug) => { setShowGraph(false); setSelectedSlug(slug); }}
+                  onNodeClick={openFromMap}
+                  selectedSlug={mapPanel ? selectedSlug : null}
                 />
               </Suspense>
             </div>
           )}
         </div>
+        {mapPanel && !isPhone && (
+          <aside data-map-panel aria-label="Page beside the map"
+            className="deft-soft-card flex w-[400px] max-w-full shrink-0 flex-col overflow-hidden @max-[1052px]:absolute @max-[1052px]:inset-y-0 @max-[1052px]:right-0 @max-[1052px]:z-10 @max-[1052px]:shadow-lg">
+            {renderDetail(true)}
+          </aside>
+        )}
+        </div>
+      )}
+      {mapPanel && isPhone && (
+        <AppBottomSheet open onClose={closePanel} title={detail?.title ?? 'Page'} titleHidden>
+          <div data-map-panel className="flex max-h-[72vh] min-h-[40vh] min-w-0 flex-col">{renderDetail(true)}</div>
+        </AppBottomSheet>
       )}
 
       {/* Activity View */}
       {viewMode === 'activity' && !showGraph && (
-        <div className="flex-1 overflow-y-auto space-y-2">
+        <div className="-mx-px px-px pb-1 md:flex-1 md:overflow-y-auto">
           {activityLoading ? (
-            <div className="flex items-center justify-center py-12">
-              <Loader2 size={20} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
-            </div>
+            spinner('Loading activity')
+          ) : activityError ? (
+            loadFailed('Activity could not be loaded.', () => void fetchActivity())
           ) : activityLog.length === 0 ? (
-            <p className="text-center py-8 text-[13px]" style={{ color: 'var(--text-tertiary)' }}>No activity yet</p>
+            nothing('No activity yet', 'Changes to pages show here. Add a page with New.')
           ) : (
-            activityLog.map(entry => (
-              <div key={entry.id} className="p-3 rounded-lg"
-                style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full"
-                    style={{
-                      background: entry.operation === 'create' ? '#22C55E20' : entry.operation === 'contradiction' ? '#EF444420' : 'var(--surface-container)',
-                      color: entry.operation === 'create' ? '#22C55E' : entry.operation === 'contradiction' ? '#EF4444' : 'var(--text-secondary)',
-                    }}>
-                    {entry.operation}
-                  </span>
-                  {entry.page_title && (
-                    <button onClick={() => { setViewMode('pages'); setSelectedSlug(entry.page_slug); }}
-                      className="text-[12px] font-medium hover:underline"
-                      style={{ color: 'var(--accent)' }}>
-                      {entry.page_title}
-                    </button>
-                  )}
-                  <span className="text-[11px] ml-auto" style={{ color: 'var(--text-tertiary)' }}>
-                    {formatRelative(entry.created_at)}
-                  </span>
-                </div>
-                {entry.details && (
-                  <p className="text-[11px] ml-6" style={{ color: 'var(--text-tertiary)' }}>
-                    {formatActivityDetails(entry.operation, entry.details)}
-                  </p>
-                )}
-              </div>
-            ))
+            <div className="deft-soft-card divide-y divide-[var(--ghost-border)]">
+              {activityLog.map(entry => {
+                const pair = entry.operation === 'create' ? 'done' : entry.operation === 'contradiction' ? 'blocked' : 'neutral';
+                return (
+                  <div key={entry.id} className="px-3 py-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="deft-chip" style={{ background: `var(--status-${pair}-bg)`, color: `var(--status-${pair}-fg)`, borderColor: 'transparent' }}>
+                        {entry.operation === 'create' ? <Plus size={12} aria-hidden="true" />
+                          : entry.operation === 'contradiction' ? <AlertTriangle size={12} aria-hidden="true" />
+                          : <History size={12} aria-hidden="true" />}
+                        {entry.operation}
+                      </span>
+                      {entry.page_title && (
+                        <button type="button" onClick={() => { setViewMode('pages'); setSelectedSlug(entry.page_slug); }}
+                          className={`inline-flex min-w-0 items-center text-left text-[13px] font-medium hover:underline [overflow-wrap:anywhere] ${TOUCH_LINK}`}
+                          style={{ color: 'var(--primary)' }}>
+                          {entry.page_title}
+                        </button>
+                      )}
+                      <span className="deft-label deft-num ml-auto">
+                        {formatRelative(entry.created_at)}
+                      </span>
+                    </div>
+                    {entry.details && (
+                      <p className="mt-1 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
+                        {formatActivityDetails(entry.operation, entry.details)}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
       )}
 
       {/* Stats View */}
       {viewMode === 'stats' && !showGraph && (
-        <div className="flex-1 overflow-y-auto space-y-4">
-          {statsLoading || !stats ? (
-            <div className="flex items-center justify-center py-12">
-              <Loader2 size={20} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
-            </div>
+        <div className="-mx-px space-y-4 px-px pb-1 md:flex-1 md:overflow-y-auto">
+          {statsError ? (
+            loadFailed('Stats could not be loaded.', () => void fetchStats())
+          ) : statsLoading || !stats ? (
+            spinner('Loading stats')
           ) : (
             <>
               {/* Overview cards */}
@@ -1707,45 +1568,41 @@ export default function KnowledgePage() {
                   { label: 'Total Links', value: stats.total_links },
                   { label: 'High Confidence', value: stats.by_confidence?.high || 0 },
                 ].map(card => (
-                  <div key={card.label} className="p-3 rounded-lg text-center"
-                    style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-                    <div className="text-[20px] font-bold" style={{ color: 'var(--text-primary)' }}>{card.value}</div>
-                    <div className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>{card.label}</div>
+                  <div key={card.label} className="deft-soft-card p-3 text-center">
+                    <div className="deft-num text-[16px] font-semibold" style={{ color: 'var(--on-surface)' }}>{card.value}</div>
+                    <div className="deft-label">{card.label}</div>
                   </div>
                 ))}
               </div>
 
               {/* By type */}
-              <div className="p-3 rounded-lg" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-                <h3 className="text-[12px] font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>Pages by Type</h3>
-                <div className="space-y-1">
-                  {Object.entries(stats.by_type || {}).map(([type, count]) => {
-                    const cfg = TYPE_CONFIG[type] || TYPE_CONFIG.fact!;
-                    return (
-                      <div key={type} className="flex items-center gap-2">
-                        <span className="text-[11px] w-20 capitalize" style={{ color: cfg.color }}>{type}</span>
-                        <div className="flex-1 h-2 rounded-full overflow-hidden" style={{ background: 'var(--border-default)' }}>
-                          <div className="h-full rounded-full" style={{ width: `${Math.min(100, ((count as number) / Math.max(stats.total, 1)) * 100)}%`, background: cfg.color }} />
-                        </div>
-                        <span className="text-[11px] w-6 text-right" style={{ color: 'var(--text-tertiary)' }}>{count as number}</span>
+              <div className="deft-soft-card p-3">
+                <h3 className="deft-section-title mb-2" style={{ color: 'var(--on-surface)' }}>Pages by Type</h3>
+                <div className="space-y-1.5">
+                  {Object.entries(stats.by_type || {}).map(([type, count]) => (
+                    <div key={type} className="flex items-center gap-2">
+                      <span className="w-28 shrink-0"><WikiTypeTag type={type} /></span>
+                      <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--surface-container-high)]">
+                        <div className="h-full rounded-full" style={{ width: `${Math.min(100, ((count as number) / Math.max(stats.total, 1)) * 100)}%`, background: wikiTypeVisual(type).fg }} />
                       </div>
-                    );
-                  })}
+                      <span className="deft-num w-8 text-right text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{count as number}</span>
+                    </div>
+                  ))}
                 </div>
               </div>
 
               {/* Confidence distribution */}
-              <div className="p-3 rounded-lg" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-                <h3 className="text-[12px] font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>Confidence Distribution</h3>
+              <div className="deft-soft-card p-3">
+                <h3 className="deft-section-title mb-2" style={{ color: 'var(--on-surface)' }}>Confidence distribution</h3>
                 <div className="flex gap-3">
                   {[
-                    { band: 'high', label: 'High (80%+)', color: '#22C55E' },
-                    { band: 'medium', label: 'Medium (50-80%)', color: '#EAB308' },
-                    { band: 'low', label: 'Low (<50%)', color: '#EF4444' },
+                    { band: 'high', label: 'High (80% and up)', pair: 'done' },
+                    { band: 'medium', label: 'Medium (50–79%)', pair: 'review' },
+                    { band: 'low', label: 'Low (under 50%)', pair: 'blocked' },
                   ].map(b => (
-                    <div key={b.band} className="flex-1 p-2 rounded-lg text-center" style={{ background: `${b.color}10` }}>
-                      <div className="text-[16px] font-bold" style={{ color: b.color }}>{stats.by_confidence?.[b.band] || 0}</div>
-                      <div className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>{b.label}</div>
+                    <div key={b.band} className="flex-1 rounded-[var(--radius-md)] p-2 text-center" style={{ background: `var(--status-${b.pair}-bg)`, color: `var(--status-${b.pair}-fg)` }}>
+                      <div className="deft-num text-[16px] font-semibold">{stats.by_confidence?.[b.band] || 0}</div>
+                      <div className="text-[11px]">{b.label}</div>
                     </div>
                   ))}
                 </div>
@@ -1753,15 +1610,14 @@ export default function KnowledgePage() {
 
               {/* Needs review */}
               {stats.needs_review?.length > 0 && (
-                <div className="p-3 rounded-lg" style={{ background: '#EF444410', border: '1px solid #EF444430' }}>
-                  <h3 className="text-[12px] font-semibold mb-2 flex items-center gap-1.5" style={{ color: '#EF4444' }}>
-                    <AlertTriangle size={13} /> Needs Review
+                <div className="deft-soft-card p-3">
+                  <h3 className="deft-section-title mb-2 flex items-center gap-1.5" style={{ color: 'var(--status-blocked-fg)' }}>
+                    <AlertTriangle size={14} aria-hidden="true" /> Needs Review
                   </h3>
                   <div className="space-y-1">
                     {stats.needs_review.map((p: any) => (
-                      <button key={p.id} onClick={() => { setViewMode('pages'); setSelectedSlug(p.slug); }}
-                        className="w-full text-left p-2 rounded-md text-[12px] hover:underline"
-                        style={{ color: 'var(--text-primary)' }}>
+                      <button key={p.id} type="button" onClick={() => { setViewMode('pages'); setSelectedSlug(p.slug); }}
+                        className="deft-list-row block w-full text-left !text-[13px] [overflow-wrap:anywhere]">
                         {p.title} — {Math.round(p.confidence * 100)}% confidence
                       </button>
                     ))}
@@ -1771,12 +1627,11 @@ export default function KnowledgePage() {
 
               {/* Recent operations */}
               {Object.keys(stats.recent_ops || {}).length > 0 && (
-                <div className="p-3 rounded-lg" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-                  <h3 className="text-[12px] font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>Last 7 Days</h3>
+                <div className="deft-soft-card p-3">
+                  <h3 className="deft-section-title mb-2" style={{ color: 'var(--on-surface)' }}>Last 7 Days</h3>
                   <div className="flex flex-wrap gap-2">
                     {Object.entries(stats.recent_ops).map(([op, count]) => (
-                      <span key={op} className="text-[11px] px-2 py-1 rounded-full"
-                        style={{ background: 'var(--surface-container)', color: 'var(--text-secondary)' }}>
+                      <span key={op} className="deft-chip deft-num">
                         {op}: {count as number}
                       </span>
                     ))}
@@ -1790,24 +1645,23 @@ export default function KnowledgePage() {
 
       {/* Doctor View */}
       {viewMode === 'doctor' && !showGraph && (
-        <div className="flex-1 overflow-y-auto space-y-4">
-          {doctorLoading || !doctor ? (
-            <div className="flex items-center justify-center py-12">
-              <Loader2 size={20} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
-            </div>
+        <div className="-mx-px space-y-4 px-px pb-1 md:flex-1 md:overflow-y-auto">
+          {doctorError ? (
+            loadFailed('The health check could not be loaded.', () => void fetchDoctor())
+          ) : doctorLoading || !doctor ? (
+            spinner('Loading health check')
           ) : (
             <>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
                 {[
-                  { key: 'low_confidence', label: 'Low confidence', color: '#EF4444' },
-                  { key: 'stale', label: 'Stale', color: '#EAB308' },
-                  { key: 'orphaned', label: 'Orphaned', color: '#5B8FA8' },
-                  { key: 'contradictions', label: 'Contradictions', color: '#C97B6B' },
+                  { key: 'low_confidence', label: 'Low confidence', color: 'var(--status-blocked-fg)' },
+                  { key: 'stale', label: 'Stale', color: 'var(--status-review-fg)' },
+                  { key: 'orphaned', label: 'Orphaned', color: 'var(--on-surface)' },
+                  { key: 'contradictions', label: 'Contradictions', color: 'var(--status-blocked-fg)' },
                 ].map(item => (
-                  <div key={item.key} className="p-3 rounded-lg"
-                    style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-                    <div className="text-[18px] font-bold" style={{ color: item.color }}>{doctor.summary?.[item.key] ?? 0}</div>
-                    <div className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>{item.label}</div>
+                  <div key={item.key} className="deft-soft-card p-3">
+                    <div data-doctor-total className="deft-num text-[16px] font-semibold" style={{ color: doctor.summary?.[item.key] ? item.color : 'var(--on-surface)' }}>{doctor.summary?.[item.key] ?? 0}</div>
+                    <div className="deft-label">{item.label}</div>
                   </div>
                 ))}
               </div>
@@ -1819,23 +1673,21 @@ export default function KnowledgePage() {
               ].map(section => {
                 const rows = doctor.issues?.[section.key] ?? [];
                 return (
-                  <div key={section.key} className="p-3 rounded-lg"
-                    style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-                    <div className="flex items-center justify-between gap-3 mb-1">
-                      <h3 className="text-[12px] font-semibold" style={{ color: 'var(--text-secondary)' }}>{section.label}</h3>
-                      <span className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>{rows.length}</span>
+                  <div key={section.key} className="deft-soft-card p-3">
+                    <div className="mb-1 flex items-center justify-between gap-3">
+                      <h3 className="deft-section-title" style={{ color: 'var(--on-surface)' }}>{section.label}</h3>
+                      <span className="deft-count">{rows.length}</span>
                     </div>
-                    <p className="text-[11px] mb-2" style={{ color: 'var(--text-tertiary)' }}>{section.hint}</p>
+                    <p className="mb-2 text-[12px]" style={{ color: 'var(--outline)' }}>{section.hint}</p>
                     {rows.length === 0 ? (
-                      <p className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>No issues found.</p>
+                      <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>No issues found.</p>
                     ) : (
                       <div className="space-y-1">
                         {rows.map((row: any) => (
-                          <button key={row.id} onClick={() => { setViewMode('pages'); setSelectedSlug(row.slug); }}
-                            className="w-full text-left p-2 rounded-md"
-                            style={{ background: 'var(--surface-container)', color: 'var(--text-primary)' }}>
-                            <span className="text-[12px] font-medium">{row.title}</span>
-                            <span className="text-[10px] ml-2" style={{ color: 'var(--text-tertiary)' }}>
+                          <button key={row.id} type="button" onClick={() => { setViewMode('pages'); setSelectedSlug(row.slug); }}
+                            className="deft-list-row block w-full text-left [overflow-wrap:anywhere]">
+                            <span className="text-[13px] font-medium">{row.title}</span>{' '}
+                            <span className="deft-num ml-2 text-[11px]" style={{ color: 'var(--outline)' }}>
                               {row.type} / {row.scope} / {Math.round((row.confidence ?? 0) * 100)}%
                             </span>
                           </button>
@@ -1846,29 +1698,36 @@ export default function KnowledgePage() {
                 );
               })}
 
-              <div className="p-3 rounded-lg"
-                style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-                <h3 className="text-[12px] font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>Contradictions</h3>
-                <p className="text-[11px] mb-2" style={{ color: 'var(--text-tertiary)' }}>
+              <div className="deft-soft-card p-3">
+                <h3 className="deft-section-title mb-1" style={{ color: 'var(--on-surface)' }}>Contradictions</h3>
+                <p className="mb-2 text-[12px]" style={{ color: 'var(--outline)' }}>
                   These are lint findings only. Deft shows them for review; it does not rewrite memory automatically.
                 </p>
                 {(doctor.issues?.contradictions ?? []).length === 0 ? (
-                  <p className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>No visible contradictions found.</p>
+                  <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>No visible contradictions found.</p>
                 ) : (
                   <div className="space-y-1">
-                    {doctor.issues.contradictions.map((row: any) => (
-                      <button key={row.id} onClick={() => { if (row.page_slug) { setViewMode('pages'); setSelectedSlug(row.page_slug); } }}
-                        className="w-full text-left p-2 rounded-md"
-                        style={{ background: 'var(--surface-container)', color: 'var(--text-primary)' }}>
-                        <span className="text-[12px] font-medium">{row.page_title || 'Knowledge contradiction'}</span>
-                        <span className="text-[10px] ml-2" style={{ color: 'var(--text-tertiary)' }}>
-                          {formatRelative(row.created_at)}
-                        </span>
-                        {row.details?.description && (
-                          <p className="text-[11px] mt-1 line-clamp-2" style={{ color: 'var(--text-tertiary)' }}>{row.details.description}</p>
-                        )}
-                      </button>
-                    ))}
+                    {doctor.issues.contradictions.map((row: any) => {
+                      const about = (
+                        <>
+                          <span className="text-[13px] font-medium">{row.page_title || 'Knowledge contradiction'}</span>{' '}
+                          <span className="deft-num ml-2 text-[11px]" style={{ color: 'var(--outline)' }}>
+                            {formatRelative(row.created_at)}
+                          </span>
+                          {row.details?.description && (
+                            <span className="mt-1 line-clamp-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{row.details.description}</span>
+                          )}
+                        </>
+                      );
+                      return row.page_slug ? (
+                        <button key={row.id} type="button" onClick={() => { setViewMode('pages'); setSelectedSlug(row.page_slug); }}
+                          className="deft-list-row block w-full text-left [overflow-wrap:anywhere]">
+                          {about}
+                        </button>
+                      ) : (
+                        <div key={row.id} className="px-2 py-1.5 [overflow-wrap:anywhere]">{about}</div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1878,168 +1737,255 @@ export default function KnowledgePage() {
       )}
 
       {/* List View */}
-      <div className="flex-1 overflow-y-auto space-y-2" style={{ display: (showGraph || viewMode !== 'pages') ? 'none' : undefined }}>
+      <div className="-mx-px space-y-2 px-px pb-1 md:flex-1 md:overflow-y-auto" style={{ display: (showGraph || viewMode !== 'pages') ? 'none' : undefined }}>
+        <div className="deft-soft-card mb-3 p-2 md:p-3">
+          <div className="flex flex-col md:flex-row md:items-center gap-2">
+            <div className="flex items-center gap-2 flex-1 min-w-0">
+              <span className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-[var(--radius-md)]"
+                style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
+                <MessageCircleQuestion size={16} aria-hidden="true" />
+              </span>
+              <input
+                value={askQuery}
+                onChange={e => setAskQuery(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void askKnowledge();
+                  }
+                }}
+                placeholder="Ask what the workspace knows..."
+                aria-label="Ask what the workspace knows"
+                className="deft-input flex-1"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Ask from"
+                value={askScope}
+                onChange={e => setAskScope(e.target.value as 'company' | 'channel')}
+                className="deft-input !w-auto flex-1 md:flex-none"
+              >
+                <option value="company">Company memory</option>
+                <option value="channel">Channel context</option>
+              </select>
+              {askScope === 'channel' && (spacesFailed ? channelsFailed : (
+                <>
+                  <select
+                    aria-label="Channel to ask about"
+                    value={graphSpaceId}
+                    onChange={e => setGraphSpaceId(e.target.value)}
+                    disabled={spacesLoading || spaces.length === 0}
+                    className="deft-input !w-auto max-w-[180px]"
+                  >
+                    {spaces.length === 0 ? (
+                      <option value="">{spacesLoading ? 'Loading channels...' : 'No channels'}</option>
+                    ) : spaces.map(space => (
+                      <option key={space.id} value={space.id}>{space.name}</option>
+                    ))}
+                  </select>
+                  <button type="button" aria-pressed={graphIncludeOrg} data-active={graphIncludeOrg} onClick={() => setGraphIncludeOrg(!graphIncludeOrg)} className="deft-pill">
+                    Include company
+                  </button>
+                </>
+              ))}
+              <button type="button"
+                onClick={() => void askKnowledge()}
+                disabled={!askReady}
+                aria-busy={askLoading}
+                className="deft-btn deft-btn-secondary"
+              >
+                {askLoading ? <Loader2 size={13} className="animate-spin" /> : null}
+                Ask
+              </button>
+            </div>
+          </div>
+          {askError && (
+            <p role="alert" className="mt-2 text-[13px]" style={{ color: 'var(--error)' }}>{askError}</p>
+          )}
+          {askResult && (
+            <div className="mt-3 rounded-[var(--radius-md)] p-3" style={{ background: 'var(--surface-container-low)' }}>
+              <div className="mb-2 flex flex-wrap items-center gap-2">
+                <span className="deft-chip"
+                  style={{ background: `var(--status-${askResult.mode === 'answered' ? 'done' : 'review'}-bg)`, color: `var(--status-${askResult.mode === 'answered' ? 'done' : 'review'}-fg)`, borderColor: 'transparent' }}>
+                  {askResult.mode === 'answered' ? <CircleCheck size={12} aria-hidden="true" /> : <Info size={12} aria-hidden="true" />}
+                  {askResult.mode === 'answered' ? 'Answered from sources' : 'Sources only'}
+                </span>
+                {askResult.model && (
+                  <span className="deft-label">{askResult.model}</span>
+                )}
+                <button type="button" onClick={() => setAskResult(null)} aria-label="Close answer" title="Close answer" className="deft-icon-button ml-auto">
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </div>
+              <div className="text-[14px] leading-relaxed" style={{ color: 'var(--on-surface)' }}>
+                <NativeMentionMarkdown content={askResult.answer} />
+              </div>
+              {askResult.sources.length > 0 && (
+                <div className="mt-3 grid gap-2 md:grid-cols-2">
+                  {askResult.sources.map(source => (
+                    <div key={`${source.source_type}:${source.source_id}`} className="rounded-[var(--radius-md)] border border-[var(--ghost-border)] bg-[var(--surface-container)] p-2">
+                      <div className="flex items-start gap-2">
+                        <span className="deft-num flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full text-[11px] font-semibold"
+                          style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
+                          {source.index}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          {source.slug ? (
+                            <button type="button" onClick={() => setSelectedSlug(source.slug)}
+                              className={`inline-flex items-center text-left text-[13px] font-medium hover:underline [overflow-wrap:anywhere] ${TOUCH_LINK}`}
+                              style={{ color: 'var(--primary)' }}>
+                              {source.title}
+                            </button>
+                          ) : (
+                            <p className="text-[13px] font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{source.title}</p>
+                          )}
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            <span className="deft-chip">{source.type}</span>
+                            <span className="deft-chip">{source.scope || 'workspace'}</span>
+                            <span className="deft-num text-[11px]" style={{ color: 'var(--outline)' }}>
+                              {Math.round(source.score * 100)}% match
+                            </span>
+                          </div>
+                          {source.excerpt && (
+                            <p className="mt-1 line-clamp-2 text-[12px]" style={{ color: 'var(--outline)' }}>
+                              {source.excerpt}
+                            </p>
+                          )}
+                          {source.origin_message_id && (source.space_id || source.origin_space_id) && (
+                            <a href={`/chat?space=${source.space_id || source.origin_space_id}&message=${source.origin_message_id}`}
+                              className={`mt-1 inline-flex items-center gap-1 text-[12px] hover:underline ${TOUCH_LINK}`}
+                              style={{ color: 'var(--primary)' }}>
+                              Open source message <ArrowUpRight size={10} aria-hidden="true" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
         {/* Reverse action error banner */}
         {reverseError && (
-          <div className="flex items-center justify-between p-2.5 rounded-lg mb-1"
-            style={{ background: '#EF444415', border: '1px solid #EF444440' }}>
-            <span className="text-[12px]" style={{ color: '#EF4444' }}>{reverseError}</span>
-            <button type="button" onClick={() => setReverseError(null)} aria-label="Dismiss error" className="ml-2 p-0.5 rounded hover:opacity-70">
-              <X size={13} style={{ color: '#EF4444' }} />
-            </button>
-          </div>
+          <Callout tone="error" urgent onClose={() => setReverseError(null)} closeLabel="Dismiss error">{reverseError}</Callout>
         )}
-        {pagesError && (
-          <div className="flex items-center justify-between gap-3 p-2.5 rounded-lg mb-1"
-            style={{ background: '#EF444415', border: '1px solid #EF444440' }}>
-            <span className="text-[12px]" style={{ color: '#EF4444' }}>{pagesError}</span>
-            <button onClick={fetchPages} className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium hover:opacity-80"
-              style={{ background: '#EF444420', color: '#EF4444' }}>
-              <RefreshCw size={12} /> Retry
-            </button>
-          </div>
-        )}
+        {pagesError && loadFailed(pagesError, () => void fetchPages())}
         {(loading || isSearchSettling) && pages.length > 0 && (
-          <div className="flex items-center gap-2 px-2 py-1 mb-1 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+          <div className="deft-label flex items-center gap-2 px-2 py-1" role="status">
             <Loader2 size={12} className="animate-spin" />
             Searching knowledge...
           </div>
         )}
         {loading && pages.length === 0 ? (
-          <div className="flex items-center justify-center py-12">
-            <Loader2 size={20} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
-          </div>
+          spinner('Loading pages')
         ) : pages.length === 0 && !pagesError ? (
-          <div className="text-center py-12">
-            <BookOpen size={24} style={{ color: 'var(--text-tertiary)', margin: '0 auto 8px' }} />
-            <p className="text-[13px]" style={{ color: 'var(--text-tertiary)' }}>
-              {debouncedSearchQuery ? `No wiki pages match "${debouncedSearchQuery}"` : 'No wiki pages yet'}
+          <div className="py-12 text-center">
+            <BookOpen size={24} className="mx-auto mb-2" style={{ color: 'var(--outline)' }} aria-hidden="true" />
+            <p className="text-[14px]" style={{ color: 'var(--on-surface)' }}>
+              {debouncedSearchQuery && filter === 'all' && scopeFilter === 'all' ? `No pages match "${debouncedSearchQuery}"`
+                : filtered ? 'No pages match these filters' : 'No pages yet'}
             </p>
-            <p className="text-[11px] mt-1" style={{ color: 'var(--text-tertiary)' }}>
+            <p className="mt-1 text-[12px]" style={{ color: 'var(--outline)' }}>
               {debouncedSearchQuery
                 ? 'Try a broader term or clear the search.'
+                : filtered ? 'Try another type or scope.'
                 : 'Knowledge is automatically captured from conversations and agent interactions'}
             </p>
-            {!debouncedSearchQuery && (
-              <button onClick={() => setShowCreate(true)}
-                className="mt-3 px-4 py-2 rounded-lg text-[12px] font-medium"
-                style={{ background: 'var(--accent-fill)', color: 'white' }}>
+            {filtered ? (
+              <button type="button" onClick={clearFilters} className="deft-btn deft-btn-secondary mt-3">
+                Clear filters
+              </button>
+            ) : (
+              <button type="button" onClick={() => setShowCreate(true)} className="deft-btn deft-btn-secondary mt-3">
                 Create First Page
               </button>
             )}
           </div>
-        ) : (
-          pages.map((entry) => {
-            const config = TYPE_CONFIG[entry.type] || TYPE_CONFIG.fact!;
-            const Icon = config.icon;
-            const isDecision = entry.type === 'decision';
-            const reversed = isDecision && isDecisionReversed(entry);
-            const isBeingReversed = reversingId === entry.id;
-            return (
-              <div key={entry.id} className="w-full rounded-lg transition-colors"
-                style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}
-                onMouseEnter={e => (e.currentTarget.style.borderColor = 'var(--accent)')}
-                onMouseLeave={e => (e.currentTarget.style.borderColor = 'var(--border-default)')}>
-                <button className="w-full text-left p-3" onClick={() => setSelectedSlug(entry.slug)}>
-                  <div className="flex items-start gap-3">
-                    <div className="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0"
-                      style={{ background: `${config.color}20` }}>
-                      <Icon size={14} style={{ color: config.color }} />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-1 flex-wrap">
-                        <span className="text-[13px] font-medium" style={{ color: reversed ? 'var(--text-tertiary)' : 'var(--text-primary)', textDecoration: reversed ? 'line-through' : 'none' }}>
-                          {entry.title}
-                        </span>
-                        <span className="text-[9px] font-medium px-1.5 py-0.5 rounded-full flex-shrink-0"
-                          style={{ background: `${config.color}20`, color: config.color }}>
-                          {WIKI_TYPE_LABELS[entry.type]?.singular ?? config.label.replace(/s$/, '')}
-                        </span>
-                        <MemoryRouteBadge page={entry} />
-                        {isDecision && (
-                          <span className="text-[9px] font-medium px-1.5 py-0.5 rounded-full flex-shrink-0"
-                            style={{
-                              background: reversed ? '#EF444420' : '#22C55E20',
-                              color: reversed ? '#EF4444' : '#22C55E',
-                              border: `1px solid ${reversed ? '#EF444440' : '#22C55E40'}`,
-                            }}>
-                            {reversed ? 'Reversed' : 'Active'}
-                          </span>
+        ) : pages.length > 0 ? (
+          <div className="deft-soft-card overflow-hidden divide-y divide-[var(--ghost-border)]">
+            {pages.map((entry) => {
+              const isDecision = entry.type === 'decision';
+              const reversed = isDecision && isDecisionReversed(entry);
+              const isBeingReversed = reversingId === entry.id;
+              const facts = getMemoryProvenanceLabels(entry);
+              return (
+                <div key={entry.id} data-wiki-row className="flex items-start hover:bg-[var(--bg-hover)]">
+                  <button type="button" className="block min-w-0 flex-1 px-3 py-2.5 text-left focus-visible:[outline-offset:-2px] md:p-4" onClick={() => setSelectedSlug(entry.slug)}>
+                    <span className="flex items-start gap-3">
+                      <WikiTypeTile type={entry.type} />
+                      <span className="block min-w-0 flex-1">
+                        <span className="block text-[14px] font-medium leading-5 [overflow-wrap:anywhere]">
+                          <span style={{ color: reversed ? 'var(--outline)' : 'var(--on-surface)', textDecoration: reversed ? 'line-through' : 'none' }}>{entry.title}</span>
+                          {/* On a phone a decision's state stands by its name: beside Reverse there is no room for it below. */}
+                          {isDecision && <>{' '}<span className="ml-1 align-middle md:hidden [&_.deft-chip]:!py-0"><DecisionState reversed={reversed} /></span></>}
+                        </span>{' '}
+                        {entry.summary && (
+                          <>
+                            <span className="line-clamp-1 text-[13px] leading-[18px] [overflow-wrap:anywhere] md:line-clamp-2" style={{ color: 'var(--on-surface-variant)' }}>
+                              {entry.summary}
+                            </span>{' '}
+                          </>
                         )}
-                      </div>
-                      {entry.summary && (
-                        <p className="text-[12px] line-clamp-2 mb-1" style={{ color: 'var(--text-secondary)' }}>
-                          {entry.summary}
-                        </p>
-                      )}
-                      <div className="flex items-center gap-3 mt-1.5 flex-wrap">
-                        <ConfidenceBar value={entry.confidence} />
-                        {entry.link_count > 0 && (
-                          <span className="text-[11px] flex items-center gap-0.5" style={{ color: 'var(--text-tertiary)' }}>
-                            <Link2 size={10} /> {entry.link_count} links
+                        {/* The spaces are read out: without them a screen reader runs one fact into the next. */}
+                        {/* On a phone it is one line: the confidence and the date keep their room, the kind shortens, and
+                            what follows the date takes what is left. */}
+                        <span data-wiki-facts className="deft-label deft-num mt-1 block truncate max-md:flex max-md:items-center md:whitespace-normal [&>*]:mr-2 [&_.deft-chip]:!py-0">
+                          <span className="max-md:min-w-0 max-md:truncate">{wikiTypeVisual(entry.type).label}</span>{' '}
+                          {isDecision && <><span className="max-md:hidden"><DecisionState reversed={reversed} /></span>{' '}</>}
+                          <ConfidenceMark value={entry.confidence} />{' '}
+                          <span>{formatRelative(entry.updated_at)}</span>{' '}
+                          {/* Under 3 rem of room it would be one cut letter or a lone ellipsis: then it is left unseen, and still read out. */}
+                          <span className="max-md:@container max-md:w-0 max-md:flex-1 max-md:truncate">
+                          <span className="@max-[3rem]:sr-only [&>*]:mr-2">
+                            <MemoryRouteBadge page={entry} />{' '}
+                            {entry.link_count > 0 && (
+                              <>
+                                <span className="inline-flex items-center gap-0.5">
+                                  <Link2 size={10} aria-hidden="true" /> {entry.link_count} links
+                                </span>{' '}
+                              </>
+                            )}
+                            {facts.length > 0 && <span>{facts.join(' / ')}</span>}
                           </span>
-                        )}
-                        {getMemoryProvenanceLabels(entry).length > 0 && (
-                          <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-                            {getMemoryProvenanceLabels(entry).join(' / ')}
                           </span>
-                        )}
-                        <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-                          {formatRelative(entry.updated_at)}
                         </span>
-                      </div>
-                    </div>
-                  </div>
-                </button>
-                {/* Decision reverse / re-activate actions */}
-                {isDecision && (
-                  <div className="px-3 pb-2.5 flex items-center gap-2">
-                    {!reversed ? (
-                      <button
-                        onClick={() => reverseDecision(entry, true)}
+                      </span>
+                    </span>
+                  </button>
+                  {/* Decision reverse / re-activate actions, only where this person may write (W2-AI-001) */}
+                  {isDecision && canWriteMemoryScope(user?.role, entry.scope) && (
+                    <div className="flex-shrink-0 pr-1 pt-1 md:pr-4 md:pt-3">
+                      <button type="button"
+                        onClick={() => setReversing({ entry, title: entry.title, to: !reversed })}
                         disabled={isBeingReversed}
-                        className="flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors disabled:opacity-40"
-                        style={{ background: '#EF444415', color: '#EF4444', border: '1px solid #EF444430' }}>
-                        {isBeingReversed ? <Loader2 size={11} className="animate-spin" /> : <RotateCcw size={11} />}
-                        Reverse
+                        aria-busy={isBeingReversed}
+                        title={reversed ? 'Re-activate' : 'Reverse'}
+                        className="deft-btn deft-btn-secondary deft-btn-sm" style={reversed ? undefined : { color: 'var(--danger)' }}>
+                        {isBeingReversed ? <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+                          : reversed ? <RefreshCw size={11} aria-hidden="true" /> : <RotateCcw size={11} aria-hidden="true" />}
+                        <span className="max-md:sr-only">{reversed ? 'Re-activate' : 'Reverse'}</span>
                       </button>
-                    ) : (
-                      <button
-                        onClick={() => reverseDecision(entry, false)}
-                        disabled={isBeingReversed}
-                        className="flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors disabled:opacity-40"
-                        style={{ background: '#22C55E15', color: '#22C55E', border: '1px solid #22C55E30' }}>
-                        {isBeingReversed ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />}
-                        Re-activate
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
 
         {/* Pagination */}
         {total > limit && (
           <div className="flex items-center justify-center gap-3 py-4">
-            <button
-              onClick={() => setPage(p => Math.max(1, p - 1))}
-              disabled={page === 1}
-              className="px-3 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-30"
-              style={{ background: 'var(--surface-container-low)', color: 'var(--text-secondary)', border: '1px solid var(--border-default)' }}
-            >
+            <button type="button" onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1} className="deft-btn deft-btn-secondary deft-btn-sm">
               Previous
             </button>
-            <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+            <span className="deft-label deft-num">
               Page {page} of {Math.ceil(total / limit)}
             </span>
-            <button
-              onClick={() => setPage(p => p + 1)}
-              disabled={page >= Math.ceil(total / limit)}
-              className="px-3 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-30"
-              style={{ background: 'var(--surface-container-low)', color: 'var(--text-secondary)', border: '1px solid var(--border-default)' }}
-            >
+            <button type="button" onClick={() => setPage(p => p + 1)} disabled={page >= Math.ceil(total / limit)} className="deft-btn deft-btn-secondary deft-btn-sm">
               Next
             </button>
           </div>
@@ -2050,7 +1996,20 @@ export default function KnowledgePage() {
 
       {/* Create Modal */}
       {showCreate && (
-        <CreatePageModal onClose={() => setShowCreate(false)} onCreated={fetchPages} />
+        <CreatePageModal onClose={() => setShowCreate(false)}
+          onCreated={() => { refreshPages(); if (shown.current.graph) refreshGraph(); }} />
+      )}
+      {reversing && (
+        <ConfirmDialog
+          title={reversing.to ? 'Reverse decision' : 'Re-activate decision'}
+          message={reversing.to
+            ? `Mark "${reversing.title}" as reversed? This will lower its confidence and tag it as reversed.`
+            : `Re-activate "${reversing.title}"? This will restore its confidence and remove the reversed tag.`}
+          confirmLabel={reversing.to ? 'Reverse' : 'Re-activate'}
+          danger={reversing.to}
+          onConfirm={() => { const { entry, to } = reversing; setReversing(null); void reverseDecision(entry, to); }}
+          onCancel={() => setReversing(null)}
+        />
       )}
     </div>
   );
