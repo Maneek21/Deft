@@ -127,7 +127,7 @@ test('on a phone, the channel menu says "Members" until its own space\'s read re
     await page.waitForFunction(() => window.memberReads.some((read) => read.space === 's1'));
     const menuItem = () => page.getByRole('menu', { name: 'Space actions' }).getByRole('menuitem', { name: /^Members/ });
 
-    await page.getByRole('button', { name: 'More channel actions' }).click();
+    await page.getByRole('button', { name: 'More space actions' }).click();
     assert.equal((await menuItem().textContent()).trim(), 'Members', 'no count while the read is held');
     await page.evaluate(() => window.memberReads.find((read) => read.space === 's1').release(4));
     await page.waitForFunction(() => Array.from(document.querySelectorAll('[role="menuitem"]'))
@@ -137,7 +137,7 @@ test('on a phone, the channel menu says "Members" until its own space\'s read re
     // A new space: the menu goes back to "Members" until that space's own read returns.
     await page.evaluate(() => window.showSpace('s2'));
     await page.waitForFunction(() => window.memberReads.some((read) => read.space === 's2'));
-    await page.getByRole('button', { name: 'More channel actions' }).click();
+    await page.getByRole('button', { name: 'More space actions' }).click();
     assert.equal((await menuItem().textContent()).trim(), 'Members', 'the new space shows no count while its read is held');
     await page.evaluate(() => window.memberReads.find((read) => read.space === 's2').release(0));
     await page.waitForFunction(() => Array.from(document.querySelectorAll('[role="menuitem"]'))

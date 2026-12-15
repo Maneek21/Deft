@@ -8,7 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { PANEL_AS_SHEET_BELOW } from '../hooks/use-is-phone';
 import { isComposerLinkShortcut, shortcutHint } from '../lib/editor/shortcut-hint';
-import { REMINDER_CHOICES, reminderTime, saveToKnowledgeLabel } from '../lib/message-reminders';
+import { REMINDER_CHOICES, reminderTime } from '../lib/message-reminders';
 import { savedFilesLabel } from '../lib/saved-message-files';
 import { isListedUnderAgentEmployees } from '../lib/sidebar-agents';
 import { settingsNavGroups } from '../lib/settings-navigation';
@@ -35,8 +35,8 @@ test('Q02: Ctrl or Cmd with K is Link when text is selected in the composer, and
   assert.match(read('components/rich-composer.tsx'), /addEventListener\('keydown', handleKey, true\)/);
 });
 
-test('Q12: the document side panel is a sheet on a tablet, a column only from 1100 px', () => {
-  assert.ok(PANEL_AS_SHEET_BELOW > 1024 && PANEL_AS_SHEET_BELOW <= 1200, 'a tablet held either way is a sheet');
+test('Q12: the document side panel is a sheet on a tablet, a column only from 1024 px', () => {
+  assert.equal(PANEL_AS_SHEET_BELOW, 1024, 'the spec\'s width: a tablet held either way is a sheet');
   const panel = read('components/documents/document-right-panel.tsx');
   assert.match(panel, /usePanelAsSheet\(\)/);
   assert.doesNotMatch(panel, /useIsPhone/);
@@ -70,11 +70,12 @@ test('Q24: the phone sheet has the laptop menu\'s actions under the same names',
     assert.ok(sheet.includes(`label="${label}"`), `phone sheet: ${label}`);
   }
   for (const label of ['Save for later', 'Pin message']) assert.ok(sheet.includes(`'${label}'`), `phone sheet: ${label}`);
-  assert.equal(saveToKnowledgeLabel(false), 'Save to Knowledge');
-  assert.equal(saveToKnowledgeLabel(true), 'Save message text to Knowledge');
-  // One helper names it on both, so the two can never say different things for one message.
-  assert.equal(chat.match(/saveToKnowledgeLabel\(/g)?.length, 2);
-  assert.doesNotMatch(chat, /'Save message text to Knowledge'/);
+  // The two words for saving a message, on the laptop menu and on the phone sheet (the lines are the base's own).
+  assert.equal(chat.match(/'Save message text to Knowledge'/g)?.length, 2, 'laptop menu and phone sheet say it the same');
+  assert.equal(chat.match(/'Save to Knowledge'/g)?.length, 2);
+  // Quote has its own icon, not Reply's.
+  assert.match(chat, /<Quote size=\{16\}[^>]*\/> Quote/);
+  assert.match(sheet, /icon=\{<Quote size=\{18\}[^>]*\/>\}\s+label="Quote"/);
 });
 
 test('Q25: a saved message says which file it carries', () => {

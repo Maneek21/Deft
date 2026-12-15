@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useRef, useState, useLayoutEffect, useMemo } from 'react';
+import { useEffect, useRef, useState, useLayoutEffect, useMemo, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { emojiCategories, firstFilledCategory, searchEmoji } from '@/lib/emoji-data';
+import { PICKER_WIDTH, pickerHeight, placePicker, type PickerPlace } from '@/lib/emoji-picker-place';
 import { useOverlayDismiss } from './overlay-primitives';
 
 const FREQUENT_KEY = 'deft-frequent-emoji';
@@ -26,9 +27,6 @@ function recordEmojiUse(emoji: string) {
   } catch {}
 }
 
-const PICKER_WIDTH = 300;
-const PICKER_HEIGHT = 400;
-
 type Props = {
   onSelect: (emoji: string) => void;
   onClose: () => void;
@@ -40,7 +38,8 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
   // The button that opened it, or the place that holds both.
   const placeRef = useRef<HTMLElement | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const [pos, setPos] = useState<PickerPlace | null>(null);
+  const [height, setHeight] = useState(() => (typeof window === 'undefined' ? 400 : pickerHeight(window.innerHeight)));
   // Where it sits in the tree, so the button's own wrapper is found even though the picker draws on the page.
   const markerRef = useRef<HTMLSpanElement>(null);
   const [search, setSearch] = useState('');
@@ -55,28 +54,23 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
   // Search results: each symbol once, even if it sits in two categories.
   const searchResults = useMemo(() => (search.trim() ? searchEmoji(search, categories) : null), [search, categories]);
 
-  // Position
+  // Position: against its button, from a height that never changes, again when the window or a scroller moves it.
   useLayoutEffect(() => {
     const anchor = anchorRef?.current || markerRef.current?.parentElement;
     placeRef.current = anchor ?? null;
     if (!anchor) return;
-    const rect = anchor.getBoundingClientRect();
-    // Its real height, so it sits right against the button instead of a fixed 400 px above it.
-    const height = Math.min(PICKER_HEIGHT, ref.current?.getBoundingClientRect().height || PICKER_HEIGHT);
-    let top = rect.top - height - 8;
-    let left = rect.left;
-    if (top < 8) top = rect.bottom + 8;
-    const isMobile = window.innerWidth < 480;
-    if (isMobile) {
-      top = Math.max(8, (window.innerHeight - height) / 2);
-      left = Math.max(8, (window.innerWidth - Math.min(PICKER_WIDTH, window.innerWidth - 16)) / 2);
-    } else {
-      if (top + height > window.innerHeight - 8) top = window.innerHeight - height - 8;
-      if (top < 8) top = 8;
-      if (left + PICKER_WIDTH > window.innerWidth - 8) left = window.innerWidth - PICKER_WIDTH - 8;
-      if (left < 8) left = 8;
-    }
-    setPos({ top, left });
+    const place = () => {
+      const rect = anchor.getBoundingClientRect();
+      setHeight(pickerHeight(window.innerHeight));
+      setPos(placePicker(rect, { width: window.innerWidth, height: window.innerHeight }));
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
   }, [anchorRef]);
 
   // Auto-focus search
@@ -109,11 +103,13 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
       style={{
         borderRadius: 'var(--radius-lg)',
         width: `min(${PICKER_WIDTH}px, calc(100vw - 1rem))`,
-        maxHeight: `${PICKER_HEIGHT}px`,
+        height: `${height}px`,
+        // Opening upwards, it grows from the button's corner (a pop-in scales about this point).
+        '--motion-origin': pos?.above ? 'bottom left' : 'top left',
         top: pos ? `${pos.top}px` : '-9999px',
         left: pos ? `${pos.left}px` : '-9999px',
         visibility: pos ? 'visible' : 'hidden',
-      }}
+      } as CSSProperties}
     >
       {/* Search input */}
       <div className="flex-shrink-0 px-2 pt-2">
@@ -150,7 +146,7 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
       )}
 
       {/* Emoji grid */}
-      <div className="flex-1 overflow-y-auto p-2">
+      <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {searchResults && searchResults.length === 0 && (
           <div className="py-4 text-center text-[13px]" style={{ color: 'var(--outline)' }}>No emoji found</div>
         )}

@@ -502,6 +502,26 @@ test('a new page form on a phone has a line above its buttons', async (t) => {
   assert.ok(width >= dialog - 1, 'from side to side');
 });
 
+for (const width of [320, 360]) {
+  test(`${width} px: the three scopes of a new page wrap inside the form, and each can be pressed`, async (t) => {
+    const { page } = await open(t, '/knowledge', { width, height: 800, touch: true });
+    await page.getByRole('button', { name: 'New', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    const scope = dialog.getByRole('group', { name: 'Scope' });
+    await scope.waitFor();
+    const fits = await scope.evaluate((group: Element) => {
+      const room = group.closest('[role="dialog"]')!.getBoundingClientRect();
+      return [...group.querySelectorAll('button')].map((button) => {
+        const at = button.getBoundingClientRect();
+        return { name: button.textContent!.trim(), inside: at.left >= room.left - 1 && at.right <= room.right + 1, height: Math.round(at.height) };
+      });
+    });
+    assert.deepEqual(fits.map((one: { name: string }) => one.name), ['Company memory', 'Channel context', 'Personal']);
+    for (const one of fits) assert.equal(one.inside, true, `${one.name} is inside the form at ${width} px`);
+    assert.equal(await dialog.evaluate((el: Element) => el.scrollWidth <= el.clientWidth), true, 'the form does not scroll sideways');
+  });
+}
+
 test('another skill starts anew: "not found" does not stay, and a late answer is dropped', async (t) => {
   const slow = gate();
   const answers: Answers = (_m, url) => (url.pathname === '/api/skills/gone' ? { status: 404, body: { error: 'x', code: 'X' } }

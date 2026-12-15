@@ -18,6 +18,7 @@ import { createRoot } from 'react-dom/client';
 import { EmojiPicker } from './src/components/emoji-picker';
 function Harness() {
   const [open, setOpen] = useState(false);
+  const [composerOpen, setComposerOpen] = useState(false);
   const [picked, setPicked] = useState('');
   const anchor = useRef(null);
   return <main data-ready style={{ position: 'relative', height: 900, padding: 12 }}>
@@ -29,7 +30,9 @@ function Harness() {
       </div>
     </div>
     <div style={{ position: 'absolute', top: 700, left: 40 }}>
-      <button type="button" ref={anchor} title="Emoji" onClick={() => setOpen((v) => !v)}>Emoji</button>
+      <button type="button" ref={anchor} title="Emoji" onClick={() => setComposerOpen((v) => !v)}>Emoji</button>
+      {/* The composer's picker is drawn beside the button, not inside its wrapper, and is given the button to sit against. */}
+      {composerOpen && <EmojiPicker anchorRef={anchor} onSelect={(e) => { setPicked(e); setComposerOpen(false); }} onClose={() => setComposerOpen(false)} />}
     </div>
     <output id="picked">{picked}</output>
   </main>;
@@ -87,4 +90,53 @@ test('Q07: searching rocket lists one rocket, and picking it works', async (t) =
   assert.equal((await found.first().textContent())?.trim(), '🚀');
   await found.first().click();
   assert.equal((await page.locator('#picked').textContent())?.trim(), '🚀');
+});
+
+// Round 2: the picker has one height, so it stays against its button after a search and after a tab switch,
+// for both callers (the button's own wrapper, and the composer's Emoji button given as `anchorRef`).
+for (const [caller, name] of [['the toolbar React button', 'React'], ['the composer Emoji button', 'Emoji']] as const) {
+  test(`the picker keeps its place after a search and a tab switch (${caller})`, async (t) => {
+    const page = await open(t);
+    const button = page.getByRole('button', { name, exact: true });
+    await button.click();
+    const picker = page.getByRole('dialog', { name: 'Emoji' });
+    await picker.waitFor();
+    const gap = async () => {
+      const [box, b] = await Promise.all([picker.boundingBox(), button.boundingBox()]);
+      return { box: box!, gap: b!.y - (box!.y + box!.height), below: box!.y - (b!.y + b!.height) };
+    };
+    const first = await gap();
+    const place = (g: Awaited<ReturnType<typeof gap>>) => {
+      const near = (g.gap >= 0 && g.gap <= 16) || (g.below >= 0 && g.below <= 16);
+      assert.ok(near, `the picker is ${g.gap}px above and ${g.below}px below its button`);
+    };
+    place(first);
+    const search = picker.getByRole('textbox', { name: 'Search emoji' });
+    await search.fill('rocket');
+    const searched = await gap();
+    place(searched);
+    assert.equal(searched.box.height, first.box.height, 'a search does not change its height');
+    assert.equal(searched.box.y, first.box.y, 'or its top edge');
+    await search.fill('');
+    for (const tab of ['Flags', 'Smileys', 'Objects']) {
+      const tabButton = picker.getByRole('button', { name: tab, exact: true });
+      if (await tabButton.count() === 0) continue;
+      await tabButton.click();
+      const g = await gap();
+      place(g);
+      assert.equal(g.box.height, first.box.height, `${tab} does not change its height`);
+      assert.equal(g.box.y, first.box.y, `or its top edge (${tab})`);
+    }
+  });
+}
+
+test('the picker follows its button when the window is resized', async (t) => {
+  const page = await open(t);
+  await page.getByRole('button', { name: 'Emoji', exact: true }).click();
+  const picker = page.getByRole('dialog', { name: 'Emoji' });
+  await picker.waitFor();
+  await page.setViewportSize({ width: 1000, height: 500 });
+  const box = await picker.boundingBox();
+  assert.ok(box!.y >= 0 && box!.y + box!.height <= 500, 'inside the shorter window');
+  assert.ok(box!.height <= 500 - 16, 'and not taller than it');
 });

@@ -35,6 +35,7 @@ import {
   X,
   Smile,
   MessageSquare,
+  Quote,
   Pin,
   MoreHorizontal,
   Copy,
@@ -84,7 +85,7 @@ import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { useAgentStates } from '@/hooks/use-agent-states';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
-import { REMINDER_CHOICES, reminderTime, saveToKnowledgeLabel, type ReminderChoice } from '@/lib/message-reminders';
+import { REMINDER_CHOICES, reminderTime, type ReminderChoice } from '@/lib/message-reminders';
 import { parseReminderTime } from './slash-command-autocomplete';
 import ConfirmDialog from './confirm-dialog';
 import { useToast } from './toast';
@@ -826,14 +827,26 @@ export function SpaceChat({
   // Remind me: the same call and the same confirmation from the laptop menu and the phone sheet.
   const setMessageReminder = async (msg: Message, choice: ReminderChoice) => {
     setReminderMenuId(null);
-    const response = await api.post('/api/reminders', {
-      remind_at: reminderTime(choice).toISOString(),
-      source_message_id: msg.id,
-    });
-    // A refusal (the workspace's reminder limit) says why; nothing was set.
-    if (response.ok) say(`Reminder set: ${choice.label.toLowerCase()}`);
-    else sayFailed(await apiErrorMessage(response, 'Failed to set reminder'));
+    try {
+      const response = await api.post('/api/reminders', {
+        remind_at: reminderTime(choice).toISOString(),
+        source_message_id: msg.id,
+      });
+      // A refusal (the workspace's reminder limit) says why; nothing was set.
+      if (response.ok) say(`Reminder set: ${choice.label.toLowerCase()}`);
+      else sayFailed(await apiErrorMessage(response, 'Failed to set reminder'));
+    } catch {
+      // The request never arrived (offline, a dropped connection).
+      sayFailed("Couldn't set the reminder. Try again.");
+    }
   };
+
+  // Opening the times makes the menu taller: bring the first one into view when it opens past the menu's edge.
+  useEffect(() => {
+    if (!reminderMenuId) return;
+    const frame = window.requestAnimationFrame(() => document.querySelector('[data-reminder-first]')?.scrollIntoView({ block: 'nearest' }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [reminderMenuId]);
 
   const messageHasAttachments = (msg: Message) => Boolean(msg.file_ids?.length || msg.files?.length || getEmbeddedFiles(msg.content).length);
 
@@ -1796,7 +1809,9 @@ export function SpaceChat({
             const grouped = prev ? shouldGroup(prev, msg) : false;
             const showDaySeparator = !prev || !isSameDay(prev.created_at, msg.created_at);
             // Under the pointer, or where the keyboard is.
-            const isHovered = hoveredId === msg.id || focusedId === msg.id || moreMenuId === msg.id;
+            // The row's actions stay while its menu or emoji picker is open: the picker draws on the page, so the pointer
+            // leaves the row to reach it, and the toolbar it hangs from must not unmount under it.
+            const isHovered = hoveredId === msg.id || focusedId === msg.id || moreMenuId === msg.id || emojiPickerMsgId === msg.id;
             const hasActions = !msg.is_deleted && editingId !== msg.id;
             const sender = messageSender(msg, deftyUserId);
             const messageWorkIntents = workIntentsByMessage?.[msg.id];
@@ -1876,7 +1891,7 @@ export function SpaceChat({
                     if (row.contains(event.relatedTarget) || row.contains(document.activeElement)) return;
                     setFocusedId((current) => (current === msg.id ? null : current));
                   }}
-                  onMouseLeave={() => { if (moreMenuId !== msg.id) setHoveredId(null); }}
+                  onMouseLeave={() => { if (moreMenuId !== msg.id && emojiPickerMsgId !== msg.id) setHoveredId(null); }}
                 >
                   {/* Mobile action button — always visible on touch */}
                   {hasActions && (
@@ -1920,8 +1935,8 @@ export function SpaceChat({
                         </button>
                         {emojiPickerMsgId === msg.id && (
                           <EmojiPicker
-                            onSelect={(emoji) => handleReaction(msg.id, emoji)}
-                            onClose={() => setEmojiPickerMsgId(null)}
+                            onSelect={(emoji) => { setHoveredId(null); void handleReaction(msg.id, emoji); }}
+                            onClose={() => { setEmojiPickerMsgId(null); setHoveredId(null); }}
                           />
                         )}
                       </div>
@@ -2036,7 +2051,7 @@ export function SpaceChat({
                               setQuotedMessage({ userName: msg.user_name, content: plain });
                               setMoreMenuId(null);
                             }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                              <MessageSquare size={16} strokeWidth={1.7} aria-hidden /> Quote
+                              <Quote size={16} strokeWidth={1.7} aria-hidden /> Quote
                             </button>
                             <button type="button" role="menuitem" onClick={() => {
                               setForwardMsgId(msg.id);
@@ -2048,7 +2063,7 @@ export function SpaceChat({
                               void saveMessageToKnowledge(msg);
                               setMoreMenuId(null);
                             }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                              <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {saveToKnowledgeLabel(messageHasAttachments(msg))}
+                              <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {messageHasAttachments(msg) ? 'Save message text to Knowledge' : 'Save to Knowledge'}
                             </button>
                             <button type="button" role="menuitem"
                               onClick={() => {
@@ -2066,8 +2081,8 @@ export function SpaceChat({
                                 <Clock size={16} strokeWidth={1.7} aria-hidden /> Remind me
                               </button>
                               {/* The times open in the menu, under the button: a flyout beside it was cut off by the menu's edge. */}
-                              {reminderMenuId === msg.id && REMINDER_CHOICES.map((choice) => (
-                                <button type="button" role="menuitem" key={choice.label} onClick={() => { setMoreMenuId(null); void setMessageReminder(msg, choice); }}
+                              {reminderMenuId === msg.id && REMINDER_CHOICES.map((choice, index) => (
+                                <button type="button" role="menuitem" key={choice.label} data-reminder-first={index === 0 ? '' : undefined} onClick={() => { setMoreMenuId(null); void setMessageReminder(msg, choice); }}
                                   className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 py-1.5 pl-10 pr-3 text-left text-[13px]">
                                   {choice.label}
                                 </button>
@@ -2629,7 +2644,7 @@ export function SpaceChat({
             />
             <MobileMessageAction
               icon={<BookOpen size={18} strokeWidth={1.7} />}
-              label={saveToKnowledgeLabel(messageHasAttachments(mobileActionMsg))}
+              label={messageHasAttachments(mobileActionMsg) ? 'Save message text to Knowledge' : 'Save to Knowledge'}
               onClick={() => {
                 void saveMessageToKnowledge(mobileActionMsg);
                 setMobileActionMsg(null);
@@ -2644,7 +2659,7 @@ export function SpaceChat({
               }}
             />
             <MobileMessageAction
-              icon={<MessageSquare size={18} strokeWidth={1.7} />}
+              icon={<Quote size={18} strokeWidth={1.7} />}
               label="Quote"
               onClick={() => {
                 setQuotedMessage({ userName: mobileActionMsg.user_name, content: plainMessageText(mobileActionMsg.content).slice(0, 200) });

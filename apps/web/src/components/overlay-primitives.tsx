@@ -626,7 +626,12 @@ export function AnchoredOverlay({
     }
     window.addEventListener('resize', updatePosition);
     window.addEventListener('scroll', updatePosition, true);
+    // A menu whose content grows or shrinks (a row that opens its choices) is placed again for its new height.
+    const watched = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updatePosition);
+    const panel = panelRef.current;
+    if (watched && panel) { watched.observe(panel); Array.from(panel.children).forEach((child) => watched.observe(child)); }
     return () => {
+      watched?.disconnect();
       if (frame !== null) window.cancelAnimationFrame(frame);
       if (viewportRef) {
         window.visualViewport?.removeEventListener('resize', updatePosition);

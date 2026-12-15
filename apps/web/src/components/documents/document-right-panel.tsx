@@ -5,7 +5,7 @@
 // only to someone who can edit (spec 5.6) and isn't a guest (G2). Comments
 // (comments-panel.tsx) and Mentions (mentions-panel.tsx) came with S6, as did
 // History's "Show changes". On a desktop the panel is a column beside the
-// document (1100 px and up); on a phone or tablet (below 1100 px) it is a bottom sheet.
+// document (1024 px and up); on a phone or tablet (below 1024 px) it is a bottom sheet.
 
 import { useId } from 'react';
 import { X } from 'lucide-react';

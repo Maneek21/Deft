@@ -16,9 +16,3 @@ export function reminderTime(choice: ReminderChoice, now: Date = new Date()): Da
   tomorrow.setHours(9, 0, 0, 0);
   return tomorrow;
 }
-
-/** The names of the message actions that both the laptop menu and the phone sheet offer, so they never drift. */
-export const SAVE_TO_KNOWLEDGE = 'Save to Knowledge';
-/** A message with a file saves only its words; the name says so. */
-export const SAVE_TEXT_TO_KNOWLEDGE = 'Save message text to Knowledge';
-export const saveToKnowledgeLabel = (hasAttachments: boolean) => (hasAttachments ? SAVE_TEXT_TO_KNOWLEDGE : SAVE_TO_KNOWLEDGE);

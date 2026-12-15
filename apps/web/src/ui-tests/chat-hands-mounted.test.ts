@@ -20,7 +20,11 @@ let js = '';
 let css = '';
 before(async () => {
   const result = await build({
-    stdin: { contents: "import './test/mounted/defty-chat-harness';", resolveDir: web, loader: 'tsx' }, bundle: true, write: false, platform: 'browser',
+    stdin: { contents: `import './test/mounted/defty-chat-harness';
+import { createRoot } from 'react-dom/client';
+import { Toasts } from './src/components/toast';
+// The layout draws the notice column; the chat page alone does not.
+if (typeof window !== 'undefined') { const column = document.createElement('div'); document.body.appendChild(column); createRoot(column).render(<Toasts />); }`, resolveDir: web, loader: 'tsx' }, bundle: true, write: false, platform: 'browser',
     format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.css': 'empty' }, define: { 'process.env.NODE_ENV': '"test"' },
     banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
     alias: {
@@ -236,7 +240,7 @@ for (const panel of ['Thread', 'Knowledge'] as const) {
       try {
         if (panel === 'Knowledge') {
           if (width === 390) {
-            await page.getByRole('button', { name: 'More channel actions' }).click();
+            await page.getByRole('button', { name: 'More space actions' }).click();
             await page.getByRole('menuitem', { name: 'Open knowledge panel' }).click();
           } else await page.getByRole('button', { name: 'Open knowledge panel' }).click();
         }
@@ -264,7 +268,7 @@ for (const panel of ['Thread', 'Knowledge'] as const) {
 /** Opens Knowledge from the header (on a phone from its menu), or the thread that the address names. */
 async function panelOpen(page: any, panel: 'Thread' | 'Knowledge') {
   if (panel === 'Knowledge' && page.viewportSize().width < 768) {
-    await page.getByRole('button', { name: 'More channel actions' }).click();
+    await page.getByRole('button', { name: 'More space actions' }).click();
     await page.getByRole('menuitem', { name: 'Open knowledge panel' }).click();
   } else if (panel === 'Knowledge') await page.getByRole('button', { name: 'Open knowledge panel' }).click();
   await page.getByText(panel, { exact: true }).last().waitFor();
@@ -417,3 +421,89 @@ test('on a touch tablet the tools of a message lie over the name and the words, 
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });
+
+/** Lets a test see and answer one more route of the page's fake server, on top of the ones `open` set up. */
+async function answer(page: any, rules: Array<{ method: string; url: string; reply: unknown }>) {
+  await page.evaluate((added: Array<{ method: string; url: string; reply: unknown }>) => {
+    const w = window as any;
+    const before = w.__deftApiOverride;
+    w.__calls = [];
+    w.__deftApiOverride = (method: string, url: string, full: string) => {
+      w.__calls.push(`${method} ${url}`);
+      const rule = added.find((r) => r.method === method && r.url === url);
+      if (rule) return rule.reply;
+      return before?.(method, url, full);
+    };
+  }, rules);
+}
+
+test('the emoji picker of a message stays open while the pointer crosses to it; a pick or Escape closes it and the tools go', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await answer(page, [{ method: 'POST', url: '/api/messages/m3/reactions', reply: { body: {} } }]);
+    const row = page.locator('[data-message-id="m3"]');
+    const react = row.getByRole('button', { name: 'React', exact: true });
+    const picker = page.getByRole('dialog', { name: 'Emoji' });
+    await row.hover();
+    await react.click();
+    await picker.waitFor();
+    // From the real button, across the gap, onto the picker: the row's tools are still there at every step.
+    const [from, to] = await Promise.all([react.boundingBox(), picker.boundingBox()]);
+    const start = { x: from.x + from.width / 2, y: from.y + from.height / 2 };
+    const end = { x: to.x + to.width / 2, y: to.y + 30 };
+    for (let step = 1; step <= 12; step++) {
+      await page.mouse.move(start.x + ((end.x - start.x) * step) / 12, start.y + ((end.y - start.y) * step) / 12);
+      assert.equal(await picker.count(), 1, `the picker is there at step ${step}`);
+    }
+    assert.equal(await react.count(), 1, 'the button that opened it is still there');
+    assert.equal(await react.getAttribute('aria-expanded'), 'true');
+    // Escape closes it, and the focus goes back to the button.
+    await page.keyboard.press('Escape');
+    await picker.waitFor({ state: 'detached' });
+    await page.waitForFunction(() => (document.activeElement as HTMLElement | null)?.getAttribute('title') === 'React' || document.activeElement === document.body);
+
+    // Pick one: the reaction is sent, the picker goes, and so do the tools once the pointer is away.
+    await row.hover();
+    await react.click();
+    await picker.waitFor();
+    await picker.getByRole('button', { name: '😀', exact: true }).click().catch(async () => { await picker.locator('button:not([aria-label])').first().click(); });
+    await picker.waitFor({ state: 'detached' });
+    assert.equal((await page.evaluate(() => (window as any).__calls as string[])).filter((call: string) => call === 'POST /api/messages/m3/reactions').length, 1);
+    await page.mouse.move(5, 5);
+    await row.getByRole('toolbar', { name: 'Message actions' }).waitFor({ state: 'detached' });
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+for (const [size, height] of [['a tall window', 844], ['a short window', 430]] as const) {
+  test(`Remind me in ${size}: the times stay on the screen, the first can be seen, and the result is told, also when the request does not arrive`, async () => {
+    const { page, errors, close } = await open();
+    try {
+      await page.setViewportSize({ width: 1440, height });
+      const row = page.locator('[data-message-id="m4"]');
+      await row.hover();
+      await row.getByRole('button', { name: 'More message actions' }).click();
+      const menu = page.getByRole('menu', { name: 'More message actions' });
+      await menu.waitFor();
+      await menu.getByRole('menuitem', { name: 'Remind me' }).click();
+      const first = menu.getByRole('menuitem', { name: 'In 20 minutes' });
+      await first.waitFor();
+      await page.waitForTimeout(250);
+      const [m, f] = await Promise.all([menu.boundingBox(), first.boundingBox()]);
+      assert.ok(m.y >= 0 && m.y + m.height <= height, `the menu is on the screen: ${JSON.stringify(m)}`);
+      assert.ok(f.y >= m.y - 1 && f.y + f.height <= m.y + m.height + 1, `and the first time is inside it: ${JSON.stringify({ m, f })}`);
+
+      // A refusal says why; a request that never arrives says so too; a success confirms.
+      await answer(page, [{ method: 'POST', url: '/api/reminders', reply: 'network-error' }]);
+      await first.click();
+      await page.getByText("Couldn't set the reminder. Try again.").waitFor();
+      await row.hover();
+      await row.getByRole('button', { name: 'More message actions' }).click();
+      await page.getByRole('menu', { name: 'More message actions' }).getByRole('menuitem', { name: 'Remind me' }).click();
+      await answer(page, [{ method: 'POST', url: '/api/reminders', reply: { body: { id: 'r1' } } }]);
+      await page.getByRole('menu', { name: 'More message actions' }).getByRole('menuitem', { name: 'In 1 hour' }).click();
+      await page.getByText('Reminder set: in 1 hour').waitFor();
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+}

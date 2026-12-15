@@ -182,13 +182,17 @@ function ChatSidebarContent({
   onSpaceClick,
   presence,
   onOpenCreateSpace,
+  onChatOpened,
 }: {
   spaces: Space[];
   activeSpaceId: string | null;
   onSpaceClick: (id: string) => void;
   presence: Map<string, 'online' | 'idle' | 'offline'>;
   onOpenCreateSpace: () => void;
+  /** A chat was opened without a link (a first chat with an agent): the phone's menu closes. */
+  onChatOpened?: () => void;
 }) {
+  const toast = useToast();
   const { user, org } = useAuth();
   const deftyUserId = org?.defty_user_id ?? null;
   const { unreadCounts, mentionCounts, orgMembers, openDmWith, activeHuddles, huddleBusy, joinHuddleBySpace } = useChatContext();
@@ -429,14 +433,10 @@ function ChatSidebarContent({
             const unread = conversation ? unreadCounts.get(conversation.id) || 0 : 0;
             const mentions = conversation ? mentionCounts.get(conversation.id) || 0 : 0;
             const active = Boolean(conversation && activeSpaceId === conversation.id && pathname.startsWith('/chat'));
-            return (
-              <button
-                key={employee.id}
-                onClick={() => openDmWith(employee.user_id)}
-                title={agentConnectionStatus(employee).label}
-                aria-current={active ? 'page' : undefined}
-                className={`deft-nav-row ${rowWeight(unread > 0 || mentions > 0)}`}
-              >
+            const hasUnread = unread > 0 || mentions > 0;
+            const approvals = employee.pending_action_count ?? 0;
+            const content = (
+              <>
                 <PersonAvatar
                   name={employee.name}
                   avatarUrl={employee.avatar_url}
@@ -444,9 +444,36 @@ function ChatSidebarContent({
                   size={24}
                 />
                 <span className="min-w-0 flex-1 truncate">{employee.name}</span>
-                <RowCount count={mentions || unread} forYou exact={mentions > 0} />
-                <RowCount count={employee.pending_action_count ?? 0} exact />
-                {agentState ? <AgentStateNote state={agentState} /> : <AIBadge />}
+                <RowCount count={mentions || unread} forYou exact={mentions > 0} title={`${mentions || unread} unread ${(mentions || unread) === 1 ? 'message' : 'messages'}`} />
+                <RowCount count={approvals} exact title={`${approvals} awaiting approval`} />
+                {agentState ? <AgentStateNote state={agentState} /> : !hasUnread && <AIBadge />}
+              </>
+            );
+            // A chat that exists is an ordinary link (open in a new tab, the phone's menu closes); the first chat is made on press.
+            return conversation ? (
+              <Link
+                key={employee.id}
+                href={`/chat?space=${conversation.id}`}
+                onClick={(event) => handleSpaceLinkClick(event, conversation.id)}
+                title={agentConnectionStatus(employee).label}
+                aria-current={active ? 'page' : undefined}
+                className={`deft-nav-row ${rowWeight(hasUnread)}`}
+              >
+                {content}
+              </Link>
+            ) : (
+              <button
+                key={employee.id}
+                type="button"
+                onClick={async () => {
+                  const opened = await openDmWith(employee.user_id, employee.name).catch(() => false);
+                  if (opened) onChatOpened?.();
+                  else toast({ tone: 'error', message: `Could not open a chat with ${employee.name}. Try again.` });
+                }}
+                title={agentConnectionStatus(employee).label}
+                className="deft-nav-row"
+              >
+                {content}
               </button>
             );
           })}
@@ -936,6 +963,7 @@ export function Sidebar({
         onSpaceClick={handleSpaceClick}
         presence={presence}
         onOpenCreateSpace={() => setCreateSpaceOpen(true)}
+        onChatOpened={() => setMobileOpen(false)}
       />
     );
   };

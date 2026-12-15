@@ -344,8 +344,8 @@ async function main() {
     artifacts.ids.wikiPage = wikiPage.id;
     pass('Decision reached wiki with message citation', { title: wikiPage.title, slug: wikiPage.slug, type: wikiPage.type });
 
-    await page.goto(`${WEB_URL}/knowledge`, { waitUntil: 'domcontentloaded' });
-    await page.getByPlaceholder('Search wiki...').fill(`blue harvest crates ${RUN}`);
+    await page.goto(`${WEB_URL}/knowledge?view=pages`, { waitUntil: 'domcontentloaded' });
+    await page.getByPlaceholder('Search Knowledge').fill(`blue harvest crates ${RUN}`);
     await page.getByText('blue harvest crates', { exact: false }).first().waitFor({ state: 'visible', timeout: 20_000 });
     await screenshot(page, 'knowledge-search-decision');
     pass('Knowledge UI finds captured decision', { query: `blue harvest crates ${RUN}` });

@@ -242,7 +242,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
         {/* Scope */}
         <div>
           <span className="deft-label mb-1 block">Scope</span>
-          <div className="flex gap-1.5" role="group" aria-label="Scope">
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Scope">
             {WIKI_SCOPES.map(s => (
               <button key={s} type="button" aria-pressed={scope === s} data-active={scope === s} onClick={() => setScope(s)} className="deft-pill">
                 {WIKI_SCOPE_NAMES[s]}
@@ -599,11 +599,11 @@ export default function KnowledgePage() {
           if (activeSlug.current === savedSlug) setDetailReloadToken((n) => n + 1);
         }
       } else {
-        const words = await refusalWords(res, 'Wiki could not be saved. Your edit is still open.');
+        const words = await refusalWords(res, 'Page could not be saved. Your edit is still open.');
         if (activeSlug.current === savedSlug) setSaveError(words);
       }
     } catch {
-      if (activeSlug.current === savedSlug) setSaveError('Wiki could not be saved. Your edit is still open.');
+      if (activeSlug.current === savedSlug) setSaveError('Page could not be saved. Your edit is still open.');
     } finally {
       setSaving(false);
     }
