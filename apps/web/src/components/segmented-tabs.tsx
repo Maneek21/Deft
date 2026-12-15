@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { slideTabIndicator } from '@/lib/motion';
 
 export type SegmentedTab<T extends string = string> = {
   id: T;
@@ -48,7 +49,19 @@ export function SegmentedTabs<T extends string>({ label, items, value, onChange,
   className?: string;
 }) {
   const track = useRef<HTMLDivElement>(null);
+  const pill = useRef<HTMLSpanElement>(null);
   const chosen = items.findIndex((item) => item.id === value);
+  // The pill slides from the tab that was open to the one that is now (motion 170). Not on the first render.
+  const shown = useRef(value);
+  useLayoutEffect(() => {
+    const from = shown.current;
+    shown.current = value;
+    const list = track.current;
+    if (from === value || !list || !pill.current) return;
+    const tabs = [...list.querySelectorAll<HTMLElement>('[role="tab"]')];
+    const [was, now] = [items.findIndex((item) => item.id === from), chosen].map((at) => (at >= 0 ? tabs[at] : undefined));
+    if (was && now) slideTabIndicator(list, pill.current, was, now);
+  }, [value]); // eslint-disable-line react-hooks/exhaustive-deps -- only a new open tab slides
   const order = items.map((item) => item.id).join('\n');
 
   // The tab the arrows moved to without opening it: it is the way on and back until the focus leaves the list.
@@ -90,6 +103,7 @@ export function SegmentedTabs<T extends string>({ label, items, value, onChange,
   return (
     <div ref={track} role="tablist" aria-label={label} onKeyDown={move}
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setVisited(null); }} className={`deft-tabs no-scrollbar${className ? ` ${className}` : ''}`}>
+      <span ref={pill} aria-hidden="true" className="deft-tab-indicator" />
       {items.map((item, index) => (
         <button
           key={item.id}

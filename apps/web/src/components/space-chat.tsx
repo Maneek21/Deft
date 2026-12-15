@@ -118,6 +118,7 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import { NativeMention } from '@/lib/editor/native-mention-extension';
 import StarterKit from '@tiptap/starter-kit';
 import Link from '@tiptap/extension-link';
+import { useArrivals } from '@/lib/motion';
 
 type Reaction = {
   emoji: string;
@@ -588,6 +589,8 @@ export function SpaceChat({
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const { setThreadMessage, markSpaceRead, presence, spaces, notificationLevels, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
   const [messages, setMessages] = useState<Message[]>([]);
+  // Messages that arrive while the channel is on screen fade in (motion 170); the list at load and older pages do not.
+  const arrived = useArrivals(spaceId, messages.map((message) => message.id));
   const deftyUserId = org?.defty_user_id ?? null;
   // Defty has no such state; a connected agent in the list may be paused, stopped or over budget.
   const agentStates = useAgentStates(messages.some((message) => {
@@ -1805,7 +1808,7 @@ export function SpaceChat({
               && msg.user_id !== user?.id;
 
             return (
-              <div key={msg.id} data-message-id={msg.id}>
+              <div key={msg.id} data-message-id={msg.id} className={arrived.has(msg.id) ? 'deft-motion-arrive' : undefined}>
                 {/* Day separator */}
                 {showDaySeparator && (
                   <div className={`my-5 flex items-center justify-center ${clearOfPanel}`}>

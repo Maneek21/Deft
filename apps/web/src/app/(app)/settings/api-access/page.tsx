@@ -209,13 +209,13 @@ export default function ApiAccessPage() {
                   title={k.is_active ? 'Deactivate' : 'Activate'}
                 >
                   <span
-                    className="relative block h-[18px] w-8 rounded-full border transition-colors"
+                    className="deft-switch relative block h-[18px] w-8 rounded-full border"
                     style={{
                       background: k.is_active ? 'var(--accent-fill)' : 'var(--outline)',
                       borderColor: k.is_active ? 'var(--primary-container)' : 'var(--input-border)',
                     }}
                   >
-                    <span className="absolute top-px h-3.5 w-3.5 rounded-full transition-all" style={{ background: 'white', left: k.is_active ? 15 : 1 }} />
+                    <span className="deft-switch-thumb absolute top-px h-3.5 w-3.5 rounded-full" style={{ background: 'white', left: 1, transform: k.is_active ? 'translateX(14px)' : 'none' }} />
                   </span>
                 </button>
 

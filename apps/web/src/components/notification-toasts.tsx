@@ -100,7 +100,7 @@ function ToastCard({
       onMouseLeave={() => { hovered.current = false; resume(); }}
       onFocus={() => { focused.current = true; pause(); }}
       onBlur={onBlur}
-      className="pointer-events-auto flex items-start gap-1 rounded-xl p-2 motion-safe:transition-opacity"
+      className="deft-motion-rise pointer-events-auto flex items-start gap-1 rounded-xl p-2 motion-safe:transition-opacity"
       style={{
         background: 'var(--surface-container)',
         border: '1px solid var(--ghost-border)',

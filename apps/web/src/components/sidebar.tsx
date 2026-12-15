@@ -78,6 +78,7 @@ import { AppDialog, AppMenu, type AppMenuItem } from './overlay-primitives';
 import { useToast } from './toast';
 import { getSocket } from '@/lib/socket';
 import { agentStatesByUser } from '@/lib/agent-state';
+import { useFadeChildrenOnChange } from '@/lib/motion';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { PersonAvatar } from './person-avatar';
@@ -855,6 +856,8 @@ export function Sidebar({
       return next;
     });
   };
+  // Folding changes the menu's width at once (it is layout); what is inside fades in (motion 170).
+  useFadeChildrenOnChange(navigationRef, collapsed && !mobileOpen);
 
   const mobileOpenRef = useRef(mobileOpen);
   const setMobileOpenRef = useRef(setMobileOpen);
@@ -1126,9 +1129,11 @@ export function Sidebar({
           // A phone's notch, held sideways, is added to the width, so it takes nothing from the menu.
           width: `calc(${collapsed && !mobileOpen ? '56px' : '240px'} + env(safe-area-inset-left, 0px))`,
           background: 'var(--sidebar-bg)',
-          transitionProperty: 'transform, width',
-          transitionDuration: '200ms',
-          transitionTimingFunction: 'cubic-bezier(0.16, 1, 0.3, 1)',
+          // A phone's menu slides in (Tailwind's translate-x is the translate property). The width is never animated:
+          // it would move the page beside it.
+          transitionProperty: 'transform, translate',
+          transitionDuration: 'var(--motion-slow)',
+          transitionTimingFunction: 'var(--ease-enter)',
           overflow: 'hidden',
           paddingLeft: 'env(safe-area-inset-left, 0px)',
         }}
