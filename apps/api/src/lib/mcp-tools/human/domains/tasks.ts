@@ -770,7 +770,10 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
   const client = ctx.client_id ?? 'personal-token:' + (ctx.token_id ?? 'unknown');
   const intent = bulkIdentity(args, ctx, client);
   const retry = intent && bulkReplay(ctx, parsed.data, ids, intent.identity);
-  const unknown = errorResult(new McpWriteError(intent ? 'UNKNOWN_COMPLETION' : 'UNKEYED_COMPLETION_UNKNOWN').message);
+  const unknown = intent
+    ? errorResult(new McpWriteError('UNKNOWN_COMPLETION').message)
+    : {...errorResult(new McpWriteError('UNKEYED_COMPLETION_UNKNOWN').message),
+      structuredContent: {code:'UNKEYED_COMPLETION_UNKNOWN'}};
   // Each unkeyed submission occupies its own slot and evaluates live targets.
   const leave = await enterBulkLane(intent?.lock ?? Symbol(),remaining);
   if (!leave) return noBulkChange();

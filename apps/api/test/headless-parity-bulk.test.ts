@@ -31,7 +31,11 @@ const reader = {...writer, scopes: ['write:tasks', 'read:tasks']};
 const args = {task_ids: ['one', 'two'], updates: {priority: 'p3'}, idempotency_key: 'bulk'};
 const full = {success: true, requested: 2, updated: 2, updated_ids: args.task_ids, fields: ['priority']};
 type History = AuditActionRow & {org_id:string;user_id:string;client_id:string};
-const manualCheck=errorResult('Verify the current state manually. Do not retry automatically.');
+const manualCheck={
+  content:[{type:'text',text:'Verify the current state manually. Do not retry automatically.'}],
+  isError:true,
+  structuredContent:{code:'UNKEYED_COMPLETION_UNKNOWN'},
+};
 
 function fixture(t: TestContext) {
   const state = {receipt: null as ToolResult | null, visible: [...args.task_ids], active: true, guest: false,
@@ -649,7 +653,8 @@ for(const idempotency_key of [undefined,'  ']){
     const server=setupSocket(createServer());
     const events=t.mock.method(server.of('/').adapter,'broadcast');
     try {
-      const answer=await humanTaskBulkUpdate({...input,idempotency_key},{...writer,principal_kind:'human'});
+      const request=idempotency_key===undefined?input:{...input,idempotency_key};
+      const answer=await humanTaskBulkUpdate(request,{...writer,principal_kind:'human'});
       assert.deepEqual(answer,manualCheck);
       assert.doesNotMatch(JSON.stringify(answer),/receipt|retryable/i);
       assert.deepEqual(state.releases,[true]);
@@ -658,6 +663,26 @@ for(const idempotency_key of [undefined,'  ']){
     } finally {await server.close();}
   });
 }
+
+test('only unkeyed uncertainty carries the manual verification code',async t=>{
+  const state=fixture(t);
+  const actor={...writer,principal_kind:'oauth' as const,grant_id:'grant'};
+  state.failReceipt=true;
+  for(const request of [input,{...input,idempotency_key:''},{...input,idempotency_key:' \t '}]){
+    assert.deepEqual(await humanTaskBulkUpdate(request,actor),manualCheck);
+  }
+  assert.deepEqual(await humanTaskBulkUpdate(args,actor),{
+    content:[{type:'text',text:'Check the original receipt before trying again.'}],isError:true,
+  });
+  assert.deepEqual(state.releases,[true,true,true,true]);
+  assert.equal(state.transactions,4);
+  state.failReceipt=false;
+  state.tokenActive=false;
+  assert.deepEqual(await humanTaskBulkUpdate(input,actor),errorResult('This connection cannot perform the requested action.'));
+  state.tokenActive=true;
+  state.beforeCallback='acquire';
+  assert.deepEqual(await humanTaskBulkUpdate(input,actor),noChange);
+});
 
 test('twenty first submissions wait before lookup and commit one effect and receipt', async t => {
   const state = fixture(t);
