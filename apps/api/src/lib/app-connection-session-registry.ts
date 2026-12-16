@@ -1,3 +1,4 @@
+import {channel} from 'node:diagnostics_channel';
 import {boundedAppAuthorityJsonKey} from './app-authority-json-key.js';
 import {AppConnectionConsentContinuationRuntimeRequestSchema,AppConnectionConsentContinuationRuntimeResultSchema,type AppConnectionConsentContinuationRuntimeRequest} from '@deft/app-kit/core';
 import {AppConnectionCredentialRepairRuntimeRequestSchema,AppConnectionCredentialRepairRuntimeResultSchema,type AppConnectionCredentialRepairRuntimeRequest} from '@deft/app-kit/core';
@@ -387,7 +388,7 @@ export async function readBoundedConnectionJson(stream: ReadableStream<Uint8Arra
   finally { signal?.removeEventListener('abort', cancel); reader.releaseLock(); }
 }
 
-export type AppConnectionSessionRegistryStatIdentity = Readonly<{ path: string; dev: number; ino: number; size: number; mtimeMs: number }>;
+export type AppConnectionSessionRegistryStatIdentity = Readonly<{ path: string; dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number }>;
 
 /** `lstat` plus the exact file-shape guards from `loadAppConnectionSessionRegistry`,
  * returned as a stable identity. A replaced/removed/symlinked/oversized file or a
@@ -442,6 +443,7 @@ export async function connectionRegistryFence() {
     return { generation, orgs: [...new Set(config.entries.map(entry => entry.org_id))] };
   } catch (error) { throw registryFailure(error); }
 }
+const skipDiagnostics = channel('deft.apps.registry.skipped');
 type RegistrySkip = Readonly<{ordinal: number; status: 'not_evaluated'; reason: string}>;
 const skippedAliases = new WeakMap<AppConnectionSessionRegistry, readonly RegistrySkip[]>();
 export function registrySkippedAliases(registry: AppConnectionSessionRegistry) {
@@ -467,6 +469,9 @@ export async function loadAppConnectionSessionRegistry(path: string | undefined,
     // The App Runtime is never called while paused (pausedGuardedFetch refuses).
     const registry = new AppConnectionSessionRegistry(config, pausedGuardedFetch, successors);
     skippedAliases.set(registry, Object.freeze(skipped));
+    // Process-private diagnostics only. Never attach registry-wide results to
+    // a tenant's response, logs, or error details.
+    for (const skip of registrySkippedAliases(registry)) skipDiagnostics.publish(skip);
     return registry;
   } catch (error) { throw registryFailure(error); }
 }

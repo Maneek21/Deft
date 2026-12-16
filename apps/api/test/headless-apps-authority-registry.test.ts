@@ -1,3 +1,4 @@
+import {channel} from 'node:diagnostics_channel';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,createHash} from 'node:crypto';
@@ -82,9 +83,14 @@ test('registry distinguishes absent, skipped, overflow and failed reads across s
  await assert.rejects(getAppConnectionSessionRegistry(tx),unavailable);
  mode='duplicate';
  await assert.rejects(getAppConnectionSessionRegistry(tx),unavailable);
+ const diagnostics=channel('deft.apps.registry.skipped'),observed:unknown[]=[];
+ const record=(message:unknown)=>{observed.push(message);};
+ diagnostics.subscribe(record);
+ t.after(()=>{diagnostics.unsubscribe(record);});
  mode='missing proof';
  const reviewed=await getAppConnectionSessionRegistry(tx);
  assert.deepEqual(registrySkippedAliases(reviewed),[{ordinal:1,status:'not_evaluated',reason:'proof_missing'}]);
+ assert.deepEqual(observed,[{ordinal:1,status:'not_evaluated',reason:'proof_missing'}]);
  reviewed.authenticate({...scope,...root} as never,'Bearer '+bearer);
  assert.throws(()=>reviewed.authenticate({...scope,...root,runtime_registration_id:alias.registration_id,runtime_epoch:2} as never,'Bearer '+bearer),unavailable);
  await writeFile(path,Buffer.concat([Buffer.from(' '),Buffer.from([0xff])]));

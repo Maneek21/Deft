@@ -71,7 +71,7 @@ function fixture() {
     successor_registration: complete(appRuntimeRegistrations, { id: registrationId, org_id: org, state: 'active',
       app_version_id: target, grant_snapshot_id: grant, runtime_epoch: 2, operator_user_id: operator }),
   };
-  const state = { aliasRows: 1, proofRows: 1, aliasTotal: 1, auditOrg: org, actions: [action], proofPresent: true,
+  const state = { aliasRows: 1, proofRows: 1, aliasTotal: 1, auditOrg: org, auditRegistration: registrationId, actions: [action], proofPresent: true,
     alternateVersion: undefined as string | undefined, fingerprint: undefined as string | undefined, beforeFull: undefined as (() => void) | undefined, rawFull: [] as unknown[][] };
   const fingerprint = () => state.fingerprint ?? 'sha256:' + createHash('sha256').update(JSON.stringify({
     ...current, installation: Object.fromEntries(installationFields.map(key => [key, current.installation?.[key] ?? null])),
@@ -79,7 +79,7 @@ function fixture() {
     successor_registration: Object.fromEntries(successorRegistrationFields.map(key => [key, current.successor_registration?.[key] ?? null])),
   })).digest('hex');
   const calls: { text: string; values: unknown[]; name?: string }[] = [];
-  const nativeRow = (ordinal: number) => [ordinal, state.aliasTotal, state.auditOrg, alias.registration_id,
+  const nativeRow = (ordinal: number) => [ordinal, state.aliasTotal, state.auditOrg, state.auditRegistration,
     state.proofPresent ? proof.version_id : null,
     'sha256:' + createHash('sha256').update(JSON.stringify([alias, state.proofPresent ? proof.request_id : null, state.proofPresent ? proof : null])).digest('hex'),
     fingerprint(), alias, state.proofPresent ? proof.request_id : null, state.proofPresent ? proof : null,
@@ -107,7 +107,9 @@ function fixture() {
   } } as never);
   const root = { org_id: org, installation_id: installation, runtime_registration_id: sourceRegistration, runtime_epoch: 1, profile, connection_protocol: 'v2', endpoint: 'https://runtime.example.test/v1/connections',
     runtime_auth_token: 'a'.repeat(43), authority_token_sha256: hash };
-  return { calls, current, proof, alias, state, action, root, run: (entries = [root]) => trustedUpgradeRegistryEntries(entries as never, tx as never) };
+  const skips: unknown[] = [];
+  return { calls, current, proof, alias, state, action, root, skips, run: (entries = [root]) =>
+    trustedUpgradeRegistryEntries(entries as never, tx as never, (ordinal, reason) => skips.push({ ordinal, reason })) };
 }
 
 async function assertCandidateOutcome(f: ReturnType<typeof fixture>) {
@@ -139,7 +141,7 @@ test('cold probe/full snapshot and warm content probe retain one complete fresh 
     assert.deepEqual(selected, [...fields, ...fields], 'hash and typed successor selection use exactly the validator inputs');
   }
   assert.match(f.calls[2]!.text, /"app_runtime_bindings"\."org_id" = \$/u);
-  assert.deepEqual(f.calls.slice(0, 2).map(call => call.name), ['deft_registry_probe_v3_o1', 'deft_registry_full_v3_o1']);
+  assert.deepEqual(f.calls.slice(0, 2).map(call => call.name), ['deft_registry_probe_v4_o1', 'deft_registry_full_v4_o1']);
   const probeSelect = f.calls[0]!.text.split(' from ')[0]!;
   assert.match(probeSelect, /sha256\(convert_to\(/u); assert.match(probeSelect, /to_jsonb\("app_resource_bindings"\)/u);
   assert.doesNotMatch(probeSelect, /to_jsonb\("registry_(?:prior|target)_version"\)/u);
@@ -296,6 +298,23 @@ test('warm caches cannot hide alias/proof removal, duplicate insertion, overflow
   }
 });
 
+test('audit entity must bind the exact registration on cold and warmed reads', async () => {
+  for (const warm of [false, true]) {
+    const f = fixture();
+    if (warm) assert.equal((await f.run()).length, 1);
+    f.state.auditRegistration = randomUUID();
+    await assert.rejects(f.run(), { code: 'APP_CONNECTION_PROFILE_UNAVAILABLE', status: 503 });
+  }
+  for (const reason of ['proof_missing', 'proof_ambiguous', 'proof_scope']) {
+    const f = fixture();
+    if (reason === 'proof_missing') f.state.proofPresent = false;
+    if (reason === 'proof_ambiguous') f.state.proofRows = 2;
+    if (reason === 'proof_scope') f.proof.request_id = randomUUID();
+    assert.deepEqual(await f.run(), []);
+    assert.deepEqual(f.skips, [{ ordinal: 1, reason }]);
+  }
+});
+
 test('prepared handles use current transaction clients and stable per-mode/org-count SQL shapes', async () => {
   const a = fixture(), b = fixture(); await a.run(); await b.run();
   for (const index of [0, 1]) {
@@ -304,7 +323,7 @@ test('prepared handles use current transaction clients and stable per-mode/org-c
     assert.notDeepEqual(a.calls[index]!.values, b.calls[index]!.values, 'current org values are parameters');
   }
   const c = fixture(); await c.run([c.root, { ...c.root, org_id: randomUUID() }]);
-  assert.equal(c.calls[0]!.name, 'deft_registry_full_v3_o2');
+  assert.equal(c.calls[0]!.name, 'deft_registry_full_v4_o2');
   assert.notEqual(c.calls[0]!.text, a.calls[1]!.text);
 });
 
