@@ -37,6 +37,11 @@ function fixture(t: TestContext) {
     transactions:0, statements:0, locks:[] as string[], revoke:false, lostCommit:false, revokeToken:false, tokenActive:true,expiresAt:Infinity,databaseNow:0,
     lookups: 0, writes: 0, activities: 0, receipts: 0, unchanged: new Set<string>(), checks: 0, memberships: 0};
   const queue = new Map<string, Promise<void>>();
+  const oauthChecks = new Set<string>();
+  // Assert outside the handler so a caught driver error cannot hide bad SQL.
+  t.after(()=>{
+    for (const sql of oauthChecks) assert.match(sql,/expires_at" > \(clock_timestamp\(\) AT TIME ZONE 'UTC'\)/);
+  });
   let invalid=false;
   function verify(ok:boolean) {
     if(!ok) invalid=true;
@@ -121,7 +126,7 @@ function fixture(t: TestContext) {
     state.statements++;
     if (sql.includes('from "oauth_access_tokens"') || sql.includes('from "mcp_tokens"')) {
       assert.match(sql,/revoked_at" is null/);
-      if (sql.includes('oauth_access_tokens')) assert.match(sql,/expires_at" > clock_timestamp/);
+      if (sql.includes('oauth_access_tokens')) oauthChecks.add(sql);
       return {rows:state.tokenActive && state.expiresAt>state.databaseNow ? [[['write:tasks'],['write:tasks']]] : []};
     }
     if (sql.includes('from "users"') && sql.includes('agent_employees')) {
@@ -844,7 +849,7 @@ test('terminal database clock follows setup on fresh, replay, refusal and busy p
     state.trace=[];
     const baseline=await call();
     const last=state.trace.lastIndexOf('COMMIT');
-    if(path!=='refusal') assert.match(state.trace[last-1]!,/expires_at.*clock_timestamp/);
+    if(path!=='refusal') assert.match(state.trace[last-1]!,/expires_at" > \(clock_timestamp\(\) AT TIME ZONE 'UTC'\)/);
     assert.equal(baseline.isError,path==='busy'||path==='refusal');
     const terminal=state.trace.findLastIndex(sql=>sql.includes('clock_timestamp'));
     assert.ok(terminal>0);
@@ -1164,6 +1169,23 @@ test('OAuth equality is expired and cannot start task work',async t=>{
   assert.deepEqual(await humanTaskBulkUpdate(args,{...writer,principal_kind:'oauth',grant_id:'grant'}),
     errorResult('This connection cannot perform the requested action.'));
   assert.deepEqual([state.locks.length,state.writes,state.receipts],[0,0,0]);
+});
+
+test('OAuth equality after protected replay lookup denies the previously valid receipt',async t=>{
+  const state=fixture(t);
+  const actor={...writer,principal_kind:'oauth' as const,grant_id:'grant'};
+  state.expiresAt=100;
+  state.databaseNow=99;
+  const call=()=>humanTaskBulkUpdate(args,actor);
+  assert.deepEqual(await call(),textResult(full));
+  assert.deepEqual(await call(),textResult(full));
+  const prior=state.receipt;
+  const checks=state.checks;
+  state.advance=()=>{if(state.checks>checks)state.databaseNow=100;};
+  assert.deepEqual(await call(),errorResult('This connection cannot perform the requested action.'));
+  assert.equal(state.trace.at(-1),'ROLLBACK');
+  assert.equal(state.receipt,prior);
+  assert.deepEqual([state.lookups,state.writes,state.receipts],[3,1,1]);
 });
 
 test('shared attention BEGIN failure under saturation preserves commits and releases bulk capacity',async t=>{

@@ -245,36 +245,56 @@ test('bulk first submissions serialize across PostgreSQL connections and roll ba
     const granted = await oauth(tokens[0]!,'oauth');
     assert.equal(granted.isError,false);
     assert.deepEqual(await oauth(tokens[1]!,'oauth'),granted);
-    // PostgreSQL advances expiry naturally while this transaction holds the
-    // target. No credential row changes after the request starts.
-    for (const pad of [0,0.05]) for (const replay of [false,true]) {
-      const input = {idempotency_key:(replay ? 'natural-replay':'natural-write')+pad,
-        task_ids:ids.slice(0,3),updates:replay ? {priority:pad ? 'p1':'p0'} : {assignee_id:members[2]!}};
-      const natural = () => submit(input,{...ctx,principal_kind:'oauth',client_id,grant_id,token_id:tokens[0]!});
-      if (replay) assert.equal((await natural()).isError,false);
-      const prior=await facts();
-      let waiting:ReturnType<typeof natural> | undefined;
-      await db.transaction(async tx => {
-        await tx.select({id:tasks.id}).from(tasks).where(eq(tasks.id,ids[0]!)).for('update');
-        await db.update(oauthAccessTokens).set({expires_at:sql`clock_timestamp() + interval '1500 milliseconds'`})
-          .where(eq(oauthAccessTokens.id,tokens[0]!));
-        waiting=natural();
-        const end=performance.now()+1200;
-        let blocked=false;
-        while (performance.now()<end) {
-          const result=await tx.execute(sql`SELECT 1 FROM pg_locks
-            WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
-          if (result.rows.length) {blocked=true; break;}
-          await new Promise(resolve=>setTimeout(resolve,10));
+    // Only the handler uses the offset connection. The independent observer
+    // creates a UTC wall time and measures the remaining interval as instants.
+    for (const [zone,offset] of [['Asia/Kolkata',19800],['America/Phoenix',-25200]] as const) {
+      const pool=new pg.Pool({connectionString:url,max:1,options:'-c timezone='+zone});
+      try {
+        const session=await pool.query('SELECT pg_backend_pid() AS pid, extract(timezone from now())::int AS seconds');
+        assert.equal(session.rows[0].seconds,offset);
+        const pid=session.rows[0].pid;
+        for (const pad of [0,0.05]) for (const replay of [false,true]) {
+          const input = {idempotency_key:zone+(replay ? 'natural-replay':'natural-write')+pad,
+            task_ids:ids.slice(0,3),updates:replay ? {priority:pad ? 'p1':'p0'} : {assignee_id:members[2]!}};
+          const natural = async () => {
+            const checkout=t.mock.method(db.$client,'connect',pool.connect.bind(pool));
+            try {
+              return await submit(input,{...ctx,principal_kind:'oauth',client_id,grant_id,token_id:tokens[0]!});
+            } finally {checkout.mock.restore();}
+          };
+          if (replay) {
+            const saved=await natural();
+            assert.equal(saved.isError,false);
+            assert.deepEqual(await natural(),saved);
+          }
+          const prior=await facts();
+          let waiting:ReturnType<typeof natural> | undefined;
+          // No credential changes after dispatch. Hold the task until the
+          // database clock reaches expiry or 50 ms past it.
+          await db.transaction(async tx => {
+            await tx.select({id:tasks.id}).from(tasks).where(eq(tasks.id,ids[0]!)).for('update');
+            await db.update(oauthAccessTokens).set({expires_at:sql`timezone('UTC',clock_timestamp()) + interval '1500 milliseconds'`})
+              .where(eq(oauthAccessTokens.id,tokens[0]!));
+            waiting=natural();
+            const end=performance.now()+1200;
+            let blocked=false;
+            while (performance.now()<end) {
+              const result=await tx.execute(sql`SELECT 1 FROM pg_locks
+                WHERE pid=${pid} AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+              if (result.rows.length) {blocked=true; break;}
+              await new Promise(resolve=>setTimeout(resolve,10));
+            }
+            assert.ok(blocked,zone+' target lock must block before expiry');
+            await tx.execute(sql`SELECT pg_sleep(greatest(0,extract(epoch from
+              ((expires_at AT TIME ZONE 'UTC') - clock_timestamp()))) + ${pad}::double precision)
+              FROM oauth_access_tokens WHERE id=${tokens[0]!}`);
+          });
+          assert.deepEqual(await bounded(waiting!,'natural expiry '+zone),forbidden);
+          assert.deepEqual(await facts(),prior);
+          await db.update(oauthAccessTokens).set({expires_at:sql`timezone('UTC',clock_timestamp()) + interval '10 minutes'`})
+            .where(eq(oauthAccessTokens.id,tokens[0]!));
         }
-        assert.ok(blocked,'target lock must block before expiry');
-        await tx.execute(sql`SELECT pg_sleep(greatest(0,extract(epoch from (expires_at-clock_timestamp()))) + ${pad}::double precision)
-          FROM oauth_access_tokens WHERE id=${tokens[0]!}`);
-      });
-      assert.deepEqual(await bounded(waiting!,'natural expiry'),forbidden);
-      assert.deepEqual(await facts(),prior);
-      await db.update(oauthAccessTokens).set({expires_at:new Date(Date.now()+600000)})
-        .where(eq(oauthAccessTokens.id,tokens[0]!));
+      } finally {await pool.end();}
     }
     for (const change of ['scope','grant scope','expiry','access token','grant']) {
       await db.update(oauthGrants).set({scopes:ctx.scopes}).where(eq(oauthGrants.id,grant_id));
