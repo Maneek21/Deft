@@ -42,9 +42,8 @@ import {
   resolveAuthenticatedEmployee,
   McpAuthError,
   type ResolvedGateway,
-  type GatewayEmployee,
 } from '../lib/mcp-token.js';
-import { agentMcpCallAudit } from '@deft/db/schema';
+import { agentMcpCallAudit, oauthAuditEvents } from '@deft/db/schema';
 import { isMessageTooLong, MESSAGE_TOO_LONG_ERROR } from '@deft/shared';
 import {
   ALL_TOOLS,
@@ -67,7 +66,7 @@ import {
   humanToolScopeError,
   type HumanToolContext,
 } from '../lib/mcp-tools/human.js';
-import { auditOAuth, metadataUrls } from '../lib/oauth-mcp.js';
+import { metadataUrls } from '../lib/oauth-mcp.js';
 import {
   consumeAgentDailyActionBudget,
   shouldConsumeAgentDailyActionBudget,
@@ -541,6 +540,16 @@ function setOAuthChallenge(c: Context, scope = 'read:workspace', error?: string)
   );
 }
 
+// Retry a lost insert acknowledgement using the same primary key. Never run the tool twice.
+async function recordAttempt(save: (id:string) => Promise<unknown>) {
+  const id = randomUUID();
+  try { await save(id); }
+  catch {
+    try { await save(id); }
+    catch { console.warn('[mcp-v1] call record unavailable'); }
+  }
+}
+
 async function auditMcpCall(params: {
   ctx: ToolContext;
   toolName: string;
@@ -549,14 +558,14 @@ async function auditMcpCall(params: {
   metadata?: Record<string, unknown>;
 }) {
   try {
-    await db.insert(agentMcpCallAudit).values({
-      org_id: params.ctx.org_id,
+    await recordAttempt(id => db.insert(agentMcpCallAudit).values({
+      id, org_id: params.ctx.org_id,
       employee_id: params.ctx.employee_id,
       tool_name: Object.hasOwn(ALL_TOOLS, params.toolName) || Object.hasOwn(TOOL_ALIASES, params.toolName) ? params.toolName : 'unknown',
       success: params.success,
       error: params.success ? null : 'Tool request failed',
-      metadata: params.metadata ?? null,
-    });
+      metadata: { ...params.metadata, request_id:id },
+    }).onConflictDoNothing({ target:agentMcpCallAudit.id }));
 
     await db.execute(sql`
       UPDATE agent_employees
@@ -620,9 +629,6 @@ async function dispatchTool(
 ): Promise<ToolResult> {
   const canonicalToolName = canonicalName(toolName, TOOL_ALIASES);
   const handler: ToolHandler | undefined = ALL_TOOLS[canonicalToolName];
-  if (isRuntimeWorkflowTool(canonicalToolName) && (!ctx.token_id || !runtimeWorkflowHasScopes(canonicalToolName, ctx.scopes ?? []))) {
-    return { isError: true, content: [{ type: 'text', text: `Scoped employee credential required: ${RUNTIME_WORKFLOW_SCOPES[canonicalToolName].join(' and ')}` }] };
-  }
   const auditMetadata =
     canonicalToolName === toolName
       ? metadata
@@ -751,6 +757,49 @@ async function humanCatalog(principal: McpHumanPrincipal) {
     ...privateMcpCatalog(principal).map(tool => ({ ...tool, annotations: finalHints(tool.name, false, true) }))];
 }
 
+async function employeeCall(c: Context, resolved: ResolvedGateway, requested: string,
+  args: Record<string,unknown>, protocol?: RequestProtocolMetadata) {
+  const employee = resolveAuthenticatedEmployee(resolved);
+  const name = canonicalName(requested, TOOL_ALIASES);
+  const ctx: ToolContext = {
+    org_id:resolved.org_id, employee_id:employee.employee_id, employee_slug:employee.slug,
+    trust_level:employee.trust_level, token_id:resolved.token_id, scopes:resolved.scopes ?? [],
+  };
+  const metadata = { surface:protocol ? 'jsonrpc' : 'legacy', principal_kind:'agent',
+    ...(protocol ? requestAuditMetadata(protocol) : {}) };
+  try {
+    admit(c, { ...resolved, kind:'agent', scopes:resolved.scopes ?? [] }, name, args);
+    if (!Object.hasOwn(ALL_TOOLS,name)) {
+      if (protocol?.era === 'modern') throw new McpJsonRpcError(-32602,'Unknown tool',200);
+      await auditMcpCall({ctx,toolName:'unknown',success:false,metadata});
+      return errorResult('Unknown tool');
+    }
+    const scopes = resolved.scopes ?? [];
+    const required = isAgentAppActionTool(name) ? agentAppToolRequiredScopes(name)
+      : isRuntimeWorkflowTool(name) ? RUNTIME_WORKFLOW_SCOPES[name] : null;
+    const mentionScopes = resolved.token_id ? nativeMentionAgentToolScopes(name) : null;
+    const missing = (required ?? mentionScopes)?.find(scope => !scopes.includes(scope));
+    if ((required && !resolved.token_id) || missing) {
+      throw new McpAuthError(403,'insufficient_scope',resolved.token_id
+        ? 'Missing MCP scope: ' + (required ?? mentionScopes)?.join(' and ')
+        : 'App tools require a first-class employee MCP token', missing ?? required?.[0]);
+    }
+    if ((!Object.hasOwn(MODULE_MCP_WRITE_TOOLS,name) || isPostMessagesOnly(employee.disabled_tools))
+      && isAgentToolDisabled(employee.disabled_tools,requested,TOOL_ALIASES)) {
+      throw new McpAuthError(403,'forbidden',`Tool '${requested}' is disabled for this agent employee`);
+    }
+    Object.assign(ctx,await getActiveAgentChannelRuntimeCorrelation(resolved.org_id,employee.employee_id,
+      name === 'record_progress' && typeof args.task_id === 'string' ? args.task_id : undefined));
+  } catch (error) {
+    await auditMcpCall({ctx,toolName:name,success:false,metadata:{
+      ...metadata,outcome:error instanceof McpAuthError && error.status === 429 ? 'throttled' : 'refused',
+    }});
+    throw error;
+  }
+  const result = await dispatchTool(requested,{ ...args,caller_employee_slug:employee.slug },ctx,metadata);
+  return presentMcpToolResult(result,mcpResultProfileForPath(c.req.path));
+}
+
 async function personalCall(c: Context, principal: McpHumanPrincipal, name: string, args: Record<string, unknown>,
   surface: 'jsonrpc' | 'legacy', modern = false) {
   let operation = 'unknown';
@@ -822,13 +871,13 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
     outcome = 'uncertain';
     return errorResult('Unable to confirm completion. Check the current state before retrying.');
   } finally {
-    await auditOAuth({
-      orgId: principal.org_id, userId: principal.user_id,
-      clientId: principal.client_id ?? 'personal-token:' + principal.token_id, event: 'mcp_tool_call',
-      metadata: { tool_name: operation, success: outcome === 'ok', outcome, surface, request_id: randomUUID(),
+    await recordAttempt(id => db.insert(oauthAuditEvents).values({
+      id, org_id: principal.org_id, user_id: principal.user_id,
+      client_id: principal.client_id ?? 'personal-token:' + principal.token_id, event: 'mcp_tool_call',
+      metadata: { tool_name: operation, success: outcome === 'ok', outcome, surface, request_id:id,
         principal_kind: principal.kind, token_id: principal.kind === 'human' ? principal.token_id : null,
         grant_id: principal.grant_id ?? null },
-    });
+    }).onConflictDoNothing({ target:oauthAuditEvents.id }));
   }
 }
 
@@ -1008,65 +1057,11 @@ mcpServerV1Routes.post('/', async (c) => {
       if (principal.kind !== 'agent' && !isPrivateMcpTool(canonicalToolName)) {
         return personalCall(c, principal, canonicalToolName, args, 'jsonrpc', requestMetadata.era === 'modern');
       }
-      admit(c, principal, canonicalToolName, args);
       if (isPrivateMcpTool(canonicalToolName)) {
+        admit(c, principal, canonicalToolName, args);
         return dispatchPrivateMcpTool(principal, canonicalToolName, args, c.req.raw.signal);
       }
-      const resolved = principal as ResolvedGateway;
-      const employee = resolveAuthenticatedEmployee(resolved);
-      if (
-        isAgentAppActionTool(canonicalToolName)
-        && (!resolved.token_id || !agentAppToolHasRequiredScope(resolved.scopes ?? [], canonicalToolName))
-      ) {
-        const requiredScopes = agentAppToolRequiredScopes(canonicalToolName);
-        const missingScope = requiredScopes.find((scope) => !(resolved.scopes ?? []).includes(scope));
-        throw new McpAuthError(
-          403,
-          'insufficient_scope',
-          resolved.token_id
-            ? `Missing MCP scope: ${requiredScopes.join(' and ')}`
-            : 'App tools require a first-class employee MCP token',
-          missingScope ?? requiredScopes[0],
-        );
-      }
-      const isModuleWrite = Boolean(MODULE_MCP_WRITE_TOOLS[canonicalToolName]);
-      if ((!isModuleWrite || isPostMessagesOnly(employee.disabled_tools))
-        && isAgentToolDisabled(employee.disabled_tools, toolName, TOOL_ALIASES)) {
-        throw new McpAuthError(403, 'forbidden', `Tool '${toolName}' is disabled for this agent employee`);
-      }
-      const runtimeCorrelation = await getActiveAgentChannelRuntimeCorrelation(
-        resolved.org_id,
-        employee.employee_id,
-        canonicalToolName === 'record_progress' && typeof args.task_id === 'string'
-          ? args.task_id
-          : undefined,
-      );
-      const boundArgs = { ...args, caller_employee_slug: employee.slug };
-      const ctx: ToolContext = {
-        org_id: resolved.org_id,
-        employee_id: employee.employee_id,
-        employee_slug: employee.slug,
-        trust_level: employee.trust_level,
-        token_id: resolved.token_id,
-        scopes: resolved.scopes ?? [],
-        ...(runtimeCorrelation ?? {}),
-      };
-      const knownTool = Boolean(ALL_TOOLS[canonicalToolName]);
-      const result = await dispatchTool(toolName, boundArgs, ctx, {
-        surface: 'jsonrpc',
-        caller_employee_slug: employee.slug,
-        request_id: randomUUID(),
-        ...requestAuditMetadata(requestMetadata),
-      });
-      if (requestMetadata.era === 'modern' && !knownTool) {
-        throw new McpJsonRpcError(
-          -32602,
-          `Unknown tool: ${toolName}`,
-          200,
-          { name: toolName },
-        );
-      }
-      return presentMcpToolResult(result, mcpResultProfileForPath(c.req.path));
+      return employeeCall(c, principal as ResolvedGateway, toolName, args, requestMetadata);
     });
   }
 
@@ -1200,79 +1195,16 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
     if (principal.kind !== 'agent' && !isPrivateMcpTool(privateToolName)) {
       return c.json(await personalCall(c, principal, privateToolName, args, 'legacy'));
     }
-    admit(c, principal, privateToolName, args);
     if (isPrivateMcpTool(privateToolName)) {
+      admit(c, principal, privateToolName, args);
       return c.json(await dispatchPrivateMcpTool(principal, privateToolName, args, c.req.raw.signal));
     }
+    return c.json(await employeeCall(c, principal as ResolvedGateway, toolName, args));
   } catch (err) {
     if (!(err instanceof McpAuthError)) return errorResponse(c, 500, 'internal', 'Unable to process tool request');
     if (err.code === 'insufficient_scope') setOAuthChallenge(c, err.scope, err.code);
     return errorResponse(c, err.status, err.code, err.message);
   }
-
-  // 3. Token-bound employee identity
-  const resolved = principal as ResolvedGateway;
-  let employee: GatewayEmployee;
-  try {
-    employee = resolveAuthenticatedEmployee(resolved);
-  } catch (err) {
-    if (err instanceof McpAuthError) {
-      return errorResponse(c, err.status, err.code, err.message);
-    }
-    return errorResponse(c, 500, 'internal', 'Slug validation error');
-  }
-  const canonicalToolName = canonicalName(toolName, TOOL_ALIASES);
-  if (
-    isAgentAppActionTool(canonicalToolName)
-    && (!resolved.token_id || !agentAppToolHasRequiredScope(resolved.scopes ?? [], canonicalToolName))
-  ) {
-    const requiredScopes = agentAppToolRequiredScopes(canonicalToolName);
-    const missingScope = requiredScopes.find((scope) => !(resolved.scopes ?? []).includes(scope));
-    setOAuthChallenge(c, missingScope ?? requiredScopes[0], 'insufficient_scope');
-    return errorResponse(
-      c,
-      403,
-      'insufficient_scope',
-      resolved.token_id
-        ? `Missing MCP scope: ${requiredScopes.join(' and ')}`
-        : 'App tools require a first-class employee MCP token',
-    );
-  }
-  const isModuleWrite = Boolean(MODULE_MCP_WRITE_TOOLS[canonicalToolName]);
-  if ((!isModuleWrite || isPostMessagesOnly(employee.disabled_tools))
-    && isAgentToolDisabled(employee.disabled_tools, toolName, TOOL_ALIASES)) {
-    return errorResponse(c, 403, 'forbidden', `Tool '${toolName}' is disabled for this agent employee`);
-  }
-
-  // 4. Tool dispatch — unknown tool => MCP-level error content (isError)
-  let runtimeCorrelation: Awaited<ReturnType<typeof getActiveAgentChannelRuntimeCorrelation>>;
-  try {
-    runtimeCorrelation = await getActiveAgentChannelRuntimeCorrelation(
-      resolved.org_id,
-      employee.employee_id,
-      canonicalToolName === 'record_progress' && typeof args.task_id === 'string'
-        ? args.task_id
-        : undefined,
-    );
-  } catch (error) {
-    if (error instanceof McpAuthError) return errorResponse(c, error.status, error.code, error.message);
-    throw error;
-  }
-  const ctx: ToolContext = {
-    org_id: resolved.org_id,
-    employee_id: employee.employee_id,
-    employee_slug: employee.slug,
-    trust_level: employee.trust_level,
-    token_id: resolved.token_id,
-    scopes: resolved.scopes ?? [],
-    ...(runtimeCorrelation ?? {}),
-  };
-
-  const result = await dispatchTool(toolName, { ...args, caller_employee_slug: employee.slug }, ctx, {
-    surface: 'legacy',
-    caller_employee_slug: employee.slug,
-  });
-  return c.json(presentMcpToolResult(result, mcpResultProfileForPath(c.req.path)));
 });
 
 // ─── exports used only for test composition ──────────────────────────────

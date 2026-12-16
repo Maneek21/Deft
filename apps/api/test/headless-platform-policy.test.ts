@@ -37,7 +37,7 @@ test('two transports and credentials share a work budget, with separate status c
 test('same authority matrix on legacy and JSON-RPC calls', async t => {
   const records: any[] = [];
   const actor = { kind: 'oauth', org_id: 'o', user_id: 'u', role: 'guest', scopes: ['read:tasks'], client_id: 'c', grant_id: 'g', token_id: 't' };
-  const apps = { resolutions:0, calls:0 };
+  const apps = { resolutions:0, calls:0, loseReply:true };
   Object.assign(globalThis, { platformActor: actor, platformRecords: records, platformApps: apps });
   const hook = registerHooks({ resolve(specifier, ctx, next) {
     if (!ctx.parentURL?.endsWith('/routes/mcp-server-v1.ts')) return next(specifier, ctx);
@@ -48,7 +48,15 @@ test('same authority matrix on legacy and JSON-RPC calls', async t => {
           if (name !== 'parcel_read') return;
           return async () => ({ count:++globalThis.platformApps.calls });
         };`
-      : specifier === '../lib/oauth-mcp.js' ? 'export const auditOAuth = async entry => globalThis.platformRecords.push(entry);' : '';
+      : specifier === '../lib/oauth-mcp.js' ? 'export const auditOAuth = async entry => globalThis.platformRecords.push(entry);'
+      : specifier === '../lib/db.js' ? `
+        export const db = { execute: async () => {}, insert: () => ({ values: entry => ({ onConflictDoNothing: async () => {
+          if (!globalThis.platformRecords.some(r => r.id === entry.id)) globalThis.platformRecords.push(entry);
+          if (globalThis.platformApps.loseReply) {
+            globalThis.platformApps.loseReply = false;
+            throw Error('lost reply');
+          }
+        } }) }) };` : '';
     if (!stub) return next(specifier, ctx);
     const real = new URL(specifier.replace(/\.js$/, '.ts'), ctx.parentURL).href;
     return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent('export * from ' + JSON.stringify(real) + ';' + stub) };
@@ -69,6 +77,18 @@ test('same authority matrix on legacy and JSON-RPC calls', async t => {
       assert.equal(records.length, 1);
       assert.ok(!JSON.stringify(records.pop()).includes('should-never-appear'));
     }
+  }
+  assert.equal(apps.loseReply,false);
+  actor.kind = 'agent';
+  Object.assign(actor, {gateway_employees:[{employee_id:'employee',slug:'helper',disabled_tools:['task_create'],trust_level:'standard'}]});
+  for (const path of ['/','/tools/call']) for (const name of ['app_run_get','task_create','native_mentions_search']) {
+    const params = {name, arguments:{}};
+    const response = await mcpServerV1Routes.request(path, {method:'POST',
+      headers:{'content-type':'application/json',authorization:'Bearer fixture'},
+      body:JSON.stringify(path === '/' ? {jsonrpc:'2.0',id:1,method:'tools/call',params} : params)});
+    assert.equal(response.status,403,name + ' ' + await response.text());
+    assert.equal(records.length,1);
+    assert.equal(records.pop().metadata.outcome,'refused');
   }
   actor.kind = 'human';
   actor.scopes = ['read:workspace','read:tasks'];
