@@ -31,12 +31,14 @@ const full = {success: true, requested: 2, updated: 2, updated_ids: args.task_id
 
 function fixture(t: TestContext) {
   const state = {receipt: null as ToolResult | null, visible: [...args.task_ids], active: true, guest: false,
+    offsetMinutes:0, priority:undefined as string|undefined,
     releases:[] as boolean[], ends:0, failRelease:false, trace:[] as string[],
     onRollback:()=>{},onRelease:()=>{},onCheckout:()=>{}, failAt:(_n:number,_sql:string)=>false,onSetting:(_sql:string)=>{},eligible:true, limits:[] as number[], advance:()=>{}, onTimeout:()=>{}, onCommit:()=>{}, rowTimeout:false, accessFault:false, beforeCallback:'', rollbackLost:false, targetSql:'',
     controls:0, timeout:false, failReceipt:false, gate:undefined as Promise<void> | undefined, insertSql:'', assigneeSql:'',
     transactions:0, statements:0, locks:[] as string[], revoke:false, lostCommit:false, revokeToken:false, tokenActive:true,expiresAt:Infinity,databaseNow:0,
     lookups: 0, writes: 0, activities: 0, receipts: 0, unchanged: new Set<string>(), checks: 0, memberships: 0};
   const queue = new Map<string, Promise<void>>();
+  const legacy = new Map<string,{minute:number,result:ToolResult}>();
   const oauthChecks = new Set<string>();
   // Assert outside the handler so a caught driver error cannot hide bad SQL.
   t.after(()=>{
@@ -144,24 +146,36 @@ function fixture(t: TestContext) {
       state.insertSql = sql;
       if (state.failReceipt) throw new Error('Receipt fault');
       const metadata = values.find(value => typeof value === 'string' && value.includes('"tool_name"'));
-      state.receipt = JSON.parse(String(metadata)).result;
+      const stored=JSON.parse(String(metadata));
+      if(stored.fallback_signature)legacy.set(stored.fallback_signature,{minute:state.offsetMinutes,result:stored.result});
+      else state.receipt = stored.result;
       state.receipts++;
     } else if (sql.includes('client_id')) {
       state.lookups++;
+      if(sql.includes('fallback_signature')){
+        // At a fixed instant, a naive insertion stamp records the writer's
+        // wall time. The old cutoff interprets it in the reader's zone.
+        const key=values.find(v=>typeof v==='string' && legacy.has(v));
+        const row=legacy.get(String(key));
+        return {rows:row && row.minute>=state.offsetMinutes-2 ? [[{result:row.result}]] : []};
+      }
       return {rows: state.receipt ? [[{result: state.receipt}]] : []};
     } else if (sql.includes('from "users" left join "org_members"')) {
       return {rows: [[!state.active ? null : state.guest ? 'guest' : 'member', 'human', false]]};
     } else if (sql.includes('from "org_members"')) {
       state.memberships++;
       return {rows: state.active ? [['member']] : []};
-    } else if (sql.startsWith('update "tasks"')) state.writes++;
+    } else if (sql.startsWith('update "tasks"')) {
+      state.writes++;
+      if(state.priority!==undefined)state.priority=String(values.find(v=>v==='p2'||v==='p3'));
+    }
     else if (sql.startsWith('delete from "task_assignees"')) return {rows:[]};
     else if (sql.startsWith('insert into "task_activity"')) state.activities++;
     else if (sql.includes('from "tasks"')) {
       const ids = state.visible.filter(id => values.includes(id));
       if (state.rowTimeout) throw Object.assign(new Error('task wait'),{code:'55P03'});
       if (sql.includes('"estimation"')) {
-        return {rows: ids.map(id => [id, 'project', 'todo', state.unchanged.has(id) ? 'p3' : 'p1', null,null,null,null])};
+        return {rows: ids.map(id => [id, 'project', 'todo', state.priority ?? (state.unchanged.has(id) ? 'p3' : 'p1'), null,null,null,null])};
       }
       state.targetSql = sql;
       assert.match(sql, /is_deleted/);
@@ -406,19 +420,83 @@ test('receipt binds the trimmed capped explicit key and rejects cross-key or fal
   assert.deepEqual(await call(key + 'different'), uncertain);
   assert.equal(new Set(state.locks).size, 1);
   assert.deepEqual([state.writes,state.activities,state.receipts], [1,1,1]);
-  for (const other of [key.slice(1), 'other', undefined, ' ']) assert.deepEqual(await call(other), uncertain);
-  assert.deepEqual([state.lookups,state.writes,state.activities,state.receipts], [8,1,1,1]);
+  for (const other of [key.slice(1), 'other']) assert.deepEqual(await call(other), uncertain);
+  assert.deepEqual([state.lookups,state.writes,state.activities,state.receipts], [6,1,1,1]);
+  const saved=state.receipt;
+  for(const other of [undefined,' '])assert.deepEqual(await call(other),first);
+  assert.equal(state.receipt,saved);
+  assert.deepEqual([state.lookups,state.writes,state.activities,state.receipts],[6,3,3,1]);
 });
 
-test('implicit receipts follow shared fallback identity including raw fields omitted by validation', async t => {
+for(const [from,to] of [[330,-420],[-420,330]] as const){
+  test('unkeyed offset '+from+' to '+to+' executes intentional repeats and A to B to A', async t=>{
+    const state=fixture(t);
+    state.offsetMinutes=from;
+    state.priority='p1';
+    const run=(priority:string,key?:string)=>humanTaskBulkUpdate({...input,updates:{priority},idempotency_key:key},writer);
+    const first=await run('p3');
+    assert.deepEqual(first,textResult(full));
+    assert.equal(state.priority,'p3');
+    state.priority='p1'; // independent edit between identical requests
+    state.offsetMinutes=to;
+    assert.deepEqual(await run('p3','  '),first);
+    assert.equal(state.priority,'p3');
+    assert.deepEqual([state.writes,state.activities],[2,2]);
+    assert.deepEqual(await run('p3'),textResult({...full,updated:0,updated_ids:[],fields:[]}));
+    assert.deepEqual([state.writes,state.activities],[2,2]);
+    assert.deepEqual(await run('p2'),first);
+    assert.equal(state.priority,'p2');
+    state.offsetMinutes=from;
+    assert.deepEqual(await run('p3'),first);
+    assert.equal(state.priority,'p3');
+    assert.deepEqual([state.transactions,state.controls,state.writes,state.activities],[5,5,4,4]);
+    assert.deepEqual([state.locks.length,state.lookups,state.receipts],[0,0,0]);
+    assert.equal(state.trace.filter(q=>q==='COMMIT').length,5);
+    assert.equal(state.trace.length,38);
+    t.diagnostic('unkeyed direct four changes and one unchanged: '+state.trace.length);
+  });
+}
+
+test('unkeyed attempts preserve keyed history, permission checks and unknown commit without resending',async t=>{
+  const state=fixture(t);
+  const actor={...writer,principal_kind:'human' as const};
+  const first=await humanTaskBulkUpdate(args,actor);
+  assert.deepEqual(first,textResult(full));
+  const saved=state.receipt;
+  state.tokenActive=false;
+  assert.deepEqual(await humanTaskBulkUpdate(input,actor),errorResult('This connection cannot perform the requested action.'));
+  state.tokenActive=true;
+  state.active=false;
+  assert.deepEqual(await humanTaskBulkUpdate(input,actor),errorResult('Workspace membership required'));
+  state.active=true;
+  state.visible=[];
+  assert.equal((await humanTaskBulkUpdate(input,actor)).isError,true);
+  state.visible=[...input.task_ids];
+  assert.deepEqual(await invokeBulk(input,{...actor,requestStartedAtMs:performance.now()}),noChange);
+  assert.equal(state.writes,1);
+  state.lostCommit=true;
+  const before=state.transactions;
+  assert.deepEqual(await humanTaskBulkUpdate(input,actor),uncertain);
+  assert.equal(state.transactions,before+1);
+  assert.equal(state.releases.at(-1),true);
+  state.lostCommit=false;
+  assert.equal(state.receipt,saved);
+  assert.deepEqual(await humanTaskBulkUpdate(args,actor),first);
+  state.receipt=uncertain;
+  assert.deepEqual(await humanTaskBulkUpdate(args,actor),uncertain);
+  assert.deepEqual([state.writes,state.activities,state.lookups,state.receipts],[2,2,3,1]);
+});
+
+test('unkeyed input ignores raw field order and never supplies an explicit receipt', async t => {
   const state = fixture(t);
   const implicit = {task_ids:args.task_ids,updates:{priority:'p3',extra:'a'}};
   const first = await humanTaskBulkUpdate(implicit, writer);
   assert.deepEqual(first, textResult(full));
   assert.deepEqual(await humanTaskBulkUpdate({...implicit,updates:{extra:'a',priority:'p3'},idempotency_key:'  '}, writer), first);
-  assert.deepEqual(await humanTaskBulkUpdate({...implicit,updates:{priority:'p3',extra:'b'}}, writer), uncertain);
-  assert.deepEqual(await humanTaskBulkUpdate({...implicit,idempotency_key:'fallback'}, writer), uncertain);
-  assert.deepEqual([state.lookups,state.writes,state.activities,state.receipts], [4,1,1,1]);
+  assert.deepEqual(await humanTaskBulkUpdate({...implicit,updates:{priority:'p3',extra:'b'}}, writer), first);
+  assert.deepEqual([state.lookups,state.writes,state.activities,state.receipts], [0,3,3,0]);
+  assert.deepEqual(await humanTaskBulkUpdate({...implicit,idempotency_key:'fallback'}, writer), first);
+  assert.deepEqual([state.lookups,state.writes,state.activities,state.receipts], [1,4,4,1]);
 });
 
 test('twenty first submissions wait before lookup and commit one effect and receipt', async t => {
@@ -500,13 +578,13 @@ test('one hot identity leaves ordinary connections available and reauthorizes ev
   assert.deepEqual([state.controls,state.locks.length,state.lookups,state.transactions],[20,20,20,20]);
 });
 
-test('fallback starts at insertion and rejects unexpected credential kinds before locking', async t => {
+test('explicit receipts use UTC at insertion and unexpected credential kinds fail before locking', async t => {
   const state = fixture(t);
   const bad = {...writer,principal_kind:'invalid'} as unknown as Parameters<typeof humanTaskBulkUpdate>[1];
   assert.deepEqual(await humanTaskBulkUpdate(args,bad),errorResult('This connection cannot perform the requested action.'));
   assert.equal(state.locks.length,0);
-  assert.deepEqual(await humanTaskBulkUpdate(input,writer),textResult(full));
-  assert.match(state.insertSql,/statement_timestamp\(\)/);
+  assert.deepEqual(await humanTaskBulkUpdate(args,writer),textResult(full));
+  assert.match(state.insertSql,/statement_timestamp\(\) AT TIME ZONE 'UTC'/);
 });
 
 test('bounded lock contention rechecks access and receipt driver failure remains uncertain', async t => {
@@ -732,12 +810,11 @@ for (const principal_kind of ['human','oauth'] as const) {
 
 test('unkeyed and unrelated row timeouts never claim a matching request is running',async t => {
   const state = fixture(t);
-  state.timeout=true;
+  state.rowTimeout=true;
   const unkeyed=await humanTaskBulkUpdate(input,writer);
   assert.equal(unkeyed.isError,true);
   assert.doesNotMatch(unkeyed.content[0]!.text,/another request|same key/i);
-  state.timeout=false;
-  state.rowTimeout=true;
+  assert.equal(state.locks.length,0);
   assert.deepEqual(await humanTaskBulkUpdate(args,writer),unkeyed);
   assert.equal(state.writes,0);
 });

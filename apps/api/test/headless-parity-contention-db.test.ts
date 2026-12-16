@@ -319,20 +319,73 @@ test('bulk first submissions serialize across PostgreSQL connections and roll ba
     for (const result of await Promise.all(revoked)) assert.deepEqual(result,forbidden);
 
     // The server timestamp taken while both transactions wait must precede
-    // the stored fallback timestamp. No wall-clock sleep or fake clock.
+    // the explicit receipt timestamp. No wall-clock sleep or fake clock.
     held = signal(); release = signal(); owner = undefined;
-    const implicit = () => submit({task_ids:[ids[3]!],updates:{priority:'p0'}},ctx);
-    const fallback = [implicit(),implicit()];
-    await waitForBlock(Promise.race(fallback));
-    const barrier = await db.execute<{stamp:string}>(sql`select clock_timestamp()::timestamp::text as stamp`);
+    const target=ids[3]!;
+    const keyed = () => run('stamp',[target],{priority:'p0'});
+    const concurrent = [keyed(),keyed()];
+    await waitForBlock(Promise.race(concurrent));
+    const barrier = await db.execute<{stamp:string}>(sql`select timezone('UTC',clock_timestamp())::text as stamp`);
     release.open();
-    const replies = await Promise.all(fallback);
+    const replies = await Promise.all(concurrent);
     assert.equal(replies[0]!.isError,false);
     assert.deepEqual(replies[1],replies[0]);
     const stamped = await db.select({fresh:sql<boolean>`${oauthAuditEvents.created_at} >= ${barrier.rows[0]!.stamp}::timestamp`})
       .from(oauthAuditEvents).where(and(eq(oauthAuditEvents.org_id,org_id),
-        sql`${oauthAuditEvents.metadata}->>'fallback_signature' IS NOT NULL`));
+        sql`${oauthAuditEvents.metadata}->>'idempotency_key' = 'stamp'`));
     assert.deepEqual(stamped,[{fresh:true}]);
+
+    const east=new pg.Pool({connectionString:url,max:1,options:'-c timezone=Asia/Kolkata'});
+    const west=new pg.Pool({connectionString:url,max:1,options:'-c timezone=America/Phoenix'});
+    try {
+      for(const [from,to,seconds] of [[east,west,19800],[west,east,-25200]] as const){
+        const label='unkeyed bulk '+(from===east?'Kolkata to Phoenix':'Phoenix to Kolkata');
+        const offset=async(pool:pg.Pool)=>(await pool.query('select extract(timezone from now())::int as seconds')).rows[0].seconds;
+        assert.equal(await offset(from),seconds);
+        assert.equal(await offset(to),from===east?-25200:19800);
+        const inZone=async(pool:pg.Pool,priority:string,idempotency_key?:string)=>{
+          const checkout=t.mock.method(db.$client,'connect',pool.connect.bind(pool));
+          try {return await submit({task_ids:[target],updates:{priority},idempotency_key},ctx);}
+          finally {checkout.mock.restore();}
+        };
+        const change=async(pool:pg.Pool,priority:string)=>{
+          const result=await inZone(pool,priority);
+          assert.equal(result.isError,false,label);
+          assert.deepEqual(JSON.parse(result.content[0]!.text).updated_ids,[target],label);
+          const snapshot=await facts();
+          assert.equal(snapshot.tasks.find(row=>row.id===target)?.priority,priority,label);
+          return snapshot;
+        };
+        const reset=()=>db.update(tasks).set({priority:'p0'}).where(and(eq(tasks.org_id,org_id),eq(tasks.id,target)));
+        await reset();
+        const before=await facts();
+        await change(from,'p3');
+        await reset();
+        const repeated=await change(to,'p3');
+        assert.equal(repeated.changes,before.changes+2,label);
+        assert.equal(repeated.delivered,before.delivered+2,label);
+        const unchanged=await inZone(to,'p3','  ');
+        assert.equal(JSON.parse(unchanged.content[0]!.text).updated,0,label);
+        assert.deepEqual(await facts(),repeated,label);
+        await change(to,'p2');
+        const final=await change(from,'p3');
+        assert.equal(final.changes,before.changes+4,label);
+        assert.equal(final.delivered,before.delivered+4,label);
+        assert.equal(final.receipts,before.receipts,label);
+        assert.equal(final.notices,before.notices,label);
+        assert.deepEqual(await inZone(to,'p0','stamp'),replies[0],label);
+        assert.deepEqual(await facts(),final,label);
+        t.diagnostic(label+' intentional repeat, unchanged, A to B to A and explicit replay passed');
+      }
+    } finally {await Promise.all([east.end(),west.end()]);}
+    const beforePair=await facts();
+    const implicit=()=>submit({task_ids:[target],updates:{priority:'p0'}},ctx);
+    const pair=await Promise.all([implicit(),implicit()]);
+    assert.deepEqual(pair.map(r=>JSON.parse(r.content[0]!.text).updated).sort(),[0,1]);
+    const afterPair=await facts();
+    assert.equal(afterPair.changes,beforePair.changes+1);
+    assert.equal(afterPair.delivered,beforePair.delivered+1);
+    assert.equal(afterPair.receipts,beforePair.receipts);
 
     // Force a real timeout waiting on a different transaction. Verify that
     // the loser is safe to retry, then read the committed winner.
