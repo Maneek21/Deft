@@ -648,6 +648,41 @@ for(const principal_kind of ['human','oauth'] as const){
   });
 }
 
+for (const principal_kind of ['human','oauth'] as const) {
+  test('Settings counts only currently visible tasks from a keyed ' + principal_kind + ' receipt',async t => {
+    const state = fixture(t);
+    const oauth = principal_kind === 'oauth';
+    const actor = {...writer,principal_kind,client_id:oauth ? 'client' : undefined,grant_id:oauth ? 'grant' : undefined};
+    assert.deepEqual(await humanTaskBulkUpdate(args,actor),textResult(full));
+    assert.equal(state.receipts,1);
+    assert.ok(state.receipt);
+    const stored = JSON.stringify(state.receipt);
+    assert.match(stored,/"bulkRequest":"v3:[a-f0-9]{64}"/);
+    assert.match(stored,/"receiptMac":"[a-f0-9]{64}"/);
+    assert.deepEqual(JSON.parse(state.receipt.content[0]!.text),full);
+    // The fixture retains the actual keyed insert's result, including its MAC.
+    const actions: AuditActionRow[] = [{id:'history',event:'mcp_idempotency_result',created_at:new Date(),
+      metadata:{tool_name:'task_bulk_update',principal_kind,grant_id:actor.grant_id ?? null,
+        idempotency_key:args.idempotency_key,fallback_signature:null,fallback_window_seconds:null,result:state.receipt}}];
+    let visible = 2;
+    const reads = t.mock.method(pg.Pool.prototype,'query',async (q:{text:string},values:unknown[]) => {
+      assert.match(q.text,/from "tasks" inner join "projects"/);
+      assert.match(q.text,/visibility/);
+      assert.ok(['org','actor','one','two'].every(value => values.includes(value)));
+      return {rows:args.task_ids.map((id,i) => [id,i+1,'Private task','todo','PRIVATE',i<visible])};
+    });
+    for (visible of [2,1,0]) {
+      const rendered = await enrichOAuthAuditActions('org','actor',actions);
+      assert.deepEqual(rendered.map(row => row.receipt),[{title:'Updated tasks',target_kind:'task',
+        detail:visible + (visible === 1 ? ' task' : ' tasks') + ': priority'}]);
+      assert.doesNotMatch(JSON.stringify(rendered),/Private task|PRIVATE|updated_ids|"one"|"two"|"result"|_meta|bulkRequest|receiptMac|writeOnly|p3/);
+      assert.equal(JSON.stringify(state.receipt),stored);
+    }
+    assert.equal(reads.mock.callCount(),3);
+    assert.deepEqual([state.writes,state.activities,state.receipts],[1,1,1]);
+  });
+}
+
 test('unkeyed history requires registration before no-op insert and rolls back on terminal expiry',async t=>{
   const state=fixture(t);
   state.priority='p3';

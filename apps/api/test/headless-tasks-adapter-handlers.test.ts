@@ -529,7 +529,27 @@ for (const size of [1,20,50]) {
     assert.equal(state.activities,1);
     assert.equal(state.writes,1);
     assert.equal(state.fields,size);
-    assert.doesNotMatch(JSON.stringify([...state.records.values()]), /priority|row-|p3/);
+    assert.equal(state.records.size,1);
+    const record = [...state.records.values()][0]!;
+    const block = record.result.content[0];
+    const summary = JSON.parse(block.text);
+    const expectedIds = Array.from({length:size},(_,index) => 'row-' + index);
+    assert.deepEqual(Object.keys(summary),['success','requested','updated','updated_ids','fields']);
+    assert.deepEqual(summary,{success:true,requested:size,updated:size,updated_ids:expectedIds,fields:['priority']});
+    assert.ok(Number.isInteger(summary.requested));
+    assert.equal(summary.requested,request.task_ids.length);
+    assert.equal(summary.updated,summary.updated_ids.length);
+    assert.deepEqual(Object.keys(block._meta).sort(),['bulkRequest','receiptMac','writeOnly']);
+    assert.match(block._meta.bulkRequest,/^v3:[a-f0-9]{64}$/);
+    assert.match(block._meta.receiptMac,/^[a-f0-9]{64}$/);
+    assert.equal(block._meta.writeOnly,true);
+    assert.doesNotMatch(JSON.stringify(block._meta),/priority|row-|p3/);
+    assert.doesNotMatch(JSON.stringify(record),/p3/);
+    const outsideSummary = structuredClone(record);
+    outsideSummary.result.content[0].text = '';
+    assert.doesNotMatch(JSON.stringify(outsideSummary),/priority|row-|p3/);
+    assert.deepEqual([initial,state.statements-initial],[11,7]);
+    assert.deepEqual(state.traces.map(trace => trace.length-1),[14,10]);
     t.diagnostic(JSON.stringify({size,initial,replay:state.statements-initial}));
   });
 }
