@@ -369,7 +369,7 @@ test('opposite new personal sends share one DM across a profile change',async ()
   }
 });
 
-test('locked group removal and restoration change MCP wakes after Web planning, explicit mentions survive',async () => {
+test('Web snapshot timing: locked group removal and restoration change MCP wakes, explicit mentions survive',async () => {
   const {userId:system,employeeId} = await ensureDeftyEmployee(orgId);
   assert.deepEqual(await db.select({runtime:agentEmployees.runtime_kind,deleted:agentEmployees.is_deleted,
     byoa:agentEmployees.is_byoa}).from(agentEmployees).where(and(eq(agentEmployees.org_id,orgId),
@@ -399,7 +399,7 @@ test('locked group removal and restoration change MCP wakes after Web planning, 
   }
 });
 
-test('direct Defty membership must survive the lock and a restored peer wakes once',async t => {
+test('Web snapshot timing: direct Defty membership must survive the lock and a restored peer wakes once',async t => {
   const {userId:system} = await ensureDeftyEmployee(orgId);
   await db.update(orgs).set({ai_config:{ollama_url:'http://localhost:11434'}}).where(eq(orgs.id,orgId));
   const peer = {space_id:dm,user_id:system};

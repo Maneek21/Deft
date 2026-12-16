@@ -3,6 +3,7 @@ import { createHmac } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import pg from 'pg';
 import { db } from '../src/lib/db.js';
+import * as wake from '../src/lib/defty-wake.js';
 import { env } from '../src/lib/env.js';
 import { mcpIntent } from '../src/lib/mcp-intent.js';
 import { humanMessagePost, humanSendMessage } from '../src/lib/mcp-tools/human/domains/chat.js';
@@ -71,6 +72,81 @@ test('solo agent conversation reports an unavailable recipient',async t => {
   assert.match((await humanMessagePost({space_id:'room',content:'Hello'},ctx)).content[0]!.text,/Recipient unavailable/);
 });
 
+test('Web and MCP use the same wake decision with equal identity, peer and thread evidence',async t => {
+  assert.deepEqual(wake.groupMentionHandles('@crew (@crew) >@two-2 @all @channel @here a@work @UPPER'),['crew','two-2']);
+  let type = 'private', peer:string|null = null;
+  t.mock.method(pg.Pool.prototype,'query',async(q:{text:string},values:unknown[]) => {
+    const s = q.text.trim();
+    if (s.includes('app_private_defty_seals')) return {rows:[]};
+    if (s.includes('from "users"')) return {rows:s.includes('"kind"') ? [['sys','Defty','agent',true]] :
+      values.includes('sys') ? [['sys']] : []};
+    if (s.startsWith('insert into "org_members"')) return {rows:[]};
+    if (s.includes('from "space_members"')) return {rows:peer === 'sys' ? [['sys']] : []};
+    if (s.includes('from "spaces"')) return {rows:[[type]]};
+    if (s.includes('from "orgs"')) return {rows:s.includes('ai_config') ? [[{ollama_url:'http://localhost:11434'}]] : [['Chat']]};
+    assert.fail(s);
+  });
+  for (const [room,member,ids,content,explicit,follow] of [
+    ['private',null,[],'hello',false,'private'],['public',null,['sys'],'@crew',true,null],
+    ['group_dm',null,['other'],'<@other|Defty>',false,'group_dm'],
+    ['dm','sys',[],'hello',true,null],['agent_conversation','sys',[],'hello',true,null],
+    ['dm','other',[],'hello',false,null],['private',null,[],'mail@deft',false,'private'],
+    ['public',null,[],'<@agent|Deft>',true,null],['public',null,[],'@agent',true,null],
+  ] as const) {
+    type = room;
+    peer = member;
+    const input = {orgId:'org',spaceId:'room',userId:'author',parentId:'root',content,mentionedUserIds:[...ids]};
+    const web = await wake.planDeftyWake(input);
+    const decision = wake.deftyWakeDecision(input,{roomType:type,peer,systemId:'sys'});
+    assert.deepEqual([web.explicit,web.followSpaceType],[explicit,follow]);
+    assert.deepEqual([decision.explicit,decision.followSpaceType],[web.explicit,web.followSpaceType]);
+    assert.equal(wake.deftyWakeDecision({...input,userId:'sys',content:'hi',mentionedUserIds:[]},
+      {roomType:'dm',peer:'sys',systemId:'sys'}).explicit,false);
+  }
+});
+
+test('#987 legacy normalization and wake outcomes through MCP',async t => {
+  let active = false, stored:unknown[] = [], jobs = 0, scans = 0;
+  t.mock.method(db,'transaction',async (fn:(tx:typeof db)=>Promise<unknown>) => {
+    active = true;
+    try { return await fn(db); } finally { active = false; }
+  });
+  t.mock.method(pg.Pool.prototype,'query',async(q:{text:string},values:unknown[]) => {
+    const s = q.text.trim();
+    if (s.includes('join "mcp_tokens"')) return {rows:[[ctx.scopes]]};
+    if (!active) {
+      if (s.includes('from "spaces"')) return {rows:[[false,'private',false,'author',null,false]]};
+      if (s.includes('from "users"')) return {rows:[['sys','Defty','agent',true]]};
+      if (s.includes('from "agent_employees"')) scans++;
+      return {rows:[]};
+    }
+    if (s.includes('set_config') || s.includes('from "users"')) return {rows:[]};
+    if (s.includes('from "spaces"') && s.includes('for update')) return {rows:[['room','private']]};
+    if (s.includes('from "spaces"')) return {rows:[['room',[],[],'sys']]};
+    if (s.includes('from "orgs"')) return {rows:[[{ollama_url:'http://localhost:11434'},'Chat']]};
+    if (s.startsWith('insert into "messages"')) { stored = values; return {rows:[['posted']]}; }
+    if (s.startsWith('INSERT INTO job_queue')) { jobs++; return {rows:[]}; }
+    if (s.includes('from "messages"')) return {rows:[['posted']]};
+    assert.fail(s);
+  });
+  for (const [content,expected,count,scan] of [
+    ['@agent hello','<@sys|Defty> hello',1,0],
+    ['<@chosen|Defty> @deft','<@chosen|Defty> @deft',1,1],
+    ['<@chosen>team|Deft> @agent','<@chosen>team|Deft> @agent',1,1],
+    ['<@rory|@casey>','<@rory|@casey>',0,0],
+    ['<@rory|unfinished @casey','<@rory|unfinished @casey',0,1],
+    ['<@sys|Custom>','<@sys|Custom>',1,0],
+    ['letters@defty','letters@defty',0,0],
+  ] as const) {
+    jobs = scans = 0;
+    stored = [];
+    const result = await humanMessagePost({space_id:'room',content},ctx);
+    assert.equal(result.isError,false,content);
+    assert.ok(stored.includes(expected),content);
+    assert.deepEqual([jobs,scans],[count,scan],content);
+  }
+});
+
 test('mention statement traces separate explicit identity from incidental candidates',async t => {
   let active = false, prepared = false, kind = '';
   const trace:string[] = [], jobs:string[] = [];
@@ -117,7 +193,12 @@ test('mention statement traces separate explicit identity from incidental candid
     if (s.includes('from "spaces"') && s.includes('for update')) return answer('lock-room',[['room','private']]);
     if (s.includes('from "spaces"')) {
       if (kind === 'defty') assert.match(s,/FROM users .*FOR SHARE NOWAIT/is);
-      if (kind === 'group') assert.match(s,/FOR SHARE OF g, gm FOR SHARE OF om NOWAIT/i);
+      if (kind === 'group') {
+        assert.match(s,/FOR SHARE OF user_groups, user_group_members FOR SHARE OF org_members NOWAIT/i);
+        assert.match(s,/"org_members"\."is_active" = \$\d+/);
+        assert.match(s,/"org_members"\."org_id" = "user_groups"\."org_id"/);
+        assert.ok(values.includes(true) && values.includes('crew'));
+      }
       const current = kind === 'restored' ? ['a','b'] : trace.includes('expand') ? ['b'] : [];
       return answer('verify',[['room',[],current,['defty','removed','restored'].includes(kind) ? 'a' : null]]);
     }

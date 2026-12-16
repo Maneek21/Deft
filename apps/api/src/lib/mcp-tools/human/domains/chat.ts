@@ -13,12 +13,16 @@ import { employeeNotPostingOnlyCondition } from '../../../agent-posting-only.js'
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { readableSpaceSql, unjoinedPublicSpaceReadableSql } from '../../../space-membership.js';
 import { DEFTY_EMAIL } from '../../../defty-identity.js';
-import { BROADCAST_HANDLES, parseMentions } from '../../../mentions.js';
+import { parseMentions } from '../../../mentions.js';
 import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } from '../../../dispatch-agent-message.js';
 import { projectAgentMessageMetadata, projectMessagesForViewer } from '../../../agent-message-run-details.js';
 import {
+  deftyIdentity,
+  deftyWakeDecision,
+  eligibleGroupMembers,
   enqueueDeftyWake,
   finishDeftyWake,
+  groupMentionHandles,
   normalizeChatMentions,
   planLockedMcpWake,
   resolveMentionedUserIds,
@@ -52,8 +56,8 @@ async function boundWait(tx:DbTransaction) {
     WHERE l.name='lock_timeout' AND s.name='statement_timeout'`);
 }
 
-// Wake planning reads the committed DM. Lock both people while finding or
-// creating it, then check and lock delivery access again in the message write.
+// Lock both people during DM setup. The message transaction separately
+// locks delivery access and decides wakes from that current membership.
 async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: string, create = false) {
   if (otherUserId === ctx.user_id) return null;
   // Both directions share one lock. The lookup must be a separate statement
@@ -221,15 +225,13 @@ async function lockDelivery(tx: DbTransaction, ctx: HumanToolContext, spaceId: s
   // The room lock may have waited past group changes. Lock each live
   // expansion once for both Defty and BYOA, including thread-follow inputs.
   const groupIds = handles.length ? sql<string[]>`ARRAY(
-    SELECT gm.user_id FROM user_groups g JOIN user_group_members gm ON gm.group_id = g.id
-    JOIN org_members om ON om.org_id = g.org_id AND om.user_id = gm.user_id AND om.is_active
-    WHERE g.org_id = ${ctx.org_id} AND g.handle IN (${sql.join(handles.map(h => sql`${h}`),sql`, `)})
-    ORDER BY g.id,gm.user_id FOR SHARE OF g, gm FOR SHARE OF om NOWAIT
+    ${eligibleGroupMembers(tx,ctx.org_id,handles).getSQL()}
+    ORDER BY user_groups.id,user_group_members.user_id
+    FOR SHARE OF user_groups, user_group_members FOR SHARE OF org_members NOWAIT
   )` : sql<string[]>`ARRAY[]::text[]`;
   const addressed = recipient ? [...explicit,recipient] : explicit;
   const systemId = handles.length || addressed.length ? sql<string | null>`(
-    SELECT id FROM users WHERE email = ${DEFTY_EMAIL}
-    ${handles.length ? sql`` : sql`AND id IN (${sql.join(addressed.map(id => sql`${id}`),sql`, `)})`}
+    SELECT id FROM users WHERE ${deftyIdentity(handles.length ? undefined : addressed)}
     FOR SHARE NOWAIT)` : sql<null>`NULL`;
   const [visible] = await tx.select({id:spaces.id,wakes,groupIds,systemId}).from(spaces)
     .where(and(eq(spaces.org_id,ctx.org_id),eq(spaces.id,spaceId),eq(spaces.is_archived,false),
@@ -361,8 +363,7 @@ async function prepareDelivery(ctx: HumanToolContext, spaceId: string, parentId:
   const employees = !direct && input.mentionedUserIds.some(id => !addressed.has(id)) ? await resolveAgentEmployeeMessageTargets({
     orgId: ctx.org_id, actorUserId: ctx.user_id, spaceId, content, mentionedUserIds: input.mentionedUserIds,
   }) : {employeeIds: [], isDirect: direct};
-  const handles = [...new Set(Array.from(content.matchAll(/(^|[\s(>])@([a-z0-9][a-z0-9-]*[a-z0-9]|[a-z0-9])\b/g),
-    match => match[2]!).filter(handle => !BROADCAST_HANDLES.includes(handle)))];
+  const handles = groupMentionHandles(content);
   return {input, employees, room, direct, explicit, handles};
 }
 
@@ -436,7 +437,8 @@ function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Des
       if (!visible) throw new McpWriteError('FORBIDDEN');
       const mentioned = new Set([...explicit,...visible.groupIds]);
       const input = {...prepared.input,mentionedUserIds:[...mentioned]};
-      const wake = await planLockedMcpWake(tx,input,room.type,room.peer,visible.systemId);
+      const decision = deftyWakeDecision(input,{roomType:room.type,peer:room.peer,systemId:visible.systemId});
+      const wake = await planLockedMcpWake(tx,input,decision);
       const employees = prepared.direct ? {employeeIds:visible.wakes,isDirect:true}
         : await employeeAudience(tx,prepared,candidates.filter(row => row.user && mentioned.has(row.user)));
       await checkExpiry(tx,ctx);
