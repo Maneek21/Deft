@@ -21,7 +21,7 @@ import {
   durableAgentResultInMessageMetadata,
   durableAgentResultWorkerHistory,
 } from '../../lib/agent-tool-history.js';
-import { isReadOnlyAgentRequest } from '../../lib/agent-request-policy.js';
+import { isReadOnlyAgentRequest, isReadQuestion, withoutNoWriteCompilerText } from '../../lib/agent-request-policy.js';
 import { ensureDeftyMembership, DEFTY_NAME } from '../../lib/ensure-defty-membership.js';
 import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
@@ -105,6 +105,8 @@ export function hasExplicitCreateTaskIntent(content: string): boolean {
   const laterCreate = /(?:\band\b|\bthen\b|[.;!?])\s*(?:please\s+)?(?:create|add|make|open|track)\b.{0,80}\b(?:task|todo|ticket)\b/i.test(plain);
   const readRequest = /^(?:(?:can|could|would|will)\s+you\s+|please\s+|for me[, ]+)*(?:summari[sz]e|show|explain|what\s+is|list|find|tell\s+me\s+about|read|describe|give\s+me|look\s+up)\b/i.test(plain);
   if (readRequest && !laterCreate) return false;
+  // "What's the status of the task for Sam?" is a read question, not a create.
+  if (isReadQuestion(plain)) return false;
   const positive =
     /\b(?:create|add|make|open|track)\b.{0,80}\b(?:task|todo|ticket)\b/i.test(plain) ||
     /\b(?:task|todo|ticket)\b.{0,40}\b(?:needs? to|should|for)\b/i.test(plain);
@@ -116,6 +118,8 @@ export function hasExplicitCreateTaskIntent(content: string): boolean {
 export function hasExplicitRegisteredWriteIntent(content: string): boolean {
   const plain = stripMentionSyntax(content);
   if (isReadOnlyAgentRequest(plain)) return false;
+  // A question with no clause asking for a change is a read, whatever nouns it uses.
+  if (isReadQuestion(plain)) return false;
   const asksForChange = /\b(?:create|add|make|open|track|write|save|record|capture|post|send|put|share|update|edit|change|set|mark|move|close|reopen|assign|comment|label|link|unlink|remove|promote|convert)\b/i.test(plain);
   const namesWorkspaceObject =
     /\b(?:tasks?|todos?|tickets?|subtasks?|messages?|announcements?|channels?|spaces?|wiki|pages?|knowledge|facts?|decisions?|resources?|notes?|documents?|files?|reports?|spreadsheets?|csv|canvas|reminders?|status|assignees?|priorities|due dates?|labels?|dependencies|thread replies)\b/i.test(plain) ||
@@ -1988,6 +1992,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       } catch (error) {
         console.warn('[agent-reply] Pending clarification compiler failed; using the runner');
       }
+      // Safety net: a no-write outcome is not a reply; the runner answers below.
+      compiledActionDraft = withoutNoWriteCompilerText(compiledActionDraft);
     }
     if (attachmentContextSections.length > 0 && !followed) {
       try {
@@ -2278,6 +2284,9 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         console.warn('[agent-reply] Action draft compiler failed; falling back to deterministic extractors');
       }
     }
+    // Safety net: the compiler's "no write needed / what write action?"
+    // text never replaces the runner's answer, nor leaves a pending draft.
+    compiledActionDraft = withoutNoWriteCompilerText(compiledActionDraft);
     const fallbackStatusUpdate = allowDeterministicFallbacks && !wantsDiscussionTask
       ? extractStatusUpdateAction(promptContent, messageId)
       : null;
