@@ -9,31 +9,39 @@ function fixture(i:number) {
     account_input_key:'account',data_operations:['record_read'],input_pins:[],visibility:'delegated_tools' }];
   return { id:'g'+i,revision:1,installation_id:String(i),account_ref:'a',resource_binding_id:'r',
     store_key:'records',operations:['read'],active_version_id:'v',active_grant_snapshot_id:'s',
+    sessions:[['session'+i,1,'a','r','connected']],binding_revision:1,availability:1,
     membership_revision:1,role:'member',tools,approved:tools };
 }
 
 test('live account and installation changes on both catalogs, including during a fill', async t => {
   let rows:ReturnType<typeof fixture>[] = [];
-  let checks=0, reads=0, deny=false, change=false, missingGrant=false;
+  let checks=0, reads=0, deny=false, change=false, missingGrant=false, fault="", reverse=false;
   const actor = { kind:'human',org_id:'o',user_id:'u',token_id:'personal',role:'member',scopes:['read:tasks'] };
   const db = {
     select:() => ({from:() => ({where:async () => {
       reads++;
-      return [{id:'personal',org_id:'o',user_id:'u',app_run_authorization_version:1}];
+      return [{id:actor.token_id,org_id:'o',user_id:actor.user_id,app_run_authorization_version:1}];
     }})}),
     execute:async () => { reads++; return {rows:structuredClone(rows)}; },
   };
   const gateway = {
     async toolAccounts(actor:unknown,targets:{installation_id:string}[]) {
-      return Promise.all(targets.map(target=>this.toolAccount(actor,target).catch(()=>undefined)));
+      const results=await Promise.all(targets.map(target=>this.toolAccount(actor,target).catch(error=>{
+        if(fault==='timeout')throw error;
+        return undefined;
+      })));
+      if(fault==='revoke') rows[0]!.sessions[0]![1]=2;
+      if(fault==='short') results.pop();
+      return reverse?results.reverse():results;
     },
     async toolAccount(_actor:unknown,target:{ installation_id:string }) {
       checks++;
       if (deny) throw Error('unavailable');
       if (change) { change=false; rows[0]!.membership_revision++; }
       const id=target.installation_id;
+      if(fault==='timeout'&&id==='1')throw Error('connection timeout');
       const row=rows[Number(id)]!;
-      return { expires_at:Date.now()+10000,scope:{org_id:'o',installation_id:id,app_version_id:row.active_version_id,
+      return { identity:'account-'+id,connection:{account_ref:'a',session_id:'session'+id,session_revision:1},expires_at:fault==='expired'&&id==='1'?Date.now()-1:Date.now()+10000,scope:{org_id:'o',installation_id:id,app_version_id:row.active_version_id,
         grant_snapshot_id:'s',resource_binding_id:'r'},delegated_grant:missingGrant ? undefined : {id:'g'+id,revision:row.revision} };
     },
   };
@@ -57,11 +65,15 @@ test('live account and installation changes on both catalogs, including during a
       headers:{'content-type':'application/json',authorization:'Bearer fixture'},
       body:JSON.stringify(path === '/' ? {jsonrpc:'2.0',id:1,method:'tools/list'} : {})});
     const body=await response.json() as any;
-    if (body.error) return undefined;
+    if (body.error) {assert.notEqual(response.status,429);return undefined;}
     const tools=(body.result ?? body).tools as { name:string }[];
     return tools.filter(t => t.name.startsWith('parcel_catalog_')).map(t => t.name).sort();
   }
   for (const path of ['/','/tools/list']) for (const size of [0,10,50]) for (const concurrency of [1,4]) {
+    // Each transport exercises 75 admissions. Use separate authenticated owners
+    // so this cold/warm matrix stays within the per-owner minute limit.
+    actor.user_id=path==='/'?'rpc-owner':'legacy-owner';
+    actor.token_id=actor.user_id+'-token';
     rows=Array.from({length:size},(_,i)=>fixture(i));
     for (const phase of ['cold','warm','changed','lost permission','uninstalled']) {
       if (phase === 'changed') for (const row of rows) { row.revision++; row.active_version_id='v2'; }
@@ -81,4 +93,29 @@ test('live account and installation changes on both catalogs, including during a
   missingGrant=false;
   change=true;
   assert.equal(await list('/'),undefined);
+  const {resolveInstalledTool}=await import('../src/lib/app-installed-tool-discovery.js');
+  const caller={...actor,kind:'personal_mcp' as const};
+  for(const path of ['/','/tools/list']){
+    rows=[fixture(0),fixture(1)];
+    fault='short';
+    assert.equal(await list(path),undefined);
+    fault='';
+    reverse=true;
+    assert.equal(await list(path),undefined);
+    reverse=false;
+    fault='revoke';
+    assert.equal(await list(path),undefined);
+    rows=[fixture(0),fixture(1)];
+    rows[1]!.tools[0]!.key='parcel_catalog_0';
+    fault='expired';
+    assert.equal(await list(path),undefined);
+    await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]));
+    fault='timeout';
+    assert.equal(await list(path),undefined);
+    await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]));
+    fault='';
+    assert.deepEqual(await list(path),[]);
+    assert.equal(await resolveInstalledTool('parcel_catalog_0',caller,[]),undefined);
+    await assert.rejects(resolveInstalledTool('parcel_catalog_0',{...caller,user_id:''},[]));
+  }
 });

@@ -1,3 +1,4 @@
+import {AppError} from '../src/lib/app-errors.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
@@ -9,7 +10,7 @@ test('catalog and single account decisions and identities agree for the same liv
   const rows=Array.from({length:10},(_,i)=>({store_key:'store_'+i,id:'g'+i,revision:1,
     operations:['read'],resource_binding_id:'binding',expires_at:expiry}));
   const profile={key:'provider',runtime_requirement_key:'runtime'};
-  const scope=(id:string)=>({org_id:'org',installation_id:id,resource_binding_id:'binding',resource_key:'resource',
+  const scope=(id:string)=>({org_id:'org',installation_id:id,app_version_id:'v',grant_snapshot_id:'s',resource_binding_id:'binding',resource_key:'resource',
     consent_expires_at:expiry,target_key:'key'});
   const seen=new Map<string,number>();
   const installations=new Map<string,string>();
@@ -17,30 +18,58 @@ test('catalog and single account decisions and identities agree for the same liv
     is_active:state!=='role change',role:state==='guest'?'guest':'member',id:'p',app_run_authorization_version:1,
   }]}})})};
   const fixture={
-    db:{transaction:async(fn:Function)=>fn(tx),execute:async(query:any)=>{
+    db:{transaction:async(fn:Function):Promise<unknown>=>fn({...tx,execute:fixture.db.execute}),execute:async(query:any)=>{
+      if(query.queryChunks.some((c:any)=>c.value?.[0]?.includes('WITH catalog_bindings'))){
+        const sessions=Array.from({length:5},(_,i)=>[0,1].map(n=>({
+          kind:'connected',id:'00000000-0000-4000-8000-000000000'+i+'0'+n,version:1,
+        }))).flat();
+        return {rows:[{kind:'active_binding',id:'binding',version:1},
+          ...(state==='absent'?[]:sessions)]};
+      }
+
+      const requested=query.queryChunks.find((value:any)=>typeof value==='string'&&value.startsWith('[{'));
+      if(requested){
+        const keys=JSON.parse(requested);
+        assert.equal(new Set(keys.map((k:any)=>JSON.stringify([k.installation_id,k.account_ref,k.store_key]))).size,keys.length);
+      }
       const scalar=query.queryChunks.find((value:any)=>typeof value==='string' && value.startsWith('store_'));
-      return {rows:rows.filter(row=>(!scalar||row.store_key===scalar)&&state!=='revoked grant')
-        .map(row=>({...row,operations:state==='disabled tool'||row.store_key==='store_7'?[]:row.operations}))};
+      const installation=query.queryChunks.find((value:any)=>typeof value==='string' && value.startsWith('app'));
+      const account=query.queryChunks.find((value:any)=>value==='a'||value==='b');
+      const accounts=state==='accounts'?['a','b']:['a'];
+      const ids=installation?[installation]:['app0','app1','app2','app3','app4'];
+      if(state==='timeout')throw Object.assign(Error('lock timeout'),{code:'55P03'});
+      return {rows:accounts.filter(a=>!account||account===a).flatMap(account_ref=>ids.flatMap(installation_id=>rows.filter(row=>(!scalar||row.store_key===scalar)&&state!=='revoked grant')
+        .map(row=>({...row,expires_at:state==='expired grant'?new Date(0):expiry,id:installation_id+account_ref+row.id,installation_id,account_ref,operations:state==='disabled tool'||(state!=='capacity'&&row.store_key==='store_7')?[]:row.operations}))))};
     }},
-    locators:(_:unknown,owner:typeof actor,id:string)=>({limit:async()=>owner.org_id!=='org'||state==='uninstalled'?[]:
-      Array.from({length:state==='ambiguous'?2:1},(_,n)=>{
-        const session_id='00000000-0000-4000-8000-0000000000'+id.slice(-1)+n;
-        installations.set(session_id,id);
-        return {session:{session_id,record:{account:{account_ref:'a'},scope:{resource_binding_id:'binding'}}}};
-      })}),
+    locators:(_:unknown,owner:typeof actor,id:string)=>({limit:(n:number)=>{
+      assert.equal(n,17);
+      const ids=[id];
+      return {
+        ids,
+        unionAll(other:{ids:string[]}){ids.push(...other.ids);return this;},
+        then(resolve:Function){
+          resolve(owner.org_id!=='org'||state==='uninstalled'?[]:ids.flatMap(installation_id=>
+            Array.from({length:state==='overflow'&&installation_id==='app0'?17:state==='ambiguous'||state==='accounts'?2:1},(_,i)=>{
+              const session_id='00000000-0000-4000-8000-000000000'+installation_id.slice(-1)+String(i).padStart(2,'0');
+              installations.set(session_id,installation_id);
+              return {session:{session_id,record:{account:{account_ref:state==='accounts'&&i===1?'b':'a'},scope:{installation_id,resource_binding_id:'binding'}}}};
+            })));
+        },
+      };
+    }}),
     session:async({session_id}:{session_id:string})=>{
       const count=(seen.get(session_id)??0)+1;
       seen.set(session_id,count);
       return {
       state:state==='revoked connection'?'revoked':'connected',revision:state==='changed during read'?count:1,session_id,profile,
-      runtime_session_ref:'runtime',account:{account_ref:'a'},scope:scope(installations.get(session_id)!),
+      runtime_session_ref:'runtime',account:{account_ref:state==='accounts'&&session_id.endsWith('01')?'b':'a'},scope:scope(installations.get(session_id)!),
     };},
     async authority(_:unknown,{installation_id}:{installation_id:string},guard:Function,_action:unknown,_tx:unknown,review:Function){
       reads++;
       await guard(tx);
-      if(state==='private'||(state==='mixed'&&installation_id==='app0'))throw Error('denied');
+      if(state==='private'||(state==='mixed'&&installation_id==='app0'))throw new AppError('denied','APP_ACCESS_DENIED',403);
       const current=scope(installation_id);
-      const stores=rows.filter(r=>r.store_key!=='store_8').map(r=>({key:r.store_key,resource_key:'resource',runtime_requirement_key:'runtime'}));
+      const stores=rows.filter(r=>state==='capacity'||r.store_key!=='store_8').map(r=>({key:r.store_key,resource_key:'resource',runtime_requirement_key:'runtime'}));
       review({scope:current,grant_record_stores:stores,manifest:{record_stores:stores,
         owner_connections:[{resource_key:'resource',provider_profile_key:'provider',runtime_requirement_key:'runtime'}]}});
       return {scope:current,profile,connection_protocol:'v2',expires_at:state==='expired session'?0:actor.access_expires_at};
@@ -51,6 +80,15 @@ test('catalog and single account decisions and identities agree for the same liv
   t.after(()=>{if(old===undefined)delete process.env.DEFT_APPS_ENABLED;else process.env.DEFT_APPS_ENABLED=old;});
   Object.assign(globalThis,{accountFixture:fixture});
   const hook=registerHooks({resolve(specifier,ctx,next){
+    const discovery=ctx.parentURL?.endsWith('/app-installed-tool-discovery.ts');
+    const stub=ctx.parentURL?.endsWith('/routes/mcp-server-v1.ts')&&specifier==='../lib/mcp-token.js'
+      ? 'export const resolveMcpPrincipal=async()=>({kind:"human",role:"member",org_id:"org",user_id:"owner",token_id:"p",scopes:["read:tasks"]});'
+      :discovery&&specifier==='./db.js'?'export const db=globalThis.accountFixture.discovery;'
+      :discovery&&specifier==='./app-integration-runtime-gateway.js'?'export const getAppIntegrationDataGateway=()=>globalThis.accountFixture.gateway;':'';
+    if(stub){
+      const real=new URL(specifier.replace(/\.js$/,'.ts'),ctx.parentURL).href;
+      return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent((discovery?'':'export * from '+JSON.stringify(real)+';')+stub)};
+    }
     if(!ctx.parentURL?.endsWith('/app-integration-data-postgres.ts')&&!ctx.parentURL?.endsWith('/app-data-authority.ts'))return next(specifier,ctx);
     const body=({
       './db.js':'export const db=f.db;',
@@ -64,8 +102,9 @@ test('catalog and single account decisions and identities agree for the same liv
     return body?{shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent('const f=globalThis.accountFixture;'+body)}:next(specifier,ctx);
   }});
   t.after(()=>{hook.deregister();Reflect.deleteProperty(globalThis,'accountFixture');});
-  const {createPostgresAppIntegrationDataGateway}=await import('../src/lib/app-integration-data-postgres.js');
-  const gateway=createPostgresAppIntegrationDataGateway({policyAuthority:async()=>{throw Error('unexpected policy');}});
+  const postgres=await import('../src/lib/app-integration-data-postgres.js');
+  const strict='isAppIntegrationAccountDenied' in postgres;
+  const gateway=postgres.createPostgresAppIntegrationDataGateway({policyAuthority:async()=>{throw Error('unexpected policy');}});
   for(state of ['installed','uninstalled','revoked connection','revoked grant','expired session','role change','guest','private','disabled tool','ambiguous','other org','changed during read','mixed']){
     const caller=state==='other org'?{...actor,org_id:'other'}:actor;
     for(const size of [0,10,50]){
@@ -75,9 +114,62 @@ test('catalog and single account decisions and identities agree for the same liv
       assert.equal(single.filter(Boolean).length,state==='installed'?size*0.8:state==='mixed'?Math.max(0,size-10)*0.8:0,state);
       reads=0;
       seen.clear();
+      if(strict && size && ['ambiguous','changed during read'].includes(state)){
+        await assert.rejects(gateway.toolAccounts(caller,targets),/APP_INTEGRATION_CATALOG_UNAVAILABLE/);
+        continue;
+      }
       const batch=await gateway.toolAccounts(caller,targets);
-      assert.deepEqual(batch,single,state);
+      const expected=single.map(row=>{
+        if(!strict||!row)return row;
+        const {identity,scope,delegated_grant,expires_at,connection:{session_id,session_revision}}=row;
+        return {identity,scope,delegated_grant,expires_at,connection:{session_id,session_revision}};
+      });
+      assert.deepEqual(batch,expected,state);
       if(state==='installed')assert.equal(reads,size/10);
     }
+  }
+  state='accounts';
+  const accounts=['a','b'].map(account_ref=>({installation_id:'app0',account_ref,store_key:'store_1',operation:'read' as const}));
+  const pair=await gateway.toolAccounts(actor,accounts);
+  assert.equal(pair.length,2);
+  for(const [index,{operation,...target}] of accounts.entries()){
+    const scalar=await gateway.toolAccount(actor,target,operation);
+    assert.equal(pair[index]?.identity,scalar.identity);
+    assert.deepEqual(pair[index]?.delegated_grant,scalar.delegated_grant);
+    assert.equal(pair[index]?.connection.session_id,scalar.connection.session_id);
+  }
+  assert.notEqual(pair[0]?.identity,pair[1]?.identity);
+  if(strict){
+    for(state of ['absent','timeout','overflow']){
+      await assert.rejects(gateway.toolAccounts(actor,accounts),/APP_INTEGRATION_CATALOG_UNAVAILABLE/);
+    }
+  }
+  const discovery={
+    select:()=>({from:()=>({where:async()=>[{id:'p',org_id:'org',user_id:'owner',app_run_authorization_version:1}]})}),
+    execute:async()=>({rows:Array.from({length:50},(_,position)=>{
+      const i=Math.floor(position/10);
+      const tools=rows.map((store,j)=>({key:'parcel_catalog_'+(i*10+j),description:'Read a granted record',operation:'read',mode:'data',
+        store_key:store.store_key,resource_key:'resource',runtime_requirement_key:'runtime',
+        input_schema:{type:'object',additionalProperties:false,properties:{account:{type:'string'}}},
+        account_input_key:'account',data_operations:['record_read'],input_pins:[],visibility:'delegated_tools'}));
+      return {tools,approved:tools,installation_id:'app'+i,account_ref:'a',store_key:'store_'+position%10,operations:['read'],
+        active_version_id:'v',active_grant_snapshot_id:'s',resource_binding_id:'binding',id:'app'+i+'ag'+position%10,revision:1,
+        sessions:[['00000000-0000-4000-8000-000000000'+i+'00',1,'a','binding','connected']]};
+    })}),
+  };
+  Object.assign(fixture,{gateway,discovery});
+  const {mcpServerV1Routes}=await import('../src/routes/mcp-server-v1.js');
+  for(state of ['capacity','installed','mixed','uninstalled'])for(const path of ['/','/tools/list']){
+    reads=0;
+    const response=await mcpServerV1Routes.request(path,{method:'POST',headers:{authorization:'Bearer fixture','content-type':'application/json'},
+      body:JSON.stringify(path==='/'?{jsonrpc:'2.0',id:1,method:'tools/list'}:{})});
+    const wire=await response.text();
+    const json=JSON.parse(wire);
+    const names=(json.result??json).tools.map((tool:any)=>tool.name).filter((name:string)=>name.startsWith('parcel_catalog_'));
+    const expected=Array.from({length:50},(_,i)=>i).filter(i=>state==='capacity'||
+      (state!=='uninstalled'&&(state!=='mixed'||i>=10)&&![7,8].includes(i%10)));
+    assert.deepEqual(names,expected.map(i=>'parcel_catalog_'+i).sort());
+    assert.equal(reads,state==='uninstalled'?0:5);
+    assert.doesNotMatch(wire,/session_revision|resource_binding_id|delegated_grant/);
   }
 });

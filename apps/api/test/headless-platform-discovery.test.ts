@@ -1,3 +1,4 @@
+import { appDataDenied } from '../src/lib/app-data-authority.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { catalogDeclarations, checkAccounts } from '../src/lib/app-installed-tool-discovery.js';
@@ -11,9 +12,13 @@ test('bounded account checks share only identical operation authority within one
     count++;
     await new Promise(resolve => setImmediate(resolve));
     live--;
-    if (row.account_ref === 'b') throw Error('unavailable');
+    if (row.account_ref === 'b') throw appDataDenied();
     return row.installation_id+row.operation;
   };
+  await assert.rejects(checkAccounts(inputs,async row=>{
+    if(row.account_ref==='b')throw Error('unavailable');
+    return row.installation_id;
+  }));
   const result = await checkAccounts(inputs,check);
   assert.equal(count,52);
   assert.equal(peak,3);
