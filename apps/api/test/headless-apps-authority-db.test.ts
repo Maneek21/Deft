@@ -12,7 +12,9 @@ if(!url||!/(?:test|ci|acceptance)/i.test(new URL(url).pathname))throw Error('Req
 
 // Two clients need the same rows. Use empty copies of the CI tables in a
 // throwaway namespace so no production-shaped credential or provider is needed.
-// Only the signed deployment is simulated. Locator,
+// These copies intentionally allow corrupt journals. The separate live-db
+// suite uses deployed constraints, triggers and actual deployment admission.
+// The deployment reader here is simulated. Locator,
 // custody, principal, grant and closing queries use PostgreSQL.
 test('personal catalog overlap, lock failures and concurrent publication',{timeout:30000},async t=>{
   const namespace='catalog_'+randomUUID().replaceAll('-','');
@@ -27,9 +29,11 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
   await pool.query('CREATE SCHEMA '+namespace);
   for(const table of ['app_installations','app_resource_bindings','app_runtime_registrations','app_owner_connection_admissions',
     'capability_provider_snapshots','org_members','users','mcp_tokens','app_connection_sessions','app_connection_forms',
-    'app_connection_consent_continuations','app_integration_principal_grants']){
+    'app_connection_consent_continuations','app_integration_principal_grants','app_versions','app_grant_snapshots','app_runtime_bindings','audit_log']){
     await pool.query('CREATE TABLE '+table+' AS SELECT * FROM public.'+table+' WITH NO DATA');
   }
+  await pool.query(`CREATE TRIGGER app_integration_grant_guard BEFORE INSERT OR UPDATE ON app_integration_principal_grants
+    FOR EACH ROW EXECUTE FUNCTION public.app_integration_grant_guard()`);
   const org=randomUUID(),owner=randomUUID(),account=randomUUID();
   const [first,second]=[randomUUID(),randomUUID()].sort() as [string,string];
   const actor={kind:'personal_mcp' as const,org_id:org,user_id:owner,principal_id:'p',authorization_version:1,access_expires_at:Date.now()+90000};
@@ -60,6 +64,7 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
     await pool.query("INSERT INTO app_resource_bindings(org_id,owner_user_id,id,app_installation_id,state) VALUES ($1,$2,$3,$3,'active')",[org,owner,id]);
     await save(record);
     await grant(org,id,id);
+    await pool.query("INSERT INTO app_resource_bindings(org_id,owner_user_id,id,app_installation_id,state) VALUES ('other',$1,$2,$2,'active')",[owner,id]);
     await grant('other',id,id);
     if(id===second){
       const receipt={schema_version:'deft.app_connection_form_receipt.v1',account_ref:account,custody_generation:1,
@@ -90,9 +95,11 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
   };
   Object.assign(globalThis,{catalogDbFixture:fixture});
   const hook=registerHooks({resolve(specifier,ctx,next){
-    if(!ctx.parentURL?.endsWith('/app-data-connection-read.ts')&&!ctx.parentURL?.endsWith('/app-integration-data-postgres.ts')&&!ctx.parentURL?.endsWith('/app-data-authority.ts'))return next(specifier,ctx);
+    if(specifier==='./db.js'&&ctx.parentURL?.includes('/src/lib/')){
+      return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent('export const db=globalThis.catalogDbFixture.db;')};
+    }
+    if(!ctx.parentURL?.endsWith('/app-integration-data-postgres.ts')&&!ctx.parentURL?.endsWith('/app-data-authority.ts'))return next(specifier,ctx);
     const body=({
-      './db.js':'export const db=f.db;',
       './env.js':'export const isAppOwnerConnectionsEnabled=()=>true;',
       './app-connection-session-authority.js':'export const currentAppConnectionReadAuthority=f.authority;',
     } as Record<string,string>)[specifier];
@@ -137,8 +144,6 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
     }
   }finally{await writer.query('ROLLBACK');writer.release();}
   for(const [change,restore] of [
-    ["UPDATE app_integration_principal_grants SET revoked_at=now() WHERE org_id=$1 AND installation_id=$2",
-     "UPDATE app_integration_principal_grants SET revoked_at=NULL WHERE org_id=$1 AND installation_id=$2"],
     ["UPDATE app_resource_bindings SET state='revoked' WHERE org_id=$1 AND id=$2","UPDATE app_resource_bindings SET state='active' WHERE org_id=$1 AND id=$2"],
     ["UPDATE app_connection_sessions SET record=jsonb_set(record,'{state}',to_jsonb('disconnected'::text)) WHERE org_id=$1 AND record->'scope'->>'installation_id'=$2",
      "UPDATE app_connection_sessions SET record=jsonb_set(record,'{state}',to_jsonb('connected'::text)) WHERE org_id=$1 AND record->'scope'->>'installation_id'=$2"],
@@ -151,7 +156,9 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
     await pool.query(restore,[org,first]);
     assert.deepEqual(await list(),forward);
   }
-  await grant(org,first,second);
+  const extra=randomUUID();
+  await pool.query("INSERT INTO app_resource_bindings(org_id,owner_user_id,id,app_installation_id,state,target_key) VALUES ($1,$2,$3,$4,'active','secondary')",[org,owner,extra,first]);
+  await grant(org,first,extra);
   assert.deepEqual(await list(),forward,'same account and store with another binding');
   const prior=carrier(first);
   await save(prior);
@@ -164,4 +171,14 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
   assert.equal((await gateway.toolAccount(actor,target,operation)).identity,forward[0]!.identity);
   await pool.query("UPDATE app_connection_forms SET record=jsonb_set(record,'{revision}','2') WHERE org_id=$1",[org]);
   await assert.rejects(list(),unavailable,'invalid credential form must not select a sibling');
+  const {operation:op,...formTarget}=targets[1]!;
+  const scalar=()=>gateway.toolAccount(actor,formTarget,op);
+  await assert.rejects(scalar(),{code:'APP_STALE',status:409});
+  const deleted=await pool.query('DELETE FROM app_connection_forms WHERE org_id=$1 RETURNING session_id',[org]);
+  await assert.rejects(scalar(),{code:'APP_STALE',status:409});
+  await assert.rejects(list(),unavailable,'missing form and continuation');
+  await pool.query(`INSERT INTO app_connection_consent_continuations(org_id,owner_user_id,session_id,source_session_id,resource_binding_id,record)
+    VALUES ($1,$2,$3,$4,$5,$6)`,[org,owner,deleted.rows[0].session_id,randomUUID(),second,{activation_started:true,state:'connected',result:null}]);
+  await assert.rejects(scalar(),{code:'APP_STALE',status:409});
+  await assert.rejects(list(),unavailable,'inconsistent required continuation');
 });
