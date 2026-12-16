@@ -46,15 +46,17 @@ The tool's text content contains JSON with a `task` object, `recent_comments`, a
 
 For `task_create`, the example also uses `description`, `priority`, and `idempotency_key`. Priorities are lowercase `p0`, `p1`, `p2`, or `p3`. Optional `due_date` and `start_date` accept date strings; use an explicit ISO date or timestamp when dates matter.
 
-## Handle failures without duplicating work
+## Handle task creation failures without duplicating work
+
+Check the tool result for `isError` even if the HTTP request succeeded. Resolve ambiguous names before writing. If authentication fails, reconnect with a valid token. Restore any missing scopes before trying again.
 
 | Result | Next step |
 |---|---|
-| Authentication rejected | Reauthorize or replace the revoked/expired token. |
-| Missing scope | Update the grant; retry only after it includes the required scope. |
-| Tool result has `isError: true` | Read its message; an HTTP or JSON-RPC success alone does not mean the task was created. |
-| Ambiguous project or member | Resolve the target before a write. |
-| Connection drops after creation | Read the result if known; otherwise retry the same arguments with the same idempotency key on the same connection, which returns the first result. |
+| `ATTEMPT_NOT_APPLIED` | This attempt made no change. It says nothing about earlier attempts. If still authorized, retry the same input and reuse the key if supplied. |
+| `INTENT_BUSY` | Wait briefly. Retry only the same intent with the same input and key while authorized on the original connection. |
+| `UNKNOWN_COMPLETION` or a lost reply with a key | Check the original receipt and current task state. If you still need to retry, use the same authorized connection, key and input. Never switch keys to resolve uncertainty. |
+| `UNKEYED_COMPLETION_UNKNOWN` or a lost reply without a key | Stop automatic retries. Check the project manually and confirm whether the task exists before creating anything else. |
+| Guest replay returns `already_completed` | The request completed. Use `task_get` with a known ID and current read access, or check the project. |
 | Different task requested | Use a new idempotency key for the new intent. |
 
 Employee-token clients have a different catalog and approval behavior. Read [MCP tools](https://deft.ing/docs/mcp-tools/) before adapting this example to an employee runtime.
