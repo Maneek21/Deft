@@ -514,28 +514,41 @@ const journeys = {
         await pause(1200);
         await composer.evaluate((el) => { const list = [...document.querySelectorAll('.overflow-y-auto')].find((one) => one.querySelector('.deft-call-room')) ?? el.closest('.flex-col')?.querySelector('.overflow-y-auto'); if (list) list.scrollTop = list.scrollHeight; });
         await pause(600);
-        await toastsArrive('late card: a burst', ['the crates are packed.', 'the hall is booked.', 'the badges are printed.', 'the run of show is final.'].map((w) => `${w} (late)`));
+        // Conductor fix (round 4 films): the agent's card shows 10-20 s after the request, longer than a notice stays,
+        // so the card was asked for first, the burst then comes, and one more notice keeps the burst up every 2.5 s
+        // until the card shows (at most 10 more). The burst's place is decided before the card exists, as in the
+        // case the round fixes; what the tool answered and the approval reads are kept so a stop says why.
         const where = () => page.evaluate(() => ({
           top: [...document.querySelectorAll('[data-notification-toasts-top] [data-notification-toast]')].filter((n) => n.getBoundingClientRect().height > 0).length,
           corner: [...document.querySelectorAll('#deft-bottom-notices [data-notification-toast]')].filter((n) => n.getBoundingClientRect().height > 0).length,
         }));
-        note.late_before = await where();
-        // Conductor diagnosis (late card never showed in the round 4 films): keep what the tool answered and the
-        // approval reads the page made, so the stop says why.
         const lateReads = [];
         const onLateResponse = (r) => { try { const u = new URL(r.url()); if (/\/api\/(agent|inbox|attention|spaces)/.test(u.pathname)) lateReads.push(`${r.status()} ${r.request().method()} ${u.pathname}${u.search.slice(0, 50)}`); } catch {} };
         page.on('response', onLateResponse);
+        const askedAt = Date.now();
         note.late_tool = await tool('request_human_approval', { action: 'send_message', summary: `Post this in the launch channel: ${late.content.slice(0, 40)}`,
           params: { source_message_id: (asked.message ?? asked).id, target: { space_id: state.ids.spaces.launch }, content: late.content } })
           .then((r) => JSON.stringify(r ?? null).slice(0, 600), (e) => `threw: ${String(e?.message ?? e).slice(0, 400)}`);
-        note.late_asked = JSON.stringify(asked ?? null).slice(0, 300);
         const card = page.locator('section[data-approval-card]').filter({ hasText: `(${run})` }).filter({ hasText: late.content.slice(0, 30) }).last();
-        try { await card.waitFor({ timeout: 20_000 }); }
-        finally {
+        await toastsArrive('late card: a burst', ['the crates are packed.', 'the hall is booked.', 'the badges are printed.', 'the run of show is final.'].map((w) => `${w} (late)`));
+        note.late_before = { ...(await where()), card_already: await card.count().then((n) => n > 0) };
+        let shown = note.late_before.card_already;
+        note.late_kept = 0;
+        try {
+          for (let i = 0; i < 10 && !shown; i++) {
+            shown = await card.waitFor({ timeout: 2500 }).then(() => true, () => false);
+            if (!shown) {
+              mention += 1;
+              await kai.post(`/api/messages/${state.ids.spaces.general}`, { content: `<p><@${nadia.userId}|Nadia Okafor> one more while the card comes (${mention})</p>` });
+              note.late_kept += 1;
+            }
+          }
+        } finally {
           page.off('response', onLateResponse);
           note.late_reads = lateReads.slice(-40);
-          note.late_cards = await page.locator('section[data-approval-card]').count().catch(() => -1);
+          note.late_card_ms = Date.now() - askedAt;
         }
+        if (!shown) throw new Error(`late card: the card did not show within ${Math.round((Date.now() - askedAt) / 1000)} s of the request`);
         await pause(600);
         note.late_after = await where();
         const parts = {
