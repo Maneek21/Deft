@@ -29,6 +29,7 @@ import { generateReceipt } from '../receipts.js';
 import { enqueue, QUEUE_NAMES } from '../queues.js';
 import { toPlainText } from '../plain-text.js';
 import { visibleWikiPageCondition } from '../wiki-visibility.js';
+import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 import {
   readFrozenTarget,
   revisionDigest,
@@ -529,6 +530,7 @@ async function queueAction(
     })
     .returning({ id: agentActions.id });
   if (!row?.id) return errorResult('wiki_create: insert returned no row');
+  await raiseApprovalAttention(ctx.org_id, row.id);
   return asPseudoResult(
     row.id,
     'Action requires human approval. Tell the user the knowledge change is pending review and will execute asynchronously if approved.',

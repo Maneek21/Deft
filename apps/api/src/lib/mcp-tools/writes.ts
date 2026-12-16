@@ -68,6 +68,7 @@ import { isPostMessagesOnly, postingOnlyWriteAllowedSql } from '../agent-posting
 import { verifiedCitedMessage } from './cited-message.js';
 import { currentAgentChannelEventAuthoritySql, currentEmployeeSpaceAuthoritySql } from '../agent-channel-authority.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG } from '../ensure-defty-membership.js';
+import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 import {
   employeeProjectAccessAllows,
   loadEmployeeProjectAccess,
@@ -245,6 +246,7 @@ async function queueAction(
     })
     .returning({ id: agentActions.id });
   if (!row?.id) return errorResult(`queueAction: insert returned no row`);
+  await raiseApprovalAttention(ctx.org_id, row.id);
   return asPseudoResult(row.id, QUEUE_MESSAGE);
 }
 

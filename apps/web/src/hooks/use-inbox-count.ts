@@ -10,6 +10,12 @@
  * and the viewer's attention events, so each of its reads is published here
  * (publishInboxCount) and the count re-reads on those events itself: Home and
  * the bell never trail Notifications by a poll.
+ *
+ * The clock is only a fallback: every 90 seconds while the server has this
+ * connection in its rooms, every 15 seconds otherwise. This hook is what
+ * notices which (it is mounted on every screen, in the side menu), and it also
+ * reads the approvals queue (use-pending-approvals.ts) again after a
+ * reconnect, so an event sent while the connection was down is not missed.
  */
 import { useEffect } from 'react';
 import useSWR, { mutate as globalMutate } from 'swr';
@@ -69,21 +75,55 @@ function refreshSoon() {
   pending = setTimeout(() => { pending = null; void globalMutate(INBOX_COUNT_KEY); }, EVENT_DELAY_MS);
 }
 
+/** Whether events reach this tab now; use-pending-approvals.ts reads the same key. */
+const SOCKET_LIVE_KEY = 'deft:inbox-socket-live';
+const PENDING_KEY = '/api/agent/actions/pending';
+/** The fallback read while events reach this tab, and while they may not. */
+const LIVE_FALLBACK_MS = 90_000;
+const DOWN_FALLBACK_MS = 15_000;
+
+/** The consumers listening; with none left, nothing would notice the connection dropping. */
+let listening = 0;
+const setLive = (live: boolean) => { void globalMutate(SOCKET_LIVE_KEY, live, { revalidate: false }); };
+const dropped = () => setLive(false);
+
+let pendingQueue: ReturnType<typeof setTimeout> | null = null;
+/** The server has joined this connection's rooms: read both once for what was sent before that. */
+function joined() {
+  setLive(true);
+  refreshSoon();
+  if (pendingQueue) return;
+  pendingQueue = setTimeout(() => { pendingQueue = null; void globalMutate(PENDING_KEY); }, EVENT_DELAY_MS);
+}
+
 export function useInboxCount() {
+  const { data: live } = useSWR<boolean>(SOCKET_LIVE_KEY, null);
   const { data, error, mutate } = useSWR<InboxCounts | null>(
     INBOX_COUNT_KEY,
     fetchCount,
-    { refreshInterval: 15_000, revalidateOnFocus: true },
+    { refreshInterval: live === true ? LIVE_FALLBACK_MS : DOWN_FALLBACK_MS, revalidateOnFocus: true },
   );
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token');
     if (!token) return;
     const socket = getSocket(token);
+    listening += 1;
+    // Mounted after the rooms were joined: no presence:init is coming for this connection.
+    if (socket.connected) setLive(true);
+    socket.on('presence:init', joined);
+    socket.on('disconnect', dropped);
     socket.on('attention:new', refreshSoon);
     socket.on('attention:updated', refreshSoon);
+    // Some notices are sent with no Needs-you event; the count read raises their item.
+    socket.on('notification:new', refreshSoon);
     return () => {
+      socket.off('presence:init', joined);
+      socket.off('disconnect', dropped);
       socket.off('attention:new', refreshSoon);
       socket.off('attention:updated', refreshSoon);
+      socket.off('notification:new', refreshSoon);
+      listening -= 1;
+      if (listening === 0) setLive(false);
     };
   }, []);
   const count = data?.unseen ?? 0;

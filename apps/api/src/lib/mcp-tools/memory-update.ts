@@ -33,6 +33,7 @@ import {
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { generateReceipt } from '../receipts.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
+import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 
 type Executor = Pick<typeof db, 'select'>;
 
@@ -368,6 +369,7 @@ export async function memoryUpdate(
       if (!actionRow?.id) {
         return errorResult('memory_update: failed to queue approval');
       }
+      await raiseApprovalAttention(ctx.org_id, actionRow.id);
       return asPseudoResult(
         actionRow.id,
         isPromotion

@@ -1,0 +1,199 @@
+// The bell, Home and the approvals queue follow the server's events, and ask on the clock only as a fallback:
+// every 90 seconds while the connection is up, every 15 seconds while it is down.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+
+const COUNT_KEY = '/api/attention?lane=needs_you&limit=1';
+const PENDING_KEY = '/api/agent/actions/pending';
+/** What both hooks asked every, before this change. */
+const BEFORE_MS = 15_000;
+
+type Options = { refreshInterval: number | ((latest: unknown) => number); revalidateOnFocus?: boolean };
+type Listener = (payload?: unknown) => void;
+
+/** One tab: both hooks over one SWR store, one socket and one clock. */
+function tab({ connected = false, token = 'token' as string | null } = {}) {
+  const store = new Map<string, unknown>();
+  const options = new Map<string, Options>();
+  const reads: string[] = [];
+  const effects: Array<() => void | (() => void)> = [];
+  const listeners = new Map<string, Listener[]>();
+  let timers: Array<() => void> = [];
+  const socket = {
+    connected,
+    on(event: string, listener: Listener) { listeners.set(event, [...(listeners.get(event) ?? []), listener]); },
+    off(event: string, listener: Listener) {
+      const all = listeners.get(event) ?? [];
+      const at = all.indexOf(listener);
+      if (at >= 0) all.splice(at, 1);
+    },
+  };
+  const modules: Record<string, unknown> = {
+    react: { useEffect: (effect: () => void | (() => void)) => { effects.push(effect); } },
+    swr: {
+      __esModule: true,
+      default: (key: string, _fetcher: unknown, given?: Options) => {
+        if (given) options.set(key, given);
+        return { data: store.get(key), error: undefined, isLoading: false, mutate: async () => { reads.push(key); } };
+      },
+      mutate: async (key: string, data?: unknown) => {
+        if (data === undefined) reads.push(key);
+        else store.set(key, data);
+      },
+    },
+    '@/lib/api': { api: {} },
+    '@/lib/socket': { getSocket: () => socket },
+  };
+  const load = (file: string): Record<string, any> => {
+    const code = ts.transpileModule(readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const exports: Record<string, any> = {};
+    vm.runInNewContext(code, {
+      exports,
+      require: (id: string) => { assert.ok(id in modules, `the test knows the import ${id} of ${file}`); return modules[id]; },
+      localStorage: { getItem: () => token },
+      setTimeout: (run: () => void) => { timers.push(run); return timers.length; },
+    });
+    return exports;
+  };
+  const count = load('hooks/use-inbox-count.ts');
+  const pending = load('hooks/use-pending-approvals.ts');
+  const unmounts: Array<() => void> = [];
+  const every = (key: string, latest: unknown = []) => {
+    const interval = options.get(key)!.refreshInterval;
+    return typeof interval === 'function' ? interval(latest) : interval;
+  };
+  return {
+    socket,
+    options,
+    reads,
+    /** Renders one more consumer of the count and runs its effect. */
+    mountCount() {
+      count.useInboxCount();
+      const cleanup = effects.at(-1)!();
+      if (cleanup) unmounts.push(cleanup);
+    },
+    unmountAll() { unmounts.splice(0).forEach((cleanup) => cleanup()); },
+    /** Renders both hooks again and says how often each asks on the clock now. */
+    intervals() {
+      count.useInboxCount();
+      pending.usePendingApprovals();
+      return { count: every(COUNT_KEY), pending: every(PENDING_KEY) };
+    },
+    refusedPending() { pending.usePendingApprovals(); return every(PENDING_KEY, null); },
+    pendingInterval() { pending.usePendingApprovals(); return options.get(PENDING_KEY)!.refreshInterval; },
+    deliver(event: string) {
+      if (event === 'disconnect') socket.connected = false;
+      if (event === 'connect') socket.connected = true;
+      for (const listener of [...(listeners.get(event) ?? [])]) listener();
+    },
+    listening: (event: string) => listeners.get(event)?.length ?? 0,
+    /** Runs every timer that is waiting. */
+    tick() { const due = timers; timers = []; due.forEach((run) => run()); },
+  };
+}
+
+const sorted = (values: string[]) => [...values].sort();
+
+test('both ask every 15 seconds until the server has joined this connection, and every 90 after', () => {
+  const t = tab();
+  t.mountCount();
+  assert.deepEqual(t.intervals(), { count: 15_000, pending: 15_000 });
+  // Connected is not joined: events reach this tab only from presence:init on.
+  t.deliver('connect');
+  assert.deepEqual(t.intervals(), { count: 15_000, pending: 15_000 });
+  t.deliver('presence:init');
+  assert.deepEqual(t.intervals(), { count: 90_000, pending: 90_000 });
+});
+
+test('a lost connection goes back to every 15 seconds, and the next join reads both once', () => {
+  const t = tab({ connected: true });
+  t.mountCount();
+  assert.deepEqual(t.intervals(), { count: 90_000, pending: 90_000 });
+  t.deliver('disconnect');
+  assert.deepEqual(t.intervals(), { count: 15_000, pending: 15_000 });
+  assert.deepEqual(t.reads, []);
+  t.deliver('connect');
+  t.deliver('presence:init');
+  t.tick();
+  assert.deepEqual(sorted(t.reads), sorted([COUNT_KEY, PENDING_KEY]));
+});
+
+test('without a signed-in token nothing listens and both stay at 15 seconds', () => {
+  const t = tab({ token: null, connected: true });
+  t.mountCount();
+  assert.equal(t.listening('presence:init'), 0);
+  assert.deepEqual(t.intervals(), { count: 15_000, pending: 15_000 });
+});
+
+test('once nothing listens any more, the connection is not assumed to be up', () => {
+  const t = tab({ connected: true });
+  t.mountCount();
+  t.mountCount();
+  t.unmountAll();
+  for (const event of ['presence:init', 'disconnect', 'attention:new', 'attention:updated', 'notification:new']) {
+    assert.equal(t.listening(event), 0, event);
+  }
+  assert.deepEqual(t.intervals(), { count: 15_000, pending: 15_000 });
+});
+
+test('a burst of events heard by several consumers makes one read of the count', () => {
+  const t = tab({ connected: true });
+  t.mountCount();
+  t.mountCount();
+  t.mountCount();
+  for (const event of ['attention:new', 'attention:updated', 'notification:new', 'notification:new']) t.deliver(event);
+  t.tick();
+  assert.deepEqual(t.reads, [COUNT_KEY]);
+  t.reads.length = 0;
+  t.deliver('presence:init');
+  t.deliver('presence:init');
+  t.tick();
+  assert.deepEqual(sorted(t.reads), sorted([COUNT_KEY, PENDING_KEY]));
+});
+
+test('a notice sent with no Needs-you event still has the count read, which raises its item', () => {
+  const t = tab({ connected: true });
+  t.mountCount();
+  t.deliver('notification:new');
+  t.tick();
+  assert.deepEqual(t.reads, [COUNT_KEY]);
+});
+
+test('both still read on focus, and a refused queue is still not asked on the clock', () => {
+  const t = tab({ connected: true });
+  t.mountCount();
+  t.intervals();
+  assert.equal(t.options.get(COUNT_KEY)!.revalidateOnFocus, true);
+  assert.equal(t.options.get(PENDING_KEY)!.revalidateOnFocus, true);
+  assert.equal(t.refusedPending(), 0);
+  t.deliver('disconnect');
+  assert.equal(t.refusedPending(), 0);
+});
+
+test('the queue’s interval is the same value on every render, so a busy screen does not keep restarting its timer', () => {
+  const t = tab({ connected: true });
+  t.mountCount();
+  const first = t.pendingInterval();
+  assert.equal(t.pendingInterval(), first);
+  t.deliver('disconnect');
+  const down = t.pendingInterval();
+  assert.notEqual(down, first);
+  assert.equal(t.pendingInterval(), down);
+});
+
+test('idle and connected, each key is asked at least 80% less often than before', () => {
+  const t = tab({ connected: true });
+  t.mountCount();
+  const after = t.intervals();
+  const window = 30 * 60_000;
+  for (const [key, interval] of Object.entries(after)) {
+    const before = window / BEFORE_MS;
+    const now = window / interval;
+    assert.ok(1 - now / before >= 0.8, `${key}: ${before} reads before, ${now} now`);
+  }
+});
