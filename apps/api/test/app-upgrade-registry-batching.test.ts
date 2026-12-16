@@ -110,10 +110,23 @@ function fixture() {
   return { calls, current, proof, alias, state, action, root, run: (entries = [root]) => trustedUpgradeRegistryEntries(entries as never, tx as never) };
 }
 
+async function assertCandidateOutcome(f: ReturnType<typeof fixture>) {
+  // The beforeFull hook may change cardinality between the probe and full reads.
+  const outcome = await f.run().then(entries => ({entries}), error => ({error}));
+  if (f.state.aliasTotal > 256 || f.state.aliasRows > 1 || f.state.auditOrg !== f.root.org_id) {
+    assert.ok('error' in outcome);
+    assert.equal(outcome.error.code, 'APP_CONNECTION_PROFILE_UNAVAILABLE');
+    assert.equal(outcome.error.status, 503);
+  } else assert.deepEqual(outcome, {entries: []});
+}
+
 test('cold probe/full snapshot and warm content probe retain one complete fresh action-pin query', async () => {
   const f = fixture(), result = await f.run();
   assert.equal(result.length, 1); assert.equal(result[0]!.runtime_registration_id, f.alias.registration_id); assert.equal(f.calls.length, 3);
   const query = f.calls[1]!.text;
+  assert.match(query, /row_number\(\) over \(order by/i);
+  assert.match(query, /"app_resource_bindings"\."state" =/);
+  assert.ok(f.calls[1]!.values.includes('active'));
   assert.match(query, /left join lateral/u); assert.ok(f.calls[1]!.values.includes(257) && f.calls[1]!.values.includes(2));
   assert.match(query, /count\(\*\) over/u); assert.match(query, /"alias_total" <= 256/u);
   for (const table of ['app_installations', 'registry_prior_version', 'registry_target_version', 'app_connection_sessions',
@@ -126,7 +139,7 @@ test('cold probe/full snapshot and warm content probe retain one complete fresh 
     assert.deepEqual(selected, [...fields, ...fields], 'hash and typed successor selection use exactly the validator inputs');
   }
   assert.match(f.calls[2]!.text, /"app_runtime_bindings"\."org_id" = \$/u);
-  assert.deepEqual(f.calls.slice(0, 2).map(call => call.name), ['deft_registry_probe_v2_o1', 'deft_registry_full_v2_o1']);
+  assert.deepEqual(f.calls.slice(0, 2).map(call => call.name), ['deft_registry_probe_v3_o1', 'deft_registry_full_v3_o1']);
   const probeSelect = f.calls[0]!.text.split(' from ')[0]!;
   assert.match(probeSelect, /sha256\(convert_to\(/u); assert.match(probeSelect, /to_jsonb\("app_resource_bindings"\)/u);
   assert.doesNotMatch(probeSelect, /to_jsonb\("registry_(?:prior|target)_version"\)/u);
@@ -170,7 +183,7 @@ test('revocation owner epoch membership trust and every complete pin still fence
     (f: ReturnType<typeof fixture>) => { f.current.trust.after_state.trusted = false; },
     (f: ReturnType<typeof fixture>) => { f.current.target.manifest.future_authority = true; },
   ];
-  for (const change of changes) { const f = fixture(); assert.equal((await f.run()).length, 1); change(f); assert.deepEqual(await f.run(), []); }
+  for (const change of changes) { const f = fixture(); assert.equal((await f.run()).length, 1); change(f); await assertCandidateOutcome(f); }
 });
 
 test('alias/proof set insertion, proof cardinality, owner/org replay and missing or duplicate source pins fail closed', async () => {
@@ -187,7 +200,7 @@ test('alias/proof set insertion, proof cardinality, owner/org replay and missing
     (f: ReturnType<typeof fixture>) => { f.state.actions.length = 0; },
     (f: ReturnType<typeof fixture>) => { f.proof.source_actions.push(f.proof.source_actions[0]!); },
     (f: ReturnType<typeof fixture>) => { f.proof.source_actions.push({ id: randomUUID(), digest: hash }); },
-  ]) { const f = fixture(); change(f); assert.deepEqual(await f.run(), []); }
+  ]) { const f = fixture(); change(f); await assertCandidateOutcome(f); }
   const malformed = fixture(); malformed.alias.runtime_epoch = 0; await assert.rejects(malformed.run());
 });
 
@@ -231,7 +244,7 @@ test('B zero aliases, overflow, malformed proof and duplicate proof replace all 
     (f: ReturnType<typeof fixture>) => { f.state.aliasTotal = 257; },
     (f: ReturnType<typeof fixture>) => { f.state.proofRows = 2; },
     (f: ReturnType<typeof fixture>) => { f.proof.request_id = randomUUID(); }]) {
-    const f = fixture(); f.state.beforeFull = () => change(f); assert.deepEqual(await f.run(), []);
+    const f = fixture(); f.state.beforeFull = () => change(f); await assertCandidateOutcome(f);
     assert.equal(f.calls.filter(call => call.text.includes('from "app_runtime_bindings"')).length, 0);
   }
 });
@@ -279,7 +292,7 @@ test('warm caches cannot hide alias/proof removal, duplicate insertion, overflow
     (f: ReturnType<typeof fixture>) => { f.state.proofPresent = false; },
     (f: ReturnType<typeof fixture>) => { f.state.aliasTotal = 257; },
     (f: ReturnType<typeof fixture>) => { f.proof.source_actions.push({ id: randomUUID(), digest: hash }); }]) {
-    const f = fixture(); assert.equal((await f.run()).length, 1); change(f); assert.deepEqual(await f.run(), []);
+    const f = fixture(); assert.equal((await f.run()).length, 1); change(f); await assertCandidateOutcome(f);
   }
 });
 
@@ -291,7 +304,7 @@ test('prepared handles use current transaction clients and stable per-mode/org-c
     assert.notDeepEqual(a.calls[index]!.values, b.calls[index]!.values, 'current org values are parameters');
   }
   const c = fixture(); await c.run([c.root, { ...c.root, org_id: randomUUID() }]);
-  assert.equal(c.calls[0]!.name, 'deft_registry_full_v2_o2');
+  assert.equal(c.calls[0]!.name, 'deft_registry_full_v3_o2');
   assert.notEqual(c.calls[0]!.text, a.calls[1]!.text);
 });
 

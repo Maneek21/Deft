@@ -8,7 +8,8 @@ import {drizzle} from 'drizzle-orm/node-postgres';
 import {Hono} from 'hono';
 import {appHttpFailure} from '../src/routes/app-http-errors.js';
 import {getAppConnectionSessionRegistry,loadAppConnectionSessionRegistry,preauthenticateAppConnectionTransport,
-  registrySkippedAliases,connectionProfileDigest} from '../src/lib/app-connection-session-registry.js';
+  connectionRegistryFence,registrySkippedAliases,connectionProfileDigest} from '../src/lib/app-connection-session-registry.js';
+import {withRegistryGeneration} from '../src/lib/app-integration-tool-authority.js';
 import {withAuthorityRegistryScope} from '../src/lib/app-authority-registry-scope.js';
 import type {AppRunTransaction} from '../src/lib/app-run-repository.js';
 
@@ -32,6 +33,7 @@ test('registry distinguishes absent, skipped, overflow and failed reads across s
  let mode='failure',calls=0;
  const tx=drizzle({query:async(query:{text:string;name:string})=>{
   calls++;
+  if(mode==='replace'){mode='absent';await write([{...root,runtime_auth_token:'c'.repeat(43)}]);return {rows:[]};}
   if(mode==='failure')throw Object.assign(Error('private database fault'),{code:'55P03'});
   if(mode==='absent')return {rows:[]};
   assert.match(query.text,/alias_total/);
@@ -44,7 +46,9 @@ test('registry distinguishes absent, skipped, overflow and failed reads across s
  const lookup=()=>resolveOwnerConnectionProfile(root.org_id,root.installation_id,policy,profile.operator_user_id,tx);
  const transport=()=>ownerConnectionTransportDigest(root.org_id,root.installation_id,profile,tx);
  const unavailable={code:'APP_CONNECTION_PROFILE_UNAVAILABLE',status:503};
- await assert.rejects(loadAppConnectionSessionRegistry(path,tx),unavailable);
+ await assert.rejects(loadAppConnectionSessionRegistry(path,tx),error=>error instanceof Error&&'code' in error
+  &&error.code===unavailable.code&&error.cause instanceof Error&&error.cause.cause instanceof Error
+  &&'code' in error.cause.cause&&error.cause.cause.code==='55P03');
  await assert.rejects(lookup(),unavailable);
  await assert.rejects(transport(),unavailable);
  await assert.rejects(withAuthorityRegistryScope(()=>getAppConnectionSessionRegistry(tx)),unavailable);
@@ -56,7 +60,17 @@ test('registry distinguishes absent, skipped, overflow and failed reads across s
  const before=calls;
  await preauthenticateAppConnectionTransport(scope,'Bearer '+bearer);
  assert.equal(calls,before);
+ const initial=await connectionRegistryFence();
+ mode='replace';
+ await assert.rejects(getAppConnectionSessionRegistry(tx),{code:'APP_STALE',status:409});
+ assert.notEqual((await connectionRegistryFence()).generation,initial.generation);
+ await write([root]);
  mode='absent';
+ await assert.rejects(withRegistryGeneration(async()=>{
+  await connectionRegistryFence();
+  await write([{...root,runtime_auth_token:'c'.repeat(43)}]);
+  try{await lookup();}finally{await write([root]);}
+ }),{code:'APP_STALE',status:409});
  assert.deepEqual(await lookup(),profile);
  assert.match(await transport(),/^sha256:/);
  (await getAppConnectionSessionRegistry(tx)).authenticate({...scope,...root} as never,'Bearer '+bearer);
@@ -73,4 +87,8 @@ test('registry distinguishes absent, skipped, overflow and failed reads across s
  assert.deepEqual(registrySkippedAliases(reviewed),[{ordinal:1,status:'not_evaluated',reason:'proof_missing'}]);
  reviewed.authenticate({...scope,...root} as never,'Bearer '+bearer);
  assert.throws(()=>reviewed.authenticate({...scope,...root,runtime_registration_id:alias.registration_id,runtime_epoch:2} as never,'Bearer '+bearer),unavailable);
+ await writeFile(path,Buffer.concat([Buffer.from(' '),Buffer.from([0xff])]));
+ await assert.rejects(preauthenticateAppConnectionTransport(scope,'Bearer '+bearer),unavailable);
+ await assert.rejects(connectionRegistryFence(),unavailable);
+ await assert.rejects(withAuthorityRegistryScope(()=>getAppConnectionSessionRegistry()),unavailable);
 });

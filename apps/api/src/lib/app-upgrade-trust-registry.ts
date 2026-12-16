@@ -98,16 +98,16 @@ type Skipped = (ordinal: number, reason: 'explicit_root' | 'proof_missing' | 'pr
 function currentRegistryQuery(tx: UpgradeTx, entries: readonly Entry[]) {
   // Bound the original alias row set BEFORE any proof or point-fact joins.
   // Separate ordinals retain duplicate aliases independently of proof cardinality.
-  const limited = tx.select({ org_id: auditLog.org_id, metadata: auditLog.metadata }).from(auditLog)
+  const limited = tx.select({ audit_id: auditLog.id, org_id: auditLog.org_id, metadata: auditLog.metadata }).from(auditLog)
     .innerJoin(appResourceBindings, and(eq(appResourceBindings.org_id, auditLog.org_id),
-      eq(appResourceBindings.runtime_registration_id, auditLog.entity_id)))
+      eq(appResourceBindings.runtime_registration_id, auditLog.entity_id), eq(appResourceBindings.state, 'active')))
     .innerJoin(appInstallations, and(eq(appInstallations.org_id, appResourceBindings.org_id),
       eq(appInstallations.id, appResourceBindings.app_installation_id), eq(appInstallations.active_version_id, appResourceBindings.app_version_id)))
     .where(and(inArray(auditLog.org_id, [...new Set(entries.map(entry => entry.org_id))]),
       eq(auditLog.action, UPGRADE_ALIAS_ACTION), eq(auditLog.actor_type, 'system'), eq(auditLog.entity_type, 'app_runtime_registration')))
-    .limit(257).as('registry_alias_limit');
+    .groupBy(auditLog.id, auditLog.org_id, auditLog.metadata).orderBy(auditLog.id).limit(257).as('registry_alias_limit');
   const aliases = tx.select({ org_id: limited.org_id, metadata: limited.metadata,
-    ordinal: sql<number>`cast(row_number() over () as integer)`.as('alias_ordinal'),
+    ordinal: sql<number>`cast(row_number() over (order by ${limited.audit_id}) as integer)`.as('alias_ordinal'),
     total: sql<number>`cast(count(*) over () as integer)`.as('alias_total') }).from(limited).as('registry_aliases');
   const aliasId = (field: string) => uuid(sql`${aliases.metadata}->>${field}`);
   const proof = tx.select({ audit_id: proofAudit.id, metadata: proofAudit.metadata }).from(proofAudit)
@@ -152,8 +152,8 @@ function currentRegistryQuery(tx: UpgradeTx, entries: readonly Entry[]) {
   // Prepare on this invocation's transaction session only. Never retain a
   // transaction-bound handle. Shape depends on mode and unique org count.
   const count = new Set(entries.map(entry => entry.org_id)).size;
-  return { probe: () => join(tx.select(probeHeader).from(aliases).$dynamic()).prepare('deft_registry_probe_v2_o' + count).execute(),
-    full: () => join(tx.select({ ...header, ...currentFactSelection }).from(aliases).$dynamic()).prepare('deft_registry_full_v2_o' + count).execute() };
+  return { probe: () => join(tx.select(probeHeader).from(aliases).$dynamic()).prepare('deft_registry_probe_v3_o' + count).execute(),
+    full: () => join(tx.select({ ...header, ...currentFactSelection }).from(aliases).$dynamic()).prepare('deft_registry_full_v3_o' + count).execute() };
 }
 type RegistryRows = Awaited<ReturnType<ReturnType<typeof currentRegistryQuery>['full']>>;
 type RegistryHeader = Pick<RegistryRows[number], 'ordinal' | 'alias_total' | 'alias_org_id' |

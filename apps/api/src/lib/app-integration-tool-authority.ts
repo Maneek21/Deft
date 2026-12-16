@@ -1,9 +1,25 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {sql} from 'drizzle-orm';
 import {ZodError} from 'zod';
 import {AppError} from './app-errors.js';
 import {isDeepStrictEqual} from 'node:util';
 import type {AppRunTransaction} from './app-run-repository.js';
 import type {AppIntegrationToolOperation} from '../../../../packages/app-kit/src/app-integration-tools.js';
+// Only an invalidation marker crosses reads. Every participating loader still
+// acquires the file and verifies the entire deployment on its own connection.
+const observations = new AsyncLocalStorage<{ generation?: string }>();
+export function withRegistryGeneration<T>(work: () => Promise<T>): Promise<T> {
+  return observations.getStore() ? work() : observations.run({}, work);
+}
+export function registryGenerationActive() { return !!observations.getStore(); }
+export function observeDeployment(generation: string) {
+  const state = observations.getStore();
+  if (!state) return;
+  if (state.generation !== undefined && state.generation !== generation)
+    throw new AppError('Deployment changed during verification', 'APP_STALE', 409, { reason: 'registry_changed' });
+  state.generation = generation;
+}
+
 export type AppIntegrationToolCaller=Readonly<{org_id:string;user_id:string;kind:'human'|'defty'|'personal_mcp';
  principal_id:string;access_expires_at:number;authorization_version?:number;conversation_id?:string;employee_id?:string}>;
 export type AppIntegrationToolTarget=Readonly<{installation_id:string;account_ref:string;resource_binding_id:string;store_key:string}>;
