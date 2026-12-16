@@ -17,6 +17,7 @@ import { installApp } from './app.mjs';
 import { papers } from './papers.mjs';
 import { talk } from './talk.mjs';
 import { settled, wantsSettled } from './settled.mjs';
+import { place, wantsPlace } from './place.mjs';
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = arg('base');
@@ -100,7 +101,11 @@ const paper = await papers({ base: BASE, nadia, as: (k) => others[k], state, sco
 const chat = await talk({ base: BASE, nadia, as: (k) => others[k], state, sql, lit, step, newId });
 // ---- delivery notes to agents, settled by the agent's answer or still waiting (170, piece 31) ----
 // Only for a job that photographs a "settled" page, so every other job's company stays as it was.
-const notes = wantsSettled(process.env.JOB ? JSON.parse(process.env.JOB) : null) ? await settled({ base: BASE, nadia, sql, lit, step }) : {};
+const JOB = process.env.JOB ? JSON.parse(process.env.JOB) : null;
+const notes = wantsSettled(JOB) ? await settled({ base: BASE, nadia, sql, lit, step }) : {};
+// ---- approval cards under the agent's answer, in a channel, a thread and DMs (170, piece 32) ----
+// Only for a job that photographs a "place" page.
+const placed = wantsPlace(JOB) ? await place({ base: BASE, nadia, sql, lit, step, project: state.ids.projects.launch }) : {};
 
 // ---- Defty ----
 await step('a Defty answer', async () => {
@@ -155,7 +160,7 @@ const vars = {
   wiki: one('SELECT slug FROM wiki_pages WHERE is_deleted = false ORDER BY slug LIMIT 1;') ?? one('SELECT slug FROM wiki_pages ORDER BY slug LIMIT 1;'),
   contact: Object.values(state.ids.contacts)[0]?.contactId,
   approval: one(`SELECT id FROM agent_actions WHERE approval_status = 'pending' AND params::text LIKE '%which day this week can you confirm%' ORDER BY created_at DESC LIMIT 1;`),
-  ...long, ...app, ...paper, ...chat, ...notes,
+  ...long, ...app, ...paper, ...chat, ...notes, ...placed,
 };
 state.sessions = { ...state.sessions, nadia: nadia.toJSON(), ...Object.fromEntries(Object.entries(others).map(([k, s]) => [k, s.toJSON()])) };
 delete state.password;

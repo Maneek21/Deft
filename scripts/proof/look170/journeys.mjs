@@ -228,6 +228,21 @@ const motionSteps = async (page, note, device) => {
   });
 };
 
+// Where a waiting card sits in the room (170, piece 32): the card must hang under the agent's answer, not under the
+// question. Read from the page itself: the last message row that starts before the card (or holds it) is its place.
+const cardPlace = (page, ids) => page.evaluate(({ ask, reply, title }) => {
+  const rows = [...document.querySelectorAll('[data-message-id]')];
+  const row = (id) => rows.find((r) => r.getAttribute('data-message-id') === id) ?? null;
+  const askRow = row(ask); const replyRow = row(reply);
+  const card = [...document.querySelectorAll('[data-approval-card]')].filter((c) => (c.textContent ?? '').includes(title)).pop() ?? null;
+  const found = { question: Boolean(askRow), answer: Boolean(replyRow), card: Boolean(card) };
+  if (!askRow || !replyRow || !card) return { found, under: null, ok: false };
+  const startsBefore = (a, b) => a === b || Boolean(a.compareDocumentPosition(b) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY));
+  const holder = rows.filter((r) => startsBefore(r, card)).pop() ?? null;
+  const under = holder?.getAttribute('data-message-id') ?? null;
+  return { found, under: under === reply ? 'answer' : under === ask ? 'question' : under, ok: askRow !== replyRow && startsBefore(askRow, replyRow) && holder === replyRow };
+}, ids);
+
 const journeys = {
   approval: {
     path: '/chat?space={space}',
@@ -273,6 +288,23 @@ const journeys = {
       const made = async () => { const a = await nadia.get(`/api/projects/${state.ids.projects.launch}/tasks`); return (a.tasks ?? a).some((t) => t.title === title); };
       let approve = await card(/^(Approve|Review|Create task)/, 30);
       if (!approve) throw new Error('the card for this question did not show');
+      // The order the owner asked for: question, its note, Scout's answer, then the card under that answer.
+      const answered = await eventually(async () => {
+        const list = await nadia.get(`/api/messages/${space}?limit=20`);
+        const reply = (list.messages ?? list)
+          .filter((m) => !m.parent_id && m.content.includes('I can add it to the launch project') && (!scout.userId || m.user_id === scout.userId)
+            && new Date(m.created_at) >= new Date(asked.created_at))
+          .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))[0];
+        if (!reply) throw new Error('Scout\'s answer did not arrive');
+        return reply;
+      }, { tries: 10, waitMs: 1000 }).catch(() => null);
+      let place = { found: { answer: false }, under: null, ok: false };
+      for (let i = 0; answered && i < 20 && !place.ok; i += 1) {
+        place = await cardPlace(page, { ask: asked.id, reply: answered.id, title });
+        if (!place.ok) await pause(500);
+      }
+      note.card_place = place.under;
+      note.card_after_agent_message = place.ok;
       await approve.scrollIntoViewIfNeeded();
       await pause(2500);
       // An action raised to full review opens in full first; then the button says what it does.
@@ -299,6 +331,8 @@ const journeys = {
         await pause(3500);
         note.task_gone = !await made();
       }
+      // Played to the end so the film shows it all, then red: the card was not under Scout's answer.
+      if (!note.card_after_agent_message) throw new Error(`the card was not under the agent's answer (it sat under: ${note.card_place ?? 'nothing found'})`);
     },
   },
   theme: {
