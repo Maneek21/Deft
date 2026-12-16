@@ -1,21 +1,26 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHmac } from 'node:crypto';
+import { Hono } from 'hono';
+import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
+import { accessLossBarrierCovers, currentAccessGeneration } from '../src/lib/document-access-change.js';
+import { applySuggestion, rejectSuggestion, reviewSuggestion } from '../src/lib/document-suggestions.js';
+import { env } from '../src/lib/env.js';
+import { mcpIntent } from '../src/lib/mcp-intent.js';
 import { test } from 'node:test';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 import { setupDrivesFixture } from './fixtures/drives-fixture.js';
 import { startCollabTestServer } from './fixtures/collab-client.js';
-import { closeDb } from '../src/lib/db.js';
+import { closeDb, db } from '../src/lib/db.js';
 import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
-import { runMcpWrite } from '../src/lib/mcp-receipts.js';
-import { writeScope } from '../src/lib/mcp-tools/human/idempotency.js';
+import { nativeCreateRequests } from '@deft/db/schema';
+import { wasReplayed, withIdempotency, writeScope } from '../src/lib/mcp-tools/human/idempotency.js';
 import { documentActionTransaction } from '../src/lib/mcp-tools/documents.js';
-import { docsTools, documentTransaction } from '../src/lib/mcp-tools/human/domains/docs.js';
-import { sheetsEnabled } from '../src/lib/sheets-flag.js';
+import { docsTools } from '../src/lib/mcp-tools/human/domains/docs.js';
 import { setAgentEditMode } from '../src/lib/document-edit-landing.js';
-import { restoreDocument } from '../src/lib/documents.js';
+import { restoreDocument, softDeleteDocument } from '../src/lib/documents.js';
 import { onDocumentEvent } from '../src/lib/document-events.js';
 
-test('thread, notice, proposal, archive and receipt commit together', { skip: !safeTestDatabaseUrl() }, async () => {
+test('threads and proposals commit with receipts while archive requires review', { skip: !safeTestDatabaseUrl() }, async () => {
   const fx = await setupDrivesFixture('docactions');
   const server = await startCollabTestServer(fx);
   const { orgId, client, workspaceDriveId: driveId, people: { member } } = fx;
@@ -25,10 +30,10 @@ test('thread, notice, proposal, archive and receipt commit together', { skip: !s
   });
   try {
     const scopes = ['read:workspace', 'write:workspace'];
-    const { tokenId } = await issuePersonalMcpToken({ orgId, userId: member, createdBy: member, name: 'fixture', scopes });
+    const { tokenId, raw } = await issuePersonalMcpToken({ orgId, userId: member, createdBy: member, name: 'fixture', scopes });
     const ctx = { org_id: orgId, user_id: member, role: 'member' as const, principal_kind: 'human' as const,
       token_id: tokenId, scopes };
-    const secret = randomBytes(32);
+    const app = new Hono().route('/api/mcp/v1', mcpServerV1Routes);
     const doc = await fx.insertDocument({ driveId });
     const child = await fx.insertDocument({ driveId, parentDocumentId: doc });
     const comment = { document_id: doc, body_markdown: 'fixture body' };
@@ -37,21 +42,28 @@ test('thread, notice, proposal, archive and receipt commit together', { skip: !s
     const handler = (name: string) => docsTools.find(tool => tool.name === name)!.handler;
     // Only these isolated test operations have no legacy writers. Production
     // requests retain the historical proof requirement on the same payload.
-    async function run(tool: 'document_comment' | 'note_archive' | 'document_edit' | 'sheet_write_cells',
-      input: Record<string, unknown>, key = 'one', fault = false) {
-      const adapter = tool === 'note_archive' ? documentTransaction(tool, input, ctx) : documentActionTransaction(tool, input, ctx);
-      const answer = await runMcpWrite({
-        scope: writeScope('test_' + tool, key, ctx), secret, payload: input, compatibility: 'new',
-        authorize: documentTransaction('note_archive', {}, ctx).authorizeUnkeyed,
-        effect: async tx => {
-          const id = await adapter.effect(tx);
-          if (fault) throw new Error('before receipt');
-          return id;
-        },
-        project: adapter.project,
-      });
-      if (!answer.replayed) await adapter.afterCommit();
-      return { replayed: answer.replayed, data: JSON.parse(answer.value!.content[0]!.text) };
+    async function run(tool: 'document_comment' | 'document_edit' | 'sheet_write_cells',
+      input: Record<string, unknown>, key = 'one', fault = false, loseDelivery = false) {
+      const adapter = documentActionTransaction(tool, input, ctx);
+      let refusal: unknown;
+      const answer = await withIdempotency('test_' + tool, { ...input, idempotency_key: key }, ctx,
+        async () => assert.fail('expected a keyed operation'), { transaction: {
+          ...adapter, compatibility: 'new',
+          effect: async tx => {
+            try {
+              const id = await adapter.effect(tx);
+              if (fault) throw new Error('before receipt');
+              return id;
+            } catch (error) { refusal = error; throw error; }
+          },
+        } });
+      const text = answer.content[0]!.text;
+      if (answer.isError) throw refusal ?? Object.assign(new Error(text), { code: text.split(':')[0] });
+      if (!loseDelivery) {
+        await adapter.afterCommit();
+        await adapter.afterCommit();
+      }
+      return { replayed: wasReplayed(answer), data: JSON.parse(text) };
     }
     const threads = async () => (await client.query('SELECT id FROM document_comments WHERE org_id=$1 AND document_id=$2', [orgId, doc])).rows;
     const jobs = async () => (await client.query("SELECT id FROM job_queue WHERE org_id=$1 AND dedupe_key LIKE 'document-notice:%'", [orgId])).rowCount;
@@ -65,8 +77,45 @@ test('thread, notice, proposal, archive and receipt commit together', { skip: !s
     const privateDoc = await fx.insertDocument({ driveId: privateDrive });
     await fx.share(privateDoc, { user: member }, 'view');
     await assert.rejects(run('document_comment', { ...comment, document_id: privateDoc }), { code: 'FORBIDDEN_ROLE' });
-    await assert.rejects(run('note_archive', { note_id: privateDoc }), { code: 'FORBIDDEN_ROLE' });
     await assert.rejects(run('document_edit', { ...edit, document_id: privateDoc }), { code: 'FORBIDDEN_ROLE' });
+    // Inspect contention from the blocking connection. Never wait on a
+    // membership row while holding the account lock in the opposite order.
+    async function blockedByFixture() {
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        const result = await client.query('SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))');
+        if (result.rowCount) return;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.fail('expected the document transaction to wait');
+    }
+    await client.query('BEGIN');
+    await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [member]);
+    const waiting = run('document_comment', { ...comment, document_id: privateDoc }, 'order').catch(error => error.code);
+    try {
+      await blockedByFixture();
+      // The current platform already holds membership before account.
+      // NOWAIT observes the inversion without creating a deadlock.
+      await assert.rejects(client.query('SELECT id FROM org_members WHERE org_id=$1 AND user_id=$2 FOR UPDATE NOWAIT',
+        [orgId, member]), { code: '55P03' });
+    } finally {
+      await client.query('ROLLBACK');
+      assert.equal(await waiting, 'FORBIDDEN_ROLE');
+    }
+    await fx.share(privateDoc, { user: member }, 'edit');
+    await client.query('BEGIN');
+    await client.query('SELECT id FROM drives WHERE org_id=$1 AND id=$2 FOR UPDATE', [orgId, privateDrive]);
+    const pending = run('document_edit', { ...edit, document_id: privateDoc }, 'drive').catch(error => error.code);
+    try {
+      await blockedByFixture();
+      await fx.share(privateDoc, { user: member }, 'view');
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      assert.equal(await pending, 'FORBIDDEN_ROLE');
+    }
     await assert.rejects(run('document_comment', { ...comment, block_id: 'missing' }), { code: 'BLOCK_NOT_FOUND' });
     await assert.rejects(run('document_comment', comment, 'one', true), /before receipt/);
     assert.equal((await threads()).length, 0);
@@ -94,7 +143,9 @@ test('thread, notice, proposal, archive and receipt commit together', { skip: !s
     assert.equal(proposal.data.landing, 'suggest');
     assert.equal((await run('document_edit', edit)).data.action_id, proposal.data.action_id);
     assert.deepEqual(await proposals(), [{ status: 'pending' }]);
-    if (sheetsEnabled()) {
+    const previousFlag = process.env.DEFT_SHEETS_ENABLED;
+    try {
+      process.env.DEFT_SHEETS_ENABLED = 'true';
       const created = await handler('document_create')({ title: 'sheet', kind: 'spreadsheet', drive_id: driveId }, ctx);
       const sheetId = JSON.parse(created.content[0]!.text).document_id;
       assert.ok(sheetId);
@@ -107,35 +158,91 @@ test('thread, notice, proposal, archive and receipt commit together', { skip: !s
       const suggested = await run('sheet_write_cells', sheetEdit);
       assert.ok(suggested.data.action_id);
       assert.equal((await run('sheet_write_cells', sheetEdit)).data.action_id, suggested.data.action_id);
+      const limitedDrive = await fx.insertDrive({ kind: 'private' });
+      const limitedSheet = await fx.insertDocument({ driveId: limitedDrive });
+      await client.query("UPDATE documents SET kind='spreadsheet' WHERE org_id=$1 AND id=$2", [orgId, limitedSheet]);
+      await fx.share(limitedSheet, { user: member }, 'view');
+      await assert.rejects(run('document_edit', { ...edit, document_id: sheetId }, 'kind'), { code: 'WRONG_DOCUMENT_KIND' });
+      await assert.rejects(run('sheet_write_cells', { ...sheetEdit, document_id: limitedSheet }, 'view'), { code: 'FORBIDDEN_ROLE' });
+      process.env.DEFT_SHEETS_ENABLED = 'false';
+      for (const document_id of [limitedSheet, sheetId]) {
+        await assert.rejects(run('document_edit', { ...edit, document_id }, 'hidden'), { code: 'NOT_FOUND' });
+        await assert.rejects(run('sheet_write_cells', { ...sheetEdit, document_id }, 'hidden'), { code: 'NOT_FOUND' });
+      }
+      assert.deepEqual((await run('sheet_write_cells', sheetEdit)).data, { landing: 'suggest' });
+      assert.deepEqual((await run('document_comment', cells, 'sheet')).data, { commented: true });
+    } finally {
+      if (previousFlag === undefined) delete process.env.DEFT_SHEETS_ENABLED;
+      else process.env.DEFT_SHEETS_ENABLED = previousFlag;
     }
-    await assert.rejects(run('note_archive', archive, 'one', true), /before receipt/);
-    assert.equal(await tree(), 0);
-    assert.equal(deleted.length, 0);
-    assert.deepEqual(await proposals(), [{ status: 'pending' }]);
-    const done = await run('note_archive', archive);
-    assert.deepEqual(done.data, { archived: true });
+    const snapshot = async () => ({
+      generation: currentAccessGeneration(), deleted: deleted.length,
+      barriers: [doc, child].map(id => accessLossBarrierCovers(orgId, id, member)),
+      documents: (await client.query('SELECT id, revision, updated_at, deleted_at, is_deleted FROM documents WHERE org_id=$1 ORDER BY id', [orgId])).rows,
+      proposals: await proposals(),
+      effects: await Promise.all(['attention_items', 'attention_events', 'job_queue', 'notifications', 'document_versions',
+        'agent_actions', 'document_shares', 'native_create_requests'].map(async table =>
+        (await client.query('SELECT count(*) FROM ' + table + ' WHERE org_id=$1', [orgId])).rows[0].count)),
+    });
+    const before = await snapshot();
+    for (const path of ['', '/tools/call']) {
+      for (const extra of [{}, { preview: true }, { confirmed: true, manifest: 'unsigned' }]) {
+        const params = { name: 'note_archive', arguments: { ...archive, ...extra } };
+        const response = await app.request('/api/mcp/v1' + path, {
+          method: 'POST', headers: { authorization: 'Bearer ' + raw, 'content-type': 'application/json' },
+          body: JSON.stringify(path ? params : { jsonrpc: '2.0', id: 1, method: 'tools/call', params }),
+        });
+        assert.match(await response.text(), /PREVIEW_REQUIRED/);
+        assert.deepEqual(await snapshot(), before);
+      }
+    }
+    const old = await fx.insertDocument({ driveId, parentDocumentId: doc, deleted: true });
+    const hidden = await fx.insertDocument({ driveId, parentDocumentId: old });
+    await softDeleteDocument({ orgId, userId: member, documentId: doc });
     assert.equal(await tree(), 2);
+    const history = await client.query('SELECT id, is_deleted, deleted_at FROM documents WHERE org_id=$1 AND id=ANY($2::text[])', [orgId, [old, hidden]]);
+    assert.equal(history.rows.find(row => row.id === hidden).is_deleted, false);
+    assert.equal(history.rows.find(row => row.id === old).is_deleted, true);
     assert.deepEqual(await proposals(), [{ status: 'cancelled' }]);
     assert.deepEqual(deleted, [[doc, child].sort()]);
     assert.deepEqual((await run('document_comment', comment)).data, { commented: true });
     assert.deepEqual((await run('document_edit', edit)).data, { landing: 'suggest' });
     await restoreDocument({ orgId, userId: member, documentId: doc });
-    assert.ok((await run('note_archive', archive)).replayed);
+    const secret = createHmac('sha256', env.JWT_SECRET).update('workspace-receipts-v1').digest();
+    await db.insert(nativeCreateRequests).values({ ...mcpIntent(secret, writeScope('note_archive', 'done', ctx), archive), resource_id: doc });
+    const replay = await handler('note_archive')({ ...archive, idempotency_key: 'done' }, ctx);
+    assert.ok(wasReplayed(replay));
+    assert.deepEqual(JSON.parse(replay.content[0]!.text), { archived: true });
     assert.equal(await tree(), 0);
+    assert.equal((await client.query('SELECT is_deleted FROM documents WHERE org_id=$1 AND id=$2', [orgId, old])).rows[0].is_deleted, true);
     assert.equal(deleted.length, 1);
-    const other = await fx.insertDocument({ driveId });
-    const unkeyed = await handler('note_archive')({ note_id: other }, ctx);
-    assert.deepEqual(JSON.parse(unkeyed.content[0]!.text), { archived: true });
-    assert.deepEqual(deleted[1], [other]);
+    for (const decision of ['accepted', 'rejected']) {
+      const proposed = await run('document_edit', edit, decision, false, decision === 'rejected');
+      const actionId = proposed.data.action_id;
+      const suggestion = async () => (await client.query('SELECT id, status FROM document_suggestions WHERE org_id=$1 AND action_id=$2', [orgId, actionId])).rows;
+      const attention = async () => (await client.query('SELECT id FROM attention_items WHERE org_id=$1 AND source_id=$2', [orgId, actionId])).rowCount;
+      const review = { orgId, userId: member, suggestionId: (await suggestion())[0].id };
+      const { revision } = await reviewSuggestion(review);
+      assert.equal(await attention(), decision === 'accepted' ? 1 : 0);
+      if (decision === 'accepted') await applySuggestion({ ...review, blockIds: 'all', revision });
+      else await rejectSuggestion(review);
+      const settled = await snapshot();
+      assert.equal((await run('document_edit', edit, decision)).data.action_id, actionId);
+      assert.deepEqual(await suggestion(), [{ id: review.suggestionId, status: decision }]);
+      assert.deepEqual(await snapshot(), settled);
+    }
     await client.query('UPDATE mcp_tokens SET revoked_at=now() WHERE org_id=$1 AND id=$2', [orgId, tokenId]);
     await assert.rejects(run('document_comment', comment), { code: 'FORBIDDEN' });
-    await assert.rejects(run('note_archive', archive), { code: 'FORBIDDEN' });
+    assert.match((await handler('note_archive')({ ...archive, idempotency_key: 'done' }, ctx)).content[0]!.text, /FORBIDDEN/);
   } finally {
     off();
     await server.close();
     await client.query('DELETE FROM native_create_requests WHERE org_id=$1', [orgId]);
     await client.query('DELETE FROM document_user_settings WHERE org_id=$1', [orgId]);
     await client.query('DELETE FROM document_suggestions WHERE org_id=$1', [orgId]);
+    for (const table of ['attention_events', 'attention_items', 'action_receipts', 'agent_action_approvers', 'agent_mcp_call_audit']) {
+      await client.query('DELETE FROM ' + table + ' WHERE org_id=$1', [orgId]);
+    }
     await client.query('DELETE FROM agent_actions WHERE org_id=$1', [orgId]);
     await client.query('DELETE FROM mcp_tokens WHERE org_id=$1', [orgId]);
     await fx.teardown();
