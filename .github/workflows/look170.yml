@@ -7,7 +7,7 @@ name: Look pictures
 # file is checked for this run's secrets before upload (the secret check).
 on:
   push:
-    branches: [evidence/170-look]
+    branches: [evidence/170-look, evidence/170-slim-pills]
     paths: [scripts/proof/look170.json]
 
 permissions:
