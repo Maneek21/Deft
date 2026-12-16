@@ -344,6 +344,7 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.163',file:'0.3.0-preview.163-drive-file-favorites.sql',description:'Add stars on files in drives, with an org-qualified file key and a workspace check on the person'},
     {version:'0.3.0-preview.168',file:'0.3.0-preview.168-channel-hooks.sql',description:'Add incoming channel webhooks, with an org-qualified channel key, a hashed token, a workspace check on who made or revoked each one and a system sender outside every workspace'},
     {version:'0.3.0-preview.170',file:'0.3.0-preview.170-user-appearance.sql',description:'Remember the mode and highlight colour each person chose, on their account'},
+    {version:'0.3.0-preview.170.1',file:'0.3.0-preview.170.1-chat-folder-links.sql',description:'Add the folder linked to a chat, giving its members a role on that folder and everything under it, with org-qualified drive and folder keys and the chat principal check'},
   ] satisfies UpgradeMigration[],
 } as const;
 

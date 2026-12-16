@@ -125,7 +125,7 @@ import {
   softDeleteDocument, templateContentInTx, updateDocument, viewerDocumentColumns, viewerDocumentInTx,
 } from '../lib/documents.js';
 import {
-  changeShareRole, documentAudience, listDocumentShares, removeShare, shareDocument, shareShape,
+  changeShareRole, documentAudience, listDocumentAccess, removeShare, shareDocument, shareShape,
 } from '../lib/document-shares.js';
 import { couldSeeLegacySource, mappedTargetId } from '../lib/legacy-notes.js';
 import { jsonBody, noBodyOrJson } from '../lib/request-body.js';
@@ -837,7 +837,9 @@ documentRoutes.post('/:id/restore', async (c) => {
 documentRoutes.get('/:id/shares', async (c) => {
   try {
     const user = c.get('user');
-    return c.json({ shares: await listDocumentShares(user.org_id, user.id, c.req.param('id')) });
+    // Shares, and the chats whose folder the document sits under (lib/document-shares.ts, listDocumentAccess).
+    const access = await listDocumentAccess(user.org_id, user.id, c.req.param('id'));
+    return c.json({ shares: access.shares, folder_links: access.folderLinks });
   } catch (error) {
     return failed(c, error, 'list the document’s shares');
   }

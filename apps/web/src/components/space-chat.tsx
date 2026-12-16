@@ -1739,7 +1739,7 @@ export function SpaceChat({
           />
         )}
 
-        {activeTab === 'docs' && <SpaceDocsTab sessionScope={sessionCacheScope} spaceId={spaceId} spaceName={spaceName} isDm={isDm} />}
+        {activeTab === 'docs' && <SpaceDocsTab sessionScope={sessionCacheScope} spaceId={spaceId} spaceName={spaceName} isDm={isDm} isPublic={spaceType === 'public'} />}
 
         {/* Messages (kept mounted, and hidden, while the Docs tab shows) */}
         <div className={`flex-1 overflow-y-auto px-3 md:px-4 py-0.5 relative ${over ? 'md:-mr-[400px]' : ''} ${activeTab === 'docs' ? 'hidden' : ''}`} ref={scrollContainerRef}>

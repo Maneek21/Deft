@@ -20,9 +20,12 @@
 //   (a keyset cursor on the share's time and id, so every one is reachable).
 //   The route reads its authorization and each page in one read-only,
 //   repeatable-read snapshot. `can_link` offers "Link a drive" only when the
-//   chat has no link at all, whoever can see it, and the viewer holds full
-//   on some drive: a hidden link is never offered, so linking never answers
-//   with an error that reveals it.
+//   chat has no linked drive or folder at all, whoever can see it, and the
+//   viewer holds edit on some drive (enough for a new folder; a whole drive
+//   still needs full): a hidden link is never offered, so linking never
+//   answers with an error that reveals it. `linked_folder` is the chat's
+//   folder (lib/chat-folder-links.ts), with its drive's name only for someone
+//   who can view the drive.
 //
 // Every statement here is one statement for all its documents, held to the
 // access check (lib/document-access.ts); each has a planning-memory test
@@ -33,6 +36,7 @@ import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
 import { driveRoleFor, visibleDocumentCondition, visibleDriveCondition, visibleDriveIdSql, type Executor } from './document-access.js';
 import { sheetsEnabled, visibleDocumentKindCondition } from './sheets-flag.js';
+import { chatHasFolderInTx, linkedFolderFor, type LinkedFolder } from './chat-folder-links.js';
 
 type Reader = Pick<typeof db, 'select' | 'execute'>;
 /** Reads a table query: the pool, a route's snapshot or the message's own transaction. */
@@ -51,7 +55,9 @@ export type DocumentCard = { id: string; kind: DocumentKind; title: string; icon
 
 export type SpaceDocuments = {
   linked_drive: { id: string; name: string; role: DocRole } | null;
-  /** True when the chat has no link at all and the viewer holds full on some drive. */
+  /** The chat's folder (lib/chat-folder-links.ts), or null. A chat has a linked drive or a folder, never both. */
+  linked_folder: LinkedFolder | null;
+  /** True when the chat has no linked drive or folder at all and the viewer holds edit on some drive (a new folder; a drive link needs full). */
   can_link: boolean;
   shared: Array<{
     id: string; kind: DocumentKind; title: string; home: { drive_name: string | null; folder_name: string | null }; role: DocRole;
@@ -187,10 +193,11 @@ export function spaceSharedDocumentsQuery(userId: string, orgId: string, spaceId
 
 /**
  * The check behind `can_link`'s second half: one drive of `orgId` where
- * `userId` holds full. Exported for its planning test.
+ * `userId` holds at least `min` (full by default; the Docs tab asks edit,
+ * enough to make the chat a folder). Exported for its planning test.
  */
-export function fullDriveQuery(userId: string, orgId: string, reader: Selector = db) {
-  return reader.select({ id: drives.id }).from(drives).where(visibleDriveCondition(userId, orgId, 'full')).limit(1);
+export function fullDriveQuery(userId: string, orgId: string, reader: Selector = db, min: 'full' | 'edit' = 'full') {
+  return reader.select({ id: drives.id }).from(drives).where(visibleDriveCondition(userId, orgId, min)).limit(1);
 }
 
 /**
@@ -210,7 +217,8 @@ export async function spaceDocuments(reader: Reader, userId: string, orgId: stri
     ))
     .limit(1);
   const linkRole = link && !link.is_deleted ? await driveRoleFor(userId, orgId, link.id, reader) : null;
-  const canLink = !link && (await fullDriveQuery(userId, orgId, reader)).length > 0;
+  const folder = link ? null : await linkedFolderFor(reader, userId, orgId, spaceId);
+  const canLink = !link && !(await chatHasFolderInTx(reader, orgId, spaceId)) && (await fullDriveQuery(userId, orgId, reader, 'edit')).length > 0;
   const rows = (await reader.execute(spaceSharedDocumentsQuery(userId, orgId, spaceId, cursor))).rows as Array<{
     id: string; kind: DocumentKind; title: string; drive_name: string | null; folder_name: string | null; role: DocRole; share_at: string; share_id: string;
     last_edited_at: string | null; last_edited_by: string | null;
@@ -219,6 +227,7 @@ export async function spaceDocuments(reader: Reader, userId: string, orgId: stri
   const last = page[page.length - 1];
   return {
     linked_drive: link && linkRole ? { id: link.id, name: link.name, role: linkRole } : null,
+    linked_folder: folder,
     can_link: canLink,
     shared: page.map((row) => ({
       id: row.id, kind: row.kind, title: row.title, home: { drive_name: row.drive_name, folder_name: row.folder_name }, role: row.role,

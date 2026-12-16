@@ -309,9 +309,10 @@ driveFileRoutes.get('/:id', async (c) => {
       drive: viewer.drive,
       folders: viewer.folders,
       role: viewer.role,
-      can_edit: roleAtLeast(viewer.role, 'edit'),
+      // Writes need the drive role (a chat folder gives reading only: lib/drive-files.ts).
+      can_edit: roleAtLeast(viewer.driveRole, 'edit'),
       can_see_versions: history,
-      can_delete_forever: roleAtLeast(viewer.role, 'full'),
+      can_delete_forever: roleAtLeast(viewer.driveRole, 'full'),
     });
   } catch (error) {
     return failed(c, error, 'load the file');

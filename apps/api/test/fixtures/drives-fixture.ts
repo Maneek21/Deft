@@ -46,6 +46,8 @@ export type DrivesFixture = {
   insertFolder(i: { driveId: string; parentFolderId?: string }): Promise<string>;
   insertDocument(i: { driveId: string; folderId?: string; parentDocumentId?: string; title?: string; json?: JSONContent; deleted?: boolean }): Promise<string>;
   share(documentId: string, p: Principal, role: 'edit' | 'comment' | 'view'): Promise<void>;
+  /** Links `folderId` to the chat `spaceId` (doc_folder_links, a chat's folder) at `role`. */
+  linkFolder(folderId: string, spaceId: string, role: 'edit' | 'comment' | 'view'): Promise<void>;
   removeSpaceMember(spaceId: string, userId: string): Promise<void>;
   /**
    * Another person in the workspace `orgId` (an active human member by
@@ -111,7 +113,7 @@ export async function setupDrivesFixture(label: string, options: DrivesFixtureOp
       const orgs = [orgId, otherOrgId];
       // job_queue: the notice jobs the document writes queue (owner review (a)); the column has no foreign key.
       for (const table of ['job_queue', 'attention_events', 'attention_items', 'notifications', 'audit_log', 'oauth_audit_events', 'doc_favorites', 'note_document_map', 'drives_move_runs', 'document_attachments',
-        'document_comment_replies', 'document_comments', 'document_block_authors', 'document_versions', 'document_shares', 'document_access_requests', 'document_spreadsheets', 'documents', 'doc_folders', 'drive_members', 'drives']) {
+        'document_comment_replies', 'document_comments', 'document_block_authors', 'document_versions', 'document_shares', 'document_access_requests', 'document_spreadsheets', 'documents', 'doc_folder_links', 'doc_folders', 'drive_members', 'drives']) {
         await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [orgs]);
       }
       await q('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = ANY($1::text[]))', [orgs]);
@@ -233,6 +235,13 @@ export async function setupDrivesFixture(label: string, options: DrivesFixtureOp
       if (result.rowCount !== 1) throw new Error(`no document ${documentId}`);
     },
 
+    async linkFolder(folderId, spaceId, role) {
+      const result = await q(`INSERT INTO doc_folder_links (id, org_id, drive_id, folder_id, principal_type, principal_id, role, linked_by)
+        SELECT $1, f.org_id, f.drive_id, f.id, 'space', $3, $4, $5 FROM doc_folders f WHERE f.id = $2`,
+      [randomUUID(), folderId, spaceId, role, people.owner]);
+      if (result.rowCount !== 1) throw new Error(`no folder ${folderId}`);
+    },
+
     async removeSpaceMember(spaceId, userId) {
       await q('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [spaceId, userId]);
     },
@@ -272,7 +281,8 @@ export async function setupDrivesFixture(label: string, options: DrivesFixtureOp
  * manager, a private drive of member2 (comment) and the member's personal
  * drive; one in five sits in a folder and one in five is a sub-page; one in
  * three is shared with the guest (view) and one in four with the `other`
- * chat (comment).
+ * chat (comment). The Workspace drive's folder is the team chat's folder
+ * (edit).
  */
 async function seedDocuments(fx: DrivesFixture, count: number): Promise<void> {
   const { people, spaces } = fx;
@@ -286,6 +296,8 @@ async function seedDocuments(fx: DrivesFixture, count: number): Promise<void> {
   const homes = [fx.workspaceDriveId, openView, teamDrive, member2Drive, personal];
   const folders = new Map<string, string>();
   for (const drive of homes) folders.set(drive, await fx.insertFolder({ driveId: drive }));
+  // A chat's folder: the team chat holds edit on the Workspace drive's folder (lib/chat-folder-links.ts).
+  await fx.linkFolder(folders.get(fx.workspaceDriveId)!, spaces.team, 'edit');
   const previous = new Map<string, string>();
   for (let at = 0; at < count; at += 1) {
     const driveId = homes[at % homes.length]!;

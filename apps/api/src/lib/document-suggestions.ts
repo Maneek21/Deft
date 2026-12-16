@@ -1497,7 +1497,8 @@ async function cancelLostInScope(tx: Tx, scope: LossScope): Promise<string[]> {
       eq(agentActions.org_id, scope.orgId), eq(agentActions.action, DOCUMENT_EDIT_ACTION), eq(agentActions.approval_status, 'pending'),
       inArray(documentSuggestions.status, OPEN_STATUSES),
       scope.userIds ? inArray(documentSuggestions.asker_user_id, [...scope.userIds]) : undefined,
-      scope.documentIds ? inArray(documentSuggestions.document_id, [...scope.documentIds]) : undefined,
+      // One typed array: a large folder's subtree would pass PostgreSQL's limit on binds as one bind per id.
+      scope.documentIds ? sql`${documentSuggestions.document_id} = ANY(${sql.param([...scope.documentIds])}::text[])` : undefined,
       scope.driveId ? eq(documents.drive_id, scope.driveId) : undefined,
     ))
     .orderBy(agentActions.id)
