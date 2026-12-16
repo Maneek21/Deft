@@ -84,6 +84,11 @@ test('keeps mention, HTML, link, image and whitespace behavior unchanged', () =>
   assert.equal(attentionPreview(''), '');
 });
 
+test('reads a missing value as empty, as the Inbox rows pass one', () => {
+  assert.equal(attentionPreview(null), '');
+  assert.equal(attentionPreview(undefined), '');
+});
+
 test('stays fast on 20,000-character hostile strings of repeated markers', () => {
   const hostileInputs = [
     '*'.repeat(20_000),
