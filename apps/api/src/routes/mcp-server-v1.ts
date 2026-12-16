@@ -1,3 +1,4 @@
+import { RecordRecovery } from '../lib/headless-platform-records.js';
 import { compactSchema, starterNames } from '../lib/headless-platform-catalog.js';
 import { catalogPage, taskPage, type TaskAdapter } from '../lib/headless-platform-pages.js';
 import * as taskDomain from '../lib/mcp-tools/human/domains/tasks.js';
@@ -5,7 +6,7 @@ import { domains } from '../lib/mcp-tools/human/registry.js';
 import { createHmac, randomUUID } from 'node:crypto';
 import { env } from '../lib/env.js';
 import { wasReplayed } from '../lib/mcp-tools/human/idempotency.js';
-import { ActorLimits, callOutcome, canonicalName, finalHints, permittedRole } from '../lib/headless-platform-policy.js';
+import { ActorLimits, guestReceiptIsSafe, callOutcome, canonicalName, finalHints, permittedRole } from '../lib/headless-platform-policy.js';
 import { PRIVATE_MCP_TOOL_NAMES, PRIVATE_MCP_WIRE_LIMITS, PrivateMcpReadInput, PrivateMcpCiteInput, PrivateMcpSearchInput } from '../lib/app-private-mcp-contract.js';
 import { errorResult, textResult } from '../lib/mcp-tools/types.js';
 import type { McpHumanPrincipal, ResolvedMcpPrincipal } from '../lib/mcp-token.js';
@@ -545,35 +546,18 @@ function setOAuthChallenge(c: Context, scope = 'read:workspace', error?: string)
 // Retain sanitized rows only. A retry never executes a tool or mints a second ID.
 type Attempt = {kind:'agent';row:typeof agentMcpCallAudit.$inferInsert}
   | {kind:'human';row:typeof oauthAuditEvents.$inferInsert};
-const pendingRecords = new Map<string,Attempt>();
 async function persistAttempt(entry:Attempt) {
   if (entry.kind==='agent') await db.insert(agentMcpCallAudit).values(entry.row).onConflictDoNothing({target:agentMcpCallAudit.id});
   else await db.insert(oauthAuditEvents).values(entry.row).onConflictDoNothing({target:oauthAuditEvents.id});
 }
-let draining=false;
-async function drainRecords(){
-  if(draining)return;
-  draining=true;
-  try{
-    for(const [id,entry] of Array.from(pendingRecords).slice(0,8)){
-      try{await persistAttempt(entry);pendingRecords.delete(id);}
-      catch{break;}
-    }
-  }finally{draining=false;}
-}
+const recovery = new RecordRecovery(persistAttempt);
+let nextCapacityWarning=0;
 async function recordAttempt(make:(id:string)=>Attempt){
-  const id=randomUUID();
-  const entry=make(id);
-  if(pendingRecords.size)await drainRecords();
-  try{await persistAttempt(entry);}
-  catch{
-    try{await persistAttempt(entry);}
-    catch{
-      if(pendingRecords.size>=1024)throw Error('Call record storage unavailable');
-      pendingRecords.set(id,entry);
-      if(pendingRecords.size===1)setTimeout(()=>void drainRecords(),1000).unref();
-      console.warn('[mcp-v1] call record awaiting recovery');
-    }
+  const entry=make(randomUUID());
+  const metadata=entry.row.metadata as Record<string,unknown>;
+  if (!await recovery.write(entry,metadata.outcome==='throttled') && Date.now()>=nextCapacityWarning) {
+    nextCapacityWarning=Date.now()+60000;
+    console.warn('[mcp-v1] call record recovery capacity exceeded');
   }
 }
 
@@ -594,6 +578,7 @@ async function auditMcpCall(params: {
       metadata: { outcome:params.success ? 'ok' : 'refused', ...params.metadata, request_id:id },
     }}));
 
+    if (params.metadata?.outcome==='throttled') return;
     await db.execute(sql`
       UPDATE agent_employees
       SET
@@ -708,7 +693,9 @@ async function dispatchTool(
         return result;
       }
     }
-    const result = clientSafeToolResult(await handler(args, ctx), toolName);
+    const rawResult = await handler(args, ctx);
+    const replayed = wasReplayed(rawResult);
+    const result = clientSafeToolResult(rawResult, toolName);
     const success = !result.isError;
     let resultAuditMetadata: Record<string, unknown> = {};
     if (success && canonicalToolName === 'memory_write') {
@@ -729,7 +716,7 @@ async function dispatchTool(
       toolName,
       success,
       error: success ? null : result.content?.map((c) => c.text).join('\n') || 'Tool returned an MCP error',
-      metadata: { ...auditMetadata, ...resultAuditMetadata, outcome:resultAuditMetadata.memory_replayed===true ? 'replayed' : callOutcome(canonicalToolName,result) },
+      metadata: { ...auditMetadata, ...resultAuditMetadata, outcome:resultAuditMetadata.memory_replayed===true ? 'replayed' : callOutcome(canonicalToolName,result,replayed) },
     });
     return result;
   } catch (err) {
@@ -882,7 +869,7 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
         return errorResult(message);
       }
       // PostgreSQL text cannot represent NUL. Reject before entering the cancellation path.
-      if (name === 'calendar_event_cancel' && args.idempotency_key === undefined &&
+      if (name === 'calendar_event_cancel' &&
           typeof args.event_id === 'string' && args.event_id.includes('\0')) {
         return errorResult('Server error processing the event ID. Remove invalid characters. No cancellation was attempted.');
       }
@@ -925,6 +912,10 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
       operation = name;
       result = textResult(await execute(args));
     }
+    if (native && principal.role==='guest' && !guestReceiptIsSafe(result)) {
+      outcome='uncertain';
+      return errorResult('UNKNOWN_COMPLETION: Check the current state before retrying.');
+    }
     outcome = callOutcome(operation,result,wasReplayed(result));
     return clientSafeToolResult(result, name);
   } catch (err) {
@@ -951,6 +942,16 @@ async function recordPersonal(principal:McpHumanPrincipal,operation:string,surfa
         principal_kind: principal.kind, token_id: principal.kind === 'human' ? principal.token_id : null,
         grant_id: principal.grant_id ?? null },
     }}));
+}
+
+async function malformedCall(c:Context,principal:ResolvedMcpPrincipal,surface:string){
+  try { admit(c,principal,'unknown',{}); }
+  catch(error){
+    await recordRefusal(principal,surface,'unknown','throttled');
+    if(error instanceof McpAuthError)return error;
+    throw error;
+  }
+  await recordRefusal(principal,surface);
 }
 
 async function recordRefusal(principal:ResolvedMcpPrincipal,surface:string,name='unknown',outcome='refused'){
@@ -1145,11 +1146,13 @@ mcpServerV1Routes.post('/', async (c) => {
       const params = isRecord(body.params) ? body.params : {};
       const toolName = params.name;
       if (!toolName || typeof toolName !== 'string') {
-        await recordRefusal(principal,'jsonrpc');
+        const denied=await malformedCall(c,principal,'jsonrpc');
+        if(denied)throw denied;
         throw new McpJsonRpcError(-32602, 'Invalid params: missing tools/call name');
       }
       if (params.arguments !== undefined && !isRecord(params.arguments)) {
-        await recordRefusal(principal,'jsonrpc');
+        const denied=await malformedCall(c,principal,'jsonrpc');
+        if(denied)throw denied;
         throw new McpJsonRpcError(-32602, 'Invalid params: tools/call arguments must be an object');
       }
       const args = (params.arguments ?? {}) as Record<string, unknown>;
@@ -1299,7 +1302,8 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
   try {
     body = await requestJson<typeof body>(c);
   } catch (error) {
-    await recordRefusal(principal,'legacy');
+    const denied=await malformedCall(c,principal,'legacy');
+    if(denied)return errorResponse(c,denied.status,denied.code,denied.message);
     const limited = requestBodyLimitResponse(c, error);
     if (limited) return limited;
     return errorResponse(c, 400, 'bad_request', 'Invalid JSON body');
@@ -1307,12 +1311,14 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
   const toolName = body?.name;
   const args = body?.arguments ?? {};
   if (!toolName || typeof toolName !== 'string') {
-    await recordRefusal(principal,'legacy');
+    const denied=await malformedCall(c,principal,'legacy');
+    if(denied)return errorResponse(c,denied.status,denied.code,denied.message);
     return errorResponse(c, 400, 'bad_request', 'Missing tools/call.name');
   }
 
   if (body.arguments!==undefined && !isRecord(body.arguments)) {
-    await recordRefusal(principal,'legacy');
+    const denied=await malformedCall(c,principal,'legacy');
+    if(denied)return errorResponse(c,denied.status,denied.code,denied.message);
     return errorResponse(c, 400, 'bad_request', 'Expected an arguments object');
   }
   const privateToolName = canonicalName(toolName, TOOL_ALIASES);

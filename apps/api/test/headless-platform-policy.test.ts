@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import pg from 'pg';
 import test from 'node:test';
 import { registerHooks } from 'node:module';
-import { ActorLimits, callOutcome, canonicalName, finalHints, permittedRole } from '../src/lib/headless-platform-policy.js';
+import { ActorLimits, guestReceiptIsSafe, callOutcome, canonicalName, finalHints, permittedRole } from '../src/lib/headless-platform-policy.js';
 
 test('aliases and final hints cannot inherit authority', () => {
   for (const key of ['constructor', 'toString', '__proto__']) assert.equal(canonicalName(key, {}), '');
@@ -20,6 +20,15 @@ test('aliases and final hints cannot inherit authority', () => {
   assert.ok(permittedRole('guest', 'task_get'));
   assert.ok(!permittedRole('unknown', 'task_get'));
   assert.ok(!permittedRole('member', 'agent_employee_update_state'));
+});
+
+test('guest completion envelopes cannot carry an old projection',()=>{
+  const text=JSON.stringify({status:'already_completed',replayed:true});
+  const result={content:[{type:'text' as const,text}]};
+  assert.ok(guestReceiptIsSafe(result));
+  assert.ok(!guestReceiptIsSafe({...result,structuredContent:{id:'old'}}));
+  assert.ok(!guestReceiptIsSafe({content:[...result.content,...result.content]}));
+  assert.ok(!guestReceiptIsSafe({content:[{type:'text',text:JSON.stringify({...JSON.parse(text),id:'old'})}]}));
 });
 
 test('records separate refusal, pending approval, replay and uncertain writes',()=>{
@@ -57,7 +66,6 @@ test('same authority matrix on legacy and JSON-RPC calls', async t => {
           if (name !== 'parcel_read') return;
           return async () => ({ count:++globalThis.platformApps.calls });
         };`
-      : specifier === '../lib/oauth-mcp.js' ? 'export const auditOAuth = async entry => globalThis.platformRecords.push(entry);'
       : specifier === '../lib/db.js' ? `
         export const db = { execute: async () => {}, insert: () => ({ values: entry => ({ onConflictDoNothing: async () => {
           if (!globalThis.platformRecords.some(r => r.id === entry.id)) globalThis.platformRecords.push(entry);

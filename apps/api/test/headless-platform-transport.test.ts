@@ -21,6 +21,12 @@ test('private and employee catalogs, admission and refusal records on both trans
   const hooks=registerHooks({resolve(specifier,ctx,next){
     const route=ctx.parentURL?.endsWith('/routes/mcp-server-v1.ts');
     const dispatch=ctx.parentURL?.endsWith('/lib/app-private-mcp-dispatch.ts');
+    if(route&&specifier==='../lib/headless-platform-records.js'){
+      const real=new URL('../lib/headless-platform-records.ts',ctx.parentURL).href;
+      const source='import {RecordRecovery as Queue} from '+JSON.stringify(real)+';'+
+        'export class RecordRecovery extends Queue { constructor(save){super(save,undefined,1);} }';
+      return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(source)};
+    }
     const body=route&&specifier==='../lib/db.js'?`export const db={execute:async()=>({rows:[]}),
       insert:()=>({values:entry=>({onConflictDoNothing:async()=>f.save(entry)})})};`:
       (route||dispatch)&&specifier.endsWith('/mcp-token.js')?`
@@ -52,6 +58,10 @@ test('private and employee catalogs, admission and refusal records on both trans
     const req=new Request('http://localhost/tools/list',{method:'POST',headers:type?headers:{authorization:headers.authorization},
       body:stream,duplex:'half'} as RequestInit);
     assert.equal((await routes.fetch(req)).status,200);
+  }
+  for(const path of ['/','/tools/call','/tools/list']){
+    const response=await routes.request(path,{method:'POST',headers:{...headers,'content-length':'33554433'},body:'{}'});
+    assert.equal(response.status,413,path);
   }
   for(const rpc of [true,false]){
     const call=rpc?'/':'/tools/call',list=rpc?'/':'/tools/list';
@@ -130,10 +140,43 @@ test('private and employee catalogs, admission and refusal records on both trans
   records.clear();
   assert.equal((await request('/',input)).status,429);
   assert.equal([...records.values()][0]?.metadata.outcome,'throttled');
+  for(const path of ['/','/tools/call']){
+    const malformed=await request(path,{arguments:null});
+    assert.equal(malformed.status,429);
+    assert.ok(malformed.headers.has('retry-after'));
+  }
   state.actor.user_id='recovery';
   records.clear();
   state.failures=2;
   await request('/tools/call',{name:'task_get',arguments:{}});
   await request('/tools/call',{name:'task_get',arguments:{}});
+  assert.equal(records.size,1,'a request never drains the retry queue');
+  await new Promise(resolve=>setTimeout(resolve,1300));
   assert.equal(records.size,2);
+  records.clear();
+  state.actor.kind='agent';
+  state.failures=3;
+  const invalid=await request('/tools/call',{arguments:null});
+  assert.equal(invalid.status,400);
+  assert.equal(records.size,0);
+  await new Promise(resolve=>setTimeout(resolve,3400));
+  assert.equal(records.size,1,'recovery continues without another request');
+  state.actor.kind='oauth';
+  state.actor.scopes=['write:calendar'];
+  for(const path of ['/','/tools/call'])for(const key of [undefined,'retry']){
+    const answer=await request(path,{name:'calendar_event_cancel',arguments:{event_id:'bad\0id',idempotency_key:key}});
+    const wire=await answer.text();
+    assert.match(wire,/No cancellation was attempted/);
+    assert.doesNotMatch(wire,/bad|UNKNOWN_COMPLETION/);
+  }
+  // One offline record fills the test queue. Further failures cannot mask responses.
+  state.failures=100;
+  state.actor.user_id='saturation';
+  for(let i=0;i<2;i++)assert.equal((await request('/tools/call',{arguments:null})).status,400);
+  state.actor.user_id='budget';
+  for(const path of ['/','/tools/call']){
+    const saturated=await request(path,{arguments:null});
+    assert.equal(saturated.status,429);
+    assert.ok(saturated.headers.has('retry-after'));
+  }
 });
