@@ -1544,7 +1544,8 @@ jobs:
           set -euo pipefail
           line='[document-import] import worker entry: prebuilt (manifest verified against its sources)'
           for attempt in $(seq 1 30); do
-            docker logs deft-browser-app 2>&1 | grep -qF "$line" && break
+            # grep without -q reads the whole log, so docker logs never gets SIGPIPE under pipefail.
+            docker logs deft-browser-app 2>&1 | grep -F "$line" >/dev/null && break
             if [ "$attempt" = 30 ]; then
               echo 'the API did not log that it chose the prebuilt import worker entry'
               docker logs deft-browser-app 2>&1 | grep -F '[document-import] import worker entry' || true

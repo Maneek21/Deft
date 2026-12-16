@@ -205,7 +205,7 @@ test('manifest input paths must be canonical and stay inside the repository, eve
     const layout = await syntheticLayout(dir);
     assert.equal((await layout.check({})).ok, true, 'the synthetic layout passes as it is');
     const outsideAbsolute = join(layout.outsideDir, 'secret.ts');
-    const notCanonical = { ok: false, reason: 'invalid', detail: 'manifest lists a path that is not canonical' };
+
     for (const path of [
       '../outside/secret.ts',
       '..\\outside\\secret.ts',
@@ -219,7 +219,11 @@ test('manifest input paths must be canonical and stay inside the repository, eve
       'apps//api/src/lib/document-import-worker.ts',
       '',
     ]) {
-      assert.deepEqual(await layout.check({ [path]: layout.outsideHash }), notCanonical, `refused: ${JSON.stringify(path)}`);
+      assert.deepEqual(
+        await layout.check({ [path]: layout.outsideHash }),
+        { ok: false, reason: 'invalid', detail: `input path not canonical: ${JSON.stringify(path)}` },
+        `refused: ${JSON.stringify(path)}`,
+      );
     }
   });
 });
@@ -237,7 +241,7 @@ test('a manifest input reached through a symlink or junction that leaves the rep
     }
     assert.deepEqual(
       await layout.check({ 'linked/secret.ts': layout.outsideHash }),
-      { ok: false, reason: 'invalid', detail: 'an input resolves outside the repository' },
+      { ok: false, reason: 'invalid', detail: 'input resolves outside the repository: linked/secret.ts' },
     );
   });
 });
@@ -446,10 +450,14 @@ const HOSTILE: Hostile[] = [
     name: 'Word file with a DTD split across a 64 KiB read chunk',
     filename: 'split-dtd.docx',
     formatHint: 'docx',
-    bytes: () => Buffer.from(zipSync({
-      '[Content_Types].xml': strToU8('<Types/>'),
-      'word/document.xml': strToU8(`<?xml version="1.0"?>${' '.repeat(65_530)}<!DOCTYPE evil><w:document/>`),
-    })),
+    bytes: () => {
+      // `<!DOCTYPE` starts 4 bytes before the 65,536-byte boundary and ends after it.
+      const declaration = '<?xml version="1.0"?>';
+      const xml = `${declaration}${' '.repeat(65_536 - 4 - declaration.length)}<!DOCTYPE evil><w:document/>`;
+      const at = xml.indexOf('<!DOCTYPE');
+      assert.ok(at < 65_536 && at + '<!DOCTYPE'.length > 65_536, 'the DTD token straddles the 64 KiB boundary');
+      return Buffer.from(zipSync({ '[Content_Types].xml': strToU8('<Types/>'), 'word/document.xml': strToU8(xml) }));
+    },
     expect: { status: 400, code: 'UNSAFE_XML' },
   },
   {

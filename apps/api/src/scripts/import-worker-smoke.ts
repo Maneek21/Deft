@@ -9,43 +9,24 @@
 // import, and prints both and their sum: the cold cost a fresh API process
 // pays once. Worker-runner numbers only: upload and saving are not included.
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { activeImportWorkerEntry, resolveImportWorkerEntry, runImportWorker } from '../lib/document-import-worker-runner.js';
-import { IMPORT_WORKER_MANIFEST_FILE, sha256Hex, verifyImportWorkerBundle } from '../lib/import-worker-bundle.js';
+import { verifyImportWorkerBundle } from '../lib/import-worker-bundle.js';
 import { importWorkerSamples } from './import-worker-samples.js';
 
 const ms = (cpu: NodeJS.CpuUsage) => (cpu.user + cpu.system) / 1000;
 const BUNDLE_DIR_URL = new URL('../../dist/import-worker/', import.meta.url);
 const REPO_ROOT_URL = new URL('../../../../', import.meta.url);
 
-/** When the prebuilt entry was not chosen: why, and the first manifest input that fails (this script may print paths; the API never does). */
+/**
+ * When the prebuilt entry was not chosen: the guarded check's own result, whose
+ * `detail` names the failing input (this script may print paths; the API never does).
+ */
 async function explainRejectedBundle(): Promise<void> {
   const check = await verifyImportWorkerBundle(BUNDLE_DIR_URL, REPO_ROOT_URL);
   console.log(`[import-worker-smoke] bundle check: ${JSON.stringify(check.ok ? { ok: true, inputs: check.inputCount } : check)}`);
-  let inputs: Record<string, string>;
-  try {
-    inputs = (JSON.parse(await readFile(new URL(IMPORT_WORKER_MANIFEST_FILE, BUNDLE_DIR_URL), 'utf8')) as { inputs: Record<string, string> }).inputs;
-  } catch (err) {
-    console.log(`[import-worker-smoke] manifest unreadable: ${(err as Error).message}`);
-    return;
-  }
-  const root = fileURLToPath(REPO_ROOT_URL);
-  for (const [path, hash] of Object.entries(inputs)) {
-    try {
-      const real = await realpath(join(root, path));
-      if (sha256Hex(await readFile(real)) !== hash) {
-        console.log(`[import-worker-smoke] first failing input: ${path} (content differs from the build)`);
-        return;
-      }
-    } catch (err) {
-      console.log(`[import-worker-smoke] first failing input: ${path} (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})`);
-      return;
-    }
-  }
-  console.log('[import-worker-smoke] every manifest input reads back with its hash');
 }
 
 console.log(`[import-worker-smoke] NODE_ENV=${process.env.NODE_ENV ?? '(unset)'} DEFT_IMPORT_WORKER_ENTRY=${process.env.DEFT_IMPORT_WORKER_ENTRY ?? '(unset)'}`);

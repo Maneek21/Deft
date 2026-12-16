@@ -92,8 +92,9 @@ export async function verifyImportWorkerBundle(bundleDirUrl: URL, repoRootUrl: U
   if (!Object.hasOwn(manifest.inputs, IMPORT_WORKER_ENTRY_INPUT)) {
     return { ok: false, reason: 'invalid', detail: 'manifest does not list the worker entry' };
   }
-  if (!inputs.every(([path]) => isCanonicalInputPath(path))) {
-    return { ok: false, reason: 'invalid', detail: 'manifest lists a path that is not canonical' };
+  const notCanonical = inputs.find(([path]) => !isCanonicalInputPath(path));
+  if (notCanonical) {
+    return { ok: false, reason: 'invalid', detail: `input path not canonical: ${JSON.stringify(notCanonical[0])}` };
   }
 
   let bundleBytes: Buffer;
@@ -115,16 +116,16 @@ export async function verifyImportWorkerBundle(bundleDirUrl: URL, repoRootUrl: U
     try {
       realInput = await realpath(join(realRoot, path));
     } catch {
-      return { ok: false, reason: 'stale', detail: 'an input is missing' };
+      return { ok: false, reason: 'stale', detail: `input missing: ${path}` };
     }
-    if (!isInside(realRoot, realInput)) return { ok: false, reason: 'invalid', detail: 'an input resolves outside the repository' };
+    if (!isInside(realRoot, realInput)) return { ok: false, reason: 'invalid', detail: `input resolves outside the repository: ${path}` };
     let bytes: Buffer;
     try {
       bytes = await readFile(realInput);
     } catch {
-      return { ok: false, reason: 'stale', detail: 'an input is unreadable' };
+      return { ok: false, reason: 'stale', detail: `input unreadable: ${path}` };
     }
-    if (sha256Hex(bytes) !== hash) return { ok: false, reason: 'stale', detail: 'an input changed' };
+    if (sha256Hex(bytes) !== hash) return { ok: false, reason: 'stale', detail: `input changed: ${path}` };
   }
   return { ok: true, bundleUrl, inputCount: inputs.length };
 }
