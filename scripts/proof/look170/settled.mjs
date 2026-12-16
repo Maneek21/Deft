@@ -7,12 +7,22 @@
 //   settledWaiting: a DM with Atlas, which never connected: the note stays "Queued for Atlas. Connect…".
 //   settledChannel: #handoffs, where Nadia mentions Quill while it is offline and Quill replies: a channel
 //                   keeps its note as written.
+//   settledThread (+ settledThreadRoot): a DM with Scribe. Nadia asks inside a thread while Scribe is
+//                   offline, so the note is in that thread; Scribe replies in the same thread.
 // The notes come from the server's own worker; the agents answer through their MCP keys. Only the
 // "offline" time is set in the run's throwaway database, because a seed cannot wait five minutes.
+// It runs only for a job that photographs a "settled" page, so every other job's company is unchanged.
 import { McpClient } from '../lib/mcp.mjs';
 import { eventually } from '../lib/api.mjs';
+import { pick } from './pages.mjs';
 
 const html = (t) => `<p>${t}</p>`;
+
+/** Whether a job (the workflow's JOB) photographs a page of the group "settled", chosen as shoot.mjs chooses pages. */
+export function wantsSettled(job) {
+  if (!job || !Array.isArray(job.pages) || !job.pages.length) return false;
+  return pick(job.pages).some((route) => route.group?.includes('settled'));
+}
 
 export async function settled({ base, nadia, sql, lit, step }) {
   const vars = {};
@@ -24,8 +34,8 @@ export async function settled({ base, nadia, sql, lit, step }) {
   });
   if (channel) vars.settledChannel = channel;
 
-  await step('settled: three agents', async () => {
-    for (const [key, name, job] of [['quill', 'Quill', 'Writing agent'], ['relay', 'Relay', 'Reporting agent'], ['atlas', 'Atlas', 'Planning agent']]) {
+  await step('settled: four agents', async () => {
+    for (const [key, name, job] of [['quill', 'Quill', 'Writing agent'], ['relay', 'Relay', 'Reporting agent'], ['atlas', 'Atlas', 'Planning agent'], ['scribe', 'Scribe', 'Review agent']]) {
       const r = await nadia.post('/api/agent-employees', {
         name, role: 'product_designer', runtime_kind: 'claude_code', job_title: job, wake_mode: 'polling', trust_level: 'standard', max_daily_actions: 40,
         system_prompt: `You are ${name}. You answer Nadia in chat.`, expertise_description: job,
@@ -36,15 +46,19 @@ export async function settled({ base, nadia, sql, lit, step }) {
   });
   const tool = (key, name, args) => agents[key].mcp.call(name, { caller_employee_slug: agents[key].slug, ...args });
   const dm = async (key) => (await nadia.post('/api/spaces', { name: agents[key].name, type: 'dm', user_ids: [agents[key].userId] })).id;
-  const say = async (space, content) => { const r = await nadia.post(`/api/messages/${space}`, { content: html(content) }); return (r.message ?? r).id; };
-  // The server's note for this message, once its worker has written it.
-  const noteFor = (space, state) => eventually(() => Number(sql(`SELECT count(*) FROM messages WHERE space_id = ${lit(space)}
+  const say = async (space, content, parent_id) => { const r = await nadia.post(`/api/messages/${space}`, { content: html(content), ...(parent_id ? { parent_id } : {}) }); return (r.message ?? r).id; };
+  // The server's note for this message, once its worker has written it (in the thread `parent`, or at the top).
+  const noteFor = (space, state, parent = null) => eventually(() => Number(sql(`SELECT count(*) FROM messages WHERE space_id = ${lit(space)}
+    AND parent_id ${parent ? `= ${lit(parent)}` : 'IS NULL'}
     AND metadata->>'kind' = 'system_note' AND metadata->>'subtype' = 'byoa_mention_received' AND metadata->>'delivery_state' = ${lit(state)};`)) > 0, { tries: 30, waitMs: 1000 });
+  // Initialize alone records no contact; an authenticated tools/list does (the server's discovery audit).
+  const connect = async (key) => { await agents[key].mcp.initialize(); await agents[key].mcp.tools(); };
+  const lastSeenHoursAgo = (key) => sql(`UPDATE agent_employees SET last_mcp_call_at = now() - interval '3 hours' WHERE id = ${lit(agents[key].employeeId)};
+      UPDATE agent_channel_connections SET last_seen_at = now() - interval '3 hours' WHERE agent_employee_id = ${lit(agents[key].employeeId)};`);
 
   await step('settled: Quill was last seen hours ago', async () => {
-    await agents.quill.mcp.initialize();
-    sql(`UPDATE agent_employees SET last_mcp_call_at = now() - interval '3 hours' WHERE id = ${lit(agents.quill.employeeId)};
-      UPDATE agent_channel_connections SET last_seen_at = now() - interval '3 hours' WHERE agent_employee_id = ${lit(agents.quill.employeeId)};`);
+    await connect('quill');
+    lastSeenHoursAgo('quill');
   });
 
   await step('settled: a queued note, then Quill replies (DM)', async () => {
@@ -61,7 +75,8 @@ export async function settled({ base, nadia, sql, lit, step }) {
   });
 
   await step('settled: a "Sent to" note, then a file from Relay (DM)', async () => {
-    await agents.relay.mcp.initialize();
+    // Relay is live: it has just been in touch, so the note says "Sent to Relay…".
+    await connect('relay');
     const space = await dm('relay'); vars.settledFile = space;
     const ask = await say(space, 'Relay, please send me the uptime numbers for last week as a file.');
     await noteFor(space, 'sent');
@@ -71,7 +86,9 @@ export async function settled({ base, nadia, sql, lit, step }) {
     const id = (typeof sent === 'string' ? JSON.parse(sent) : sent)?.action_id;
     if (!id) throw new Error('document_send gave no action id');
     await nadia.post(`/api/agent/actions/${id}/approve`, {});
-    await eventually(() => Number(sql(`SELECT count(*) FROM messages WHERE space_id = ${lit(space)} AND user_id = ${lit(agents.relay.userId)};`)) > 0, { tries: 20, waitMs: 1000 });
+    // The file is there: Relay's message, with its attachment.
+    await eventually(() => Number(sql(`SELECT count(*) FROM messages m WHERE m.space_id = ${lit(space)} AND m.user_id = ${lit(agents.relay.userId)}
+      AND EXISTS (SELECT 1 FROM message_attachments a WHERE a.message_id = m.id);`)) > 0, { tries: 20, waitMs: 1000 });
   });
 
   await step('settled: a queued note with no reply yet (DM)', async () => {
@@ -80,8 +97,24 @@ export async function settled({ base, nadia, sql, lit, step }) {
     await noteFor(space, 'queued');
   });
 
+  await step('settled: a note inside a DM thread, then Scribe replies in that thread', async () => {
+    await connect('scribe');
+    const space = await dm('scribe'); vars.settledThread = space;
+    const root = await say(space, 'Scribe, here is the launch checklist for Friday.');
+    await noteFor(space, 'sent');
+    await tool('scribe', 'fetch_unread', {}).catch(() => {});
+    await tool('scribe', 'send_message', { target: { space_id: space }, content: 'Got it. I will go through it item by item.' });
+    vars.settledThreadRoot = root;
+    // Later Scribe is offline, and Nadia asks inside the thread: the note is written in that thread.
+    lastSeenHoursAgo('scribe');
+    await say(space, 'Can you check that every item has an owner?', root);
+    await noteFor(space, 'queued', root);
+    await tool('scribe', 'fetch_unread', {}).catch(() => {});
+    await tool('scribe', 'send_message', { target: { thread_id: root }, content: 'Checked: two items had no owner. I put Kai on the status page and Mei on the release notes.' });
+  });
+
   await step('settled: read marks', async () => {
-    for (const space of [vars.settledReply, vars.settledFile, vars.settledWaiting, vars.settledChannel]) if (space) await nadia.post(`/api/spaces/${space}/read`);
+    for (const space of [vars.settledReply, vars.settledFile, vars.settledWaiting, vars.settledChannel, vars.settledThread]) if (space) await nadia.post(`/api/spaces/${space}/read`);
   });
   return vars;
 }

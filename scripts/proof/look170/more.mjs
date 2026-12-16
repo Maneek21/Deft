@@ -16,7 +16,7 @@ import { longContent } from './long.mjs';
 import { installApp } from './app.mjs';
 import { papers } from './papers.mjs';
 import { talk } from './talk.mjs';
-import { settled } from './settled.mjs';
+import { settled, wantsSettled } from './settled.mjs';
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = arg('base');
@@ -99,7 +99,8 @@ const others = Object.fromEntries(['kai', 'mei'].map((k) => [k, sharedSession(st
 const paper = await papers({ base: BASE, nadia, as: (k) => others[k], state, scout, tool, sql, lit, step, drive: long.longDrive });
 const chat = await talk({ base: BASE, nadia, as: (k) => others[k], state, sql, lit, step, newId });
 // ---- delivery notes to agents, settled by the agent's answer or still waiting (170, piece 31) ----
-const notes = await settled({ base: BASE, nadia, sql, lit, step });
+// Only for a job that photographs a "settled" page, so every other job's company stays as it was.
+const notes = wantsSettled(process.env.JOB ? JSON.parse(process.env.JOB) : null) ? await settled({ base: BASE, nadia, sql, lit, step }) : {};
 
 // ---- Defty ----
 await step('a Defty answer', async () => {
