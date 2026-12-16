@@ -291,7 +291,9 @@ export class QueueWaker {
       this.scheduleReconnect();
       return;
     }
-    if (generation !== this.generation || this.current === 'stopped') {
+    // stop() and lost() both move the generation on, so this also covers a
+    // stop while connect() was pending.
+    if (generation !== this.generation) {
       this.destroy(client, true);
       return;
     }

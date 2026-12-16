@@ -562,7 +562,7 @@ test('a connect that finishes after stop is released at once', async () => {
   assert.equal(client.queries.length, 0, 'nothing runs on it');
 });
 
-test('REGRESSION 2 (SQL side): enqueue, retry, deferral and re-arm send the holder lease; renewal sends the new end', async () => {
+test('REGRESSION 2 (SQL side): enqueue, retry, deferral and re-arm send the holder lease; claim and renewal send the new end', async () => {
   const { readFileSync } = await import('node:fs');
   const queues = readFileSync(new URL('../src/lib/queues.ts', import.meta.url), 'utf8');
   const body = (from: string, to: string) => queues.slice(queues.indexOf(from), queues.indexOf(to));
@@ -571,5 +571,9 @@ test('REGRESSION 2 (SQL side): enqueue, retry, deferral and re-arm send the hold
   assert.match(body('export async function failJob', 'async function noticeFailedAgentReply'), /queueWakeHolderLease\(sql`settled`\)/);
   assert.match(body('export async function deferJob', 'export async function ensureCronJob'), /queueWakeHolderLease\(sql`deferred`\)/);
   assert.match(body('export async function renewJobLease', 'export async function completeJob'), /queueWakeLeaseRenewed\(sql`renewed`\)/);
+  // Two replies already pending when the first is claimed: neither enqueue saw
+  // a holder, so the claim itself sends the new lease end (only when a reply
+  // waits, and inside the claim statement: no extra idle statement).
+  assert.match(body('export async function dequeueJob', 'export async function renewJobLease'), /queueWakeLeaseRenewed\(sql`claimed`\)/);
   assert.match(QUEUE_WAKE_UPCOMING_SQL, /holder\.lock_expires_at/, 'the startup and reconnect read includes holder leases');
 });

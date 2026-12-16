@@ -32,6 +32,7 @@ import {
 import { QUEUE_WAKE_CHANNEL, QUEUE_WAKE_UPCOMING_SQL, QueueWaker, parseQueueWakePayload,
   type QueueWakeListenClient, type QueueWakePollReason } from '../src/lib/queue-wake.js';
 import { notifyQueueWake } from '../src/lib/queue-wake-sql.js';
+import { OBSERVE_CHAT_MESSAGE_JOB } from '../src/lib/chat-observation.js';
 
 const RUN = randomUUID().slice(0, 8);
 const q = (label: string) => `speed-wake:${RUN}:${label}` as QueueName;
@@ -216,6 +217,56 @@ const OLD = {
       AND dedupe_key = $7
       AND status = 'failed'
     RETURNING id`,
+  // dequeueJob at the base, comments dropped: $1 locked_by, $2 token,
+  // $3 lease ms, $4 queue, $5 org, $6 name, $7 data key, $8 data value, $9 agent queue, $10 observe job name.
+  claim: `
+    UPDATE job_queue
+    SET status = 'running',
+        started_at = now(),
+        completed_at = NULL,
+        error = NULL,
+        attempts = attempts + 1,
+        locked_by = $1,
+        lock_token = $2,
+        lock_expires_at = now() + ($3 * interval '1 millisecond')
+    WHERE id = (
+      SELECT id FROM job_queue candidate
+      WHERE status = 'pending'
+        AND queue = $4
+        AND run_at <= now()
+        AND ($5::text IS NULL OR org_id = $5)
+        AND ($6::text IS NULL OR name = $6)
+        AND ($7::text IS NULL OR data->>$7 = $8)
+        AND (
+          candidate.name <> 'agent-reply'
+          OR candidate.queue <> $9
+          OR NOT EXISTS (
+            SELECT 1 FROM job_queue other
+            WHERE other.status IN ('running', 'pending')
+              AND other.queue = $9
+              AND other.name = 'agent-reply'
+              AND other.id <> candidate.id
+              AND other.org_id = candidate.org_id
+              AND other.data->>'spaceId' = candidate.data->>'spaceId'
+              AND (
+                (other.status = 'running' AND other.lock_expires_at > now())
+                OR (other.status = 'pending' AND other.run_at <= now()
+                  AND (other.created_at, other.id) < (candidate.created_at, candidate.id))
+              )
+          )
+        )
+      ORDER BY
+        CASE
+          WHEN queue = $9 AND name IN ('agent-reply', 'agent-employee-message', 'agent-employee-task') THEN 0
+          WHEN queue = $9 AND name IN ('employee-trigger', 'agent-employee-trigger', 'plan-executor') THEN 1
+          WHEN queue = $9 AND name = $10 THEN 5
+          ELSE 3
+        END,
+        created_at ASC
+      LIMIT 1
+      FOR UPDATE SKIP LOCKED
+    )
+    RETURNING id, org_id, name, data, attempts, cron_key, locked_by, lock_token, lock_expires_at`,
 };
 
 test('enqueue: the notice comes only after commit, never on rollback, never for a deduplicated no-op', async () => {
@@ -398,27 +449,53 @@ test('a Drizzle writer notice reads run_at exactly as the claim query does', asy
 
 test('pool budget: the LISTEN connection is one of the ordinary pool, nothing is added', async () => {
   assert.equal(APP_DATABASE_POOL_MAX_CONNECTIONS, 18);
+  const ordinary = APP_DATABASE_POOL_BUDGET.ordinary;
   const before = ordinaryPoolUsage();
-  assert.equal(before.max, APP_DATABASE_POOL_BUDGET.ordinary);
+  assert.equal(before.max, ordinary);
+  // The observer (not a pool connection) holds an advisory lock; each pool
+  // query below waits on it, so the pool fills and drains exactly when the
+  // test says; no timed sleep decides the result.
+  const lock = 1 + Math.floor(Math.random() * 2 ** 30);
+  const blockedInDb = async () => Number((await observer.query(
+    `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid = 0 AND objid = $1 AND objsubid = 1`,
+    [lock])).rows[0].count);
+  await observer.query('SELECT pg_advisory_lock($1::bigint)', [lock]);
+  let locked = true;
+  let blockers: Array<Promise<unknown>> = [];
   const listener = await connectQueueWakeListener();
   try {
     await listener.query(`LISTEN ${QUEUE_WAKE_CHANNEL}`);
     const held = ordinaryPoolUsage();
-    assert.equal(held.max, APP_DATABASE_POOL_BUDGET.ordinary, 'the pool is not grown');
+    assert.equal(held.max, ordinary, 'the pool is not grown');
     assert.ok(held.total - held.idle >= 1, 'the listener is checked out of the ordinary pool');
-    // With the listener held, only ordinary - 1 queries can run at once.
-    const sleepers = Array.from({ length: APP_DATABASE_POOL_BUDGET.ordinary },
-      () => db.execute(sql`SELECT pg_sleep(0.4)`));
-    await delay(150);
+    // Drizzle's execute() is lazy: Promise.resolve() calls then(), so every
+    // query is sent to the pool now, before the test waits.
+    blockers = Array.from({ length: ordinary },
+      () => Promise.resolve(db.execute(sql`SELECT pg_advisory_xact_lock_shared(${lock}::bigint)`)));
+    // Steady once ordinary - 1 sessions wait on the lock in the database:
+    // they cannot finish, and the pool cannot open another connection.
+    let inDb = 0;
+    for (let tries = 0; tries < 300 && inDb < ordinary - 1; tries += 1) {
+      inDb = await blockedInDb();
+      if (inDb < ordinary - 1) await delay(10);
+    }
+    assert.equal(inDb, ordinary - 1, 'ordinary - 1 queries reached the database beside the listener');
     const busy = ordinaryPoolUsage();
-    assert.ok(busy.total <= APP_DATABASE_POOL_BUDGET.ordinary, 'never more connections than the ordinary maximum');
-    assert.ok(busy.waiting >= 1, 'the fourth query waits: the listener used an ordinary slot');
-    await Promise.all(sleepers);
+    assert.equal(busy.total, ordinary, 'the pool is full at its ordinary maximum, never above it');
+    assert.equal(busy.idle, 0);
+    assert.equal(busy.waiting, 1, 'the fourth query waits: the listener used an ordinary slot');
+    assert.equal(await blockedInDb(), ordinary - 1, 'still only ordinary - 1 in the database');
+    await observer.query('SELECT pg_advisory_unlock($1::bigint)', [lock]);
+    locked = false;
+    await Promise.all(blockers);
+    assert.equal(ordinaryPoolUsage().waiting, 0, 'released: every query ran');
+    assert.equal((await listener.query('SELECT 1 AS one')).rows[0]!.one, 1, 'the listener is still its own connection');
   } finally {
+    if (locked) await observer.query('SELECT pg_advisory_unlock($1::bigint)', [lock]);
+    await Promise.allSettled(blockers);
     listener.release(true);
   }
-  await delay(50);
-  assert.ok(ordinaryPoolUsage().total <= APP_DATABASE_POOL_BUDGET.ordinary);
+  assert.ok(ordinaryPoolUsage().total <= ordinary - 1, 'the destroyed listener is not returned to the pool');
 });
 
 /** Idle claim statements and DB time per call, for one loop over two idle queues. */
@@ -525,22 +602,34 @@ test('due now and delayed jobs are claimed no later than the old loop would, nev
 
 test('retry: a failed attempt wakes the worker at its backoff run time', async () => {
   const queue = q('retry');
-  const polls: Array<{ reason: QueueWakePollReason; at: number }> = [];
-  const waker = new QueueWaker({ queues: [queue], connect: connectQueueWakeListener,
-    poll: (_queue, reason) => polls.push({ reason, at: performance.now() }), fallbackMs: 10_000, disconnectedPollMs: 1_000 });
+  // Claim first, then start the listener: the only notice it can hear is the
+  // retry's, so the deadline poll below is the retry's and nothing else's.
+  await enqueue(queue, 'flaky', {});
+  const job = await dequeueJob(queue, { lockedBy: 'speed-wake-retry' });
+  assert.ok(job);
+  const { waker, polls } = recordingWaker([queue]);
   waker.start();
   try {
     await eventually(() => waker.state === 'listening', 'listening');
-    await enqueue(queue, 'flaky', {});
-    const job = await dequeueJob(queue, { lockedBy: 'speed-wake-retry' });
-    assert.ok(job);
-    const failedAt = performance.now();
+    assert.equal(polls.filter((poll) => poll.reason === 'deadline').length, 0, 'nothing was scheduled before the retry');
+    polls.length = 0;
     assert.equal(await failJob(job!.id, job!.lockToken, 'try again'), true);
-    await eventually(() => polls.some((poll) => poll.reason === 'deadline'), 'retry deadline', 3_000);
-    const deadline = polls.find((poll) => poll.reason === 'deadline')!;
-    assert.ok(deadline.at - failedAt >= 950 && deadline.at - failedAt < 1_600, `retry poll after ${deadline.at - failedAt} ms`);
+    const failedAt = performance.now();
+    const [retry] = await row(queue);
+    assert.equal(retry.status, 'pending');
+    const runInMs = Number(retry.run_in_ms);
+    assert.ok(runInMs > 300, `the retry waits for its backoff (${runInMs} ms)`);
+    await eventually(() => noticesFor(queue).some((n) => n.dueMs === Number(retry.due_ms)), 'the retry run time was sent');
+    assert.equal(await dequeueJob(queue, { lockedBy: 'speed-wake-retry' }), null, 'not claimable before its run time');
+    await eventually(() => polls.some((poll) => poll.reason === 'deadline'), 'retry deadline', runInMs + 2_000);
+    const deadlines = polls.filter((poll) => poll.reason === 'deadline');
+    assert.equal(deadlines.length, 1, 'one deadline poll');
+    const after = deadlines[0]!.at - failedAt;
+    assert.ok(after >= runInMs - 20 && after < runInMs + 600, `retry poll after ${after} ms, run time in ${runInMs} ms`);
+    assert.ok(polls.every((poll) => poll.reason !== 'fallback'), 'not a fallback');
     const retried = await dequeueJob(queue, { lockedBy: 'speed-wake-retry' });
-    assert.equal(retried?.id, job!.id, 'the retry is due when the deadline poll runs');
+    assert.equal(retried?.id, job!.id, 'the retry is claimed when the deadline poll runs');
+    assert.equal(retried?.attempts, 2);
   } finally {
     await waker.stop();
   }
@@ -714,6 +803,76 @@ test('REGRESSION 2: a renewal sends the new lease end only when a reply waits; s
   assert.ok(Math.abs(Number(n.lease_due_ms) - Number(o.lease_due_ms)) < 300);
   await settleNotices();
   assert.equal(noticesFor(newQueue).length, 0);
+});
+
+test('REGRESSION 2: two replies pending before the first is claimed; a holder that never renews wakes the second at its lease end', async (t) => {
+  const org = randomUUID();
+  const space = randomUUID();
+  t.after(() => observer.query('DELETE FROM job_queue WHERE org_id = $1', [org]).then(() => undefined));
+  const { waker, polls } = recordingWaker([QUEUE_NAMES.AGENT_JOBS]);
+  waker.start();
+  try {
+    await eventually(() => waker.state === 'listening', 'listening');
+    // No reply holds the space yet, so neither enqueue can send a lease end.
+    await enqueue(QUEUE_NAMES.AGENT_JOBS, 'agent-reply', { spaceId: space, orgId: org });
+    await enqueue(QUEUE_NAMES.AGENT_JOBS, 'agent-reply', { spaceId: space, orgId: org });
+    await settleNotices();
+    const seen = allNotices.length;
+    const first = await dequeueJob(QUEUE_NAMES.AGENT_JOBS, { orgId: org, leaseMs: 2_000 });
+    assert.ok(first, 'the first reply is claimed');
+    const startedAt = performance.now();
+    const [held] = await observer.query('SELECT ceil(extract(epoch FROM lock_expires_at::timestamptz) * 1000)::bigint AS end_ms FROM job_queue WHERE id = $1', [first!.id]).then((r) => r.rows);
+    await eventually(() => allNotices.slice(seen).some((n) => n.queue === QUEUE_NAMES.AGENT_JOBS && n.dueMs === Number(held.end_ms)),
+      'the claim sent the lease end to the waiting reply');
+    assert.equal(await dequeueJob(QUEUE_NAMES.AGENT_JOBS, { orgId: org }), null, 'the second is blocked while the lease lives');
+    // The holder never renews: the lease end itself wakes the worker.
+    await eventually(() => deadlineIn(polls, startedAt + 1_500, startedAt + 2_800), 'woken at the lease end', 4_000);
+    assert.ok(polls.every((poll) => poll.reason !== 'fallback'), 'not a fallback');
+    const seenSecond = allNotices.length;
+    const second = await dequeueJob(QUEUE_NAMES.AGENT_JOBS, { orgId: org, leaseMs: 30_000 });
+    assert.ok(second && second.id !== first!.id, 'the waiting reply is claimable at the lease end');
+    const [secondHeld] = await observer.query('SELECT ceil(extract(epoch FROM lock_expires_at::timestamptz) * 1000)::bigint AS end_ms FROM job_queue WHERE id = $1', [second!.id]).then((r) => r.rows);
+    await settleNotices();
+    assert.equal(allNotices.slice(seenSecond).filter((n) => n.dueMs === Number(secondHeld.end_ms)).length, 0,
+      'no reply waits behind the second: its claim sends nothing');
+  } finally {
+    await waker.stop();
+  }
+});
+
+test('equivalence: a claim returns and leaves the same row as the old claim; idle and plain claims send nothing', async () => {
+  const oldQueue = q('eq-claim-old');
+  const newQueue = q('eq-claim-new');
+  await settleNotices();
+  const seen = allNotices.length;
+  // Idle: nothing due, nothing returned, nothing sent.
+  const oldIdle = await observer.query(OLD.claim, ['speed-wake-claim', randomUUID(), 5_000, oldQueue, null, null, null, null, QUEUE_NAMES.AGENT_JOBS, OBSERVE_CHAT_MESSAGE_JOB]);
+  assert.equal(oldIdle.rowCount, 0);
+  assert.equal(await dequeueJob(newQueue, { lockedBy: 'speed-wake-claim' }), null);
+  await enqueue(oldQueue, 'plain', { k: 1 });
+  await enqueue(newQueue, 'plain', { k: 1 });
+  await settleNotices();
+  const afterEnqueue = allNotices.length;
+  assert.equal(afterEnqueue - seen, 2, 'only the two enqueues sent a notice');
+  const token = randomUUID();
+  const old = await observer.query(OLD.claim, ['speed-wake-claim', token, 5_000, oldQueue, null, null, null, null, QUEUE_NAMES.AGENT_JOBS, OBSERVE_CHAT_MESSAGE_JOB]);
+  const job = await dequeueJob(newQueue, { lockedBy: 'speed-wake-claim', leaseMs: 5_000 });
+  assert.equal(old.rowCount, 1);
+  assert.ok(job);
+  const o = old.rows[0]!;
+  assert.deepEqual(
+    { name: job!.name, data: job!.data, attempts: job!.attempts, orgId: job!.orgId, cronKey: job!.cronKey, lockedBy: job!.lockedBy },
+    { name: o.name, data: o.data, attempts: o.attempts, orgId: o.org_id, cronKey: o.cron_key, lockedBy: o.locked_by },
+    'the same returned columns');
+  const [oldRow] = await row(oldQueue);
+  const [newRow] = await row(newQueue);
+  assertSameRow(newRow, oldRow, 'claim');
+  assert.equal(newRow.id, job!.id);
+  assert.equal(newRow.lock_token, job!.lockToken);
+  assert.equal(new Date(job!.lockExpiresAt).getTime(), new Date(newRow.lock_expires_at).getTime());
+  assert.ok(Math.abs(Number(newRow.lease_due_ms) - Number(oldRow.lease_due_ms)) < 300);
+  await settleNotices();
+  assert.equal(allNotices.length, afterEnqueue, 'the claims sent nothing');
 });
 
 test('REGRESSION 3: a capped list re-reads at its horizon and claims every job once, a later far notice included', async () => {

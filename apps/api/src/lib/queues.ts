@@ -196,7 +196,12 @@ export async function dequeueJob(
   const jobName = opts?.jobName;
   const dataKey = opts?.dataMatch?.key;
   const dataValue = opts?.dataMatch?.value;
+  // Wrapped in a CTE so a claimed reply that other replies of its space now
+  // wait behind sends its lease end (queue-wake-sql.ts): replies queued
+  // before any of them ran saw no holder at enqueue. Same statement, same
+  // rows; an idle claim returns nothing and sends nothing.
   const result = await db.execute(sql`
+    WITH claimed AS (
     UPDATE job_queue
     SET status = 'running',
         started_at = now(),
@@ -258,7 +263,11 @@ export async function dequeueJob(
       LIMIT 1
       FOR UPDATE SKIP LOCKED
     )
-    RETURNING id, org_id, name, data, attempts, cron_key, locked_by, lock_token, lock_expires_at
+    RETURNING id, org_id, queue, name, data, attempts, cron_key, locked_by, lock_token, lock_expires_at
+    )
+    SELECT id, org_id, name, data, attempts, cron_key, locked_by, lock_token, lock_expires_at,
+      ${queueWakeLeaseRenewed(sql`claimed`)} AS lease_woke
+    FROM claimed
   `);
 
   const row = resultRows(result)[0];

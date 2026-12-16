@@ -36,15 +36,18 @@ export function queueWakeHolderLease(row: SQL): SQL {
 }
 
 /**
- * For a renewed lease (`row`: queue, name, org_id, data, lock_expires_at):
- * when a reply waits for this reply's space, send the new expiry. Nothing for
- * any other job, and nothing when no reply waits.
+ * For a claimed or renewed lease (`row`: id, queue, name, org_id, data,
+ * lock_expires_at): when another reply waits for this reply's space, send the
+ * new expiry. Nothing for any other job, and nothing when no reply waits. The
+ * claim's own row still reads as pending in the statement's snapshot, so it
+ * is excluded by id.
  */
 export function queueWakeLeaseRenewed(row: SQL): SQL {
   return sql`CASE WHEN ${row}.name = 'agent-reply' THEN
     CASE WHEN EXISTS (
       SELECT 1 FROM job_queue waiting
       WHERE waiting.status = 'pending' AND waiting.queue = ${row}.queue AND waiting.name = 'agent-reply'
+        AND waiting.id <> ${row}.id
         AND waiting.org_id = ${row}.org_id AND waiting.data->>'spaceId' = ${row}.data->>'spaceId'
     ) THEN ${queueWakeNotify(sql`${row}.queue`, sql`${row}.lock_expires_at`)} END
   END`;
