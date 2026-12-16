@@ -223,7 +223,8 @@ function renderSimpleMarkdown(text: string): string {
     // Check for blockquote
     if (trimmed.startsWith('> ')) {
       const quoteContent = lines.map(l => l.replace(/^> ?/, '')).join('<br/>');
-      htmlParts.push(`<blockquote style="border-left:3px solid var(--primary-container);padding-left:12px;margin:6px 0;color:var(--on-surface-variant)">${inlineFormat(quoteContent)}</blockquote>`);
+      // A soft panel (.deft-quote in globals.css), never a bar on one edge.
+      htmlParts.push(`<blockquote class="deft-quote">${inlineFormat(quoteContent)}</blockquote>`);
       continue;
     }
 
@@ -311,8 +312,7 @@ function renderFormattedText(text: string, keyPrefix: string): React.ReactNode[]
         result.push(
           <div
             key={`${keyPrefix}-bq-${i}`}
-            className="pl-3 my-1 text-[14px]"
-            style={{ borderLeft: '3px solid var(--border)', color: 'var(--foreground-secondary)' }}
+            className="deft-quote text-[14px]"
           >
             {quoteLines.map((ql, qi) => (
               <span key={qi}>{renderInlineFormatting(ql, `${keyPrefix}-bql-${qi}`)}{qi < quoteLines.length - 1 ? <br /> : null}</span>

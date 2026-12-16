@@ -212,7 +212,8 @@ function renderSimpleMarkdown(text: string, resolveHref?: (href: string) => stri
 
     if (trimmed.startsWith('> ')) {
       const quoteContent = lines.map(l => l.replace(/^> ?/, '')).join('<br/>');
-      htmlParts.push(`<blockquote style="border-left:3px solid var(--primary-container);padding-left:12px;margin:6px 0;color:var(--on-surface-variant)">${inlineFormat(quoteContent)}</blockquote>`);
+      // A soft panel (.deft-quote in globals.css), never a bar on one edge.
+      htmlParts.push(`<blockquote class="deft-quote">${inlineFormat(quoteContent)}</blockquote>`);
       continue;
     }
 

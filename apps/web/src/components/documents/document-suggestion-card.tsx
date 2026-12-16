@@ -182,8 +182,9 @@ export function DocumentSuggestionCard({
   });
 
   return (
-    <section ref={cardRef} tabIndex={-1} data-approval-card="" aria-label={headline} className="outline-none deft-soft-card mt-2.5 w-full min-w-0 max-w-[460px] px-4 py-3.5 sm:max-w-[540px]"
-      style={{ color: 'var(--on-surface)', background: 'var(--agent-edit-bg)', boxShadow: 'inset 3px 0 0 var(--agent-edit-bar), var(--shadow-card)' }}>
+    <section ref={cardRef} tabIndex={-1} data-approval-card="" aria-label={headline} className="outline-none deft-soft-card deft-agent-note mt-2.5 w-full min-w-0 max-w-[460px] px-4 py-3.5 sm:max-w-[540px]"
+      // The tint of an agent's edit with a 1px line all round (.deft-agent-note), never a bar on one edge (170).
+      style={{ color: 'var(--on-surface)' }}>
       <div className="flex min-w-0 items-start gap-2.5">
         {requester && agent
           ? <PersonAvatar name={agent} kind="agent" isDefty={action.proposer === 'defty'} size={32} />

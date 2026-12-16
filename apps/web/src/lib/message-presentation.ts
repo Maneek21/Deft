@@ -35,7 +35,8 @@ export function isTrustedSystemMessage(metadata: unknown): boolean {
  */
 export function serializeQuotedMessage(quote: QuotedMessage): string {
   return [
-    '<blockquote style="border-left:3px solid var(--primary-container);padding-left:12px;margin:0 0 8px 0;color:var(--on-surface-variant)">',
+    // A soft panel (.deft-quote, and .message-content blockquote where it is shown), never a bar on one edge.
+    '<blockquote class="deft-quote" style="margin:0 0 8px 0">',
     '<strong>',
     escapeHtmlText(quote.userName),
     '</strong><br/>',

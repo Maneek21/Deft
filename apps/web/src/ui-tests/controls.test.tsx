@@ -109,7 +109,9 @@ test('the ring keeps 2 px of air: outside a field, inside a row and a menu item'
 function paint(tokens: Tokens, value: string): Rgba {
   const v = value.trim();
   const mix = /^color-mix\(in srgb, var\((--[\w-]+)\) (\d+)%, (?:var\((--[\w-]+)\)|transparent)\)$/.exec(v);
-  if (!mix) return /^var\((--deft-[\w-]+)\)$/.test(v) ? paint(tokens, tokens[v.slice(4, -1)]!) : resolve(tokens, v);
+  // A token that is itself a mix (--deft-press-*, and since 170 --bg-chosen) is painted through.
+  const name = /^var\((--[\w-]+)\)$/.exec(v)?.[1];
+  if (!mix) return name && (name.startsWith('--deft-') || tokens[name]?.startsWith('color-mix(')) ? paint(tokens, tokens[name]!) : resolve(tokens, v);
   const [, top, share, ground] = mix;
   const ink = resolve(tokens, top!);
   if (!ground) return [ink[0], ink[1], ink[2], Number(share) / 100];
@@ -154,8 +156,12 @@ test('a selected control is marked by weight and by text or icon colour, never b
     assert.match(bodies(name, /svg/), /color: var\(--primary\)/, `${name} icon`);
     assert.doesNotMatch(bodies(name, chosen), /--bg-active|--accent-fill/, name);
   }
-  for (const name of ['deft-pill', 'deft-list-row']) assert.match(bodies(name, chosen), /background: var\(--bg-active\)/, name);
-  assert.match(bodies('deft-list-row', /::before/), /inline-size: 2px[^}]*background: var\(--primary-container\)/, 'the bar on the leading edge');
+  assert.match(bodies('deft-pill', chosen), /background: var\(--bg-active\)/, 'deft-pill');
+  // 170: a chosen row is the stronger chosen fill and heavier text, with no bar on its leading edge; an outline when
+  // colours are forced.
+  assert.match(bodies('deft-list-row', chosen), /background: var\(--bg-chosen\)/, 'deft-list-row');
+  assert.equal(bodies('deft-list-row', /::before/), '', 'no bar on the leading edge');
+  assert.match(bodies('deft-list-row', chosen), /outline: 2px solid Highlight/, 'the forced-colours outline');
 });
 
 test('each kind of button answers to the pointer', () => {
