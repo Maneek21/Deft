@@ -3442,8 +3442,11 @@ export async function humanEventsQuery(args: { limit?: number }, ctx: HumanToolC
 
 function operationalBoundary() {
   return {
-    operationally_headless: true,
+    operationally_headless: false,
     ui_only: [
+      'chat corrections and reactions',
+      'file uploads and changing who can open an existing document',
+      'meeting invitations and room membership changes',
       'initial workspace authentication and connector authorization',
       'billing and provider secrets',
       'ownership transfer, member role changes, and member removal',
@@ -3467,7 +3470,7 @@ export async function humanWorkspaceCapabilities(_args: Record<string, never>, c
     role: ctx.role,
     granted_scopes: ctx.scopes,
     available_tools: [...available, ...installed.map(tool => tool.name)].sort(),
-    guidance: 'Use attention_digest for triage, resolve_targets before fuzzy writes, and reuse idempotency_key when retrying the same write.',
+    guidance: 'Ask for updates with attention_digest. This connection does not push updates. Use resolve_targets for people and projects. Space lookups also need read:messages. Confirm exact IDs before writing. Reuse idempotency_key only for the same intent. Open Deft for actions listed in ui_only.',
   });
 }
 
@@ -4362,6 +4365,11 @@ function deprecatedNote(name: keyof typeof DEPRECATED_HUMAN_NOTE_TOOLS): string 
   return `Deprecated: use ${DEPRECATED_HUMAN_NOTE_TOOLS[name]}. `;
 }
 
+const personalMentionGuidance = 'Search one person, agent, task, wiki page or document at a time. Tasks require read:tasks and wiki pages require read:wiki in addition to read:workspace. Confirm the match, insert the exact returned token unchanged in supported content, then verify the saved mention against the returned ref. A display name alone does not tag anyone.';
+const personalMentionQuery = 'One person or agent name, task key or title, wiki title or document title. Search each target separately. An empty query returns a limited selection.';
+const personalRetryKey = 'Use a new key for each intent. Reuse it only when retrying that same write.';
+const personalDueDateGuidance = 'Use task_bulk_update with task_ids: [task_id] and updates.due_date to set a date or clear it with null.';
+
 function operationalHumanSchemas(): Array<Record<string, unknown>> {
   const read = (name: string, title: string, description: string, properties: Record<string, unknown> = {}, required?: string[]) => ({
     name, title, description, annotations: { readOnlyHint: true },
@@ -4376,8 +4384,8 @@ function operationalHumanSchemas(): Array<Record<string, unknown>> {
   const limit = { type: 'integer', minimum: 1, maximum: 100 };
   const iso = (description: string) => ({ type: 'string', description });
   return [
-    read('workspace_capabilities', 'Inspect Deft MCP Capabilities', 'Return granted scopes, available operational tools, usage guidance, and the intentionally UI-only boundary.'),
-    read('native_mentions_search', 'Search Native Mentions', 'Find authorized people, agents, tasks and wikis. Store stable identity tokens, never copy a display label as authority.', { query: { type: 'string', maxLength: 120 } }),
+    read('workspace_capabilities', 'Inspect Deft MCP Capabilities', 'Check granted permissions, available tools and work that needs Deft. Ask for updates each time.'),
+    read('native_mentions_search', 'Search Native Mentions', personalMentionGuidance, { query: { type: 'string', maxLength: 120, description: personalMentionQuery } }),
     { name: 'native_mentions_publish', title: 'Publish Native Mentions',
       description: 'Notify newly added people and agents from saved native content. Requires the source write scope and exact SHA-256 content hash. Repeat publication is idempotent.',
       annotations: { readOnlyHint: false, destructiveHint: false },
@@ -4387,9 +4395,9 @@ function operationalHumanSchemas(): Array<Record<string, unknown>> {
       }, required: ['source', 'content_hash'], additionalProperties: false } },
     read('note_list', 'List Deft Notes', `${deprecatedNote('note_list')}List the notes (documents, since notes became documents) the connected user can open, with their /d/ links.`, { query: { type: 'string' }, limit }),
     read('note_get', 'Get Deft Note', `${deprecatedNote('note_get')}Read one note (a document id, or an old note id) the connected user can open, its content as Markdown.`, { note_id: id('Note id') }, ['note_id']),
-    write('note_create', 'Create Deft Note', `${deprecatedNote('note_create')}Create a private, org, or space-visible note as the connected user.`, { title: { type: 'string' }, content: { type: 'string' }, icon: { type: 'string' }, is_pinned: { type: 'boolean' }, visibility: { type: 'string', enum: ['private', 'org', 'space'] }, visibility_space_id: id('Required for space visibility') }),
-    write('note_update', 'Update Deft Note', `${deprecatedNote('note_update')}Update the title, content (HTML or Markdown), icon or pin of a note the connected user can edit.`, { note_id: id('Note id'), title: { type: 'string' }, content: { type: 'string' }, icon: { type: ['string', 'null'] }, is_pinned: { type: 'boolean' }, visibility: { type: 'string', enum: ['private', 'org', 'space'] }, visibility_space_id: { type: ['string', 'null'] } }, ['note_id']),
-    write('note_archive', 'Archive Deft Note', `${deprecatedNote('note_archive')}Move a note the connected user can edit to the trash of its drive.`, { note_id: id('Note id') }, ['note_id']),
+    write('note_create', 'Create Deft Note', `${deprecatedNote('note_create')}Create a Drive document. It starts private unless you choose org or space at creation.`, { title: { type: 'string' }, content: { type: 'string' }, icon: { type: 'string' }, is_pinned: { type: 'boolean' }, visibility: { type: 'string', enum: ['private', 'org', 'space'], description: 'Defaults to private. org shares with the workspace (unavailable to guests). space shares with a chat you belong to.' }, visibility_space_id: id('Required for space visibility') }),
+    write('note_update', 'Update Deft Note', `${deprecatedNote('note_update')}Change the title, content, icon or pin of a Drive document. Content edits may become suggestions. Visibility changes are unsupported. Use sharing in Deft.`, { note_id: id('Note id'), title: { type: 'string' }, content: { type: 'string' }, icon: { type: ['string', 'null'] }, is_pinned: { type: 'boolean' }, visibility: { type: 'string', enum: ['private', 'org', 'space'], description: 'Unsupported on update. Omit this field.' }, visibility_space_id: { type: ['string', 'null'], description: 'Unsupported on update. Omit this field.' } }, ['note_id']),
+    { ...write('note_archive', 'Move Drive Document to Trash', `${deprecatedNote('note_archive')}Move the Drive document to trash.`, { note_id: id('Note id') }, ['note_id']), annotations: { readOnlyHint: false, destructiveHint: true } },
     read('calendar_list', 'List Deft Calendar Events', "List the connected user's native and imported calendar events in a time range.", { from: iso('ISO range start'), until: iso('ISO range end'), limit }),
     read('calendar_get', 'Get Deft Calendar Event', 'Read one visible native or imported calendar event.', { event_id: id('Event id') }, ['event_id']),
     read('calendar_availability', 'Check Deft Calendar Availability', 'Return busy windows from native and imported calendar context.', { from: iso('ISO range start'), until: iso('ISO range end') }),
@@ -4680,7 +4688,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
     {
       name: 'task_bulk_update',
       title: 'Bulk Update Deft Tasks',
-      description: 'Update up to 50 visible tasks atomically with the same canonical fields used by the task table. Always include idempotency_key for retry-safe writes. Human personal-MCP write: requires write:tasks.',
+      description: 'Update up to 50 visible tasks atomically with the same canonical fields used by the task table. Reuse idempotency_key only for the same intent. Human personal-MCP write: requires write:tasks.',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: {
         type: 'object',
@@ -4700,7 +4708,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
             },
             additionalProperties: false,
           },
-          idempotency_key: { type: 'string', description: 'Stable key for retry-safe writes. Reusing the same key returns the first successful result.' },
+          idempotency_key: { type: 'string', description: personalRetryKey },
         },
         required: ['task_ids', 'updates'],
       },
@@ -4708,7 +4716,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
     {
       name: 'task_transition',
       title: 'Transition Deft Task',
-      description: 'Change one visible task status as the connected human user. Prefer this over task_update for status-only changes. Always include idempotency_key for retry-safe writes. Human personal-MCP write: requires write:tasks.',
+      description: 'Change one visible task status as the connected human user. Prefer this over task_update for status-only changes. Reuse idempotency_key only for the same intent. Human personal-MCP write: requires write:tasks.',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: {
         type: 'object',
@@ -4716,7 +4724,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
           task_id: { type: 'string' },
           status: { type: 'string', enum: ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'cancelled'] },
           reason: { type: 'string' },
-          idempotency_key: { type: 'string', description: 'Stable key for retry-safe writes. Reusing the same key returns the first successful result.' },
+          idempotency_key: { type: 'string', description: personalRetryKey },
         },
         required: ['task_id', 'status'],
       },
@@ -4724,14 +4732,14 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
     {
       name: 'comment_on_task',
       title: 'Comment On Deft Task',
-      description: 'Add a comment to a visible task as the connected human user. Always include idempotency_key for retry-safe writes. Human personal-MCP write: requires write:tasks.',
+      description: 'Add a comment to a visible task as the connected human user. Reuse idempotency_key only for the same intent. Human personal-MCP write: requires write:tasks.',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: {
         type: 'object',
         properties: {
           task_id: { type: 'string' },
           content: { type: 'string' },
-          idempotency_key: { type: 'string', description: 'Stable key for retry-safe writes. Reusing the same key returns the first successful result.' },
+          idempotency_key: { type: 'string', description: personalRetryKey },
         },
         required: ['task_id', 'content'],
       },
@@ -4739,7 +4747,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
     {
       name: 'wiki_upsert',
       title: 'Create Or Update Deft Knowledge',
-      description: 'Create or update a wiki page as the connected human. Prefer this over memory_write when adding durable knowledge because it updates an existing matching slug/title instead of creating duplicates. Always include idempotency_key for retry-safe writes. Human personal-MCP write: requires write:wiki.',
+      description: 'Create or update a wiki page as the connected human. Prefer this over memory_write when adding durable knowledge because it updates an existing matching slug/title instead of creating duplicates. Reuse idempotency_key only for the same intent. Human personal-MCP write: requires write:wiki.',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: {
         type: 'object',
@@ -4755,7 +4763,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
           source_message_id: { type: 'string', description: 'Optional visible message id to cite as the source.' },
           tags: { type: 'array', items: { type: 'string' } },
           confidence: { type: 'number', minimum: 0, maximum: 1 },
-          idempotency_key: { type: 'string', description: 'Stable key for retry-safe writes. Reusing the same key returns the first successful result.' },
+          idempotency_key: { type: 'string', description: personalRetryKey },
         },
         required: ['title', 'content'],
       },
@@ -4779,16 +4787,33 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
         if ((String(next.name) === 'document_edit' || String(next.name) === 'sheet_write_cells') && documentInput) {
           documentInput.properties = {
             ...(documentInput.properties ?? {}),
-            idempotency_key: { type: 'string', description: 'Required. Stable key for this edit: reuse it when you retry the same edit, so it is applied once.' },
+            idempotency_key: { type: 'string', description: 'Required. Stable key for this edit: reuse it when you retry the same edit.' },
           };
           documentInput.required = [...new Set([...(documentInput.required ?? []), 'idempotency_key'])];
         }
+      }
+      // Personal tools inherit the employee input shapes, but act as the connected person.
+      if (next.name === 'native_mentions_search') {
+        next.description = personalMentionGuidance;
+        const input = next.inputSchema;
+        if (isRecordValue(input) && isRecordValue(input.properties) && isRecordValue(input.properties.query)) {
+          input.properties.query.description = personalMentionQuery;
+        }
+      }
+      if (next.name === 'task_create' || next.name === 'task_update') {
+        const action = next.name === 'task_create' ? 'Create a task and optional subtasks.'
+          : 'Update a task. Deft rejects a patch containing only patch.due_date or patch.comment or both. With supported changes, it ignores patch.due_date and patch.comment. ' + personalDueDateGuidance
+            + ' Use comment_on_task for comments. Keeping the same assignee does not queue work again.';
+        next.description = action + ' Assigning an agent employee attempts dispatch. Assignment does not prove completion.';
+      }
+      if (next.name === 'message_post') {
+        next.description = 'Post to a space or thread as the connected person. Prefer send_message.';
       }
       if (HUMAN_WRITE_TOOLS.has(String(next.name))) {
         const operationName = String(next.name) as ModuleOperationName;
         const isModuleWrite = MODULE_OPERATION_NAMES.includes(operationName)
           && MODULE_OPERATION_DEFINITIONS[operationName].mode === 'write';
-        next.description = `${next.description ?? ''} Human personal-MCP write: executes as the token owner and requires a matching write scope. Always include idempotency_key for retry-safe writes; if you retry the same user intent, reuse the same key.`;
+        next.description = `${next.description ?? ''} Acts as the connected person with the matching write permission. Reuse idempotency_key only for the same intent.`;
         next.annotations = {
           ...(next.annotations as Record<string, unknown> | undefined),
           readOnlyHint: false,
@@ -4800,7 +4825,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
         if (inputSchema?.properties && !inputSchema.properties.idempotency_key) {
           inputSchema.properties.idempotency_key = {
             type: 'string',
-            description: 'Stable key for retry-safe writes. Reusing the same key returns the first successful result.',
+            description: personalRetryKey,
           };
         }
         if (isModuleWrite && inputSchema) {
@@ -4809,12 +4834,26 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
         if (String(next.name) === 'memory_write') {
           next.description = `${next.description ?? ''} Prefer wiki_upsert for durable company knowledge because wiki_upsert can update an existing page by slug/title and keeps better receipts.`;
         }
+        if (next.name === 'task_update' || next.name === 'message_post' || next.name === 'send_message') {
+          const source = inputSchema?.properties?.source_message_id;
+          if (isRecordValue(source)) source.description = 'Ignored for personal calls.';
+        }
+        if (next.name === 'task_update') {
+          const patch = inputSchema?.properties?.patch;
+          if (isRecordValue(patch) && isRecordValue(patch.properties)) {
+            const { due_date, comment } = patch.properties;
+            if (isRecordValue(due_date)) due_date.description = 'Ignored. The patch is rejected without a supported field. ' + personalDueDateGuidance;
+            if (isRecordValue(comment)) comment.description = 'Ignored. The patch is rejected without a supported field. Use comment_on_task.';
+          }
+        }
         if (String(next.name) === 'task_create' && inputSchema?.properties) {
-          next.description = `${next.description ?? ''} If the user gives project or assignee names instead of ids, call resolve_targets or resolve_project/resolve_member first when there is any ambiguity.`;
+          next.description = `${next.description ?? ''} With read:workspace, use resolve_targets or resolve_project and resolve_member for unclear names. Otherwise ask for exact IDs. Never guess.`;
           inputSchema.properties.project_name = {
             type: 'string',
-            description: 'Optional project name. Prefer project_id from resolve_project/resolve_targets when the name is fuzzy.',
+            description: 'Use the exact project name or ask for a confirmed project_id.',
           };
+          const assignee = inputSchema.properties.assignee_name;
+          if (isRecordValue(assignee)) assignee.description = 'Use a confirmed name or ask for the exact assignee ID.';
           inputSchema.properties.project_identifier = {
             type: 'string',
             description: 'Optional project prefix/key such as MKT or MKT-18. Deft resolves the project inside the user org.',
@@ -4837,13 +4876,13 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
           };
         }
         if (String(next.name) === 'send_message' && inputSchema?.properties) {
-          next.description = 'Send a Deft chat message as the connected human. Target can be a space, thread, or person; person targets may use user_id, email, or person_name. Prefer this over message_post for human-facing workflows. Use resolve_targets/resolve_space/resolve_member first when a target name is fuzzy. Always include idempotency_key for retry-safe writes. Human personal-MCP write: requires write:messages.';
-          inputSchema.properties.space_id = { type: 'string', description: 'Optional target space id. Prefer this after resolve_space/resolve_targets.' };
-          inputSchema.properties.space_name = { type: 'string', description: 'Optional target space name such as marketing-launch. Exact and high-confidence human wording is accepted; otherwise resolve first.' };
+          next.description = 'Send to a space, thread or person as the connected person with write:messages. Prefer this over message_post. With read:workspace, use resolve_member for people. With read:messages, use resolve_space for spaces. If a lookup is unavailable or ambiguous, ask for exact IDs. Never guess. Reuse idempotency_key only for the same intent.';
+          inputSchema.properties.space_id = { type: 'string', description: 'Exact target space ID.' };
+          inputSchema.properties.space_name = { type: 'string', description: 'Use the exact space name or ask for a confirmed space ID.' };
           inputSchema.properties.thread_id = { type: 'string', description: 'Optional parent message id; sends as a thread reply.' };
           inputSchema.properties.user_id = { type: 'string', description: 'Optional DM target user id.' };
           inputSchema.properties.email = { type: 'string', description: 'Optional DM target email.' };
-          inputSchema.properties.person_name = { type: 'string', description: 'Optional DM target person name. Prefer user_id from resolve_member/resolve_targets when the name is fuzzy.' };
+          inputSchema.properties.person_name = { type: 'string', description: 'Use a confirmed name or ask for the exact user_id.' };
           (next.inputSchema as Record<string, unknown>).additionalProperties = true;
         }
       } else {
