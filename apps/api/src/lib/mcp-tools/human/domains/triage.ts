@@ -1,4 +1,4 @@
-import { visibleTaskRead } from './tasks.js';
+import { activeHumanMemberSql, visibleTaskRead } from './tasks.js';
 import { and, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { messageAuthorForAgentsSql } from '../../../message-author-for-agents.js';
@@ -160,7 +160,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       WHERE m.org_id = ${ctx.org_id}
         AND m.is_deleted = false
         AND s.is_archived = false
-        AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
+        AND ${activeHumanMemberSql(ctx)} AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
         AND m.user_id != ${ctx.user_id}
         AND (m.content ILIKE ${`%${ctx.user_id}%`} OR lower(m.content) LIKE ${mentionPattern})
         AND (${spaceResult.space ? sql`m.space_id = ${spaceResult.space.id}` : sql`true`})

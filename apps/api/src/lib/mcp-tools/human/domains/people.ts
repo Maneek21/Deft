@@ -17,7 +17,7 @@ import {
   buildResolverResponse,
   type HumanToolDescriptor,
 } from '../shared.js';
-import { humanResolveProject } from './tasks.js';
+import { activeHumanMemberSql, humanResolveProject } from './tasks.js';
 import { personalMentionGuidance, personalMentionQuery, read } from '../schema-helpers.js';
 
 export async function humanSpaceList(args: { query?: string; type?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -33,7 +33,7 @@ export async function humanSpaceList(args: { query?: string; type?: string; limi
     LEFT JOIN space_members sm_all ON sm_all.space_id = s.id
     WHERE s.org_id = ${ctx.org_id}
       AND s.is_archived = false
-      AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
+      AND ${activeHumanMemberSql(ctx)} AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
       AND (${args.type ? sql`s.type = ${args.type}` : sql`true`})
       AND (${query ? sql`lower(s.name) LIKE ${`%${query}%`} OR lower(coalesce(s.description, '')) LIKE ${`%${query}%`}` : sql`true`})
     GROUP BY s.id, s.name, s.type, s.description, s.is_default, s.created_at, s.updated_at
@@ -54,7 +54,7 @@ export async function humanResolveSpace(args: { query?: string; limit?: number }
     LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = ${ctx.user_id}
     WHERE s.org_id = ${ctx.org_id}
       AND s.is_archived = false
-      AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
+      AND ${activeHumanMemberSql(ctx)} AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
     ORDER BY s.is_default DESC, s.name ASC
     LIMIT 200
   `);
@@ -75,7 +75,7 @@ export async function humanSpaceGet(args: { space_id?: string }, ctx: HumanToolC
     FROM spaces s
     WHERE s.org_id = ${ctx.org_id}
       AND s.id = ${args.space_id}
-      AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
+      AND ${activeHumanMemberSql(ctx)} AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
       AND s.is_archived = false
     LIMIT 1
   `);
@@ -87,7 +87,7 @@ export async function humanSpaceGet(args: { space_id?: string }, ctx: HumanToolC
     JOIN users u ON u.id = sm.user_id
     JOIN spaces room ON room.id = sm.space_id AND room.org_id = ${ctx.org_id}
     WHERE sm.space_id = ${args.space_id} AND room.is_archived = false
-      AND ${readableSpaceSql(ctx.user_id, sql`room.id`, sql`room.org_id`)}
+      AND ${activeHumanMemberSql(ctx)} AND ${readableSpaceSql(ctx.user_id, sql`room.id`, sql`room.org_id`)}
     ORDER BY u.name ASC
     LIMIT 100
   `);

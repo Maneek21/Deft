@@ -1,4 +1,4 @@
-import { taskDetailColumns, visibleParentId, visibleTaskRead } from './tasks.js';
+import { activeHumanMemberSql, taskDetailColumns, visibleParentId, visibleTaskRead } from './tasks.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { HOOK_AUTHOR_MARK } from '../../../message-author-for-agents.js';
@@ -107,7 +107,7 @@ export async function humanSearch(args: { query?: string; limit?: number }, ctx:
       LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = ${ctx.user_id}
       WHERE m.org_id = ${ctx.org_id}
         AND m.is_deleted = false
-        AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
+        AND ${activeHumanMemberSql(ctx)} AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
         AND ${withWebhookMatch(query, sql`lower(m.content) LIKE ${pattern}`, sql`m.content`, sql`m.metadata`)}
       ORDER BY m.created_at DESC
       LIMIT ${limit}
@@ -181,7 +181,7 @@ export async function humanFetch(args: { id?: string }, ctx: HumanToolContext): 
     const scopeError = requireScope(ctx, 'read:messages');
     if (scopeError) return scopeError;
     const [row] = await db.select().from(messages).where(and(eq(messages.org_id, ctx.org_id), eq(messages.id, rawId), eq(messages.is_deleted, false),
-      readableSpaceSql(ctx.user_id, messages.space_id, messages.org_id))).limit(1);
+      activeHumanMemberSql(ctx), readableSpaceSql(ctx.user_id, messages.space_id, messages.org_id))).limit(1);
     if (!row) return errorResult('fetch: message not found');
     const [projected] = await projectMessagesForViewer({ id: ctx.user_id, org_id: ctx.org_id, role: ctx.role }, [row]);
     return textResult(projected);
