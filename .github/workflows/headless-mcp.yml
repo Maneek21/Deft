@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# Only a newer run on this exact benchmark ref supersedes the previous matrix.
+concurrency:
+  group: mcp-response-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   calculations:
     if: github.event_name == 'push' || startsWith(github.head_ref, 'headless/')
@@ -25,15 +30,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           # Before the first accepted revision only an empty inventory is permitted.
-          ref: ${{ github.head_ref == 'headless/bench' && github.event.pull_request.head.sha || vars.MCP_KR1_ACCEPTED_SHA || 'refs/heads/headless/bench' }}
+          ref: ${{ github.head_ref == 'headless/bench' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.sha || vars.MCP_KR1_ACCEPTED_SHA || 'refs/heads/headless/bench' }}
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: event-source
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: .github/workflows
-      - run: cmp .github/workflows/headless-mcp.yml event-source/.github/workflows/headless-mcp.yml
+          fetch-depth: 0
+      - name: Check the executing workflow and source workflow
+        env:
+          SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git -C event-source rev-parse HEAD)" = "$GITHUB_SHA"
+          cmp .github/workflows/headless-mcp.yml event-source/.github/workflows/headless-mcp.yml
+          git -C event-source show "$SOURCE:.github/workflows/headless-mcp.yml" | cmp .github/workflows/headless-mcp.yml -
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
         with:
           version: 11.10.0
@@ -55,32 +67,34 @@ jobs:
             [[ "$ACCEPTED" =~ ^[0-9a-f]{40}$ ]]
             [[ "$BRANCH" == headless/bench || "$(git rev-parse HEAD)" == "$ACCEPTED" ]]
           fi
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            git -C event-source merge-base --is-ancestor "$BASE" "$SUBJECT"
+          fi
           echo "accepted=$ACCEPTED" >> "$GITHUB_OUTPUT"
           echo "gates=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           node scripts/headless-bench/selection.mjs >> "$GITHUB_OUTPUT"
 
-  measure:
+  smoke:
     needs: calculations
     name: MCP ${{ matrix.mode }} / ${{ matrix.role }}
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        mode: [quick, small, large]
+        mode: [quick]
         role: [member, guest, admin]
-    concurrency:
-      # Across overlapping matrices queue every heavy cell. Never cancel other runs.
-      # Superseded runs remain evidence for their recorded revisions only.
+    concurrency: &heavy
+      # Across independent refs serialize all database work.
       group: mcp-workspace-measurements
       queue: max
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.mode == 'quick' && 25 || 290 }}
-    env:
+    timeout-minutes: 30
+    env: &sources
       GATES: ${{ needs.calculations.outputs.gates }}
       SUBJECT: ${{ needs.calculations.outputs.subject }}
       OWNER: ${{ needs.calculations.outputs.owner }}
       BASE: ${{ needs.calculations.outputs.base }}
-    services:
+    services: &database
       postgres:
         image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
         env:
@@ -92,7 +106,7 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s --health-timeout 5s --health-retries 10
-    steps:
+    steps: &checks
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: runner
@@ -114,15 +128,10 @@ jobs:
           path: accepted
           ref: ${{ needs.calculations.outputs.accepted }}
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-        with:
-          version: 11.10.0
-          package_json_file: head/package.json
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22.24.0
-          cache: pnpm
-          cache-dependency-path: head/pnpm-lock.yaml
+          package-manager-cache: false
       - name: Prepare both revisions
         env:
           ACCEPTED: ${{ needs.calculations.outputs.accepted }}
@@ -140,13 +149,9 @@ jobs:
             node -e 'if(require(process.env.RUNNER_TEMP+"/accepted.json").length)throw Error("Missing candidate inventory")'
             echo '[]' > "$RUNNER_TEMP/candidate.json"
           fi
-          for dir in head base; do
-            mkdir -p "$dir/apps/api/test/headless-bench" "$dir/scripts/headless-bench"
-            cp runner/apps/api/test/headless-bench/*.mjs "$dir/apps/api/test/headless-bench/"
-            cp runner/scripts/headless-bench/{verify.mjs,catalog.json,catalog-revisions.json} "$dir/scripts/headless-bench/"
-            (cd "$dir" && pnpm install --frozen-lockfile --ignore-scripts && pnpm --filter @deft/app-kit build)
-          done
-          (cd head && node scripts/check-app-boundary.mjs)
+          test "$(git -C head rev-parse HEAD)" = "$SUBJECT"
+          test "$(git -C base rev-parse HEAD)" = "$BASE"
+          npm install --prefix "$RUNNER_TEMP/pm" --ignore-scripts --no-fund pnpm@11.10.0
           mkdir "$RUNNER_TEMP/encoding"
           cp runner/scripts/headless-bench/encoding-lock.json "$RUNNER_TEMP/encoding/package-lock.json"
           cd "$RUNNER_TEMP/encoding"
@@ -168,10 +173,50 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Quick budgets still fail their own checks. Only valid pairs with no regression
+  # can supply a smoke receipt, including during the initial inventory measurement.
+  smoke-proof:
+    needs: [calculations, smoke]
+    if: ${{ !cancelled() && needs.calculations.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env: *sources
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.GATES }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22.24.0
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: mcp-quick-*-${{ github.run_attempt }}
+          path: smoke
+      - run: node scripts/headless-bench/inventory.mjs --smoke smoke/*/smoke.json
+
+  measure:
+    needs: [calculations, smoke-proof]
+    if: ${{ !cancelled() && needs.smoke-proof.result == 'success' }}
+    name: MCP ${{ matrix.mode }} / ${{ matrix.role }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        mode: [small, large]
+        role: [member, guest, admin]
+    concurrency: *heavy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 290
+    env: *sources
+    services: *database
+    steps: *checks
+
   # Rerun the entire matrix. A partial retry cannot borrow prior-attempt cells.
   inventory:
     needs: [calculations, measure]
-    if: always() && needs.measure.result != 'skipped'
+    if: ${{ !cancelled() && needs.calculations.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
