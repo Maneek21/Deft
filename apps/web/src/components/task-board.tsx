@@ -120,7 +120,7 @@ function StatusRow({ columns, open, onOpen }: { columns: { id: string; label: st
             aria-pressed={column.id === open}
             aria-label={`${column.label}, ${column.count} ${column.count === 1 ? 'task' : 'tasks'}`}
             onClick={() => onOpen(column.id)}
-            className={`flex min-h-11 flex-shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] leading-5 ${column.id === open ? 'bg-[var(--surface-container)] font-semibold text-[var(--on-surface)] shadow-[var(--shadow-card)]' : 'font-medium text-[var(--on-surface-variant)]'}`}
+            className={`deft-slim flex min-h-11 flex-shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] leading-5 ${column.id === open ? 'bg-[var(--surface-container)] font-semibold text-[var(--on-surface)] shadow-[var(--shadow-card)]' : 'font-medium text-[var(--on-surface-variant)]'}`}
           >
             <StatusMark status={column.id} size={14} decorative />
             {column.label}

@@ -33,7 +33,7 @@ export function TabStrip({ children, fade = true, className = '', onScroll, ...r
       onScroll={(event) => { measure(); onScroll?.(event); }}
       // The strip would cut a focus ring off. With the fade a 4 px edge gives it room; without, the strip's own line must
       // stay against its tabs, so the ring is drawn inside them, as in a row.
-      className={`flex gap-1.5 overflow-x-auto overflow-y-hidden no-scrollbar ${fade ? '-m-1 p-1 ' : '[&_:focus-visible]:-outline-offset-4! '}${fade && more ? '[mask-image:linear-gradient(to_right,black_calc(100%_-_24px),transparent)] focus-within:[mask-image:none] ' : ''}${className}`}
+      className={`flex gap-1.5 overflow-x-auto overflow-y-hidden no-scrollbar ${fade ? '-m-1 p-1 max-[721px]:py-1.5 pointer-coarse:py-1.5 ' : '[&_:focus-visible]:-outline-offset-4! '}${fade && more ? '[mask-image:linear-gradient(to_right,black_calc(100%_-_24px),transparent)] focus-within:[mask-image:none] ' : ''}${className}`}
       {...rest}
     >
       {children}

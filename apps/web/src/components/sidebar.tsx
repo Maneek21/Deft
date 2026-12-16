@@ -303,7 +303,7 @@ function ChatSidebarContent({
                   disabled={huddleBusy}
                   aria-busy={huddleBusy}
                   aria-label={`Join huddle in ${space.name} with ${activeHuddles.get(space.id)!.participants.length} participants`}
-                  className="deft-control absolute right-1 top-1/2 flex min-w-[44px] flex-shrink-0 -translate-y-1/2 items-center justify-center gap-1 rounded-full px-1.5 py-1 text-[11px] font-medium hover:opacity-80 disabled:cursor-wait disabled:opacity-60"
+                  className="deft-control deft-slim absolute right-1 top-1/2 flex min-w-[44px] flex-shrink-0 -translate-y-1/2 items-center justify-center gap-1 rounded-full px-1.5 py-1 text-[11px] font-medium hover:opacity-80 disabled:cursor-wait disabled:opacity-60"
                   style={{ background: 'var(--success-container)', color: 'var(--success)' }}
                   title="Join huddle"
                 >

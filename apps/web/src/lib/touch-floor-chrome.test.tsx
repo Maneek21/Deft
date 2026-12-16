@@ -37,12 +37,15 @@ test('V20: the composer\'s phone buttons ("Open composer actions", attach, emoji
   }
 });
 
-test('V20: the chat header\'s pills (the notification level, Catch up, the knowledge panel) are 44×44 under the floor: .deft-pill is in the !important floor rule', () => {
+test('V20: the chat header\'s pills (the notification level, Catch up, the knowledge panel) take a 44×44 tap: .deft-pill has the slim pill rule and its ::after', () => {
   const css = read('../app/globals.css');
   const floor = /@media \(pointer: coarse\), \(max-width: 720px\) \{\s*([^{}]*)\{\s*min-height: 44px !important;\s*min-width: 44px !important;\s*\}/.exec(css);
   assert.ok(floor, 'the floor rule');
   const selectors = floor[1]!.split(',').map((s) => s.trim());
-  for (const selector of ['.deft-btn', '.deft-control', '.deft-icon-button', '.deft-nav-row', '.deft-pill']) assert.ok(selectors.includes(selector), `${selector} in the floor`);
+  for (const selector of ['.deft-btn', '.deft-control', '.deft-icon-button', '.deft-nav-row']) assert.ok(selectors.includes(selector), `${selector} in the floor`);
+  // 170: a pill shows 32 px and takes the tap over 44 from an unseen ::after (measured in slim-pills-mounted.test.ts).
+  assert.match(css, /\s\.deft-pill, \.deft-tab, button\.deft-chip, a\.deft-chip, \.deft-slim \{[^}]*min-height: 32px !important;/);
+  assert.match(css, /:is\(\.deft-pill, \.deft-tab, button\.deft-chip, a\.deft-chip, \.deft-slim\)::after \{[^}]*inset: min\(0px, calc\(50% - 22px\)\);/);
   // Polish2 D1: the header is its own component.
   const chat = read('../components/space-chat-header.tsx');
   // #769: the notification level's picker is a deft-pill icon pill around its select (it replaced the mute toggle).

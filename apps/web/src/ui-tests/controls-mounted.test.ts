@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { takes44 } from '../../test/mounted/tap-area';
 
 // The shared controls (170) in a browser: sizes, what is in view, the keyboard, high contrast and reduced motion.
 // controls.test.tsx holds the rules themselves and their colours.
@@ -38,7 +39,7 @@ function Harness() {
  <div><button className="deft-list-row" data-selected={true}>Chosen row</button><button className="deft-list-row" data-selected={false}>Other row</button></div>
  <button className="deft-pill" data-active={true} style={{ background: 'var(--accent-fill)', color: 'white' }}>Filter on</button>
  <button className="deft-pill" data-active={false}>Filter off</button>
- <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>{[true, false].map(on => <React.Fragment key={String(on)}>
+ <div className="flex-wrap" style={{ display: 'flex', flexWrap: 'wrap', columnGap: 8 }}>{[true, false].map(on => <React.Fragment key={String(on)}>
   <button className="deft-pill" data-active={on ? 'true' : undefined} data-drawn={on}>Owner<ChevronDown size={12} aria-hidden="true"/></button>
   <span data-shared={on}><MenuSelect variant="filter" active={on} ariaLabel={on ? 'Chosen owner' : 'Any owner'} value="a" options={[{ value: 'a', label: 'Owner' }, { value: 'b', label: 'Me' }]} onChange={() => {}}/></span></React.Fragment>)}</div>
  <button className="deft-chip">Chip</button>
@@ -64,7 +65,7 @@ function States() {
   {['field', 'flat', 'filter'].map(variant => <MenuSelect key={variant} variant={variant} ariaLabel={variant} value="a" options={[{ value: 'a', label: LONG, description: 'One line about it.' }, { value: 'b', label: 'Short', description: 'Another.' }, { value: 'c', label: 'Not now', description: 'Switched off.', disabled: true }]} onChange={() => {}}/>)}
  </section>
  <section aria-label="Crowded" style={{ display: 'flex', gap: 8 }}><span style={{ minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap' }}>{LONG}</span><div style={{ display: 'flex', gap: 8 }}><button className="deft-btn deft-btn-primary">New drive</button></div></section>
- <input className="deft-input" type="date" aria-label="Day"/><button className="deft-chip" aria-label="Add reaction">{icon}</button>
+ <input className="deft-input" type="date" aria-label="Day"/><button className="deft-chip" aria-label="Add reaction" style={{ margin: '6px 0' }}>{icon}</button>
  <section aria-label="States">
   <div role="tablist" className="deft-tabs"><button role="tab" className="deft-tab" aria-selected={true}>On tab</button><button role="tab" className="deft-tab" aria-disabled="true">Off tab</button></div>
   <button className="deft-pill" data-active={true}>On pill</button><button className="deft-pill" disabled>Off pill</button>
@@ -214,11 +215,19 @@ test('a filter made with MenuSelect is the pill of the filter row, on and off; a
   assert.equal(await star.evaluate((el: Element) => getComputedStyle(el, '::before').content), 'none');
 });
 
-test('touch: every control is at least 44 px', async (t) => {
+test('touch: every control is at least 44 px; a pill, a tab and a chip show 32 px and take a tap over 44', async (t) => {
   const { page } = await open(t, { width: 360, touch: true });
-  const small = await page.evaluate(() => [...document.querySelectorAll('button, a, input')].map((el) => ({ name: el.textContent || el.getAttribute('aria-label') || el.tagName, box: el.getBoundingClientRect() }))
-    .filter(({ box }) => box.width < 44 || box.height < 44).map(({ name, box }) => `${name} ${box.width}x${box.height}`));
+  const PILL = '.deft-pill, .deft-tab, button.deft-chip, a.deft-chip';
+  const small = await page.evaluate((pill: string) => [...document.querySelectorAll('button, a, input')].filter((el) => !el.matches(pill)).map((el) => ({ name: el.textContent || el.getAttribute('aria-label') || el.tagName, box: el.getBoundingClientRect() }))
+    .filter(({ box }) => box.width < 44 || box.height < 44).map(({ name, box }) => `${name} ${box.width}x${box.height}`), PILL);
   assert.deepEqual(small, []);
+  const pills = await page.locator(PILL).all();
+  assert.ok(pills.length >= 10, `${pills.length} pills`);
+  for (const pill of pills) {
+    const name = await pill.textContent();
+    assert.equal(Math.round((await pill.boundingBox())!.height), 32, `${name} shows 32 px`);
+    assert.ok(await takes44(pill), `${name} takes a tap over 44 by 44`);
+  }
 });
 
 test('laptop: button, input and tab sizes; the tabs hug their labels and do not shift when another is chosen', async (t) => {
@@ -705,7 +714,7 @@ test('touch: a chip with only an icon has it in the middle', async (t) => {
   const { page } = await open(t, { part: 'states', width: 360, touch: true });
   const chip = page.getByRole('button', { name: 'Add reaction' });
   const [box, mark] = [(await chip.boundingBox())!, (await chip.locator('svg').boundingBox())!];
-  assert.ok(box.width >= 44 && Math.abs(box.x + box.width / 2 - mark.x - mark.width / 2) < 1 && Math.abs(box.y + box.height / 2 - mark.y - mark.height / 2) < 1, JSON.stringify([box, mark]));
+  assert.ok(box.width >= 36 && await takes44(chip) && Math.abs(box.x + box.width / 2 - mark.x - mark.width / 2) < 1 && Math.abs(box.y + box.height / 2 - mark.y - mark.height / 2) < 1, JSON.stringify([box, mark]));
 });
 
 for (const reducedMotion of ['no-preference', 'reduce'] as const) test(`busy, motion ${reducedMotion}: a ring beside the label`, async (t) => {

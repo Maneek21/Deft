@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { takes44 } from '../../test/mounted/tap-area';
 
 // The Day view's event boxes, mounted in Chromium (U15 fix rounds 1 and 2, O1).
 // Component harness: the real DayView (with the real DayDetailPanel that
@@ -314,8 +315,8 @@ test('DOCS-UI verify V19: twenty all-day documents at 390 px with touch leave th
     const section = tab.getByTestId('day-documents');
     const allDayMore = tab.getByTestId('day-documents-more');
     await allDayMore.waitFor();
-    // Every documents target, the "+N more" included, is 44 px tall on touch (the floor follows the media query after mount).
-    await tab.waitForFunction(() => [...document.querySelectorAll('[data-testid="day-documents"] a, [data-testid="day-documents-more"]')]
+    // Every document row is 44 px tall on touch (the floor follows the media query after mount); "+N more" is a pill (170).
+    await tab.waitForFunction(() => [...document.querySelectorAll('[data-testid="day-documents"] a')]
       .every((el) => el.getBoundingClientRect().height >= 44));
     const sectionRect = (await section.boundingBox())!;
     assert.ok(sectionRect.height <= 260, `the documents section is capped (${JSON.stringify(sectionRect)})`);
@@ -323,7 +324,7 @@ test('DOCS-UI verify V19: twenty all-day documents at 390 px with touch leave th
     assert.equal((await allDayMore.innerText()).replace(/\s+/g, ' ').trim(), '+17 more');
     assert.equal(await allDayMore.getAttribute('aria-label'), '17 more documents');
     const moreRect = (await allDayMore.boundingBox())!;
-    assert.ok(moreRect.width >= 44 && moreRect.height >= 44, `"+N more" is at least 44×44 (${JSON.stringify(moreRect)})`);
+    assert.ok(Math.round(moreRect.height) === 32 && await takes44(allDayMore), `"+N more" is a 32 px pill that takes 44×44 (${JSON.stringify(moreRect)})`);
 
     // The time grid keeps most of the height, and the timed event scrolls into view and takes a tap.
     const grid = tab.getByTestId('day-time-grid');
@@ -436,7 +437,7 @@ test('polish3 D8: documents get their own section; a 30-minute event reads on on
       assert.equal((await more.innerText()).replace(/\s+/g, ' ').trim(), '+2 more');
       assert.equal(await more.getAttribute('aria-label'), '2 more documents');
       const moreRect = (await more.boundingBox())!;
-      if (touch) assert.ok(moreRect.width >= 44 && moreRect.height >= 44, `${where}: "+N more" is 44×44 (${JSON.stringify(moreRect)})`);
+      if (touch) assert.ok(Math.round(moreRect.height) === 32 && await takes44(more), `${where}: "+N more" is a 32 px pill that takes 44×44 (${JSON.stringify(moreRect)})`);
 
       const layoutOf = async (title: string): Promise<EventLayout> => {
         const box = tab.getByTestId('day-event').filter({ hasText: title });
