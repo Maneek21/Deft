@@ -1,7 +1,7 @@
 {
   "schema_version": "deft.codeql_false_positives.v2",
-  "review_source_commit": "058994265d3bd0d76bde71867acd2b3e19d7d0c2",
-  "review_original_sarif_sha256": "c433240720c7dfffa8971c4d23d04c0ba0a1604b3c81caf4c9aaf2a209fc37cd",
+  "review_source_commit": "1f5ad4efcd2dcaccb075635245ae4745f017b8f0",
+  "review_original_sarif_sha256": "d880d4ce02251e6de5e25dd9bc1ef3ca9c6ae85a8509ba1ee67bb6deed35abc5",
   "findings": [
     {
       "id": "FP-001",
@@ -61,10 +61,10 @@
       "id": "FP-007",
       "rule": "js/insufficient-password-hash",
       "path": "apps/api/src/lib/oauth-mcp.ts",
-      "line": 95,
-      "fingerprint_v2": "cc2d27a05860de859dc166a7101c2ff2a2e247777d6c15e12db7d72b15c954ef",
+      "line": 100,
+      "fingerprint_v2": "e526b7ffa7176ec3d6c34e946d554063453bc5c6e4ad1cd37e56441faf41465d",
       "disposition": "false_positive",
-      "justification": "These hashes index server-generated OAuth codes/access/refresh tokens created by randomToken using randomBytes(32), not low-entropy user passwords. Token lookup still checks authorization scope, expiry and revocation. SHA-256 for uniformly random 256-bit bearer tokens does not require a password KDF."
+      "justification": "These hashes index server-generated OAuth codes/access/refresh tokens created by randomToken using randomBytes(32), not low-entropy user passwords. Token lookup still checks authorization scope, expiry and revocation. SHA-256 for uniformly random 256-bit bearer tokens does not require a password KDF. Re-reviewed for PR #1004 (verified MCP bearer cache) against raw CodeQL run 49683887945 on commit 1f5ad4ef (raw SARIF sha256 d880d4ce). oauth-mcp.ts is unchanged: the sink (sha256 at oauth-mcp.ts:99-100, reached through resolveOAuthAccessToken at :390 and :394), the rule, the message and the two test sources (app-private-mcp-http-db.test.ts:268 and :311) are the same. Only the fingerprint changed, for two reasons: the resolveMcpPrincipal steps in mcp-token.ts move (its bearer parameter is now line 432 and the resolveOAuthAccessToken call line 572), and CodeQL now also reports two more paths from that parameter to the OAuth call through the new cache-key line (mcp-token.ts:458, verifiedBearerKey(bearer)), which does not change the value passed on. The OAuth lookup still hashes server-generated 256-bit tokens, and the reasoning above is unchanged."
     },
     {
       "id": "FP-008",
@@ -263,6 +263,15 @@
       "fingerprint_v2": "f6d062b2941d6408c9c06bca3416eb847bbac31dc69554caf374a5df9fa8147a",
       "disposition": "false_positive",
       "justification": "Reported only by CodeQL 2.27.5 / queries 2.5.1 (CodeQL 2.27.4 / queries 2.5.0 did not report it). This SHA-256 is the retry-domain digest of organization, actor kind, actor id and a caller-supplied idempotency key. It is not a password verifier, and the key is not a secret. Authenticator return-object taint reaches it through public identity fields, as for the existing agent-actions idempotency digest."
+    },
+    {
+      "id": "FP-031",
+      "rule": "js/insufficient-password-hash",
+      "path": "apps/api/src/lib/verified-bearer-cache.ts",
+      "line": 72,
+      "fingerprint_v2": "06be2518f1afa53169ab285159e5d842dc1fc111553bc44ae737e80e677058f5",
+      "disposition": "false_positive",
+      "justification": "This SHA-256 is the in-memory Map key of the verified MCP bearer cache. Its input is a server-generated bearer token, never a user-chosen password. Personal tokens and agent tokens issued without an explicit raw value carry 256 random bits (randomBytes(32)). Agent keys issued from the agent settings routes are deft_ followed by 24 hex characters of a v4 UUID: 90 random bits, of which 48 are also kept in plain text as mcp_tokens.token_prefix and 42 are kept nowhere except inside the stored bcrypt hash (cost 12). This entry holds only because the digest is never persisted, logged, returned in a response or error, or sent to a metric. It is held only in process memory, in a cache capped at 1,000 entries with a five-minute lifetime, and it is gone on restart. A cache hit replaces a bcrypt compare only when the request's digest matches an entry written after a successful bcrypt compare in the same process and the freshly read credential row still holds the byte-identical bcrypt hash. Every revocation, activity, scope, version and membership check still runs on every request. The credential at rest remains a bcrypt hash. Compare FP-007, which covers SHA-256 lookup hashes of 256-bit OAuth tokens; unlike FP-007, this digest is never stored. Any change that persists, logs or exports this digest invalidates this entry. Reviewed for PR #1004 against raw CodeQL run 49683887945 on commit 1f5ad4ef (raw SARIF sha256 d880d4ce): the sink is verifiedBearerKey at verified-bearer-cache.ts:71-72, reached from resolveMcpPrincipal (mcp-token.ts:432, :458) and from the gateway path (mcp-token.ts:589, :369, :379); the sources are the two test bearer reads in app-private-mcp-http-db.test.ts:268 and :311."
     }
   ]
 }
