@@ -1,10 +1,38 @@
 {
-  "asked_at": "2026-12-16T20:58:54.000Z",
+  "asked_at": "2026-12-16T23:04:48.434Z",
   "jobs": [
     {
-      "name": "k32-film-5",
+      "name": "k3233-card-1",
       "before": "f8351b9c92e65c581d84b92a4c9f7b3f64135399",
-      "after": "f8351b9c92e65c581d84b92a4c9f7b3f64135399",
+      "after": "4889825c8dac937a045bc7edac42ff4268761ddb",
+      "pages": [
+        "place-channel",
+        "place-channel-details",
+        "place-thread",
+        "place-thread-details",
+        "place-dm",
+        "place-dm-details"
+      ],
+      "modes": [
+        "light",
+        "dark"
+      ],
+      "devices": [
+        "laptop",
+        "phone"
+      ],
+      "accents": [
+        "violet"
+      ],
+      "as": [
+        "owner"
+      ],
+      "kind": "pictures"
+    },
+    {
+      "name": "k3233-film-1",
+      "before": "4889825c8dac937a045bc7edac42ff4268761ddb",
+      "after": "4889825c8dac937a045bc7edac42ff4268761ddb",
       "pages": [
         "chat"
       ],
