@@ -6,11 +6,12 @@ import { nextPlacedUnder, reservedReplies, type PlacedAction, type PlacedUnder }
 type Placed = ReadonlyMap<string, readonly PlacedAction<{ id: string }>[]>;
 type Committed = { key: string; map: PlacedUnder };
 
-const keyOf = (map: PlacedUnder) => [...map].map(([actionId, messageId]) => `${actionId}>${messageId}`).sort().join('|');
+const keyOf = (map: PlacedUnder) => [...map].map(([actionId, held]) => `${actionId}>${held.messageId}<${held.sourceId}`).sort().join('|');
 
 /**
- * The agent messages a card that has gone (dismissed or settled elsewhere) still holds, so the cards left never move
- * into them (lib/approval-place.ts, reservedReplies; 170 piece 32, round 4). Read from where each card was drawn in the
+ * The agent messages a card that has gone (dismissed or settled elsewhere) still holds for its request, so no other
+ * request's card moves into them, and its sibling cards keep sharing them (lib/approval-place.ts, reservedReplies;
+ * 170 piece 32, rounds 4 and 5). Read from where each card was drawn in the
  * last committed placement: `listed` is every action the lists hold now, `shown` the messages drawn and not deleted.
  *
  * Returns `reserved` for placeActions, and `commit(placed)`, which the caller runs in an effect after each placement

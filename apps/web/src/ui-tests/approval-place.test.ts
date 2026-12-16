@@ -623,8 +623,10 @@ for (const order of ['reply first', 'card first'] as const) {
     };
     mounted.window.__deftDeliver('message:new', ask(null));
     mounted.window.__deftDeliver('message:new', scoutNote(null));
-    if (order === 'card first') await cardArrives();
-    await pause(300);
+    if (order === 'card first') {
+      await cardArrives();
+      await until(mounted, () => anchorOf(mounted, 'act-scout') === 'ask', 'the new card under its request before the answer');
+    } else await pause(300);
     mounted.window.__deftDeliver('message:new', replyRow('chat'));
     if (order === 'reply first') { await pause(300); await cardArrives(); }
     await until(mounted, () => marker(mounted, 'act-scout') !== null, `the new card: ${[...mounted.document.querySelectorAll('[data-approval-place]')].map((m) => m.getAttribute('data-approval-place')).join()}`);
@@ -670,3 +672,46 @@ test('Round 4. Astra\'s sequence, live: A waits without a word and is dismissed;
   const reloaded = openRoom({ history: [ASK_A, ASK_B, REPLY_B], pending: [ASTRA_B], agents: [SCOUT] });
   await until(reloaded, () => anchorOf(reloaded, 'act-b') === 'replyB', 'the same after a reload');
 });
+
+// ---- Round 5 (R4-1): two cards from one request share Scout's answer; when one goes, the other stays ----
+
+const SIB_X = scoutCard('act-x', 'ask', 30);
+const SIB_Y = scoutCard('act-y', 'ask', 30);
+const DONE_X = { ...SIB_X, approval_status: 'approved', executed_at: at(31), result: { task_id: 't-1' }, receipt: receiptOf(at(31)) };
+
+for (const where of ['chat', 'thread'] as const) {
+  for (const how of ['dismissed', 'approved'] as const) {
+    test(`Round 5. ${where}: two cards from one request under Scout's answer; one is ${how} elsewhere: the other never leaves the answer, live and after a reload`, async () => {
+      const lists = { pending: [SIB_X, SIB_Y] as object[], receipts: [] as object[] };
+      const mounted = openPlace(where, lists, true);
+      await until(mounted, () => underReply(mounted, 'act-x') && underReply(mounted, 'act-y'), 'both cards under the answer');
+      // Sampled from the change until the end: y is drawn under Scout's answer every time.
+      const away: string[] = [];
+      let sampling = true;
+      const sampler = (async () => {
+        while (sampling) {
+          if (!underReply(mounted, 'act-y')) away.push(marker(mounted, 'act-y') ? 'above the answer' : 'not drawn');
+          await pause(10);
+        }
+      })();
+      lists.pending = [SIB_Y];
+      mounted.window.__deftDeliver('attention:updated', { source_type: 'agent_action', source_id: 'act-x' });
+      await until(mounted, () => marker(mounted, 'act-x') === null, 'x leaves the waiting list');
+      await pause(300);
+      if (how === 'approved') {
+        lists.receipts = [DONE_X];
+        mounted.window.__deftDeliver('attention:updated', { source_type: 'agent_action', source_id: 'act-x' });
+        await until(mounted, () => receiptOn(mounted, 'act-x') !== null, 'x\'s receipt');
+        await pause(300);
+      }
+      sampling = false;
+      await sampler;
+      assert.deepEqual([...new Set(away)], [], 'y stays under the answer all along');
+      if (how === 'approved') assert.ok(underReply(mounted, 'act-x'), 'x\'s receipt is under the answer too');
+      assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
+
+      const reloaded = openPlace(where, { pending: [SIB_Y], receipts: how === 'approved' ? [DONE_X] : [] }, true);
+      await until(reloaded, () => underReply(reloaded, 'act-y') && (how === 'dismissed' || underReply(reloaded, 'act-x')), 'the same after a reload');
+    });
+  }
+}

@@ -280,8 +280,51 @@ test('Round 4. a card that has gone keeps its answer only while that answer is s
   // Scout's answer to A is deleted: A held only that one, so nothing is held now, and B stays where it is.
   const deleted = ASTRA.map((message) => (message.id === 'replyA' ? { ...message, is_deleted: true } : message));
   assert.deepEqual(place(deleted, { askB: [timed('b', 5)] }), { b: 'replyB' });
-  const under = new Map([['a', 'replyA']]);
+  const under = new Map([['a', { messageId: 'replyA', sourceId: 'askA' }]]);
   const shown = new Set(deleted.filter((message) => !message.is_deleted).map((message) => message.id));
   assert.deepEqual([...reservedReplies(under, new Set(['b']), shown)], [], 'a deleted answer is held by no one');
   assert.deepEqual([...nextPlacedUnder(new Map(), under, new Set(['b']), shown)], [], 'and the hold is dropped');
+});
+
+// ---- Round 5 (R4-1): a card that has gone keeps its answer from other requests only; its sibling keeps sharing it ----
+
+/** Where each card is drawn in a fresh view of `messages` and `lists`. */
+function fresh(messages: PlaceMessage[], lists: Record<string, AgentAction[]>) {
+  const placed = placeActions({ messages, actionsFor: (id) => lists[id], agentUserIds: AGENTS });
+  return Object.fromEntries([...placed].flatMap(([anchor, list]) => list.map((entry) => [entry.action.id, anchor])));
+}
+const SIBLINGS = [msg('ask', 'u-nadia', 0), msg('reply', 'u-scout', 1)];
+const sibX = act('x', 'e-scout', 1);
+const sibY = act('y', 'e-scout', 1);
+
+test('Round 5. one request, two cards under one answer: either one is dismissed, the other stays under the answer, read after read, as in a fresh view; it comes back to the same place', () => {
+  for (const [gone, kept] of [[sibX, sibY], [sibY, sibX]] as const) {
+    const place = room();
+    assert.deepEqual(place(SIBLINGS, { ask: [sibX, sibY] }), { x: 'reply', y: 'reply' }, 'both under the answer');
+    const live = place(SIBLINGS, { ask: [kept] });
+    assert.deepEqual(live, { [kept.id]: 'reply' }, `${gone.id} dismissed: ${kept.id} keeps the answer they shared`);
+    assert.deepEqual(live, fresh(SIBLINGS, { ask: [kept] }), 'the same as a fresh view');
+    assert.deepEqual(place(SIBLINGS, { ask: [kept] }), { [kept.id]: 'reply' }, 'read again');
+    assert.deepEqual(place(SIBLINGS, { ask: [sibX, sibY] }), { x: 'reply', y: 'reply' }, `${gone.id} listed again`);
+  }
+});
+
+test('Round 5. one is approved: in the gap before its receipt is listed, and after, the sibling never leaves the answer', () => {
+  const place = room();
+  assert.deepEqual(place(SIBLINGS, { ask: [sibX, sibY] }), { x: 'reply', y: 'reply' });
+  assert.deepEqual(place(SIBLINGS, { ask: [sibY] }), { y: 'reply' }, 'x in neither list');
+  assert.deepEqual(place(SIBLINGS, { ask: [sibY] }), { y: 'reply' }, 'read again');
+  assert.deepEqual(place(SIBLINGS, { ask: [sibY, sibX] }), { x: 'reply', y: 'reply' }, 'x listed as a receipt: under the answer too');
+});
+
+test('Round 5. a later request still cannot take the answer a gone card holds, also while that card\'s sibling is listed', () => {
+  const place = room();
+  const x = timed('x', 4.1), y = timed('y', 4.1);
+  assert.deepEqual(place(ASTRA, { askA: [x, y] }), { x: 'replyA', y: 'replyA' });
+  // x is dismissed; then B's card is listed, nearer to answer A (0.05 s) than y is (0.1 s). Answer A is A's request's.
+  const b = timed('b', 4.05);
+  assert.deepEqual(place(ASTRA, { askA: [y], askB: [b] }), { y: 'replyA', b: 'replyB' });
+  assert.deepEqual(place(ASTRA, { askA: [y], askB: [b] }), { y: 'replyA', b: 'replyB' }, 'read again');
+  // y goes too: answer A is still A's request's; B does not take it.
+  assert.deepEqual(place(ASTRA, { askB: [b] }), { b: 'replyB' });
 });
