@@ -22,7 +22,6 @@ import {
   userCanSeeSpace,
   cleanSnippet,
   resolveVisibleSpace,
-  verifyReadableSourceMessage,
   type HumanToolDescriptor,
 } from '../shared.js';
 import { withIdempotency } from '../idempotency.js';
@@ -536,6 +535,13 @@ export async function humanMemoryWrite(args: { title?: string; body?: string; ty
   return textResult({ slug, created_at: new Date().toISOString() });
 }
 
+function wikiWriteResult(ctx: HumanToolContext, operation: 'created' | 'updated', page: typeof wikiPages.$inferSelect | undefined) {
+  if (!page) throw new McpWriteError('INVALID_EFFECT_RESULT');
+  if (!hasScope(ctx, 'read:wiki')) return textResult({operation, id: page.id});
+  return textResult({operation, id: page.id, slug: page.slug, title: page.title, version: page.version,
+    url: `/knowledge?slug=${encodeURIComponent(page.slug)}`});
+}
+
 function replayWikiPage(ctx: HumanToolContext) {
   const reference = (result: ToolResult) => {
     try {
@@ -545,12 +551,7 @@ function replayWikiPage(ctx: HumanToolContext) {
     return errorResult('Wiki page not found');
   };
   return {
-    storedAs(result: ToolResult) {
-      const ref = reference(result);
-      if (ref.isError) return ref;
-      const { slug } = JSON.parse(result.content[0]!.text);
-      return typeof slug === 'string' ? textResult({ ...JSON.parse(ref.content[0]!.text), slug }) : ref;
-    },
+    storedAs: reference,
     async replay(result: ToolResult) {
       const ref = reference(result);
       if (ref.isError) return ref;
@@ -609,9 +610,14 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
       spaceId = spaceResult.space.id;
     }
 
-    if (sourceMessageId) {
-      const sourceError = await verifyReadableSourceMessage(ctx, sourceMessageId);
-      if (sourceError) return sourceError;
+    const sourceCondition = sourceMessageId ? and(
+      eq(messages.id, sourceMessageId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false),
+      activeHumanMemberSql(ctx), readableSpaceSql(ctx.user_id, messages.space_id, messages.org_id),
+    ) : undefined;
+    const missingSource = () => errorResult('Source message not found or not visible');
+    if (sourceCondition) {
+      const [source] = await db.select({id: messages.id}).from(messages).where(sourceCondition).limit(1);
+      if (!source) return missingSource();
     }
     return db.transaction(async tx => {
       const [member] = await tx.select({ role: orgMembers.role }).from(orgMembers).where(and(
@@ -625,18 +631,12 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
         if (!readable.rows.length) return errorResult('space not found or not visible to user');
       }
       let sourceMessage: { id: string; space_id: string; user_id: string; content: string } | null = null;
-      if (sourceMessageId) {
+      if (sourceCondition) {
         const [row] = await tx
           .select({ id: messages.id, space_id: messages.space_id, user_id: messages.user_id, content: messages.content })
           .from(messages)
-          .where(and(eq(messages.id, sourceMessageId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false),
-            readableSpaceSql(ctx.user_id, messages.space_id, messages.org_id)))
-          .limit(1);
-        if (!row) {
-          const [exists] = await tx.select({id: messages.id}).from(messages).where(and(
-            eq(messages.id, sourceMessageId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)));
-          return errorResult(`source_message_id ${sourceMessageId} ${exists ? 'is not visible to user' : 'not found'}`);
-        }
+          .where(sourceCondition).limit(1);
+        if (!row) return missingSource();
         sourceMessage = row;
         if (!spaceId && scope === 'space') spaceId = sourceMessage?.space_id ?? null;
       }
@@ -728,14 +728,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
             details: { title, slug: page.slug, scope, source_message_id: sourceMessage?.id ?? null },
           });
         }
-        return textResult({
-          operation: 'updated',
-          id: page?.id,
-          slug: page?.slug,
-          title: page?.title,
-          version: page?.version,
-          url: page?.slug ? `/knowledge?slug=${encodeURIComponent(page.slug)}` : undefined,
-        });
+        return wikiWriteResult(ctx, 'updated', page);
       }
 
       let slug = requestedSlug || slugify(title) || 'knowledge';
@@ -789,14 +782,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
         });
       }
 
-      return textResult({
-        operation: 'created',
-        id: page?.id,
-        slug: page?.slug,
-        title: page?.title,
-        version: page?.version,
-        url: page?.slug ? `/knowledge?slug=${encodeURIComponent(page.slug)}` : undefined,
-      });
+      return wikiWriteResult(ctx, 'created', page);
     });
   }, replayWikiPage(ctx));
 }

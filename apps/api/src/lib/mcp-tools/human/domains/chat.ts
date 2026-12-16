@@ -80,7 +80,7 @@ function messageReference(result: ToolResult) {
 }
 
 /** A message-write replay proves the write, not permission to read its old body. */
-async function currentMessageWriteResult(result: ToolResult, ctx: HumanToolContext): Promise<ToolResult> {
+async function currentMessageWriteResult(result: ToolResult, ctx: HumanToolContext, tool: 'message_post' | 'send_message'): Promise<ToolResult> {
   if (result.isError) return result;
   let payload: Record<string, unknown>;
   try { payload = JSON.parse(result.content[0]?.text ?? 'null'); } catch { return errorResult('Message not found'); }
@@ -103,9 +103,10 @@ async function currentMessageWriteResult(result: ToolResult, ctx: HumanToolConte
   if (!current) return errorResult('Message not found');
   const {message} = current;
   const [projected] = await projectMessagesForViewer({ id: ctx.user_id, org_id: ctx.org_id, role: ctx.role }, [message]);
+  if (tool === 'message_post') return textResult(projected);
   return textResult({
-    ...payload, ...projected, space_name: current.name,
-    target_kind: message.parent_id ? 'thread' : current.type === 'dm' ? 'dm' : 'space',
+    ...payload, ...projected, space_name: payload.space_name ?? current.name,
+    target_kind: payload.target_kind ?? (message.parent_id ? 'thread' : current.type === 'dm' ? 'dm' : 'space'),
     url: `/chat?space=${encodeURIComponent(message.space_id)}&message=${encodeURIComponent(message.id)}`,
   });
 }
@@ -161,7 +162,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
     });
     return textResult({ id: row!.id, space_id: row!.space_id });
   }, { storedAs: messageReference, replay: async stored => messageReference(stored) });
-  return currentMessageWriteResult(result, ctx);
+  return currentMessageWriteResult(result, ctx, 'message_post');
 }
 
 type HumanSendMessageArgs = {
@@ -279,7 +280,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       url: `/chat?space=${encodeURIComponent(spaceId!)}&message=${encodeURIComponent(row!.id)}`,
     });
   }, { storedAs: messageReference, replay: async stored => messageReference(stored) });
-  return currentMessageWriteResult(result, ctx);
+  return currentMessageWriteResult(result, ctx, 'send_message');
 }
 
 export async function humanThreadFetch(args: { parent_message_id?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
