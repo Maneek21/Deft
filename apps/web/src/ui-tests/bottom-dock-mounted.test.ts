@@ -300,7 +300,8 @@ for (const shape of SHAPES) {
         assert.deepEqual(await places(), start, JSON.stringify(step));
         // Only the call may move it: a conversation that stood at its end goes up off the strip.
         if (!('call' in step)) assert.deepEqual(await seenAt(), reading, `on the screen: ${JSON.stringify(step)}`);
-        if ('alerts' in step && step.alerts > 0) assert.equal((await look(f.page)).tops.length, shape.width < 640 ? 1 : step.alerts, `the alerts show under the header: ${JSON.stringify(step)}`);
+        const alerts = 'alerts' in step ? step.alerts ?? 0 : 0;
+        if (alerts > 0) assert.equal((await look(f.page)).tops.length, shape.width < 640 ? 1 : alerts, `the alerts show under the header: ${JSON.stringify(step)}`);
         reading = await seenAt();
         if ('ring' in step) await f.page.waitForTimeout(250);
         nothingCovered(await look(f.page), JSON.stringify(step));
