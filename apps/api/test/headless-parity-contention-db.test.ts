@@ -10,6 +10,8 @@ import {setupSocket} from '../src/socket.js';
 import {bulkUpdateTasks} from '../src/lib/task-bulk-update.js';
 import {humanTaskBulkUpdate as invokeBulk,timedBulkTransaction} from '../src/lib/mcp-tools/human/domains/tasks.js';
 import {errorResult} from '../src/lib/mcp-tools/types.js';
+import {enrichOAuthAuditActions} from '../src/lib/oauth-audit-receipts.js';
+import {humanActivityQuery} from '../src/lib/mcp-tools/human/domains/triage.js';
 import {safeTestDatabaseUrl} from './fixtures/safe-test-database.js';
 
 async function humanTaskBulkUpdate(...[args,ctx]: Parameters<typeof invokeBulk>) {
@@ -116,7 +118,10 @@ test('bulk first submissions serialize across PostgreSQL connections and roll ba
     changes: (await db.select().from(taskActivity).where(eq(taskActivity.org_id,org_id))).length,
     attention: (await db.select().from(attentionItems).where(eq(attentionItems.org_id,org_id))).length,
     notices: (await db.select().from(notifications).where(eq(notifications.org_id,org_id))).length,
-    receipts: (await db.select().from(oauthAuditEvents).where(eq(oauthAuditEvents.org_id,org_id))).length,
+    receipts: (await db.select().from(oauthAuditEvents).where(and(eq(oauthAuditEvents.org_id,org_id),
+      sql`${oauthAuditEvents.metadata}->>'idempotency_key' IS NOT NULL`))).length,
+    history: (await db.select().from(oauthAuditEvents).where(and(eq(oauthAuditEvents.org_id,org_id),
+      sql`${oauthAuditEvents.metadata}->'idempotency_key' = 'null'::jsonb`))).length,
     delivered:delivered(),
   });
   let release = signal();
@@ -358,20 +363,37 @@ test('bulk first submissions serialize across PostgreSQL connections and roll ba
         };
         const reset=()=>db.update(tasks).set({priority:'p0'}).where(and(eq(tasks.org_id,org_id),eq(tasks.id,target)));
         await reset();
+        const stampKey='stamp-'+seconds;
+        const utc=async()=>(await db.execute<{stamp:string}>(sql`SELECT timezone('UTC',clock_timestamp())::text AS stamp`)).rows[0]!.stamp;
+        const lower=await utc();
+        const keyedChange=await inZone(from,'p2',stampKey);
+        const upper=await utc();
+        assert.equal(JSON.parse(keyedChange.content[0]!.text).updated,1,label);
+        const bracket=await db.select({inRange:sql<boolean>`${oauthAuditEvents.created_at}
+          BETWEEN ${lower}::timestamp AND ${upper}::timestamp`}).from(oauthAuditEvents)
+          .where(and(eq(oauthAuditEvents.org_id,org_id),sql`${oauthAuditEvents.metadata}->>'idempotency_key' = ${stampKey}`));
+        assert.deepEqual(bracket,[{inRange:true}],label);
+        const keyedFacts=await facts();
+        assert.deepEqual(await inZone(to,'p2',stampKey),keyedChange,label);
+        assert.deepEqual(await facts(),keyedFacts,label);
+        t.diagnostic(label+' keyed UTC insert bracket and opposite-zone replay passed');
+        await reset();
         const before=await facts();
         await change(from,'p3');
         await reset();
         const repeated=await change(to,'p3');
         assert.equal(repeated.changes,before.changes+2,label);
         assert.equal(repeated.delivered,before.delivered+2,label);
+        assert.equal(repeated.history,before.history+2,label);
         const unchanged=await inZone(to,'p3','  ');
         assert.equal(JSON.parse(unchanged.content[0]!.text).updated,0,label);
-        assert.deepEqual(await facts(),repeated,label);
+        assert.deepEqual(await facts(),{...repeated,history:repeated.history+1},label);
         await change(to,'p2');
         const final=await change(from,'p3');
         assert.equal(final.changes,before.changes+4,label);
         assert.equal(final.delivered,before.delivered+4,label);
         assert.equal(final.receipts,before.receipts,label);
+        assert.equal(final.history,before.history+5,label);
         assert.equal(final.notices,before.notices,label);
         assert.deepEqual(await inZone(to,'p0','stamp'),replies[0],label);
         assert.deepEqual(await facts(),final,label);
@@ -386,6 +408,7 @@ test('bulk first submissions serialize across PostgreSQL connections and roll ba
     assert.equal(afterPair.changes,beforePair.changes+1);
     assert.equal(afterPair.delivered,beforePair.delivered+1);
     assert.equal(afterPair.receipts,beforePair.receipts);
+    assert.equal(afterPair.history,beforePair.history+2);
 
     // Force a real timeout waiting on a different transaction. Verify that
     // the loser is safe to retry, then read the committed winner.
@@ -567,7 +590,7 @@ test('bulk first submissions serialize across PostgreSQL connections and roll ba
     warnings.mock.restore();
     const beforeCorrupt = await facts();
     await db.update(oauthAuditEvents).set({metadata:{tool_name:'task_bulk_update',idempotency_key:'corrupt',result:null}})
-      .where(eq(oauthAuditEvents.org_id,org_id));
+      .where(and(eq(oauthAuditEvents.org_id,org_id),sql`${oauthAuditEvents.metadata}->>'idempotency_key' IS NOT NULL`));
     assert.deepEqual(await run('corrupt'),errorResult('Check the original receipt before trying again.'));
     assert.deepEqual(await facts(),beforeCorrupt);
   } finally {
@@ -582,6 +605,98 @@ test('bulk first submissions serialize across PostgreSQL connections and roll ba
     for (const id of members) await db.delete(users).where(eq(users.id,id));
   }
 });
+
+for(const principal_kind of ['human','oauth'] as const){
+  test('unkeyed '+principal_kind+' bulk history is atomic and visibility filtered in Settings and activity',
+    {skip:!url,timeout:20000},async t=>{
+    const org_id=randomUUID(),user_id=randomUUID(),other=randomUUID(),project_id=randomUUID();
+    const token_id=randomUUID(),client=randomUUID(),grant=randomUUID();
+    const oauth=principal_kind==='oauth';
+    const clientId=oauth?client:'personal-token:'+token_id;
+    const ctx={org_id,user_id,role:'member' as const,principal_kind,token_id,scopes:['write:tasks','read:workspace'],
+      ...(oauth?{client_id:client,grant_id:grant}:{})};
+    const ids=[randomUUID(),randomUUID()];
+    const input={task_ids:ids,updates:{priority:'p3'}};
+    const run=()=>humanTaskBulkUpdate(input,ctx);
+    const member=and(eq(orgMembers.org_id,org_id),eq(orgMembers.user_id,user_id));
+    const rows=(org=org_id,reader=user_id,connection=clientId,grantId=grant)=>db.select({
+      id:oauthAuditEvents.id,event:oauthAuditEvents.event,metadata:oauthAuditEvents.metadata,created_at:oauthAuditEvents.created_at,
+    }).from(oauthAuditEvents).where(and(eq(oauthAuditEvents.org_id,org),eq(oauthAuditEvents.user_id,reader),
+      eq(oauthAuditEvents.client_id,connection),oauth?sql`${oauthAuditEvents.metadata}->>'grant_id' = ${grantId}`:undefined));
+    const activity=async()=>JSON.parse((await humanActivityQuery({tool_name:'task_bulk_update'},ctx)).content[0]!.text);
+    const verify=async(detail:string)=>{
+      const settings=await enrichOAuthAuditActions(org_id,user_id,await rows());
+      const feed=await activity();
+      for(const actions of [settings,feed]){
+        assert.deepEqual(actions.map((a:{receipt:{title:string;detail:string}})=>[a.receipt.title,a.receipt.detail]).sort(),
+          [['Updated tasks','0 tasks'],['Updated tasks',detail]].sort());
+        const serialized=JSON.stringify(actions);
+        for(const value of [...ids,'Private task','"result"','updated_ids','_meta','fallback_signature'])assert.ok(!serialized.includes(value));
+      }
+    };
+    await db.insert(orgs).values({id:org_id,name:'History',slug:org_id});
+    try {
+      await db.insert(users).values([user_id,other].map(id=>({id,name:id})));
+      await db.insert(orgMembers).values([user_id,other].map(id=>({org_id,user_id:id,role:'member' as const})));
+      if(oauth){
+        await db.insert(oauthGrants).values({id:grant,org_id,user_id,client_id:client,app_name:'History',scopes:ctx.scopes});
+        await db.insert(oauthAccessTokens).values({id:token_id,org_id,user_id,client_id:client,grant_id:grant,scopes:ctx.scopes,
+          token_hash:randomUUID(),resource:'https://example.invalid/mcp',expires_at:sql`timezone('UTC',clock_timestamp()) + interval '10 minutes'`});
+      }else await db.insert(mcpTokens).values({org_id,user_id,id:token_id,principal_kind:'human',name:'History',
+        token_hash:randomUUID(),token_prefix:randomUUID().slice(0,18),scopes:ctx.scopes});
+      await db.insert(projects).values({id:project_id,org_id,name:'History',prefix:'HIS'});
+      await db.insert(tasks).values(ids.map((id,i)=>({id,org_id,project_id,number:i+1,priority:'p1' as const,
+        created_by:i?other:user_id,title:'Private task'})));
+      // Let PostgreSQL insert the row, then exhaust the commit budget with
+      // enough time left for a real acknowledged rollback.
+      let now=20000,inserted=false,rolledBack=false;
+      const clock=t.mock.method(performance,'now',()=>now);
+      const original=pg.Client.prototype.query;
+      const spy=t.mock.method(pg.Client.prototype,'query',function(this:pg.Client,...params:unknown[]){
+        const reply=Reflect.apply(original,this,params);
+        if(params[0]==='ROLLBACK')rolledBack=true;
+        if(!(params[0] as {text?:string})?.text?.startsWith('insert into "oauth_audit_events"'))return reply;
+        return Promise.resolve(reply).then(value=>{inserted=true;now=30600;return value;});
+      });
+      try {assert.deepEqual((await run()).structuredContent,{code:'ATTEMPT_NOT_APPLIED',retryable:true});}
+      finally {spy.mock.restore();clock.mock.restore();}
+      assert.ok(inserted && rolledBack);
+      assert.deepEqual(await rows(),[]);
+      assert.deepEqual(await db.select().from(taskActivity).where(eq(taskActivity.org_id,org_id)),[]);
+      assert.deepEqual((await db.select().from(tasks).where(eq(tasks.org_id,org_id))).map(r=>r.priority),['p1','p1']);
+      for(const count of [2,0])assert.equal(JSON.parse((await run()).content[0]!.text).updated,count);
+      const saved=await rows();
+      assert.equal(saved.length,2);
+      assert.deepEqual(await rows(randomUUID()),[]);
+      assert.deepEqual(await rows(org_id,other),[]);
+      assert.deepEqual(await rows(org_id,user_id,randomUUID()),[]);
+      if(oauth)assert.deepEqual(await rows(org_id,user_id,clientId,randomUUID()),[]);
+      for(const row of saved){
+        assert.equal(row.metadata.idempotency_key,null);
+        assert.equal(row.metadata.grant_id,oauth?grant:null);
+        assert.doesNotMatch(JSON.stringify(row.metadata),/fallback|_meta|receiptMac|signature|digest/);
+      }
+      const match=await db.select().from(oauthAuditEvents).where(and(eq(oauthAuditEvents.org_id,org_id),
+        sql`(${oauthAuditEvents.metadata}->>'idempotency_key' IS NOT NULL OR
+          ${oauthAuditEvents.metadata}->>'fallback_signature' IS NOT NULL OR
+          ${oauthAuditEvents.metadata}->>'idempotency_digest' IS NOT NULL)`));
+      assert.deepEqual(match,[]);
+      await verify('2 tasks: priority');
+      await db.update(orgMembers).set({role:'guest'}).where(member);
+      await verify('1 task: priority');
+      await db.update(tasks).set({is_deleted:true}).where(and(eq(tasks.org_id,org_id),eq(tasks.id,ids[1]!)));
+      await verify('1 task: priority');
+      await db.update(orgMembers).set({is_active:false}).where(member);
+      assert.deepEqual(await activity(),[]);
+    } finally {
+      for(const table of [oauthAccessTokens,oauthGrants,oauthAuditEvents,taskActivity,tasks,projects,mcpTokens,orgMembers]){
+        await db.delete(table).where(eq(table.org_id,org_id));
+      }
+      await db.delete(orgs).where(eq(orgs.id,org_id));
+      for(const id of [user_id,other])await db.delete(users).where(eq(users.id,id));
+    }
+  });
+}
 
 for (const access of ['watcher','co-assignee','project link','space member','lead']) {
   test('sole ' + access + ' access is protected through commit and rechecked after revocation', {

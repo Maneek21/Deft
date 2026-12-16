@@ -9,6 +9,8 @@ import {createServer} from 'node:http';
 import {setupSocket,captureRealtimeAccessGeneration} from '../src/socket.js';
 import {tasks} from '@deft/db/schema';
 import {db} from '../src/lib/db.js';
+import {enrichOAuthAuditActions,type AuditActionRow} from '../src/lib/oauth-audit-receipts.js';
+import {humanActivityQuery} from '../src/lib/mcp-tools/human/domains/triage.js';
 import {humanTaskBulkUpdate as invokeBulk,timedBulkTransaction} from '../src/lib/mcp-tools/human/domains/tasks.js';
 import {errorResult, textResult, type ToolResult} from '../src/lib/mcp-tools/types.js';
 
@@ -28,9 +30,12 @@ const writer = {org_id: 'org', user_id: 'actor', client_id: 'client', token_id: 
 const reader = {...writer, scopes: ['write:tasks', 'read:tasks']};
 const args = {task_ids: ['one', 'two'], updates: {priority: 'p3'}, idempotency_key: 'bulk'};
 const full = {success: true, requested: 2, updated: 2, updated_ids: args.task_ids, fields: ['priority']};
+type History = AuditActionRow & {org_id:string;user_id:string;client_id:string};
+const manualCheck=errorResult('Verify the current state manually. Do not retry automatically.');
 
 function fixture(t: TestContext) {
   const state = {receipt: null as ToolResult | null, visible: [...args.task_ids], active: true, guest: false,
+    history:[] as History[], historyAttempts:0,
     offsetMinutes:0, priority:undefined as string|undefined,
     releases:[] as boolean[], ends:0, failRelease:false, trace:[] as string[],
     onRollback:()=>{},onRelease:()=>{},onCheckout:()=>{}, failAt:(_n:number,_sql:string)=>false,onSetting:(_sql:string)=>{},eligible:true, limits:[] as number[], advance:()=>{}, onTimeout:()=>{}, onCommit:()=>{}, rowTimeout:false, accessFault:false, beforeCallback:'', rollbackLost:false, targetSql:'',
@@ -51,6 +56,7 @@ function fixture(t: TestContext) {
   }
   t.after(()=>assert.equal(invalid,false));
   const checkout = async () => {
+    const pending:History[]=[];
     let begun=false,configured=false;
     const number=++state.transactions;
     state.onCheckout();
@@ -77,6 +83,7 @@ function fixture(t: TestContext) {
         }
         if(sql==='COMMIT'){
           verify(begun && configured);
+          state.history.push(...pending);
           state.onCommit();
           if(state.lostCommit) throw new Error('lost commit');
           return {command:'COMMIT',rows:[]};
@@ -100,7 +107,7 @@ function fixture(t: TestContext) {
           return {rows:[{lock_limit:String(lock),statement_limit:String(limit)}]};
         }
         verify(begun && configured && typeof q!=='string' && !/set_config|^\s*(?:set|reset)\b/i.test(sql));
-        if(!sql.includes('pg_advisory_xact_lock')) return query({text:sql},params);
+        if(!sql.includes('pg_advisory_xact_lock')) return query({text:sql},params,pending);
         verify(sql==='SELECT pg_advisory_xact_lock(hashtextextended($1, 0))' &&
           params.length===1 && typeof params[0]==='string' && params[0].length>0);
         const key=String(params[0]);
@@ -122,7 +129,7 @@ function fixture(t: TestContext) {
   Object.defineProperty(db.$client,'connect',{configurable:true,value:checkout});
   t.after(()=>{ Reflect.deleteProperty(db.$client,'connect'); });
   t.mock.method(db,'transaction',()=>verify(false));
-  const query = async (q:{text:string}, values:unknown[]) => {
+  const query = async (q:{text:string}, values:unknown[],pending:History[]) => {
     const sql = q.text;
     try {
     state.statements++;
@@ -147,6 +154,13 @@ function fixture(t: TestContext) {
       if (state.failReceipt) throw new Error('Receipt fault');
       const metadata = values.find(value => typeof value === 'string' && value.includes('"tool_name"'));
       const stored=JSON.parse(String(metadata));
+      if(stored.idempotency_key===null && !stored.fallback_signature){
+        verify(/statement_timestamp\(\) AT TIME ZONE 'UTC'/.test(sql));
+        const [org_id,user_id,client_id,event]=values.map(String);
+        pending.push({id:String(++state.historyAttempts),created_at:new Date(),org_id:org_id!,user_id:user_id!,
+          client_id:client_id!,event:event!,metadata:stored});
+        return {rows:[]};
+      }
       if(stored.fallback_signature)legacy.set(stored.fallback_signature,{minute:state.offsetMinutes,result:stored.result});
       else state.receipt = stored.result;
       state.receipts++;
@@ -452,7 +466,8 @@ for(const [from,to] of [[330,-420],[-420,330]] as const){
     assert.deepEqual([state.transactions,state.controls,state.writes,state.activities],[5,5,4,4]);
     assert.deepEqual([state.locks.length,state.lookups,state.receipts],[0,0,0]);
     assert.equal(state.trace.filter(q=>q==='COMMIT').length,5);
-    assert.equal(state.trace.length,38);
+    assert.equal(state.history.length,5);
+    assert.equal(state.trace.length,43);
     t.diagnostic('unkeyed direct four changes and one unchanged: '+state.trace.length);
   });
 }
@@ -476,7 +491,7 @@ test('unkeyed attempts preserve keyed history, permission checks and unknown com
   assert.equal(state.writes,1);
   state.lostCommit=true;
   const before=state.transactions;
-  assert.deepEqual(await humanTaskBulkUpdate(input,actor),uncertain);
+  assert.deepEqual(await humanTaskBulkUpdate(input,actor),manualCheck);
   assert.equal(state.transactions,before+1);
   assert.equal(state.releases.at(-1),true);
   state.lostCommit=false;
@@ -534,11 +549,103 @@ for(const principal_kind of ['human','oauth'] as const){
         if(principal_kind==='oauth')assert.match(trace.at(-2)!,/clock_timestamp/);
         assert.equal(trace.at(-1),'COMMIT');
       }
-      assert.deepEqual(costs,principal_kind==='oauth'?[11,8,11]:[9,7,9]);
+      assert.deepEqual(costs,principal_kind==='oauth'?[12,9,12]:[10,8,10]);
+      assert.equal(state.history.length,3);
       t.diagnostic('unkeyed '+principal_kind+' changed, unchanged, changed: '+costs.join(', '));
       assert.deepEqual([state.controls,state.locks.length,state.lookups,state.receipts],[3,0,0,0]);
       assert.deepEqual([state.writes,state.activities],[2,2]);
       assert.equal(events.mock.calls.filter(c=>c.arguments[0]?.data?.[0]==='task:bulk_updated').length,2);
+    } finally {await server.close();}
+  });
+}
+
+for(const principal_kind of ['human','oauth'] as const){
+  test('Settings and activity history for unkeyed '+principal_kind+' writes uses live task visibility',async t=>{
+    const state=fixture(t);
+    const oauth=principal_kind==='oauth';
+    const actor={...writer,principal_kind,client_id:oauth?'client':undefined,grant_id:oauth?'grant':undefined};
+    const client=oauth?'client':'personal-token:token';
+    state.priority='p1';
+    assert.deepEqual(await humanTaskBulkUpdate(input,actor),textResult(full));
+    assert.equal(JSON.parse((await humanTaskBulkUpdate({...input,idempotency_key:'  '},actor)).content[0]!.text).updated,0);
+    const settings=(org:string,user:string,connection:string,grant:string|null)=>state.history
+      .filter(row=>row.org_id===org && row.user_id===user && row.client_id===connection && row.metadata?.grant_id===grant)
+      .map(({id,event,metadata,created_at})=>({id,event,metadata,created_at}));
+    const grant=actor.grant_id??null;
+    const actions=settings('org','actor',client,grant);
+    assert.deepEqual(settings('other','actor',client,grant),[]);
+    assert.deepEqual(settings('org','other',client,grant),[]);
+    assert.deepEqual(settings('org','actor','other',grant),[]);
+    assert.deepEqual(settings('org','actor',client,'other'),[]);
+    let visible=2;
+    t.mock.method(pg.Pool.prototype,'query',async(q:{text:string},values:unknown[])=>{
+      if(q.text.includes('FROM oauth_audit_events')){
+        assert.match(q.text,/org_id = .*\n.*user_id = .*\n[\s\S]*is_active/);
+        assert.ok(values.includes('actor'));
+        return {rows:state.active?actions.map(row=>({...row,client_id:client})):[]};
+      }
+      assert.match(q.text,/from "tasks" inner join "projects"/);
+      assert.match(q.text,/visibility/);
+      assert.ok(['org','actor','one','two'].every(v=>values.includes(v)));
+      return {rows:args.task_ids.map((id,i)=>[id,i+1,'Private task','todo','PRIVATE',i<visible])};
+    });
+    const activity=async()=>JSON.parse((await humanActivityQuery({tool_name:'task_bulk_update'},
+      {...actor,role:state.guest?'guest':'member',scopes:['read:workspace']})).content[0]!.text);
+    for(visible of [2,1,0]){
+      state.guest=visible<2;
+      const rendered=await enrichOAuthAuditActions('org','actor',actions);
+      const expected=[visible+' task'+(visible===1?'':'s')+': priority','0 tasks']
+        .map(detail=>({title:'Updated tasks',detail,target_kind:'task'}));
+      assert.deepEqual(rendered.map(row=>row.receipt),expected);
+      const feed=await activity();
+      assert.deepEqual(feed,JSON.parse(JSON.stringify(rendered.map(row=>({...row,client_id:client})))));
+      assert.doesNotMatch(JSON.stringify([rendered,feed]),/Private task|PRIVATE|updated_ids|"one"|"two"|"result"|_meta|fallback|signature/);
+    }
+    state.active=false;
+    assert.deepEqual(await activity(),[]);
+    for(const [i,row] of actions.entries()){
+      assert.equal(row.event,'mcp_idempotency_result');
+      assert.deepEqual(row.metadata,{tool_name:'task_bulk_update',principal_kind,grant_id:grant,idempotency_key:null,
+        result:textResult(i?{updated:0,updated_ids:[],fields:[]}:{updated:2,updated_ids:args.task_ids,fields:['priority']})});
+    }
+    assert.deepEqual([state.writes,state.activities,state.lookups,state.receipts],[1,1,0,0]);
+  });
+}
+
+test('unkeyed history requires registration before no-op insert and rolls back on terminal expiry',async t=>{
+  const state=fixture(t);
+  state.priority='p3';
+  const actor={...writer,principal_kind:'oauth' as const,grant_id:'grant',requestStartedAtMs:performance.now()};
+  assert.deepEqual(await invokeBulk(input,actor),noChange);
+  assert.deepEqual(await invokeBulk(input,{...actor,afterResponse:()=>{throw Error('consumed');}}),noChange);
+  assert.equal(state.historyAttempts,0);
+  let registeredAt=-1;
+  const finishes:Promise<void>[]=[];
+  state.advance=()=>{if(state.historyAttempts)state.tokenActive=false;};
+  const answer=await invokeBulk(input,{...actor,afterResponse:finish=>{
+    registeredAt=state.historyAttempts;
+    finishes.push(finish(),finish());
+  }});
+  await Promise.all(finishes);
+  assert.equal(registeredAt,0);
+  assert.deepEqual(answer,errorResult('This connection cannot perform the requested action.'));
+  assert.equal(state.trace.at(-1),'ROLLBACK');
+  assert.deepEqual([state.historyAttempts,state.history.length,state.writes,state.activities],[1,0,0,0]);
+});
+
+for(const idempotency_key of [undefined,'  ']){
+  test('lost unkeyed commit gives manual guidance once for '+(idempotency_key?'blank':'absent')+' key',async t=>{
+    const state=fixture(t);
+    state.lostCommit=true;
+    const server=setupSocket(createServer());
+    const events=t.mock.method(server.of('/').adapter,'broadcast');
+    try {
+      const answer=await humanTaskBulkUpdate({...input,idempotency_key},{...writer,principal_kind:'human'});
+      assert.deepEqual(answer,manualCheck);
+      assert.doesNotMatch(JSON.stringify(answer),/receipt|retryable/i);
+      assert.deepEqual(state.releases,[true]);
+      assert.deepEqual([state.transactions,state.history.length,state.writes,state.activities],[1,1,1,1]);
+      assert.equal(events.mock.calls.length,0);
     } finally {await server.close();}
   });
 }
