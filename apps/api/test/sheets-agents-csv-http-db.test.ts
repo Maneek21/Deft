@@ -255,9 +255,22 @@ async function seedSheet(params: Record<string, unknown>) {
 }
 
 async function assertUnavailable(name: 'sheet_write_cells' | 'document_comment', args: Record<string, unknown>, ctx: HumanToolContext) {
+  const snapshot = async () => {
+    const { rows } = await fx!.client.query(`SELECT d.revision, s.computed_revision, s.snapshot_json, s.ydoc_state
+      FROM document_spreadsheets s JOIN documents d ON d.org_id = s.org_id AND d.id = s.document_id
+      WHERE s.org_id = $1 AND s.document_id = $2`, [ctx.org_id, args.document_id]);
+    assert.equal(rows.length, 1);
+    assert.ok(rows[0].snapshot_json.cells);
+    const effects = await Promise.all(['document_versions', 'document_suggestions', 'document_comments',
+      'agent_actions', 'action_receipts', 'native_create_requests', 'job_queue', 'notifications'].map(async table =>
+      (await fx!.client.query('SELECT count(*) FROM ' + table + ' WHERE org_id = $1', [ctx.org_id])).rows));
+    return { sheet: rows[0], effects };
+  };
+  const before = await snapshot();
   const result = await callHuman(name, args, ctx);
   assert.equal(result.isError, true);
   assert.deepEqual(result.content, { code: 'TOOL_UNAVAILABLE', error: 'This tool is not available yet.' });
+  assert.deepEqual(await snapshot(), before, 'cells, revision, effects and receipts unchanged before independent setup');
 }
 
 // Web undo/review requires an actual committed action from the independent sheet writer.
