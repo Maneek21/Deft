@@ -9,7 +9,7 @@ import { AnchoredOverlay } from '@/components/overlay-primitives';
 import { decorateSpaceChatHtml, formatChatInline, isSafeChatHref } from '@/lib/chat-links';
 import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
+import React, { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
@@ -86,7 +86,9 @@ import { PersonAvatar } from './person-avatar';
 import { personName } from '@/lib/person-name';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
-import { useAgentStates } from '@/hooks/use-agent-states';
+import { useAgentStates, useAgentUserIds } from '@/hooks/use-agent-states';
+import { placeActions, placementKey } from '@/lib/approval-place';
+import { useSteadyReading } from '@/hooks/use-steady-reading';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { REMINDER_CHOICES, reminderTime, type ReminderChoice } from '@/lib/message-reminders';
 import { parseReminderTime } from './slash-command-autocomplete';
@@ -537,10 +539,13 @@ export function SpaceChat({
   const [messages, setMessages] = useState<Message[]>([]);
   const deftyUserId = org?.defty_user_id ?? null;
   // Defty has no such state; a connected agent in the list may be paused, stopped or over budget.
-  const agentStates = useAgentStates(messages.some((message) => {
+  const connectedAgentShown = messages.some((message) => {
     const sender = messageSender(message, deftyUserId);
     return sender.isAgent && !sender.isDefty;
-  }));
+  });
+  const agentStates = useAgentStates(connectedAgentShown);
+  // Which user each agent is, from the same read, so its approval card can sit under its own message (170, piece 32).
+  const agentUserIds = useAgentUserIds(connectedAgentShown);
   const messageEventScopeRef = useRef(new ChatMessageEventScope());
   useLayoutEffect(() => messageEventScopeRef.current.commit(spaceId, sessionCacheScope), [spaceId, sessionCacheScope]);
   const [typingUsers, setTypingUsers] = useState<Map<string, string>>(new Map());
@@ -664,6 +669,16 @@ export function SpaceChat({
     // An approved Knowledge card shows its dot at once (170).
     refreshKnowledgeDots();
   };
+  // Each card, receipt and kept failure under the proposing agent's own message once it has one, else under the
+  // request it was asked in (lib/approval-place.ts). A decision still names the request.
+  const placedActions = useMemo(
+    () => placeActions({ messages, actionsFor: actionsUnder, agentUserIds }),
+    // actionsUnder reads these three.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, agentUserIds, pendingByMessage, receiptsFor, retainedFailures],
+  );
+  // A card that moves to the agent's message leaves what the person is reading where it was.
+  useSteadyReading(scrollContainerRef, listEnd, placementKey(placedActions), '[data-message-id]', 'data-message-id');
   const pendingActionsLoaded = pendingByMessage !== undefined
     && !pendingActionsLoading
     && !pendingActionsError;
@@ -2198,15 +2213,18 @@ export function SpaceChat({
                               disabled={continuationGate.disabled}
                               onContinue={() => { void continueAfterApproval(msg.id); }}
                             />
-                            {actionsUnder(msg.id).map((action) => (
-                              <AgentActionCard
-                                key={action.id}
-                                action={action}
-                                variant="compact"
-                                onApprove={() => decide(msg.id, action, 'approve', refreshApprovals)}
-                                onReject={() => decide(msg.id, action, 'reject', refreshApprovals)}
-                                keepIn={msg.id}
-                              />
+                            {(placedActions.get(msg.id) ?? []).map(({ sourceId, action }) => (
+                              <Fragment key={action.id}>
+                                {/* Where this card, receipt or kept failure sits, and the message it was asked in; never shown. */}
+                                <span hidden data-approval-place={action.id} data-approval-source={sourceId} />
+                                <AgentActionCard
+                                  action={action}
+                                  variant="compact"
+                                  onApprove={() => decide(sourceId, action, 'approve', refreshApprovals)}
+                                  onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
+                                  keepIn={sourceId}
+                                />
+                              </Fragment>
                             ))}
                             <MessageReactions
                               reactions={msg.reactions}
@@ -2364,15 +2382,18 @@ export function SpaceChat({
                               disabled={continuationGate.disabled}
                               onContinue={() => { void continueAfterApproval(msg.id); }}
                             />
-                            {actionsUnder(msg.id).map((action) => (
-                              <AgentActionCard
-                                key={action.id}
-                                action={action}
-                                variant="compact"
-                                onApprove={() => decide(msg.id, action, 'approve', refreshApprovals)}
-                                onReject={() => decide(msg.id, action, 'reject', refreshApprovals)}
-                                keepIn={msg.id}
-                              />
+                            {(placedActions.get(msg.id) ?? []).map(({ sourceId, action }) => (
+                              <Fragment key={action.id}>
+                                {/* Where this card, receipt or kept failure sits, and the message it was asked in; never shown. */}
+                                <span hidden data-approval-place={action.id} data-approval-source={sourceId} />
+                                <AgentActionCard
+                                  action={action}
+                                  variant="compact"
+                                  onApprove={() => decide(sourceId, action, 'approve', refreshApprovals)}
+                                  onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
+                                  keepIn={sourceId}
+                                />
+                              </Fragment>
                             ))}
                             <MessageReactions
                               reactions={msg.reactions}
