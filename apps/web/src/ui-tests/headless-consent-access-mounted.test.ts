@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
@@ -12,6 +13,8 @@ const { build }: typeof import('esbuild') = require('esbuild');
 const { chromium }: typeof import('playwright') = require('playwright');
 
 test('a personal connection can keep just the checked task access on phone and laptop', async () => {
+  const pictures = process.env.AUTHORIZATION_PICTURES;
+  if (pictures) await mkdir(pictures, { recursive: true });
   const fixtures: Record<string, string> = {
     'next/navigation': `const params = new URLSearchParams('client_id=example');
       export const useSearchParams = () => params, useRouter = () => ({});`,
@@ -53,6 +56,17 @@ test('a personal connection can keep just the checked task access on phone and l
         await page.route('**/*', route => route.abort());
         await page.setContent(appHtml({ theme, css }));
         await page.addScriptTag({ content: result.outputFiles![0]!.text });
+        await page.getByRole('heading', { name: 'Choose access' }).waitFor();
+        if (pictures) {
+          await page.evaluate(async () => { await document.fonts.ready; });
+          const device = width === 390 ? 'phone' : 'laptop';
+          await page.screenshot({ path: path.join(pictures, device + '-' + theme + '.png'),
+            fullPage: true, animations: 'disabled' });
+          if (process.env.AUTHORIZATION_REVISION === 'before') {
+            await page.close();
+            continue;
+          }
+        }
         const tasks = page.getByRole('button', { name: 'Tasks', exact: true });
         await tasks.waitFor();
         assert.match(await page.locator('body').innerText(), /ask for updates each time/i);
@@ -61,6 +75,22 @@ test('a personal connection can keep just the checked task access on phone and l
           assert.ok((await label.innerText()).includes(description));
         }
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+        const renewal = page.getByText(/renew this connection even without offline_access/);
+        assert.ok(await renewal.isVisible());
+        const tick = (scope: string) => page.locator('label').filter({
+          has: page.getByText(scope, { exact: true }),
+        }).click();
+        await tick('read:modules');
+        await tick('invoke:apps');
+        await tick('read:apps');
+        assert.ok(await page.getByRole('status').filter({ hasText: 'also needs read:modules' }).isVisible());
+        assert.equal(await page.getByText('Run reviewed App actions as you').count(), 0);
+        await tick('read:modules');
+        assert.ok(await page.getByText('Run reviewed App actions as you').isVisible());
+        assert.ok(await page.getByText('The app can inspect available App capabilities.').isVisible());
+        await tick('Offline access request');
+        assert.ok(await renewal.isVisible());
+        await tick('Offline access request');
         await tasks.click();
         assert.equal(await page.locator('input:checked').count(), 1);
         assert.ok(await page.getByRole('checkbox', { name: /read:tasks/ }).isChecked());
