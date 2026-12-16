@@ -17,10 +17,11 @@ const provenance = { base:base.sha, head:head.sha, owner, fixture, schema:base.s
   attempt:process.env.GITHUB_RUN_ATTEMPT, gates:process.env.GATES };
 writeFileSync(out + '/comparison.json', JSON.stringify({ ...provenance, ...report }));
 // A measured inventory is evidence only. Acceptance requires a separate pinned revision.
-if (matched && !base.invalid.length && !head.invalid.length && base.schema === head.schema) {
+if (matched && !base.invalid.length && !head.invalid.length && base.schema === head.schema &&
+    report.failures.every(f=>f.startsWith('Absolute limit '))) {
   const receipt = JSON.stringify({ ...provenance, complete:true, candidates:report.historical });
   writeFileSync(out + '/inventory.json',receipt);
-  if (mode === 'quick' && report.failures.every(f=>f.startsWith('Absolute limit '))) {
+  if (mode === 'quick') {
     writeFileSync(out + '/smoke.json',receipt);
   }
 }

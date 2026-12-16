@@ -81,7 +81,7 @@ jobs:
             fi
             test "$(git rev-parse HEAD)" = "$runner"
           fi
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == pull_request || "$BRANCH" =~ ^measure/headless-[0-9]+$ ]]; then
             git -C event-source merge-base --is-ancestor "$BASE" "$SUBJECT"
           fi
           echo "accepted=$ACCEPTED" >> "$GITHUB_OUTPUT"
