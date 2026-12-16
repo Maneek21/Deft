@@ -331,6 +331,8 @@ const journeys = {
   // Where one card stands for all (below 640 px wide or 500 px high) it must say "N new messages"; elsewhere each toast
   // is its own card. First a burst of four within about 3 s: a card's main button, Dismiss and Details. On every device a covered control, or a click that does not reach it, stops the film and the job
   // goes red: since round 2 the rule holds at every width (a tablet too), not only on a phone.
+  // Round 4: then a late card: with a burst up (in the corner where the list's end leaves it room), the agent's approval
+  // card arrives at the foot of the messages; its buttons must take a press, with no notice over them.
   toasts: {
     path: '/chat?space={agentDm}',
     async play(page, note) {
@@ -498,6 +500,54 @@ const journeys = {
         await pause(500);
         await parts.Details.click({ timeout: 3000 });
         await headerClear('a burst of four');
+        await pause(7000);
+      }
+      // Late card (round 4, A): the list ends in short lines, so the burst may stand in the corner (w820s); while it is up,
+      // the agent's approval card arrives at the foot of the messages, under the corner. Within one look (200 ms) the
+      // notices move under the header, once: the card's main button, Dismiss and Details each take a press at their
+      // middle (elementFromPoint), and no notice, "+1 more" or summary card lies over any of them.
+      {
+        const late = { words: 'Van time?', content: `The van leaves the office at 15:00 for the venue (${run}).` };
+        const asked = await nadia.post(`/api/messages/${dm}`, { content: `<p>${late.words}</p>` });
+        await tool('fetch_unread', {}).catch(() => {});
+        for (const short of ['ok', 'thanks']) { await nadia.post(`/api/messages/${dm}`, { content: `<p>${short}</p>` }); await pause(300); }
+        await pause(1200);
+        await composer.evaluate((el) => { const list = [...document.querySelectorAll('.overflow-y-auto')].find((one) => one.querySelector('.deft-call-room')) ?? el.closest('.flex-col')?.querySelector('.overflow-y-auto'); if (list) list.scrollTop = list.scrollHeight; });
+        await pause(600);
+        await toastsArrive('late card: a burst', ['the crates are packed.', 'the hall is booked.', 'the badges are printed.', 'the run of show is final.'].map((w) => `${w} (late)`));
+        const where = () => page.evaluate(() => ({
+          top: [...document.querySelectorAll('[data-notification-toasts-top] [data-notification-toast]')].filter((n) => n.getBoundingClientRect().height > 0).length,
+          corner: [...document.querySelectorAll('#deft-bottom-notices [data-notification-toast]')].filter((n) => n.getBoundingClientRect().height > 0).length,
+        }));
+        note.late_before = await where();
+        await tool('request_human_approval', { action: 'send_message', summary: `Post this in the launch channel: ${late.content.slice(0, 40)}`,
+          params: { source_message_id: (asked.message ?? asked).id, target: { space_id: state.ids.spaces.launch }, content: late.content } });
+        const card = page.locator('section[data-approval-card]').filter({ hasText: `(${run})` }).filter({ hasText: late.content.slice(0, 30) }).last();
+        await card.waitFor({ timeout: 10_000 });
+        await pause(600);
+        note.late_after = await where();
+        const parts = {
+          main: card.locator('button.deft-btn-primary').first(),
+          Dismiss: card.getByRole('button', { name: /^(Dismiss|Decline|Reject)$/ }).first(),
+          Details: card.getByRole('button', { name: 'Details', exact: true }).first(),
+        };
+        for (const [name, button] of Object.entries(parts)) {
+          const seen = await button.evaluate((el) => {
+            const b = el.getBoundingClientRect();
+            const hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+            const notices = [...document.querySelectorAll('[data-notification-toasts-top], [data-notification-toast], [aria-label="Notifications"] > button')]
+              .map((n) => n.getBoundingClientRect()).filter((n) => n.height > 0);
+            const over = notices.filter((n) => n.left < b.right && n.right > b.left && n.top < b.bottom && n.bottom > b.top).length;
+            const named = (one) => !one ? 'nothing' : `${one.tagName.toLowerCase()}${one.closest('[data-notification-toast]') ? ' in a notice' : ''}: ${(one.getAttribute('aria-label') ?? one.textContent ?? '').trim().slice(0, 30)}`;
+            return { at: [Math.round(b.left), Math.round(b.top), Math.round(b.right), Math.round(b.bottom)], hit: named(hit), reached: Boolean(hit && (el === hit || el.contains(hit))), over, notices: [...document.querySelectorAll('[data-notification-toast]')].filter((n) => n.getBoundingClientRect().height > 0).length };
+          });
+          note.checks.push({ name: `late card: ${name}`, ...seen });
+          if (!seen.notices) throw new Error(`late card: ${name}: no notice was up, so nothing was tested`);
+          if (seen.over || !seen.reached) throw new Error(`late card: ${name}: a notice covers it ${JSON.stringify({ ...seen, before: note.late_before, after: note.late_after })}`);
+        }
+        await parts.main.click({ trial: true, timeout: 3000 });
+        await parts.Dismiss.click({ trial: true, timeout: 3000 });
+        await parts.Details.click({ trial: true, timeout: 3000 });
         await pause(7000);
       }
       // One long toast alone: the header's buttons and the message box stay clear of it. Then it goes.
