@@ -1,9 +1,10 @@
 'use client';
 
 /**
- * usePendingApprovals — SWR-poll the agent-actions pending queue so the
- * Agent nav entry + notification bell can surface a red count from any
- * screen in the app.
+ * usePendingApprovals — the agent-actions pending queue, so the Agent nav
+ * entry + notification bell can surface a red count from any screen in the app.
+ * It is read again on approval events (use-room-pending-approvals-refresh.ts)
+ * and after a reconnect (use-inbox-count.ts); the clock is only a fallback.
  */
 import useSWR from 'swr';
 import { api } from '@/lib/api';
@@ -27,12 +28,18 @@ async function fetchPending(): Promise<PendingAction[] | null> {
   return list as PendingAction[];
 }
 
+// Being refused is not asked again on the clock: asking changes nothing. Two fixed functions, not one made on each
+// render: SWR restarts its timer when the function changes, and a 90-second timer on a busy screen would never ring.
+const whileLive = (latest: unknown) => (latest === null ? 0 : 90_000);
+const whileDown = (latest: unknown) => (latest === null ? 0 : 15_000);
+
 export function usePendingApprovals() {
+  // Whether events reach this tab now (use-inbox-count.ts keeps it).
+  const { data: live } = useSWR<boolean>('deft:inbox-socket-live', null);
   const { data, error, isLoading, mutate } = useSWR<PendingAction[] | null>(
     '/api/agent/actions/pending',
     fetchPending,
-    // Being refused is not asked again on the clock: asking changes nothing.
-    { refreshInterval: (latest) => (latest === null ? 0 : 15_000), revalidateOnFocus: true },
+    { refreshInterval: live === true ? whileLive : whileDown, revalidateOnFocus: true },
   );
   const denied = data === null;
   const queue = data ?? [];
