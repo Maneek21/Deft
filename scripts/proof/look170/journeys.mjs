@@ -3,6 +3,8 @@
 //   theme     the Appearance page: dark, another highlight, then Chat, then a reload
 //   motion    the micro animations: a switch, a checkbox, tabs, screens, channels, a menu, a dialog, a toast, a new
 //             message, the side menu folding (motion-reduced: the same with reduced motion, where all is instant)
+//   toasts    a phone, the DM with the agent and two waiting cards while two toasts arrive: Approve and Dismiss must
+//             each take a real click, clear of every toast (below 640 px a covered button makes the job red)
 // The agent is a script that uses the public MCP calls. What the app does not offer is written down, not hidden.
 // Usage: node look170/journeys.mjs --base <url> --private <dir> --out <dir>   (env JOB)
 import fs from 'node:fs';
@@ -320,6 +322,112 @@ const journeys = {
       note.after_reload = await page.evaluate(() => ({ mode: localStorage.getItem('deft-theme'), dark: document.documentElement.classList.contains('dark') || !document.documentElement.classList.contains('light'), highlight: document.documentElement.dataset.accent ?? null }));
     },
   },
+  // Toasts on a phone (screen fixes batch 1, U2): the DM with Scout holds two approval cards; Kai mentions you twice in
+  // #general, so two toasts arrive while the DM is open. Each card's main button and its Dismiss, put at the foot of the
+  // messages where the newest card sits, must be clear of every toast and must take a real click (Playwright refuses a
+  // click another element would catch). Below 640 px a covered button, a covered message box or a click that does not
+  // reach its button stops the film, and the job goes red. Wider screens keep their toasts as before: there it is noted.
+  toasts: {
+    path: '/chat?space={agentDm}',
+    async play(page, note) {
+      const dm = cam.vars.agentDm;
+      if (!dm) throw new Error('the seed has no DM with the agent');
+      const phone = (page.viewportSize()?.width ?? 1440) < 640;
+      note.strict = phone;
+      note.checks = [];
+      await agent.initialize();
+      await tool('fetch_unread', {}).catch(() => {});
+      // Two fresh cards, raised while the DM is open.
+      const asks = [
+        { words: 'Please post the beta survey link in the launch channel. Show me first.', content: 'Beta survey for the launch teams: five questions, two minutes. Link in the brief.' },
+        { words: 'Please post the demo time in the launch channel. Show me first.', content: 'The launch demo is on Wednesday at 16:00 in the big room and on the call.' },
+      ];
+      for (const ask of asks) {
+        const asked = await nadia.post(`/api/messages/${dm}`, { content: `<p>${ask.words}</p>` });
+        await tool('fetch_unread', {}).catch(() => {});
+        await tool('request_human_approval', { action: 'send_message', summary: `Post this in the launch channel: ${ask.content.slice(0, 40)}`,
+          params: { source_message_id: (asked.message ?? asked).id, target: { space_id: state.ids.spaces.launch }, content: ask.content } });
+        await pause(1500);
+      }
+      // Each card by the words it would post; if a card does not show them, the two newest cards.
+      let cards = asks.map((ask) => page.locator('section[data-approval-card]').filter({ hasText: ask.content.slice(0, 30) }).last());
+      try {
+        for (const card of cards) await card.waitFor({ timeout: 12_000 });
+        note.cards_by = 'their words';
+      } catch {
+        const all = page.locator('section[data-approval-card]');
+        await all.nth(1).waitFor({ timeout: 12_000 });
+        const n = await all.count();
+        cards = [all.nth(n - 2), all.last()];
+        note.cards_by = 'order';
+      }
+      await pause(1500);
+      let mention = 0;
+      const toastsArrive = async () => {
+        for (const words of ['can you check the launch checklist before noon?', 'the status page copy is ready for you too.']) {
+          mention += 1;
+          await kai.post(`/api/messages/${state.ids.spaces.general}`, { content: `<p><@${nadia.userId}|Nadia Okafor> ${words} (${mention})</p>` });
+          await pause(400);
+        }
+        await page.locator('[data-notification-toast]').first().waitFor({ state: 'visible', timeout: 10_000 });
+        await pause(600);
+      };
+      // Where a target is, whether a toast lies over any part of it, and whether a press at its centre reaches it.
+      const look = (target) => target.evaluate((el) => {
+        const b = el.getBoundingClientRect();
+        const toasts = [...document.querySelectorAll('[data-notification-toast]')].map((t) => t.getBoundingClientRect()).filter((t) => t.width > 0 && t.height > 0);
+        const hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+        return {
+          toasts: toasts.length,
+          over: toasts.some((t) => t.left < b.right && t.right > b.left && t.top < b.bottom && t.bottom > b.top),
+          reached: Boolean(hit && (el === hit || el.contains(hit))),
+          at: [Math.round(b.top), Math.round(b.bottom)], toastsAt: toasts.map((t) => [Math.round(t.top), Math.round(t.bottom)]),
+        };
+      });
+      const check = async (name, target) => {
+        const seen = { name, ...(await look(target)) };
+        note.checks.push(seen);
+        if (!phone) return;
+        if (!seen.toasts) throw new Error(`${name}: no toast showed, so nothing was tested`);
+        if (seen.over || !seen.reached) throw new Error(`${name}: a toast covers it ${JSON.stringify(seen)}`);
+      };
+      const composer = page.locator('[contenteditable="true"]').last();
+      // The button sits at the foot of the messages, where a new card lands, then the toasts arrive and it is pressed.
+      const pressWithToasts = async (name, button) => {
+        await button.evaluate((el) => el.scrollIntoView({ block: 'end' }));
+        await pause(600);
+        await toastsArrive();
+        await check(name, button);
+        await check(`${name}: the message box`, composer);
+        const b = await button.boundingBox();
+        if (b) { await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 18 }); await pause(300); }
+        await button.click({ timeout: 4000 });
+        note.checks.at(-2).clicked = true;
+        await pause(1500);
+      };
+      // Card 1: its main button (Review first where the card opens in full, then the button that approves).
+      const first = cards[0];
+      let main = first.locator('button.deft-btn-primary').first();
+      const label = (await main.innerText()).trim();
+      note.first_button = label;
+      await pressWithToasts(`card 1: ${label}`, main);
+      if (label === 'Review') {
+        main = first.locator('button.deft-btn-primary').first();
+        if (await main.count()) {
+          const next = (await main.innerText()).trim();
+          note.second_button = next;
+          await pressWithToasts(`card 1: ${next}`, main);
+        }
+      }
+      const sure = page.locator('[role="dialog"], [role="alertdialog"]').locator('button.deft-btn-primary, button.deft-btn-danger').last();
+      if (await sure.count()) { await sure.click({ timeout: 4000 }).catch(() => {}); note.confirmed = true; await pause(1500); }
+      // Card 2: Dismiss (the card's Decline).
+      const decline = cards[1].getByRole('button', { name: /^(Dismiss|Decline|Reject)$/ }).first();
+      await pressWithToasts(`card 2: ${(await decline.innerText()).trim()}`, decline);
+      await pause(2500);
+      note.toasts_at_end = await page.locator('[data-notification-toast]').count();
+    },
+  },
   motion: { path: '/settings/agent-employees', play: motionSteps },
   'motion-reduced': { path: '/settings/agent-employees', reducedMotion: 'reduce', play: motionSteps },
 };
@@ -347,4 +455,6 @@ for (const device of job.devices) {
 await browser.close();
 fs.rmSync(path.join(OUT, '.video'), { recursive: true, force: true });
 fs.writeFileSync(path.join(OUT, 'journey.json'), JSON.stringify(results, null, 2));
+// The toasts check is a test: a phone where it stopped fails the job. The other journeys are films, and say so in summary.txt.
+if (job.journey === 'toasts' && results.some((r) => r.failed && DEVICES[r.device].viewport.width < 640)) process.exitCode = 1;
 fs.writeFileSync(path.join(OUT, 'summary.txt'), `${[`${job.name}: ${job.journey} on ${job.after.slice(0, 9)}`, ...results.map((r) => `${r.device}: ${r.failed ? `STOPPED: ${r.failed}` : 'played to the end'}; ${JSON.stringify(r.note)}; ${r.errors.length} errors`)].join('\n')}\n`);
