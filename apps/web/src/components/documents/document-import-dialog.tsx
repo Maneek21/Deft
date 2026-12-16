@@ -59,6 +59,13 @@ function formatByteSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/**
+ * What the dialog says for a refusal the server names by code, where its own text says less than the person needs.
+ * IMPORT_TIMEOUT (api lib/document-import-worker-runner.ts): the import ran out of time and nothing was added.
+ */
+export const IMPORT_TIMEOUT_MESSAGE = 'The import took too long and nothing was added. Try again.';
+const MESSAGES_BY_CODE: Record<string, string> = { IMPORT_TIMEOUT: IMPORT_TIMEOUT_MESSAGE };
+
 /** Uploads `file` as raw binary stream to POST /api/documents/import and returns the report or error message. */
 export async function submitDocumentImport(
   file: File,
@@ -73,13 +80,14 @@ export async function submitDocumentImport(
       headers: { 'Content-Type': 'application/octet-stream' },
       body: file,
     });
-    const body = await res.json().catch(() => null) as { import?: DocumentImportReport; error?: unknown } | null;
+    const body = await res.json().catch(() => null) as { import?: DocumentImportReport; error?: unknown; code?: unknown } | null;
     if (res.ok && body?.import) {
       return { ok: true, report: body.import };
     }
+    const byCode = typeof body?.code === 'string' ? MESSAGES_BY_CODE[body.code] : undefined;
     return {
       ok: false,
-      message: typeof body?.error === 'string' && body.error.trim() ? body.error : 'Could not import this file.',
+      message: byCode ?? (typeof body?.error === 'string' && body.error.trim() ? body.error : 'Could not import this file.'),
     };
   } catch {
     return { ok: false, message: 'Could not reach the server. Check your connection and try again.' };

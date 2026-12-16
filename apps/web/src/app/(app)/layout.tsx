@@ -151,6 +151,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     setNotificationToasts((stack) => dismissNotificationToast(stack, card.id));
     router.push(card.href);
   }, [router]);
+  const dismissAllNotificationToasts = useCallback(() => {
+    setNotificationToasts(EMPTY_NOTIFICATION_TOASTS);
+  }, []);
   const openMoreNotificationToasts = useCallback(() => {
     setNotificationToasts(EMPTY_NOTIFICATION_TOASTS);
     router.push('/inbox');
@@ -853,6 +856,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               onOpen={openNotificationToast}
               onDismiss={dismissNotificationToastById}
               onMore={openMoreNotificationToasts}
+              onDismissAll={dismissAllNotificationToasts}
             />
           </BottomNotices>
         </div>

@@ -1,11 +1,13 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { api } from '@/lib/api';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { atDailyLimit, DAILY_LIMIT_REACHED, resetCountQuestion } from '@/lib/agent-daily-limit';
+import ConfirmDialog from '@/components/confirm-dialog';
 import { ArrowLeft, Activity, ChevronDown, ChevronRight } from 'lucide-react';
 import { fmtCost, HeartbeatSummaryTiles, type HeartbeatCostSummary } from './heartbeat-summary-tiles';
 
@@ -69,6 +71,9 @@ export default function HeartbeatsPage() {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [markHealing, setMarkHealing] = useState(false);
   const [resettingBudget, setResettingBudget] = useState(false);
+  // The reset asks first; Cancel sends nothing.
+  const [confirmReset, setConfirmReset] = useState(false);
+  const resetButton = useRef<HTMLButtonElement>(null);
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -111,6 +116,26 @@ export default function HeartbeatsPage() {
     load();
   }, [load]);
 
+  const resetCount = async () => {
+    if (!id) return;
+    setResettingBudget(true);
+    setError(null);
+    try {
+      const response = await api.post(`/api/agent-employees/${id}/action-budget/reset`, {});
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error ?? `Request failed with ${response.status}`);
+      }
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setResettingBudget(false);
+    }
+  };
+  const limitReached = employee ? atDailyLimit(employee.daily_action_count, employee.max_daily_actions) : false;
+  const question = employee ? resetCountQuestion(employee.name, employee.max_daily_actions) : null;
+
   // Task 8.4 — the API emits `agent:heartbeat:turn` on every new row; the
   // page-owner wires a socket subscription at the app shell level, so we
   // just poll on window focus as a lightweight backup. Avoids pulling the
@@ -125,6 +150,16 @@ export default function HeartbeatsPage() {
 
   return (
     <div className="h-full overflow-y-auto">
+    {confirmReset && question && (
+      <ConfirmDialog
+        title={question.title}
+        message={question.message}
+        confirmLabel={question.confirmLabel}
+        returnFocusRef={resetButton}
+        onCancel={() => setConfirmReset(false)}
+        onConfirm={() => { setConfirmReset(false); void resetCount(); }}
+      />
+    )}
     <div className="max-w-5xl mx-auto px-6 py-8">
       <Link
         href="/settings/agent-employees"
@@ -165,30 +200,21 @@ export default function HeartbeatsPage() {
             <div className="text-sm font-medium text-[var(--on-surface)]">
               Today&apos;s usage
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {limitReached && (
+                <span data-daily-limit="" className="inline-flex items-center rounded-full bg-[var(--status-review-bg)] px-2 py-0.5 text-xs font-medium text-[var(--status-review-fg)]">
+                  {DAILY_LIMIT_REACHED}
+                </span>
+              )}
               {!canManageAgent(employee.management) && (
                 <span className="text-xs text-[var(--outline)]" title={OWNER_ONLY_AGENT_NOTE}>Owner only</span>
               )}
               {canManageAgent(employee.management) && employee.daily_action_count > 0 && (
                 <button
+                  type="button"
+                  ref={resetButton}
                   disabled={resettingBudget}
-                  onClick={async () => {
-                    if (!id) return;
-                    setResettingBudget(true);
-                    setError(null);
-                    try {
-                      const response = await api.post(`/api/agent-employees/${id}/action-budget/reset`, {});
-                      if (!response.ok) {
-                        const body = await response.json().catch(() => ({}));
-                        throw new Error(body.error ?? `Request failed with ${response.status}`);
-                      }
-                      await load();
-                    } catch (err) {
-                      setError(err instanceof Error ? err.message : String(err));
-                    } finally {
-                      setResettingBudget(false);
-                    }
-                  }}
+                  onClick={() => setConfirmReset(true)}
                   className="deft-btn deft-btn-secondary deft-btn-sm"
                 >
                   {resettingBudget ? 'Resetting...' : 'Reset action count'}

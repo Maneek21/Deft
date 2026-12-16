@@ -42,7 +42,42 @@ function useNeedsYou() {
   };
 }
 
-function Rows({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
+const FOOT_LINK = 'block text-[13px] font-medium leading-4 text-[var(--on-surface-variant)] no-underline hover:text-[var(--on-surface)] max-md:flex max-md:min-h-11 max-md:items-center pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center';
+
+/** The links on to the rest: "All N in Notifications" beside rows of its own, and "N more" approvals. */
+function FooterLinks({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
+  return (
+    <>
+      {needs.laneOpen > 0 && needs.ownRows && (
+        <Link href="/inbox?tab=needs_you" className={FOOT_LINK}>
+          {needs.laneOpen === 1 ? 'See it in Notifications' : `All ${needs.laneOpen} in Notifications`}
+        </Link>
+      )}
+      {needs.more > 0 && (
+        <Link href="/inbox?tab=approvals" aria-label={`${needs.more}${needs.plus} more approvals`} className={FOOT_LINK}>
+          {`${needs.more}${needs.plus} more`}
+        </Link>
+      )}
+    </>
+  );
+}
+
+/**
+ * The widget's footer. Its body scrolls (grid/widget-shell.tsx), so at the bottom of a short card the links were cut
+ * in half by the scroll edge: they stay at the bottom of what shows, whole, on the card's own surface, and the rows
+ * above scroll under them. Nothing when there is no link to show.
+ */
+function Footer({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
+  if (!((needs.laneOpen > 0 && needs.ownRows) || needs.more > 0)) return null;
+  return (
+    <div data-needs-you-footer="" className="sticky bottom-0 z-[1] -mx-1 flex flex-col gap-1 bg-[var(--surface-container)] px-1 pb-0.5 pt-2">
+      <FooterLinks needs={needs} />
+    </div>
+  );
+}
+
+/** `footer` false: the links are left to the widget's own footer (Footer), after everything else. */
+function Rows({ needs, footer = true }: { needs: ReturnType<typeof useNeedsYou>; footer?: boolean }) {
   return (
     <div className="flex min-w-0 flex-col">
       <AttentionChips items={needs.items} tasks={needs.tasks} activity={needs.core?.agent_activity} />
@@ -55,12 +90,7 @@ function Rows({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
           <span className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Review</span>
         </Link>
       )}
-      {needs.laneOpen > 0 && (needs.ownRows ? (
-        <Link href="/inbox?tab=needs_you"
-          className="block text-[13px] font-medium leading-4 text-[var(--on-surface-variant)] no-underline hover:text-[var(--on-surface)] max-md:flex max-md:min-h-11 max-md:items-center pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center">
-          {needs.laneOpen === 1 ? 'See it in Notifications' : `All ${needs.laneOpen} in Notifications`}
-        </Link>
-      ) : (
+      {needs.laneOpen > 0 && !needs.ownRows && (
         <Link href="/inbox?tab=needs_you" className={`${HOME_ROW} ${HOME_ROW_LINK}`}>
           <Inbox size={15} aria-hidden="true" className="shrink-0 text-[var(--outline)]" />
           <span className="min-w-0 flex-1">
@@ -68,13 +98,8 @@ function Rows({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
           </span>
           <span className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Open</span>
         </Link>
-      ))}
-      {needs.more > 0 && (
-        <Link href="/inbox?tab=approvals" aria-label={`${needs.more}${needs.plus} more approvals`}
-          className="block text-[13px] font-medium leading-4 text-[var(--on-surface-variant)] no-underline hover:text-[var(--on-surface)] max-md:flex max-md:min-h-11 max-md:items-center pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center">
-          {`${needs.more}${needs.plus} more`}
-        </Link>
       )}
+      {footer && <FooterLinks needs={needs} />}
       {needs.failed && (
         <div role="alert" className={HOME_ROW}>
           <span className="min-w-0 flex-1">Couldn’t load approvals.</span>
@@ -133,10 +158,11 @@ function NeedsYouWidget(_props: WidgetProps) {
   return (
     <div {...keptFocus}>
       <Trouble needs={needs} />
-      {needs.any ? <Rows needs={needs} /> : !unknown && (needs.loading
+      {needs.any ? <Rows needs={needs} footer={false} /> : !unknown && (needs.loading
         ? LOADING
         : <p className={HOME_NOTE}>Nothing needs you right now.</p>)}
       <Decisions items={needs.decisions} />
+      {needs.any && <Footer needs={needs} />}
     </div>
   );
 }

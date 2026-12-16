@@ -397,3 +397,61 @@ test('a card that scrolls and holds nothing to focus can be scrolled with the ke
   // The calendar scrolls or not, but it has buttons: it needs no stop of its own.
   assert.equal(await page.getByRole('group', { name: 'Calendar' }).count(), 0);
 });
+
+// Screen fixes, batch 1 (170), P1: the "All N in Notifications" link at the foot of Needs you was cut in half by the
+// card's scroll edge at laptop size. At every size the grid gives the card (from its smallest, 4 by 3, up), the link
+// shows whole inside the card, and the rows above it still scroll.
+const NEEDS_MANY = {
+  '/api/dashboard': {
+    ...HOME['/api/dashboard'],
+    overdue: [task(1), task(2), task(3)],
+    attention: [
+      ...[1, 2, 3].map((n) => ({ kind: 'overdue_task', severity: 'critical', title: `Write the notes for week ${n} and send them to everyone on the release list before the Friday call`, href: `/tasks?task=DEF-${n}`, task_id: `task-${n}`, at: null })),
+      ...[1, 2, 3].map((n) => ({ kind: 'recent_decision', severity: 'info', title: `Decision ${n}: ship the notes on Fridays`, href: `/knowledge/d${n}`, wiki_page_id: `d${n}`, at: null })),
+    ],
+  },
+  '/api/attention': { session_scope: 'mounted-session', items: [], counts: { needs_you: { count: 34, unseen: 2 }, updates: { count: 0, unseen: 0 } }, next_cursor: null },
+};
+for (const [width, height] of [[1440, 900], [1280, 800]]) test(`P1, ${width} px: “All N in Notifications” shows whole at every size of Needs you, and the rows still scroll`, async (t) => {
+  for (const [w, h] of [[4, 3], [6, 3], [6, 4], [12, 3], [6, 6]]) {
+    const saved = JSON.stringify({ version: 2, placements: [place('needs-you', 0, 0, w!, h!), place('calendar', 0, h!, 4, 6), place('agent', 4, h!, 4, 4)] });
+    const { page, errors } = await open(t, width!, height!, { saved, answers: NEEDS_MANY });
+    const link = card(page, 'Needs you').getByRole('link', { name: 'All 34 in Notifications' });
+    await link.waitFor();
+    const where = `${w}x${h}`;
+    const seen = async () => link.evaluate((el: Element) => {
+      const scroller = el.closest('.widget-shell')!.querySelector(':scope > div')! as HTMLElement;
+      const a = el.getBoundingClientRect();
+      const s = scroller.getBoundingClientRect();
+      const top = document.elementFromPoint(a.x + a.width / 2, a.y + a.height / 2);
+      return { inside: a.top >= s.top - 0.5 && a.bottom <= s.bottom + 0.5 && a.height > 0, onTop: Boolean(top && el.contains(top)), at: [a.top, a.bottom, s.top, s.bottom] };
+    });
+    const first = await seen();
+    assert.ok(first.inside, `${where}: the link is whole inside the card ${JSON.stringify(first.at)}`);
+    assert.ok(first.onTop, `${where}: nothing lies over the link`);
+    const overflow = await hidden(page, 'Needs you');
+    if (overflow > 1) {
+      // The rows scroll under it, and the link stays whole wherever they are.
+      await body(page, 'Needs you').evaluate((el: Element) => { el.scrollTop = el.scrollHeight; });
+      await page.waitForTimeout(50);
+      assert.ok(await body(page, 'Needs you').evaluate((el: Element) => el.scrollTop) > 0, `${where}: the rows still scroll`);
+      const last = await seen();
+      assert.ok(last.inside && last.onTop, `${where}: still whole at the end of the rows ${JSON.stringify(last.at)}`);
+      await body(page, 'Needs you').evaluate((el: Element) => { el.scrollTop = Math.floor(el.scrollHeight / 3); });
+      await page.waitForTimeout(50);
+      const middle = await seen();
+      assert.ok(middle.inside && middle.onTop, `${where}: and in the middle ${JSON.stringify(middle.at)}`);
+    }
+    // Every row is still reachable: the last decision can be scrolled into view, clear of the footer.
+    const lastDecision = card(page, 'Needs you').getByRole('link', { name: 'Decision 3: ship the notes on Fridays' });
+    await lastDecision.evaluate((el: Element) => el.scrollIntoView({ block: 'nearest' }));
+    await body(page, 'Needs you').evaluate((el: Element) => { el.scrollTop = el.scrollHeight; });
+    const clear = await lastDecision.evaluate((el: Element) => {
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return Boolean(top && el.contains(top));
+    });
+    assert.ok(clear, `${where}: the last row is not left under the footer`);
+    assert.deepEqual(errors, []);
+  }
+});

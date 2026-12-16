@@ -6,12 +6,14 @@
  * client. Raw tokens are shown once at creation or regeneration.
  */
 'use client';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { DOCUMENT_ACCESS_LABELS, documentAccessFromScopes, toggleDocumentAccess, type DocumentAccess } from '@/lib/agent-document-access';
+import { agentKeyUsed, newKeyConfirmation, newKeyLabel, type AgentKey } from '@/lib/agent-key-wording';
+import ConfirmDialog from '@/components/confirm-dialog';
 import { Check, Copy, Loader2, Play, RefreshCw, RotateCcw, Terminal, X } from 'lucide-react';
 
 type DeveloperPayload = {
@@ -228,6 +230,10 @@ export default function DeveloperPage() {
   // Workspace documents (VID-Q5): the boxes as ticked, saved with "Save access".
   const [documentDraft, setDocumentDraft] = useState<DocumentAccess | null>(null);
   const [documentBusy, setDocumentBusy] = useState(false);
+  // A key the agent has used is replaced only after the person says so: the one it has stops working at once.
+  const [confirmKey, setConfirmKey] = useState<AgentKey | null>(null);
+  const mcpKeyButton = useRef<HTMLButtonElement>(null);
+  const channelKeyButton = useRef<HTMLButtonElement>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -405,6 +411,12 @@ export default function DeveloperPage() {
     }
   };
 
+  /** A key never used is made at once; a key the agent has used is replaced only once the person confirms. */
+  const askForKey = (key: AgentKey) => {
+    if (data && agentKeyUsed(key, data)) { setConfirmKey(key); return; }
+    void (key === 'mcp' ? regenerateToken() : regenerateChannelToken());
+  };
+
   const copy = async (label: string, value: string | null | undefined) => {
     if (!value) return;
     try {
@@ -474,8 +486,25 @@ export default function DeveloperPage() {
     `DEFT_EMPLOYEE_SLUG=${data.employee.slug}`,
   ].join('\n');
 
+  const confirmation = confirmKey ? newKeyConfirmation(confirmKey, data.employee.name || data.employee.slug) : null;
+
   return (
     <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
+    {confirmKey && confirmation && (
+      <ConfirmDialog
+        title={confirmation.title}
+        message={confirmation.message}
+        confirmLabel={confirmation.confirmLabel}
+        danger
+        returnFocusRef={confirmKey === 'mcp' ? mcpKeyButton : channelKeyButton}
+        onCancel={() => setConfirmKey(null)}
+        onConfirm={() => {
+          const key = confirmKey;
+          setConfirmKey(null);
+          void (key === 'mcp' ? regenerateToken() : regenerateChannelToken());
+        }}
+      />
+    )}
     <div className="mx-auto max-w-4xl p-6">
       <div className="mb-4">
         <button
@@ -561,12 +590,13 @@ export default function DeveloperPage() {
             <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
-                onClick={regenerateToken}
+                ref={mcpKeyButton}
+                onClick={() => askForKey('mcp')}
                 disabled={locked || regenerating}
                 className="deft-btn deft-btn-secondary deft-btn-sm"
               >
                 {regenerating ? <Loader2 className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
-                Regenerate
+                {newKeyLabel('mcp', data)}
               </button>
               {newToken && (
                 <button
@@ -633,12 +663,13 @@ export default function DeveloperPage() {
             <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
-                onClick={regenerateChannelToken}
+                ref={channelKeyButton}
+                onClick={() => askForKey('channel')}
                 disabled={locked || regeneratingChannel}
                 className="deft-btn deft-btn-secondary deft-btn-sm"
               >
                 {regeneratingChannel ? <Loader2 className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
-                Regenerate
+                {newKeyLabel('channel', data)}
               </button>
               {newChannelToken && (
                 <button

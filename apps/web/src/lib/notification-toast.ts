@@ -134,6 +134,26 @@ export function dismissNotificationToast(stack: NotificationToastStack, id: stri
   return cards.length === 0 ? EMPTY_NOTIFICATION_TOASTS : { cards, more: stack.more };
 }
 
+/**
+ * Below this width (a phone), one pop-up at a time, under the bar at the top of the screen
+ * (components/notification-toasts.tsx): stacked at the bottom, cards stood over the open conversation's last message
+ * and the buttons of an approval card in it.
+ */
+export const NOTIFICATION_TOAST_PHONE_BELOW = 640;
+/** The id of the one card that stands for several arrivals on a phone. */
+export const NOTIFICATION_TOAST_SUMMARY_ID = 'notification-toast-summary';
+
+/**
+ * What a phone shows of the stack: nothing, the one card, or, for two or more, one card that says how many came and
+ * opens the Inbox ("2 new messages"). The rest of the stack is kept as it is, for a wider screen.
+ */
+export function phoneNotificationToast(stack: NotificationToastStack): NotificationToast | null {
+  const total = stack.cards.length + stack.more;
+  if (total === 0) return null;
+  if (total === 1 && stack.cards[0]) return stack.cards[0];
+  return { id: NOTIFICATION_TOAST_SUMMARY_ID, title: `${total} new messages`, body: null, href: '/inbox' };
+}
+
 /** Keeps the last `limit` ids: messages this person sent, notifications already shown. */
 export function rememberRecent(ids: Set<string>, id: unknown, limit = 200): void {
   if (typeof id !== 'string' || !id) return;

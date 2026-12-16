@@ -1,0 +1,373 @@
+import assert from 'node:assert/strict';
+import test, { after, before } from 'node:test';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+// Screen fixes, batch 1 (170), mounted in Chromium: the real pages inside the real AuthProvider, the network replaced.
+// - An agent's Developer page: a key the agent never used is made with words for a first connection; replacing one
+//   it has used asks first and says the current key stops working at once, and Cancel sends nothing.
+// - The agent list links every agent its viewer may manage to its usage page and marks one at its daily limit; the
+//   usage page asks before it resets today's count, and Cancel sends nothing.
+// - The import dialog says what a timed-out import means, keeps the file and lets the person try again.
+// The owner-only rule is held here too: an admin who is not the owner gets none of these controls for an agent that is
+// or was an owner or admin. Made-up names only.
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { chromium } = require('playwright');
+const { build } = require('esbuild');
+
+const NEXT_STUBS: Record<string, string> = {
+  'next/navigation': 'export const usePathname = () => window.location.pathname; export const useParams = () => window.__params ?? {}; export const useSearchParams = () => new URLSearchParams(window.location.search); export const useRouter = () => ({ push() {}, replace() {}, refresh() {}, back() {}, prefetch() {} }); export const redirect = () => {};',
+  'next/link': "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }",
+  'next/image': "import { createElement } from 'react'; export default function Image({ priority, ...rest }) { return createElement('img', rest); }",
+};
+
+const token = (claims: Record<string, string>) => `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+
+/** `render` is the expression the page is mounted with; `Page` is the module imported from `entry`. */
+async function bundle(entry: string, render = 'createElement(Page.default)'): Promise<string> {
+  const out = await build({
+    stdin: {
+      contents: `import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { SWRConfig } from 'swr';
+import * as Page from ${JSON.stringify(path.join(web, entry))};
+import { AuthProvider } from ${JSON.stringify(path.join(web, 'src/lib/auth-context.tsx'))};
+createRoot(document.getElementById('root')).render(createElement(SWRConfig, { value: { dedupingInterval: 0, provider: () => new Map() } }, createElement(AuthProvider, null, ${render})));`,
+      resolveDir: web,
+      loader: 'tsx',
+    },
+    bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent',
+    banner: { js: 'var process = { env: {} };' },
+    alias: { '@': path.join(web, 'src') },
+    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': '"http://127.0.0.1"' },
+    plugins: [{
+      name: 'next-stubs',
+      setup(b: any) {
+        b.onResolve({ filter: /^next\/(navigation|link|image)$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
+        b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: NEXT_STUBS[args.path], loader: 'js', resolveDir: web }));
+      },
+    }],
+  });
+  return out.outputFiles[0].text;
+}
+
+type Viewer = 'admin' | 'owner';
+type Answer = { status?: number; body: unknown } | undefined;
+type Sent = { method: string; path: string; body: unknown };
+
+let browser: any;
+before(async () => {
+  browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+});
+after(async () => { await browser?.close(); });
+
+/** Mounts `script`; `api` answers each request (undefined aborts it). Every write the page sends is kept in `sent`. */
+async function mount(script: string, viewer: Viewer, params: Record<string, string>, api: (method: string, pathname: string) => Answer) {
+  const tab = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  tab.setDefaultTimeout(8000);
+  const errors: string[] = [];
+  tab.on('pageerror', (error: Error) => errors.push(error.message));
+  const sent: Sent[] = [];
+  await tab.route('**/*', (route: any) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== 'http://127.0.0.1') return route.abort();
+    if (url.pathname === '/page') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
+    if (url.pathname === '/api/auth/me') {
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ user: { id: 'viewer', name: 'Viewer', email: 'v@example.test', timezone: 'UTC', role: viewer }, org: { id: 'org', name: 'Org', slug: 'org' } }) });
+    }
+    if (request.method() !== 'GET') {
+      let body: unknown = null;
+      try { body = request.postDataJSON(); } catch { body = '(binary)'; }
+      sent.push({ method: request.method(), path: url.pathname, body });
+    }
+    const answer = api(request.method(), url.pathname);
+    if (answer === undefined) return route.abort();
+    return route.fulfill({ status: answer.status ?? 200, contentType: 'application/json', body: JSON.stringify(answer.body) });
+  });
+  await tab.goto('http://127.0.0.1/page');
+  await tab.evaluate(({ access, p }: { access: string; p: Record<string, string> }) => {
+    localStorage.setItem('deft-access-token', access);
+    localStorage.setItem('deft-refresh-token', access);
+    (window as any).__params = p;
+  }, { access: token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }), p: params });
+  await tab.addScriptTag({ content: script });
+  return { tab, sent, errors };
+}
+
+const management = (viewer: Viewer, ownerOnly: boolean) => ({ owner_only: ownerOnly, can_manage: viewer === 'owner' || !ownerOnly });
+
+// ── U1: the Developer page's key buttons ─────────────────────────────────────────────────────────────────────────
+
+function developer(viewer: Viewer, { ownerOnly = false, connected = false } = {}) {
+  return {
+    management: management(viewer, ownerOnly),
+    employee: {
+      id: 'e1', slug: 'harbor', name: 'Harbor', runtime_kind: 'custom', certification_status: connected ? 'mcp_reachable' : 'token_issued', is_byoa: true,
+      last_mcp_call_at: connected ? '2026-12-10T09:00:00Z' : null, last_heartbeat_at: connected ? '2026-12-10T09:05:00Z' : null,
+    },
+    certification: null,
+    runtime_setup: {
+      runtime_kind: 'custom', tool_server_name: null, channel_protocol_version: '1', channel_capabilities: [], integration_version: null,
+      integration_bundle_url: null, integration_bundle_status: null, integration_bundle_detail: null, mcp_endpoint_url: 'http://127.0.0.1/mcp',
+      channel_endpoint_url: 'http://127.0.0.1/channel', tool_name_style: 'bare', tool_call_names: [], setup_steps: [], commands: [],
+      config_snippet: null, bridge_script: null, certification_prompt: '', troubleshooting: [],
+    },
+    onboarding_preflight: null,
+    diagnostics: { recent_mcp_calls: [], recent_cooperative_log: [], recent_channel_events: [], activity: [] },
+    mcp_endpoint_url: 'http://127.0.0.1/mcp', mcp_token_masked: '********', mcp_token: null,
+    channel_endpoint_url: 'http://127.0.0.1/channel', channel_token_masked: 'dch_ab********', channel_token: null,
+    channel: {
+      protocol_version: '1',
+      connection: connected ? { status: 'connected', runtime_kind: 'custom', protocol_version: '1', last_seen_at: '2026-12-10T09:05:00Z' } : null,
+      token: { token_prefix: 'dch_ab', created_at: '2026-12-01T00:00:00Z', last_used_at: connected ? '2026-12-10T09:05:00Z' : null },
+      queue: { pending: 0, delivered: 0, completed: 0, failed: 0, cancelled: 0 },
+      metrics: { sample_count: 0, delivery: { p50_ms: null, p95_ms: null }, acknowledgement: { p50_ms: null, p95_ms: null }, completion: { p50_ms: null, p95_ms: null }, oldest_open_age_ms: null },
+      recovery: { state: 'ready', title: 'Ready', detail: 'The channel is ready.', action: 'none' },
+    },
+  };
+}
+
+const NEW_KEY = { api_key: 'deft_new_key_for_test', mcp_endpoint_url: 'http://127.0.0.1/mcp', mcp_scopes: [], employee: { id: 'e1', slug: 'harbor' } };
+const NEW_CHANNEL_KEY = { channel_key: 'dch_new_key_for_test', channel_endpoint_url: 'http://127.0.0.1/channel', channel_token_prefix: 'dch_nw', employee: { id: 'e1', slug: 'harbor' } };
+
+function developerApi(payload: unknown) {
+  return (method: string, p: string): Answer => {
+    if (method === 'GET' && p === '/api/agent-employees/e1/developer') return { body: payload };
+    if (method === 'POST' && p === '/api/agent-employees/e1/regenerate-token') return { body: NEW_KEY };
+    if (method === 'POST' && p === '/api/agent-employees/e1/regenerate-channel-token') return { body: NEW_CHANNEL_KEY };
+    return undefined;
+  };
+}
+
+let developerScript = '';
+const developerPage = async () => (developerScript ||= await bundle('src/app/(app)/settings/agent-employees/[id]/developer/page.tsx'));
+
+test('U1: an agent that never connected is offered a key for its first connection, made without a question', async () => {
+  const { tab, sent, errors } = await mount(await developerPage(), 'admin', { id: 'e1' }, developerApi(developer('admin')));
+  const mcp = tab.getByRole('button', { name: 'Create connection key', exact: true });
+  const channel = tab.getByRole('button', { name: 'Create channel key', exact: true });
+  await mcp.waitFor();
+  assert.equal(await channel.count(), 1, 'the channel key is offered for a first connection too');
+  assert.equal(await tab.getByRole('button', { name: 'Regenerate' }).count(), 0, 'no “Regenerate” for a key never used');
+  await mcp.click();
+  await tab.getByText('deft_new_key_for_test', { exact: true }).waitFor();
+  assert.equal(await tab.getByRole('dialog').count(), 0, 'nothing to confirm: no connection is cut');
+  assert.deepEqual(sent.map((s) => s.path), ['/api/agent-employees/e1/regenerate-token']);
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('U1: replacing a key the agent has used asks first, says it stops working at once, and Cancel sends nothing', async () => {
+  const { tab, sent, errors } = await mount(await developerPage(), 'admin', { id: 'e1' }, developerApi(developer('admin', { connected: true })));
+  const regenerate = tab.getByRole('button', { name: 'Regenerate', exact: true });
+  await regenerate.first().waitFor();
+  assert.equal(await regenerate.count(), 2, 'both keys say Regenerate once the agent has connected');
+  assert.equal(await tab.getByRole('button', { name: /Create (connection|channel) key/ }).count(), 0);
+
+  // The connection key: Cancel.
+  await regenerate.first().click();
+  const dialog = tab.getByRole('dialog');
+  await dialog.waitFor();
+  assert.match(await dialog.textContent(), /Make a new connection key\?/);
+  assert.match(await dialog.textContent(), /stops working at once/);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  await tab.waitForTimeout(200);
+  assert.deepEqual(sent, [], 'Cancel sends nothing');
+  assert.equal(await tab.getByText('deft_new_key_for_test', { exact: true }).count(), 0, 'and the key shown is unchanged');
+
+  // The channel key: Cancel, then confirm.
+  await regenerate.nth(1).click();
+  await dialog.waitFor();
+  assert.match(await dialog.textContent(), /Make a new channel key\?[^]*stops working at once/);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  assert.deepEqual(sent, [], 'Cancel sends nothing for the channel key either');
+  await regenerate.nth(1).click();
+  await dialog.getByRole('button', { name: 'Make new key' }).click();
+  await tab.getByText('dch_new_key_for_test', { exact: true }).waitFor();
+  assert.deepEqual(sent.map((s) => s.path), ['/api/agent-employees/e1/regenerate-channel-token'], 'confirmed: one request');
+
+  // The connection key: confirm.
+  await regenerate.first().click();
+  await dialog.getByRole('button', { name: 'Make new key' }).click();
+  await tab.getByText('deft_new_key_for_test', { exact: true }).waitFor();
+  assert.deepEqual(sent.map((s) => s.path), ['/api/agent-employees/e1/regenerate-channel-token', '/api/agent-employees/e1/regenerate-token']);
+  assert.deepEqual(sent[1]!.body, { keep_document_access: true }, 'the request is the one the page always sent');
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('U1: the owner-only rule is unchanged: an admin gets the note and disabled key buttons, the owner gets them enabled', async () => {
+  for (const connected of [false, true]) {
+    for (const viewer of ['admin', 'owner'] as const) {
+      const { tab, sent, errors } = await mount(await developerPage(), viewer, { id: 'e1' }, developerApi(developer(viewer, { ownerOnly: true, connected })));
+      const keys = tab.getByRole('button', { name: connected ? /^Regenerate$/ : /^Create (connection|channel) key$/ });
+      await keys.first().waitFor();
+      assert.equal(await keys.count(), 2);
+      const locked = viewer === 'admin';
+      for (let i = 0; i < 2; i += 1) assert.equal(await keys.nth(i).isDisabled(), locked, `${viewer}, connected ${connected}: key button ${i}`);
+      assert.equal(await tab.getByRole('note').filter({ hasText: 'Only the workspace owner can manage this agent' }).count(), locked ? 1 : 0, `${viewer}: owner-only note`);
+      if (locked) {
+        await keys.first().click({ force: true });
+        await tab.waitForTimeout(150);
+        assert.equal(await tab.getByRole('dialog').count(), 0, 'a disabled button opens nothing');
+        assert.deepEqual(sent, [], 'and sends nothing');
+      }
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  }
+});
+
+// ── F-cap-2: the agent list, the usage page and the reset ─────────────────────────────────────────────────────────
+
+function agent(id: string, name: string, viewer: Viewer, patch: Record<string, unknown> = {}, ownerOnly = false) {
+  return {
+    id, user_id: `user-${id}`, name, slug: id, role: 'project_manager', is_active: true, is_byoa: true, trust_level: 'standard',
+    max_daily_actions: 40, daily_action_count: 3, avatar_url: null, created_at: '2026-11-01T00:00:00Z', last_heartbeat_at: null,
+    last_mcp_call_at: null, last_work_outcome_at: null, byoa_model_info: null, heartbeat_enabled: false, heartbeat_interval_min: 30,
+    runtime_kind: 'custom', wake_mode: 'poll', certification_status: 'token_issued', unhealthy: false, unhealthy_reason: null,
+    management: management(viewer, ownerOnly), ...patch,
+  };
+}
+
+test('F-cap-2: every agent row its viewer may manage links to its usage page, and one at its daily limit says so', async () => {
+  const fleet = await bundle('src/app/(app)/settings/agent-employees/page.tsx');
+  for (const viewer of ['admin', 'owner'] as const) {
+    const list = [
+      agent('capped', 'Capped Agent', viewer, { daily_action_count: 40 }),
+      agent('below', 'Below Agent', viewer, { daily_action_count: 39 }),
+      agent('stopped', 'Stopped Agent', viewer, { unhealthy: true, unhealthy_reason: 'loop detected' }),
+      agent('owners', 'Owners Agent', viewer, { daily_action_count: 40 }, true),
+    ];
+    const { tab, errors } = await mount(fleet, viewer, {}, (method, p) => (method === 'GET' && p === '/api/agent-employees' ? { body: list } : undefined));
+    await tab.getByText('Below Agent').first().waitFor();
+    const row = (name: string) => tab.locator('.deft-soft-card').filter({ has: tab.getByText(name, { exact: true }) });
+    for (const [id, name] of [['capped', 'Capped Agent'], ['below', 'Below Agent']] as const) {
+      const usage = tab.getByRole('link', { name: `Usage for ${name}` });
+      assert.ok(await usage.isVisible(), `${viewer}: a visible way to ${name}'s usage`);
+      assert.equal(await usage.getAttribute('href'), `/settings/agent-employees/${id}/heartbeats`);
+      assert.equal(await usage.textContent(), 'Usage');
+    }
+    // A stopped agent keeps its recovery link, to the same page.
+    assert.equal(await tab.getByRole('link', { name: 'Recovery options for Stopped Agent' }).getAttribute('href'), '/settings/agent-employees/stopped/heartbeats');
+    // An agent that is or was an admin: the owner's alone.
+    const ownersLinks = await tab.locator('a[href="/settings/agent-employees/owners/heartbeats"]').count();
+    assert.equal(ownersLinks, viewer === 'owner' ? 1 : 0, `${viewer}: usage link for an owner-only agent`);
+
+    await row('Capped Agent').getByText('40 of 40 actions today').waitFor();
+    assert.equal(await row('Capped Agent').getByText('Daily limit reached', { exact: true }).count(), 1, 'at the limit: marked');
+    await row('Below Agent').getByText('39 of 40 actions today').waitFor();
+    assert.equal(await row('Below Agent').getByText('Daily limit reached').count(), 0, 'below it: not marked');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  }
+});
+
+test('F-cap-2: the usage page marks the limit beside the reset, asks before resetting, and Cancel sends nothing', async () => {
+  const heartbeats = await bundle('src/app/(app)/settings/agent-employees/[id]/heartbeats/page.tsx');
+  let current = agent('capped', 'Capped Agent', 'admin', { daily_action_count: 40 });
+  const api = (method: string, p: string): Answer => {
+    if (method === 'GET' && p === '/api/agent-employees/capped/heartbeats') return { body: { turns: [], cost_summary_24h: null } };
+    if (method === 'GET' && p === '/api/agent-employees/capped') return { body: current };
+    if (method === 'POST' && p === '/api/agent-employees/capped/action-budget/reset') {
+      current = { ...current, daily_action_count: 0 };
+      return { body: { action_id: 'receipt-1', previous_count: 40, daily_action_count: 0, max_daily_actions: 40 } };
+    }
+    return undefined;
+  };
+  const { tab, sent, errors } = await mount(heartbeats, 'admin', { id: 'capped' }, api);
+  const reset = tab.getByRole('button', { name: 'Reset action count' });
+  await reset.waitFor();
+  await tab.getByText('Daily limit reached', { exact: true }).waitFor();
+  const card = tab.locator('.deft-soft-card').filter({ hasText: /Today.s usage/ }).first();
+  assert.equal(await card.getByText('Daily limit reached', { exact: true }).count(), 1, 'beside the reset, in the usage card');
+  assert.match(await card.textContent(), /40 \/ 40/, 'the count as before');
+
+  await reset.click();
+  const dialog = tab.getByRole('dialog');
+  await dialog.waitFor();
+  assert.match(await dialog.textContent(), /Reset today’s count for Capped Agent\? It can use up to 40 more actions today\./);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  await tab.waitForTimeout(200);
+  assert.deepEqual(sent, [], 'Cancel sends nothing');
+  assert.equal(await tab.getByText('Daily limit reached', { exact: true }).count(), 1, 'and nothing changed');
+
+  await reset.click();
+  await dialog.getByRole('button', { name: 'Reset count' }).click();
+  await tab.getByText('Daily limit reached', { exact: true }).waitFor({ state: 'detached' });
+  assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), ['POST /api/agent-employees/capped/action-budget/reset'], 'confirmed: one reset');
+  assert.match(await card.textContent(), /0 \/ 40/);
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('F-cap-2: a person who may not reset still cannot: no reset for an owner-only agent, and a refusal changes nothing', async () => {
+  const heartbeats = await bundle('src/app/(app)/settings/agent-employees/[id]/heartbeats/page.tsx');
+  // An admin who is not the owner, for an agent that is or was an admin: no reset at all.
+  const locked = await mount(heartbeats, 'admin', { id: 'capped' }, (method, p) => {
+    if (p === '/api/agent-employees/capped/heartbeats') return { body: { turns: [], cost_summary_24h: null } };
+    if (p === '/api/agent-employees/capped') return { body: agent('capped', 'Capped Agent', 'admin', { daily_action_count: 40 }, true) };
+    return undefined;
+  });
+  await locked.tab.getByText('Owner only').waitFor();
+  await locked.tab.getByText('Daily limit reached', { exact: true }).waitFor();
+  assert.equal(await locked.tab.getByRole('button', { name: 'Reset action count' }).count(), 0, 'no reset button');
+  assert.deepEqual(locked.sent, []);
+  assert.deepEqual(locked.errors, []);
+  await locked.tab.close();
+
+  // A member: the server's owner-or-admin check refuses, and the page says so; the count stays.
+  let resets = 0;
+  const member = await mount(heartbeats, 'admin', { id: 'capped' }, (method, p) => {
+    if (method === 'GET' && p === '/api/agent-employees/capped/heartbeats') return { body: { turns: [], cost_summary_24h: null } };
+    if (method === 'GET' && p === '/api/agent-employees/capped') return { body: agent('capped', 'Capped Agent', 'admin', { daily_action_count: 40 }) };
+    if (method === 'POST' && p === '/api/agent-employees/capped/action-budget/reset') { resets += 1; return { status: 403, body: { error: 'Only workspace owners and admins can do this', code: 'FORBIDDEN' } }; }
+    return undefined;
+  });
+  await member.tab.getByRole('button', { name: 'Reset action count' }).click();
+  await member.tab.getByRole('dialog').getByRole('button', { name: 'Reset count' }).click();
+  await member.tab.getByRole('alert').filter({ hasText: 'Only workspace owners and admins can do this' }).waitFor();
+  assert.equal(resets, 1);
+  assert.equal(await member.tab.getByText('Daily limit reached', { exact: true }).count(), 1, 'still at the limit');
+  assert.deepEqual(member.errors, []);
+  await member.tab.close();
+});
+
+// ── U3: a timed-out import ────────────────────────────────────────────────────────────────────────────────────────
+
+test('U3: a timed-out import says nothing was added and to try again, keeps the file, and Import works again', async () => {
+  const dialog = await bundle('src/components/documents/document-import-dialog.tsx', `createElement(Page.DocumentImportDialog, {
+    open: true, defaultDriveId: 'drive-1', scope: 'mounted-session', onClose() {}, onImported() {},
+  })`);
+  let imports = 0;
+  const { tab, errors } = await mount(dialog, 'admin', {}, (method, p) => {
+    if (method === 'GET' && p === '/api/drives') return { body: { drives: [{ id: 'drive-1', name: 'Release files', icon: null, kind: 'open', system_key: null, role: 'edit', default_role: null, frozen: false, pinned: false, admin_listed: false, is_member: true, is_mine: false, owner_name: null }] } };
+    if (method === 'GET' && p === '/api/drives/drive-1/tree') return { body: { folders: [] } };
+    if (method === 'POST' && p === '/api/documents/import') {
+      imports += 1;
+      return { status: 408, body: { error: 'The import timed out; try splitting the file into smaller parts', code: 'IMPORT_TIMEOUT' } };
+    }
+    return undefined;
+  });
+  await tab.getByRole('dialog').waitFor();
+  await tab.locator('input[type="file"]').setInputFiles({ name: 'Alert checks.md', mimeType: 'text/markdown', buffer: Buffer.from('# Alert checks\n\n- one\n') });
+  const importButton = tab.getByRole('button', { name: 'Import', exact: true });
+  await importButton.click();
+  const callout = tab.getByText('The import took too long and nothing was added. Try again.', { exact: true });
+  await callout.waitFor();
+  assert.equal(await tab.getByText(/timed out/).count(), 0, 'the old words are gone');
+  assert.equal(await tab.getByText('Alert checks.md', { exact: false }).count(), 1, 'the file is kept');
+  assert.equal(await importButton.isEnabled(), true, 'Import can be pressed again');
+  await importButton.click();
+  await tab.waitForFunction(() => document.body.textContent?.includes('nothing was added'));
+  await tab.waitForTimeout(200);
+  assert.equal(imports, 2, 'and trying again sends the file again');
+  assert.deepEqual(errors, []);
+  await tab.close();
+});

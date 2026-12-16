@@ -9,7 +9,10 @@ import {
   dismissNotificationToast,
   EMPTY_NOTIFICATION_TOASTS,
   NOTIFICATION_TOAST_MAX,
+  NOTIFICATION_TOAST_PHONE_BELOW,
+  NOTIFICATION_TOAST_SUMMARY_ID,
   notificationToastFor,
+  phoneNotificationToast,
   notificationToastHref,
   rememberRecent,
   type NotificationToastContext,
@@ -163,4 +166,40 @@ test('recent ids are remembered, the oldest forgotten past the limit', () => {
   rememberRecent(seen, '', 200);
   rememberRecent(seen, undefined, 200);
   assert.equal(seen.size, 200);
+});
+
+test('on a phone (below 640 px) at most one card: one arrival as itself, more collapsed into one "N new messages" card', () => {
+  assert.equal(NOTIFICATION_TOAST_PHONE_BELOW, 640);
+  const card = (id: string) => ({ id, title: `Ana Example in #yard (${id})`, body: 'Crates at the gate', href: `/chat?space=room-yard&message=${id}` });
+  assert.equal(phoneNotificationToast(EMPTY_NOTIFICATION_TOASTS), null, 'nothing arrived: nothing shows');
+  let stack = addNotificationToast(EMPTY_NOTIFICATION_TOASTS, card('a'));
+  assert.deepEqual(phoneNotificationToast(stack), card('a'), 'one arrival is its own card, opening its own link');
+  stack = addNotificationToast(stack, card('b'));
+  assert.deepEqual(phoneNotificationToast(stack), { id: NOTIFICATION_TOAST_SUMMARY_ID, title: '2 new messages', body: null, href: '/inbox' },
+    'two arrivals are one card that says how many and opens the Inbox');
+  for (const id of ['c', 'd', 'e']) stack = addNotificationToast(stack, card(id));
+  assert.equal(stack.cards.length + stack.more, 5);
+  assert.equal(phoneNotificationToast(stack)?.title, '5 new messages', 'the ones past three still count');
+  // The stack itself is untouched: a wider screen still shows its three cards and "+2 more".
+  assert.deepEqual(stack.cards.map((one) => one.id), ['e', 'd', 'c']);
+  assert.equal(stack.more, 2);
+  // Back to one card left, with none hidden: that card again.
+  const one = dismissNotificationToast(dismissNotificationToast(addNotificationToast(addNotificationToast(EMPTY_NOTIFICATION_TOASTS, card('x')), card('y')), 'y'), 'zz');
+  assert.deepEqual(phoneNotificationToast(one), card('x'));
+});
+
+test('on a phone too, no pop-up for a message in the conversation already open; one from another channel still shows', () => {
+  const dm = {
+    id: 'n20', user_id: me, type: 'message', title: 'Forge sent you a message', body: 'Here is the checklist',
+    link: '/chat?space=dm-forge&message=m20', metadata: { message_id: 'm20', space_id: 'dm-forge' },
+  };
+  assert.equal(notificationToastFor(dm, context({ openRoomId: 'dm-forge' })), null, 'the open conversation already shows it');
+  const other = { ...mention, id: 'n21', link: '/chat?space=room-close&message=m21', metadata: { message_id: 'm21', space_id: 'room-close' } };
+  assert.equal(notificationToastFor(other, context({ openRoomId: 'dm-forge' }))?.id, 'n21', 'another channel pops up');
+  let stack = EMPTY_NOTIFICATION_TOASTS;
+  for (const value of [dm, other, { ...other, id: 'n22', metadata: { message_id: 'm22', space_id: 'room-close' }, link: '/chat?space=room-close&message=m22' }]) {
+    const toast = notificationToastFor(value, context({ openRoomId: 'dm-forge' }));
+    if (toast) stack = addNotificationToast(stack, toast);
+  }
+  assert.equal(phoneNotificationToast(stack)?.title, '2 new messages', 'only the other channel\u2019s two are counted');
 });

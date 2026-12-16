@@ -22,9 +22,12 @@ const tailwind = require('@tailwindcss/postcss');
 // - at most three cards, newest first; more collapse into "+N more", which opens the Inbox;
 // - a click opens the card's own link; the dismiss button closes it; a card fades on its own after 6 s, but not while
 //   the pointer is over it or keyboard focus is in it;
-// - at a desktop width and three phone widths, light and dark: the cards sit in the viewport above its bottom edge,
-//   360px wide on a computer and the width less 16px a side on a phone, their buttons at least 24px, the text a
-//   readable colour on the card, and nothing overflows sideways.
+// - at a desktop width and three phone widths, light and dark: the cards sit in the viewport, 360px wide on a computer
+//   and the width less 16px a side on a phone, their buttons at least 24px, the text a readable colour on the card,
+//   and nothing overflows sideways;
+// - below 640 px (a phone): one card at a time, under the bar at the top, never at the bottom where the open
+//   conversation's message box and an approval card's buttons are; two or more arrivals are one "N new messages"
+//   card that opens the Inbox, and closing it closes them all.
 
 /** Files whose class names Tailwind must see, relative to src/app/globals.css. */
 const SOURCES = [
@@ -257,28 +260,78 @@ test('pop-ups: in the viewport, the right width, buttons big enough, readable, n
                   close: box(close).toJSON(),
                 };
               }),
-              more: box([...document.querySelectorAll('button')].find((node) => node.textContent.trim() === '+1 more')).toJSON(),
+              more: [...document.querySelectorAll('button')].filter((node) => node.textContent.trim() === '+1 more').map((node) => box(node).toJSON()),
+              titles: all.map((node) => node.querySelector('[data-toast-title]').textContent),
               overflow: document.documentElement.scrollWidth - window.innerWidth,
             };
           });
           const where = `${width}px ${theme}`;
-          assert.equal(m.cards.length, 3, where);
+          const phone = width < 640;
+          assert.equal(m.cards.length, phone ? 1 : 3, where);
           assert.equal(m.overflow, 0, `${where}: nothing overflows sideways`);
           for (const card of m.cards) {
             assert(card.rect.left >= 0 && card.rect.right <= width && card.rect.top >= 0 && card.rect.bottom <= height, `${where}: in the viewport`);
             if (width >= 640) assert(Math.abs(card.rect.width - 360) <= 1, `${where}: 360px wide, got ${card.rect.width}`);
             else assert(Math.abs(card.rect.width - (width - 32)) <= 1, `${where}: the width less 16px a side, got ${card.rect.width}`);
+            // On a phone: under the 48px bar at the top, and in the top half, well away from the bottom of the screen.
+            if (phone) assert(card.rect.top >= 48 && card.rect.bottom <= height / 2, `${where}: under the top bar, got ${card.rect.top}-${card.rect.bottom}`);
             assert(card.close.width >= 24 && card.close.height >= 24, `${where}: dismiss is at least 24px`);
             assert(card.titleSize >= 12, `${where}: title text is readable size`);
             assert.notEqual(card.titleColor, card.background, `${where}: title colour differs from the card`);
             assert.notEqual(card.background, 'rgba(0, 0, 0, 0)', `${where}: the card has a solid surface`);
           }
-          assert(m.more.bottom <= height && m.more.height >= 24, `${where}: "+1 more" is on screen and big enough`);
+          if (phone) {
+            assert.deepEqual(m.titles, ['4 new messages'], `${where}: the four arrivals are one card`);
+            assert.equal(m.more.length, 0, `${where}: no "+N more" beside it`);
+          } else {
+            assert.equal(m.more.length, 1, `${where}: "+1 more"`);
+            assert(m.more[0].bottom <= height && m.more[0].height >= 24, `${where}: "+1 more" is on screen and big enough`);
+          }
           assert.deepEqual(errors, []);
           await page.close();
         });
       }
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('pop-ups on a phone: one arrival is its own card; more are one "N new messages" card that opens the Inbox, and closing it closes all', async () => {
+  const browser = await launch();
+  try {
+    const { page, errors } = await open(browser, { width: 390, height: 844, theme: 'light' });
+    await page.mouse.move(5, 300);
+    await page.evaluate((value) => window.__toast(value), notice(1));
+    await cards(page).first().waitFor();
+    assert.equal(await cards(page).count(), 1);
+    assert.match(await cards(page).first().textContent(), /mentioned you in #yard \(1\)/, 'one arrival is itself');
+    await page.evaluate((value) => window.__toast(value), notice(2));
+    await page.getByRole('button', { name: '2 new messages' }).waitFor();
+    assert.equal(await cards(page).count(), 1, 'never two cards on a phone');
+    await page.evaluate((value) => window.__toast(value), notice(3));
+    await page.getByRole('button', { name: '3 new messages' }).waitFor();
+    // Each arrival gives the card its full time again.
+    await page.clock.runFor(4000);
+    await page.evaluate((value) => window.__toast(value), notice(4));
+    await page.getByRole('button', { name: '4 new messages' }).waitFor();
+    await page.clock.runFor(4000);
+    assert.equal(await cards(page).count(), 1, 'still there 4 s after the last arrival');
+    await page.getByRole('button', { name: '4 new messages' }).click();
+    assert.equal(await page.evaluate(() => window.__more), 1, 'it opens the Inbox');
+    assert.deepEqual(await page.evaluate(() => window.__opened), [], 'not any one notification');
+    assert.equal(await cards(page).count(), 0);
+
+    await page.evaluate((value) => window.__toast(value), notice(5));
+    await page.evaluate((value) => window.__toast(value), notice(6));
+    await page.getByRole('button', { name: '2 new messages' }).waitFor();
+    await cards(page).first().getByRole('button', { name: 'Dismiss notification' }).click();
+    assert.equal(await page.evaluate(() => window.__closedAll), 1, 'closing it closes them all');
+    assert.equal(await cards(page).count(), 0);
+    // The live region stays on the page, empty, so the next arrival is announced.
+    assert.equal(await page.getByRole('region', { name: 'Notifications' }).getAttribute('aria-live'), 'polite');
+    assert.deepEqual(errors, []);
+    await page.close();
   } finally {
     await browser.close();
   }
