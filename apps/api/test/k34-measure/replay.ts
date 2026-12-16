@@ -117,7 +117,11 @@ for (const file of timelines) {
   const polls = new Map<number, number>();
   for (const event of events) if (event.k === 'p') polls.set(event.p, (polls.get(event.p) ?? 0) + 1);
   const order = [...polls.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([p]) => p);
-  const personOf = (p: number) => users[(order.includes(p) ? order.indexOf(p) : order.length + p) % users.length]!;
+  // One account per pattern person, no modulo: pollers first (busiest onto the most items), then everyone else.
+  const everyone = [...new Set(events.map((event) => event.p).filter((p) => p >= 0))];
+  const rank = [...order, ...everyone.filter((p) => !order.includes(p)).sort((a, b) => a - b)];
+  if (rank.length > users.length) throw new Error(`${name}: ${rank.length} people, ${users.length} accounts`);
+  const personOf = (p: number) => users[rank.indexOf(p)]!;
   const apps = new Map<string, Hono>();
   const appFor = (user: { id: string; role: string }) => {
     let app = apps.get(user.id);
@@ -161,6 +165,7 @@ for (const file of timelines) {
     events: events.length, polls: pollCount, wallS,
     latency: Object.fromEntries(Object.entries(times).filter(([, list]) => list.length).map(([key, list]) => [key, summary(list)])),
     dbMsPerPoll: totals.ms / pollCount, buffersPerPoll: totals.buffers / pollCount, statementsPerPoll: totals.statements / pollCount,
+    people: rank.length, pollers: order.length, accounts: users.length,
     memo: memoStats && {
       ...memoStats,
       countHitRate: memoStats.countHits / Math.max(1, memoStats.countHits + memoStats.countReads),

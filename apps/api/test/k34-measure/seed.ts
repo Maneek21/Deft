@@ -45,7 +45,7 @@ async function main() {
   await client.connect();
   const orgId = randomUUID();
   await q('INSERT INTO orgs(id,name,slug) VALUES($1,$2,$3)', [orgId, 'Synthetic workspace', `synthetic-${orgId}`]);
-  const roles = ['owner', 'admin', 'admin', ...Array<string>(10).fill('member'), 'guest', 'guest'];
+  const roles = ['owner', 'admin', 'admin', ...Array<string>(21).fill('member'), 'guest', 'guest', 'guest'];
   const people = roles.map((role, index) => ({ id: randomUUID(), role, index }));
   for (const person of people) {
     await q("INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,$3,'human',false)",
@@ -65,7 +65,7 @@ async function main() {
     rooms.push({ id: randomUUID(), type, archived: i >= 37, members: [...new Set(members)] });
   }
   rooms[0]!.members = staff.map((person) => person.id);
-  for (const [guest, roomIndexes] of [[guests[0]!, [0, 26, 27]], [guests[1]!, [1, 28]]] as const) {
+  for (const [guest, roomIndexes] of [[guests[0]!, [0, 26, 27]], [guests[1]!, [1, 28]], [guests[2]!, [2, 29]]] as const) {
     for (const index of roomIndexes) rooms[index]!.members.push(guest.id);
   }
   await bulk('spaces', ['id', 'org_id', 'name', 'type', 'created_by', 'is_archived'],

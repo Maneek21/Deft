@@ -11,12 +11,12 @@ permissions:
 
 jobs:
   measure:
-    if: false
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 330
     env:
       BASE_SHA: 85688a3d3f346ad289042f5b5c48a3d624ae82b7
       PGURL: postgres://postgres:postgres@localhost:5432
+      TIMELINES: test/k34-measure/timelines/timeline-r1.json test/k34-measure/timelines/timeline-real-busy.json test/k34-measure/timelines/timeline-real-quiet.json
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/k34_seed_test
       JWT_SECRET: ci-test-secret-not-for-prod
       JWT_REFRESH_SECRET: ci-test-refresh-secret-not-for-prod
@@ -50,10 +50,36 @@ jobs:
         run: node --import tsx test/k34-measure/seed.ts
       - name: Copy the seed for each run
         run: |
-          for copy in a2; do psql "$PGURL/postgres" -c "CREATE DATABASE k34_${copy}_test TEMPLATE k34_seed_test"; done
-      - name: Explain the app-run reconciled lookup, before and after
+          for copy in before on off f9before f9on f9off; do psql "$PGURL/postgres" -c "CREATE DATABASE k34_${copy}_test TEMPLATE k34_seed_test"; done
+      - name: Base (85688a3d3)
         run: |
-          cd apps/api && DATABASE_URL="$PGURL/k34_a2_test" node --import tsx test/k34-measure/a2-explain.ts ../../k34-out
+          git checkout "$BASE_SHA" -- apps/api/src
+          git status --short apps/api/src | head -5
+          cd apps/api && DATABASE_URL="$PGURL/k34_before_test" node --import tsx test/k34-measure/replay.ts before ../../k34-out $TIMELINES
+          DATABASE_URL="$PGURL/k34_f9before_test" node --import tsx test/k34-measure/f9.ts before ../../k34-out
+      - name: Head, memo on
+        if: always()
+        run: |
+          git checkout HEAD -- apps/api/src
+          cd apps/api && DATABASE_URL="$PGURL/k34_on_test" node --import tsx test/k34-measure/replay.ts on ../../k34-out $TIMELINES
+          DATABASE_URL="$PGURL/k34_f9on_test" node --import tsx test/k34-measure/f9.ts on ../../k34-out
+      - name: Head, memo off (no state ever, so counts and back-fill run on every poll, with no snapshot statement)
+        if: always()
+        run: |
+          git checkout HEAD -- apps/api/src
+          python3 - <<'PY'
+          import io
+          p = 'apps/api/src/lib/attention-read-memo.ts'
+          s = io.open(p, encoding='utf8').read()
+          old = 'export async function attentionReadState(ruleKey: string, executor: SnapshotReader = db): Promise<AttentionReadState> {\n'
+          assert s.count(old) == 1
+          s = s.replace(old, old + "  if (process.env.K34_MEMO_OFF === '1') return null;\n")
+          io.open(p, 'w', encoding='utf8', newline='\n').write(s)
+          PY
+          git diff --stat
+          cd apps/api && K34_MEMO_OFF=1 DATABASE_URL="$PGURL/k34_off_test" node --import tsx test/k34-measure/replay.ts off ../../k34-out $TIMELINES
+          K34_MEMO_OFF=1 DATABASE_URL="$PGURL/k34_f9off_test" node --import tsx test/k34-measure/f9.ts off ../../k34-out
+          cd ../.. && git checkout HEAD -- apps/api/src
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -61,6 +87,7 @@ jobs:
           path: k34-out
 
   tests:
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     services:
