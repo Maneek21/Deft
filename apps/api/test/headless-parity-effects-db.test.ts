@@ -11,7 +11,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
-import { notifications, projectSpaces, attentionItems, events, jobQueue, oauthAuditEvents, nativeCreateRequests, orgMembers, orgs, projects, tasks, taskActivity, taskComments, users, spaces, spaceMembers, messages, wikiOpsLog, wikiCitations, savedViews, wikiPages } from '@deft/db/schema';
+import { teams, teamResources, notifications, projectSpaces, attentionItems, events, jobQueue, oauthAuditEvents, nativeCreateRequests, orgMembers, orgs, projects, tasks, taskActivity, taskComments, users, spaces, spaceMembers, messages, wikiOpsLog, wikiCitations, savedViews, wikiPages } from '@deft/db/schema';
 import { closeDb, db, type DbTransaction } from '../src/lib/db.js';
 import { runMcpWrite } from '../src/lib/mcp-receipts.js';
 import { calendarCreateAdapter, humanCalendarEventUpdate, humanCalendarEventCancel, humanCalendarEventCreate } from '../src/lib/mcp-tools/human/domains/calendar.js';
@@ -19,11 +19,11 @@ import { humanPlatformContext, memoryWriteAdapter, humanMemoryList, humanMemoryW
 import { assignedTaskPage, humanTaskCreate, humanCommentOnTask, humanTaskGet, taskBodyPage, humanTaskUpdate, humanTaskTransition, humanProjectGet, humanProjectCreate, humanProjectUpdate, humanProjectArchive, humanTaskSavedViewGet, humanTaskSavedViewList, humanTaskSavedViewCreate, humanTaskBulkUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
 import { withIdempotency } from '../src/lib/mcp-tools/human/idempotency.js';
 import { textResult } from '../src/lib/mcp-tools/types.js';
-import { humanMessagePost, humanSendMessage } from '../src/lib/mcp-tools/human/domains/chat.js';
-import { humanFetch } from '../src/lib/mcp-tools/human/domains/search.js';
+import { humanMessagePost, humanMessagesSearch, humanSendMessage } from '../src/lib/mcp-tools/human/domains/chat.js';
+import { humanFetch, humanSearch } from '../src/lib/mcp-tools/human/domains/search.js';
 import { humanAttentionDigest, humanAttentionList, humanInboxList, humanInboxMarkAllRead } from '../src/lib/mcp-tools/human/domains/triage.js';
 import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
-import { humanMemberGet, humanSpaceGet, humanSpaceList } from '../src/lib/mcp-tools/human/domains/people.js';
+import { humanTeamGet, humanTeamContext, humanMemberGet, humanMemberList, humanResolveMember, humanResolveTargets, humanResolveSpace, humanSpaceGet, humanSpaceList } from '../src/lib/mcp-tools/human/domains/people.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();
@@ -403,7 +403,57 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.deepEqual(await Promise.all(firstContacts.map(call => call())), sentTogether);
     assert.deepEqual(await inactiveEffects(), afterContacts);
     const dmTarget = and(eq(spaces.org_id, orgId), eq(spaces.id, dm));
-    await db.update(spaces).set({name: 'Direct'}).where(dmTarget);
+    const teamId = randomUUID();
+    await db.insert(teams).values({id: teamId, org_id: orgId, name: 'Chat team', handle: 'chat-team'});
+    await db.insert(teamResources).values({team_id: teamId, org_id: orgId, resource_type: 'space', resource_id: dm});
+    const checkDmLabels = async (visible: boolean) => {
+      const profile = await humanTeamGet({team_id: teamId}, ctx);
+      const context = await humanTeamContext({team_id: teamId}, ctx);
+      const work = JSON.parse(context.content[0]!.text).work;
+      assert.equal(work.recent_messages.length, 2);
+      for (const message of work.recent_messages) assert.equal(message.space_name, visible ? 'Other, Writer' : 'Unknown');
+      const answers = [
+        profile,
+        await firstContacts[0]!(),
+        await humanSpaceGet({space_id: dm}, chat),
+        await humanSpaceList({type: 'dm'}, chat),
+        await humanMessagesSearch({query: 'First outbound'}, chat),
+        await humanSearch({query: 'First outbound'}, chat),
+      ];
+      for (const answer of answers) {
+        assert.equal(answer.isError, false);
+        assert.ok(answer.content[0]!.text.includes(dm));
+        assert.equal(answer.content[0]!.text.includes('Other, Writer'), visible);
+        if (!visible) {
+          assert.doesNotMatch(answer.content[0]!.text, /Other|@example\.test/);
+          assert.ok(!answer.content[0]!.text.includes(other));
+        }
+      }
+      const matches = await humanSpaceList({type: 'dm', query: 'Other'}, chat);
+      assert.equal(matches.content[0]!.text.includes(dm), visible);
+      const resolved = await humanResolveSpace({query: 'Writer'}, chat);
+      if (!visible) assert.doesNotMatch(resolved.content[0]!.text, /Other/);
+    };
+    const checkDirectory = async (peerLive: boolean) => {
+      const viewer = {...ctx, scopes: ['read:workspace']};
+      const listed = await humanMemberList({}, viewer);
+      const context = await humanPlatformContext({}, viewer);
+      for (const rows of [JSON.parse(listed.content[0]!.text), JSON.parse(context.content[0]!.text).teammates]) {
+        const ids = rows.map((row: {id: string}) => row.id);
+        assert.ok(ids.includes(userId) && ids.includes(deftyId));
+        assert.equal(ids.includes(other), peerLive);
+      }
+      for (const [name, id, visible] of [['Other', other, peerLive], ['Writer', userId, true], ['Defty', deftyId, true]] as const) {
+        const result = await humanMemberGet({user_id: id}, viewer);
+        assert.equal(result.isError, !visible);
+        for (const answer of [result, await humanResolveMember({query: name}, viewer),
+          await humanResolveTargets({members: [name]}, viewer)]) {
+          assert.equal(answer.content[0]!.text.includes(id), visible);
+        }
+      }
+    };
+    await checkDirectory(true);
+    await checkDmLabels(true);
     const peerMembership = and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, other));
     const roomMembers = async () => JSON.parse((await humanSpaceGet({space_id: dm}, chat)).content[0]!.text).members as Array<{id: string; email: string | null}>;
     assert.equal((await roomMembers()).find(person => person.id === other)?.email, other + '@example.test');
@@ -411,6 +461,7 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.equal((await roomMembers()).find(person => person.id === other)?.email, null);
     await db.update(orgMembers).set({role: 'owner'}).where(membership);
     await db.update(orgMembers).set({is_active: false}).where(peerMembership);
+    await checkDmLabels(false);
     assert.deepEqual((await roomMembers()).map(person => person.id), [userId]);
     const roomList = JSON.parse((await humanSpaceList({type: 'dm'}, chat)).content[0]!.text);
     assert.equal(roomList[0].member_count, 1);
@@ -421,6 +472,8 @@ test('native writes and receipts agree, retries read current permissions and nev
     await db.update(orgMembers).set({is_active: true}).where(peerMembership);
     // The retained workspace and room links do not make a retired employee a live DM target.
     await db.update(users).set({kind: 'agent', is_agent: true}).where(eq(users.id, other));
+    await checkDirectory(false);
+    await checkDmLabels(false);
     assert.deepEqual((await roomMembers()).map(person => person.id), [userId]);
     const maskedAgent = JSON.parse((await firstContacts[0]!()).content[0]!.text);
     assert.equal(maskedAgent.target_user_id, null);
@@ -429,6 +482,11 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.equal(refusedAgent.isError, true);
     assert.deepEqual(await inactiveEffects(), beforeAgent);
     await db.update(users).set({kind: 'human', is_agent: false}).where(eq(users.id, other));
+    await db.delete(spaceMembers).where(and(eq(spaceMembers.user_id, other), eq(spaceMembers.space_id, dm)));
+    await checkDmLabels(false);
+    await db.insert(spaceMembers).values({space_id: dm, user_id: other});
+    await checkDmLabels(true);
+    await db.update(spaces).set({name: 'Direct'}).where(dmTarget);
     const send = () => humanSendMessage({space_id: dm, content: 'Hello', idempotency_key: 'direct-room'}, chat);
     const sent = JSON.parse((await send()).content[0]!.text);
     assert.equal(sent.target_kind, 'space');
@@ -440,7 +498,11 @@ test('native writes and receipts agree, retries read current permissions and nev
       () => humanMessagePost({space_id: dm, parent_id: sent.id, content: 'Archived reply', idempotency_key: randomUUID()}, chat),
       () => humanSendMessage({space_id: dm, content: 'Archived send', idempotency_key: randomUUID()}, chat),
       () => humanSendMessage({thread_id: sent.id, content: 'Archived thread', idempotency_key: randomUUID()}, chat),
-    ]) assert.equal((await call()).isError, true);
+    ]) {
+      const refusal = await call();
+      assert.equal(refusal.isError, true);
+      assert.equal(refusal.content[0]!.text, 'This space is archived');
+    }
     assert.deepEqual(await inactiveEffects(), beforeArchived);
     await db.update(spaces).set({is_archived: false}).where(dmTarget);
     const retried = JSON.parse((await send()).content[0]!.text);
@@ -644,6 +706,7 @@ test('native writes and receipts agree, retries read current permissions and nev
       assert.doesNotMatch(result.content[0]!.text, /Original|Changed|config/);
     }
   } finally {
+    await db.delete(teams).where(eq(teams.org_id, orgId));
     await db.delete(oauthAuditEvents).where(eq(oauthAuditEvents.org_id, orgId));
     await db.delete(savedViews).where(eq(savedViews.org_id, orgId));
     await db.delete(notifications).where(eq(notifications.org_id, orgId));

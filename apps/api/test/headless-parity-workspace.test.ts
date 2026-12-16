@@ -6,9 +6,9 @@ import {humanTaskQuery} from '../src/lib/mcp-tools/human/domains/tasks.js';
 import {humanSearch} from '../src/lib/mcp-tools/human/domains/search.js';
 import {humanMemoryRecall, humanPlatformContext} from '../src/lib/mcp-tools/human/domains/knowledge.js';
 import {humanAttentionDigest, humanActivityQuery} from '../src/lib/mcp-tools/human/domains/triage.js';
-import {humanMemberList, humanMemberGet, humanResolveMember, humanSpaceGet, humanSpaceList,
+import {humanMemberList, humanMemberGet, humanResolveMember, humanSpaceGet, humanSpaceList, humanResolveSpace,
   humanTeamList, humanTeamGet, humanTeamContext, humanTeamWorkload} from '../src/lib/mcp-tools/human/domains/people.js';
-import {humanMessagePost, humanMessagesRecent, humanSendMessage} from '../src/lib/mcp-tools/human/domains/chat.js';
+import {humanMessagePost, humanMessagesRecent, humanMessagesSearch, humanSendMessage} from '../src/lib/mcp-tools/human/domains/chat.js';
 
 const ctx = {org_id: 'org', user_id: 'writer', role: 'owner' as const,
   scopes: ['read:workspace', 'read:wiki', 'read:tasks', 'read:messages', 'write:messages']};
@@ -121,6 +121,7 @@ for (const state of ['private', 'archived', 'archived during preparation']) {
     const sealed = state === 'private';
     const archived = state === 'archived';
     let wakeReads = 0;
+    let parentReads = 0;
     let inside = false;
     const locks: string[] = [];
     const writes: string[] = [];
@@ -130,6 +131,7 @@ for (const state of ['private', 'archived', 'archived during preparation']) {
     });
     t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
       const sql = q.text;
+      if (sql.includes('from "messages"') || sql.includes('WITH RECURSIVE up')) parentReads++;
       if (/^(insert|update)/i.test(sql.trim())) writes.push(sql);
       if (inside) { locks.push(sql); return {rows: []}; }
       if (sql.includes('app_private_defty_seals')) {
@@ -140,7 +142,7 @@ for (const state of ['private', 'archived', 'archived during preparation']) {
       if (sql.includes('from "org_members"')) return {rows: [['membership','member']]};
       if (sql.includes('from "space_members"')) return {rows: [['retained']]};
       if (sql.includes('from "messages"')) return {rows: [['parent','room']]};
-      if (sql.includes('from "spaces"')) return {rows: [['room','Room','public']]};
+      if (sql.includes('from "spaces"')) return {rows: archived && sql.includes('"is_archived"') ? [] : [['room','Room','public']]};
       return {rows: []};
     });
     for (const call of [
@@ -151,11 +153,13 @@ for (const state of ['private', 'archived', 'archived during preparation']) {
     ]) {
       const result = await call();
       assert.equal(result.isError, true);
-      if (archived) assert.match(result.content[0]!.text, /archived/);
+      if (archived) assert.equal(result.content[0]!.text, 'This space is archived');
       if (sealed) assert.match(result.content[0]!.text, /reviewed private context/);
     }
     assert.deepEqual(writes, []);
     if (archived) assert.equal(wakeReads, 0);
+    // Only send_message needs a thread lookup to learn the room before its private check.
+    if (sealed) assert.equal(parentReads, 1);
     assert.equal(locks.length, sealed || archived ? 0 : 4);
     for (const lock of locks) assert.match(lock, /"spaces"."is_archived".*for share/is);
   });
@@ -196,9 +200,119 @@ for (const [label, call] of [
       return {rows: []};
     });
     const answer = await call();
-    assert.ok(answer.isError || answer.content[0]!.text === '[]');
+    if (label === 'digest filter') assert.deepEqual(JSON.parse(answer.content[0]!.text).unread_messages, []);
+    else assert.ok(answer.isError || answer.content[0]!.text === '[]');
     assert.equal(queries.length, 1);
     assert.match(queries[0]!, /org_members.*is_active/s);
     assert.doesNotMatch(queries[0]!, /space_members|wiki_pages|projects/);
   });
 }
+
+test('DM labels use the live roster in room, filtered list, resolver, message, search and digest queries', async t => {
+  const queries: string[] = [];
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
+    queries.push(q.text);
+    if (q.text.includes('from "users"')) return {rows: [['Writer']]};
+    return {rows: []};
+  });
+  const reader = {...ctx, scopes: ['read:messages']};
+  for (const [label, call, count] of [
+    ['list', () => humanSpaceList({query: 'Former'}, reader), 1],
+    ['detail', () => humanSpaceGet({space_id: 'room'}, reader), 1],
+    ['resolver', () => humanResolveSpace({query: 'Writer'}, reader), 1],
+    ['named target', () => humanMessagesRecent({space_name: 'Writer'}, reader), 1],
+    ['recent', () => humanMessagesRecent({}, reader), 1],
+    ['search', () => humanMessagesSearch({query: 'sent'}, reader), 1],
+    ['combined', () => humanSearch({query: 'sent'}, reader), 1],
+    ['digest', () => humanAttentionDigest({include_recent: false}, reader), 2],
+  ] as const) {
+    queries.length = 0;
+    await call();
+    const projections = queries.filter(q => /(?:FROM|JOIN) spaces s\b/.test(q));
+    assert.equal(projections.length, count, label);
+    for (const sql of projections) {
+      if (label === 'list') assert.equal(sql.match(/JOIN org_members target/g)?.length, 1);
+      assert.match(sql, /'dm'.*'group_dm'.*org_members target.*target.is_active.*agent_employees/s, label);
+      assert.doesNotMatch(sql, /lower\(s.name\)|ORDER BY .*s\.name ASC|s\.name AS space_name/i);
+    }
+  }
+});
+
+test('inactive message-only digest skips every data and recommendation query', async t => {
+  const queries: string[] = [];
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
+    queries.push(q.text);
+    return {rows: []};
+  });
+  const result = await humanAttentionDigest({include_recent: true}, {...ctx, scopes: ['read:messages']});
+  assert.equal(result.isError, false);
+  assert.equal(queries.length, 1);
+  assert.match(queries[0]!, /live_reader\.is_active/);
+  const digest = JSON.parse(result.content[0]!.text);
+  assert.deepEqual(digest.workspace, {});
+  for (const key of ['unread_messages','mentions','pending_approvals','recommended_next_actions']) assert.deepEqual(digest[key], []);
+  assert.ok(!('recent_messages' in digest));
+});
+
+test('directory and workspace teammates require live employees with the system account exception', async t => {
+  const queries: string[] = [];
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}, values: unknown[]) => {
+    if (q.text.includes('from "orgs" inner join "org_members"')) return {rows: [['org','Name','writer','Me',null,'member']]};
+    if (q.text.includes('FROM org_members om') || q.text.includes('from "org_members" inner join "users"')) {
+      queries.push(q.text);
+      assert.ok(values.includes('deft-agent@system.local'));
+    }
+    return {rows: []};
+  });
+  await humanMemberList({}, ctx);
+  await humanResolveMember({query: 'Peer'}, ctx);
+  await humanMemberGet({user_id: 'peer'}, ctx);
+  await humanPlatformContext({}, {...ctx, scopes: ['read:workspace']});
+  assert.equal(queries.length, 4);
+  for (const query of queries) assert.match(query, /agent_employees.*is_active.*is_deleted/s);
+});
+
+test('an invisible explicit destination never reveals its archive state', async t => {
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
+    if (q.text.includes('from "org_members"')) return {rows: [['membership','member']]};
+    return {rows: []};
+  });
+  const hidden = await humanSendMessage({space_id: 'hidden', content: 'Test'}, ctx);
+  assert.equal(hidden.isError, true);
+  assert.equal(hidden.content[0]!.text, 'space not found or not visible to user');
+});
+
+test('team profiles refresh all linked DM labels in one read, independent of room count', async t => {
+  let ids: string[] = [];
+  let queries = 0;
+  let batches = 0;
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
+    queries++;
+    if (q.text.includes('from "org_members"')) return {rows: [['membership','owner']]};
+    if (q.text.includes('from "teams"')) return {rows: [['team','Team','team',null,'functional','org']]};
+    if (q.text.includes('from "team_resources"') && q.text.includes('"created_by"')) {
+      return {rows: ids.map(id => [id,'org','team','space',id,null,null,null])};
+    }
+    if (q.text.includes('from "spaces"')) return {rows: ids.map(id => [id,'Former, Writer',null,null,'dm',false,'member',false])};
+    if (q.text.includes('FROM spaces s')) {
+      batches++;
+      assert.match(q.text, /agent_employees.*live_reader\.is_active/s);
+      return {rows: ids.map(id => ({id, name: 'Unknown'}))};
+    }
+    return {rows: []};
+  });
+  let baseline = 0;
+  for (const n of [1,20,50]) {
+    ids = Array.from({length:n}, (_,i) => 'room-' + i);
+    batches = queries = 0;
+    const answer = await humanTeamGet({team_id:'team'}, ctx);
+    const profile = JSON.parse(answer.content[0]!.text);
+    assert.equal(profile.resources.length, n);
+    assert.doesNotMatch(answer.content[0]!.text, /Former/);
+    assert.equal(profile.resources[0].metadata.name, 'Unknown');
+    assert.equal(batches, 1);
+    if (n === 1) baseline = queries;
+    assert.equal(queries, baseline);
+    console.log({linkedRooms:n, teamQueries:queries, batches});
+  }
+});

@@ -106,6 +106,7 @@ test('old send references restore DM addressing and current fields without repla
     if (q.text.includes('from "users" left join "org_members"')) return {rows: [['member','human',false]]};
     if (q.text.includes('from "messages"')) {
       assert.match(q.text, /\"messages\".\"user_id\" = /);
+      assert.match(q.text, /'dm'.*'group_dm'.*org_members target.*target.is_active.*agent_employees/s);
       reads++;
       const row: Record<string, unknown> = {id: 'sent', user_id: 'writer', space_id: 'direct', content: 'Current', metadata: {}};
       return {rows: [[...Object.keys(getTableColumns(messages)).map(key => row[key] ?? null), 'Direct', 'dm', recipient, 'member']]};

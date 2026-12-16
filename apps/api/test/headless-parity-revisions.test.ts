@@ -346,6 +346,7 @@ test('saved view reads and unread messages guard membership in their data querie
   const statements: string[] = [];
   t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
     if (q.text.includes('saved_views') || q.text.includes('sm.last_read_at')) statements.push(q.text);
+    if (q.text.includes('from "users"')) return {rows: [['Reader']]};
     return {rows: []};
   });
   const viewer = {...ctx, scopes: ['read:tasks']};
