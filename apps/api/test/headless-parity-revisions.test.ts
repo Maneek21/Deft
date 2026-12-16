@@ -206,9 +206,7 @@ test('project and view retries restore current details while unmarked bulk resul
     const trace: string[] = [];
     checkouts.push(trace);
     let phase: 'new' | 'active' | 'failed' | 'ended' | 'released' = 'new';
-    let sessionTimeout = false;
-    let lockTimeout = false;
-    let armed = false;
+    let configured = false;
     function requireOrder(valid: boolean) {
       if (!valid) trace.push('invalid transaction order');
       assert.ok(valid, trace.join(', '));
@@ -216,13 +214,12 @@ test('project and view retries restore current details while unmarked bulk resul
     return {
       release(destroy = false) {
         trace.push(destroy ? 'destroy' : 'release');
-        requireOrder(destroy ? phase === 'failed' : phase === 'ended' && !sessionTimeout);
+        requireOrder(destroy ? phase === 'failed' : phase === 'ended' && configured);
         phase = 'released';
       },
       async query(q: string | {text: string}, params: unknown[] = []) {
         if (typeof q !== 'string') {
-          requireOrder(phase === 'active' && lockTimeout && armed);
-          armed = false;
+          requireOrder(phase === 'active' && configured && !/set_config|^\s*(?:set|reset)\b/i.test(q.text));
           const step = q.text.includes('pg_advisory_xact_lock') ? 'lock'
             : q.text.includes('from "org_members"') ? 'member'
             : q.text.includes('from "oauth_audit_events"') ? 'receipt' : 'unexpected';
@@ -230,11 +227,15 @@ test('project and view retries restore current details while unmarked bulk resul
           requireOrder(step !== 'unexpected');
           return pool.query(q, params);
         }
-        // Recognize the pinned R19 session controls only while present.
-        // Their removal under T1 is independent of these replay assertions.
-        if (/^SET statement_timeout = [1-9]\d*$/.test(q)) {
-          requireOrder(phase === 'new');
-          sessionTimeout = true;
+        if (q === `SELECT set_config('lock_timeout', least($1::int, nullif(l.setting::int, 0))::text, true) AS lock_limit,
+    set_config('statement_timeout', least($2::int, nullif(s.setting::int, 0))::text, true) AS statement_limit
+    FROM pg_settings l CROSS JOIN pg_settings s WHERE l.name = 'lock_timeout' AND s.name = 'statement_timeout'`) {
+          const [lock, statement] = params.map(Number);
+          requireOrder(phase === 'active' && !configured && params.length === 2 &&
+            Number.isInteger(statement) && statement! > 0 && statement! <= 3500 &&
+            Number.isInteger(lock) && lock! > 0 && lock! <= Math.min(3000, statement!));
+          configured = true;
+          return {rows: [{lock_limit: String(lock), statement_limit: String(statement)}]};
         } else if (q === 'BEGIN ISOLATION LEVEL READ COMMITTED') {
           requireOrder(phase === 'new');
           if (failBegin) {
@@ -244,19 +245,10 @@ test('project and view retries restore current details while unmarked bulk resul
           }
           trace.push('BEGIN');
           phase = 'active';
-        } else if (/^SET LOCAL lock_timeout = [1-9]\d*$/.test(q)) {
-          requireOrder(phase === 'active');
-          lockTimeout = true;
-        } else if (/^SET LOCAL statement_timeout = [1-9]\d*$/.test(q)) {
-          requireOrder(phase === 'active');
-          armed = true;
         } else if (q === 'COMMIT' || q === 'ROLLBACK') {
-          requireOrder(phase === 'active' && (q === 'ROLLBACK' || armed));
+          requireOrder(phase === 'active' && configured);
           trace.push(q);
           phase = 'ended';
-        } else if (q === 'RESET statement_timeout') {
-          requireOrder(phase === 'ended' && sessionTimeout);
-          sessionTimeout = false;
         } else {
           trace.push('unexpected control');
           assert.fail('Unexpected bulk control statement');
