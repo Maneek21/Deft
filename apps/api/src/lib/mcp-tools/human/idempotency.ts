@@ -37,10 +37,15 @@ export function isAlreadyCompletedReceipt(payload: unknown): boolean {
 }
 
 function storedToolResult(value: unknown): ToolResult | null {
-  if (!value || typeof value !== 'object') return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      !Object.hasOwn(value, 'content') || !Object.hasOwn(value, 'isError')) return null;
   const maybe = value as Partial<ToolResult>;
-  if (!Array.isArray(maybe.content)) return null;
-  if (!maybe.content.every((item) => item && item.type === 'text' && typeof item.text === 'string')) return null;
+  if (typeof maybe.isError !== 'boolean' || !Array.isArray(maybe.content) || !maybe.content.length) return null;
+  for (const item of maybe.content) {
+    if (!item || typeof item !== 'object' || Array.isArray(item) ||
+        !Object.hasOwn(item, 'type') || item.type !== 'text' ||
+        !Object.hasOwn(item, 'text') || typeof item.text !== 'string') return null;
+  }
   return { content: maybe.content, isError: maybe.isError };
 }
 
