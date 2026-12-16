@@ -111,8 +111,24 @@ function fingerprint(text: string) {
 // Supply only fixture identities, private availability and in-memory event sinks.
 test('personal and employee catalogs retain their wire order and capabilities', async t => {
   const records = new Map<string,Record<string,unknown>>();
-  Object.assign(globalThis,{splitRecords:records});
-  t.after(()=>{Reflect.deleteProperty(globalThis,'splitRecords');});
+  const attempts:Record<string,unknown>[]=[];
+  let discoveryReads=0;
+  const sink={
+    save(entry:any){
+      attempts.push(structuredClone(entry));
+      if(!records.has(entry.id)){
+        records.set(entry.id,structuredClone(entry));
+        throw Error('lost insert acknowledgement');
+      }
+      assert.deepEqual(entry,records.get(entry.id));
+    },
+    db:{
+      select:()=>({from:()=>({where:async()=>[{id:'fixture-private',user_id:'user',org_id:'org',app_run_authorization_version:1}]})}),
+      execute:async()=>{discoveryReads++;return {rows:[]};},
+    },
+  };
+  Object.assign(globalThis,{splitSink:sink});
+  t.after(()=>{Reflect.deleteProperty(globalThis,'splitSink');});
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       const route = context.parentURL?.endsWith('/routes/mcp-server-v1.ts');
@@ -120,14 +136,12 @@ test('personal and employee catalogs retain their wire order and capabilities', 
       let fixture = '';
       if (route && specifier === '../lib/mcp-token.js') {
         fixture = 'export const resolveMcpPrincipal = async () => globalThis.catalogPrincipal;';
-      } else if (route && specifier === '../lib/oauth-mcp.js') {
-        fixture = 'export const auditOAuth = async () => {};';
       } else if (route && specifier === '../lib/db.js') {
         fixture = `export const db = {insert:()=>({values:entry=>({onConflictDoNothing:async()=>{
-          if (!globalThis.splitRecords.has(entry.id)) globalThis.splitRecords.set(entry.id,entry);
+          globalThis.splitSink.save(entry);
         }})}), execute:async()=>({rows:[]})};`;
-      } else if(context.parentURL?.endsWith('/mcp-tools/installed-apps.ts') && specifier==='../app-installed-tool-discovery.js'){
-        fixture='export const installedToolSchemas=async()=>[];';
+      } else if(context.parentURL?.endsWith('/app-installed-tool-discovery.ts') && specifier==='./db.js'){
+        fixture='export const db=globalThis.splitSink.db;';
       } else if (privateTools && specifier === './mcp-token.js') {
         fixture = 'export const firstClassMcpAuthentication = principal => principal.kind==="oauth" ? null : principal;';
       } else if (privateTools && specifier === './app-private-mcp-authority.js') {
@@ -178,12 +192,30 @@ test('personal and employee catalogs retain their wire order and capabilities', 
       assert.ok(Array.isArray(page.result.tools)&&page.result.tools.length);
       collected.push(...page.result.tools);
       cursor=page.result.nextCursor;
+      let raw=wire;
       if(cursor!==undefined){
         assert.ok(typeof cursor==='string' && cursor.length>0 && cursor.length<=2048 && !cursors.has(cursor));
         cursors.add(cursor);
-        page.result.nextCursor='<authenticated>';
+        // Only the random ciphertext changes. Keep all other bytes including whitespace.
+        const quoted=JSON.stringify(cursor);
+        assert.equal(wire.split(quoted).length,2);
+        raw=wire.replace(quoted,'"<authenticated>"');
+        const reject=async(value:string,patch:Record<string,unknown>)=>{
+          Object.assign(globalThis,{catalogPrincipal:{...principal,...patch}});
+          try{
+            const response=await mcpServerV1Routes.request('/',{method:'POST',
+              headers:{'content-type':'application/json',authorization:'Bearer fixture'},
+              body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list',params:{cursor:value}})});
+            const answer=await response.json() as any;
+            assert.equal(answer.error?.code,-32602);
+            assert.equal(answer.result,undefined);
+          }finally{Object.assign(globalThis,{catalogPrincipal:principal});}
+        };
+        await reject((cursor[0]==='a'?'b':'a')+cursor.slice(1),{});
+        await reject(cursor,name==='employee'?{token_id:'other'}:{grant_id:'other'});
+        await reject(cursor,name==='employee'?{gateway_employees:[{...principal.gateway_employees[0],disabled_tools:['send_message']}]}:{scopes:['read:tasks']});
       }
-      pages.push(fingerprint(JSON.stringify(page)));
+      pages.push(fingerprint(raw));
       assert.ok(pages.length<=128);
     } while(cursor);
     const list=JSON.stringify({jsonrpc:'2.0',id:1,result:{tools:collected}});
@@ -194,12 +226,33 @@ test('personal and employee catalogs retain their wire order and capabilities', 
     assert.deepEqual(names,expectedNames(name));
     assert.deepEqual(names, [...names].sort());
     assert.equal(names.includes('app_private_resource_read'), name === 'private');
+    if(name==='guest')assert.ok(names.includes('tool_describe'));
+    if(name==='member')assert.ok(!names.includes('agent_employee_update_state'));
+    if(name==='private'){
+      assert.equal(discoveryReads,1);
+      Object.assign(globalThis,{catalogPrincipal:{...principal,kind:'oauth',client_id:'client',grant_id:'grant'}});
+      const oauth=JSON.parse(await rpc('tools/list')).result.tools.map((tool:{name:string})=>tool.name);
+      assert.deepEqual(oauth,names.filter(n=>!n.startsWith('app_private_')));
+      assert.equal(discoveryReads,1);
+      Object.assign(globalThis,{catalogPrincipal:principal});
+    }
     const capabilities = await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } });
     const workspace = names.includes('workspace_capabilities') && name !== 'employee'
       ? await rpc('tools/call', { name: 'workspace_capabilities', arguments: {} }) : null;
     snapshot[name] = [names.length, pages, ...fingerprint(JSON.stringify(names)), ...fingerprint(list), ...fingerprint(JSON.stringify(JSON.parse(capabilities).result.capabilities)),
       ...(workspace ? fingerprint(workspace) : [])];
   }
+  assert.equal(records.size,7);
+  assert.equal(attempts.length,14);
+  const kinds:string[]=[];
+  for(const [id,entry] of records){
+    assert.match(id,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+    assert.deepEqual(attempts.filter(value=>value.id===id),[entry,entry]);
+    const metadata=entry.metadata as Record<string,unknown>;
+    assert.equal(metadata.request_id,id);
+    kinds.push(String(entry.tool_name??metadata.tool_name));
+  }
+  assert.deepEqual(kinds.sort(),[...Array(2).fill('tools/list'),...Array(5).fill('workspace_capabilities')]);
   assert.equal(JSON.stringify(toolSchemas), employee);
   const { HUMAN_TOOLS: tools, HUMAN_TOOL_SCOPES, HUMAN_READ_TOOLS, HUMAN_WRITE_TOOLS } = human;
   assert.equal(tools.wiki_search, tools.memory_recall);
