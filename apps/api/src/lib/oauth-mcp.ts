@@ -24,7 +24,7 @@ export const REMOTE_MCP_READ_SCOPES = [
   'read:modules',
 ] as const;
 
-// What a request with no scope (or no recognised scope) is offered: read
+// What a request with no scope (or only legacy unknown names) is offered: read
 // access only, App records included (read:modules), so an assistant a person
 // connects can read the Apps that person can read. An App's "Defty and agents"
 // setting governs Defty and agent employees, not a person's own assistant.
@@ -107,13 +107,29 @@ export function randomToken(prefix: string): string {
   return `${prefix}_${randomBytes(32).toString('base64url')}`;
 }
 
+// Reserved names are deliberately outside discovery, presets and grant types.
+// Private App context already has a separate personal-token grant.
+const unavailableOAuthScopes = new Set([
+  'write:message-management', 'write:sharing', 'write:files', 'write:spaces',
+  'write:personal', 'write:task-dispatch', 'write:attendees', 'write:bulk',
+  'read:defty-history', 'read:app-private-resources',
+]);
+
+// Registration checks the names supplied, before normalization discards
+// unknown entries. Mixed lists retain their existing registration behavior.
+export function reservedOnlyRequest(scope?: string): string[] {
+  const names = scope?.trim().split(/\s+/) ?? [];
+  return names.every(name => unavailableOAuthScopes.has(name)) ? [...new Set(names)] : [];
+}
+
 export function normalizeScopes(value: string | string[] | undefined | null): string[] {
   const raw = Array.isArray(value) ? value.join(' ') : value ?? '';
   const requested = raw.split(/\s+/).map((s) => s.trim()).filter(Boolean);
   const allowed = new Set(REMOTE_MCP_AUTHORIZATION_SCOPES);
-  const scopes = requested.length > 0
-    ? requested.filter((s) => allowed.has(s as RemoteMcpAuthorizationScope))
-    : [...REMOTE_MCP_DEFAULT_READ_SCOPES];
+  const scopes = requested.filter((s) => allowed.has(s as RemoteMcpAuthorizationScope));
+  if (requested.some(s => unavailableOAuthScopes.has(s)) && !scopes.some(s => s !== 'offline_access')) {
+    return [];
+  }
   return scopes.length > 0 ? Array.from(new Set(scopes)) : [...REMOTE_MCP_DEFAULT_READ_SCOPES];
 }
 
@@ -127,6 +143,9 @@ export function authorizationScopeSelection(
   const clientOmittedScope = registeredScope === null;
   const requestedScopes = normalizeScopes(requestedScope ?? registeredScope);
   const registeredScopes = registeredScope ? normalizeScopes(registeredScope) : null;
+  if (!requestedScopes.length || registeredScopes?.length === 0) {
+    throw new OAuthMcpError(400, 'invalid_scope', 'Choose a supported permission in your app and reconnect.');
+  }
   const scopes = registeredScopes
     ? requestedScopes.filter((scope) => registeredScopes.includes(scope))
     : requestedScopes;

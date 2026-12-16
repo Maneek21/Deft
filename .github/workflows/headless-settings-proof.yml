@@ -71,3 +71,38 @@ jobs:
           URL: ${{ steps.pictures.outputs.artifact-url }}
           REVISION_SHA: ${{ matrix.sha }}
         run: echo "[Settings pictures for $REVISION_SHA]($URL)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Use the same authorization test on both revisions
+        if: github.head_ref == 'headless/consent' && matrix.revision == 'before'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: authorization-test
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /apps/web/src/ui-tests/headless-consent-access-mounted.test.ts
+      - name: Capture fictional authorization
+        if: github.head_ref == 'headless/consent'
+        env:
+          AUTHORIZATION_REVISION: ${{ matrix.revision }}
+          AUTHORIZATION_PICTURES: ${{ runner.temp }}/authorization
+          REVISION_SHA: ${{ matrix.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$REVISION_SHA"
+          if [ "$AUTHORIZATION_REVISION" = before ]; then
+            test_file=apps/web/src/ui-tests/headless-consent-access-mounted.test.ts
+            cp "authorization-test/$test_file" "$test_file"
+          fi
+          pnpm --filter @deft/web exec tsx --test src/ui-tests/headless-consent-access-mounted.test.ts
+          test "$(find "$AUTHORIZATION_PICTURES" -maxdepth 1 -name '*.png' | wc -l)" -eq 4
+          for device in phone laptop; do
+            for theme in light dark; do
+              test -s "$AUTHORIZATION_PICTURES/$device-$theme.png"
+            done
+          done
+      - uses: actions/upload-artifact@v7
+        if: github.head_ref == 'headless/consent'
+        with:
+          name: authorization-${{ matrix.revision }}-${{ matrix.sha }}
+          path: ${{ runner.temp }}/authorization/*.png
+          if-no-files-found: error
+          retention-days: 14
