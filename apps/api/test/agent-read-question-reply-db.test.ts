@@ -40,6 +40,10 @@ before(async () => {
   for (const [name, prefix] of [['Alpha', 'ALP'], ['Beta', 'BET']]) {
     await client.query('INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,$3,$4,$5)', [randomUUID(), orgId, name, prefix, ownerId]);
   }
+  // A real, visible task MKT-18 for the status-card cases.
+  const marketingId = randomUUID();
+  await client.query('INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,$3,$4,$5)', [marketingId, orgId, 'Marketing', 'MKT', ownerId]);
+  await client.query('INSERT INTO tasks(id,org_id,project_id,number,title,status,assignee_id,created_by,metadata) VALUES($1,$2,$3,18,$4,\'in_progress\',$5,$5,\'{}\')', [randomUUID(), orgId, marketingId, 'Launch checklist', ownerId]);
   ready = true;
 });
 
@@ -49,6 +53,7 @@ after(async () => {
     await client.query('DELETE FROM messages WHERE org_id=$1', [orgId]);
     await client.query('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [orgId]);
     await client.query('DELETE FROM spaces WHERE org_id=$1', [orgId]);
+    await client.query('DELETE FROM tasks WHERE org_id=$1', [orgId]);
     await client.query('DELETE FROM projects WHERE org_id=$1', [orgId]);
     await client.query('DELETE FROM org_members WHERE org_id=$1', [orgId]);
     await client.query('DELETE FROM orgs WHERE id=$1', [orgId]);
@@ -80,6 +85,9 @@ async function latestReply(spaceId: string) {
 }
 async function proposals(title: string) {
   return (await client!.query('SELECT approval_status FROM agent_actions WHERE org_id=$1 AND action=\'create_task\' AND params->>\'title\'=$2', [orgId, title])).rows;
+}
+async function statusCards() {
+  return (await client!.query('SELECT params FROM agent_actions WHERE org_id=$1 AND action=\'update_task_status\' ORDER BY created_at', [orgId])).rows;
 }
 const failCompile = (async () => { throw new Error('a gate-read question never reaches the write compiler'); }) as any;
 
@@ -302,7 +310,7 @@ test('B: a read question with "share in the page" on an open draft gets no chann
 });
 
 // Condition 4: short answers stay on the base path and continue the draft.
-for (const answer of ['#ops', 'tomorrow at 9', 'the Marketing project']) {
+for (const answer of ['#ops', 'tomorrow at 9', 'the Marketing project', '#ops?', 'the Marketing project?', 'tomorrow at 9?', 'Alpha?', 'Alpha or Beta?']) {
   test(`B: the short answer "${answer}" continues the open draft`, { skip: !url }, async (t) => {
     if (!ready) { t.skip(unavailable); return; }
     const draft = await openDraft();
@@ -319,3 +327,144 @@ for (const answer of ['#ops', 'tomorrow at 9', 'the Marketing project']) {
     assert.equal(reply.metadata.defty_pending.request_text, 'make a task for the rollback script');
   });
 }
+
+// ---- Round 3 ----
+
+test('N1: "Could you open tickets…" compiles, as at base', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const title = 'Ticket per failed rollout';
+  const { reply, compileCalls } = await turn('@Defty Could you open tickets for each failed rollout?', {
+    runQuery: async () => result('Here is what I found about the failed rollouts.'), compileDraft: createTask(title),
+  });
+  assert.equal(compileCalls, 1);
+  assert.equal((await proposals(title)).length, 1);
+  assert.ok(reply.metadata.pending_actions?.length);
+});
+
+// N2: a noun list and a reported action are reads, on the gate and under D.
+for (const content of ['@Defty What are the status and label of this task?', '@Defty Did Sam review and close MKT-18?',
+  '@Defty What are the status, label, and link on the launch page?', '@Defty What is the share and record on the rollout page?']) {
+  for (const forced of [false, true]) {
+    test(`N2: ${content} gets the runner answer${forced ? ' (forced compile, D)' : ''}`, { skip: !url }, async (t) => {
+      if (!ready) { t.skip(unavailable); return; }
+      const before = (await statusCards()).length;
+      const { reply, compileCalls } = await turn(content, {
+        ...(forced ? { writeIntent: () => true } : {}),
+        compileDraft: async () => ({ actions: [], clarification: NO_WRITE_TEXTS[0], summary: NO_WRITE_TEXTS[1], metrics }),
+      });
+      assert.equal(compileCalls, forced ? 1 : 0);
+      assert.equal(reply.content, ANSWER);
+      assert.equal(reply.metadata.defty_pending, undefined);
+      assert.equal(reply.metadata.pending_actions, undefined);
+      assert.equal((await statusCards()).length, before, 'no status card');
+    });
+  }
+}
+
+test('N3: "Can you transition MKT-18 to done?" with a prose runner gives the status card', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const before = (await statusCards()).length;
+  const { reply } = await turn('@Defty Can you transition MKT-18 to done?', { runQuery: async () => result('Sure, looking at MKT-18.') });
+  const cards = await statusCards();
+  assert.equal(cards.length, before + 1, 'one status card');
+  assert.equal(cards.at(-1).params.new_status, 'done');
+  assert.ok(reply.metadata.pending_actions?.length);
+});
+
+test('N4: "Have Sam update the status page." keeps a zero-candidate target question and its draft', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const question = 'Which page should Sam update?';
+  const { reply, compileCalls } = await turn('@Defty Have Sam update the status page.', {
+    runQuery: async () => result('Sam can update it.'),
+    compileDraft: async () => ({ actions: [], clarification: question, metrics }),
+  });
+  assert.equal(compileCalls, 1);
+  assert.equal(reply.content, question);
+  assert.ok(reply.metadata.defty_pending, 'the draft is saved');
+});
+
+test('N6: "Close MKT-18" with an empty compile still gets the status card', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const before = (await statusCards()).length;
+  const { reply, compileCalls } = await turn('@Defty Close MKT-18', {
+    runQuery: async () => result('Let me look at MKT-18.'),
+    compileDraft: async () => ({ actions: [], metrics }),
+  });
+  assert.equal(compileCalls, 1);
+  const cards = await statusCards();
+  assert.equal(cards.length, before + 1, 'one status card');
+  assert.equal(cards.at(-1).params.new_status, 'done');
+  assert.ok(reply.metadata.pending_actions?.length);
+});
+
+test('N6: a genuine compiler question on "Close MKT-18" still wins over the status fallback', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const before = (await statusCards()).length;
+  const question = 'Should MKT-18 move to done or to cancelled?';
+  const { reply } = await turn('@Defty Close MKT-18', {
+    runQuery: async () => result('Let me look at MKT-18.'),
+    compileDraft: async () => ({ actions: [], clarification: question, metrics }),
+  });
+  assert.equal((await statusCards()).length, before);
+  assert.equal(reply.content, question);
+  assert.ok(reply.metadata.defty_pending);
+});
+
+test('Opus N1: "Any chance you could close MKT-18?" with a prose runner gives the status card', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const before = (await statusCards()).length;
+  const { reply } = await turn('@Defty Any chance you could close MKT-18?', {
+    runQuery: async () => result('Looking at MKT-18.'),
+    compileDraft: async () => ({ actions: [], metrics }),
+  });
+  assert.equal((await statusCards()).length, before + 1);
+  assert.ok(reply.metadata.pending_actions?.length);
+});
+
+test('Opus N3: a runner claim of a queued card that does not exist is not sent under D', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const claim = 'I drafted the task and it is ready for your approval.';
+  const { reply, compileCalls } = await turn('@Defty Tell me the canary share from the QM13 log.', {
+    runQuery: async () => result(claim),
+    compileDraft: async () => ({ actions: [], metrics }),
+  });
+  assert.equal(compileCalls, 1);
+  assert.notEqual(reply.content, claim);
+  assert.match(reply.content, /could not create a valid approval card/i);
+  assert.equal(reply.metadata.pending_actions, undefined);
+});
+
+test('F5: a quoted request in a thread is answered as a read, not as a discussion-task command', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const spaceId = await space();
+  const now = Date.now();
+  const rootId = await message(spaceId, 'We should fix the login bug before the launch.', new Date(now - 9000));
+  await message(spaceId, 'Agreed, Peer can take the login fix this week.', new Date(now - 8000), rootId);
+  const content = "@Defty What does 'please create a task for QA' mean on this page?";
+  const questionId = await message(spaceId, content, new Date(now - 1000), rootId);
+  let runnerInput: any;
+  let compileCalls = 0;
+  await handleAgentReply(job(spaceId, questionId, content, rootId), {
+    runQuery: (async (input: any) => { runnerInput = input; return result(ANSWER); }) as any,
+    compileDraft: (async () => { compileCalls += 1; return { actions: [], metrics }; }) as any,
+  } as any);
+  const reply = await latestReply(spaceId);
+  assert.equal(compileCalls, 0);
+  assert.doesNotMatch(runnerInput.content, /synthesize the surrounding discussion/i, 'no discussion-task prompt');
+  assert.equal(reply.content, ANSWER);
+  assert.equal(reply.metadata.pending_actions, undefined, 'no task synthesis');
+  assert.equal(reply.metadata.defty_pending, undefined);
+});
+
+test('M9: a B turn whose runner proposal fails target resolution saves no successor draft', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const draft = await openDraft();
+  const { reply, old } = await answerDraft(draft, EXACT, {
+    // The same project-less task as the open draft: with several projects it cannot resolve.
+    runQuery: (async () => result(ANSWER, [{ action: 'create_task', params: { title: 'Write rollback script' }, approval_tier: 'quick' }])) as any,
+    compileDraft: (async () => ({ actions: [], clarification: NO_WRITE_TEXTS[0], metrics })) as any,
+  });
+  assert.equal(reply.metadata.pending_actions, undefined, 'the proposal did not resolve');
+  assert.equal(reply.metadata.defty_pending, undefined, 'no successor draft');
+  assert.ok(old.metadata.defty_pending_resolved_at, 'the old draft is closed');
+});

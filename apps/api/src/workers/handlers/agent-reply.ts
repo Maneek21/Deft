@@ -21,7 +21,7 @@ import {
   durableAgentResultInMessageMetadata,
   durableAgentResultWorkerHistory,
 } from '../../lib/agent-tool-history.js';
-import { hasCommandClause, isReadOnlyAgentRequest, isReadQuestion, isZeroCandidateDraft, withoutCompilerText } from '../../lib/agent-request-policy.js';
+import { hasCommandClause, isLedReadQuestion, isReadOnlyAgentRequest, isReadQuestion, isZeroCandidateDraft, maskQuoted, withoutCompilerText } from '../../lib/agent-request-policy.js';
 import { ensureDeftyMembership, DEFTY_NAME } from '../../lib/ensure-defty-membership.js';
 import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
@@ -95,7 +95,7 @@ type AgentReplyDependencies = {
 
 function stripMentionSyntax(content: string, keepLines = false): string {
   // toPlainText folds line breaks into spaces; the read-question rule needs them as clause breaks.
-  return (keepLines ? htmlToText(content ?? '').trim() : toPlainText(content))
+  return (keepLines ? htmlToText(content ?? '', { blockSeparator: '\n' }).trim() : toPlainText(content))
     .replace(/<@[a-zA-Z0-9_-]+(?:\|[^>]+)?>/g, '')
     .replace(/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b/giu, '$1')
     // The read-question rule treats a line break as a clause break.
@@ -1249,6 +1249,12 @@ export function extractPostMessageAction(content: string, sourceMessageId: strin
   };
 }
 
+/** The text says an approval card was queued, and does not deny it ("nothing is queued for approval"). */
+function assertsApprovalQueued(text: string): boolean {
+  return hasApprovalQueuedClaim(text)
+    && !/\b(?:no|not|nothing|never|none|without|isn't|wasn't|aren't|weren't|hasn't|haven't|didn't|couldn't|can't|cannot)\b[^.!?]{0,40}\b(?:queued|ready|prepared|drafted|set up)\b/i.test(toPlainText(text));
+}
+
 function hasApprovalQueuedClaim(text: string): boolean {
   return /\b(?:queued|ready|prepared|drafted|set up).{0,80}\b(?:approval|approve|card)\b/i.test(toPlainText(text));
 }
@@ -1909,8 +1915,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const requestMessageId = pendingDraft?.request_message_id ?? messageId;
 
 
-    const wantsDiscussionTask = isDiscussionTaskCommand(cleanContent) ||
-      Boolean(parentId && isThreadTaskContinuationCommand(cleanContent, threadContextMessages));
+    // Quoted text and code are evidence: a quoted "please create a task" is not a command.
+    const discussionCommandText = maskQuoted(stripMentionSyntax(cleanContent, true));
+    const wantsDiscussionTask = isDiscussionTaskCommand(discussionCommandText) ||
+      Boolean(parentId && isThreadTaskContinuationCommand(discussionCommandText, threadContextMessages));
     const discussionSourceMessages: DiscussionSourceMessage[] = [];
     if (wantsDiscussionTask && parentId && threadContextMessages.length > 0) {
       discussionSourceMessages.push(
@@ -2017,7 +2025,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       // runner answers the question itself; the old draft is resolved and no
       // successor is saved. Anything else (a short answer such as "#ops")
       // continues the draft as before.
-      if (isZeroCandidateDraft(compiledActionDraft) && isReadQuestion(currentPlain)) {
+      if (isZeroCandidateDraft(compiledActionDraft) && isLedReadQuestion(currentPlain)) {
         pendingReadTurn = true;
         compiledActionDraft = null;
       }
@@ -2317,7 +2325,9 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // compiler's text (clarification, summary, warnings) is sent, no write
     // clarification is built and no pending draft is saved. The empty draft
     // still keeps the deterministic fallbacks off, as before.
-    const runnerAnswersNoCandidate = !pendingDraft && isZeroCandidateDraft(compiledActionDraft) && !hasCommandClause(currentPlain);
+    // A reply that claims a queued approval card when none exists is not an answer.
+    const runnerAnswersNoCandidate = !pendingDraft && isZeroCandidateDraft(compiledActionDraft) && !hasCommandClause(currentPlain)
+      && !assertsApprovalQueued(result.text);
     if (runnerAnswersNoCandidate) compiledActionDraft = withoutCompilerText(compiledActionDraft);
     const runnerTurn = gateReadTurn || pendingReadTurn || runnerAnswersNoCandidate;
     const fallbacksAllowed = allowDeterministicFallbacks && !runnerAnswersNoCandidate;
@@ -2360,6 +2370,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         })
       : null;
     const fallbackWriteAction = fallbackStatusUpdate ?? fallbackPostMessage ?? fallbackCreateTask;
+    // A compile that returned nothing at all (no action, no candidate, no question,
+    // no note) does not hide the exact status action for "Close MKT-18".
+    const emptyCompile = Boolean(compiledActionDraft) && !compiledActionDraft!.actions.length
+      && !compiledActionDraft!.pendingActions?.length && !compiledActionDraft!.clarification && !compiledActionDraft!.warnings?.length;
     const compiledActions = compiledActionDraft?.actions?.length ? compiledActionDraft.actions : null;
     const rawPendingActions = selectGroundedOrFallbackActions({
       readOnlyRequest,
@@ -2367,7 +2381,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       runnerExecutedActions: result.executedActions,
       fallbackActions: fallbackReferentialStatusUpdates
         ?? (literalPostMessageOverride ? [literalPostMessageOverride] : null)
-        ?? (compiledActionDraft ? compiledActionDraft.actions : null)
+        ?? (compiledActionDraft && !(emptyCompile && fallbackStatusUpdate) ? compiledActionDraft.actions : null)
         ?? (fallbackWriteAction ? [fallbackWriteAction] : []),
     });
     // The runner queues the model's raw module-write tool input verbatim. The

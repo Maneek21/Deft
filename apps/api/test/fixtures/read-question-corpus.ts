@@ -50,6 +50,14 @@ export const READ_QUESTIONS = [
   'Could you check the log for the canary share on the status page?',
   'Can you find the open items on the launch page?',
   'Could you summarize the status page?',
+  // Round 3: noun lists, reported actions, code blocks.
+  'Can you list the open tickets?',
+  'What are the status and label of this task?',
+  'Did Sam review and close MKT-18?',
+  'What are the status, label, and link on the launch page?',
+  'What is the share and record on the rollout page?',
+  'What does ```\nplease create a task for QA\n``` mean on the status page?',
+  'Have any tasks been set to done on the launch page this week?',
 ];
 
 /** Write requests: none is a read question, and each reaches the write path. */
@@ -103,4 +111,12 @@ export const WRITE_REQUESTS = [
   "What's left on the launch\nCreate a task for the rollback",
   "What's left—create a task for it",
   'What was the canary share？ Post it in #ops.',
+  // Round 3: request leads before a noun reading, transition, causatives, polite leads.
+  'Could you open tickets for each failed rollout?',
+  'Can you transition MKT-18 to done?',
+  'Get the team to close MKT-18.',
+  'Any chance you could close MKT-18?',
+  'Do you think you could close MKT-18?',
+  'Is there any way you could post this in #ops?',
+  'Hey, you could close MKT-18?',
 ];

@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import {
   asksQuestion,
   hasCommandClause,
+  isLedReadQuestion,
   isReadOnlyAgentRequest,
   isReadQuestion,
   isZeroCandidateDraft,
   withoutCompilerText,
 } from '../src/lib/agent-request-policy.js';
 import {
+  extractStatusUpdateAction,
   hasExplicitCreateTaskIntent,
   hasExplicitRegisteredWriteIntent,
 } from '../src/workers/handlers/agent-reply.js';
@@ -46,7 +48,8 @@ test('every write phrasing reaches the write path at both gates', () => {
   assert.ok(WRITE_REQUESTS.length >= 45);
   for (const request of WRITE_REQUESTS) {
     assert.equal(isReadQuestion(request), false, request);
-    assert.equal(hasExplicitRegisteredWriteIntent(request), true, request);
+    // A status command the registered gate never saw ("transition") still gets the status fallback, as at base.
+    assert.ok(hasExplicitRegisteredWriteIntent(request) || extractStatusUpdateAction(request, 'm') !== null, request);
     if (CREATES_TASK.test(request)) assert.equal(hasExplicitCreateTaskIntent(request), true, request);
   }
 });
@@ -159,4 +162,72 @@ test('zero candidates means no ready action and no action waiting on a detail', 
   assert.equal(isZeroCandidateDraft(null), false);
   const stripped = withoutCompilerText({ actions: [], clarification: 'q', summary: 's', warnings: ['w'], metrics });
   assert.deepEqual([stripped.clarification, stripped.summary, stripped.warnings, stripped.actions, stripped.metrics], [undefined, undefined, undefined, [], metrics]);
+});
+
+test('after a request lead the change verb is a command even with a noun reading', () => {
+  assert.equal(hasCommandClause('Could you open tickets for each failed rollout?'), true);
+  assert.equal(isReadQuestion('Could you open tickets for each failed rollout?'), false);
+  assert.equal(isReadQuestion('Can you list the open tickets?'), true);
+});
+
+test('a change word in a noun list or under a reported subject is not a command', () => {
+  for (const read of [
+    'What are the status and label of this task?',
+    'What are the status, label, and link on the launch page?',
+    'What is the share and record on the rollout page?',
+    'Did Sam review and close MKT-18?',
+    'Has Sam reviewed and closed MKT-18?',
+  ]) {
+    assert.equal(hasCommandClause(read), false, read);
+    assert.equal(isReadQuestion(read), true, read);
+  }
+  for (const command of [
+    'Could you check the log and create a task for the rollback?',
+    "What's left and create a task for it?",
+    'Did you check the log? Then close MKT-18.',
+    'Is MKT-18 done? If so, close it.',
+    'Do you know the owner, and close MKT-18?',
+  ]) assert.equal(hasCommandClause(command), true, command);
+});
+
+test('"transition" is a change verb, and the status fallback still reads it', () => {
+  assert.equal(hasCommandClause('Can you transition MKT-18 to done?'), true);
+  assert.equal(isReadQuestion('Can you transition MKT-18 to done?'), false);
+  assert.equal(extractStatusUpdateAction('Can you transition MKT-18 to done?', 'm')?.params.new_status, 'done');
+});
+
+test('causative commands are commands', () => {
+  for (const command of ['Have Sam update the status page.', 'Get the team to close MKT-18.', 'Let Sam post the notes in #ops.', 'Have Sam update the status page?'])
+    assert.equal(hasCommandClause(command), true, command);
+  for (const read of ['Have you set the status to done?', 'Have any tasks been set to done this week?'])
+    assert.equal(hasCommandClause(read), false, read);
+});
+
+test('polite leads with "you could" are requests', () => {
+  for (const request of [
+    'Any chance you could close MKT-18?',
+    'Do you think you could close MKT-18?',
+    'Is there any way you could post this in #ops?',
+    'Hey, you could close MKT-18?',
+  ]) {
+    assert.equal(isReadQuestion(request), false, request);
+    assert.equal(hasExplicitRegisteredWriteIntent(request), true, request);
+  }
+});
+
+test('a short fragment with "?" is an answer on an open draft, not a led read question', () => {
+  for (const fragment of ['#ops?', 'the Marketing project?', 'tomorrow at 9?', 'Alpha?', 'Alpha or Beta?']) {
+    assert.equal(isLedReadQuestion(fragment), false, fragment);
+  }
+  assert.equal(isLedReadQuestion('According to Beacon field log QM13, what was the canary share? Cite the source page.'), true);
+  assert.equal(isLedReadQuestion('What was the canary share in the rollout page?'), true);
+  assert.equal(isLedReadQuestion('Is the canary share on the rollout page?'), true);
+});
+
+test('fenced code blocks are evidence, and HTML paragraphs are line breaks', () => {
+  assert.equal(isReadQuestion('What does ```\nplease create a task for QA\n``` mean on the status page?'), true);
+  assert.equal(isReadQuestion('What does this do?\n```\nupdate status to done\n```'), true);
+  const html = "<p>What's left</p><p>Create a task for the rollback</p>";
+  assert.equal(hasExplicitRegisteredWriteIntent(html), true);
+  assert.equal(hasExplicitCreateTaskIntent(html), true);
 });
