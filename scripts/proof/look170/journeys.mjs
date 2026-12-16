@@ -3,8 +3,9 @@
 //   theme     the Appearance page: dark, another highlight, then Chat, then a reload
 //   motion    the micro animations: a switch, a checkbox, tabs, screens, channels, a menu, a dialog, a toast, a new
 //             message, the side menu folding (motion-reduced: the same with reduced motion, where all is instant)
-//   toasts    a phone, the DM with the agent and two waiting cards while two toasts arrive: Approve and Dismiss must
-//             each take a real click, clear of every toast (below 640 px a covered button makes the job red)
+//   toasts    the DM with the agent and two waiting cards while toasts arrive: Approve and Dismiss, a card's button at the
+//             top of the list, the header's buttons and the message box must each be clear of every toast and take a
+//             real click, on every device the job names (phone, short phone, tablet, laptop): a covered one makes the job red
 // The agent is a script that uses the public MCP calls. What the app does not offer is written down, not hidden.
 // Usage: node look170/journeys.mjs --base <url> --private <dir> --out <dir>   (env JOB)
 import fs from 'node:fs';
@@ -322,18 +323,22 @@ const journeys = {
       note.after_reload = await page.evaluate(() => ({ mode: localStorage.getItem('deft-theme'), dark: document.documentElement.classList.contains('dark') || !document.documentElement.classList.contains('light'), highlight: document.documentElement.dataset.accent ?? null }));
     },
   },
-  // Toasts on a phone (screen fixes batch 1, U2): the DM with Scout holds two approval cards; Kai mentions you twice in
-  // #general, so two toasts arrive while the DM is open. Each card's main button and its Dismiss, put at the foot of the
-  // messages where the newest card sits, must be clear of every toast and must take a real click (Playwright refuses a
-  // click another element would catch). Below 640 px a covered button, a covered message box or a click that does not
-  // reach its button stops the film, and the job goes red. Wider screens keep their toasts as before: there it is noted.
+  // Toasts in an open conversation (screen fixes batch 1, U2): the DM with Scout holds two approval cards; Kai mentions
+  // you in #general, so toasts arrive while the DM is open. First one long toast alone; then, twice each time, with a
+  // card's main button and its Dismiss put at the foot of the messages where the newest card sits, and once with a
+  // card's button at the top of the list. Each such button, the message box and every button in the conversation's
+  // header must be clear of every toast and take a real click (Playwright refuses a click another element would catch).
+  // Where one card stands for all (below 640 px wide or 500 px high) it must say "N new messages"; elsewhere each toast
+  // is its own card. On every device a covered control, or a click that does not reach it, stops the film and the job
+  // goes red: since round 2 the rule holds at every width (a tablet too), not only on a phone.
   toasts: {
     path: '/chat?space={agentDm}',
     async play(page, note) {
       const dm = cam.vars.agentDm;
       if (!dm) throw new Error('the seed has no DM with the agent');
-      const phone = (page.viewportSize()?.width ?? 1440) < 640;
-      note.strict = phone;
+      const oneCard = await page.evaluate(() => matchMedia('(max-width: 639.98px), (max-height: 499.98px)').matches);
+      note.one_card = oneCard;
+      note.strict = true;
       note.checks = [];
       await agent.initialize();
       await tool('fetch_unread', {}).catch(() => {});
@@ -363,14 +368,25 @@ const journeys = {
       }
       await pause(1500);
       let mention = 0;
-      const toastsArrive = async () => {
-        for (const words of ['can you check the launch checklist before noon?', 'the status page copy is ready for you too.']) {
+      const titles = () => page.locator('[data-notification-toast] [data-toast-title]').allInnerTexts();
+      // The toasts that showed must be the real ones: one card saying how many where one stands for all, else each.
+      const sayWhatCame = async (name, count) => {
+        const shown = (await titles()).map((t) => t.trim());
+        note.checks.push({ name: `${name}: what shows`, titles: shown });
+        if (oneCard) {
+          const many = /^(\d+) new messages$/.exec(shown[0] ?? '');
+          if (shown.length !== 1 || (count > 1 ? !many || Number(many[1]) < count : !/mentioned you/.test(shown[0]))) throw new Error(`${name}: expected one card for ${count}, saw ${JSON.stringify(shown)}`);
+        } else if (shown.length < Math.min(count, 3)) throw new Error(`${name}: expected ${count} cards, saw ${JSON.stringify(shown)}`);
+      };
+      const toastsArrive = async (name, words = ['can you check the launch checklist before noon?', 'the status page copy is ready for you too.']) => {
+        for (const said of words) {
           mention += 1;
-          await kai.post(`/api/messages/${state.ids.spaces.general}`, { content: `<p><@${nadia.userId}|Nadia Okafor> ${words} (${mention})</p>` });
+          await kai.post(`/api/messages/${state.ids.spaces.general}`, { content: `<p><@${nadia.userId}|Nadia Okafor> ${said} (${mention})</p>` });
           await pause(400);
         }
         await page.locator('[data-notification-toast]').first().waitFor({ state: 'visible', timeout: 10_000 });
         await pause(600);
+        await sayWhatCame(name, words.length);
       };
       // Where a target is, whether a toast lies over any part of it, and whether a press at its centre reaches it.
       const look = (target) => target.evaluate((el) => {
@@ -387,24 +403,49 @@ const journeys = {
       const check = async (name, target) => {
         const seen = { name, ...(await look(target)) };
         note.checks.push(seen);
-        if (!phone) return;
         if (!seen.toasts) throw new Error(`${name}: no toast showed, so nothing was tested`);
         if (seen.over || !seen.reached) throw new Error(`${name}: a toast covers it ${JSON.stringify(seen)}`);
       };
       const composer = page.locator('[contenteditable="true"]').last();
+      // Every button of the conversation's header (both rows), clear of the toasts, and a real click would reach it.
+      const headerClear = async (name) => {
+        const buttons = page.locator('[data-room-header] button').filter({ visible: true });
+        const count = await buttons.count();
+        if (!count) throw new Error(`${name}: no header buttons found`);
+        for (let i = 0; i < count; i += 1) {
+          const one = buttons.nth(i);
+          await check(`${name}: header "${(await one.getAttribute('aria-label')) ?? (await one.innerText()).trim().slice(0, 30)}"`, one);
+          await one.click({ trial: true, timeout: 3000 });
+        }
+      };
       // The button sits at the foot of the messages, where a new card lands, then the toasts arrive and it is pressed.
       const pressWithToasts = async (name, button) => {
         await button.evaluate((el) => el.scrollIntoView({ block: 'end' }));
         await pause(600);
-        await toastsArrive();
+        await toastsArrive(name);
         await check(name, button);
         await check(`${name}: the message box`, composer);
+        await headerClear(name);
         const b = await button.boundingBox();
         if (b) { await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 18 }); await pause(300); }
         await button.click({ timeout: 4000 });
         note.checks.at(-2).clicked = true;
         await pause(1500);
       };
+      // One long toast alone: the header's buttons and the message box stay clear of it. Then it goes.
+      await toastsArrive('one long toast', ['the launch checklist has grown: the venue, the badges, the press list, the live stream, the slides, the run of show and the backup plan all need a look from you before the noon review, and the van leaves at three.']);
+      await check('one long toast: the message box', composer);
+      await headerClear('one long toast');
+      await pause(7000);
+      // A card's button at the top of the list, under the header, while two arrive: clear, and reachable.
+      const top = cards[1].getByRole('button', { name: /^(Dismiss|Decline|Reject)$/ }).first();
+      await top.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+      await pause(600);
+      await toastsArrive('a card at the top');
+      await check('a card at the top: its Dismiss', top);
+      await top.click({ trial: true, timeout: 3000 });
+      await headerClear('a card at the top');
+      await pause(7000);
       // Card 1: its main button (Review first where the card opens in full, then the button that approves).
       const first = cards[0];
       let main = first.locator('button.deft-btn-primary').first();
@@ -455,6 +496,6 @@ for (const device of job.devices) {
 await browser.close();
 fs.rmSync(path.join(OUT, '.video'), { recursive: true, force: true });
 fs.writeFileSync(path.join(OUT, 'journey.json'), JSON.stringify(results, null, 2));
-// The toasts check is a test: a phone where it stopped fails the job. The other journeys are films, and say so in summary.txt.
-if (job.journey === 'toasts' && results.some((r) => r.failed && DEVICES[r.device].viewport.width < 640)) process.exitCode = 1;
+// The toasts check is a test: any device where it stopped fails the job. The other journeys are films, and say so in summary.txt.
+if (job.journey === 'toasts' && results.some((r) => r.failed)) process.exitCode = 1;
 fs.writeFileSync(path.join(OUT, 'summary.txt'), `${[`${job.name}: ${job.journey} on ${job.after.slice(0, 9)}`, ...results.map((r) => `${r.device}: ${r.failed ? `STOPPED: ${r.failed}` : 'played to the end'}; ${JSON.stringify(r.note)}; ${r.errors.length} errors`)].join('\n')}\n`);

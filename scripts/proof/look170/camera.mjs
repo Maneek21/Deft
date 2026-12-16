@@ -7,7 +7,7 @@ import { PEOPLE } from './pages.mjs';
 const phone = (width, height) => ({ viewport: { width, height }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
 export const DEVICES = {
   laptop: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 },
-  phone: phone(390, 844), small: phone(360, 780), w360: phone(360, 780), w768: phone(768, 1024),
+  phone: phone(390, 844), short: phone(390, 480), small: phone(360, 780), w360: phone(360, 780), w768: phone(768, 1024),
   w820: { viewport: { width: 820, height: 1180 }, deviceScaleFactor: 2 }, // a tablet, as the QA pass held it
   w900: { viewport: { width: 900, height: 900 }, deviceScaleFactor: 2 },
   w1280: { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 },
