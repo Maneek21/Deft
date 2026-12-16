@@ -6,13 +6,12 @@ import { REMOTE_MCP_DEFAULT_READ_SCOPES, REMOTE_MCP_READ_SCOPES, REMOTE_MCP_WRIT
 
 const full = [...REMOTE_MCP_READ_SCOPES, ...REMOTE_MCP_WRITE_SCOPES];
 const employee = JSON.stringify(toolSchemas);
-const writes = ['task_create', 'task_update', 'send_message', 'message_post', 'comment_on_task',
+const writes = ['task_create', 'task_update', 'task_bulk_update', 'send_message', 'message_post', 'comment_on_task',
   'note_create', 'note_update', 'note_archive', 'document_create', 'document_edit', 'calendar_event_cancel'];
 function catalog(scopes: readonly string[]) {
   const tools = buildHumanToolSchemas(toolSchemas as unknown as Record<string, unknown>[])
     .filter(tool => humanToolHasRequiredScope(scopes, String(tool.name)));
   const wire = JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools } });
-  console.info('Native personal tools', tools.length, 'bytes', Buffer.byteLength(wire));
   return Object.fromEntries(JSON.parse(wire).result.tools.map((tool: { name: string }) => [tool.name, tool]));
 }
 
@@ -25,10 +24,10 @@ test('personal discovery describes the work that still needs Deft, even for admi
     assert.deepEqual(capabilities.granted_scopes, scopes);
     assert.equal(capabilities.role, 'admin');
     assert.match(capabilities.guidance, /ask.*updates/i);
-    for (const gap of [/chat/i, /sharing/i, /uploads/i, /invitations/i, /membership/i]) {
+    for (const gap of [/chat/i, /who can open an existing document/i, /uploads/i, /invitations/i, /membership/i]) {
       assert.match(capabilities.ui_only.join(' '), gap);
     }
-    for (const name of ['attention_digest', 'resolve_targets']) {
+    for (const name of references(capabilities.guidance)) {
       assert.ok(tools[name] && capabilities.available_tools.includes(name));
     }
     for (const name of writes) {
@@ -43,15 +42,51 @@ test('personal discovery describes the work that still needs Deft, even for admi
   }
 });
 
+// Walk nested descriptions too. These names are fields in the guidance, not calls.
+function references(copy: string) {
+  const fields = new Set(['ui_only', 'idempotency_key', 'due_date', 'task_ids', 'task_id', 'project_id', 'user_id', 'person_name']);
+  return (copy.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? []).filter(word => !fields.has(word));
+}
+
+test('personal guidance points to published tools under the relevant grants', () => {
+  for (const [scopes, names] of [
+    [['read:workspace'], ['note_list', 'note_get', 'native_mentions_search']],
+    [['write:workspace'], ['note_create', 'note_update', 'note_archive']],
+    [['write:tasks'], ['task_update']],
+    [['write:tasks', 'read:workspace'], ['task_create']],
+    [['write:messages', 'read:workspace', 'read:messages'], ['message_post', 'send_message']],
+  ] as const) {
+    const tools = catalog(scopes);
+    for (const name of names) {
+      assert.ok(tools[name], name);
+      JSON.stringify(tools[name], (key, value) => {
+        if (key === 'description' && typeof value === 'string') {
+          for (const ref of references(value)) assert.ok(tools[ref], name + ' recommends ' + ref);
+        }
+        return value;
+      });
+    }
+    if (tools.note_list) {
+      assert.match(tools.note_list.description, /^Deprecated: use document_search\./);
+      assert.match(tools.note_get.description, /^Deprecated: use document_get\./);
+    }
+  }
+});
+
 test('personal assignments and messages distinguish attempts from results', () => {
   const tools = catalog(full);
   for (const name of ['task_create', 'task_update']) {
-    assert.match(tools[name].description, /attempts.*dispatch.*same assignee.*completion/i);
+    assert.match(tools[name].description, /attempts.*dispatch.*completion/i);
   }
   const update = tools.task_update;
+  assert.doesNotMatch(tools.task_create.description, /same assignee/i);
+  assert.match(update.description, /same assignee/i);
   assert.match(update.description, /ignores.*due_date.*comment.*comment_on_task/i);
+  assert.match(update.description, /task_bulk_update.*task_ids.*updates\.due_date/);
+  assert.equal(tools.task_bulk_update.inputSchema.properties.task_ids.minItems, 1);
+  assert.ok(tools.task_bulk_update.inputSchema.properties.updates.properties.due_date);
   const patch = update.inputSchema.properties.patch.properties;
-  assert.match(patch.due_date.description, /ignored/i);
+  assert.match(patch.due_date.description, /ignored.*task_bulk_update.*task_ids.*updates\.due_date/i);
   assert.match(patch.comment.description, /ignored.*comment_on_task/i);
   assert.match(tools.message_post.description, /connected (person|user|human).*prefer send_message/i);
   for (const name of ['send_message', 'comment_on_task', 'resolve_targets', 'resolve_member', 'resolve_project', 'resolve_space']) {

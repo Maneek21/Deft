@@ -3445,7 +3445,7 @@ function operationalBoundary() {
     operationally_headless: false,
     ui_only: [
       'chat corrections and reactions',
-      'document sharing and file uploads',
+      'file uploads and changing who can open an existing document',
       'meeting invitations and room membership changes',
       'initial workspace authentication and connector authorization',
       'billing and provider secrets',
@@ -4366,6 +4366,7 @@ function deprecatedNote(name: keyof typeof DEPRECATED_HUMAN_NOTE_TOOLS): string 
 }
 
 const personalMentionGuidance = 'Search one person, agent, task, wiki page or document at a time. Confirm the match, insert the exact returned token unchanged in supported content, then verify the saved mention against the returned ref. A display name alone does not tag anyone.';
+const personalDueDateGuidance = 'Use task_bulk_update with task_ids: [task_id] and updates.due_date to set a date or clear it with null.';
 
 function operationalHumanSchemas(): Array<Record<string, unknown>> {
   const read = (name: string, title: string, description: string, properties: Record<string, unknown> = {}, required?: string[]) => ({
@@ -4793,8 +4794,9 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
       if (next.name === 'native_mentions_search') next.description = personalMentionGuidance;
       if (next.name === 'task_create' || next.name === 'task_update') {
         const action = next.name === 'task_create' ? 'Create a task and optional subtasks.'
-          : 'Update a task. Deft ignores patch.due_date and patch.comment. Change due dates in Deft and use comment_on_task for comments.';
-        next.description = action + ' Assigning an agent employee attempts dispatch. Keeping the same assignee does not queue work again. Assignment does not prove completion.';
+          : 'Update a task. Deft ignores patch.due_date and patch.comment. ' + personalDueDateGuidance
+            + ' Use comment_on_task for comments. Keeping the same assignee does not queue work again.';
+        next.description = action + ' Assigning an agent employee attempts dispatch. Assignment does not prove completion.';
       }
       if (next.name === 'message_post') {
         next.description = 'Post to a space or thread as the connected person. Prefer send_message.';
@@ -4832,7 +4834,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
           const patch = inputSchema?.properties?.patch;
           if (isRecordValue(patch) && isRecordValue(patch.properties)) {
             const { due_date, comment } = patch.properties;
-            if (isRecordValue(due_date)) due_date.description = 'Ignored. Change the due date in Deft.';
+            if (isRecordValue(due_date)) due_date.description = 'Ignored. ' + personalDueDateGuidance;
             if (isRecordValue(comment)) comment.description = 'Ignored. Use comment_on_task.';
           }
         }
