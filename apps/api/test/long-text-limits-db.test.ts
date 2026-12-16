@@ -12,6 +12,7 @@ import { after, before, test } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { humanCommentOnTask, humanWikiUpsert, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
 import type { ToolContext } from '../src/lib/mcp-tools/types.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -65,6 +66,10 @@ before(async () => {
   await q('INSERT INTO orgs(id,name,slug) VALUES($1,$2,$3)', [orgId, 'Long text', `long-text-${orgId}`]);
   await q("INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,'Rowan Ash','human',false)", [personId, `${personId}@example.test`]);
   await q("INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'owner',true)", [randomUUID(), orgId, personId]);
+  const { tokenId } = await issuePersonalMcpToken({
+    orgId, userId: personId, createdBy: personId, name: 'Personal text limits', scopes: ctx.scopes,
+  });
+  ctx.token_id = tokenId;
   await q("INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,'long-text','public',$3)", [spaceId, orgId, personId]);
   await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), spaceId, personId]);
   await q("INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,'Long text','LTX',$3)", [projectId, orgId, personId]);
@@ -131,7 +136,7 @@ test('a Knowledge page: 500,000 characters are saved, one more is refused, on cr
   refused(await call('POST', '/wiki', { title: 'Longer page', type: 'fact', content: words(PAGE + 1) }), PAGE_REFUSED);
   refused(await call('PATCH', `/wiki/${made.body.slug}`, { title: 'Not this', content: words(PAGE + 1) }), PAGE_REFUSED);
   refused(await call('POST', `/spaces/${spaceId}/knowledge`, { type: 'fact', title: 'Panel page', content: words(PAGE + 1) }), PAGE_REFUSED);
-  const tool = await humanWikiUpsert({ title: 'Assistant page', content: words(PAGE + 1), idempotency_key: randomUUID() } as any, ctx) as any;
+  const tool = await humanWikiUpsert({ title: 'Assistant page', content: words(PAGE + 1) } as any, ctx) as any;
   assert.equal(tool.isError, true);
   assert.equal(toolText(tool), PAGE_REFUSED);
   assert.deepEqual(await q('SELECT title, char_length(content) AS n FROM wiki_pages WHERE org_id=$1', [orgId]), [{ title: 'Long page', n: PAGE }]);
@@ -158,7 +163,7 @@ test('a page already over the limit can still be opened and edited without makin
   // Refused when made longer.
   refused(await call('PATCH', `/wiki/${slug}`, { content: words(PAGE + 101) }), PAGE_REFUSED);
   refused(await call('PATCH', `/spaces/${spaceId}/knowledge/${id}`, { content: words(PAGE + 101) }), PAGE_REFUSED);
-  const toolLonger = await humanWikiUpsert({ slug, scope: 'space', space_id: spaceId, title: 'Old long page', content: words(PAGE + 101), idempotency_key: randomUUID() }, ctx) as any;
+  const toolLonger = await humanWikiUpsert({ slug, scope: 'space', space_id: spaceId, title: 'Old long page', content: words(PAGE + 101) }, ctx) as any;
   assert.equal(toolLonger.isError, true);
   assert.equal(toolText(toolLonger), PAGE_REFUSED);
   assert.equal(await length(), PAGE + 100);
@@ -168,7 +173,7 @@ test('a page already over the limit can still be opened and edited without makin
   assert.equal((await call('PATCH', `/wiki/${slug}`, { title: 'Renamed again', content: original })).status, 200);
   assert.equal((await call('PATCH', `/spaces/${spaceId}/knowledge/${id}`, { title: 'Panel renamed' })).status, 200);
   assert.equal((await call('PATCH', `/spaces/${spaceId}/knowledge/${id}`, { title: 'Panel renamed again', content: original })).status, 200);
-  const toolSame = await humanWikiUpsert({ slug, scope: 'space', space_id: spaceId, title: 'Assistant renamed', content: original, idempotency_key: randomUUID() }, ctx) as any;
+  const toolSame = await humanWikiUpsert({ slug, scope: 'space', space_id: spaceId, title: 'Assistant renamed', content: original }, ctx) as any;
   assert.notEqual(toolSame.isError, true, toolText(toolSame));
   assert.equal(await length(), PAGE + 100);
 
@@ -177,6 +182,33 @@ test('a page already over the limit can still be opened and edited without makin
   assert.equal(await length(), PAGE + 99);
   assert.equal((await call('PATCH', `/wiki/${slug}`, { content: words(PAGE + 98) })).status, 200);
   assert.equal(await length(), PAGE + 98);
+});
+
+test('a personal wiki retry key cannot authorize an unverified create or edit', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const id = randomUUID(), slug = `keyed-page-${id}`;
+  const original = words(PAGE + 100);
+  const state = async () => ({
+    pages: await q('SELECT id, title, content, version FROM wiki_pages WHERE org_id=$1 ORDER BY id', [orgId]),
+    history: await q('SELECT v.id FROM wiki_page_versions v JOIN wiki_pages p ON p.id=v.page_id WHERE p.org_id=$1 ORDER BY v.id', [orgId]),
+    receipts: await q('SELECT id FROM native_create_requests WHERE org_id=$1 ORDER BY id', [orgId]),
+    operations: await q('SELECT id FROM wiki_ops_log WHERE org_id=$1 ORDER BY id', [orgId]),
+  });
+  const denied = async (input: Parameters<typeof humanWikiUpsert>[0]) => {
+    const before = await state();
+    const result = await humanWikiUpsert({ ...input, idempotency_key: randomUUID() }, ctx);
+    assert.equal(result.isError, true);
+    assert.equal(toolText(result), 'UNKNOWN_COMPLETION: Check the original receipt before trying again.');
+    assert.deepEqual(await state(), before);
+  };
+  await denied({ title: 'Assistant page', content: words(PAGE + 1) });
+  await denied({ title: 'New keyed page', content: 'Within the limit.' });
+  await q("INSERT INTO wiki_pages(id,org_id,scope,space_id,user_id,type,title,slug,content,created_via) VALUES($1,$2,'space',$3,$4,'fact','Old keyed page',$5,$6,'manual')",
+    [id, orgId, spaceId, personId, slug, original]);
+  const target = { slug, scope: 'space', space_id: spaceId };
+  await denied({ ...target, title: 'Old long page', content: words(PAGE + 101) });
+  await denied({ ...target, title: 'Assistant renamed', content: original });
+  await denied({ ...target, title: 'Raced upsert', content: words(PAGE + 50) });
 });
 
 test('a save that waited for another one is measured against the page as it is then', async (t) => {
@@ -221,7 +253,7 @@ test('a save that waited for another one is measured against the page as it is t
   await raced('Raced entry', entry.id, (content) => patched(`/spaces/${spaceId}/knowledge/${entry.id}`, content));
   const upserted = await longPage('Raced upsert');
   await raced('Raced upsert', upserted.id, async (content) => toolText(await humanWikiUpsert({
-    slug: upserted.slug, scope: 'space', space_id: spaceId, title: 'Raced upsert', content, idempotency_key: randomUUID(),
+    slug: upserted.slug, scope: 'space', space_id: spaceId, title: 'Raced upsert', content,
   }, ctx)));
 
   const key = randomUUID();
