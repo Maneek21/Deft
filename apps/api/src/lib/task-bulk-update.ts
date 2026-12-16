@@ -19,7 +19,7 @@ import { visibleTaskCondition } from './task-visibility.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { isGuestRole, type PeopleViewer } from './people-visibility.js';
 import { syncNotificationToAttention } from './attention.js';
-import { emitToUser, emitOrgTaskEvent } from '../socket.js';
+import { deliverBulkTaskEvent, emitToUser, emitOrgTaskEvent } from '../socket.js';
 
 export const bulkTaskUpdateSchema = z.object({
   task_ids: z.array(z.string().min(1)).min(1).max(50),
@@ -424,7 +424,9 @@ async function applyBulkUpdate(input: BulkTaskUpdateInput, actor: BulkTaskActor,
       try { emitToUser(notification.org_id, notification.user_id, 'notification:new', notification); }
       catch { console.error('Failed to deliver grouped bulk-assign notification'); }
     }
-    emitOrgTaskEvent(actor.orgId, 'task:bulk_updated', { task_ids: updatedIds, changed_fields: Object.entries(updates).filter(([, value]) => value !== undefined).map(([field]) => field) });
+    const payload = { task_ids: updatedIds, changed_fields: Object.entries(updates).filter(([, value]) => value !== undefined).map(([field]) => field) };
+    if (transaction) await deliverBulkTaskEvent(actor.orgId,payload);
+    else emitOrgTaskEvent(actor.orgId, 'task:bulk_updated', payload);
   };
   const summary = {
     success: true,
@@ -433,5 +435,5 @@ async function applyBulkUpdate(input: BulkTaskUpdateInput, actor: BulkTaskActor,
     updated_ids: updatedIds,
     fields: [...new Set(activityRows.map((row) => row.field).filter(Boolean))],
   };
-  return { summary, afterCommit, needsAttention: !!notification };
+  return { summary, afterCommit, needsDelivery: true };
 }
