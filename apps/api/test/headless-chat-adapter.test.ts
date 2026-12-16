@@ -19,7 +19,7 @@ test('group-only and overlapping mentions wake each eligible private employee on
   let active = false;
   const queued: string[] = [];
   const candidates: string[][] = [];
-  let scale = 0, statements = 0, direct = false;
+  let scale = 0, statements = 0, direct = false, empty = false;
   const roster = () => Array.from({length:scale},(_,i) => ['employee-'+i,'user-'+i]);
   t.mock.method(db,'transaction',async (fn: (tx:typeof db) => Promise<unknown>) => {
     active = true;
@@ -38,7 +38,7 @@ test('group-only and overlapping mentions wake each eligible private employee on
       if (scale && s.includes('from "space_members"') && !s.includes('join "spaces"')) return {rows:roster().map(([,id]) => [id])};
       if (scale && s.includes('from "agent_employees"') && !s.includes('join "users"')) return {rows:roster()};
       if (s.includes('from "spaces"') && s.includes('app_private_defty_seals')) return {rows:[[false,direct?'dm':'private',false,'author',direct?'a':null,false]]};
-      if (direct && s.includes('from "agent_employees"')) return {rows:[]};
+      if ((direct || empty) && s.includes('from "agent_employees"')) return {rows:[]};
       if (s.includes('from "space_members"')) return {rows:s.includes('join "spaces"') ? [[false,'private',false]] : [['a'],['b']]};
       if (s.includes('from "spaces"')) return {rows:[['private']]};
       if (s.includes('from "user_groups"')) return {rows:[['a'],['b'],['outsider']]};
@@ -49,6 +49,11 @@ test('group-only and overlapping mentions wake each eligible private employee on
     if (s.includes('from "agent_employees"')) {
       assert.ok(s.includes('for share'));
       if (direct) return {rows:[['ea']]};
+      if (empty) {
+        assert.ok(values.includes('a'));
+        assert.ok(!values.includes('eb'));
+        return {rows:[['ea','a']]};
+      }
       if (scale) return {rows:roster().filter(([id]) => values.includes(id))};
       candidates.push(values.filter((v): v is string => typeof v === 'string' && ['ea','eb','ex'].includes(v)));
       return {rows:[['ea','a'],['eb','b']]};
@@ -88,9 +93,16 @@ test('group-only and overlapping mentions wake each eligible private employee on
     assert.equal(result.isError,false);
     assert.deepEqual(queued.splice(0),roster().map(([id]) => id));
     console.log('private group recipients',scale,'statements',statements);
+    assert.equal(statements,21+scale);
+  }
+  scale = 0;
+  empty = true;
+  for (const content of ['@crew hello','@crew <@a|Alice> hello','<@a|Alice> hello']) {
+    const restored = await humanSendMessage({space_id:'room',content},ctx);
+    assert.equal(restored.isError,false);
+    assert.deepEqual(queued.splice(0),content.includes('<@a|') ? ['ea'] : []);
   }
   direct = true;
-  scale = 0;
   statements = 0;
   const result = await humanSendMessage({space_id:'room',content:'hello'},ctx);
   assert.equal(result.isError,false,result.content[0]!.text);
@@ -116,10 +128,16 @@ function fixture(t: TestContext, tool: string, viewer = ctx, request: Record<str
     state.statements.push(sql);
     assert.ok(inside);
     if (sql.includes("set_config('lock_timeout'")) {
-      assert.match(sql,/least\(1500,coalesce\(nullif\(setting::integer,0\),1500\)\)/);
-      return {rows:[{live:!state.expiredAtAuthorization}]};
+      assert.match(sql,/set_config\('statement_timeout'/);
+      assert.doesNotMatch(sql,/oauth|clock_timestamp/i);
+      return {rows:[]};
     }
-    if (sql.includes('clock_timestamp()')) return {rows:state.expired ? [] : [{live:true}]};
+    if (sql.includes('clock_timestamp()')) {
+      assert.match(sql,/clock_timestamp\(\) AT TIME ZONE 'UTC'/);
+      const locked = state.statements.findLastIndex(s => s.includes('for update')) >
+        state.statements.findLastIndex(s => s.includes("set_config('lock_timeout'"));
+      return {rows:(locked ? state.expired : state.expiredAtAuthorization) ? [] : [{live:true}]};
+    }
     if (sql.includes('from "users"') || sql.includes('from "agent_employees"')) return {rows:[['peer']]};
     if (sql.includes('for update') && sql.includes('from "spaces"')) return {rows:[['room',state.roomType]]};
     if (sql.includes('pg_try_advisory_xact_lock')) return {rows:[{acquired:!state.busy}]};
@@ -144,7 +162,7 @@ function fixture(t: TestContext, tool: string, viewer = ctx, request: Record<str
 }
 
 for (const [tool, call] of operations) {
-  test(tool + ' separates replay contention from unknown history and rechecks the thread', async t => {
+  test(tool + ' withholds replay on projection contention and rechecks the thread', async t => {
     const request = {...args,parent_id:'anchor'};
     const state = fixture(t,tool,ctx,request);
     for (const code of ['55P03','40P01','40001']) {
@@ -180,7 +198,7 @@ for (const [tool, call] of operations) {
       const s = q.text.trim();
       seen.push(s);
       if (s.includes('join "mcp_tokens"')) return {rows:[[ctx.scopes]]};
-      if (s.includes('from "spaces"')) return {rows:[[false,'private',false,'author',null]]};
+      if (s.includes('from "spaces"')) return {rows:[[false,'private',false,'author',null,false]]};
       if (s.includes('WITH RECURSIVE')) return {rows:s.includes('is_deleted') ? [] : [{id:'gone'}]};
       if (s.includes('from "messages"')) return {rows:[['anchor','room']]};
       return {rows:[]};
@@ -203,6 +221,7 @@ for (const [tool, call] of operations) {
       assert.ok(projection.includes(check), check);
     }
     console.log(tool, 'write-only replay statements', state.statements.length);
+    assert.equal(state.statements.length,7);
     state.hidden = true;
     const hidden = await call(args, ctx);
     assert.equal(hidden.isError, true);
@@ -240,6 +259,11 @@ test('only an access refresh on the same grant retains the receipt', async t => 
   const state = fixture(t, 'send_message', oauth);
   const result = await humanSendMessage(args, {...oauth,token_id:'refreshed'});
   assert.equal(wasReplayed(result), true);
+  const setup = state.statements.filter(s => s.includes('set_config'));
+  assert.equal(setup.length,1);
+  assert.doesNotMatch(setup[0]!,/oauth|clock_timestamp/);
+  assert.equal(state.statements.filter(s => s.includes('clock_timestamp()')).length,2);
+  console.log('OAuth replay statements',state.statements.length);
   for (const change of [{client_id:'other'}, {grant_id:'other'}]) {
     assert.match((await humanSendMessage(args, {...oauth,...change})).content[0]!.text, /UNKNOWN_COMPLETION/);
   }
@@ -295,6 +319,21 @@ test('named direct destinations and wider agent rooms require explicit audience 
   const result = await humanMessagePost({space_id:'room',content:'@defty hi'},ctx);
   assert.match(result.content[0]!.text,/Web/);
   assert.ok(!seen.some(s => /^insert/i.test(s)));
+});
+
+test('a roster label cannot authorize a named group DM even if the type changed',async t => {
+  let selected = 'group_dm', current = 'private';
+  t.mock.method(pg.Pool.prototype,'query',async(q:{text:string}) => {
+    if (q.text.includes('join "mcp_tokens"')) return {rows:[[ctx.scopes]]};
+    if (q.text.includes('FROM spaces s')) return {rows:[{id:'room',type:selected,name:'Alice and Bob',description:null}]};
+    if (q.text.includes('from "spaces"')) return {rows:[[false,current,false,'author',null,false]]};
+    assert.fail('unexpected preparation');
+  });
+  for ([selected,current] of [['group_dm','private'],['private','group_dm'],['group_dm','group_dm']]) {
+    const result = await humanSendMessage({space_name:'Alice and Bob',content:'@defty hello'},ctx);
+    assert.match(result.content[0]!.text,/space_id/);
+    assert.doesNotMatch(result.content[0]!.text,/Alice|Bob/);
+  }
 });
 
 test('send rejects contradictory or malformed destinations before setup',async t => {
@@ -383,7 +422,7 @@ for (const [name, call] of operations) {
     let active = false, revoked = false, left = false, loseAck = false, changed = false, sealed = false;
     const statements: string[] = [];
     const committed: string[] = [];
-    let next: string | undefined;
+    let next: string | undefined, lockError = '';
     t.mock.method(db,'transaction',async (fn: (tx:typeof db) => Promise<unknown>) => {
       assert.equal(active,false);
       active = true;
@@ -401,11 +440,11 @@ for (const [name, call] of operations) {
       if (sql.includes("set_config('lock_timeout'")) return {rows:[]};
       if (sql.includes('from "users"') && sql.includes('for share')) return {rows:[['author']]};
       if (sql.includes('join "oauth_access_tokens"')) {
-        assert.match(sql,/clock_timestamp\(\)/);
+        assert.match(sql,/clock_timestamp\(\) AT TIME ZONE 'UTC'/);
         return {rows:[[ctx.scopes,ctx.scopes]]};
       }
       if (sql.includes('FROM oauth_access_tokens')) {
-        assert.match(sql,/clock_timestamp\(\)/);
+        assert.match(sql,/clock_timestamp\(\) AT TIME ZONE 'UTC'/);
         return {rows:[]};
       }
       if (sql.includes('join "mcp_tokens"')) {
@@ -414,13 +453,14 @@ for (const [name, call] of operations) {
       }
       if (!active) {
         if (sql.includes('from "space_members"')) return {rows:[[false,'public',false]]};
-        if (sql.includes('from "spaces"') && sql.includes('app_private_defty_seals')) return {rows:[[false,'public',false,'author',null]]};
+        if (sql.includes('from "spaces"') && sql.includes('app_private_defty_seals')) return {rows:[[false,'public',false,'author',null,false]]};
         if (sql.includes('from "spaces"')) return {rows:[['public']]};
         if (sql.includes('app_private_defty_seals') || sql.includes('from "agent_employees"')) return {rows:[]};
       }
       if (active && sql.includes('from "spaces"') && sql.includes('for update')) return {rows:[['room',changed ? 'private' : 'public']]};
       if (active && sql.includes('from "spaces"') && sql.includes('for share')) {
-        return {rows:left || (sealed && sql.includes('app_private_defty_seals')) ? [] : [[ctx.user_id]]};
+        if (lockError) throw Object.assign(new Error('interrupted'),{code:lockError});
+        return {rows:left || (sealed && sql.includes('app_private_defty_seals')) ? [] : [['room',[]]]};
       }
       if (active && sql.startsWith('insert into "messages"')) {
         next = 'message-' + (committed.length+1);
@@ -434,6 +474,7 @@ for (const [name, call] of operations) {
     const first = await send();
     assert.deepEqual(JSON.parse(first.content[0]!.text),{id:'message-1'});
     console.log(name,'plain unkeyed statements',statements.length);
+    assert.equal(statements.length,10);
     const lock = statements.findIndex(s => s.includes('for update'));
     assert.ok(lock >= 0);
     assert.ok(statements.slice(lock+1).some(s => s.includes('app_private_defty_seals') && s.includes('for share')));
@@ -450,6 +491,12 @@ for (const [name, call] of operations) {
     sealed = true;
     assert.match((await send()).content[0]!.text,/FORBIDDEN/);
     sealed = false;
+    for (lockError of ['55P03','40P01','40001','57014']) {
+      const failed = await send();
+      assert.match(failed.content[0]!.text,lockError === '57014' ? /cancel/i : /contention/i);
+      assert.doesNotMatch(failed.content[0]!.text,/destination changed|retry shortly|INTENT_BUSY/i);
+    }
+    lockError = '';
     loseAck = true;
     assert.match((await send()).content[0]!.text,/UNKNOWN_COMPLETION: .*Do not retry automatically/);
     assert.deepEqual(committed,['message-1','message-2','message-3']);

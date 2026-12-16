@@ -3,7 +3,7 @@ import { runMcpWrite } from '../../../mcp-receipts.js';
 import { mcpResourceUrl } from '../../../public-url.js';
 import { resolveHumanSpace } from './people.js';
 import { currentRoomNameSql, liveRoomPersonSql, activeHumanMemberSql } from './tasks.js';
-import { and, desc, eq, inArray, isNull, ne, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { db, type DbTransaction } from '../../../db.js';
 import { messageAuthorForAgentsSql } from '../../../message-author-for-agents.js';
 import { extractNativeMentions, isMessageTooLong, MESSAGE_TOO_LONG_ERROR, NativeMentionLimitError } from '@deft/shared';
@@ -39,18 +39,17 @@ import { withIdempotency } from '../idempotency.js';
 function unexpiredToken(ctx:HumanToolContext) {
   return sql`SELECT 1 FROM oauth_access_tokens
     WHERE org_id = ${ctx.org_id} AND user_id = ${ctx.user_id} AND id = ${ctx.token_id}
-      AND expires_at > clock_timestamp()`;
+      AND expires_at > (clock_timestamp() AT TIME ZONE 'UTC')`;
 }
 
-// Bound each local lock wait, preserving any tighter session setting.
-// This does not extend the statement timeout or impose a whole-call deadline.
-async function boundWait(tx:DbTransaction, authorized?:HumanToolContext) {
-  const oauth = authorized?.principal_kind === 'oauth' ? authorized : undefined;
-  const result = await tx.execute<{live:boolean}>(sql`SELECT set_config('lock_timeout',
-    least(1500,coalesce(nullif(setting::integer,0),1500))::text || 'ms',true),
-    ${oauth ? sql`EXISTS (${unexpiredToken(oauth)})` : sql`true`} AS live
-    FROM pg_settings WHERE name='lock_timeout'`);
-  if (oauth && !result.rows[0]?.live) throw new McpWriteError('FORBIDDEN');
+// Both pg_settings values use milliseconds. Zero means unlimited. These
+// limits apply to individual waits and statements within this transaction.
+async function boundWait(tx:DbTransaction) {
+  await tx.execute(sql`SELECT
+    set_config('lock_timeout',least(1500,nullif(l.setting::integer,0))::text || 'ms',true),
+    set_config('statement_timeout',least(10000,nullif(s.setting::integer,0))::text || 'ms',true)
+    FROM pg_settings l CROSS JOIN pg_settings s
+    WHERE l.name='lock_timeout' AND s.name='statement_timeout'`);
 }
 
 // Wake planning reads the committed DM. Lock both people while finding or
@@ -256,7 +255,7 @@ async function currentConnection(ctx: HumanToolContext, tx?: DbTransaction) {
       eq(oauthAccessTokens.org_id, orgMembers.org_id), eq(oauthAccessTokens.user_id, orgMembers.user_id),
       eq(oauthAccessTokens.client_id, oauthGrants.client_id)))
     .where(and(member, eq(oauthAccessTokens.id, ctx.token_id), eq(oauthAccessTokens.resource, mcpResourceUrl()),
-      isNull(oauthAccessTokens.revoked_at),sql`${oauthAccessTokens.expires_at} > clock_timestamp()`));
+      isNull(oauthAccessTokens.revoked_at),sql`${oauthAccessTokens.expires_at} > (clock_timestamp() AT TIME ZONE 'UTC')`));
   const [row] = await (tx ? query.for('share') : query);
   return !!row
     && ctx.scopes.every(scope => row.scopes.includes(scope) && row.grant.includes(scope));
@@ -355,9 +354,14 @@ function currentMention(content: string) {
 // an ordinary last-use update must not cause us to silently lose a wake.
 async function lockEmployees(tx: DbTransaction, {input,employees,direct}: PreparedDelivery) {
   if (employees.isDirect !== direct) throw new McpWriteError('FORBIDDEN');
-  if (!employees.employeeIds.length) return [];
-  const candidates = and(eq(agentEmployees.org_id,input.orgId),inArray(agentEmployees.id,employees.employeeIds),
-    inArray(agentEmployees.user_id,input.mentionedUserIds));
+  if (direct) return [];
+  // Explicit IDs survive a transient absence. A group-only recipient must
+  // have been selected during preparation and still match the group now.
+  const explicit = parseMentions(input.content).userIds;
+  if (!employees.employeeIds.length && !explicit.length) return [];
+  const candidates = and(eq(agentEmployees.org_id,input.orgId),
+    or(inArray(agentEmployees.user_id,explicit),and(inArray(agentEmployees.id,employees.employeeIds),
+      inArray(agentEmployees.user_id,input.mentionedUserIds))));
   const people = (await tx.select({id:users.id}).from(users)
     .where(inArray(users.id,tx.select({user:agentEmployees.user_id}).from(agentEmployees).where(candidates)))
     .orderBy(users.id).for('share')).map(row => row.id);
@@ -368,7 +372,7 @@ async function lockEmployees(tx: DbTransaction, {input,employees,direct}: Prepar
   if (!active.length) return [];
   return tx.select({id:agentEmployees.id,user:agentEmployees.user_id}).from(agentEmployees)
     .where(and(candidates,inArray(agentEmployees.user_id,active.map(row => row.user)),
-      direct ? undefined : currentMention(input.content),
+      currentMention(input.content),
       eq(agentEmployees.is_active,true),eq(agentEmployees.is_deleted,false),
       ne(agentEmployees.runtime_kind,'defty_system'),employeeNotPostingOnlyCondition()))
     .orderBy(agentEmployees.id).for('share', {of:agentEmployees});
@@ -397,8 +401,11 @@ function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Des
     // payload. Neither a missing result nor matching text proves this intent.
     compatibility: async () => ({status: 'unknown' as const}),
     async authorize(tx:DbTransaction) {
-      await boundWait(tx,prepared ? undefined : ctx);
-      if (!prepared) return !requireScope(ctx,'write:messages');
+      await boundWait(tx);
+      if (!prepared) {
+        await checkExpiry(tx,ctx);
+        return !requireScope(ctx,'write:messages');
+      }
       if (prepared.room.peer) await lockPeople(tx,ctx.org_id,[ctx.user_id,prepared.room.peer]);
       return currentConnection(ctx,tx);
     },
@@ -423,17 +430,12 @@ function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Des
       return row.id;
     },
     async project(tx: DbTransaction, id: string) {
-      try {
-        const result = await projectDelivery(tx, ctx, tool, target, id, !prepared);
-        await checkExpiry(tx,ctx);
-        if (!result && prepared) throw new McpWriteError('FORBIDDEN');
-        return result;
-      } catch (error) {
-        // A failed locking statement aborts the transaction. No current
-        // audience or terminal expiry proof is available for retry advice.
-        if (!prepared && contention(error)) throw new McpWriteError('UNKNOWN_COMPLETION');
-        throw error;
-      }
+      // Failed replay statements propagate to withIdempotency. Never query
+      // an aborted transaction or infer current visibility from a lock miss.
+      const result = await projectDelivery(tx, ctx, tool, target, id, !prepared);
+      await checkExpiry(tx,ctx);
+      if (!result && prepared) throw new McpWriteError('FORBIDDEN');
+      return result;
     },
     async finish() {
       if (completed && prepared) await finishDeftyWake(completed.outcome, {...prepared.input, messageId: completed.messageId});
@@ -441,10 +443,16 @@ function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Des
   };
 }
 
-function contention(error: unknown) {
-  if (!(error instanceof Error)) return false;
-  return [error,error.cause].some(cause => cause instanceof Error && 'code' in cause
-    && (cause.code === '55P03' || cause.code === '40P01' || cause.code === '40001'));
+function interruptedWrite(error: unknown, setup = false) {
+  if (!(error instanceof Error) || error instanceof McpWriteError) return;
+  const detail = setup ? 'Conversation setup stopped before posting.' : 'The message transaction rolled back.';
+  for (const cause of [error,error.cause]) {
+    if (!(cause instanceof Error) || !('code' in cause)) continue;
+    if (cause.code === '57014') return errorResult('CANCELLED: The database operation was cancelled. ' + detail);
+    if (cause.code === '55P03' || cause.code === '40P01' || cause.code === '40001') {
+      return errorResult('CONFLICT: Database contention interrupted the request. ' + detail);
+    }
+  }
 }
 
 async function deliver(ctx: HumanToolContext, tool: ChatOperation, target: Destination & {spaceId: string},
@@ -457,7 +465,8 @@ async function deliver(ctx: HumanToolContext, tool: ChatOperation, target: Desti
       effect: adapter.effect, project: adapter.project});
   } catch (error) {
     if (error instanceof NativeMentionLimitError) return errorResult('VALIDATION_ERROR: ' + error.message);
-    if (contention(error)) return errorResult('CONFLICT: The destination changed. No message was sent.');
+    const interrupted = interruptedWrite(error);
+    if (interrupted) return interrupted;
     if (!(error instanceof McpWriteError)) throw error;
     // The call recorder recognizes UNKNOWN_COMPLETION. Keep the stronger
     // unkeyed guidance because repeating this call is a new send.
@@ -562,6 +571,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
   if ((hasSpace || threadId) && (userId || email || name)) return invalid();
   if (threadId && directSpace.space_name) return invalid();
   const explicitPeer = () => errorResult('Confirm the recipient and use user_id for a direct message, or open the conversation in Web.');
+  const explicitGroup = () => errorResult('Confirm the current participants in Web and use the group conversation space_id.');
   const destination: Destination = threadId ? {kind: 'thread', threadId,spaceId:directSpace.space_id}
     : hasSpace ? {kind: 'space', spaceId: directSpace.space_id}
     : {kind: 'dm', recipient: userId};
@@ -590,6 +600,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
         const spaceResult = await resolveHumanSpace(ctx, directSpace);
         if (spaceResult.error) return spaceResult.error;
         if (!spaceResult.space) return errorResult('send_message: space not found');
+        if (spaceResult.space.type === 'group_dm') return explicitGroup();
         if (spaceResult.space.type === 'dm' || spaceResult.space.type === 'agent_conversation') return explicitPeer();
         spaceId = spaceResult.space.id;
       }
@@ -606,7 +617,8 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       const peer = targetUser.id;
       const lookup = (create:boolean) => findOrCreateHumanDmSpace(ctx,peer,create).catch(error => {
         if (error instanceof McpWriteError) return errorResult(error.code + ': ' + error.message);
-        if (contention(error)) return errorResult('CONFLICT: The destination changed. No message was sent.');
+        const interrupted = interruptedWrite(error,true);
+        if (interrupted) return interrupted;
         throw error;
       });
       let dm = await lookup(false);
@@ -626,6 +638,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       threadId ? 'send_message: user is not a member of the thread space' : 'send_message: user is not a member of this space');
     if ('content' in room) return room;
     if (targetUser && room.peer !== targetUser.id) return errorResult('FORBIDDEN: Recipient unavailable');
+    if (directSpace.space_name && room.type === 'group_dm') return explicitGroup();
     if (directSpace.space_name && directRoom(room.type)) return explicitPeer();
     normalized ??= await normalizeChatMentions(ctx.org_id, rawContent);
     if (!normalized.ok) return errorResult(`send_message: ${normalized.error}`);
