@@ -1167,7 +1167,7 @@ export default function McpAccessPage() {
 
             {tokenSetupClient && !newToken && guest === null && (setupStep === 1 || setupStep === 2) && (
               <div role="status" className="mb-4 text-sm">
-                {loading ? 'Checking your workspace role?' : (
+                {loading ? 'Checking your workspace role.' : (
                   <>
                     We could not verify your workspace role. Your choices are saved on this page.{' '}
                     <button type="button" className="underline" onClick={() => void load()}>Retry role check</button>

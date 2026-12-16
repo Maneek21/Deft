@@ -197,6 +197,7 @@ for (const state of ['delayed', 'failed', 'missing', 'malformed']) {
     assert.ok(next.disabled);
     assert.equal(sent.length, 0);
     if (state === 'delayed') {
+      assert.equal(document.querySelector('[role="status"]')?.textContent, 'Checking your workspace role.');
       await act(async () => resolve(Response.json({ tokens: [], is_guest: true })));
     } else {
       await click('Retry role check');

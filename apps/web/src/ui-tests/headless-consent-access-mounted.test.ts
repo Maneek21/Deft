@@ -19,7 +19,7 @@ test('a personal connection can keep just the checked task access on phone and l
     'next/navigation': `const params = new URLSearchParams('client_id=example');
       export const useSearchParams = () => params, useRouter = () => ({});`,
     'next/image': 'export default function Image() { return null }',
-    '@/lib/auth-context': `const user = { email: 'reader@example.test' };
+    '@/lib/auth-context': `const user = { email: 'reader@example.test', role: 'member' };
       export const useAuth = () => ({ user, loading: false });`,
     '@/lib/api': `export const api = {
       get: async () => Response.json({
