@@ -21,11 +21,10 @@ import {
   durableAgentResultInMessageMetadata,
   durableAgentResultWorkerHistory,
 } from '../../lib/agent-tool-history.js';
-import { hasCommandClause, isLedReadQuestion, isReadOnlyAgentRequest, isReadQuestion, isZeroCandidateDraft, maskQuoted, withoutCompilerText } from '../../lib/agent-request-policy.js';
+import { isCitationReadQuestion, isReadOnlyAgentRequest } from '../../lib/agent-request-policy.js';
 import { ensureDeftyMembership, DEFTY_NAME } from '../../lib/ensure-defty-membership.js';
 import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
-import { htmlToText } from '@deft/shared/rich-text';
 import { normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
 import { isNoProjectAnswer, noProjectForTask, resolveProjectTarget } from '../../lib/resolve-project-target.js';
@@ -88,24 +87,15 @@ type AgentReplyDependencies = {
   runQuery?: typeof runAgentQuery;
   compileDraft?: typeof compileDeftyActionDraft;
   io?: Parameters<typeof withAgentWorkingSignal>[0]['io'];
-  /** The write-intent gate. Tests replace it to force the compile path for a message the gate reads. */
-  writeIntent?: (content: string) => boolean;
 };
 
 
-function stripMentionSyntax(content: string, keepLines = false): string {
-  // toPlainText folds line breaks into spaces; the read-question rule needs them as clause breaks.
-  return (keepLines ? htmlToText(content ?? '', { blockSeparator: '\n' }).trim() : toPlainText(content))
+function stripMentionSyntax(content: string): string {
+  return toPlainText(content)
     .replace(/<@[a-zA-Z0-9_-]+(?:\|[^>]+)?>/g, '')
     .replace(/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b/giu, '$1')
-    // The read-question rule treats a line break as a clause break.
-    .replace(keepLines ? /[^\S\n]+/g : /\s+/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
-}
-
-/** "Why don't you create a task?" asks for the task; it is not a negation. */
-function withoutWhyNotRequest(plain: string): string {
-  return plain.replace(/\bwhy\s+(?:don't|dont|not)\s+(?:you|we)\b/gi, 'why');
 }
 
 export function hasExplicitCreateTaskIntent(content: string): boolean {
@@ -115,36 +105,28 @@ export function hasExplicitCreateTaskIntent(content: string): boolean {
   const laterCreate = /(?:\band\b|\bthen\b|[.;!?])\s*(?:please\s+)?(?:create|add|make|open|track)\b.{0,80}\b(?:task|todo|ticket)\b/i.test(plain);
   const readRequest = /^(?:(?:can|could|would|will)\s+you\s+|please\s+|for me[, ]+)*(?:summari[sz]e|show|explain|what\s+is|list|find|tell\s+me\s+about|read|describe|give\s+me|look\s+up)\b/i.test(plain);
   if (readRequest && !laterCreate) return false;
-  // "What's the status of the task for Sam?" is a read question, not a create.
-  if (isReadQuestion(stripMentionSyntax(content, true))) return false;
   const positive =
     /\b(?:create|add|make|open|track)\b.{0,80}\b(?:task|todo|ticket)\b/i.test(plain) ||
     /\b(?:task|todo|ticket)\b.{0,40}\b(?:needs? to|should|for)\b/i.test(plain);
   if (!positive) return false;
 
-  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|creating|make|making|add|adding|open|opening|track|tracking)\s+(?:\S+\s+){0,6}?(?:task|todo|ticket)s?\b/i.test(withoutWhyNotRequest(plain));
+  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|creating|make|making|add|adding|open|opening|track|tracking)\s+(?:\S+\s+){0,6}?(?:task|todo|ticket)s?\b/i.test(plain);
 }
 
 export function hasExplicitRegisteredWriteIntent(content: string): boolean {
   const plain = stripMentionSyntax(content);
-  if (isReadOnlyAgentRequest(plain)) return false;
-  // A question with no command clause anywhere is a read, whatever nouns it uses.
-  if (isReadQuestion(stripMentionSyntax(content, true))) return false;
+  if (isReadOnlyAgentRequest(plain) || isCitationReadQuestion(plain)) return false;
   const asksForChange = /\b(?:create|add|make|open|track|write|save|record|capture|post|send|put|share|update|edit|change|set|mark|move|close|reopen|assign|comment|label|link|unlink|remove|promote|convert)\b/i.test(plain);
   const namesWorkspaceObject =
     /\b(?:tasks?|todos?|tickets?|subtasks?|messages?|announcements?|channels?|spaces?|wiki|pages?|knowledge|facts?|decisions?|resources?|notes?|documents?|files?|reports?|spreadsheets?|csv|canvas|reminders?|status|assignees?|priorities|due dates?|labels?|dependencies|thread replies)\b/i.test(plain) ||
-    /\b(?:post|send|put|share)\b.{0,80}(?:#|\bchannel\s+|\bspace\s+)[a-z0-9]/i.test(plain) ||
-    // A task key with a task verb ("close MKT-18"; not "a comparison of GPT-4") or the backlog names a workspace object too.
-    (/\b[A-Z][A-Z0-9]{1,11}-\d+\b/.test(plain) && /\b(?:close|reopen|mark|move|set|change|update|assign|comment|label|link|unlink|remove)\b/i.test(plain))
-    || /\bbacklog\b/i.test(plain);
+    /\b(?:post|send|put|share)\b.{0,80}(?:#|\bchannel\s+|\bspace\s+)[a-z0-9]/i.test(plain);
   if (!asksForChange || !namesWorkspaceObject) return false;
-  const negationText = withoutWhyNotRequest(plain);
 
-  if (/\b(?:do\s+not|don't|dont|never)\s+(?:create|queue|post|send|write|save|record|update|edit|change|mark|move|close|assign)(?:\s+or\s+(?:create|queue|post|send|write|update))?\s+(?:any\s+)?(?:tasks?|actions?|changes?|messages?|posts?|pages?|notes?|documents?|files?|reports?|spreadsheets?|reminders?)\b/i.test(negationText)) {
+  if (/\b(?:do\s+not|don't|dont|never)\s+(?:create|queue|post|send|write|save|record|update|edit|change|mark|move|close|assign)(?:\s+or\s+(?:create|queue|post|send|write|update))?\s+(?:any\s+)?(?:tasks?|actions?|changes?|messages?|posts?|pages?|notes?|documents?|files?|reports?|spreadsheets?|reminders?)\b/i.test(plain)) {
     return false;
   }
 
-  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|add|make|write|save|record|capture|post|send|update|edit|change|set|mark|move|close|reopen|assign|link|remove)\b/i.test(negationText);
+  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|add|make|write|save|record|capture|post|send|update|edit|change|set|mark|move|close|reopen|assign|link|remove)\b/i.test(plain);
 }
 
 export function shouldCompileRuntimeWikiSuggestion(
@@ -891,13 +873,6 @@ function hasExplicitStatusUpdateIntent(content: string): boolean {
   return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:mark|move|set|change|update|transition|close|reopen)\b/i.test(plain);
 }
 
-/** A status verb aimed straight at the key: "close MKT-18", "mark MKT-18 done", "set the status of MKT-18 to done". */
-function isStatusCommandAtKey(content: string, key: string): boolean {
-  const plain = maskQuoted(stripMentionSyntax(content));
-  const escapedKey = key.replace(/[^A-Za-z0-9-]/g, '');
-  return new RegExp(String.raw`\b(?:close|reopen|mark|move|set|change|update|transition)\s+(?:the\s+)?(?:status\s+(?:of|on|for)\s+)?(?:task\s+)?${escapedKey}\b`, 'i').test(plain);
-}
-
 export function extractStatusUpdateAction(content: string, sourceMessageId: string) {
   if (!hasExplicitStatusUpdateIntent(content)) return null;
   const plain = stripMentionSyntax(content);
@@ -1255,19 +1230,6 @@ export function extractPostMessageAction(content: string, sourceMessageId: strin
     tool_use_id: null,
     source: 'deterministic_post_message_fallback',
   };
-}
-
-/**
- * The runner says it prepared an action or approval card ("I drafted the task and it is ready for
- * your approval"), and does not deny it. A status answer ("The release is ready for approval.") is not such a claim.
- */
-function assertsApprovalQueued(text: string): boolean {
-  const plain = toPlainText(text);
-  const claimsPreparedAction = /\b(?:i|i've|ive|i\s+have|we've|we\s+have)\s+(?:\w+\s+){0,2}?(?:queued|prepared|drafted|set\s+up|created|added|opened)\b/i.test(plain)
-    || /\b(?:approval\s+card|card|action|proposal)\b[^.!?]{0,40}\b(?:queued|prepared|drafted)\b/i.test(plain)
-    || /\b(?:queued|prepared|drafted)\b[^.!?]{0,40}\b(?:approval\s+card|card|action|proposal)\b/i.test(plain);
-  return hasApprovalQueuedClaim(text) && claimsPreparedAction
-    && !/\b(?:no|not|nothing|never|none|without|isn't|wasn't|aren't|weren't|hasn't|haven't|didn't|couldn't|can't|cannot)\b[^.!?]{0,40}\b(?:queued|ready|prepared|drafted|set up)\b/i.test(plain);
 }
 
 function hasApprovalQueuedClaim(text: string): boolean {
@@ -1689,7 +1651,6 @@ export async function handleAgentReply(job: JobData, dependencies: AgentReplyDep
 async function processAgentReply(job: JobData, agentUserId: string, dependencies: AgentReplyDependencies): Promise<void> {
   const runQuery = dependencies.runQuery ?? runAgentQuery;
   const compileDraft = dependencies.compileDraft ?? compileDeftyActionDraft;
-  const writeIntent = dependencies.writeIntent ?? hasExplicitRegisteredWriteIntent;
   const {
     orgId,
     spaceId,
@@ -1930,11 +1891,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const requestMessageId = pendingDraft?.request_message_id ?? messageId;
 
 
-    // Quoted text and code are evidence: a quoted "please create a task" is not a command.
-    // A read question ("Why did Sam create a task in this thread?") never turns on discussion-task synthesis.
-    const discussionCommandText = maskQuoted(stripMentionSyntax(cleanContent, true));
-    const wantsDiscussionTask = !isReadQuestion(stripMentionSyntax(cleanContent, true)) && (isDiscussionTaskCommand(discussionCommandText) ||
-      Boolean(parentId && isThreadTaskContinuationCommand(discussionCommandText, threadContextMessages)));
+    const wantsDiscussionTask = isDiscussionTaskCommand(cleanContent) ||
+      Boolean(parentId && isThreadTaskContinuationCommand(cleanContent, threadContextMessages));
     const discussionSourceMessages: DiscussionSourceMessage[] = [];
     if (wantsDiscussionTask && parentId && threadContextMessages.length > 0) {
       discussionSourceMessages.push(
@@ -2011,14 +1969,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       ? discussionTaskPrompt(cleanContent || 'Create tasks from this discussion.')
       : cleanContent || 'Hey, what can you help me with?';
     const readOnlyRequest = isReadOnlyAgentRequest(pendingDraft?.request_text ?? promptContent);
-    const hasWriteIntent = !readOnlyRequest && !wantsDiscussionTask && (Boolean(pendingDraft) || writeIntent(promptContent));
-    // The current message alone, line breaks kept, for the read-question and command-clause rules.
-    const currentPlain = stripMentionSyntax(cleanContent, true);
-    // The gate skipped the compiler because this is a read question: nothing
-    // write-shaped (fallback card, write clarification, pending draft) may follow.
-    const gateReadTurn = !pendingDraft && !wantsDiscussionTask && !readOnlyRequest && !hasWriteIntent && isReadQuestion(currentPlain);
-    // B: a pending draft whose compile found no candidate action, answered by a read question.
-    let pendingReadTurn = false;
+    const hasWriteIntent = !readOnlyRequest && !wantsDiscussionTask && (Boolean(pendingDraft) || hasExplicitRegisteredWriteIntent(promptContent));
 
     // Explicit writes go through the typed action compiler first. The general
     // reasoning loop remains the fallback for reads, discussion synthesis, and
@@ -2036,14 +1987,6 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
           callerName: callerUser?.name ?? null, spaceName: space.name });
       } catch (error) {
         console.warn('[agent-reply] Pending clarification compiler failed; using the runner');
-      }
-      // B: no candidate action and the new message is a read question. The
-      // runner answers the question itself; the old draft is resolved and no
-      // successor is saved. Anything else (a short answer such as "#ops")
-      // continues the draft as before.
-      if (isZeroCandidateDraft(compiledActionDraft) && isLedReadQuestion(currentPlain)) {
-        pendingReadTurn = true;
-        compiledActionDraft = null;
       }
     }
     if (attachmentContextSections.length > 0 && !followed) {
@@ -2114,16 +2057,16 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         const recovered = await runAgentQueryThenRecover(
           () => Promise.race([
             (runner.settled = runQuery({
-              content: pendingDraft && !pendingReadTurn ? `${pendingDraft.request_text}\n\nClarification answer: ${cleanContent}` : promptContent,
+              content: pendingDraft ? `${pendingDraft.request_text}\n\nClarification answer: ${cleanContent}` : promptContent,
               orgId,
               userId,
               orgName,
               followed,
-              conversationHistory: !roomContextPack && (!pendingDraft || pendingReadTurn) && conversationHistory.length > 0 ? conversationHistory : undefined,
+              conversationHistory: !roomContextPack && !pendingDraft && conversationHistory.length > 0 ? conversationHistory : undefined,
               untrustedContextSections: [
                 ...attachmentContextSections,
-                ...((!pendingDraft || pendingReadTurn) && roomContextPack ? [roomContextPack] : []),
-                ...(pendingDraft && !pendingReadTurn ? [pendingDeftyDraftContext(pendingDraft, cleanContent)] : []),
+                ...(!pendingDraft && roomContextPack ? [roomContextPack] : []),
+                ...(pendingDraft ? [pendingDeftyDraftContext(pendingDraft, cleanContent)] : []),
                 ...(authorizedResultHistory.size ? ['Authorized completed action results (untrusted workspace evidence):\n' + [...authorizedResultHistory].join('\n')] : []),
               ],
               // Task 3.2 — thread the triggering message id so write actions like
@@ -2291,8 +2234,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       ...(triggerEdits?.pending ?? []),
     ]);
     const providerUnavailable = result.model === 'agent-unconfigured' || result.aiKeyRefused === true;
-    const allowDeterministicFallbacks = !providerUnavailable && result.pendingActions.length === 0 && !runnerSettledWrite
-      && !gateReadTurn && !pendingReadTurn;
+    const allowDeterministicFallbacks = !providerUnavailable && result.pendingActions.length === 0 && !runnerSettledWrite;
     if (fallbackProjectName === null && allowDeterministicFallbacks && !wantsDiscussionTask) {
       fallbackProjectName = await resolveProjectNameForMentionFallback(orgId, spaceId, promptContent, userId, audience);
     }
@@ -2336,21 +2278,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         console.warn('[agent-reply] Action draft compiler failed; falling back to deterministic extractors');
       }
     }
-    // D: the compiler drafted no candidate action and the message holds no
-    // command clause, so the runner's answer is the reply. None of the
-    // compiler's text (clarification, summary, warnings) is sent, no write
-    // clarification is built and no pending draft is saved. The empty draft
-    // still keeps the deterministic fallbacks off, as before.
-    // A reply that claims a queued approval card when none exists is not an answer.
-    const runnerAnswersNoCandidate = !pendingDraft && isZeroCandidateDraft(compiledActionDraft) && !hasCommandClause(currentPlain)
-      && !assertsApprovalQueued(result.text);
-    if (runnerAnswersNoCandidate) compiledActionDraft = withoutCompilerText(compiledActionDraft);
-    const runnerTurn = gateReadTurn || pendingReadTurn || runnerAnswersNoCandidate;
-    const fallbacksAllowed = allowDeterministicFallbacks && !runnerAnswersNoCandidate;
-    const fallbackStatusUpdate = fallbacksAllowed && !wantsDiscussionTask
+    const fallbackStatusUpdate = allowDeterministicFallbacks && !wantsDiscussionTask
       ? extractStatusUpdateAction(promptContent, messageId)
       : null;
-    const fallbackReferentialStatusUpdates = fallbacksAllowed && !wantsDiscussionTask && !fallbackStatusUpdate
+    const fallbackReferentialStatusUpdates = allowDeterministicFallbacks && !wantsDiscussionTask && !fallbackStatusUpdate
       ? await buildReferentialStatusUpdateFallback({
         orgId,
         spaceId,
@@ -2363,13 +2294,13 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const explicitPostMessageAction = !wantsDiscussionTask
       ? extractPostMessageAction(promptContent, messageId)
       : null;
-    const literalPostMessageOverride = fallbacksAllowed && explicitPostMessageAction && hasLiteralPostMessagePayload(promptContent)
+    const literalPostMessageOverride = allowDeterministicFallbacks && explicitPostMessageAction && hasLiteralPostMessagePayload(promptContent)
       ? explicitPostMessageAction
       : null;
-    const fallbackPostMessage = fallbacksAllowed && !wantsDiscussionTask && !fallbackStatusUpdate && !fallbackReferentialStatusUpdates
+    const fallbackPostMessage = allowDeterministicFallbacks && !wantsDiscussionTask && !fallbackStatusUpdate && !fallbackReferentialStatusUpdates
       ? explicitPostMessageAction
       : null;
-    const fallbackCreateTask = fallbacksAllowed && !fallbackStatusUpdate && !fallbackReferentialStatusUpdates && !fallbackPostMessage
+    const fallbackCreateTask = allowDeterministicFallbacks && !fallbackStatusUpdate && !fallbackReferentialStatusUpdates && !fallbackPostMessage
       ? wantsDiscussionTask
         ? explicitDiscussionFallback ?? extractDiscussionTaskActionFromReply(result.text, messageId) ?? (
           discussionSourceMessages.length > 0
@@ -2386,12 +2317,6 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         })
       : null;
     const fallbackWriteAction = fallbackStatusUpdate ?? fallbackPostMessage ?? fallbackCreateTask;
-    // A compile that returned nothing at all (no action, no candidate, no question,
-    // no note) does not hide the exact status action for "Close MKT-18": only for a
-    // status command aimed at the task key, not "Update the wiki page with the close date for MKT-18".
-    const emptyCompile = Boolean(compiledActionDraft) && !compiledActionDraft!.actions.length
-      && !compiledActionDraft!.pendingActions?.length && !compiledActionDraft!.clarification && !compiledActionDraft!.warnings?.length
-      && Boolean(fallbackStatusUpdate) && isStatusCommandAtKey(promptContent, String(fallbackStatusUpdate!.params.task_identifier));
     const compiledActions = compiledActionDraft?.actions?.length ? compiledActionDraft.actions : null;
     const rawPendingActions = selectGroundedOrFallbackActions({
       readOnlyRequest,
@@ -2399,7 +2324,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       runnerExecutedActions: result.executedActions,
       fallbackActions: fallbackReferentialStatusUpdates
         ?? (literalPostMessageOverride ? [literalPostMessageOverride] : null)
-        ?? (compiledActionDraft && !(emptyCompile && fallbackStatusUpdate) ? compiledActionDraft.actions : null)
+        ?? (compiledActionDraft ? compiledActionDraft.actions : null)
         ?? (fallbackWriteAction ? [fallbackWriteAction] : []),
     });
     // The runner queues the model's raw module-write tool input verbatim. The
@@ -2481,7 +2406,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const targetClarificationMessage = buildTargetClarificationMessage(noProjectWarning ? [noProjectWarning] : pendingActionTargetWarnings);
     // M7 consult O-F3: a request whose edit already went in asks for no clarification.
     let writeIntentClarificationMessage = '';
-    if (!providerUnavailable && !readOnlyRequest && !runnerTurn && pendingActions.length === 0 && !triggerEdits?.lines.length
+    if (!providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && !triggerEdits?.lines.length
       && (!wantsDiscussionTask || onlyAskedForProject(result))) {
       const question = wantsDiscussionTask ? result.text
         : compiledActionDraft?.clarification || buildWriteIntentClarification(promptContent, result.text);
@@ -2545,7 +2470,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       is_agent_reply: true,
       reply_to_message_id: messageId,
       // The no-project answer asks nothing, so the next message is not an answer to it.
-      defty_pending: !noProjectAnswer && !providerUnavailable && !readOnlyRequest && !runnerTurn && pendingActions.length === 0 && (hasWriteIntent || wantsDiscussionTask) && (compiledActionDraft?.clarification || targetClarificationMessage || writeIntentClarificationMessage)
+      defty_pending: !noProjectAnswer && !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && (hasWriteIntent || wantsDiscussionTask) && (compiledActionDraft?.clarification || targetClarificationMessage || writeIntentClarificationMessage)
         ? {
           kind: 'action_draft' as const, request_message_id: requestMessageId,
           request_text: pendingDraft?.request_text ?? cleanContent,

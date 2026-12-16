@@ -1,4 +1,6 @@
-// Every message a reviewer cited for K35 in rounds 1-3, with the outcome it must get.
+// Every message a reviewer cited for K35 in rounds 1-3, with the outcome the broad classifier
+// (moved to 171) aimed for. In 170 these texts are asserted at base 85688a3d3's outcomes instead
+// (read-question-base-outcomes.ts); only the citation variants in read-question-base-pinned.ts change.
 // read: no write path (the gate, or D on a zero-candidate compile); write: compiles or gets the
 // fallback card; draft: on an open draft it continues the draft (not a led read question).
 // `ambiguous` explains the path taken where the phrase is ambiguous by design.
