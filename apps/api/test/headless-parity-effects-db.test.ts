@@ -4,18 +4,19 @@ import { setupSocket } from '../src/socket.js';
 import { eventRoutes } from '../src/routes/events.js';
 import { documents } from '@deft/db/documents';
 import { setupDrivesFixture } from './fixtures/drives-fixture.js';
-import { humanNoteCreate } from '../src/lib/mcp-tools/human/domains/docs.js';
+import { readNoteDocument } from '../src/lib/legacy-notes.js';
+import { humanNoteCreate, humanNoteUpdate } from '../src/lib/mcp-tools/human/domains/docs.js';
 import { documentCreateReplay } from '../src/lib/mcp-tools/documents.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
-import { events, jobQueue, nativeCreateRequests, orgMembers, orgs, projects, tasks, taskActivity, taskComments, users, spaces, spaceMembers, messages, wikiOpsLog, savedViews, wikiPages } from '@deft/db/schema';
+import { events, jobQueue, oauthAuditEvents, nativeCreateRequests, orgMembers, orgs, projects, tasks, taskActivity, taskComments, users, spaces, spaceMembers, messages, wikiOpsLog, wikiCitations, savedViews, wikiPages } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { runMcpWrite } from '../src/lib/mcp-receipts.js';
 import { calendarCreateAdapter, humanCalendarEventUpdate, humanCalendarEventCancel, humanCalendarEventCreate } from '../src/lib/mcp-tools/human/domains/calendar.js';
-import { memoryWriteAdapter, humanMemoryWrite, humanWikiUpsert } from '../src/lib/mcp-tools/human/domains/knowledge.js';
-import { assignedTaskPage, humanCommentOnTask, humanTaskGet, taskBodyPage, humanTaskUpdate, humanTaskTransition, humanProjectCreate, humanProjectUpdate, humanProjectArchive, humanTaskSavedViewCreate, humanTaskBulkUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
+import { memoryWriteAdapter, humanMemoryList, humanMemoryWrite, humanWikiUpsert } from '../src/lib/mcp-tools/human/domains/knowledge.js';
+import { assignedTaskPage, humanCommentOnTask, humanTaskGet, taskBodyPage, humanTaskUpdate, humanTaskTransition, humanProjectGet, humanProjectCreate, humanProjectUpdate, humanProjectArchive, humanTaskSavedViewCreate, humanTaskBulkUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
 import { withIdempotency } from '../src/lib/mcp-tools/human/idempotency.js';
 import { textResult } from '../src/lib/mcp-tools/types.js';
 import { humanMessagePost } from '../src/lib/mcp-tools/human/domains/chat.js';
@@ -31,7 +32,7 @@ after(closeDb);
 test('native writes and receipts agree, retries read current permissions and never repeat effects', { skip: !url }, async t => {
   const orgId = randomUUID(), userId = randomUUID(), other = randomUUID();
   const ctx = { org_id: orgId, user_id: userId, role: 'member' as const,
-    scopes: ['read:workspace', 'read:tasks', 'read:wiki', 'read:calendar', 'write:wiki', 'write:calendar'] };
+    scopes: ['read:messages', 'read:workspace', 'read:tasks', 'read:wiki', 'read:calendar', 'write:wiki', 'write:calendar'] };
   const sockets = setupSocket(createServer());
   t.after(async () => { await sockets.close(); });
   const broadcast = t.mock.method(sockets.of('/').adapter, 'broadcast');
@@ -68,13 +69,30 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.deepEqual(await memory(), { replayed: true, value: undefined });
     assert.equal((await humanFetch({id: 'wiki:' + first.value.slug}, ctx)).isError, true);
     await db.insert(spaceMembers).values({space_id: room, user_id: userId});
-    const joined = await humanWikiUpsert({scope: 'space', title: 'Joined', content: 'Text', source_message_id: source}, ctx);
+    const joined = await humanWikiUpsert({scope: 'space', title: 'Joined', content: 'Text', source_message_id: source, idempotency_key: 'joined'}, ctx);
     assert.equal(joined.isError, false);
+    const wikiState = async () => ({
+      pages: await db.select().from(wikiPages).where(eq(wikiPages.org_id, orgId)).orderBy(wikiPages.id),
+      citations: await db.select().from(wikiCitations).where(eq(wikiCitations.org_id, orgId)),
+      operations: await db.select().from(wikiOpsLog).where(eq(wikiOpsLog.org_id, orgId)).orderBy(wikiOpsLog.id),
+    });
+    const beforeWiki = await wikiState();
+    const noMessages = {...ctx, scopes: ctx.scopes.filter(scope => scope !== 'read:messages')};
+    for (const title of ['Another', 'Joined']) {
+      const result = await humanWikiUpsert({scope: 'space', title, content: 'Changed', source_message_id: source,
+        idempotency_key: 'without-messages-' + title}, noMessages);
+      assert.equal(result.isError, true);
+      assert.match(result.content[0]!.text, /read:messages/);
+      assert.deepEqual(await wikiState(), beforeWiki);
+    }
     const post = {space_id: room, content: 'Source', idempotency_key: 'post'};
     const chat = {...ctx, scopes: ['write:messages', 'read:messages']};
     await withIdempotency('message_post', post, chat, async () => textResult({id: source, content: 'Source'}));
     await db.update(messages).set({content: 'Edited'}).where(and(eq(messages.org_id, orgId), eq(messages.id, source)));
-    assert.match((await humanMessagePost(post, chat)).content[0]!.text, /Edited/);
+    const livePost = JSON.parse((await humanMessagePost(post, chat)).content[0]!.text);
+    assert.equal(livePost.content, 'Edited');
+    assert.equal(livePost.url, '/chat?space=' + room + '&message=' + source);
+    assert.equal(livePost.space_name, 'Readable');
     const limited = await humanMessagePost(post, {...chat, scopes: ['write:messages']});
     assert.deepEqual(JSON.parse(limited.content[0]!.text), {id: source});
     const meeting = { title: 'Meeting', start: '2026-01-01T10:00:00Z', end: '2026-01-01T11:00:00Z' };
@@ -107,6 +125,28 @@ test('native writes and receipts agree, retries read current permissions and nev
     const [edited] = await db.select().from(events).where(eventWhere);
     assert.deepEqual(edited?.metadata, { ...(twins[0]!.metadata as object), location: 'New room', end: '2026-01-01T12:00:00.000Z' });
     const writeOnly = {...ctx, scopes: ['write:calendar']};
+    const createLimited = () => humanCalendarEventCreate({...meeting, title: 'Separate', idempotency_key: 'only-create'}, writeOnly);
+    const separate = JSON.parse((await createLimited()).content[0]!.text).event.id;
+    assert.deepEqual(JSON.parse((await createLimited()).content[0]!.text), {created: true, event: {id: separate}});
+    const separateWhere = and(eq(events.org_id, orgId), eq(events.id, separate));
+    const updateLimited = () => humanCalendarEventUpdate({event_id: separate, location: 'Changed', idempotency_key: 'only-edit'}, writeOnly);
+    for (let i = 0; i < 2; i++) {
+      assert.deepEqual(JSON.parse((await updateLimited()).content[0]!.text), {updated: true, event: {id: separate}});
+    }
+    const [changed] = await db.select().from(events).where(separateWhere);
+    assert.equal((changed!.metadata as Record<string, unknown>).location, 'Changed');
+    await humanCalendarEventUpdate({event_id: separate, location: '', idempotency_key: 'clear'}, writeOnly);
+    const [cleared] = await db.select().from(events).where(separateWhere);
+    assert.equal((cleared!.metadata as Record<string, unknown>).location, null);
+    await db.update(events).set({metadata: {start: meeting.start}}).where(separateWhere);
+    const invalid = await humanCalendarEventUpdate({event_id: separate, start: meeting.start}, writeOnly);
+    assert.equal(invalid.isError, true);
+    assert.match(invalid.content[0]!.text, /Invalid date format/);
+    const cancelLimited = () => humanCalendarEventCancel({event_id: separate, idempotency_key: 'only-cancel'}, writeOnly);
+    for (let i = 0; i < 2; i++) {
+      assert.deepEqual(JSON.parse((await cancelLimited()).content[0]!.text), {cancelled: true});
+    }
+    assert.deepEqual(await db.select().from(events).where(separateWhere), []);
     const repeated = await humanCalendarEventUpdate({event_id, location: 'New room'}, writeOnly);
     assert.doesNotMatch(repeated.content[0]!.text, /New room|Meeting|metadata|url/);
     await db.update(events).set({event_type: 'other'}).where(eventWhere);
@@ -212,14 +252,34 @@ test('native writes and receipts agree, retries read current permissions and nev
     await db.update(orgMembers).set({is_active: false}).where(membership);
     await assert.rejects(create(), { code: 'FORBIDDEN' });
     assert.equal((await humanTaskGet({task_id: child}, ctx)).isError, true);
+    assert.equal((await humanProjectGet({project_id}, ctx)).isError, true);
+    assert.deepEqual(JSON.parse((await humanMemoryList({}, ctx)).content[0]!.text), []);
+    const joinedPage = JSON.parse(joined.content[0]!.text);
+    assert.equal((await humanFetch({id: 'wiki:' + joinedPage.slug}, ctx)).isError, true);
+    const inactiveWiki = await humanWikiUpsert({title: 'Joined', content: 'Text', idempotency_key: 'joined'}, ctx);
+    assert.ok(!JSON.stringify(inactiveWiki).includes(joinedPage.id));
+    assert.doesNotMatch(inactiveWiki.content[0]!.text, /Joined|slug|url/);
     const writer = {...ctx, scopes: [...ctx.scopes, 'write:tasks', 'write:workspace']};
     assert.equal((await humanTaskUpdate({task_id: child, patch: {title: 'Inactive'}}, writer)).isError, true);
     assert.equal((await humanTaskTransition({task_id: child, status: 'done'}, writer)).isError, true);
     await db.update(orgMembers).set({is_active: true, role: 'owner'}).where(membership);
-    const commentId = randomUUID();
-    await db.insert(taskComments).values({...entry, id: commentId, user_id: userId, content: 'Later removed'});
+    const receipt = async (tool: string, idempotency_key: string) => {
+      const stored = await withIdempotency(tool, {idempotency_key}, writer, async () => assert.fail('Missing receipt'));
+      return JSON.parse(stored.content[0]!.text);
+    };
+    const wiki = JSON.parse(joined.content[0]!.text);
+    assert.deepEqual(await receipt('wiki_upsert', 'joined'), {operation: 'created', id: wiki.id, slug: wiki.slug});
+    const posted = await humanMessagePost({...post, idempotency_key: 'new-post'}, chat);
+    const message = JSON.parse(posted.content[0]!.text);
+    assert.deepEqual(await receipt('message_post', 'new-post'), {id: message.id, space_id: room});
+    const transition = {task_id: child, status: 'todo', reason: 'Private reason', idempotency_key: 'transition'};
+    assert.equal((await humanTaskTransition(transition, writer)).isError, false);
+    const changedTask = await receipt('task_transition', 'transition');
+    assert.deepEqual(changedTask.transition, {from: 'backlog', to: 'todo'});
+    assert.doesNotMatch(JSON.stringify(changedTask), /Private reason|description|title/);
     const comment = {task_id: child, content: 'Later removed', idempotency_key: 'comment'};
-    await withIdempotency('comment_on_task', comment, writer, async () => textResult({id: commentId}));
+    const commentId = JSON.parse((await humanCommentOnTask(comment, writer)).content[0]!.text).id;
+    assert.deepEqual(await receipt('comment_on_task', 'comment'), {id: commentId, task_id: child});
     assert.equal((await humanCommentOnTask(comment, writer)).isError, false);
     await db.update(taskComments).set({is_deleted: true}).where(and(eq(taskComments.org_id, orgId), eq(taskComments.id, commentId)));
     assert.equal((await humanCommentOnTask(comment, writer)).isError, true);
@@ -230,7 +290,17 @@ test('native writes and receipts agree, retries read current permissions and nev
     const view = () => humanTaskSavedViewCreate({name: 'View', config: {}, idempotency_key: 'view'}, writer);
     const bulk = () => humanTaskBulkUpdate({task_ids: [child], updates: {priority: 'p1'}, idempotency_key: 'bulk'}, writer);
     for (const call of [updateProject, archiveProject, view, bulk]) assert.equal((await call()).isError, false);
+    const editedProject = JSON.parse((await createProject()).content[0]!.text);
+    assert.equal(editedProject.project.name, 'Changed');
+    assert.equal(editedProject.url, '/tasks?project=' + project.id);
+    await db.update(savedViews).set({name: 'Renamed'}).where(eq(savedViews.org_id, orgId));
+    assert.equal(JSON.parse((await view()).content[0]!.text).saved_view.name, 'Renamed');
+    const summary = {success: true, requested: 1, updated: 1, updated_ids: [child], fields: ['priority']};
+    assert.deepEqual(await receipt('task_bulk_update', 'bulk'), summary);
+    assert.deepEqual(JSON.parse((await bulk()).content[0]!.text), summary);
     await db.update(projects).set({is_deleted: true}).where(and(eq(projects.org_id, orgId), eq(projects.id, project.id)));
+    await db.update(projects).set({is_deleted: true}).where(and(eq(projects.org_id, orgId), eq(projects.id, project_id)));
+    assert.equal((await bulk()).isError, true);
     await db.update(tasks).set({is_deleted: true}).where(and(eq(tasks.org_id, orgId), eq(tasks.id, child)));
     await db.delete(savedViews).where(eq(savedViews.org_id, orgId));
     for (const call of [createProject, updateProject, archiveProject, view, bulk]) {
@@ -239,6 +309,7 @@ test('native writes and receipts agree, retries read current permissions and nev
       assert.doesNotMatch(result.content[0]!.text, /Original|Changed|config/);
     }
   } finally {
+    await db.delete(oauthAuditEvents).where(eq(oauthAuditEvents.org_id, orgId));
     await db.delete(savedViews).where(eq(savedViews.org_id, orgId));
     await db.delete(taskComments).where(eq(taskComments.org_id, orgId));
     await db.delete(taskActivity).where(eq(taskActivity.org_id, orgId));
@@ -270,6 +341,13 @@ test('edited notes and documents need current read scope even with a live share'
     const stored = textResult({created: true, document_id: id, title: 'Original', url: '/d/' + id});
     await withIdempotency('note_create', args, ctx, async () => stored);
     await db.update(documents).set({title: 'Revised'}).where(and(eq(documents.org_id, fx.orgId), eq(documents.id, id)));
+    const updateArgs = {note_id: id, idempotency_key: 'visible-note'};
+    const outcome = {updated: true, landing: 'direct', action_id: randomUUID()};
+    await withIdempotency('note_update', updateArgs, ctx, async () => textResult({...outcome, document_id: id}));
+    const current = await readNoteDocument(fx.orgId, ctx.user_id, id);
+    assert.ok(current);
+    const expected = textResult({...outcome, document_id: id, url: current.url, note: {...current, document_id: id}});
+    assert.equal(JSON.stringify(await humanNoteUpdate(updateArgs, ctx)), JSON.stringify(expected));
     const limited = {...ctx, scopes: ['write:workspace']};
     for (const replay of [
       (viewer: typeof ctx) => humanNoteCreate(args, viewer),
@@ -279,6 +357,7 @@ test('edited notes and documents need current read scope even with a live share'
       assert.deepEqual(JSON.parse((await replay(limited)).content[0]!.text), {created: true});
     }
   } finally {
+    await db.delete(oauthAuditEvents).where(eq(oauthAuditEvents.org_id, fx.orgId));
     await fx.teardown();
   }
 });
