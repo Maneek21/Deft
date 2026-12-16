@@ -1,0 +1,240 @@
+name: Sweep pictures
+# Plain pictures of every main screen of one commit, and short films of the main journeys, on a made-up company.
+# A push that changes scripts/proof/sweep170.json runs it. The stills are split into jobs of about the same size;
+# each job seeds its own copy of the company, shoots its pages and writes a manifest; the last job joins them.
+# Built on the look pictures (scripts/proof/look170); no model key, no paid calls.
+# Artifacts of a public repository can be downloaded by anyone signed in, so every file is checked for this
+# run's secrets before upload (the secret check).
+on:
+  push:
+    branches: [evidence/170-sweep]
+    paths: [scripts/proof/sweep170.json]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.plan.outputs.commit }}
+      name: ${{ steps.plan.outputs.name }}
+      jobs: ${{ steps.plan.outputs.jobs }}
+      skipped: ${{ steps.plan.outputs.skipped }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/proof
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/proof/sweep170/plan.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+
+  image:
+    name: image ${{ needs.plan.outputs.commit }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Already built?
+        id: have
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=look170-image-$COMMIT&per_page=20" --jq '[.artifacts[] | select(.expired == false)][0].id // empty')
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "${id:+built before: artifact $id}"
+      - uses: actions/checkout@v7
+        if: steps.have.outputs.id == ''
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: Build the app image (the release build arguments)
+        if: steps.have.outputs.id == ''
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          args=()
+          for k in HUDDLES WEB_APP_INSTALL APPS APP_RESOURCE_SYNC APP_ATTACHMENT_BROKER; do args+=(--build-arg "NEXT_PUBLIC_FEATURE_$k=true"); done
+          docker build "${args[@]}" --build-arg "DEFT_RELEASE_VERSION=$(jq -r .version package.json)" --build-arg VCS_REF=look170 -t "look170:$COMMIT" .
+          docker save "look170:$COMMIT" | zstd -T0 -3 -q -o "$RUNNER_TEMP/image.tar.zst"
+          ls -la "$RUNNER_TEMP/image.tar.zst"
+      - uses: actions/upload-artifact@v7
+        if: steps.have.outputs.id == ''
+        with:
+          # The same name as the look pictures use, so either can reuse the other's image.
+          name: look170-image-${{ needs.plan.outputs.commit }}
+          path: ${{ runner.temp }}/image.tar.zst
+          retention-days: 14
+          compression-level: 0
+
+  sweep:
+    name: ${{ matrix.job.kind }} ${{ matrix.job.name }}
+    needs: [plan, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_proof
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      BASE: https://localhost:8443
+      JOB: ${{ toJSON(matrix.job) }}
+      COMMIT: ${{ matrix.job.commit }}
+      NODE_TLS_REJECT_UNAUTHORIZED: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/proof
+          persist-credentials: false
+      - name: Folders
+        run: |
+          echo "PRIVATE=$RUNNER_TEMP/look-private" >> "$GITHUB_ENV"
+          echo "OUT=$RUNNER_TEMP/look-out" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/look-private" "$RUNNER_TEMP/look-out"
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: The app image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=look170-image-$COMMIT&per_page=20" --jq '[.artifacts[] | select(.expired == false)][0].id // empty')
+          [ -n "$id" ] || { echo "::error::commit $COMMIT has no image: it did not build, see the image job"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/image.zip"
+          unzip -p "$RUNNER_TEMP/image.zip" image.tar.zst | zstd -d -q | docker load
+          rm "$RUNNER_TEMP/image.zip"
+          df -h / | tail -1
+      - name: Browser
+        working-directory: scripts/proof
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-fund --no-audit playwright@1.64.1 pngjs@7.0.0 axe-core@4.10.3
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          for attempt in 1 2 3; do npx playwright install --with-deps chromium && break; [ "$attempt" = 3 ] && exit 1; sleep 20; done
+      - name: The pictures' day (2026-12-14) on the whole runner
+        working-directory: scripts/proof
+        run: |
+          docker pull -q caddy:2
+          bash look170/stack.sh clock story
+      - name: Certificate, secrets and the stand-in seat server
+        working-directory: scripts/proof
+        run: bash look170/stack.sh init
+      - name: One made-up company
+        working-directory: scripts/proof
+        run: |
+          set -euo pipefail
+          bash look170/stack.sh schema "look170:$COMMIT" deft_proof
+          bash look170/stack.sh start "look170:$COMMIT" deft_proof seed
+          PROOF_SETUP_TOKEN="$(cat "$PRIVATE/setup-token")" node seed.mjs --base "$BASE" --out "$PRIVATE"
+          PGPASSWORD=postgres psql -h localhost -U postgres -d deft_proof -v ON_ERROR_STOP=1 -q -f "$PRIVATE/backdate.sql"
+          node standup.mjs --base "$BASE" --state "$PRIVATE/state.json"
+          node look170/more.mjs --base "$BASE" --private "$PRIVATE" --out "$OUT"
+          bash look170/stack.sh stop
+      - name: At one fixed time
+        working-directory: scripts/proof
+        run: |
+          set -euo pipefail
+          node look170/prepare.mjs --private "$PRIVATE" --out "$OUT"
+          bash look170/stack.sh upgrade "look170:$COMMIT" look_after
+      - name: Plain pictures
+        if: matrix.job.kind == 'base'
+        working-directory: scripts/proof
+        run: |
+          set -euo pipefail
+          bash look170/stack.sh start "look170:$COMMIT" look_after after
+          node look170/shoot.mjs --side base --base "$BASE" --private "$PRIVATE" --out "$OUT"
+          bash look170/stack.sh stop
+      - name: Film
+        if: matrix.job.kind == 'film'
+        working-directory: scripts/proof
+        run: |
+          set -euo pipefail
+          bash look170/stack.sh start "look170:$COMMIT" look_after after live
+          case "${{ matrix.job.journey }}" in
+            approval|theme) node look170/journeys.mjs --base "$BASE" --private "$PRIVATE" --out "$OUT" ;;
+            *) node sweep170/films.mjs --base "$BASE" --private "$PRIVATE" --out "$OUT" ;;
+          esac
+          bash look170/stack.sh stop
+      - name: Back to the real time
+        if: always()
+        working-directory: scripts/proof
+        run: bash look170/stack.sh clock real
+      - name: Manifest
+        if: always()
+        working-directory: scripts/proof
+        run: |
+          node sweep170/manifest.mjs --out "$OUT"
+          { echo '```'; cat "$OUT/manifest-summary.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Secret check (this run's secrets must not appear in anything uploaded)
+        id: secretcheck
+        if: always()
+        working-directory: scripts/proof
+        run: node lib/secret-check.mjs "$PRIVATE" "$OUT"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.secretcheck.outcome == 'success'
+        with:
+          name: sweep170-${{ matrix.job.sweep }}-${{ matrix.job.name }}
+          path: ${{ runner.temp }}/look-out
+          retention-days: 30
+          compression-level: 0
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.secretcheck.outcome == 'success'
+        with:
+          name: meta170-${{ matrix.job.sweep }}-${{ matrix.job.name }}
+          path: |
+            ${{ runner.temp }}/look-out/manifest.json
+            ${{ runner.temp }}/look-out/manifest-summary.txt
+          retention-days: 30
+
+  collect:
+    name: manifest
+    needs: [plan, sweep]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/proof
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: meta170-${{ needs.plan.outputs.name }}-*
+          path: ${{ runner.temp }}/meta
+      - name: One manifest for the whole sweep
+        working-directory: scripts/proof
+        env:
+          JOBS: ${{ needs.plan.outputs.jobs }}
+          SKIPPED: ${{ needs.plan.outputs.skipped }}
+        run: |
+          node sweep170/collect.mjs --meta "$RUNNER_TEMP/meta" --out "$RUNNER_TEMP/manifest"
+          { echo '```'; head -c 60000 "$RUNNER_TEMP/manifest/summary.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sweep170-${{ needs.plan.outputs.name }}-manifest
+          path: ${{ runner.temp }}/manifest
+          retention-days: 30
