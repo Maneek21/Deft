@@ -39,18 +39,19 @@ export const QUEUE_WAKE_DISCONNECTED_POLL_MS = 1_000;
 /**
  * The database clock, plus per queue the next pending run times (at most
  * `$2`, kind 'run') and the lease expiries of running replies that hold a
- * space a pending reply waits for (kind 'lease'). Always one row at least,
+ * space a pending reply waits for (kind 'lease', with the reply's job id, so
+ * a later renewal or release notice replaces it). Always one row at least,
  * for the clock. Moments are epoch ms, the column read as the claim query's
  * `run_at <= now()` reads it. Served by the (status, queue, run_at) index.
  */
 export const QUEUE_WAKE_UPCOMING_SQL = `SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint AS db_now_ms,
-  u.queue, u.due_ms, u.kind
+  u.queue, u.due_ms, u.kind, u.lease_id
 FROM (SELECT 1) AS clock
 LEFT JOIN LATERAL (
-  SELECT q.queue, d.due_ms, d.kind
+  SELECT q.queue, d.due_ms, d.kind, d.lease_id
   FROM unnest($1::text[]) AS q(queue)
   CROSS JOIN LATERAL (
-    SELECT runs.due_ms, 'run' AS kind FROM (
+    SELECT runs.due_ms, 'run' AS kind, NULL::text AS lease_id FROM (
       SELECT ceil(extract(epoch FROM job.run_at::timestamptz) * 1000)::bigint AS due_ms
       FROM job_queue job
       WHERE job.status = 'pending' AND job.queue = q.queue AND job.run_at > clock_timestamp()
@@ -58,7 +59,7 @@ LEFT JOIN LATERAL (
       LIMIT $2
     ) runs
     UNION ALL
-    SELECT ceil(extract(epoch FROM holder.lock_expires_at::timestamptz) * 1000)::bigint, 'lease'
+    SELECT ceil(extract(epoch FROM holder.lock_expires_at::timestamptz) * 1000)::bigint, 'lease', holder.id
     FROM job_queue holder
     WHERE holder.status = 'running' AND holder.queue = q.queue AND holder.name = 'agent-reply'
       AND holder.lock_expires_at > clock_timestamp()
@@ -102,14 +103,22 @@ export function resolveQueueWakeConfig(env: Readonly<Record<string, string | und
   };
 }
 
-/** `<queue>:<epoch ms on the database clock>`; a queue name may contain colons. */
-export function parseQueueWakePayload(payload: string | undefined): { queue: string; dueMs: number } | null {
+export type QueueWakeNotice = { queue: string; dueMs: number; leaseId?: string };
+
+/**
+ * `<queue>:<epoch ms on the database clock>`; a queue name may contain colons.
+ * A reply's lease adds `@<job id>`: a later lease notice for the same job
+ * replaces it, and `<queue>:0@<job id>` (a release) cancels it.
+ */
+export function parseQueueWakePayload(payload: string | undefined): QueueWakeNotice | null {
   if (!payload) return null;
   const at = payload.lastIndexOf(':');
   if (at <= 0) return null;
-  const digits = payload.slice(at + 1);
-  if (!/^\d{1,15}$/.test(digits)) return null;
-  return { queue: payload.slice(0, at), dueMs: Number(digits) };
+  const match = /^(\d{1,15})(?:@([A-Za-z0-9-]{1,64}))?$/.exec(payload.slice(at + 1));
+  if (!match) return null;
+  const notice: QueueWakeNotice = { queue: payload.slice(0, at), dueMs: Number(match[1]) };
+  if (match[2] !== undefined) notice.leaseId = match[2];
+  return notice;
 }
 
 /** The one connection the waker holds. db.ts adapts a pooled pg client. */
@@ -196,7 +205,10 @@ export class QueueWaker {
    * first read of a connection. */
   private offsetMs: number | null = null;
   /** Notices that arrived before this connection's first read. */
-  private early: Array<{ queue: string; dueMs: number }> = [];
+  private early: QueueWakeNotice[] = [];
+  /** Per running reply (job id): its queue and lease end (timer clock). A
+   * renewal replaces it, a release removes it; it polls only if it passes. */
+  private readonly leases = new Map<string, { queue: string; local: number }>();
   /** Per queue: armed moments (timer clock, rounded up, sorted, unique). */
   private readonly deadlines = new Map<string, number[]>();
   /** Per queue: moments after this were cut; a read runs when it passes. */
@@ -223,6 +235,11 @@ export class QueueWaker {
   /** Armed moments for a queue, in timer-clock ms (test seam). */
   pendingDeadlines(queue: string): number[] {
     return [...(this.deadlines.get(queue) ?? [])];
+  }
+
+  /** Reply lease ends held by job (test seam). */
+  pendingLeases(): number {
+    return this.leases.size;
   }
 
   /** The queue's horizon, if its list was cut (test seam). */
@@ -259,6 +276,7 @@ export class QueueWaker {
 
   private resetMoments(): void {
     this.deadlines.clear();
+    this.leases.clear();
     this.horizons.clear();
     this.offsetMs = null;
     this.early = [];
@@ -330,7 +348,7 @@ export class QueueWaker {
     this.reader = { client, pending: new Set(), pollAfter: new Set(), running: false };
     const early = this.early;
     this.early = [];
-    for (const notice of early) this.onMoment(notice.queue, notice.dueMs);
+    for (const notice of early) this.onNotice(notice);
     this.current = 'listening';
     this.backoffMs = this.reconnectMinMs;
     this.armFallback();
@@ -384,7 +402,28 @@ export class QueueWaker {
       this.early.push(wake);
       return;
     }
-    this.onMoment(wake.queue, wake.dueMs);
+    this.onNotice(wake);
+  }
+
+  private onNotice(notice: QueueWakeNotice): void {
+    if (notice.leaseId === undefined) this.onMoment(notice.queue, notice.dueMs);
+    else this.onLease(notice.queue, notice.leaseId, notice.dueMs);
+  }
+
+  /** A reply's lease end (replacing any earlier one for that job), or its
+   * release (0). A passed lease end polls at once. */
+  private onLease(queue: string, leaseId: string, dueMs: number): void {
+    this.leases.delete(leaseId);
+    if (dueMs > 0) {
+      if (dueMs - (this.offsetMs ?? 0) <= this.timers.now()) {
+        this.options.poll(queue, 'notify');
+      } else if (this.leases.size < this.maxDeadlines * this.queues.size) {
+        this.leases.set(leaseId, { queue, local: this.toLocal(dueMs) });
+      } else {
+        this.addDeadline(queue, this.toLocal(dueMs)); // never lost, only no longer cancellable
+      }
+    }
+    this.armDeadlineTimer();
   }
 
   /** A claimable moment from a notice: poll now if it has passed, else arm it. */
@@ -415,6 +454,10 @@ export class QueueWaker {
       const queue = typeof row.queue === 'string' ? row.queue : null;
       const dueMs = Number(row.due_ms);
       if (!queue || !this.queues.has(queue) || !Number.isFinite(dueMs)) continue;
+      if (row.kind === 'lease' && typeof row.lease_id === 'string') {
+        this.leases.set(row.lease_id, { queue, local: this.toLocal(dueMs) });
+        continue;
+      }
       const into = row.kind === 'lease' ? leases : runs;
       const list = into.get(queue) ?? [];
       list.push(this.toLocal(dueMs));
@@ -449,6 +492,7 @@ export class QueueWaker {
   private armDeadlineTimer(): void {
     let earliest = Number.POSITIVE_INFINITY;
     for (const list of this.deadlines.values()) if (list.length > 0 && list[0]! < earliest) earliest = list[0]!;
+    for (const lease of this.leases.values()) if (lease.local < earliest) earliest = lease.local;
     if (earliest === this.deadlineTimerAt && this.deadlineTimer !== null) return;
     if (this.deadlineTimer !== null) this.timers.clearTimeout(this.deadlineTimer);
     this.deadlineTimer = null;
@@ -465,12 +509,24 @@ export class QueueWaker {
   private fireDeadlines(): void {
     if (this.current === 'stopped') return;
     const now = this.timers.now();
+    const polled = new Set<string>();
+    for (const [leaseId, lease] of this.leases) {
+      if (lease.local > now) continue;
+      this.leases.delete(leaseId);
+      if (!polled.has(lease.queue)) {
+        polled.add(lease.queue);
+        this.options.poll(lease.queue, 'deadline');
+      }
+    }
     for (const [queue, list] of this.deadlines) {
       let due = 0;
       while (due < list.length && list[due]! <= now) due += 1;
       if (due > 0) {
         list.splice(0, due);
-        this.options.poll(queue, 'deadline');
+        if (!polled.has(queue)) {
+          polled.add(queue);
+          this.options.poll(queue, 'deadline');
+        }
       }
       const horizon = this.horizons.get(queue);
       if (horizon !== undefined && horizon <= now) {
@@ -532,8 +588,9 @@ export class QueueWaker {
 export type QueuePollDispatcherOptions<Q extends string> = {
   /** The worker's in-flight claim polls by queue (shared with its drain). */
   inFlight: Map<Q, Promise<void>>;
-  /** One claim poll; `retry` is true for the poll a failure scheduled. */
-  run(queue: Q, retry: boolean): Promise<void>;
+  /** One claim poll; `retry` is true for the poll a failure scheduled.
+   * Resolves true when it stopped at capacity: work may be waiting. */
+  run(queue: Q, retry: boolean): Promise<boolean | void>;
   isRunning(): boolean;
   /** Wake mode: no fixed loop polls again, so a failed poll is retried. */
   retryOnFailure(): boolean;
@@ -553,12 +610,17 @@ export type QueuePollDispatcherOptions<Q extends string> = {
  * fails (a lost database connection, say) is retried after 1 s while the
  * waker runs, with one timer per queue however many polls fail, and logged
  * once per failure streak. Other wakes (fallback, notices) still poll during
- * a streak; any success ends it and cancels the retry.
+ * a streak; any success ends it and cancels the retry. A finished job polls
+ * its queue again (released) only when the queue's last poll stopped at
+ * capacity, so work may be waiting for that slot; otherwise new work arrives
+ * by its own notice, a run time or the fallback.
  */
 export class QueuePollDispatcher<Q extends string> {
   private readonly again = new Set<Q>();
   private readonly failing = new Set<Q>();
   private readonly retryTimers = new Map<Q, unknown>();
+  /** Queues whose last poll stopped at capacity. */
+  private readonly full = new Set<Q>();
   private readonly timers: QueueWakeTimers;
   private readonly retryMs: number;
 
@@ -574,7 +636,7 @@ export class QueuePollDispatcher<Q extends string> {
       if (coalesce) this.again.add(queue);
       return;
     }
-    let started: Promise<void>;
+    let started: Promise<boolean | void>;
     try {
       started = this.options.run(queue, retry);
     } catch (error) {
@@ -582,7 +644,7 @@ export class QueuePollDispatcher<Q extends string> {
     }
     let promise!: Promise<void>;
     promise = started
-      .then(() => this.succeeded(queue), () => this.failed(queue))
+      .then((full) => this.succeeded(queue, full === true), () => this.failed(queue))
       .finally(() => {
         if (inFlight.get(queue) === promise) inFlight.delete(queue);
         if (this.again.delete(queue)) this.dispatch(queue, true);
@@ -590,15 +652,25 @@ export class QueuePollDispatcher<Q extends string> {
     inFlight.set(queue, promise);
   }
 
-  /** Clears the retry timers and coalesced wakes (worker stop). */
+  /** A slot of the queue freed (a job finished): poll only if the last poll
+   * stopped at capacity. */
+  released(queue: Q): void {
+    if (!this.full.delete(queue)) return;
+    this.dispatch(queue, true);
+  }
+
+  /** Clears the retry timers, coalesced wakes and capacity marks (worker stop). */
   stop(): void {
     for (const timer of this.retryTimers.values()) this.timers.clearTimeout(timer);
     this.retryTimers.clear();
     this.again.clear();
     this.failing.clear();
+    this.full.clear();
   }
 
-  private succeeded(queue: Q): void {
+  private succeeded(queue: Q, full: boolean): void {
+    if (full) this.full.add(queue);
+    else this.full.delete(queue);
     const timer = this.retryTimers.get(queue);
     if (timer !== undefined) {
       this.timers.clearTimeout(timer);

@@ -3,7 +3,7 @@ import { jobQueue, messageObservations } from '@deft/db/schema';
 import { db } from './db.js';
 import { MESSAGE_NOTICES } from './message-notice.js';
 import { toPlainText } from './plain-text.js';
-import { notifyQueueWake } from './queue-wake-sql.js';
+import { queueWakeReturning } from './queue-wake-sql.js';
 
 export const CHAT_OBSERVATION_VERSION = 1;
 export const OBSERVE_CHAT_MESSAGE_JOB = 'observe-chat-message';
@@ -74,7 +74,8 @@ export async function enqueueChatObservation(params: {
       return { enqueued: false };
     }
 
-    const runAt = new Date();
+    // RETURNING sends the wake notice in this insert; delivered at commit
+    // (queue-wake-sql.ts).
     await tx.insert(jobQueue).values({
       queue: 'agent-jobs',
       name: OBSERVE_CHAT_MESSAGE_JOB,
@@ -87,10 +88,8 @@ export async function enqueueChatObservation(params: {
       },
       status: 'pending',
       max_attempts: 5,
-      run_at: runAt,
-    });
-    // Wakes the worker when this transaction commits (queue-wake-sql.ts).
-    await notifyQueueWake(tx, 'agent-jobs', runAt);
+      run_at: new Date(),
+    }).returning({ woke: queueWakeReturning() });
 
     return { enqueued: true, observationId: observation.id };
   });

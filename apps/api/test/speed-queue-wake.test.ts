@@ -62,7 +62,7 @@ async function flush(): Promise<void> {
 /** A fake job table and database clock shared by every connection of a test. */
 function makeWorld() {
   const clock = fakeTimers();
-  const table: Array<{ queue: string; due: number; kind: 'run' | 'lease' }> = [];
+  const table: Array<{ queue: string; due: number; kind: 'run' | 'lease'; id?: string }> = [];
   const dbNow = () => DB_AHEAD_MS + clock.now();
   /** Run time `ms` from now on the database clock. */
   const inMs = (ms: number) => dbNow() + ms;
@@ -105,7 +105,9 @@ function fakeClient(world: World, opts?: { failListen?: boolean }): FakeClient {
         const runs = world.table.filter((r) => r.queue === queue && r.kind === 'run' && r.due > now)
           .sort((a, b) => a.due - b.due).slice(0, limit);
         const leases = world.table.filter((r) => r.queue === queue && r.kind === 'lease' && r.due > now);
-        for (const r of [...runs, ...leases]) rows.push({ db_now_ms: String(now), queue, due_ms: String(r.due), kind: r.kind });
+        for (const r of [...runs, ...leases]) {
+          rows.push({ db_now_ms: String(now), queue, due_ms: String(r.due), kind: r.kind, lease_id: r.kind === 'lease' ? r.id ?? null : null });
+        }
       }
       if (rows.length === 0) rows.push({ db_now_ms: String(now), queue: null, due_ms: null, kind: null });
       client.reads += 1;
@@ -177,6 +179,17 @@ test('payloads carry the queue (which may contain a colon) and an epoch moment i
   assert.equal(parseQueueWakePayload(':10'), null);
   assert.equal(parseQueueWakePayload('agent-jobs:-1'), null);
   assert.equal(parseQueueWakePayload('agent-jobs:soon'), null);
+});
+
+test('payloads of a reply lease carry its job id; a lease end of 0 is a release', () => {
+  assert.deepEqual(parseQueueWakePayload('agent-jobs:1700000000123@5d3c-11ef'),
+    { queue: 'agent-jobs', dueMs: 1_700_000_000_123, leaseId: '5d3c-11ef' });
+  assert.deepEqual(parseQueueWakePayload('queue-reliability:abc:0@job-1'), { queue: 'queue-reliability:abc', dueMs: 0, leaseId: 'job-1' });
+  assert.equal(parseQueueWakePayload('agent-jobs:12@'), null);
+  assert.equal(parseQueueWakePayload('agent-jobs:@job-1'), null);
+  assert.equal(parseQueueWakePayload('agent-jobs:12@a@b'), null);
+  assert.equal(parseQueueWakePayload('agent-jobs:12@a:b'), null);
+  assert.equal('leaseId' in parseQueueWakePayload('agent-jobs:12')!, false, 'a run time has no lease id');
 });
 
 test('config: wake is on by default with a 10 s fallback, 1 s while disconnected', () => {
@@ -446,6 +459,68 @@ test('REGRESSION 3: a reconnect re-reads with a fresh horizon; nothing cut befor
   for (const due of [2_000, 3_000, 4_000]) {
     assert.ok(times.some((at) => at >= due && at < due + 100), `run time ${due} polled (deadline polls at ${times})`);
   }
+  await waker.stop();
+});
+
+test('reply leases by job: a renewal replaces the lease end it moved, so the reply costs one poll, at its real end', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  const { waker, polls, clock } = harness(world, { clients: [client] });
+  waker.start(); await flush(); polls.length = 0;
+  client.notifyRaw(`agent-jobs:${world.inMs(1_000)}@reply-1`);
+  await clock.advance(500);
+  client.notifyRaw(`agent-jobs:${world.inMs(1_500)}@reply-1`); // renewed: now ends at 2 s
+  assert.equal(waker.pendingLeases(), 1);
+  await clock.advance(1_600);
+  assert.deepEqual(deadlinePollTimes(polls, 'agent-jobs'), [2_050], 'no poll at the replaced end (1 s)');
+  assert.equal(waker.pendingLeases(), 0);
+  await waker.stop();
+});
+
+test('reply leases by job: a release cancels the lease end; a lease never released still polls at its end', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  const { waker, polls, clock } = harness(world, { clients: [client] });
+  waker.start(); await flush(); polls.length = 0;
+  client.notifyRaw(`agent-jobs:${world.inMs(1_000)}@reply-1`);
+  client.notifyRaw(`agent-jobs:${world.inMs(1_200)}@reply-2`);
+  await clock.advance(300);
+  client.notifyRaw('agent-jobs:0@reply-1'); // completed
+  assert.equal(waker.pendingLeases(), 1);
+  await clock.advance(2_000);
+  assert.deepEqual(deadlinePollTimes(polls, 'agent-jobs'), [1_250], 'only the lease that was never released polls');
+  client.notifyRaw('agent-jobs:0@unknown'); // a release for a lease never heard: nothing happens
+  await clock.advance(1_000);
+  assert.equal(polls.length, 1);
+  await waker.stop();
+});
+
+test('reply leases by job: a lease read at connect is cancelled by its release', async () => {
+  const world = makeWorld();
+  world.table.push({ queue: 'agent-jobs', due: world.inMs(1_000), kind: 'lease', id: 'reply-1' });
+  const client = fakeClient(world);
+  const { waker, polls, clock } = harness(world, { clients: [client] });
+  waker.start(); await flush(); polls.length = 0;
+  assert.equal(waker.pendingLeases(), 1);
+  client.notifyRaw('agent-jobs:0@reply-1');
+  await clock.advance(2_000);
+  assert.equal(deadlinePollTimes(polls, 'agent-jobs').length, 0);
+  await waker.stop();
+});
+
+test('reply leases by job: an expired lease end polls at once; leases are not kept across a reconnect', async () => {
+  const world = makeWorld();
+  const first = fakeClient(world);
+  const { waker, polls, clock } = harness(world, { clients: [first] });
+  waker.start(); await flush(); polls.length = 0;
+  first.notifyRaw(`agent-jobs:${world.inMs(-5)}@reply-1`);
+  assert.deepEqual(polls.map((poll) => poll.reason), ['notify']);
+  first.notifyRaw(`agent-jobs:${world.inMs(5_000)}@reply-2`);
+  assert.equal(waker.pendingLeases(), 1);
+  first.lose(new Error('gone'));
+  await clock.advance(1_000); // reconnects; the read returns no held lease
+  assert.equal(waker.state, 'listening');
+  assert.equal(waker.pendingLeases(), 0, 'only what the reconnect read returns is kept');
   await waker.stop();
 });
 
@@ -831,6 +906,69 @@ test('poll failure: stop clears the retry timer; nothing polls after stop', asyn
   assert.equal(late.clock.pendingCount(), 0);
 });
 
+test('capacity: a poll that stopped at capacity polls again when a slot frees; otherwise a freed slot polls nothing', async () => {
+  const clock = fakeTimers();
+  const inFlight = new Map<string, Promise<void>>();
+  const runs: number[] = [];
+  const full: boolean[] = [];
+  const dispatcher = new QueuePollDispatcher<string>({
+    inFlight,
+    run: async () => { runs.push(clock.now()); return full.shift() ?? false; },
+    isRunning: () => true, retryOnFailure: () => true, timers: clock.timers,
+  });
+  dispatcher.dispatch('agent-jobs', true);
+  await flush();
+  dispatcher.released('agent-jobs');
+  await flush();
+  assert.equal(runs.length, 1, 'not at capacity: a freed slot relies on wakes and the fallback');
+  full.push(true);
+  dispatcher.dispatch('agent-jobs', true); // a wake that lands at capacity
+  await flush();
+  assert.equal(runs.length, 2);
+  dispatcher.released('scheduled-jobs');
+  await flush();
+  assert.equal(runs.length, 2, 'another queue freeing a slot does not poll this one');
+  dispatcher.released('agent-jobs');
+  await flush();
+  assert.equal(runs.length, 3, 'work may wait: the freed slot polls at once');
+  dispatcher.released('agent-jobs');
+  await flush();
+  assert.equal(runs.length, 3, 'that poll was not at capacity: the next freed slot polls nothing');
+  assert.equal(clock.pendingCount(), 0, 'no timer involved');
+});
+
+test('capacity: slots freed while a poll is in flight coalesce into one more poll; stop forgets capacity', async () => {
+  const clock = fakeTimers();
+  const inFlight = new Map<string, Promise<void>>();
+  const holds: Array<(full: boolean) => void> = [];
+  let runs = 0;
+  let running = true;
+  const dispatcher = new QueuePollDispatcher<string>({
+    inFlight,
+    run: () => { runs += 1; return new Promise<boolean>((resolve) => holds.push(resolve)); },
+    isRunning: () => running, retryOnFailure: () => true, timers: clock.timers,
+  });
+  dispatcher.dispatch('agent-jobs', true);
+  holds.shift()!(true); // stopped at capacity
+  await flush();
+  dispatcher.released('agent-jobs'); // polls
+  await flush();
+  assert.equal(runs, 2);
+  dispatcher.released('agent-jobs');
+  dispatcher.dispatch('agent-jobs', true);
+  dispatcher.dispatch('agent-jobs', true);
+  holds.shift()!(true);
+  await flush();
+  assert.equal(runs, 3, 'one more poll after the in-flight one, not one per wake');
+  holds.shift()!(true);
+  await flush();
+  dispatcher.stop();
+  running = false;
+  dispatcher.released('agent-jobs');
+  await flush();
+  assert.equal(runs, 3, 'stopped: nothing');
+});
+
 test('poll failure then recovery: the retry claims a job that became due during the gap, with no notice and no fallback', async () => {
   const world = makeWorld();
   const clock = world.clock;
@@ -880,7 +1018,7 @@ test('writers: every job_queue write in the API sends a wake, or is listed with 
   };
   walk(root);
   const WRITE = /\b(?:INSERT\s+INTO|UPDATE)\s+(?:public\.)?job_queue\b|\.(?:insert|update)\(jobQueue\)/g;
-  const WAKE = /\b(?:notifyQueueWake|queueWakeNotify|queueWakeReplyLease)\(/;
+  const WAKE = /\b(?:notifyQueueWake|queueWakeNotify|queueWakeReplyLease|queueWakeReplyRelease|queueWakeReturning)\(/;
   const found: Record<string, string[]> = {};
   for (const file of files) {
     const text = readFileSync(file, 'utf8');
@@ -894,9 +1032,9 @@ test('writers: every job_queue write in the API sends a wake, or is listed with 
     });
   }
   const expected: Record<string, string[]> = {
-    // queues.ts: enqueue, re-arm, claim (reply lease), renewal (reply lease), complete (settles: nothing to
-    // wake), fail (retry run time), defer, cron, stale recovery, prune is a DELETE.
-    'lib/queues.ts': ['wake', 'wake', 'wake', 'wake', 'none', 'wake', 'wake', 'wake', 'wake'],
+    // queues.ts: enqueue, re-arm, claim (reply lease), renewal (reply lease), complete (reply release and
+    // a same-space waiter), fail (retry run time), defer, cron, stale recovery; prune is a DELETE.
+    'lib/queues.ts': ['wake', 'wake', 'wake', 'wake', 'wake', 'wake', 'wake', 'wake', 'wake'],
     // progress data on its own running row (no run time changes), then insert and LEAST(run_at).
     'lib/app-automation-scan-progress.ts': ['none', 'wake', 'wake'],
     // cron insert, then progress data on its own running row.
@@ -908,3 +1046,21 @@ test('writers: every job_queue write in the API sends a wake, or is listed with 
   assert.deepEqual(found, expected);
 });
 
+test('writers: Drizzle writers send their notice inside the write statement (RETURNING), not as an extra statement', async () => {
+  const { readFileSync } = await import('node:fs');
+  for (const file of ['chat-observation.ts', 'app-automation-scan-progress.ts', 'email-outbox-store.ts']) {
+    const text = readFileSync(new URL(`../src/lib/${file}`, import.meta.url), 'utf8');
+    assert.doesNotMatch(text, /notifyQueueWake\(/, `${file}: no separate notify statement`);
+    assert.match(text, /queueWakeReturning\(\)/, `${file}: the notice rides in RETURNING`);
+  }
+});
+
+test('worker loop: a finished job polls its queue only when its last poll stopped at capacity', async () => {
+  const { readFileSync } = await import('node:fs');
+  const worker = readFileSync(new URL('../src/workers/index.ts', import.meta.url), 'utf8');
+  const launch = worker.slice(worker.indexOf('function launchClaimedGroup'), worker.indexOf('async function pollQueueBatch'));
+  assert.match(launch, /pollDispatcher\.released\(queueName\)/);
+  assert.doesNotMatch(launch, /dispatchPoll\(/, 'no unconditional poll on every completion');
+  const batch = worker.slice(worker.indexOf('async function pollQueueBatch'), worker.indexOf('export async function _processDequeuedJobForTest'));
+  assert.match(batch, /Promise<boolean>/, 'the claim loop reports whether it stopped at capacity');
+});

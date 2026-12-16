@@ -4,7 +4,7 @@
 import { sql } from 'drizzle-orm';
 import { db } from './db.js';
 import { OBSERVE_CHAT_MESSAGE_JOB, markObservationFailedFromJobData } from './chat-observation.js';
-import { queueWakeHolderLease, queueWakeNotify, queueWakeReplyLease } from './queue-wake-sql.js';
+import { queueWakeHolderLease, queueWakeNotify, queueWakeReplyLease, queueWakeReplyRelease } from './queue-wake-sql.js';
 
 export const QUEUE_NAMES = {
   AGENT_JOBS: 'agent-jobs',
@@ -314,7 +314,10 @@ export async function renewJobLease(
 
 /** Settle a job only if this worker still owns its current claim token. */
 export async function completeJob(jobId: string, lockToken: string): Promise<boolean> {
+  // A finished reply releases its lease end, and wakes a reply of its space
+  // that waited for it (queue-wake-sql.ts); nothing for any other job.
   const result = await db.execute(sql`
+    WITH settled AS (
     UPDATE job_queue
     SET status = 'completed',
         completed_at = now(),
@@ -326,7 +329,9 @@ export async function completeJob(jobId: string, lockToken: string): Promise<boo
       AND status = 'running'
       AND lock_token = ${lockToken}
       AND lock_expires_at > now()
-    RETURNING id
+    RETURNING id, queue, name, org_id, data
+    )
+    SELECT settled.id, ${queueWakeReplyRelease(sql`settled`)} AS released FROM settled
   `);
   return resultRows(result).length === 1;
 }
@@ -378,7 +383,8 @@ export async function failJob(
     SELECT settled.name, settled.data, settled.status,
       CASE WHEN settled.status = 'pending'
         THEN ${queueWakeNotify(sql`settled.queue`, sql`settled.run_at`)} END AS woke,
-      ${queueWakeHolderLease(sql`settled`)} AS lease_woke
+      ${queueWakeHolderLease(sql`settled`)} AS lease_woke,
+      ${queueWakeReplyRelease(sql`settled`)} AS released
     FROM settled
   `);
 
@@ -435,7 +441,8 @@ export async function deferJob(
     RETURNING id, queue, run_at, name, status, org_id, data
     )
     SELECT deferred.id, ${queueWakeNotify(sql`deferred.queue`, sql`deferred.run_at`)} AS woke,
-      ${queueWakeHolderLease(sql`deferred`)} AS lease_woke
+      ${queueWakeHolderLease(sql`deferred`)} AS lease_woke,
+      ${queueWakeReplyRelease(sql`deferred`)} AS released
     FROM deferred
   `);
   return resultRows(result).length === 1;

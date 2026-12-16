@@ -10,7 +10,12 @@
 // - a reply claim or renewal sends its lease end even when the waiting reply
 //   is in another, uncommitted transaction; a failed claim poll is retried
 //   after 1 s; the trigger-only writer (native mention reconciliation) is
-//   measured against the old loop.
+//   measured against the old loop;
+// - a notice that lands at capacity is claimed when a slot frees, and a
+//   finished reply wakes the reply waiting for its space at once;
+// - paired load measurement at the measured job rate (3493 a hour): claim
+//   statements a hour (successful, trailing empty, empty polls by trigger),
+//   DB time sums, means, p50 and p95, and pickup p95, old loop vs new wake.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
@@ -44,9 +49,10 @@ import { cleanupNativeMentionFixture, createNativeMentionFixture } from './fixtu
 const RUN = randomUUID().slice(0, 8);
 const q = (label: string) => `speed-wake:${RUN}:${label}` as QueueName;
 let observer: pg.Client;
-const notices: Array<{ queue: string; dueMs: number; at: number }> = [];
+type SeenNotice = { queue: string; dueMs: number; leaseId?: string; at: number };
+const notices: SeenNotice[] = [];
 /** Every wake notice, any queue (the reply tests use the real agent queue). */
-const allNotices: Array<{ queue: string; dueMs: number; at: number }> = [];
+const allNotices: SeenNotice[] = [];
 
 before(async () => {
   observer = new pg.Client({ connectionString: process.env.DATABASE_URL });
@@ -75,6 +81,33 @@ async function eventually(check: () => boolean, message: string, ms = 3_000): Pr
     await delay(10);
   }
   assert.fail(message);
+}
+
+/**
+ * Work a test starts in the background (claim loops, job completions): the
+ * test awaits all of it before its assertions and its teardown, and any
+ * error it threw fails the test instead of vanishing.
+ */
+function backgroundWork() {
+  const pending = new Set<Promise<void>>();
+  const errors: unknown[] = [];
+  return {
+    run(work: () => Promise<unknown>): void {
+      const promise: Promise<void> = work()
+        .then(() => undefined, (error: unknown) => { errors.push(error); })
+        .finally(() => { pending.delete(promise); });
+      pending.add(promise);
+    },
+    async drain(): Promise<void> {
+      while (pending.size > 0) await Promise.all([...pending]);
+      if (errors.length > 0) throw errors[0];
+    },
+  };
+}
+
+/** Wait for a dispatcher's in-flight polls (and their follow-ups) to settle. */
+async function settledPolls(inFlight: Map<string, Promise<void>>): Promise<void> {
+  while (inFlight.size > 0) await Promise.all([...inFlight.values()]);
 }
 
 /** A notice that should not come: wait long enough for any delivery. */
@@ -519,6 +552,7 @@ async function measurePairedIdle(windowMs: number, scale: number) {
   const side = () => ({ calls: [] as number[], rowsReturned: 0, listenerStatements: 0 });
   const sides = { old: side(), new: side() };
   let measuring = false;
+  const background = backgroundWork();
   const oldClaim = async (queue: string) => {
     const started = performance.now();
     const result = await db.$client.query(OLD.claim,
@@ -532,14 +566,14 @@ async function measurePairedIdle(windowMs: number, scale: number) {
     sides.new.calls.push(performance.now() - started);
     if (job) sides.new.rowsReturned += 1;
   };
-  const timer = setInterval(() => { if (measuring) for (const queue of queues.old) void oldClaim(queue); }, 1_000 / scale);
+  const timer = setInterval(() => { if (measuring) for (const queue of queues.old) background.run(() => oldClaim(queue)); }, 1_000 / scale);
   const waker = new QueueWaker({
     queues: queues.new,
     connect: async () => {
       const client = await connectQueueWakeListener();
       return { ...client, query: (text, values) => { if (measuring) sides.new.listenerStatements += 1; return client.query(text, values); } };
     },
-    poll: (queue) => { if (measuring) void newClaim(queue); },
+    poll: (queue) => { if (measuring) background.run(() => newClaim(queue)); },
     fallbackMs: 10_000 / scale,
     disconnectedPollMs: 1_000 / scale,
   });
@@ -555,22 +589,28 @@ async function measurePairedIdle(windowMs: number, scale: number) {
     measuring = false;
     clearInterval(timer);
     await waker.stop();
-    await delay(100);
+    await background.drain();
     const after = { old: await count(queues.old), new: await count(queues.new) };
     const summary = (kind: 'old' | 'new') => {
       const { calls, rowsReturned, listenerStatements } = sides[kind];
       const sorted = [...calls].sort((a, b) => a - b);
       const pick = (p: number) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]! : 0;
       const statements = calls.length + listenerStatements;
+      const sumMs = calls.reduce((total, ms) => total + ms, 0);
       return {
         statements, perMinute: statements * (60_000 / (windowMs * scale)), rowsReturned,
         jobRowDelta: after[kind] - before[kind], p50Ms: Number(pick(0.5).toFixed(2)), p95Ms: Number(pick(0.95).toFixed(2)),
+        claims: calls.length, listenerStatements, sumMs: Number(sumMs.toFixed(2)),
+        meanMs: Number((calls.length ? sumMs / calls.length : 0).toFixed(2)),
+        claimsPerHour: calls.length * (3_600_000 / (windowMs * scale)),
+        claimDbMsPerHour: Number((sumMs * (3_600_000 / (windowMs * scale))).toFixed(1)),
       };
     };
     return { old: summary('old'), fresh: summary('new') };
   } finally {
     clearInterval(timer);
     await waker.stop();
+    await background.drain();
   }
 }
 
@@ -582,6 +622,10 @@ test('idle: at least 80% fewer claim statements than the 1 s loop, no extra job 
   const { old, fresh } = await measurePairedIdle(6_000, scale);
   console.log(`[speed-queue-wake] idle per minute (paired): old claim ${old.perMinute} statements (p50 ${old.p50Ms} ms, p95 ${old.p95Ms} ms), `
     + `new ${fresh.perMinute} statements (p50 ${fresh.p50Ms} ms, p95 ${fresh.p95Ms} ms)`);
+  console.log(`[speed-queue-wake] idle claims (paired, CI measured): old OLD.claim ${old.claims} calls, sum ${old.sumMs} ms, `
+    + `mean ${old.meanMs} ms, p50 ${old.p50Ms} ms, p95 ${old.p95Ms} ms, ${old.claimsPerHour}/h, ${old.claimDbMsPerHour} DB ms/h; `
+    + `new dequeueJob ${fresh.claims} calls, sum ${fresh.sumMs} ms, mean ${fresh.meanMs} ms, p50 ${fresh.p50Ms} ms, p95 ${fresh.p95Ms} ms, `
+    + `${fresh.claimsPerHour}/h, ${fresh.claimDbMsPerHour} DB ms/h, listener ${fresh.listenerStatements} statements`);
   assert.ok(old.perMinute >= 110 && old.perMinute <= 125, `old loop ${old.perMinute}/min`);
   assert.ok(fresh.perMinute <= old.perMinute * 0.2, `new ${fresh.perMinute}/min vs old ${old.perMinute}/min`);
   assert.ok(fresh.perMinute <= 24, `new ${fresh.perMinute}/min`);
@@ -591,20 +635,312 @@ test('idle: at least 80% fewer claim statements than the 1 s loop, no extra job 
   assert.equal(fresh.jobRowDelta, 0, 'no job rows added while idle');
 });
 
+/** The base completeJob statement: $1 id, $2 lock token. */
+const OLD_COMPLETE = `
+  UPDATE job_queue
+  SET status = 'completed', completed_at = now(), error = NULL,
+      locked_by = NULL, lock_token = NULL, lock_expires_at = NULL
+  WHERE id = $1 AND status = 'running' AND lock_token = $2 AND lock_expires_at > now()
+  RETURNING id`;
+
+/** Measured job rate, 14–15 UTC after the resize: successes a hour, no retries. */
+const MEASURED_RATE = { agent: 1902, scheduled: 1591 } as const;
+const MEASURED_TOTAL = MEASURED_RATE.agent + MEASURED_RATE.scheduled; // 3493
+/** Old pickup p95 under load in that window (ms). */
+const OLD_PICKUP_P95 = { agent: 999, scheduled: 945 } as const;
+
+type LoadKind = keyof typeof MEASURED_RATE;
+type LoadSide = 'old' | 'new';
+type LoadClaim = { kind: LoadKind; ms: number; got: boolean; trigger: string; afterSuccess: boolean };
+
+function timingStats(values: number[], perHour: number) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const pick = (p: number) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]! : 0;
+  const sum = values.reduce((total, value) => total + value, 0);
+  const round = (value: number) => Number(value.toFixed(2));
+  return {
+    count: values.length, sumMs: round(sum), meanMs: round(values.length ? sum / values.length : 0),
+    p50Ms: round(pick(0.5)), p95Ms: round(pick(0.95)),
+    perHour: round(values.length * perHour), dbMsPerHour: round(sum * perHour),
+  };
+}
+
+/** A fixed pseudo-random sequence, so both sides and every run share one plan. */
+function seededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
+/**
+ * SIMULATION on the CI database, old and new side by side on one arrival
+ * plan: agent and scheduled jobs at the measured rate, time running `scale`
+ * times faster for both (old tick 1 s / scale, new fallback 10 s / scale).
+ * Every number counted or timed here is a real statement on the CI
+ * database; only the clock is compressed. The old side runs the base claim
+ * (OLD.claim) and completion (OLD_COMPLETE) every tick per queue until a
+ * claim comes back empty or the queue is full, as the old 1 s loop did; the
+ * new side runs dequeueJob and completeJob from the waker, through the
+ * dispatcher, polling a freed slot only after a poll that stopped at
+ * capacity. Jobs hold their slot for a representative time.
+ */
+async function measurePairedLoad(windowMs: number, scale: number) {
+  const realSeconds = (windowMs * scale) / 1_000;
+  const counts = {
+    agent: Math.round((MEASURED_RATE.agent * realSeconds) / 3_600),
+    scheduled: Math.round((MEASURED_RATE.scheduled * realSeconds) / 3_600),
+  };
+  const total = counts.agent + counts.scheduled;
+  const workMs: Record<LoadKind, number> = { agent: 3_000 / scale, scheduled: 300 / scale };
+  const capacity: Record<LoadKind, number> = { agent: 5, scheduled: 25 };
+  const delayedMs = 2_000 / scale; // half the scheduled jobs are due later
+  const queues: Record<LoadSide, Record<LoadKind, QueueName>> = {
+    old: { agent: q('load-old-agent'), scheduled: q('load-old-scheduled') },
+    new: { agent: q('load-new-agent'), scheduled: q('load-new-scheduled') },
+  };
+  const kindOf = (queue: string): LoadKind => (queue === queues.new.agent || queue === queues.old.agent ? 'agent' : 'scheduled');
+  const random = seededRandom(3493);
+  const plan = (Object.keys(counts) as LoadKind[])
+    .flatMap((kind) => Array.from({ length: counts[kind] }, (_, i) => ({
+      kind, at: ((i + random()) * windowMs) / counts[kind],
+      delayMs: kind === 'scheduled' && i % 2 === 1 ? delayedMs : 0,
+    })))
+    .sort((a, b) => a.at - b.at);
+
+  const record = () => ({ claims: [] as LoadClaim[], enqueueMs: [] as number[], completeMs: [] as number[], listener: 0, done: 0 });
+  const rec: Record<LoadSide, ReturnType<typeof record>> = { old: record(), new: record() };
+  const running: Record<LoadSide, Record<LoadKind, number>> = { old: { agent: 0, scheduled: 0 }, new: { agent: 0, scheduled: 0 } };
+  const background = backgroundWork();
+  let measuring = true;
+
+  type Claimed = { id: string; token: string };
+  const claimOne: Record<LoadSide, (queue: QueueName) => Promise<Claimed | null>> = {
+    old: async (queue) => {
+      const result = await db.$client.query(OLD.claim,
+        ['speed-wake-load-old', randomUUID(), 60_000, queue, null, null, null, null, QUEUE_NAMES.AGENT_JOBS, OBSERVE_CHAT_MESSAGE_JOB]);
+      const claimed = result.rows[0];
+      return claimed ? { id: claimed.id, token: claimed.lock_token } : null;
+    },
+    new: async (queue) => {
+      const job = await dequeueJob(queue, { lockedBy: 'speed-wake-load-new' });
+      return job ? { id: job.id, token: job.lockToken } : null;
+    },
+  };
+  const completeOne: Record<LoadSide, (job: Claimed) => Promise<boolean>> = {
+    old: async (job) => ((await db.$client.query(OLD_COMPLETE, [job.id, job.token])).rowCount ?? 0) === 1,
+    new: (job) => completeJob(job.id, job.token),
+  };
+  const finished: Record<LoadSide, (queue: QueueName) => void> = { old: () => undefined, new: () => undefined };
+
+  /** The worker's claim loop in small. Resolves true when it stopped at capacity. */
+  const claimBatch = async (side: LoadSide, queue: QueueName, trigger: string): Promise<boolean> => {
+    const kind = kindOf(queue);
+    let afterSuccess = false;
+    for (;;) {
+      if (!measuring) return false;
+      if (running[side][kind] >= capacity[kind]) return true;
+      const started = performance.now();
+      const job = await claimOne[side](queue);
+      rec[side].claims.push({ kind, ms: performance.now() - started, got: job !== null, trigger, afterSuccess });
+      if (!job) return false;
+      afterSuccess = true;
+      running[side][kind] += 1;
+      background.run(async () => {
+        await delay(workMs[kind]); // the job's own work
+        const completing = performance.now();
+        assert.equal(await completeOne[side](job), true, `${side} completed ${job.id}`);
+        rec[side].completeMs.push(performance.now() - completing);
+        running[side][kind] -= 1;
+        rec[side].done += 1;
+        finished[side](queue);
+      });
+    }
+  };
+
+  // Old: a tick every 1 s / scale per queue, skipped while that queue's batch runs.
+  const oldBusy = new Set<string>();
+  const tick = setInterval(() => {
+    for (const queue of Object.values(queues.old)) {
+      if (!measuring || oldBusy.has(queue)) continue;
+      oldBusy.add(queue);
+      background.run(() => claimBatch('old', queue, 'tick').finally(() => oldBusy.delete(queue)));
+    }
+  }, 1_000 / scale);
+
+  // New: waker -> dispatcher; a freed slot polls only after a poll that stopped at capacity.
+  const inFlight = new Map<string, Promise<void>>();
+  const nextTrigger = new Map<string, string>();
+  const lastFull = new Set<string>();
+  const dispatcher = new QueuePollDispatcher<string>({
+    inFlight,
+    run: async (queue, retry) => {
+      const trigger = retry ? 'retry' : nextTrigger.get(queue) ?? 'follow-up';
+      nextTrigger.delete(queue);
+      const full = await claimBatch('new', queue as QueueName, trigger);
+      if (full) lastFull.add(queue); else lastFull.delete(queue);
+      return full;
+    },
+    isRunning: () => measuring,
+    retryOnFailure: () => measuring,
+  });
+  finished.new = (queue) => {
+    if (lastFull.delete(queue) && !inFlight.has(queue)) nextTrigger.set(queue, 'release');
+    dispatcher.released(queue);
+  };
+  const waker = new QueueWaker({
+    queues: Object.values(queues.new),
+    connect: async () => {
+      const client = await connectQueueWakeListener();
+      return { ...client, query: (text, values) => { if (measuring) rec.new.listener += 1; return client.query(text, values); } };
+    },
+    poll: (queue, reason) => {
+      if (!nextTrigger.has(queue)) nextTrigger.set(queue, inFlight.has(queue) ? 'follow-up' : reason);
+      dispatcher.dispatch(queue, true);
+    },
+    fallbackMs: QUEUE_WAKE_DEFAULT_FALLBACK_MS / scale,
+    disconnectedPollMs: 1_000 / scale,
+  });
+
+  const startedAt = performance.now();
+  waker.start();
+  let elapsedMs = 0;
+  try {
+    for (const arrival of plan) {
+      const wait = startedAt + arrival.at - performance.now();
+      if (wait > 0) await delay(wait); // the arrival plan's own clock
+      const name = `load-${arrival.kind}`;
+      background.run(async () => {
+        const started = performance.now();
+        await db.$client.query(OLD.enqueue,
+          [randomUUID(), null, queues.old[arrival.kind], name, '{}', 3, arrival.delayMs, null]);
+        rec.old.enqueueMs.push(performance.now() - started);
+      });
+      background.run(async () => {
+        const started = performance.now();
+        await enqueue(queues.new[arrival.kind], name, {}, { delay: arrival.delayMs });
+        rec.new.enqueueMs.push(performance.now() - started);
+      });
+    }
+    await eventually(() => rec.old.done === total && rec.new.done === total,
+      `done old ${rec.old.done}/${total}, new ${rec.new.done}/${total}`, windowMs + 15_000);
+    elapsedMs = performance.now() - startedAt;
+  } finally {
+    measuring = false;
+    clearInterval(tick);
+    dispatcher.stop();
+    await waker.stop();
+    await settledPolls(inFlight);
+    await background.drain();
+  }
+
+  const perHour = 3_600_000 / (elapsedMs * scale);
+  const pickups = async (side: LoadSide) => {
+    const { rows } = await observer.query(`
+      SELECT queue, status, attempts,
+             extract(epoch FROM (started_at - run_at)) * 1000 AS pickup_ms
+      FROM job_queue WHERE queue = ANY($1)`, [Object.values(queues[side])]);
+    return rows.map((r) => ({ kind: kindOf(r.queue), status: r.status as string, attempts: Number(r.attempts), ms: Number(r.pickup_ms) }));
+  };
+  const summarize = async (side: LoadSide) => {
+    const claims = rec[side].claims;
+    const rows = await pickups(side);
+    const byTrigger: Record<string, number> = {};
+    for (const claim of claims) if (!claim.got && !claim.afterSuccess) byTrigger[claim.trigger] = (byTrigger[claim.trigger] ?? 0) + 1;
+    const pickup = (kind: LoadKind) => timingStats(rows.filter((r) => r.kind === kind).map((r) => r.ms * scale), perHour);
+    return {
+      rows,
+      successful: timingStats(claims.filter((c) => c.got).map((c) => c.ms), perHour),
+      trailingEmpty: timingStats(claims.filter((c) => !c.got && c.afterSuccess).map((c) => c.ms), perHour),
+      emptyPolls: timingStats(claims.filter((c) => !c.got && !c.afterSuccess).map((c) => c.ms), perHour),
+      emptyPollsByTrigger: byTrigger,
+      allClaims: timingStats(claims.map((c) => c.ms), perHour),
+      enqueue: timingStats(rec[side].enqueueMs, perHour),
+      complete: timingStats(rec[side].completeMs, perHour),
+      listenerStatements: rec[side].listener,
+      listenerPerHour: Number((rec[side].listener * perHour).toFixed(2)),
+      batches: claims.filter((c) => !c.afterSuccess).length,
+      pickupScaled: { agent: pickup('agent'), scheduled: pickup('scheduled') },
+    };
+  };
+  return { total, counts, scale, elapsedMs, perHour, old: await summarize('old'), fresh: await summarize('new') };
+}
+
+test('load (paired simulation at 3493 jobs a hour): fewer claim statements a hour, pickup p95 no worse than the old loop', async () => {
+  const scale = 10;
+  const result = await measurePairedLoad(12_000, scale);
+  const { old, fresh, total } = result;
+  for (const [side, summary] of [['old', old], ['new', fresh]] as const) {
+    assert.equal(summary.rows.length, total, `${side}: every planned job written once`);
+    assert.ok(summary.rows.every((r) => r.status === 'completed' && r.attempts === 1), `${side}: every job completed on its first claim`);
+    assert.equal(summary.successful.count, total, `${side}: one successful claim per job`);
+  }
+  const statementsPerHour = (summary: typeof old) => summary.allClaims.perHour + summary.listenerPerHour;
+  // Arithmetic at exactly 3493 jobs a hour from the measured per-job ratios.
+  // BEFORE: two 1 s loops (agent, scheduled), each tick ends with one empty
+  // claim (7200 a hour), plus one successful claim per job.
+  const before = 2 * 3_600 + MEASURED_TOTAL;
+  // AFTER: one successful claim per job, plus the empty claims the jobs cause
+  // (trailing empties and empty polls from a notice, run time, release,
+  // retry or follow-up) per job, plus the time-driven empty polls (fallback,
+  // start, listen) and listener statements a hour as measured.
+  const jobDriven = (summary: typeof old) => summary.trailingEmpty.count
+    + Object.entries(summary.emptyPollsByTrigger)
+      .filter(([trigger]) => !['fallback', 'start', 'listen', 'tick'].includes(trigger))
+      .reduce((sum, [, count]) => sum + count, 0);
+  const timeDriven = (summary: typeof old) => Object.entries(summary.emptyPollsByTrigger)
+    .filter(([trigger]) => ['fallback', 'start', 'listen'].includes(trigger))
+    .reduce((sum, [, count]) => sum + count, 0) * result.perHour;
+  const freshEmptyPerJob = jobDriven(fresh) / total;
+  const afterArithmetic = MEASURED_TOTAL * (1 + freshEmptyPerJob) + timeDriven(fresh) + fresh.listenerPerHour;
+  const show = (label: string, value: unknown) => console.log(`[speed-queue-wake] load ${label}: ${JSON.stringify(value)}`);
+  show('fixture (SIMULATION on the CI database, clock x' + scale + ')', {
+    jobs: result.counts, elapsedMs: Math.round(result.elapsedMs), simulatedSecondsPerRealHour: 3_600 / (result.elapsedMs * scale / 1_000),
+  });
+  for (const [side, summary] of [['old', old], ['new', fresh]] as const) {
+    show(`${side} claims (CI measured, per hour of simulated time)`, {
+      successful: summary.successful, trailingEmpty: summary.trailingEmpty, emptyPolls: summary.emptyPolls,
+      emptyPollsByTrigger: summary.emptyPollsByTrigger, batches: summary.batches,
+      followUpEmptyPerBatch: Number(((summary.trailingEmpty.count + (summary.emptyPollsByTrigger['follow-up'] ?? 0)) / Math.max(1, summary.batches)).toFixed(3)),
+      listenerStatements: summary.listenerStatements, listenerPerHour: summary.listenerPerHour,
+      statementsPerHour: Number(statementsPerHour(summary).toFixed(1)),
+    });
+    show(`${side} writers (notice SQL inside the same statement; CI measured)`, { enqueue: summary.enqueue, complete: summary.complete });
+    show(`${side} pickup (ms x${scale}, from started_at - run_at)`, summary.pickupScaled);
+  }
+  show('arithmetic at 3493 jobs/h (actual rate, measured ratios)', {
+    before, after: Math.round(afterArithmetic), freshEmptyClaimsPerJob: Number(freshEmptyPerJob.toFixed(3)),
+    freshTimeDrivenPerHour: Number(timeDriven(fresh).toFixed(1)), freshListenerPerHour: fresh.listenerPerHour,
+  });
+  assert.ok(statementsPerHour(fresh) < statementsPerHour(old),
+    `measured: new ${statementsPerHour(fresh)}/h vs old ${statementsPerHour(old)}/h`);
+  assert.ok(afterArithmetic < before, `arithmetic: after ${afterArithmetic}/h vs before ${before}/h`);
+  for (const kind of ['agent', 'scheduled'] as const) {
+    const fresh95 = fresh.pickupScaled[kind].p95Ms;
+    assert.ok(fresh95 <= old.pickupScaled[kind].p95Ms, `${kind} pickup p95: new ${fresh95} ms vs old ${old.pickupScaled[kind].p95Ms} ms (paired)`);
+    assert.ok(fresh95 <= OLD_PICKUP_P95[kind], `${kind} pickup p95: new ${fresh95} ms vs old ${OLD_PICKUP_P95[kind]} ms (production)`);
+  }
+});
+
 /** Enqueue one job and time how long the loop takes to claim it. */
 async function claimLatency(kind: 'old' | 'new', queue: QueueName, delayMs: number): Promise<number> {
   let claimedAt = 0;
   let enqueuedAt = 0;
+  const background = backgroundWork();
   const claim = async () => {
     const job = await dequeueJob(queue, { lockedBy: `speed-wake-${kind}` });
     if (job && !claimedAt) claimedAt = performance.now();
   };
   let stop: () => Promise<void>;
   if (kind === 'old') {
-    const timer = setInterval(() => void claim(), 1_000);
+    const timer = setInterval(() => background.run(claim), 1_000);
     stop = async () => clearInterval(timer);
   } else {
-    const waker = new QueueWaker({ queues: [queue], connect: connectQueueWakeListener, poll: () => void claim(),
+    const waker = new QueueWaker({ queues: [queue], connect: connectQueueWakeListener, poll: () => background.run(claim),
       fallbackMs: 10_000, disconnectedPollMs: 1_000 });
     waker.start();
     await eventually(() => waker.state === 'listening', 'listening');
@@ -613,8 +949,12 @@ async function claimLatency(kind: 'old' | 'new', queue: QueueName, delayMs: numb
   await delay(50);
   enqueuedAt = performance.now();
   await enqueue(queue, 'timed', {}, { delay: delayMs });
-  await eventually(() => claimedAt > 0, `${kind} never claimed`, delayMs + 3_000);
-  await stop();
+  try {
+    await eventually(() => claimedAt > 0, `${kind} never claimed`, delayMs + 3_000);
+  } finally {
+    await stop();
+    await background.drain();
+  }
   return claimedAt - enqueuedAt;
 }
 
@@ -974,7 +1314,9 @@ test('a reply retry or deferral with no other holder sends only its own run time
   await eventually(() => allNotices.slice(seen).some((n) => n.dueMs === Number(retry.due_ms)), 'the retry run time was sent');
   await settleNotices();
   let sent = allNotices.slice(seen).filter((n) => n.queue === QUEUE_NAMES.AGENT_JOBS);
-  assert.deepEqual(sent.map((n) => n.dueMs), [Number(retry.due_ms)], 'only the retry run time');
+  assert.deepEqual(sent.filter((n) => n.leaseId === undefined).map((n) => n.dueMs), [Number(retry.due_ms)], 'only the retry run time');
+  assert.deepEqual(sent.filter((n) => n.leaseId !== undefined).map((n) => [n.leaseId, n.dueMs]), [[retried.id, 0]],
+    'and the release of its own lease');
   assert.ok(!sent.some((n) => n.dueMs === retriedLease), 'not its own old lease');
 
   const deferred = await insertReply(org, randomUUID(), 'running', 30_000);
@@ -986,7 +1328,9 @@ test('a reply retry or deferral with no other holder sends only its own run time
   await eventually(() => allNotices.slice(seen).some((n) => n.dueMs === Number(later.due_ms)), 'the deferred run time was sent');
   await settleNotices();
   sent = allNotices.slice(seen).filter((n) => n.queue === QUEUE_NAMES.AGENT_JOBS);
-  assert.deepEqual(sent.map((n) => n.dueMs), [Number(later.due_ms)], 'only the deferred run time');
+  assert.deepEqual(sent.filter((n) => n.leaseId === undefined).map((n) => n.dueMs), [Number(later.due_ms)], 'only the deferred run time');
+  assert.deepEqual(sent.filter((n) => n.leaseId !== undefined).map((n) => [n.leaseId, n.dueMs]), [[deferred.id, 0]],
+    'and the release of its own lease');
   assert.ok(!sent.some((n) => n.dueMs === deferredLease), 'not its own old lease');
 });
 
@@ -998,16 +1342,22 @@ test('poll failure: a failed claim poll is retried after 1 s and claims a job th
   const claims: Array<{ id: string; at: number; retry: boolean }> = [];
   const reasons: QueueWakePollReason[] = [];
   const logs: string[] = [];
+  const unexpected: unknown[] = [];
   const inFlight = new Map<string, Promise<void>>();
   const dispatcher = new QueuePollDispatcher<string>({
     inFlight,
     run: async (polled, retry) => {
       if (failing) { failures.push(performance.now()); throw new Error('claim failed'); }
-      for (;;) {
-        const job = await dequeueJob(polled as QueueName, { lockedBy: 'speed-wake-poll-retry' });
-        if (!job) return;
-        claims.push({ id: job.id, at: performance.now(), retry });
-        await completeJob(job.id, job.lockToken);
+      try {
+        for (;;) {
+          const job = await dequeueJob(polled as QueueName, { lockedBy: 'speed-wake-poll-retry' });
+          if (!job) return false;
+          claims.push({ id: job.id, at: performance.now(), retry });
+          assert.equal(await completeJob(job.id, job.lockToken), true);
+        }
+      } catch (error) {
+        unexpected.push(error);
+        throw error;
       }
     },
     isRunning: () => running,
@@ -1030,19 +1380,148 @@ test('poll failure: a failed claim poll is retried after 1 s and claims a job th
     const insertedAt = performance.now();
     failing = false;
     await eventually(() => claims.length === 1, 'the retry claimed the gap job', 2_500);
+    await settledPolls(inFlight); // the claimed job's completion and the poll's end
+    assert.deepEqual(unexpected, []);
     assert.equal(claims[0]!.id, id);
     assert.equal(claims[0]!.retry, true, 'claimed by the 1 s retry poll');
     assert.ok(claims[0]!.at - insertedAt <= 1_200, `claimed ${claims[0]!.at - insertedAt} ms after it was due`);
     assert.ok(reasons.every((reason) => reason !== 'fallback'), 'not a fallback');
     assert.equal(noticesFor(queue).length, 0, 'no notice was involved');
     assert.deepEqual(logs, [`failing ${queue}`, `recovered ${queue}`], 'one line per failure streak');
-    await delay(1_200);
     assert.equal(claims.length, 1, 'claimed once');
+    assert.deepEqual((await row(queue)).map((r) => r.status), ['completed']);
   } finally {
     running = false;
     dispatcher.stop();
     await waker.stop();
-    await Promise.allSettled([...inFlight.values()]);
+    await settledPolls(inFlight);
+  }
+});
+
+test('release: a finished reply wakes the reply waiting for its space at once, and drops its own lease end', async (t) => {
+  const org = randomUUID();
+  const space = randomUUID();
+  t.after(() => observer.query('DELETE FROM job_queue WHERE org_id = $1', [org]).then(() => undefined));
+  const { waker, polls } = recordingWaker([QUEUE_NAMES.AGENT_JOBS]);
+  waker.start();
+  try {
+    await eventually(() => waker.state === 'listening', 'listening');
+    const leasesBefore = waker.pendingLeases();
+    await enqueue(QUEUE_NAMES.AGENT_JOBS, 'agent-reply', { spaceId: space, orgId: org });
+    const first = await dequeueJob(QUEUE_NAMES.AGENT_JOBS, { orgId: org, leaseMs: 30_000 });
+    assert.ok(first);
+    await eventually(() => waker.pendingLeases() === leasesBefore + 1, 'the claim sent its lease end, held by job');
+    await enqueue(QUEUE_NAMES.AGENT_JOBS, 'agent-reply', { spaceId: space, orgId: org });
+    assert.equal(await dequeueJob(QUEUE_NAMES.AGENT_JOBS, { orgId: org }), null, 'the second waits for the space');
+    await eventually(() => polls.filter((poll) => poll.reason === 'notify').length >= 2, 'both enqueue notices polled');
+    await settleNotices();
+    const seenPolls = polls.length;
+    const seenNotices = allNotices.length;
+    const doneAt = performance.now();
+    assert.equal(await completeJob(first!.id, first!.lockToken), true);
+    await eventually(() => polls.slice(seenPolls).some((poll) => poll.reason === 'notify'), 'the completion woke the worker', 1_000);
+    const woke = polls.slice(seenPolls).find((poll) => poll.reason === 'notify')!;
+    assert.ok(woke.at - doneAt < 500, `woken ${woke.at - doneAt} ms after the completion`);
+    await eventually(() => waker.pendingLeases() === leasesBefore, 'the released lease end is dropped');
+    assert.ok(allNotices.slice(seenNotices).some((n) => n.leaseId === first!.id && n.dueMs === 0), 'the release names the job');
+    const second = await dequeueJob(QUEUE_NAMES.AGENT_JOBS, { orgId: org });
+    assert.ok(second && second.id !== first!.id, 'the waiting reply is claimable at once');
+    assert.ok(polls.every((poll) => poll.reason !== 'fallback' && poll.reason !== 'deadline'), 'no fallback, no lease-end poll');
+  } finally {
+    await waker.stop();
+  }
+});
+
+test('release: a reply finished with no reply waiting sends only its release; its lease end will poll nothing', async (t) => {
+  const org = randomUUID();
+  t.after(() => observer.query('DELETE FROM job_queue WHERE org_id = $1', [org]).then(() => undefined));
+  const { waker, polls } = recordingWaker([QUEUE_NAMES.AGENT_JOBS]);
+  waker.start();
+  try {
+    await eventually(() => waker.state === 'listening', 'listening');
+    const leasesBefore = waker.pendingLeases();
+    await enqueue(QUEUE_NAMES.AGENT_JOBS, 'agent-reply', { spaceId: randomUUID(), orgId: org });
+    const reply = await dequeueJob(QUEUE_NAMES.AGENT_JOBS, { orgId: org, leaseMs: 30_000 });
+    assert.ok(reply);
+    await eventually(() => waker.pendingLeases() === leasesBefore + 1, 'lease end held');
+    await settleNotices();
+    const seenPolls = polls.length;
+    const seenNotices = allNotices.length;
+    assert.equal(await completeJob(reply!.id, reply!.lockToken), true);
+    await eventually(() => waker.pendingLeases() === leasesBefore, 'released');
+    await settleNotices();
+    assert.deepEqual(allNotices.slice(seenNotices).filter((n) => n.queue === QUEUE_NAMES.AGENT_JOBS).map((n) => [n.leaseId, n.dueMs]),
+      [[reply!.id, 0]], 'only the release: no wake, nothing waits');
+    assert.equal(polls.length, seenPolls, 'no poll');
+  } finally {
+    await waker.stop();
+  }
+});
+
+test('capacity: a notice that lands at capacity is claimed as soon as a slot frees (no fallback, no run time)', async () => {
+  const queue = q('capacity');
+  const background = backgroundWork();
+  const holds: Array<() => void> = [];
+  const claims: Array<{ name: string; at: number }> = [];
+  const reasons: QueueWakePollReason[] = [];
+  const inFlight = new Map<string, Promise<void>>();
+  let running = 0;
+  const capacity = 1;
+  const dispatcher: QueuePollDispatcher<string> = new QueuePollDispatcher<string>({
+    inFlight,
+    // The worker's claim loop in small: claim while a slot is free; true when
+    // it stopped at capacity. A finished job frees its slot (released).
+    run: async (polled) => {
+      for (;;) {
+        if (running >= capacity) return true;
+        const job = await dequeueJob(polled as QueueName, { lockedBy: 'speed-wake-capacity' });
+        if (!job) return false;
+        running += 1;
+        claims.push({ name: job.name, at: performance.now() });
+        background.run(async () => {
+          await new Promise<void>((resolve) => holds.push(resolve));
+          assert.equal(await completeJob(job.id, job.lockToken), true);
+          running -= 1;
+          dispatcher.released(polled);
+        });
+      }
+    },
+    isRunning: () => true,
+    retryOnFailure: () => true,
+  });
+  const waker = new QueueWaker({
+    queues: [queue], connect: connectQueueWakeListener,
+    poll: (polled, reason) => { reasons.push(reason); dispatcher.dispatch(polled, true); },
+    fallbackMs: 60_000, disconnectedPollMs: 60_000,
+  });
+  waker.start();
+  try {
+    await eventually(() => waker.state === 'listening', 'listening');
+    await settledPolls(inFlight);
+    await enqueue(queue, 'first', {});
+    await eventually(() => claims.length === 1, 'the first job is claimed');
+    await enqueue(queue, 'second', {});
+    await eventually(() => noticesFor(queue).length === 2 && reasons.filter((reason) => reason === 'notify').length === 2,
+      'the second notice polled');
+    await settledPolls(inFlight);
+    assert.equal(claims.length, 1, 'at capacity: the second waits');
+    const freedAt = performance.now();
+    holds.shift()!();
+    await eventually(() => claims.length === 2, 'claimed when the slot freed', 1_000);
+    assert.equal(claims[1]!.name, 'second');
+    assert.ok(claims[1]!.at - freedAt < 500, `claimed ${claims[1]!.at - freedAt} ms after the slot freed`);
+    assert.ok(reasons.every((reason) => reason !== 'fallback' && reason !== 'deadline'), 'not a fallback or run time');
+    holds.shift()!();
+    await eventually(() => holds.length === 0 && running === 0, 'the second finished');
+    await background.drain();
+    await settledPolls(inFlight);
+    assert.deepEqual((await row(queue)).map((r) => r.status), ['completed', 'completed']);
+  } finally {
+    for (const hold of holds.splice(0)) hold();
+    await waker.stop();
+    await background.drain();
+    await settledPolls(inFlight);
+    dispatcher.stop();
   }
 });
 
@@ -1086,17 +1565,18 @@ test('REGRESSION 3: a capped list re-reads at its horizon and claims every job o
   for (const ms of [600, 800, 800, 800, 1_000, 1_200, 1_400]) await enqueue(queue, `at-${ms}`, {}, { delay: ms });
   await settleNotices();
   const claims = new Map<string, QueueWakePollReason[]>();
+  const background = backgroundWork();
   const waker = new QueueWaker({
     queues: [queue], connect: connectQueueWakeListener, maxDeadlinesPerQueue: 2,
     poll: (_queue, reason) => {
-      void (async () => {
+      background.run(async () => {
         for (;;) {
           const job = await dequeueJob(queue, { lockedBy: 'speed-wake-overflow' });
           if (!job) return;
           claims.set(job.id, [...(claims.get(job.id) ?? []), reason]);
-          await completeJob(job.id, job.lockToken);
+          assert.equal(await completeJob(job.id, job.lockToken), true);
         }
-      })();
+      });
     },
     fallbackMs: 60_000, disconnectedPollMs: 60_000,
   });
@@ -1105,11 +1585,14 @@ test('REGRESSION 3: a capped list re-reads at its horizon and claims every job o
     await eventually(() => waker.state === 'listening', 'listening');
     await enqueue(queue, 'far', {}, { delay: 2_500 });
     await eventually(() => claims.size === 8, `claimed ${claims.size}/8`, 5_000);
+    await background.drain();
     for (const [id, reasons] of claims) assert.equal(reasons.length, 1, `claimed once: ${id}`);
     assert.ok([...claims.values()].every(([reason]) => reason === 'deadline' || reason === 'listen'),
       'every claim came from a moment, none from a fallback');
+    assert.ok((await row(queue)).every((r) => r.status === 'completed'), 'every job completed');
   } finally {
     await waker.stop();
+    await background.drain();
   }
 });
 
@@ -1155,6 +1638,7 @@ for (const loss of ['connection end (retirement)', 'database session ended'] as 
     let releaseBarrier!: () => void;
     const barrier = new Promise<void>((resolve) => { releaseBarrier = resolve; });
     const claims: Array<{ id: string; name: string; reason: QueueWakePollReason; at: number }> = [];
+    const background = backgroundWork();
     const waker = new QueueWaker({
       queues: [queue],
       connect: async () => {
@@ -1167,14 +1651,14 @@ for (const loss of ['connection end (retirement)', 'database session ended'] as 
         return { ...adapted, query: (text, values) => { entry.texts.push(text); return adapted.query(text, values); } };
       },
       poll: (_queue, reason) => {
-        void (async () => {
+        background.run(async () => {
           for (;;) {
             const job = await dequeueJob(queue, { lockedBy: 'speed-wake-gap' });
             if (!job) return;
             claims.push({ id: job.id, name: job.name, reason, at: performance.now() });
-            await completeJob(job.id, job.lockToken);
+            assert.equal(await completeJob(job.id, job.lockToken), true);
           }
-        })();
+        });
       },
       // Fallbacks a minute away: any claim below comes from LISTEN or a run time.
       fallbackMs: 60_000, disconnectedPollMs: 60_000, reconnectMinMs: 50,
@@ -1208,6 +1692,7 @@ for (const loss of ['connection end (retirement)', 'database session ended'] as 
         Math.max(0, futureDue - dbNow) + 1_500);
       const future = claims.find((claim) => claim.name === 'future')!;
       assert.equal(future.reason, 'deadline', 'its run time was restored by the reconnect read');
+      await background.drain(); // both completions have committed
       assert.equal(claims.length, 2, 'each job claimed exactly once');
       assert.equal(new Set(claims.map((claim) => claim.id)).size, 2);
       const statuses = (await row(queue)).map((r) => r.status);
@@ -1215,6 +1700,7 @@ for (const loss of ['connection end (retirement)', 'database session ended'] as 
     } finally {
       releaseBarrier();
       await waker.stop();
+      await background.drain();
       await pool.end();
     }
   });
@@ -1247,6 +1733,7 @@ test('native mention reconciliation (trigger-only writer): old 1 s loop vs new f
     };
     const oldMessage = await plain();
     const newMessage = await plain();
+    const background = backgroundWork();
     const claimAndReconcile = async (): Promise<boolean> => {
       const job = await dequeueJob(QUEUE_NAMES.AGENT_JOBS, { orgId: fixture.orgId, jobName: 'native-mention-reconcile', lockedBy: 'speed-wake-mentions' });
       if (!job) return false;
@@ -1283,15 +1770,15 @@ test('native mention reconciliation (trigger-only writer): old 1 s loop vs new f
       }
     };
     const oldMs = await measure(oldMessage, async () => {
-      const timer = setInterval(() => { void claimAndReconcile(); }, 1_000);
-      return async () => clearInterval(timer);
+      const timer = setInterval(() => background.run(claimAndReconcile), 1_000);
+      return async () => { clearInterval(timer); await background.drain(); };
     });
     const newMs = await measure(newMessage, async () => {
       const waker = new QueueWaker({ queues: [QUEUE_NAMES.AGENT_JOBS], connect: connectQueueWakeListener,
-        poll: () => { void claimAndReconcile(); }, fallbackMs: QUEUE_WAKE_DEFAULT_FALLBACK_MS, disconnectedPollMs: 1_000 });
+        poll: () => background.run(claimAndReconcile), fallbackMs: QUEUE_WAKE_DEFAULT_FALLBACK_MS, disconnectedPollMs: 1_000 });
       waker.start();
       await eventually(() => waker.state === 'listening', 'listening');
-      return () => waker.stop();
+      return async () => { await waker.stop(); await background.drain(); };
     });
     console.log(`[speed-queue-wake] native mention reconciliation after a backlink-only edit: old 1 s loop ${oldMs.toFixed(0)} ms, new fallback ${newMs.toFixed(0)} ms`);
     assert.ok(oldMs <= 1_500, `old loop ${oldMs} ms`);
