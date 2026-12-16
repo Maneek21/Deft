@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
-  agentEmployees, orgMembers, users,
+  agentEmployees, orgMembers, spaceMembers, spaces, users,
   labels,
   projects,
   taskActivity,
@@ -17,7 +17,7 @@ import { resolveAssignableAssigneeId } from './resolve-assignee.js';
 import { isValidTransition } from './task-status-machine.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { visibleProjectSql } from './project-visibility.js';
-import { isGuestRole, personVisibleSql, type PeopleViewer } from './people-visibility.js';
+import { isGuestRole, type PeopleViewer } from './people-visibility.js';
 import { syncNotificationToAttention } from './attention.js';
 import { emitToUser, emitOrgTaskEvent } from '../socket.js';
 
@@ -68,7 +68,7 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   return result.summary;
 }
 
-// Keep these two checks identical to the task bundle when the writers are integrated.
+// Reconcile with the task bundle when the writers are integrated.
 async function lockHumanTaskActor(tx: DbTransaction, orgId: string, userId: string) {
   const [actor] = await tx.select({ role: orgMembers.role }).from(orgMembers).where(and(
     eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true),
@@ -76,12 +76,21 @@ async function lockHumanTaskActor(tx: DbTransaction, orgId: string, userId: stri
   return actor && { orgId, userId, guest: isGuestRole(actor.role) };
 }
 
-// Batch parent and child assignees. A name match alone never grants access.
+// Keep a witness for a guest's shared-space access until commit. As in
+// personVisibleSql, self is always visible and archived spaces count.
 async function humanTaskAssigneesVisible(tx: DbTransaction, viewer: PeopleViewer, ids: string[]) {
   const unique = [...new Set(ids)];
   if (!unique.length) return true;
   const found = await tx.select({ id: users.id }).from(users).where(and(
-    inArray(users.id, unique), personVisibleSql(viewer, users.id),
+    inArray(users.id, unique),
+    viewer.guest ? sql`(${users.id} = ${viewer.userId} OR EXISTS (
+      SELECT 1 FROM ${spaceMembers} viewer_membership
+      JOIN ${spaces} shared_space ON shared_space.id = viewer_membership.space_id
+      JOIN ${spaceMembers} shared_person ON shared_person.space_id = viewer_membership.space_id
+      WHERE viewer_membership.user_id = ${viewer.userId} AND shared_space.org_id = ${viewer.orgId}
+        AND shared_person.user_id = ${users.id}
+      ORDER BY shared_space.id LIMIT 1 FOR SHARE OF viewer_membership, shared_space, shared_person
+    ))` : undefined,
     sql`((${users.kind} <> 'agent' AND EXISTS (SELECT 1 FROM ${orgMembers}
       WHERE ${orgMembers.user_id} = ${users.id} AND ${orgMembers.org_id} = ${viewer.orgId}
         AND ${orgMembers.is_active} FOR SHARE))
@@ -362,7 +371,10 @@ async function applyBulkUpdate(input: BulkTaskUpdateInput, actor: BulkTaskActor,
     if (delivered) return;
     delivered = true;
     if (notification) {
-      if (transaction) await syncNotificationToAttention(notification).catch(() => undefined);
+      if (transaction) {
+        try { await syncNotificationToAttention(notification); }
+        catch { console.warn('Bulk task attention sync failed'); }
+      }
       try { emitToUser(notification.org_id, notification.user_id, 'notification:new', notification); }
       catch { console.error('Failed to deliver grouped bulk-assign notification'); }
     }

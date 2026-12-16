@@ -519,51 +519,112 @@ function liveTaskAndProject(ctx: HumanToolContext) {
       AND ${projects.org_id} = ${tasks.org_id} AND ${projects.is_deleted} = false AND ${visibleProjectSql(ctx.user_id)})`);
 }
 
+// A single hot identity can use an owner and a database waiter. Other
+// requests wait outside the four-connection pool. No result, credential
+// check or access decision is shared, even between identical calls.
+type BulkLane = {active: number; waiting: Set<() => void>};
+const bulkLanes = new Map<string, BulkLane>();
+
+async function enterBulkLane(key: string) {
+  let lane = bulkLanes.get(key);
+  if (!lane) {
+    lane = {active: 0, waiting: new Set()};
+    bulkLanes.set(key, lane);
+  }
+  const current = lane;
+  if (current.active < 2) current.active++;
+  else {
+    const admitted = await new Promise<boolean>(resolve => {
+      const admit = () => { clearTimeout(timer); resolve(true); };
+      const timer = setTimeout(() => {
+        current.waiting.delete(admit);
+        resolve(false);
+      }, 10000);
+      current.waiting.add(admit);
+    });
+    if (!admitted) return undefined;
+  }
+  return () => {
+    const next = current.waiting.values().next().value;
+    if (next) {
+      current.waiting.delete(next);
+      next();
+    } else if (--current.active === 0) bulkLanes.delete(key);
+  };
+}
+
+function bulkRollback(error: unknown) {
+  if (error instanceof BulkTaskUpdateError) return errorResult(`${error.code}: ${error.message}`);
+  const pg = error as {code?: string; cause?: {code?: string}} | undefined;
+  const code = pg?.cause?.code ?? pg?.code;
+  if (code === '55P03' || code === '40P01' || code === '40001' || code === '57014') {
+    return errorResult(new McpWriteError('INTENT_BUSY').message);
+  }
+  return errorResult(new McpWriteError('INVALID_EFFECT_RESULT').message);
+}
+
 export async function humanTaskBulkUpdate(args: BulkArgs, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:tasks');
   if (scopeError) return scopeError;
+  if (ctx.principal_kind !== undefined && ctx.principal_kind !== 'human' && ctx.principal_kind !== 'oauth') {
+    return errorResult(new McpWriteError('FORBIDDEN').message);
+  }
   const parsed = bulkTaskUpdateSchema.safeParse({ task_ids: args.task_ids, updates: args.updates });
   if (!parsed.success) return errorResult(parsed.error.issues[0]?.message ?? 'Invalid bulk task update');
   const ids = [...new Set(parsed.data.task_ids)];
   const {client, capped, signature, identity, lock} = bulkIdentity(args, ctx);
   const retry = bulkReplay(ctx, parsed.data, ids, identity);
   const unknown = errorResult(new McpWriteError('UNKNOWN_COMPLETION').message);
+  const leave = await enterBulkLane(lock);
+  if (!leave) return errorResult(new McpWriteError('INTENT_BUSY').message);
   let afterCommit: (() => Promise<void>) | undefined;
-  try {
-    const result = await db.transaction(async tx => {
-      const before = await bulkAuthority(tx, ctx, false);
-      if (!('guest' in before)) return before;
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lock}, 0))`);
-      // A separate read-committed statement sees the winner after the wait.
-      const viewer = await bulkAuthority(tx, ctx, true);
-      if (!('guest' in viewer)) return viewer;
-      const [existing] = await tx.select({metadata: oauthAuditEvents.metadata}).from(oauthAuditEvents)
-        .where(and(eq(oauthAuditEvents.org_id,ctx.org_id), eq(oauthAuditEvents.user_id,ctx.user_id),
-          eq(oauthAuditEvents.client_id,client), eq(oauthAuditEvents.event,'mcp_idempotency_result'),
-          sql`${oauthAuditEvents.metadata}->>'tool_name' = 'task_bulk_update'`,
-          capped ? sql`${oauthAuditEvents.metadata}->>'idempotency_key' = ${capped}`
-            : sql`${oauthAuditEvents.metadata}->>'fallback_signature' = ${signature}
-                AND ${oauthAuditEvents.created_at} >= statement_timestamp() - interval '2 minutes'`))
-        .orderBy(desc(oauthAuditEvents.created_at)).limit(1);
-      if (existing) return retry.replay(tx, existing.metadata?.result, viewer.guest);
+  const run = async (tx: DbTransaction) => {
+    await tx.execute(sql`SET LOCAL lock_timeout = '3s'`);
+    const before = await bulkAuthority(tx, ctx, false);
+    if (!('guest' in before)) return before;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lock}, 0))`);
+    // A separate read-committed statement sees the winner after the wait.
+    const viewer = await bulkAuthority(tx, ctx, true);
+    if (!('guest' in viewer)) return viewer;
+    const [existing] = await tx.select({metadata: oauthAuditEvents.metadata}).from(oauthAuditEvents)
+      .where(and(eq(oauthAuditEvents.org_id,ctx.org_id), eq(oauthAuditEvents.user_id,ctx.user_id),
+        eq(oauthAuditEvents.client_id,client), eq(oauthAuditEvents.event,'mcp_idempotency_result'),
+        sql`${oauthAuditEvents.metadata}->>'tool_name' = 'task_bulk_update'`,
+        capped ? sql`${oauthAuditEvents.metadata}->>'idempotency_key' = ${capped}`
+          : sql`${oauthAuditEvents.metadata}->>'fallback_signature' = ${signature}
+              AND ${oauthAuditEvents.created_at} >= statement_timestamp() - interval '2 minutes'`))
+      .orderBy(desc(oauthAuditEvents.created_at)).limit(1);
+    if (existing) return retry.replay(tx, existing.metadata?.result, viewer.guest);
 
-      const effect = await bulkUpdateHumanTasks(tx,parsed.data,{orgId:ctx.org_id,userId:ctx.user_id});
-      const answer = textResult(bulkSummary(effect.summary));
-      await tx.insert(oauthAuditEvents).values({
-        org_id:ctx.org_id, user_id:ctx.user_id, client_id:client, event:'mcp_idempotency_result',
-        metadata:{tool_name:'task_bulk_update', idempotency_key:capped, fallback_signature:signature,
-          fallback_window_seconds:signature ? 120 : null, grant_id:ctx.grant_id ?? null,
-          principal_kind:ctx.principal_kind ?? 'human', result:retry.storedAs(answer)},
-      });
-      afterCommit = effect.afterCommit;
-      return answer;
+    const effect = await bulkUpdateHumanTasks(tx,parsed.data,{orgId:ctx.org_id,userId:ctx.user_id});
+    const answer = textResult(bulkSummary(effect.summary));
+    await tx.insert(oauthAuditEvents).values({
+      org_id:ctx.org_id, user_id:ctx.user_id, client_id:client, event:'mcp_idempotency_result',
+      created_at:sql`statement_timestamp()`,
+      metadata:{tool_name:'task_bulk_update', idempotency_key:capped, fallback_signature:signature,
+        fallback_window_seconds:signature ? 120 : null, grant_id:ctx.grant_id ?? null,
+        principal_kind:ctx.principal_kind ?? 'human', result:retry.storedAs(answer)},
+    });
+    afterCommit = effect.afterCommit;
+    return answer;
+  };
+  let result: ToolResult;
+  let failure: {error: unknown} | undefined;
+  try {
+    result = await db.transaction(async tx => {
+      try { return await run(tx); }
+      catch (error) { failure = {error}; throw error; }
     }, {isolationLevel:'read committed'});
-    await afterCommit?.();
-    return result;
-  } catch (err) {
-    if (!afterCommit && err instanceof BulkTaskUpdateError) return errorResult(`${err.code}: ${err.message}`);
-    return unknown;
+  } catch (error) {
+    // Drizzle rethrows the callback error after successful rollback. A lost
+    // commit reply or a failed rollback has no such confirmation.
+    return failure && failure.error === error ? bulkRollback(error) : unknown;
+  } finally {
+    leave();
   }
+  try { await afterCommit?.(); }
+  catch { console.warn('Bulk task post-commit delivery failed'); }
+  return result;
 }
 
 export async function humanProjectList(args: { query?: string; include_archived?: boolean; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
