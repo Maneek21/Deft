@@ -198,7 +198,8 @@ test('failure before commit leaves no post or employee delivery', async t => {
 // waiting on its room lock. A delay alone cannot establish this ordering.
 async function behindRoomLock<T>(spaceId: string, change: (tx:DbTransaction) => Promise<void>, send: () => Promise<T>,
   lockSource: 'room' | 'participant-trigger' | 'actor' = 'room', tenant = orgId,
-  options: {expiry?:number;rollback?:boolean;timeout?:boolean;pair?:boolean;advisory?:boolean} = {}) {
+  options: {expiry?:number;rollback?:boolean;timeout?:boolean;pair?:boolean;advisory?:boolean;
+    whileBlocked?:(phase:string)=>Promise<void>} = {}) {
   let pending: Promise<{value:T} | {error:unknown}> | undefined;
   let blocked = false;
   let settled = false;
@@ -214,13 +215,13 @@ async function behindRoomLock<T>(spaceId: string, change: (tx:DbTransaction) => 
     if (options.pair) pairPhases.set(senderPid,text);
     phase = text;
     const expiry = options.expiry;
-    if (!expiry || !text.includes('for update of "spaces"')) return response;
+    if (!expiry || !text.includes(options.advisory ? 'pg_advisory_xact_lock' : 'for update of "spaces"')) return response;
     // Resume the real room statement first. Hold the sender after acquisition,
     // outside the lock timeout, and prove the clock crossed expiry on this PID.
     return Promise.resolve(response).then(async result => {
       const now = async () => Number((await this.query('SELECT extract(epoch FROM clock_timestamp()) * 1000 AS ms')).rows[0].ms);
       const acquired = await now();
-      assert.ok(blocked && acquired < expiry,'room lock must precede expiry');
+      assert.ok(blocked && acquired < expiry,'observed lock must precede expiry');
       await delay(Math.ceil(expiry-acquired)+20);
       crossedExpiry = await now() >= expiry;
       return result;
@@ -255,8 +256,9 @@ async function behindRoomLock<T>(spaceId: string, change: (tx:DbTransaction) => 
           AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`);
       if (wait.rows.length) {
         blocked = true;
-        if (options.expiry) assert.match(phase,/for update of "spaces"/);
+        if (options.expiry && !options.advisory) assert.match(phase,/for update of "spaces"/);
         if (options.advisory) assert.match(phase,/pg_advisory_xact_lock/);
+        await options.whileBlocked?.(phase);
         if (options.timeout) await pending;
         if (options.rollback) throw rollback;
         break;
@@ -366,13 +368,47 @@ test('opposite new personal sends share one DM across a profile change',async ()
   }
 });
 
-test('a DM advisory timeout reports setup contention without claiming a peer change',async () => {
+test('a DM advisory timeout withholds target details before authorization',async () => {
   const pair = JSON.stringify(['human-dm',orgId,...[userId,employeeUser].sort()]);
   const content = randomUUID(), queue = await jobs();
   const result = await behindRoomLock(dm,async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${pair},0))`);
   },() => humanSendMessage({user_id:employeeUser,content},ctx),'actor',orgId,{timeout:true,advisory:true});
-  assert.match(result.content[0]!.text,/contention.*setup/i);
+  assert.match(result.content[0]!.text,/FORBIDDEN/);
+  assert.doesNotMatch(result.content[0]!.text,/busy|contention|setup|retry/i);
+  assert.deepEqual(await rows(content),[]);
+  assert.deepEqual(await jobs(),queue);
+});
+
+test('revocation during a peer account wait prevents delivery without revealing contention',async () => {
+  const content = randomUUID(), queue = await jobs();
+  const result = await behindRoomLock(dm,async tx => {
+    await tx.update(users).set({name:'Robin'}).where(eq(users.id,employeeUser));
+  },() => humanMessagePost({space_id:dm,content},ctx),'actor',orgId,{
+    whileBlocked:async phase => {
+      assert.match(phase,/from "users".*for share/is);
+      await db.update(mcpTokens).set({revoked_at:new Date()}).where(eq(mcpTokens.org_id,orgId));
+    },
+  });
+  assert.match(result.content[0]!.text,/FORBIDDEN/);
+  assert.doesNotMatch(result.content[0]!.text,/busy|contention|setup|retry/i);
+  assert.deepEqual(await rows(content),[]);
+  assert.deepEqual(await jobs(),queue);
+});
+
+test('a person target cannot follow the same peer into an agent conversation',async t => {
+  const transact = db.transaction.bind(db);
+  let setups = 0;
+  t.mock.method(db,'transaction',async (fn:(tx:DbTransaction)=>Promise<unknown>) => {
+    const value = await transact(fn);
+    if (++setups === 1) await db.update(spaces).set({type:'agent_conversation'})
+      .where(and(eq(spaces.org_id,orgId),eq(spaces.id,dm)));
+    return value;
+  });
+  const content = randomUUID(), queue = await jobs();
+  const refused = await humanSendMessage({user_id:employeeUser,content},ctx);
+  assert.match(refused.content[0]!.text,/FORBIDDEN/);
+  assert.equal(setups,1);
   assert.deepEqual(await rows(content),[]);
   assert.deepEqual(await jobs(),queue);
 });
@@ -392,18 +428,20 @@ for (const [lock,statement] of [[0,0],[250,8000],[5000,30000]] as const) {
         const before = await snapshot();
         assert.equal(before.lock_ms,lock);
         assert.equal(before.statement_ms,statement);
-        let inside:Awaited<ReturnType<typeof snapshot>>;
+        const observed:Awaited<ReturnType<typeof snapshot>>[] = [];
         const wrap = t.mock.method(db,'transaction',(fn:(tx:DbTransaction)=>Promise<unknown>) =>
           dedicated.transaction(async tx => {
             const value = await fn(tx);
-            inside = await snapshot();
-            if (rollback) throw new Error('fixture rollback');
+            observed.push(await snapshot());
+            if (rollback) await tx.execute(sql`SELECT 1 / 0`);
             return value;
           }));
         const content = randomUUID();
         try {
           const result = await humanMessagePost({space_id:room,content},ctx);
           assert.deepEqual(await snapshot(),before);
+          assert.equal(observed.length,1);
+          const inside = observed[0]!;
           assert.equal(inside.pid,before.pid);
           assert.equal(inside.lock_ms,Math.min(lock || 1500,1500));
           assert.equal(inside.statement_ms,Math.min(statement || 10000,10000));
@@ -439,19 +477,37 @@ test('the sender must still belong to the room after the lock wait', async () =>
   }
 });
 
+test('explicit delivery waits for account management before reading employee eligibility',async () => {
+  await db.insert(spaceMembers).values({space_id:room,user_id:employeeUser});
+  const content = '<@'+employeeUser+'|Robin> '+randomUUID();
+  const result = await behindRoomLock(room,async tx => {
+    await tx.select({id:users.id}).from(users).where(eq(users.id,employeeUser)).for('no key update');
+  },() => humanMessagePost({space_id:room,content},ctx),'actor',orgId,{
+    whileBlocked:async phase => {
+      assert.match(phase,/from "users".*order by "users"."id" for share/is);
+    },
+  });
+  assert.equal(result.isError,false,result.content[0]!.text);
+  const id = JSON.parse(result.content[0]!.text).id;
+  assert.ok((await deliveries()).some(row => (row.data as {messageId:string}).messageId === id));
+});
+
 test('restored explicit recipients are eligible without adding incidental group recipients',async t => {
   const transact = db.transaction.bind(db);
-  for (const change of ['left','inactive','posting-only']) {
+  for (const change of ['left','inactive','posting-only','new-group-member']) {
     const ids = [employeeUser,secondUser];
     const employees = and(eq(agentEmployees.org_id,orgId),inArray(agentEmployees.id,[employee,secondEmployee]));
     const join = () => db.insert(spaceMembers).values(ids.map(user_id => ({space_id:room,user_id}))).onConflictDoNothing();
     await join();
     if (change === 'left') await db.delete(spaceMembers).where(and(eq(spaceMembers.space_id,room),inArray(spaceMembers.user_id,ids)));
+    else if (change === 'new-group-member') await db.delete(userGroupMembers)
+      .where(and(eq(userGroupMembers.group_id,group),eq(userGroupMembers.user_id,secondUser)));
     else await db.update(agentEmployees).set(change === 'inactive' ? {is_active:false}
       : {disabled_tools:['deft:post-messages-only']}).where(employees);
     let restored = false;
     const barrier = t.mock.method(db,'transaction',async (fn:(tx:DbTransaction)=>Promise<unknown>) => {
       if (change === 'left') await join();
+      else if (change === 'new-group-member') await db.insert(userGroupMembers).values({group_id:group,user_id:secondUser});
       else await db.update(agentEmployees).set({is_active:true,disabled_tools:[]}).where(employees);
       restored = true;
       return transact(fn);
@@ -586,6 +642,76 @@ async function seededReply(viewer = ctx) {
   return {root,anchor,reply,input,replay:() => humanMessagePost({...input,idempotency_key:key},viewer)};
 }
 
+test('OAuth send_message replay uses nine application statements and restores T1 on the same backend',async t => {
+  const grant_id = randomUUID(), token_id = randomUUID(), client_id = randomUUID();
+  const identity = {org_id:orgId,user_id:userId,client_id,scopes:['write:messages']};
+  const viewer:HumanToolContext = {...ctx,...identity,principal_kind:'oauth',grant_id,token_id};
+  await db.insert(oauthGrants).values({...identity,id:grant_id,app_name:'Chat'});
+  await db.insert(oauthAccessTokens).values({...identity,id:token_id,grant_id,token_hash:sha256(randomUUID()),
+    expires_at:new Date(Date.now()+60000),resource:mcpResourceUrl()});
+  const input = {space_id:room,content:randomUUID()}, key = randomUUID(), id = randomUUID();
+  const intent = mcpIntent(createHmac('sha256',env.JWT_SECRET).update('workspace-receipts-v1').digest(),
+    writeScope('send_message',key,viewer),input);
+  await db.transaction(async tx => {
+    await tx.insert(messages).values({...input,id,org_id:orgId,user_id:userId});
+    await tx.insert(nativeCreateRequests).values({...intent,resource_id:id});
+  });
+  const queue = await jobs();
+  const client = new pg.Client({connectionString:env.DATABASE_URL,options:'-c lock_timeout=5000 -c statement_timeout=30000'});
+  await client.connect();
+  try {
+    const dedicated = drizzle(client,{schema});
+    const snapshot = async () => (await client.query(`SELECT pg_backend_pid() AS pid,
+      current_setting('lock_timeout') AS lock_value,current_setting('statement_timeout') AS statement_value,
+      (SELECT setting::int FROM pg_settings WHERE name='lock_timeout') AS lock_ms,
+      (SELECT setting::int FROM pg_settings WHERE name='statement_timeout') AS statement_ms`)).rows[0];
+    const expected = [/pg_try_advisory_xact_lock/,/from "org_members"/,/from "oauth_access_tokens"/,
+      /set_config\('lock_timeout'/,/clock_timestamp\(\) AT TIME ZONE 'UTC'/,/from "native_create_requests"/,
+      /for update of "spaces"/,/for share of "messages" nowait/,/clock_timestamp\(\) AT TIME ZONE 'UTC'/];
+    for (const rollback of [false,true]) {
+      const before = await snapshot();
+      assert.equal(before.lock_ms,5000);
+      assert.equal(before.statement_ms,30000);
+      const trace:string[] = [], observed:Awaited<ReturnType<typeof snapshot>>[] = [];
+      const wrap = t.mock.method(db,'transaction',(fn:(tx:DbTransaction)=>Promise<unknown>) =>
+        dedicated.transaction(async tx => {
+          // Count all client calls made by the actual receipt callback.
+          // Transaction boundaries and fixture measurements are outside it.
+          const original = client.query;
+          const capture = t.mock.method(client,'query',function(this:pg.Client,...args:unknown[]) {
+            const query = args[0] as string | {text:string};
+            trace.push(typeof query === 'string' ? query : query.text);
+            return Reflect.apply(original,this,args);
+          });
+          let result:unknown;
+          try { result = await fn(tx); } finally { capture.mock.restore(); }
+          observed.push(await snapshot());
+          if (rollback) await tx.execute(sql`SELECT 1 / 0`);
+          return result;
+        }));
+      try {
+        const result = await humanSendMessage({...input,idempotency_key:key},viewer);
+        assert.deepEqual(await snapshot(),before);
+        assert.equal(observed.length,1);
+        assert.equal(observed[0]!.pid,before.pid);
+        assert.equal(observed[0]!.lock_ms,1500);
+        assert.equal(observed[0]!.statement_ms,10000);
+        assert.equal(trace.length,9);
+        expected.forEach((pattern,i) => assert.match(trace[i]!,pattern));
+        assert.match(trace[3]!,/set_config\('statement_timeout'/);
+        assert.doesNotMatch(trace[3]!,/oauth|clock_timestamp/);
+        if (rollback) assert.match(result.content[0]!.text,/UNKNOWN_COMPLETION/);
+        else {
+          assert.ok(wasReplayed(result));
+          assert.deepEqual(JSON.parse(result.content[0]!.text),{id});
+        }
+      } finally { wrap.mock.restore(); }
+    }
+  } finally { await client.end(); }
+  assert.deepEqual(await jobs(),queue);
+  assert.deepEqual(await rows(input.content),[{id}]);
+});
+
 for (const zone of ['Asia/Kolkata','America/Los_Angeles']) {
   test('OAuth UTC expiry is independent of session timezone '+zone,async t => {
     const client = new pg.Client({connectionString:env.DATABASE_URL,options:'-c TimeZone='+zone});
@@ -613,6 +739,8 @@ for (const zone of ['Asia/Kolkata','America/Los_Angeles']) {
           const fresh = await humanMessagePost({space_id:room,content},viewer);
           assert.equal(fresh.isError,seconds<=0);
           assert.equal((await rows(content)).length,seconds>0 ? 1 : 0);
+          // Already expired receipts can stop in shared liveCredential.
+          // The wait fixture below crosses expiry after that check.
           const result = await replay();
           if (seconds>0) assert.ok(wasReplayed(result));
           else assert.match(result.content[0]!.text,/FORBIDDEN/);
@@ -639,6 +767,18 @@ for (const mode of ['expiry','grant','token']) {
         await tx.execute(sql`SET LOCAL TIME ZONE 'America/Los_Angeles'`);
         return fn(tx);
       }));
+      const pair = JSON.stringify(['human-dm',orgId,...[userId,employeeUser].sort()]);
+      const [setupToken] = await db.update(oauthAccessTokens)
+        .set({expires_at:sql`(clock_timestamp() AT TIME ZONE 'UTC') + interval '6 seconds'`})
+        .where(eq(oauthAccessTokens.org_id,orgId)).returning({expires:oauthAccessTokens.expires_at});
+      const denied = await behindRoomLock(dm,async tx => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${pair},0))`);
+      },() => humanSendMessage({user_id:employeeUser,content},viewer),'actor',orgId,
+        {advisory:true,expiry:setupToken!.expires.getTime()});
+      assert.match(denied.content[0]!.text,/FORBIDDEN/);
+      assert.doesNotMatch(denied.content[0]!.text,/busy|contention|setup|retry/i);
+      assert.deepEqual(await rows(content),[]);
+      assert.deepEqual(await jobs(),queue);
       const [token] = await db.update(oauthAccessTokens)
         .set({expires_at:sql`(clock_timestamp() AT TIME ZONE 'UTC') + interval '6 seconds'`})
         .where(eq(oauthAccessTokens.org_id,orgId)).returning({expires:oauthAccessTokens.expires_at});
