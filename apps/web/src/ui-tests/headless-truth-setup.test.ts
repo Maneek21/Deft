@@ -2,16 +2,41 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-for (const [name, path] of [
-  ['Personal AI connections', '../app/(app)/settings/mcp-access/page.tsx'],
-  ['Getting started', '../../../../docs/getting-started.md'],
-] as const) {
+const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\s+/g, ' ');
+const page = read('../app/(app)/settings/mcp-access/page.tsx');
+const guide = read('../../../../docs/getting-started.md').split('## Connect an AI client')[1]!.split('## ')[0]!;
+const settings = page.split('id="connections-heading"')[1]!.split('</p>')[0]!;
+const detail = (id: string) => page.split("id: '" + id + "'")[1]!.split('detail:')[1]!.split("',")[0]!;
+const label = (scope: string) => page.split("'" + scope + "': '")[1]!.split("'")[0]!;
+
+for (const [name, copy] of [['Your connections', settings], ['Getting started', guide]]) {
   test(name + ' explains access and when to open Deft', () => {
-    const copy = readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\s+/g, ' ');
     for (const cue of [/read-only/i, /request write access/i, /account/i, /ask.*updates/i, /suggestion/i,
-      /chat corrections/i, /sharing/i, /uploads/i, /meeting invitations/i, /room membership/i]) {
-      assert.ok(cue.test(copy), String(cue));
+      /chat corrections/i, /who can open/i, /uploads/i, /meeting invitations/i, /room membership/i]) {
+      assert.match(copy!, cue);
     }
-    assert.doesNotMatch(copy, /ChatGPT Pro currently|for headless use/);
+  });
+}
+
+for (const [name, copy] of [['Read and answer', detail('read')], ['read:workspace', label('read:workspace')]] as const) {
+  test(name + ' includes accessible Drive documents', () => {
+    assert.match(copy, /read.*Drive documents.*can (open|access)/i);
+    assert.doesNotMatch(copy, /edit|suggest/i);
+  });
+}
+for (const [name, copy] of [['Operate', detail('operate')], ['write:workspace', label('write:workspace')]] as const) {
+  test(name + ' explains document changes and review', () => {
+    assert.match(copy, /edit Drive documents.*suggestion/i);
+  });
+}
+
+const steps = page.split('const remoteSteps = isClaudeConnector')[1]!.split('const claudeConnectorFields')[0]!.split('] : [');
+for (const [index, id, client] of [[0, 'claude-desktop', 'Claude'], [1, 'remote-web', 'ChatGPT']] as const) {
+  test(client + ' explains eligibility and read and write access', () => {
+    assert.match(detail(id), /account/i);
+    assert.doesNotMatch(detail(id), /Pro currently/);
+    assert.ok(steps[index]!.includes(client));
+    assert.match(steps[index]!, /read-only/i);
+    assert.match(steps[index]!, /write permissions/i);
   });
 }

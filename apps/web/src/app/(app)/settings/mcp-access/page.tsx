@@ -120,7 +120,7 @@ const PRESETS: Array<{ id: AccessPreset; title: string; detail: string; scopes: 
   {
     id: 'read',
     title: 'Read and answer',
-    detail: 'Can answer questions using visible workspace, task, chat, calendar, wiki, and app context.',
+    detail: 'Read Drive documents you can open and answer questions about your workspace, tasks, chats, calendar, wiki and app records.',
     scopes: READ_SCOPES,
   },
   {
@@ -138,7 +138,7 @@ const PRESETS: Array<{ id: AccessPreset; title: string; detail: string; scopes: 
   {
     id: 'operate',
     title: 'Operate the workspace',
-    detail: 'Adds calendar changes, Drive documents, inbox, approvals, projects and agent controls within your permissions.',
+    detail: 'Create and edit Drive documents. Edits may become suggestions for review. Also manage calendar events, inbox, approvals, projects and agents within your permissions.',
     scopes: ALL_SCOPES,
   },
   {
@@ -374,7 +374,7 @@ function RecentActionList({ actions }: { actions?: OAuthAuditAction[] }) {
 
 function permissionLabel(scope: string) {
   const labels: Record<string, string> = {
-    'read:workspace': 'View workspace context, people and projects',
+    'read:workspace': 'Read Drive documents you can open and view workspace context, people and projects',
     'read:wiki': 'Read accessible knowledge and memory',
     'read:tasks': 'Read tasks, comments and progress',
     'read:messages': 'Read accessible conversations and unread messages',
@@ -385,7 +385,7 @@ function permissionLabel(scope: string) {
     'write:wiki': 'Create and update accessible knowledge',
     'write:calendar': 'Create, update and cancel your Deft events',
     'write:modules': 'Create, update and archive app records',
-    'write:workspace': 'Manage Drive documents, inbox, approvals, projects and agents. Document edits may become suggestions.',
+    'write:workspace': 'Create and edit Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents.',
     'read:apps': 'View installed apps, permissions and health',
     'invoke:apps': 'Prepare and invoke reviewed app actions',
     'read:app-runs': 'Read authorized app run status and results',
@@ -802,7 +802,8 @@ export default function McpAccessPage() {
                   <p className="mt-1 text-sm" style={muted}>
                     These apps act as you. Ask for updates each time. A read-only connection cannot make changes.
                     To request write access, reconnect with the permissions you need if your account allows it.
-                    Document edits may become suggestions. Use Deft for chat corrections, sharing, uploads, meeting invitations and room membership.
+                    Document edits may become suggestions. Use Deft for chat corrections, uploads, meeting invitations
+                    and room membership, or to change who can open an existing document.
                   </p>
                 </div>
                 <button
@@ -1108,7 +1109,7 @@ export default function McpAccessPage() {
                       <span className="block text-sm font-semibold">{client.name}</span>
                       <span className="mt-1 block text-xs leading-5" style={muted}>
                         {client.setupKind === 'oauth'
-                          ? 'Connect through your app’s settings using Deft authorization.'
+                          ? client.detail
                           : client.setupKind === 'agent'
                             ? 'A shared worker with its own workspace access.'
                             : client.setupKind === 'advanced'
