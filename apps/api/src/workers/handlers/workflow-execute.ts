@@ -17,6 +17,7 @@ import {
   taskRelationships, orgMembers,
 } from '@deft/db/schema';
 import { eq, and, or } from 'drizzle-orm';
+import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { emitToUser } from '../../socket.js';
 import { createNotificationIfAllowed } from '../../lib/notification-policy.js';
 import { guestTaskScopeSql, unrestrictedTaskCondition, visibleTaskSql } from '../../lib/task-visibility.js';
@@ -104,6 +105,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
         case 'add_comment': {
           const content = (action.template || '').trim();
           if (!content) { results.push({ kind: 'add_comment', ok: false, error: 'empty template' }); break; }
+          if (isTaskCommentTooLong(content)) { results.push({ kind: 'add_comment', ok: false, error: TASK_COMMENT_TOO_LONG_ERROR }); break; }
           await db.insert(taskComments).values({
             org_id: rule.org_id,
             task_id: task.id,
