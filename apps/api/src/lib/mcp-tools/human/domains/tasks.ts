@@ -8,7 +8,6 @@ import { orgMembers, projects, taskActivity, taskComments, tasks, savedViews } f
 import { taskAliasColumns, visibleTaskSql } from '../../../task-visibility.js';
 import { projectAliasColumns, visibleProjectSql } from '../../../project-visibility.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../../../saved-view-visibility.js';
-import { withoutHiddenParent } from '../../../task-parent-projection.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { createTaskBundle, type TaskBundleSubtaskInput } from '../../../task-bundle.js';
 import { bulkUpdateTasks, BulkTaskUpdateError, bulkTaskUpdateSchema } from '../../../task-bulk-update.js';
@@ -46,7 +45,7 @@ export function activeHumanMemberSql(ctx: HumanToolContext) {
 
 /** The caller joins tasks t to projects p by both project and workspace. */
 export function visibleTaskRead(ctx: HumanToolContext) {
-  return sql`t.org_id = ${ctx.org_id} AND t.is_deleted = false
+  return sql`t.org_id = ${ctx.org_id} AND t.is_deleted = false AND p.is_deleted = false
     AND ${activeHumanMemberSql(ctx)}
     AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'))}
     AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}`;
@@ -60,7 +59,10 @@ export const taskDetailColumns = sql`t.id, t.org_id, t.project_id, t.number, t.t
 
 export function visibleParentId(ctx: HumanToolContext) {
   return sql`(SELECT parent.id FROM tasks parent
-    WHERE parent.org_id = t.org_id AND parent.id = t.parent_task_id
+    JOIN projects parent_project ON parent_project.id = parent.project_id AND parent_project.org_id = parent.org_id
+    WHERE parent_project.is_deleted = false
+      AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('parent_project'))}
+      AND parent.org_id = t.org_id AND parent.id = t.parent_task_id
       AND parent.is_deleted = false AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('parent'))})`;
 }
 
@@ -149,7 +151,12 @@ export type TaskPaging = {
 };
 
 function pageReply(items: Record<string, unknown>[], cursor: string | null) {
-  return textResult({ items, page: { has_more: cursor !== null, next_cursor: cursor, truncated: items.some(item => item.title_truncated === true) } });
+  // An update can move a pending row above the ceiling. At the end, platform
+  // must reconcile changes or rescan with a new ceiling and deduplicate by ID.
+  return textResult({ items, page: {
+    has_more: cursor !== null, next_cursor: cursor, truncated: items.some(item => item.title_truncated === true),
+    ...(cursor === null ? { coverage: 'rescan_required' } : {}),
+  } });
 }
 
 export async function humanListMyTasks(args: AssignedTasks & { cursor?: string }, ctx: HumanToolContext & { taskPaging?: TaskPaging }): Promise<ToolResult> {
@@ -165,7 +172,7 @@ export async function humanListMyTasks(args: AssignedTasks & { cursor?: string }
   }
   // Do not silently shorten arrays for clients without the platform page contract.
   if (!paging) return textResult((await assignedTaskPage(args, ctx)).items);
-  if (!paging.ceiling) return invalid();
+  if (!paging.ceiling) return errorResult('Task snapshot unavailable. Please retry.');
   const page = await boundedAssignedTaskPage(args, ctx, after, paging.ceiling);
   if (!page.items.length) return pageReply([], null);
   for (let count = page.items.length; count > 0; count--) {
@@ -568,6 +575,18 @@ export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolC
   }, replayTask(ctx));
 }
 
+async function taskWriteResult(ctx: HumanToolContext, task: typeof tasks.$inferSelect, extra: Record<string, unknown> = {}) {
+  if (requireScope(ctx, 'read:tasks')) return textResult({ id: task.id });
+  if (!task.parent_task_id) return textResult({ ...task, ...extra });
+  const { rows: [row] } = await db.execute<{parent_task_id: string | null}>(sql`
+    SELECT ${visibleParentId(ctx)} AS parent_task_id
+    FROM tasks t JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
+    WHERE t.id = ${task.id} AND ${visibleTaskRead(ctx)}
+  `);
+  if (!row) return textResult({ id: task.id });
+  return textResult({ ...task, parent_task_id: row.parent_task_id, ...extra });
+}
+
 export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<string, unknown>; idempotency_key?: string }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:tasks');
   if (scopeError) return scopeError;
@@ -611,7 +630,7 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
     }
     // Nothing left to change (only the current assignee was re-sent): write
     // nothing, so updated_at never moves and no concurrent edit is undone.
-    if (Object.keys(updates).length === 0) return textResult(await withoutHiddenParent(existingTask, ctx.org_id, ctx.user_id));
+    if (Object.keys(updates).length === 0) return taskWriteResult(ctx, existingTask);
     const [task] = await db.update(tasks).set(updates).where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false), activeHumanMemberSql(ctx), visibleTaskSql(ctx.user_id))).returning();
     if (!task) return errorResult('task_update: task not found');
     const activityEntries: Array<{ action: string; field: string; old_value: string | null; new_value: string | null }> = [];
@@ -662,7 +681,7 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
         payload: { old_status: existingTask.status, new_status: updates.status },
       });
     }
-    return textResult(await withoutHiddenParent(task, ctx.org_id, ctx.user_id));
+    return taskWriteResult(ctx, task);
   }, replayTask(ctx));
 }
 
@@ -673,6 +692,9 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
   if (!validTaskStatus(args.status)) return errorResult('task_transition requires valid status: backlog, todo, in_progress, in_review, done, or cancelled');
   const taskId = args.task_id;
   const status = args.status;
+  // Settings can describe a transition without storing the reason or task content.
+  let transitionReceipt: ToolResult | undefined;
+  const retry = replayTask(ctx);
   return withIdempotency('task_transition', args, ctx, async () => {
     if (!(await userCanSeeTask(ctx, taskId))) return errorResult('task_transition: task not found');
     const [existingTask] = await db
@@ -682,7 +704,7 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
       .limit(1);
     if (!existingTask) return errorResult('task_transition: task not found');
     if (existingTask.status === status) {
-      return textResult({ ...(await withoutHiddenParent(existingTask, ctx.org_id, ctx.user_id)), unchanged: true, task_key: null });
+      return taskWriteResult(ctx, existingTask, { unchanged: true, task_key: null });
     }
     const [task] = await db
       .update(tasks)
@@ -713,8 +735,8 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
         reason: args.reason ?? null,
       },
     });
-    return textResult({
-      ...(await withoutHiddenParent(task, ctx.org_id, ctx.user_id)),
+    transitionReceipt = textResult({ id: task.id, number: task.number, transition: { from: existingTask.status, to: status } });
+    return taskWriteResult(ctx, task, {
       task_key: taskReference(project?.prefix ?? null, task.number),
       transition: {
         from: existingTask.status,
@@ -722,7 +744,7 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
         reason: args.reason ?? null,
       },
     });
-  }, replayTask(ctx));
+  }, { ...retry, storedAs: result => transitionReceipt ?? retry.storedAs(result) });
 }
 
 export async function humanCommentOnTask(args: { task_id?: string; content?: string; idempotency_key?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -860,6 +882,11 @@ export async function humanProjectProgress(args: ProjectProgressArgs, ctx: Human
   return textResult({ projects: result });
 }
 
+async function projectWriteResult(ctx: HumanToolContext, project: typeof projects.$inferSelect, outcome: Record<string, boolean>) {
+  if (requireScope(ctx, 'read:workspace')) return textResult({ ...outcome, project: {id: project.id} });
+  return textResult({ ...outcome, project: await projectForViewer(ctx, project), url: `/tasks?project=${project.id}` });
+}
+
 export async function humanProjectCreate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
   return withIdempotency('project_create', args, ctx, async () => {
@@ -878,7 +905,7 @@ export async function humanProjectCreate(args: Record<string, unknown>, ctx: Hum
     const [duplicate] = await db.select({ id: projects.id }).from(projects).where(and(eq(projects.org_id, ctx.org_id), eq(projects.prefix, prefix))).limit(1);
     if (duplicate) return errorResult(`Project prefix ${prefix} is already in use`);
     const [created] = await db.insert(projects).values({ org_id: ctx.org_id, name, prefix, description: typeof args.description === 'string' ? args.description : null, color: typeof args.color === 'string' ? args.color : null, icon: typeof args.icon === 'string' ? args.icon : null, lead_id: leadResult.user?.id ?? null }).returning();
-    return textResult({ created: true, project: created, url: `/tasks?project=${created!.id}` });
+    return projectWriteResult(ctx, created!, {created: true});
   }, projectOrViewReplay(ctx, 'project'));
 }
 
@@ -929,7 +956,7 @@ export async function humanProjectUpdate(args: Record<string, unknown>, ctx: Hum
         const [unchanged] = await db.select().from(projects).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id),
           activeHumanMemberSql(ctx), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id))).limit(1);
         if (!unchanged) return errorResult('Project not found');
-        return textResult({ updated: false, project: await projectForViewer(ctx, unchanged), url: `/tasks?project=${unchanged.id}` });
+        return projectWriteResult(ctx, unchanged, {updated: false});
       }
       return errorResult('At least one editable project field is required');
     }
@@ -937,12 +964,12 @@ export async function humanProjectUpdate(args: Record<string, unknown>, ctx: Hum
       activeHumanMemberSql(ctx), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id),
       expectedLead !== undefined ? leadChangeWriteCondition(ctx.org_id, ctx.user_id, expectedLead) : undefined)).returning();
     if (!updated) {
-      if (expectedLead === undefined) return errorResult('Project not found');
+      if (expectedLead === undefined || !await userCanSeeProject(ctx, args.project_id as string)) return errorResult('Project not found');
       const refusal = await projectLeadChangeRefusal(ctx.org_id, ctx.user_id, expectedLead);
       if (refusal) return textResult({ error: `project_update: ${refusal.error}`, code: refusal.code }, true);
       return textResult({ error: 'project_update: the project lead changed meanwhile; read the project and try again', code: 'CONFLICT' }, true);
     }
-    return textResult({ updated: true, project: await projectForViewer(ctx, updated!), url: `/tasks?project=${updated!.id}` });
+    return projectWriteResult(ctx, updated, {updated: true});
   }, projectOrViewReplay(ctx, 'project'));
 }
 
@@ -957,7 +984,7 @@ export async function humanProjectArchive(args: Record<string, unknown>, ctx: Hu
       const refusal = visible ? await projectLifecycleRefusal(ctx.org_id, ctx.user_id, visible.lead_id) : null;
       if (refusal) return textResult({ error: `project_archive: ${refusal.error}`, code: refusal.code }, true);
     }
-    return updated ? textResult({ archived: updated.is_archived, project: await projectForViewer(ctx, updated), url: `/tasks?project=${updated.id}` }) : errorResult('Project not found');
+    return updated ? projectWriteResult(ctx, updated, {archived: updated.is_archived}) : errorResult('Project not found');
   }, projectOrViewReplay(ctx, 'project'));
 }
 
@@ -977,7 +1004,7 @@ export async function humanTaskSavedViewCreate(args: Record<string, unknown>, ct
     const writeError = await savedViewWriteError(ctx.user_id, ctx.org_id, { project_id: args.project_id, config: args.config, is_shared: args.is_shared }, canShare);
     if (writeError) return errorResult(writeError.error);
     const [created] = await db.insert(savedViews).values({ org_id: ctx.org_id, user_id: ctx.user_id, project_id: typeof args.project_id === 'string' ? args.project_id : null, name: args.name.trim(), config: args.config, is_shared: args.is_shared === true }).returning();
-    return textResult({ created: true, saved_view: created });
+    return textResult({ created: true, saved_view: requireScope(ctx, 'read:tasks') ? {id: created!.id} : created });
   }, projectOrViewReplay(ctx, 'saved_view'));
 }
 
