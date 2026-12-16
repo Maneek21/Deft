@@ -14,6 +14,95 @@ const profiles = {
   apps: [...REMOTE_MCP_SCOPES],
   private: ['read:workspace', 'read:app-private-resources'],
 };
+// Ordered inventory from the original seven profile fixtures. Admin and member
+// previously shared the same names. Spell out only the reviewed changes below.
+const original:Record<string,string[]> = {
+  member: `
+    activity_query agent_employee_get agent_employee_list agent_employee_update_state approval_approve approval_get
+    approval_list approval_reject attention_acknowledge attention_digest attention_get attention_list
+    attention_resolve attention_snooze calendar_availability calendar_event_cancel calendar_event_create calendar_event_update
+    calendar_get calendar_list comment_on_task document_comment document_create document_edit
+    document_get document_search drive_list events_query fetch inbox_get
+    inbox_list inbox_mark_all_read inbox_mark_read list_my_tasks member_get member_list
+    memory_list memory_recall memory_write message_post messages_recent messages_search
+    module_list module_record_archive module_record_bulk_create module_record_create module_record_get module_record_incoming
+    module_record_latest_related module_record_query module_record_search module_record_task_link module_record_task_links module_record_task_unlink
+    module_record_update module_schema_get native_mentions_publish native_mentions_search note_archive note_create
+    note_get note_list note_update platform_context project_archive project_create
+    project_get project_list project_progress project_update resolve_member resolve_project
+    resolve_space resolve_targets search send_message sheet_read_range sheet_write_cells
+    space_get space_list task_bulk_update task_create task_get task_query
+    task_saved_view_create task_saved_view_get task_saved_view_list task_transition task_update team_context
+    team_get team_list team_workload thread_fetch wiki_search wiki_upsert
+    workspace_capabilities
+  `.trim().split(/\s+/),
+  guest: `
+    activity_query agent_employee_get agent_employee_list approval_get approval_list attention_digest
+    attention_get attention_list calendar_availability calendar_get calendar_list document_get
+    document_search drive_list events_query fetch inbox_get inbox_list
+    list_my_tasks member_get member_list memory_list memory_recall messages_recent
+    messages_search module_list module_record_get module_record_incoming module_record_latest_related module_record_query
+    module_record_search module_record_task_links module_schema_get native_mentions_search note_get note_list
+    platform_context project_get project_list project_progress resolve_member resolve_project
+    resolve_space resolve_targets search sheet_read_range space_get space_list
+    task_get task_query task_saved_view_get task_saved_view_list team_context team_get
+    team_list team_workload thread_fetch wiki_search workspace_capabilities
+  `.trim().split(/\s+/),
+  tasks: `
+    comment_on_task fetch list_my_tasks native_mentions_publish project_progress search
+    task_bulk_update task_create task_get task_query task_saved_view_create task_saved_view_get
+    task_saved_view_list task_transition task_update team_workload
+  `.trim().split(/\s+/),
+  employee: `
+    app_action_batch_cancel app_action_batch_get app_action_batch_propose app_binding_invoke app_run_get app_runtime_action_get
+    app_runtime_action_list attachment_list attachment_read capability_get capability_list delegation_self_report
+    document_comment document_create document_edit document_get document_search document_send
+    drive_list events_query fetch_unread member_list memory_list memory_recall
+    memory_update memory_write mention_attention_acknowledge mention_attention_list message_post messages_search
+    module_list module_record_archive module_record_bulk_create module_record_create module_record_get module_record_incoming
+    module_record_latest_related module_record_query module_record_search module_record_task_link module_record_task_links module_record_task_unlink
+    module_record_update module_schema_get native_mentions_resolve native_mentions_search ping_alive platform_context
+    poll_pending_work project_progress record_action_attempt record_conversation_turn record_decision record_outcome
+    record_progress record_reasoning_step request_human_approval send_message sheet_read_range sheet_write_cells
+    space_memory_get space_memory_set task_create task_detail task_query task_update
+    team_context team_get team_list team_workload thread_fetch wiki_create
+    wiki_search wiki_update work_item_close workspace_plan_import
+  `.trim().split(/\s+/),
+  apps: `
+    activity_query agent_employee_get agent_employee_list agent_employee_update_state app_action_batch_cancel app_action_batch_get
+    app_action_batch_propose app_binding_invoke app_run_get app_runtime_action_get app_runtime_action_list approval_approve
+    approval_get approval_list approval_reject attention_acknowledge attention_digest attention_get
+    attention_list attention_resolve attention_snooze calendar_availability calendar_event_cancel calendar_event_create
+    calendar_event_update calendar_get calendar_list capability_get capability_list comment_on_task
+    document_comment document_create document_edit document_get document_search drive_list
+    events_query fetch inbox_get inbox_list inbox_mark_all_read inbox_mark_read
+    list_my_tasks member_get member_list memory_list memory_recall memory_write
+    message_post messages_recent messages_search module_list module_record_archive module_record_bulk_create
+    module_record_create module_record_get module_record_incoming module_record_latest_related module_record_query module_record_search
+    module_record_task_link module_record_task_links module_record_task_unlink module_record_update module_schema_get native_mentions_publish
+    native_mentions_search note_archive note_create note_get note_list note_update
+    platform_context project_archive project_create project_get project_list project_progress
+    project_update resolve_member resolve_project resolve_space resolve_targets search
+    send_message sheet_read_range sheet_write_cells space_get space_list task_bulk_update
+    task_create task_get task_query task_saved_view_create task_saved_view_get task_saved_view_list
+    task_transition task_update team_context team_get team_list team_workload
+    thread_fetch wiki_search wiki_upsert workspace_capabilities
+  `.trim().split(/\s+/),
+  private: `
+    activity_query agent_employee_get agent_employee_list app_private_resource_cite app_private_resource_read app_private_resource_search
+    approval_get approval_list attention_digest attention_get attention_list document_get
+    document_search drive_list fetch inbox_get inbox_list member_get
+    member_list native_mentions_search note_get note_list platform_context project_get
+    project_list resolve_member resolve_project resolve_targets search sheet_read_range
+    team_context team_get team_list workspace_capabilities
+  `.trim().split(/\s+/),
+};
+function expectedNames(profile:string) {
+  const names=original[profile==='admin'?'member':profile]!.filter(name=>
+    name!=='agent_employee_update_state'||!['member','apps'].includes(profile));
+  if(!['employee','tasks'].includes(profile)) names.push('tool_describe');
+  return names.sort();
+}
 function fingerprint(text: string) {
   return [Buffer.byteLength(text), createHash('sha256').update(text).digest('hex')];
 }
@@ -21,6 +110,9 @@ function fingerprint(text: string) {
 // Keep the HTTP handler, schema transforms, sorting and serialization real.
 // Supply only fixture identities, private availability and in-memory event sinks.
 test('personal and employee catalogs retain their wire order and capabilities', async t => {
+  const records = new Map<string,Record<string,unknown>>();
+  Object.assign(globalThis,{splitRecords:records});
+  t.after(()=>{Reflect.deleteProperty(globalThis,'splitRecords');});
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       const route = context.parentURL?.endsWith('/routes/mcp-server-v1.ts');
@@ -31,9 +123,13 @@ test('personal and employee catalogs retain their wire order and capabilities', 
       } else if (route && specifier === '../lib/oauth-mcp.js') {
         fixture = 'export const auditOAuth = async () => {};';
       } else if (route && specifier === '../lib/db.js') {
-        fixture = 'export const db = { insert: () => ({values: async () => {}}), execute: async () => {} };';
+        fixture = `export const db = {insert:()=>({values:entry=>({onConflictDoNothing:async()=>{
+          if (!globalThis.splitRecords.has(entry.id)) globalThis.splitRecords.set(entry.id,entry);
+        }})}), execute:async()=>({rows:[]})};`;
+      } else if(context.parentURL?.endsWith('/mcp-tools/installed-apps.ts') && specifier==='../app-installed-tool-discovery.js'){
+        fixture='export const installedToolSchemas=async()=>[];';
       } else if (privateTools && specifier === './mcp-token.js') {
-        fixture = 'export const firstClassMcpAuthentication = principal => principal;';
+        fixture = 'export const firstClassMcpAuthentication = principal => principal.kind==="oauth" ? null : principal;';
       } else if (privateTools && specifier === './app-private-mcp-authority.js') {
         fixture = 'export const privateMcpEnabled = () => true;';
       }
@@ -51,10 +147,11 @@ test('personal and employee catalogs retain their wire order and capabilities', 
   const snapshot: Record<string, unknown> = {};
   for (const [name, scopes] of Object.entries(profiles)) {
     const principal = {
-      org_id: 'org', user_id: 'user', token_id: 'fixture', scopes,
+      org_id: 'org', user_id: 'user', token_id: 'fixture-'+name, scopes,
+      ...(!['employee','private'].includes(name)?{client_id:'client-'+name,grant_id:'grant-'+name}:{}),
       role: name === 'admin' || name === 'guest' ? name : 'member',
-      kind: name === 'employee' ? 'agent' : 'oauth',
-      gateway_employees: [{ employee_id: 'employee', disabled_tools: [] }],
+      kind: name === 'employee' ? 'agent' : name === 'private' ? 'human' : 'oauth',
+      gateway_employees: [{ employee_id: 'employee', slug:'helper', unhealthy:false, trust_level:'standard', disabled_tools: [] }],
     };
     Object.assign(globalThis, { catalogPrincipal: principal });
     async function rpc(method: string, params = {}) {
@@ -70,14 +167,37 @@ test('personal and employee catalogs retain their wire order and capabilities', 
       t.diagnostic(JSON.stringify({ name, method, bytes: Buffer.byteLength(text), ms: elapsed }));
       return text;
     }
-    const list = await rpc('tools/list');
-    const names = JSON.parse(list).result.tools.map((tool: { name: string }) => tool.name);
+    const collected: {name:string}[]=[];
+    const pages:unknown[]=[];
+    const cursors=new Set<string>();
+    let cursor:string|undefined;
+    do {
+      const wire=await rpc('tools/list',cursor?{cursor}:{});
+      assert.ok(Buffer.byteLength(wire)<=65536);
+      const page=JSON.parse(wire);
+      assert.ok(Array.isArray(page.result.tools)&&page.result.tools.length);
+      collected.push(...page.result.tools);
+      cursor=page.result.nextCursor;
+      if(cursor!==undefined){
+        assert.ok(typeof cursor==='string' && cursor.length>0 && cursor.length<=2048 && !cursors.has(cursor));
+        cursors.add(cursor);
+        page.result.nextCursor='<authenticated>';
+      }
+      pages.push(fingerprint(JSON.stringify(page)));
+      assert.ok(pages.length<=128);
+    } while(cursor);
+    const list=JSON.stringify({jsonrpc:'2.0',id:1,result:{tools:collected}});
+    const names=collected.map(tool=>tool.name);
+    assert.equal(new Set(names).size,names.length);
+    assert.deepEqual(names.filter(n=>n.startsWith('app_private_')),name==='private'
+      ? ['app_private_resource_cite','app_private_resource_read','app_private_resource_search']:[]);
+    assert.deepEqual(names,expectedNames(name));
     assert.deepEqual(names, [...names].sort());
     assert.equal(names.includes('app_private_resource_read'), name === 'private');
     const capabilities = await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } });
     const workspace = names.includes('workspace_capabilities') && name !== 'employee'
       ? await rpc('tools/call', { name: 'workspace_capabilities', arguments: {} }) : null;
-    snapshot[name] = [names.length, ...fingerprint(list), ...fingerprint(JSON.stringify(JSON.parse(capabilities).result.capabilities)),
+    snapshot[name] = [names.length, pages, ...fingerprint(JSON.stringify(names)), ...fingerprint(list), ...fingerprint(JSON.stringify(JSON.parse(capabilities).result.capabilities)),
       ...(workspace ? fingerprint(workspace) : [])];
   }
   assert.equal(JSON.stringify(toolSchemas), employee);
@@ -94,15 +214,16 @@ test('personal and employee catalogs retain their wire order and capabilities', 
   }
   snapshot.legacy = fingerprint(JSON.stringify([Object.keys(human).sort(), Object.keys(tools), HUMAN_TOOL_SCOPES,
     [...HUMAN_READ_TOOLS], [...HUMAN_WRITE_TOOLS], responses, human.buildHumanToolSchemas([]), employee]));
-  // Count, list bytes/hash, initialize capabilities bytes/hash, then workspace result bytes/hash when listed.
+  // Count, normalized page fingerprints, ordered names, full reconstructed
+  // response, initialize capabilities and workspace result where applicable.
   assert.deepEqual(snapshot, {
-    member: [97, 79184, '9e07dbfd6e7143e76e96961e0c6169a073a9ff9d167a85ddd2e356adf63a5a62', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3023, 'e6525afbc30ca215ae77f68dd498a36fd8b8a4f22cd680d4d974d8744ad1f17e'],
-    admin: [97, 79184, '9e07dbfd6e7143e76e96961e0c6169a073a9ff9d167a85ddd2e356adf63a5a62', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3054, '2f2ad00fb1a2578bbb3137112d8ac761ab310561893b7f79a5edac17cc209208'],
-    guest: [59, 35964, '15350d0b98e524f787e8d1e69d6fd29c7b1b80c1bb48e51ed93bded1fcc91159', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 2116, 'fa3452770b24fced2a712fadeba207b3fc5ae6cca5aaf15bea80d19de0412a60'],
-    tasks: [16, 12904, '228f103874b56afc46cc4503f548f390c5f1d118e82f1dce00f94f06e6ab164d', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019'],
-    employee: [76, 71924, '13ad9d046729a4ab79fa0a293b7df04c9d8e092eab9a2091b2228feab42fa9e7', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019'],
-    apps: [106, 87744, '446c8879c2102ff458d40ae91b521e9a57eee66ffba124222b2f64709dd85444', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3286, '12a4ebce47959eadbc9d37924ea5951263968eeb54d9e6cd5da4a4d2ac8b8df3'],
-    private: [34, 17896, '82b6b6f46f2511e16982144e544328f2cee5141d4aa4219f9e9aa67e39404838', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 1502, '89482ea41483180972b427d7bfd2f73531d003e13a703aae7ed53e7b715afff3'],
-    legacy: [132185, 'b040bddb6e23bc10f4b39ee22eca14f96fe3e49b31519c9837e1f1353df3535a'],
+    member: [97,[[56476,"07d5360665cd8f5aab530a55c50aac5a79a8c860941a775f1b77fee1c6d90258"]],1739,"f1b15dfb6c5e2002870347745db085f3fd15f1d8bf170b13c34dcf84007fb3c1",56476,"07d5360665cd8f5aab530a55c50aac5a79a8c860941a775f1b77fee1c6d90258",12,"ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019",3278,"8f3342dd191f9224fa3d61ce56e0bdd667a33d28c6d0478e89fc469d0cbcf94a"],
+    admin: [98,[[56913,"3d24c1f0a8427855bad0e3d5ea6474620934537b89d3e40ddedd922e6718be56"]],1769,"d8e400c98d922bdd4e3612ce741ee1397cd10825cc8b436284a42e0210416486",56913,"3d24c1f0a8427855bad0e3d5ea6474620934537b89d3e40ddedd922e6718be56",12,"ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019",3309,"4208b2a54430d2cf61060379288b441e067e37d94a6939d2d5d1ee650cef868b"],
+    guest: [60,[[25707,"12b55d914748f8432f25bf50565b6bd5ad46cccd6131d06b3c7cb927c5352c57"]],1014,"c347eab16b49bb3b63dd13eab56896680c388cd721637c392708f97d021f28d7",25707,"12b55d914748f8432f25bf50565b6bd5ad46cccd6131d06b3c7cb927c5352c57",12,"ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019",2367,"92d6abcf950ccb311ea0d6cb0a692a1a9ee2be43b0e3d009119e94906def6b21"],
+    tasks: [16,[[9600,"156bb04b77de5541a6886136b7dc7c2c2c1fb8f27a0fa207a3e996ef9298f8a7"]],272,"fd6e518a5b28d79b37c409e11945c0615b7b663e990fbc54be80ae306ca06294",9600,"156bb04b77de5541a6886136b7dc7c2c2c1fb8f27a0fa207a3e996ef9298f8a7",12,"ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019"],
+    employee: [76,[[64365,"7dbb3f8ed9b3f50d0a5e1ebb225f0ac54101ec48e95c864f51eea0a69978d441"],[5113,"66b59a5531f4f8fc389cfd3bc07dcc7cf2fd696c725fb202277ae92c3158cd1c"]],1478,"8d48a3b191a06ecf65de18b368c17665f2d26527a3529d4ac970041751d0a677",69402,"e6a0b4cc9fcb4f9b3809ae2b9a2e861a056fdc6bd429788eb3eb3d8efaa4befc",12,"ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019"],
+    apps: [106,[[64036,"5027a7ca10a54f1b884216505795540d6699f9ac87d30f3cf0f8c388414cdf54"],[1210,"6b3d13fd861fef20be681d21484f0b158f12e964141506ae7215493a57aa0c87"]],1936,"97b2f591697a6abdc2430d832337b21fe70547a022ac1b746c23a5b2152e84d1",65170,"5ea0b8693b8e596aa2ebe767cbcc39f1142afd8589697502c9d9eb8e33faf325",12,"ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019",3552,"4c99074d36af4ceaf0968197b955bcb02d781bca78a325638d55de59a280da27"],
+    private: [35,[[13821,"b2fb4abbb956c8a3713714a91d59e181270277339d627d3ec3905d6ea11b6651"]],592,"33c54bea486e83f288aaa4c46f5f61dd573b2de18ab6c25dfa95517795fa9640",13821,"b2fb4abbb956c8a3713714a91d59e181270277339d627d3ec3905d6ea11b6651",12,"ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019",1712,"55aaffef56fd3b206692721bce8bb5b3c7ed527d040aa1667b76fb23daee902a"],
+    legacy: [133048,"49d010783bb2d7735da570301e32af82ffeb17db06c67bc196c607f3cfd09802"],
   });
 });
