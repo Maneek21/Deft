@@ -1,20 +1,21 @@
 {
-  "asked_at": "2026-12-16T08:17:39.829Z",
+  "asked_at": "2026-12-16T08:18:21.526Z",
   "jobs": [
     {
-      "name": "sim1-3",
+      "name": "sim1-tablet-3",
       "before": "3204b67aed9f0ee7fa8a05a8a109ad51cefa548f",
       "after": "59d08fe8678459fd6f841e8ccf68739627f9547f",
       "pages": [
-        "sim1"
+        "sim1-toasts-burst",
+        "sim1-toasts-short"
       ],
       "modes": [
         "light",
         "dark"
       ],
       "devices": [
-        "laptop",
-        "phone"
+        "short",
+        "w820s"
       ],
       "accents": [
         "violet"
