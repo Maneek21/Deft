@@ -70,7 +70,13 @@ test('threads and proposals commit with receipts while archive requires review',
           },
         } });
       const text = answer.content[0]!.text;
-      if (answer.isError) throw refusal ?? Object.assign(new Error(text), { code: text.split(':')[0] });
+      if (answer.isError) {
+        // Preserve both observations. The keyed host currently normalizes
+        // domain errors even when the effect saw a specific refusal.
+        const publicCode = text.split(':')[0];
+        const error = refusal instanceof Error ? refusal : Object.assign(new Error(text), { code: publicCode });
+        throw Object.assign(error, { publicCode, publicText: text });
+      }
       if (!loseDelivery) {
         await adapter.afterCommit();
         await adapter.afterCommit();
@@ -136,6 +142,30 @@ test('threads and proposals commit with receipts while archive requires review',
     t.mock.method(localFileStore, 'delete', async (key: string) => { removed.push(key); });
     const counts = async (tables: string[]) => Promise.all(tables.map(async name =>
       (await client.query('SELECT count(*) FROM ' + name + ' WHERE org_id=$1', [orgId])).rows[0].count));
+    for (const [role, code] of [[null, 'NOT_FOUND'], ['view', 'FORBIDDEN_ROLE'], ['comment', 'CONFLICT']] as const) {
+      const destination = await fx.insertDrive({ kind: 'private' });
+      if (role) await fx.addDriveMember(destination, { user: member }, role);
+      const moving = await fx.insertDocument({ driveId });
+      const tables = ['document_comments', 'job_queue', 'native_create_requests'];
+      const before = await counts(tables);
+      await client.query('BEGIN');
+      await client.query('SELECT id FROM drives WHERE org_id=$1 AND id=$2 FOR UPDATE', [orgId, driveId]);
+      const result = run('document_comment', { ...comment, document_id: moving }, 'move-' + code)
+        .then(() => null, error => error);
+      try {
+        await blockedByFixture();
+        await client.query('UPDATE documents SET drive_id=$3 WHERE org_id=$1 AND id=$2', [orgId, moving, destination]);
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      }
+      const refusal = await result;
+      assert.equal(refusal?.code, code);
+      assert.equal(refusal.publicCode, 'UNKNOWN_COMPLETION');
+      assert.equal(refusal.publicText, 'UNKNOWN_COMPLETION: Check the original receipt before trying again.');
+      assert.deepEqual(await counts(tables), before);
+    }
     for (const upload of [false, true]) {
       for (const [role, status, code] of [[null, 404, 'NOT_FOUND'], ['view', 403, 'FORBIDDEN_ROLE'], ['edit', 409, 'CONFLICT']] as const) {
         const destination = await fx.insertDrive({ kind: 'private' });
@@ -239,7 +269,7 @@ test('threads and proposals commit with receipts while archive requires review',
         await client.query('UPDATE oauth_access_tokens SET expires_at=$3 WHERE org_id=$1 AND id=$2', [orgId, actor.token_id, expires]);
         await client.query('BEGIN');
         await client.query('SELECT id FROM drives WHERE org_id=$1 AND id=$2 FOR UPDATE', [orgId, target]);
-        const expired = run(tool, input, 'expiry', false, false, actor).catch(error => error.code);
+        const expired = run(tool, input, 'expiry', false, false, actor).catch(error => [error.code, error.publicCode]);
         try {
           await blockedByFixture();
           assert.ok(Date.now() < expires.getTime(), 'target wait must start with a live access token');
@@ -247,7 +277,7 @@ test('threads and proposals commit with receipts while archive requires review',
         } finally {
           await client.query('ROLLBACK');
         }
-        assert.equal(await expired, 'FORBIDDEN');
+        assert.deepEqual(await expired, ['FORBIDDEN', 'FORBIDDEN']);
         assert.deepEqual(await counts(tables), before);
         await client.query('UPDATE oauth_access_tokens SET expires_at=$3 WHERE org_id=$1 AND id=$2',
           [orgId, actor.token_id, new Date(Date.now() + 60_000)]);
