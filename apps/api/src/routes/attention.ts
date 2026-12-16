@@ -12,6 +12,7 @@ import {
 import { db } from '../lib/db.js';
 import {
   attentionReadState,
+  attentionRuleKey,
   backfillQuietAt,
   memoizedAttentionCounts,
   rememberAttentionCounts,
@@ -168,10 +169,15 @@ attentionRoutes.get('/', async (c) => {
   // The back-fill runs unless a whole run already changed nothing on the
   // database's current snapshot, under the same rule (lib/attention-read-memo.ts):
   // with nothing committed since, it would find the same nothing.
-  const backfillState = await attentionReadState();
+  // The rule's settings outside the database, sampled once for this request.
+  const ruleKey = attentionRuleKey();
+  const backfillState = await attentionReadState(ruleKey);
   if (!backfillQuietAt(user.org_id, user.id, backfillState)) {
     await ensureAttentionBackfillForUser({ orgId: user.org_id, userId: user.id, role: user.role });
-    if (await attentionReadState() === backfillState) rememberQuietBackfill(user.org_id, user.id, backfillState);
+    // Kept only when nothing committed during the run and the settings did not change meanwhile.
+    if (backfillState !== null && await attentionReadState(attentionRuleKey()) === backfillState) {
+      rememberQuietBackfill(user.org_id, user.id, backfillState);
+    }
   }
 
   // The page and the counts below each read their items' source types on
@@ -223,7 +229,7 @@ attentionRoutes.get('/', async (c) => {
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit);
   const hydrated = await hydrateApprovals(user, page);
-  const counts = await readOpenCounts(user.org_id, user.id);
+  const counts = await readOpenCounts(user.org_id, user.id, ruleKey);
   const finalRows = await filterVisibleAttentionItems(user.id, hydrated);
 
   return c.json({
@@ -240,27 +246,32 @@ attentionRoutes.get('/', async (c) => {
  * only while the database's snapshot is the one they were counted on
  * (lib/attention-read-memo.ts); otherwise counted again.
  */
-async function readOpenCounts(orgId: string, userId: string): Promise<AttentionLaneCounts> {
-  const remembered = memoizedAttentionCounts(orgId, userId, await attentionReadState());
+async function readOpenCounts(orgId: string, userId: string, ruleKey: string): Promise<AttentionLaneCounts> {
+  const remembered = memoizedAttentionCounts(orgId, userId, await attentionReadState(ruleKey));
   if (remembered) return remembered;
   const openWhere = and(
     eq(attentionItems.org_id, orgId),
     eq(attentionItems.user_id, userId),
     inArray(attentionItems.state, OPEN_STATES),
   );
-  const { state, rows } = await readAttentionWithSourceTypes(openWhere, async (tx, sourceTypes) => ({
-    // The snapshot this transaction reads on (REPEATABLE READ: one for every statement in it).
-    state: await attentionReadState(tx),
-    rows: await tx
-      .select({
-        lane: attentionItems.lane,
-        count: sql<number>`count(*)::int`,
-        unseen: sql<number>`count(*) FILTER (WHERE ${attentionItems.state} = 'open_unseen')::int`,
-      })
-      .from(attentionItems)
-      .where(and(openWhere, visibleAttentionCondition(userId, sourceTypes)))
-      .groupBy(attentionItems.lane),
-  }));
+  const { state, rows } = await readAttentionWithSourceTypes(openWhere, async (tx, sourceTypes) => {
+    // The condition and the settings it is written under, taken together (nothing awaited between).
+    const condition = visibleAttentionCondition(userId, sourceTypes);
+    const countedKey = attentionRuleKey();
+    return {
+      // The snapshot this transaction reads on (REPEATABLE READ: one for every statement in it).
+      state: await attentionReadState(countedKey, tx),
+      rows: await tx
+        .select({
+          lane: attentionItems.lane,
+          count: sql<number>`count(*)::int`,
+          unseen: sql<number>`count(*) FILTER (WHERE ${attentionItems.state} = 'open_unseen')::int`,
+        })
+        .from(attentionItems)
+        .where(and(openWhere, condition))
+        .groupBy(attentionItems.lane),
+    };
+  });
   const byLane = Object.fromEntries(rows.map((row) => [row.lane, {
     count: Number(row.count),
     unseen: Number(row.unseen),

@@ -1,7 +1,5 @@
-import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
-import { PgDialect } from 'drizzle-orm/pg-core';
-import { visibleAttentionCondition } from './attention.js';
+import { attentionRuleSettings } from './attention.js';
 import { db } from './db.js';
 
 /**
@@ -13,38 +11,50 @@ import { db } from './db.js';
  * - The open counts per lane, under the Inbox rule (visibleAttentionCondition).
  * - "The back-fill has nothing to do" (ensureAttentionBackfillForUser).
  *
- * Two equal snapshots see exactly the same committed transactions: none that
- * writes has started or ended in between, in this process or any other (a
- * transaction that changes a row takes a transaction id, which moves the
- * snapshot's upper bound; one that ends leaves its in-progress list). So
- * while the snapshot is unchanged, every row the rule reads is as it was:
- * the person's items and every input of their visibility (rooms and their
- * members, messages, roles, tasks and projects, drives, documents and their
- * shares, access requests, mentions, approvals and their reviewers, wiki
- * pages). Any committed write anywhere, through the API, a worker, a script
- * or psql, ends every entry at the next read. The rule reads no clock
- * (attention-read-memo-db.test.ts checks its SQL), so time alone changes
- * nothing it answers. What the rule reads outside the database (the
- * Spreadsheets switch, lib/sheets-enabled.ts, and any setting added later)
- * shows in the rule's own SQL, so each entry is also kept with a fingerprint
- * of that SQL (`attentionRuleFingerprint`, written again whenever the process
- * environment changes) and used only while it is the same.
+ * On one primary's history, two equal snapshots see exactly the same
+ * committed transactions. The snapshot is the oldest running transaction
+ * (xmin), one past the highest completed transaction id (xmax) and the
+ * transactions in progress below it (xip). A transaction that changes a row
+ * takes an id; when it commits it either moves xmax (it was the highest
+ * completed) or leaves the in-progress list (it was listed there), and
+ * neither comes back. Starting a writer alone can leave the text unchanged,
+ * which is fine: nothing it wrote is visible until it commits. So while the
+ * snapshot is unchanged, every row the rule reads is as it was: the person's
+ * items and every input of their visibility (rooms and their members,
+ * messages, roles, tasks and projects, drives, documents and their shares,
+ * access requests, mentions, approvals and their reviewers, wiki pages). Any
+ * committed write anywhere, through the API, a worker, a script or psql, ends
+ * every entry at the next read.
+ *
+ * A standby (a server in recovery) does not list its in-progress transactions
+ * in that text, so equal text there proves nothing: a snapshot read during
+ * recovery is no state at all (null). It is never found and never kept, and
+ * the back-fill always runs.
+ *
+ * The rule reads no clock (attention-read-memo-db.test.ts checks its SQL),
+ * so time alone changes nothing it answers. Its only inputs outside the
+ * database are the settings in attentionRuleSettings (lib/attention.ts), so
+ * each entry is also kept with those settings (`attentionRuleKey`), sampled
+ * where the answer is read, and used only while they are the same.
  *
  * The memo is in-process (the app runs as one instance), bounded
- * (`MAX_ENTRIES`, least recently used first out) and keyed by workspace and
+ * (`ATTENTION_READ_MEMO_MAX_ENTRIES`, least recently used first out) and keyed by workspace and
  * person.
  */
 
 export type AttentionLaneCounts = {
-  needs_you: { count: number; unseen: number };
-  updates: { count: number; unseen: number };
+  readonly needs_you: { readonly count: number; readonly unseen: number };
+  readonly updates: { readonly count: number; readonly unseen: number };
 };
 
+/** What an entry is kept with (attentionReadState); null is no state: never found, never kept. */
+export type AttentionReadState = string | null;
+
 type Entry = {
-  /** The rule's fingerprint and the snapshot the counts were read on (inside their own read-only transaction). */
+  /** The rule's settings and the snapshot the counts were read on (inside their own read-only transaction). */
   countsState?: string;
   counts?: AttentionLaneCounts;
-  /** The rule's fingerprint and a snapshot on which a whole back-fill ran and nothing committed meanwhile, so it changed nothing. */
+  /** The rule's settings and a snapshot on which a whole back-fill ran and nothing committed meanwhile, so it changed nothing. */
   quietBackfillState?: string;
 };
 
@@ -55,42 +65,32 @@ const stats = { countHits: 0, countReads: 0, backfillSkips: 0, backfillRuns: 0 }
 
 type SnapshotReader = { execute: typeof db.execute };
 
-/** The database's current snapshot as text (`xmin:xmax:xip,...`); inside a REPEATABLE READ transaction, its snapshot. */
-export async function currentDatabaseSnapshot(executor: SnapshotReader = db): Promise<string> {
-  const result = await executor.execute(sql`SELECT pg_current_snapshot()::text AS snapshot`);
-  const [row] = (result as unknown as { rows: Array<{ snapshot: string }> }).rows;
+/**
+ * The database's current snapshot as text (`xmin:xmax:xip,...`); inside a
+ * REPEATABLE READ transaction, its snapshot. Null while the database is in
+ * recovery (a standby), read in the same statement.
+ */
+export async function currentDatabaseSnapshot(executor: SnapshotReader = db): Promise<string | null> {
+  const result = await executor.execute(sql`SELECT pg_current_snapshot()::text AS snapshot, pg_is_in_recovery() AS recovery`);
+  const [row] = (result as unknown as { rows: Array<{ snapshot: string; recovery: boolean }> }).rows;
   if (!row?.snapshot) throw new Error('No database snapshot');
-  return row.snapshot;
+  return row.recovery === false ? row.snapshot : null;
 }
 
-const dialect = new PgDialect();
-let fingerprintedEnvironment: string | null = null;
-let ruleFingerprint = '';
-
-/**
- * A fingerprint of the Inbox rule as this process writes it now (its whole
- * SQL and parameters, for a fixed reader): it changes whenever something
- * outside the database changes what the rule says. The settings the rule
- * reads are environment variables (DEFT_SHEETS_ENABLED), so the rule is
- * written again only when the process environment changed since the last
- * fingerprint, not on every poll.
- */
-export function attentionRuleFingerprint(): string {
-  const environment = JSON.stringify(process.env);
-  if (environment !== fingerprintedEnvironment) {
-    const rendered = dialect.sqlToQuery(visibleAttentionCondition('', 'all'));
-    ruleFingerprint = createHash('sha256').update(rendered.sql).update('\u0000').update(JSON.stringify(rendered.params)).digest('base64url');
-    fingerprintedEnvironment = environment;
-  }
-  return ruleFingerprint;
+/** The rule's settings outside the database (attentionRuleSettings), as one value. */
+export function attentionRuleKey(): string {
+  const settings = attentionRuleSettings();
+  return `sheets=${settings.sheets ? 1 : 0}`;
 }
 
 /**
- * What a memo entry is kept with: the rule's fingerprint and the database's
- * current snapshot (inside a REPEATABLE READ transaction, its snapshot).
+ * What a memo entry is kept with: the rule's settings (`ruleKey`, sampled by
+ * the caller) and the database's current snapshot (inside a REPEATABLE READ
+ * transaction, its snapshot). Null in recovery.
  */
-export async function attentionReadState(executor: SnapshotReader = db): Promise<string> {
-  return `${attentionRuleFingerprint()} ${await currentDatabaseSnapshot(executor)}`;
+export async function attentionReadState(ruleKey: string, executor: SnapshotReader = db): Promise<AttentionReadState> {
+  const snapshot = await currentDatabaseSnapshot(executor);
+  return snapshot === null ? null : `${ruleKey} ${snapshot}`;
 }
 
 const keyOf = (orgId: string, userId: string) => `${orgId}\u0000${userId}`;
@@ -115,7 +115,8 @@ function write(orgId: string, userId: string, change: Partial<Entry>) {
 }
 
 /** The counts kept with `state` (attentionReadState), when the memo holds counts kept with exactly that state. */
-export function memoizedAttentionCounts(orgId: string, userId: string, state: string): AttentionLaneCounts | null {
+export function memoizedAttentionCounts(orgId: string, userId: string, state: AttentionReadState): AttentionLaneCounts | null {
+  if (state === null) return null;
   const entry = read(orgId, userId);
   if (entry?.counts && entry.countsState === state) {
     stats.countHits += 1;
@@ -124,20 +125,27 @@ export function memoizedAttentionCounts(orgId: string, userId: string, state: st
   return null;
 }
 
-export function rememberAttentionCounts(orgId: string, userId: string, state: string, counts: AttentionLaneCounts) {
+/** Keeps `counts` (frozen, so no reader can change the kept answer) with `state`; nothing is kept without a state. */
+export function rememberAttentionCounts(orgId: string, userId: string, state: AttentionReadState, counts: AttentionLaneCounts) {
   stats.countReads += 1;
-  write(orgId, userId, { countsState: state, counts });
+  if (state === null) return;
+  const kept: AttentionLaneCounts = Object.freeze({
+    needs_you: Object.freeze({ ...counts.needs_you }),
+    updates: Object.freeze({ ...counts.updates }),
+  });
+  write(orgId, userId, { countsState: state, counts: kept });
 }
 
 /** Whether a whole back-fill already ran on `state` (attentionReadState) and changed nothing. */
-export function backfillQuietAt(orgId: string, userId: string, state: string): boolean {
-  const quiet = read(orgId, userId)?.quietBackfillState === state;
+export function backfillQuietAt(orgId: string, userId: string, state: AttentionReadState): boolean {
+  const quiet = state !== null && read(orgId, userId)?.quietBackfillState === state;
   if (quiet) stats.backfillSkips += 1;
   else stats.backfillRuns += 1;
   return quiet;
 }
 
-export function rememberQuietBackfill(orgId: string, userId: string, state: string) {
+export function rememberQuietBackfill(orgId: string, userId: string, state: AttentionReadState) {
+  if (state === null) return;
   write(orgId, userId, { quietBackfillState: state });
 }
 

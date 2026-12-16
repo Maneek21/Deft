@@ -348,6 +348,10 @@ test('PERF-B: a steady Attention poll runs the review check for the backfill onl
   if (unavailable) return t.skip(unavailable);
   const poll = (viewer: Person) => json(viewer, '/api/attention', '?lane=needs_you&limit=1');
   for (const viewer of viewers) await poll(viewer);
+  // The memo is cleared so both polls below run the backfill (with nothing committed since the
+  // last one, the route skips it: lib/attention-read-memo.ts), and the admin's empty list below
+  // is the backfill's answer, not a skipped backfill.
+  resetAttentionReadMemo();
   // Nothing to raise or reopen for the admin: no statement runs the review check for the backfill.
   const adminPoll = await statementsOf(() => poll('admin'));
   const backfill = (rows: Statement[]) => rows.filter((row) => row.text.includes(REVIEW_CHECK)
@@ -355,9 +359,6 @@ test('PERF-B: a steady Attention poll runs the review check for the backfill onl
   assert.deepEqual(backfill(adminPoll).map((row) => row.text.slice(0, 60)), []);
   // The member still has own pending actions it cannot review (an archived room, a room it is
   // not in): the backfill checks those candidates only, not every pending action of the workspace.
-  // The memo is cleared first so this poll runs the backfill (with nothing committed since the last
-  // one, the route skips it: lib/attention-read-memo.ts).
-  resetAttentionReadMemo();
   const memberPoll = backfill(await statementsOf(() => poll('member')));
   assert.equal(memberPoll.length, 1, 'one backfill statement with the review check');
   /**
