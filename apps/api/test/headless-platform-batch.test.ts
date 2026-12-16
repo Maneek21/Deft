@@ -487,3 +487,243 @@ test('catalog and single account decisions and identities agree for the same liv
     });
   }
 });
+
+test('schema-valid grants exclude draft-only stores before current account review',async t=>{
+  const {readFileSync}=await import('node:fs');
+  const {PgDialect}=await import('drizzle-orm/pg-core');
+  const {AttachmentAuthoringSchema,AttachmentAuthoringShape}=await import('../../../packages/app-kit/src/attachment-authoring.js');
+  const {AppIntegrationToolGrantInputSchema}=await import('../../../packages/app-kit/src/app-integration-tools.js');
+  const base=JSON.parse(readFileSync(new URL('./fixtures/runtime-security-manifest.json',import.meta.url),'utf8'));
+  const shape=Object.fromEntries(Object.keys(AttachmentAuthoringShape).map(key=>[key,base[key]]));
+  const uuid=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
+  const org_id=uuid(1),user_id=uuid(2),principal_id=uuid(3),account_ref='parcel_owner';
+  const expires_at=new Date(Date.now()+300000);
+  const {AppConnectionSessionRecordSchema}=await import('../src/lib/app-connection-session-service.js');
+  const {AppConnectionProfileSchema}=await import('../../../packages/app-kit/src/connection-session.js');
+  const {connectionProfileDigest}=await import('../src/lib/app-connection-session-registry.js');
+  const profile=AppConnectionProfileSchema.parse({schema_version:'deft.app_connection_profile.v1',key:'test_provider',
+    provider_id:'test_provider',operator_user_id:user_id,runtime_requirement_key:'sync_provider',resource_key:'inbox',
+    action_keys:['send_message'],authorization_origin:'https://provider.example',credential_custody:'runtime',executable:false});
+  const created=new Date().toISOString();
+  const stores=Array.from({length:10},(_,j)=>({schema_version:'deft.app_record_store.v1',key:'store_'+j,
+    resource_key:'inbox',runtime_requirement_key:'sync_provider',max_record_bytes:1024,max_files:0,max_file_bytes:1024,max_total_file_bytes:1024}));
+  const apps=Array.from({length:5},(_,i)=>{
+    const installation_id=uuid(10+i),resource_binding_id=uuid(20+i),session_id=uuid(30+i);
+    const manifest=AttachmentAuthoringSchema.parse({...shape,record_stores:stores,
+      owner_connections:[{key:'account',resource_key:'inbox',action_keys:['send_message'],max_consent_seconds:86400*90,
+        allow_until_revoked:true,provider_profile_key:profile.key,runtime_requirement_key:profile.runtime_requirement_key}],
+      integration_tools:stores.map((store,j)=>({key:'parcel_live_'+(10*i+j),description:'List available parcel accounts.',
+        operation:'read',mode:'catalog',store_key:store.key,resource_key:store.resource_key,runtime_requirement_key:store.runtime_requirement_key,
+        input_schema:{type:'object',properties:{},additionalProperties:false},data_operations:[],input_pins:[],visibility:'delegated_tools'}))});
+    const scope={org_id,installation_id,resource_binding_id,resource_key:'inbox',app_version_id:uuid(40+i),grant_snapshot_id:uuid(50+i),
+      runtime_registration_id:uuid(60+i),runtime_epoch:1,operator_user_id:user_id,owner_user_id:user_id,profile_digest:connectionProfileDigest(profile),
+      lifecycle_epoch:1,grant_epoch:1,package_digest:'sha256:'+String(i).repeat(64),grant_snapshot_digest:'sha256:'+String(i+5).repeat(64),
+      target_key:'account',consent_expires_at:expires_at.toISOString()};
+    assert.equal(manifest.record_stores?.length,10);
+    assert.equal(manifest.integration_tools?.length,10);
+    assert.equal(AttachmentAuthoringSchema.safeParse({...manifest,record_stores:stores.filter(s=>s.key!=='store_8')}).success,false);
+    const grants=stores.map(({key},j)=>{
+      const input=AppIntegrationToolGrantInputSchema.parse({installation_id,resource_binding_id,account_ref,store_key:key,
+        principal_id,principal_kind:'personal_mcp',operations:[j===7||j===8?'draft':'read'],expires_at:expires_at.toISOString(),expected_revision:0});
+      assert.equal(AppIntegrationToolGrantInputSchema.safeParse({...input,operations:[]}).success,false);
+      return {...input,id:uuid(100+10*i+j),revision:input.expected_revision+1,version:String(1000+10*i+j),expires_at};
+    });
+    return {scope,manifest,grants,transport:'sha256:'+String(i+5).repeat(64),session:AppConnectionSessionRecordSchema.parse({
+      session_id,scope,revision:1,profile,callback_state_hash:'1'.repeat(64),callback_consumed:true,callback_expires_at:expires_at.toISOString(),
+      created_at:created,updated_at:created,state:'connected',account:{account_ref,label:'Shipping'},runtime_session_ref:uuid(80+i)})};
+  });
+  const all=apps.flatMap(app=>app.grants);
+  assert.equal(new Set(all.map(row=>row.id)).size,50);
+  assert.equal(new Set(apps.map(app=>app.scope.resource_binding_id)).size,5);
+  const rows=apps.flatMap(({scope,manifest,grants,transport,session})=>grants.map(grant=>({
+    ...grant,org_id,lifecycle_epoch:scope.lifecycle_epoch,grant_epoch:scope.grant_epoch,grant_revision:grant.version,registration_id:scope.runtime_registration_id,runtime_epoch:scope.runtime_epoch,
+    reviewed_profile:scope.profile_digest,reviewed_transport:transport,active_version_id:scope.app_version_id,
+    active_grant_snapshot_id:scope.grant_snapshot_id,evidence_present:true,tools:manifest.integration_tools!,
+    approved:structuredClone(manifest.integration_tools!),sessions:[[session.session_id,session.revision,account_ref,scope.resource_binding_id,'connected','101']]})));
+  const token={id:principal_id,org_id,user_id,app_run_authorization_version:1,principal_kind:'human'};
+  const principal={kind:'human',role:'member',org_id,user_id,token_id:principal_id,scopes:['read:tasks']};
+  const dialect=new PgDialect();
+  const guarded:string[]=[],drifted:string[]=[];
+  let denyCount=0;
+  const denied=(id:string)=>apps.slice(0,denyCount).some(a=>a.scope.installation_id===id);
+  type Target={installation_id:string;account_ref:string;store_key:string};
+  const matches=(a:Target,b:Target)=>a.installation_id===b.installation_id&&a.account_ref===b.account_ref&&a.store_key===b.store_key;
+  const closing:typeof all[]=[];
+  const execute=async(query:Parameters<typeof dialect.sqlToQuery>[0])=>{
+    const {sql,params}=dialect.sqlToQuery(query);
+    if(sql.includes("set_config('lock_timeout'"))return {rows:[{isolation:'read committed'}]};
+    const json=params.find(value=>typeof value==='string'&&value.startsWith('[{'));
+    assert.equal(typeof json,'string');
+    const requested:Target[]=JSON.parse(String(json));
+    const selected=all.filter(grant=>requested.some(key=>matches(key,grant)));
+    if(sql.includes('WITH catalog_bindings'))return {rows:[
+      ...selected.map(g=>({kind:'grant',id:g.id,version:g.version})),
+      ...apps.flatMap(a=>[{kind:'connected',id:a.session.session_id,version:'101'},{kind:'active_binding',id:a.scope.resource_binding_id,version:'102'}])]};
+    assert.match(sql,/SELECT g\.id,g\.revision,g\.operations/);
+    closing.push(structuredClone(selected));
+    return {rows:selected.map(({id,revision,operations,expires_at,resource_binding_id,store_key,installation_id,account_ref})=>
+      ({id,revision,operations:[...operations],expires_at,resource_binding_id,store_key,installation_id,account_ref}))};
+  };
+  const tx={execute,select:(fields?:unknown)=>({from:()=>({where:()=>fields?[{kind:'human'}]:{for:async()=>[{...token,is_active:true,role:'member'}]}})})};
+  // A saved connected session may still nominate the same active version, snapshot and binding
+  // while its recorded consent deadline no longer matches current connection authority.
+  const saved=(app:typeof apps[number])=>denied(app.scope.installation_id)?AppConnectionSessionRecordSchema.parse({
+    ...app.session,scope:{...app.scope,consent_expires_at:new Date(expires_at.getTime()-60000).toISOString()},
+  }):app.session;
+  const ports={
+    principal,db:{execute,transaction:(fn:(transaction:typeof tx)=>Promise<unknown>)=>fn(tx)},
+    audit:{insert:()=>({values:()=>({onConflictDoNothing:async()=>{}})})},
+    discovery:{select:()=>({from:()=>({where:async()=>[token]})}),execute:async()=>({rows:structuredClone(rows)})},
+    supports:(scope:typeof apps[number]['scope'],transport:string)=>apps.some(a=>a.scope.runtime_registration_id===scope.runtime_registration_id&&
+      a.scope.resource_binding_id===scope.resource_binding_id&&a.scope.installation_id===scope.installation_id&&a.transport===transport),
+    locators:(_:unknown,owner:{org_id:string;user_id:string},id:string)=>({limit:(limit:number)=>{
+      assert.equal(limit,17);
+      assert.equal(owner.org_id,org_id);
+      assert.equal(owner.user_id,user_id);
+      const ids=[id];
+      return {ids,unionAll(other:{ids:string[]}){ids.push(...other.ids);return this;},
+        then(resolve:(value:unknown)=>void){resolve(apps.filter(a=>ids.includes(a.scope.installation_id)).map(saved).map(session=>({
+          session:{session_id:session.session_id,revision:session.revision,record:session}})));}};
+    }}),
+    session:async({session_id}:{session_id:string})=>saved(apps.find(a=>a.session.session_id===session_id)!),
+    authority:async(_:unknown,{installation_id}:{installation_id:string},guard:(transaction:typeof tx)=>Promise<void>,
+      _action:unknown,_tx:unknown,review:(value:unknown)=>void)=>{
+      const app=apps.find(a=>a.scope.installation_id===installation_id);
+      assert.ok(app);
+      await guard(tx);
+      guarded.push(installation_id);
+      if(saved(app).scope.consent_expires_at!==app.scope.consent_expires_at)drifted.push(installation_id);
+      review({scope:app.scope,manifest:app.manifest,grant_record_stores:structuredClone(app.manifest.record_stores),transport_digest:app.transport});
+      return {scope:app.scope,profile,connection_protocol:'v2',expires_at:expires_at.getTime()};
+    },
+  };
+  // Isolate the new ports from the existing defensive fixtures and their cached ESM imports.
+  const old=process.env.DEFT_APPS_ENABLED;
+  process.env.DEFT_APPS_ENABLED='true';
+  Object.assign(globalThis,{parcelGrantPorts:ports});
+  const hook=registerHooks({resolve(specifier,ctx,next){
+    if(!ctx.parentURL?.endsWith('?parcel-grants'))return next(specifier,ctx);
+    if(/\/(app-installed-tool-discovery|app-integration-data-postgres|app-data-authority)\.js$/.test(specifier)){
+      return {shortCircuit:true,url:new URL(specifier.replace(/\.js$/,'.ts?parcel-grants'),ctx.parentURL).href};
+    }
+    const route=ctx.parentURL.endsWith('/mcp-server-v1.ts?parcel-grants');
+    const discovery=ctx.parentURL.endsWith('/app-installed-tool-discovery.ts?parcel-grants');
+    const stub=route&&specifier==='../lib/mcp-token.js'?'export const resolveMcpPrincipal=async()=>f.principal;'
+      :route&&specifier==='../lib/db.js'?'export const db=f.audit;'
+      :discovery&&specifier==='./db.js'?'export const db=f.discovery;'
+      :discovery&&specifier==='./app-integration-runtime-gateway.js'?'export const getAppIntegrationDataGateway=()=>f.gateway;'
+      :discovery&&specifier==='./headless-platform-deployment.js'?
+        'export class DirectDeploymentError extends Error{};export const directDeployment=async()=>({verify(){},supports:f.supports});'
+      :route||discovery?undefined:new Map([
+        ['./db.js','export const db=f.db;'],
+        ['./app-connection-current-locators.js','export const currentConnectionSessionLocators=f.locators;'],
+        ['./env.js','export const isAppOwnerConnectionsEnabled=()=>true;'],
+        ['./app-data-connection-read.js','export const readSavedAppDataConnection=f.session;'],
+        ['./app-connection-upgrade-fence.js','export const appConnectionUpgradeSourceIsAvailable=async()=>true;'],
+        ['./app-connection-session-authority.js','export const currentAppConnectionReadAuthority=f.authority;'],
+        ['./app-data-consent-repair.js','export const appDataConsentConnections=async session=>[session];'],
+      ]).get(specifier);
+    if(!stub)return next(specifier,ctx);
+    const real=new URL(specifier.replace(/\.js$/,'.ts'),ctx.parentURL).href;
+    return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent((route?'export * from '+JSON.stringify(real)+';':'')+
+      'const f=globalThis.parcelGrantPorts;'+stub)};
+  }});
+  t.after(()=>{
+    hook.deregister();
+    Reflect.deleteProperty(globalThis,'parcelGrantPorts');
+    if(old===undefined)delete process.env.DEFT_APPS_ENABLED;else process.env.DEFT_APPS_ENABLED=old;
+  });
+  const postgres:typeof import('../src/lib/app-integration-data-postgres.js')=
+    await import(new URL('../src/lib/app-integration-data-postgres.ts?parcel-grants',import.meta.url).href);
+  const gateway=postgres.createPostgresAppIntegrationDataGateway({policyAuthority:async()=>{throw Error('unexpected policy');}});
+  type Reader=typeof gateway.toolAccounts;
+  const calls:{who:Parameters<Reader>[0];input:Parameters<Reader>[1];out:Awaited<ReturnType<Reader>>}[]=[];
+  const observe:Reader=async(who,input)=>{
+    const out=await gateway.toolAccounts(who,input);
+    calls.push({who,input,out});
+    return out;
+  };
+  Object.assign(ports,{gateway:{...gateway,toolAccounts:observe}});
+  const {mcpServerV1Routes}:typeof import('../src/routes/mcp-server-v1.js')=
+    await import(new URL('../src/routes/mcp-server-v1.ts?parcel-grants',import.meta.url).href);
+  const readable=rows.filter(row=>row.operations.includes('read'));
+  const caller={org_id,user_id,kind:'personal_mcp' as const,principal_id,authorization_version:1,access_expires_at:expires_at.getTime()};
+  await t.test('direct grant read sees the same version and draft operation for every excluded store',async()=>{
+    const input=rows.map(({installation_id,store_key})=>({installation_id,account_ref,store_key,operation:'read' as const}));
+    const out=await gateway.toolAccounts(caller,input);
+    assert.deepEqual(guarded,apps.map(a=>a.scope.installation_id));
+    assert.equal(closing.length,1);
+    assert.deepEqual(closing[0]!.map(g=>[g.id,g.version,g.revision,g.operations]),rows.map(g=>[g.id,g.grant_revision,g.revision,g.operations]));
+    for(const [i,row] of rows.entries()){
+      if(['store_7','store_8'].includes(row.store_key)){
+        assert.deepEqual(row.operations,['draft']);
+        assert.equal(out[i],undefined);
+        assert.ok((postgres.catalogDenialDeadline(out,i,caller,input,input[i]!,row)??0)>Date.now());
+      }else assert.equal(out[i]?.delegated_grant?.id,row.id);
+    }
+  });
+  await t.test('stale account scope produces a scalar 403 only after current principal guard',async()=>{
+    guarded.length=0;
+    denyCount=1;
+    const installation_id=apps[0]!.scope.installation_id;
+    await assert.rejects(gateway.toolAccount(caller,{installation_id,store_key:'store_0',account_ref},'read'),
+      error=>error instanceof AppError&&error.status===403&&error.code==='APP_ACCESS_DENIED'&&postgres.isAppIntegrationAccountDenied(error));
+    assert.deepEqual(guarded,[installation_id]);
+    assert.deepEqual(drifted,[installation_id]);
+  });
+  for(denyCount of [0,1,2])for(const path of ['/','/tools/list']){
+    await t.test('draft-only grants stay hidden with '+denyCount+' denied accounts '+path,async sub=>{
+      guarded.length=drifted.length=calls.length=closing.length=0;
+      const response=await mcpServerV1Routes.request(path,{method:'POST',headers:{authorization:'Bearer fixture','content-type':'application/json'},
+        body:JSON.stringify(path==='/'?{jsonrpc:'2.0',id:1,method:'tools/list'}:{})});
+      const wire=await response.text(),body=JSON.parse(wire);
+      assert.equal(response.status,200);
+      const names=(body.result??body).tools.map((tool:{name:string})=>tool.name).filter((name:string)=>name.startsWith('parcel_live_'));
+      const authorized=readable.filter(row=>!denied(row.installation_id));
+      sub.diagnostic(JSON.stringify({path,denyCount,status:response.status,guarded:guarded.length,drifted:drifted.length,
+        batches:calls.length,pending:calls[0]?.input.length,tools:names.length}));
+      assert.equal(names.length,[40,32,24][denyCount]);
+      assert.deepEqual(names,authorized.map(row=>row.tools.find(tool=>tool.store_key===row.store_key)!.key).sort());
+      assert.doesNotMatch(wire,/00000000-0000-4000-8000-|session_revision|resource_binding_id|delegated_grant|APP_ACCESS_DENIED/);
+      assert.deepEqual(guarded,apps.map(a=>a.scope.installation_id));
+      assert.deepEqual(drifted,guarded.slice(0,denyCount));
+      assert.equal(calls.length,1);
+      assert.equal(closing.length,1);
+      const {who,input,out}=calls[0]!;
+      assert.equal(who.principal_id,principal_id);
+      assert.deepEqual(input,readable.map(({installation_id,store_key})=>({installation_id,account_ref,store_key,operation:'read'})));
+      assert.equal(input.length,40);
+      assert.ok(input.every(target=>target.store_key!=='store_7'&&target.store_key!=='store_8'));
+      assert.equal(out.length,40);
+      assert.deepEqual(closing[0]!.map(g=>[g.id,g.version,g.revision,g.operations]),authorized.map(g=>[g.id,g.grant_revision,g.revision,g.operations]));
+      const proof=(i:number,target=input[i]!,row=readable[i]!)=>postgres.catalogDenialDeadline(out,i,who,input,target,row);
+      for(const [i,row] of readable.entries()){
+        assert.ok(Object.hasOwn(out,i));
+        if(denied(row.installation_id)){
+          assert.equal(out[i],undefined);
+          assert.ok((proof(i)??0)>Date.now());
+        }else{
+          assert.equal(out[i]?.scope.installation_id,row.installation_id);
+          assert.equal(out[i]?.scope.resource_binding_id,row.resource_binding_id);
+          assert.equal(out[i]?.delegated_grant?.id,row.id);
+          assert.equal(out[i]?.delegated_grant?.revision,row.revision);
+          assert.equal(proof(i),undefined);
+        }
+      }
+      if(denyCount){
+        const index=(app:number,store_key:string)=>input.findIndex(t=>matches(t,{installation_id:apps[app]!.scope.installation_id,account_ref,store_key}));
+        const a=index(0,'store_0'),b=index(0,'store_1'),c=index(1,'store_0');
+        assert.ok((proof(a)??0)>Date.now()&&(proof(b)??0)>Date.now());
+        assert.equal(proof(b,input[a]!,readable[a]!),undefined);
+        assert.equal(proof(a,input[b]!),undefined);
+        assert.equal(proof(a,input[a]!,readable[c]!),undefined);
+        assert.equal(proof(a,input[c]!),undefined);
+        if(denyCount===2){
+          assert.ok((proof(c)??0)>Date.now());
+          assert.equal(proof(c,input[a]!,readable[a]!),undefined);
+        }
+        assert.equal(out[index(2,'store_0')]?.scope.installation_id,apps[2]!.scope.installation_id);
+      }
+    });
+  }
+});
