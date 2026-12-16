@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import pg from 'pg';
+import { getTableColumns } from 'drizzle-orm';
+import { projects, savedViews, tasks } from '@deft/db/schema';
 import { db } from '../src/lib/db.js';
 import { humanMessagePost, humanSendMessage } from '../src/lib/mcp-tools/human/domains/chat.js';
 import { humanNoteCreate } from '../src/lib/mcp-tools/human/domains/docs.js';
@@ -8,7 +10,7 @@ import { documentCreateReplay } from '../src/lib/mcp-tools/documents.js';
 import { humanFetch } from '../src/lib/mcp-tools/human/domains/search.js';
 import { humanMemoryList, humanWikiUpsert } from '../src/lib/mcp-tools/human/domains/knowledge.js';
 import { humanCalendarEventCreate, humanCalendarEventCancel, humanCalendarEventUpdate } from '../src/lib/mcp-tools/human/domains/calendar.js';
-import { boundedAssignedTaskPage, humanProjectGet, humanProjectUpdate, humanProjectCreate, humanTaskSavedViewCreate, humanTaskBulkUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
+import { humanTaskUpdate, humanTaskTransition, boundedAssignedTaskPage, humanProjectArchive, humanProjectGet, humanProjectUpdate, humanProjectCreate, humanTaskSavedViewCreate, humanTaskBulkUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
 import { textResult } from '../src/lib/mcp-tools/types.js';
 
 const ctx = { org_id: 'org', user_id: 'writer', role: 'member' as const, scopes: ['write:messages', 'write:workspace'] };
@@ -93,6 +95,10 @@ test('registered handler uses platform continuation and never treats caller data
       return opaque;
     },
   }};
+  const missingCeiling = await handler({}, {...withPaging, taskPaging: {...withPaging.taskPaging, ceiling: ''}});
+  assert.equal(missingCeiling.isError, true);
+  assert.match(missingCeiling.content[0]!.text, /snapshot unavailable/i);
+  assert.doesNotMatch(missingCeiling.content[0]!.text, /cursor/i);
   assert.equal((await handler({cursor: 'invalid'}, withPaging)).isError, true);
   assert.equal((await handler({cursor: 'invalid'}, viewer)).isError, true);
   assert.equal(query.mock.callCount(), 0);
@@ -109,6 +115,7 @@ test('registered handler uses platform continuation and never treats caller data
     if (cursor) assert.equal(verified.get(cursor)?.id, rows[start-1]!.id);
     assert.equal(page.page.has_more, !!cursor);
     assert.equal(page.page.truncated, true);
+    if (!cursor) assert.equal(page.page.coverage, 'rescan_required');
   } while (cursor);
   assert.equal(start, rows.length);
 });
@@ -202,4 +209,94 @@ test('a missing project during an ordinary edit reports not found', async t => {
   const response = await humanProjectUpdate({project_id: 'project', name: 'Changed'}, ctx);
   assert.equal(response.isError, true);
   assert.match(response.content[0]!.text, /Project not found/);
+});
+
+for (const [kind, call] of [
+  ['edit', () => humanTaskUpdate({task_id: 'task', patch: {priority: 'p1'}}, {...ctx, scopes: ['write:tasks']})],
+  ['same assignee', () => humanTaskUpdate({task_id: 'task', patch: {assignee_id: 'writer'}}, {...ctx, scopes: ['write:tasks']})],
+  ['same status', () => humanTaskTransition({task_id: 'task', status: 'todo'}, {...ctx, scopes: ['write:tasks']})],
+] as const) {
+  test('write-only task result omits private description on ' + kind, async t => {
+    const values: Record<string, unknown> = {id: 'task', title: 'Secret', description: 'Private text',
+      status: 'todo', priority: 'p2', assignee_id: 'writer', project_id: 'project'};
+    const row = Object.keys(getTableColumns(tasks)).map(key => values[key] ?? null);
+    t.mock.method(pg.Pool.prototype, 'query', async (query: {text: string}) => {
+      if (query.text.startsWith('update "tasks"') || query.text.includes('from "tasks"')) return {rows: [row]};
+      return {rows: []};
+    });
+    const result = await call();
+    assert.equal(result.isError, false);
+    assert.deepEqual(JSON.parse(result.content[0]!.text), {id: 'task'});
+  });
+}
+
+test('wiki source missing, hidden or lost during the write has one response and no unguarded lookup', async t => {
+  const viewer = {...ctx, scopes: ['write:wiki', 'read:messages']};
+  let inTransaction = false;
+  const lookups: string[] = [];
+  t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => {
+    inTransaction = true;
+    try { return await fn(db); } finally { inTransaction = false; }
+  });
+  let initiallyReadable = false;
+  t.mock.method(pg.Pool.prototype, 'query', async (query: {text: string}) => {
+    if (query.text.includes('from "messages"')) {
+      lookups.push(query.text);
+      return {rows: initiallyReadable && !inTransaction ? [['source', 'room', 'writer', 'Private']] : []};
+    }
+    if (query.text.includes('from "org_members"')) return {rows: [['member']]};
+    if (query.text.includes('from "spaces"')) return {rows: [['room']]};
+    return {rows: []};
+  });
+  for (const id of ['missing', 'hidden', 'removed']) {
+    initiallyReadable = id === 'removed';
+    lookups.length = 0;
+    const result = await humanWikiUpsert({title: 'Page', content: 'Text', source_message_id: id}, viewer);
+    assert.equal(result.isError, true);
+    assert.equal(result.content[0]!.text, 'Source message not found or not visible');
+    assert.equal(lookups.length, initiallyReadable ? 2 : 1);
+    for (const statement of lookups) assert.match(statement, /space_members/);
+  }
+});
+
+test('first project edits, no-ops, archive and view creation return references to write-only callers', async t => {
+  const writer = {...ctx, scopes: ['write:tasks', 'write:workspace']};
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
+    if (q.text.includes('client_id')) return {rows: []};
+    if (q.text.includes('from "users" left join "org_members"')) return {rows: [['member', 'human', false]]};
+    if (q.text.startsWith('select "lead_id"')) return {rows: [[null]]};
+    const data: Record<string, unknown> = {id: 'item', name: 'Private', config: {body: 'Private'}, is_archived: true};
+    const table = q.text.includes('insert into "saved_views"') ? savedViews : projects;
+    return {rows: [Object.keys(getTableColumns(table)).map(field => data[field] ?? null)]};
+  });
+  const project_id = 'item';
+  for (const [call, expected] of [
+    [() => humanProjectUpdate({project_id, name: 'New'}, writer), {updated: true}],
+    [() => humanProjectUpdate({project_id, lead_id: null}, writer), {updated: false}],
+    [() => humanProjectArchive({project_id}, writer), {archived: true}],
+  ] as const) {
+    assert.deepEqual(JSON.parse((await call()).content[0]!.text), {...expected, project: {id: 'item'}});
+  }
+  const view = await humanTaskSavedViewCreate({name: 'New', config: {}}, writer);
+  assert.deepEqual(JSON.parse(view.content[0]!.text), {created: true, saved_view: {id: 'item'}});
+});
+
+test('lead edit distinguishes a deleted project from a concurrent lead change', async t => {
+  let exists = false;
+  let changed = false;
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
+    if (q.text.includes('client_id')) return {rows: []};
+    if (q.text.includes('from "users" left join "org_members"')) return {rows: [['owner', 'human', false]]};
+    if (q.text.startsWith('select "role"')) return {rows: [['owner']]};
+    if (q.text.startsWith('select "lead_id"')) return {rows: [['former']]};
+    if (q.text.startsWith('update "projects"')) { changed = true; return {rows: []}; }
+    return {rows: !changed || exists ? [['project']] : []};
+  });
+  for (exists of [false, true]) {
+    changed = false;
+    const response = await humanProjectUpdate({project_id: 'project', lead_id: null}, ctx);
+    assert.equal(changed, true);
+    assert.equal(response.isError, true);
+    assert.match(response.content[0]!.text, exists ? /CONFLICT/ : /Project not found/);
+  }
 });

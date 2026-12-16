@@ -19,7 +19,7 @@ import { memoryWriteAdapter, humanMemoryList, humanMemoryWrite, humanWikiUpsert 
 import { assignedTaskPage, humanCommentOnTask, humanTaskGet, taskBodyPage, humanTaskUpdate, humanTaskTransition, humanProjectGet, humanProjectCreate, humanProjectUpdate, humanProjectArchive, humanTaskSavedViewCreate, humanTaskBulkUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
 import { withIdempotency } from '../src/lib/mcp-tools/human/idempotency.js';
 import { textResult } from '../src/lib/mcp-tools/types.js';
-import { humanMessagePost } from '../src/lib/mcp-tools/human/domains/chat.js';
+import { humanMessagePost, humanSendMessage } from '../src/lib/mcp-tools/human/domains/chat.js';
 import { humanFetch } from '../src/lib/mcp-tools/human/domains/search.js';
 import { humanAttentionDigest } from '../src/lib/mcp-tools/human/domains/triage.js';
 import { humanMemberGet } from '../src/lib/mcp-tools/human/domains/people.js';
@@ -91,8 +91,8 @@ test('native writes and receipts agree, retries read current permissions and nev
     await db.update(messages).set({content: 'Edited'}).where(and(eq(messages.org_id, orgId), eq(messages.id, source)));
     const livePost = JSON.parse((await humanMessagePost(post, chat)).content[0]!.text);
     assert.equal(livePost.content, 'Edited');
-    assert.equal(livePost.url, '/chat?space=' + room + '&message=' + source);
-    assert.equal(livePost.space_name, 'Readable');
+    assert.equal(livePost.space_id, room);
+    for (const key of ['url', 'space_name', 'target_kind']) assert.ok(!(key in livePost));
     const limited = await humanMessagePost(post, {...chat, scopes: ['write:messages']});
     assert.deepEqual(JSON.parse(limited.content[0]!.text), {id: source});
     const meeting = { title: 'Meeting', start: '2026-01-01T10:00:00Z', end: '2026-01-01T11:00:00Z' };
@@ -174,9 +174,9 @@ test('native writes and receipts agree, retries read current permissions and nev
 
     assert.equal(broadcast.mock.callCount(), 0);
     const missing = randomUUID();
-    const receipt = await documentCreateReplay(ctx)({ content: [{ type: 'text',
+    const documentReceipt = await documentCreateReplay(ctx)({ content: [{ type: 'text',
       text: JSON.stringify({document_id: missing, title: 'Former title'}) }] });
-    assert.deepEqual(JSON.parse(receipt.content[0]!.text), {created: true});
+    assert.deepEqual(JSON.parse(documentReceipt.content[0]!.text), {created: true});
 
     await db.update(orgMembers).set({ role: 'guest' }).where(membership);
     webRole = 'guest';
@@ -263,17 +263,62 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.equal((await humanTaskUpdate({task_id: child, patch: {title: 'Inactive'}}, writer)).isError, true);
     assert.equal((await humanTaskTransition({task_id: child, status: 'done'}, writer)).isError, true);
     await db.update(orgMembers).set({is_active: true, role: 'owner'}).where(membership);
+    const parentWhere = and(eq(projects.org_id, orgId), eq(projects.id, hidden));
+    const readChild = async () => JSON.parse((await humanTaskGet({task_id: child}, ctx)).content[0]!.text).task;
+    assert.equal((await readChild()).parent_task_id, parent);
+    await db.update(projects).set({is_deleted: true}).where(parentWhere);
+    assert.equal((await readChild()).parent_task_id, null);
+    assert.equal((await assignedTaskPage({limit: 1}, ctx)).items[0]!.parent_task_id, null);
+    assert.ok(!(await humanFetch({id: 'task:' + child}, ctx)).content[0]!.text.includes(parent));
+    const taskOnly = {...ctx, scopes: ['write:tasks']};
+    for (const call of [
+      () => humanTaskUpdate({task_id: child, patch: {title: 'Renamed'}, idempotency_key: 'rename'}, taskOnly),
+      () => humanTaskUpdate({task_id: child, patch: {assignee_id: userId}, idempotency_key: 'same-user'}, taskOnly),
+      () => humanTaskTransition({task_id: child, status: 'backlog', idempotency_key: 'same-status'}, taskOnly),
+    ]) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const result = await call();
+        assert.deepEqual(JSON.parse(result.content[0]!.text), {id: child});
+        assert.ok(!result.content[0]!.text.includes(description));
+      }
+    }
+    const currentChild = await readChild();
+    assert.equal(currentChild.title, 'Renamed');
+    assert.equal(currentChild.description, description);
     const receipt = async (tool: string, idempotency_key: string) => {
       const stored = await withIdempotency(tool, {idempotency_key}, writer, async () => assert.fail('Missing receipt'));
       return JSON.parse(stored.content[0]!.text);
     };
     const wiki = JSON.parse(joined.content[0]!.text);
-    assert.deepEqual(await receipt('wiki_upsert', 'joined'), {operation: 'created', id: wiki.id, slug: wiki.slug});
+    assert.deepEqual(await receipt('wiki_upsert', 'joined'), {operation: 'created', id: wiki.id});
+    const wikiOnly = {...ctx, scopes: ['write:wiki']};
+    let pageId: string | undefined;
+    for (const operation of ['created', 'updated']) {
+      const upsert = () => humanWikiUpsert({title: 'Private heading', content: operation, scope: 'user',
+        idempotency_key: 'wiki-' + operation}, wikiOnly);
+      const initial = JSON.parse((await upsert()).content[0]!.text);
+      assert.ok(initial.id);
+      pageId ??= initial.id;
+      assert.deepEqual(initial, {operation, id: pageId});
+      assert.deepEqual(await receipt('wiki_upsert', 'wiki-' + operation), initial);
+      assert.deepEqual(JSON.parse((await upsert()).content[0]!.text), initial);
+    }
+    const dm = randomUUID();
+    await db.insert(spaces).values({id: dm, org_id: orgId, type: 'dm', name: 'Direct'});
+    await db.insert(spaceMembers).values([userId, other].map(user_id => ({space_id: dm, user_id})));
+    const send = () => humanSendMessage({space_id: dm, content: 'Hello', idempotency_key: 'direct-room'}, chat);
+    const sent = JSON.parse((await send()).content[0]!.text);
+    assert.equal(sent.target_kind, 'space');
+    assert.equal(sent.space_name, 'Direct');
+    const retried = JSON.parse((await send()).content[0]!.text);
+    assert.equal(retried.url, '/chat?space=' + dm + '&message=' + sent.id);
+    assert.equal(retried.space_name, 'Direct');
     const posted = await humanMessagePost({...post, idempotency_key: 'new-post'}, chat);
     const message = JSON.parse(posted.content[0]!.text);
     assert.deepEqual(await receipt('message_post', 'new-post'), {id: message.id, space_id: room});
     const transition = {task_id: child, status: 'todo', reason: 'Private reason', idempotency_key: 'transition'};
-    assert.equal((await humanTaskTransition(transition, writer)).isError, false);
+    const writeTransition = await humanTaskTransition(transition, taskOnly);
+    assert.deepEqual(JSON.parse(writeTransition.content[0]!.text), {id: child});
     const changedTask = await receipt('task_transition', 'transition');
     assert.deepEqual(changedTask.transition, {from: 'backlog', to: 'todo'});
     assert.doesNotMatch(JSON.stringify(changedTask), /Private reason|description|title/);
@@ -320,6 +365,7 @@ test('native writes and receipts agree, retries read current permissions and nev
     await db.delete(wikiPages).where(eq(wikiPages.org_id, orgId));
     await db.delete(messages).where(eq(messages.org_id, orgId));
     await db.delete(spaceMembers).where(eq(spaceMembers.user_id, userId));
+    await db.delete(spaceMembers).where(eq(spaceMembers.user_id, other));
     await db.delete(spaces).where(eq(spaces.org_id, orgId));
     await db.delete(nativeCreateRequests).where(eq(nativeCreateRequests.org_id, orgId));
     await db.delete(orgMembers).where(eq(orgMembers.org_id, orgId));

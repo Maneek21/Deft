@@ -29,6 +29,8 @@ test('point reads check task, parent and project in the data statement', async t
     assert.equal((await call()).isError, true);
     assert.equal(statements.length, 1);
     assert.match(statements[0]!, /parent_task_id/);
+    assert.match(statements[0]!, /parent_project\.is_deleted = false/);
+    assert.match(statements[0]!, /p\.is_deleted = false/);
     assert.match(statements[0]!, /connected_task/);
     assert.match(statements[0]!, /is_active/);
     assert.doesNotMatch(statements[0]!, /SELECT t\.\*|embedding|search_vector/);
@@ -47,6 +49,8 @@ test('assigned tasks use one compact projection for each requested page size', a
     assert.equal(statements.length, 1);
     assert.doesNotMatch(statements[0]!, /description/);
     assert.match(statements[0]!, /parent_task_id/);
+    assert.match(statements[0]!, /parent_project\.is_deleted = false/);
+    assert.match(statements[0]!, /p\.is_deleted = false/);
     assert.match(statements[0]!, /connected_task/);
   }
 });
