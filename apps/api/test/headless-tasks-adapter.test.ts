@@ -11,7 +11,7 @@ const actor = { orgId: 'org', userId: 'actor' };
 const input = { orgId: 'org', createdBy: 'actor', projectId: 'project', projectPrefix: 'OLD', title: 'Parent' };
 
 function fixture(t: TestContext, legacy = false) {
-  const state = { active: true, project: true, source: true, assignee: true,
+  const state = { role: 'member', active: true, project: true, source: true, assignee: true,
     hideOnRecheck: false, visible: ['a', 'b'], writes: [] as string[], statements: [] as string[] };
   const transaction = t.mock.method(db, 'transaction', (fn: (tx: typeof db) => Promise<unknown>) => {
     if (!legacy) assert.fail('Unexpected nested transaction');
@@ -42,13 +42,15 @@ function fixture(t: TestContext, legacy = false) {
       if (sql.includes('from "users"')) return {rows: state.assignee ? [['person']] : []};
       if (sql.includes('from "projects"')) {
         if (legacy) return {rows: [['project', 'NOW', 'Garden']]};
-        assert.match(sql, /"is_deleted"/);
-        assert.match(sql, /connected_link/);
+        if (sql.includes('for no key update')) {
+          assert.match(sql, /"is_deleted"/);
+          assert.match(sql, /connected_link/);
+        } else if (state.hideOnRecheck) return {rows: []};
         return {rows: state.project ? [['project', 'NOW']] : []};
       }
       if (sql.includes('from "org_members"')) {
         assert.match(sql, /for share/);
-        return {rows: state.active ? [['member']] : []};
+        return {rows: state.active ? [[state.role]] : []};
       }
     }
     return {rows: []};
@@ -141,4 +143,29 @@ test('simple member bundle uses five statements within the supplied transaction'
   await save(tx);
   assert.equal(state.statements.length, 5);
   assert.equal(state.writes.length, 3);
+});
+
+test('guest creation protects the shared room and the live project path before numbering', async t => {
+  const {state, tx} = fixture(t);
+  state.role = 'guest';
+  const save = await bundles.prepareHumanTaskBundle({...input, assigneeId:'person'});
+  await save(tx);
+  const people = state.statements.find(query => query.includes('from "users"'));
+  assert.match(people ?? '', /FOR SHARE OF viewer_membership, shared_space, shared_person/);
+  const project = state.statements.find(query => query.includes('FOR SHARE OF link, membership, room'));
+  assert.ok(project);
+  assert.match(project, /FOR SHARE OF named_task/);
+  assert.match(project, /co_assignee.*FOR SHARE/s);
+  assert.doesNotMatch(project, /task_watchers/);
+  assert.ok(state.statements.indexOf(project) < state.statements.findIndex(query => query.startsWith('UPDATE projects')));
+  assert.equal(state.statements.length, 7);
+});
+
+test('losing guest project access while waiting refuses creation before any write', async t => {
+  const {state, tx} = fixture(t);
+  state.role = 'guest';
+  state.hideOnRecheck = true;
+  const save = await bundles.prepareHumanTaskBundle(input);
+  await assert.rejects(save(tx), /project not found/);
+  assert.deepEqual(state.writes, []);
 });

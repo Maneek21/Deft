@@ -1,9 +1,9 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from './db.js';
 import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js';
-import { tasks, taskActivity, projects, taskRelationships, messages, orgMembers, users, agentEmployees, spaces, spaceMembers } from '@deft/db/schema';
+import { tasks, taskActivity, projects, taskRelationships, messages, orgMembers, users, agentEmployees, spaces, spaceMembers, projectSpaces, taskAssignees } from '@deft/db/schema';
 import { visibleProjectSql } from './project-visibility.js';
-import { isGuestRole, personVisibleSql, type PeopleViewer } from './people-visibility-sql.js';
+import { isGuestRole, type PeopleViewer } from './people-visibility-sql.js';
 import { readableSpaceSql } from './space-visibility.js';
 import { reserveTaskNumberRange } from './task-numbering.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
@@ -189,7 +189,15 @@ export async function humanTaskAssigneesVisible(tx: DbTransaction, viewer: Peopl
   const unique = [...new Set(ids)];
   if (!unique.length) return true;
   const found = await tx.select({ id: users.id }).from(users).where(and(
-    inArray(users.id, unique), personVisibleSql(viewer, users.id),
+    inArray(users.id, unique),
+    viewer.guest ? sql`(${users.id} = ${viewer.userId} OR EXISTS (
+      SELECT 1 FROM ${spaceMembers} viewer_membership
+      JOIN ${spaces} shared_space ON shared_space.id = viewer_membership.space_id
+      JOIN ${spaceMembers} shared_person ON shared_person.space_id = viewer_membership.space_id
+      WHERE viewer_membership.user_id = ${viewer.userId} AND shared_space.org_id = ${viewer.orgId}
+        AND shared_person.user_id = ${users.id}
+      ORDER BY shared_space.id LIMIT 1 FOR SHARE OF viewer_membership, shared_space, shared_person
+    ))` : undefined,
     sql`((${users.kind} <> 'agent' AND EXISTS (SELECT 1 FROM ${orgMembers}
       WHERE ${orgMembers.user_id} = ${users.id} AND ${orgMembers.org_id} = ${viewer.orgId}
         AND ${orgMembers.is_active} FOR SHARE))
@@ -216,6 +224,26 @@ export class HumanTaskBundleRefusal extends Error {
     | 'Source message not found or not visible' | 'task_create: invalid assignee') {
     super(message);
   }
+}
+
+// The project row already protects the lead. Hold one other qualifying path
+// through commit so revocation cannot race the first task naming this guest.
+function lockedGuestProjectAccess(userId: string, orgId: string) {
+  return sql`(${projects.lead_id} = ${userId} OR EXISTS (
+    SELECT 1 FROM ${projectSpaces} link
+    JOIN ${spaceMembers} membership ON membership.space_id = link.space_id
+    JOIN ${spaces} room ON room.id = link.space_id
+    WHERE link.project_id = ${projects.id} AND membership.user_id = ${userId} AND room.org_id = ${orgId}
+    ORDER BY link.space_id LIMIT 1 FOR SHARE OF link, membership, room
+  ) OR EXISTS (
+    SELECT 1 FROM ${tasks} named_task
+    WHERE named_task.project_id = ${projects.id} AND named_task.org_id = ${orgId} AND NOT named_task.is_deleted
+      AND (named_task.assignee_id = ${userId} OR named_task.created_by = ${userId}
+        OR coalesce(named_task.metadata->'visible_user_ids', '[]'::jsonb) ? ${userId}
+        OR EXISTS (SELECT 1 FROM ${taskAssignees} co_assignee
+          WHERE co_assignee.task_id = named_task.id AND co_assignee.user_id = ${userId} FOR SHARE))
+    ORDER BY named_task.id LIMIT 1 FOR SHARE OF named_task
+  ))`;
 }
 
 type HumanBundle = Omit<TaskBundleCreateParams, 'actingAgentEmployeeId' | 'actionId' | 'sourceChannelEventId'>;
@@ -253,7 +281,7 @@ export async function prepareHumanTaskBundle(input: HumanBundle, options: {exact
       // Recheck after waiting for the project lock, before the new task itself
       // could make the project visible to its creator.
       const [visible] = await tx.select({ id: projects.id }).from(projects).where(and(
-        eq(projects.org_id, params.orgId), eq(projects.id, params.projectId), visibleProjectSql(params.createdBy)));
+        eq(projects.org_id, params.orgId), eq(projects.id, params.projectId), lockedGuestProjectAccess(params.createdBy, params.orgId)));
       if (!visible) throw new HumanTaskBundleRefusal('task_create: project not found');
     }
     return {...summarizeCreatedTaskBundle(await writeBundle(tx, params, title, subtasks), project.prefix), projectName:project.name};

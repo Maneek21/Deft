@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { after, test } from 'node:test';
 import { and, eq } from 'drizzle-orm';
 import {
-  mcpTokens, messages, nativeCreateRequests, notifications, projects, taskActivity, tasks,
+  mcpTokens, messages, nativeCreateRequests, notifications, projects, projectSpaces, taskActivity, tasks,
 } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
@@ -73,6 +73,30 @@ test('human task effects roll back with receipts and serialize equal and conflic
   await db.update(messages).set({is_deleted: false}).where(source);
   const guest = await prepareHumanTaskBundle({...params, createdBy: people.guest});
   await assert.rejects(db.transaction(guest), /project not found/);
+  assert.deepEqual(await snapshot(), before);
+
+  const link = {project_id: projectId, space_id: spaces.team};
+  await db.insert(projectSpaces).values(link);
+  try {
+    const linked = await prepareHumanTaskBundle({orgId, projectId, projectPrefix: 'GRD',
+      createdBy: people.guest, title: 'Linked task', assigneeId: people.member});
+    await assert.rejects(db.transaction(async tx => {
+      await linked(tx);
+      for (const [statement, values] of [
+        ['DELETE FROM project_spaces WHERE project_id = $1 AND space_id = $2', [projectId, spaces.team]],
+        ['DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [spaces.team, people.member]],
+      ] as const) {
+        await fixture.client.query('BEGIN');
+        try {
+          await fixture.client.query("SET LOCAL lock_timeout = '500ms'");
+          await assert.rejects(fixture.client.query(statement, [...values]), {code: '55P03'});
+        } finally { await fixture.client.query('ROLLBACK'); }
+      }
+      throw new Error('Rollback linked task');
+    }), /Rollback linked task/);
+  } finally {
+    await db.delete(projectSpaces).where(and(eq(projectSpaces.project_id, projectId), eq(projectSpaces.space_id, spaces.team)));
+  }
   assert.deepEqual(await snapshot(), before);
 
   // A test-only operation in a new disposable org. Never assert legacy
