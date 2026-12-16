@@ -7,7 +7,7 @@ import { withWebhookMatch } from '../message-search-match.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
 import { z } from 'zod';
 import { projectNameSchema } from '../input-text.js';
-import { isMessageTooLong, MESSAGE_TOO_LONG_ERROR, NativeMentionSourceSchema, nativeMentionToken } from '@deft/shared';
+import { isKnowledgePageTooLong, isMessageTooLong, isTaskCommentTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR, MESSAGE_TOO_LONG_ERROR, NativeMentionSourceSchema, nativeMentionToken, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { searchNativeMentions, publishNativeMentions, enqueueNativeMentionPublication } from '../native-mentions.js';
 import { nativeNotificationAccessSql } from '../native-mention-visibility.js';
 import { accessLossInTx, finishAccessLoss } from '../document-access-change.js';
@@ -1785,6 +1785,7 @@ export async function humanMemoryWrite(args: { title?: string; body?: string; ty
   if (isGuestRole(ctx.role)) return errorResult(`memory_write: ${GUEST_ORG_MEMORY_ERROR}`);
   if (!args.title?.trim()) return errorResult('memory_write requires title');
   if (!args.body?.trim()) return errorResult('memory_write requires body');
+  if (isKnowledgePageTooLong(args.body)) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
   const type = args.type ?? 'fact';
   const slugBase = args.title.toLowerCase().replace(/[^a-z0-9\s-]/g, '').replace(/\s+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 80);
   const slug = `${slugBase || 'memory'}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1866,6 +1867,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
       LIMIT 1
     `);
     const existing = (((existingRows as any).rows ?? []) as Array<Record<string, any>>)[0];
+    if (isKnowledgePageTooLong(content, existing?.id ? String(existing.content ?? '') : null)) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
     const tags = Array.isArray(args.tags)
       ? args.tags.map((tag) => String(tag).trim()).filter(Boolean).slice(0, 20)
       : [];
@@ -1877,37 +1879,47 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
     };
 
     if (existing?.id) {
-      await db.insert(wikiPageVersions).values({
-        page_id: String(existing.id),
-        version: Number(existing.version ?? 1),
-        title: String(existing.title),
-        content: String(existing.content ?? ''),
-        summary: existing.summary ?? null,
-        edited_by: ctx.user_id,
-      }).onConflictDoNothing();
-
-      const [page] = await db.update(wikiPages)
-        .set({
-          title,
-          content,
-          summary,
-          type,
-          confidence,
-          scope: scope as any,
-          space_id: scope === 'space' ? spaceId : null,
-          user_id: scope === 'user' ? ctx.user_id : null,
-          origin_space_id: sourceMessage?.space_id ?? existing.origin_space_id ?? null,
-          origin_message_id: sourceMessage?.id ?? existing.origin_message_id ?? null,
-          origin_user_id: sourceMessage?.user_id ?? existing.origin_user_id ?? null,
-          created_via: existing.created_via ?? 'human_mcp_upsert',
-          previous_content: String(existing.content ?? ''),
-          metadata: { ...(existing.metadata ?? {}), ...nowMetadata } as any,
-          tags,
-          version: sql`${wikiPages.version} + 1` as any,
-          updated_at: new Date(),
-        })
-        .where(and(eq(wikiPages.id, String(existing.id)), eq(wikiPages.org_id, ctx.org_id)))
-        .returning();
+      const page = await db.transaction(async (tx) => {
+        if (isKnowledgePageTooLong(content)) {
+          // Another save may have made an over-limit page shorter in the meantime.
+          const [current] = await tx.select({ content: wikiPages.content }).from(wikiPages)
+            .where(and(eq(wikiPages.id, String(existing.id)), eq(wikiPages.org_id, ctx.org_id))).for('no key update');
+          if (isKnowledgePageTooLong(content, current?.content)) return null;
+        }
+        const [row] = await tx.update(wikiPages)
+          .set({
+            title,
+            content,
+            summary,
+            type,
+            confidence,
+            scope: scope as any,
+            space_id: scope === 'space' ? spaceId : null,
+            user_id: scope === 'user' ? ctx.user_id : null,
+            origin_space_id: sourceMessage?.space_id ?? existing.origin_space_id ?? null,
+            origin_message_id: sourceMessage?.id ?? existing.origin_message_id ?? null,
+            origin_user_id: sourceMessage?.user_id ?? existing.origin_user_id ?? null,
+            created_via: existing.created_via ?? 'human_mcp_upsert',
+            previous_content: String(existing.content ?? ''),
+            metadata: { ...(existing.metadata ?? {}), ...nowMetadata } as any,
+            tags,
+            version: sql`${wikiPages.version} + 1` as any,
+            updated_at: new Date(),
+          })
+          .where(and(eq(wikiPages.id, String(existing.id)), eq(wikiPages.org_id, ctx.org_id)))
+          .returning();
+        // The page row first, then its history, as every other save does.
+        await tx.insert(wikiPageVersions).values({
+          page_id: String(existing.id),
+          version: Number(existing.version ?? 1),
+          title: String(existing.title),
+          content: String(existing.content ?? ''),
+          summary: existing.summary ?? null,
+          edited_by: ctx.user_id,
+        }).onConflictDoNothing();
+        return row;
+      });
+      if (page === null) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
 
       if (sourceMessage?.id && page?.id) {
         await db.insert(wikiCitations).values({
@@ -2576,6 +2588,7 @@ export async function humanCommentOnTask(args: { task_id?: string; content?: str
   const taskId = args.task_id;
   const content = args.content?.trim();
   if (!content) return errorResult('comment_on_task requires content');
+  if (isTaskCommentTooLong(content)) return errorResult(TASK_COMMENT_TOO_LONG_ERROR);
   return withIdempotency('comment_on_task', args, ctx, async () => {
     if (!(await userCanSeeTask(ctx, taskId))) return errorResult('comment_on_task: task not found');
     const [task] = await db.select().from(tasks)
