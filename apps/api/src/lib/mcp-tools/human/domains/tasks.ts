@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { DEFTY_EMAIL } from '../../../defty-identity.js';
 import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
@@ -11,7 +12,7 @@ import { projectAliasColumns, visibleProjectSql } from '../../../project-visibil
 import { canShareSavedViews, savedViewProjectRefs, savedViewWriteError, visibleSavedViewSql } from '../../../saved-view-visibility.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../../../task-bundle.js';
-import { bulkUpdateTasks, BulkTaskUpdateError, bulkTaskUpdateSchema } from '../../../task-bulk-update.js';
+import { bulkUpdateTasks, BulkTaskUpdateError, bulkTaskUpdateSchema, type BulkTaskUpdateInput } from '../../../task-bulk-update.js';
 import { isTaskStatus, taskPriorityError, type TaskStatus } from '../../../task-priority.js';
 import { queryCompactTasks, type CompactTaskQuery } from '../../../task-compact-query.js';
 import { readableSpaceSql } from '../../../space-membership.js';
@@ -362,35 +363,60 @@ function projectOrViewReplay(ctx: HumanToolContext, key: 'project' | 'saved_view
   };
 }
 
-function bulkReplay(ctx: HumanToolContext) {
-  function reference(answer: ToolResult) {
-    try {
-      const { requested, updated_ids, fields } = z.object({
-        requested: z.number().int().min(1).max(50).optional(),
-        updated_ids: z.array(z.string().min(1)).max(50),
-        fields: z.array(z.string()).optional(),
-      }).parse(JSON.parse(answer.content[0]!.text));
-      const allowed = ['status', 'priority', 'assignee_id', 'due_date', 'start_date', 'estimation', 'labels'];
-      return textResult({ success: true, requested, updated: updated_ids.length, updated_ids,
-        fields: fields?.filter(field => allowed.includes(field)) });
-    } catch { return errorResult('Tasks not found'); }
-  }
+const bulkSummarySchema = z.object({
+  requested: z.number().int().min(1).max(50).optional(),
+  updated_ids: z.array(z.string().min(1)).max(50),
+  fields: z.array(z.string()).optional(),
+});
+const bulkFields = new Set(['status', 'priority', 'assignee_id', 'due_date', 'start_date', 'estimation', 'labels']);
+
+function bulkSummary(value: unknown) {
+  const {requested, updated_ids, fields} = bulkSummarySchema.parse(value);
+  return {success: true, requested, updated: updated_ids.length, updated_ids,
+    fields: fields?.filter(field => bulkFields.has(field))};
+}
+
+function bulkReplay(ctx: HumanToolContext, input: BulkTaskUpdateInput) {
+  const ids = [...new Set(input.task_ids)];
+  const writeOnly = !ctx.scopes.includes('read:tasks');
+  // The parsed schema fixes the field order. Keep the comparison inside replay:
+  // filtering the key lookup by input would run a changed request a second time.
+  const fingerprint = createHash('sha256').update(JSON.stringify([
+    'task_bulk_update', ctx.org_id, ctx.user_id, ctx.grant_id ?? ctx.token_id, input,
+  ])).digest('hex');
   return {
-    storedAs: reference,
+    storedAs(answer: ToolResult) {
+      // The legacy reader retains text blocks only. Metadata stays off the
+      // summary used by Settings and is never copied into the public answer.
+      const block = {...answer.content[0]!, _meta: {bulkRequest: fingerprint, writeOnly}};
+      return {...answer, content: [block]};
+    },
     async replay(answer: ToolResult) {
-      const ref = reference(answer);
-      if (ref.isError) return ref;
-      const ids: string[] = JSON.parse(ref.content[0]!.text).updated_ids;
+      const block = answer.content[0];
+      if (!block || answer.isError) return errorResult('Tasks not found');
+      const meta = z.object({_meta: z.object({bulkRequest: z.string(), writeOnly: z.boolean()}).optional()}).safeParse(block);
+      if (!meta.success) return errorResult('Tasks not found');
+      const proof = meta.data._meta;
+      if (proof && proof.bulkRequest !== fingerprint) return errorResult(new McpWriteError('IDEMPOTENCY_CONFLICT').message);
+      let summary;
+      try { summary = bulkSummary(JSON.parse(block.text)); }
+      catch { return errorResult('Tasks not found'); }
+      const updated = summary.updated_ids;
+      if (new Set(updated).size !== updated.length || updated.some(id => !ids.includes(id))) return errorResult('Tasks not found');
       const [member] = await db.select({id: orgMembers.id}).from(orgMembers).where(and(
         eq(orgMembers.user_id, ctx.user_id), eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.is_active, true)));
       if (!member) return errorResult('Tasks not found');
-      const result = requireScope(ctx, 'read:tasks') ? textResult({ success: true, updated_ids: ids }) : ref;
-      if (!ids.length) return result;
-      const rows = await db.select({id: tasks.id}).from(tasks)
-        .innerJoin(projects, and(eq(projects.id, tasks.project_id), eq(projects.org_id, tasks.org_id)))
-        .where(and(eq(tasks.org_id, ctx.org_id), inArray(tasks.id, ids), eq(tasks.is_deleted, false),
-          activeHumanMemberSql(ctx), visibleTaskSql(ctx.user_id), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id)));
-      return rows.length === ids.length ? result : errorResult('Tasks not found');
+      // New receipts cover unchanged targets too, including a complete no-op.
+      // Older references prove only the changed IDs and carry no scope history.
+      const targets = proof ? ids : updated;
+      if (targets.length) {
+        const rows = await db.select({id: tasks.id}).from(tasks)
+          .innerJoin(projects, and(eq(projects.id, tasks.project_id), eq(projects.org_id, tasks.org_id)))
+          .where(and(eq(tasks.org_id, ctx.org_id), inArray(tasks.id, targets), eq(tasks.is_deleted, false),
+            activeHumanMemberSql(ctx), visibleTaskSql(ctx.user_id), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id)));
+        if (rows.length !== targets.length) return errorResult('Tasks not found');
+      }
+      return textResult(writeOnly && !proof?.writeOnly ? {success: true, updated_ids: updated} : summary);
     },
   };
 }
@@ -415,12 +441,12 @@ export async function humanTaskBulkUpdate(
       const ids = [...new Set(parsed.data.task_ids)];
       const visible = await db.select({id: tasks.id}).from(tasks).where(and(inArray(tasks.id, ids), liveTaskAndProject(ctx), visibleTaskSql(ctx.user_id)));
       if (visible.length !== ids.length) return errorResult('TASK_NOT_FOUND: One or more tasks were not found or are not accessible');
-      return textResult(await bulkUpdateTasks(parsed.data, { orgId: ctx.org_id, userId: ctx.user_id }));
+      return textResult(bulkSummary(await bulkUpdateTasks(parsed.data, { orgId: ctx.org_id, userId: ctx.user_id })));
     } catch (err) {
       if (err instanceof BulkTaskUpdateError) return errorResult(`${err.code}: ${err.message}`);
       throw err;
     }
-  }, bulkReplay(ctx));
+  }, bulkReplay(ctx, parsed.data));
 }
 
 export async function humanProjectList(args: { query?: string; include_archived?: boolean; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
