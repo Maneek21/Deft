@@ -22,6 +22,28 @@ test('personal catalog, descriptions and Hermes agree without changing employee 
   const {toolSchemas}=await import('../src/lib/mcp-tools/index.js');
   const original=JSON.stringify(toolSchemas);
   const personal=buildHumanToolSchemas(toolSchemas as unknown as Record<string,unknown>[]);
+  const {compactSchema}=await import('../src/lib/headless-platform-catalog.js');
+  const independent = [
+    'agent_employee_update_state', 'calendar_event_create', 'calendar_event_update', 'calendar_event_cancel',
+    'wiki_upsert', 'project_create', 'project_update', 'project_archive', 'attention_acknowledge', 'attention_snooze',
+    'attention_resolve', 'inbox_mark_read', 'inbox_mark_all_read', 'approval_approve', 'approval_reject', 'memory_write',
+  ];
+  for (const name of [...independent, 'native_mentions_publish', 'app_action_batch_cancel']) {
+    const raw = personal.find(tool => tool.name === name)!;
+    assert.ok(raw, name);
+    for (const schema of [raw, compactSchema(raw, false), compactSchema(raw, false, true)]) {
+      const input = schema.inputSchema as { properties: Record<string,unknown>; required?: string[] };
+      assert.equal(Object.hasOwn(input.properties, 'idempotency_key'), false, name);
+      assert.ok(!input.required?.includes('idempotency_key'), name);
+      assert.doesNotMatch(String(schema.description), /idempotency_key|keeps better receipts/, name);
+    }
+    if (independent.includes(name)) {
+      assert.ok(String(raw.description).includes('Unkeyed calls run independently. Check state before retrying.'), name);
+    } else {
+      assert.ok(String(raw.description).includes(name === 'native_mentions_publish'
+        ? 'Repeat publication is idempotent.' : 'Repeating cancellation is safe'), name);
+    }
+  }
   const names=['document_edit','sheet_write_cells','document_comment'];
   const copy='This tool is not available yet.';
   const unavailable=textResult({code:'TOOL_UNAVAILABLE',error:copy},true);

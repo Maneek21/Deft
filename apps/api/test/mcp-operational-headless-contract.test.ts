@@ -57,6 +57,11 @@ const READ_TOOLS = [
   'agent_employee_get',
 ];
 
+const UNKEYED_WRITES = new Set([
+  'agent_employee_update_state', 'calendar_event_create', 'calendar_event_update', 'calendar_event_cancel',
+  'project_create', 'project_update', 'project_archive', 'inbox_mark_read', 'inbox_mark_all_read',
+  'approval_approve', 'approval_reject',
+]);
 const WRITE_TOOLS = [
   'note_create',
   'note_update',
@@ -221,7 +226,13 @@ test('every operational tool is registered, classified, and advertised once', ()
     assert.equal(typeof HUMAN_TOOLS[name], 'function', `${name} must have a handler`);
     const schema = schemaByName.get(name)!;
     assert.equal((schema.annotations as any)?.readOnlyHint, false);
-    assert.ok((schema.inputSchema as any)?.properties?.idempotency_key, `${name} must advertise retry safety`);
+    if (UNKEYED_WRITES.has(name)) {
+      const input = schema.inputSchema as { properties: Record<string, unknown>; required?: string[] };
+      assert.equal(Object.hasOwn(input.properties, 'idempotency_key'), false, name);
+      assert.ok(!input.required?.includes('idempotency_key'), name);
+    } else {
+      assert.ok((schema.inputSchema as any)?.properties?.idempotency_key, `${name} must advertise retry safety`);
+    }
   }
   assert.equal((schemaByName.get('calendar_event_cancel')?.annotations as any)?.destructiveHint, true);
 });

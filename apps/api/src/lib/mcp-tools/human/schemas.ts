@@ -25,6 +25,28 @@ function removeFieldInstructions(schema:unknown):void {
   if (isRecordValue(ops) && isRecordValue(ops.items)) removeFieldInstructions(ops.items);
 }
 
+const unkeyedPersonalWrites = new Set([
+  'agent_employee_update_state', 'calendar_event_create', 'calendar_event_update', 'calendar_event_cancel',
+  'wiki_upsert', 'project_create', 'project_update', 'project_archive', 'attention_acknowledge', 'attention_snooze',
+  'attention_resolve', 'inbox_mark_read', 'inbox_mark_all_read', 'approval_approve', 'approval_reject', 'memory_write',
+]);
+
+function personalRetryPolicy(schema: Record<string, unknown>) {
+  if (!unkeyedPersonalWrites.has(String(schema.name))) return schema;
+  const next = structuredClone(schema);
+  const input = next.inputSchema;
+  if (isRecordValue(input)) {
+    if (isRecordValue(input.properties)) delete input.properties.idempotency_key;
+    if (Array.isArray(input.required)) input.required = input.required.filter(key => key !== 'idempotency_key');
+  }
+  next.description = String(next.description)
+    .replace('Supply a stable idempotency_key for retries; promote', 'Promote')
+    .replace(' and keeps better receipts.', '.')
+    .replace(/Reuse idempotency_key (when retrying|only for) the same intent\./,
+      'Unkeyed calls run independently. Check state before retrying.');
+  return next;
+}
+
 const personalNoteGuidance = new Map([
   ['note_create', 'Deprecated: use document_create. Create a private Drive document. Review sharing in Deft.'],
   ['note_update', 'Deprecated: use the Deft app. Change a Drive document title, icon or pin. Edit content and sharing in Deft.'],
@@ -179,5 +201,5 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
   return [
     ...compatibilitySchemas.filter((schema) => !existingNames.has(String(schema.name ?? ''))),
     ...existing,
-  ];
+  ].map(personalRetryPolicy);
 }
