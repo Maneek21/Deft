@@ -69,12 +69,18 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
   return space!.id;
 }
 
-function messageReference(result: ToolResult) {
+function messageReference(result: ToolResult, send = false) {
   try {
     const payload = JSON.parse(result.content[0]!.text);
-    if (typeof payload?.id === 'string') return textResult({
-      id: payload.id, ...(typeof payload.space_id === 'string' ? { space_id: payload.space_id } : {}),
-    });
+    if (typeof payload?.id !== 'string' || !payload.id) return errorResult('Message not found');
+    const ref = {id: payload.id, ...(typeof payload.space_id === 'string' ? {space_id: payload.space_id} : {})};
+    // Earlier references only carried an ID. Never infer a person from a room ID.
+    if (!send || (payload.target_kind === undefined && payload.target_user_id == null)) return textResult(ref);
+    const { target_kind, target_user_id = null } = payload;
+    if (target_kind === 'dm' ? typeof target_user_id === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(target_user_id)
+      : (target_kind === 'thread' || target_kind === 'space') && target_user_id === null) {
+      return textResult({...ref, target_kind, target_user_id});
+    }
   } catch { /* Unrecognized stored result. */ }
   return errorResult('Message not found');
 }
@@ -91,22 +97,40 @@ async function currentMessageWriteResult(result: ToolResult, ctx: HumanToolConte
   if (!payload || typeof payload.id !== 'string') return errorResult('Message not found');
   const condition = and(
     eq(messages.id, payload.id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false),
+    tool === 'send_message' ? eq(messages.user_id, ctx.user_id) : undefined,
+    typeof payload.space_id === 'string' ? eq(messages.space_id, payload.space_id) : undefined,
     activeHumanMemberSql(ctx), readableSpaceSql(ctx.user_id, messages.space_id, messages.org_id),
   );
   if (requireScope(ctx, 'read:messages')) {
     const [visible] = await db.select({ id: messages.id }).from(messages).where(condition).limit(1);
     return visible ? textResult({ id: visible.id }) : errorResult('Message not found');
   }
-  const [current] = await db.select({message: messages, name: spaces.name, type: spaces.type}).from(messages)
+  // Resolve only the original DM recipient, still active and in this room.
+  // Use the same statement as the message read, including the viewer's live role.
+  const recipient = payload.target_kind === 'dm' && typeof payload.target_user_id === 'string'
+    ? sql<{id: string; name: string | null; email: string | null} | null>`(
+        SELECT json_build_object('id', u.id, 'name', u.name, 'email',
+          CASE WHEN viewer.role IN ('member','admin','owner') OR u.id = viewer.user_id THEN u.email END)
+        FROM space_members sm JOIN users u ON u.id = sm.user_id
+        JOIN org_members target ON target.user_id = u.id AND target.org_id = ${messages.org_id} AND target.is_active
+        JOIN org_members viewer ON viewer.org_id = target.org_id AND viewer.user_id = ${ctx.user_id} AND viewer.is_active
+        WHERE sm.space_id = ${messages.space_id} AND u.id = ${payload.target_user_id} AND ${spaces.type} = 'dm'
+      )` : sql<null>`NULL`;
+  const [current] = await db.select({message: messages, name: spaces.name, recipient}).from(messages)
     .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, messages.org_id)))
     .where(condition).limit(1);
   if (!current) return errorResult('Message not found');
   const {message} = current;
   const [projected] = await projectMessagesForViewer({ id: ctx.user_id, org_id: ctx.org_id, role: ctx.role }, [message]);
   if (tool === 'message_post') return textResult(projected);
+  const kind = payload.target_kind ?? (message.parent_id ? 'thread' : 'space');
+  const person = kind === 'dm' ? current.recipient : null;
+  if ((kind === 'thread') !== !!message.parent_id || (kind === 'dm' && (!person || person.id !== payload.target_user_id))) {
+    return errorResult('Message not found');
+  }
   return textResult({
-    ...payload, ...projected, space_name: payload.space_name ?? current.name,
-    target_kind: payload.target_kind ?? (message.parent_id ? 'thread' : current.type === 'dm' ? 'dm' : 'space'),
+    ...projected, space_name: current.name, target_kind: kind,
+    target_user_id: person?.id ?? null, target_user_name: person?.name ?? null, target_user_email: person?.email ?? null,
     url: `/chat?space=${encodeURIComponent(message.space_id)}&message=${encodeURIComponent(message.id)}`,
   });
 }
@@ -279,7 +303,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       space_name: spaceName,
       url: `/chat?space=${encodeURIComponent(spaceId!)}&message=${encodeURIComponent(row!.id)}`,
     });
-  }, { storedAs: messageReference, replay: async stored => messageReference(stored) });
+  }, { storedAs: answer => messageReference(answer, true), replay: async stored => messageReference(stored, true) });
   return currentMessageWriteResult(result, ctx, 'send_message');
 }
 
