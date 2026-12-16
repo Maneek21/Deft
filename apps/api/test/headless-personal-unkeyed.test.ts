@@ -139,6 +139,16 @@ test('personal handlers and authenticated transports reject supplied keys before
     assert.deepEqual(inactive, { isError: true, content: [{ type: 'text', text: earlier }] }, name);
     assert.ok(trace.some(sql => /is_active/.test(sql)));
     assert.ok(!trace.some(sql => sql.includes('from "mcp_tokens"')));
+    // These handlers check item visibility or reviewer membership before branching on the key.
+    if (name.startsWith('attention_') || name.startsWith('approval_')) {
+      const keyedReads = trace.splice(0);
+      const keyless = await HUMAN_TOOLS[name]!(input, ctx);
+      assert.equal(JSON.stringify(keyless), JSON.stringify(inactive), name);
+      assert.deepEqual(trace, keyedReads, name);
+      assert.equal(trace.length, name.startsWith('attention_') ? 4 : 1, name);
+      assert.ok(trace.every(sql => /^(select |begin isolation level repeatable read read only$|commit$)/i.test(sql)), name);
+      assert.deepEqual([unexpected, dispatch], [[], []], name);
+    }
     stale = '';
     const oauth = await resolveMcpPrincipal(oauthBearer);
     assert.ok(oauth.kind === 'oauth');
