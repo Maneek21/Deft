@@ -722,7 +722,7 @@ const OLD_PICKUP_P95 = { agent: 999, scheduled: 945 } as const;
 
 type LoadKind = keyof typeof MEASURED_RATE;
 type LoadSide = 'old' | 'new';
-type LoadClaim = { kind: LoadKind; ms: number; got: boolean; trigger: string; afterSuccess: boolean };
+type LoadClaim = { kind: LoadKind; ms: number; got: boolean; trigger: string; reasons: string[]; followUp: boolean; afterSuccess: boolean };
 
 function timingStats(values: number[], perHour: number) {
   const sorted = [...values].sort((a, b) => a - b);
@@ -731,8 +731,64 @@ function timingStats(values: number[], perHour: number) {
   const round = (value: number) => Number(value.toFixed(2));
   return {
     count: values.length, sumMs: round(sum), meanMs: round(values.length ? sum / values.length : 0),
-    p50Ms: round(pick(0.5)), p95Ms: round(pick(0.95)),
+    p50Ms: round(pick(0.5)), p95Ms: round(pick(0.95)), p99Ms: round(pick(0.99)),
     perHour: round(values.length * perHour), dbMsPerHour: round(sum * perHour),
+  };
+}
+
+/** What caused one claim run: every wake asked for since the previous run started. */
+type RunCause = { label: string; reasons: string[]; followUp: boolean };
+const TICK: RunCause = { label: 'tick', reasons: ['tick'], followUp: false };
+const TIME_REASONS = ['fallback', 'start', 'listen'];
+const isTimeDriven = (label: string) => label.split('+').every((reason) => TIME_REASONS.includes(reason));
+
+/**
+ * Why each new-side claim run happened. Every wake the waker asks for (and
+ * every freed slot after a poll that stopped at capacity) is added to its
+ * queue's pending set; a run takes and clears the set when it starts. A wake
+ * that arrives while a run is in flight stays in the set for the coalesced
+ * follow-up run, so a fallback merged into a follow-up is still named (and
+ * the run is marked followUp). A run with several reasons is ambiguous: the
+ * conservative fallback count includes every run with a fallback among its
+ * reasons; the strict count only runs caused by the fallback alone. A run
+ * with no recorded reason (none expected) is 'unattributed', never a fallback,
+ * since every fallback poll records its reason before it dispatches.
+ */
+function wakeAttribution() {
+  const pending = new Map<string, { reasons: Set<string>; followUp: boolean }>();
+  return {
+    request(queue: string, reason: string, inFlight: boolean): void {
+      const entry = pending.get(queue) ?? { reasons: new Set<string>(), followUp: false };
+      entry.reasons.add(reason);
+      if (inFlight) entry.followUp = true;
+      pending.set(queue, entry);
+    },
+    take(queue: string, retry: boolean): RunCause {
+      const entry = pending.get(queue);
+      pending.delete(queue);
+      const reasons = [...(entry?.reasons ?? [])];
+      if (retry) reasons.push('retry');
+      reasons.sort();
+      return { label: reasons.length > 0 ? reasons.join('+') : 'unattributed', reasons, followUp: entry?.followUp ?? false };
+    },
+  };
+}
+
+/** Successful claims (one per job picked up, no empty polls) by the cause of their run. */
+function pickupAttribution(claims: Array<{ got: boolean; trigger: string; reasons: string[]; followUp: boolean }>) {
+  const got = claims.filter((claim) => claim.got);
+  const byTrigger: Record<string, number> = {};
+  for (const claim of got) byTrigger[claim.trigger] = (byTrigger[claim.trigger] ?? 0) + 1;
+  const fallbackOnly = got.filter((claim) => claim.reasons.length > 0 && claim.reasons.every((reason) => reason === 'fallback')).length;
+  const withFallback = got.filter((claim) => claim.reasons.includes('fallback')).length;
+  const share = (count: number) => (got.length > 0 ? Number((count / got.length).toFixed(4)) : 0);
+  return {
+    successful: got.length, byTrigger,
+    inFollowUpRuns: got.filter((claim) => claim.followUp).length,
+    notice: got.filter((claim) => claim.reasons.includes('notify')).length,
+    deadline: got.filter((claim) => claim.reasons.includes('deadline')).length,
+    fallbackOnly, fallbackAmbiguous: withFallback - fallbackOnly, fallbackConservative: withFallback,
+    fallbackShareStrict: share(fallbackOnly), fallbackShareConservative: share(withFallback),
   };
 }
 
@@ -809,7 +865,7 @@ async function measurePairedLoad(windowMs: number, scale: number) {
   const finished: Record<LoadSide, (queue: QueueName) => void> = { old: () => undefined, new: () => undefined };
 
   /** The worker's claim loop in small. Resolves true when it stopped at capacity. */
-  const claimBatch = async (side: LoadSide, queue: QueueName, trigger: string): Promise<boolean> => {
+  const claimBatch = async (side: LoadSide, queue: QueueName, cause: RunCause): Promise<boolean> => {
     const kind = kindOf(queue);
     let afterSuccess = false;
     for (;;) {
@@ -817,7 +873,8 @@ async function measurePairedLoad(windowMs: number, scale: number) {
       if (running[side][kind] >= capacity[kind]) return true;
       const started = performance.now();
       const job = await claimOne[side](queue);
-      rec[side].claims.push({ kind, ms: performance.now() - started, got: job !== null, trigger, afterSuccess });
+      rec[side].claims.push({ kind, ms: performance.now() - started, got: job !== null,
+        trigger: cause.label, reasons: cause.reasons, followUp: cause.followUp, afterSuccess });
       if (!job) return false;
       afterSuccess = true;
       running[side][kind] += 1;
@@ -839,20 +896,18 @@ async function measurePairedLoad(windowMs: number, scale: number) {
     for (const queue of Object.values(queues.old)) {
       if (!measuring || oldBusy.has(queue)) continue;
       oldBusy.add(queue);
-      background.run(() => claimBatch('old', queue, 'tick').finally(() => oldBusy.delete(queue)));
+      background.run(() => claimBatch('old', queue, TICK).finally(() => oldBusy.delete(queue)));
     }
   }, 1_000 / scale);
 
   // New: waker -> dispatcher; a freed slot polls only after a poll that stopped at capacity.
   const inFlight = new Map<string, Promise<void>>();
-  const nextTrigger = new Map<string, string>();
+  const causes = wakeAttribution();
   const lastFull = new Set<string>();
   const dispatcher = new QueuePollDispatcher<string>({
     inFlight,
     run: async (queue, retry) => {
-      const trigger = retry ? 'retry' : nextTrigger.get(queue) ?? 'follow-up';
-      nextTrigger.delete(queue);
-      const full = await claimBatch('new', queue as QueueName, trigger);
+      const full = await claimBatch('new', queue as QueueName, causes.take(queue, retry));
       if (full) lastFull.add(queue); else lastFull.delete(queue);
       return full;
     },
@@ -860,7 +915,8 @@ async function measurePairedLoad(windowMs: number, scale: number) {
     retryOnFailure: () => measuring,
   });
   finished.new = (queue) => {
-    if (lastFull.delete(queue) && !inFlight.has(queue)) nextTrigger.set(queue, 'release');
+    // A freed slot polls only after a poll that stopped at capacity.
+    if (lastFull.has(queue)) causes.request(queue, 'release', inFlight.has(queue));
     dispatcher.released(queue);
   };
   const waker = new QueueWaker({
@@ -870,7 +926,7 @@ async function measurePairedLoad(windowMs: number, scale: number) {
       return { ...client, query: (text, values) => { if (measuring) rec.new.listener += 1; return client.query(text, values); } };
     },
     poll: (queue, reason) => {
-      if (!nextTrigger.has(queue)) nextTrigger.set(queue, inFlight.has(queue) ? 'follow-up' : reason);
+      causes.request(queue, reason, inFlight.has(queue));
       dispatcher.dispatch(queue, true);
     },
     fallbackMs: QUEUE_WAKE_DEFAULT_FALLBACK_MS / scale,
@@ -925,6 +981,12 @@ async function measurePairedLoad(windowMs: number, scale: number) {
     const pickup = (kind: LoadKind) => timingStats(rows.filter((r) => r.kind === kind).map((r) => r.ms * scale), perHour);
     return {
       rows,
+      pickupCauses: {
+        all: pickupAttribution(claims),
+        agent: pickupAttribution(claims.filter((c) => c.kind === 'agent')),
+        scheduled: pickupAttribution(claims.filter((c) => c.kind === 'scheduled')),
+      },
+      emptyInFollowUpRuns: claims.filter((c) => !c.got && c.followUp).length,
       successful: timingStats(claims.filter((c) => c.got).map((c) => c.ms), perHour),
       trailingEmpty: timingStats(claims.filter((c) => !c.got && c.afterSuccess).map((c) => c.ms), perHour),
       emptyPolls: timingStats(claims.filter((c) => !c.got && !c.afterSuccess).map((c) => c.ms), perHour),
@@ -945,11 +1007,6 @@ test('load (paired simulation at 3493 jobs a hour): fewer claim statements a hou
   const scale = 10;
   const result = await measurePairedLoad(12_000, scale);
   const { old, fresh, total } = result;
-  for (const [side, summary] of [['old', old], ['new', fresh]] as const) {
-    assert.equal(summary.rows.length, total, `${side}: every planned job written once`);
-    assert.ok(summary.rows.every((r) => r.status === 'completed' && r.attempts === 1), `${side}: every job completed on its first claim`);
-    assert.equal(summary.successful.count, total, `${side}: one successful claim per job`);
-  }
   const statementsPerHour = (summary: typeof old) => summary.allClaims.perHour + summary.listenerPerHour;
   // Arithmetic at exactly 3493 jobs a hour from the measured per-job ratios.
   // BEFORE: two 1 s loops (agent, scheduled), each tick ends with one empty
@@ -959,12 +1016,15 @@ test('load (paired simulation at 3493 jobs a hour): fewer claim statements a hou
   // (trailing empties and empty polls from a notice, run time, release,
   // retry or follow-up) per job, plus the time-driven empty polls (fallback,
   // start, listen) and listener statements a hour as measured.
+  // A run label is time-driven when all its reasons are (fallback, start,
+  // listen); a run that coalesced a time reason with a job reason counts as
+  // job-driven here (it is the larger, per-job term).
   const jobDriven = (summary: typeof old) => summary.trailingEmpty.count
     + Object.entries(summary.emptyPollsByTrigger)
-      .filter(([trigger]) => !['fallback', 'start', 'listen', 'tick'].includes(trigger))
+      .filter(([trigger]) => trigger !== 'tick' && !isTimeDriven(trigger))
       .reduce((sum, [, count]) => sum + count, 0);
   const timeDriven = (summary: typeof old) => Object.entries(summary.emptyPollsByTrigger)
-    .filter(([trigger]) => ['fallback', 'start', 'listen'].includes(trigger))
+    .filter(([trigger]) => isTimeDriven(trigger))
     .reduce((sum, [, count]) => sum + count, 0) * result.perHour;
   const freshEmptyPerJob = jobDriven(fresh) / total;
   const afterArithmetic = MEASURED_TOTAL * (1 + freshEmptyPerJob) + timeDriven(fresh) + fresh.listenerPerHour;
@@ -976,7 +1036,8 @@ test('load (paired simulation at 3493 jobs a hour): fewer claim statements a hou
     show(`${side} claims (CI measured, per hour of simulated time)`, {
       successful: summary.successful, trailingEmpty: summary.trailingEmpty, emptyPolls: summary.emptyPolls,
       emptyPollsByTrigger: summary.emptyPollsByTrigger, batches: summary.batches,
-      followUpEmptyPerBatch: Number(((summary.trailingEmpty.count + (summary.emptyPollsByTrigger['follow-up'] ?? 0)) / Math.max(1, summary.batches)).toFixed(3)),
+      emptyInFollowUpRuns: summary.emptyInFollowUpRuns,
+      followUpEmptyPerBatch: Number(((summary.trailingEmpty.count + summary.emptyInFollowUpRuns) / Math.max(1, summary.batches)).toFixed(3)),
       listenerStatements: summary.listenerStatements, listenerPerHour: summary.listenerPerHour,
       statementsPerHour: Number(statementsPerHour(summary).toFixed(1)),
     });
@@ -987,6 +1048,33 @@ test('load (paired simulation at 3493 jobs a hour): fewer claim statements a hou
     before, after: Math.round(afterArithmetic), freshEmptyClaimsPerJob: Number(freshEmptyPerJob.toFixed(3)),
     freshTimeDrivenPerHour: Number(timeDriven(fresh).toFixed(1)), freshListenerPerHour: fresh.listenerPerHour,
   });
+  // Every successful claim (one per job; empty polls excluded), by the cause
+  // of its run, per queue and in total. Denominator: successful claims.
+  for (const [side, summary] of [['old', old], ['new', fresh]] as const) {
+    show(`${side} successful pickups by cause (denominator = successful claims)`, summary.pickupCauses);
+  }
+  const pickupTable = Object.fromEntries((['agent', 'scheduled'] as const).map((kind) => [kind, {
+    old: { p50: old.pickupScaled[kind].p50Ms, p95: old.pickupScaled[kind].p95Ms, p99: old.pickupScaled[kind].p99Ms, n: old.pickupScaled[kind].count },
+    new: { p50: fresh.pickupScaled[kind].p50Ms, p95: fresh.pickupScaled[kind].p95Ms, p99: fresh.pickupScaled[kind].p99Ms, n: fresh.pickupScaled[kind].count },
+    productionOldP95: OLD_PICKUP_P95[kind],
+  }]));
+  show(`pickup before/after per queue (ms x${scale}, every job, no sampling)`, pickupTable);
+  const fallbackShare = fresh.pickupCauses.all.fallbackShareConservative;
+  const verdict = fallbackShare > 0.01
+    || (['agent', 'scheduled'] as const).some((kind) => fresh.pickupScaled[kind].p95Ms > old.pickupScaled[kind].p95Ms)
+    ? 'NOT LOWER' : 'LOWER';
+  show('verdict (new fallback pickups <= 1% of successful jobs, conservative; p95 no worse per queue)', {
+    verdict, fallbackShareConservative: fallbackShare, fallbackShareStrict: fresh.pickupCauses.all.fallbackShareStrict,
+    fallbackPickups: fresh.pickupCauses.all.fallbackConservative, successful: fresh.pickupCauses.all.successful,
+  });
+  for (const [side, summary] of [['old', old], ['new', fresh]] as const) {
+    assert.equal(summary.rows.length, total, `${side}: every planned job written once`);
+    assert.ok(summary.rows.every((r) => r.status === 'completed' && r.attempts === 1), `${side}: every job completed on its first claim`);
+    assert.equal(summary.successful.count, total, `${side}: one successful claim per job`);
+    assert.equal(summary.pickupCauses.all.successful, total, `${side}: every pickup attributed`);
+  }
+  assert.ok(fallbackShare <= 0.01,
+    `NOT LOWER: ${fresh.pickupCauses.all.fallbackConservative}/${fresh.pickupCauses.all.successful} new pickups had a fallback among their run's causes`);
   assert.ok(statementsPerHour(fresh) < statementsPerHour(old),
     `measured: new ${statementsPerHour(fresh)}/h vs old ${statementsPerHour(old)}/h`);
   assert.ok(afterArithmetic < before, `arithmetic: after ${afterArithmetic}/h vs before ${before}/h`);
@@ -1031,7 +1119,7 @@ async function measurePairedReplies(windowMs: number, scale: number,
   }
 }
 
-async function runPairedReplies(windowMs: number, scale: number, orgs: { old: string; new: string }) {
+async function runPairedReplies(windowMs: number, scale: number, orgs: { old: string; new: string }, failAfterArrivals?: number) {
   const spaces = Array.from({ length: 6 }, () => randomUUID());
   const pairs = 18; // 36 replies in the window, half of them waiting for their space
   const workMs = 6_000 / scale;
@@ -1042,7 +1130,7 @@ async function runPairedReplies(windowMs: number, scale: number, orgs: { old: st
   const plan = Array.from({ length: pairs }, (_, i) => ({ at: ((i + random() * 0.8) * windowMs) / pairs, space: spaces[i % spaces.length]! }));
   type Side = 'old' | 'new';
   const record = () => ({
-    claims: [] as Array<{ ms: number; got: boolean; trigger: string; afterSuccess: boolean }>,
+    claims: [] as Array<{ ms: number; got: boolean; trigger: string; reasons: string[]; followUp: boolean; afterSuccess: boolean }>,
     renewals: [] as number[], completions: [] as number[], enqueues: [] as number[], listener: 0, done: 0,
   });
   const rec: Record<Side, ReturnType<typeof record>> = { old: record(), new: record() };
@@ -1077,14 +1165,15 @@ async function runPairedReplies(windowMs: number, scale: number, orgs: { old: st
     into.push(performance.now() - started);
     return result;
   };
-  const claimBatch = async (side: Side, trigger: string): Promise<boolean> => {
+  const claimBatch = async (side: Side, cause: RunCause): Promise<boolean> => {
     let afterSuccess = false;
     for (;;) {
       if (!measuring) return false;
       if (running[side] >= capacity) return true;
       const started = performance.now();
       const job = await claimOne[side]();
-      rec[side].claims.push({ ms: performance.now() - started, got: job !== null, trigger, afterSuccess });
+      rec[side].claims.push({ ms: performance.now() - started, got: job !== null,
+        trigger: cause.label, reasons: cause.reasons, followUp: cause.followUp, afterSuccess });
       if (!job) return false;
       afterSuccess = true;
       running[side] += 1;
@@ -1106,24 +1195,23 @@ async function runPairedReplies(windowMs: number, scale: number, orgs: { old: st
   const tick = setInterval(() => {
     if (!measuring || oldBusy) return;
     oldBusy = true;
-    background.run(() => claimBatch('old', 'tick').finally(() => { oldBusy = false; }));
+    background.run(() => claimBatch('old', TICK).finally(() => { oldBusy = false; }));
   }, 1_000 / scale);
   const inFlight = new Map<string, Promise<void>>();
-  let nextTrigger: string | null = null;
+  const causes = wakeAttribution();
   let lastFull = false;
   const dispatcher = new QueuePollDispatcher<string>({
     inFlight,
-    run: async (_queue, retry) => {
-      const trigger = retry ? 'retry' : nextTrigger ?? 'follow-up';
-      nextTrigger = null;
-      lastFull = await claimBatch('new', trigger);
+    run: async (queue, retry) => {
+      lastFull = await claimBatch('new', causes.take(queue, retry));
       return lastFull;
     },
     isRunning: () => measuring,
     retryOnFailure: () => measuring,
   });
   finished.new = () => {
-    if (lastFull && !inFlight.has(QUEUE_NAMES.AGENT_JOBS)) nextTrigger = 'release';
+    // A freed slot polls only after a poll that stopped at capacity.
+    if (lastFull) causes.request(QUEUE_NAMES.AGENT_JOBS, 'release', inFlight.has(QUEUE_NAMES.AGENT_JOBS));
     dispatcher.released(QUEUE_NAMES.AGENT_JOBS);
   };
   const waker = new QueueWaker({
@@ -1133,7 +1221,7 @@ async function runPairedReplies(windowMs: number, scale: number, orgs: { old: st
       return { ...client, query: (text, values) => { if (measuring) rec.new.listener += 1; return client.query(text, values); } };
     },
     poll: (queue, reason) => {
-      if (nextTrigger === null) nextTrigger = inFlight.has(queue) ? 'follow-up' : reason;
+      causes.request(queue, reason, inFlight.has(queue));
       dispatcher.dispatch(queue, true);
     },
     fallbackMs: QUEUE_WAKE_DEFAULT_FALLBACK_MS / scale,
@@ -1195,6 +1283,8 @@ async function runPairedReplies(windowMs: number, scale: number, orgs: { old: st
     return {
       rows: rows.map((r) => ({ status: r.status as string, attempts: Number(r.attempts), pickupMs: Number(r.pickup_ms) * scale })),
       successful, trailingEmpty, emptyPolls, emptyPollsByTrigger: byTrigger, renewals, completions, enqueues,
+      pickupCauses: pickupAttribution(claims),
+      emptyInFollowUpRuns: claims.filter((c) => !c.got && c.followUp).length,
       listenerStatements: rec[side].listener,
       claimStatementsPerReply: Number((claims.length / total).toFixed(3)),
       statementsPerReply: Number((statements / total).toFixed(3)),
@@ -1220,24 +1310,16 @@ async function runPairedReplies(windowMs: number, scale: number, orgs: { old: st
 test('load (paired simulation, reply workload): real replies with same-space waits, renewals and releases', async () => {
   const result = await measurePairedReplies(12_000, 10);
   const { old, fresh, total } = result;
-  for (const [side, summary] of [['old', old], ['new', fresh]] as const) {
-    assert.equal(summary.rows.length, total, `${side}: every reply written once`);
-    assert.ok(summary.rows.every((r) => r.status === 'completed' && r.attempts === 1), `${side}: every reply completed on its first claim`);
-    assert.equal(summary.successful.count, total, `${side}: one successful claim per reply`);
-    assert.equal(summary.completions.count, total, `${side}: one completion per reply`);
-  }
   const show = (label: string, value: unknown) => console.log(`[speed-queue-wake] replies ${label}: ${JSON.stringify(value)}`);
   show(`fixture (SIMULATION on the CI database, clock x${result.scale}; synthetic reply mix)`, {
     replies: total, sameSpacePairs: total / 2, spaces: 6, elapsedMs: Math.round(result.elapsedMs),
     work: '6 s, lease 10 s renewed every 2.5 s (real time)', perHourFactor: Number(result.perHour.toFixed(3)),
   });
   show('new notices by shape (all inside their writers\' statements)', result.notices);
-  assert.equal(result.notices.leaseOrHint, 0, 'no lease end, hint or release notice is sent any more');
-  assert.ok(result.notices.releaseWake >= 0 && result.notices.releaseWake <= total / 2, 'at most one release wake per waiting reply');
   for (const [side, summary] of [['old', old], ['new', fresh]] as const) {
     show(`${side} statements (CI measured)`, {
       successful: summary.successful, trailingEmpty: summary.trailingEmpty, emptyPolls: summary.emptyPolls,
-      emptyPollsByTrigger: summary.emptyPollsByTrigger, followUpEmpty: summary.emptyPollsByTrigger['follow-up'] ?? 0,
+      emptyPollsByTrigger: summary.emptyPollsByTrigger, emptyInFollowUpRuns: summary.emptyInFollowUpRuns,
       renewals: summary.renewals, completions: summary.completions, enqueues: summary.enqueues,
       listenerStatements: summary.listenerStatements, claimStatementsPerReply: summary.claimStatementsPerReply,
       statementsPerReply: summary.statementsPerReply, claimStatementsPerHour: summary.claimStatementsPerHour,
@@ -1252,11 +1334,35 @@ test('load (paired simulation, reply workload): real replies with same-space wai
     oldPerReply: old.claimStatementsPerReply, newPerReply: fresh.claimStatementsPerReply,
     newEmptyByTrigger: fresh.emptyPollsByTrigger,
     // A release wake costs one poll; if a poll was already in flight it is
-    // coalesced into one follow-up poll ('follow-up' above), never more.
-    releaseWakes: result.notices.releaseWake, followUpEmpty: fresh.emptyPollsByTrigger['follow-up'] ?? 0,
+    // coalesced into one follow-up poll (emptyInFollowUpRuns), never more.
+    releaseWakes: result.notices.releaseWake, emptyInFollowUpRuns: fresh.emptyInFollowUpRuns,
     // The next-moment report rides in the claim statement: no extra read.
     extraReadStatements: 0,
   });
+  for (const [side, summary] of [['old', old], ['new', fresh]] as const) {
+    show(`${side} successful pickups by cause (denominator = successful claims)`, summary.pickupCauses);
+  }
+  show(`pickup before/after, agent-jobs replies (ms x${result.scale}, every reply, no sampling)`, {
+    old: { p50: old.pickup.p50Ms, p95: old.pickup.p95Ms, p99: old.pickup.p99Ms, n: old.pickup.count },
+    new: { p50: fresh.pickup.p50Ms, p95: fresh.pickup.p95Ms, p99: fresh.pickup.p99Ms, n: fresh.pickup.count },
+  });
+  const replyFallbackShare = fresh.pickupCauses.fallbackShareConservative;
+  show('verdict (new fallback pickups <= 1% of successful replies, conservative; p95 no worse)', {
+    verdict: replyFallbackShare > 0.01 || fresh.pickup.p95Ms > old.pickup.p95Ms ? 'NOT LOWER' : 'LOWER',
+    fallbackShareConservative: replyFallbackShare, fallbackShareStrict: fresh.pickupCauses.fallbackShareStrict,
+    fallbackPickups: fresh.pickupCauses.fallbackConservative, successful: fresh.pickupCauses.successful,
+  });
+  for (const [side, summary] of [['old', old], ['new', fresh]] as const) {
+    assert.equal(summary.rows.length, total, `${side}: every reply written once`);
+    assert.ok(summary.rows.every((r) => r.status === 'completed' && r.attempts === 1), `${side}: every reply completed on its first claim`);
+    assert.equal(summary.successful.count, total, `${side}: one successful claim per reply`);
+    assert.equal(summary.completions.count, total, `${side}: one completion per reply`);
+    assert.equal(summary.pickupCauses.successful, total, `${side}: every pickup attributed`);
+  }
+  assert.equal(result.notices.leaseOrHint, 0, 'no lease end, hint or release notice is sent any more');
+  assert.ok(result.notices.releaseWake >= 0 && result.notices.releaseWake <= total / 2, 'at most one release wake per waiting reply');
+  assert.ok(replyFallbackShare <= 0.01,
+    `NOT LOWER: ${fresh.pickupCauses.fallbackConservative}/${fresh.pickupCauses.successful} new reply pickups had a fallback among their run's causes`);
   assert.ok(fresh.statementsPerHour < old.statementsPerHour,
     `measured: new ${fresh.statementsPerHour}/h vs old ${old.statementsPerHour}/h (all statements)`);
   assert.ok(fresh.pickup.p95Ms <= old.pickup.p95Ms, `reply pickup p95: new ${fresh.pickup.p95Ms} ms vs old ${old.pickup.p95Ms} ms (paired)`);

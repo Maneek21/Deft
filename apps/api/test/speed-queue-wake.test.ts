@@ -1165,4 +1165,3 @@ test('worker loop: a finished job polls its queue only when its last poll stoppe
   const batch = worker.slice(worker.indexOf('async function pollQueueBatch'), worker.indexOf('export async function _processDequeuedJobForTest'));
   assert.match(batch, /Promise<boolean>/, 'the claim loop reports whether it stopped at capacity');
 });
-
