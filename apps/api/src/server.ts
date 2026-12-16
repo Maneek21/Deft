@@ -12,6 +12,7 @@ import { startDocumentCrossReferences } from './lib/document-cross-references.js
 import { startDocumentMentions } from './lib/document-mentions.js';
 import { startDocumentAuthorship } from './lib/document-authors.js';
 import { sweepStaleImportTempDirs } from './lib/document-import.js';
+import { startImportWorkerEntryCheck } from './lib/document-import-worker-runner.js';
 import { moveNotesBeforeListen } from './lib/drives-move/startup.js';
 import { assertPausedStartSettingValid, logPausedStart, serverStartupPlan } from './lib/paused-start.js';
 import { captureProcessError, flushErrorTelemetryBeforeExit, isErrorTelemetryEnabled } from './lib/telemetry/error-reporter.js';
@@ -48,6 +49,10 @@ await sweepStaleImportTempDirs();
 const server = serve({ fetch: app.fetch, port }, async (info) => {
   console.log(`Deft API running on http://localhost:${logNumber(info.port)}`);
   logPausedStart();
+  // Choose the document-import worker entry now, off the request path: in
+  // production that checks the prebuilt bundle's manifest once. It logs one
+  // line naming the entry (lib/document-import-worker-runner.ts).
+  startImportWorkerEntryCheck();
   if (!process.env.DEFT_INVITE_TRUSTED_PROXIES?.trim()) {
     console.warn('[startup] DEFT_INVITE_TRUSTED_PROXIES is unset: IP rate limits use socket peers. Behind a custom proxy, visitors share its bucket; configure trusted proxy peers for per-visitor limits.');
   }
