@@ -98,7 +98,7 @@ const usual: Answers = (method, url) => {
   return undefined;
 };
 
-async function open(t: any, route: string, { width = 1280, height = 900, touch = false, answers }: { width?: number; height?: number; touch?: boolean; answers?: Answers } = {}) {
+async function open(t: any, route: string, { width = 1280, height = 900, touch = false, theme = 'light', answers }: { width?: number; height?: number; touch?: boolean; theme?: 'light' | 'dark'; answers?: Answers } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -110,7 +110,7 @@ async function open(t: any, route: string, { width = 1280, height = 900, touch =
     const url = new URL(request.request().url()), method = request.request().method();
     if (url.origin !== ORIGIN) return request.abort();
     if (url.pathname === '/bundle.js') return request.fulfill({ contentType: 'text/javascript', body: js });
-    if (!url.pathname.startsWith('/api/')) return request.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }).replace('</body>', '<script src="/bundle.js"></script></body>') });
+    if (!url.pathname.startsWith('/api/')) return request.fulfill({ contentType: 'text/html', body: appHtml({ theme, css }).replace('</body>', '<script src="/bundle.js"></script></body>') });
     calls.push(`${method} ${url.pathname}`);
     const answer = answers?.(method, url) ?? usual(method, url) ?? { body: [] };
     await answer.wait;
@@ -123,7 +123,7 @@ async function open(t: any, route: string, { width = 1280, height = 900, touch =
 const box = async (locator: any) => (await locator.boundingBox())!;
 
 for (const width of [390, 360]) test(`${width} px: search has its own line, the two filters share the next, and about five rows show`, async (t) => {
-  const { page, errors } = await open(t, '/knowledge', { width, height: 844, touch: true });
+  const { page, errors } = await open(t, '/knowledge?view=pages', { width, height: 844, touch: true });
   await page.getByText('Support hours').waitFor();
   const heading = await box(page.getByRole('heading', { name: 'Knowledge Wiki' }));
   const add = await box(page.getByRole('button', { name: 'New', exact: true }));
@@ -180,7 +180,7 @@ test('390 x 844: the graph, its totals and its legend all fit, nothing lies over
   assert.deepEqual(errors, []);
 });
 
-test('the graph by keyboard: each page has a name and a ring, and Enter opens it', async (t) => {
+test('the graph by keyboard: each page has a name and a ring, and Enter opens it beside the map', async (t) => {
   const { page, errors } = await open(t, '/knowledge?view=graph');
   const node = page.getByRole('button', { name: 'Beacon architecture (Entity, 60% confidence)' });
   await node.waitFor();
@@ -189,7 +189,7 @@ test('the graph by keyboard: each page has a name and a ring, and Enter opens it
   assert.ok(await node.evaluate((el: Element) => el === document.activeElement), 'Tab reaches it');
   assert.equal(await node.locator('[data-focus-ring]').evaluate((el: Element) => getComputedStyle(el).opacity), '1');
   await page.keyboard.press('Enter');
-  await page.getByRole('heading', { level: 1, name: 'Beacon architecture' }).waitFor();
+  await page.locator('aside[data-map-panel]').getByRole('heading', { level: 2, name: 'Beacon architecture' }).waitFor();
   assert.deepEqual(errors, []);
 });
 
@@ -200,7 +200,7 @@ test('Skills: a tab with nothing in it says 0', async (t) => {
 });
 
 test('a filter with no match says so and clears; "Create First Page" is only for an empty wiki', async (t) => {
-  const { page, errors } = await open(t, '/knowledge');
+  const { page, errors } = await open(t, '/knowledge?view=pages');
   await page.getByText('Support hours').waitFor();
   await page.getByRole('button', { name: /^Type:/ }).click();
   await page.getByRole('menu').getByText('Resources').click();
@@ -235,7 +235,7 @@ test('a refused delete says so beside the button and the page stays', async (t) 
 
 test('Ask: Enter asks only when the button could, the answer closes, and channels that did not load say so', async (t) => {
   let channelsUp = false;
-  const { page, calls, errors } = await open(t, '/knowledge', {
+  const { page, calls, errors } = await open(t, '/knowledge?view=pages', {
     answers: (method, url) => (method === 'POST' && url.pathname === '/api/wiki/ask'
       ? { body: { answer: 'One queue.', mode: 'answered', model: null, sources: [] } }
       : url.pathname === '/api/spaces' && !channelsUp ? { status: 500, body: { error: 'x', code: 'X' } } : undefined),
@@ -311,7 +311,7 @@ const listOf = (pages: unknown[]): Answers => (method, url) => (method === 'GET'
 for (const width of [390, 360]) test(`${width} px: Reverse and Re-activate have their own column, and a decision with no summary shows its state and confidence`, async (t) => {
   const bare = { ...PAGES[0], summary: null, created_via: 'manual' };
   const reversed = { ...bare, id: 'w9', slug: 'page-9', title: 'Weekly release train', confidence: 1, tags: ['reversed'] };
-  const { page, errors } = await open(t, '/knowledge', { width, height: 844, touch: true, answers: listOf([bare, reversed]) });
+  const { page, errors } = await open(t, '/knowledge?view=pages', { width, height: 844, touch: true, answers: listOf([bare, reversed]) });
   await page.getByText('Weekly release train').waitFor();
   for (const [index, state, action] of [[0, 'Active', 'Reverse'], [1, 'Reversed', 'Re-activate']] as const) {
     const row = page.locator('[data-wiki-row]').nth(index);
@@ -390,7 +390,7 @@ const DOCTOR = {
 };
 
 test('a screen reader gets the facts of a row one by one, in the list and in Doctor; a zero there is plain ink', async (t) => {
-  const list = await open(t, '/knowledge');
+  const list = await open(t, '/knowledge?view=pages');
   await list.page.getByRole('button', { name: /^Beacon architecture .* Entity 60% confidence .*ago Company memory 3 links Captured from chat$/ }).waitFor();
 
   const doctor = await open(t, '/knowledge?view=doctor', { answers: (_m, url) => (url.pathname === '/api/wiki/doctor' ? { body: DOCTOR } : undefined) });
@@ -463,7 +463,7 @@ test('Ask about a channel needs a channel that is in the loaded list', async (t)
 });
 
 test('the list stands in line with the search, "Saved manually" is on the quiet line, and a phone has a line under the title', async (t) => {
-  const wide = await open(t, '/knowledge');
+  const wide = await open(t, '/knowledge?view=pages');
   await wide.page.getByText('Support hours').waitFor();
   const search = await box(wide.page.getByRole('textbox', { name: 'Search wiki' }));
   const ask = await box(wide.page.getByRole('textbox', { name: 'Ask what the workspace knows' }).locator('xpath=ancestor::*[contains(@class,"deft-soft-card")][1]'));
@@ -473,7 +473,7 @@ test('the list stands in line with the search, "Saved manually" is on the quiet 
   const read = await open(t, '/knowledge?slug=page-1', { answers: (_m, url) => (url.pathname === '/api/wiki/page-1' ? { body: { ...DETAIL, created_via: 'manual' } } : undefined) });
   await read.page.locator('[data-wiki-meta]').getByText('Saved manually').waitFor();
 
-  const phone = await open(t, '/knowledge', { width: 360, height: 844, touch: true });
+  const phone = await open(t, '/knowledge?view=pages', { width: 360, height: 844, touch: true });
   const line = phone.page.locator('h1 + p');
   await line.waitFor();
   assert.equal((await line.innerText()).trim(), 'What your workspace knows.');
@@ -481,7 +481,7 @@ test('the list stands in line with the search, "Saved manually" is on the quiet 
 });
 
 test('360 px: all three Skills tabs fit, without their icons', async (t) => {
-  const views = await open(t, '/knowledge', { width: 360, height: 800, touch: true });
+  const views = await open(t, '/knowledge?view=pages', { width: 360, height: 800, touch: true });
   await views.page.getByText('Support hours').waitFor();
   assert.ok(await views.page.getByRole('tablist', { name: 'Knowledge views' }).evaluate((el: Element) => el.scrollWidth <= el.clientWidth), 'so do the five Knowledge views');
   const { page } = await open(t, '/skills', { width: 360, height: 800, touch: true });
@@ -524,7 +524,7 @@ test('another skill starts anew: "not found" does not stay, and a late answer is
 test('a text the server finds too long is answered in the server\'s own words, and what was written stays', async (t) => {
   const SAID = 'This text is too long. Make it shorter and try again.';
   const refuse: Answers = (method) => (method === 'POST' || method === 'PATCH' ? { status: 400, body: { error: SAID, code: 'TEXT_TOO_LONG' } } : undefined);
-  const list = await open(t, '/knowledge', { answers: refuse });
+  const list = await open(t, '/knowledge?view=pages', { answers: refuse });
   await list.page.getByRole('button', { name: 'New', exact: true }).click();
   const form = list.page.getByRole('dialog');
   await form.getByRole('textbox', { name: 'Title' }).fill('A long one');
@@ -619,7 +619,7 @@ test('the graph on a window that changes size is fitted again, and its pages sta
 
 for (const width of [360, 320]) test(`${width} px: a decision keeps its whole date; the word before it is what shortens`, async (t) => {
   const old = { ...PAGES[0], summary: null, updated_at: '2025-01-10T09:00:00Z', created_via: 'manual', type: 'decision', confidence: 1, tags: ['reversed'] };
-  const { page, errors } = await open(t, '/knowledge', { width, height: 844, touch: true, answers: listOf([old]) });
+  const { page, errors } = await open(t, '/knowledge?view=pages', { width, height: 844, touch: true, answers: listOf([old]) });
   const row = page.locator('[data-wiki-row]').first();
   await row.waitFor();
   const facts = await box(row.locator('[data-wiki-facts]'));
@@ -691,3 +691,469 @@ test('360 px: where the hub’s name lies over another circle, hover, press and 
   assert.deepEqual(errors, []);
 });
 
+
+// The knowledge map (170): Knowledge opens on it, a page opens beside it, and its lines say how and why they are drawn.
+const KINDS = {
+  ...GRAPH,
+  total: 12,
+  edges: [
+    { source: 'w0', target: 'w1', kind: 'link', reason: 'One page links to the other.', context: null },
+    { source: 'w1', target: 'w2', kind: 'same_message', reason: 'Both come from the same message in #launch.', context: null },
+  ],
+};
+const kinds: Answers = (_method, url) => (url.pathname === '/api/wiki/graph' ? { body: KINDS } : undefined);
+const BEACON = 'Beacon architecture (Entity, 60% confidence)';
+/** The map's zoom and pan, as the drawing holds them. */
+const view = (page: any) => page.locator('[data-graph-drawing] svg > g').getAttribute('transform');
+/** Contrast of two computed colours, as WCAG counts it. */
+const contrast = (a: string, b: string) => {
+  const light = (colour: string) => colour.match(/[\d.]+/g)!.slice(0, 3).map(Number).map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i]!, 0);
+  const [low, high] = [light(a), light(b)].sort((x, y) => x - y) as [number, number];
+  return (high + 0.05) / (low + 0.05);
+};
+
+test('Knowledge opens on the map; a page pressed there opens beside it, and Back, its own or the browser\'s, returns to the map', async (t) => {
+  const { page, errors } = await open(t, '/knowledge', { width: 1440, height: 900 });
+  const node = page.getByRole('button', { name: BEACON });
+  await node.waitFor();
+  assert.equal(await page.getByRole('tab', { name: 'Graph' }).getAttribute('aria-selected'), 'true');
+  assert.equal(await page.getByRole('textbox', { name: 'Search wiki' }).count(), 0);
+  await node.click();
+  const panel = page.locator('aside[data-map-panel]');
+  await panel.getByRole('heading', { level: 2, name: 'Beacon architecture' }).waitFor();
+  assert.equal(await page.getByRole('heading', { level: 1 }).count(), 1, 'one first-level heading: Knowledge');
+  assert.ok(await page.locator('[data-graph-drawing]').isVisible(), 'the map stays');
+  await page.waitForFunction(() => window.location.search.includes('slug=page-1'));
+  assert.match(await page.evaluate(() => window.location.search), /view=graph/);
+  // At 1440 the map keeps 640 px or more beside the page; the page does not lie over it.
+  const [map, side] = [await box(page.locator('[data-graph-card]')), await box(panel)];
+  assert.ok(map.x + map.width <= side.x && map.width >= 640, `map ${map.width}px, page at ${side.x}`);
+  // The open page and its neighbours stand out on the map.
+  assert.equal(await page.locator('[data-graph-node="page-1"][data-active]').count(), 1);
+  assert.equal(await page.locator('[data-neighbour]').count(), 2);
+
+  await panel.getByRole('button', { name: 'Back to map' }).click();
+  await panel.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => !window.location.search.includes('slug='));
+  assert.ok(await page.locator('[data-graph-drawing]').isVisible());
+
+  await page.getByRole('button', { name: 'Launch plan (Concept, 100% confidence)' }).click();
+  await page.locator('aside[data-map-panel]').getByRole('heading', { level: 2 }).waitFor();
+  await page.evaluate(() => window.history.back());
+  await page.locator('aside[data-map-panel]').waitFor({ state: 'detached' });
+  assert.equal(await page.getByRole('tab', { name: 'Graph' }).getAttribute('aria-selected'), 'true');
+  assert.deepEqual(errors, []);
+});
+
+test('the open page lists every line of it with its reason, a row of 44 px each, and a row opens that page', async (t) => {
+  const { page, errors } = await open(t, '/knowledge', { width: 1440, height: 900, answers: kinds });
+  await page.getByRole('button', { name: BEACON }).click();
+  const list = page.locator('aside [data-map-connections]');
+  await list.getByRole('heading', { name: 'On the map (2)' }).waitFor();
+  const rows = list.getByRole('button');
+  assert.equal(await rows.count(), 2);
+  const text = await list.innerText();
+  assert.match(text, /Pricing principles\s+One page links to the other\./);
+  assert.match(text, /Launch plan\s+Both come from the same message in #launch\./);
+  for (const height of await rows.evaluateAll((found: Element[]) => found.map((el) => el.getBoundingClientRect().height))) assert.ok(height >= 44, `a row is ${height}px`);
+  await rows.filter({ hasText: 'Launch plan' }).click();
+  await page.waitForFunction(() => window.location.search.includes('slug=page-2'));
+  assert.deepEqual(errors, []);
+});
+
+test('a key press opens the page with the focus on Back to map; Escape and both Backs give the focus to the page again', async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=graph', { width: 1440, height: 900 });
+  const node = page.getByRole('button', { name: BEACON });
+  await node.waitFor();
+  await page.getByRole('button', { name: 'Refresh' }).focus();
+  for (let i = 0; i < 12 && !(await node.evaluate((el: Element) => el === document.activeElement)); i += 1) await page.keyboard.press('Tab');
+  const focusedIs = (name: string) => page.evaluate((n: string) => (document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent ?? '').includes(n), name);
+  const back = page.locator('aside [data-panel-back]');
+  const closed = () => page.waitForFunction(() => !window.location.search.includes('slug=') && document.activeElement?.getAttribute('data-graph-node') === 'page-1');
+
+  await page.keyboard.press('Enter');
+  await back.waitFor();
+  await page.waitForFunction(() => document.activeElement?.hasAttribute('data-panel-back') && window.location.search.includes('slug=page-1'));
+  await page.keyboard.press('Enter');
+  await back.waitFor({ state: 'detached' });
+  await closed();
+
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement?.hasAttribute('data-panel-back') && window.location.search.includes('slug=page-1'));
+  await page.keyboard.press('Escape');
+  await back.waitFor({ state: 'detached' });
+  await closed();
+
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement?.hasAttribute('data-panel-back') && window.location.search.includes('slug=page-1'));
+  await page.evaluate(() => window.history.back());
+  await back.waitFor({ state: 'detached' });
+  await closed();
+  assert.ok(await focusedIs('Beacon architecture'));
+
+  // While the page is being edited, Escape does not throw the edit away.
+  await page.keyboard.press('Enter');
+  await page.locator('aside').getByRole('button', { name: 'Edit' }).click();
+  await page.locator('aside').getByRole('textbox', { name: 'Content' }).press('Escape');
+  assert.equal(await page.locator('aside[data-map-panel]').count(), 1);
+  assert.deepEqual(errors, []);
+});
+
+test('zoom and pan stay as the person left them when a page opens beside the map and closes, by either Back', async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=graph', { width: 1440, height: 900 });
+  await page.getByRole('button', { name: BEACON }).waitFor();
+  // Out a little, then a little to the right and down: every page stays in view to be pressed.
+  const drawing = await box(page.locator('[data-graph-drawing]'));
+  await page.mouse.move(drawing.x + drawing.width / 2, drawing.y + 20);
+  await page.mouse.wheel(0, 200);
+  await page.waitForTimeout(300);
+  await page.mouse.down();
+  await page.mouse.move(drawing.x + drawing.width / 2 + 60, drawing.y + 50, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  const left = await view(page);
+
+  await page.getByRole('button', { name: BEACON }).click();
+  await page.locator('aside[data-map-panel]').getByRole('heading', { level: 2 }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await view(page), left, 'opening the page keeps the view');
+  await page.getByRole('button', { name: 'Back to map' }).click();
+  await page.locator('aside[data-map-panel]').waitFor({ state: 'detached' });
+  await page.waitForTimeout(300);
+  assert.equal(await view(page), left, 'Back to map keeps it');
+
+  await page.getByRole('button', { name: BEACON }).click();
+  await page.locator('aside[data-map-panel]').getByRole('heading', { level: 2 }).waitFor();
+  await page.evaluate(() => window.history.back());
+  await page.locator('aside[data-map-panel]').waitFor({ state: 'detached' });
+  await page.waitForTimeout(300);
+  assert.equal(await view(page), left, 'the browser\'s Back keeps it');
+  assert.deepEqual(errors, []);
+});
+
+// The harness has no side menu: 1000 px here leaves the map what 1280 px leaves it beside the app's menu.
+test('1000 px: where the map would be left under 640 px, the page lies over it and the map behind is out of reach', async (t) => {
+  const { page, errors } = await open(t, '/knowledge', { width: 1000, height: 800 });
+  await page.getByRole('button', { name: BEACON }).click();
+  const panel = page.locator('aside[data-map-panel]');
+  await panel.getByRole('heading', { level: 2 }).waitFor();
+  assert.equal(await panel.evaluate((el: Element) => getComputedStyle(el).position), 'absolute');
+  await page.waitForFunction(() => document.querySelector('[data-graph-card]')?.hasAttribute('inert'));
+  await panel.getByRole('button', { name: 'Back to map' }).click();
+  await panel.waitFor({ state: 'detached' });
+  assert.equal(await page.locator('[data-graph-card]').getAttribute('inert'), null);
+  assert.deepEqual(errors, []);
+});
+
+test('a tab is a step in the history; a tab pressed with a page open closes it, and the whole page never shows', async (t) => {
+  const { page, errors } = await open(t, '/knowledge', { width: 1440, height: 900 });
+  await page.getByRole('button', { name: BEACON }).click();
+  await page.locator('aside[data-map-panel]').getByRole('heading', { level: 2 }).waitFor();
+  await page.evaluate(() => {
+    (window as any).__sawWholePage = false;
+    new MutationObserver(() => {
+      if ([...document.querySelectorAll('button')].some((b) => b.textContent?.includes('Back to Knowledge'))) (window as any).__sawWholePage = true;
+    }).observe(document.body, { subtree: true, childList: true });
+  });
+  await page.getByRole('tab', { name: 'Pages' }).click();
+  await page.getByText('Support hours').waitFor();
+  assert.match(await page.evaluate(() => window.location.search), /view=pages/);
+  assert.doesNotMatch(await page.evaluate(() => window.location.search), /slug=/);
+  assert.equal(await page.evaluate(() => (window as any).__sawWholePage), false, 'no flash of the whole page');
+  assert.equal(await page.getByRole('tab', { name: 'Pages' }).getAttribute('aria-selected'), 'true');
+
+  await page.evaluate(() => window.history.back());
+  await page.waitForFunction(() => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.includes('Graph'));
+  await page.evaluate(() => window.history.forward());
+  await page.waitForFunction(() => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.includes('Pages'));
+  assert.deepEqual(errors, []);
+});
+
+test('links: ?view=graph&slug= opens the page beside the map, ?slug= the whole page, ?type= the list', async (t) => {
+  const beside = await open(t, '/knowledge?view=graph&slug=page-1', { width: 1440, height: 900 });
+  await beside.page.locator('aside[data-map-panel]').getByRole('heading', { level: 2, name: 'Beacon architecture' }).waitFor();
+  await beside.page.locator('[data-graph-drawing]').waitFor();
+
+  const whole = await open(t, '/knowledge?slug=page-1', { width: 1440, height: 900 });
+  await whole.page.getByRole('heading', { level: 1, name: 'Beacon architecture' }).waitFor();
+  assert.equal(whole.calls.filter((c) => c === 'GET /api/wiki/graph').length, 0, 'the map under the whole page is not fetched');
+  assert.equal(whole.calls.filter((c) => c === 'GET /api/wiki').length, 0, 'nor the list');
+
+  const overList = await open(t, '/knowledge?view=pages&slug=page-1', { width: 1440, height: 900 });
+  await overList.page.getByRole('heading', { level: 1, name: 'Beacon architecture' }).waitFor();
+  await overList.page.waitForTimeout(300);
+  assert.equal(overList.calls.filter((c) => c === 'GET /api/wiki').length, 0, 'the list under a whole page is not fetched');
+
+  const list = await open(t, '/knowledge?type=decision', { width: 1440, height: 900 });
+  await list.page.getByRole('textbox', { name: 'Search wiki' }).waitFor();
+  assert.equal(await list.page.getByRole('tab', { name: 'Pages' }).getAttribute('aria-selected'), 'true');
+  assert.equal(list.calls.filter((c) => c === 'GET /api/wiki/graph').length, 0, 'the hidden map is not fetched');
+  assert.deepEqual([...beside.errors, ...whole.errors, ...overList.errors, ...list.errors], []);
+});
+
+test('the map is fetched once, starts as loading, and keeps its channel in the address for the page and Back', async (t) => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { page, errors, calls } = await open(t, '/knowledge', {
+    width: 1440, height: 900,
+    answers: (_m, url) => (url.pathname === '/api/wiki/graph' && url.searchParams.get('mode') === 'org' ? { body: GRAPH, wait: held } : undefined),
+  });
+  await page.getByRole('status', { name: 'Loading graph' }).waitFor();
+  assert.equal(await page.getByText('No graph data').count(), 0, 'never empty before the first answer');
+  release();
+  await page.getByRole('button', { name: BEACON }).waitFor();
+  assert.equal(calls.filter((c) => c === 'GET /api/wiki/graph').length, 1, 'the channels loading do not fetch the company map again');
+  assert.equal(calls.filter((c) => c === 'GET /api/wiki').length, 0, 'the hidden list is not fetched');
+
+  await page.getByRole('button', { name: 'Channel', exact: true }).click();
+  await page.waitForFunction(() => window.location.search.includes('graphMode=space') && window.location.search.includes('space_id=s1'));
+  await page.getByRole('button', { name: 'Include company memory' }).click();
+  await page.waitForFunction(() => window.location.search.includes('include_org=false'));
+  await page.getByRole('button', { name: BEACON }).click();
+  await page.waitForFunction(() => window.location.search.includes('slug=page-1'));
+  const opened = await page.evaluate(() => window.location.search);
+  assert.match(opened, /graphMode=space/);
+  assert.match(opened, /space_id=s1/);
+  assert.match(opened, /include_org=false/);
+  await page.evaluate(() => window.history.back());
+  await page.locator('aside[data-map-panel]').waitFor({ state: 'detached' });
+  assert.equal(await page.getByRole('button', { name: 'Include company memory' }).getAttribute('aria-pressed'), 'false', 'Back keeps the channel map as it was');
+  assert.deepEqual(errors, []);
+});
+
+for (const [width, sheet] of [[767, true], [768, false]] as const) test(`${width} px: a page pressed on the map opens in ${sheet ? 'a sheet' : 'a side panel'}`, async (t) => {
+  const { page, errors } = await open(t, '/knowledge', { width, height: 900, touch: sheet });
+  await page.getByRole('button', { name: BEACON }).click();
+  if (sheet) {
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('heading', { level: 2, name: 'Beacon architecture' }).waitFor();
+    assert.equal(await page.locator('aside[data-map-panel]').count(), 0);
+    await dialog.getByRole('button', { name: 'Back to map' }).click();
+    await dialog.waitFor({ state: 'detached' });
+  } else {
+    await page.locator('aside[data-map-panel]').getByRole('heading', { level: 2, name: 'Beacon architecture' }).waitFor();
+    assert.equal(await page.getByRole('dialog').count(), 0);
+  }
+  assert.ok(await page.locator('[data-graph-drawing]').isVisible());
+  assert.deepEqual(errors, []);
+});
+
+for (const theme of ['light', 'dark'] as const) test(`${theme}: a made link is solid, a found line dashed, both 3:1; a tap pins a reason until the map is tapped`, async (t) => {
+  const { page, errors } = await open(t, '/knowledge', { width: 1280, height: 800, touch: true, theme, answers: kinds });
+  await page.locator('line[data-line-kind="same_message"]').waitFor({ state: 'attached' });
+  assert.equal(await page.locator('line[data-line-kind="link"]').getAttribute('stroke-dasharray'), null);
+  assert.ok(await page.locator('line[data-line-kind="same_message"]').getAttribute('stroke-dasharray'));
+  await page.getByText('showing 3 of 12 pages · 2 connections').waitFor();
+  const key = await page.locator('[data-graph-legend]').innerText();
+  assert.match(key, /Linked by a person or AI/);
+  assert.match(key, /Found by Deft/);
+  assert.equal(await page.locator('[data-graph-no-lines]').count(), 0);
+  assert.equal(await page.locator('line[data-line-spot]').first().getAttribute('stroke-width'), '44', 'a finger gets 44 px on a line');
+  await page.getByText('Point at or tap a line, or focus a page, to see its connections.').waitFor();
+
+  const read = await page.evaluate(() => ({
+    lines: [...document.querySelectorAll('line[data-line-kind]')].map((el) => ({ stroke: getComputedStyle(el).stroke, opacity: getComputedStyle(el).strokeOpacity })),
+    ground: getComputedStyle(document.querySelector('[data-graph-card]')!).backgroundColor,
+  }));
+  for (const line of read.lines) assert.ok(contrast(line.stroke, read.ground) >= 3 && Number(line.opacity) === 1, `${line.stroke} at ${line.opacity} on ${read.ground}`);
+  // Each name has a halo in the card's colour, about 4 px on screen, drawn under its ink: a line passes behind the words.
+  const halos = await page.evaluate(() => [...document.querySelectorAll('[data-graph-drawing] text[data-name]')].map((el) => {
+    const style = getComputedStyle(el);
+    return { stroke: style.stroke, order: style.paintOrder, join: style.strokeLinejoin, width: parseFloat(style.strokeWidth) * (el as SVGTextElement).getScreenCTM()!.a };
+  }));
+  assert.ok(halos.length > 0);
+  for (const halo of halos) {
+    assert.equal(halo.stroke, read.ground, 'the halo is the card colour');
+    assert.match(halo.order, /^stroke/);
+    assert.equal(halo.join, 'round');
+    assert.ok(halo.width >= 3.5 && halo.width <= 4.5, `a halo of ${halo.width}px`);
+  }
+
+  const spot = await box(page.locator('line[data-line-spot]').nth(1));
+  await page.touchscreen.tap(spot.x + spot.width / 2, spot.y + spot.height / 2);
+  const reason = page.locator('[data-graph-reason]');
+  await reason.getByText(/Both come from the same message in #launch\./).waitFor();
+  assert.match(await reason.innerText(), /Beacon architecture and Launch plan/);
+  await page.waitForTimeout(400);
+  assert.match(await reason.innerText(), /#launch/, 'the reason stays after the finger lifts');
+  // The readout has its own strip: it lies over no page.
+  const [strip, drawing] = [await box(page.locator('[data-graph-readout]')), await box(page.locator('[data-graph-drawing]'))];
+  assert.ok(strip.y >= drawing.y + drawing.height - 1, 'under the drawing, not on it');
+
+  const empty = await box(page.locator('[data-graph-drawing]'));
+  await page.touchscreen.tap(empty.x + 6, empty.y + empty.height - 6);
+  await page.waitForFunction(() => !document.querySelector('[data-graph-reason]')?.textContent?.includes('#launch'));
+  assert.deepEqual(errors, []);
+});
+
+test('with a page open, every line stays 3:1 and can be pressed; its own lines are wider', async (t) => {
+  const { page, errors } = await open(t, '/knowledge', {
+    width: 1440, height: 900,
+    answers: (_m, url) => (url.pathname === '/api/wiki/graph' ? { body: hub(12, 11) }
+      : url.pathname.startsWith('/api/wiki/n-') ? { body: { ...DETAIL, slug: url.pathname.split('/').at(-1), title: 'Customer call notes' } } : undefined),
+  });
+  await page.locator('svg [role="button"]').nth(11).waitFor();
+  await page.locator('svg [role="button"]').nth(3).click();
+  await page.locator('aside[data-map-panel]').waitFor();
+  type Read = { lines: { stroke: string; opacity: string; active: boolean; width: number }[]; spots: string[]; ground: string };
+  const read: Read = await page.evaluate((): Read => ({
+    lines: [...document.querySelectorAll('line[data-line-kind]')].map((el) => ({ stroke: getComputedStyle(el).stroke, opacity: getComputedStyle(el).strokeOpacity, active: el.hasAttribute('data-line-active'), width: parseFloat(getComputedStyle(el).strokeWidth) * (el as SVGLineElement).getScreenCTM()!.a })),
+    spots: [...document.querySelectorAll('line[data-line-spot]')].map((el) => getComputedStyle(el).display),
+    ground: getComputedStyle(document.querySelector('[data-graph-card]')!).backgroundColor,
+  }));
+  assert.ok(read.lines.some((l) => l.active) && read.lines.some((l) => !l.active));
+  for (const line of read.lines) assert.ok(contrast(line.stroke, read.ground) >= 3 && Number(line.opacity) === 1, `${line.stroke} at ${line.opacity}`);
+  const widths = (active: boolean) => read.lines.filter((l) => l.active === active).map((l) => Math.round(l.width * 10) / 10);
+  assert.ok(Math.min(...widths(true)) > Math.max(...widths(false)), `its lines ${widths(true)} px, the rest ${widths(false)} px`);
+  assert.ok(read.spots.every((d) => d !== 'none'), 'every line can still be pressed');
+  assert.deepEqual(errors, []);
+});
+
+for (const rests of [false, true]) test(`the map by keyboard: a page with the focus lists its lines, and the focus wins over a line pressed before${rests ? ', with the pointer still resting on it' : ''}`, async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=graph', { answers: kinds });
+  const node = page.getByRole('button', { name: BEACON });
+  await node.waitFor();
+  const spot = await box(page.locator('line[data-line-spot]').nth(1));
+  await page.mouse.click(spot.x + spot.width / 2, spot.y + spot.height / 2);
+  if (!rests) await page.mouse.move(2, 2);
+  await page.locator('[data-graph-reason]').getByText(/Beacon architecture and Launch plan/).waitFor();
+  await page.getByRole('button', { name: 'Refresh' }).focus();
+  for (let i = 0; i < 12 && !(await node.evaluate((el: Element) => el === document.activeElement)); i += 1) await page.keyboard.press('Tab');
+  await page.waitForTimeout(300);
+  const said = await page.locator('[data-graph-reason]').innerText();
+  assert.doesNotMatch(said, /Beacon architecture and Launch plan/, 'the line under the pointer does not speak over the page');
+  assert.match(said, /Pricing principles: One page links to the other\./);
+  assert.match(said, /Launch plan: Both come from the same message in #launch\./);
+  assert.equal(await page.locator('[data-neighbour]').count(), 2);
+  assert.equal(await page.locator('[data-graph-node="page-1"][data-active]').count(), 1, 'the page with the focus is the one shown');
+  assert.deepEqual(errors, []);
+});
+
+test('360 px: a hub with the focus keeps the names of its 150 neighbours apart', async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=graph', { width: 360, height: 800, touch: true, answers: (_m, url) => (url.pathname === '/api/wiki/graph' ? { body: hub(200, 150) } : undefined) });
+  await page.locator('svg [role="button"]').nth(199).waitFor();
+  await page.getByRole('button', { name: 'Refresh' }).focus();
+  await page.keyboard.press('Tab');
+  await page.getByRole('button', { name: /^Pricing principles \(/ }).evaluate((el: SVGGElement) => el.focus());
+  await page.waitForTimeout(200);
+  const seen = await drawn(page);
+  const over = seen.names.flatMap((a: any, i: number) => seen.names.slice(i + 1).filter((b: any) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5).map((b: any) => `${a.words} / ${b.words}`));
+  assert.deepEqual(over, [], 'no name over another');
+  assert.ok(seen.names.some((n: any) => n.words === 'Pricing principles'), 'the focused page keeps its name');
+  assert.deepEqual(errors, []);
+});
+
+test('pages with no lines say so plainly', async (t) => {
+  const { page, errors } = await open(t, '/knowledge', { answers: eight });
+  const note = page.locator('[data-graph-no-lines]');
+  await note.getByText('None of these pages are linked yet.').waitFor();
+  assert.doesNotMatch(await note.innerText(), /Related pages/);
+  assert.equal(await page.getByText(/showing \d+ of/).count(), 0, 'nothing was left out');
+  assert.equal(await page.locator('[data-graph-readout]').count(), 0, 'no line, nothing to explain');
+  assert.deepEqual(errors, []);
+});
+
+const TWO_CHANNELS = [{ id: 's1', name: 'general', type: 'public' }, { id: 's2', name: 'launch', type: 'public' }];
+/** Two channels, and every map asked for is noted with its scope. */
+const channelsNoted = (asked: string[], more?: Answers): Answers => (method, url) => {
+  if (url.pathname === '/api/spaces') return { body: TWO_CHANNELS };
+  if (url.pathname === '/api/wiki/graph') asked.push(url.search);
+  return more?.(method, url);
+};
+
+test('1000 px: after a whole page and Back to Knowledge, a page opened on the map lies over it and the map is out of reach', async (t) => {
+  const { page, errors } = await open(t, '/knowledge?slug=page-1', { width: 1000, height: 800 });
+  await page.getByRole('heading', { level: 1, name: 'Beacon architecture' }).waitFor();
+  await page.getByRole('button', { name: /Back to Knowledge/ }).click();
+  await page.getByRole('button', { name: BEACON }).click();
+  await page.locator('aside[data-map-panel]').getByRole('heading', { level: 2 }).waitFor();
+  await page.waitForFunction(() => document.querySelector('[data-graph-card]')?.hasAttribute('inert'));
+  assert.deepEqual(errors, []);
+});
+
+test('a link to a channel\'s map asks for that map only, once', async (t) => {
+  const asked: string[] = [];
+  const { page, errors } = await open(t, '/knowledge?view=graph&graphMode=space&space_id=s2&include_org=false', { width: 1440, height: 900, answers: channelsNoted(asked) });
+  await page.getByRole('button', { name: BEACON }).waitFor();
+  await page.waitForFunction(() => document.querySelectorAll('select[aria-label="Channel for the graph"] option').length === 2);
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('select[aria-label="Channel for the graph"]').inputValue(), 's2');
+  assert.deepEqual(asked, ['?mode=space&space_id=s2&include_org=false']);
+  assert.deepEqual(errors, []);
+});
+
+for (const how of ['Back to map', 'the browser\'s Back'] as const) test(`a channel chosen with a page open beside the map stays chosen after ${how}`, async (t) => {
+  const asked: string[] = [];
+  const { page, errors } = await open(t, '/knowledge?view=graph&graphMode=space&space_id=s1&include_org=true', { width: 1440, height: 900, answers: channelsNoted(asked) });
+  await page.getByRole('button', { name: BEACON }).click();
+  const panel = page.locator('aside[data-map-panel]');
+  await panel.getByRole('heading', { level: 2 }).waitFor();
+  await page.waitForFunction(() => window.location.search.includes('slug=page-1'));
+  await page.locator('select[aria-label="Channel for the graph"]').selectOption('s2');
+  await page.waitForFunction(() => window.location.search.includes('space_id=s2'));
+  await panel.getByRole('heading', { level: 2 }).waitFor();
+  if (how === 'Back to map') await panel.getByRole('button', { name: 'Back to map' }).click();
+  else await page.evaluate(() => window.history.back());
+  await panel.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => window.location.search.includes('space_id=s2') && !window.location.search.includes('slug='));
+  await page.waitForTimeout(300);
+  assert.match(await page.evaluate(() => window.location.search), /space_id=s2/, 'the address keeps the channel chosen');
+  assert.equal(await page.locator('select[aria-label="Channel for the graph"]').inputValue(), 's2');
+  assert.match(asked.at(-1)!, /space_id=s2/, 'the map shown is the channel chosen');
+  assert.equal(asked.filter((q) => q.includes('space_id=s1')).length, 1, 'the first channel is not asked for again');
+  assert.deepEqual(errors, []);
+});
+
+test('while the map loads again, and after it fails, the open page offers no lines of the old map', async (t) => {
+  let release!: () => void;
+  let failing = false;
+  const { page, errors } = await open(t, '/knowledge', {
+    width: 1440, height: 900,
+    answers: (_m, url) => {
+      if (url.pathname !== '/api/wiki/graph') return undefined;
+      if (!failing) return { body: KINDS };
+      return { status: 500, body: { error: 'Failed to fetch graph', code: 'INTERNAL_ERROR' }, wait: new Promise<void>((resolve) => { release = resolve; }) };
+    },
+  });
+  await page.getByRole('button', { name: BEACON }).click();
+  const list = page.locator('aside [data-map-connections]');
+  await list.getByRole('heading', { name: 'On the map (2)' }).waitFor();
+  failing = true;
+  await page.locator('[data-graph-card]').getByRole('button', { name: 'Refresh' }).click();
+  await page.getByRole('status', { name: 'Loading graph' }).waitFor();
+  assert.equal(await list.count(), 0, 'no old lines while the map loads');
+  release();
+  await page.getByText('The graph could not be loaded.').waitFor();
+  assert.equal(await list.count(), 0, 'no old lines after it failed');
+  assert.ok(await page.locator('aside[data-map-panel]').isVisible(), 'the page itself stays open');
+  assert.deepEqual(errors, []);
+});
+
+for (const [width, height] of [[1280, 800], [360, 800]] as const) test(`${width} px: a page with many lines: the strip under the map shows what fits and counts the rest, with nothing to scroll`, async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=graph', { width, height, answers: (_m, url) => (url.pathname === '/api/wiki/graph' ? { body: hub(12, 11) } : undefined) });
+  await page.locator('svg [role="button"]').nth(11).waitFor();
+  const hubNode = page.getByRole('button', { name: /^Pricing principles \(/ });
+  await page.getByRole('button', { name: 'Refresh' }).focus();
+  for (let i = 0; i < 14 && !(await hubNode.evaluate((el: Element) => el === document.activeElement)); i += 1) await page.keyboard.press('Tab');
+  const reason = page.locator('[data-graph-reason]');
+  await reason.getByText(/more: open the page to see them all\./).waitFor();
+  await page.waitForTimeout(200);
+  const strip = await page.locator('[data-graph-readout]').evaluate((el: HTMLElement) => ({ scroll: el.scrollHeight, client: el.clientHeight }));
+  assert.ok(strip.scroll <= strip.client + 1, `the strip holds ${strip.scroll}px in ${strip.client}px`);
+  assert.match(await reason.innerText(), /Pricing principles/);
+  assert.deepEqual(errors, []);
+});
+
+test('Ask\'s channel on the Pages tab does not write the map\'s scope into the address', async (t) => {
+  const asked: string[] = [];
+  const { page, errors } = await open(t, '/knowledge?view=pages', { width: 1440, height: 900, answers: channelsNoted(asked) });
+  await page.getByRole('textbox', { name: 'Search wiki' }).waitFor();
+  await page.getByRole('combobox', { name: 'Ask from' }).selectOption('channel');
+  await page.waitForFunction(() => document.querySelectorAll('select[aria-label="Channel to ask about"] option').length === 2);
+  await page.getByRole('combobox', { name: 'Channel to ask about' }).selectOption('s2');
+  await page.getByRole('button', { name: 'Include company', exact: true }).click();
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => window.location.search), '?view=pages');
+  assert.deepEqual(asked, [], 'the hidden map is not fetched');
+  assert.deepEqual(errors, []);
+});
