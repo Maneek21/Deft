@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import { mcpIntent } from '../src/lib/mcp-intent.js';
 
@@ -10,6 +10,15 @@ const scope = {
 };
 const payload = { target: 'room', version: 1, input: { text: 'private body', ids: ['a', 'b'] } };
 const original = mcpIntent(secret, scope, payload);
+
+test('v1 connection IDs retain the same canonical identity across refreshes', () => {
+  const expected = createHmac('sha256', secret)
+    .update('["mcp-intent-v1","org","actor",{"clientId":"client","family":"oauth","grantId":"grant"},"message_post","private-key"]')
+    .digest('hex');
+  assert.equal(original.id, expected);
+  const refreshed = { ...scope.credential, accessId: randomBytes(16).toString('hex'), expiresAt: 12345 };
+  assert.deepEqual(mcpIntent(secret, { ...scope, credential: refreshed }, payload), original);
+});
 
 test('a refreshed credential keeps its grant, independent connections get separate intents', () => {
   const refreshed = { ...scope.credential, accessId: 'rotated' };

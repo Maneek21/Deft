@@ -102,7 +102,11 @@ export function mcpIntent(secret: Uint8Array, scope: McpIntentScope, payload: Re
   if (!parsed.success || !(secret instanceof Uint8Array) || secret.byteLength < 32 || !plain(payload)) invalid();
   const { orgId, userId, operation, credential, key } = parsed.data;
   const digest = (value: unknown) => createHmac('sha256', secret).update(canonical(value)).digest('hex');
-  const id = digest(['mcp-intent-v1', orgId, userId, credential, operation, key]);
+  // Keep v1 stable even if the connection schema gains more fields later.
+  const connectionIds = credential.family === 'oauth'
+    ? { family: credential.family, clientId: credential.clientId, grantId: credential.grantId }
+    : { family: credential.family, tokenId: credential.tokenId };
+  const id = digest(['mcp-intent-v1', orgId, userId, connectionIds, operation, key]);
   return {
     id, org_id: orgId, user_id: userId, operation: 'mcp:' + operation,
     request_hash: digest(['mcp-request-v1', id, payload]),
