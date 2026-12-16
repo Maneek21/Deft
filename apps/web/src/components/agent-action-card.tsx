@@ -481,8 +481,9 @@ export function AgentActionCard({
   ) : null;
   const isBusy = resolvedStatus === 'approving' || resolvedStatus === 'rejecting' || resolvedStatus === 'executing';
   // In use: a decision out, or made here and not yet in the server's list; a review or confirm step open on a waiting
-  // card; details open. A chat that moves cards holds this one where it is until then (hooks/use-held-placement.ts).
-  const inUse = localStatus !== null || showDetails || showReceipt || showAppRunInspector
+  // card; details open on it (only the waiting card draws them, so details left open never hold a receipt); a receipt
+  // or run opened. A chat that moves cards holds this one where it is until then (hooks/use-held-placement.ts).
+  const inUse = localStatus !== null || (showDetails && resolvedStatus === 'pending') || showReceipt || showAppRunInspector
     || (serverStatus === 'pending' && (confirming || openedFor === action.id));
   const reportInUse = useEffectEvent((value: boolean) => onInUse?.(value));
   useEffect(() => { reportInUse(inUse); }, [inUse]);

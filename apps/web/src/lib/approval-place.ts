@@ -77,11 +77,37 @@ const metaText = (message: PlaceMessage, key: string): string | null => {
 };
 
 /**
+ * What `actionsFor` listed under each request before and lists no longer (dismissed or settled somewhere else, or
+ * dropped from the lists). `seen` is the room's memory, one per mounted list; it only grows. placeActions lets these
+ * keep the answer they were paired with, so a card that goes never moves a card still drawn (round 3, item 2).
+ */
+export function goneActions<A extends { id: string }>(seen: Map<string, Map<string, A>>, messageIds: readonly string[],
+  actionsFor: (messageId: string) => readonly A[] | undefined): (messageId: string) => readonly A[] | undefined {
+  const gone = new Map<string, A[]>();
+  for (const id of messageIds) {
+    const listed = actionsFor(id) ?? [];
+    const before = seen.get(id);
+    if (before) {
+      const now = new Set(listed.map((action) => action.id));
+      const left = [...before.values()].filter((action) => !now.has(action.id));
+      if (left.length > 0) gone.set(id, left);
+    }
+    if (listed.length === 0) continue;
+    const memory = before ?? new Map<string, A>();
+    for (const action of listed) memory.set(action.id, action);
+    seen.set(id, memory);
+  }
+  return (messageId) => gone.get(messageId);
+}
+
+/**
  * The actions to draw under each message, by message id, in list order.
  * `agentUserIds` maps an agent employee id to its user id; null while it is
  * unknown (not read yet, or the read failed), which leaves every card where
  * the server hung it. `shownElsewhere` holds requests drawn outside `messages`
- * (a thread's parent), whose actions are never drawn here.
+ * (a thread's parent), whose actions are never drawn here. `gone` gives the
+ * actions a request listed before and no longer (goneActions): they still take
+ * part in the pairing, so the cards left keep their places, and are not drawn.
  */
 export function placeActions<A extends PlaceAction>(input: {
   messages: readonly PlaceMessage[];
@@ -89,8 +115,9 @@ export function placeActions<A extends PlaceAction>(input: {
   agentUserIds: ReadonlyMap<string, string> | null;
   windowMs?: number;
   shownElsewhere?: ReadonlySet<string>;
+  gone?: (messageId: string) => readonly A[] | undefined;
 }): Map<string, PlacedAction<A>[]> {
-  const { messages, actionsFor, agentUserIds, windowMs = PLACE_WINDOW_MS, shownElsewhere } = input;
+  const { messages, actionsFor, agentUserIds, windowMs = PLACE_WINDOW_MS, shownElsewhere, gone } = input;
   const placed = new Map<string, PlacedAction<A>[]>();
   const put = (anchorId: string, entry: PlacedAction<A>) => {
     const list = placed.get(anchorId);
@@ -129,10 +156,15 @@ export function placeActions<A extends PlaceAction>(input: {
     }
   });
 
+  // A request's actions, with those it listed before and no longer: those still claim their answer, unseen.
   const sources: Array<{ index: number; actions: readonly A[] }> = [];
+  const ghosts = new Set<string>();
   messages.forEach((message, index) => {
-    const actions = actionsFor(message.id);
-    if (actions && actions.length > 0) sources.push({ index, actions });
+    const listed = actionsFor(message.id) ?? [];
+    const left = (gone?.(message.id) ?? []).filter((action) => !listed.some((other) => other.id === action.id));
+    for (const action of left) ghosts.add(action.id);
+    const actions = left.length > 0 ? [...listed, ...left] : listed;
+    if (actions.length > 0) sources.push({ index, actions });
   });
   const agentUser = (action: A): string | null => {
     const employeeId = action.agent_employee_id;
@@ -202,6 +234,7 @@ export function placeActions<A extends PlaceAction>(input: {
   for (const { index, actions } of sources) {
     const source = messages[index]!;
     for (const action of actions) {
+      if (ghosts.has(action.id)) continue;
       const userId = userOf(action, source);
       const key = userId ? turnKey(index, userId) : null;
       const anchor = anchorOf.get(action.id) ?? (key ? exactTurn.get(key) ?? turnAnchor.get(key) : undefined);

@@ -330,6 +330,12 @@ function focusElsewhere(mounted: Mounted) {
   }
   other.focus();
 }
+/** The finished receipt drawn for `id`, when it shows one and nothing hides it. */
+const receiptOn = (mounted: Mounted, id: string) => {
+  const line = cardOf(mounted, id);
+  const receipt = line?.querySelector('[data-action-receipt]') ?? null;
+  return receipt && !line!.closest('[hidden]') ? receipt : null;
+};
 const enabledApprove = (mounted: Mounted, id: string) => {
   const button = primary(mounted, id);
   return Boolean(button && !button.disabled && !/^Review/.test(button.textContent ?? ''));
@@ -396,11 +402,10 @@ for (const where of ['chat', 'thread'] as const) {
     lists.pending = [];
     lists.receipts = [DONE_CARD];
     answerNow(APPROVED);
-    // Focus goes to the receipt in its place (the card is still in use while focus is in it).
-    await until(mounted, () => cardOf(mounted, 'act-scout')?.getAttribute('role') === 'status', 'the receipt');
+    // Focus goes to the receipt's own status line, so it is not lost; that alone does not hold it (round 3, item 1).
+    // Nothing else moves the focus: the receipt goes under the reply by itself.
     assert.equal(enabledApprove(mounted, 'act-scout'), false, 'no enabled Approve came back');
-    focusElsewhere(mounted);
-    await until(mounted, () => underReply(mounted) && cardOf(mounted, 'act-scout')?.getAttribute('role') === 'status', 'the receipt under the reply');
+    await until(mounted, () => underReply(mounted) && receiptOn(mounted, 'act-scout') !== null, 'the receipt under the reply, hands-off');
     assert.equal(enabledApprove(mounted, 'act-scout'), false, 'no enabled Approve again');
     assertOneCard(mounted, 'act-scout');
     assert.deepEqual(decisions(mounted), ['/api/agent/actions/act-scout/approve']);
@@ -421,11 +426,10 @@ for (const where of ['chat', 'thread'] as const) {
       (decision === 'approve' ? primary(mounted, 'act-scout') : named(mounted, 'act-scout', /^Dismiss$/))!.click();
       await until(mounted, () => decisions(mounted).length === 1, 'the decision sent');
       assert.deepEqual(decisions(mounted), [`/api/agent/actions/act-scout/${decision}`]);
-      focusElsewhere(mounted);
       await pause(600);
       assert.equal(enabledApprove(mounted, 'act-scout'), false, 'nothing to approve again');
       if (decision === 'approve') {
-        await until(mounted, () => cardOf(mounted, 'act-scout')?.getAttribute('role') === 'status', 'the receipt');
+        await until(mounted, () => receiptOn(mounted, 'act-scout') !== null, 'the receipt');
         assert.ok(underReply(mounted), 'the receipt under the reply');
         assertOneCard(mounted, 'act-scout');
       } else {
@@ -453,7 +457,6 @@ test('F. a kept failure on a card under Scout\'s thread reply stays there, named
   const before = pendingReads();
   primary(mounted, 'act-scout')!.click();
   await until(mounted, () => textAt(mounted, 'The launch project is archived.') !== null, 'the failure shown');
-  focusElsewhere(mounted);
   await until(mounted, () => pendingReads() > before, 'the lists read again');
   await pause(600);
   assert.ok(textAt(mounted, 'The launch project is archived.'), 'still shown after the lists dropped it');
@@ -461,6 +464,72 @@ test('F. a kept failure on a card under Scout\'s thread reply stays there, named
   assertOneCard(mounted, 'act-scout');
   assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
 });
+
+// ---- Round 3: the hold lets go after the decision (no focus is moved by the test) ----
+
+const DONE_UNDO = { ...DONE_CARD, receipt: { ...receiptOf(at(31)), can_undo: true, undo_until: new Date(Date.now() + 3_600_000).toISOString() } };
+
+for (const where of ['chat', 'thread'] as const) {
+  for (const details of [true, false]) {
+    test(`Round 3. ${where}: approved with Details ${details ? 'left open' : 'closed'}, then Scout's reply arrives: the receipt moves under it once idle, hands-off`, async () => {
+      const lists: { pending: object[]; receipts: object[]; answer?: Answer } = { pending: [CARD], receipts: [] };
+      lists.answer = (method, bare) => {
+        if (method !== 'POST' || bare !== '/api/agent/actions/act-scout/approve') return undefined;
+        lists.pending = [];
+        lists.receipts = [DONE_CARD];
+        return APPROVED;
+      };
+      const mounted = openPlace(where, lists);
+      await until(mounted, () => enabledApprove(mounted, 'act-scout') && named(mounted, 'act-scout', /^Details$/) !== null, 'the card, ready');
+      if (details) {
+        named(mounted, 'act-scout', /^Details$/)!.click();
+        await until(mounted, () => named(mounted, 'act-scout', /^Details$/)?.getAttribute('aria-expanded') === 'true', 'details open');
+      }
+      primary(mounted, 'act-scout')!.click();
+      await until(mounted, () => receiptOn(mounted, 'act-scout') !== null, 'the receipt in the card\'s place');
+      mounted.window.__deftDeliver('message:new', replyRow(where));
+      await until(mounted, () => underReply(mounted) && receiptOn(mounted, 'act-scout') !== null, 'the receipt under the reply, with nothing moved by hand');
+      assert.equal(enabledApprove(mounted, 'act-scout'), false, 'nothing to approve again');
+      assertOneCard(mounted, 'act-scout');
+      assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
+    });
+  }
+
+  test(`Round 3. ${where}: focus on Undo in the receipt when Scout's reply arrives: it holds until focus leaves Undo`, async () => {
+    const mounted = openPlace(where, { pending: [], receipts: [DONE_UNDO] });
+    await until(mounted, () => named(mounted, 'act-scout', /^Undo task$/) !== null, 'the receipt with Undo');
+    const undo = named(mounted, 'act-scout', /^Undo task$/)!;
+    undo.focus();
+    assert.equal(mounted.document.activeElement, undo);
+    mounted.window.__deftDeliver('message:new', replyRow(where));
+    await until(mounted, () => textAt(mounted, REPLY_TEXT) !== null, 'the reply');
+    await pause(500);
+    assert.equal(underReply(mounted), false, 'Undo has focus: not moved');
+    assert.equal(mounted.document.activeElement, undo, 'focus stays on the same Undo');
+    undo.blur();
+    await until(mounted, () => underReply(mounted) && receiptOn(mounted, 'act-scout') !== null, 'moved under the reply once focus left Undo');
+    assertOneCard(mounted, 'act-scout');
+    assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
+  });
+}
+
+for (const where of ['chat', 'thread'] as const) {
+  test(`Round 3. ${where}: a held card whose reply is deleted never leaves the page: it goes back under the request at once`, async () => {
+    const mounted = openPlace(where, { pending: [CARD], receipts: [] }, true);
+    await until(mounted, () => underReply(mounted) && enabledApprove(mounted, 'act-scout'), 'the card under the reply');
+    primary(mounted, 'act-scout')!.focus();
+    mounted.window.__deftDeliver('message:deleted', { id: 'reply', space_id: 'c1' });
+    // Sampled through the hold's release time: one card on the page every time.
+    const counts: number[] = [];
+    for (let tick = 0; tick < 40; tick += 1) {
+      counts.push(mounted.document.querySelectorAll('[data-approval-place="act-scout"]').length);
+      await pause(10);
+    }
+    assert.ok(counts.every((count) => count === 1), `one card all along: ${counts.join(',')}`);
+    await until(mounted, () => !underReply(mounted) && marker(mounted, 'act-scout') !== null, 'under the request');
+    assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
+  });
+}
 
 /** Approve the card for `id`, through a review or confirm step if the card asks for one. */
 async function approveCard(mounted: Mounted, id: string) {
@@ -496,10 +565,12 @@ test('F. week 2 live: the 4:15 PM send is approved, its file arrives: the receip
   await approveCard(mounted, 'p3-send');
   await until(mounted, () => decisions(mounted).includes('/api/agent/actions/p3-send/approve'), 'approved');
   mounted.window.__deftDeliver('message:new', pairFile(p3));
-  focusElsewhere(mounted);
-  const shown = (m: Mounted) => PAIRS.every((pair) => anchorOf(m, `${pair.key}-send`) === `${pair.key}-file` && cardOf(m, `${pair.key}-send`)?.getAttribute('role') === 'status');
-  await until(mounted, () => shown(mounted), `each receipt under its own file: ${PAIRS.map((pair) => anchorOf(mounted, `${pair.key}-send`)).join()}`);
+  // Each file row ends with the visible receipt of its own finished send: not a busy, unknown or failed line.
+  const shown = (m: Mounted) => PAIRS.every((pair) => anchorOf(m, `${pair.key}-send`) === `${pair.key}-file`
+    && /^Prism sent a file\b.*\bNadia approved\b/.test(receiptOn(m, `${pair.key}-send`)?.textContent ?? ''));
+  await until(mounted, () => shown(mounted), `each receipt under its own file: ${PAIRS.map((pair) => `${anchorOf(mounted, `${pair.key}-send`)}: ${cardOf(mounted, `${pair.key}-send`)?.textContent}`).join(' | ')}`);
   assert.equal(enabledApprove(mounted, 'p3-send'), false, 'nothing waits');
+  assert.equal(mounted.document.querySelector('[data-approval-card]'), null, 'no waiting card is left');
   assert.equal(mounted.document.querySelectorAll('[data-approval-place="p3-send"]').length, 1);
   assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
 
@@ -507,6 +578,7 @@ test('F. week 2 live: the 4:15 PM send is approved, its file arrives: the receip
     receipts: room.receipts!, agents: [PRISM], members: PRISM_MEMBERS }, PRISM_SPACE);
   await until(reloaded, () => shown(reloaded), 'after a reload, each receipt under its own file');
   assert.equal(enabledApprove(reloaded, 'p3-send'), false);
+  assert.equal(reloaded.document.querySelector('[data-approval-card]'), null, 'no waiting card after the reload');
   assert.equal(reloaded.problems.length, 0, reloaded.problems.join('\n'));
 });
 

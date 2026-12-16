@@ -47,9 +47,22 @@ export function actionAt(node: Node | null, root: Element | null): string | null
   return null;
 }
 
+/** What a person works with: a focused element like these is in use wherever it is in a card. */
+const CONTROL = 'a[href], button, input, select, textarea, summary, [contenteditable]:not([contenteditable="false"]), '
+  + '[role="button"], [role="link"], [role="menuitem"], [role="checkbox"], [role="switch"], [role="tab"], [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Whether focus on `element` holds its card: a control (Approve, Undo, Open post, View receipt, Check again), or
+ * anything inside a waiting card. A receipt's own status line takes focus after a decision so it is not lost; that
+ * alone is not use, so the receipt can still move under the agent's file (round 3, item 1).
+ */
+export function focusHolds(element: Element): boolean {
+  return element.matches(CONTROL) || element.closest('[data-approval-card]') !== null;
+}
+
 /**
  * Cards placed under the agent's own message (lib/approval-place.ts) move when that message arrives. A card the person
- * is using does not: focus inside it, a decision out or not yet in the server's list, a review, confirm step or details
+ * is using does not: focus on a control in it or anywhere in a waiting card (focusHolds), a decision out or not yet in the server's list, a review, confirm step or details
  * open (AgentActionCard's onInUse). It moves once it has been idle for RELEASE_MS, so its own state, focus and controls
  * are never lost to the move (170, piece 32, round 2).
  *
@@ -67,7 +80,8 @@ export function useHeldPlacement<A extends { id: string }>(placed: Placed<A>, li
   const inUseNow = useCallback(() => {
     const root = list.current;
     const now = new Set(busy.current);
-    const focused = root && typeof document !== 'undefined' && root.contains(document.activeElement) ? actionAt(document.activeElement, root) : null;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const focused = root && active && root.contains(active) && focusHolds(active) ? actionAt(active, root) : null;
     if (focused) now.add(focused);
     return now;
   }, [list]);

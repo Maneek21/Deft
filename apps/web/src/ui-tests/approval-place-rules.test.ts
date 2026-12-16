@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { placeActions, PLACE_WINDOW_MS, type PlaceAction, type PlaceMessage } from '../lib/approval-place';
+import { goneActions, placeActions, PLACE_WINDOW_MS, type PlaceAction, type PlaceMessage } from '../lib/approval-place';
 import { roomActions } from '../hooks/use-room-receipts';
 import type { AgentAction } from '../components/agent-action-card';
 
@@ -200,4 +200,46 @@ test('G1. rows chat does not draw (tool results, hidden) never hold a card', () 
     const messages = [msg('ask', 'u-nadia', 0), msg('unseen', 'u-scout', 1, { metadata })];
     assert.equal(place(messages, { ask: [act('card', 'e-scout', 1)] }).where.card, 'ask', JSON.stringify(metadata));
   }
+});
+
+// ---- Round 3: a card that goes (dismissed or settled elsewhere) never moves a card still drawn ----
+
+/** Astra's timeline, in seconds after 09:00: both requests, then answer A (4 s), card A (4.1 s), card B (5 s), answer B (8 s). */
+const sec = (seconds: number) => new Date(Date.UTC(2026, 11, 16, 9, 0) + seconds * 1000).toISOString();
+const ASTRA = [
+  msg('askA', 'u-nadia', 0, { created_at: sec(0) }), msg('askB', 'u-nadia', 0, { created_at: sec(1) }),
+  msg('replyA', 'u-scout', 0, { created_at: sec(4) }), msg('replyB', 'u-scout', 0, { created_at: sec(8) }),
+];
+const timed = (id: string, seconds: number) => ({ ...act(id, 'e-scout', 0), created_at: sec(seconds) });
+
+/** Place with the room's memory, as SpaceChat and ThreadPanel do: what a request listed before still claims its answer. */
+function placeRemembering(seen: Map<string, Map<string, AgentAction>>, lists: Record<string, AgentAction[]>) {
+  const actionsFor = (id: string) => lists[id];
+  const placed = placeActions({ messages: ASTRA, actionsFor, agentUserIds: AGENTS,
+    gone: goneActions(seen, ASTRA.map((message) => message.id), actionsFor) });
+  return Object.fromEntries([...placed].flatMap(([anchor, list]) => list.map((entry) => [entry.action.id, anchor])));
+}
+
+test('Round 3. Astra\'s timeline: A is dismissed elsewhere; B stays under its own answer and A is not drawn', () => {
+  const seen = new Map<string, Map<string, AgentAction>>();
+  assert.deepEqual(placeRemembering(seen, { askA: [timed('a', 4.1)], askB: [timed('b', 5)] }), { a: 'replyA', b: 'replyB' });
+  // A goes from the lists. Without the memory B would take A's answer (1 s from B's card, against 3 s).
+  assert.deepEqual(placeRemembering(seen, { askB: [timed('b', 5)] }), { b: 'replyB' });
+  // Read again and again: it stays.
+  assert.deepEqual(placeRemembering(seen, { askB: [timed('b', 5)] }), { b: 'replyB' });
+});
+
+test('Round 3. the mirror: B is dismissed elsewhere; A stays under its own answer', () => {
+  const seen = new Map<string, Map<string, AgentAction>>();
+  assert.deepEqual(placeRemembering(seen, { askA: [timed('a', 4.1)], askB: [timed('b', 5)] }), { a: 'replyA', b: 'replyB' });
+  assert.deepEqual(placeRemembering(seen, { askA: [timed('a', 4.1)] }), { a: 'replyA' });
+});
+
+test('Round 3. a card that comes back is drawn again where it was; one never listed claims nothing', () => {
+  const seen = new Map<string, Map<string, AgentAction>>();
+  placeRemembering(seen, { askA: [timed('a', 4.1)], askB: [timed('b', 5)] });
+  placeRemembering(seen, { askB: [timed('b', 5)] });
+  assert.deepEqual(placeRemembering(seen, { askA: [timed('a', 4.1)], askB: [timed('b', 5)] }), { a: 'replyA', b: 'replyB' });
+  // A fresh room that only ever saw B: B takes the nearest answer, as before.
+  assert.deepEqual(placeRemembering(new Map(), { askB: [timed('b', 5)] }), { b: 'replyA' });
 });
