@@ -1,5 +1,6 @@
 import { activeHumanMemberSql, taskDetailColumns, visibleParentId, visibleTaskRead } from './tasks.js';
 import { and, eq, sql } from 'drizzle-orm';
+import { getActiveOrgMembership } from '../../../org-membership.js';
 import { db } from '../../../db.js';
 import { HOOK_AUTHOR_MARK } from '../../../message-author-for-agents.js';
 import { withWebhookMatch } from '../../../message-search-match.js';
@@ -63,11 +64,12 @@ export async function humanSearch(args: { query?: string; limit?: number }, ctx:
 
   // Guests can't reach apps: their search leaves app records out, as it does
   // without read:modules, instead of failing (docs: people-teams, Guests).
-  if (hasScope(ctx, 'read:modules') && ctx.role !== 'guest') {
+  const member = hasScope(ctx, 'read:modules') ? await getActiveOrgMembership(ctx.org_id, ctx.user_id) : null;
+  if (member && member.role !== 'guest') {
     const actor = humanModuleActor({
       orgId: ctx.org_id,
       userId: ctx.user_id,
-      role: ctx.role,
+      role: member.role,
       source: 'mcp',
       scopes: ctx.scopes,
     });
@@ -211,10 +213,12 @@ export async function humanFetch(args: { id?: string }, ctx: HumanToolContext): 
       return errorResult('fetch received an invalid module_record id');
     }
     try {
+      const member = await getActiveOrgMembership(ctx.org_id, ctx.user_id);
+      if (!member) return errorResult('Workspace membership required');
       const actor = humanModuleActor({
         orgId: ctx.org_id,
         userId: ctx.user_id,
-        role: ctx.role,
+        role: member.role,
         source: 'mcp',
         scopes: ctx.scopes,
       });

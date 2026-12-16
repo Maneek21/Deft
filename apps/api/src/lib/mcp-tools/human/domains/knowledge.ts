@@ -1,4 +1,4 @@
-import { activeHumanMemberSql } from './tasks.js';
+import { activeHumanMemberSql, withActiveReplay } from './tasks.js';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, or, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../../../db.js';
@@ -24,7 +24,6 @@ import {
   resolveVisibleSpace,
   type HumanToolDescriptor,
 } from '../shared.js';
-import { withIdempotency } from '../idempotency.js';
 import { personalRetryKey } from '../schema-helpers.js';
 
 function validWikiType(value: unknown): value is 'concept' | 'entity' | 'decision' | 'resource' | 'procedure' | 'preference' | 'fact' {
@@ -504,9 +503,14 @@ export function memoryWriteAdapter(ctx: HumanToolContext, input: MemoryInput, cr
       return id;
     },
     async project(tx: DbTransaction, id: string) {
+      const visible = and(eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.id, id),
+        eq(wikiPages.is_deleted, false), activeHumanMemberSql(ctx), visibleWikiPageCondition(ctx.user_id, ctx.org_id));
+      if (!hasScope(ctx, 'read:wiki')) {
+        const [row] = await tx.select({id: wikiPages.id}).from(wikiPages).where(visible);
+        return row ? {created: true} : undefined;
+      }
       const [page] = await tx.select({ slug: wikiPages.slug, created_at: wikiPages.created_at })
-        .from(wikiPages).where(and(eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.id, id),
-          eq(wikiPages.is_deleted, false), activeHumanMemberSql(ctx), visibleWikiPageCondition(ctx.user_id, ctx.org_id)));
+        .from(wikiPages).where(visible);
       return page;
     },
   };
@@ -532,6 +536,7 @@ export async function humanMemoryWrite(args: { title?: string; body?: string; ty
     RETURNING id
   `);
   if (!inserted.rows.length) return errorResult(`memory_write: ${GUEST_ORG_MEMORY_ERROR}`);
+  if (!hasScope(ctx, 'read:wiki')) return textResult({created: true});
   return textResult({ slug, created_at: new Date().toISOString() });
 }
 
@@ -601,7 +606,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
     ? Math.max(0, Math.min(1, args.confidence))
     : 0.85;
 
-  return withIdempotency('wiki_upsert', args, ctx, async () => {
+  return withActiveReplay('wiki_upsert', args, ctx, async () => {
     let spaceId: string | null = null;
     if (args.space_id || args.space_name) {
       const spaceResult = await resolveVisibleSpace(ctx, args);

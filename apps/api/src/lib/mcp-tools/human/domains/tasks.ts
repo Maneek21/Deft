@@ -31,8 +31,23 @@ import {
   verifyReadableSourceMessage,
   type HumanToolDescriptor,
 } from '../shared.js';
-import { withIdempotency } from '../idempotency.js';
+import { getActiveOrgMembership } from '../../../org-membership.js';
+import { isAlreadyCompletedReceipt, withIdempotency } from '../idempotency.js';
 import { personalRetryKey, read, write, id, limit } from '../schema-helpers.js';
+
+// The shared guest response can also represent an inactive member. Check that
+// case after replay projection without doing another read on initial writes.
+export const withActiveReplay: typeof withIdempotency = async (tool, args, ctx, execute, options) => {
+  let executed = false;
+  const result = await withIdempotency(tool, args, ctx, () => {
+    executed = true;
+    return execute();
+  }, options);
+  if (executed || result.isError) return result;
+  if (isAlreadyCompletedReceipt(JSON.parse(result.content[0]!.text))
+    && !await getActiveOrgMembership(ctx.org_id, ctx.user_id)) return errorResult('Workspace membership required');
+  return result;
+};
 
 function validTaskStatus(value: unknown): value is TaskStatus {
   return isTaskStatus(value);
@@ -251,7 +266,7 @@ export async function humanTaskSavedViewGet(args: { saved_view_id?: string }, ct
   if (scopeError) return scopeError;
   if (!args.saved_view_id) return errorResult('task_saved_view_get requires saved_view_id');
   const [view] = await db.select().from(savedViews).where(and(
-    eq(savedViews.id, args.saved_view_id),
+    eq(savedViews.id, args.saved_view_id), activeHumanMemberSql(ctx),
     visibleSavedViewSql(ctx.user_id, ctx.org_id),
   )).limit(1);
   if (!view) return errorResult('task_saved_view_get: saved view not found');
@@ -339,7 +354,7 @@ export async function humanTaskBulkUpdate(
   if (scopeError) return scopeError;
   const parsed = bulkTaskUpdateSchema.safeParse({ task_ids: args.task_ids, updates: args.updates });
   if (!parsed.success) return errorResult(parsed.error.issues[0]?.message ?? 'Invalid bulk task update');
-  return withIdempotency('task_bulk_update', args, ctx, async () => {
+  return withActiveReplay('task_bulk_update', args, ctx, async () => {
     try {
       return textResult(await bulkUpdateTasks(parsed.data, { orgId: ctx.org_id, userId: ctx.user_id }));
     } catch (err) {
@@ -507,7 +522,7 @@ export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolC
   if (!title) return errorResult('task_create requires title');
   const priorityError = taskPriorityError(args.priority);
   if (priorityError) return errorResult(`task_create: ${priorityError}`);
-  return withIdempotency('task_create', args, ctx, async () => {
+  return withActiveReplay('task_create', args, ctx, async () => {
     const projectResult = await resolveProjectForHumanTask(ctx, args);
     if (projectResult.error) return projectResult.error;
     const project = projectResult.project;
@@ -592,7 +607,7 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
   if (scopeError) return scopeError;
   if (!args.task_id) return errorResult('task_update requires task_id');
   const taskId = args.task_id;
-  return withIdempotency('task_update', args, ctx, async () => {
+  return withActiveReplay('task_update', args, ctx, async () => {
     const patch = args.patch ?? {};
     const updates: Record<string, unknown> = {};
     if (typeof patch.title === 'string') updates.title = patch.title;
@@ -695,7 +710,7 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
   // Settings can describe a transition without storing the reason or task content.
   let transitionReceipt: ToolResult | undefined;
   const retry = replayTask(ctx);
-  return withIdempotency('task_transition', args, ctx, async () => {
+  return withActiveReplay('task_transition', args, ctx, async () => {
     if (!(await userCanSeeTask(ctx, taskId))) return errorResult('task_transition: task not found');
     const [existingTask] = await db
       .select()
@@ -754,7 +769,7 @@ export async function humanCommentOnTask(args: { task_id?: string; content?: str
   const taskId = args.task_id;
   const content = args.content?.trim();
   if (!content) return errorResult('comment_on_task requires content');
-  return withIdempotency('comment_on_task', args, ctx, async () => {
+  return withActiveReplay('comment_on_task', args, ctx, async () => {
     const result = await db.transaction(async tx => {
       const [task] = await tx.select().from(tasks)
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false),
@@ -889,7 +904,7 @@ async function projectWriteResult(ctx: HumanToolContext, project: typeof project
 
 export async function humanProjectCreate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
-  return withIdempotency('project_create', args, ctx, async () => {
+  return withActiveReplay('project_create', args, ctx, async () => {
     const name = typeof args.name === 'string' ? args.name.trim() : '';
     const prefix = typeof args.prefix === 'string' ? args.prefix.trim().toUpperCase() : '';
     if (!name || !/^[A-Z0-9]{2,6}$/.test(prefix)) return errorResult('name and a unique 2-6 character alphanumeric prefix are required');
@@ -918,7 +933,7 @@ export async function humanProjectUpdate(args: Record<string, unknown>, ctx: Hum
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
   if (typeof args.project_id !== 'string') return errorResult('project_id is required');
   if (args.name !== undefined && !projectNameSchema.safeParse(args.name).success) return errorResult('name must be a non-empty string');
-  return withIdempotency('project_update', args, ctx, async () => {
+  return withActiveReplay('project_update', args, ctx, async () => {
     if (!(await userCanSeeProject(ctx, args.project_id as string))) return errorResult('Project not found');
     const updates: Record<string, unknown> = {};
     for (const field of ['name', 'description', 'color', 'icon'] as const) if (args[field] !== undefined) updates[field] = args[field];
@@ -976,7 +991,7 @@ export async function humanProjectUpdate(args: Record<string, unknown>, ctx: Hum
 export async function humanProjectArchive(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
   if (typeof args.project_id !== 'string') return errorResult('project_id is required');
-  return withIdempotency('project_archive', args, ctx, async () => {
+  return withActiveReplay('project_archive', args, ctx, async () => {
     // Owner, admin or current lead only, never a guest, as REST (lib/project-lifecycle.ts), in the write itself.
     const [updated] = await db.update(projects).set({ is_archived: args.archived !== false }).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id), projectLifecycleWriteCondition(ctx.org_id, ctx.user_id))).returning();
     if (!updated) {
@@ -990,13 +1005,13 @@ export async function humanProjectArchive(args: Record<string, unknown>, ctx: Hu
 
 export async function humanTaskSavedViewList(args: { project_id?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:tasks'); if (scopeError) return scopeError;
-  const rows = await db.select().from(savedViews).where(and(visibleSavedViewSql(ctx.user_id, ctx.org_id), args.project_id ? eq(savedViews.project_id, args.project_id) : sql`true`)).orderBy(desc(savedViews.updated_at)).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
+  const rows = await db.select().from(savedViews).where(and(activeHumanMemberSql(ctx), visibleSavedViewSql(ctx.user_id, ctx.org_id), args.project_id ? eq(savedViews.project_id, args.project_id) : sql`true`)).orderBy(desc(savedViews.updated_at)).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
   return textResult(rows);
 }
 
 export async function humanTaskSavedViewCreate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:tasks'); if (scopeError) return scopeError;
-  return withIdempotency('task_saved_view_create', args, ctx, async () => {
+  return withActiveReplay('task_saved_view_create', args, ctx, async () => {
     if (typeof args.name !== 'string' || !args.name.trim() || !args.config || typeof args.config !== 'object') return errorResult('name and config are required');
     // As REST: only an active owner or admin (from org_members) may share, and the
     // project and config may name only live projects the caller can see (lib/saved-view-visibility.ts).

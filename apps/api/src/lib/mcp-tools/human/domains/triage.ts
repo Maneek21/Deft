@@ -126,6 +126,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       JOIN messages m ON m.space_id = s.id AND m.org_id = ${ctx.org_id}
       JOIN users u ON u.id = m.user_id
       WHERE sm.user_id = ${ctx.user_id}
+        AND ${activeHumanMemberSql(ctx)}
         AND s.is_archived = false
         AND m.is_deleted = false
         AND m.user_id != ${ctx.user_id}
