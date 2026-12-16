@@ -11,7 +11,7 @@ import {
   managerSettings,
   teamHealthSnapshots,
 } from '@deft/db/schema';
-import { eq, and, gte, sql, ne, count as drizzleCount } from 'drizzle-orm';
+import { eq, and, asc, gte, sql, ne, count as drizzleCount } from 'drizzle-orm';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 import { readableSpaceSql } from '../lib/space-visibility.js';
 import { calendarDayInZone, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
@@ -76,7 +76,10 @@ export async function generateManagerPulse(
         eq(users.is_agent, false),
         ne(users.email, DEFTY_EMAIL),
       ),
-    );
+    )
+    // A fixed order, or the cards, actions, wins and model prompt can change
+    // order between two runs over the same data. The id separates equal names.
+    .orderBy(asc(users.name), asc(orgMembers.user_id));
 
   const now = new Date();
   const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
