@@ -23,3 +23,30 @@ test('untrusted builds and requests cannot write to comparison inputs',()=>{
   assert.doesNotMatch(shell,/^\s+(pnpm|node --import tsx)/m);
   assert.doesNotMatch(shell,/cat "\$private/);
 });
+
+
+test('the source process has no writable evidence mount or shared database',()=>{
+  assert.doesNotMatch(shell,/--network host|postgres:postgres|\$private:\/samples/);
+  assert.match(shell,/--network none/);
+  assert.match(shell,/--network "container:\$database"/);
+  assert.match(shell,/bench_\$\{side\}_app/);
+  assert.match(shell,/NOSUPERUSER/);
+  assert.match(shell,/seed:\/seed:ro/);
+  assert.match(shell,/driver\.mjs/);
+  assert.doesNotMatch(read('apps/api/test/headless-bench/run.mjs'),/samples\.ndjson/);
+});
+test('aggregate checks run after failed prerequisites and require current receipts',()=>{
+  for (const name of ['smoke-proof','inventory']) {
+    const job=workflow.split('\n  '+name+':')[1].split(/\n  [a-z-]+:/)[0];
+    assert.match(job,/!cancelled\(\)/);
+    assert.match(job,/github.run_attempt/);
+    assert.match(job,/env: \*sources/);
+    assert.match(job,/inventory\.mjs/);
+  }
+});
+
+test('package manager archive must match a pinned sha512 before installation',()=>{
+  assert.doesNotMatch(workflow,/pnpm\/action-setup/);
+  assert.match(workflow,/sha512sum -c/);
+  assert.match(workflow,/[a-f0-9]{128}/);
+});

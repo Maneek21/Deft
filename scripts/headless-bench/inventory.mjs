@@ -3,17 +3,16 @@ import { pathToFileURL } from 'node:url';
 import { subset } from './pair.mjs';
 
 export function smoke(samples,context) {
-  for (const sample of samples) {
-    if (['run','attempt','base','head','gates','owner'].some(key=>sample[key]!==context[key])) throw Error('Wrong smoke run');
-  }
-  inventory(samples,['quick']);
+  inventory(samples,context,['quick']);
 }
 
-export function inventory(samples,modes=['quick','small','large']) {
+export function inventory(samples,context=samples[0],modes=['quick','small','large']) {
   const required = new Set(modes.flatMap(mode =>
     ['member/'+mode+'/0apps','guest/'+mode+'/10apps','admin/'+mode+'/50apps']));
   const rows = [];
   for (const sample of samples) {
+    if (['run','attempt','base','head','gates','owner'].some(key=>sample[key]!==context[key])) throw Error('Wrong run');
+    if (sample.complete!==true || !Array.isArray(sample.candidates)) throw Error('Incomplete measurement');
     if (!required.delete(sample.fixture) || !sample.run || !sample.owner || !/^[1-9]\d*$/.test(sample.attempt ?? '') || !/^[a-f0-9]{64}$/.test(sample.schema) ||
         ['base','head','gates'].some(side => !/^[a-f0-9]{40}$/.test(sample[side])) ||
         ['base','head','run','attempt','gates','owner'].some(key => sample[key] !== samples[0][key])) throw Error('Inconsistent matrix');
@@ -28,12 +27,12 @@ export function inventory(samples,modes=['quick','small','large']) {
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const check = process.argv[2] === '--smoke';
   const samples = process.argv.slice(check?3:2).map(file => JSON.parse(readFileSync(file,'utf8')));
+  const {GITHUB_RUN_ID:run,GITHUB_RUN_ATTEMPT:attempt,BASE:base,SUBJECT:head,GATES:gates,OWNER:owner}=process.env;
   if (check) {
-    const {GITHUB_RUN_ID:run,GITHUB_RUN_ATTEMPT:attempt,BASE:base,SUBJECT:head,GATES:gates,OWNER:owner}=process.env;
     smoke(samples,{run,attempt,base,head,gates,owner});
     process.exit(0);
   }
-  const candidates = inventory(samples);
+  const candidates = inventory(samples,{run,attempt,base,head,gates,owner});
   writeFileSync('inventory-proposal.json', JSON.stringify({ base:samples[0].base, head:samples[0].head,
     run:samples[0].run, attempt:samples[0].attempt, gates:samples[0].gates, owner:samples[0].owner, candidates },null,2));
 }
