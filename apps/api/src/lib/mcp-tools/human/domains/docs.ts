@@ -80,18 +80,18 @@ function noteAnswerReference(result: ToolResult): ToolResult {
 /**
  * A note tool's replay (rule C4, M7): the note read again, as the caller may
  * open it now (readNoteDocument, the one access check); a caller who can't
- * gets the outcome and the document's id only. Whatever an older stored
+ * gets only the outcome. Whatever an older stored
  * answer held is never served.
  */
 function noteAnswerReplay(ctx: HumanToolContext): (stored: ToolResult) => Promise<ToolResult> {
   return async (stored) => {
     const id = noteAnswerDocumentId(stored);
-    const note = id ? await readNoteDocument(ctx.org_id, ctx.user_id, id) : null;
+    const note = id && !requireScope(ctx, 'read:workspace') ? await readNoteDocument(ctx.org_id, ctx.user_id, id) : null;
     if (!id) return errorResult('Note not found or not visible');
     if (!note) {
       const prior = noteAnswerOutcome(stored);
       const outcome = Object.fromEntries(Object.entries(prior).filter(([, value]) => typeof value === 'boolean'));
-      return textResult({ ...outcome, document_id: id });
+      return textResult(outcome);
     }
     return textResult({ ...noteAnswerOutcome(stored), document_id: id, url: note.url, note: { ...note, document_id: note.id } });
   };

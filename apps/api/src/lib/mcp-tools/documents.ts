@@ -227,6 +227,7 @@ export function documentCreateReference(result: ToolResult): ToolResult {
 /** A document_create replay: the title read again with the person's access now, or only the outcome. */
 export function documentCreateReplay(ctx: HumanToolContext): (stored: ToolResult) => Promise<ToolResult> {
   return async (stored) => {
+    if (personScopeError(ctx, 'read:workspace')) return textResult({ created: true });
     const reference = documentCreateReference(stored);
     const payload = JSON.parse(reference.content[0]!.text) as Record<string, unknown>;
     const id = typeof payload.document_id === 'string' ? payload.document_id : null;

@@ -1,3 +1,5 @@
+import { getActiveOrgMembership } from '../../../org-membership.js';
+import { activeHumanMemberSql } from './tasks.js';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { messageAuthorForAgentsSql } from '../../../message-author-for-agents.js';
@@ -81,12 +83,19 @@ async function currentMessageWriteResult(result: ToolResult, ctx: HumanToolConte
   let payload: Record<string, unknown>;
   try { payload = JSON.parse(result.content[0]?.text ?? 'null'); } catch { return errorResult('Message not found'); }
   // A guest's replay receipt names no message (replayForViewer).
-  if (isAlreadyCompletedReceipt(payload)) return result;
+  if (isAlreadyCompletedReceipt(payload)) {
+    return await getActiveOrgMembership(ctx.org_id, ctx.user_id) ? result : errorResult('Message not found');
+  }
   if (!payload || typeof payload.id !== 'string') return errorResult('Message not found');
-  const [message] = await db.select().from(messages).where(and(
+  const condition = and(
     eq(messages.id, payload.id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false),
-    readableSpaceSql(ctx.user_id, messages.space_id, messages.org_id),
-  )).limit(1);
+    activeHumanMemberSql(ctx), readableSpaceSql(ctx.user_id, messages.space_id, messages.org_id),
+  );
+  if (requireScope(ctx, 'read:messages')) {
+    const [visible] = await db.select({ id: messages.id }).from(messages).where(condition).limit(1);
+    return visible ? textResult({ id: visible.id }) : errorResult('Message not found');
+  }
+  const [message] = await db.select().from(messages).where(condition).limit(1);
   if (!message) return errorResult('Message not found');
   const [projected] = await projectMessagesForViewer({ id: ctx.user_id, org_id: ctx.org_id, role: ctx.role }, [message]);
   return textResult({ ...payload, ...projected });
@@ -267,10 +276,10 @@ export async function humanThreadFetch(args: { parent_message_id?: string; limit
   const scopeError = requireScope(ctx, 'read:messages');
   if (scopeError) return scopeError;
   if (!args.parent_message_id) return errorResult('thread_fetch requires parent_message_id');
-  const [parent] = await db.select().from(messages).where(and(eq(messages.id, args.parent_message_id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false))).limit(1);
+  const [parent] = await db.select().from(messages).where(and(eq(messages.id, args.parent_message_id), eq(messages.org_id, ctx.org_id), activeHumanMemberSql(ctx), eq(messages.is_deleted, false))).limit(1);
   if (!parent || !(await userCanSeeSpace(ctx, parent.space_id))) return errorResult('thread_fetch: thread not visible');
   const replies = await db.select().from(messages).where(and(eq(messages.parent_id, parent.id), eq(messages.org_id, ctx.org_id),
-    eq(messages.space_id, parent.space_id), readableSpaceSql(ctx.user_id, messages.space_id, messages.org_id), eq(messages.is_deleted, false))).orderBy(desc(messages.created_at)).limit(Math.min(Math.max(1, args.limit ?? 100), 200));
+    eq(messages.space_id, parent.space_id), activeHumanMemberSql(ctx), readableSpaceSql(ctx.user_id, messages.space_id, messages.org_id), eq(messages.is_deleted, false))).orderBy(desc(messages.created_at)).limit(Math.min(Math.max(1, args.limit ?? 100), 200));
   const [projectedParent, ...projectedReplies] = await projectMessagesForViewer(
     { id: ctx.user_id, org_id: ctx.org_id, role: ctx.role }, [parent, ...replies.reverse()]);
   return textResult({ parent: projectedParent, replies: projectedReplies });
@@ -330,7 +339,7 @@ export async function humanMessagesRecent(args: HumanMessagesRecentArgs, ctx: Hu
     WHERE m.org_id = ${ctx.org_id}
       AND m.is_deleted = false
       AND s.is_archived = false
-      AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
+      AND ${activeHumanMemberSql(ctx)} AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
       AND (${spaceResult.space ? sql`m.space_id = ${spaceResult.space.id}` : sql`true`})
       AND (${authorResult.user ? sql`m.user_id = ${authorResult.user.id}` : sql`true`})
       AND (${since instanceof Date ? sql`m.created_at >= ${since}` : sql`true`})
@@ -371,7 +380,7 @@ export async function humanMessagesSearch(args: { query?: string; limit?: number
     WHERE m.org_id = ${ctx.org_id}
       AND m.is_deleted = false
       AND lower(m.content) LIKE ${pattern}
-      AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
+      AND ${activeHumanMemberSql(ctx)} AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
     ORDER BY m.created_at DESC
     LIMIT ${Math.min(Math.max(1, args.limit ?? 20), 50)}
   `);
