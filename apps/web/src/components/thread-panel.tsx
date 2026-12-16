@@ -7,7 +7,7 @@ import { NativeMentionContent } from '@/components/native-mention-content';
 
 import { formatChatInline } from '@/lib/chat-links';
 
-import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
@@ -34,7 +34,7 @@ import { Lightbox } from './lightbox';
 import { useToast } from './toast';
 import { useKeepAtEnd } from '@/hooks/use-keep-at-end';
 import { NoticeSlot } from '@/components/notification-toasts';
-import { AgentActionCard } from './agent-action-card';
+import { AgentActionCard, type AgentAction } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { roomActions, useRoomPendingApprovals, useRoomReceipts } from '@/hooks/use-room-receipts';
 import { markRoomApprovalsStale } from '@/lib/room-approvals-read';
@@ -52,7 +52,11 @@ import { usePanelFillsScreen } from './side-panel-place';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { CALL_ROOM } from '@/lib/bottom-dock';
-import { useAgentStates } from '@/hooks/use-agent-states';
+import { useAgentStates, useAgentUserIds } from '@/hooks/use-agent-states';
+import { isAgentEmployeeAction, isDrawnChatMessage, placeActions, placementKey, type PlacedAction } from '@/lib/approval-place';
+import { useSteadyReading } from '@/hooks/use-steady-reading';
+import { useHeldPlacement } from '@/hooks/use-held-placement';
+import { useCommitPlacedUnder, useReservedReplies } from '@/hooks/use-reserved-replies';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { MESSAGE_TEXT } from './message-text';
 import { AnchoredOverlay, useOverlayDismiss } from './overlay-primitives';
@@ -310,10 +314,11 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const deftyUserId = org?.defty_user_id ?? null;
-  const agentStates = useAgentStates([shownParent, ...replies].some((message) => {
+  const connectedAgentShown = [shownParent, ...replies].some((message) => {
     const sender = messageSender(message, deftyUserId);
     return sender.isAgent && !sender.isDefty;
-  }));
+  });
+  const agentStates = useAgentStates(connectedAgentShown);
   // An open picture belongs to its thread: another thread never shows it.
   const [lightbox, setLightbox] = useState<{ threadId: string; src: string } | null>(null);
   const lightboxSrc = lightbox?.threadId === messageId ? lightbox.src : null;
@@ -727,20 +732,55 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     // An approved Knowledge card shows its dot at once, as in the channel.
     refreshKnowledgeDots();
   };
-  const renderPendingActions = (msgId: string) => {
-    const actions = roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId));
-    if (actions.length === 0) return null;
+  // A reply's cards, receipts and kept failures sit under the proposing agent's own later reply in this thread once
+  // there is one (lib/approval-place.ts); the parent keeps its own. A decision still names the message asked in.
+  // Which user each agent is, so a card asked in this thread sits under the agent's own reply (170, piece 32); read as
+  // soon as the room has an agent's action, so the first live answer does not show the card above it first.
+  const roomHasAgentActions = Object.values(pendingByMessage ?? {}).some((list) => list.some(isAgentEmployeeAction))
+    || replies.some((reply) => roomActions(undefined, receiptsFor(reply.id), retainedFailures(reply.id)).some(isAgentEmployeeAction));
+  const agentUserIds = useAgentUserIds(connectedAgentShown || roomHasAgentActions);
+  // Only replies drawn and not deleted: a held card never stays under a reply that is gone.
+  const shownReplyIds = useMemo(() => new Set(replies
+    .filter((reply) => !reply.is_deleted && isDrawnChatMessage(reply as { metadata?: unknown }))
+    .map((reply) => reply.id)), [replies]);
+  // Every action the replies' lists hold now; a card that has gone keeps only the reply it was drawn under (round 4).
+  const listedReplyActionIds = useMemo(() => new Set(replies.flatMap((reply) =>
+    roomActions(pendingByMessage?.[reply.id], receiptsFor(reply.id), retainedFailures(reply.id)).map((action) => action.id))),
+  [replies, pendingByMessage, receiptsFor, retainedFailures]);
+  const { reserved: reservedReplyIds, commit: commitPlacedUnder } = useReservedReplies(listedReplyActionIds, shownReplyIds);
+  const placedNextReplyActions = useMemo(() => placeActions({
+    messages: replies.map((reply) => ({ ...reply, parent_id: messageId })),
+    actionsFor: (id) => roomActions(pendingByMessage?.[id], receiptsFor(id), retainedFailures(id)),
+    agentUserIds,
+    // The parent draws its own, also when a reply names one of them.
+    shownElsewhere: new Set([messageId]),
+    reserved: reservedReplyIds,
+  }), [replies, messageId, agentUserIds, pendingByMessage, receiptsFor, retainedFailures, reservedReplyIds]);
+  // A card the person is using stays where it is until they put it down (hooks/use-held-placement.ts).
+  const { placed: placedReplyActions, reportInUse } = useHeldPlacement(placedNextReplyActions, listRef, shownReplyIds);
+  useCommitPlacedUnder(commitPlacedUnder, placedReplyActions, listedReplyActionIds, shownReplyIds);
+  // A card that moves to the agent's reply leaves what the person is reading where it was.
+  useSteadyReading(listRef, listEnd, placementKey(placedReplyActions), '[data-thread-reply]', 'data-thread-reply');
+  const renderPendingActions = (msgId: string, isParent: boolean) => {
+    const placed: readonly PlacedAction<AgentAction>[] = isParent
+      ? roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId)).map((action) => ({ sourceId: msgId, action }))
+      : placedReplyActions.get(msgId) ?? [];
+    if (placed.length === 0) return null;
     return (
       <div className="mt-3 space-y-2">
-        {actions.map((action) => (
-          <AgentActionCard
-            key={action.id}
-            action={action}
-            variant="compact"
-            onApprove={() => decide(msgId, action, 'approve', refreshApprovals)}
-            onReject={() => decide(msgId, action, 'reject', refreshApprovals)}
-            keepIn={msgId}
-          />
+        {placed.map(({ sourceId, action }) => (
+          <Fragment key={action.id}>
+            {/* Where this card, receipt or kept failure sits, and the message it was asked in; never shown. */}
+            <span hidden data-approval-place={action.id} data-approval-source={sourceId} />
+            <AgentActionCard
+              action={action}
+              variant="compact"
+              onApprove={() => decide(sourceId, action, 'approve', refreshApprovals)}
+              onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
+              keepIn={sourceId}
+              onInUse={(inUse) => reportInUse(action.id, inUse)}
+            />
+          </Fragment>
         ))}
       </div>
     );
@@ -872,7 +912,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                   return next;
                 })} />
 
-              {renderPendingActions(msg.id)}
+              {renderPendingActions(msg.id, isParent)}
 
               {/* Reactions */}
               {msg.reactions && msg.reactions.length > 0 && (
@@ -1011,7 +1051,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
 
             {/* Replies */}
             {replies.map((reply) => (
-              <div key={reply.id}>{renderMessage(reply)}</div>
+              <div key={reply.id} data-thread-reply={reply.id}>{renderMessage(reply)}</div>
             ))}
             <div ref={repliesEndRef} className={CALL_ROOM} />
           </>
