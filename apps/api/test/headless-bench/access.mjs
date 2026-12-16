@@ -1,3 +1,4 @@
+import { measure } from './observe.mjs';
 import assert from 'node:assert/strict';
 import { Hono } from 'hono';
 import { and, eq, count } from 'drizzle-orm';
@@ -20,14 +21,15 @@ async function post(app, path, token, body) {
   return { status:response.status, wire, body:JSON.parse(wire) };
 }
 async function call(app, token, name, args) {
-  const reply = await post(app, '/api/mcp/v1', token, { jsonrpc:'2.0', id:1, method:'tools/call',
+  const reply = await measure(app, token, { jsonrpc:'2.0', id:1, method:'tools/call',
     params:{ name, arguments:args } });
+  reply.body = JSON.parse(reply.wire);
   assert.equal(reply.body.id, 1);
   return reply;
 }
 
-function record(save, name, {wire,status}, kind='denied') {
-  save({probe:name,wire,status,kind});
+function record(save, name, {body,...page}, kind='denied') {
+  save({probe:name,...page,kind});
 }
 
 export async function verifyAccess(app, ids, tokens, save) {
@@ -55,20 +57,20 @@ export async function verifyAccess(app, ids, tokens, save) {
       views:[{ key:'all', name:'All vendors', type:'table', fields:['name'] }] }],
   }, { source:'sideloaded' });
   await updateModuleInstallation(owner, 'vendor-tracker', { agent_access:'write' });
-  const { record } = await createModuleRecord(owner, { module_id:installation.module_id, collection_key:'vendors',
+  const { record:vendor } = await createModuleRecord(owner, { module_id:installation.module_id, collection_key:'vendors',
     data:{ name:'Sample vendor' }, relations:{}, expected_manifest_digest:installation.manifest_digest,
     idempotency_key:'vendor-one' });
-  const fetch = await call(app, tokens.moduleViewer, 'fetch', { id:record.resource_id });
+  const fetch = await call(app, tokens.moduleViewer, 'fetch', { id:vendor.resource_id });
   if (ids.role === 'guest') {
-    await assert.rejects(getModuleRecord(viewer, record.id), e => e.status === 404 && e.code === 'MODULE_NOT_FOUND');
+    await assert.rejects(getModuleRecord(viewer, vendor.id), e => e.status === 404 && e.code === 'MODULE_NOT_FOUND');
     denial(fetch.status,fetch.body,JSON.stringify({error:'App not found',code:'MODULE_NOT_FOUND'}));
     assert.ok(!fetch.wire.includes('Sample vendor'));
     record(save,'module',fetch);
   } else {
-    const web = await getModuleRecord(viewer, record.id);
+    const web = await getModuleRecord(viewer, vendor.id);
     const result = JSON.parse(fetch.body.result.content[0].text);
-    assert.equal(result.resource_id, record.resource_id);
-    assert.deepEqual(result.data, web.data);
+    assert.equal(result.resource_id, vendor.resource_id);
+    assert.deepEqual(result,JSON.parse(JSON.stringify(web)));
     record(save,'module',fetch,'point');
   }
   return { hiddenTaskDenied:true, readOnlyWriteDenied:true, moduleParity:true };
@@ -101,10 +103,10 @@ export async function verifyPrivate(app,save) {
   const issue = () => issuePersonalMcpToken({ orgId:org_id, userId:owner_user_id, createdBy:owner_user_id, name:'Shipping',
     scopes:[...REMOTE_MCP_DEFAULT_READ_SCOPES,'read:app-private-resources'] });
   const personal = await issue();
-  const catalog = await catalogPages(cursor=>post(app,'/api/mcp/v1',personal.raw,
+  const catalog = await catalogPages(cursor=>measure(app,personal.raw,
     {jsonrpc:'2.0',id:1,method:'tools/list',params:{cursor}}));
-  checkNames('private','owner',catalog.flatMap(page=>page.body.result.tools.map(t=>t.name)),process.env.SOURCE_SHA);
-  for (const page of catalog) record(save,'privateCatalog',page,'legacy');
+  checkNames('private','owner',catalog.flatMap(page=>JSON.parse(page.wire).result.tools.map(t=>t.name)),process.env.SOURCE_SHA);
+  save({probe:'privateCatalog',pages:catalog});
   const review = await post(routes, '/api/app-private-mcp/reviews', session.accessToken, {
     schema_version:'deft.app_private_mcp_review.v1',
     ref:{ schema_version:'deft.resource_ref.v2', provider:{ kind:'app_runtime', provider_instance_id:owned.registration_id },

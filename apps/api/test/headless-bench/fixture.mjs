@@ -145,7 +145,7 @@ export async function credentials({ org_id, user_id, role }, round) {
   return tokens;
 }
 
-export async function employee({ org_id }, slug='courier', hash=null) {
+export async function employee({ org_id, user_id }, slug='courier', hash=null) {
   const id = randomUUID(), agent = randomUUID();
   await db.insert(schema.users).values({ id: agent, kind: 'agent', name: 'Courier', email: agent + '@example.test' });
   await db.insert(schema.orgMembers).values({ org_id, user_id: agent, role: 'member', is_active: true });
@@ -159,9 +159,10 @@ export async function employee({ org_id }, slug='courier', hash=null) {
 export async function historical(ids) {
   const tokens = {};
   for (let i=0; i<profiles[ids.role].gateways; i++) {
-    const raw = i === 1 ? oauth.randomToken('deft_oat') : randomBytes(32).toString('base64url');
+    const index = i - (profiles[ids.role].gateways - 2);
+    const raw = index === 1 ? oauth.randomToken('deft_oat') : randomBytes(32).toString('base64url');
     await employee(ids,'historical-'+i,await bcrypt.hash(raw,10));
-    if (i < 2) tokens[i ? 'gatewayOAuth' : 'gateway'] = raw;
+    if (index >= 0) tokens[index ? 'gatewayOAuth' : 'gateway'] = raw;
   }
   return tokens;
 }
