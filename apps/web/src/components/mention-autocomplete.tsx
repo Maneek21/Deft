@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useState, useRef, useCallback } from 'react';
+import { useEffect, useLayoutEffect, useState, useRef, useCallback, type CSSProperties } from 'react';
 import { api, isSameWebSession } from '@/lib/api';
 import { broadcastMentionOptions, matchingMentionGroups, type MentionGroup, type MentionSelection } from '@/lib/mention-suggestions';
 import { AtSign, Users } from 'lucide-react';
@@ -261,7 +261,9 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
       className={`absolute ${side === 'below' ? 'top-full mt-1' : 'bottom-full mb-1'} left-0 w-[260px] max-w-full max-h-[240px] overflow-y-auto deft-menu-surface p-1 z-30`}
       style={{
         ...(maxHeight !== undefined ? { maxHeight } : {}),
-      }}
+        // It grows from the edge of the box it belongs to (motion 170).
+        '--motion-origin': side === 'below' ? 'top left' : 'bottom left',
+      } as CSSProperties}
     >
       {humans.map((member, i) => (
         <button

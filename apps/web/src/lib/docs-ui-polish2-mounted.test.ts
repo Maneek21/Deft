@@ -1,3 +1,4 @@
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
@@ -67,7 +68,7 @@ test('170: on a phone a channel\'s whole name is read beside the huddle, Catch u
   const browser = await launch();
   try {
     for (const [width, open] of [[390, false], [360, true]] as const) {
-      const phone = await browser.newContext({ viewport: { width, height: 800 }, hasTouch: true, isMobile: true });
+      const phone = await browser.newContext({ reducedMotion: 'reduce', viewport: { width, height: 800 }, hasTouch: true, isMobile: true });
       const tab = await phone.newPage();
       await tab.setContent(appHtml({ theme: 'light', css }));
       await tab.evaluate((knowledge: boolean) => { const w = window as any; w.__name = 'beacon-2-launch'; w.__huddle = true; w.__knowledge = knowledge; }, open);
@@ -90,7 +91,7 @@ test('170: on a phone a channel\'s whole name is read beside the huddle, Catch u
     }
     // On a desktop one line: the topic, or else the description.
     for (const topic of ['Where the docs live', null]) {
-      const wide = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      const wide = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
       await wide.setContent(appHtml({ theme: 'light', css }));
       await wide.evaluate((value: string | null) => { (window as any).__topic = value; }, topic);
       await wide.addScriptTag({ content: js });
@@ -108,7 +109,7 @@ test('polish2 D1: at 390 px the chat header clips nothing (no tab row, 44 px ico
   try {
     for (const theme of ['dark', 'light'] as const) {
       // Phone.
-      const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+      const phone = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
       const tab = await phone.newPage();
       const errors: string[] = [];
       tab.on('pageerror', (e: Error) => errors.push(e.message));
@@ -157,7 +158,7 @@ test('polish2 D1: at 390 px the chat header clips nothing (no tab row, 44 px ico
       await phone.close();
 
       // Desktop: one row (the name and the topic under it), the tabs beside the name, the members pill and the level picker shown, More hidden.
-      const desktop = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const desktop = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
       const wide = await desktop.newPage();
       await wide.setContent(appHtml({ theme, css }));
       await wide.addScriptTag({ content: js });
@@ -200,7 +201,7 @@ test('#769 r1: in a narrow desktop pane the header with the level picker clips n
   const browser = await launch();
   try {
     for (const theme of ['light', 'dark'] as const) {
-      const desktop = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+      const desktop = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1200, height: 800 } });
       const tab = await desktop.newPage();
       const errors: string[] = [];
       tab.on('pageerror', (e: Error) => errors.push(e.message));
@@ -264,7 +265,7 @@ test('#769 r4: the level picker is an icon pill the size of the old mute toggle;
         { label: '1200 px, coarse pointer', viewport: 1200, width: '100%', huddle: true, knowledge: false, touch: true },
       ]) {
         const at = `${theme}, ${c.label}`;
-        const context = await browser.newContext({ viewport: { width: c.viewport, height: 800 }, hasTouch: c.touch });
+        const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: c.viewport, height: 800 }, hasTouch: c.touch });
         try {
           const page = await context.newPage();
           const errors: string[] = [];
@@ -352,7 +353,7 @@ test('polish2 D1 phone views: Chat and Docs are in More with the current one che
       for (const width of [390, 360]) {
         for (const dm of [false, true]) {
           const label = `${theme} ${width}${dm ? ' DM' : ''}`;
-          const phone = await browser.newContext({ viewport: { width, height: 800 }, hasTouch: true, isMobile: true });
+          const phone = await browser.newContext({ reducedMotion: 'reduce', viewport: { width, height: 800 }, hasTouch: true, isMobile: true });
           const tab = await phone.newPage();
           const errors: string[] = [];
           tab.on('pageerror', (e: Error) => errors.push(e.message));
@@ -441,7 +442,7 @@ test('polish2 D1 phone views: Chat and Docs are in More with the current one che
       }
     }
     // A desktop keeps the inline tabs and shows no chip in Docs.
-    const desktop = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const desktop = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
     const wide = await desktop.newPage();
     await wide.setContent(appHtml({ theme: 'light', css }));
     await wide.addScriptTag({ content: js });
@@ -474,7 +475,7 @@ test('polish2 P12: the sidebar scroll area fades the edge where more is hidden, 
   const js = await bundleOf(FADE_HARNESS);
   const browser = await launch();
   try {
-    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 390, height: 844 } });
     const tab = await context.newPage();
     const errors: string[] = [];
     tab.on('pageerror', (e: Error) => errors.push(e.message));
@@ -527,7 +528,7 @@ test('polish2 r1 (M3, M4): a long channel name truncates with the whole name in 
   const browser = await launch();
   try {
     // A desktop with the sidebar open: 1280 less the 240 px sidebar.
-    const desktop = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const desktop = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
     const tab = await desktop.newPage();
     const errors: string[] = [];
     tab.on('pageerror', (e: Error) => errors.push(e.message));
@@ -554,7 +555,7 @@ test('polish2 r1 (M3, M4): a long channel name truncates with the whole name in 
     await desktop.close();
 
     // On touch the same pills take the 44 px floor.
-    const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const phone = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     const small = await phone.newPage();
     await small.setContent(appHtml({ theme: 'dark', css }));
     await small.evaluate((name: string) => { (window as any).__name = name; }, long);
@@ -598,7 +599,7 @@ test('polish2 r2 (I1): in the editor a run of blocks has one label and a continu
   try {
     for (const theme of ['dark', 'light'] as const) {
       const mount = async (highlights: unknown[]) => {
-        const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+        const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
         const tab = await context.newPage();
         const errors: string[] = [];
         tab.on('pageerror', (e: Error) => errors.push(e.message));
