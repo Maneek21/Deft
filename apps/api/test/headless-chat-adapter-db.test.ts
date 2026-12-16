@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
-import { after, before, test } from 'node:test';
+import { after, before, test, type TestContext } from 'node:test';
+import pg from 'pg';
 import { setTimeout as delay } from 'node:timers/promises';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   agentEmployees, jobQueue, mcpTokens, messages, nativeCreateRequests, orgMembers, orgs, spaceMembers, spaces, users,
-  userGroupMembers, userGroups,
+  appPrivateDeftySeals, userGroupMembers, userGroups,
 } from '@deft/db/schema';
 import { db, type DbTransaction } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
+import { ensureDeftyEmployee } from '../src/lib/ensure-defty-membership.js';
 import { mcpIntent } from '../src/lib/mcp-intent.js';
 import { issuePersonalMcpToken, resolveMcpPrincipal } from '../src/lib/mcp-token.js';
 import { humanMessagePost, humanSendMessage } from '../src/lib/mcp-tools/human/domains/chat.js';
@@ -184,31 +186,33 @@ test('failure before commit leaves no post or employee delivery', async t => {
 // Keep the writer open until PostgreSQL confirms that the other session is
 // waiting on its room lock. A delay alone cannot establish this ordering.
 async function behindRoomLock<T>(spaceId: string, change: (tx:DbTransaction) => Promise<void>, send: () => Promise<T>,
-  lockSource: 'room' | 'participant-trigger' = 'room') {
-  let pending: Promise<T> | undefined;
+  lockSource: 'room' | 'participant-trigger' | 'actor' = 'room', tenant = orgId) {
+  let pending: Promise<{value:T} | {error:unknown}> | undefined;
   let blocked = false;
+  let settled = false;
   await db.transaction(async tx => {
     if (lockSource === 'room') {
       await tx.select({id:spaces.id}).from(spaces)
-        .where(and(eq(spaces.org_id,orgId),eq(spaces.id,spaceId))).for('update');
+        .where(and(eq(spaces.org_id,tenant),eq(spaces.id,spaceId))).for('update');
     }
     await change(tx);
-    pending = send();
+    pending = send().then(value => ({value}), (error:unknown) => ({error})).finally(() => { settled = true; });
     const deadline = Date.now()+10000;
-    while (Date.now()<deadline) {
+    while (!settled && Date.now()<deadline) {
+      await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
       const wait = await tx.execute(sql`SELECT 1 FROM pg_stat_activity
-        WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid))
-          AND query ILIKE '%spaces%' AND query ILIKE '%for update%'`);
+        WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`);
       if (wait.rows.length) { blocked = true; break; }
       await delay(20);
     }
   });
   const result = await pending!;
-  assert.ok(blocked,'delivery must wait for the competing room writer');
-  return result;
+  if ('error' in result) throw result.error;
+  assert.ok(blocked,'delivery must wait for the competing writer');
+  return result.value;
 }
 
-test('production participant and message guards serialize a third member against send and replay', async () => {
+test('production participant and message guards serialize a third member against send and replay', async t => {
   const guards = await db.execute(sql`SELECT tgname FROM pg_trigger WHERE tgenabled IN ('O','A') AND
     ((tgrelid='space_members'::regclass AND tgname='app_private_defty_participant_guard') OR
      (tgrelid='messages'::regclass AND tgname='app_private_defty_message_guard'))`);
@@ -223,7 +227,20 @@ test('production participant and message guards serialize a third member against
   });
   const replay = () => humanSendMessage({...input,idempotency_key:key},ctx);
   assert.equal(JSON.parse((await replay()).content[0]!.text).target_user_id,employeeUser);
-  for (const call of [() => humanSendMessage({space_id:dm,content:input.content},ctx),replay]) {
+  for (const actor of ['user','employee']) {
+    const busy = await childFirst(t,async tx => {
+      if (actor === 'user') await tx.update(users).set({name:'Robin'}).where(eq(users.id,employeeUser));
+      else await tx.update(agentEmployees).set({last_mcp_call_at:new Date()})
+        .where(and(eq(agentEmployees.org_id,orgId),eq(agentEmployees.id,employee)));
+      await tx.update(spaceMembers).set({is_muted:false})
+        .where(and(eq(spaceMembers.space_id,dm),eq(spaceMembers.user_id,employeeUser)));
+    },replay);
+    assert.match(busy.content[0]!.text,/INTENT_BUSY/);
+    assert.ok(!busy.content[0]!.text.includes(employeeUser));
+    assert.ok(wasReplayed(await replay()));
+  }
+  for (const call of [() => humanSendMessage({space_id:dm,content:input.content},ctx),
+    () => humanMessagePost({space_id:dm,content:input.content},ctx), () => humanSendMessage(input,ctx),replay]) {
     const beforeJobs = await jobs();
     try {
       const refused = await behindRoomLock(dm,async tx => {
@@ -244,7 +261,7 @@ test('the sender must still belong to the room after the lock wait', async () =>
   try {
     const refused = await behindRoomLock(room,async tx => {
       await tx.delete(spaceMembers).where(and(eq(spaceMembers.space_id,room),eq(spaceMembers.user_id,userId)));
-    },() => humanMessagePost({space_id:room,content},ctx));
+    },() => humanMessagePost({space_id:room,content},ctx),'participant-trigger');
     assert.equal(refused.isError,true);
     assert.equal((await rows(content)).length,0);
   } finally {
@@ -265,22 +282,196 @@ test('group mentions and direct overlap publish only to still-eligible employees
   await db.insert(spaceMembers).values({space_id:room,user_id:secondUser});
   const content = '@crew <@'+employeeUser+'|Robin> hello';
   assert.deepEqual(await recipients(await send(content)),[employee,secondEmployee].sort());
-  for (const change of ['inactive','posting-only','left']) {
+  const ordinary = await behindRoomLock(room,async tx => {
+    await tx.update(agentEmployees).set({last_mcp_call_at:new Date()})
+      .where(and(eq(agentEmployees.org_id,orgId),eq(agentEmployees.id,secondEmployee)));
+  },() => send(content),'actor');
+  assert.deepEqual(await recipients(ordinary),[employee,secondEmployee].sort());
+  for (const change of ['inactive','posting-only','group-exit','org-inactive','left']) {
     const identity = and(eq(agentEmployees.org_id,orgId),eq(agentEmployees.id,secondEmployee));
     try {
       const result = await behindRoomLock(room,async tx => {
         if (change === 'left') {
           await tx.delete(spaceMembers).where(and(eq(spaceMembers.space_id,room),eq(spaceMembers.user_id,secondUser)));
+        } else if (change === 'group-exit') {
+          await tx.delete(userGroupMembers).where(and(eq(userGroupMembers.group_id,group),eq(userGroupMembers.user_id,secondUser)));
+        } else if (change === 'org-inactive') {
+          await tx.update(orgMembers).set({is_active:false}).where(and(eq(orgMembers.org_id,orgId),eq(orgMembers.user_id,secondUser)));
         } else {
           await tx.update(agentEmployees).set(change === 'inactive' ? {is_active:false}
             : {disabled_tools:['deft:post-messages-only']}).where(identity);
         }
-      },() => send(content));
+      },() => send(content),change === 'left' ? 'participant-trigger' : 'actor');
       assert.deepEqual(await recipients(result),[employee]);
     } finally {
+      if (change === 'group-exit') await db.insert(userGroupMembers).values({group_id:group,user_id:secondUser}).onConflictDoNothing();
+      if (change === 'org-inactive') await db.update(orgMembers).set({is_active:true})
+        .where(and(eq(orgMembers.org_id,orgId),eq(orgMembers.user_id,secondUser)));
       await db.update(agentEmployees).set({is_active:true,disabled_tools:[]}).where(identity);
     }
   }
+});
+
+// Reverse order: pause the real sender immediately after its room lock.
+// A second session takes a child lock and enters the production trigger.
+// Resume only when PostgreSQL identifies the sender as the blocker. No
+// query or result is substituted, including commit and rollback.
+async function childFirst<T>(t:TestContext, change:(tx:DbTransaction)=>Promise<void>, send:()=>Promise<T>) {
+  const original = pg.Client.prototype.query;
+  let writer: Promise<{error?:unknown}> | undefined;
+  let observed = false;
+  const barrier = t.mock.method(pg.Client.prototype,'query',function(this:pg.Client,...args:unknown[]) {
+    const response = Reflect.apply(original,this,args);
+    const statement = (args[0] as {text?:string})?.text;
+    if (writer || !statement?.includes('for update of "spaces"')) return response;
+    return Promise.resolve(response).then(async result => {
+      writer = db.transaction(change).then(() => ({}),(error:unknown) => ({error}));
+      const deadline = Date.now()+8000;
+      while (Date.now()<deadline) {
+        await this.query('SELECT pg_stat_clear_snapshot()');
+        const wait = await this.query(`SELECT 1 FROM pg_stat_activity
+          WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid))
+            AND (query ILIKE '%space_members%' OR query ILIKE '%messages%')`);
+        if (wait.rows.length) { observed = true; break; }
+        await delay(15);
+      }
+      return result;
+    });
+  });
+  try {
+    return await send();
+  } finally {
+    barrier.mock.restore();
+    const outcome = await writer;
+    if (outcome?.error) throw outcome.error;
+    assert.ok(observed,'the child writer must be waiting for the delivery room lock');
+  }
+}
+
+async function seededReply() {
+  const root = randomUUID(), anchor = randomUUID(), reply = randomUUID(), key = randomUUID();
+  const input = {space_id:room,parent_id:anchor,content:randomUUID()};
+  const intent = mcpIntent(createHmac('sha256',env.JWT_SECRET).update('workspace-receipts-v1').digest(),
+    writeScope('message_post',key,ctx),input);
+  await db.transaction(async tx => {
+    await tx.insert(messages).values([{id:root,parent_id:null},{id:anchor,parent_id:root},{id:reply,parent_id:root}]
+      .map(row => ({...row,space_id:room,org_id:orgId,user_id:userId,content:row.id === reply ? input.content : row.id})));
+    await tx.insert(nativeCreateRequests).values({...intent,resource_id:reply});
+  });
+  return {root,anchor,reply,input,replay:() => humanMessagePost({...input,idempotency_key:key},ctx)};
+}
+
+test('real marker and mute updates coexist with membership checks for send and replay',async t => {
+  const {replay,root} = await seededReply();
+  for (const update of [{is_muted:true},{last_read_at:new Date(),last_read_message_id:root}]) {
+    for (const send of [replay,() => humanMessagePost({space_id:room,content:randomUUID()},ctx)]) {
+      const result = await childFirst(t,async tx => {
+        await tx.update(spaceMembers).set(update).where(and(eq(spaceMembers.space_id,room),eq(spaceMembers.user_id,userId)));
+      },send);
+      assert.equal(result.isError,false,result.content[0]!.text);
+    }
+  }
+});
+
+test('a competing edit is busy on replay and rolls back a fresh reply',async t => {
+  const {anchor,reply,input,replay} = await seededReply();
+  for (const id of [reply,anchor]) {
+    const result = await childFirst(t,async tx => {
+      await tx.update(messages).set({content:randomUUID()}).where(and(eq(messages.org_id,orgId),eq(messages.id,id)));
+    },id === reply ? replay : () => humanMessagePost(input,ctx));
+    assert.match(result.content[0]!.text,id === reply ? /INTENT_BUSY/ : /CONFLICT/);
+  }
+  assert.equal((await rows(input.content)).length,1);
+  assert.ok(wasReplayed(await replay()));
+});
+
+test('an incidental employee leaving during publication does not abort the human post',async t => {
+  const member = {space_id:room,user_id:employeeUser};
+  await db.insert(spaceMembers).values(member).onConflictDoNothing();
+  try {
+    const result = await childFirst(t,async tx => {
+      await tx.delete(spaceMembers).where(and(eq(spaceMembers.space_id,room),eq(spaceMembers.user_id,employeeUser)));
+    },() => humanSendMessage({space_id:room,content:'@crew hello'},ctx));
+    assert.equal(result.isError,false,result.content[0]!.text);
+    const id = JSON.parse(result.content[0]!.text).id;
+    assert.equal((await deliveries()).some(row => (row.data as {messageId:string}).messageId === id),false);
+  } finally { await db.insert(spaceMembers).values(member).onConflictDoNothing(); }
+});
+
+test('room and thread sends cannot follow a swapped DM peer',async () => {
+  const anchor = randomUUID();
+  await db.insert(messages).values({id:anchor,space_id:dm,org_id:orgId,user_id:userId,content:anchor});
+  for (const call of [humanMessagePost,humanSendMessage]) {
+    for (const parent_id of [undefined,anchor]) {
+      const content = randomUUID();
+      try {
+        const result = await behindRoomLock(dm,async tx => {
+          await tx.update(spaceMembers).set({user_id:secondUser})
+            .where(and(eq(spaceMembers.space_id,dm),eq(spaceMembers.user_id,employeeUser)));
+        },() => call({space_id:dm,parent_id,content},ctx),'participant-trigger');
+        assert.equal(result.isError,true);
+        assert.equal((await rows(content)).length,0);
+      } finally {
+        await db.update(spaceMembers).set({user_id:employeeUser})
+          .where(and(eq(spaceMembers.space_id,dm),eq(spaceMembers.user_id,secondUser)));
+      }
+    }
+  }
+});
+
+test('a moved anchor never authorizes a reply under its previous root',async () => {
+  const {anchor,input,replay} = await seededReply();
+  const other = randomUUID();
+  await db.insert(messages).values({id:other,space_id:room,org_id:orgId,user_id:userId,content:other});
+  assert.ok(wasReplayed(await replay()));
+  const result = await behindRoomLock(room,async tx => {
+    await tx.update(messages).set({parent_id:other}).where(and(eq(messages.org_id,orgId),eq(messages.id,anchor)));
+  },() => humanMessagePost(input,ctx),'participant-trigger');
+  assert.equal(result.isError,true);
+  assert.equal((await replay()).isError,true);
+  await db.update(messages).set({is_deleted:true}).where(and(eq(messages.org_id,orgId),eq(messages.id,other)));
+  const refused = await humanSendMessage({thread_id:anchor,content:'@defty hello'},ctx);
+  assert.equal(refused.isError,true);
+  assert.equal((await rows(input.content)).length,1);
+});
+
+test('a role change while the writer waits invalidates send and replay',async () => {
+  const {replay} = await seededReply();
+  const actor = and(eq(orgMembers.org_id,orgId),eq(orgMembers.user_id,userId));
+  const content = randomUUID();
+  for (const call of [replay,() => humanMessagePost({space_id:room,content},ctx)]) {
+    try {
+      const result = await behindRoomLock(room,async tx => {
+        await tx.update(orgMembers).set({role:'guest'}).where(actor);
+      },call,'actor');
+      assert.equal(result.isError,true);
+    } finally { await db.update(orgMembers).set({role:'member'}).where(actor); }
+  }
+  assert.equal((await rows(content)).length,0);
+});
+
+// The production seal is permanent. Give it an isolated tenant for the
+// lifetime of the disposable CI database and revoke its test credential.
+test('a seal committed during preparation prevents ordinary delivery',async () => {
+  const tenant = randomUUID(), owner = randomUUID(), space = randomUUID();
+  await db.insert(orgs).values({id:tenant,name:'Private chat',slug:'chat-'+tenant});
+  await db.insert(users).values({id:owner,name:'Writer',email:owner+'@example.invalid',kind:'human'});
+  await db.insert(orgMembers).values({org_id:tenant,user_id:owner,role:'member'});
+  const {userId:defty} = await ensureDeftyEmployee(tenant);
+  await db.insert(spaces).values({id:space,org_id:tenant,name:'Private',type:'agent_conversation',created_by:owner});
+  await db.insert(spaceMembers).values([owner,defty].map(user_id => ({space_id:space,user_id})));
+  const issued = await issuePersonalMcpToken({orgId:tenant,userId:owner,createdBy:owner,name:'Chat',
+    scopes:['read:messages','write:messages']});
+  try {
+    const principal = await resolveMcpPrincipal(issued.raw);
+    assert.equal(principal.kind,'human');
+    const result = await behindRoomLock(space,async tx => {
+      await tx.insert(appPrivateDeftySeals).values({org_id:tenant,space_id:space,owner_user_id:owner,defty_user_id:defty});
+    },() => humanMessagePost({space_id:space,content:randomUUID()},{...principal,principal_kind:principal.kind}),'room',tenant);
+    assert.equal(result.isError,true);
+    assert.deepEqual(await db.select({id:messages.id}).from(messages)
+      .where(and(eq(messages.org_id,tenant),eq(messages.space_id,space))),[]);
+  } finally { await db.delete(mcpTokens).where(eq(mcpTokens.org_id,tenant)); }
 });
 
 test('a revoked connection cannot create a message even without a retry key', async () => {
