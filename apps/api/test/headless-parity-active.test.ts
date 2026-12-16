@@ -91,6 +91,15 @@ for (const name of ['inbox_mark_all_read','message_post'] as const) {
           trace.push('setup');
           return {rows:[]};
         }
+        if(name==='inbox_mark_all_read' && text.includes('set_config')){
+          assert.match(text,/lock_timeout.*1500[\s\S]*statement_timeout.*10000/);
+          trace.push('setup');
+          return {rows:[]};
+        }
+        if(name==='inbox_mark_all_read' && text==='commit'){
+          trace.push('commit');
+          return {rows:[]};
+        }
         if(text.includes('pg_try_advisory')){trace.push('lock');return {rows:[{acquired:true}]};}
         if(text.includes('from "org_members"') && text.includes('is_active') && text.includes('for share')
             && values.includes(identity.org_id) && values.includes(identity.user_id)){
@@ -113,15 +122,26 @@ for (const name of ['inbox_mark_all_read','message_post'] as const) {
       trace.push(/from "org_members".*is_active/is.test(q.text)?'recheck':q.text);
       return {rows:active?[['membership',identity.role]]:[]};
     });
+    const missingHistory=async(key:string)=>{
+      const {withActiveReplay}=await import('../src/lib/mcp-tools/human/domains/tasks.js');
+      return withActiveReplay(name,{idempotency_key:key},identity,async()=>assert.fail('unexpected effect'));
+    };
     if(name==='inbox_mark_all_read'){
       active=false;
+      const lower=await missingHistory('inactive');
+      assert.equal(lower.content[0]!.text,'Workspace membership required');
+      assert.deepEqual(trace.splice(0),['begin','lock','member','rollback','recheck']);
       const denied=await call(identity,'inactive');
       assert.equal(denied.isError,true);
       assert.equal(denied.content[0]!.text,'Workspace membership required');
-      assert.deepEqual(trace.splice(0),['begin','lock','member','rollback','recheck']);
+      assert.deepEqual(trace.splice(0),['begin','setup','member','commit','recheck']);
       active=true;
+      const refused=await call(identity,'active');
+      assert.deepEqual(refused,{isError:true,structuredContent:{code:'VALIDATION_ERROR'},
+        content:[{type:'text',text:'VALIDATION_ERROR: idempotency_key is not accepted for this tool.'}]});
+      assert.deepEqual(trace.splice(0),['begin','setup','member','token','commit']);
     }
-    const answer=await call(identity,name==='message_post'?'lost':'active');
+    const answer=name==='message_post'?await call(identity,'lost'):await missingHistory('active');
     assert.equal(answer.isError,true);
     assert.equal(answer.content[0]!.text,'UNKNOWN_COMPLETION: Check the original receipt before trying again.');
     if(name==='message_post'){
