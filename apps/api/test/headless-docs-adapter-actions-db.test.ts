@@ -89,7 +89,8 @@ test('threads and proposals commit with receipts while archive requires review',
     const proposals = async () => (await client.query('SELECT status FROM document_suggestions WHERE org_id=$1 AND document_id=$2', [orgId, doc])).rows;
     for (const [name, payload] of [['document_comment', comment], ['document_edit', edit], ['note_archive', archive]] as const) {
       const result = await handler(name)({ ...payload, idempotency_key: 'one' }, ctx);
-      assert.match(result.content[0]!.text, /UNKNOWN_COMPLETION/);
+      if (name === 'note_archive') assert.match(result.content[0]!.text, /UNKNOWN_COMPLETION/);
+      else assert.deepEqual(JSON.parse(result.content[0]!.text), { code: 'TOOL_UNAVAILABLE', error: 'This tool is not available yet.' });
     }
     const privateDrive = await fx.insertDrive({ kind: 'private' });
     const privateDoc = await fx.insertDocument({ driveId: privateDrive });
@@ -252,7 +253,8 @@ test('threads and proposals commit with receipts while archive requires review',
       // must never satisfy this other credential family.
       for (const [tool, input] of [['document_comment', cells], ['sheet_write_cells', sheetEdit],
         ['document_edit', { ...edit, document_id: child }]] as const) {
-        assert.match((await handler(tool)({ ...input, idempotency_key: 'one' }, actor)).content[0]!.text, /UNKNOWN_COMPLETION/);
+        assert.deepEqual(JSON.parse((await handler(tool)({ ...input, idempotency_key: 'one' }, actor)).content[0]!.text),
+          { code: 'TOOL_UNAVAILABLE', error: 'This tool is not available yet.' });
         const created = await run(tool, input, 'one', false, false, actor);
         assert.equal(created.replayed, false);
         assert.ok((await run(tool, input, 'one', false, false, actor)).replayed);
@@ -310,11 +312,31 @@ test('threads and proposals commit with receipts while archive requires review',
       barriers: [doc, child].map(id => accessLossBarrierCovers(orgId, id, member)),
       documents: (await client.query('SELECT id, revision, updated_at, deleted_at, is_deleted FROM documents WHERE org_id=$1 ORDER BY id', [orgId])).rows,
       proposals: await proposals(),
-      effects: await Promise.all(['attention_items', 'attention_events', 'job_queue', 'notifications', 'document_versions',
+      effects: await Promise.all(['attention_items', 'attention_events', 'job_queue', 'notifications', 'document_versions', 'document_comments',
         'agent_actions', 'document_shares', 'native_create_requests'].map(async table =>
         (await client.query('SELECT count(*) FROM ' + table + ' WHERE org_id=$1', [orgId])).rows[0].count)),
     });
+    // Seed real operation receipts. The personal tools must not even project
+    // them. The independent transaction scenarios above use test operations.
+    const secret = createHmac('sha256', env.JWT_SECRET).update('workspace-receipts-v1').digest();
+    const held = [['document_edit', edit, proposal.data.action_id],
+      ['document_comment', comment, retry.data.comment_id],
+      ['sheet_write_cells', { ...edit, ops: [{ op: 'set_cells', cells: [{ cell: 'A1', raw: 2 }] }] }, randomUUID()]] as const;
+    for (const [name, input, resource_id] of held) {
+      await db.insert(nativeCreateRequests).values({
+        ...mcpIntent(secret, writeScope(name, 'stored', ctx), input), resource_id,
+      });
+    }
     const before = await snapshot();
+    for (const [name, input] of held) {
+      for (const key of [undefined, 'new', 'stored']) {
+        const result = await handler(name)({ ...input, ...(key ? { idempotency_key: key } : {}) }, ctx);
+        assert.equal(result.isError, true);
+        assert.equal(wasReplayed(result), false);
+        assert.deepEqual(JSON.parse(result.content[0]!.text), { code: 'TOOL_UNAVAILABLE', error: 'This tool is not available yet.' });
+        assert.deepEqual(await snapshot(), before);
+      }
+    }
     for (const path of ['', '/tools/call']) {
       for (const extra of [{}, { preview: true }, { confirmed: true, manifest: 'unsigned' }]) {
         const params = { name: 'note_archive', arguments: { ...archive, ...extra } };
@@ -338,7 +360,6 @@ test('threads and proposals commit with receipts while archive requires review',
     assert.deepEqual((await run('document_comment', comment)).data, { commented: true });
     assert.deepEqual((await run('document_edit', edit)).data, { landing: 'suggest' });
     await restoreDocument({ orgId, userId: member, documentId: doc });
-    const secret = createHmac('sha256', env.JWT_SECRET).update('workspace-receipts-v1').digest();
     await db.insert(nativeCreateRequests).values({ ...mcpIntent(secret, writeScope('note_archive', 'done', ctx), archive), resource_id: doc });
     const replay = await handler('note_archive')({ ...archive, idempotency_key: 'done' }, ctx);
     assert.ok(wasReplayed(replay));
