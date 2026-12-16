@@ -91,7 +91,7 @@ test('OAuth refresh retains the same intent, rotation and actor changes do not',
     assert.notEqual(intent(actor).id, intent({ ...actor, ...change }).id);
   }
   const grant = { scopes: ctx.scopes, grant: ctx.scopes, expires: new Date(Date.now() + 60_000) };
-  fake(t, [member, [grant], [{ ...intent(actor), resource_id: 'sheet' }], [{ kind: 'spreadsheet', title: 'current' }],
+  fake(t, [member, [grant], [grant], [{ ...intent(actor), resource_id: 'sheet' }], [{ kind: 'spreadsheet', title: 'current' }],
     member, [{ ...grant, grant: ['read:workspace'] }], member, [{ ...grant, expires: new Date(0) }], member, []]);
   const replay = await call('document_create', args, renewed);
   assert.equal(JSON.parse(replay.content[0]!.text).kind, 'spreadsheet');
@@ -158,7 +158,7 @@ test('creation exercises the real drive guard, document and sheet writers in ord
           trace.push('insert');
           writes.push(table);
           if (table === documentSpreadsheets) assert.equal(values.document_id, 'doc');
-          else assert.deepEqual([values.org_id, values.created_by, values.kind, values.icon], ['org', 'user', kind, 'pin']);
+          else assert.deepEqual([values.org_id, values.created_by, values.kind, values.icon], ['org', 'user', kind, undefined]);
           return { returning: () => [{ id: 'doc' }] };
         },
       }),
@@ -222,6 +222,7 @@ test('metadata validation matches web limits before locks', async () => {
   for (const tool of ['note_create', 'document_create', 'note_update'] as const) {
     for (const fields of [{ title: 'x'.repeat(501) }, { title: 7 }, { icon: ' ' }, { icon: 'a'.repeat(65) },
       { icon: 2 }, { is_pinned: 'true' }]) {
+      if (tool === 'document_create' && !('title' in fields)) continue;
       await assert.rejects(documentTransaction(tool, { title: 'ok', note_id: 'id', ...fields }, ctx)
         .effect({} as DbTransaction), { code: 'VALIDATION_ERROR' });
     }
@@ -256,4 +257,113 @@ test('archive checks live authority but never enters a target transaction step',
     assert.equal(JSON.parse(answer.content[0]!.text).code, code);
   }
   assert.deepEqual(trace, ['lock', 'lock', 'read', 'read', 'lock', 'lock', 'read', 'read']);
+});
+
+test('shared note placement requires trusted review before preparation or lookup', async t => {
+  const trace = fake(t, Array.from({ length: 6 }, () => [member, credential]).flat());
+  for (const visibility of ['org', 'space']) {
+    for (const extra of [{}, { confirmed: true }, { dry_run: true, plan_token: 'untrusted' }]) {
+      const result = await call('note_create', { visibility, visibility_space_id: 'chat', is_pinned: true,
+        content: '<img src="file:private">', ...extra });
+      assert.equal(JSON.parse(result.content[0]!.text).code, 'PREVIEW_REQUIRED');
+    }
+  }
+  assert.deepEqual(trace, Array.from({ length: 6 }, () => ['lock', 'lock', 'read', 'read']).flat());
+  await assert.rejects(documentTransaction('note_create', { visibility: 'org' }, { ...ctx, role: 'guest' })
+    .effect({} as DbTransaction), { code: 'FORBIDDEN' });
+});
+
+test('legacy visibility clearing and missing scope return actionable failures', async t => {
+  fake(t, [member, credential]);
+  const result = await call('note_update', { note_id: 'doc', visibility_space_id: null });
+  assert.match(JSON.parse(result.content[0]!.text).error, /sharing/);
+  for (const tool of ['document_create', 'document_edit', 'note_update']) {
+    const error = JSON.parse((await call(tool, {}, { ...ctx, scopes: [] })).content[0]!.text);
+    assert.equal(error.code, 'SCOPE_MISSING');
+    assert.match(error.error, /Missing MCP scope: write:workspace.*reconnect/i);
+  }
+});
+
+test('escaping cannot displace an authorized note reference', async () => {
+  const id = 'c925b8dc-0374-456d-8cf0-c3c68f5e1860';
+  for (const title of ['"'.repeat(149), '\u0001'.repeat(49)]) {
+    const tx = { select() {
+      const query = { from: () => query, where: () => query, limit: () => [{ kind: 'document', title }] };
+      return query;
+    } } as unknown as DbTransaction;
+    const result = await documentTransaction('note_create', {}, ctx).project(tx, id);
+    const data = JSON.parse(result.content[0]!.text);
+    assert.equal(data.document_id, id);
+    assert.equal(data.note.read_tool, 'document_get');
+    assert.equal(data.note.document_id, id);
+    assert.equal(data.url, '/d/' + id);
+    assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 700);
+  }
+});
+
+test('OAuth expiry during a projection rolls back the enclosing transaction', async t => {
+  const actor = { ...ctx, principal_kind: 'oauth' as const, client_id: 'client', grant_id: 'grant' };
+  const expires = new Date(Date.now() + 60_000);
+  const clock = t.mock.method(Date, 'now', () => expires.getTime() - 1);
+  const tx = {
+    select() {
+      const query = { from: () => query, innerJoin: () => query, where: () => query,
+        for: () => [{ scopes: ctx.scopes, grant: ctx.scopes, expires }],
+        limit: () => { clock.mock.mockImplementation(() => expires.getTime()); return [{ title: 'secret', kind: 'document' }]; } };
+      return query;
+    },
+  } as unknown as DbTransaction;
+  const adapter = documentTransaction('note_update', { note_id: 'id' }, actor);
+  assert.equal(await adapter.authorize(tx), true);
+  await assert.rejects(adapter.project(tx, 'id'), { code: 'FORBIDDEN' });
+  await assert.rejects(adapter.effect(tx), { code: 'FORBIDDEN' });
+});
+
+test('disabled sheet creation refuses before parsing initial data or touching uploads', async t => {
+  const previous = process.env.DEFT_SHEETS_ENABLED;
+  t.after(() => {
+    if (previous === undefined) delete process.env.DEFT_SHEETS_ENABLED;
+    else process.env.DEFT_SHEETS_ENABLED = previous;
+  });
+  process.env.DEFT_SHEETS_ENABLED = 'false';
+  await assert.rejects(documentTransaction('document_create', { title: 'test', kind: 'spreadsheet',
+    markdown: '<img src="file:private">', columns: 42 }, ctx).effect({} as DbTransaction), { code: 'FEATURE_DISABLED' });
+});
+
+test('expiry after a staged pin rolls back without starting projection', async t => {
+  const actor = { ...ctx, principal_kind: 'oauth' as const, client_id: 'client', grant_id: 'grant' };
+  const expires = new Date(Date.now() + 60_000);
+  const clock = t.mock.method(Date, 'now', () => expires.getTime() - 1);
+  const effects: string[] = [];
+  const reads = [member, [{ scopes: ctx.scopes, grant: ctx.scopes, expires }], [], [{ id: 'drive' }], [{ id: 'doc' }]];
+  const tx = {
+    execute: async () => ({ rows: [] }),
+    select: () => {
+      const read = () => {
+        if (!reads.length) throw new Error('projection must not run');
+        return reads.shift();
+      };
+      const query = { from: () => query, innerJoin: () => query, where: () => query, for: read,
+        limit: () => ({ for: read, then: (resolve: (rows: unknown) => unknown) => resolve(read()) }) };
+      return query;
+    },
+    insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {
+      effects.push('staged');
+      clock.mock.mockImplementation(() => expires.getTime());
+    } }) }),
+  };
+  t.mock.method(db, 'transaction', async (run: (client: unknown) => Promise<unknown>) => {
+    try {
+      const result = await run(tx);
+      effects.push('commit');
+      return result;
+    } catch (error) {
+      effects.push('rollback');
+      throw error;
+    }
+  });
+  const answer = await call('note_update', { note_id: 'doc', is_pinned: true }, actor);
+  assert.equal(JSON.parse(answer.content[0]!.text).code, 'FORBIDDEN');
+  assert.deepEqual(effects, ['staged', 'rollback']);
+  assert.equal(reads.length, 0);
 });

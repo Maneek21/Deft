@@ -25,3 +25,15 @@ test('required-key person calls never fall through into independent action or co
   assert.ok(person.includes('syncApprovalToAttention(action)'));
   assert.ok(!person.includes("compatibility: 'new'"));
 });
+
+test('review is required before preparing a shared note and catalog copy discloses the holds', () => {
+  const create = source.slice(source.indexOf('const visibility = parsed.data.visibility'), source.indexOf('project: authority.guard'));
+  const refusal = create.indexOf("'PREVIEW_REQUIRED'");
+  assert.ok(refusal > 0);
+  for (const call of ['createNoteDocumentInTx(', 'noteContentJson(', 'setFavorite(']) {
+    assert.ok(create.indexOf(call) > refusal, call);
+  }
+  assert.match(source, /org and space require review in Deft/);
+  assert.match(source, /Edit content and sharing in Deft/);
+  assert.match(source, /This call cannot authorize deletion/);
+});

@@ -212,3 +212,71 @@ test('escaped action titles and long references stay within a compact tool resul
     assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 750);
   }
 });
+
+test('only a still-authorized commenter can distinguish a move from lost access', async () => {
+  let role: string | null = 'edit';
+  const tx = {
+    execute: async () => ({ rows: [{ role }] }),
+    select: () => {
+      let table: unknown;
+      const query = {
+        from: (value: unknown) => { table = value; return query; },
+        where: () => query, limit: () => query,
+        for: () => table === documents ? [{ id: 'doc', drive_id: 'new' }] : [{ role: 'member', id: 'old', kind: 'open' }],
+        then: (resolve: (rows: unknown[]) => unknown) => resolve([{ drive_id: 'old' }]),
+      };
+      return query;
+    },
+  } as unknown as DbTransaction;
+  await assert.rejects(tools.documentActionTransaction('document_comment', comment, ctx).effect(tx),
+    { code: 'CONFLICT', status: 409 });
+  role = null;
+  await assert.rejects(tools.documentActionTransaction('document_comment', comment, ctx).effect(tx),
+    { code: 'NOT_FOUND', status: 404 });
+  role = 'view';
+  await assert.rejects(tools.documentActionTransaction('document_comment', comment, ctx).effect(tx),
+    { code: 'FORBIDDEN_ROLE', status: 403 });
+});
+
+test('malformed proposal operations fail before looking up a target', async () => {
+  for (const kind of ['document', 'spreadsheet'] as const) {
+    await assert.rejects(proposePersonalEdit({} as DbTransaction, {
+      orgId: 'org', userId: 'member', documentId: 'doc', edit: { kind, ops: [] },
+      decide: async () => assert.fail('unexpected landing'),
+    }), error => error instanceof DocumentRefusal && error.status === 400);
+  }
+});
+
+test('action replay keeps authorized IDs even when a title needs extensive escaping', async () => {
+  const document_id = '75f7fb65-4911-461e-86d9-a45183516f10';
+  const actionId = '1cbedf70-3d0a-4a97-bbba-3530da315aea';
+  const tx = { select() {
+    const query = { from: () => query, innerJoin: () => query, where: () => query,
+      limit: () => [{ title: '"'.repeat(149), params: {} }] };
+    return query;
+  } } as unknown as DbTransaction;
+  const result = await tools.documentActionTransaction('document_edit', { ...edit, document_id }, ctx).project(tx, actionId);
+  const data = JSON.parse(result.content[0]!.text);
+  assert.equal(data.document_id, document_id);
+  assert.equal(data.action_id, actionId);
+  assert.equal(data.url, '/d/' + document_id);
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 700);
+});
+
+test('OAuth action replays check expiry after the target query', async t => {
+  const actor = { ...ctx, principal_kind: 'oauth' as const, client_id: 'client', grant_id: 'grant' };
+  const expires = new Date(Date.now() + 60_000);
+  const clock = t.mock.method(Date, 'now', () => expires.getTime() - 1);
+  for (const name of ['document_comment', 'document_edit', 'sheet_write_cells'] as const) {
+    clock.mock.mockImplementation(() => expires.getTime() - 1);
+    const tx = { select() {
+      const query = { from: () => query, innerJoin: () => query, where: () => query,
+        for: () => [{ scopes: ctx.scopes, grant: ctx.scopes, expires }],
+        limit: () => { clock.mock.mockImplementation(() => expires.getTime()); return [{ title: 'secret' }]; } };
+      return query;
+    } } as unknown as DbTransaction;
+    const adapter = tools.documentActionTransaction(name, edit, actor);
+    assert.equal(await adapter.authorize(tx), true);
+    await assert.rejects(adapter.project(tx, 'action'), { code: 'FORBIDDEN' });
+  }
+});
