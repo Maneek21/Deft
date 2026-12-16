@@ -4,7 +4,7 @@
 import { sql } from 'drizzle-orm';
 import { db } from './db.js';
 import { OBSERVE_CHAT_MESSAGE_JOB, markObservationFailedFromJobData } from './chat-observation.js';
-import { queueWakeNotify } from './queue-wake-sql.js';
+import { queueWakeHolderLease, queueWakeLeaseRenewed, queueWakeNotify } from './queue-wake-sql.js';
 
 export const QUEUE_NAMES = {
   AGENT_JOBS: 'agent-jobs',
@@ -132,9 +132,11 @@ export async function enqueue(
       ${dedupeKey}
     )
     ON CONFLICT DO NOTHING
-    RETURNING queue, run_at
+    RETURNING queue, run_at, name, status, org_id, data
     )
-    SELECT ${queueWakeNotify(sql`queued.queue`, sql`queued.run_at`)} AS woke FROM queued
+    SELECT ${queueWakeNotify(sql`queued.queue`, sql`queued.run_at`)} AS woke,
+      ${queueWakeHolderLease(sql`queued`)} AS lease_woke
+    FROM queued
   `);
 }
 
@@ -173,9 +175,11 @@ export async function enqueueOrRearmFailed(
       AND name = ${jobName}
       AND dedupe_key = ${dedupeKey}
       AND status = 'failed'
-    RETURNING id, queue, run_at
+    RETURNING id, queue, run_at, name, status, org_id, data
     )
-    SELECT rearmed.id, ${queueWakeNotify(sql`rearmed.queue`, sql`rearmed.run_at`)} AS woke FROM rearmed
+    SELECT rearmed.id, ${queueWakeNotify(sql`rearmed.queue`, sql`rearmed.run_at`)} AS woke,
+      ${queueWakeHolderLease(sql`rearmed`)} AS lease_woke
+    FROM rearmed
   `);
   return resultRows(rearmed).length === 1 ? 'rearmed' : 'active';
 }
@@ -282,14 +286,19 @@ export async function renewJobLease(
   leaseMs = DEFAULT_LEASE_MS,
 ): Promise<boolean> {
   const normalizedLeaseMs = positiveInteger(leaseMs, DEFAULT_LEASE_MS);
+  // A reply waiting for this reply's space learns the new lease end
+  // (queue-wake-sql.ts); nothing is sent for any other job.
   const result = await db.execute(sql`
+    WITH renewed AS (
     UPDATE job_queue
     SET lock_expires_at = now() + (${normalizedLeaseMs} * interval '1 millisecond')
     WHERE id = ${jobId}
       AND status = 'running'
       AND lock_token = ${lockToken}
       AND lock_expires_at > now()
-    RETURNING id
+    RETURNING id, queue, name, org_id, data, lock_expires_at
+    )
+    SELECT renewed.id, ${queueWakeLeaseRenewed(sql`renewed`)} AS woke FROM renewed
   `);
   return resultRows(result).length === 1;
 }
@@ -355,11 +364,12 @@ export async function failJob(
       AND status = 'running'
       AND lock_token = ${lockToken}
       AND lock_expires_at > now()
-    RETURNING name, data, status, queue, run_at
+    RETURNING name, data, status, queue, run_at, org_id
     )
     SELECT settled.name, settled.data, settled.status,
       CASE WHEN settled.status = 'pending'
-        THEN ${queueWakeNotify(sql`settled.queue`, sql`settled.run_at`)} END AS woke
+        THEN ${queueWakeNotify(sql`settled.queue`, sql`settled.run_at`)} END AS woke,
+      ${queueWakeHolderLease(sql`settled`)} AS lease_woke
     FROM settled
   `);
 
@@ -413,9 +423,11 @@ export async function deferJob(
       AND status = 'running'
       AND lock_token = ${lockToken}
       AND lock_expires_at > now()
-    RETURNING id, queue, run_at
+    RETURNING id, queue, run_at, name, status, org_id, data
     )
-    SELECT deferred.id, ${queueWakeNotify(sql`deferred.queue`, sql`deferred.run_at`)} AS woke FROM deferred
+    SELECT deferred.id, ${queueWakeNotify(sql`deferred.queue`, sql`deferred.run_at`)} AS woke,
+      ${queueWakeHolderLease(sql`deferred`)} AS lease_woke
+    FROM deferred
   `);
   return resultRows(result).length === 1;
 }

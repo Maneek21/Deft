@@ -7,15 +7,47 @@ import { sql, type SQL } from 'drizzle-orm';
 import { QUEUE_WAKE_CHANNEL } from './queue-wake.js';
 
 /**
- * `pg_notify(channel, '<queue>:<ms until run_at>')` for one row, as a boolean. The delay is
- * measured against clock_timestamp() at the write, and the worker starts its
- * timer when the notice arrives (after commit), so the timer never fires
- * before the row is due, whatever the two machines' clocks say.
+ * `pg_notify(channel, '<queue>:<epoch ms>')` as a boolean (always true, safe
+ * in a SELECT list and inside CASE). The moment is absolute on the database
+ * clock, so a notice delivered late (a long transaction) still tells the
+ * worker the job is already due. `at` is a timestamp column (or a
+ * `::timestamp` value), read with `::timestamptz` exactly as the claim
+ * query's `run_at <= now()` reads it.
  */
-export function queueWakeNotify(queue: SQL, runAt: SQL): SQL {
-  // pg_notify returns void; `IS NOT NULL` makes the column a plain boolean
-  // (always true) that is safe in a SELECT list and inside CASE.
-  return sql`(pg_notify(${QUEUE_WAKE_CHANNEL}, ${queue} || ':' || GREATEST(0, ceil(extract(epoch FROM (${runAt} - clock_timestamp())) * 1000))::bigint::text) IS NOT NULL)`;
+export function queueWakeNotify(queue: SQL, at: SQL): SQL {
+  return sql`(pg_notify(${QUEUE_WAKE_CHANNEL}, ${queue} || ':' || ceil(extract(epoch FROM (${at})::timestamptz) * 1000)::bigint::text) IS NOT NULL)`;
+}
+
+/**
+ * For a just-written row (`row` names a CTE of RETURNING columns: queue,
+ * name, status, org_id, data): when it is a pending reply whose space is held
+ * by a running reply with a live lease, the claim query skips it until that
+ * lease ends without any row changing. Send the holder's lease expiry too, so
+ * the worker polls when it ends. A scalar column: adds no result rows, and
+ * for any other job the outer-row condition stops it before any scan.
+ */
+export function queueWakeHolderLease(row: SQL): SQL {
+  return sql`(SELECT bool_and(${queueWakeNotify(sql`holder.queue`, sql`holder.lock_expires_at`)})
+    FROM job_queue holder
+    WHERE ${row}.name = 'agent-reply' AND ${row}.status = 'pending'
+      AND holder.status = 'running' AND holder.queue = ${row}.queue AND holder.name = 'agent-reply'
+      AND holder.org_id = ${row}.org_id AND holder.data->>'spaceId' = ${row}.data->>'spaceId'
+      AND holder.lock_expires_at > now())`;
+}
+
+/**
+ * For a renewed lease (`row`: queue, name, org_id, data, lock_expires_at):
+ * when a reply waits for this reply's space, send the new expiry. Nothing for
+ * any other job, and nothing when no reply waits.
+ */
+export function queueWakeLeaseRenewed(row: SQL): SQL {
+  return sql`CASE WHEN ${row}.name = 'agent-reply' THEN
+    CASE WHEN EXISTS (
+      SELECT 1 FROM job_queue waiting
+      WHERE waiting.status = 'pending' AND waiting.queue = ${row}.queue AND waiting.name = 'agent-reply'
+        AND waiting.org_id = ${row}.org_id AND waiting.data->>'spaceId' = ${row}.data->>'spaceId'
+    ) THEN ${queueWakeNotify(sql`${row}.queue`, sql`${row}.lock_expires_at`)} END
+  END`;
 }
 
 export type QueueWakeExecutor = { execute(query: SQL): Promise<unknown> };
@@ -27,8 +59,8 @@ export type QueueWakeExecutor = { execute(query: SQL): Promise<unknown> };
  */
 export async function notifyQueueWake(executor: QueueWakeExecutor, queue: string, runAt: Date | SQL): Promise<void> {
   // job_queue.run_at is a timestamp without time zone, and Drizzle stores a
-  // Date as its UTC wall time. Cast the same way, so the delay is computed
-  // exactly as the claim query's `run_at <= now()` reads the column.
+  // Date as its UTC wall time. Cast the same way, so the moment is read
+  // exactly as the claim query reads the column.
   const at = runAt instanceof Date ? sql`${runAt.toISOString()}::timestamp` : runAt;
   await executor.execute(sql`SELECT ${queueWakeNotify(sql`${queue}::text`, at)}`);
 }

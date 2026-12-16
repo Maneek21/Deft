@@ -1,20 +1,28 @@
 /**
- * Job queue wake-up. Every write that makes a job due (or gives it a run
- * time) sends `pg_notify` on QUEUE_WAKE_CHANNEL in the same statement or
- * transaction as the write (queue-wake-sql.ts), so the notice is delivered
- * only after the row commits. The worker holds one LISTEN connection, taken
- * from the ordinary pool (app-database-pool-budget.ts), and:
+ * Job queue wake-up. Every write that makes a job pending (or that changes
+ * when a waiting job may run) sends `pg_notify` on QUEUE_WAKE_CHANNEL in the
+ * same statement or transaction as the write (queue-wake-sql.ts), so the
+ * notice is delivered only after the row commits. A notice carries the
+ * absolute moment, on the database clock, when the job becomes claimable:
+ * its run time, or the lease expiry of a reply that holds its space. The
+ * worker holds one LISTEN connection, taken from the ordinary pool
+ * (app-database-pool-budget.ts), and:
  *
- * - polls a queue at once when a notice says a job is due now;
- * - arms a timer for a notice's future run time, rounded up so it never
- *   fires before the job is due (retries, deferrals, delayed and scheduled
- *   jobs keep their run time to well within a second);
- * - on every (re)connect: LISTEN, read the upcoming run times already in the
- *   table, then poll every queue, so nothing committed while it was not
- *   listening is missed;
+ * - maps a notice's moment to its own clock through an offset it measures on
+ *   every read (never early: the offset is taken at the end of the read), so
+ *   a notice delivered late, after a long transaction, still polls at once
+ *   when its job is already due;
+ * - polls a queue at once when that moment has passed, otherwise arms a
+ *   timer for it, rounded up;
+ * - reads the upcoming run times and blocking leases on every (re)connect,
+ *   after LISTEN, then polls every queue, so nothing committed while it was
+ *   not listening is missed;
+ * - keeps at most `maxDeadlinesPerQueue` moments per queue. When a read or
+ *   the cap cuts the list, the last kept moment becomes the queue's horizon:
+ *   later notices are left to the read that runs when the horizon passes;
  * - polls every queue on a slow fallback (10 s) while listening, and every
- *   second while it is not, so a lost notice or a lost connection costs at
- *   most the old one-second delay until the listener is back.
+ *   second while it is not listening. A notice lost while listening (which
+ *   PostgreSQL does not do on a live session) would wait for the fallback.
  *
  * Pure: no database or environment import, so it is tested with a fake
  * connection and fake timers (test/speed-queue-wake.test.ts).
@@ -28,18 +36,39 @@ const QUEUE_WAKE_MAX_FALLBACK_MS = 12_000;
 /** Poll interval while the listener is down: the old fixed loop. */
 export const QUEUE_WAKE_DISCONNECTED_POLL_MS = 1_000;
 
-/** The next pending run times per queue (due ones are taken by the poll that
- * follows). `$1` the queues, `$2` how many per queue. Served by the
- * (status, queue, run_at) poll index. */
-export const QUEUE_WAKE_UPCOMING_SQL = `SELECT q.queue, d.delay_ms
-FROM unnest($1::text[]) AS q(queue)
-CROSS JOIN LATERAL (
-  SELECT GREATEST(0, ceil(extract(epoch FROM (job.run_at - clock_timestamp())) * 1000))::bigint AS delay_ms
-  FROM job_queue job
-  WHERE job.status = 'pending' AND job.queue = q.queue AND job.run_at > clock_timestamp()
-  ORDER BY job.run_at
-  LIMIT $2
-) d`;
+/**
+ * The database clock, plus per queue the next pending run times (at most
+ * `$2`, kind 'run') and the lease expiries of running replies that hold a
+ * space a pending reply waits for (kind 'lease'). Always one row at least,
+ * for the clock. Moments are epoch ms, the column read as the claim query's
+ * `run_at <= now()` reads it. Served by the (status, queue, run_at) index.
+ */
+export const QUEUE_WAKE_UPCOMING_SQL = `SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint AS db_now_ms,
+  u.queue, u.due_ms, u.kind
+FROM (SELECT 1) AS clock
+LEFT JOIN LATERAL (
+  SELECT q.queue, d.due_ms, d.kind
+  FROM unnest($1::text[]) AS q(queue)
+  CROSS JOIN LATERAL (
+    SELECT runs.due_ms, 'run' AS kind FROM (
+      SELECT ceil(extract(epoch FROM job.run_at::timestamptz) * 1000)::bigint AS due_ms
+      FROM job_queue job
+      WHERE job.status = 'pending' AND job.queue = q.queue AND job.run_at > clock_timestamp()
+      ORDER BY job.run_at
+      LIMIT $2
+    ) runs
+    UNION ALL
+    SELECT ceil(extract(epoch FROM holder.lock_expires_at::timestamptz) * 1000)::bigint, 'lease'
+    FROM job_queue holder
+    WHERE holder.status = 'running' AND holder.queue = q.queue AND holder.name = 'agent-reply'
+      AND holder.lock_expires_at > clock_timestamp()
+      AND EXISTS (
+        SELECT 1 FROM job_queue waiting
+        WHERE waiting.status = 'pending' AND waiting.queue = holder.queue AND waiting.name = 'agent-reply'
+          AND waiting.org_id = holder.org_id AND waiting.data->>'spaceId' = holder.data->>'spaceId'
+      )
+  ) d
+) u ON true`;
 
 export type QueueWakeConfig = {
   enabled: boolean;
@@ -73,14 +102,14 @@ export function resolveQueueWakeConfig(env: Readonly<Record<string, string | und
   };
 }
 
-/** `<queue>:<delay ms>`; a queue name may itself contain colons. */
-export function parseQueueWakePayload(payload: string | undefined): { queue: string; delayMs: number } | null {
+/** `<queue>:<epoch ms on the database clock>`; a queue name may contain colons. */
+export function parseQueueWakePayload(payload: string | undefined): { queue: string; dueMs: number } | null {
   if (!payload) return null;
   const at = payload.lastIndexOf(':');
   if (at <= 0) return null;
   const digits = payload.slice(at + 1);
   if (!/^\d{1,15}$/.test(digits)) return null;
-  return { queue: payload.slice(0, at), delayMs: Number(digits) };
+  return { queue: payload.slice(0, at), dueMs: Number(digits) };
 }
 
 /** The one connection the waker holds. db.ts adapts a pooled pg client. */
@@ -111,10 +140,12 @@ export type QueueWakerOptions = {
   reconnectMinMs?: number;
   reconnectMaxMs?: number;
   maxDeadlinesPerQueue?: number;
-  /** Added to every run time so a timer never fires before the row is due. */
+  /** Added to every moment so a timer never fires before the row is claimable. */
   deadlineSlackMs?: number;
-  /** Run times are rounded up to this grain; jobs due together share a poll. */
+  /** Moments are rounded up to this grain; jobs due together share a poll. */
   deadlineResolutionMs?: number;
+  /** While listening, read every queue again this often (clock resync). */
+  resyncMs?: number;
   timers?: QueueWakeTimers;
 };
 
@@ -147,9 +178,19 @@ export class QueueWaker {
   private fallbackTimer: unknown = null;
   private reconnectTimer: unknown = null;
   private deadlineTimer: unknown = null;
+  private resyncTimer: unknown = null;
+  private readonly resyncMs: number;
   private deadlineTimerAt = Number.POSITIVE_INFINITY;
+  /** Database clock minus timer clock, measured at the end of a read: never
+   * larger than the truth, so a mapped moment is never early. Null until the
+   * first read of a connection. */
+  private offsetMs: number | null = null;
+  /** Notices that arrived before this connection's first read. */
+  private early: Array<{ queue: string; dueMs: number }> = [];
+  /** Per queue: armed moments (timer clock, rounded up, sorted, unique). */
   private readonly deadlines = new Map<string, number[]>();
-  private readonly truncated = new Set<string>();
+  /** Per queue: moments after this were cut; a read runs when it passes. */
+  private readonly horizons = new Map<string, number>();
   private readonly refilling = new Set<string>();
 
   constructor(private readonly options: QueueWakerOptions) {
@@ -160,6 +201,7 @@ export class QueueWaker {
     this.maxDeadlines = Math.max(1, options.maxDeadlinesPerQueue ?? 256);
     this.slackMs = Math.max(0, options.deadlineSlackMs ?? 15);
     this.resolutionMs = Math.max(1, options.deadlineResolutionMs ?? 50);
+    this.resyncMs = Math.max(1_000, options.resyncMs ?? 600_000);
     this.backoffMs = this.reconnectMinMs;
   }
 
@@ -167,9 +209,14 @@ export class QueueWaker {
     return this.current;
   }
 
-  /** Armed run times for a queue, in timer-clock ms (test seam). */
+  /** Armed moments for a queue, in timer-clock ms (test seam). */
   pendingDeadlines(queue: string): number[] {
     return [...(this.deadlines.get(queue) ?? [])];
+  }
+
+  /** The queue's horizon, if its list was cut (test seam). */
+  horizon(queue: string): number | null {
+    return this.horizons.get(queue) ?? null;
   }
 
   start(): void {
@@ -184,18 +231,25 @@ export class QueueWaker {
     if (this.current === 'stopped') return;
     this.current = 'stopped';
     this.generation += 1;
-    for (const timer of [this.fallbackTimer, this.reconnectTimer, this.deadlineTimer]) {
+    for (const timer of [this.fallbackTimer, this.reconnectTimer, this.deadlineTimer, this.resyncTimer]) {
       if (timer !== null) this.timers.clearTimeout(timer);
     }
+    this.resyncTimer = null;
     this.fallbackTimer = null;
     this.reconnectTimer = null;
     this.deadlineTimer = null;
     this.deadlineTimerAt = Number.POSITIVE_INFINITY;
-    this.deadlines.clear();
-    this.truncated.clear();
+    this.resetMoments();
     const client = this.client;
     this.client = null;
     if (client) this.destroy(client, true);
+  }
+
+  private resetMoments(): void {
+    this.deadlines.clear();
+    this.horizons.clear();
+    this.offsetMs = null;
+    this.early = [];
   }
 
   private pollAll(reason: QueueWakePollReason): void {
@@ -242,28 +296,44 @@ export class QueueWaker {
       return;
     }
     this.client = client;
+    // Moments are re-read below; nothing is carried over a reconnect.
+    this.resetMoments();
+    this.armDeadlineTimer();
     client.onNotification((payload, channel) => {
       if (this.client === client) this.onNotification(payload, channel);
     });
     client.onLost((error) => this.lost(client, error));
-    // Run times are re-read below; nothing is carried over a reconnect.
-    this.deadlines.clear();
-    this.truncated.clear();
-    this.armDeadlineTimer();
     try {
       await client.query(`LISTEN ${QUEUE_WAKE_CHANNEL}`);
       if (this.client !== client) return;
       const upcoming = await client.query(QUEUE_WAKE_UPCOMING_SQL, [[...this.queues], this.maxDeadlines]);
       if (this.client !== client) return;
-      this.addUpcoming(upcoming.rows, [...this.queues]);
+      this.applyRead(upcoming.rows, [...this.queues]);
     } catch (error) {
       this.lost(client, error instanceof Error ? error : new Error('queue wake listener failed'));
       return;
     }
+    const early = this.early;
+    this.early = [];
+    for (const notice of early) this.onMoment(notice.queue, notice.dueMs);
     this.current = 'listening';
     this.backoffMs = this.reconnectMinMs;
     this.armFallback();
+    this.armResync(client);
     this.pollAll('listen');
+  }
+
+  /** The offset is measured on every read; a slow periodic read keeps it
+   * true over days of listening (and re-reads anything a cap cut). */
+  private armResync(client: QueueWakeListenClient): void {
+    if (this.resyncTimer !== null) this.timers.clearTimeout(this.resyncTimer);
+    this.resyncTimer = this.timers.setTimeout(() => {
+      this.resyncTimer = null;
+      if (this.client !== client || this.current !== 'listening') return;
+      void this.read(client, [...this.queues]).then(() => {
+        if (this.client === client) this.armResync(client);
+      });
+    }, this.resyncMs);
   }
 
   private lost(client: QueueWakeListenClient, error?: Error): void {
@@ -293,42 +363,71 @@ export class QueueWaker {
     if (channel !== QUEUE_WAKE_CHANNEL) return;
     const wake = parseQueueWakePayload(payload);
     if (!wake || !this.queues.has(wake.queue)) return;
-    if (wake.delayMs === 0) {
-      this.options.poll(wake.queue, 'notify');
+    if (this.offsetMs === null) {
+      // Before this connection's first read: the read that follows sees the
+      // row anyway; keep the notice so its moment is armed with the offset.
+      this.early.push(wake);
       return;
     }
-    this.addDeadline(wake.queue, wake.delayMs);
+    this.onMoment(wake.queue, wake.dueMs);
+  }
+
+  /** A claimable moment from a notice: poll now if it has passed, else arm it. */
+  private onMoment(queue: string, dueMs: number): void {
+    // The offset is never larger than the truth, so a moment that maps to
+    // now or earlier has passed on the database clock too: claim at once.
+    if (dueMs - (this.offsetMs ?? 0) <= this.timers.now()) {
+      this.options.poll(queue, 'notify');
+      return;
+    }
+    this.addDeadline(queue, this.toLocal(dueMs));
     this.armDeadlineTimer();
   }
 
-  private addUpcoming(rows: Array<Record<string, unknown>>, queues: string[]): void {
-    const counts = new Map<string, number>();
+  /** Database epoch ms to a rounded-up timer-clock moment. */
+  private toLocal(dueMs: number): number {
+    const raw = dueMs - (this.offsetMs ?? 0) + this.slackMs;
+    return Math.ceil(raw / this.resolutionMs) * this.resolutionMs;
+  }
+
+  private applyRead(rows: Array<Record<string, unknown>>, queues: string[]): void {
+    const receivedAt = this.timers.now();
+    const dbNow = Number(rows[0]?.db_now_ms);
+    if (Number.isFinite(dbNow)) this.offsetMs = dbNow - receivedAt;
+    const runs = new Map<string, number[]>();
+    const leases = new Map<string, number[]>();
     for (const row of rows) {
       const queue = typeof row.queue === 'string' ? row.queue : null;
-      const delayMs = Number(row.delay_ms);
-      if (!queue || !this.queues.has(queue) || !Number.isFinite(delayMs) || delayMs < 0) continue;
-      counts.set(queue, (counts.get(queue) ?? 0) + 1);
-      this.addDeadline(queue, delayMs);
+      const dueMs = Number(row.due_ms);
+      if (!queue || !this.queues.has(queue) || !Number.isFinite(dueMs)) continue;
+      const into = row.kind === 'lease' ? leases : runs;
+      const list = into.get(queue) ?? [];
+      list.push(this.toLocal(dueMs));
+      into.set(queue, list);
     }
     for (const queue of queues) {
-      if ((counts.get(queue) ?? 0) >= this.maxDeadlines) this.truncated.add(queue);
+      const queueRuns = runs.get(queue) ?? [];
+      // A full read was cut by its LIMIT: what lies past its last run time is
+      // read again when that moment passes.
+      if (queueRuns.length >= this.maxDeadlines) this.horizons.set(queue, Math.max(...queueRuns));
+      else this.horizons.delete(queue);
+      for (const local of [...queueRuns, ...(leases.get(queue) ?? [])]) this.addDeadline(queue, local);
     }
     this.armDeadlineTimer();
   }
 
-  private addDeadline(queue: string, delayMs: number): void {
-    const raw = this.timers.now() + delayMs + this.slackMs;
-    const due = Math.ceil(raw / this.resolutionMs) * this.resolutionMs;
+  private addDeadline(queue: string, local: number): void {
+    const horizon = this.horizons.get(queue);
+    if (horizon !== undefined && local > horizon) return; // the next read covers it
     const list = this.deadlines.get(queue) ?? [];
-    if (list.includes(due)) return;
-    if (list.length >= this.maxDeadlines) {
-      this.truncated.add(queue);
-      if (due >= list[list.length - 1]!) return;
-      list.pop();
-    }
+    if (list.includes(local)) return;
     let index = list.length;
-    while (index > 0 && list[index - 1]! > due) index -= 1;
-    list.splice(index, 0, due);
+    while (index > 0 && list[index - 1]! > local) index -= 1;
+    list.splice(index, 0, local);
+    if (list.length > this.maxDeadlines) {
+      list.pop();
+      this.horizons.set(queue, list[list.length - 1]!);
+    }
     this.deadlines.set(queue, list);
   }
 
@@ -354,29 +453,41 @@ export class QueueWaker {
     for (const [queue, list] of this.deadlines) {
       let due = 0;
       while (due < list.length && list[due]! <= now) due += 1;
-      if (due === 0) continue;
-      list.splice(0, due);
-      this.options.poll(queue, 'deadline');
-      if (list.length === 0 && this.truncated.has(queue)) {
-        this.truncated.delete(queue);
+      if (due > 0) {
+        list.splice(0, due);
+        this.options.poll(queue, 'deadline');
+      }
+      const horizon = this.horizons.get(queue);
+      if (horizon !== undefined && horizon <= now) {
+        this.horizons.delete(queue);
         void this.refill(queue);
       }
     }
     this.armDeadlineTimer();
   }
 
-  /** A capped list drained: read the next run times for that queue. */
+  /** The horizon passed: read the queue's next run times and leases. */
   private async refill(queue: string): Promise<void> {
     const client = this.client;
+    // Disconnected: the reconnect reads every queue again.
     if (!client || this.refilling.has(queue)) return;
     this.refilling.add(queue);
     try {
-      const upcoming = await client.query(QUEUE_WAKE_UPCOMING_SQL, [[queue], this.maxDeadlines]);
-      if (this.client === client) this.addUpcoming(upcoming.rows, [queue]);
-    } catch (error) {
-      this.lost(client, error instanceof Error ? error : new Error('queue wake read failed'));
+      await this.read(client, [queue]);
+      // A run time that passed between the horizon poll and this read is in
+      // neither: claim it now, as a connect does after its read.
+      if (this.client === client) this.options.poll(queue, 'deadline');
     } finally {
       this.refilling.delete(queue);
+    }
+  }
+
+  private async read(client: QueueWakeListenClient, queues: string[]): Promise<void> {
+    try {
+      const upcoming = await client.query(QUEUE_WAKE_UPCOMING_SQL, [queues, this.maxDeadlines]);
+      if (this.client === client) this.applyRead(upcoming.rows, queues);
+    } catch (error) {
+      this.lost(client, error instanceof Error ? error : new Error('queue wake read failed'));
     }
   }
 }

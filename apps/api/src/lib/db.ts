@@ -60,7 +60,14 @@ export const db = drizzle(pool, { schema });
  * Release always destroys it: a session that LISTENed is never reused.
  */
 export async function connectQueueWakeListener(): Promise<QueueWakeListenClient> {
-  const client = await pool.connect();
+  return adaptQueueWakeListener(await pool.connect());
+}
+
+/** A checked-out pooled client as the waker's connection. A pool retires an
+ * idle or expired connection only when it is released, so the held listener
+ * outlives DEFT_DATABASE_POOL_MAX_LIFETIME_SECONDS; its loss (server end,
+ * network) is reported through onLost and the waker reconnects. */
+export function adaptQueueWakeListener(client: pg.PoolClient): QueueWakeListenClient {
   let released = false;
   return {
     query: async (text, values) => ({ rows: (await client.query(text, values)).rows }),
