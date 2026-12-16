@@ -62,7 +62,7 @@ const UNKEYED_WRITES = new Set([
   'project_create', 'project_update', 'project_archive', 'inbox_mark_read', 'inbox_mark_all_read',
   'approval_approve', 'approval_reject',
 ]);
-const WRITE_TOOLS = [
+const PERSONAL_WRITES = [
   'note_create',
   'note_update',
   'note_archive',
@@ -221,7 +221,7 @@ test('every operational tool is registered, classified, and advertised once', ()
     assert.equal(typeof HUMAN_TOOLS[name], 'function', `${name} must have a handler`);
     assert.equal((schemaByName.get(name)?.annotations as any)?.readOnlyHint, true);
   }
-  for (const name of WRITE_TOOLS) {
+  for (const name of PERSONAL_WRITES) {
     assert.ok(HUMAN_WRITE_TOOLS.has(name), `${name} must be a write tool`);
     assert.equal(typeof HUMAN_TOOLS[name], 'function', `${name} must have a handler`);
     const schema = schemaByName.get(name)!;
@@ -238,7 +238,7 @@ test('every operational tool is registered, classified, and advertised once', ()
 });
 
 test('workspace capabilities omit ungranted App tools and OAuth never loads App grants', async () => {
-  const token = { id: 'fixture-personal-token', agent_employee_id: null, app_run_authorization_version: 1 };
+  const token = { id: 'fixture-personal-token', user_id: 'fixture-owner', org_id: 'fixture-org', agent_employee_id: null, app_run_authorization_version: 1 };
   const select = mock.method(db, 'select', (() => ({ from: () => ({ where: async () => [token] }) })) as any);
   const execute = mock.method(db, 'execute', (async () => ({ rows: [] })) as any);
   try {
