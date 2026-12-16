@@ -273,8 +273,9 @@ const journeys = {
       await tool('fetch_unread', {}).catch(() => {});
       await tool('send_message', { target: { space_id: space }, content: 'I can add it to the launch project. Please check it first.' });
       await pause(1200);
-      await tool('request_human_approval', { action: 'task_create', summary: 'Create a task for the missing pricing answers',
+      const raised = await tool('request_human_approval', { action: 'task_create', summary: 'Create a task for the missing pricing answers',
         params: { source_message_id: asked.id, project_id: state.ids.projects.launch, title, priority: 'p1' } });
+      const raisedAt = Date.now();
       // This film's own card: other cards can wait in the same channel.
       // The smallest box with its title and the button. If that box holds other cards' buttons too, the button is not ours.
       const card = async (name, tries) => {
@@ -286,8 +287,23 @@ const journeys = {
         return null;
       };
       const made = async () => { const a = await nadia.get(`/api/projects/${state.ids.projects.launch}/tasks`); return (a.tasks ?? a).some((t) => t.title === title); };
-      let approve = await card(/^(Approve|Review|Create task)/, 30);
-      if (!approve) throw new Error('the card for this question did not show');
+      // A card raised over MCP sends the room no event of its own: the room reads it after the person's next Inbox count
+      // read (every 15 seconds), or at its own fallback read (every 30 seconds). So the film waits up to 45 seconds and
+      // notes how long the card took.
+      let approve = await card(/^(Approve|Review|Create task)/, 90);
+      note.card_wait_s = Math.round((Date.now() - raisedAt) / 100) / 10;
+      if (!approve) {
+        // What the room had when the card did not show: whether the action is in the room's list of waiting cards, and
+        // under which message; and how many cards the page draws.
+        const waiting = await nadia.get(`/api/agent/actions/pending-by-space?space_id=${space}`).catch(() => null);
+        const mine = Array.isArray(waiting) ? waiting.find((a) => a.id === raised?.action_id) : undefined;
+        note.missing_card = {
+          raised: Boolean(raised?.action_id), room_list_read: Array.isArray(waiting), in_room_list: Boolean(mine),
+          under_question: mine ? mine.message_id === asked.id : null, cards_drawn: await page.locator('[data-approval-card]').count(),
+          places_drawn: await page.locator('[data-approval-place]').count(),
+        };
+        throw new Error('the card for this question did not show');
+      }
       // The order the owner asked for: question, its note, Scout's answer, then the card under that answer.
       const answered = await eventually(async () => {
         const list = await nadia.get(`/api/messages/${space}?limit=20`);
