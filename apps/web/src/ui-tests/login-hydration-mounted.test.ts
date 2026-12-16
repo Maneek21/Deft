@@ -31,6 +31,7 @@ const LEAK_FORMS = [
   new URLSearchParams({ p: PASSWORD }).toString().slice(2), // form encoding: '+' for a space
   Buffer.from(PASSWORD).toString('base64'),
   Buffer.from(PASSWORD).toString('base64url'),
+  JSON.stringify(PASSWORD).slice(1, -1), // a JSON copy: the quote becomes \"
 ];
 const holds = (text: string | null | undefined): boolean => typeof text === 'string' && LEAK_FORMS.some((form) => text.includes(form));
 
@@ -178,6 +179,7 @@ test('sign-in keeps what was typed before hydration and sends it', async () => {
 });
 
 test('a password autofilled before hydration goes only into the sign-in request', async () => {
+  assert.equal(holds(JSON.stringify({ password: PASSWORD })), true, 'the leak check recognises a JSON copy');
   const f = await open();
   try {
     // What a browser's autofill does: sets the value and fires input and change.
