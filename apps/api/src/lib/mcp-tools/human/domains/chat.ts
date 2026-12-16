@@ -442,7 +442,10 @@ function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Des
       const visible = await lockDelivery(tx,ctx,spaceId,parentId,room.type,explicit,handles,tool,room.peer ?? undefined,target.threadId);
       if (!visible) throw new McpWriteError('FORBIDDEN');
       if (tool === 'message_post' && visible.senderJoined !== true) {
-        if (visible.senderJoined === false && roomAccessLost) throw roomAccessLost;
+        if (visible.senderJoined === false && roomAccessLost) {
+          await checkExpiry(tx,ctx);
+          throw roomAccessLost;
+        }
         throw new McpWriteError('FORBIDDEN');
       }
       const mentioned = new Set([...explicit,...visible.groupIds]);

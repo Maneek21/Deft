@@ -25,6 +25,79 @@ function assertTimeoutSetup(statement:string) {
   assert.doesNotMatch(s,/oauth|clock_timestamp/i);
 }
 
+for (const scenario of ['valid OAuth loss','expired OAuth loss','expired OAuth joined','human loss',
+  'null membership','missing membership','missing room','lost rollback acknowledgement']) {
+  test('message_post locked access: ' + scenario, async t => {
+    const human = scenario === 'human loss';
+    const caller:HumanToolContext = human ? ctx : {...ctx,principal_kind:'oauth',client_id:'client',grant_id:'grant'};
+    const trace:string[] = [], writes:string[] = [];
+    const lostAck = new Error('rollback acknowledgement lost');
+    let expired = false;
+    async function query(q:{text:string}, values:unknown[], tx = true) {
+      const s = q.text.trim();
+      const reply = (label:string, rows:unknown[] = []) => {
+        trace.push(label);
+        return {rows};
+      };
+      if (/\b(insert|update|delete|merge)\b/i.test(s.replace(/for update of "spaces"/i,''))) writes.push(s);
+      if (s === 'begin' || s === 'rollback') {
+        trace.push(s);
+        if (s === 'rollback' && scenario === 'lost rollback acknowledgement') throw lostAck;
+        return {rows:[]};
+      }
+      if (s.includes(human ? 'join "mcp_tokens"' : 'join "oauth_access_tokens"')) {
+        assert.equal(s.includes('for share'),tx);
+        if (!human) assert.match(s,/clock_timestamp\(\) AT TIME ZONE 'UTC'/);
+        return reply(tx ? 'authority' : 'credential',[human ? [ctx.scopes] : [ctx.scopes,ctx.scopes]]);
+      }
+      if (!tx && s.includes('from "spaces"') && s.includes('app_private_defty_seals')) {
+        return reply('precheck',[[false,'public',false,ctx.user_id,null,false]]);
+      }
+      assert.ok(tx);
+      if (s.includes("set_config('lock_timeout'")) {
+        assertTimeoutSetup(s);
+        return reply('setup');
+      }
+      if (s.includes('for update of "spaces"')) {
+        // Simulate passage of time while waiting for the room after valid authority.
+        expired = scenario.startsWith('expired');
+        return reply('room',[['room','public']]);
+      }
+      if (s.includes('for share of "spaces"')) {
+        assert.match(s.split('from "spaces"')[0]!,/sm\.space_id = "spaces"\."id"\s+AND sm\.user_id = \$1 FOR KEY SHARE NOWAIT/);
+        assert.deepEqual(values,[ctx.user_id,ctx.org_id,'room',false]);
+        const row:unknown[] = ['room',[],[],null];
+        if (scenario !== 'missing membership') row.push(scenario === 'null membership' ? null : scenario === 'expired OAuth joined');
+        return reply('delivery',scenario === 'missing room' ? [] : [row]);
+      }
+      if (s.startsWith('SELECT 1 FROM oauth_access_tokens')) {
+        assert.match(s,/expires_at > \(clock_timestamp\(\) AT TIME ZONE 'UTC'\)/);
+        assert.deepEqual(values,[ctx.org_id,ctx.user_id,ctx.token_id]);
+        return reply('C',expired ? [] : [[1]]);
+      }
+      assert.fail('Unexpected statement ' + s);
+    }
+    t.mock.method(pg.Pool.prototype,'query',(q:{text:string},v:unknown[])=>query(q,v,false));
+    const client = {query,release(){trace.push('release');}};
+    Object.defineProperty(db.$client,'connect',{configurable:true,value:async()=>client});
+    t.after(()=>{ Reflect.deleteProperty(db.$client,'connect'); });
+    const post = () => humanMessagePost({space_id:'room',content:'Hello'},caller);
+    if (scenario === 'lost rollback acknowledgement') {
+      await assert.rejects(post(),(error:unknown)=>error instanceof Error && error.cause === lostAck);
+    } else {
+      const result = await post();
+      const text = human || scenario === 'valid OAuth loss' ? 'Message destination unavailable'
+        : 'FORBIDDEN: This connection cannot perform the requested action.';
+      assert.deepEqual(result,{content:[{type:'text',text}],isError:true});
+    }
+    const check = scenario.includes('OAuth') || scenario === 'lost rollback acknowledgement';
+    assert.deepEqual(writes,[]);
+    assert.deepEqual(trace,['credential','precheck','begin','setup','authority','room','delivery',
+      ...(check ? ['C'] : []),'rollback','release']);
+    console.log('EXPIRY',scenario,trace.join(' '));
+  });
+}
+
 test('person resolution cannot change room type or reveal preauthorization waits',async t => {
   let active = false, phase = '', delivery = false;
   const interrupted = () => { throw Object.assign(new Error('blocked'),{code:'55P03'}); };
