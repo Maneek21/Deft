@@ -276,15 +276,25 @@ export class PostgresAppRunLiveAuthorization implements AppRunExecutionAuthorize
     try{return await run();}finally{this.preparedBatchCaptures.delete(tx);}
   }
   async captureReviewedRuntimeInTransaction(tx:AppRunTransaction,input:Readonly<{org_id:string;user_id:string;runtime_binding_id:string}>){
+    return this.captureWithPreparedChecks(tx,input,true);
+  }
+  /** Connection consent always needs fresh facts, even in a prepared batch. */
+  async captureFreshConsentInTransaction(tx:AppRunTransaction,input:Readonly<{org_id:string;user_id:string;runtime_binding_id:string}>,expiry?:Date|null,lifetime?:AppConsentLifetime){
+    return this.captureWithPreparedChecks(tx,input,false,expiry,lifetime);
+  }
+  private async captureWithPreparedChecks(tx:AppRunTransaction,input:Readonly<{org_id:string;user_id:string;runtime_binding_id:string}>,reuse:boolean,expiry?:Date|null,lifetime?:AppConsentLifetime){
     const scope=this.preparedBatchCaptures.get(tx);
-    if(!scope)return this.captureReviewedRuntimeFreshInTransaction(tx,input);
+    if(!scope)return this.captureReviewedRuntimeFreshInTransaction(tx,input,expiry,lifetime);
     scope.signal?.throwIfAborted();
     if(scope.key!==JSON.stringify([input.org_id,input.user_id,input.runtime_binding_id])||scope.expires_at<=Date.now())throw new Error('APP_RUN_AUTHORIZATION_STALE');
-    const capture=scope.capture??await this.captureReviewedRuntimeFreshInTransaction(tx,input);
+    const capture=(reuse?scope.capture:undefined)??await this.captureReviewedRuntimeFreshInTransaction(tx,input,expiry,lifetime);
+    scope.signal?.throwIfAborted();
+    if(this.preparedBatchCaptures.get(tx)!==scope||scope.expires_at<=Date.now())throw new Error('APP_RUN_AUTHORIZATION_STALE');
     if(!scope.participants.includes(capture.operator_user_id)||!isAppV5RuntimeActionsEnabled()||!isAppAttachmentBrokerEnabled()
       ||capture.registration.owner_connection_admission_id&&!isAppOwnerConnectionsEnabled()
       ||capture.owner_target_consent_expires_at&&capture.owner_target_consent_expires_at.getTime()<=Date.now())throw new Error('APP_RUN_AUTHORIZATION_STALE');
-    scope.capture=capture;return capture;
+    if(reuse)scope.capture=capture;
+    return capture;
   }
 
   constructor(

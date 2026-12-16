@@ -1,6 +1,8 @@
 'use client';
 import {appConsentDeadline} from '../../../../../../packages/app-kit/src/consent-lifetime';
 import {useEffect,useState} from 'react';import {api} from '@/lib/api';import {boundedConfirmationJson} from '@/lib/app-experience-action-confirmation';
+import {AppRequestNotice} from '../app-request-notice';
+import {experienceAuthorityResponse} from '@/lib/app-experience-connection';
 import {AppDataContextSchema} from '../../../../../../packages/app-kit/src/app-data';
 type Account={installation_id:string;account_ref:string;store_key:string};type Op='read'|'draft'|'triage'|'send';
 type Grant={id:string;revision:number;principal_kind:'defty'|'personal_mcp';principal_id:string;operations:Op[];expires_at:string};
@@ -35,7 +37,21 @@ export function IntegrationAccessSettings({account,current,signal}:{account:Acco
 /** The target comes from the native account settings selection. The real data
  * context supplies the account ref; the UI never supplies a principal. */
 export function CurrentIntegrationAccessSettings({installationId,targetKey,storeKeys,scopeKey}:{installationId:string;targetKey:string;storeKeys:readonly string[];scopeKey:string}){
+ const [state,setState]=useState<'loading'|'denied'|'unavailable'|'ready'>('loading'),[retry,setRetry]=useState(0);
  const [value,setValue]=useState<{account:Account;current:()=>boolean;signal:AbortSignal}>();
- useEffect(()=>{const abort=new AbortController();setValue(undefined);void api.fetch('/api/app-data/installations/'+encodeURIComponent(installationId)+'/context?target_key='+encodeURIComponent(targetKey),{signal:abort.signal,cache:'no-store'}).then(boundedConfirmationJson).then(raw=>{const context=AppDataContextSchema.parse(raw),target=context.targets[0],stores=target?.stores.filter(s=>storeKeys.includes(s.declaration.key)&&s.declaration.source_projection&&s.consent&&appConsentDeadline(s.consent.expires_at,s.consent.consent_lifetime)>Date.now());if(abort.signal.aborted||context.installation_id!==installationId||context.targets.length!==1||!target||target.target_key!==targetKey||stores?.length!==1)throw Error();setValue({account:{installation_id:installationId,account_ref:target.account.account_ref,store_key:stores[0]!.declaration.key},current:()=>!abort.signal.aborted,signal:abort.signal});}).catch(()=>{});return()=>abort.abort();},[installationId,targetKey,storeKeys,scopeKey]);
+ useEffect(()=>{const abort=new AbortController();setValue(undefined);void api.fetch('/api/app-data/installations/'+encodeURIComponent(installationId)+'/context?target_key='+encodeURIComponent(targetKey),{signal:abort.signal,cache:'no-store'}).then(async response=>{
+   if(experienceAuthorityResponse(response)==='denied'){
+    if(!abort.signal.aborted)setState('denied');
+    return;
+   }
+   const context=AppDataContextSchema.parse(await boundedConfirmationJson(response)),target=context.targets[0],stores=target?.stores.filter(s=>storeKeys.includes(s.declaration.key)&&s.declaration.source_projection&&s.consent&&appConsentDeadline(s.consent.expires_at,s.consent.consent_lifetime)>Date.now());if(abort.signal.aborted)return;
+   if(context.installation_id!==installationId||target&&target.target_key!==targetKey)throw Error();
+   if(context.targets.length!==1||!target||stores?.length!==1){setState('denied');return;}
+   setState('ready');setValue({account:{installation_id:installationId,account_ref:target.account.account_ref,store_key:stores[0]!.declaration.key},current:()=>!abort.signal.aborted,signal:abort.signal});}).catch(()=>{if(!abort.signal.aborted)setState('unavailable');});
+  return()=>abort.abort();
+ },[installationId,targetKey,storeKeys,scopeKey,retry]);
+ if(state==='unavailable')return <AppRequestNotice message="Account permissions are unavailable." action={
+  <button type="button" className="deft-btn deft-btn-secondary" onClick={()=>setRetry(n=>n+1)}>Retry</button>}/>;
+ if(state==='loading')return null;
  return value?<IntegrationAccessSettings {...value}/>:<p role="status" className="text-xs text-[var(--muted)]">Review account access to manage notifications and assistant permissions.</p>;
 }

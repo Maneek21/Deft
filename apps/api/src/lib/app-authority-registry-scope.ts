@@ -21,7 +21,7 @@ type ScopeState = { memo: Map<string, MemoEntry> };
 const storage = new AsyncLocalStorage<ScopeState>();
 
 const identityKey = (identity: AppConnectionSessionRegistryStatIdentity) =>
-  `${identity.path}\0${identity.dev}\0${identity.ino}\0${identity.size}\0${identity.mtimeMs}`;
+  `${identity.path}\0${identity.dev}\0${identity.ino}\0${identity.size}\0${identity.mtimeMs}\0${identity.ctimeMs}`;
 
 export function withAuthorityRegistryScope<T>(work: () => Promise<T>): Promise<T> {
   const state: ScopeState = { memo: new Map() };
@@ -39,7 +39,7 @@ export async function getScopedAppConnectionSessionRegistry(transaction?: AppRun
   }
   // The stat is performed on every lookup; a changed identity drops the memo and
   // reloads (revocation parity). Identical path bytes are not enough — device,
-  // inode, size and mtime must all match so a replaced file is observed.
+  // inode, size, mtime and ctime must all match so a replaced file is observed.
   const { statAppConnectionSessionRegistryFile, loadAppConnectionSessionRegistry } = await import('./app-connection-session-registry.js');
   const identity = await statAppConnectionSessionRegistryFile(path);
   const key = identityKey(identity);
