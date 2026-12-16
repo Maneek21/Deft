@@ -14,11 +14,51 @@ import {currentCatalogStores,currentAppDataAuthority,appDataDenied,appDataDigest
 import type {AppIntegrationToolOperation} from '../../../../packages/app-kit/src/app-integration-tools.js';
 import {getAppConnectionSessionRegistry} from './app-connection-session-registry.js';
 import type {LiveAttachmentSyncBindingAuthority} from './app-attachment-sync-authority.js';
-import {currentAppIntegrationToolPrincipal,type AppIntegrationToolCaller} from './app-integration-tool-authority.js';
+import {AppIntegrationToolDenied,currentAppIntegrationToolPrincipal,type AppIntegrationToolCaller} from './app-integration-tool-authority.js';
 import {createAppIntegrationDataGateway,type AppIntegrationInvocation,type AppIntegrationAccountScope} from './app-integration-data-gateway.js';
 import type {AppIntegrationSourceCaller} from './app-integration-source.js';
 import type {AppIntegrationSourcePurpose} from '../../../../packages/app-kit/src/app-integration-source.js';
 import type {AppRunTransaction} from './app-run-repository.js';
+const ambiguous=()=>new AppError('Account selection is ambiguous','APP_STALE',409);
+export function isAppIntegrationAccountDenied(error:unknown){
+ return error instanceof AppError&&error.code==='APP_ACCESS_DENIED'&&error.status===403;
+}
+/** Compare row versions at two READ COMMITTED boundaries. These observations
+ * can only invalidate a fill. They never replace admission or supply rights.
+ * Include absent/retained carriers too: a new successor can invalidate a
+ * previously unique session without updating that session. */
+async function catalogFence(reader:Pick<AppRunTransaction,'execute'>,actor:AppIntegrationSourceCaller,ids:string[]){
+ const {org_id:org,user_id:owner}=actor;
+ const rows=await reader.execute(sql`WITH catalog_bindings AS (
+   SELECT id,state,runtime_registration_id,provider_snapshot_id,xmin::text AS version
+   FROM app_resource_bindings WHERE org_id=${org} AND owner_user_id=${owner}
+     AND app_installation_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))
+  ), registrations AS (
+   SELECT id,operator_user_id,owner_connection_admission_id,xmin::text AS version
+   FROM app_runtime_registrations WHERE org_id=${org} AND id IN (SELECT runtime_registration_id FROM catalog_bindings)
+  ), participants AS (
+   SELECT ${owner}::text AS id UNION SELECT operator_user_id FROM registrations
+  ), versions AS (
+   SELECT CASE WHEN state='active' THEN 'active_binding' ELSE 'binding' END AS kind,id,version FROM catalog_bindings
+   UNION ALL SELECT 'registration',id,version FROM registrations
+   UNION ALL SELECT 'admission',id,xmin::text FROM app_owner_connection_admissions
+     WHERE org_id=${org} AND id IN (SELECT owner_connection_admission_id FROM registrations)
+   UNION ALL SELECT 'provider',id,xmin::text FROM capability_provider_snapshots
+     WHERE org_id=${org} AND id IN (SELECT provider_snapshot_id FROM catalog_bindings)
+   UNION ALL SELECT 'member',user_id,xmin::text FROM org_members WHERE org_id=${org} AND user_id IN (SELECT id FROM participants)
+   UNION ALL SELECT 'user',id,jsonb_build_array(kind,is_agent)::text FROM users WHERE id IN (SELECT id FROM participants)
+   UNION ALL SELECT 'credential',id,jsonb_build_array(app_run_authorization_version,revoked_at,principal_kind,agent_employee_id,scopes)::text
+     FROM mcp_tokens WHERE org_id=${org} AND user_id=${owner} AND id=${actor.principal_id}
+   UNION ALL SELECT CASE WHEN record->>'state'='connected' THEN 'connected' ELSE 'session' END,session_id,xmin::text FROM app_connection_sessions WHERE org_id=${org} AND owner_user_id=${owner}
+   UNION ALL SELECT 'form',session_id,xmin::text FROM app_connection_forms WHERE org_id=${org} AND owner_user_id=${owner}
+   UNION ALL SELECT 'continuation',session_id,xmin::text FROM app_connection_consent_continuations WHERE org_id=${org} AND owner_user_id=${owner}
+   UNION ALL SELECT 'grant',id::text,xmin::text FROM app_integration_principal_grants
+     WHERE org_id=${org} AND owner_user_id=${owner} AND principal_id=${actor.principal_id} AND principal_kind=${actor.kind}
+   UNION ALL SELECT 'installation',id,xmin::text FROM app_installations WHERE org_id=${org}
+     AND id IN (SELECT jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))
+  ) SELECT kind,id,version FROM versions ORDER BY kind,id`);
+ return rows.rows;
+}
 const callerSchema=z.strictObject({org_id:z.string().min(1),user_id:z.string().min(1),kind:z.enum(['human','defty','personal_mcp','capture_policy','notification_policy']),
  principal_id:z.string().min(1),access_expires_at:z.number().finite().optional(),authorization_version:z.number().int().positive().optional(),
  conversation_id:z.string().min(1).optional(),employee_id:z.string().min(1).optional(),
@@ -29,52 +69,108 @@ const metadataSchema=z.strictObject({caller:callerSchema,target:targetSchema,aut
 /** Public caller extraction is Host-owned. These metadata fields are never
  * accepted in an App/Runtime request and contain no bearer or input content. */
 export function createPostgresAppIntegrationDataGateway(options:{policyAuthority:AppIntegrationPolicyAuthority;notificationAuthority?:AppIntegrationPolicyAuthority}){
- type GrantRow={id:string;revision:number;operations:string[];expires_at:Date|string;resource_binding_id:string;store_key:string};
+ type GrantRow={id:string;revision:number;operations:string[];expires_at:Date|string;resource_binding_id:string;store_key:string;installation_id:string;account_ref:string};
+ const grantKey=(row:AppIntegrationAccountScope,binding:string)=>
+  JSON.stringify([row.installation_id,row.account_ref,row.store_key,binding]);
  type CatalogTarget=AppIntegrationAccountScope & {operation:AppIntegrationToolOperation};
- // Private to a single account group. Never supplied by execution or by callers.
- function catalogGroup(actor:AppIntegrationToolCaller,first:CatalogTarget,keys:string[]){
-  const owner={org_id:actor.org_id,user_id:actor.user_id};
-  const candidates=Promise.resolve(currentConnectionSessionLocators(db,owner,first.installation_id).limit(17));
-  const sessions=new Map<string,Promise<{stores:Awaited<ReturnType<typeof currentCatalogStores>>;identity:string;expires:number}>>();
-  let grants:Promise<GrantRow[]>|undefined;
-  async function readGrants(){
-   const result=await db.execute(sql`SELECT id,revision,operations,expires_at,resource_binding_id,store_key FROM app_integration_principal_grants
-    WHERE org_id=${owner.org_id} AND owner_user_id=${owner.user_id} AND installation_id=${first.installation_id}
-    AND account_ref=${first.account_ref} AND store_key IN (${sql.join(keys.map(key=>sql`${key}`),sql`, `)})
-    AND principal_kind=${actor.kind} AND principal_id=${actor.principal_id} AND revoked_at IS NULL ORDER BY id FOR SHARE`);
-   return result.rows as GrantRow[];
-  }
-  return {keys,candidates,sessions,grants:()=>grants??=readGrants()};
- }
- async function toolAccounts(caller:AppIntegrationToolCaller,targets:readonly CatalogTarget[]){
+ type Locator=Awaited<ReturnType<typeof currentConnectionSessionLocators>>[number];
+ type CatalogGroup={
+  keys:string[];
+  candidates:Locator[];
+  sessions:Map<string,Promise<{stores:Awaited<ReturnType<typeof currentCatalogStores>>;identity:string;expires:number}>>;
+ };
+ // Only an explicit negative decision can remove a candidate from collision
+ // resolution. A failed read must invalidate the entire catalog, even if other
+ // installations have already completed.
+ async function toolAccounts(caller:AppIntegrationToolCaller,input:readonly CatalogTarget[]){
+  const targets=structuredClone(input);
   const actor=callerSchema.parse(caller);
   if(actor.kind!=='personal_mcp')throw appDataDenied();
-  const groups=new Map<string,number[]>();
-  targets.forEach(({installation_id,account_ref},index)=>{
-   const key=JSON.stringify([installation_id,account_ref]);
-   if(!groups.has(key))groups.set(key,[]);
-   groups.get(key)!.push(index);
-  });
-  const results=Array<Awaited<ReturnType<typeof account>>|undefined>(targets.length).fill(undefined);
-  const queue=groups.values();
-  async function worker(){
-   for(const indices of queue){
-    const batch=catalogGroup(caller,targets[indices[0]!]!,indices.map(i=>targets[i]!.store_key));
-    for(const index of indices){
-     const {operation,...target}=targets[index]!;
-     try{results[index]=await account(caller,target,'tool_read',undefined,{operation},batch);}
-     catch{/* Match single-store discovery. Never substitute a previous decision. */}
-    }
+  // Listing projections cannot be passed to data or execution adapters.
+  type Entry=Pick<Awaited<ReturnType<typeof account>>,'identity'|'scope'|'delegated_grant'|'expires_at'>&{
+   connection:{session_id:string;session_revision:number};
+  };
+  const results=Array<Entry|undefined>(targets.length).fill(undefined);
+  if(!targets.length)return results;
+  try{
+   const ids=[...new Set(targets.map(t=>t.installation_id))].sort();
+   const before=await catalogFence(db,actor,ids);
+   const connected=new Set(before.filter(row=>row.kind==='connected').map(row=>row.id));
+   const bindings=new Set(before.filter(row=>row.kind==='active_binding').map(row=>row.id));
+   // Each branch retains its own 17th-row overflow sentinel, including
+   // unrelated accounts. No ordering or limit is applied to the union.
+   const locate=(id:string)=>currentConnectionSessionLocators(db,actor,id).limit(17);
+   const query=locate(ids[0]!);
+   for(const id of ids.slice(1))query.unionAll(locate(id));
+   const candidates=new Map<string,Locator[]>(ids.map(id=>[id,[]]));
+   for(const row of await query){
+    const scope=row.session.record.scope as {installation_id:string};
+    candidates.get(scope.installation_id)!.push(row);
    }
-  }
-  await Promise.all([worker(),worker(),worker()]);
-  return results;
+   const groups=new Map<string,CatalogGroup>();
+   const pending=new Map<number,Awaited<ReturnType<typeof reviewAccount>>>();
+   function group(target:CatalogTarget){
+    const key=JSON.stringify([target.installation_id,target.account_ref]);
+    if(!groups.has(key))groups.set(key,{keys:[],sessions:new Map(),candidates:candidates.get(target.installation_id)!});
+    return groups.get(key)!;
+   }
+   for(const target of targets)group(target).keys.push(target.store_key);
+   const indices=targets.map((_,i)=>i).sort((a,b)=>{
+    const x=targets[a]!.installation_id,y=targets[b]!.installation_id;
+    return x<y?-1:x>y?1:a-b;
+   });
+   for(const index of indices){
+    const {operation,...target}=targets[index]!;
+    try{pending.set(index,await reviewAccount(actor,target,'tool_read',undefined,{operation},group(targets[index]!)));}
+    catch(error){if(!isAppIntegrationAccountDenied(error))throw error;}
+   }
+   await db.transaction(async tx=>{
+    if(pending.size){
+     const requested=new Map<string,AppIntegrationAccountScope>();
+     for(const index of pending.keys()){
+      const {installation_id,account_ref,store_key}=targets[index]!;
+      requested.set(JSON.stringify([installation_id,account_ref,store_key]),{installation_id,account_ref,store_key});
+     }
+     const grants=await tx.execute(sql`SELECT g.id,g.revision,g.operations,g.expires_at,g.resource_binding_id,g.store_key,g.installation_id,g.account_ref
+      FROM app_integration_principal_grants g
+      WHERE g.org_id=${actor.org_id} AND g.owner_user_id=${actor.user_id}
+        AND g.principal_kind=${actor.kind} AND g.principal_id=${actor.principal_id} AND g.revoked_at IS NULL
+        AND (g.installation_id,g.account_ref,g.store_key) IN (
+         SELECT installation_id,account_ref,store_key FROM jsonb_to_recordset(${JSON.stringify([...requested.values()])}::jsonb)
+         AS requested(installation_id text,account_ref text,store_key text))
+      ORDER BY g.installation_id,g.id FOR SHARE OF g`);
+     const byTarget=new Map<string,GrantRow[]>();
+     for(const row of grants.rows as GrantRow[]){
+      const key=grantKey(row,row.resource_binding_id);
+      if(!byTarget.has(key))byTarget.set(key,[]);
+      byTarget.get(key)!.push(row);
+     }
+     for(const [index,finish] of pending){
+      try{
+       const {identity,scope,connection,delegated_grant,expires_at}=await finish(byTarget);
+       // Equal snapshots alone would miss a transient row absent at both ends.
+       if(!connected.has(connection.session_id)||!bindings.has(scope.resource_binding_id))throw ambiguous();
+       const {session_id,session_revision}=connection;
+       results[index]={identity,scope,delegated_grant,expires_at,connection:{session_id,session_revision}};
+      }
+      catch(error){if(!isAppIntegrationAccountDenied(error))throw error;}
+     }
+    }
+    if(!isDeepStrictEqual(before,await catalogFence(tx,actor,ids)))throw new Error();
+   });
+   const now=Date.now();
+   if(results.some(row=>row&&row.expires_at<=now))throw new Error();
+   return results;
+  }catch{throw new Error('APP_INTEGRATION_CATALOG_UNAVAILABLE');}
  }
- async function account(caller:AppIntegrationSourceCaller,target:AppIntegrationAccountScope,purpose:AppIntegrationSourcePurpose,tx?:AppRunTransaction,tool?:{operation:AppIntegrationToolOperation;action?:{action_key:string;action_binding_id:string}},batch?:ReturnType<typeof catalogGroup>){
+ async function account(...args:Parameters<typeof reviewAccount>){
+  return (await reviewAccount(...args))();
+ }
+ async function reviewAccount(caller:AppIntegrationSourceCaller,target:AppIntegrationAccountScope,purpose:AppIntegrationSourcePurpose,tx?:AppRunTransaction,tool?:{operation:AppIntegrationToolOperation;action?:{action_key:string;action_binding_id:string}},batch?:CatalogGroup){
   const actor=callerSchema.parse(caller),owner={org_id:actor.org_id,user_id:actor.user_id};
   if((actor.kind==='capture_policy')!==(purpose==='knowledge_capture')||(actor.kind==='notification_policy')!==(purpose==='notification_projection'))throw appDataDenied();
-  const candidates=batch?await batch.candidates:await currentConnectionSessionLocators(tx??db,owner,target.installation_id).limit(17);
-  if(candidates.length>16)throw appDataDenied();
+  const candidates=batch?batch.candidates:await currentConnectionSessionLocators(tx??db,owner,target.installation_id).limit(17);
+  if(candidates.length>16)throw tool?ambiguous():appDataDenied();
   const matches=candidates.filter(({session})=>{const row=session.record as {account?:{account_ref?:string}};return row.account?.account_ref===target.account_ref;});
   if(!matches.length)throw appDataDenied();
   // The ordinary reviewed account reader is reused with an actual principal
@@ -106,13 +202,18 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
     if(batch&&!batch.sessions.has(stored.session_id))batch.sessions.set(stored.session_id,readSession());
     const shared=await batch?.sessions.get(stored.session_id);
     if(shared){principalIdentity=shared.identity;principalExpiry=Math.min(principalExpiry,shared.expires);}
-    const reviewed=shared?shared.stores.get(target.store_key):await currentAppDataAuthority({...owner,access_expires_at:access},stored.session_id,target.store_key,guard,false,undefined,tool?.action??'none');
+    const reviewed=shared?shared.stores.get(target.store_key):await currentAppDataAuthority({...owner,access_expires_at:access},stored.session_id,target.store_key,guard,false,undefined,tool?.action??'none',!!tool);
     if(!reviewed)throw appDataDenied();
     const record=stored.record as {scope:{resource_binding_id:string};session_id:string;revision:number};
+    if(tool&&(reviewed.scope.org_id!==owner.org_id||reviewed.scope.installation_id!==target.installation_id
+     ||reviewed.connection.session_id!==stored.session_id))throw ambiguous();
     if(reviewed.connection.account_ref!==target.account_ref||reviewed.scope.resource_binding_id!==record.scope.resource_binding_id)throw appDataDenied();
     verified.push({stored,reviewed});
-   }catch(error){if(!(error instanceof AppError)||error.code!=='APP_ACCESS_DENIED'||error.status!==403)throw error;}
+   }catch(error){
+    if(error instanceof AppIntegrationToolDenied||!isAppIntegrationAccountDenied(error))throw error;
+   }
   }
+  if(tool&&verified.length>1)throw ambiguous();
   if(verified.length!==1)throw appDataDenied();const {stored,reviewed}=verified[0]!;
   if(tx){
    let live:LiveAttachmentSyncBindingAuthority|undefined;
@@ -127,28 +228,31 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
     ||!session||!isDeepStrictEqual(session.record,stored.record))throw appDataDenied();
    await guard(tx);
   }
-  let permission:{identity:string;expires_at:number};
-  let delegated_grant:{id:string;revision:number;digest:string}|undefined;
-  if(actor.kind==='capture_policy'||actor.kind==='notification_policy')permission=await currentIntegrationPolicyAuthority(options,actor,{...target,resource_binding_id:reviewed.scope.resource_binding_id},purpose,tx);
-  else if(actor.kind==='human')permission={identity:principalIdentity,expires_at:principalExpiry};
-  else{
-   const result=batch?{rows:(await batch.grants()).filter(row=>row.store_key===target.store_key&&row.resource_binding_id===reviewed.scope.resource_binding_id)}:await (tx??db).execute(sql`SELECT id, revision, operations, expires_at FROM app_integration_principal_grants
-    WHERE org_id=${owner.org_id} AND owner_user_id=${owner.user_id} AND installation_id=${target.installation_id}
-    AND resource_binding_id=${reviewed.scope.resource_binding_id} AND account_ref=${target.account_ref} AND store_key=${target.store_key}
-    AND principal_kind=${actor.kind} AND principal_id=${actor.principal_id} AND revoked_at IS NULL FOR SHARE`);
-   const rows=result.rows as {id:string;revision:number;operations:string[];expires_at:Date|string}[];
-   const operation=tool?.operation??'read';
-   if(rows.length!==1||!rows[0]!.operations.includes(operation))throw appDataDenied();
-   const row=rows[0]!;permission={identity:JSON.stringify([principalIdentity,row.id,row.revision,operation]),expires_at:Math.min(principalExpiry,new Date(row.expires_at).getTime())};
-   if(tool)delegated_grant={id:row.id,revision:row.revision,digest:appDataDigest({kind:'independent_integration_tool_grant',id:row.id,revision:row.revision,principal:principalIdentity,
-    target:{...target,resource_binding_id:reviewed.scope.resource_binding_id},operation,expires_at:new Date(row.expires_at).toISOString()})};
-  }
-  const expires_at=Math.min(reviewed.expires_at,permission.expires_at);
-  if(!permission.identity||!Number.isFinite(expires_at)||expires_at<=Date.now())throw appDataDenied();
-  if(tool&&!delegated_grant)throw appDataDenied();
-  return {...reviewed,...(delegated_grant?{delegated_grant}:{}),authority:{consent_id:delegated_grant?.id??null,consent_digest:delegated_grant?.digest??null,data_policy_digest:reviewed.data_policy_digest},
-   resource_binding_id:reviewed.scope.resource_binding_id,resource_key:reviewed.scope.resource_key,
-   identity:JSON.stringify([permission.identity,reviewed.scope,reviewed.connection,reviewed.data_policy_digest,...(tool?[reviewed.action_consents??[]]:[])]),expires_at};
+  return async (grants?:ReadonlyMap<string,GrantRow[]>)=>{
+   let permission:{identity:string;expires_at:number};
+   let delegated_grant:{id:string;revision:number;digest:string}|undefined;
+   if(actor.kind==='capture_policy'||actor.kind==='notification_policy')permission=await currentIntegrationPolicyAuthority(options,actor,{...target,resource_binding_id:reviewed.scope.resource_binding_id},purpose,tx);
+   else if(actor.kind==='human')permission={identity:principalIdentity,expires_at:principalExpiry};
+   else{
+    const result=grants?{rows:grants.get(grantKey(target,reviewed.scope.resource_binding_id))??[]}:await (tx??db).execute(sql`SELECT id, revision, operations, expires_at FROM app_integration_principal_grants
+     WHERE org_id=${owner.org_id} AND owner_user_id=${owner.user_id} AND installation_id=${target.installation_id}
+     AND resource_binding_id=${reviewed.scope.resource_binding_id} AND account_ref=${target.account_ref} AND store_key=${target.store_key}
+     AND principal_kind=${actor.kind} AND principal_id=${actor.principal_id} AND revoked_at IS NULL FOR SHARE`);
+    const rows=result.rows as {id:string;revision:number;operations:string[];expires_at:Date|string}[];
+    const operation=tool?.operation??'read';
+    if(tool&&rows.length>1)throw ambiguous();
+    if(rows.length!==1||!rows[0]!.operations.includes(operation))throw appDataDenied();
+    const row=rows[0]!;permission={identity:JSON.stringify([principalIdentity,row.id,row.revision,operation]),expires_at:Math.min(principalExpiry,new Date(row.expires_at).getTime())};
+    if(tool)delegated_grant={id:row.id,revision:row.revision,digest:appDataDigest({kind:'independent_integration_tool_grant',id:row.id,revision:row.revision,principal:principalIdentity,
+     target:{...target,resource_binding_id:reviewed.scope.resource_binding_id},operation,expires_at:new Date(row.expires_at).toISOString()})};
+   }
+   const expires_at=Math.min(reviewed.expires_at,permission.expires_at);
+   if(!permission.identity||!Number.isFinite(expires_at)||expires_at<=Date.now())throw appDataDenied();
+   if(tool&&!delegated_grant)throw appDataDenied();
+   return {...reviewed,...(delegated_grant?{delegated_grant}:{}),authority:{consent_id:delegated_grant?.id??null,consent_digest:delegated_grant?.digest??null,data_policy_digest:reviewed.data_policy_digest},
+    resource_binding_id:reviewed.scope.resource_binding_id,resource_key:reviewed.scope.resource_key,
+    identity:JSON.stringify([permission.identity,reviewed.scope,reviewed.connection,reviewed.data_policy_digest,...(tool?[reviewed.action_consents??[]]:[])]),expires_at};
+  };
  }
  const journal={
   async begin(row:AppIntegrationInvocation){const context=metadataSchema.parse({caller:row.caller,target:row.target,authority:row.context});
