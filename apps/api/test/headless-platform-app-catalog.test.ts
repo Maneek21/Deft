@@ -145,6 +145,7 @@ test('live account and installation changes on both catalogs, including during a
   assert.equal(await list('/'),undefined);
   const {resolveInstalledTool}=await import('../src/lib/app-installed-tool-discovery.js');
   const caller={...actor,kind:'personal_mcp' as const};
+  const collisionRefusals:unknown[]=[];
   for(const path of ['/','/tools/list']){
     rows=[fixture(0),fixture(1)];
     rows[1]!.evidence_present=false;
@@ -182,6 +183,7 @@ test('live account and installation changes on both catalogs, including during a
       const result=body.result??body;
       assert.equal(result.isError,true);
       assert.match(result.content[0].text,/No action was attempted/);
+      if(!fault)collisionRefusals.push(result);
     }
     await refusal();
     fault='missing scalar';
@@ -191,7 +193,7 @@ test('live account and installation changes on both catalogs, including during a
     await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]));
     fault='';
     assert.deepEqual(await list(path),[]);
-    await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]),/AMBIGUOUS/);
+    await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]),{message:'APP_INSTALLED_TOOL_UNAVAILABLE'});
     await assert.rejects(resolveInstalledTool('parcel_catalog_0',{...caller,user_id:''},[]));
     await refusal();
     rows[1]!.installation_id='0';
@@ -203,6 +205,10 @@ test('live account and installation changes on both catalogs, including during a
     await assert.rejects(execute({}),/VALIDATION_ERROR/);
     rows[1]!.tools[0]!.description='other signed schema';
     assert.deepEqual(await list(path),[]);
-    await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]),/AMBIGUOUS/);
+    await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]),{message:'APP_INSTALLED_TOOL_UNAVAILABLE'});
+    await refusal();
   }
+  assert.deepEqual(collisionRefusals,Array.from({length:4},()=>({
+    content:[{type:'text',text:'Tool access could not be verified. Refresh tools/list. No action was attempted.'}],isError:true,
+  })));
 });

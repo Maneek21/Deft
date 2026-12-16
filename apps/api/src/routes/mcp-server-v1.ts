@@ -947,9 +947,7 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
           return {...errorResult('Installed tools are temporarily unavailable. Retry after one second. No action was attempted.'),
             structuredContent:{code:'APP_REGISTRY_UNAVAILABLE',retryable:true,retry_after_ms:1000}};
         }
-        return errorResult(error instanceof Error && error.message==='APP_INSTALLED_TOOL_AMBIGUOUS'
-          ? 'More than one account supplies this tool. Resolve the conflict before retrying. No action was attempted.'
-          : 'Tool access could not be verified. Refresh tools/list. No action was attempted.');
+        return errorResult('Tool access could not be verified. Refresh tools/list. No action was attempted.');
       }
       if (!execute) {
         if (modern) throw new McpJsonRpcError(-32602, 'Unknown tool', 200);
@@ -973,7 +971,7 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
       outcome='uncertain';
       return uncertainResult();
     }
-    outcome = callOutcome(operation,result,wasReplayed(result));
+    outcome = callOutcome(operation,result,wasReplayed(result),native);
     return clientSafeToolResult(result, name);
   } catch (err) {
     if (err instanceof McpAuthError || err instanceof McpJsonRpcError) {

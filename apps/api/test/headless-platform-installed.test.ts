@@ -196,6 +196,7 @@ test('installed execution keeps the verified target through the last wait on bot
         if(drift==='changed'||drift==='removed')file=drift;
         if(drift==='abort')controller.abort();
         if(drift==='expiry')Date.now=()=>now()+130000;
+        if(drift==='verify-expiry')drift='advance-at-verify';
       }
       return records.push(row);
     }})})};
@@ -223,6 +224,7 @@ test('installed execution keeps the verified target through the last wait on bot
       return {registry,supports:()=>opened==='active',verify(){
         external();
         if(opened!==file)throw Error('changed');
+        if(drift==='advance-at-verify')Date.now=()=>now()+130000;
         if(fault==='registry-unavailable'||digest!==registry.transportDigest()||protocol!==registry.reviewedProtocol())throw Error('changed');
       }};
     },begin(m:any){
@@ -369,6 +371,7 @@ test('installed execution keeps the verified target through the last wait on bot
     original.metadata.envelope.scope.owner_user_id=actor.user_id;
     for(const mode of ['listing','choices','catalog','one','many','invalid','malformed','mirror','first-stale-many','second-stale-many','both-stale-many']){
       const cases=mode.includes('stale')?['active']:['grant','removed','changed','abort','expiry',
+        'verify-expiry',
         ...(['invalid','malformed','mirror','choices'].includes(mode)?['pre-removed','pre-changed']:[])];
       for(const change of cases){
         lookup=mode;

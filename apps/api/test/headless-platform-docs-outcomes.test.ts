@@ -27,9 +27,10 @@ test('only exact personal Docs errors and explicit unkeyed uncertainty change re
     {code:'UNKNOWN_COMPLETION',error:'Check the original receipt before trying again.'},unknown];
   const failures:string[]=[];
   for(const name of ['document_create','document_edit','document_comment','sheet_write_cells']){
-    // Employee failure() emits the error-first form, including missing titles.
+    // The default employee path must ignore even byte-identical personal errors.
     const result=textResult({error:'title is required',code:'VALIDATION_ERROR'},true);
     assert.equal(callOutcome(name,result),'failed',name);
+    for(const payload of errors)if(callOutcome(name,textResult(payload,true))!=='failed')failures.push('employee/'+name+'/'+payload.code);
   }
   for(const path of ['/','/tools/call']){
     actor.user_id=actor.token_id=path==='/'?'rpc':'legacy';
@@ -55,6 +56,7 @@ test('only exact personal Docs errors and explicit unkeyed uncertainty change re
     for(const name of docs)for(const error of errors){
       await check(name,textResult(error,true),error.code.includes('UNKNOWN')?'uncertain':'refused');
     }
+    await check('document_create',textResult({error:'title is required',code:'VALIDATION_ERROR'},true),'refused');
     for(const error of [{...busy,retryable:false},{...busy,extra:true},{code:'BUSY',error:busy.error},
       {...unknown,error:42},{...unknown,error:''},{...unknown,extra:true},{code:'UNKNOWN',error:'message'},[unknown],
       '{"code":"OTHER","code":"FORBIDDEN","error":"x"}','{broken']){

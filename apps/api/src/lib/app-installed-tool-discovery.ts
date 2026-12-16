@@ -345,7 +345,7 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
     if(!isDeepStrictEqual(rows,(await current(tx)).rows)||earliestExpiry<=Date.now())throw unavailable();
   };
   let earliestExpiry=actor.access_expires_at;
-  const candidates:(Candidate & {pin:Omit<VerifiedToolExecution,'report'>;supports:(deployment:Deployment)=>boolean})[] = [];
+  const candidates:(Candidate & {pin:Omit<VerifiedToolExecution,'report'>;supports:(deployment:Deployment)=>boolean;deadline:()=>number})[] = [];
   const outages:Candidate[]=[];
   const unsupported=new Set<string>();
   pending.forEach(({installation_id,account_ref,row,declaration},index) => {
@@ -393,7 +393,7 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
     };
     const pin={target,declaration,recheck:verify,identity:account.identity,scope,
       connection:structuredClone(connection),grant:structuredClone(grant)};
-    candidates.push({installation_id,account_ref,declaration,pin,supports});
+    candidates.push({installation_id,account_ref,declaration,pin,supports,deadline:()=>earliestExpiry});
   });
   const groups=new Map<string,typeof candidates>();
   for(const item of candidates){
@@ -406,7 +406,10 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
     if(actor.kind==='defty')return sameDeclaration([...group,...outages.filter(item=>item.declaration.key===name)]);
     return !unsupported.has(name)&&compatible(group);
   }).flat();
-  if(requested && valid.length!==candidates.length)throw Error('APP_INSTALLED_TOOL_AMBIGUOUS');
+  if(requested && valid.length!==candidates.length){
+    if(actor.kind==='personal_mcp')throw unavailable();
+    throw Error('APP_INSTALLED_TOOL_AMBIGUOUS');
+  }
   if(!Number.isFinite(earliestExpiry)||earliestExpiry<=Date.now())throw unavailable();
   if(listing && valid.length && !notices.size && deployment){
     const snapshot=deployment;
@@ -461,6 +464,7 @@ export async function resolveInstalledTool(name: string, caller: InstalledToolCa
    const check=async()=>{
      await matches[0]!.pin.recheck();
      deployment.verify();
+     if(matches[0]!.deadline()<=Date.now())throw unavailable();
    };
    await check();
    registerDisclosure?.(check);

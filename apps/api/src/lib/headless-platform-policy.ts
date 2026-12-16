@@ -24,12 +24,12 @@ function documentErrorOutcome(name:string,result:ToolResult,text:string) {
     || Object.keys(result).length!==2) return;
   try {
     const value=JSON.parse(text);
-    // Match the personal adapter's exact serialization. Employee failure()
-    // emits error first. Reject duplicate keys and extended lookalikes too.
+    // Require the adapter's compact JSON without duplicate or extra keys.
+    if (JSON.stringify(value)!==text) return;
     const {code,error}=value;
     if (typeof error!=='string' || !error.trim()) return;
-    if (code==='BUSY' && text===JSON.stringify({code,error,retryable:true})) return 'refused';
-    if (text!==JSON.stringify({code,error})) return;
+    if (code==='BUSY' && value.retryable===true && Object.keys(value).length===3) return 'refused';
+    if (Object.keys(value).length!==2) return;
     switch (value.code) {
       case 'FORBIDDEN': case 'VALIDATION_ERROR': return 'refused';
       case 'UNKNOWN_COMPLETION': case 'UNKEYED_COMPLETION_UNKNOWN': return 'uncertain';
@@ -37,13 +37,13 @@ function documentErrorOutcome(name:string,result:ToolResult,text:string) {
   } catch { return; }
 }
 
-export function callOutcome(name:string, result:ToolResult, replayed=false) {
+export function callOutcome(name:string, result:ToolResult, replayed=false, personalDocs=false) {
   const text=result.content[0]?.text ?? '';
   if (result.isError) {
     const detail=result.structuredContent;
     if (result.isError===true && detail && !Array.isArray(detail) && Object.hasOwn(detail,'code')
       && Object.keys(detail).length===1 && detail.code==='UNKEYED_COMPLETION_UNKNOWN') return 'uncertain';
-    const docs=result.isError===true && documentErrorOutcome(name,result,text);
+    const docs=personalDocs && result.isError===true && documentErrorOutcome(name,result,text);
     if (docs) return docs;
     if(result.structuredContent?.code==='ATTEMPT_NOT_APPLIED'&&result.structuredContent.retryable===true)return 'refused';
     switch (text.split(':',1)[0]) {
