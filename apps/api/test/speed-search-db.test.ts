@@ -55,7 +55,7 @@ import { deftyModuleActor, employeeModuleActor, searchModuleRecords as rawSearch
 import { moduleReadFailureDiagnostic, moduleReadForbiddenDiagnostic, type ModuleReadDiagnostic, type ModuleRecordSearchOutcome } from '../src/lib/resource-search-service.js';
 import { isAgentToolDisabled } from '../src/lib/agent-tool-policy.js';
 import { wikiPageVisibleToAudienceSql, type DeftyAudience } from '../src/lib/defty-audience.js';
-import { emailKnowledgeAudienceCondition, EMAIL_KNOWLEDGE_ORIGIN } from '../src/lib/email-knowledge-visibility.js';
+import { hostRetainedSourceStorage } from '../src/lib/host-source-storage.js';
 import { RESOURCE_CONTRACT_VERSIONS, type ModuleResourceRefV1 } from '@deft/shared/resources';
 import type { ModuleActor, ModuleRecordSearchRequest, ModuleSearchHit } from '@deft/shared/modules';
 import { isResourceAuthorizationError } from '../src/lib/resource-authorization.js';
@@ -69,6 +69,45 @@ import { liveProjectSql } from '../src/lib/my-tasks.js';
 import { visibleLiveMemberForOrg } from '../src/lib/member-visibility.js';
 import { fullWorkspaceViewSql, personVisibleSql, visibleEmailSql, type PeopleViewer } from '../src/lib/people-visibility-sql.js';
 import { unjoinedPublicSpaceReadableSql } from '../src/lib/space-membership.js';
+
+// The route as it was also read the captured-mail audience rule. A verbatim copy
+// (email-knowledge-visibility.ts at base), so this test needs no mail-module import.
+const EMAIL_KNOWLEDGE_ORIGIN = hostRetainedSourceStorage.knowledge.origins[0]!;
+
+/** Captured mail is a retained Knowledge copy, but its declared audience still
+ * applies to generated answers. A user's private page must not enter a reply
+ * in a shared conversation just because the requesting user owns the page. */
+function emailKnowledgeAudienceCondition(orgId: string, userId?: string, conversationId?: string, agentEmployeeId?: string) {
+  const ordinary = sql`${wikiPages.created_via} IS DISTINCT FROM ${EMAIL_KNOWLEDGE_ORIGIN}`;
+  if (!userId) return ordinary;
+  const agentAuthority = !agentEmployeeId ? sql`true` : sql`exists (
+    select 1 from agent_employees ae where ae.id = ${agentEmployeeId} and ae.org_id = ${orgId}
+      and ae.is_active = true and (
+        (ae.runtime_kind = 'defty_system' and ae.slug = 'defty-system' and ae.is_byoa = false)
+        or (ae.user_id = ${userId} and ae.is_deleted = false)
+      )
+  )`;
+  const audience = !conversationId ? sql`true` : or(
+    // A personal agent DM contains the owner and agents, not another person.
+    sql`exists (
+      select 1 from spaces s
+      where s.id = ${conversationId} and s.org_id = ${orgId}
+        and s.type = 'dm' and s.is_archived = false
+        and exists (select 1 from space_members m where m.space_id = s.id and m.user_id = ${userId})
+        and not exists (select 1 from space_members m join users u on u.id = m.user_id
+          where m.space_id = s.id and m.user_id <> ${userId} and u.is_agent = false)
+    )`,
+    // A shared answer may cite mail explicitly routed into that same space.
+    and(eq(wikiPages.scope, 'space'), eq(wikiPages.space_id, conversationId)),
+  );
+  return or(ordinary, and(
+    eq(wikiPages.org_id, orgId),
+    visibleWikiPageCondition(userId, orgId),
+    sql`exists (select 1 from org_members om where om.org_id = ${orgId}
+      and om.user_id = ${userId} and om.is_active = true)`,
+    audience, agentAuthority,
+  ));
+}
 
 const skip = !safeTestDatabaseUrl();
 // In CI a skipped comparison would read as a passed one.
