@@ -8,7 +8,7 @@ import { nativeNotificationAccessSql } from '../../../native-mention-visibility.
 import { withoutUnverifiableReplyText } from '../../../reply-notification-text.js';
 import { withoutHiddenRequesters } from '../../../access-request-notice-people.js';
 import { withMentionNames } from '../../../mention-preview-text.js';
-import { agentActions, attentionItems, notifications, orgMembers, orgs, users } from '@deft/db/schema';
+import { agentActions, attentionItems, notifications, orgMembers, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { enrichOAuthAuditActions } from '../../../oauth-audit-receipts.js';
 import { calendarDayInZone, resolveViewerTimezone } from '../../../task-dates.js';
@@ -44,6 +44,7 @@ import {
   type HumanToolDescriptor,
 } from '../shared.js';
 import { withIdempotency } from '../idempotency.js';
+import { activeWorkspace } from './people.js';
 import { humanMessagesRecent } from './chat.js';
 import { read, write, id, limit, iso } from '../schema-helpers.js';
 
@@ -63,9 +64,6 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
   const limit = Math.min(Math.max(1, args.limit ?? 20), 50);
   const since = parseOptionalDate(args.since, 'since');
   if (since && 'content' in since) return since;
-  const spaceResult = await resolveVisibleSpace(ctx, args);
-  if (spaceResult.error) return spaceResult.error;
-
   const digest: Record<string, unknown> = {
     generated_at: new Date().toISOString(),
     scopes_used: ctx.scopes.filter((scope) => ['read:workspace', 'read:messages', 'read:tasks', 'read:calendar'].includes(scope)),
@@ -79,10 +77,18 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
     recommended_next_actions: [],
   };
 
-  if (hasScope(ctx, 'read:workspace')) {
-    const [org] = await db.select({ id: orgs.id, name: orgs.name }).from(orgs).where(eq(orgs.id, ctx.org_id)).limit(1);
-    const [me] = await db.select({ id: users.id, name: users.name, email: users.email }).from(users).where(eq(users.id, ctx.user_id)).limit(1);
-    digest.workspace = { org, user: me };
+  const workspace = hasScope(ctx, 'read:workspace') ? await activeWorkspace(ctx) : undefined;
+  if (hasScope(ctx, 'read:workspace') && !workspace) return textResult(digest);
+  const filtered = args.space_id || args.space_name;
+  const me = workspace?.user ?? (hasScope(ctx, 'read:messages') || filtered
+    ? (await db.select({ name: users.name }).from(users)
+      .where(and(eq(users.id, ctx.user_id), activeHumanMemberSql(ctx))).limit(1))[0] : undefined);
+  if (filtered && !me) return errorResult('Workspace membership required');
+  const spaceResult = await resolveVisibleSpace(ctx, args);
+  if (spaceResult.error) return spaceResult.error;
+
+  if (workspace) {
+    digest.workspace = { org: workspace.org, user: workspace.user };
 
     // The approvals the user reviews now, by the web's gate (as approval_list).
     const reviewer = await approvalReviewerSql(ctx, 'read');
@@ -94,7 +100,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       approval_tier: agentActions.approval_tier,
       approval_status: agentActions.approval_status,
       created_at: agentActions.created_at,
-      content_visible: actionContentVisibleSql(ctx.role, { userId: ctx.user_id, orgId: ctx.org_id }),
+      content_visible: actionContentVisibleSql(workspace.role, { userId: ctx.user_id, orgId: ctx.org_id }),
     }).from(agentActions).where(and(
       eq(agentActions.org_id, ctx.org_id),
       eq(agentActions.approval_status, 'pending'),
@@ -144,7 +150,6 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
     }));
     digest.unread_messages = unread;
 
-    const [me] = await db.select({ name: users.name }).from(users).where(eq(users.id, ctx.user_id)).limit(1);
     const mentionPattern = me?.name ? `%${me.name.toLowerCase()}%` : `%${ctx.user_id.toLowerCase()}%`;
     const mentionsRows = await db.execute(sql`
       SELECT
@@ -254,6 +259,7 @@ export async function humanActivityQuery(args: { limit?: number; tool_name?: str
     FROM oauth_audit_events
     WHERE org_id = ${ctx.org_id}
       AND user_id = ${ctx.user_id}
+      AND ${activeHumanMemberSql(ctx)}
       AND event IN ('mcp_tool_call', 'mcp_idempotency_result', 'token_issued', 'grant_revoked', 'token_revoked')
       AND (${toolName ? sql`metadata->>'tool_name' = ${toolName}` : sql`true`})
       AND (${since ? sql`created_at >= ${since}` : sql`true`})
@@ -303,7 +309,7 @@ export async function humanAttentionList(args: { lane?: string; state?: string; 
   if (!states) return errorResult('state must be open, all, or a valid attention lifecycle state');
 
   const member = await getActiveOrgMembership(ctx.org_id, ctx.user_id);
-  if (!member) return errorResult('Workspace membership required');
+  if (!member) return textResult({ items: [], counts: {} });
   await ensureAttentionBackfillForUser({ orgId: ctx.org_id, userId: ctx.user_id, role: member.role });
   // The list and the counts each read their items' source types on their own
   // snapshot, so their visibility condition plans only those types' rules

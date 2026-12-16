@@ -256,6 +256,7 @@ export async function humanTaskQuery(args: CompactTaskQuery & { filter?: { statu
   if (scopeError) return scopeError;
   const legacy = args.filter ?? {};
   try {
+    if (!await getActiveOrgMembership(ctx.org_id, ctx.user_id)) return textResult([]);
     const rows = await queryCompactTasks({
       ...args,
       project_id: args.project_id ?? legacy.project_id,
@@ -569,8 +570,13 @@ export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolC
   }
   return withActiveReplay('task_create', args, ctx, async () => {
     // A retained room link or lead assignment alone does not establish workspace membership.
-    // For linked tasks the source lookup below already verifies it before the bundle.
-    if (!sourceMessageId && !await getActiveOrgMembership(ctx.org_id, ctx.user_id)) return errorResult('Workspace membership required');
+    if (sourceMessageId) {
+      const [source] = await db.select({id: messages.id}).from(messages)
+        .where(readableSourceMessageCondition(ctx, sourceMessageId)).limit(1);
+      if (!source) return errorResult('Source message not found or not visible');
+    } else if (!await getActiveOrgMembership(ctx.org_id, ctx.user_id)) {
+      return errorResult('Workspace membership required');
+    }
     const projectResult = await resolveProjectForHumanTask(ctx, args);
     if (projectResult.error) return projectResult.error;
     const project = projectResult.project;
@@ -589,12 +595,7 @@ export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolC
     const startDate = parseOptionalDate(args.start_date, 'start_date');
     if (startDate && 'content' in startDate) return startDate;
 
-    if (sourceMessageId) {
-      const [source] = await db.select({id: messages.id}).from(messages)
-        .where(readableSourceMessageCondition(ctx, sourceMessageId)).limit(1);
-      if (!source) return errorResult('Source message not found or not visible');
-    }
-
+    const subtasks = Array.isArray(args.subtasks) ? args.subtasks : null;
     let bundle;
     try {
       bundle = await createTaskBundle({
@@ -611,11 +612,11 @@ export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolC
         startDate: startDate as Date | null,
         estimation: typeof args.estimation === 'string' && args.estimation.trim() ? args.estimation.trim() : null,
         sourceMessageId,
-        subtasks: Array.isArray(args.subtasks) ? args.subtasks : null,
+        subtasks,
       });
     } catch (err) {
       // Only reproduce messages from the pure input validator. Database errors may contain query parameters.
-      try { validateTaskBundleSubtasks(args.subtasks); }
+      try { validateTaskBundleSubtasks(subtasks); }
       catch (validation) {
         if (validation instanceof Error) return errorResult(validation.message);
       }

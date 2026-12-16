@@ -1,9 +1,11 @@
-import { sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { z } from 'zod';
 import { NativeMentionSourceSchema, nativeMentionToken } from '@deft/shared';
 import { searchNativeMentions, publishNativeMentions } from '../../../native-mentions.js';
-import { projects, spaces } from '@deft/db/schema';
+import { orgMembers, orgs, users } from '@deft/db/schema';
+import { DEFTY_EMAIL } from '../../../defty-identity.js';
+import { getActiveOrgMembership } from '../../../org-membership.js';
 import { taskAliasColumns, visibleTaskSql } from '../../../task-visibility.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { getTeamContext, getTeamProfile, listTeamSummaries } from '../../team-context.js';
@@ -20,6 +22,36 @@ import {
 import { activeHumanMemberSql, humanResolveProject } from './tasks.js';
 import { personalMentionGuidance, personalMentionQuery, read } from '../schema-helpers.js';
 
+// Resolve the current role, workspace and caller together before any trigger lookups.
+export async function activeWorkspace(ctx: HumanToolContext) {
+  const [workspace] = await db.select({
+    org: {id: orgs.id, name: orgs.name},
+    user: {id: users.id, name: users.name, email: users.email},
+    role: orgMembers.role,
+  }).from(orgs)
+    .innerJoin(orgMembers, and(eq(orgMembers.org_id, orgs.id), eq(orgMembers.user_id, ctx.user_id), eq(orgMembers.is_active, true)))
+    .innerJoin(users, eq(users.id, orgMembers.user_id))
+    .where(eq(orgs.id, ctx.org_id)).limit(1);
+  return workspace;
+}
+
+// Match the web room roster. The system account has no required employee row.
+export function liveRoomPersonSql(orgId: string, alias: 'u' | 'other_person' | 'dm_target', lock = false) {
+  const person = sql.identifier(alias);
+  return sql`(${person}.kind <> 'agent' OR ${person}.email = ${DEFTY_EMAIL} OR EXISTS (
+    SELECT 1 FROM agent_employees employee WHERE employee.org_id = ${orgId}
+      AND employee.user_id = ${person}.id AND employee.is_active AND NOT employee.is_deleted
+      ${lock ? sql`FOR SHARE` : sql``}))`;
+}
+
+// Keep counts and member details on the same live roster as the web DM list.
+function roomRoster(ctx: HumanToolContext) {
+  return sql`FROM space_members sm
+    JOIN users u ON u.id = sm.user_id
+    JOIN org_members target ON target.user_id = u.id AND target.org_id = ${ctx.org_id} AND target.is_active
+      AND ${liveRoomPersonSql(ctx.org_id, 'u')}`;
+}
+
 export async function humanSpaceList(args: { query?: string; type?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:messages');
   if (scopeError) return scopeError;
@@ -27,16 +59,13 @@ export async function humanSpaceList(args: { query?: string; type?: string; limi
   const limit = Math.min(Math.max(1, args.limit ?? 50), 100);
   const rows = await db.execute(sql`
     SELECT s.id, s.name, s.type, s.description, s.is_default, s.created_at, s.updated_at,
-           count(sm_all.id)::int AS member_count
+           (SELECT count(*)::int ${roomRoster(ctx)} WHERE sm.space_id = s.id) AS member_count
     FROM spaces s
-    LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = ${ctx.user_id}
-    LEFT JOIN space_members sm_all ON sm_all.space_id = s.id
     WHERE s.org_id = ${ctx.org_id}
       AND s.is_archived = false
       AND ${activeHumanMemberSql(ctx)} AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
       AND (${args.type ? sql`s.type = ${args.type}` : sql`true`})
       AND (${query ? sql`lower(s.name) LIKE ${`%${query}%`} OR lower(coalesce(s.description, '')) LIKE ${`%${query}%`}` : sql`true`})
-    GROUP BY s.id, s.name, s.type, s.description, s.is_default, s.created_at, s.updated_at
     ORDER BY s.is_default DESC, s.name ASC
     LIMIT ${limit}
   `);
@@ -82,19 +111,17 @@ export async function humanSpaceGet(args: { space_id?: string }, ctx: HumanToolC
   const space = ((rows as any).rows ?? [])[0];
   if (!space) return errorResult('space_get: space not found');
   const members = await db.execute(sql`
-    SELECT u.id, u.name, u.email, u.is_agent
-    FROM space_members sm
-    JOIN users u ON u.id = sm.user_id
+    SELECT u.id, u.name,
+      CASE WHEN viewer.role IN ('owner','admin','member') OR viewer.user_id = u.id THEN u.email END AS email, u.is_agent
+    ${roomRoster(ctx)}
+    JOIN org_members viewer ON viewer.org_id = target.org_id AND viewer.user_id = ${ctx.user_id} AND viewer.is_active
     JOIN spaces room ON room.id = sm.space_id AND room.org_id = ${ctx.org_id}
     WHERE sm.space_id = ${args.space_id} AND room.is_archived = false
-      AND ${activeHumanMemberSql(ctx)} AND ${readableSpaceSql(ctx.user_id, sql`room.id`, sql`room.org_id`)}
+      AND ${readableSpaceSql(ctx.user_id, sql`room.id`, sql`room.org_id`)}
     ORDER BY u.name ASC
     LIMIT 100
   `);
-  // A guest reads only spaces they belong to, so everyone listed shares one
-  // with them; they still see no email address but their own.
-  const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
-  return textResult({ space, members: withoutHiddenEmails(viewer, ((members as any).rows ?? []) as Array<{ id: string; email: string | null }>, (row) => row.id) });
+  return textResult({ space, members: members.rows });
 }
 
 export async function humanMemberList(args: { query?: string; include_agents?: boolean; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -114,7 +141,7 @@ export async function humanMemberList(args: { query?: string; include_agents?: b
     FROM org_members om
     JOIN users u ON u.id = om.user_id
     WHERE om.org_id = ${ctx.org_id}
-      AND om.is_active = true
+      AND om.is_active = true AND ${activeHumanMemberSql(ctx)}
       AND (${args.include_agents === false ? sql`u.is_agent = false` : sql`true`})
       AND (${matchesQuery})
       AND ${personVisibleSql(viewer, sql`u.id`)}
@@ -137,7 +164,7 @@ export async function humanResolveMember(args: { query?: string; include_agents?
     FROM org_members om
     JOIN users u ON u.id = om.user_id
     WHERE om.org_id = ${ctx.org_id}
-      AND om.is_active = true
+      AND om.is_active = true AND ${activeHumanMemberSql(ctx)}
       AND (${args.include_agents === false ? sql`u.is_agent = false` : sql`true`})
       AND ${personVisibleSql(viewer, sql`u.id`)}
     ORDER BY u.is_agent ASC, u.name ASC
@@ -228,7 +255,7 @@ export async function humanMemberGet(args: { user_id?: string; email?: string },
     FROM org_members om
     JOIN users u ON u.id = om.user_id
     WHERE om.org_id = ${ctx.org_id}
-      AND om.is_active = true
+      AND om.is_active = true AND ${activeHumanMemberSql(ctx)}
       AND (${args.user_id ? sql`u.id = ${args.user_id}` : sql`lower(u.email) = ${args.email!.toLowerCase()}`})
       AND ${personVisibleSql(viewer, sql`u.id`)}
     LIMIT 1
@@ -252,7 +279,7 @@ export async function humanTeamWorkload(args: { days?: number }, ctx: HumanToolC
       AND t.is_deleted = false
       AND t.status NOT IN ('done', 'cancelled')
       AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'))}
-    WHERE u.is_agent = false
+    WHERE u.is_agent = false AND ${activeHumanMemberSql(ctx)}
       AND ${personVisibleSql(viewer, sql`u.id`)}
     GROUP BY u.id, u.name
     ORDER BY open_tasks DESC, u.name ASC
@@ -267,7 +294,9 @@ export async function humanTeamList(
 ): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace');
   if (scopeError) return scopeError;
-  const teams = await listTeamSummaries(ctx, args);
+  const member = await getActiveOrgMembership(ctx.org_id, ctx.user_id);
+  if (!member) return errorResult('Workspace membership required');
+  const teams = await listTeamSummaries({...ctx, role: member.role}, args);
   return textResult({ teams, count: teams.length });
 }
 
@@ -286,7 +315,9 @@ export async function humanTeamGet(
 ): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace');
   if (scopeError) return scopeError;
-  return textResult(await getTeamProfile(teamAccessFromHuman(ctx), args));
+  const member = await getActiveOrgMembership(ctx.org_id, ctx.user_id);
+  if (!member) return errorResult('Workspace membership required');
+  return textResult(await getTeamProfile(teamAccessFromHuman({...ctx, role: member.role}), args));
 }
 
 export async function humanTeamContext(
@@ -295,7 +326,9 @@ export async function humanTeamContext(
 ): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace');
   if (scopeError) return scopeError;
-  return textResult(await getTeamContext(teamAccessFromHuman(ctx), args));
+  const member = await getActiveOrgMembership(ctx.org_id, ctx.user_id);
+  if (!member) return errorResult('Workspace membership required');
+  return textResult(await getTeamContext(teamAccessFromHuman({...ctx, role: member.role}), args));
 }
 
 export const peopleTools: HumanToolDescriptor[] = [

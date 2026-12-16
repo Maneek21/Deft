@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { and, desc, eq, or, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../../../db.js';
 import { McpWriteError } from '../../../mcp-intent.js';
-import { messages, orgMembers, orgs, projects, spaceMembers, spaces, users, wikiCitations, wikiOpsLog, wikiPages, wikiPageVersions } from '@deft/db/schema';
+import { messages, orgMembers, projects, spaceMembers, spaces, users, wikiCitations, wikiOpsLog, wikiPages, wikiPageVersions } from '@deft/db/schema';
 import { retrieveContext, type ContextResult } from '../../../retrieve-context.js';
 import { visibleProjectSql } from '../../../project-visibility.js';
 import { visibleWikiPageCondition, writableWikiPageCondition } from '../../../wiki-visibility.js';
@@ -11,7 +11,9 @@ import { guardedOriginMessageIdSql, guardedSpaceIdSql } from '../../../wiki-prov
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { listTeamSummaries } from '../../team-context.js';
 import { calendarDayInZone, resolveViewerTimezone } from '../../../task-dates.js';
-import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../../../people-visibility.js';
+import { getActiveOrgMembership } from '../../../org-membership.js';
+import { activeWorkspace } from './people.js';
+import { personVisibleSql, withoutHiddenEmails } from '../../../people-visibility.js';
 import { GUEST_ORG_MEMORY_ERROR } from '../../../guest-org-memory.js';
 import { isGuestRole } from '../../../people-visibility-sql.js';
 import { readableSpaceSql } from '../../../space-membership.js';
@@ -203,28 +205,28 @@ function mergeHumanWikiSnippets(existing: HumanWikiSnippet[], additions: HumanWi
 export async function humanPlatformContext(args: { trigger?: HumanTriggerDescriptor }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace');
   if (scopeError) return scopeError;
+  const workspace = await activeWorkspace(ctx);
+  if (!workspace) return errorResult('Workspace membership required');
+  const {org, user: me, role} = workspace;
   const trigger = args.trigger;
   const spaceId = trigger?.space_id?.trim() || undefined;
   if (spaceId && !(await userCanSeeSpace(ctx, spaceId))) {
     return errorResult(`platform_context: user cannot access space ${spaceId}`);
   }
 
-  const [org] = await db.select({ id: orgs.id, name: orgs.name }).from(orgs).where(eq(orgs.id, ctx.org_id)).limit(1);
-  if (!org) return errorResult('Org not found');
-  const [me] = await db.select({ id: users.id, name: users.name, email: users.email }).from(users).where(eq(users.id, ctx.user_id)).limit(1);
   // A guest's teammates are the people who share a space with them, without
   // their email addresses (lib/people-visibility.ts).
-  const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
+  const viewer = {orgId: ctx.org_id, userId: ctx.user_id, guest: isGuestRole(role)};
   const teammates = withoutHiddenEmails(viewer, await db
     .select({ id: users.id, name: users.name, email: users.email, role: orgMembers.role, is_agent: users.is_agent })
     .from(orgMembers)
     .innerJoin(users, eq(users.id, orgMembers.user_id))
-    .where(and(eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.is_active, true), personVisibleSql(viewer, users.id)))
+    .where(and(eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.is_active, true), activeHumanMemberSql(ctx), personVisibleSql(viewer, users.id)))
     .limit(100), (row) => row.id);
   const activeProjects = await db
     .select({ id: projects.id, name: projects.name, prefix: projects.prefix })
     .from(projects)
-    .where(and(eq(projects.org_id, ctx.org_id), eq(projects.is_archived, false), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id)))
+    .where(and(eq(projects.org_id, ctx.org_id), eq(projects.is_archived, false), eq(projects.is_deleted, false), activeHumanMemberSql(ctx), visibleProjectSql(ctx.user_id)))
     .orderBy(desc(projects.updated_at))
     .limit(25);
 
@@ -351,7 +353,7 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
 
   let teamSummaries: Array<Record<string, unknown>> = [];
   try {
-    teamSummaries = (await listTeamSummaries(ctx, { limit: 20 })).map((team) => ({
+    teamSummaries = (await listTeamSummaries({...ctx, role}, { limit: 20 })).map((team) => ({
       id: team.id,
       name: team.name,
       handle: team.handle,
@@ -379,7 +381,7 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
     generated_at: new Date().toISOString(),
     date: calendarDayInZone(await resolveViewerTimezone({ userId: ctx.user_id, orgId: ctx.org_id })),
     org,
-    user: { ...me, role: ctx.role },
+    user: { ...me, role },
     teammates,
     active_projects: activeProjects,
     teams: teamSummaries,
@@ -423,6 +425,7 @@ export async function humanMemoryRecall(
   const limit = Math.min(Math.max(1, args.limit ?? 10), 25);
   const spaceId = args.space_id?.trim() || undefined;
   const includeOrg = args.include_org !== false;
+  if (!await getActiveOrgMembership(ctx.org_id, ctx.user_id)) return textResult([]);
   if (spaceId && !(await userCanSeeSpace(ctx, spaceId))) {
     return errorResult(`memory_recall: user cannot access space ${spaceId}`);
   }

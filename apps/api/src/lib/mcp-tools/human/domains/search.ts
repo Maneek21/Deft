@@ -64,8 +64,10 @@ export async function humanSearch(args: { query?: string; limit?: number }, ctx:
 
   // Guests can't reach apps: their search leaves app records out, as it does
   // without read:modules, instead of failing (docs: people-teams, Guests).
-  const member = hasScope(ctx, 'read:modules') ? await getActiveOrgMembership(ctx.org_id, ctx.user_id) : null;
-  if (member && member.role !== 'guest') {
+  const needsMember = hasScope(ctx, 'read:modules') || hasScope(ctx, 'read:wiki') || hasScope(ctx, 'read:tasks');
+  const member = needsMember ? await getActiveOrgMembership(ctx.org_id, ctx.user_id) : null;
+  if (needsMember && !member) return textResult([]);
+  if (hasScope(ctx, 'read:modules') && member && member.role !== 'guest') {
     const actor = humanModuleActor({
       orgId: ctx.org_id,
       userId: ctx.user_id,
