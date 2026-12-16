@@ -29,7 +29,7 @@ import { buildKnowledgeAnswerContext } from '../lib/knowledge-answer-context.js'
 import { decorateEmailKnowledgeCitations } from '../lib/email-knowledge-citations.js';
 import {getAppIntegrationCaptureRuntime} from '../lib/app-integration-capture-service.js';
 import {resourceSyncWebAuthority} from '../lib/app-resource-sync-web-authority.js';
-import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestRole } from '../lib/guest-org-memory.js';
+import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, canWriteMemoryScope } from '../lib/guest-org-memory.js';
 import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
 import { buildWikiGraphEdges, type WikiGraphNodeFacts } from '../lib/wiki-graph-edges.js';
 
@@ -1181,7 +1181,7 @@ wikiRoutes.post('/', async (c) => {
     const { title, content, type, scope, space_id, summary, confidence, tags, metadata, related_slugs } = parsed.data;
 
     // W2-AI-001: a guest never writes team-wide (org) memory.
-    if (scope === 'org' && isGuestRole(user.role)) {
+    if (!canWriteMemoryScope(user.role, scope)) {
       return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
     }
 
@@ -1308,7 +1308,7 @@ wikiRoutes.patch('/:slug', async (c) => {
     if (!existing) {
       return c.json({ error: 'Page not found', code: 'NOT_FOUND' }, 404);
     }
-    if (existing.scope === 'org' && isGuestRole(user.role)) {
+    if (!canWriteMemoryScope(user.role, existing.scope)) {
       return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
     }
 
@@ -1422,7 +1422,7 @@ wikiRoutes.delete('/:slug', async (c) => {
     if (!page) {
       return c.json({ error: 'Page not found', code: 'NOT_FOUND' }, 404);
     }
-    if (page.scope === 'org' && isGuestRole(user.role)) {
+    if (!canWriteMemoryScope(user.role, page.scope)) {
       return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
     }
 

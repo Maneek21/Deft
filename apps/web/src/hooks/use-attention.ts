@@ -5,6 +5,7 @@ import useSWRInfinite from 'swr/infinite';
 import { api } from '@/lib/api';
 import { keepingRefusal, listWorked, LoadError } from '@/lib/load-error';
 import { getSocket } from '@/lib/socket';
+import { publishInboxCount } from '@/hooks/use-inbox-count';
 import { useAuth } from '@/lib/auth-context';
 import type { ApprovalFacts } from '@/lib/approval-action';
 import { sessionSWRKey, sessionSWRPath, sessionSWRScope, isActiveSessionCacheKey, getActiveSessionCacheScope } from '@/lib/session-cache';
@@ -108,8 +109,11 @@ export function useAttention(options: {
   const { data, error, isLoading, isValidating, mutate, size, setSize } = useSWRInfinite<AttentionResponse>(getKey, readAttention, {
     refreshInterval: 30_000,
     revalidateOnFocus: true,
-    onSuccess: () => {
+    onSuccess: (read) => {
       listWorked(feedOf(sessionCacheScope), `/api/attention?${baseQuery}`);
+      // The bell and Home read the same counts on a slower poll: give them this newer answer (Q17).
+      const first = read?.[0];
+      if (first && first.session_scope === getActiveSessionCacheScope()) publishInboxCount(first.counts);
       setReads((read) => read + 1);
     },
   });

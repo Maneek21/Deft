@@ -5,6 +5,8 @@ import { getSocket } from '@/lib/socket';
 import { X, Plus, BookOpen, Pencil, Trash2, ExternalLink, ChevronDown, RefreshCw, CircleCheck, RotateCcw } from 'lucide-react';
 import { Callout } from '@/components/controls/callout';
 import { WikiTypeTile, refusalWords, wikiTypeVisual } from '@/components/wiki-marks';
+import { useAuth } from '@/lib/auth-context';
+import { canWriteMemoryScope } from '@deft/shared';
 
 function useIsMobile(breakpoint = 768) {
   const [isMobile, setIsMobile] = useState(false);
@@ -335,6 +337,9 @@ function EntryCard({
   spaceId: string;
 }) {
   const kind = wikiTypeVisual(entry.type);
+  // Edit and Delete only where the API takes them: a guest never writes company (org) memory (W2-AI-001).
+  const { user } = useAuth();
+  const canWrite = canWriteMemoryScope(user?.role, entry.scope);
   const sourceHref = entry.source_message_id
     ? `/chat?space=${entry.source_space_id || entry.space_id || spaceId}&message=${entry.source_message_id}`
     : null;
@@ -392,12 +397,16 @@ function EntryCard({
             </a>
           )}
           <div className="mt-1 flex flex-wrap items-center gap-1">
-            <button type="button" onClick={onEdit} className="deft-btn deft-btn-ghost deft-btn-sm">
-              <Pencil size={11} aria-hidden="true" /> Edit
-            </button>
-            <button type="button" onClick={onDelete} className="deft-btn deft-btn-ghost deft-btn-sm" style={{ color: 'var(--danger)' }}>
-              <Trash2 size={11} aria-hidden="true" /> Delete
-            </button>
+            {canWrite && (
+              <>
+                <button type="button" onClick={onEdit} className="deft-btn deft-btn-ghost deft-btn-sm">
+                  <Pencil size={11} aria-hidden="true" /> Edit
+                </button>
+                <button type="button" onClick={onDelete} className="deft-btn deft-btn-ghost deft-btn-sm" style={{ color: 'var(--danger)' }}>
+                  <Trash2 size={11} aria-hidden="true" /> Delete
+                </button>
+              </>
+            )}
             <a href={`/knowledge?slug=${entry.slug}`} className="deft-btn deft-btn-ghost deft-btn-sm">
               <ExternalLink size={11} aria-hidden="true" /> View in Wiki
             </a>
@@ -407,7 +416,7 @@ function EntryCard({
       )}
 
       {/* Inline edit form */}
-      {isExpanded && isEditing && (
+      {isExpanded && isEditing && canWrite && (
         <EditForm entry={entry} spaceId={spaceId} onDone={onSaved} onCancel={onCancelEdit} />
       )}
     </div>

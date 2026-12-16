@@ -41,6 +41,8 @@ const HOME = {
   '/api/dashboard/agent-activity': [],
   '/api/calendar': { tasks: [], events: [], notes: [] },
   '/api/agent/actions/pending': [],
+  // Home's unread sentence counts what the Chat badge does (Q18): the same 22 in general.
+  '/api/spaces/unread': [{ space_id: 'space-a', unread: 22 }],
 };
 
 const LAYOUT_KEY = 'dashboard4:layout:u-priya';

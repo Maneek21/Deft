@@ -34,6 +34,7 @@ import { useAgentStates } from '@/hooks/use-agent-states';
 import { currentAgentState } from '@/lib/agent-state';
 import { read } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
+import { selectionInList } from '@/lib/people-selection';
 
 const ROLE_OPTIONS = ['admin', 'member', 'guest'] as const;
 const FILTERS = ['all', 'humans', 'agents', 'pending', 'inactive'] as const;
@@ -536,6 +537,13 @@ export default function MembersPage() {
     });
   }, [members, filter, search]);
 
+  // Q11: a filter or search that hides the selected person moves the pane to the first match, or clears it.
+  const listedIds = useMemo(() => filteredMembers.map((m) => m.id), [filteredMembers]);
+  useEffect(() => {
+    setSelectedId((current) => selectionInList(current, listedIds));
+  }, [listedIds]);
+  const detailListed = detail !== null && listedIds.includes(detail.member.id);
+
   const pendingInvites = invites.filter((invite) => invite.status === 'pending');
   const existingActiveEmails = useMemo(
     () => members.filter((member) => member.is_active && member.email).map((member) => member.email!),
@@ -1035,8 +1043,10 @@ export default function MembersPage() {
               <div className="py-8 text-center text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Loading member detail...</div>
             ) : detailFailed ? (
               <LoadFailed what="this person" refused={detailFailed.refused} onRetry={() => void fetchDetail(selectedId)} />
-            ) : !detail ? (
-              <div className="py-8 text-center text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Select a person to inspect access and work context.</div>
+            ) : !detail || !detailListed ? (
+              <div className="py-8 text-center text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+                {listedIds.length === 0 && members.length > 0 ? 'No one to show for this filter.' : 'Select a person to inspect access and work context.'}
+              </div>
             ) : (
               <div className="space-y-4">
                 <div className="flex min-w-0 items-start gap-3">

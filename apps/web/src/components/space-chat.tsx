@@ -14,11 +14,10 @@ import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
-import { createNoteInChat, openDeftyDm } from '@/lib/quick-actions';
+import { createNoteInChat, deftyOpenProblem, openDeftyDmOutcome } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
 import { onMemberJoined } from '@/lib/public-spaces';
-import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
 import { spaceJoined, subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { announceShown, newestShown, setRoomListShown } from '@/lib/chat-read-while-open';
@@ -71,10 +70,9 @@ import { MobileActionSheet } from './mobile-action-sheet';
 import { ClipCard } from './clip-card';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { AgentMessageBlocks, type AgentBlock, type AgentCitation } from './agent-message-blocks';
-import { AgentActionCard, type AgentAction } from './agent-action-card';
+import { AgentActionCard } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
-import { roomActions, roomReceiptsKey, useRoomReceipts } from '@/hooks/use-room-receipts';
-import { actionFromApproval } from '@/lib/approval-action';
+import { roomActions, roomReceiptsKey, useRoomPendingApprovals, useRoomReceipts } from '@/hooks/use-room-receipts';
 import useSWR, { mutate as swrMutate } from 'swr';
 import { ClipRecorder } from './clip-recorder';
 import { UserProfileCard } from './user-profile-card';
@@ -701,26 +699,8 @@ export function SpaceChat({
   // P4-4 — pending agent_actions keyed by message_id for this space, re-read
   // when the viewer's approval Inbox events arrive (hooks/use-room-pending-approvals-refresh.ts).
   const { decide, retainedFor: retainedFailures } = useRetainedApprovalFailures();
-  const pendingBySpaceKey = spaceId
-    ? `/api/agent/actions/pending-by-space?space_id=${spaceId}`
-    : null;
-
-  const { data: pendingByMessage, error: pendingActionsError, isLoading: pendingActionsLoading } = useSWR(
-    pendingBySpaceKey,
-    async (url: string) => {
-      const res = await roomPendingApprovalsRequest(url);
-      if (!res.ok) throw new Error(`Unable to load pending actions (${res.status})`);
-      const list: Array<AgentAction & { message_id: string }> = await res.json();
-      const map: Record<string, AgentAction[]> = {};
-      for (const a of list) {
-        if (!a.message_id) continue;
-        (map[a.message_id] ??= []).push(actionFromApproval(a));
-      }
-      return map;
-    },
-    { refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS },
-  );
-  useRoomPendingApprovalsRefresh(pendingBySpaceKey);
+  // Q06: one read per room for a while, never inside a Retry-After, and a 429 read again once it may be (hooks/use-room-receipts.ts).
+  const { key: pendingBySpaceKey, data: pendingByMessage, error: pendingActionsError, isLoading: pendingActionsLoading } = useRoomPendingApprovals(spaceId);
   // What waits under a message, then the receipts of what is finished.
   const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
   const actionsUnder = (msgId: string) => roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId));
@@ -2469,8 +2449,10 @@ export function SpaceChat({
           onViewScheduled={() => setShowScheduled(true)}
           onClipRecord={() => setClipRecording(true)}
           onAskDefty={() => {
-            void openDeftyDm(api, openDmWith).then((opened) => {
-              if (!opened) sayFailed('Could not open a chat with Defty. Try again.');
+            // By Defty's id, as on Home: a guest's member list carries no email (Q15).
+            void openDeftyDmOutcome(api, openDmWith, deftyUserId).then((outcome) => {
+              const problem = deftyOpenProblem(outcome, user?.role === 'guest');
+              if (problem) sayFailed(problem);
             });
           }}
           spaceId={spaceId}

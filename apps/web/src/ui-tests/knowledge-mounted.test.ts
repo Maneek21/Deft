@@ -180,6 +180,125 @@ test('390 x 844: the graph, its totals and its legend all fit, nothing lies over
   assert.deepEqual(errors, []);
 });
 
+// A channel map on a phone with the company-memory note over it (Q23 with piece 18's map): a channel name long enough to
+// put the select on a row of its own, two linked pages from it, none from outside.
+async function openNotedChannelMap(t: any, height: number, lines = true) {
+  const channel = { id: 's-long', name: 'customer-success-escalations-europe', type: 'public' };
+  const from = (i: number) => ({ id: `c${i}`, slug: `c-${i}`, title: `Channel page ${i}`, type: 'concept', confidence: 0.9, scope: 'space', space_id: channel.id, origin_space_id: channel.id });
+  const { page, errors } = await open(t, `/knowledge?view=graph&space=${channel.id}&include_org=false`, {
+    width: 390, height, touch: true,
+    answers: (method, url) => {
+      if (method !== 'GET') return undefined;
+      if (url.pathname === '/api/spaces') return { body: [channel] };
+      if (url.pathname === '/api/wiki/graph') {
+        return { body: { mode: 'space', scope_label: channel.name, space_id: channel.id, include_org: url.searchParams.get('include_org') !== 'false',
+          nodes: [from(0), from(1)], edges: lines ? [{ source: 'c0', target: 'c1', context: null }] : [] } };
+      }
+      return undefined;
+    },
+  });
+  await page.locator('svg text').first().waitFor();
+  await page.getByRole('button', { name: 'Include company memory' }).click();
+  await page.locator('[data-graph-company-note]').waitFor();
+  await page.locator('svg text').first().waitFor();
+  const select = await box(page.getByRole('combobox', { name: 'Channel for the graph' }));
+  const pills = await box(page.getByRole('button', { name: 'Channel', exact: true }));
+  assert.ok(select.y >= pills.y + pills.height - 1, 'the channel select has a row of its own');
+  // How far anything on the page is scrolled, the window included.
+  const scrolled = () => page.evaluate(() => window.scrollY + [...document.querySelectorAll('*')].reduce((sum, el) => sum + el.scrollTop, 0));
+  const zoom = () => page.locator('[data-graph-drawing] svg > g').first().getAttribute('transform');
+  // The last legend chip, whole, inside the card and on the screen; the drawing still has its room.
+  const legendInView = async (how: string) => {
+    const chip = await box(page.locator('[data-graph-legend]').getByText('Dashed ring: low confidence'));
+    const card = await box(page.locator('[data-graph-card]'));
+    assert.ok(chip.y + chip.height <= card.y + card.height + 0.5, `${how}: the last legend chip is inside the card (${chip.y + chip.height} > ${card.y + card.height})`);
+    assert.ok(chip.y >= -0.5 && chip.y + chip.height <= height + 0.5, `${how}: and on the screen (${chip.y}..${chip.y + chip.height} of ${height})`);
+    assert.ok((await box(page.locator('[data-graph-drawing]'))).height >= 200, `${how}: the drawing keeps 200 px`);
+  };
+  return { page, errors, scrolled, zoom, legendInView };
+}
+
+// A finger swipe, as the browser gets one from a touch screen: touch down, move up in steps, lift.
+async function swipe(page: any, from: { x: number; y: number }, up: number) {
+  const cdp = await page.context().newCDPSession(page);
+  const at = (y: number) => [{ x: Math.round(from.x), y: Math.round(y), id: 1 }];
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(from.y) });
+  for (let i = 1; i <= 12; i += 1) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(from.y - (up * i) / 12) });
+    await page.waitForTimeout(16);
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await page.waitForTimeout(300);
+}
+
+test('390 x 844: with the company-memory note over a channel map, the whole legend can still be reached', async (t) => {
+  const { page, errors, scrolled, zoom, legendInView } = await openNotedChannelMap(t, 844);
+  // A wheel on the drawing is the drawing's own zoom: it scrolls nothing around it.
+  const drawn = await box(page.locator('[data-graph-drawing]'));
+  const before = await zoom();
+  await page.mouse.move(drawn.x + drawn.width / 2, drawn.y + Math.min(drawn.height / 2, 60));
+  await page.mouse.wheel(0, 200);
+  await page.waitForTimeout(150);
+  assert.equal(await scrolled(), 0, 'a wheel on the drawing scrolls nothing');
+  assert.notEqual(await zoom(), before, 'it zooms the drawing');
+  // A wheel with the legend under the pointer (never on the drawing, whose drags pan it).
+  const legend = await box(page.locator('[data-graph-legend]'));
+  await page.mouse.move(legend.x + legend.width / 2, Math.min(legend.y + 4, 840));
+  await page.mouse.wheel(0, 600);
+  await page.waitForTimeout(200);
+  await legendInView('844, wheel on the legend');
+  assert.deepEqual(errors, []);
+});
+
+// 640 is the brief's short phone; 616 is about an iPhone's Safari (664 px) less the app's 48 px bar, which this harness has not.
+for (const height of [640, 616]) test(`390 x ${height}: on a short phone a wheel or a swipe from the note brings the whole legend up; a swipe on the drawing pans it`, async (t) => {
+  const { page, errors, scrolled, zoom, legendInView } = await openNotedChannelMap(t, height);
+  // A swipe on the drawing, away from its pages, pans the drawing and scrolls nothing.
+  const drawn = await box(page.locator('[data-graph-drawing]'));
+  const before = await zoom();
+  await swipe(page, { x: drawn.x + 16, y: drawn.y + 16 }, 60);
+  assert.equal(await scrolled(), 0, 'a swipe on the drawing scrolls nothing');
+  assert.notEqual(await zoom(), before, 'it pans the drawing');
+  // A wheel that starts on the note, outside the drawing.
+  const note = await box(page.locator('[data-graph-company-note]'));
+  await page.mouse.move(note.x + note.width / 2, note.y + note.height / 2);
+  await page.mouse.wheel(0, 800);
+  await page.waitForTimeout(200);
+  await legendInView(`${height}, wheel on the note`);
+  // Back to the top, then a finger swipe that starts on the note.
+  await page.evaluate(() => { window.scrollTo(0, 0); for (const el of document.querySelectorAll('*')) el.scrollTop = 0; });
+  await page.waitForTimeout(100);
+  const again = await box(page.locator('[data-graph-company-note]'));
+  await swipe(page, { x: again.x + again.width / 2, y: again.y + again.height / 2 }, 500);
+  await legendInView(`${height}, swipe from the note`);
+  assert.deepEqual(errors, []);
+});
+
+test('390 x 844: on a tall phone the company map still fills the screen and nothing scrolls', async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=graph', { width: 390, height: 844, touch: true });
+  await page.locator('svg text').first().waitFor();
+  const card = await box(page.locator('[data-graph-card]'));
+  const drawing = await box(page.locator('[data-graph-drawing]'));
+  // The card reaches the bottom of the tab panel (its 16 px padding below it), so the drawing takes the room there is.
+  assert.ok(card.y + card.height >= 844 - 16 - 1 && card.y + card.height <= 844 + 0.5, `the card ends at ${card.y + card.height}px`);
+  assert.ok(drawing.height > 200, `the drawing fills (${drawing.height}px)`);
+  assert.equal(await page.evaluate(() => window.scrollY + [...document.querySelectorAll('*')].reduce((sum, el) => sum + el.scrollTop, 0)), 0);
+  assert.ok(await page.evaluate(() => [...document.querySelectorAll('*')].every((el) => el.scrollHeight <= el.clientHeight + 1 || getComputedStyle(el).overflowY === 'hidden' || getComputedStyle(el).overflowY === 'visible')), 'nothing has more to scroll');
+  assert.deepEqual(errors, []);
+});
+
+test('390 x 616: a channel map with no lines yet, under its notice and the note, still lets the legend be reached', async (t) => {
+  const { page, errors, legendInView } = await openNotedChannelMap(t, 616, false);
+  const note = await box(page.locator('[data-graph-company-note]'));
+  await swipe(page, { x: note.x + note.width / 2, y: note.y + note.height / 2 }, 500);
+  await legendInView('616 with no lines, swipe from the note');
+  // And back up, with a swipe that starts on the legend.
+  const legend = await box(page.locator('[data-graph-legend]'));
+  await swipe(page, { x: legend.x + legend.width / 2, y: legend.y + 6 }, -500);
+  assert.ok((await box(page.locator('[data-graph-company-note]'))).y >= 0, 'the note is back in view');
+  assert.deepEqual(errors, []);
+});
+
 test('the graph by keyboard: each page has a name and a ring, and Enter opens it beside the map', async (t) => {
   const { page, errors } = await open(t, '/knowledge?view=graph');
   const node = page.getByRole('button', { name: 'Beacon architecture (Entity, 60% confidence)' });

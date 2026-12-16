@@ -25,6 +25,7 @@ import { WidgetShell, needsKeyboardScroll } from '@/app/(app)/dashboard/grid/wid
 import { buildDefaultLayout } from '@/app/(app)/dashboard/grid/default-layout';
 import * as presentation from '@/lib/agent-action-presentation';
 import * as time from '@/lib/time';
+import { attentionPreview } from '@/lib/attention-preview';
 
 const html = (element: React.ReactElement) => renderToStaticMarkup(element);
 const plain = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -73,7 +74,7 @@ const marker = (name: string) => {
   return Stub;
 };
 
-function home({ role = 'member', data = core(), queue = approvals(), placements = [] as { widgetId: string }[], badge = 0, badgeKnown = true, activity = {} as Record<string, unknown> } = {}) {
+function home({ role = 'member', data = core() as ReturnType<typeof core> | null, queue = approvals(), placements = [] as { widgetId: string }[], badge = 0, badgeKnown = true, laneOpen = 0 as number | null, laneFailed = false, chatCounts = undefined as Map<string, number> | undefined, unreadLoaded = undefined as boolean | undefined, activity = {} as Record<string, unknown> } = {}) {
   const state = {
     loading: false, core: data, coreError: null, refreshCore: async () => {}, setStandup: () => {}, setStandupHandler: () => {},
     agentActivity: [], agentLoading: false, agentError: null, agentBehind: false, ...activity,
@@ -81,13 +82,14 @@ function home({ role = 'member', data = core(), queue = approvals(), placements 
   };
   const page = load('app/(app)/dashboard/page.tsx', {
     '@/lib/auth-context': { useAuth: () => ({ user: state.widgetContext.user }) },
-    '@/lib/chat-context': { useChatContext: () => ({ openDmWith: () => {} }) },
+    // The Chat badge's own per-space counts (the layout's), here those of the dashboard's list.
+    '@/lib/chat-context': { useChatContext: () => ({ openDmWith: () => {}, unreadCountsLoaded: unreadLoaded, unreadCounts: chatCounts ?? new Map(((data as { unread_spaces?: { space_id: string; unread_count: number }[] } | null)?.unread_spaces ?? []).map((u) => [u.space_id, u.unread_count])) }) },
     '@/components/ai-provider-banner': { AIProviderBanner: marker('ai-banner') },
     '@/components/confirm-dialog': { __esModule: true, default: marker('confirm') },
     '@/lib/sanitize': { sanitizeHtml: (value: string) => value },
     '@/lib/time': time,
     '@/lib/api': { api: {} },
-    '@/lib/quick-actions': { openDeftyDm: async () => true },
+    '@/lib/quick-actions': { openDeftyDmOutcome: async () => 'opened', deftyOpenProblem: () => null },
     './lib/data-provider': { DashboardDataProvider: ({ children }: { children: React.ReactNode }) => children, useDashboardData: () => state },
     './grid/dashboard-grid': { DashboardGrid: marker('grid') },
     './grid/add-widget-drawer': { AddWidgetDrawer: marker('drawer') },
@@ -96,7 +98,7 @@ function home({ role = 'member', data = core(), queue = approvals(), placements 
     './lib/registry': { getWidget: () => undefined },
     './lib/dashboard-helpers': helpers,
     '@/hooks/use-pending-approvals': { usePendingApprovals: () => queue },
-    '@/hooks/use-inbox-count': { useInboxCount: () => ({ count: badge, known: badgeKnown }) },
+    '@/hooks/use-inbox-count': { useInboxCount: () => ({ count: badge, known: badgeKnown, open: laneOpen, openFailed: laneOpen === null && laneFailed }) },
     './widgets': { registerBuiltInWidgets: () => {} },
     './widgets/needs-you': { NeedsYouCard: marker('needs-you-card') },
     './starter-cards': { StarterCards: marker('starter'), DEFTY_OPEN_ERROR: 'Could not open a chat with Defty. Try again.' },
@@ -219,10 +221,13 @@ test('a failed approvals request is an error, never a count of none', async () =
 
 // ───── Needs you ─────
 
-function needsYou(data: unknown, queue = approvals(), coreError: string | null = null) {
+type Lane = { open: number | null; failed: boolean; openFailed: boolean; retry: () => void };
+const laneOf = (open: number | null, failed = false): Lane => ({ open, failed, openFailed: open === null && failed, retry: () => {} });
+function needsYou(data: unknown, queue = approvals(), coreError: string | null = null, lane: Lane = laneOf(0)) {
   return load('app/(app)/dashboard/widgets/needs-you.tsx', {
     '../lib/data-provider': { useDashboardData: () => ({ core: data, coreError }) },
     '@/hooks/use-pending-approvals': { usePendingApprovals: () => queue },
+    '@/hooks/use-inbox-count': { useInboxCount: () => lane },
     '../attention-chips': { AttentionChips },
     '../lib/dashboard-helpers': helpers,
     '../lib/shared': shared,
@@ -371,6 +376,7 @@ function widget(file: string, name: string, data: unknown, queue = approvals()) 
     '../lib/use-dialog-a11y': { useDialogA11y: () => {} },
     '@/lib/time': time,
     '@/lib/strip-html': { stripHtml: (value: string) => value },
+    '@/lib/attention-preview': { attentionPreview },
     '@/lib/agent-action-presentation': presentation,
     '@/components/person-avatar': { PersonAvatar },
     '@/components/status-mark': { StatusMark },
@@ -670,21 +676,40 @@ test('an unread count that did not load is not a count of none', async () => {
   let reply: { ok: boolean; json: () => Promise<unknown> } = { ok: false, json: async () => ({}) };
   let swr: { data?: unknown; error?: unknown } = {};
   const hook = load('hooks/use-inbox-count.ts', {
-    swr: { __esModule: true, default: (_key: string, given: () => Promise<unknown>) => { fetcher = given; return swr; } },
+    react: { ...React, useEffect: () => {} },
+    swr: { __esModule: true, default: (_key: string, given: () => Promise<unknown>) => { fetcher = given; return { mutate: async () => undefined, ...swr }; }, mutate: async () => undefined },
     '@/lib/api': { api: { get: async () => reply } },
+    '@/lib/socket': { getSocket: () => ({ on() {}, off() {} }) },
   });
-  assert.deepEqual(plain(hook.useInboxCount()), { count: 0, hasUnread: false, known: false });
-  assert.equal(await fetcher(), null);
+  assert.deepEqual(plain(hook.useInboxCount()), { count: 0, hasUnread: false, known: false, open: null, failed: false, openFailed: false });
+  // A refused read throws, so SWR keeps the last counts that loaded (round 3, point 5).
+  await assert.rejects(fetcher());
   reply = { ok: true, json: async () => ({}) };
   assert.equal(await fetcher(), null);
   reply = { ok: true, json: async () => ({ counts: { needs_you: { unseen: 0 } } }) };
-  assert.equal(await fetcher(), 0);
+  assert.deepEqual(plain(await fetcher()), { unseen: 0, open: null });
+  // Q17: the same answer says how many items the Needs you lane holds open, seen or not.
+  reply = { ok: true, json: async () => ({ counts: { needs_you: { unseen: 0, count: 34 } } }) };
+  assert.deepEqual(plain(await fetcher()), { unseen: 0, open: 34 });
   swr = { data: null };
   assert.equal(hook.useInboxCount().known, false);
-  swr = { data: 0, error: new Error('down') };
+  assert.equal(hook.useInboxCount().failed, true);
+  swr = { error: new Error('down') };
   assert.equal(hook.useInboxCount().known, false);
-  swr = { data: 0 };
+  assert.equal(hook.useInboxCount().failed, true);
+  assert.equal(hook.useInboxCount().openFailed, true);
+  // Round 3, point 5: one failed poll over counts that loaded is no failure on screen; the last counts stand.
+  swr = { data: { unseen: 2, open: 5 }, error: new Error('down') };
+  assert.deepEqual(plain(hook.useInboxCount()), { count: 2, hasUnread: true, known: true, open: 5, failed: false, openFailed: false });
+  swr = { data: { unseen: 0, open: 34 } };
   assert.equal(hook.useInboxCount().known, true);
+  assert.equal(hook.useInboxCount().open, 34);
+  // Round 2, point 4: an answer with an unseen count but no open count is not a lane of none, and not loading either.
+  swr = { data: { unseen: 0, open: null } };
+  assert.equal(hook.useInboxCount().open, null);
+  assert.equal(hook.useInboxCount().openFailed, true);
+  swr = {};
+  assert.equal(hook.useInboxCount().openFailed, false, 'still loading');
 });
 
 test('the rest of the waiting approvals are counted when other rows are full, and at the queue’s limit', () => {
@@ -794,4 +819,104 @@ test('a card can be scrolled by keyboard only where it scrolls and holds nothing
   assert.equal(needsKeyboardScroll(node(400, false)), true);
   assert.equal(needsKeyboardScroll(node(400, true)), false);
   assert.equal(needsKeyboardScroll(node(200, false)), false);
+});
+
+// ───── QA 170 (piece 22a) ─────
+
+test('Q16: a guest with no project is not offered New task; with a project, or as a member, it is there', () => {
+  assert.doesNotMatch(home({ role: 'guest', data: core({ projects: [] }) }), />New task</);
+  assert.match(home({ role: 'guest', data: core({ projects: [{ id: 'p', name: 'Fest' }] }) }), /href="\/tasks\?new=1"[^>]*>[^]*?New task/);
+  // A member with no project still has somewhere to go: Tasks offers Create project.
+  assert.match(home({ role: 'member', data: core({ projects: [] }) }), />New task</);
+  assert.equal(helpers.canOfferNewTask(true, null), false, 'not before the guest\u2019s projects are known');
+});
+
+test('Q17: Needs you never says nothing while the Notifications lane of that name holds open items', () => {
+  const lane = laneOf;
+  const markup = widgetHtml(core(), approvals(), null, lane(34));
+  assert.doesNotMatch(markup, /Nothing needs you/);
+  assert.match(markup, /href="\/inbox\?tab=needs_you"[^]*34 items are waiting in Notifications\./);
+  assert.match(cardHtml(core(), approvals(), null, lane(1)), />Needs you<\/h2>[^]*One item is waiting in Notifications\./);
+  // Beside rows of its own, the lane is one quiet link, not a second row saying the same.
+  const withRows = widgetHtml(core({ overdue: [task('a')], attention: [overdueItem] }), approvals(), null, lane(34));
+  assert.match(withRows, />All 34 in Notifications</);
+  assert.doesNotMatch(withRows, /items are waiting in Notifications/);
+  // Not known yet: no claim of nothing; could not load: no claim either.
+  assert.doesNotMatch(widgetHtml(core(), approvals(), null, lane(null)), /Nothing needs you/);
+  assert.doesNotMatch(widgetHtml(core(), approvals(), null, lane(null, true)), /Nothing needs you/);
+  assert.match(widgetHtml(core(), approvals(), null, lane(0)), /Nothing needs you right now\./);
+  // The sentence under the date does not call the day clear either.
+  assert.doesNotMatch(sentence({ laneOpen: 34 }).words, /clear slate/i);
+  assert.match(sentence({ laneOpen: 0 }).words, /clear slate/i);
+});
+
+test('Q18: Home\u2019s unread total is the Chat badge\u2019s, not the sum of the dashboard\u2019s eight listed spaces', () => {
+  // The dashboard lists its eight busiest spaces; the badge counts every space.
+  const listed = Array.from({ length: 8 }, (_, i) => ({ space_id: `s${i}`, unread_count: 7 }));
+  const chatCounts = new Map([...listed.map((u) => [u.space_id, u.unread_count] as const), ['s8', 4], ['s9', 3], ['muted-zero', 0]]);
+  const { words } = sentence({ data: core({ unread_spaces: listed }), chatCounts });
+  assert.match(words, /Across the workspace, 63 unread messages across 10 spaces\./);
+  assert.deepEqual(plain(helpers.unreadSummary(chatCounts)), { total: 63, spaces: 10 });
+});
+
+test('Q01: the unread preview reads as plain words, never Markdown marks', () => {
+  const unread = widget('unread', 'unreadDefinition', {
+    core: core({ unread_spaces: [{ space_id: 's', space_name: 'general', space_type: 'public', unread_count: 3, last_message: '**Daily standup** \u2014 **In progress:** ship the _notes_', last_message_by: 'Nadia Ali' }] }), coreError: null,
+  });
+  const markup = html(React.createElement(unread, {}));
+  assert.match(markup, /Nadia: Daily standup \u2014 In progress: ship the notes/);
+  assert.doesNotMatch(markup, /\*\*/);
+});
+
+// ───── QA 170 (piece 22a), round 2 ─────
+
+test('round 2, point 4: open items in Notifications with a quiet bell are said under the date, with the way to them', () => {
+  const { lede, words } = sentence({ laneOpen: 34 });
+  assert.equal(words, '34 items are waiting in Notifications.');
+  assert.match(lede, /href="\/inbox\?tab=needs_you"[^>]*>34 items are waiting in Notifications\./);
+  assert.equal(sentence({ laneOpen: 1 }).words, 'One item is waiting in Notifications.');
+});
+
+test('round 2, point 4: only a known zero in the lane gives the all-clear', () => {
+  // Not known (loading, or the answer left the count out): nothing is claimed.
+  assert.equal(sentence({ laneOpen: null }).words, '');
+  assert.equal(sentence({ laneOpen: null, laneFailed: true }).words, '');
+  assert.match(sentence({ laneOpen: 0 }).words, /clear slate/);
+  for (const [field, value] of [['laneOpen', null], ['laneOpen', 3], ['badgeKnown', false], ['unreadKnown', false], ['approvalsLoading', true], ['approvalsFailed', true]] as const) {
+    const known = { badge: 0, badgeKnown: true, laneOpen: 0 as number | null, unreadKnown: true, approvalsLoading: false, approvalsFailed: false, approvalsDenied: false, activityUnsure: false, agentError: false };
+    assert.equal(helpers.isClearSlate(known), true);
+    assert.equal(helpers.isClearSlate({ ...known, [field]: value }), false, `${field}: ${value}`);
+  }
+});
+
+test('round 2, point 4: a lane that could not be read is said in both cards, with Retry and the way to Notifications', () => {
+  for (const markup of [widgetHtml(core(), approvals(), null, laneOf(null, true)), cardHtml(core(), approvals(), null, laneOf(null, true))]) {
+    assert.match(markup, /role="alert"[^>]*>[^]*Couldn’t check what waits in Notifications\./);
+    assert.match(markup, />Retry</);
+    assert.match(markup, /href="\/inbox\?tab=needs_you"[^>]*>Open</);
+    assert.doesNotMatch(markup, /Nothing needs you|Loading…/);
+  }
+  // The card is there, titled, and not blank.
+  assert.match(cardHtml(core(), approvals(), null, laneOf(null, true)), />Needs you<\/h2>/);
+  // Read but without its open count: the same, never a Loading… that does not end.
+  const unknownCount: Lane = { open: null, failed: false, openFailed: true, retry: () => {} };
+  assert.match(widgetHtml(core(), approvals(), null, unknownCount), /Couldn’t check what waits in Notifications\./);
+  assert.doesNotMatch(widgetHtml(core(), approvals(), null, unknownCount), /Loading…/);
+});
+
+test('round 2, point 5: an unread map that never loaded is not "none unread"', () => {
+  // The layout's map before /api/spaces/unread answered: empty. The day is not called clear on it.
+  assert.doesNotMatch(sentence({ unreadLoaded: false, chatCounts: new Map() }).words, /clear slate/);
+  // The dashboard's own list stands in meanwhile.
+  assert.match(sentence({ unreadLoaded: false, chatCounts: new Map(), data: core({ unread_spaces: [{ space_id: 's', unread_count: 5 }] }) }).words,
+    /5 unread messages across 1 space\./);
+  // Once read, a confirmed zero (a room read since) is the answer, whatever the dashboard read earlier.
+  assert.match(sentence({ unreadLoaded: true, chatCounts: new Map(), data: core({ unread_spaces: [{ space_id: 's', unread_count: 5 }] }) }).words, /clear slate/);
+});
+
+test('round 2, point 18: one item in Notifications beside rows of its own is not "All 1"', () => {
+  const withRows = (open: number) => widgetHtml(core({ overdue: [task('a')], attention: [overdueItem] }), approvals(), null, laneOf(open));
+  assert.match(withRows(1), />See it in Notifications</);
+  assert.doesNotMatch(withRows(1), /All 1 /);
+  assert.match(withRows(2), />All 2 in Notifications</);
 });

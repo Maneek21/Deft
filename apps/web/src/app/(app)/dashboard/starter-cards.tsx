@@ -110,8 +110,10 @@ const DEFTY_EMAIL = 'deft-agent@system.local';
 
 export function StarterCards() {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, org } = useAuth();
   const { openDmWith } = useChatContext();
+  // Defty by id: a guest's member list carries no one else's email (Q15).
+  const deftyUserId = org?.defty_user_id ?? null;
   const { core, coreError } = useDashboardData();
   const [onboardingState, setOnboardingState] = useState<{ loaded: boolean; completed: boolean; humanMemberCount: number }>({
     loaded: false,
@@ -195,7 +197,7 @@ export function StarterCards() {
       if (deftyOpening) return;
       setDeftyOpening(true);
       setDeftyError(null);
-      void runDeftyStarterCta(() => openDeftyDm(api, openDmWith), () => dismiss('defty'))
+      void runDeftyStarterCta(() => openDeftyDm(api, openDmWith, deftyUserId), () => dismiss('defty'))
         .then((opened) => { if (!opened) setDeftyError(DEFTY_OPEN_ERROR); })
         .finally(() => setDeftyOpening(false));
       return;

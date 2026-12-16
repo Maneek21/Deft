@@ -31,11 +31,13 @@ import {
   WIKI_TYPES, WIKI_TYPE_VISUALS, refusalWords, wikiTypeVisual, type MemoryRoutablePage,
 } from '@/components/wiki-marks';
 import { AppIntegrationKnowledgeCitation } from '@/lib/app-experience-knowledge-citation';
+import { canWriteMemoryScope } from '@deft/shared';
+import { defaultWikiScope, newPageScopes } from '@/lib/wiki-write-scope';
+import { CHANNEL_WITH_COMPANY_SCOPE, INCLUDE_COMPANY_MEMORY_HINT, companyMemoryNote } from '@/lib/graph-company-memory';
 import { GraphNoLines, graphCountWords, linesOf, reasonOf, type GraphEdgeData } from './graph-lines';
 import { graphKeyOf, scopeOfAddress, viewOfAddress, withGraphScope, type GraphScope, type KnowledgeView } from './knowledge-address';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
 
-const WIKI_SCOPES = ['org', 'space', 'user'] as const;
 
 /** A link or a slider that stands alone is 44 px where a finger uses it. */
 const TOUCH_LINK = 'max-[720px]:min-h-11 pointer-coarse:min-h-11';
@@ -141,7 +143,7 @@ function getMemoryProvenanceLabels(page: MemoryRoutablePage): string[] {
 
 function getGraphScopeHint(mode: 'org' | 'space', includeOrg: boolean): string {
   if (mode === 'org') return 'Company memory graph';
-  return includeOrg ? 'Channel context with company memory' : 'Channel-only context graph';
+  return includeOrg ? CHANNEL_WITH_COMPANY_SCOPE : 'Channel-only context graph';
 }
 
 type WikiPageDetail = WikiPage & {
@@ -177,10 +179,13 @@ type AskKnowledgeResponse = {
 };
 
 function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  // Only scopes the API accepts from this form, for this person (lib/wiki-write-scope.ts).
+  const { user } = useAuth();
+  const scopes = newPageScopes(user?.role);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [type, setType] = useState<string>('concept');
-  const [scope, setScope] = useState<string>('org');
+  const [scope, setScope] = useState<string>(() => defaultWikiScope(user?.role));
   const [summary, setSummary] = useState('');
   const [confidence, setConfidence] = useState(1.0);
   const [tags, setTags] = useState('');
@@ -260,8 +265,8 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
         <div>
           <span className="deft-label mb-1 block">Scope</span>
           <div className="flex gap-1.5" role="group" aria-label="Scope">
-            {WIKI_SCOPES.map(s => (
-              <button key={s} type="button" aria-pressed={scope === s} data-active={scope === s} onClick={() => setScope(s)} className="deft-pill capitalize">
+            {scopes.map(s => (
+              <button key={s} type="button" aria-pressed={scope === s} data-active={scope === s} data-scope={s} onClick={() => setScope(s)} className="deft-pill capitalize">
                 {s}
               </button>
             ))}
@@ -319,7 +324,7 @@ export default function KnowledgePage() {
   const [scopeFilter, setScopeFilter] = useState<string>('all');
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
-  const { sessionCacheScope } = useAuth();
+  const { sessionCacheScope, user } = useAuth();
   const exportSessionRef = useRef(sessionCacheScope);
   useLayoutEffect(() => {
     exportSessionRef.current = sessionCacheScope;
@@ -366,7 +371,7 @@ export default function KnowledgePage() {
   // Knowledge opens on the map; the address says otherwise (viewOfAddress).
   const [showGraph, setShowGraph] = useState(() => viewOfAddress(searchParams) === 'graph');
   /** `key` says which scope the map was fetched for (graphKeyOf). */
-  const [graphData, setGraphData] = useState<{ key: string; nodes: any[]; edges: GraphEdgeData[]; total?: number; mode?: string; scope_label?: string; space_id?: string | null } | null>(null);
+  const [graphData, setGraphData] = useState<{ key: string; nodes: any[]; edges: GraphEdgeData[]; total?: number; mode?: string; scope_label?: string; space_id?: string | null; include_org?: boolean } | null>(null);
   // The map starts as loading, never as an empty map before its first answer.
   const [graphLoading, setGraphLoading] = useState(() => viewOfAddress(searchParams) === 'graph');
   // The map's scope starts from the address, so a link to a channel's map fetches only that map.
@@ -806,7 +811,7 @@ export default function KnowledgePage() {
     const request = ++graphRequest.current;
     const key = graphKeyOf({ mode, spaceId, includeOrg });
     if (mode === 'space' && !spaceId) {
-      setGraphData({ key, nodes: [], edges: [], mode, scope_label: 'Channel', space_id: null });
+      setGraphData({ key, nodes: [], edges: [], mode, scope_label: 'Channel', space_id: null, include_org: includeOrg });
       setGraphError(false);
       setGraphLoading(false);
       return;
@@ -1040,7 +1045,7 @@ export default function KnowledgePage() {
             <ArrowLeft size={14} aria-hidden="true" />
             {panel ? 'Back to map' : 'Back to Knowledge'}
           </button>
-          {detail && !editing && (
+          {detail && !editing && canWriteMemoryScope(user?.role, detail.scope) && (
             <div className="flex items-center gap-2">
               <button type="button" onClick={startEditing} className="deft-btn deft-btn-secondary deft-btn-sm">
                 <Pencil size={12} aria-hidden="true" /> Edit
@@ -1391,12 +1396,12 @@ export default function KnowledgePage() {
 
       {/* Entries */}
       <div id="knowledge-view" role="tabpanel" aria-labelledby={segmentedTabId('knowledge-view', activeView)}
-        className={`flex flex-col px-4 pb-4 md:min-h-0 md:flex-1 md:overflow-hidden md:pb-6 ${showGraph ? 'min-h-[480px] flex-1' : 'shrink-0'}`}>
+        className={`flex flex-col px-4 pb-4 md:min-h-0 md:flex-1 md:overflow-hidden md:pb-6 ${showGraph ? 'min-h-[480px] flex-1 max-md:shrink-0 max-md:basis-auto' : 'shrink-0'}`}>
       {/* Graph View — interactive force-directed graph */}
       {showGraph && (
         // The map, and a page opened from it beside it. Where the map would be left under 640 px wide, the page lies
-        // over the map instead of squeezing it.
-        <div ref={mapArea} className="@container relative flex min-h-0 flex-1 gap-3"
+        // over the map instead of squeezing it. On a phone the map grows with what it holds, and the page scrolls.
+        <div ref={mapArea} className="@container relative flex flex-1 gap-3 md:min-h-0 max-md:shrink-0 max-md:basis-auto"
           onKeyDown={e => {
             // Escape closes the page beside the map, unless it is being edited or a choice is waiting.
             if (e.key !== 'Escape' || e.defaultPrevented || !mapPanel || isPhone) return;
@@ -1430,9 +1435,12 @@ export default function KnowledgePage() {
                     <option key={space.id} value={space.id}>{space.name}</option>
                   ))}
                 </select>
-                <button type="button" aria-pressed={graphIncludeOrg} data-active={graphIncludeOrg} onClick={() => changeGraphScope({ includeOrg: !graphIncludeOrg })} className="deft-pill">
+                <button type="button" aria-pressed={graphIncludeOrg} data-active={graphIncludeOrg} onClick={() => changeGraphScope({ includeOrg: !graphIncludeOrg })} className="deft-pill"
+                  title={INCLUDE_COMPANY_MEMORY_HINT} aria-describedby="graph-company-memory-hint">
                   Include company memory
                 </button>
+                {/* What the toggle adds (Q23): its description; on, the scope line beside it says the same on screen. */}
+                <span id="graph-company-memory-hint" className="sr-only">{INCLUDE_COMPANY_MEMORY_HINT}</span>
               </>
             )}
             <span className="deft-label">
@@ -1447,6 +1455,16 @@ export default function KnowledgePage() {
               <RefreshCw size={12} aria-hidden="true" /> Refresh
             </button>
           </div>
+          {(() => {
+            // Q23: on, and nothing from outside the channel came, say so: the press was not ignored.
+            const note = companyMemoryNote({
+              mode: graphMode, includeOrg: graphIncludeOrg, spaceId: graphSpaceId,
+              // Only the graph read for this channel and this toggle: just after a press the old one is still held (round 3, point 6).
+              nodes: !graphLoading && !graphError && graphData?.space_id === graphSpaceId && graphData.include_org === graphIncludeOrg ? graphData.nodes : null,
+              channelName: spaces.find((space) => space.id === graphSpaceId)?.name,
+            });
+            return note && <p role="status" data-graph-company-note className="deft-label m-0 border-b border-[var(--ghost-border)] px-3 py-1.5">{note}</p>;
+          })()}
           {graphMode === 'space' && spacesFailed ? (
             <div className="p-3">{channelsFailed}</div>
           ) : graphLoading || (!graphData && !graphError) || (graphMode === 'space' && spacesLoading) ? (
@@ -1458,7 +1476,10 @@ export default function KnowledgePage() {
               ? nothing('No channel graph data yet', 'Choose Company, or add knowledge in this channel.')
               : nothing('No graph data', 'Pages that link to each other draw it. Add pages on the Pages tab.')
           ) : (
-            <div className="flex min-h-0 flex-1 flex-col">
+            // On a phone the map's body is never shorter than it needs (a 200 px drawing, the readout and the legend),
+            // for instance under the company-memory note: the card grows and the page scrolls (the drawing takes its own
+            // touches and wheel, so a swipe outside it moves the page). It still fills a tall phone; wider screens are unchanged.
+            <div className="flex flex-1 flex-col md:min-h-0 max-md:shrink-0 max-md:basis-auto">
               {graphData.edges.length === 0 && <GraphNoLines mentions={mentionsOn} />}
               <Suspense fallback={spinner('Loading graph')}>
                 <KnowledgeGraph
@@ -1934,8 +1955,8 @@ export default function KnowledgePage() {
                       </span>
                     </span>
                   </button>
-                  {/* Decision reverse / re-activate actions */}
-                  {isDecision && (
+                  {/* Decision reverse / re-activate actions, only where this person may write (W2-AI-001) */}
+                  {isDecision && canWriteMemoryScope(user?.role, entry.scope) && (
                     <div className="flex-shrink-0 pr-1 pt-1 md:pr-4 md:pt-3">
                       <button type="button"
                         onClick={() => setReversing({ entry, title: entry.title, to: !reversed })}
