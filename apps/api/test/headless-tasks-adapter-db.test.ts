@@ -7,6 +7,7 @@ import {
 } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
+import { taskWritersWithHistory, humanTaskBulkUpdate, humanTaskCreate } from '../src/lib/mcp-tools/human/domains/tasks.js';
 import { withIdempotency } from '../src/lib/mcp-tools/human/idempotency.js';
 import { textResult } from '../src/lib/mcp-tools/types.js';
 import { prepareHumanTaskBundle } from '../src/lib/task-bundle.js';
@@ -90,7 +91,19 @@ test('human task effects roll back with receipts and serialize equal and conflic
       }});
   assert.match((await run('fault', params.title, true)).content[0]!.text, /INVALID_EFFECT_RESULT/);
   assert.deepEqual(await snapshot(), before);
-  const concurrent = await Promise.all([run('same'), run('same'), run('same', 'Water')]);
+  // This disposable workspace and its credential were created above, by
+  // this test only. The only writers are these handlers on the shared lock.
+  const isolated = taskWritersWithHistory(async (_tx, scope) => {
+    assert.equal(scope.orgId, orgId);
+    assert.equal(scope.userId, actor.userId);
+    assert.deepEqual(scope.credential, {family:'personal', tokenId:issued.tokenId});
+    return {status:'absent', serialized:true};
+  });
+  const request = {title:params.title, project_id:projectId, source_message_id:sourceMessageId,
+    subtasks:params.subtasks, idempotency_key:'same'};
+  assert.match((await humanTaskCreate(request,ctx)).content[0]!.text, /UNKNOWN_COMPLETION/);
+  const create = (title = params.title) => isolated.humanTaskCreate({...request,title}, ctx);
+  const concurrent = await Promise.all([create(), create(), create('Water')]);
   const saved = concurrent.find(result => !result.isError);
   assert.ok(saved);
   for (const result of concurrent) {
@@ -99,11 +112,27 @@ test('human task effects roll back with receipts and serialize equal and conflic
   }
   const rows = await db.select().from(tasks).where(eq(tasks.org_id, orgId));
   const parent = rows.find(row => !row.parent_task_id)!;
-  assert.deepEqual(await run('same', parent.title), saved);
-  assert.match((await run('same', 'Other')).content[0]!.text, /IDEMPOTENCY_CONFLICT/);
+  assert.deepEqual(await humanTaskCreate({...request, title:parent.title}, ctx), saved);
+  assert.match((await create('Other')).content[0]!.text, /IDEMPOTENCY_CONFLICT/);
   assert.deepEqual(await snapshot(), {...before, counter: 3, tasks: 3, activity: 3, receipts: 1});
 
   const ids = rows.map(row => row.id);
+  const batch = {task_ids:ids, updates:{priority:'p3'}, idempotency_key:'priorities'};
+  await db.update(tasks).set({priority:'p3'}).where(and(eq(tasks.org_id,orgId),eq(tasks.id,parent.id)));
+  const partial = await isolated.humanTaskBulkUpdate(batch,ctx);
+  assert.equal(partial.isError, false, partial.content[0]?.text);
+  const summary = JSON.parse(partial.content[0]!.text);
+  assert.equal(summary.updated, 2);
+  assert.ok(!summary.updated_ids.includes(parent.id));
+  const unchanged = {...batch, idempotency_key:'noop'};
+  const noop = await isolated.humanTaskBulkUpdate(unchanged,ctx);
+  assert.deepEqual(noop, textResult({success:true,requested:3,updated:0,updated_ids:[],fields:[]}));
+  await db.update(tasks).set({priority:'p1'}).where(eq(tasks.org_id, orgId));
+  assert.deepEqual(await humanTaskBulkUpdate(batch,ctx), partial);
+  assert.deepEqual(await humanTaskBulkUpdate(unchanged,ctx), noop);
+  assert.match((await humanTaskBulkUpdate({...batch, task_ids:ids.slice().reverse()},ctx)).content[0]!.text,
+    /IDEMPOTENCY_CONFLICT/);
+  assert.equal((await snapshot()).activity, 5);
   const assign = {task_ids: ids, updates: {assignee_id: people.member2}};
   const committed = await snapshot();
   await assert.rejects(db.transaction(async tx => {
@@ -114,14 +143,17 @@ test('human task effects roll back with receipts and serialize equal and conflic
   assert.deepEqual(await snapshot(), committed);
   const updates = await Promise.all([1, 2].map(() => db.transaction(tx => bulkUpdateHumanTasks(tx, assign, actor))));
   assert.deepEqual(updates.map(r => r.summary.updated).sort(), [0, 3]);
-  assert.deepEqual(await snapshot(), {...committed, activity: 6, notices: committed.notices + 1});
+  assert.deepEqual(await snapshot(), {...committed, activity: committed.activity + 3, notices: committed.notices + 1});
   for (const update of updates) await update.afterCommit();
   await db.update(projects).set({is_deleted: true}).where(and(eq(projects.org_id, orgId), eq(projects.id, projectId)));
   assert.equal(await db.transaction(tx => visibleHumanBulkTargets(tx, ids, actor)), false);
   await assert.rejects(db.transaction(tx => bulkUpdateHumanTasks(tx, assign, actor)), /not found/);
-  const hidden = await run('same', parent.title);
+  for (const input of [batch, unchanged]) {
+    assert.match((await humanTaskBulkUpdate(input,ctx)).content[0]!.text, /NOT_FOUND/);
+  }
+  const hidden = await create(parent.title);
   assert.match(hidden.content[0]!.text, /NOT_FOUND/);
   assert.ok(!hidden.content[0]!.text.includes(parent.id));
   await db.update(mcpTokens).set({revoked_at: new Date()}).where(and(eq(mcpTokens.org_id, orgId), eq(mcpTokens.id, issued.tokenId)));
-  assert.match((await run('same', parent.title)).content[0]!.text, /FORBIDDEN/);
+  assert.match((await create(parent.title)).content[0]!.text, /FORBIDDEN/);
 });

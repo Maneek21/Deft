@@ -210,24 +210,32 @@ function validateBundle(params: TaskBundleCreateParams) {
   return title;
 }
 
+// These fixed messages are safe for a caller even when a statement fails.
+export class HumanTaskBundleRefusal extends Error {
+  constructor(message: 'Workspace membership required' | 'task_create: project not found'
+    | 'Source message not found or not visible' | 'task_create: invalid assignee') {
+    super(message);
+  }
+}
+
 type HumanBundle = Omit<TaskBundleCreateParams, 'actingAgentEmployeeId' | 'actionId' | 'sourceChannelEventId'>;
 
 /** Resolve names before opening the receipt transaction. The returned effect
  * takes only the caller's transaction and repeats permission checks. */
-export async function prepareHumanTaskBundle(input: HumanBundle) {
+export async function prepareHumanTaskBundle(input: HumanBundle, options: {exactAssigneeIds?: boolean} = {}) {
   const params: TaskBundleCreateParams = { ...input, actingAgentEmployeeId: undefined, actionId: null, sourceChannelEventId: null };
   const title = validateBundle(params);
-  const subtasks = await normalizeSubtasksForOrg(params.subtasks, params.orgId, params.priority, params.createdBy);
+  const subtasks = await normalizeSubtasksForOrg(params.subtasks, params.orgId, params.priority, params.createdBy, options.exactAssigneeIds);
   const assignees = [params.assigneeId, ...subtasks.map(row => row.assigneeId)]
     .filter((id): id is string => id != null);
-  return async (tx: DbTransaction): Promise<TaskBundleCreateResult> => {
+  return async (tx: DbTransaction): Promise<TaskBundleCreateResult & {projectName: string}> => {
     const viewer = await lockHumanTaskActor(tx, params.orgId, params.createdBy);
-    if (!viewer) throw new Error('Workspace membership required');
-    const [project] = await tx.select({ id: projects.id, prefix: projects.prefix }).from(projects).where(and(
+    if (!viewer) throw new HumanTaskBundleRefusal('Workspace membership required');
+    const [project] = await tx.select({ id: projects.id, prefix: projects.prefix, name: projects.name }).from(projects).where(and(
       eq(projects.org_id, params.orgId), eq(projects.id, params.projectId), eq(projects.is_deleted, false),
       eq(projects.is_archived, false), visibleProjectSql(params.createdBy),
     )).for('no key update');
-    if (!project) throw new Error('task_create: project not found');
+    if (!project) throw new HumanTaskBundleRefusal('task_create: project not found');
     if (params.sourceMessageId != null) {
       const [source] = await tx.select({ id: messages.id }).from(messages)
         .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, messages.org_id)))
@@ -238,17 +246,17 @@ export async function prepareHumanTaskBundle(input: HumanBundle) {
               AND ${spaceMembers.user_id} = ${params.createdBy} FOR SHARE)
             OR (${!viewer.guest} AND ${spaces.type} = 'public' AND NOT ${spaces.is_archived}))`,
         )).for('share');
-      if (!source) throw new Error('Source message not found or not visible');
+      if (!source) throw new HumanTaskBundleRefusal('Source message not found or not visible');
     }
-    if (!await humanTaskAssigneesVisible(tx, viewer, assignees)) throw new Error('task_create: invalid assignee');
+    if (!await humanTaskAssigneesVisible(tx, viewer, assignees)) throw new HumanTaskBundleRefusal('task_create: invalid assignee');
     if (viewer.guest) {
       // Recheck after waiting for the project lock, before the new task itself
       // could make the project visible to its creator.
       const [visible] = await tx.select({ id: projects.id }).from(projects).where(and(
         eq(projects.org_id, params.orgId), eq(projects.id, params.projectId), visibleProjectSql(params.createdBy)));
-      if (!visible) throw new Error('task_create: project not found');
+      if (!visible) throw new HumanTaskBundleRefusal('task_create: project not found');
     }
-    return summarizeCreatedTaskBundle(await writeBundle(tx, params, title, subtasks), project.prefix);
+    return {...summarizeCreatedTaskBundle(await writeBundle(tx, params, title, subtasks), project.prefix), projectName:project.name};
   };
 }
 
@@ -481,13 +489,17 @@ async function normalizeSubtasksForOrg(
   inheritedPriority?: string | null,
   /** The creator: a guest names only people who share a space with them. */
   createdBy?: string,
+  exactAssigneeIds = false,
 ): Promise<NormalizedSubtask[]> {
   const normalized = normalizeSubtaskInputs(subtasks);
   const result: NormalizedSubtask[] = [];
   for (const subtask of normalized) {
     let assigneeId: string | null = null;
     const assigneeLookup = normalizeOptionalString(subtask.assignee_id) ?? normalizeOptionalString(subtask.assignee_name);
-    if (assigneeLookup) {
+    if (exactAssigneeIds) {
+      assigneeId = normalizeOptionalString(subtask.assignee_id);
+      if (assigneeLookup && !assigneeId) throw new Error('task_create: invalid assignee');
+    } else if (assigneeLookup) {
       const resolved = await resolveAssigneeWithMatches(assigneeLookup, orgId, { visibleTo: createdBy });
       if (!resolved.ok) {
         if (resolved.ambiguous) {

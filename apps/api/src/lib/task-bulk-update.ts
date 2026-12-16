@@ -93,7 +93,49 @@ export async function bulkUpdateHumanTasks(tx: DbTransaction, input: BulkTaskUpd
   return applyBulkUpdate(input, {orgId: actor.orgId, userId: actor.userId}, tx);
 }
 
-async function applyBulkUpdate(input: BulkTaskUpdateInput, actor: BulkTaskActor, transaction?: DbTransaction) {
+// Use one random UUID prefix per batch. Index only the first activity for
+// each changed target or new field. At most 50 + 7 - 1 rows reconstruct
+// both ordered sets. Extra label changes keep their normal independent IDs.
+function activityId(batch: string, index: number) {
+  return batch.slice(0, -2) + index.toString(16).padStart(2, '0');
+}
+
+export async function readHumanBulkActivity(tx: DbTransaction, actor: HumanActor, reference: string, ids: string[]) {
+  const match = /^bulk1\.([rw])\.([0-9a-f-]{36})\.([0-9]{1,2})$/.exec(reference);
+  if (!match || !z.string().uuid().safeParse(match[2]).success) return undefined;
+  const count = Number(match[3]);
+  if (count > ids.length + 6 || count > 56) return undefined;
+  const keys = Array.from({length: count}, (_, i) => activityId(match[2]!, i));
+  const rows = count ? await tx.select({id: taskActivity.id, task_id: taskActivity.task_id, field: taskActivity.field})
+    .from(taskActivity).where(and(eq(taskActivity.org_id, actor.orgId), eq(taskActivity.user_id, actor.userId),
+      inArray(taskActivity.id, keys))).orderBy(taskActivity.id) : [];
+  if (rows.length !== count || rows.some((row, i) => row.id !== keys[i] || !ids.includes(row.task_id) || !row.field)) {
+    return undefined;
+  }
+  return {writeOnly: match[1] === 'w', requested: ids.length,
+    updated_ids: [...new Set(rows.map(row => row.task_id))], fields: [...new Set(rows.map(row => row.field))]};
+}
+
+export async function writeHumanBulkActivity(
+  tx: DbTransaction, input: BulkTaskUpdateInput, actor: HumanActor, writeOnly: boolean,
+) {
+  const batch = crypto.randomUUID();
+  let count = 0;
+  const result = await applyBulkUpdate(input, {orgId: actor.orgId, userId: actor.userId}, tx, rows => {
+    const seenTasks = new Set<string>();
+    const seenFields = new Set<string>();
+    for (const row of rows) {
+      if (!row.field || (seenTasks.has(row.task_id) && seenFields.has(row.field))) continue;
+      row.id = activityId(batch, count++);
+      seenTasks.add(row.task_id);
+      seenFields.add(row.field);
+    }
+  });
+  return {...result, reference: ['bulk1', writeOnly ? 'w' : 'r', batch, count].join('.')};
+}
+
+async function applyBulkUpdate(input: BulkTaskUpdateInput, actor: BulkTaskActor, transaction?: DbTransaction,
+  indexActivity?: (rows: Array<typeof taskActivity.$inferInsert>) => void) {
   const executor = transaction ?? db;
   const parsed = bulkTaskUpdateSchema.safeParse(input);
   if (!parsed.success) {
@@ -262,6 +304,7 @@ async function applyBulkUpdate(input: BulkTaskUpdateInput, actor: BulkTaskActor,
     if (updates.assignee_id !== undefined && nextAssigneeId) {
       await tx.delete(taskAssignees).where(and(inArray(taskAssignees.task_id, updatedIds), eq(taskAssignees.user_id, nextAssigneeId)));
     }
+    indexActivity?.(activityRows);
     if (activityRows.length) await tx.insert(taskActivity).values(activityRows);
   };
   if (transaction) await write(transaction);
