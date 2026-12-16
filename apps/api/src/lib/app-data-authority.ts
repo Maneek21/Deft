@@ -196,7 +196,7 @@ export async function currentAppDataContext(caller:Pick<ExperienceCaller,'org_id
   capture:()=>currentAppDataBase(caller,sessionId,guard,'none'),
   identity:base=>({scope:base.current.scope,profile:base.current.profile,connection:base.connection,declarations:base.declarations,policy:base.policy,consentConnections:base.consentConnections}),
   ...(options.includeIdentities===false?{}:{metadata:async(base:AppDataBase)=>{for(const declaration of selected(base)){
-   try{const identities=await metadata(declaration.key);if(identities.length)return identities;}catch(error){if(!(error instanceof AppError))throw error;}
+   try{const identities=await metadata(declaration.key);if(identities.length)return identities;}catch(error){if(!(error instanceof AppError)||error.code==='APP_CONNECTION_PROFILE_UNAVAILABLE')throw error;}
   }return [];}}),
   stores:async base=>{
    const declarations=selected(base),keys=declarations.map(item=>item.key);
@@ -287,7 +287,7 @@ export async function authorizeReleasedAppDataAction(nomination:{org_id:string;o
    &&current.scope.grant_snapshot_id===nomination.grant_snapshot_id&&current.connection.session_revision===input.connection_revision
    &&current.consent?.consent_id===input.data_consent_id&&current.consent.consent_digest===input.data_consent_digest
    &&current.connection.account_ref===input.account_ref;
- }catch{return false;}
+ }catch(error){if(error instanceof AppError&&error.code==='APP_CONNECTION_PROFILE_UNAVAILABLE')throw error;return false;}
 }
 
 /** Future authority never falls back to a retained browser invocation. Only
@@ -343,7 +343,7 @@ async function authorizeReleasedAppDataResourceAction(nomination:Parameters<type
     &&current.consent?.consent_id===data_consent_id&&current.consent.consent_digest===data_consent_digest
     &&current.connection.account_ref===input.account_ref&&current.scope.resource_key===prepared.resource_key
     &&current.action_consents?.some(consent=>consent.action_key===nomination.operation_name&&consent.action_binding_id===nomination.runtime_binding_id))return true;
-  }catch{/* Try only another exact immutable completed disclosure under fresh current human access. */}
+  }catch(error){if(error instanceof AppError&&error.code==='APP_CONNECTION_PROFILE_UNAVAILABLE')throw error;/* Try only another exact immutable completed disclosure under fresh current human access. */}
  }
  return false;
 }

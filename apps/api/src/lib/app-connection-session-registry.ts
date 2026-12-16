@@ -393,10 +393,35 @@ export type AppConnectionSessionRegistryStatIdentity = Readonly<{ path: string; 
  * a caller can decide whether a previously parsed registry is still current. */
 export async function statAppConnectionSessionRegistryFile(path: string): Promise<AppConnectionSessionRegistryStatIdentity> {
   if (!isAbsolute(path)) throw unavailable();
-  const stat = await lstat(path);
+  const stat = await lstat(path).catch(error => { throw registryFailure(error); });
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 131072
     || process.platform !== 'win32' && (stat.mode & 0o077) !== 0) throw unavailable();
   return { path, dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs };
+}
+
+function registryFailure(error: unknown) {
+  return Object.defineProperty(unavailable(), 'cause', { value: error });
+}
+async function deployment(path: string) {
+  const identity = await statAppConnectionSessionRegistryFile(path);
+  const raw = await readFile(path, 'utf8');
+  const config = AppConnectionSessionRegistryConfigSchema.parse(JSON.parse(raw));
+  const generation = createHash('sha256').update(JSON.stringify(identity)).update(raw).digest('hex');
+  return { config, generation };
+}
+// Internal invalidation evidence only. Never expose configuration or credentials.
+export async function connectionRegistryFence() {
+  const path = process.env.DEFT_APP_CONNECTION_HTTP_CONFIG;
+  if (!path) return { generation: 'unconfigured', orgs: [] };
+  try {
+    const { config, generation } = await deployment(path);
+    return { generation, orgs: [...new Set(config.entries.map(entry => entry.org_id))] };
+  } catch (error) { throw registryFailure(error); }
+}
+type RegistrySkip = Readonly<{ordinal: number; status: 'not_evaluated'; reason: string}>;
+const skippedAliases = new WeakMap<AppConnectionSessionRegistry, readonly RegistrySkip[]>();
+export function registrySkippedAliases(registry: AppConnectionSessionRegistry) {
+  return skippedAliases.get(registry) ?? [];
 }
 
 /** Only an explicitly supplied authority transaction is reused. Callers without
@@ -405,14 +430,18 @@ export async function loadAppConnectionSessionRegistry(path: string | undefined,
   options:Readonly<{trustedSuccessors?:boolean}>={}) {
   if (!path) return new AppConnectionSessionRegistry({ schema_version: 'deft.app_connection_http_registrations.v1', entries: [] });
   try {
-    await statAppConnectionSessionRegistryFile(path);
-    const config = AppConnectionSessionRegistryConfigSchema.parse(JSON.parse(await readFile(path, 'utf8')));
+    const { config } = await deployment(path);
     if(options.trustedSuccessors===false)return new AppConnectionSessionRegistry(config);
     const { trustedUpgradeRegistryEntries } = await import('./app-upgrade-trust-registry.js');
-    const successors = await trustedUpgradeRegistryEntries(config.entries, transaction).catch(() => []);
+    const skipped: RegistrySkip[] = [];
+    const successors = await trustedUpgradeRegistryEntries(config.entries, transaction, (ordinal, reason) => {
+      skipped.push(Object.freeze({ ordinal, status: 'not_evaluated', reason }));
+    });
     // The App Runtime is never called while paused (pausedGuardedFetch refuses).
-    return new AppConnectionSessionRegistry(config, pausedGuardedFetch, successors);
-  } catch { throw unavailable(); }
+    const registry = new AppConnectionSessionRegistry(config, pausedGuardedFetch, successors);
+    skippedAliases.set(registry, Object.freeze(skipped));
+    return registry;
+  } catch (error) { throw registryFailure(error); }
 }
 // Reread deployment review on each authority check; replacement/removal revokes
 // access without waiting for an API restart. Credentials never enter responses.

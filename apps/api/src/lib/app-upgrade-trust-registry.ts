@@ -3,6 +3,7 @@ import { alias as tableAlias, type PgSelect } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { appResourceBindings, appRuntimeRegistrations, appInstallations, appVersions, appConnectionSessions,
   appOwnerConnectionAdmissions, appRuntimeBindings, orgMembers, users, auditLog } from '@deft/db/schema';
+import { AppError } from './app-errors.js';
 import { db } from './db.js';
 import { createAppAuthorityContentCache } from './app-authority-content-cache.js';
 import { appConsentDeadline } from '@deft/app-kit/core';
@@ -90,6 +91,10 @@ const currentFingerprint = sql<AppContinuityDatabaseContentFingerprint>`'sha256:
   successor_binding: jsonObject(currentFactSelection.successor_binding), successor_registration: jsonObject(currentFactSelection.successor_registration),
 })}::text, 'UTF8')), 'hex')`;
 
+const notVerified = () => new AppError('Connection registry not verified', 'APP_CONNECTION_PROFILE_UNAVAILABLE', 503);
+type Skipped = (ordinal: number, reason: 'explicit_root' | 'proof_missing' | 'proof_ambiguous' |
+  'proof_invalid' | 'proof_scope' | 'review_required' | 'registration_stale' | 'transport_changed' | 'protocol_changed') => void;
+
 function currentRegistryQuery(tx: UpgradeTx, entries: readonly Entry[]) {
   // Bound the original alias row set BEFORE any proof or point-fact joins.
   // Separate ordinals retain duplicate aliases independently of proof cardinality.
@@ -143,7 +148,7 @@ function currentRegistryQuery(tx: UpgradeTx, entries: readonly Entry[]) {
     .leftJoinLateral(trust, sql`true`)
     .leftJoin(successorBinding, and(eq(successorBinding.org_id, aliases.org_id), eq(successorBinding.id, aliasId('binding_id'))))
     .leftJoin(successorRegistration, and(eq(successorRegistration.org_id, aliases.org_id), eq(successorRegistration.id, aliasId('registration_id'))))
-    .where(sql`${aliases.total} <= 256`);
+    .where(sql`${aliases.total} <= 256 OR ${aliases.ordinal} = 1`);
   // Prepare on this invocation's transaction session only. Never retain a
   // transaction-bound handle. Shape depends on mode and unique org count.
   const count = new Set(entries.map(entry => entry.org_id)).size;
@@ -178,13 +183,15 @@ function contentIdentity(entries: readonly Entry[], rows: readonly RegistryHeade
 /** Only installation-specific server-authored lineage may nominate a successor.
  * No endpoint, profile, credential, origin or epoch is inferred from app input.
  * The original deployment file remains the transport root of trust. */
-export async function trustedUpgradeRegistryEntries(entries: readonly Entry[], transaction?: UpgradeTx): Promise<Entry[]> {
+export async function trustedUpgradeRegistryEntries(entries: readonly Entry[], transaction?: UpgradeTx, skipped?: Skipped): Promise<Entry[]> {
   if (!entries.length) return [];
   const read = async (tx: UpgradeTx) => {
     const query = currentRegistryQuery(tx, entries);
     let rows: RegistryRows | undefined, full = true;
     if (new Set(entries.map(entry => entry.org_id)).size === 1) {
-      const probe = await query.probe(), identity = contentIdentity(entries, probe);
+      const probe = await query.probe();
+      if (probe.some(row => row.alias_total > 256)) throw notVerified();
+      const identity = contentIdentity(entries, probe);
       if (identity) try { rows = currentContent(identity.scope, identity.evidence, () => { throw contentMiss; }); full = false; }
       catch (error) { if (error !== contentMiss) throw error; }
     }
@@ -194,22 +201,32 @@ export async function trustedUpgradeRegistryEntries(entries: readonly Entry[], t
     const identity = full ? contentIdentity(entries, rows) : undefined;
     const groups = new Map<number, typeof rows>();
     for (const row of rows) {
-      if (row.alias_total > 256) return [];
+      if (row.alias_total > 256) throw notVerified();
       const group = groups.get(row.ordinal) ?? []; group.push(row); groups.set(row.ordinal, group);
     }
-    if (groups.size > 256) return [];
+    if (groups.size > 256 || rows.some(row => row.alias_total !== groups.size || !Number.isInteger(row.ordinal) || row.ordinal < 1 || row.ordinal > groups.size)) throw notVerified();
     const aliases = [...groups.values()].map(group => ({ alias: UpgradeRegistrationAliasSchema.parse(group[0]!.alias_metadata), group }));
-    if (new Set(aliases.map(({ alias }) => key(alias.org_id, alias.registration_id, alias.runtime_epoch))).size !== aliases.length) return [];
+    if (new Set(aliases.map(({ alias }) => key(alias.org_id, alias.registration_id, alias.runtime_epoch))).size !== aliases.length) throw notVerified();
     const nominated: { alias: Alias; proof: UpgradeContinuityProof; rows: typeof rows[number] }[] = [];
     for (const { alias, group } of aliases) {
-      if (alias.org_id !== group[0]!.alias_org_id) continue;
-      if (entries.some(entry => key(entry.org_id, entry.runtime_registration_id, entry.runtime_epoch) === key(alias.org_id, alias.registration_id, alias.runtime_epoch))) continue;
-      if (group.length !== 1 || !group[0]!.proof_audit_id) continue;
-      try {
-        const proof = UpgradeContinuityProofSchema.parse(group[0]!.proof_metadata);
-        if (proof.request_id !== alias.proof_id || proof.org_id !== alias.org_id || proof.installation_id !== alias.installation_id) continue;
-        nominated.push({ alias, proof, rows: group[0]! });
-      } catch { /* One missing/malformed/ambiguous proof cannot authorize its alias. */ }
+      const first = group[0]!;
+      if (alias.org_id !== first.alias_org_id) throw notVerified();
+      if (entries.some(entry => key(entry.org_id, entry.runtime_registration_id, entry.runtime_epoch) === key(alias.org_id, alias.registration_id, alias.runtime_epoch))) {
+        skipped?.(first.ordinal, 'explicit_root');
+        continue;
+      }
+      if (group.length !== 1 || !first.proof_audit_id) {
+        skipped?.(first.ordinal, group.length !== 1 ? 'proof_ambiguous' : 'proof_missing');
+        continue;
+      }
+      const parsed = UpgradeContinuityProofSchema.safeParse(first.proof_metadata);
+      if (!parsed.success) { skipped?.(first.ordinal, 'proof_invalid'); continue; }
+      const proof = parsed.data;
+      if (proof.request_id !== alias.proof_id || proof.org_id !== alias.org_id || proof.installation_id !== alias.installation_id) {
+        skipped?.(first.ordinal, 'proof_scope');
+        continue;
+      }
+      nominated.push({ alias, proof, rows: first });
     }
     const pins = nominated.flatMap(({ proof }) => proof.source_actions.map(pin => ({ org: proof.org_id, id: pin.id })));
     const actions = pins.length ? await tx.select().from(appRuntimeBindings).where(or(...pins.map(pin =>
@@ -230,7 +247,13 @@ export async function trustedUpgradeRegistryEntries(entries: readonly Entry[], t
         const root = roots[0]!;
         if (roots.some(entry => entry.connection_protocol !== root.connection_protocol)) throw Error('UPGRADE_PROTOCOL_CHANGED');
         output.push({ ...root, runtime_registration_id: alias.registration_id, runtime_epoch: alias.runtime_epoch });
-      } catch { /* A failed trust proof never changes an explicitly enrolled entry. */ }
+      } catch (error) {
+        if (error instanceof AppError && error.code === 'APP_REVIEW_REQUIRED' && error.status === 409) skipped?.(current.ordinal, 'review_required');
+        else if (error instanceof Error && error.message === 'UPGRADE_REGISTRATION_STALE') skipped?.(current.ordinal, 'registration_stale');
+        else if (error instanceof Error && error.message === 'UPGRADE_TRANSPORT_CHANGED') skipped?.(current.ordinal, 'transport_changed');
+        else if (error instanceof Error && error.message === 'UPGRADE_PROTOCOL_CHANGED') skipped?.(current.ordinal, 'protocol_changed');
+        else throw error;
+      }
     }
     // Store decoded content only after the complete full snapshot validates.
     // Root/config matching and allowed outcomes are never retained. A hit still
@@ -239,5 +262,9 @@ export async function trustedUpgradeRegistryEntries(entries: readonly Entry[], t
       currentContent(identity.scope, identity.evidence, () => rows!);
     return output;
   };
-  return transaction ? read(transaction) : db.transaction(read);
+  try { return await (transaction ? read(transaction) : db.transaction(read)); }
+  catch (error) {
+    if (error instanceof AppError && error.code === 'APP_CONNECTION_PROFILE_UNAVAILABLE') throw error;
+    throw Object.defineProperty(notVerified(), 'cause', { value: error });
+  }
 }
