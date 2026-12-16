@@ -22,6 +22,8 @@ import { GITHUB_SYNC_SCAN_JOB, GITHUB_SYNC_SCAN_MS, githubSyncIntervalMs } from 
 import type { JobHandler } from './types.js';
 import { isPausedStart } from '../lib/paused-start.js';
 import { captureJobError } from '../lib/telemetry/error-reporter.js';
+import { QueueWaker, resolveQueueWakeConfig } from '../lib/queue-wake.js';
+import { connectQueueWakeListener } from '../lib/db.js';
 
 // ─── Cron re-enqueue delays ───
 const CRON_DELAYS: Record<string, number> = {
@@ -86,6 +88,10 @@ const CRON_KEYS: Record<string, string> = {
 const DEFAULT_JOB_TIMEOUT_MS = 120_000;
 const JOB_TIMEOUT_MS = Number.parseInt(process.env.DEFT_JOB_TIMEOUT_MS ?? String(DEFAULT_JOB_TIMEOUT_MS), 10);
 const WORKER_POLL_INTERVAL_MS = Number.parseInt(process.env.DEFT_WORKER_POLL_INTERVAL_MS ?? '1000', 10);
+// Wake on the queue's LISTEN channel and known run times, with a slow
+// fallback poll (lib/queue-wake.ts). DEFT_WORKER_QUEUE_WAKE=off keeps the
+// fixed WORKER_POLL_INTERVAL_MS loop above.
+const QUEUE_WAKE = resolveQueueWakeConfig(process.env);
 const WORKER_BATCH_SIZE = Math.max(1, Number.parseInt(process.env.DEFT_WORKER_BATCH_SIZE ?? '5', 10));
 const JOB_LEASE_MS = Math.max(
   10_000,
@@ -667,6 +673,9 @@ function launchClaimedGroup(queueName: QueueName, jobs: DequeuedJob[], grouped: 
     releaseQueueSlots(queueName, jobs.length);
     processingInFlight.delete(lifecycle);
     lastPollAt = new Date();
+    // With the wake listener there is no 1 s loop to notice freed capacity
+    // (or a reply whose space just freed): claim again once a slot frees.
+    if (queueWaker) dispatchPoll(queueName, true);
   });
   processingInFlight.add(lifecycle);
   return processing;
@@ -742,6 +751,9 @@ export async function _pollQueueBatchForTest(
 
 // ─── Lifecycle ───
 let pollingInterval: ReturnType<typeof setInterval> | null = null;
+let queueWaker: QueueWaker | null = null;
+/** Wakes that arrived while their queue's poll was in flight: polled once more after it. */
+const pollAgain = new Set<QueueName>();
 let staleCleanupInterval: ReturnType<typeof setInterval> | null = null;
 let retentionInterval: ReturnType<typeof setInterval> | null = null;
 let workersRunning = false;
@@ -868,19 +880,29 @@ function reportAttachmentSweep(attachments: Awaited<ReturnType<typeof sweepExpir
 }
 
 function dispatchPolls(): void {
+  for (const queueName of Object.values(QUEUE_NAMES)) dispatchPoll(queueName, false);
+}
+
+/** One claim poll for a queue. A wake (`coalesce`) that lands while that
+ * queue's poll is in flight is not dropped: the queue is polled once more
+ * when the poll settles, since the poll may have read before the new row
+ * committed. The fixed loop keeps its old skip. */
+function dispatchPoll(queueName: QueueName, coalesce: boolean): void {
   if (!workersRunning) return;
-  for (const queueName of Object.values(QUEUE_NAMES)) {
-    if (pollInFlight.has(queueName)) continue;
-    let promise!: Promise<void>;
-    promise = pollQueueBatch(queueName, { backgroundDispatch: true })
-      .catch((err) => {
-        console.warn(`[workers] ${logQueueName(queueName)} poll failed:`);
-      })
-      .finally(() => {
-        if (pollInFlight.get(queueName) === promise) pollInFlight.delete(queueName);
-      });
-    pollInFlight.set(queueName, promise);
+  if (pollInFlight.has(queueName)) {
+    if (coalesce) pollAgain.add(queueName);
+    return;
   }
+  let promise!: Promise<void>;
+  promise = pollQueueBatch(queueName, { backgroundDispatch: true })
+    .catch((err) => {
+      console.warn(`[workers] ${logQueueName(queueName)} poll failed:`);
+    })
+    .finally(() => {
+      if (pollInFlight.get(queueName) === promise) pollInFlight.delete(queueName);
+      if (pollAgain.delete(queueName)) dispatchPoll(queueName, true);
+    });
+  pollInFlight.set(queueName, promise);
 }
 
 export type WorkerStatus = {
@@ -960,6 +982,21 @@ async function startWorkersInternal(opts?: {
   }, RETENTION_SWEEP_INTERVAL_MS);
   retentionInterval.unref?.();
 
+  if (QUEUE_WAKE.enabled && !opts?.disableWorkDispatch) {
+    // Polls every queue now, then on wake notices, run times and the fallback.
+    queueWaker = new QueueWaker({
+      queues: Object.values(QUEUE_NAMES),
+      connect: connectQueueWakeListener,
+      poll: (queueName) => dispatchPoll(queueName as QueueName, true),
+      fallbackMs: QUEUE_WAKE.fallbackMs,
+      disconnectedPollMs: QUEUE_WAKE.disconnectedPollMs,
+    });
+    queueWaker.start();
+    console.log(`[workers] PostgreSQL job worker started (wakes on enqueue, ${logNumber(QUEUE_WAKE.fallbackMs)}ms fallback, batch ${logNumber(WORKER_BATCH_SIZE)})`
+    );
+    return;
+  }
+
   pollingInterval = setInterval(() => {
     if (!opts?.disableWorkDispatch) dispatchPolls();
   }, WORKER_POLL_INTERVAL_MS);
@@ -1003,7 +1040,7 @@ export async function _startWorkersForTest(): Promise<void> {
 export async function stopWorkers(opts?: { timeoutMs?: number }): Promise<void> {
   if (stoppingPromise) return stoppingPromise;
   if (startingPromise) await startingPromise;
-  if (!workersRunning && !pollingInterval && !staleCleanupInterval && !retentionInterval
+  if (!workersRunning && !pollingInterval && !queueWaker && !staleCleanupInterval && !retentionInterval
     && !pollInFlight.size && !processingInFlight.size && !activeControllers.size && !backgroundInFlight.size) return;
 
   const timeoutMs = Math.max(1, opts?.timeoutMs ?? WORKER_SHUTDOWN_TIMEOUT_MS);
@@ -1016,6 +1053,11 @@ export async function stopWorkers(opts?: { timeoutMs?: number }): Promise<void> 
       void trackBackground(import('../lib/app-attachment-cleanup.js').then(mod=>mod.appAttachmentCleanup.stop()));
     }
     if (pollingInterval) clearInterval(pollingInterval);
+    if (queueWaker) {
+      void trackBackground(queueWaker.stop());
+      queueWaker = null;
+    }
+    pollAgain.clear();
     if (staleCleanupInterval) clearInterval(staleCleanupInterval);
     if (retentionInterval) clearInterval(retentionInterval);
     pollingInterval = null;
