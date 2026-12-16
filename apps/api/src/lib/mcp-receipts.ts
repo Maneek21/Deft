@@ -33,6 +33,8 @@ export type McpWrite<T> = {
 } | {
   /** Explicit opt-in only for older tools that accept an omitted key. */
   unkeyed: true;
+  /** Unkeyed delivery has no scope from which to infer the operation. */
+  chatOperation?: 'message_post' | 'send_message';
 });
 
 /** One call per write. Do not send a result until this promise resolves.
@@ -47,11 +49,21 @@ export async function runMcpWrite<T>(options: McpWrite<T>, database: Pick<typeof
     throw new McpWriteError('VALIDATION_ERROR');
   }
   const intent = 'unkeyed' in options ? undefined : mcpIntent(options.secret, options.scope, options.payload);
+  const operation = 'unkeyed' in options ? options.chatOperation : options.scope.operation;
   const compatibility = 'unkeyed' in options ? 'new' : options.compatibility;
   if (compatibility !== 'new' && typeof compatibility !== 'function') throw new McpWriteError('VALIDATION_ERROR');
   let awaitingCommit = false;
   try {
     return await database.transaction(async tx => {
+      // Bound the first lock and credential reads as well as delivery. Both
+      // pg_settings values are milliseconds, with zero meaning unlimited.
+      if (operation === 'message_post' || operation === 'send_message') {
+        await tx.execute(sql`SELECT
+          set_config('lock_timeout',least(1500,nullif(l.setting::integer,0))::text || 'ms',true),
+          set_config('statement_timeout',least(10000,nullif(s.setting::integer,0))::text || 'ms',true)
+          FROM pg_settings l CROSS JOIN pg_settings s
+          WHERE l.name='lock_timeout' AND s.name='statement_timeout'`);
+      }
       const result = await resolveMcpWrite<T>(intent, compatibility === 'new' ? 'new' : () => compatibility(tx), {
         tryLock: async id => {
           const lock = await tx.execute<{ acquired: boolean }>(sql`
