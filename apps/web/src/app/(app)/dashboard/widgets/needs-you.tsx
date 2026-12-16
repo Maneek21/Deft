@@ -1,5 +1,5 @@
 'use client';
-import { useId } from 'react';
+import { useEffect, useId, useRef, type FocusEvent } from 'react';
 import Link from 'next/link';
 import { Inbox } from 'lucide-react';
 import { usePendingApprovals } from '@/hooks/use-pending-approvals';
@@ -68,12 +68,46 @@ function FooterLinks({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
  * above scroll under them. Nothing when there is no link to show.
  */
 function Footer({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
-  if (!((needs.laneOpen > 0 && needs.ownRows) || needs.more > 0)) return null;
+  const shown = (needs.laneOpen > 0 && needs.ownRows) || needs.more > 0;
+  const foot = useRef<HTMLDivElement>(null);
+  // Its height, for the rows above (CLEAR_OF_FOOTER): a row that keyboard focus brings into view stops above it.
+  useEffect(() => {
+    const element = foot.current;
+    const holder = element?.parentElement;
+    if (!element || !holder) return;
+    const write = () => holder.style.setProperty('--needs-you-foot', `${Math.ceil(element.getBoundingClientRect().height) + 4}px`);
+    write();
+    const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(write) : null;
+    sizes?.observe(element);
+    return () => { sizes?.disconnect(); holder.style.removeProperty('--needs-you-foot'); };
+  }, [shown]);
+  if (!shown) return null;
   return (
-    <div data-needs-you-footer="" className="sticky bottom-0 z-[1] -mx-1 flex flex-col gap-1 bg-[var(--surface-container)] px-1 pb-0.5 pt-2">
+    // The links side by side, wrapping only where the card is too narrow: stacked, two 44 px links under a finger left a
+    // short card no room for a whole row above them.
+    <div ref={foot} data-needs-you-footer="" className="sticky bottom-0 z-[1] -mx-1 flex flex-row flex-wrap items-center gap-x-4 gap-y-1 bg-[var(--surface-container)] px-1 pb-0.5 pt-2">
       <FooterLinks needs={needs} />
     </div>
   );
+}
+
+/** Above the footer: a link or button that keyboard focus scrolls to stops clear of it, not under it. */
+const CLEAR_OF_FOOTER = '[&_a]:[scroll-margin-bottom:var(--needs-you-foot,0px)] [&_button]:[scroll-margin-bottom:var(--needs-you-foot,0px)]';
+
+/**
+ * A row that focus lands on while partly under the footer is scrolled clear of it. The browser scrolls only to a row
+ * outside the card (scroll-margin then keeps it above the footer); one already half in view it leaves where it is,
+ * and in a short card under a tall footer (44 px links under a finger) that can be the first row.
+ */
+function clearOfFooter(event: FocusEvent<HTMLDivElement>) {
+  const row = event.target;
+  const foot = event.currentTarget.parentElement?.querySelector('[data-needs-you-footer]');
+  if (!(row instanceof HTMLElement) || !foot) return;
+  let scroller = row.parentElement;
+  while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+  if (!scroller) return;
+  const under = row.getBoundingClientRect().bottom - foot.getBoundingClientRect().top;
+  if (under > 0) scroller.scrollTop += Math.ceil(under) + 4;
 }
 
 /** `footer` false: the links are left to the widget's own footer (Footer), after everything else. */
@@ -157,11 +191,13 @@ function NeedsYouWidget(_props: WidgetProps) {
   const unknown = needs.coreFailed || needs.denied || needs.laneFailed;
   return (
     <div {...keptFocus}>
-      <Trouble needs={needs} />
-      {needs.any ? <Rows needs={needs} footer={false} /> : !unknown && (needs.loading
-        ? LOADING
-        : <p className={HOME_NOTE}>Nothing needs you right now.</p>)}
-      <Decisions items={needs.decisions} />
+      <div className={CLEAR_OF_FOOTER} onFocus={clearOfFooter}>
+        <Trouble needs={needs} />
+        {needs.any ? <Rows needs={needs} footer={false} /> : !unknown && (needs.loading
+          ? LOADING
+          : <p className={HOME_NOTE}>Nothing needs you right now.</p>)}
+        <Decisions items={needs.decisions} />
+      </div>
       {needs.any && <Footer needs={needs} />}
     </div>
   );

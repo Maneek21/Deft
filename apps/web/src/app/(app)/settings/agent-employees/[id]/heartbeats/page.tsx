@@ -74,6 +74,7 @@ export default function HeartbeatsPage() {
   // The reset asks first; Cancel sends nothing.
   const [confirmReset, setConfirmReset] = useState(false);
   const resetButton = useRef<HTMLButtonElement>(null);
+  const usageHeading = useRef<HTMLHeadingElement>(null);
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -133,6 +134,15 @@ export default function HeartbeatsPage() {
       setResettingBudget(false);
     }
   };
+  // After a confirmed reset, focus goes where the person can go on: the reset button if it is still there (the
+  // reset failed), else "Today's usage", whose count it changed. The dialog would hand it to a disabled button.
+  const [refocus, setRefocus] = useState(false);
+  useEffect(() => {
+    if (!refocus || resettingBudget) return;
+    setRefocus(false);
+    const button = resetButton.current;
+    (button && button.isConnected && !button.disabled ? button : usageHeading.current)?.focus();
+  }, [refocus, resettingBudget, employee]);
   const limitReached = employee ? atDailyLimit(employee.daily_action_count, employee.max_daily_actions) : false;
   const question = employee ? resetCountQuestion(employee.name, employee.max_daily_actions) : null;
 
@@ -157,7 +167,7 @@ export default function HeartbeatsPage() {
         confirmLabel={question.confirmLabel}
         returnFocusRef={resetButton}
         onCancel={() => setConfirmReset(false)}
-        onConfirm={() => { setConfirmReset(false); void resetCount(); }}
+        onConfirm={() => { setConfirmReset(false); setRefocus(true); void resetCount(); }}
       />
     )}
     <div className="max-w-5xl mx-auto px-6 py-8">
@@ -173,7 +183,8 @@ export default function HeartbeatsPage() {
         <div>
           <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere] flex items-center">
             <Activity size={22} className="mr-2" />
-            Heartbeats
+            {/* As the agent list's link to it says: "Usage for <name>". */}
+            {employee ? `Usage for ${employee.name}` : 'Usage'}
           </h1>
           <p className="text-sm text-[var(--on-surface-variant)] mt-1">
             Autonomous wake-ups — one row per scheduled heartbeat tick.
@@ -197,9 +208,9 @@ export default function HeartbeatsPage() {
       {employee && (
         <div className="deft-soft-card p-4 mb-4">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div className="text-sm font-medium text-[var(--on-surface)]">
+            <h2 ref={usageHeading} tabIndex={-1} className="text-sm font-medium text-[var(--on-surface)] focus:outline-none focus-visible:outline-none">
               Today&apos;s usage
-            </div>
+            </h2>
             <div className="flex flex-wrap items-center gap-2">
               {limitReached && (
                 <span data-daily-limit="" className="inline-flex items-center rounded-full bg-[var(--status-review-bg)] px-2 py-0.5 text-xs font-medium text-[var(--status-review-fg)]">

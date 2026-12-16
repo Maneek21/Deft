@@ -64,7 +64,8 @@ function formatByteSize(bytes: number): string {
  * IMPORT_TIMEOUT (api lib/document-import-worker-runner.ts): the import ran out of time and nothing was added.
  */
 export const IMPORT_TIMEOUT_MESSAGE = 'The import took too long and nothing was added. Try again.';
-const MESSAGES_BY_CODE: Record<string, string> = { IMPORT_TIMEOUT: IMPORT_TIMEOUT_MESSAGE };
+// A Map, so a code from the server such as "constructor" finds nothing of an object's own.
+const MESSAGES_BY_CODE: ReadonlyMap<string, string> = new Map([['IMPORT_TIMEOUT', IMPORT_TIMEOUT_MESSAGE]]);
 
 /** Uploads `file` as raw binary stream to POST /api/documents/import and returns the report or error message. */
 export async function submitDocumentImport(
@@ -84,7 +85,7 @@ export async function submitDocumentImport(
     if (res.ok && body?.import) {
       return { ok: true, report: body.import };
     }
-    const byCode = typeof body?.code === 'string' ? MESSAGES_BY_CODE[body.code] : undefined;
+    const byCode = typeof body?.code === 'string' ? MESSAGES_BY_CODE.get(body.code) : undefined;
     return {
       ok: false,
       message: byCode ?? (typeof body?.error === 'string' && body.error.trim() ? body.error : 'Could not import this file.'),

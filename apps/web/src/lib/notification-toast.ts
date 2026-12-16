@@ -24,8 +24,10 @@ const BODY_MAX = 160;
 /** The status Do Not Disturb sets (api lib/do-not-disturb.ts). */
 const DO_NOT_DISTURB = 'Do Not Disturb';
 
-export type NotificationToast = { id: string; title: string; body: string | null; href: string };
-export type NotificationToastStack = { cards: NotificationToast[]; more: number };
+/** `chat`: a chat message (a mention or a message), the only kind a phone's summary calls a message. */
+export type NotificationToast = { id: string; title: string; body: string | null; href: string; chat?: boolean };
+/** `moreNotChat`: how many of the "+N more" are not chat messages (a task, an approval, an alert). */
+export type NotificationToastStack = { cards: NotificationToast[]; more: number; moreNotChat?: number };
 export const EMPTY_NOTIFICATION_TOASTS: NotificationToastStack = Object.freeze({ cards: [], more: 0 }) as NotificationToastStack;
 
 export type NotificationToastContext = {
@@ -38,6 +40,11 @@ export type NotificationToastContext = {
   visible: boolean;
   /** The room whose messages are on screen, if any. */
   openRoomId: string | null;
+  /**
+   * Messages that arrived as top-level messages (not thread replies), as this page saw them arrive. A plain mention
+   * names its message only in its link: one of these, in the room on screen, is already on screen.
+   */
+  topLevelMessageIds?: ReadonlySet<string>;
 };
 
 export function isDoNotDisturbStatus(statusText: string | null | undefined): boolean {
@@ -113,10 +120,15 @@ export function notificationToastFor(notification: unknown, context: Notificatio
   const spaceId = nonEmpty(metadata.space_id) ?? linked(value.link, 'space');
   if (context.openRoomId && spaceId === context.openRoomId && messageId && !linked(value.link, 'thread')
     && linked(value.link, 'message') === messageId) return null;
+  // A chat notice that names its message only in its link (a plain mention): on screen when that message arrived
+  // as a top-level message of the room on screen. A reply is not one, nor is a reminder (not a chat notice).
+  const linkedMessage = linked(value.link, 'message');
+  if (chat && !messageId && context.openRoomId && spaceId === context.openRoomId && linkedMessage && !linked(value.link, 'thread')
+    && context.topLevelMessageIds?.has(linkedMessage)) return null;
   if (context.doNotDisturb && !isCritical(metadata)) return null;
   // A notice's body is stored as HTML (api lib/mention-preview-text.ts); shown as text, as the Inbox shows it.
   const body = stripHtml(typeof value.body === 'string' ? value.body : null);
-  return { id, title: cut(title, TITLE_MAX), body: body ? cut(body, BODY_MAX) : null, href: notificationToastHref(value.link) };
+  return { id, title: cut(title, TITLE_MAX), body: body ? cut(body, BODY_MAX) : null, href: notificationToastHref(value.link), chat };
 }
 
 /** Newest first; past three, the oldest card leaves the screen and is counted in "+N more". */
@@ -124,34 +136,38 @@ export function addNotificationToast(stack: NotificationToastStack, toast: Notif
   if (stack.cards.some((card) => card.id === toast.id)) return stack;
   const cards = [toast, ...stack.cards];
   const overflow = Math.max(0, cards.length - NOTIFICATION_TOAST_MAX);
-  return { cards: cards.slice(0, NOTIFICATION_TOAST_MAX), more: stack.more + overflow };
+  const moreNotChat = (stack.moreNotChat ?? 0) + cards.slice(NOTIFICATION_TOAST_MAX).filter((card) => !card.chat).length;
+  return { cards: cards.slice(0, NOTIFICATION_TOAST_MAX), more: stack.more + overflow, ...(moreNotChat ? { moreNotChat } : {}) };
 }
 
 /** A card closed, opened or faded; the "+N more" count goes with the last card. */
 export function dismissNotificationToast(stack: NotificationToastStack, id: string): NotificationToastStack {
   const cards = stack.cards.filter((card) => card.id !== id);
   if (cards.length === stack.cards.length) return stack;
-  return cards.length === 0 ? EMPTY_NOTIFICATION_TOASTS : { cards, more: stack.more };
+  return cards.length === 0 ? EMPTY_NOTIFICATION_TOASTS : { cards, more: stack.more, ...(stack.moreNotChat ? { moreNotChat: stack.moreNotChat } : {}) };
 }
 
 /**
- * Below this width (a phone), one pop-up at a time, under the bar at the top of the screen
- * (components/notification-toasts.tsx): stacked at the bottom, cards stood over the open conversation's last message
- * and the buttons of an approval card in it.
+ * Below this width (a phone), one pop-up at a time (components/notification-toasts.tsx): a stack of them takes too much
+ * of a small screen.
  */
 export const NOTIFICATION_TOAST_PHONE_BELOW = 640;
+/** Below this height (a phone on its side), one pop-up at a time too. */
+export const NOTIFICATION_TOAST_SHORT_BELOW = 500;
 /** The id of the one card that stands for several arrivals on a phone. */
 export const NOTIFICATION_TOAST_SUMMARY_ID = 'notification-toast-summary';
 
 /**
  * What a phone shows of the stack: nothing, the one card, or, for two or more, one card that says how many came and
- * opens the Inbox ("2 new messages"). The rest of the stack is kept as it is, for a wider screen.
+ * opens the Inbox: "2 new messages" when every one of them is a chat message, else "2 new notifications" (a task,
+ * an approval or an alert is not a message). The rest of the stack is kept as it is, for a wider screen.
  */
 export function phoneNotificationToast(stack: NotificationToastStack): NotificationToast | null {
   const total = stack.cards.length + stack.more;
   if (total === 0) return null;
   if (total === 1 && stack.cards[0]) return stack.cards[0];
-  return { id: NOTIFICATION_TOAST_SUMMARY_ID, title: `${total} new messages`, body: null, href: '/inbox' };
+  const chat = stack.cards.every((card) => card.chat) && !stack.moreNotChat;
+  return { id: NOTIFICATION_TOAST_SUMMARY_ID, title: `${total} new ${chat ? 'messages' : 'notifications'}`, body: null, href: '/inbox', chat };
 }
 
 /** Keeps the last `limit` ids: messages this person sent, notifications already shown. */

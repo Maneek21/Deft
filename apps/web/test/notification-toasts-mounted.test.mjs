@@ -25,9 +25,10 @@ const tailwind = require('@tailwindcss/postcss');
 // - at a desktop width and three phone widths, light and dark: the cards sit in the viewport, 360px wide on a computer
 //   and the width less 16px a side on a phone, their buttons at least 24px, the text a readable colour on the card,
 //   and nothing overflows sideways;
-// - below 640 px (a phone): one card at a time, under the bar at the top, never at the bottom where the open
-//   conversation's message box and an approval card's buttons are; two or more arrivals are one "N new messages"
-//   card that opens the Inbox, and closing it closes them all.
+// - below 640 px (a phone): one card at a time; two or more arrivals are one "N new messages" card that opens the
+//   Inbox, and closing it closes them all. This page has no conversation open, so the card stands in the bottom
+//   column, as on a computer; in an open conversation it stands under the conversation's header, at every width
+//   (src/ui-tests/bottom-dock-mounted.test.ts).
 
 /** Files whose class names Tailwind must see, relative to src/app/globals.css. */
 const SOURCES = [
@@ -273,8 +274,8 @@ test('pop-ups: in the viewport, the right width, buttons big enough, readable, n
             assert(card.rect.left >= 0 && card.rect.right <= width && card.rect.top >= 0 && card.rect.bottom <= height, `${where}: in the viewport`);
             if (width >= 640) assert(Math.abs(card.rect.width - 360) <= 1, `${where}: 360px wide, got ${card.rect.width}`);
             else assert(Math.abs(card.rect.width - (width - 32)) <= 1, `${where}: the width less 16px a side, got ${card.rect.width}`);
-            // On a phone: under the 48px bar at the top, and in the top half, well away from the bottom of the screen.
-            if (phone) assert(card.rect.top >= 48 && card.rect.bottom <= height / 2, `${where}: under the top bar, got ${card.rect.top}-${card.rect.bottom}`);
+            // With no conversation open: in the bottom column, on a phone as on a computer.
+            assert(card.rect.top >= height / 2, `${where}: at the bottom of the screen, got ${card.rect.top}-${card.rect.bottom}`);
             assert(card.close.width >= 24 && card.close.height >= 24, `${where}: dismiss is at least 24px`);
             assert(card.titleSize >= 12, `${where}: title text is readable size`);
             assert.notEqual(card.titleColor, card.background, `${where}: title colour differs from the card`);
@@ -330,6 +331,40 @@ test('pop-ups on a phone: one arrival is its own card; more are one "N new messa
     assert.equal(await cards(page).count(), 0);
     // The live region stays on the page, empty, so the next arrival is announced.
     assert.equal(await page.getByRole('region', { name: 'Notifications' }).getAttribute('aria-live'), 'polite');
+    assert.deepEqual(errors, []);
+    await page.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('pop-ups on a phone: the summary is one card that keeps focus as more arrive, its count changes in place, and a task makes it "notifications"', async () => {
+  const browser = await launch();
+  try {
+    const { page, errors } = await open(browser, { width: 390, height: 844, theme: 'light' });
+    await page.mouse.move(5, 300);
+    for (const index of [1, 2]) await page.evaluate((value) => window.__toast(value), notice(index));
+    const summary = page.getByRole('button', { name: '2 new messages' });
+    await summary.waitFor();
+    await summary.focus();
+    await page.evaluate(() => { window.__focused = document.activeElement; window.__titles = []; });
+    // Each arrival: one change of the words, on the same element, with focus still on it.
+    const title = cards(page).first().locator('[data-toast-title]');
+    await title.evaluate((node) => new MutationObserver(() => window.__titles.push(node.textContent)).observe(node, { childList: true, characterData: true, subtree: true }));
+    await page.evaluate((value) => window.__toast(value), notice(3));
+    await page.getByRole('button', { name: '3 new messages' }).waitFor();
+    await page.evaluate((value) => window.__toast({ ...value, type: 'task_assigned', title: 'Ana Example assigned you YRD-4', link: '/tasks?task=YRD-4', metadata: {} }), notice(4));
+    await page.getByRole('button', { name: '4 new notifications' }).waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement === window.__focused && document.activeElement.isConnected), true, 'focus stayed on the same card');
+    assert.deepEqual(await page.evaluate(() => window.__titles), ['3 new messages', '4 new notifications'], 'one change per arrival');
+    // Held while focus is on it, however long.
+    await page.clock.runFor(20_000);
+    assert.equal(await cards(page).count(), 1, 'focus holds it');
+    // Let go: its full time from then.
+    await page.evaluate(() => document.activeElement.blur());
+    await page.clock.runFor(5000);
+    assert.equal(await cards(page).count(), 1, 'still there 5 s after');
+    assert.equal(await runUntilGone(page, 2000), 0, 'then it goes');
     assert.deepEqual(errors, []);
     await page.close();
   } finally {

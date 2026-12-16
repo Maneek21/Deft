@@ -416,8 +416,9 @@ export default function AgentEmployeesPage() {
                   An agent that is or was an owner or admin is the owner's to pause or delete. */}
               {canManageAgent(emp.management) ? (
               <div className="ml-11 flex flex-shrink-0 flex-wrap items-center gap-3 md:ml-0">
-                {/* Its usage page: today's count and, for owners and admins, the reset; for a stopped agent, recovery too. */}
-                {emp.unhealthy && emp.management?.can_manage !== false ? (
+                {/* Its usage page: today's count and, for owners and admins, the reset; for a stopped agent, recovery too.
+                    Only for someone who may manage this agent, as Recovery options always was. */}
+                {emp.management?.can_manage !== false && (emp.unhealthy ? (
                   <Link
                     href={`/settings/agent-employees/${emp.id}/heartbeats`}
                     aria-label={`Recovery options for ${emp.name}`}
@@ -433,7 +434,7 @@ export default function AgentEmployeesPage() {
                   >
                     Usage
                   </Link>
-                )}
+                ))}
                 {/* Toggle switch */}
                 <button
                   type="button"

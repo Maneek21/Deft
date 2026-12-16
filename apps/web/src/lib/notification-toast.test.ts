@@ -10,6 +10,7 @@ import {
   EMPTY_NOTIFICATION_TOASTS,
   NOTIFICATION_TOAST_MAX,
   NOTIFICATION_TOAST_PHONE_BELOW,
+  NOTIFICATION_TOAST_SHORT_BELOW,
   NOTIFICATION_TOAST_SUMMARY_ID,
   notificationToastFor,
   phoneNotificationToast,
@@ -30,10 +31,10 @@ const mention = {
 
 test('a notification for this person pops up with its title, its text on one line, and its own link', () => {
   assert.deepEqual(notificationToastFor(mention, context()), {
-    id: 'n1', title: 'Ana Example mentioned you in #yard', body: 'the yard gate is fixed', href: '/chat?space=room-yard&message=m1',
+    id: 'n1', title: 'Ana Example mentioned you in #yard', body: 'the yard gate is fixed', href: '/chat?space=room-yard&message=m1', chat: true,
   });
   const reminder = { id: 'n2', user_id: me, type: 'reminder', title: 'Reminder: crates at noon', body: null, link: '/inbox?lane=needs_you', metadata: { reminder_id: 'r1' } };
-  assert.deepEqual(notificationToastFor(reminder, context()), { id: 'n2', title: 'Reminder: crates at noon', body: null, href: '/inbox?lane=needs_you' });
+  assert.deepEqual(notificationToastFor(reminder, context()), { id: 'n2', title: 'Reminder: crates at noon', body: null, href: '/inbox?lane=needs_you', chat: false });
   const task = { id: 'n3', user_id: me, type: 'task_assigned', title: 'Ana Example assigned you YRD-4', body: 'Fix the gate', link: '/tasks?task=YRD-4', metadata: { task_id: 't4' } };
   assert.equal(notificationToastFor(task, context())?.href, '/tasks?task=YRD-4');
 });
@@ -71,8 +72,16 @@ test('a plain chat mention names its message only in its link; a native mention 
   const plain = { id: 'n6', user_id: me, type: 'mention', title: 'Ana Example mentioned you', body: 'hi', link: '/chat?space=room-yard&message=m6', metadata: null };
   assert.equal(notificationToastFor(plain, context({ ownMessageIds: new Set(['m6']) })), null, 'own message, from the link');
   assert.equal(notificationToastFor(plain, context())?.id, 'n6');
-  // A link alone cannot tell a reply from a message in the room, so the open room does not hide it.
+  // A link alone cannot tell a reply from a message in the room: only a message seen arriving at the top level of the
+  // room on screen is hidden. Not seen arrive (a reply, or before this page loaded): it still pops up.
   assert.equal(notificationToastFor(plain, context({ openRoomId: 'room-yard' }))?.id, 'n6');
+  assert.equal(notificationToastFor(plain, context({ openRoomId: 'room-yard', topLevelMessageIds: new Set(['m6']) })), null, 'a plain mention in the open room');
+  assert.equal(notificationToastFor(plain, context({ openRoomId: 'room-dock', topLevelMessageIds: new Set(['m6']) }))?.id, 'n6', 'in another room it pops up');
+  assert.equal(notificationToastFor(plain, context({ topLevelMessageIds: new Set(['m6']) }))?.id, 'n6', 'no room open: it pops up');
+  const inThread = { ...plain, id: 'n6t', link: '/chat?space=room-yard&message=m6&thread=m0' };
+  assert.equal(notificationToastFor(inThread, context({ openRoomId: 'room-yard', topLevelMessageIds: new Set(['m6']) }))?.id, 'n6t', 'a thread link still pops up');
+  const reminder = { id: 'n6r', user_id: me, type: 'reminder', title: 'Reminder: crates', body: null, link: '/chat?space=room-yard&message=m6', metadata: null };
+  assert.equal(notificationToastFor(reminder, context({ openRoomId: 'room-yard', topLevelMessageIds: new Set(['m6']) }))?.id, 'n6r', 'a reminder on that message still pops up');
   // lib/native-mentions.ts: the notice names its source.
   const native = {
     id: 'delivery-7', user_id: me, type: 'mention', title: 'Ana Example mentioned you in #yard', body: 'hi',
@@ -168,14 +177,15 @@ test('recent ids are remembered, the oldest forgotten past the limit', () => {
   assert.equal(seen.size, 200);
 });
 
-test('on a phone (below 640 px) at most one card: one arrival as itself, more collapsed into one "N new messages" card', () => {
+test('on a phone (below 640 px wide or 500 px high) at most one card: one arrival as itself, more collapsed into one "N new messages" card', () => {
   assert.equal(NOTIFICATION_TOAST_PHONE_BELOW, 640);
-  const card = (id: string) => ({ id, title: `Ana Example in #yard (${id})`, body: 'Crates at the gate', href: `/chat?space=room-yard&message=${id}` });
+  assert.equal(NOTIFICATION_TOAST_SHORT_BELOW, 500);
+  const card = (id: string) => ({ id, title: `Ana Example in #yard (${id})`, body: 'Crates at the gate', href: `/chat?space=room-yard&message=${id}`, chat: true });
   assert.equal(phoneNotificationToast(EMPTY_NOTIFICATION_TOASTS), null, 'nothing arrived: nothing shows');
   let stack = addNotificationToast(EMPTY_NOTIFICATION_TOASTS, card('a'));
   assert.deepEqual(phoneNotificationToast(stack), card('a'), 'one arrival is its own card, opening its own link');
   stack = addNotificationToast(stack, card('b'));
-  assert.deepEqual(phoneNotificationToast(stack), { id: NOTIFICATION_TOAST_SUMMARY_ID, title: '2 new messages', body: null, href: '/inbox' },
+  assert.deepEqual(phoneNotificationToast(stack), { id: NOTIFICATION_TOAST_SUMMARY_ID, title: '2 new messages', body: null, href: '/inbox', chat: true },
     'two arrivals are one card that says how many and opens the Inbox');
   for (const id of ['c', 'd', 'e']) stack = addNotificationToast(stack, card(id));
   assert.equal(stack.cards.length + stack.more, 5);
@@ -202,4 +212,22 @@ test('on a phone too, no pop-up for a message in the conversation already open; 
     if (toast) stack = addNotificationToast(stack, toast);
   }
   assert.equal(phoneNotificationToast(stack)?.title, '2 new messages', 'only the other channel\u2019s two are counted');
+});
+
+test('on a phone the summary says "messages" only when every arrival is a chat message, else "notifications"', () => {
+  const message = (id: string) => ({ id, title: `Ana Example mentioned you (${id})`, body: null, href: '/inbox', chat: true });
+  const task = (id: string) => ({ id, title: `Ana Example assigned you YRD-${id}`, body: null, href: '/tasks', chat: false });
+  const of = (...cards: Array<{ id: string; title: string; body: null; href: string; chat: boolean }>) => cards.reduce(addNotificationToast, EMPTY_NOTIFICATION_TOASTS);
+  assert.equal(phoneNotificationToast(of(message('a'), message('b')))?.title, '2 new messages');
+  assert.equal(phoneNotificationToast(of(message('a'), task('1')))?.title, '2 new notifications', 'a task is not a message');
+  // An approval, an alert or a reminder carries no chat flag at all: also not a message.
+  assert.equal(phoneNotificationToast(of(message('a'), { id: 'r', title: 'Reminder', body: null, href: '/inbox' } as never))?.title, '2 new notifications');
+  // A task that has gone into "+N more" still counts, also after a card on screen is closed.
+  let stack = of(task('1'), message('a'), message('b'), message('c'));
+  assert.deepEqual(stack.cards.map((card) => card.id), ['c', 'b', 'a']);
+  assert.equal(phoneNotificationToast(stack)?.title, '4 new notifications');
+  stack = dismissNotificationToast(stack, 'a');
+  assert.equal(phoneNotificationToast(stack)?.title, '3 new notifications');
+  // Messages only past three: still messages.
+  assert.equal(phoneNotificationToast(of(message('a'), message('b'), message('c'), message('d')))?.title, '4 new messages');
 });

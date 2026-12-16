@@ -455,3 +455,57 @@ for (const [width, height] of [[1440, 900], [1280, 800]]) test(`P1, ${width} px:
     assert.deepEqual(errors, []);
   }
 });
+
+// Round 2 (F7): with both footer links up ("All N in Notifications" and "N more" approvals, each 44 px under a finger,
+// side by side), every row that Tab reaches in a short card shows whole, above the footer, never under it.
+const NEEDS_BOTH = {
+  '/api/dashboard': {
+    ...HOME['/api/dashboard'],
+    overdue: [task(1), task(2)],
+    attention: [
+      { kind: 'agent_approval', severity: 'warning', title: 'Scout needs approval: post_message', href: '/inbox?tab=approvals', action_id: 'p1', at: null },
+      ...[1, 2].map((n) => ({ kind: 'overdue_task', severity: 'critical', title: `Write the notes for week ${n} and send them to everyone on the release list before the Friday call`, href: `/tasks?task=DEF-${n}`, task_id: `task-${n}`, at: null })),
+      ...[1, 2, 3].map((n) => ({ kind: 'recent_decision', severity: 'info', title: `Decision ${n}: ship the notes on Fridays`, href: `/knowledge/d${n}`, wiki_page_id: `d${n}`, at: null })),
+    ],
+  },
+  '/api/agent/actions/pending': ['p1', 'p2', 'p3', 'p4', 'p5'].map((id) => ({ id })),
+  '/api/attention': { session_scope: 'mounted-session', items: [], counts: { needs_you: { count: 34, unseen: 2 }, updates: { count: 0, unseen: 0 } }, next_cursor: null },
+};
+for (const touch of [false, true]) test(`F7, 1280 px${touch ? ' by touch' : ''}: at 4 by 3, every row Tab reaches shows whole above the footer`, async (t) => {
+  const saved = JSON.stringify({ version: 2, placements: [place('needs-you', 0, 0, 4, 3), place('calendar', 0, 3, 4, 6), place('agent', 4, 3, 4, 4)] });
+  const { page, errors } = await open(t, 1280, 800, { saved, answers: NEEDS_BOTH, touch });
+  const needsYou = card(page, 'Needs you');
+  await needsYou.getByRole('link', { name: 'All 34 in Notifications' }).waitFor();
+  await needsYou.getByRole('link', { name: '4 more approvals' }).waitFor();
+  const foot = await needsYou.locator('[data-needs-you-footer]').evaluate((el: Element) => ({
+    height: el.getBoundingClientRect().height, links: [...el.querySelectorAll('a')].map((a) => a.getBoundingClientRect().height),
+  }));
+  assert.equal(foot.links.length, 2, 'both links');
+  if (touch) assert.ok(foot.links.every((h: number) => h >= 44), `both links are 44 px under a finger: ${JSON.stringify(foot)}`);
+  // Side by side, on one line: a short card keeps room for its rows.
+  assert.ok(foot.height < Math.max(...foot.links) * 2, `the links share one line: ${JSON.stringify(foot)}`);
+  // From the card's first row, Tab by Tab, up to the footer.
+  await body(page, 'Needs you').locator('a, button').first().focus();
+  let seen = 0;
+  for (let step = 0; step < 30; step += 1) {
+    const where = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement;
+      const shell = el.closest('.widget-shell');
+      if (!shell) return { done: true };
+      if (el.closest('[data-needs-you-footer]')) return { done: true, footer: true };
+      const scroller = shell.querySelector(':scope > div:last-child')! as HTMLElement;
+      const foot = shell.querySelector('[data-needs-you-footer]')!.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      const s = scroller.getBoundingClientRect();
+      return { done: false, name: (el.textContent ?? '').slice(0, 40), top: r.top, bottom: r.bottom, scrollTop: s.top, footTop: foot.top };
+    });
+    if (where.done) { assert.ok(where.footer, 'Tab goes on from the rows to the footer'); break; }
+    seen += 1;
+    assert.ok(where.bottom! <= where.footTop! + 0.5 && where.top! >= where.scrollTop! - 0.5, `"${where.name}" shows whole above the footer: ${JSON.stringify(where)}`);
+    await page.keyboard.press('Tab');
+    await page.waitForTimeout(80);
+  }
+  assert.ok(seen >= 5, `Tab went through the rows: ${seen}`);
+  assert.ok(await hidden(page, 'Needs you') > 1, 'the card is short: its rows scroll');
+  assert.deepEqual(errors, []);
+});

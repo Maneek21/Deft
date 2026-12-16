@@ -101,12 +101,12 @@ const management = (viewer: Viewer, ownerOnly: boolean) => ({ owner_only: ownerO
 
 // ── U1: the Developer page's key buttons ─────────────────────────────────────────────────────────────────────────
 
-function developer(viewer: Viewer, { ownerOnly = false, connected = false } = {}) {
+function developer(viewer: Viewer, { ownerOnly = false, connected = false, employee = {} as Record<string, unknown>, recovery = 'none' } = {}) {
   return {
     management: management(viewer, ownerOnly),
     employee: {
       id: 'e1', slug: 'harbor', name: 'Harbor', runtime_kind: 'custom', certification_status: connected ? 'mcp_reachable' : 'token_issued', is_byoa: true,
-      last_mcp_call_at: connected ? '2026-12-10T09:00:00Z' : null, last_heartbeat_at: connected ? '2026-12-10T09:05:00Z' : null,
+      last_mcp_call_at: connected ? '2026-12-10T09:00:00Z' : null, last_heartbeat_at: connected ? '2026-12-10T09:05:00Z' : null, ...employee,
     },
     certification: null,
     runtime_setup: {
@@ -125,7 +125,9 @@ function developer(viewer: Viewer, { ownerOnly = false, connected = false } = {}
       token: { token_prefix: 'dch_ab', created_at: '2026-12-01T00:00:00Z', last_used_at: connected ? '2026-12-10T09:05:00Z' : null },
       queue: { pending: 0, delivered: 0, completed: 0, failed: 0, cancelled: 0 },
       metrics: { sample_count: 0, delivery: { p50_ms: null, p95_ms: null }, acknowledgement: { p50_ms: null, p95_ms: null }, completion: { p50_ms: null, p95_ms: null }, oldest_open_age_ms: null },
-      recovery: { state: 'ready', title: 'Ready', detail: 'The channel is ready.', action: 'none' },
+      recovery: recovery === 'none'
+        ? { state: 'ready', title: 'Ready', detail: 'The channel is ready.', action: 'none' }
+        : { state: 'setup_required', title: 'The channel needs a new token', detail: 'Make a new channel token.', action: recovery },
     },
   };
 }
@@ -133,10 +135,10 @@ function developer(viewer: Viewer, { ownerOnly = false, connected = false } = {}
 const NEW_KEY = { api_key: 'deft_new_key_for_test', mcp_endpoint_url: 'http://127.0.0.1/mcp', mcp_scopes: [], employee: { id: 'e1', slug: 'harbor' } };
 const NEW_CHANNEL_KEY = { channel_key: 'dch_new_key_for_test', channel_endpoint_url: 'http://127.0.0.1/channel', channel_token_prefix: 'dch_nw', employee: { id: 'e1', slug: 'harbor' } };
 
-function developerApi(payload: unknown) {
+function developerApi(payload: unknown, { refuse = false } = {}) {
   return (method: string, p: string): Answer => {
     if (method === 'GET' && p === '/api/agent-employees/e1/developer') return { body: payload };
-    if (method === 'POST' && p === '/api/agent-employees/e1/regenerate-token') return { body: NEW_KEY };
+    if (method === 'POST' && p === '/api/agent-employees/e1/regenerate-token') return refuse ? { status: 403, body: { error: 'Forbidden', code: 'FORBIDDEN' } } : { body: NEW_KEY };
     if (method === 'POST' && p === '/api/agent-employees/e1/regenerate-channel-token') return { body: NEW_CHANNEL_KEY };
     return undefined;
   };
@@ -176,8 +178,9 @@ test('U1: replacing a key the agent has used asks first, says it stops working a
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await dialog.waitFor({ state: 'detached' });
   await tab.waitForTimeout(200);
-  assert.deepEqual(sent, [], 'Cancel sends nothing');
+  assert.deepEqual(sent, [] as Sent[], 'Cancel sends nothing');
   assert.equal(await tab.getByText('deft_new_key_for_test', { exact: true }).count(), 0, 'and the key shown is unchanged');
+  assert.equal(await regenerate.first().evaluate((element: Element) => element === document.activeElement), true, 'after Cancel, focus is back on the button');
 
   // The channel key: Cancel, then confirm.
   await regenerate.nth(1).click();
@@ -185,18 +188,107 @@ test('U1: replacing a key the agent has used asks first, says it stops working a
   assert.match(await dialog.textContent(), /Make a new channel key\?[^]*stops working at once/);
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await dialog.waitFor({ state: 'detached' });
-  assert.deepEqual(sent, [], 'Cancel sends nothing for the channel key either');
+  assert.deepEqual(sent, [] as Sent[], 'Cancel sends nothing for the channel key either');
   await regenerate.nth(1).click();
   await dialog.getByRole('button', { name: 'Make new key' }).click();
   await tab.getByText('dch_new_key_for_test', { exact: true }).waitFor();
   assert.deepEqual(sent.map((s) => s.path), ['/api/agent-employees/e1/regenerate-channel-token'], 'confirmed: one request');
+  // Made: focus is on its Copy, the next thing to do, not lost with the dialog's disabled button.
+  await tab.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Copy');
+  await tab.evaluate(() => document.activeElement!.setAttribute('data-focused-before', ''));
 
   // The connection key: confirm.
   await regenerate.first().click();
   await dialog.getByRole('button', { name: 'Make new key' }).click();
   await tab.getByText('deft_new_key_for_test', { exact: true }).waitFor();
   assert.deepEqual(sent.map((s) => s.path), ['/api/agent-employees/e1/regenerate-channel-token', '/api/agent-employees/e1/regenerate-token']);
+  await tab.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Copy' && !document.activeElement.hasAttribute('data-focused-before'));
   assert.deepEqual(sent[1]!.body, { keep_document_access: true }, 'the request is the one the page always sent');
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('U1: a refused new key leaves focus on its button, with the reason said', async () => {
+  const { tab, sent, errors } = await mount(await developerPage(), 'admin', { id: 'e1' }, developerApi(developer('admin', { connected: true }), { refuse: true }));
+  const regenerate = tab.getByRole('button', { name: 'Regenerate', exact: true }).first();
+  await regenerate.click();
+  await tab.getByRole('dialog').getByRole('button', { name: 'Make new key' }).click();
+  await tab.getByRole('alert').filter({ hasText: 'Only org owners or admins can regenerate this token.' }).waitFor();
+  assert.deepEqual(sent.map((s) => s.path), ['/api/agent-employees/e1/regenerate-token']);
+  await tab.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Regenerate');
+  assert.equal(await regenerate.evaluate((element: Element) => element === document.activeElement), true, 'focus is on the button that was pressed');
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('U1: only a call over MCP makes the connection key "used": a heartbeat alone does not, and the status line agrees', async () => {
+  // Deft's own heartbeat window, and no call from the agent: a first key, made at once, and "Never connected".
+  const beat = await mount(await developerPage(), 'admin', { id: 'e1' }, developerApi(developer('admin', { employee: { last_heartbeat_at: '2026-12-10T09:05:00Z', last_mcp_call_at: null } })));
+  const create = beat.tab.getByRole('button', { name: 'Create connection key', exact: true });
+  await create.waitFor();
+  assert.equal(await beat.tab.getByText('Never connected').count() > 0, true, 'the status line says it never connected');
+  assert.equal(await beat.tab.getByText(/Last (call|ping)/).count(), 0);
+  await create.click();
+  await beat.tab.getByText('deft_new_key_for_test', { exact: true }).waitFor();
+  assert.equal(await beat.tab.getByRole('dialog').count(), 0, 'no question');
+  assert.deepEqual(beat.sent.map((s) => s.path), ['/api/agent-employees/e1/regenerate-token']);
+  assert.deepEqual(beat.errors, []);
+  await beat.tab.close();
+
+  // A call over MCP, and no heartbeat: the key is in use, so replacing it asks; the status line says when it called.
+  const call = await mount(await developerPage(), 'admin', { id: 'e1' }, developerApi(developer('admin', { employee: { last_heartbeat_at: null, last_mcp_call_at: '2026-12-10T09:00:00Z' } })));
+  await call.tab.getByText(/Last call /).first().waitFor();
+  assert.equal(await call.tab.getByText('Never connected').count(), 0);
+  const regenerate = call.tab.getByRole('button', { name: 'Regenerate', exact: true });
+  assert.equal(await regenerate.count(), 1, 'the connection key says Regenerate');
+  assert.equal(await call.tab.getByRole('button', { name: 'Create channel key', exact: true }).count(), 1, 'the unused channel key does not');
+  await regenerate.click();
+  await call.tab.getByRole('dialog').waitFor();
+  await call.tab.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await call.tab.waitForTimeout(200);
+  assert.deepEqual(call.sent, [] as Sent[], 'Cancel sends nothing');
+  assert.deepEqual(call.errors, []);
+  await call.tab.close();
+});
+
+test('U1: a key made earlier in this visit counts as used: the second one asks first, without a reload, and Cancel sends nothing', async () => {
+  const { tab, sent, errors } = await mount(await developerPage(), 'admin', { id: 'e1' }, developerApi(developer('admin')));
+  await tab.getByRole('button', { name: 'Create connection key', exact: true }).click();
+  await tab.getByText('deft_new_key_for_test', { exact: true }).waitFor();
+  assert.equal(sent.length, 1, 'the first is made at once');
+  const again = tab.getByRole('button', { name: 'Regenerate', exact: true });
+  assert.equal(await again.count(), 1, 'now it says Regenerate');
+  await again.click();
+  const dialog = tab.getByRole('dialog');
+  await dialog.waitFor();
+  assert.match(await dialog.textContent(), /stops working at once/);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  await tab.waitForTimeout(200);
+  assert.equal(sent.length, 1, 'Cancel sends nothing');
+  await again.click();
+  await dialog.getByRole('button', { name: 'Make new key' }).click();
+  await tab.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Copy');
+  assert.equal(sent.length, 2, 'confirmed: one more');
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('U1: the recovery banner\'s "Generate token" goes through the same question for a channel key in use', async () => {
+  const { tab, sent, errors } = await mount(await developerPage(), 'admin', { id: 'e1' }, developerApi(developer('admin', { connected: true, recovery: 'regenerate_channel_token' })));
+  const generate = tab.getByRole('button', { name: 'Generate token', exact: true });
+  await generate.click();
+  const dialog = tab.getByRole('dialog');
+  await dialog.waitFor();
+  assert.match(await dialog.textContent(), /Make a new channel key\?[^]*stops working at once/);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  await tab.waitForTimeout(200);
+  assert.deepEqual(sent, [] as Sent[], 'Cancel sends nothing');
+  await generate.click();
+  await dialog.getByRole('button', { name: 'Make new key' }).click();
+  await tab.getByText('dch_new_key_for_test', { exact: true }).waitFor();
+  assert.deepEqual(sent.map((s) => s.path), ['/api/agent-employees/e1/regenerate-channel-token'], 'confirmed: one request');
   assert.deepEqual(errors, []);
   await tab.close();
 });
@@ -215,7 +307,7 @@ test('U1: the owner-only rule is unchanged: an admin gets the note and disabled 
         await keys.first().click({ force: true });
         await tab.waitForTimeout(150);
         assert.equal(await tab.getByRole('dialog').count(), 0, 'a disabled button opens nothing');
-        assert.deepEqual(sent, [], 'and sends nothing');
+        assert.deepEqual(sent, [] as Sent[], 'and sends nothing');
       }
       assert.deepEqual(errors, []);
       await tab.close();
@@ -268,6 +360,23 @@ test('F-cap-2: every agent row its viewer may manage links to its usage page, an
   }
 });
 
+test('F-cap-2: someone who may not manage an agent gets no usage link and no recovery link for it', async () => {
+  const fleet = await bundle('src/app/(app)/settings/agent-employees/page.tsx');
+  // As the server says it for a member: not owner-only, and still not theirs to manage.
+  const cannot = { management: { owner_only: false, can_manage: false } };
+  const list = [
+    agent('capped', 'Capped Agent', 'admin', { daily_action_count: 40, ...cannot }),
+    agent('stopped', 'Stopped Agent', 'admin', { unhealthy: true, unhealthy_reason: 'loop detected', ...cannot }),
+  ];
+  const { tab, errors } = await mount(fleet, 'admin', {}, (method, p) => (method === 'GET' && p === '/api/agent-employees' ? { body: list } : undefined));
+  await tab.getByText('Capped Agent').first().waitFor();
+  await tab.getByText('40 of 40 actions today').waitFor();
+  assert.equal(await tab.locator('a[href$="/heartbeats"]').count(), 0, 'no link to either usage page');
+  assert.equal(await tab.getByRole('link', { name: /^(Usage|Recovery options) for / }).count(), 0);
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
 test('F-cap-2: the usage page marks the limit beside the reset, asks before resetting, and Cancel sends nothing', async () => {
   const heartbeats = await bundle('src/app/(app)/settings/agent-employees/[id]/heartbeats/page.tsx');
   let current = agent('capped', 'Capped Agent', 'admin', { daily_action_count: 40 });
@@ -283,6 +392,8 @@ test('F-cap-2: the usage page marks the limit beside the reset, asks before rese
   const { tab, sent, errors } = await mount(heartbeats, 'admin', { id: 'capped' }, api);
   const reset = tab.getByRole('button', { name: 'Reset action count' });
   await reset.waitFor();
+  // Named as the agent list's link names it.
+  assert.equal((await tab.getByRole('heading', { level: 1 }).textContent())!.trim(), 'Usage for Capped Agent');
   await tab.getByText('Daily limit reached', { exact: true }).waitFor();
   const card = tab.locator('.deft-soft-card').filter({ hasText: /Today.s usage/ }).first();
   assert.equal(await card.getByText('Daily limit reached', { exact: true }).count(), 1, 'beside the reset, in the usage card');
@@ -295,14 +406,19 @@ test('F-cap-2: the usage page marks the limit beside the reset, asks before rese
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await dialog.waitFor({ state: 'detached' });
   await tab.waitForTimeout(200);
-  assert.deepEqual(sent, [], 'Cancel sends nothing');
+  assert.deepEqual(sent, [] as Sent[], 'Cancel sends nothing');
   assert.equal(await tab.getByText('Daily limit reached', { exact: true }).count(), 1, 'and nothing changed');
+  assert.equal(await reset.evaluate((element: Element) => element === document.activeElement), true, 'after Cancel, focus is back on the reset');
 
   await reset.click();
   await dialog.getByRole('button', { name: 'Reset count' }).click();
   await tab.getByText('Daily limit reached', { exact: true }).waitFor({ state: 'detached' });
   assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), ['POST /api/agent-employees/capped/action-budget/reset'], 'confirmed: one reset');
   assert.match(await card.textContent(), /0 \/ 40/);
+  // Done: focus is on the reset if it is still there to press, else on "Today's usage", never lost.
+  await tab.waitForFunction(() => document.activeElement !== document.body);
+  const focused = await tab.evaluate(() => ({ text: document.activeElement!.textContent!.trim(), disabled: (document.activeElement as HTMLButtonElement).disabled === true }));
+  assert.ok(/^Reset action count$|^Today.s usage/.test(focused.text) && !focused.disabled, JSON.stringify(focused));
   assert.deepEqual(errors, []);
   await tab.close();
 });
@@ -318,7 +434,7 @@ test('F-cap-2: a person who may not reset still cannot: no reset for an owner-on
   await locked.tab.getByText('Owner only').waitFor();
   await locked.tab.getByText('Daily limit reached', { exact: true }).waitFor();
   assert.equal(await locked.tab.getByRole('button', { name: 'Reset action count' }).count(), 0, 'no reset button');
-  assert.deepEqual(locked.sent, []);
+  assert.deepEqual(locked.sent, [] as Sent[]);
   assert.deepEqual(locked.errors, []);
   await locked.tab.close();
 
@@ -334,6 +450,7 @@ test('F-cap-2: a person who may not reset still cannot: no reset for an owner-on
   await member.tab.getByRole('dialog').getByRole('button', { name: 'Reset count' }).click();
   await member.tab.getByRole('alert').filter({ hasText: 'Only workspace owners and admins can do this' }).waitFor();
   assert.equal(resets, 1);
+  await member.tab.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Reset action count');
   assert.equal(await member.tab.getByText('Daily limit reached', { exact: true }).count(), 1, 'still at the limit');
   assert.deepEqual(member.errors, []);
   await member.tab.close();
@@ -351,6 +468,9 @@ test('U3: a timed-out import says nothing was added and to try again, keeps the 
     if (method === 'GET' && p === '/api/drives/drive-1/tree') return { body: { folders: [] } };
     if (method === 'POST' && p === '/api/documents/import') {
       imports += 1;
+      // Twice out of time; then another code, and one that is a name every object has: the server's own words.
+      if (imports === 3) return { status: 413, body: { error: 'This file is larger than 5 MB.', code: 'TOO_LARGE' } };
+      if (imports === 4) return { status: 400, body: { error: 'The file could not be read.', code: 'constructor' } };
       return { status: 408, body: { error: 'The import timed out; try splitting the file into smaller parts', code: 'IMPORT_TIMEOUT' } };
     }
     return undefined;
@@ -368,6 +488,11 @@ test('U3: a timed-out import says nothing was added and to try again, keeps the 
   await tab.waitForFunction(() => document.body.textContent?.includes('nothing was added'));
   await tab.waitForTimeout(200);
   assert.equal(imports, 2, 'and trying again sends the file again');
+  await importButton.click();
+  await tab.getByText('This file is larger than 5 MB.', { exact: true }).waitFor();
+  await importButton.click();
+  await tab.getByText('The file could not be read.', { exact: true }).waitFor();
+  assert.equal(imports, 4, 'another code keeps the server\u2019s words, also one named like an object\u2019s own');
   assert.deepEqual(errors, []);
   await tab.close();
 });
