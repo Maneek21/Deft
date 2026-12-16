@@ -716,7 +716,7 @@ async function dispatchTool(
 const actorLimits = new ActorLimits();
 function admit(c: Context, principal: ResolvedMcpPrincipal, name: string, args: Record<string, unknown>) {
   const actor = principal.kind === 'agent' ? resolveAuthenticatedEmployee(principal).employee_id : principal.user_id;
-  const items = name === 'task_bulk_update' ? args.task_ids : name === 'module_record_bulk_create' ? args.records : null;
+  const items = name === 'task_bulk_update' ? args.task_ids : name === 'module_record_bulk_create' ? args.rows : null;
   const wait = actorLimits.take(JSON.stringify([principal.org_id, principal.kind === 'agent', actor]), name,
     Array.isArray(items) ? items.length : 1);
   if (wait) {
@@ -736,6 +736,7 @@ const taskAdapter = 'boundedAssignedTaskPage' in taskDomain && 'taskBodyPage' in
   ? taskDomain as unknown as TaskAdapter : undefined;
 
 async function humanCatalog(principal: McpHumanPrincipal) {
+  if (!permittedRole(principal.role, '')) return [];
   const native = buildHumanToolSchemas(toolSchemas as unknown as Array<Record<string, unknown>>)
     .filter(schema => permittedRole(principal.role, String(schema.name))
       && humanToolHasRequiredScope(principal.scopes, String(schema.name)))
@@ -748,7 +749,9 @@ async function humanCatalog(principal: McpHumanPrincipal) {
           cursor: { type:'string' }, task_id:{type:'string'}, field:{enum:['title','description']},
         });
       }
-      return { ...compactSchema(schema), name, annotations: finalHints(name, HUMAN_WRITE_TOOLS.has(name),
+      const compact = compactSchema(schema);
+      if (name === 'list_my_tasks' && !taskAdapter) compact.description = 'List assigned tasks.';
+      return { ...compact, name, annotations: finalHints(name, HUMAN_WRITE_TOOLS.has(name),
         hints.openWorldHint === true, hints.destructiveHint === true) };
     });
   const installed = await discoverPersonalInstalledTools({ ...principal, principal_kind: principal.kind }, reservedNames());
@@ -1137,7 +1140,8 @@ mcpServerV1Routes.post('/tools/list', async (c) => {
   }
 
   if (principal.kind === 'human' || principal.kind === 'oauth') {
-    return c.json({ tools: sortedCatalog(await humanCatalog(principal)) });
+    try { return c.json({ tools: sortedCatalog(await humanCatalog(principal)) }); }
+    catch { return errorResponse(c,500,'CATALOG_CHANGED','Refresh the tool list and try again.'); }
   }
 
   const resolved = principal as ResolvedGateway;
