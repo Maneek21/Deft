@@ -305,6 +305,10 @@ const journeys = {
       }
       note.card_place = place.under;
       note.card_after_agent_message = place.ok;
+      // The card may have moved under the answer while the film waited (a slow agent list): the button found before is
+      // gone with it. Find it again where it is now.
+      approve = await card(/^(Approve|Review|Create task)/, 20);
+      if (!approve) throw new Error('the card for this question did not show after it moved');
       await approve.scrollIntoViewIfNeeded();
       await pause(2500);
       // An action raised to full review opens in full first; then the button says what it does.
