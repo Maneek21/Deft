@@ -243,13 +243,16 @@ attentionRoutes.get('/', async (c) => {
 
   // The page statement applied the rule on its snapshot; the re-read below,
   // after hydration, applies it again and is the last word (M7 fix round 5).
-  // It checks every row the page statement returned, the lookahead row too:
-  // a row hidden in between is dropped there, and resolved as any other.
+  // It checks every row the page statement returned, the lookahead row too,
+  // and drops a row hidden in between. Only the page rows hydration kept may
+  // be resolved there, as before; the lookahead and the rows hydration
+  // dropped are checked for the cursor below, never written.
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit);
   const hydrated = await hydrateApprovals(user, page);
   const counts = await readOpenCounts(user.org_id, user.id, ruleKey);
-  const checked = new Map((await filterVisibleAttentionItems(user.id, rows)).map((row) => [row.id, row]));
+  const resolve = new Set(hydrated.map((item) => item.id));
+  const checked = new Map((await filterVisibleAttentionItems(user.id, rows, { resolve })).map((row) => [row.id, row]));
   // Each shown row carries the body the re-read loaded (M7 fix round 5).
   const finalRows = hydrated.flatMap((item) => {
     const current = checked.get(item.id);

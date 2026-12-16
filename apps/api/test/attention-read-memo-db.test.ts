@@ -20,7 +20,9 @@
  * - A notice committed while a back-fill runs, after its unread read, is
  *   projected on the next poll (the run is not remembered as quiet).
  * - The page's one kept re-read checks the whole limit+1 set (the page and
- *   the lookahead row), and the cursor names only a row it kept.
+ *   the lookahead row), and the cursor names only a row it kept. It resolves
+ *   only page rows hydration kept, as before: the lookahead and an approval
+ *   hydration dropped are checked, never written.
  *
  * Run alone against a disposable database:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/attention-read-memo-db.test.ts
@@ -237,7 +239,7 @@ before(async () => {
 after(async () => {
   try {
     if (seeded && client) {
-      for (const table of ['attention_events', 'attention_items', 'notifications', 'messages', 'document_shares', 'documents', 'drive_members', 'drives']) {
+      for (const table of ['attention_deliveries', 'attention_events', 'attention_items', 'agent_action_approvers', 'agent_actions', 'notifications', 'messages', 'document_shares', 'documents', 'drive_members', 'drives']) {
         await q(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]);
       }
       await q('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [orgId]);
@@ -487,7 +489,7 @@ test('a notice committed while a back-fill runs, after its unread read, is proje
   assert.equal(await projected(), 1, 'projected on the next poll');
 });
 
-test('the page re-checks the page and the lookahead in its one re-read, and its cursor names only a row it kept', async (t) => {
+test('the page re-checks the page and the lookahead in its one re-read, resolves only page rows, and its cursor names only a row it kept', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const decode = (cursor: string) => JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as Record<string, unknown>;
   const stored = async (id: string) => (await q('SELECT state, resolution FROM attention_items WHERE id=$1', [id])).rows[0];
@@ -523,8 +525,9 @@ test('the page re-checks the page and the lookahead in its one re-read, and its 
     assert.deepEqual(decode(served.next_cursor!), lose.includes(0)
       ? { retry: 1 }
       : { at: at[0]!.toISOString(), id: a }, `${name}: the cursor`);
+    // The page row A is resolved when it lost access, as at the base; the lookahead B is checked only, never written.
     for (const [index, id] of items.entries()) {
-      assert.deepEqual({ ...await stored(id) }, lose.includes(index)
+      assert.deepEqual({ ...await stored(id) }, index === 0 && lose.includes(0)
         ? { state: 'resolved', resolution: 'source_access_removed' }
         : { state: 'open_unseen', resolution: null }, `${name}: ${index === 0 ? 'A' : 'B'} as stored`);
     }
@@ -532,5 +535,65 @@ test('the page re-checks the page and the lookahead in its one re-read, and its 
     const next = await get(person, `/api/attention?limit=1&cursor=${served.next_cursor}`);
     assert.deepEqual(next.items.map((row) => row.id), lose.includes(1) ? [] : [b], `${name}: the next page`);
     assert.equal(next.next_cursor, null, `${name}: the walk ends`);
+  }
+});
+
+test('an approval hydration drops (its action deleted, or its reviewer no longer in the room) is checked for the cursor only: never shown, never written', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const decode = (cursor: string) => JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as Record<string, unknown>;
+  const stored = async (id: string) => ({
+    ...(await q('SELECT state, resolution, version FROM attention_items WHERE id=$1', [id])).rows[0],
+    events: (await q('SELECT count(*)::int AS n FROM attention_events WHERE attention_item_id=$1', [id])).rows[0]!.n as number,
+  });
+  type Setup = { person: string; action: string; anchor: string };
+  const cases: Array<[string, (setup: Setup) => Promise<unknown>]> = [
+    ['(a) its action is deleted', ({ action }) => q('DELETE FROM agent_actions WHERE id=$1', [action])],
+    ['(b) its reviewer leaves the room the action is anchored in; the action stays',
+      ({ anchor, person }) => q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [anchor, person])],
+  ];
+  for (const [name, revoke] of cases) {
+    const person = await newMember(`reviewer ${name}`);
+    const room = async (content: string) => {
+      const id = randomUUID();
+      await q("INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,$3,'private',$4)", [id, orgId, `room-${id}`, person]);
+      await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), id, person]);
+      const message = randomUUID();
+      await q('INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,$5)', [message, orgId, id, person, content]);
+      return { id, message };
+    };
+    // An action this person asked for, anchored in a private room they are in: theirs to review.
+    const anchor = await room('@Defty please');
+    const action = randomUUID();
+    await q(`INSERT INTO agent_actions(id,org_id,user_id,action,params,approval_tier,approval_status,source,message_id)
+      VALUES($1,$2,$3,'create_task','{"title":"Hidden approval"}'::jsonb,'quick','pending','mention',$4)`, [action, orgId, person, anchor.message]);
+    // An older message item in another room: the lookahead row behind the approval.
+    const other = await room('hello');
+    const older = await item(person, 'message', other.message, {}, { lane: 'updates', state: 'open_unseen', at: new Date(Date.UTC(2026, 10, 1)) });
+    // The back-fill raises the approval item; it is shown while it is theirs.
+    await get(person);
+    const raised = (await q(`SELECT id FROM attention_items WHERE org_id=$1 AND user_id=$2 AND source_type='agent_action' AND source_id=$3`,
+      [orgId, person, action])).rows;
+    assert.equal(raised.length, 1, `${name}: the back-fill raised one approval item`);
+    const approval = raised[0]!.id as string;
+    assert.deepEqual((await get(person, '/api/attention?limit=1')).items.map((row) => row.id), [approval], `${name}: shown while theirs`);
+    const before = await stored(approval);
+
+    // The change lands between the page statement and hydration: hydration drops the approval, and the re-read checks it.
+    let served!: Awaited<ReturnType<typeof get>>;
+    await afterStatement(/offset 0\)\s*"attention_items"/, () => revoke({ person, action, anchor: anchor.id }),
+      async () => { served = await get(person, '/api/attention?limit=1'); });
+    assert.deepEqual(served.items.map((row) => row.id), [], `${name}: not shown`);
+    assert.equal(JSON.stringify(served).includes(action), false, `${name}: the action is not named`);
+    assert.deepEqual(decode(served.next_cursor!), { retry: 1 }, `${name}: the cursor names no row the re-read dropped`);
+    assert.deepEqual(await stored(approval), before, `${name}: not resolved, no event`);
+
+    // Read again, twice: the same answer each time, the approval never shown nor written; the walk shows the older row and ends.
+    const again = await get(person, '/api/attention?limit=1');
+    const third = await get(person, '/api/attention?limit=1');
+    assert.deepEqual(again.items.map((row) => row.id), [older], `${name}: the repeat read`);
+    assert.equal(again.next_cursor, null, `${name}: the walk ends`);
+    assert.deepEqual({ ids: third.items.map((row) => row.id), next: third.next_cursor }, { ids: [older], next: null }, `${name}: the same again`);
+    assert.equal(JSON.stringify([again, third]).includes(action), false, `${name}: never named`);
+    assert.deepEqual(await stored(approval), before, `${name}: still not resolved, no event`);
   }
 });

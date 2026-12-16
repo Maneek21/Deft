@@ -1097,9 +1097,16 @@ async function itemsNamingSwitchedOffSpreadsheets(items: ReadonlyArray<{ id: str
   return new Set(rows.map((row) => row.id));
 }
 
+/**
+ * The rows `userId` may still see, each with its current stored row; a row
+ * hidden or changed since it was read is left out. Hidden rows are resolved
+ * as below, but only those named in `options.resolve` when it is given: the
+ * rest are checked only, never written.
+ */
 export async function filterVisibleAttentionItems<T extends typeof attentionItems.$inferSelect>(
   userId: string,
   rows: T[],
+  options: { resolve?: ReadonlySet<string> } = {},
 ): Promise<T[]> {
   if (rows.length === 0) return [];
   // The rows' types and approval kinds read on the snapshot the check runs on,
@@ -1109,7 +1116,7 @@ export async function filterVisibleAttentionItems<T extends typeof attentionItem
     .where(and(theseRows, visibleAttentionCondition(userId, sourceTypes))));
   const visible = await readVisible();
   const allowed = new Set(visible.map((item) => item.id));
-  const hidden = rows.filter((item) => !allowed.has(item.id));
+  const hidden = rows.filter((item) => !allowed.has(item.id) && (!options.resolve || options.resolve.has(item.id)));
   // Keep existing approvals held back while their reviewer lacks authority;
   // missing sources are resolved, as are inaccessible message/notification sources.
   const actionIds = hidden.filter((item) => item.source_type === 'agent_action').map((item) => item.source_id);
