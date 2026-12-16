@@ -12,6 +12,7 @@ import { visibleProjectSql } from './project-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { wikiCreateProposalTarget, wikiUpdateProposalTarget } from './mcp-tools/wiki-create.js';
 import { captureEvidenceIds, lockCaptureEvidence } from './capture-evidence.js';
+import { raiseApprovalAttention } from './speed-inbox-refresh.js';
 
 type ResolvedProject = { id: string; name: string };
 type TaskStatus = 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'cancelled';
@@ -862,6 +863,7 @@ async function queueDeftyKnowledgeUpdateCapture(params: {
     });
   }
 
+  await raiseApprovalAttention(orgId, queued.queued ? queued.actionId : undefined);
   return queued;
 }
 
@@ -1200,6 +1202,7 @@ export async function queueDeftyKnowledgeCapture(params: {
     });
   }
 
+  await raiseApprovalAttention(orgId, queued.queued ? queued.actionId : undefined);
   return queued;
 }
 
@@ -1240,7 +1243,7 @@ async function queueDeftyTaskUpdateCapture(params: {
   const title = `Update ${taskRef}: ${targetTask.title}`;
   const summary = changeSummary ? `Update ${taskRef}: ${changeSummary}.` : `Update ${taskRef}.`;
 
-  return db.transaction(async (tx) => {
+  const queued = await db.transaction(async (tx) => {
     const [intent] = await tx
       .insert(workIntents)
       .values({
@@ -1365,6 +1368,8 @@ async function queueDeftyTaskUpdateCapture(params: {
     if (!queuedAction) throw new Error('Failed to create Defty task-update approval');
     return { queued: true, actionId: queuedAction.id };
   });
+  await raiseApprovalAttention(orgId, queued.queued ? queued.actionId : undefined);
+  return queued;
 }
 
 export async function queueDeftyCreateTaskCapture(params: {
@@ -1509,7 +1514,7 @@ export async function queueDeftyCreateTaskCapture(params: {
     }
   }
 
-  return db.transaction(async (tx) => {
+  const queued = await db.transaction(async (tx) => {
     const [intent] = await tx
       .insert(workIntents)
       .values({
@@ -1641,4 +1646,6 @@ export async function queueDeftyCreateTaskCapture(params: {
 
     return { queued: true, actionId: queuedAction.id };
   });
+  await raiseApprovalAttention(orgId, queued.queued ? queued.actionId : undefined);
+  return queued;
 }

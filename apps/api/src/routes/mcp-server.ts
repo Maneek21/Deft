@@ -19,6 +19,7 @@ import { employeeCanAccessSpace } from '../lib/mcp-tools/employee-space-access.j
 import { messagePost } from '../lib/mcp-tools/writes.js';
 import type { ToolContext, TrustLevel } from '../lib/mcp-tools/types.js';
 import { setMcpRetirementHeaders } from './mcp-retired.js';
+import { raiseApprovalAttention } from '../lib/speed-inbox-refresh.js';
 import { chargeEmployeeChatPost, checkEmployeeChatPost, employeeChatPostToolError } from '../lib/employee-chat-post-guard.js';
 
 export const mcpServerRoutes = new Hono();
@@ -390,6 +391,7 @@ mcpServerRoutes.post('/call', async (c) => {
         })
         .returning();
 
+      await raiseApprovalAttention(orgId, actionRecord!.id);
       return c.json({ status: 'pending_approval', action_id: actionRecord!.id });
     }
   } else {

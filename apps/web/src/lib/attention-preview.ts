@@ -1,32 +1,33 @@
 import { htmlToText } from './strip-html';
 
-/** Stands in for a code span while the emphasis passes run: a character no text keeps (dropped from the input first). */
-const HOLD = '\u0000';
+/** A preview is one line, so later text is never seen. This also bounds the patterns below. */
+const MAX_PREVIEW_SOURCE = 2_000;
+const STAR_EMPHASIS = /(?<![\p{L}\p{N}*)\]/])(\*{1,3})(?=[^\s*./])([^\n]*?[^\s*])\1(?![\p{L}\p{N}*])/gu;
 
 /**
  * One-line plain text for an Inbox preview: mention tokens (`<@id|Name>`)
- * read as @Name, HTML is dropped, and Markdown images, links, the list,
- * heading and quote markers at the start of a line, and paired emphasis
- * (`**`, `*`, `__`, `_`, `~~`, backticks) are flattened. Everything else is
- * the person's own text and stays: a sign ("-15%"), an identifier
- * ("snake_case_id", "plan_A"), a lone tilde ("~5 min"), a product ("2*3"),
- * and whatever a code span holds ("`__init__`" reads "__init__").
+ * read as @Name, HTML is dropped, and Markdown formatting is flattened. A
+ * marker goes only when it formats something: a pair around words, or a
+ * heading, list or quote marker followed by a space. Typed ones stay. A
+ * missing value reads as empty.
  */
 export function attentionPreview(value: string | null | undefined) {
   const code: string[] = [];
-  // Lines kept until the end, so that a marker is known by where it stands.
-  return htmlToText((value ?? '').split(HOLD).join(''), { blockSeparator: '\n' })
-    // A code span's inside is literal: it is set aside before any other pass reads it, and put back at the end.
-    .replace(/(`+)(?!`)([^]*?[^`])\1(?!`)/g, (_span, _ticks, inside: string) => `${HOLD}${code.push(inside) - 1}${HOLD}`)
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    // A marker only when a space follows it, as Markdown reads one.
-    .replace(/^[ \t]*(?:#{1,6}|>+|[-*+])[ \t]+/gm, '')
-    .replace(/(\*\*|~~)(?=\S)([^]*?\S)\1/g, '$2')
-    // A single star or underscore emphasises only outside a word: "2*3 and 4*5" and snake_case stay as they are.
-    .replace(/(^|[^\p{L}\p{N}_*])\*(?=[^\s*])([^]*?[^\s*])\*(?![\p{L}\p{N}_*])/gu, '$1$2')
-    .replace(/(^|[^\p{L}\p{N}_])(__|_)(?=\S)([^]*?\S)\2(?![\p{L}\p{N}_])/gu, '$1$3')
+  const keep = (text: string) => `\uE000${code.push(text) - 1}\uE001`;
+  return htmlToText((value ?? '').slice(0, MAX_PREVIEW_SOURCE * 2), { blockSeparator: '\n' })
+    .replace(/[\uE000\uE001]/g, '')
+    .slice(0, MAX_PREVIEW_SOURCE)
+    .replace(/^ {0,3}(`{3,}|~{3,})[^`~\n]*\n([\s\S]*?)\n {0,3}\1[ \t]*$/gm, (_, _fence, body: string) => keep(body))
+    .replace(/(?<!`)(`+)(?!`)([^\n]*?[^`\n])\1(?!`)/g, (_, _marks, body: string) => keep(body))
+    .replace(/!\[([^[\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, '$1')
+    .replace(/\[([^[\]\n]+)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, '$1')
+    .replace(/^(?:[ \t]*(?:#{1,6}|[>*+-])[ \t]+)+/gm, '')
+    .replace(/(?<![\p{L}\p{N}\p{M}_])__(?=\S)(?!\w+__(?!\w))([^\n]*?\S)__(?![\p{L}\p{N}_])/gu, '$1')
+    .replace(STAR_EMPHASIS, '$2')
+    .replace(STAR_EMPHASIS, '$2')
+    .replace(/(?<![\p{L}\p{N}_])_(?=[^\s_])([^\n]*?[^\s_])_(?![\p{L}\p{N}_])/gu, '$1')
+    .replace(/(?<!~)~~(?=[^\s~])([^\n]*?[^\s~])~~(?!~)/g, '$1')
+    .replace(/\uE000(\d+)\uE001/g, (_, index: string) => code[Number(index)]!)
     .replace(/\s+/g, ' ')
-    .replace(new RegExp(`${HOLD}(\\d+)${HOLD}`, 'g'), (_held, index: string) => (code[Number(index)] ?? '').replace(/\s+/g, ' '))
     .trim();
 }

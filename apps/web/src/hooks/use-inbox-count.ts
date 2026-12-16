@@ -10,8 +10,15 @@
  * and the viewer's attention events, so each of its reads is published here
  * (publishInboxCount) and the count re-reads on those events itself: Home and
  * the bell never trail Notifications by a poll.
+ *
+ * The clock is only a fallback: every 90 seconds while the server has this
+ * connection in its rooms, every 15 seconds otherwise. This hook is what
+ * notices which (it is mounted on every screen, in the side menu), and it also
+ * reads the approvals queue (use-pending-approvals.ts) again after a
+ * reconnect, so an event sent while the connection was down is not missed.
  */
 import { useEffect } from 'react';
+import type { Socket } from 'socket.io-client';
 import useSWR, { mutate as globalMutate } from 'swr';
 import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
@@ -69,22 +76,75 @@ function refreshSoon() {
   pending = setTimeout(() => { pending = null; void globalMutate(INBOX_COUNT_KEY); }, EVENT_DELAY_MS);
 }
 
+/** Whether events reach this tab now; use-pending-approvals.ts reads the same key. */
+const SOCKET_LIVE_KEY = 'deft:inbox-socket-live';
+const PENDING_KEY = '/api/agent/actions/pending';
+/** The fallback read while events reach this tab, and while they may not. */
+const LIVE_FALLBACK_MS = 90_000;
+const DOWN_FALLBACK_MS = 15_000;
+
+const setLive = (live: boolean) => { void globalMutate(SOCKET_LIVE_KEY, live, { revalidate: false }); };
+
+let pendingQueue: ReturnType<typeof setTimeout> | null = null;
+/** The server has joined this connection's rooms: read both once for what was sent before that. */
+function joined() {
+  setLive(true);
+  refreshSoon();
+  if (pendingQueue) return;
+  pendingQueue = setTimeout(() => { pendingQueue = null; void globalMutate(PENDING_KEY); }, EVENT_DELAY_MS);
+}
+
+/** Each socket's listeners, registered once however many consumers are mounted. */
+const watched = new Map<Socket, { consumers: number; stop: () => void }>();
+/** The socket the latest consumer was given: only its connection says whether events reach this tab. */
+let current: Socket | null = null;
+
+/** One more consumer of `socket`'s events. The answer takes it away; the last one takes the listeners off. */
+function watch(socket: Socket): () => void {
+  let entry = watched.get(socket);
+  if (!entry) {
+    const onJoined = () => { if (socket === current) joined(); };
+    const onDropped = () => { if (socket === current) setLive(false); };
+    const listeners: Array<[string, () => void]> = [
+      ['presence:init', onJoined],
+      ['disconnect', onDropped],
+      ['attention:new', refreshSoon],
+      ['attention:updated', refreshSoon],
+      // Some notices are sent with no Needs-you event; the count read raises their item.
+      ['notification:new', refreshSoon],
+    ];
+    for (const [event, listener] of listeners) socket.on(event, listener);
+    entry = { consumers: 0, stop: () => { for (const [event, listener] of listeners) socket.off(event, listener); } };
+    watched.set(socket, entry);
+  }
+  const held = entry;
+  held.consumers += 1;
+  // Mounted after the rooms were joined: no presence:init is coming for this connection. A socket that took
+  // another's place and is not connected yet does not carry the old one's answer.
+  if (socket.connected) setLive(true);
+  else if (current && current !== socket) setLive(false);
+  current = socket;
+  return () => {
+    held.consumers -= 1;
+    if (held.consumers > 0) return;
+    held.stop();
+    watched.delete(socket);
+    // With no one listening, nothing would notice the connection dropping.
+    if (current === socket) { current = null; setLive(false); }
+  };
+}
+
 export function useInboxCount() {
+  const { data: live } = useSWR<boolean>(SOCKET_LIVE_KEY, null);
   const { data, error, mutate } = useSWR<InboxCounts | null>(
     INBOX_COUNT_KEY,
     fetchCount,
-    { refreshInterval: 15_000, revalidateOnFocus: true },
+    { refreshInterval: live === true ? LIVE_FALLBACK_MS : DOWN_FALLBACK_MS, revalidateOnFocus: true },
   );
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token');
     if (!token) return;
-    const socket = getSocket(token);
-    socket.on('attention:new', refreshSoon);
-    socket.on('attention:updated', refreshSoon);
-    return () => {
-      socket.off('attention:new', refreshSoon);
-      socket.off('attention:updated', refreshSoon);
-    };
+    return watch(getSocket(token));
   }, []);
   const count = data?.unseen ?? 0;
   // The last counts that loaded stand through a failed poll: only with none held is the count unknown (round 3, point 5).

@@ -21,6 +21,7 @@
  * handler still does the gating + cross-employee isolation check.
  */
 import { sql, eq, and } from 'drizzle-orm';
+import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { db } from '../db.js';
 import { wikiPages, agentActions, agentEmployees } from '@deft/db/schema';
 import type { ToolContext, ToolResult } from './types.js';
@@ -33,6 +34,7 @@ import {
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { generateReceipt } from '../receipts.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
+import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 
 type Executor = Pick<typeof db, 'select'>;
 
@@ -128,6 +130,7 @@ export async function executeMemoryUpdate(
           agent_employee_id: wikiPages.agent_employee_id,
           user_id: wikiPages.user_id,
           title: wikiPages.title,
+          content: wikiPages.content,
           scope: wikiPages.scope,
           space_id: wikiPages.space_id,
           version: wikiPages.version,
@@ -170,6 +173,10 @@ export async function executeMemoryUpdate(
         page.agent_employee_id !== ctx.employee_id
       ) {
         return { error: `memory_update: cannot update another employee's memory (page is owned by a different employee)` };
+      }
+
+      if (isKnowledgePageTooLong(args.patch.body, page.content)) {
+        return { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR };
       }
 
       const isPromotion = args.patch.scope === 'org' && page.scope !== 'org';
@@ -297,6 +304,7 @@ export async function memoryUpdate(
         id: wikiPages.id,
         agent_employee_id: wikiPages.agent_employee_id,
         user_id: wikiPages.user_id,
+        content: wikiPages.content,
         scope: wikiPages.scope,
         space_id: wikiPages.space_id,
         version: wikiPages.version,
@@ -336,6 +344,10 @@ export async function memoryUpdate(
       );
     }
 
+    if (isKnowledgePageTooLong(args.patch.body, page.content)) {
+      return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
+    }
+
     const isPromotion = args.patch.scope === 'org' && page.scope !== 'org';
     const runsAtOnce = shouldAutoExecute('memory_update', ctx.trust_level, args);
     if ((isPromotion || page.scope === 'org') && !runsAtOnce) {
@@ -368,6 +380,7 @@ export async function memoryUpdate(
       if (!actionRow?.id) {
         return errorResult('memory_update: failed to queue approval');
       }
+      await raiseApprovalAttention(ctx.org_id, actionRow.id);
       return asPseudoResult(
         actionRow.id,
         isPromotion
