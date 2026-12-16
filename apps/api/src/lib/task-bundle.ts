@@ -1,7 +1,10 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
-import { db } from './db.js';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { db, type DbTransaction } from './db.js';
 import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js';
-import { tasks, taskActivity, projects, taskRelationships } from '@deft/db/schema';
+import { tasks, taskActivity, projects, taskRelationships, messages, orgMembers, users, agentEmployees, spaces, spaceMembers } from '@deft/db/schema';
+import { visibleProjectSql } from './project-visibility.js';
+import { isGuestRole, personVisibleSql, type PeopleViewer } from './people-visibility-sql.js';
+import { readableSpaceSql } from './space-visibility.js';
 import { reserveTaskNumberRange } from './task-numbering.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
@@ -174,13 +177,83 @@ export function summarizeTaskBundleParams(params: {
   };
 }
 
-export async function createTaskBundle(params: TaskBundleCreateParams): Promise<TaskBundleCreateResult> {
+export async function lockHumanTaskActor(tx: DbTransaction, orgId: string, userId: string) {
+  const [actor] = await tx.select({ role: orgMembers.role }).from(orgMembers).where(and(
+    eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true),
+  )).for('share');
+  return actor && { orgId, userId, guest: isGuestRole(actor.role) };
+}
+
+// Batch parent and child assignees. A name match alone never grants access.
+export async function humanTaskAssigneesVisible(tx: DbTransaction, viewer: PeopleViewer, ids: string[]) {
+  const unique = [...new Set(ids)];
+  if (!unique.length) return true;
+  const found = await tx.select({ id: users.id }).from(users).where(and(
+    inArray(users.id, unique), personVisibleSql(viewer, users.id),
+    sql`((${users.kind} <> 'agent' AND EXISTS (SELECT 1 FROM ${orgMembers}
+      WHERE ${orgMembers.user_id} = ${users.id} AND ${orgMembers.org_id} = ${viewer.orgId}
+        AND ${orgMembers.is_active} FOR SHARE))
+      OR (${users.kind} = 'agent' AND EXISTS (SELECT 1 FROM ${agentEmployees}
+        WHERE ${agentEmployees.user_id} = ${users.id} AND ${agentEmployees.org_id} = ${viewer.orgId}
+          AND ${agentEmployees.is_active} AND NOT ${agentEmployees.is_deleted}
+          AND NOT ${agentEmployees.unhealthy} FOR SHARE)))`,
+  )).orderBy(users.id).for('share');
+  return found.length === unique.length;
+}
+
+function validateBundle(params: TaskBundleCreateParams) {
   const title = params.title.trim();
   if (!title) throw new Error('task_create requires title');
   const priorityError = taskPriorityError(params.priority);
   if (priorityError) throw new Error(`task_create: ${priorityError}`);
   validateTaskBundleSubtasks(params.subtasks);
+  return title;
+}
 
+type HumanBundle = Omit<TaskBundleCreateParams, 'actingAgentEmployeeId' | 'actionId' | 'sourceChannelEventId'>;
+
+/** Resolve names before opening the receipt transaction. The returned effect
+ * takes only the caller's transaction and repeats permission checks. */
+export async function prepareHumanTaskBundle(input: HumanBundle) {
+  const params: TaskBundleCreateParams = { ...input, actingAgentEmployeeId: undefined, actionId: null, sourceChannelEventId: null };
+  const title = validateBundle(params);
+  const subtasks = await normalizeSubtasksForOrg(params.subtasks, params.orgId, params.priority, params.createdBy);
+  const assignees = [params.assigneeId, ...subtasks.map(row => row.assigneeId)]
+    .filter((id): id is string => id != null);
+  return async (tx: DbTransaction): Promise<TaskBundleCreateResult> => {
+    const viewer = await lockHumanTaskActor(tx, params.orgId, params.createdBy);
+    if (!viewer) throw new Error('Workspace membership required');
+    const [project] = await tx.select({ id: projects.id, prefix: projects.prefix }).from(projects).where(and(
+      eq(projects.org_id, params.orgId), eq(projects.id, params.projectId), eq(projects.is_deleted, false),
+      eq(projects.is_archived, false), visibleProjectSql(params.createdBy),
+    )).for('no key update');
+    if (!project) throw new Error('task_create: project not found');
+    if (params.sourceMessageId != null) {
+      const [source] = await tx.select({ id: messages.id }).from(messages)
+        .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, messages.org_id)))
+        .where(and(eq(messages.org_id, params.orgId), eq(messages.id, params.sourceMessageId),
+          eq(messages.is_deleted, false), readableSpaceSql(params.createdBy, messages.space_id, messages.org_id),
+          sql`(EXISTS (SELECT 1 FROM ${spaceMembers}
+            WHERE ${spaceMembers.space_id} = ${messages.space_id}
+              AND ${spaceMembers.user_id} = ${params.createdBy} FOR SHARE)
+            OR (${!viewer.guest} AND ${spaces.type} = 'public' AND NOT ${spaces.is_archived}))`,
+        )).for('share');
+      if (!source) throw new Error('Source message not found or not visible');
+    }
+    if (!await humanTaskAssigneesVisible(tx, viewer, assignees)) throw new Error('task_create: invalid assignee');
+    if (viewer.guest) {
+      // Recheck after waiting for the project lock, before the new task itself
+      // could make the project visible to its creator.
+      const [visible] = await tx.select({ id: projects.id }).from(projects).where(and(
+        eq(projects.org_id, params.orgId), eq(projects.id, params.projectId), visibleProjectSql(params.createdBy)));
+      if (!visible) throw new Error('task_create: project not found');
+    }
+    return summarizeCreatedTaskBundle(await writeBundle(tx, params, title, subtasks), project.prefix);
+  };
+}
+
+export async function createTaskBundle(params: TaskBundleCreateParams): Promise<TaskBundleCreateResult> {
+  const title = validateBundle(params);
   const [project] = await db
     .select({ id: projects.id, prefix: projects.prefix, name: projects.name })
     .from(projects)
@@ -189,124 +262,126 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
   if (!project) throw new Error('task_create: project not found');
 
   const subtasks = await normalizeSubtasksForOrg(params.subtasks, params.orgId, params.priority, params.createdBy);
+  const created = await db.transaction(tx => writeBundle(tx, params, title, subtasks));
+  return summarizeCreatedTaskBundle(created, project.prefix);
+}
+
+async function writeBundle(tx: DbTransaction, params: TaskBundleCreateParams, title: string, subtasks: NormalizedSubtask[]) {
   const count = 1 + subtasks.length;
-  const created = await db.transaction(async (tx) => {
-    // One agent action creates at most one bundle. A retry of an action
-    // whose bundle already committed (a failure after commit, approved
-    // again) returns that bundle instead of
-    // creating a duplicate. The lock serialises concurrent retries.
-    if (params.actionId) {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(
-        ${`task-bundle:${params.orgId}:${params.actionId}`}, 0
-      ))`);
-      const existing = await loadCommittedTaskBundleRows(tx, params.orgId, params.actionId);
-      if (existing) return { ...existing, reused: true };
+  // One agent action creates at most one bundle. A retry of an action
+  // whose bundle already committed (a failure after commit, approved
+  // again) returns that bundle instead of
+  // creating a duplicate. The lock serialises concurrent retries.
+  if (params.actionId) {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(
+      ${`task-bundle:${params.orgId}:${params.actionId}`}, 0
+    ))`);
+    const existing = await loadCommittedTaskBundleRows(tx, params.orgId, params.actionId);
+    if (existing) return { ...existing, reused: true };
 
-      // The project may have been archived since approval began. A new bundle
-      // needs an active project through commit. Recovery above creates no tasks.
-      const [active] = await tx.select({ id: projects.id }).from(projects)
-        .where(and(eq(projects.id, params.projectId), eq(projects.org_id, params.orgId),
-          eq(projects.is_archived, false), eq(projects.is_deleted, false)))
-        .limit(1).for('no key update');
-      if (!active) throw new Error('Project not found');
-    }
-    const range = await reserveTaskNumberRange({
-      projectId: params.projectId,
-      orgId: params.orgId,
-      count,
-      executor: tx as any,
-    });
+    // The project may have been archived since approval began. A new bundle
+    // needs an active project through commit. Recovery above creates no tasks.
+    const [active] = await tx.select({ id: projects.id }).from(projects)
+      .where(and(eq(projects.id, params.projectId), eq(projects.org_id, params.orgId),
+        eq(projects.is_archived, false), eq(projects.is_deleted, false)))
+      .limit(1).for('no key update');
+    if (!active) throw new Error('Project not found');
+  }
+  const range = await reserveTaskNumberRange({
+    projectId: params.projectId,
+    orgId: params.orgId,
+    count,
+    executor: tx as any,
+  });
 
-    const [parent] = await tx
+  const [parent] = await tx
+    .insert(tasks)
+    .values({
+      org_id: params.orgId,
+      project_id: params.projectId,
+      number: range.firstNumber,
+      title,
+      description: normalizeTaskDescriptionForStorage(params.description),
+      status: 'backlog',
+      priority: normalizePriority(params.priority, 'p2'),
+      assignee_id: params.assigneeId ?? null,
+      created_by: params.createdBy,
+      due_date: normalizeDate(params.dueDate),
+      start_date: normalizeDate(params.startDate),
+      estimation: normalizeOptionalString(params.estimation),
+      source_message_id: params.sourceMessageId ?? null,
+    })
+    .returning();
+
+  if (!parent) throw new Error('task_create: failed to create parent task');
+
+  const childRows: Array<typeof tasks.$inferSelect> = [];
+  for (let index = 0; index < subtasks.length; index += 1) {
+    const subtask = subtasks[index]!;
+    const [child] = await tx
       .insert(tasks)
       .values({
         org_id: params.orgId,
         project_id: params.projectId,
-        number: range.firstNumber,
-        title,
-        description: normalizeTaskDescriptionForStorage(params.description),
+        parent_task_id: parent.id,
+        number: range.firstNumber + index + 1,
+        title: subtask.title,
+        description: subtask.description,
         status: 'backlog',
-        priority: normalizePriority(params.priority, 'p2'),
-        assignee_id: params.assigneeId ?? null,
+        priority: subtask.priority,
+        assignee_id: subtask.assigneeId,
         created_by: params.createdBy,
-        due_date: normalizeDate(params.dueDate),
-        start_date: normalizeDate(params.startDate),
-        estimation: normalizeOptionalString(params.estimation),
+        due_date: subtask.dueDate,
+        start_date: subtask.startDate,
+        estimation: subtask.estimation,
         source_message_id: params.sourceMessageId ?? null,
       })
       .returning();
+    if (!child) throw new Error('task_create: failed to create child task');
+    childRows.push(child);
+  }
 
-    if (!parent) throw new Error('task_create: failed to create parent task');
+  const relationshipRows = subtasks.flatMap((subtask, index) =>
+    subtask.dependsOn.map((dependencyIndex) => ({
+      source_task_id: childRows[dependencyIndex - 1]!.id,
+      target_task_id: childRows[index]!.id,
+      type: 'blocks' as const,
+    })),
+  );
+  if (relationshipRows.length > 0) {
+    await tx.insert(taskRelationships).values(relationshipRows);
+  }
 
-    const childRows: Array<typeof tasks.$inferSelect> = [];
-    for (let index = 0; index < subtasks.length; index += 1) {
-      const subtask = subtasks[index]!;
-      const [child] = await tx
-        .insert(tasks)
-        .values({
-          org_id: params.orgId,
-          project_id: params.projectId,
-          parent_task_id: parent.id,
-          number: range.firstNumber + index + 1,
-          title: subtask.title,
-          description: subtask.description,
-          status: 'backlog',
-          priority: subtask.priority,
-          assignee_id: subtask.assigneeId,
-          created_by: params.createdBy,
-          due_date: subtask.dueDate,
-          start_date: subtask.startDate,
-          estimation: subtask.estimation,
-          source_message_id: params.sourceMessageId ?? null,
-        })
-        .returning();
-      if (child) childRows.push(child);
-    }
+  const activityRows = [parent, ...childRows].map((task) => ({
+    org_id: params.orgId,
+    task_id: task.id,
+    user_id: params.createdBy,
+    action: 'created',
+    agent_action_id: params.actionId ?? null,
+    acting_agent_employee_id: params.actingAgentEmployeeId ?? null,
+  }));
+  await tx.insert(taskActivity).values(activityRows);
 
-    const relationshipRows = subtasks.flatMap((subtask, index) =>
-      subtask.dependsOn.map((dependencyIndex) => ({
-        source_task_id: childRows[dependencyIndex - 1]!.id,
-        target_task_id: childRows[index]!.id,
-        type: 'blocks' as const,
-      })),
-    );
-    if (relationshipRows.length > 0) {
-      await tx.insert(taskRelationships).values(relationshipRows);
-    }
+  // This final write observes current authority after all awaited preflight and
+  // bundle work. Denial rolls back the whole bundle and its number reservation.
+  if (params.sourceChannelEventId) {
+    const [authorized] = await tx.update(tasks).set({ updated_at: sql`${tasks.updated_at}` }).where(and(
+      eq(tasks.id, parent.id), eq(tasks.org_id, params.orgId),
+      sql`exists (select 1 from agent_channel_events source_event
+        where source_event.id = ${params.sourceChannelEventId} and source_event.org_id = ${params.orgId}
+          and source_event.agent_employee_id = ${params.actingAgentEmployeeId ?? null}
+          and ${currentAgentChannelEventAuthoritySql(sql`source_event.id`)})`,
+    )).returning({ id: tasks.id });
+    if (!authorized) throw new Error('task_create: source is no longer accessible');
+  }
 
-    const activityRows = [parent, ...childRows].map((task) => ({
-      org_id: params.orgId,
-      task_id: task.id,
-      user_id: params.createdBy,
-      action: 'created',
-      agent_action_id: params.actionId ?? null,
-      acting_agent_employee_id: params.actingAgentEmployeeId ?? null,
-    }));
-    await tx.insert(taskActivity).values(activityRows);
-
-    // This final write observes current authority after all awaited preflight and
-    // bundle work. Denial rolls back the whole bundle and its number reservation.
-    if (params.sourceChannelEventId) {
-      const [authorized] = await tx.update(tasks).set({ updated_at: sql`${tasks.updated_at}` }).where(and(
-        eq(tasks.id, parent.id), eq(tasks.org_id, params.orgId),
-        sql`exists (select 1 from agent_channel_events source_event
-          where source_event.id = ${params.sourceChannelEventId} and source_event.org_id = ${params.orgId}
-            and source_event.agent_employee_id = ${params.actingAgentEmployeeId ?? null}
-            and ${currentAgentChannelEventAuthoritySql(sql`source_event.id`)})`,
-      )).returning({ id: tasks.id });
-      if (!authorized) throw new Error('task_create: source is no longer accessible');
-    }
-
-    // Personal MCP callers omit actingAgentEmployeeId. Agent actions pass
-    // null for a requester-only save. Neither can supply an employee sender.
-    const notices = params.actingAgentEmployeeId === undefined ? {} : await saveAgentMentions(
-      tx, params.orgId, params.actingAgentEmployeeId,
-      [parent, ...childRows].map(task => ({ kind: 'task', id: task.id, previous: null, content: task.description })),
-    );
-    return { parent, children: childRows, reused: false, notices };
-  });
-
-  return summarizeCreatedTaskBundle(created, project.prefix);
+  // Personal MCP callers omit actingAgentEmployeeId. Agent actions pass
+  // null for a requester-only save. Neither can supply an employee sender.
+  const notices = params.actingAgentEmployeeId === undefined ? {} : await saveAgentMentions(
+    tx, params.orgId, params.actingAgentEmployeeId,
+    [parent, ...childRows].map(task => ({ kind: 'task', id: task.id, previous: null, content: task.description })),
+  );
+  return { parent, children: childRows, reused: false, notices };
 }
 
 export function summarizeCreatedTaskBundle(
