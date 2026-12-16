@@ -50,11 +50,34 @@ let messageNumber = 0;
 
 const q = (text: string, values: unknown[] = []) => client!.query(text, values);
 
-async function message(authorId: string, content: string): Promise<string> {
+async function message(authorId: string, content: string, space = spaceId): Promise<string> {
   const id = `speed-message-${run}-${messageNumber += 1}`;
-  await q('INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,$5)', [id, orgId, spaceId, authorId, content]);
+  await q('INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,$5)', [id, orgId, space, authorId, content]);
   return id;
 }
+
+/**
+ * Defty proposes a knowledge page for a private room only when it is a member
+ * of that room, so the knowledge cases use a room of their own.
+ */
+const knowledgeSpaceId = `speed-knowledge-space-${run}`;
+let knowledgeRoomMade: Promise<string> | undefined;
+function knowledgeRoom(): Promise<string> {
+  return knowledgeRoomMade ??= (async () => {
+    const { ensureDeftyEmployee } = await import('../src/lib/ensure-defty-membership.js');
+    const defty = await ensureDeftyEmployee(orgId);
+    await q("INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,$3,'private',$4)",
+      [knowledgeSpaceId, orgId, `speed-knowledge-${run}`, people.owner]);
+    for (const user of [people.owner, people.requester, defty.userId]) {
+      await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), knowledgeSpaceId, user]);
+    }
+    return knowledgeSpaceId;
+  })();
+}
+
+const savedAs = async (actionId: string) => (await q(
+  "SELECT action, params->>'page_id' AS page_id FROM agent_actions WHERE id=$1", [actionId],
+)).rows[0];
 
 function context(trust: ToolContext['trust_level'] = 'conservative'): ToolContext {
   return { org_id: orgId, employee_id: employeeId, employee_slug: slug, trust_level: trust, runtime_request_key: `speed-${randomUUID()}` };
@@ -241,24 +264,38 @@ const paths: Array<[string, () => Promise<string>]> = [
   ['a knowledge page captured from chat', async () => {
     const { queueDeftyKnowledgeCapture } = await import('../src/lib/defty-capture.js');
     const content = 'Decision: the tasting moves to the north room.';
-    const messageId = await message(people.requester, content);
-    return made(async () => assert.equal((await queueDeftyKnowledgeCapture({
-      orgId, sourceUserId: people.requester, spaceId, messageId, title: `Tasting room ${run}`, content,
-      wikiType: 'decision', captureKind: 'decision_candidate', preferUpdate: false, autoApprove: false,
-    })).queued, true));
+    const room = await knowledgeRoom();
+    const messageId = await message(people.requester, content, room);
+    const actionId = await made(async () => {
+      const result = await queueDeftyKnowledgeCapture({
+        orgId, sourceUserId: people.requester, spaceId: room, messageId, title: `Tasting room ${run}`, content,
+        wikiType: 'decision', captureKind: 'decision_candidate', preferUpdate: false, autoApprove: false,
+      });
+      assert.deepEqual([result.queued, result.skippedReason], [true, undefined]);
+    });
+    assert.deepEqual(await savedAs(actionId), { action: 'wiki_create', page_id: null });
+    return actionId;
   }],
   ['a knowledge page update captured from chat', async () => {
     const { queueDeftyKnowledgeCapture } = await import('../src/lib/defty-capture.js');
     const title = `Delivery schedule ${run}`;
-    await q(`INSERT INTO wiki_pages(id,org_id,user_id,title,slug,content,summary,type,scope)
-      VALUES($1,$2,$3,$4,$5,'# Deliveries\n\nMondays.','Delivery days.','decision','org')`,
-    [randomUUID(), orgId, people.requester, title, `speed-delivery-${run}`]);
+    const room = await knowledgeRoom();
+    const pageId = randomUUID();
+    // A capture from a private room updates only that room's pages.
+    await q(`INSERT INTO wiki_pages(id,org_id,user_id,title,slug,content,summary,type,scope,space_id)
+      VALUES($1,$2,$3,$4,$5,'# Deliveries\n\nMondays.','Delivery days.','decision','space',$6)`,
+    [pageId, orgId, people.requester, title, `speed-delivery-${run}`, room]);
     const content = 'Deliveries move to Fridays.';
-    const messageId = await message(people.requester, content);
-    return made(async () => assert.equal((await queueDeftyKnowledgeCapture({
-      orgId, sourceUserId: people.requester, spaceId, messageId, title, content,
-      wikiType: 'decision', captureKind: 'decision_candidate', preferUpdate: true, autoApprove: false,
-    })).queued, true));
+    const messageId = await message(people.requester, content, room);
+    const actionId = await made(async () => {
+      const result = await queueDeftyKnowledgeCapture({
+        orgId, sourceUserId: people.requester, spaceId: room, messageId, title, content,
+        wikiType: 'decision', captureKind: 'decision_candidate', preferUpdate: true, autoApprove: false,
+      });
+      assert.deepEqual([result.queued, result.skippedReason], [true, undefined]);
+    });
+    assert.deepEqual(await savedAs(actionId), { action: 'wiki_update', page_id: pageId });
+    return actionId;
   }],
   ['an agent request for approval', async () => {
     const { requestHumanApproval } = await import('../src/lib/mcp-tools/cooperative.js');
