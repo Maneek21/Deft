@@ -101,7 +101,9 @@ mcpAccessRoutes.get('/tokens', async (c) => {
     return { ...token, recent_actions: recentActions };
   }));
 
-  return c.json({ tokens, mcp_endpoint_url: endpointUrl(), allowed_scopes: ALLOWED_SCOPES });
+  const isGuest = user.role === 'guest' ? true
+    : user.role === 'owner' || user.role === 'admin' || user.role === 'member' ? false : null;
+  return c.json({ tokens, is_guest: isGuest, mcp_endpoint_url: endpointUrl(), allowed_scopes: ALLOWED_SCOPES });
 });
 
 mcpAccessRoutes.get('/history', async (c) => {
@@ -174,7 +176,7 @@ mcpAccessRoutes.post('/tokens', async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const parsed = createTokenSchema.safeParse(body);
   if (!parsed.success) {
-    return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
+    return c.json({ error: 'Check the connection name and choose at least one supported permission.', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
   }
   const issued = await issuePersonalMcpToken({
     orgId: user.org_id,

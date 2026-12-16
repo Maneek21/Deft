@@ -13,7 +13,8 @@ import { postingOnlyTargetRefusal } from '../lib/mcp-tools/writes.js';
  *
  * The resolver pattern:
  *   1. Extract the bearer.
- *   2. `resolveGatewayToken(bearer)` → { org_id, gateway_employees[] }.
+ *   2. Resolve the principal. Cold gateway checks can return a temporary
+ *      429 with Retry-After when this source or the process is busy.
  *   3. On tools/call, bind the one employee authenticated by that token to
  *      ToolContext. Model-authored arguments never select identity.
  *   4. Dispatch to handler, wrap any thrown error as an MCP tool error.
@@ -29,7 +30,6 @@ import { db } from '../lib/db.js';
 import {
   extractBearer,
   resolveMcpPrincipal,
-  resolveGatewayToken,
   resolveAuthenticatedEmployee,
   McpAuthError,
   type ResolvedGateway,
@@ -73,6 +73,7 @@ import { getActiveAgentChannelRuntimeCorrelation } from '../lib/agent-channel.js
 import { McpRequestBodyError, readMcpRequestJson } from '../lib/mcp-request-body.js';
 import { dispatchPrivateMcpTool, isPrivateMcpTool, privateMcpCatalog } from '../lib/app-private-mcp-dispatch.js';
 import { isRuntimeWorkflowTool, runtimeWorkflowHasScopes, RUNTIME_WORKFLOW_SCOPES } from '../lib/app-runtime-workflow-tools.js';
+import { createRateLimitClientKey } from '../lib/invite-client-ip.js';
 import { localDevelopmentWebOrigins } from '../lib/web-origins.js';
 import { clientSafeErrorMessage, clientSafeErrorText } from '../lib/client-safe-error.js';
 
@@ -325,33 +326,19 @@ mcpServerV1Routes.use('*', async (c, next) => {
 
 // ─── helpers ──────────────────────────────────────────────────────────────
 
-async function requireGateway(
-  c: Context,
-): Promise<ResolvedGateway | { error: true }> {
-  const bearer = extractBearer(c.req.header('Authorization'));
-  if (!bearer) {
-    c.status(401);
-    c.json({ error: { code: 'unauthorized', message: 'Missing bearer token' } });
-    return { error: true };
-  }
-  try {
-    return await resolveGatewayToken(bearer);
-  } catch (err) {
-    if (err instanceof McpAuthError) {
-      c.status(err.status as 401 | 403 | 400);
-      c.json({ error: { code: err.code, message: err.message } });
-      return { error: true };
-    }
-    c.status(500);
-    c.json({ error: { code: 'internal', message: 'Auth resolver error' } });
-    return { error: true };
-  }
+const clientKey = createRateLimitClientKey();
+
+function credentialRetry(c: Context, status: number) {
+  if (status !== 429) return {};
+  const seconds = 1;
+  c.header('Retry-After', String(seconds));
+  return { retry_after: seconds };
 }
 
 // Convenience typed JSON responder that also sets the status cleanly — Hono's
 // c.json returns a Response so we short-circuit with it.
-function errorResponse(c: Context, status: 400 | 401 | 403 | 404 | 500, code: string, message: string) {
-  return c.json({ error: { code, message } }, status);
+function errorResponse(c: Context, status: 400 | 401 | 403 | 404 | 429 | 500, code: string, message: string) {
+  return c.json({ error: { code, message, ...credentialRetry(c, status) } }, status);
 }
 
 function jsonRpcErrorResponse(
@@ -359,7 +346,7 @@ function jsonRpcErrorResponse(
   id: JsonRpcId,
   code: number,
   message: string,
-  status: 200 | 400 | 401 | 403 | 404 | 500,
+  status: 200 | 400 | 401 | 403 | 404 | 429 | 500,
   data?: Record<string, unknown>,
 ) {
   const error = data ? { code, message, data } : { code, message };
@@ -838,8 +825,8 @@ mcpServerV1Routes.post('/', async (c) => {
           id,
           code,
           err.message,
-          err.status as 400 | 401 | 403,
-          { status: err.status, code: err.code },
+          err.status,
+          { status: err.status, code: err.code, ...credentialRetry(c, err.status) },
         );
       }
       const msg = clientSafeErrorMessage(err, `mcp ${method}`);
@@ -874,7 +861,7 @@ mcpServerV1Routes.post('/', async (c) => {
     return wrap(async () => {
       const bearer = extractBearer(c.req.header('Authorization'));
       if (!bearer) throw new McpAuthError(401, 'unauthorized', 'Missing bearer token');
-      const principal = await resolveMcpPrincipal(bearer);
+      const principal = await resolveMcpPrincipal(bearer, () => clientKey(c));
       if (principal.kind !== 'agent') {
         return { ok: true, org_id: principal.org_id, principal_kind: 'human', user_id: principal.user_id };
       }
@@ -886,7 +873,7 @@ mcpServerV1Routes.post('/', async (c) => {
     return wrap(async () => {
       const bearer = extractBearer(c.req.header('Authorization'));
       if (!bearer) throw new McpAuthError(401, 'unauthorized', 'Missing bearer token');
-      const principal = await resolveMcpPrincipal(bearer);
+      const principal = await resolveMcpPrincipal(bearer, () => clientKey(c));
       if (principal.kind === 'human' || principal.kind === 'oauth') {
         return {
           tools: sortedCatalog([...await humanCatalog(principal.scopes,principal), ...privateMcpCatalog(principal)]),
@@ -919,7 +906,7 @@ mcpServerV1Routes.post('/', async (c) => {
     return wrap(async () => {
       const bearer = extractBearer(c.req.header('Authorization'));
       if (!bearer) throw new McpAuthError(401, 'unauthorized', 'Missing bearer token');
-      const principal = await resolveMcpPrincipal(bearer);
+      const principal = await resolveMcpPrincipal(bearer, () => clientKey(c));
       const params = isRecord(body.params) ? body.params : {};
       const toolName = params.name;
       if (!toolName || typeof toolName !== 'string') {
@@ -1093,7 +1080,7 @@ mcpServerV1Routes.post('/ping', async (c) => {
     return errorResponse(c, 401, 'unauthorized', 'Missing bearer token');
   }
   try {
-    const principal = await resolveMcpPrincipal(bearer);
+    const principal = await resolveMcpPrincipal(bearer, () => clientKey(c));
     if (principal.kind !== 'agent') {
       return c.json({ ok: true, org_id: principal.org_id, principal_kind: 'human', user_id: principal.user_id });
     }
@@ -1101,7 +1088,7 @@ mcpServerV1Routes.post('/ping', async (c) => {
   } catch (err) {
     if (err instanceof McpAuthError && err.status === 401) setOAuthChallenge(c);
     if (err instanceof McpAuthError) {
-      return errorResponse(c, err.status as 401, err.code, err.message);
+      return errorResponse(c, err.status, err.code, err.message);
     }
     return errorResponse(c, 500, 'internal', 'Auth resolver error');
   }
@@ -1116,11 +1103,11 @@ mcpServerV1Routes.post('/tools/list', async (c) => {
 
   let principal: Awaited<ReturnType<typeof resolveMcpPrincipal>>;
   try {
-    principal = await resolveMcpPrincipal(bearer);
+    principal = await resolveMcpPrincipal(bearer, () => clientKey(c));
   } catch (err) {
     if (err instanceof McpAuthError && err.status === 401) setOAuthChallenge(c);
     if (err instanceof McpAuthError) {
-      return errorResponse(c, err.status as 401, err.code, err.message);
+      return errorResponse(c, err.status, err.code, err.message);
     }
     return errorResponse(c, 500, 'internal', 'Auth resolver error');
   }
@@ -1154,11 +1141,11 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
 
   let principal: Awaited<ReturnType<typeof resolveMcpPrincipal>>;
   try {
-    principal = await resolveMcpPrincipal(bearer);
+    principal = await resolveMcpPrincipal(bearer, () => clientKey(c));
   } catch (err) {
     if (err instanceof McpAuthError && err.status === 401) setOAuthChallenge(c);
     if (err instanceof McpAuthError) {
-      return errorResponse(c, err.status as 401, err.code, err.message);
+      return errorResponse(c, err.status, err.code, err.message);
     }
     return errorResponse(c, 500, 'internal', 'Auth resolver error');
   }
@@ -1245,7 +1232,7 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
     employee = resolveAuthenticatedEmployee(resolved);
   } catch (err) {
     if (err instanceof McpAuthError) {
-      return errorResponse(c, err.status as 400 | 403, err.code, err.message);
+      return errorResponse(c, err.status, err.code, err.message);
     }
     return errorResponse(c, 500, 'internal', 'Slug validation error');
   }
@@ -1283,7 +1270,7 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
         : undefined,
     );
   } catch (error) {
-    if (error instanceof McpAuthError) return errorResponse(c, error.status as 403, error.code, error.message);
+    if (error instanceof McpAuthError) return errorResponse(c, error.status, error.code, error.message);
     throw error;
   }
   const ctx: ToolContext = {

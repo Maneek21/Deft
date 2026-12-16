@@ -110,7 +110,7 @@ test('round 2, point 7: previews keep signs, identifiers and lone tildes, and dr
   assert.equal(attentionPreview('**Daily standup** \u2014 **In progress:** ship the _notes_'), 'Daily standup \u2014 In progress: ship the notes');
   assert.equal(attentionPreview('## Standup\n- **Done:** the ~~old~~ new `flow`\n* Next: 2*3 rows'), 'Standup Done: the old new flow Next: 2*3 rows');
   assert.equal(attentionPreview('<p>-15% on <b>plan_A</b></p><ul><li>first</li></ul>'), '-15% on plan_A first');
-  assert.equal(attentionPreview('> quoted __bold__ text, a [link](https://x.test) and ![a picture](p.png)'), 'quoted bold text, a link and a picture');
+  assert.equal(attentionPreview('> quoted __bold text__, a [link](https://x.test) and ![a picture](p.png)'), 'quoted bold text, a link and a picture');
   assert.equal(attentionPreview(null), '');
   // Round 3, points 2 and 13: a code span's inside is literal, and a star between two words is a product, not emphasis.
   assert.equal(attentionPreview('Call `__init__` with *care*'), 'Call __init__ with care');
@@ -118,7 +118,7 @@ test('round 2, point 7: previews keep signs, identifiers and lone tildes, and dr
   assert.equal(attentionPreview('2*3 and 4*5'), '2*3 and 4*5');
   assert.equal(attentionPreview('a *b* c, ***both***, it`s'), 'a b c, both, it`s');
   assert.equal(attentionPreview('`[x](y)` vs [x](y)'), '[x](y) vs x');
-  assert.equal(attentionPreview('held \u0000 0 \u0000 `k`'), 'held 0 k');
+  assert.equal(attentionPreview('held \uE000 0 \uE001 `k`'), 'held 0 k');
 });
 
 // ───── Q17, round 2 (point 6): Home and the bell take Notifications' newer counts ─────

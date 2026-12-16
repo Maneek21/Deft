@@ -140,11 +140,19 @@ test('agent settings pages: an agent that is or was an admin is the owner’s to
         const base = `/settings/agent-employees/${agent.id}`;
         assert.equal(await fleetTab.locator(`a[href="${base}/developer"]`).count(), 1);
         const recovery = fleetTab.getByRole('link', { name: `Recovery options for ${agent.name}` });
-        if (agent.unhealthy && agent.management.can_manage) {
+        const usage = fleetTab.getByRole('link', { name: `Usage for ${agent.name}` });
+        if (!agent.management.can_manage) {
+          // The owner's alone: no way to its usage or recovery for anyone else.
+          assert.equal(await fleetTab.locator(`a[href="${base}/heartbeats"]`).count(), 0);
+        } else if (agent.unhealthy) {
           assert.ok(await recovery.isVisible(), `${viewer}: recovery for ${agent.name}`);
           assert.equal(await recovery.getAttribute('href'), `${base}/heartbeats`);
+          assert.equal(await usage.count(), 0, 'one link to the page, not two');
         } else {
-          assert.equal(await fleetTab.locator(`a[href="${base}/heartbeats"]`).count(), 0);
+          // Every agent its viewer may manage has a way to its usage page (and its reset), healthy or not.
+          assert.ok(await usage.isVisible(), `${viewer}: usage for ${agent.name}`);
+          assert.equal(await usage.getAttribute('href'), `${base}/heartbeats`);
+          assert.equal(await recovery.count(), 0, 'a degraded connection alone has no recovery page');
         }
       }
       assert.equal(await fleetTab.getByRole('button', { name: 'Mark healthy' }).count(), 0);
@@ -160,8 +168,9 @@ test('agent settings pages: an agent that is or was an admin is the owner’s to
         const locked = viewer === 'admin' && ownerOnly;
         // Developer tab: key, certification and delivery controls.
         const devTab = await mount(browser, developer, viewer, { id }, (p) => (p === `/api/agent-employees/${id}/developer` ? developerPayload(id, ownerOnly, viewer) : undefined));
-        await devTab.getByRole('button', { name: /Regenerate/ }).first().waitFor();
-        const devButtons = devTab.getByRole('button', { name: /Regenerate|Generate token|Start check|Check now|Reset|Retry|Send test event|Run test/ });
+        // The agent never connected: its key buttons offer a first connection.
+        await devTab.getByRole('button', { name: /Regenerate|Create connection key/ }).first().waitFor();
+        const devButtons = devTab.getByRole('button', { name: /Regenerate|Create connection key|Create channel key|Generate token|Start check|Check now|Reset|Retry|Send test event|Run test/ });
         const count = await devButtons.count();
         assert.ok(count >= 3, `${viewer}/${id}: found the developer controls (${count})`);
         for (let i = 0; i < count; i += 1) {

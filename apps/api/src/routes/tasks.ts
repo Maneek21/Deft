@@ -1,7 +1,7 @@
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import {createNativeTask} from '../lib/native-task-create.js';
 import { Hono } from 'hono';
-import { stripNativeMentionAtoms, NativeMentionLimitError } from '@deft/shared';
+import { isTaskCommentTooLong, stripNativeMentionAtoms, NativeMentionLimitError, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, nativeMentionsEnabled } from '../lib/native-mentions.js';
 import { z } from 'zod';
 import { eq, and, desc, asc, sql, inArray, ilike, lt, or, isNull, type SQL } from 'drizzle-orm';
@@ -1455,6 +1455,9 @@ taskRoutes.post('/:id/comments', async (c) => {
 
     if (!parsed.success) {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+    }
+    if (isTaskCommentTooLong(parsed.data.content)) {
+      return c.json({ error: TASK_COMMENT_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
     }
 
     const task = await getVisibleTaskForOrg(taskId, user.org_id, user.id);

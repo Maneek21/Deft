@@ -46,6 +46,7 @@ import { citedMessageRefusal, employeeCanReadCitedMessage } from './cited-messag
 import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
 import { citedWikiSourceRefusal, wikiCreateProposalTarget, wikiTargetUnavailableResult, wikiUpdateProposalTarget } from './wiki-create.js';
 import { projectForNewTask } from './writes.js';
+import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 import { emitTaskAgentProgress } from '../../socket.js';
 import {
   upsertAttentionItem,
@@ -533,6 +534,7 @@ export async function requestHumanApproval(
     })
     .returning({ id: agentActions.id });
 
+  await raiseApprovalAttention(ctx.org_id, row!.id);
   return textResult({
     ok: true,
     action_id: row!.id,
