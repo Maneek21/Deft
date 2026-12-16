@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import pg from 'pg';
+import { createHmac } from 'node:crypto';
+import { env } from '../src/lib/env.js';
+import { mcpIntent } from '../src/lib/mcp-intent.js';
+import { writeScope, wasReplayed } from '../src/lib/mcp-tools/human/idempotency.js';
 import { getTableColumns } from 'drizzle-orm';
 import { messages, notifications, tasks } from '@deft/db/schema';
 import { db } from '../src/lib/db.js';
@@ -13,20 +17,102 @@ import { textResult } from '../src/lib/mcp-tools/types.js';
 const writer = {org_id: 'org', user_id: 'writer', role: 'member' as const, scopes: ['write:tasks']};
 const input = {title: 'Parent', project_id: 'project', assignee_id: 'person', subtasks: [{title: 'Child'}], idempotency_key: 'bundle'};
 
+const personal = {...writer, principal_kind:'human' as const, token_id:'personal-test'};
+const secret = createHmac('sha256', env.JWT_SECRET).update('workspace-receipts-v1').digest();
+
+function reference(t: import('node:test').TestContext, name:string, args:Record<string,unknown>, id:string) {
+  const {idempotency_key, ...payload} = args;
+  assert.ok(typeof idempotency_key === 'string');
+  const proof = {...mcpIntent(secret, writeScope(name,idempotency_key,personal),payload), resource_id:id};
+  const state = {proof, present:false, revoked:false, poison:false, hidden:false, reads:0, lookups:0};
+  const unexpected:string[] = [];
+  const query = async ({text}: {text:string}, values:unknown[] = []) => {
+    const sql = text.trim();
+    if (/^(begin|commit|rollback)$/i.test(sql) || sql.includes("set_config('lock_timeout'")) return {rows:[]};
+    if (sql.includes('pg_try_advisory_xact_lock')) return {rows:[{acquired:true}]};
+    if (sql.includes('from "org_members"') && sql.includes('for share')) {
+      assert.match(sql,/is_active/);
+      return {rows:[['member']]};
+    }
+    if (sql.includes('from "mcp_tokens"')) {
+      assert.match(sql,/revoked_at" is null.*for share/s);
+      assert.ok(values.includes(personal.token_id) && values.includes(personal.org_id) && values.includes(personal.user_id));
+      return {rows:state.revoked ? [] : [[['write:tasks','read:tasks','write:workspace']]]};
+    }
+    if (sql.includes('from "native_create_requests"')) {
+      state.lookups++;
+      assert.deepEqual(values.slice(0,4),[proof.id,proof.org_id,proof.user_id,proof.operation]);
+      return {rows:state.present ? [[proof.id,proof.org_id,proof.user_id,proof.operation,
+        state.poison ? 'not JSON' : proof.request_hash,proof.resource_id,'2026-01-01 00:00:00']] : []};
+    }
+    if (name === 'task_create' && sql.startsWith('SELECT t.id FROM tasks')) {
+      assert.match(sql,/JOIN projects.*FOR SHARE/s);
+      assert.ok(values.includes(id));
+      state.reads++;
+      return {rows:state.hidden ? [] : [{id}]};
+    }
+    unexpected.push(sql);
+    throw Error('Unexpected statement');
+  };
+  t.mock.method(db.$client,'connect',async()=>({query,release(){}}));
+  t.after(()=>assert.deepEqual(unexpected,[]));
+  return state;
+}
+
+test('task references require a verified intent, active token and current project visibility', async t => {
+  const state = reference(t,'task_create',input,'parent');
+  const send = () => humanTaskCreate(input,personal);
+  assert.match((await humanTaskCreate(input,writer)).content[0]!.text,/^FORBIDDEN:/);
+  assert.match((await send()).content[0]!.text,/^UNKNOWN_COMPLETION:/);
+  state.present = state.poison = true;
+  assert.match((await send()).content[0]!.text,/^UNKNOWN_COMPLETION:/);
+  assert.equal(state.reads,0);
+  state.poison = false;
+  const current = await send();
+  assert.ok(wasReplayed(current));
+  assert.deepEqual(current,textResult({id:'parent'}));
+  state.hidden = true;
+  assert.match((await send()).content[0]!.text,/^NOT_FOUND:/);
+  state.revoked = true;
+  assert.match((await send()).content[0]!.text,/^FORBIDDEN:/);
+  assert.equal(state.lookups,4);
+  assert.equal(state.reads,2);
+});
+
+test('a private note reference cannot turn absent, poisoned or revoked proof into completion', async t => {
+  const args = {note_id:'doc',idempotency_key:'noop'};
+  const state = reference(t,'note_update',args,'doc');
+  const send = () => humanNoteUpdate(args,{...personal,scopes:['write:workspace']});
+  const refuse = async (code:string) => {
+    const answer = await send();
+    assert.equal(answer.isError,true);
+    assert.equal(JSON.parse(answer.content[0]!.text).code,code);
+    assert.doesNotMatch(answer.content[0]!.text,/Private|not JSON|updated|document_id/);
+  };
+  await refuse('UNKNOWN_COMPLETION');
+  state.present = state.poison = true;
+  await refuse('UNKNOWN_COMPLETION');
+  state.poison = false;
+  assert.deepEqual(await send(),textResult({updated:false}));
+  state.revoked = true;
+  await refuse('FORBIDDEN');
+  assert.equal(state.lookups,3);
+});
+
 for (const canRead of [false, true]) {
   test('task creation and retry with task read access ' + canRead, async t => {
     let inserts = 0, activities = 0, dispatches = 0;
-    let stored: unknown;
+    const state = reference(t,'task_create',input,'parent');
     const transaction = t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => fn(db));
-    t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}, values: unknown[]) => {
+    t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
       const sql = q.text.trim();
-      if (sql.includes('client_id')) {
-        if (sql.startsWith('insert')) {
-          stored = values.filter((v): v is string => typeof v === 'string' && v.startsWith('{')).map(v => JSON.parse(v)).find(v => v.result);
-        }
-        return {rows: stored ? [[stored]] : []};
+
+      if (sql.startsWith('select "id" from "users"')) {
+        assert.match(sql,/is_active.*FOR SHARE/s);
+        return {rows:[['person']]};
       }
-      if (sql.startsWith('SELECT t.id FROM tasks')) return {rows: [{id: 'parent'}]};
+      if (sql.startsWith('select "role" from "org_members"')) return {rows:[['member']]};
+      if (sql.startsWith('select "id", "prefix", "name" from "projects"')) return {rows:[['project','PRJ','Project name']]};
       if (sql.startsWith('UPDATE projects')) return {rows: [{task_counter: 2}]};
       if (sql.startsWith('insert into "tasks"')) {
         const parent = ++inserts === 1;
@@ -42,9 +128,15 @@ for (const canRead of [false, true]) {
       if (sql.includes('from "projects"')) return {rows: [['project', 'Project name', 'PRJ']]};
       return {rows: []};
     });
-    const ctx = canRead ? {...writer, scopes: ['write:tasks', 'read:tasks']} : writer;
-    const first = await humanTaskCreate(input, ctx);
+    const ctx = canRead ? {...personal, scopes: ['write:tasks', 'read:tasks']} : personal;
+    const {idempotency_key, ...fresh} = input;
+    assert.equal(idempotency_key,'bundle');
+    const first = await humanTaskCreate(fresh, ctx);
+    transaction.mock.restore();
+    assert.match((await humanTaskCreate(input,ctx)).content[0]!.text,/^UNKNOWN_COMPLETION:/);
+    state.present = true;
     const again = await humanTaskCreate(input, ctx);
+    assert.ok(wasReplayed(again));
     assert.equal(first.isError, false, first.content[0]!.text);
     assert.equal(transaction.mock.callCount(), 1);
     assert.deepEqual({inserts, activities, dispatches}, {inserts: 2, activities: 1, dispatches: 1});
@@ -190,20 +282,16 @@ test('comment mutation requires a live project in its transaction', async t => {
 });
 
 test('a write-only no-op note update and retry report false and retain a private reference', async t => {
-  let prior: {result: unknown} | undefined;
-  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}, values: unknown[]) => {
-    if (q.text.includes('client_id')) {
-      if (q.text.startsWith('insert')) prior = values.filter((v): v is string => typeof v === 'string' && v.startsWith('{')).map(v => JSON.parse(v)).find(v => v.result);
-      return {rows: prior ? [[prior]] : []};
-    }
-    if (q.text.includes('from "users" left join "org_members"')) return {rows: [['member', 'human', false]]};
-    if (q.text.includes('inner join "drives"')) return {rows: [['doc','Private',{type:'doc',content:[]},'private',false,null,null]]};
-    return {rows: [{role: 'edit'}]};
-  });
+  const args = {note_id:'doc',idempotency_key:'noop'};
+  const state = reference(t,'note_update',args,'doc');
+  state.present = true;
+  const prior = state.proof;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const answer = await humanNoteUpdate({note_id: 'doc', idempotency_key: 'noop'}, {...writer, scopes: ['write:workspace']});
+    const answer = await humanNoteUpdate(args, {...personal, scopes: ['write:workspace']});
+    assert.ok(wasReplayed(answer));
     assert.deepEqual(JSON.parse(answer.content[0]!.text), {updated: false});
-    assert.match(JSON.stringify(prior), /document_id/);
+    assert.equal(prior.resource_id,args.note_id);
+    assert.doesNotMatch(answer.content[0]!.text,/document_id|Private/);
     assert.doesNotMatch(JSON.stringify(prior), /Private/);
   }
 });
