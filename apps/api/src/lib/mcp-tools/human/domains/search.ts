@@ -1,8 +1,9 @@
+import { taskDetailColumns, visibleParentId, visibleTaskRead } from './tasks.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { HOOK_AUTHOR_MARK } from '../../../message-author-for-agents.js';
 import { withWebhookMatch } from '../../../message-search-match.js';
-import { messages, tasks, wikiPages } from '@deft/db/schema';
+import { messages, wikiPages } from '@deft/db/schema';
 import { retrieveContext, type ContextResult } from '../../../retrieve-context.js';
 import { visibleWikiPageCondition } from '../../../wiki-visibility.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
@@ -17,9 +18,6 @@ import {
   type HumanToolContext,
   hasScope,
   requireScope,
-  userCanSeeSpace,
-  userCanSeeTask,
-  userCanSeeEvent,
   requireAnyScope,
   type HumanToolDescriptor,
 } from '../shared.js';
@@ -117,7 +115,7 @@ export async function humanSearch(args: { query?: string; limit?: number }, ctx:
     results.push(...((rows as any).rows ?? []));
   }
 
-  if (hasScope(ctx, 'read:calendar') || hasScope(ctx, 'read:workspace')) {
+  if (hasScope(ctx, 'read:calendar')) {
     const rows = await db.execute(sql`
       SELECT ('event:' || events.id) AS id, 'event' AS type, events.title,
              COALESCE(events.body, events.source || ' calendar event') AS snippet,
@@ -162,7 +160,7 @@ export async function humanFetch(args: { id?: string }, ctx: HumanToolContext): 
         eq(wikiPages.org_id, ctx.org_id),
         eq(wikiPages.slug, rawId),
         eq(wikiPages.is_deleted, false),
-        visibleWikiPageCondition(ctx.user_id),
+        visibleWikiPageCondition(ctx.user_id, ctx.org_id),
       ))
       .limit(1);
     return row ? textResult(row) : errorResult('fetch: wiki page not found');
@@ -171,29 +169,31 @@ export async function humanFetch(args: { id?: string }, ctx: HumanToolContext): 
   if (kind === 'task') {
     const scopeError = requireScope(ctx, 'read:tasks');
     if (scopeError) return scopeError;
-    if (!(await userCanSeeTask(ctx, rawId))) return errorResult('fetch: task not found');
-    const [row] = await db.select().from(tasks).where(and(eq(tasks.org_id, ctx.org_id), eq(tasks.id, rawId), eq(tasks.is_deleted, false))).limit(1);
+    const { rows: [row] } = await db.execute(sql`
+      SELECT ${taskDetailColumns}, ${visibleParentId(ctx)} AS parent_task_id
+      FROM tasks t JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
+      WHERE t.id = ${rawId} AND ${visibleTaskRead(ctx)}
+    `);
     return row ? textResult(row) : errorResult('fetch: task not found');
   }
 
   if (kind === 'message') {
     const scopeError = requireScope(ctx, 'read:messages');
     if (scopeError) return scopeError;
-    const [row] = await db.select().from(messages).where(and(eq(messages.org_id, ctx.org_id), eq(messages.id, rawId), eq(messages.is_deleted, false))).limit(1);
+    const [row] = await db.select().from(messages).where(and(eq(messages.org_id, ctx.org_id), eq(messages.id, rawId), eq(messages.is_deleted, false),
+      readableSpaceSql(ctx.user_id, messages.space_id, messages.org_id))).limit(1);
     if (!row) return errorResult('fetch: message not found');
-    if (!(await userCanSeeSpace(ctx, row.space_id))) return errorResult('fetch: message not visible to user');
     const [projected] = await projectMessagesForViewer({ id: ctx.user_id, org_id: ctx.org_id, role: ctx.role }, [row]);
     return textResult(projected);
   }
 
   if (kind === 'event') {
-    const scopeError = requireAnyScope(ctx, ['read:calendar', 'read:workspace']);
+    const scopeError = requireScope(ctx, 'read:calendar');
     if (scopeError) return scopeError;
-    if (!(await userCanSeeEvent(ctx, rawId))) return errorResult('fetch: event not found');
     const rows = await db.execute(sql`
       SELECT events.id, events.event_type, events.source, events.title, events.body, events.url, events.actor, events.timestamp, events.metadata, events.created_at, events.updated_at
       FROM events
-      WHERE events.org_id = ${ctx.org_id}
+      WHERE ${liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id)}
         AND events.id = ${rawId}
       LIMIT 1
     `);

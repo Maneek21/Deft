@@ -1,3 +1,4 @@
+import { visibleTaskRead } from './tasks.js';
 import { and, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { messageAuthorForAgentsSql } from '../../../message-author-for-agents.js';
@@ -195,8 +196,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
         (p.prefix || '-' || t.number) AS task_key
       FROM tasks t
       JOIN projects p ON p.id = t.project_id AND p.org_id = ${ctx.org_id}
-      WHERE t.org_id = ${ctx.org_id}
-        AND t.is_deleted = false
+      WHERE ${visibleTaskRead(ctx)}
         AND t.assignee_id = ${ctx.user_id}
         AND t.status NOT IN ('done', 'cancelled')
       ORDER BY
