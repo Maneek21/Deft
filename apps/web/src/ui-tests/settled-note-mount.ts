@@ -85,9 +85,12 @@ export function mount(code: string, url: string, globals: Record<string, unknown
   window.document.body.innerHTML = '<div id="root"></div>';
   window.__settled = { ...globals };
   window.__deftApiOverride = (method: string, bare: string) => {
+    // The test's own answer first; approvals and agents are empty unless it says otherwise.
+    const answered = answer(method, bare);
+    if (answered !== undefined) return answered;
     if (bare === '/api/agent/actions/settled-by-space' || bare === '/api/agent/actions/pending-by-space') return { body: [] };
     if (bare === '/api/agent-employees') return { body: [] };
-    return answer(method, bare);
+    return undefined;
   };
   const problems: string[] = [];
   window.addEventListener('error', (event: any) => problems.push(String(event.error?.stack ?? event.message).slice(0, 400)));

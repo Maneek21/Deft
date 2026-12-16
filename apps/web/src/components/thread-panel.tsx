@@ -56,7 +56,7 @@ import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { MESSAGE_TEXT } from './message-text';
 import { AnchoredOverlay, useOverlayDismiss } from './overlay-primitives';
 import { adoptFetchedThreadParent, applyThreadParentEvent, refreshThreadParent, type ScopedMessageEvent } from '@/lib/thread-parent';
-import { settledAgentNotes, type NoteRoom } from '@/lib/settled-agent-note';
+import { noteEmployeeIds, settledAgentNotes, type NoteRoom, type ThreadNoteIds } from '@/lib/settled-agent-note';
 
 type Reaction = {
   emoji: string;
@@ -281,11 +281,13 @@ type Props = {
    * share. Without it every note stays as the server wrote it.
    */
   noteRoom?: NoteRoom | null;
+  /** Told the agent ids this thread's notes name, and null when the thread closes, so the conversation weighs them too. */
+  onNoteIds?: (ids: ThreadNoteIds | null) => void;
   broadcasts: boolean;
   onClose: () => void;
 };
 
-export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom = null, broadcasts, onClose }: Props) {
+export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom = null, onNoteIds, broadcasts, onClose }: Props) {
   const messageId = parentMessage.id;
   // The shown parent follows live edits, deletes and reactions, each thread
   // read and each new copy the caller passes; another thread replaces it.
@@ -350,6 +352,17 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     actionsFor: (id) => roomActions(pendingByMessage?.[id], receiptsFor(id), retainedFailures(id)),
     otherNoteEmployeeIds: roomAgent?.noteEmployeeIds ?? [],
   }), [replies, messageId, roomAgent, deftyUserId, pendingByMessage, receiptsFor, retainedFailures]);
+  // This thread's note agent ids go back to the conversation; a closed thread takes them away again.
+  const threadNoteEmployeeIds = useMemo(() => noteEmployeeIds(replies, deftyUserId), [replies, deftyUserId]);
+  const threadNoteKey = threadNoteEmployeeIds.join(',');
+  const onNoteIdsRef = useRef(onNoteIds);
+  useEffect(() => { onNoteIdsRef.current = onNoteIds; }, [onNoteIds]);
+  useEffect(() => {
+    onNoteIdsRef.current?.({ spaceId, threadId: messageId, noteEmployeeIds: threadNoteEmployeeIds });
+    return () => onNoteIdsRef.current?.(null);
+    // threadNoteKey stands for threadNoteEmployeeIds, which is a new array on every reply.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spaceId, messageId, threadNoteKey]);
 
   const closeThread = useCallback(() => {
     router.replace(spaceId ? `/chat?space=${spaceId}` : '/chat');

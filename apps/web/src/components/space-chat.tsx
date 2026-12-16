@@ -501,6 +501,8 @@ function ApprovalContinuationControl({
   );
 }
 
+const NO_NOTE_IDS: readonly string[] = [];
+
 export function SpaceChat({
   spaceId,
   spaceName,
@@ -510,6 +512,7 @@ export function SpaceChat({
   highlightMessageId,
   threadLies = 'beside',
   onNoteRoom,
+  threadNoteEmployeeIds = NO_NOTE_IDS,
 }: {
   spaceId: string;
   spaceName: string;
@@ -519,8 +522,13 @@ export function SpaceChat({
   highlightMessageId?: string;
   /** How the thread's panel stands with this conversation. */
   threadLies?: PanelLies;
-  /** Told this conversation's verified one-to-one agent and its notes' agent ids, for the thread panel (lib/settled-agent-note.ts). */
-  onNoteRoom?: (room: NoteRoom) => void;
+  /**
+   * Told this conversation's verified one-to-one agent and its notes' agent ids, for the thread panel
+   * (lib/settled-agent-note.ts); told null when this conversation goes away.
+   */
+  onNoteRoom?: (room: NoteRoom | null) => void;
+  /** The agent ids the open thread's notes name, so notes naming two agents across the two lists settle none. */
+  threadNoteEmployeeIds?: readonly string[];
 }) {
   const { user, org, sessionCacheScope } = useAuth();
   const router = useRouter();
@@ -667,11 +675,12 @@ export function SpaceChat({
     viewerId: user?.id ?? null,
     deftyUserId,
   }), [spaceType, roomMembers, spaceId, user?.id, deftyUserId]);
+  const threadNoteKey = threadNoteEmployeeIds.join(',');
   const settledNotes = useMemo(
-    () => settledAgentNotes({ messages, agent: noteAgent, deftyUserId, actionsFor: actionsUnder }),
-    // actionsUnder reads these three.
+    () => settledAgentNotes({ messages, agent: noteAgent, deftyUserId, actionsFor: actionsUnder, otherNoteEmployeeIds: threadNoteEmployeeIds }),
+    // actionsUnder reads these three; threadNoteKey stands for threadNoteEmployeeIds.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [messages, noteAgent, deftyUserId, pendingByMessage, receiptsFor, retainedFailures],
+    [messages, noteAgent, deftyUserId, pendingByMessage, receiptsFor, retainedFailures, threadNoteKey],
   );
   // The thread panel settles the notes inside a thread with the same agent, and none if the room's notes name two agents.
   const roomNoteEmployeeIds = useMemo(() => noteEmployeeIds(messages, deftyUserId), [messages, deftyUserId]);
@@ -680,6 +689,8 @@ export function SpaceChat({
   useEffect(() => { onNoteRoomRef.current = onNoteRoom; }, [onNoteRoom]);
   useEffect(() => {
     onNoteRoomRef.current?.({ spaceId, agent: noteAgent, noteEmployeeIds: roomNoteEmployeeIds });
+    // A conversation that goes, or changes space, leaves nothing behind for a remount's first frame.
+    return () => onNoteRoomRef.current?.(null);
     // roomNoteKey stands for roomNoteEmployeeIds, which is a new array on every message.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spaceId, noteAgent, roomNoteKey]);
@@ -915,27 +926,35 @@ export function SpaceChat({
   }, [spaceId]);
 
   const rereadMemberCount = useRef<() => void>(() => {});
-  // The member list a one-to-one agent DM is told by: only the newest read of this visit counts, a new visit starts
-  // with none, and a failed read drops it, so a note stays as written until a fresh list arrives (170, piece 31).
+  // The member list a one-to-one agent DM is told by. The header's reads and the Members panel's take their place
+  // in one sequence when they start: only the newest started read of this visit decides, an older answer never
+  // replaces it, its failure drops the list, and a new visit starts with none, so a note stays as written until a
+  // fresh list arrives (170, piece 31). The count keeps its own rule above.
   const memberListReads = useRef(0);
+  const beginMemberListRead = useCallback(() => {
+    const mine = ++memberListReads.current;
+    return (list: unknown[] | null) => {
+      if (activeSpaceIdRef.current !== spaceId || mine !== memberListReads.current) return;
+      setRoomMembers(list ? { spaceId, list: list as NoteRoomMember[] } : null);
+    };
+  }, [spaceId]);
   useEffect(() => {
     let cancelled = false;
     memberListReads.current += 1;
     setRoomMembers(null);
     const read = () => {
       const showCount = beginMemberCountRead();
-      const mine = ++memberListReads.current;
-      const newest = () => !cancelled && mine === memberListReads.current;
+      const showList = beginMemberListRead();
       void api.get(`/api/spaces/${spaceId}/members`).then(async (res) => {
         if (!res.ok) {
-          if (newest()) setRoomMembers(null);
+          if (!cancelled) showList(null);
           return;
         }
         const data = await res.json();
         if (cancelled) return;
         showCount(Array.isArray(data) ? data.length : 0);
-        if (newest()) setRoomMembers(Array.isArray(data) ? { spaceId, list: data as NoteRoomMember[] } : null);
-      }).catch(() => { if (newest()) setRoomMembers(null); });
+        showList(Array.isArray(data) ? data : null);
+      }).catch(() => { if (!cancelled) showList(null); });
     };
     read();
     rereadMemberCount.current = read;
@@ -946,7 +965,7 @@ export function SpaceChat({
       stopJoined();
       if (rereadMemberCount.current === read) rereadMemberCount.current = () => {};
     };
-  }, [spaceId, beginMemberCountRead]);
+  }, [spaceId, beginMemberCountRead, beginMemberListRead]);
 
   // Fetch default project for task creation
   useEffect(() => {
@@ -1690,6 +1709,7 @@ export function SpaceChat({
             spaceType={spaceType}
             onClose={() => setShowMembers(false)}
             beginMemberCountRead={beginMemberCountRead}
+            beginMemberListRead={beginMemberListRead}
             onMembersChanged={() => rereadMemberCount.current()}
           />
         )}

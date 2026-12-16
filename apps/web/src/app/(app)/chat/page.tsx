@@ -14,7 +14,7 @@ import { api, isSameWebSession } from '@/lib/api';
 import { messageDeepLinkDestination } from '@/lib/message-deep-link';
 import { useChatContext } from '@/lib/chat-context';
 import { useAnnounceScreen } from '@/lib/motion';
-import type { NoteRoom } from '@/lib/settled-agent-note';
+import type { NoteRoom, ThreadNoteIds } from '@/lib/settled-agent-note';
 
 export default function ChatPage() {
   const searchParams = useSearchParams();
@@ -25,6 +25,8 @@ export default function ChatPage() {
   const [threadLies, setThreadLies] = useState<PanelLies>('beside');
   // The open conversation's verified one-to-one agent, so its thread settles agent notes as the conversation does.
   const [noteRoom, setNoteRoom] = useState<NoteRoom | null>(null);
+  // The open thread's note agent ids, the other way: the conversation settles none when the two name different agents.
+  const [threadNoteIds, setThreadNoteIds] = useState<ThreadNoteIds | null>(null);
 
   const urlSpaceId = searchParams.get('space');
   const urlMessageId = searchParams.get('message');
@@ -201,6 +203,8 @@ export default function ChatPage() {
             highlightMessageId={urlMessageId || undefined}
             threadLies={threadLies}
             onNoteRoom={setNoteRoom}
+            threadNoteEmployeeIds={threadNoteIds?.spaceId === effectiveSpaceId && threadNoteIds.threadId === threadMessage?.id
+              ? threadNoteIds.noteEmployeeIds : undefined}
           />
         ) : view === 'preview' && urlSpaceId ? (
           <PublicSpacePreview key={urlSpaceId} spaceId={urlSpaceId} ready={spaces.length > 0 || spacesSettled}
@@ -223,6 +227,7 @@ export default function ChatPage() {
             spaceName={activeSpace.name}
             isDm={activeSpace.type === 'dm' || activeSpace.type === 'group_dm'}
             noteRoom={noteRoom?.spaceId === effectiveSpaceId ? noteRoom : null}
+            onNoteIds={setThreadNoteIds}
             broadcasts={supportsChatBroadcasts(activeSpace.type)}
             onClose={() => setThreadMessage(null)}
           />

@@ -216,3 +216,10 @@ export function settledAgentNotes(input: {
  * was worked out for.
  */
 export type NoteRoom = { spaceId: string; agent: NoteAgent | null; noteEmployeeIds: readonly string[] };
+
+/**
+ * What an open thread panel shares back with its conversation: the agent ids
+ * its loaded notes name, so notes naming two agents across the conversation
+ * and the thread settle none, in either list.
+ */
+export type ThreadNoteIds = { spaceId: string; threadId: string; noteEmployeeIds: readonly string[] };
