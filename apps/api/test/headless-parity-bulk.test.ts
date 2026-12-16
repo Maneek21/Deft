@@ -423,6 +423,7 @@ test('twenty first submissions wait before lookup and commit one effect and rece
   assert.deepEqual([state.lookups,state.writes,state.activities,state.receipts], [20,1,1,1]);
   assert.deepEqual([state.transactions,state.locks.length,new Set(state.locks).size], [20,20,1]);
   assert.equal(state.controls,20);
+  assert.equal(state.trace.length,164);
   assert.equal(state.statements,84); // one fewer membership read per transaction
   t.diagnostic('statements for 20 calls including transaction control and locks: ' +
     (state.statements + state.controls + state.locks.length + 2*state.transactions));
@@ -503,14 +504,14 @@ test('fallback starts at insertion and rejects unexpected credential kinds befor
   assert.match(state.insertSql,/statement_timestamp\(\)/);
 });
 
-test('bounded lock contention and confirmed rollback differ from lost commit acknowledgement', async t => {
+test('bounded lock contention rechecks access and receipt driver failure remains uncertain', async t => {
   const state = fixture(t);
   state.timeout = true;
   assert.deepEqual(await humanTaskBulkUpdate(args,writer),errorResult('Another request is in progress. Retry shortly with the same key and input.'));
   assert.deepEqual([state.controls,state.lookups,state.writes],[2,0,0]);
   state.timeout = false;
   state.failReceipt = true;
-  assert.deepEqual(await humanTaskBulkUpdate(args,writer),errorResult('The change could not be saved. No change was committed.'));
+  assert.deepEqual(await humanTaskBulkUpdate(args,writer),uncertain);
   assert.equal(state.receipts,0);
 });
 
@@ -529,9 +530,9 @@ for (const count of [1,20,50]) {
     const request = {...args,task_ids:state.visible};
     const costs: number[] = [];
     const sample = async (call: typeof request) => {
-      const before = state.statements + state.controls + state.locks.length + 2*state.transactions;
+      const before = state.trace.length;
       const answer = await humanTaskBulkUpdate(call,writer);
-      costs.push(state.statements + state.controls + state.locks.length + 2*state.transactions - before);
+      costs.push(state.trace.length - before);
       return answer;
     };
     const first = await sample(request);
@@ -544,12 +545,12 @@ for (const count of [1,20,50]) {
     state.receipt = null;
     state.unchanged.clear();
     state.failReceipt = true;
-    assert.deepEqual(await sample({...request,idempotency_key:'rollback'}),errorResult('The change could not be saved. No change was committed.'));
+    assert.deepEqual(await sample({...request,idempotency_key:'rollback'}),uncertain);
     state.timeout = true;
     assert.deepEqual(await sample({...request,idempotency_key:'busy'}),errorResult('Another request is in progress. Retry shortly with the same key and input.'));
-    t.diagnostic('statements for ' + count + ' fresh, replay, conflict, no-op, rollback, lock timeout: ' + costs.join(', '));
-    // One locked actor per transaction. A timed-out waiter must reauthorize after rollback.
-    assert.deepEqual(costs,[12,8,7,10,12,9]);
+    t.diagnostic('statements for ' + count + ' fresh, replay, conflict, no-op, receipt fault, lock timeout: ' + costs.join(', '));
+    // One locked actor per transaction. Aborts destroy the checkout without another command.
+    assert.deepEqual(costs,[12,8,7,10,11,8]);
   });
 }
 
@@ -786,7 +787,7 @@ test('owned checkout disposes failures on primary and busy transactions',async t
       state.failAt=(n,sql)=>n===which && sql.startsWith(phase);
       const answer=await humanTaskBulkUpdate(args,writer);
       assert.equal(state.releases.length,which);
-      assert.deepEqual(state.releases,which===1?[true]:[false,true]);
+      assert.deepEqual(state.releases,which===1?[true]:[true,true]);
       if(phase==='COMMIT') assert.deepEqual(answer,which===1 ? uncertain:noChange);
       if(phase==='BEGIN' || phase===timeoutSql) assert.deepEqual(answer,noChange);
     }
@@ -1000,8 +1001,8 @@ test('short local timeout reserves rollback time and a failed cleanup is uncerta
   let now=20000;
   t.mock.method(performance,'now',()=>now);
   const actor={...writer,requestStartedAtMs:20000};
-  state.onCheckout=()=>{now=33495;};
-  state.failReceipt=true;
+  state.failAt=(_,sql)=>{if(sql.startsWith('BEGIN'))now=33495;return false;};
+  state.advance=()=>{if(state.writes)now=33499;};
   state.rollbackLost=true;
   assert.deepEqual(await humanTaskBulkUpdate(args,actor),uncertain);
   assert.ok(state.limits.includes(1));
@@ -1010,7 +1011,7 @@ test('short local timeout reserves rollback time and a failed cleanup is uncerta
   assert.deepEqual(state.releases,[true]);
 });
 
-test('slow checkout gets no BEGIN, and a busy recheck with a failed rollback stays neutral',async t=>{
+test('slow checkout gets no BEGIN, and a busy recheck with an aborted query stays neutral',async t=>{
   const state=fixture(t);
   let now=20000;
   t.mock.method(performance,'now',()=>now);
@@ -1023,7 +1024,7 @@ test('slow checkout gets no BEGIN, and a busy recheck with a failed rollback sta
   state.timeout=true;
   state.failAt=(n,sql)=>n===3 && (sql.includes('org_members') || sql==='ROLLBACK');
   assert.deepEqual(await humanTaskBulkUpdate(args,writer),noChange);
-  assert.deepEqual(state.releases,[true,false,true]);
+  assert.deepEqual(state.releases,[true,true,true]);
 });
 
 test('unaffordable setup acknowledgements never send the protected query',async t=>{
@@ -1106,7 +1107,7 @@ test('joint terminal and commit budget, and delayed final acknowledgement stop b
       if(read===afterRead) now=afterRead ? 30600 : 27500;
     };
     const actor={...writer,principal_kind:'oauth' as const,grant_id:'grant'};
-    assert.deepEqual(await humanTaskBulkUpdate(args,actor),uncertain);
+    assert.deepEqual(await humanTaskBulkUpdate(args,actor),noChange);
     assert.equal(state.trace.includes('COMMIT'),false);
     assert.equal(state.trace.at(-1),'ROLLBACK');
     assert.equal(state.trace.at(-2)!.includes('clock_timestamp'),afterRead);
@@ -1122,17 +1123,24 @@ test('aborted SQL, delayed rollback and disposal cannot authorize another checko
     if(sql.includes('org_members'))throw Object.assign(Error('aborted'),{code:'25P02'});
     return false;
   };
-  state.onRollback=()=>{now=34999;};
   assert.deepEqual(await humanTaskBulkUpdate(args,writer),noChange);
-  assert.equal(state.trace.at(-1),'ROLLBACK');
+  assert.match(state.trace.at(-1)!,/org_members/);
   assert.deepEqual(state.releases,[true]);
   now=20000;
+  state.failAt=()=>false;
+  state.active=false;
+  state.onRollback=()=>{now=34999;};
+  assert.equal((await humanTaskBulkUpdate(args,writer)).isError,true);
+  assert.equal(state.trace.at(-1),'ROLLBACK');
+  assert.deepEqual(state.releases,[true,true]);
+  now=20000;
+  state.active=true;
   state.onRollback=()=>{};
   state.onRelease=()=>{now=35000;};
   state.failAt=()=>false;
   state.timeout=true;
   assert.deepEqual(await humanTaskBulkUpdate(args,writer),noChange);
-  assert.equal(state.transactions,2);
+  assert.equal(state.transactions,3);
 });
 
 test('preauthorization refusal rolls back without a commit or a lookup',async t=>{
@@ -1208,4 +1216,140 @@ test('each execution method checks the installed bound without another setup',as
     assert.deepEqual(await read().catch(()=>[]),[]);
     assert.deepEqual(state.trace,['BEGIN ISOLATION LEVEL READ COMMITTED',timeoutSql]);
   } finally { await client.query('ROLLBACK'); client.release(); }
+});
+
+test('unchanged tasks need one completion registration before a receipt, replay needs only live access',async t=>{
+  const state=fixture(t);
+  state.unchanged=new Set(args.task_ids);
+  const actor={...writer,principal_kind:'human' as const,requestStartedAtMs:performance.now()};
+  const early:Promise<void>[]=[];
+  for(const afterResponse of [undefined,()=>{throw Error('registration failed');},
+    (finish:()=>Promise<void>)=>{early.push(finish(),finish());throw Error('closed');}]){
+    assert.deepEqual(await invokeBulk(args,{...actor,afterResponse}),noChange);
+    assert.deepEqual([state.receipt,state.receipts,state.writes,state.activities],[null,0,0,0]);
+    assert.equal(state.trace.at(-1),'ROLLBACK');
+  }
+  await Promise.all(early);
+  let registrations=0;
+  const before:number[]=[];
+  const request={...actor,afterResponse:(finish:()=>Promise<void>)=>{
+    if(++registrations>1)throw Error('slot consumed');
+    before.push(state.receipts);
+    early.push(finish(),finish());
+  }};
+  const answer=await invokeBulk(args,request);
+  await Promise.all(early);
+  assert.equal(answer.isError,false);
+  assert.equal(JSON.parse(answer.content[0]!.text).updated,0);
+  assert.deepEqual(before,[0]);
+  assert.equal(early[2],early[3]);
+  assert.deepEqual(await invokeBulk(args,actor),answer);
+  assert.deepEqual(await invokeBulk(args,request),answer);
+  assert.equal(registrations,1);
+  state.tokenActive=false;
+  assert.equal((await invokeBulk(args,actor)).isError,true);
+  state.tokenActive=true;
+  state.receipt=null;
+  const next={...args,idempotency_key:'another'};
+  assert.deepEqual(await invokeBulk(next,request),noChange);
+  assert.equal(registrations,2);
+  assert.deepEqual([state.receipts,state.writes,state.activities],[1,0,0]);
+  assert.deepEqual(await humanTaskBulkUpdate(next,actor),answer);
+  assert.equal(state.receipts,2);
+});
+
+test('three unchanged receipts hold three slots until completion and duplicate finishes release only once',async t=>{
+  const state=fixture(t);
+  state.unchanged=new Set(args.task_ids);
+  const callbacks:Array<()=>Promise<void>>=[];
+  const actor={...writer,principal_kind:'human' as const,requestStartedAtMs:performance.now(),
+    afterResponse:(fn:()=>Promise<void>)=>{callbacks.push(fn);}};
+  const run=(idempotency_key:string)=>invokeBulk({...args,idempotency_key},actor);
+  try {
+    for(const key of ['a','b','c']){
+      state.receipt=null;
+      assert.equal((await run(key)).isError,false);
+    }
+    assert.equal(callbacks.length,3);
+    assert.deepEqual(await run('blocked'),noChange);
+    await Promise.all([callbacks[0]!(),callbacks[0]!()]);
+    state.receipt=null;
+    assert.equal((await run('d')).isError,false);
+    assert.deepEqual(await run('still-blocked'),noChange);
+    assert.deepEqual([state.receipts,state.transactions,state.activities],[4,4,0]);
+  } finally {await Promise.all(callbacks.map(fn=>fn()));}
+});
+
+test('server abort restores the long default before cleanup, even for wrapped errors',async t=>{
+  const state=fixture(t);
+  for(const code of ['25P02','57014','40001','08006']){
+    let bound=30000;
+    const afterAbort:string[]=[];
+    state.onSetting=()=>{bound=3500;};
+    state.failAt=(_,sql)=>{
+      if(sql.startsWith('insert into "oauth_audit_events"')){
+        bound=30000;
+        const error=Object.assign(Error('server abort'),{code});
+        throw code==='57014'?new Error('wrapped',{cause:error}):error;
+      }
+      if(bound===30000 && !sql.startsWith('BEGIN') && sql!==timeoutSql)afterAbort.push(sql);
+      return false;
+    };
+    assert.deepEqual(await humanTaskBulkUpdate(args,writer),uncertain);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(afterAbort,[]);
+    assert.equal(state.releases.at(-1),true);
+  }
+  assert.equal(state.transactions,4);
+  assert.equal(state.receipts,0);
+});
+
+test('a swallowed driver fault invalidates every subsequent command on that checkout',async t=>{
+  const state=fixture(t);
+  const client=await db.$client.connect();
+  try {
+    await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+    const guard=timedBulkTransaction(client,()=>12000);
+    await guard.setup();
+    state.failAt=()=>true;
+    await guard.tx.select().from(tasks).catch(()=>[]);
+    const count=state.trace.length;
+    state.failAt=()=>false;
+    await assert.rejects(guard.tx.select().from(tasks).execute());
+    assert.throws(guard.checkCommit);
+    assert.equal(await guard.rollback(),false);
+    assert.equal(state.trace.length,count);
+  } finally {client.release(true);}
+});
+
+test('deadline with a live rollback permits retry only for fresh work',async t=>{
+  const state=fixture(t);
+  let now=20000;
+  t.mock.method(performance,'now',()=>now);
+  for(const phase of ['before','after','lost','prior']){
+    now=20000;
+    state.trace=[];
+    state.receipt=phase==='prior'?uncertain:null;
+    state.rollbackLost=phase==='lost';
+    const writes=state.writes;
+    state.advance=()=>{
+      if(phase==='prior'?state.trace.at(-1)!.includes('oauth_audit_events'):
+        phase==='before'?state.trace.at(-1)!.includes('"estimation"'):state.writes>writes)now=30600;
+    };
+    assert.deepEqual(await humanTaskBulkUpdate(args,writer),phase==='lost'||phase==='prior'?uncertain:noChange);
+    assert.equal(state.trace.at(-1),'ROLLBACK');
+    assert.equal(state.releases.at(-1),phase==='lost');
+    assert.equal(state.writes-writes,phase==='after'||phase==='lost'?1:0);
+    assert.equal(state.receipts,0);
+  }
+});
+
+test('checkout with only a few milliseconds left destroys the client before BEGIN',async t=>{
+  const state=fixture(t);
+  let now=20000;
+  t.mock.method(performance,'now',()=>now);
+  state.onCheckout=()=>{now=33495;};
+  assert.deepEqual(await humanTaskBulkUpdate(args,writer),noChange);
+  assert.deepEqual(state.trace,[]);
+  assert.deepEqual(state.releases,[true]);
 });

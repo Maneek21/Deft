@@ -53,6 +53,27 @@ for (const outcome of ['COMMIT','ROLLBACK'] as const) {
   });
 }
 
+test('tighter startup limits survive bulk setup and both boundaries on the same backend',{skip:!url,timeout:15000},async()=>{
+  const pool=new pg.Pool({connectionString:url,max:1,options:'-c lock_timeout=500 -c statement_timeout=600'});
+  try {
+    const client=await pool.connect();
+    try {
+      const settings=async()=>(await client.query(`SELECT pg_backend_pid() AS pid,
+        current_setting('lock_timeout') AS lock_text, current_setting('statement_timeout') AS statement_text`)).rows[0];
+      const baseline=await settings();
+      assert.equal(baseline.lock_text,'500ms');
+      assert.equal(baseline.statement_text,'600ms');
+      for(const boundary of ['COMMIT','ROLLBACK']){
+        await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+        await timedBulkTransaction(client,()=>12000).setup();
+        assert.deepEqual(await settings(),baseline);
+        assert.equal((await client.query(boundary)).command,boundary);
+        assert.deepEqual(await settings(),baseline);
+      }
+    } finally {client.release(true);}
+  } finally {await pool.end();}
+});
+
 function signal() {
   let open!: () => void;
   const wait = new Promise<void>(resolve => { open = resolve; });
@@ -175,14 +196,20 @@ test('bulk first submissions serialize across PostgreSQL connections and roll ba
     assert.deepEqual(await run(' '+key+' '),results[0]);
     assert.deepEqual(await run(key+'other'),errorResult('Check the original receipt before trying again.'));
     assert.deepEqual(await facts(),committed);
+    const unchanged={task_ids:ids.slice(0,3),updates:{assignee_id:recipient},idempotency_key:'noop'};
+    const transport={...ctx,requestStartedAtMs:performance.now()};
+    const refused=await invokeBulk(unchanged,transport);
+    assert.deepEqual(refused.structuredContent,{code:'ATTEMPT_NOT_APPLIED',retryable:true});
+    assert.deepEqual(await facts(),committed);
     const noop = await run('noop');
+    assert.deepEqual(await invokeBulk(unchanged,{...transport,requestStartedAtMs:performance.now()}),noop);
     assert.equal(JSON.parse(noop.content[0]!.text).updated,0);
     assert.deepEqual(await run('noop'),noop);
     const baseline = {...committed,receipts:3};
     assert.deepEqual(await facts(),baseline);
     failReceipt = true;
     assert.deepEqual(await run('fault',ids.slice(0,3),{assignee_id:members[2]!,priority:'p3'}),
-      errorResult('The change could not be saved. No change was committed.'));
+      errorResult('Check the original receipt before trying again.'));
     assert.equal(failReceipt,false);
     assert.equal(receiptAttempts,4);
     assert.deepEqual(await facts(),baseline);
