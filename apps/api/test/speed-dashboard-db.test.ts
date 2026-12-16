@@ -5,18 +5,22 @@
  * two answers agree in every byte, their time of answer too. Time per call is printed, not asserted.
  *
  * Messages of one and the same time are the one case the route as it was gave no rule for. The rows compared above
- * have none; the last test has them.
+ * have none; a test of their own has them.
+ *
+ * Every compared fixture is also measured at the ordinary pool: how many connections one request holds at once, and
+ * for how long in all. Home's own reads run two at a time; a read's own lookups (waiting comments, mention names) may
+ * ask for more, and the pool's size bounds both. Hold times are printed, and flagged where they are not lower.
  *
  * Run: pnpm --filter @deft/api test test/speed-dashboard-db.test.ts
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { after, before, mock, test } from 'node:test';
+import { after, before, mock, test, type TestContext } from 'node:test';
 import pg from 'pg';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
-const { closeDb } = await import('../src/lib/db.js');
+const { closeDb, db } = await import('../src/lib/db.js');
 const { dashboardRoutes } = await import('../src/routes/dashboard.js');
 const { dashboardBeforeRoutes } = await import('./speed-dashboard-before.test.js');
 
@@ -247,6 +251,103 @@ async function pair(userId: string, zone: string) {
   }
 }
 
+// The pool every request of the app reads through; the fixture has a connection of its own, outside it.
+const ordinary = (db as typeof db & { $client: pg.Pool }).$client;
+
+/** One request's checkouts of the ordinary pool, each timed from the moment it is handed out to its release. */
+async function pooled(userId: string, path: string) {
+  const busy = () => [ordinary.totalCount - ordinary.idleCount, ordinary.waitingCount];
+  assert.deepEqual(busy(), [0, 0], 'no connection is held or waited for before a request');
+  const listeners = () => [ordinary.listenerCount('acquire'), ordinary.listenerCount('release')];
+  const already = listeners();
+  const open = new Map<pg.PoolClient, number>();
+  const holds: number[] = [];
+  const wrong: string[] = [];
+  let acquisitions = 0;
+  let peak = 0;
+  let waiting = 0;
+  const acquired = (client: pg.PoolClient) => {
+    if (open.has(client)) wrong.push('a held connection was handed out again');
+    open.set(client, performance.now());
+    acquisitions += 1;
+    peak = Math.max(peak, open.size);
+    waiting = Math.max(waiting, ordinary.waitingCount);
+  };
+  const released = (_error: unknown, client: pg.PoolClient) => {
+    const since = open.get(client);
+    if (since === undefined) wrong.push('a release without its checkout');
+    else holds.push(performance.now() - since);
+    open.delete(client);
+  };
+  ordinary.on('acquire', acquired);
+  ordinary.on('release', released);
+  let answer: Awaited<ReturnType<typeof call>>;
+  try {
+    answer = await call(userId, path);
+  } finally {
+    ordinary.off('acquire', acquired);
+    ordinary.off('release', released);
+  }
+  assert.deepEqual(listeners(), already, 'the listeners are gone');
+  assert.deepEqual(wrong, []);
+  assert.ok(acquisitions > 0 && peak > 0, 'the request was seen at the pool');
+  assert.deepEqual([open.size, holds.length], [0, acquisitions], 'every checkout was released and timed');
+  assert.deepEqual(busy(), [0, 0], 'no connection is held or waited for after a request');
+  return { ...answer, peak, waiting, acquisitions, held: holds.reduce((sum, one) => sum + one, 0) };
+}
+
+type Pooled = Awaited<ReturnType<typeof pooled>>;
+/** What one side did over a fixture's measured requests. */
+type Side = { peak: number; waiting: number; acquisitions: number; held: number[] };
+/** Which of a request's reads ask the pool for several connections at once, if any. */
+type Fan = 'none' | 'comment previews' | 'mention names';
+const measured: Array<{ label: string; fan: Fan; before: Side; after: Side; lower: boolean }> = [];
+/** Requests of each side per fixture: the first ones only warm the connections; which side goes first alternates. */
+const WARM = 2;
+const ROUNDS = 8;
+
+const median = (values: number[]) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  return (sorted[(sorted.length - 1) >> 1]! + sorted[sorted.length >> 1]!) / 2;
+};
+
+/** Measures one fixture at the pool, the route as it was and as it is in turn, on rows both answer alike. */
+async function atThePool(t: TestContext, label: string, userId: string, zone: string, fan: Fan) {
+  const paths = { before: `/api/before${zone}`, after: `/api/dashboard${zone}` };
+  const runs = { before: [] as Pooled[], after: [] as Pooled[] };
+  mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  try {
+    for (let round = -WARM; round < ROUNDS; round += 1) {
+      const one = {} as Record<'before' | 'after', Pooled>;
+      for (const side of round % 2 ? ['after', 'before'] as const : ['before', 'after'] as const) one[side] = await pooled(userId, paths[side]);
+      assertSameBytes(one.after.bytes, one.before.bytes, `${label}, round ${round}`);
+      if (round >= 0) { runs.before.push(one.before); runs.after.push(one.after); }
+    }
+  } finally {
+    mock.timers.reset();
+  }
+  const side = (all: Pooled[]): Side => ({
+    peak: Math.max(...all.map((one) => one.peak)), waiting: Math.max(...all.map((one) => one.waiting)),
+    acquisitions: all[0]!.acquisitions, held: all.map((one) => one.held),
+  });
+  const before = side(runs.before);
+  const after = side(runs.after);
+  assert.deepEqual([before.held.length, after.held.length], [ROUNDS, ROUNDS], 'a sample is missing');
+  const max = ordinary.options.max!;
+  assert.ok(before.peak <= max && after.peak <= max, `${label}: more connections than the pool holds`);
+  // With no read fanning out inside itself, what is held at once is Home's own two reads at most.
+  if (fan === 'none') assert.ok(after.peak <= 2, `${label}: ${after.peak} connections held at once`);
+  const lower = median(after.held) < median(before.held);
+  measured.push({ label, fan, before, after, lower });
+
+  const { all, unread } = await chats(userId);
+  const projects = JSON.parse(runs.before[0]!.text).projects.length as number;
+  const shown = (of: Side) => `peak ${of.peak} (waiting ${of.waiting}), checkouts ${of.acquisitions}, held median `
+    + `${median(of.held).toFixed(2)} ms, samples [${of.held.map((one) => one.toFixed(2)).join(', ')}]`;
+  t.diagnostic(`[speed-dashboard-pool] ${lower ? 'lower' : 'NOT LOWER'} | ${label} | fan-out: ${fan} | chats ${all}, unread ${unread}, `
+    + `projects ${projects}, pool max ${max} | before: ${shown(before)} | after: ${shown(after)}`);
+}
+
 /** Fails at the first byte two answers differ in, showing what surrounds it: whole answers are cut short in a log. */
 function assertSameBytes(is: Buffer, was: Buffer, label: string) {
   if (is.equals(was)) return;
@@ -295,6 +396,7 @@ test('Home answers the same bytes as before, with at most three statements for i
       assert.ok(is.statements - rest <= 3, line);
       assert.ok(is.statements <= was.statements, line);
       assert.ok(is.rows <= was.rows, line);
+      await atThePool(t, `${who}${zone}`, id, zone, 'none');
     }
   }
 });
@@ -365,11 +467,12 @@ test('the same bytes, at most three statements, with more than two hundred unrea
   assert.ok(rest > 0, `the counter missed statements: ${line}`);
   assert.ok(is.statements - rest <= 3, line);
   assert.ok(is.rows <= was.rows, line);
+  await atThePool(t, 'many chats', person, '', 'none');
 });
 
 // The route as it was could read any one of them. Now it is the one with the highest id, on the card and off it: a
 // chat off the card still takes of the card's mention names, so which of its messages is read shows on the card.
-test('of messages of one time the one with the highest id is read, every time, on the card and off it', { skip }, async () => {
+test('of messages of one time the one with the highest id is read, every time, on the card and off it', { skip }, async (t) => {
   const person = await fx.addPerson();
   const writer = fx.people.member2;
   for (let i = 0; i < 11; i += 1) await chat('public', [person]);
@@ -425,6 +528,51 @@ test('of messages of one time the one with the highest id is read, every time, o
     // very bytes: the choice made above is one it could have made, and no new outcome is possible.
     await lowerIds('-');
     assertSameBytes(tied, await answer('/api/before'), `as before, mentions on -${crowdOn}`);
+    await atThePool(t, `mentions on -${crowdOn}, times apart`, person, '', 'mention names');
     await lowerIds('+');
   }
+});
+
+// Home's one lookup per pending item: the document's name of each comment still waiting, all side by side
+// (lib/approval-review-facts.ts). Last, since these approvals are the newest activity in the workspace.
+test('twelve waiting document comments fill the pool, before and after, and no further', { skip }, async (t) => {
+  const person = await fx.addPerson();
+  const drive = await fx.insertDrive({ kind: 'open', name: 'Waiting comments' });
+  for (let i = 0; i < 12; i += 1) {
+    const document = await fx.insertDocument({ driveId: drive, title: `Waiting on ${i}` });
+    const action = randomUUID();
+    const comment = randomUUID();
+    await q(`INSERT INTO agent_actions (id, org_id, user_id, action, params, approval_tier, approval_status)
+      VALUES ($1, $2, $3, 'comment_on_document', $4, 'full', 'pending')`,
+    [action, fx.orgId, person, JSON.stringify({ document_id: document, comment_id: comment })]);
+    await q(`INSERT INTO document_comments (id, org_id, document_id, body_json, body_text, author_user_id, agent_user_id, action_id, is_deleted)
+      VALUES ($1, $2, $3, '{"type":"doc","content":[]}'::jsonb, 'Which date?', $4, $5, $6, true)`,
+    [comment, fx.orgId, document, person, fx.people.agentUser, action]);
+  }
+
+  const { was, is } = await pair(person, '');
+  assertSameBytes(is.bytes, was.bytes, 'waiting comments');
+  // A waiting comment's place is named by its own preview only, so all twelve names say all twelve were read.
+  const named = JSON.parse(was.text).agent_activity
+    .filter((action: { target?: { name?: string } }) => action.target?.name?.startsWith('Waiting on '));
+  assert.equal(named.length, 12);
+
+  await atThePool(t, 'waiting comments', person, '', 'comment previews');
+  const { before, after } = measured.at(-1)!;
+  assert.deepEqual([before.peak, after.peak], [4, 4], 'the previews fill the pool');
+  assert.ok(before.waiting > 0 && after.waiting > 0, 'and more of them wait for it');
+});
+
+test('at the pool, over every compared fixture: never more connections at once than before', { skip }, (t) => {
+  assert.equal(ordinary.options.max, 4);
+  // Seven viewers in three zones, the many chats, the two ways round of the ties, the waiting comments.
+  assert.equal(measured.length, 7 * 3 + 1 + 2 + 1, 'a fixture was not measured');
+  const most = { before: Math.max(...measured.map((one) => one.before.peak)), after: Math.max(...measured.map((one) => one.after.peak)) };
+  const alone = Math.max(...measured.filter((one) => one.fan === 'none').map((one) => one.after.peak));
+  const losses = measured.filter((one) => !one.lower).map((one) => one.label);
+  t.diagnostic(`[speed-dashboard-pool] pool max ${ordinary.options.max}; most held at once: before ${most.before}, after ${most.after}; `
+    + `after, with no read fanning out: ${alone}`);
+  t.diagnostic(`[speed-dashboard-pool] median held time not lower in ${losses.length} of ${measured.length} fixtures: ${losses.join('; ') || 'none'}`);
+  assert.equal(most.before, 4);
+  assert.ok(most.after <= most.before);
 });
