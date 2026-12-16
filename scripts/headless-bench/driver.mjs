@@ -148,6 +148,7 @@ export async function drive(argv=process.argv.slice(2),launch=spawn,observe=snap
     writeFileSync(dir+'/cpu-'+round+'.json',JSON.stringify(cpu));
     if (version!==2 || period!==200000 || quota*(mode==='small'?16:4)!==period) throw Error('Quota');
   }
+  code=64;
   if ((await watchdog(next,240000,stop)).ready!==true) throw Error('Missing worker');
   const reported={statements:0,reads:0},writes=[],database=[];
   function databaseFailure(phase,counts,actual,error) {

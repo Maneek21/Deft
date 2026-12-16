@@ -50,3 +50,16 @@ test('warm OAuth setup still enforces one read per request',async()=>{
     assert.equal(metricRows('x',[row],[]).find(m=>m.key.endsWith('/authReadsPerRpc')).limit,1);
   }
 });
+
+test('missing and mismatched database rounds produce safe invalid summaries',()=>{
+  const rows=[{round:1,name:'task_get',statements:2,reads:1}];
+  const entry={key:database.seriesKey(rows[0]),calls:2,reads:1};
+  const check=records=>database.databaseFailures(records,1,rows,[]);
+  assert.deepEqual(check([{round:1,database:[entry]}]),[]);
+  for (const records of [[],[{round:1}],[{round:1,database:null}]]) {
+    assert.deepEqual(check(records),['Incomplete database evidence']);
+  }
+  for (const entries of [[],[null],[{...entry,calls:3}]]) {
+    assert.deepEqual(check([{round:1,database:entries}]),['Invalid database series in round 1']);
+  }
+});

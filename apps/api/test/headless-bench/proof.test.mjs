@@ -81,7 +81,7 @@ test('host records quick and round three requests and stops immediately on a ful
   const {mkdtempSync,readFileSync,writeFileSync,rmSync}=await import('node:fs');
   const {tmpdir}=await import('node:os');
   const {join}=await import('node:path');
-  for(const [timeout,controlled,offset,incomplete,role='guest'] of [[false,false,true],[true,false],[false,false,false,true],[false,false],[false,true],[false,true,false,false,'member']]) {
+  for(const [timeout,controlled,offset,incomplete,role='guest'] of [[false,true,false,false,'unready'],[false,false,true],[true,false],[false,false,false,true],[false,false],[false,true],[false,true,false,false,'member']]) {
     const dir=mkdtempSync(join(tmpdir(),'bench-host-'));
     t.after(()=>rmSync(dir,{recursive:true,force:true}));
     writeFileSync(join(dir,'fixture.json'),JSON.stringify({day:1}));
@@ -92,7 +92,7 @@ test('host records quick and round three requests and stops immediately on a ful
       const send=data=>child.stdout.write('@bench '+JSON.stringify(data)+'\n');
       if (controlled) send({waiting:true});
       if (controlled) send({cpu:{version:2,quota:12500,period:200000}});
-      send({ready:true});
+      send({ready:role!=='unready'});
       const probes=['hidden','write','module','privateCatalog','privateRead','other'];
       const frames=probes.flatMap(probe=>['start','end'].map(edge=>({probe,edge})));
       function permission(id) {
@@ -142,7 +142,10 @@ test('host records quick and round three requests and stops immediately on a ful
     };
     const run=()=>drive(controlled?[dir,'small',role,'3']:[dir,'quick','member','1'],launch,()=>({
       calls:calls+setup,reads:calls,hidden:'same',created:created.slice(),total:created.length,counter:created.length}),()=>()=>{});
-    if(incomplete) {
+    if(role==='unready') {
+      await assert.rejects(run(),/Missing worker/);
+      assert.equal(driver.exitStatus,64);
+    } else if(incomplete) {
       await assert.rejects(run(),/Incomplete permissions/);
       assert.equal(driver.exitStatus,68);
     } else if(offset) {

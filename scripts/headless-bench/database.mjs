@@ -76,6 +76,22 @@ export function verifySeries(entries,rows,probes) {
   if (expected.size) throw Error('Missing database series');
 }
 
+// Keep evidence failures in the saved summary without exposing raw entries.
+export function databaseFailures(records,rounds,rows,probes) {
+  if (records.length!==rounds || records.some((d,i)=>d.round!==i+1 || !Array.isArray(d.database))) {
+    return ['Incomplete database evidence'];
+  }
+  const failures=[];
+  for (const {round,database} of records) {
+    try {
+      verifySeries(database,rows.filter(r=>r.round===round),probes.filter(p=>(p.round??rounds)===round));
+    } catch {
+      failures.push('Invalid database series in round '+round);
+    }
+  }
+  return failures;
+}
+
 // Phase, completed checkpoints, reported calls/reads and observed calls/reads. Missing counts use -1.
 export function diagnostic(phase,index,reported,actual) {
   return [phase,index,reported?.statements,reported?.reads,actual?.calls,actual?.reads]

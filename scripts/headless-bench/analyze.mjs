@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { analyzeRow, permissionRow } from './analysis.mjs';
 import { project, summarize } from './report.mjs';
-import { verifySeries } from './database.mjs';
+import { databaseFailures } from './database.mjs';
 import { metricRows } from './pair.mjs';
 
 const [dir, output, sha, role, mode] = process.argv.slice(2);
@@ -31,7 +31,7 @@ for await (const line of createInterface({ input: createReadStream(dir + '/sampl
     info = { ...sample, sha, tokenizer:'js-tiktoken@1.0.21/o200k_base' };
     continue;
   }
-  if (sample.database) { database.push(sample); continue; }
+  if (Object.hasOwn(sample,'database') || Object.keys(sample).every(key=>key==='round')) { database.push(sample); continue; }
   if (sample.complete) { end = sample; continue; }
   if (sample.probe) { probes.push(permissionRow(sample,count,sha,role,mode)); continue; }
   const row = analyzeRow(sample, ids, count, sha);
@@ -46,12 +46,7 @@ report.probes = probes;
 const misses=probes.filter(p=>p.probe==='gatewayMiss');
 const rounds=mode==='quick'?1:3;
 report.database=database;
-if (database.length!==rounds || database.some((d,i)=>d.round!==i+1 || !Array.isArray(d.database))) {
-  invalid.push('Incomplete database evidence');
-}
-for (const {round,database:entries} of database) {
-  verifySeries(entries,rows.filter(r=>r.round===round),probes.filter(p=>(p.round??rounds)===round));
-}
+invalid.push(...databaseFailures(database,rounds,rows,probes));
 if (probes.length!==6+rounds || misses.length!==rounds || misses.some((p,i)=>p.round!==i+1) ||
     probes.some(p=>!p.valid) || ['hidden','write','module','privateCatalog','privateRead','other']
     .some(name=>!probes.some(p=>p.probe===name))) invalid.push('Missing or invalid permission probe');

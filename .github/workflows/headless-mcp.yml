@@ -153,6 +153,8 @@ jobs:
             echo '[]' > "$RUNNER_TEMP/accepted.json"
           fi
           test "$(git -C runner rev-parse HEAD)" = "$GATES"
+          # The subject's kr1.json takes precedence, even when empty. Only subjects
+          # without that file use owner-proof.json to request removals from a nonempty inventory.
           if [[ -f head/scripts/headless-bench/kr1.json ]]; then
             cp head/scripts/headless-bench/kr1.json "$RUNNER_TEMP/candidate.json"
           else
