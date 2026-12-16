@@ -58,6 +58,17 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Download named evidence
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: artifact-contract
+          path: restored/
+      - name: Wait before retrying download
+        if: ${{ steps.download.outcome == 'failure' }}
+        run: sleep 25
+      - name: Retry download of named evidence
+        if: ${{ steps.download.outcome == 'failure' }}
         uses: actions/download-artifact@v8
         with:
           name: artifact-contract

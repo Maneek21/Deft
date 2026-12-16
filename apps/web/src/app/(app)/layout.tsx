@@ -135,6 +135,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // In-app pop-ups for arriving notifications (lib/notification-toast.ts, 169).
   const [notificationToasts, setNotificationToasts] = useState(EMPTY_NOTIFICATION_TOASTS);
   const ownMessageIds = useRef<Set<string>>(new Set());
+  // Top-level messages from others as they arrived: a plain mention in the room on screen does not pop up.
+  const topLevelMessageIds = useRef<Set<string>>(new Set());
   // Notifications already shown here: the same event again (a reconnect) does not bring a closed card back.
   const toastedIds = useRef<Set<string>>(new Set());
   const doNotDisturbRef = useRef(false);
@@ -142,6 +144,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     setNotificationToasts(EMPTY_NOTIFICATION_TOASTS);
     ownMessageIds.current.clear();
+    topLevelMessageIds.current.clear();
     toastedIds.current.clear();
   }, [user?.id]);
   const dismissNotificationToastById = useCallback((id: string) => {
@@ -151,6 +154,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     setNotificationToasts((stack) => dismissNotificationToast(stack, card.id));
     router.push(card.href);
   }, [router]);
+  const dismissAllNotificationToasts = useCallback(() => {
+    setNotificationToasts(EMPTY_NOTIFICATION_TOASTS);
+  }, []);
   const openMoreNotificationToasts = useCallback(() => {
     setNotificationToasts(EMPTY_NOTIFICATION_TOASTS);
     router.push('/inbox');
@@ -346,6 +352,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         return;
       }
       if (data.parent_id) return; // thread replies don't count as unread for the space
+      // Sent before its notifications (api routes/messages.ts), so the pop-up for it can tell it is on screen.
+      rememberRecent(topLevelMessageIds.current, data.id);
 
       setActiveSpaceId((currentActive) => {
         if (data.space_id !== currentActive || !pathname.startsWith('/chat')) {
@@ -380,6 +388,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         userId: user?.id,
         doNotDisturb: doNotDisturbRef.current,
         ownMessageIds: ownMessageIds.current,
+        topLevelMessageIds: topLevelMessageIds.current,
         visible: document.visibilityState === 'visible',
         openRoomId,
       });
@@ -853,6 +862,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               onOpen={openNotificationToast}
               onDismiss={dismissNotificationToastById}
               onMore={openMoreNotificationToasts}
+              onDismissAll={dismissAllNotificationToasts}
             />
           </BottomNotices>
         </div>

@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { chatTextExamples, generatedChatText, longChatText, repeatedOpenings } from '../../../packages/shared/test/helpers/chat-text-fixtures.js';
+import { normalizePlainAgentMentions } from '../src/lib/agent-mention-normalization.js';
+import { keywordSearchText } from '../src/lib/keyword-text.js';
+import { hasCanonicalDeftyMention, removeLegacyMentionTokens } from '../src/lib/legacy-mention-tokens.js';
+import { parseMentions } from '../src/lib/mentions.js';
+import { toPlainText } from '../src/lib/plain-text.js';
+import { mentionSafeEnd } from '../src/lib/preview-cut.js';
+import { frozenNormalizePlainAgentMentions } from './helpers/frozen-agent-mention-normalization.js';
+import {
+  frozenHasCanonicalDeftyMention,
+  frozenKeywordSearchText,
+  frozenMentionSafeEnd,
+  frozenParseMentions,
+  frozenRemoveLegacyMentionTokens,
+  frozenToPlainText,
+} from './helpers/frozen-message-text.js';
+
+const agents = [
+  { userId: 'casey-agent', name: 'Casey', slug: 'casey' },
+  { userId: 'rory-agent', name: 'Rory', slug: 'rory' },
+];
+const competing = ['Casey'];
+
+test('toPlainText matches the frozen reference on 10,000 generated chat inputs', () => {
+  let sample = 0;
+  for (const input of [null, undefined, ...chatTextExamples, ...generatedChatText(), longChatText(100_000)]) {
+    assert.equal(toPlainText(input), frozenToPlainText(input), 'sample ' + sample);
+    sample += 1;
+  }
+});
+
+for (const nativeMentions of ['false', 'true']) {
+  test('parseMentions matches the frozen reference on 10,000 inputs with native mentions ' + nativeMentions, (t) => {
+    const name = 'DEFT_NATIVE_MENTIONS_ENABLED';
+    const previous = process.env[name];
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+    process.env[name] = nativeMentions;
+    let sample = 0;
+    for (const input of [...chatTextExamples, ...generatedChatText(), longChatText(100_000)]) {
+      assert.deepEqual(parseMentions(input), frozenParseMentions(input), 'sample ' + sample);
+      sample += 1;
+    }
+  });
+}
+
+test('agent-name normalization matches the frozen reference on 10,000 generated chat inputs', () => {
+  let sample = 0;
+  for (const input of [...chatTextExamples, ...generatedChatText(), longChatText(100_000)]) {
+    const reason = 'sample ' + sample;
+    assert.equal(hasCanonicalDeftyMention(input), frozenHasCanonicalDeftyMention(input), reason);
+    assert.equal(removeLegacyMentionTokens(input), frozenRemoveLegacyMentionTokens(input), reason);
+    assert.deepEqual(
+      normalizePlainAgentMentions(input, agents, competing),
+      frozenNormalizePlainAgentMentions(input, agents, competing),
+      reason,
+    );
+    sample += 1;
+  }
+});
+
+test('mentionSafeEnd and keywordSearchText match the frozen reference on ordinary chat inputs', () => {
+  let sample = 0;
+  for (const input of [...chatTextExamples, ...generatedChatText(), longChatText(100_000)]) {
+    const reason = 'sample ' + sample;
+    assert.equal(mentionSafeEnd(input, 200), frozenMentionSafeEnd(input, 200), reason);
+    assert.equal(keywordSearchText(input), frozenKeywordSearchText(input), reason);
+    sample += 1;
+  }
+});
+
+for (const [label, fn] of [
+  ['toPlainText', toPlainText],
+  ['parseMentions', parseMentions],
+  ['normalizePlainAgentMentions', (input: string) => normalizePlainAgentMentions(input, agents, competing)],
+  ['hasCanonicalDeftyMention', hasCanonicalDeftyMention],
+  ['removeLegacyMentionTokens', removeLegacyMentionTokens],
+  ['mentionSafeEnd', (input: string) => mentionSafeEnd(input, 200)],
+  ['keywordSearchText', keywordSearchText],
+] as const) {
+  test(label + ' processes 100,000 characters of formatted chat within two seconds', (t) => {
+    if (label === 'parseMentions') {
+      const name = 'DEFT_NATIVE_MENTIONS_ENABLED';
+      const previous = process.env[name];
+      t.after(() => {
+        if (previous === undefined) delete process.env[name];
+        else process.env[name] = previous;
+      });
+      process.env[name] = 'false';
+    }
+    // Generous on purpose: a shared runner is slow, and text read again and
+    // again took from 10 seconds to minutes.
+    for (const input of [longChatText(100_000), ...repeatedOpenings(40_000)]) {
+      const start = performance.now();
+      fn(input);
+      const elapsed = performance.now() - start;
+      assert.ok(elapsed < 2_000, label + ' took ' + elapsed.toFixed(2) + ' ms on ' + input.slice(0, 30));
+    }
+  });
+}
+
+test('toPlainText stays linear on repeated unfinished openings', () => {
+  const { indexOf } = String.prototype;
+  const measureIndexOfWork = (input: string) => {
+    let scanned = 0;
+    try {
+      String.prototype.indexOf = function (this: string, needle: string, from = 0) {
+        const at = indexOf.call(this, needle, from);
+        scanned += 1 + Math.max(0, (at < 0 ? this.length : at) - from);
+        return at;
+      };
+      toPlainText(input);
+      return scanned;
+    } finally {
+      String.prototype.indexOf = indexOf;
+    }
+  };
+  for (const piece of ['<@', '<@rory|']) {
+    const small = measureIndexOfWork(piece.repeat(64));
+    const large = measureIndexOfWork(piece.repeat(256));
+    assert.ok(large <= 8 * small, `toPlainText ${JSON.stringify(piece)}: scan work grew from ${small} to ${large}`);
+  }
+});
+
+test('mentionSafeEnd and keywordSearchText stay fast on 15,000 unfinished native tokens', () => {
+  // Unbounded [[deft:...]] scans grow quadratically on repeated unfinished tokens;
+  // with bounded kind/id lengths, 15,000 openings finish in a few milliseconds.
+  const unfinishedTokens = '[[deft:person:'.repeat(15_000);
+  for (const [label, fn] of [
+    ['mentionSafeEnd', (s: string) => mentionSafeEnd(s, 200)],
+    ['keywordSearchText', keywordSearchText],
+  ] as const) {
+    const start = performance.now();
+    fn(unfinishedTokens);
+    const elapsed = performance.now() - start;
+    assert.ok(elapsed < 1_000, `${label} took ${elapsed.toFixed(2)} ms on 15,000 unfinished native tokens`);
+  }
+});
