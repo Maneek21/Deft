@@ -165,7 +165,10 @@ test('project and view retries restore current details while unmarked bulk resul
   const viewer = {...ctx, scopes: ['read:workspace', 'write:workspace', 'read:tasks', 'write:tasks']};
   const bulk = {success: true, requested: 2, updated: 1, updated_ids: ['task'], fields: ['priority']};
   let answer = textResult({});
+  t.mock.method(db,'transaction',async (fn: (tx: typeof db) => Promise<unknown>) => fn(db));
   t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}, values: unknown[]) => {
+    if (q.text.includes('pg_advisory_xact_lock')) return {rows:[{}]};
+    if (q.text.includes('from "org_members"') && q.text.includes('"role"')) return {rows:[['member']]};
     if (q.text.includes('from "tasks"')) return {rows: ['task', 'unchanged'].filter(id => values.includes(id)).map(id => [id])};
     if (q.text.includes('client_id')) return {rows: [[{result: answer}]]};
     if (q.text.includes('from "users" left join "org_members"')) return {rows: [['member', 'human', false]]};
@@ -390,4 +393,34 @@ test('write-only memory returns only an outcome for both direct writes and adapt
   const adapter = memoryWriteAdapter(writer, input, async () => true);
   const projection = await adapter.project(db as unknown as Parameters<typeof adapter.project>[0], 'id');
   assert.deepEqual(projection, {created: true});
+});
+
+test('undecodable matches refuse inactive task, chat and calendar callers before revealing completion state', async t => {
+  let active = false;
+  let guest = false;
+  let lookups = 0;
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text:string}) => {
+    if (q.text.includes('client_id')) { lookups++; return {rows:[[{result:{content:'unreadable'}}]]}; }
+    if (q.text.includes('from "org_members"')) return {rows:active ? [['member',guest ? 'guest' : 'member']] : []};
+    assert.fail('No projection or mutation expected for a malformed receipt');
+  });
+  const actor = {...ctx,scopes:['write:messages','write:tasks','write:calendar']};
+  const key = {idempotency_key:'corrupt'};
+  const calls = [
+    () => humanTaskUpdate({...key,task_id:'target'},actor),
+    () => humanMessagePost(args,actor),
+    () => humanSendMessage(args,actor),
+    () => humanCalendarEventCreate(key,actor),
+    () => humanCalendarEventUpdate({...key,event_id:'target'},actor),
+    () => humanCalendarEventCancel({...key,event_id:'target'},actor),
+  ];
+  for (const call of calls) {
+    active = false;
+    assert.deepEqual(await call(),errorResult('Workspace membership required'));
+    active = true;
+    for (guest of [false,true]) {
+      assert.deepEqual(await call(),errorResult('Check the original receipt before trying again.'));
+    }
+  }
+  assert.equal(lookups,3 * calls.length);
 });

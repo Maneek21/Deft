@@ -3,6 +3,8 @@ import {env} from '../src/lib/env.js';
 import assert from 'node:assert/strict';
 import {test, type TestContext} from 'node:test';
 import pg from 'pg';
+import {PgDialect} from 'drizzle-orm/pg-core';
+import type {SQL} from 'drizzle-orm';
 import {db} from '../src/lib/db.js';
 import {humanTaskBulkUpdate} from '../src/lib/mcp-tools/human/domains/tasks.js';
 import {errorResult, textResult, type ToolResult} from '../src/lib/mcp-tools/types.js';
@@ -15,10 +17,39 @@ const full = {success: true, requested: 2, updated: 2, updated_ids: args.task_id
 
 function fixture(t: TestContext) {
   const state = {receipt: null as ToolResult | null, visible: [...args.task_ids], active: true, guest: false,
+    transactions:0, statements:0, locks:[] as string[], revoke:false, lostCommit:false, revokeToken:false, tokenActive:true,
     lookups: 0, writes: 0, activities: 0, receipts: 0, unchanged: new Set<string>(), checks: 0, memberships: 0};
-  t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => fn(db));
+  const queue = new Map<string, Promise<void>>();
+  t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => {
+    state.transactions++;
+    let release: (() => void) | undefined;
+    const tx = Object.create(db);
+    tx.execute = async (query: SQL) => {
+      const {sql, params} = new PgDialect().sqlToQuery(query);
+      assert.match(sql, /pg_advisory_xact_lock\(hashtextextended/);
+      const key = String(params[0]);
+      state.locks.push(key);
+      const previous = queue.get(key);
+      queue.set(key, new Promise<void>(resolve => { release = resolve; }));
+      await previous;
+      if (state.revoke) state.active = false;
+      if (state.revokeToken) state.tokenActive = false;
+      return {rows:[{}]};
+    };
+    try {
+      const result = await fn(tx);
+      if (state.lostCommit) throw new Error('Lost reply');
+      return result;
+    } finally { release?.(); }
+  });
   t.mock.method(pg.Pool.prototype, 'query', async (q: {text:string}, values: unknown[]) => {
     const sql = q.text;
+    state.statements++;
+    if (sql.includes('from "oauth_access_tokens"') || sql.includes('from "mcp_tokens"')) return {rows:state.tokenActive ? [[['write:tasks'],['write:tasks']]] : []};
+    if (sql.includes('from "org_members"') && sql.includes('"role"')) {
+      assert.match(sql, /is_active/);
+      return {rows:state.active ? [[state.guest ? 'guest' : 'member']] : []};
+    }
     if (sql.startsWith('insert') && sql.includes('client_id')) {
       const metadata = values.find(value => typeof value === 'string' && value.includes('"tool_name"'));
       state.receipt = JSON.parse(String(metadata)).result;
@@ -39,7 +70,8 @@ function fixture(t: TestContext) {
         return {rows: ids.map(id => [id, 'project', 'todo', state.unchanged.has(id) ? 'p3' : 'p1', null,null,null,null])};
       }
       assert.match(sql, /is_deleted/);
-      assert.match(sql, /live_reader\.is_active/);
+      if (sql.includes('for share')) assert.match(sql, /inner join "projects"/);
+      else assert.match(sql, /live_reader\.is_active/);
       state.checks++;
       if (!state.active) return {rows: []};
       return {rows: ids.map(id => [id])};
@@ -272,10 +304,13 @@ test('receipt binds the trimmed capped explicit key and rejects cross-key or fal
   const first = await call('  ' + key + 'tail ');
   assert.deepEqual(first, textResult(full));
   assert.ok(!JSON.stringify(state.receipt).includes(key));
-  assert.deepEqual(await call(key), first);
-  assert.deepEqual(await call(key + 'different'), first);
+  assert.deepEqual(await call(key + 'tail'), first);
+  assert.deepEqual(await call(key), uncertain);
+  assert.deepEqual(await call(key + 'different'), uncertain);
+  assert.equal(new Set(state.locks).size, 1);
+  assert.deepEqual([state.writes,state.activities,state.receipts], [1,1,1]);
   for (const other of [key.slice(1), 'other', undefined, ' ']) assert.deepEqual(await call(other), uncertain);
-  assert.deepEqual([state.lookups,state.writes,state.activities,state.receipts], [7,1,1,1]);
+  assert.deepEqual([state.lookups,state.writes,state.activities,state.receipts], [8,1,1,1]);
 });
 
 test('implicit receipts follow shared fallback identity including raw fields omitted by validation', async t => {
@@ -288,3 +323,65 @@ test('implicit receipts follow shared fallback identity including raw fields omi
   assert.deepEqual(await humanTaskBulkUpdate({...implicit,idempotency_key:'fallback'}, writer), uncertain);
   assert.deepEqual([state.lookups,state.writes,state.activities,state.receipts], [4,1,1,1]);
 });
+
+test('twenty first submissions wait before lookup and commit one effect and receipt', async t => {
+  const state = fixture(t);
+  const results = await Promise.all(Array.from({length:20}, () => humanTaskBulkUpdate(args, writer)));
+  assert.deepEqual(results, Array(20).fill(textResult(full)));
+  assert.deepEqual([state.lookups,state.writes,state.activities,state.receipts], [20,1,1,1]);
+  assert.deepEqual([state.transactions,state.locks.length,new Set(state.locks).size], [20,20,1]);
+  assert.equal(state.statements,104);
+  t.diagnostic('statements for 20 calls excluding transaction boundaries and locks: ' + state.statements);
+});
+
+test('membership is checked before locking and again after waiting, including corrupt matches', async t => {
+  const state = fixture(t);
+  state.receipt = {content:[{type:'text',text:42}]} as unknown as ToolResult;
+  state.active = false;
+  assert.deepEqual(await humanTaskBulkUpdate(args, writer), errorResult('Workspace membership required'));
+  assert.equal(state.locks.length, 0);
+  state.active = true;
+  state.revoke = true;
+  assert.deepEqual(await humanTaskBulkUpdate(args, writer), errorResult('Workspace membership required'));
+  assert.deepEqual([state.locks.length,state.lookups,state.writes,state.receipts], [1,0,0,0]);
+});
+
+test('lost commit acknowledgement does not automatically repeat a committed effect', async t => {
+  const state = fixture(t);
+  state.lostCommit = true;
+  assert.deepEqual(await humanTaskBulkUpdate(args, writer), uncertain);
+  state.lostCommit = false;
+  assert.deepEqual(await humanTaskBulkUpdate(args, writer), textResult(full));
+  assert.deepEqual([state.transactions,state.writes,state.activities,state.receipts], [2,1,1,1]);
+});
+
+test('previous v4 proofs work only when they establish the complete key', async t => {
+  const state = fixture(t);
+  const first = await humanTaskBulkUpdate(args, writer);
+  const block = JSON.parse(JSON.stringify(state.receipt)).content[0];
+  const oldProof = (key:string) => {
+    block._meta.receiptMac = createHmac('sha256', env.ENCRYPTION_KEY).update('deft.task_bulk_update.receipt.v4\0')
+      .update(JSON.stringify([['explicit',key],block._meta.bulkRequest,true,block.text])).digest('hex');
+    state.receipt = {content:[block], isError:false};
+  };
+  const capped = 'x'.repeat(160);
+  oldProof(capped);
+  for (const idempotency_key of [capped,capped+'tail']) {
+    assert.deepEqual(await humanTaskBulkUpdate({...args,idempotency_key}, writer), uncertain);
+  }
+  oldProof(args.idempotency_key);
+  assert.deepEqual(await humanTaskBulkUpdate(args, writer), first);
+  assert.deepEqual([state.writes,state.activities,state.receipts], [1,1,1]);
+});
+
+for (const principal_kind of ['human','oauth'] as const) {
+  test('current ' + principal_kind + ' credential is required before and after lock acquisition', async t => {
+    const state = fixture(t);
+    const actor = {...writer,principal_kind,grant_id:principal_kind === 'oauth' ? 'grant' : undefined};
+    state.revokeToken = true;
+    for (let i=0; i<2; i++) {
+      assert.deepEqual(await humanTaskBulkUpdate(args, actor), errorResult('This connection cannot perform the requested action.'));
+    }
+    assert.deepEqual([state.locks.length,state.lookups,state.writes,state.receipts], [1,0,0,0]);
+  });
+}
