@@ -321,3 +321,39 @@ test('time per call, before and after (printed only)', { skip }, async (t) => {
       + `call p50 ${at(wall, 0.5)} ms p95 ${at(wall, 0.95)} ms, database time per call (statements added up) p50 ${at(database, 0.5)} ms p95 ${at(database, 0.95)} ms`);
   }
 });
+
+// Last, with a person of its own, so the rows the tests above compare stay as they are.
+test('the same bytes, at most three statements, with more than two hundred unread chats', { skip }, async (t) => {
+  const person = await fx.addPerson();
+  const writer = fx.people.member2;
+  for (let i = 0; i < 230; i += 1) {
+    const room = await chat('public', [person]);
+    const at = ago(2000 + i);
+    const before = await say(room, writer, `Earlier in ${i}`, ago(9000 + i));
+    await say(room, writer, `Newest in ${i}`, at);
+    // Two last messages of one time: in chats the card shows, and in one far down the list.
+    if (i < 3 || i === 200) await say(room, writer, `Also newest in ${i}`, at);
+    if (i === 4) await say(room, person, 'Mine, the last one', ago(1999));
+    if (i === 5) await say(room, writer, 'Removed', ago(10), { deleted: true });
+    if (i === 6) await say(room, writer, 'A reply, later', ago(10), { parent: before });
+    if (i >= 220) await q('UPDATE space_members SET last_read_at = $1 WHERE space_id = $2', [ago(1), room]);
+  }
+
+  const { was, is } = await pair(person, '');
+  assertSameBytes(is.bytes, was.bytes, 'many chats');
+
+  const { all, unread } = await chats(person);
+  assert.deepEqual([all, unread], [230, 220]);
+  const answer = JSON.parse(was.text);
+  assert.equal(answer.unread_spaces.length, 8);
+  assert.ok(answer.unread_spaces.filter((space: { last_message: string }) => /^(Also n|N)ewest in [012]$/.test(space.last_message)).length === 3,
+    'the chats whose last two messages share one time are among those shown');
+  const loops = all + unread + 3 * answer.projects.length;
+  const rest = was.statements - loops;
+  const line = `chats ${all}, unread ${unread}, projects ${answer.projects.length}; statements ${was.statements} -> ${is.statements}, `
+    + `rows ${was.rows} -> ${is.rows}; call ${was.wall.toFixed(1)} -> ${is.wall.toFixed(1)} ms, database ${was.ms.toFixed(1)} -> ${is.ms.toFixed(1)} ms`;
+  t.diagnostic(line);
+  assert.ok(rest > 0, `the counter missed statements: ${line}`);
+  assert.ok(is.statements - rest <= 3, line);
+  assert.ok(is.rows <= was.rows, line);
+});

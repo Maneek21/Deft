@@ -36,8 +36,13 @@ const UNREAD_PREVIEW_LENGTH = 80;
  */
 const HOME_READ_CONCURRENCY = 2;
 
-/** How many chats' last messages one statement asks for, so the statement stays a bounded size. */
-const LAST_MESSAGES_PER_STATEMENT = 200;
+/** How many chats the Unread card shows. */
+const UNREAD_SHOWN = 8;
+
+/** The newest last message first; chats of one time keep the order they came in. */
+function byLastMessage(a: { last_message_at: Date | null }, b: { last_message_at: Date | null }): number {
+  return (b.last_message_at?.getTime() ?? 0) - (a.last_message_at?.getTime() ?? 0);
+}
 
 /**
  * Runs independent reads, at most `limit` at a time, and gives each result under its read's name. After one fails no
@@ -199,65 +204,97 @@ dashboardRoutes.get('/', async (c) => {
             eq(spaces.is_archived, false),
           ));
 
-        // One statement for every chat's unread count; a chat with none has no row.
-        const counts = userSpaces.length > 0
-          ? await db.select({ space_id: messages.space_id, count: sql<number>`count(*)::int` })
-              .from(messages)
-              .where(and(
-                inArray(messages.space_id, userSpaces.map((s) => s.space_id)),
-                sql`${messages.created_at} > ${roomReadMarker(user.id)}`,
-                eq(messages.is_deleted, false),
-                sql`${messages.user_id} != ${user.id}`,
-                sql`${messages.parent_id} IS NULL`,
-              ))
-              .groupBy(messages.space_id)
-          : [];
-        const unreadOf = new Map(counts.map((row) => [row.space_id, row.count]));
-
-        // The last message of each chat with unread ones. Each chat has a select of its own with its id given, as
-        // when it was read alone, so it reads the same row, also between two messages of one time. Joined by
-        // `union all`, they go to the database as one statement.
-        const lastMessageOf = (spaceId: string) => db.select({
+        // One statement for the chats with unread ones: each one's count, its last message, and whether another of
+        // its messages has that same time. A chat with nothing unread has no row. The chats' ids go as one value, so
+        // the statement is the same at any number of chats.
+        const topLevel = and(eq(messages.is_deleted, false), sql`${messages.parent_id} IS NULL`);
+        const unreadToMe = sql`${messages.created_at} > ${roomReadMarker(user.id)} and ${messages.user_id} != ${user.id}`;
+        const counted = db.$with('counted').as(db.select({
           space_id: messages.space_id,
+          count: sql<number>`(count(*) filter (where ${unreadToMe}))::int`.as('unread_count'),
+          last_at: sql`max(${messages.created_at})`.as('last_at'),
+        })
+          .from(messages)
+          .where(and(
+            sql`${messages.space_id} = any(${sql.param(userSpaces.map((s) => s.space_id))}::text[])`,
+            topLevel,
+          ))
+          .groupBy(messages.space_id));
+        const latest = db.select({
           content: messages.content,
           user_name: users.name,
           created_at: messages.created_at,
+          tied: sql<boolean>`count(*) over () > 1`.as('tied'),
         })
           .from(messages)
           .innerJoin(users, eq(messages.user_id, users.id))
-          .where(and(
-            eq(messages.space_id, spaceId),
-            eq(messages.is_deleted, false),
-            sql`${messages.parent_id} IS NULL`,
-          ))
-          .orderBy(desc(messages.created_at))
-          .limit(1);
-        // Drizzle types `unionAll` for selects written out one by one; this is the same function over a list.
-        const together = unionAll as unknown as (
-          ...selects: Array<ReturnType<typeof lastMessageOf>>
-        ) => ReturnType<typeof lastMessageOf>;
-        const unreadIds = [...unreadOf.keys()];
-        const lastOf = new Map<string, Awaited<ReturnType<typeof lastMessageOf>>[number]>();
-        for (let at = 0; at < unreadIds.length; at += LAST_MESSAGES_PER_STATEMENT) {
-          const selects = unreadIds.slice(at, at + LAST_MESSAGES_PER_STATEMENT).map((id) => lastMessageOf(id));
-          const found = await (selects.length > 1 ? together(...selects) : selects[0]!);
-          for (const row of found) lastOf.set(row.space_id, row);
-        }
-        // In the order of the person's chats, which is what equal times keep after the sort below.
+          .where(and(eq(messages.space_id, counted.space_id), eq(messages.created_at, counted.last_at), topLevel))
+          .limit(1)
+          .as('latest');
+        const found = userSpaces.length > 0
+          ? await db.with(counted)
+              .select({
+                space_id: counted.space_id,
+                count: counted.count,
+                content: latest.content,
+                user_name: latest.user_name,
+                created_at: latest.created_at,
+                tied: latest.tied,
+              })
+              .from(counted)
+              .innerJoinLateral(latest, sql`true`)
+              .where(sql`${counted.count} > 0`)
+          : [];
+        const foundOf = new Map(found.map((row) => [row.space_id, row]));
+        // In the order of the person's chats, which is what equal times keep after the sorts below.
         const unreadSpaces = userSpaces.flatMap((s) => {
-          const unreadCount = unreadOf.get(s.space_id);
-          if (!unreadCount) return [];
-          const last = lastOf.get(s.space_id);
+          const last = foundOf.get(s.space_id);
+          if (!last) return [];
           return [{
             space_id: s.space_id,
             space_name: s.space_name,
             space_type: s.space_type,
-            unread_count: unreadCount,
-            last_message: last?.content ?? null,
-            last_message_by: last?.user_name || null,
-            last_message_at: last?.created_at || null,
+            unread_count: last.count,
+            last_message: last.content as string | null,
+            last_message_by: last.user_name || null,
+            last_message_at: last.created_at as Date | null,
           }];
         });
+
+        // Between two messages of one time no rule says which is read: it follows from how the database looks for
+        // them. So a chat the card shows whose last message shares its time is asked again as it always was, by a
+        // select of its own with its id given; `union all` makes those one statement, never of more selects than the card shows.
+        const askAgain = [...unreadSpaces].sort(byLastMessage).slice(0, UNREAD_SHOWN)
+          .filter((space) => foundOf.get(space.space_id)!.tied);
+        if (askAgain.length > 0) {
+          const lastMessageOf = (spaceId: string) => db.select({
+            space_id: messages.space_id,
+            content: messages.content,
+            user_name: users.name,
+            created_at: messages.created_at,
+          })
+            .from(messages)
+            .innerJoin(users, eq(messages.user_id, users.id))
+            .where(and(
+              eq(messages.space_id, spaceId),
+              eq(messages.is_deleted, false),
+              sql`${messages.parent_id} IS NULL`,
+            ))
+            .orderBy(desc(messages.created_at))
+            .limit(1);
+          // Drizzle types `unionAll` for selects written out one by one; this is the same function over a list.
+          const together = unionAll as unknown as (
+            ...selects: Array<ReturnType<typeof lastMessageOf>>
+          ) => ReturnType<typeof lastMessageOf>;
+          const selects = askAgain.map((space) => lastMessageOf(space.space_id));
+          const rows = await (selects.length > 1 ? together(...selects) : selects[0]!);
+          for (const row of rows) {
+            const space = askAgain.find((one) => one.space_id === row.space_id)!;
+            space.last_message = row.content;
+            space.last_message_by = row.user_name || null;
+            space.last_message_at = row.created_at;
+          }
+        }
         // The card previews each last message as plain text, the same text a push
         // alert carries (lib/message-preview-text.ts): the whole message is read
         // first (HTML once, Markdown marks out, each mention named as this reader
@@ -268,11 +305,7 @@ dashboardRoutes.get('/', async (c) => {
           { orgId: user.org_id, userId: user.id }, unreadSpaces.map((space) => space.last_message), UNREAD_PREVIEW_LENGTH,
         );
         unreadSpaces.forEach((space, at) => { space.last_message = unreadPreviews[at] || null; });
-        unreadSpaces.sort((a, b) => {
-          const ta = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
-          const tb = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
-          return tb - ta;
-        });
+        unreadSpaces.sort(byLastMessage);
 
         // In a direct message the card draws the other one, so it is told what that is: an agent or a person.
         const directIds = unreadSpaces.filter((space) => space.space_type === 'dm').map((space) => space.space_id);
@@ -545,7 +578,7 @@ dashboardRoutes.get('/', async (c) => {
       overdue,
       in_progress: inProgress,
       my_work: myWork,
-      unread_spaces: unreadSpaces.slice(0, 8).map((space) => ({ ...space, dm_kind: directKind.get(space.space_id) })),
+      unread_spaces: unreadSpaces.slice(0, UNREAD_SHOWN).map((space) => ({ ...space, dm_kind: directKind.get(space.space_id) })),
       recent_activity: activity,
       projects: projectStats,
       unread_notifications: notifCount[0]?.count || 0,

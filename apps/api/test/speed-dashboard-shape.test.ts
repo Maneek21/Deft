@@ -18,8 +18,10 @@ process.env.DATABASE_URL ||= 'postgres://fake:fake@127.0.0.1:1/speed_dashboard_t
 const { dashboardRoutes } = await import('../src/routes/dashboard.js');
 const { APP_DATABASE_POOL_BUDGET } = await import('../src/lib/app-database-pool-budget.js');
 
-const LAST_MESSAGES = /order by "messages"\."created_at" desc/;
-const world = { spaces: 1, projects: 1, failing: null as RegExp | null };
+/** The statement for every chat at once, and the one that asks a chat again by its id. */
+const ALL_CHATS = /inner join lateral/;
+const ASKED_AGAIN = /order by "messages"\."created_at" desc/;
+const world = { spaces: 1, projects: 1, tied: false, failing: null as RegExp | null };
 const seen = { statements: [] as string[], running: 0, most: 0 };
 
 /** The chats, each with one unread message, and the projects; every other read finds nothing. Rows are arrays, as drizzle asks. */
@@ -30,8 +32,9 @@ function rows(text: string): unknown[][] {
   if (/"icon".* from "projects"/.test(text)) {
     return Array.from({ length: world.projects }, (_, at) => [`project-${at}`, `Project ${at}`, `P${at}`, null, null, null]);
   }
-  if (/group by "messages"\."space_id"/.test(text)) return Array.from({ length: world.spaces }, (_, at) => [`space-${at}`, 1]);
-  if (LAST_MESSAGES.test(text)) return [['space-0', 'Hello', 'Bea', '2026-12-16 10:00:00.123456']];
+  const time = '2026-12-16 10:00:00.123456';
+  if (ALL_CHATS.test(text)) return Array.from({ length: world.spaces }, (_, at) => [`space-${at}`, 1, 'Hello', 'Ann', time, world.tied]);
+  if (ASKED_AGAIN.test(text)) return [['space-0', 'Hello again', 'Bea', time]];
   return [];
 }
 
@@ -59,6 +62,7 @@ app.route('/api/dashboard', dashboardRoutes);
 beforeEach(() => {
   world.spaces = 1;
   world.projects = 1;
+  world.tied = false;
   world.failing = null;
   seen.statements = [];
   seen.running = 0;
@@ -82,24 +86,42 @@ test('the number of statements does not grow with the number of chats and projec
   assert.equal(seen.statements.length, one);
 });
 
-// Each chat's select names that chat, as the read of one chat alone does, so between two messages of one time it
-// reads the row it always did; a join over all chats could be planned differently and read the other.
-test('the last messages are one statement with a select for each unread chat, its id given', async () => {
+test('every chat\'s count and last message come from one statement, of one size at any number of chats', async () => {
   world.spaces = 9;
   const answer = await home();
-  const asked = seen.statements.filter((text) => LAST_MESSAGES.test(text));
-  assert.equal(asked.length, 1);
-  assert.equal(asked[0]!.split('union all').length, 9);
-  assert.equal(asked[0]!.match(/"messages"\."space_id" = \$/g)?.length, 9);
+  const nine = seen.statements.filter((text) => ALL_CHATS.test(text));
+  const statements = seen.statements.length;
+  assert.equal(nine.length, 1);
   assert.equal(answer.body.unread_spaces.length, 8);
   const first = answer.body.unread_spaces[0];
   assert.deepEqual([first.space_id, first.unread_count, first.last_message, first.last_message_by, first.last_message_at],
-    ['space-0', 1, 'Hello', 'Bea', '2026-12-16T10:00:00.123Z']);
+    ['space-0', 1, 'Hello', 'Ann', '2026-12-16T10:00:00.123Z']);
 
   seen.statements = [];
-  world.spaces = 201;
+  world.spaces = 501;
   assert.equal((await home()).status, 200);
-  assert.equal(seen.statements.filter((text) => LAST_MESSAGES.test(text)).length, 2, 'two hundred chats a statement');
+  assert.deepEqual(seen.statements.filter((text) => ALL_CHATS.test(text)), nine);
+  assert.equal(seen.statements.length, statements);
+  assert.equal(seen.statements.filter((text) => ASKED_AGAIN.test(text)).length, 0);
+});
+
+// Between two messages of one time, which is read depends on how the database finds them, so such a chat is asked
+// the way it always was. Only the chats the card shows are in the answer, so only they are asked.
+test('a shown chat whose last message shares its time is asked again by its id, in one statement', async () => {
+  world.tied = true;
+  const one = await home();
+  assert.equal(seen.statements.filter((text) => ASKED_AGAIN.test(text)).length, 1);
+  assert.deepEqual([one.body.unread_spaces[0].last_message, one.body.unread_spaces[0].last_message_by], ['Hello again', 'Bea']);
+
+  seen.statements = [];
+  world.spaces = 501;
+  const many = await home();
+  assert.equal(many.status, 200);
+  const again = seen.statements.filter((text) => ASKED_AGAIN.test(text));
+  assert.equal(again.length, 1);
+  assert.equal(again[0]!.split('union all').length, 8);
+  assert.equal(again[0]!.match(/"messages"\."space_id" = \$/g)?.length, 8);
+  assert.equal(seen.statements.filter((text) => ALL_CHATS.test(text)).length, 1);
 });
 
 test('two independent reads run at a time, never more', async () => {
