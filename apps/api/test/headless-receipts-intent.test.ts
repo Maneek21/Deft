@@ -43,3 +43,25 @@ test('reject ambiguous identity and non-JSON inputs before touching storage', ()
     assert.throws(() => mcpIntent(secret, scope, { value }));
   }
 });
+
+test('bound plain JSON, reject cycles, sparse arrays, unsupported fields and malformed credentials', () => {
+  const cycle: Record<string, unknown> = {};
+  cycle.self = cycle;
+  const deep = Array.from({ length: 70 }).reduce<object>(child => ({ child }), {});
+  const invalid = { name: 'McpWriteError', code: 'VALIDATION_ERROR' };
+  for (const value of [cycle, deep, null, 1, [], 'text', new Date(), { a: undefined },
+    { huge: '🍏'.repeat(300_000) }, { huge: Array(1e8) }, { entries: Array(70_000).fill(0) },
+    { get fail() { throw new Error('getter ran'); } }, { [Symbol()]: true }]) {
+    assert.throws(() => mcpIntent(secret, scope, value as Record<string, unknown>), invalid);
+  }
+  for (const key of [null, 'a'.repeat(64), new Uint8Array(31), { byteLength: 32 }]) {
+    assert.throws(() => mcpIntent(key as Uint8Array, scope, payload), invalid);
+  }
+  for (const change of [{ operation: 'Bad Tool' }, { operation: 'x'.repeat(129) },
+    { userId: 'a b' }, { orgId: 'x'.repeat(257) }, { credential: { ...scope.credential, clientId: ' ' } }]) {
+    assert.throws(() => mcpIntent(secret, { ...scope, ...change }, payload), invalid);
+  }
+  const shared = { item: 'one' };
+  assert.deepEqual(mcpIntent(secret, scope, { a: shared, b: shared }),
+    mcpIntent(secret, scope, { b: { ...shared }, a: { ...shared } }));
+});

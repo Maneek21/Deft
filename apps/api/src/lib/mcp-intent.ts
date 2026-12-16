@@ -1,7 +1,8 @@
 import { createHmac } from 'node:crypto';
 import { z } from 'zod';
 
-const identifier = z.string().min(1).refine(value => value === value.trim());
+export const receiptId = z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/);
+const identifier = receiptId;
 const scopeSchema = z.object({
   orgId: identifier,
   userId: identifier,
@@ -16,36 +17,89 @@ const scopeSchema = z.object({
 
 export type McpIntentScope = z.input<typeof scopeSchema>;
 
+const messages = {
+  VALIDATION_ERROR: 'Check the request and retry key.',
+  IDEMPOTENCY_CONFLICT: 'This key belongs to different input. Use a new key for a new request.',
+  UNKNOWN_COMPLETION: 'Check the original receipt before trying again.',
+  UNKEYED_COMPLETION_UNKNOWN: 'Verify the current state manually. Do not retry automatically.',
+  INVALID_EFFECT_RESULT: 'The change could not be saved. No change was committed.',
+  FORBIDDEN: 'This connection cannot perform the requested action.',
+  INTENT_BUSY: 'Another request is in progress. Retry shortly with the same key and input.',
+};
+
 export class McpWriteError extends Error {
-  constructor(public code: 'VALIDATION_ERROR' | 'IDEMPOTENCY_CONFLICT' | 'UNKNOWN_COMPLETION' | 'NOT_FOUND') {
-    super({
-      VALIDATION_ERROR: 'Check the request and retry key.',
-      IDEMPOTENCY_CONFLICT: 'This key belongs to different input. Use a new key for a new request.',
-      UNKNOWN_COMPLETION: 'Check the original receipt before trying again.',
-      NOT_FOUND: 'The requested item is unavailable.',
-    }[code]);
+  constructor(public code: keyof typeof messages) {
+    super(messages[code]);
+    this.name = 'McpWriteError';
   }
 }
 
-// Sort by code unit, independent of host locale. Never collapse a missing
-// field, a sparse list or a non-JSON value into an explicit null.
-function canonical(value: unknown): string {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean'
-    || (typeof value === 'number' && Number.isFinite(value))) return JSON.stringify(value);
-  if (Array.isArray(value)) return '[' + Array.from(value, canonical).join(',') + ']';
-  if (typeof value === 'object' && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)) {
-    const record = value as Record<string, unknown>;
-    return '{' + Object.keys(record).sort().map(k => JSON.stringify(k) + ':' + canonical(record[k])).join(',') + '}';
-  }
+function plain(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object'
+    && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+}
+
+function invalid(): never {
   throw new McpWriteError('VALIDATION_ERROR');
+}
+
+// Sort by code unit, independent of host locale. The full signed tuple has
+// a 1 MiB UTF-8 budget, at most 65,536 values and 64 levels of nesting.
+function canonical(value: unknown): string {
+  let bytes = 1024 * 1024;
+  let remaining = 65_536;
+  const path = new Set<object>();
+  const parts: string[] = [];
+  function emit(text: string) {
+    bytes -= Buffer.byteLength(text);
+    if (bytes < 0) invalid();
+    parts.push(text);
+  }
+  function visit(item: unknown, depth: number) {
+    if (--remaining < 0 || depth > 64) invalid();
+    if (item === null || typeof item === 'string' || typeof item === 'boolean'
+      || (typeof item === 'number' && Number.isFinite(item))) {
+      if (typeof item === 'string' && item.length > bytes) invalid();
+      emit(JSON.stringify(item));
+      return;
+    }
+    if (!Array.isArray(item) && !plain(item)) invalid();
+    if (path.has(item)) invalid();
+    path.add(item);
+    const array = Array.isArray(item);
+    if (array && item.length > remaining) invalid();
+    const keys = Object.keys(item);
+    if (keys.length > remaining || (array && keys.length !== item.length)
+      || Reflect.ownKeys(item).length !== keys.length + (array ? 1 : 0)) invalid();
+    if (!array) keys.sort();
+    emit(array ? '[' : '{');
+    for (const [index, key] of keys.entries()) {
+      if (index) emit(',');
+      if (array) {
+        if (key !== String(index)) invalid();
+      } else {
+        if (key.length > bytes) invalid();
+        emit(JSON.stringify(key));
+        emit(':');
+      }
+      const field = Object.getOwnPropertyDescriptor(item, key);
+      if (!field || !('value' in field)) invalid();
+      visit(field.value, depth + 1);
+    }
+    emit(array ? ']' : '}');
+    path.delete(item);
+  }
+  visit(value, 0);
+  return parts.join('');
 }
 
 /** Supply a stable deployment key independent of credential refresh. Pass
  * validated JSON including original targets, versions and all effect options.
- * Exclude transport metadata, the retry key and resolved mutable state. */
+ * Omit absent fields before calling. Explicit undefined is invalid at any
+ * depth and null remains distinct from omission. Exclude transport metadata, the retry key and resolved mutable state. */
 export function mcpIntent(secret: Uint8Array, scope: McpIntentScope, payload: Record<string, unknown>) {
   const parsed = scopeSchema.safeParse(scope);
-  if (!parsed.success || secret.byteLength < 32) throw new McpWriteError('VALIDATION_ERROR');
+  if (!parsed.success || !(secret instanceof Uint8Array) || secret.byteLength < 32 || !plain(payload)) invalid();
   const { orgId, userId, operation, credential, key } = parsed.data;
   const digest = (value: unknown) => createHmac('sha256', secret).update(canonical(value)).digest('hex');
   const id = digest(['mcp-intent-v1', orgId, userId, credential, operation, key]);
