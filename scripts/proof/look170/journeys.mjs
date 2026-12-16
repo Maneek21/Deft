@@ -520,10 +520,22 @@ const journeys = {
           corner: [...document.querySelectorAll('#deft-bottom-notices [data-notification-toast]')].filter((n) => n.getBoundingClientRect().height > 0).length,
         }));
         note.late_before = await where();
-        await tool('request_human_approval', { action: 'send_message', summary: `Post this in the launch channel: ${late.content.slice(0, 40)}`,
-          params: { source_message_id: (asked.message ?? asked).id, target: { space_id: state.ids.spaces.launch }, content: late.content } });
+        // Conductor diagnosis (late card never showed in the round 4 films): keep what the tool answered and the
+        // approval reads the page made, so the stop says why.
+        const lateReads = [];
+        const onLateResponse = (r) => { try { const u = new URL(r.url()); if (/\/api\/(agent|inbox|attention|spaces)/.test(u.pathname)) lateReads.push(`${r.status()} ${r.request().method()} ${u.pathname}${u.search.slice(0, 50)}`); } catch {} };
+        page.on('response', onLateResponse);
+        note.late_tool = await tool('request_human_approval', { action: 'send_message', summary: `Post this in the launch channel: ${late.content.slice(0, 40)}`,
+          params: { source_message_id: (asked.message ?? asked).id, target: { space_id: state.ids.spaces.launch }, content: late.content } })
+          .then((r) => JSON.stringify(r ?? null).slice(0, 600), (e) => `threw: ${String(e?.message ?? e).slice(0, 400)}`);
+        note.late_asked = JSON.stringify(asked ?? null).slice(0, 300);
         const card = page.locator('section[data-approval-card]').filter({ hasText: `(${run})` }).filter({ hasText: late.content.slice(0, 30) }).last();
-        await card.waitFor({ timeout: 10_000 });
+        try { await card.waitFor({ timeout: 20_000 }); }
+        finally {
+          page.off('response', onLateResponse);
+          note.late_reads = lateReads.slice(-40);
+          note.late_cards = await page.locator('section[data-approval-card]').count().catch(() => -1);
+        }
         await pause(600);
         note.late_after = await where();
         const parts = {
