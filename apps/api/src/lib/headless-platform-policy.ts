@@ -1,3 +1,28 @@
+import type { ToolResult } from './mcp-tools/types.js';
+
+export function callOutcome(name:string, result:ToolResult, replayed=false) {
+  const text=result.content[0]?.text ?? '';
+  if (result.isError) {
+    switch (text.split(':',1)[0]) {
+      case 'FORBIDDEN': case 'VALIDATION_ERROR': return 'refused';
+      case 'UNKNOWN_COMPLETION': return 'uncertain';
+      case 'INTENT_BUSY': return 'pending';
+      case 'IDEMPOTENCY_CONFLICT': return 'conflict';
+      default: return 'failed';
+    }
+  }
+  if (replayed) return 'replayed';
+  // Only this operation owns the proposal envelope. Never infer an effect
+  // from a record's arbitrary status field or an App's response.
+  if (name==='module_record_bulk_create') {
+    try {
+      const status=JSON.parse(text)?.status;
+      if (status==='pending_approval'||status==='pending_retry_approval') return 'pending';
+    } catch { return 'uncertain'; }
+  }
+  return 'ok';
+}
+
 export function canonicalName(name: string, aliases: Readonly<Record<string, string>>) {
   if (!/^[a-zA-Z0-9_.-]{1,128}$/.test(name) || Object.hasOwn(Object.prototype, name)) return '';
   const resolved = Object.hasOwn(aliases, name) ? aliases[name]! : name;

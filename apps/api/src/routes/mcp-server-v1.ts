@@ -1,9 +1,11 @@
-import { compactSchema } from '../lib/headless-platform-catalog.js';
+import { compactSchema, starterNames } from '../lib/headless-platform-catalog.js';
 import { catalogPage, taskPage, type TaskAdapter } from '../lib/headless-platform-pages.js';
 import * as taskDomain from '../lib/mcp-tools/human/domains/tasks.js';
 import { domains } from '../lib/mcp-tools/human/registry.js';
-import { randomUUID } from 'node:crypto';
-import { ActorLimits, canonicalName, finalHints, permittedRole } from '../lib/headless-platform-policy.js';
+import { createHmac, randomUUID } from 'node:crypto';
+import { env } from '../lib/env.js';
+import { wasReplayed } from '../lib/mcp-tools/human/idempotency.js';
+import { ActorLimits, callOutcome, canonicalName, finalHints, permittedRole } from '../lib/headless-platform-policy.js';
 import { PRIVATE_MCP_TOOL_NAMES } from '../lib/app-private-mcp-contract.js';
 import { errorResult, textResult } from '../lib/mcp-tools/types.js';
 import type { McpHumanPrincipal, ResolvedMcpPrincipal } from '../lib/mcp-token.js';
@@ -230,7 +232,7 @@ function agentEmployeeCatalog(
   ]).map(tool => {
     const hints: Record<string,unknown> = 'annotations' in tool && isRecord(tool.annotations) ? tool.annotations : {};
     const external = isPrivateMcpTool(tool.name);
-    return { ...tool, annotations: finalHints(tool.name, !external && !Object.hasOwn(READ_ONLY_TOOLS, tool.name),
+    return { ...compactSchema(tool, true), annotations: finalHints(tool.name, !external && !Object.hasOwn(READ_ONLY_TOOLS, tool.name),
       external || hints.openWorldHint === true, hints.destructiveHint === true) };
   });
 }
@@ -527,7 +529,7 @@ function validateRequestProtocolMetadata(
 function requestAuditMetadata(metadata: RequestProtocolMetadata): Record<string, unknown> {
   return {
     protocol_version: metadata.protocolVersion ?? null,
-
+    client_info: metadata.clientInfo ? { name: 'redacted' } : null,
   };
 }
 
@@ -563,8 +565,8 @@ async function auditMcpCall(params: {
       employee_id: params.ctx.employee_id,
       tool_name: Object.hasOwn(ALL_TOOLS, params.toolName) || Object.hasOwn(TOOL_ALIASES, params.toolName) ? params.toolName : 'unknown',
       success: params.success,
-      error: params.success ? null : 'Tool request failed',
-      metadata: { ...params.metadata, request_id:id },
+      error: params.success ? null : params.error === 'Unknown tool' ? 'Unknown tool' : 'Tool request failed',
+      metadata: { outcome:params.success ? 'ok' : 'refused', ...params.metadata, request_id:id },
     }).onConflictDoNothing({ target:agentMcpCallAudit.id }));
 
     await db.execute(sql`
@@ -702,13 +704,13 @@ async function dispatchTool(
       toolName,
       success,
       error: success ? null : result.content?.map((c) => c.text).join('\n') || 'Tool returned an MCP error',
-      metadata: { ...auditMetadata, ...resultAuditMetadata },
+      metadata: { ...auditMetadata, ...resultAuditMetadata, outcome:callOutcome(canonicalToolName,result) },
     });
     return result;
   } catch (err) {
     // A database error's text (SQL, table names, bound values) never reaches the client.
     const msg = clientSafeErrorMessage(err, `mcp tool ${toolName}`);
-    await auditMcpCall({ ctx, toolName, success: false, error: msg, metadata: auditMetadata });
+    await auditMcpCall({ ctx, toolName, success: false, error: msg, metadata: {...auditMetadata,outcome:'uncertain'} });
     return { isError: true, content: [{ type: 'text', text: `Tool "${toolName}" threw: ${msg}` }] } satisfies ToolResult;
   }
 }
@@ -760,6 +762,25 @@ async function humanCatalog(principal: McpHumanPrincipal) {
     ...privateMcpCatalog(principal).map(tool => ({ ...tool, annotations: finalHints(tool.name, false, true) }))];
 }
 
+function presentCatalog(principal: ResolvedMcpPrincipal, catalog: Array<{name:string}>, params:unknown) {
+  const request = isRecord(params) ? params : {};
+  const meta = isRecord(request._meta) ? request._meta : {};
+  const selection = meta['deft/catalog'] ?? 'legacy';
+  const cursor = request.cursor;
+  if ((cursor !== undefined && typeof cursor !== 'string') ||
+      (selection !== 'legacy' && selection !== 'starter' && selection !== 'read')) {
+    throw new McpJsonRpcError(-32602,'Invalid catalog request.');
+  }
+  const tools = selection === 'legacy' ? catalog : catalog.filter(tool =>
+    'annotations' in tool && isRecord(tool.annotations) && tool.annotations.readOnlyHint === true
+      && (selection !== 'starter' || starterNames.has(tool.name)));
+  const budget = (selection === 'starter' ? 24 : selection === 'read' ? 28 : 64) * 1024 - 1024;
+  try {
+    if (cursor === undefined && Buffer.byteLength(JSON.stringify(tools)) <= budget) return { tools };
+    return catalogPage(principal, tools, cursor, budget, selection);
+  } catch { throw new McpJsonRpcError(-32602,'Catalog changed or cursor invalid. Restart tools/list.'); }
+}
+
 async function employeeCall(c: Context, resolved: ResolvedGateway, requested: string,
   args: Record<string,unknown>, protocol?: RequestProtocolMetadata) {
   const employee = resolveAuthenticatedEmployee(resolved);
@@ -772,9 +793,13 @@ async function employeeCall(c: Context, resolved: ResolvedGateway, requested: st
     ...(protocol ? requestAuditMetadata(protocol) : {}) };
   try {
     admit(c, { ...resolved, kind:'agent', scopes:resolved.scopes ?? [] }, name, args);
+    if ((!Object.hasOwn(MODULE_MCP_WRITE_TOOLS,name) || isPostMessagesOnly(employee.disabled_tools))
+      && isAgentToolDisabled(employee.disabled_tools,requested,TOOL_ALIASES)) {
+      throw new McpAuthError(403,'forbidden','Tool is disabled for this agent employee');
+    }
     if (!Object.hasOwn(ALL_TOOLS,name)) {
       if (protocol?.era === 'modern') throw new McpJsonRpcError(-32602,'Unknown tool',200);
-      await auditMcpCall({ctx,toolName:'unknown',success:false,metadata});
+      await auditMcpCall({ctx,toolName:'unknown',success:false,error:'Unknown tool',metadata:{...metadata,outcome:'refused'}});
       return errorResult('Unknown tool');
     }
     const scopes = resolved.scopes ?? [];
@@ -782,19 +807,19 @@ async function employeeCall(c: Context, resolved: ResolvedGateway, requested: st
       : isRuntimeWorkflowTool(name) ? RUNTIME_WORKFLOW_SCOPES[name] : null;
     const mentionScopes = resolved.token_id ? nativeMentionAgentToolScopes(name) : null;
     const missing = (required ?? mentionScopes)?.find(scope => !scopes.includes(scope));
+    if (mentionScopes && missing) {
+      await auditMcpCall({ctx,toolName:name,success:false,metadata:{...metadata,outcome:'refused'}});
+      return errorResult('Missing MCP scope: ' + missing);
+    }
     if ((required && !resolved.token_id) || missing) {
       throw new McpAuthError(403,'insufficient_scope',resolved.token_id
         ? 'Missing MCP scope: ' + (required ?? mentionScopes)?.join(' and ')
         : 'App tools require a first-class employee MCP token', missing ?? required?.[0]);
     }
-    if ((!Object.hasOwn(MODULE_MCP_WRITE_TOOLS,name) || isPostMessagesOnly(employee.disabled_tools))
-      && isAgentToolDisabled(employee.disabled_tools,requested,TOOL_ALIASES)) {
-      throw new McpAuthError(403,'forbidden',`Tool '${requested}' is disabled for this agent employee`);
-    }
     Object.assign(ctx,await getActiveAgentChannelRuntimeCorrelation(resolved.org_id,employee.employee_id,
       name === 'record_progress' && typeof args.task_id === 'string' ? args.task_id : undefined));
   } catch (error) {
-    await auditMcpCall({ctx,toolName:name,success:false,metadata:{
+    await auditMcpCall({ctx,toolName:name,success:false,error:error instanceof McpJsonRpcError ? 'Unknown tool' : null,metadata:{
       ...metadata,outcome:error instanceof McpAuthError && error.status === 429 ? 'throttled' : 'refused',
     }});
     throw error;
@@ -826,7 +851,13 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
         if (principal.kind === 'oauth') throw new McpAuthError(403, 'insufficient_scope', message, scope);
         return errorResult(message);
       }
+      // PostgreSQL text cannot represent NUL. Reject before entering the cancellation path.
+      if (name === 'calendar_event_cancel' && args.idempotency_key === undefined &&
+          typeof args.event_id === 'string' && args.event_id.includes('\0')) {
+        return errorResult('Server error processing the event ID. Remove invalid characters. No cancellation was attempted.');
+      }
       if (name === 'memory_write' && args.idempotency_key !== undefined) {
+        outcome = 'uncertain';
         return errorResult('UNKNOWN_COMPLETION: Check existing knowledge before retrying. This write has no verified receipt.');
       }
       if (name === 'list_my_tasks' && ['paged','cursor','task_id','field'].some(key => Object.hasOwn(args,key))) {
@@ -862,9 +893,7 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
       operation = name;
       result = textResult(await execute(args));
     }
-    const code = result.content[0]?.text.split(':',1)[0];
-    outcome = !result.isError ? 'ok' : code === 'UNKNOWN_COMPLETION' ? 'uncertain'
-      : code === 'INTENT_BUSY' ? 'pending' : code === 'IDEMPOTENCY_CONFLICT' ? 'conflict' : 'failed';
+    outcome = callOutcome(operation,result,wasReplayed(result));
     return clientSafeToolResult(result, name);
   } catch (err) {
     if (err instanceof McpAuthError || err instanceof McpJsonRpcError) {
@@ -874,10 +903,14 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
     outcome = 'uncertain';
     return errorResult('Unable to confirm completion. Check the current state before retrying.');
   } finally {
+    const digest = typeof args.idempotency_key === 'string' && args.idempotency_key.length <= 128
+      ? 'sha256:' + createHmac('sha256',env.JWT_SECRET).update(JSON.stringify([
+        'call-record-v1',principal.org_id,principal.user_id,principal.kind,principal.client_id,principal.grant_id ?? principal.token_id,operation,args.idempotency_key,
+      ])).digest('hex') : null;
     await recordAttempt(id => db.insert(oauthAuditEvents).values({
       id, org_id: principal.org_id, user_id: principal.user_id,
       client_id: principal.client_id ?? 'personal-token:' + principal.token_id, event: 'mcp_tool_call',
-      metadata: { tool_name: operation, success: outcome === 'ok', outcome, surface, request_id:id,
+      metadata: { tool_name: operation, idempotency_key:null, idempotency_digest:digest, success: outcome === 'ok' || outcome === 'replayed', outcome, surface, request_id:id,
         principal_kind: principal.kind, token_id: principal.kind === 'human' ? principal.token_id : null,
         grant_id: principal.grant_id ?? null },
     }).onConflictDoNothing({ target:oauthAuditEvents.id }));
@@ -1008,15 +1041,8 @@ mcpServerV1Routes.post('/', async (c) => {
       const principal = await resolveMcpPrincipal(bearer, () => clientKey(c));
       if (principal.kind === 'human' || principal.kind === 'oauth') {
         const tools = sortedCatalog(await humanCatalog(principal));
-        const cursor = isRecord(body.params) ? body.params.cursor : undefined;
-        let page;
-        try {
-          if (cursor !== undefined && typeof cursor !== 'string') throw Error();
-          page = cursor !== undefined || Buffer.byteLength(JSON.stringify(tools)) > 64500
-            ? catalogPage(principal, tools, cursor) : { tools };
-        } catch { throw new McpJsonRpcError(-32602, 'Catalog changed or cursor invalid. Restart tools/list.'); }
         return {
-          ...page,
+          ...presentCatalog(principal,tools,body.params),
           ...(requestMetadata.era === 'modern'
             ? { ttlMs: 0, cacheScope: 'private' as const }
             : {}),
@@ -1024,6 +1050,7 @@ mcpServerV1Routes.post('/', async (c) => {
       }
       const resolved = principal as ResolvedGateway;
       const catalog = agentEmployeeCatalog(resolved, principal);
+      const page = presentCatalog(principal,catalog,body.params);
       await auditMcpDiscovery({
         resolved,
         metadata: {
@@ -1034,7 +1061,7 @@ mcpServerV1Routes.post('/', async (c) => {
         },
       });
       return {
-        tools: catalog,
+        ...page,
         ...(requestMetadata.era === 'modern'
           ? { ttlMs: 0, cacheScope: 'private' as const }
           : {}),
@@ -1139,9 +1166,15 @@ mcpServerV1Routes.post('/tools/list', async (c) => {
     return errorResponse(c, 500, 'internal', 'Auth resolver error');
   }
 
+  let params:unknown;
+  if (c.req.raw.body) {
+    try { params = await requestJson(c); }
+    catch (error) { return requestBodyLimitResponse(c,error) ?? errorResponse(c,400,'bad_request','Invalid catalog request'); }
+  }
   if (principal.kind === 'human' || principal.kind === 'oauth') {
-    try { return c.json({ tools: sortedCatalog(await humanCatalog(principal)) }); }
-    catch { return errorResponse(c,500,'CATALOG_CHANGED','Refresh the tool list and try again.'); }
+    try { return c.json(presentCatalog(principal,sortedCatalog(await humanCatalog(principal)),params)); }
+    catch (error) { return error instanceof McpJsonRpcError ? errorResponse(c,400,'bad_request',error.message)
+      : errorResponse(c,500,'CATALOG_CHANGED','Refresh the tool list and try again.'); }
   }
 
   const resolved = principal as ResolvedGateway;
@@ -1150,13 +1183,15 @@ mcpServerV1Routes.post('/tools/list', async (c) => {
   // for the resolved caller at tools/call time. Conservative employees must
   // still be able to propose governed writes for human review.
   const catalog = agentEmployeeCatalog(resolved, principal);
-
+  let page;
+  try { page = presentCatalog(principal,catalog,params); }
+  catch { return errorResponse(c,400,'bad_request','Restart tools/list with a valid catalog request.'); }
   await auditMcpDiscovery({
     resolved,
     metadata: { surface: 'legacy', method: 'tools/list' },
   });
 
-  return c.json({ tools: catalog });
+  return c.json(page);
 });
 
 mcpServerV1Routes.post('/tools/call', async (c) => {

@@ -9,6 +9,9 @@ import { McpWriteError, type McpIntentScope } from '../../mcp-intent.js';
 import { errorResult, type ToolResult } from '../types.js';
 import type { HumanToolContext } from './shared.js';
 
+const replayedResults = new WeakSet<ToolResult>();
+export const wasReplayed = (result:ToolResult) => replayedResults.has(result);
+
 export function isAlreadyCompletedReceipt(payload: unknown): boolean {
   return Boolean(payload && typeof payload === 'object'
     && (payload as Record<string, unknown>).status === 'already_completed'
@@ -89,6 +92,11 @@ export async function withIdempotency(
       effect:adapter?.effect ?? unknown,
       project:adapter?.project ?? unknown,
     });
+    if (result.replayed && result.value) {
+      const projection = { ...result.value };
+      replayedResults.add(projection);
+      return projection;
+    }
     return result.value ?? errorResult('NOT_FOUND: The item is no longer available.');
   } catch (error) {
     const safe = error instanceof McpWriteError ? error : new McpWriteError('UNKNOWN_COMPLETION');

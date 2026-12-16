@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import pg from 'pg';
 import test from 'node:test';
 import { registerHooks } from 'node:module';
-import { ActorLimits, canonicalName, finalHints, permittedRole } from '../src/lib/headless-platform-policy.js';
+import { ActorLimits, callOutcome, canonicalName, finalHints, permittedRole } from '../src/lib/headless-platform-policy.js';
 
 test('aliases and final hints cannot inherit authority', () => {
   for (const key of ['constructor', 'toString', '__proto__']) assert.equal(canonicalName(key, {}), '');
@@ -20,6 +20,15 @@ test('aliases and final hints cannot inherit authority', () => {
   assert.ok(permittedRole('guest', 'task_get'));
   assert.ok(!permittedRole('unknown', 'task_get'));
   assert.ok(!permittedRole('member', 'agent_employee_update_state'));
+});
+
+test('records separate refusal, pending approval, replay and uncertain writes',()=>{
+  const answer=(text:string,isError=false)=>({content:[{type:'text' as const,text}],isError});
+  assert.equal(callOutcome('task_create',answer('UNKNOWN_COMPLETION: check first',true)),'uncertain');
+  assert.equal(callOutcome('task_create',answer('FORBIDDEN: private',true)),'refused');
+  assert.equal(callOutcome('module_record_bulk_create',answer('{"status":"pending_retry_approval"}')),'pending');
+  assert.equal(callOutcome('task_get',answer('{"status":"pending_retry_approval","replayed":true}')),'ok');
+  assert.equal(callOutcome('task_create',answer('{}'),true),'replayed');
 });
 
 test('two transports and credentials share a work budget, with separate status capacity', () => {
@@ -75,7 +84,10 @@ test('same authority matrix on legacy and JSON-RPC calls', async t => {
       assert.equal(response.status, status);
       if (status === 200) assert.ok((JSON.parse(text).result ?? JSON.parse(text)).isError);
       assert.equal(records.length, 1);
-      assert.ok(!JSON.stringify(records.pop()).includes('should-never-appear'));
+      const record = records.pop();
+      assert.ok(!JSON.stringify(record).includes('should-never-appear'));
+      assert.equal(record.metadata.idempotency_key,null);
+      assert.match(record.metadata.idempotency_digest,/^sha256:[a-f0-9]{64}$/);
     }
   }
   assert.equal(apps.loseReply,false);
@@ -86,9 +98,95 @@ test('same authority matrix on legacy and JSON-RPC calls', async t => {
     const response = await mcpServerV1Routes.request(path, {method:'POST',
       headers:{'content-type':'application/json',authorization:'Bearer fixture'},
       body:JSON.stringify(path === '/' ? {jsonrpc:'2.0',id:1,method:'tools/call',params} : params)});
-    assert.equal(response.status,403,name + ' ' + await response.text());
+    const responseBody = await response.json() as any;
+    if (name === 'native_mentions_search') {
+      assert.equal(response.status,200);
+      const refusal = responseBody.result ?? responseBody;
+      assert.equal(refusal.isError,true);
+      assert.match(refusal.content[0].text,/read:workspace/);
+    } else assert.equal(response.status,403,name);
     assert.equal(records.length,1);
     assert.equal(records.pop().metadata.outcome,'refused');
+  }
+  for(const name of ['future_tool','mcp__deft__send_message','native_mentions_search']){
+    Object.assign(actor,{gateway_employees:[{employee_id:'employee',slug:'helper',disabled_tools:['deft:post-messages-only']}]});
+    const res=await mcpServerV1Routes.request('/tools/call',{method:'POST',
+      headers:{'content-type':'application/json',authorization:'Bearer fixture'},body:JSON.stringify({name,arguments:{}})});
+    assert.equal(res.status,403);
+    assert.match(await res.text(),/disabled for this agent employee/);
+    assert.equal(records.pop().metadata.outcome,'refused');
+  }
+  Object.assign(actor,{gateway_employees:[{employee_id:'employee',slug:'helper',disabled_tools:['task_create'],trust_level:'standard'}]});
+  async function catalog(path:string, profile:string, cursor?:string) {
+    const params = {cursor, _meta:{'deft/catalog':profile}};
+    const res = await mcpServerV1Routes.request(path,{method:'POST',
+      headers:{'content-type':'application/json',authorization:'Bearer fixture'},
+      body:JSON.stringify(path === '/' ? {jsonrpc:'2.0',id:1,method:'tools/list',params} : params)});
+    const wire = await res.text();
+    const body = JSON.parse(wire);
+    const result = body.result ?? body;
+    assert.ok(Array.isArray(result.tools),wire);
+    t.diagnostic(JSON.stringify({profile:actor.kind+'-'+profile,path,bytes:Buffer.byteLength(wire),count:result.tools.length,
+      ...(process.env.PLATFORM_CATALOG_FIXTURE === '1' ? {wire} : {})}));
+    return { ...result, bytes:Buffer.byteLength(wire) };
+  }
+  const {REMOTE_MCP_SCOPES} = await import('../src/lib/oauth-mcp.js');
+  actor.scopes = [...REMOTE_MCP_SCOPES];
+  for (const path of ['/','/tools/list']) {
+    const names = new Set<string>();
+    let cursor:string|undefined;
+    do {
+      const page = await catalog(path,'legacy',cursor);
+      assert.ok(page.bytes <= 65536);
+      for (const tool of page.tools) {
+        assert.ok(!names.has(tool.name));
+        assert.notEqual(tool.name,'task_create');
+        assert.ok(!tool.inputSchema.properties?.caller_employee_slug);
+        names.add(tool.name);
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    assert.ok(names.has('send_message'));
+  }
+  Object.assign(actor,{token_id:undefined,scopes:[],gateway_employees:[{employee_id:'employee',slug:'helper',disabled_tools:[]}]});
+  const legacy=await catalog('/','legacy');
+  assert.ok(legacy.bytes<=65536&&!legacy.nextCursor);
+  actor.token_id='t';
+  actor.kind = 'oauth';
+  actor.role = 'member';
+  for(const [scope,name] of [['write:tasks','task_create'],['write:messages','send_message']] as const){
+    actor.scopes=[scope];
+    const page=await catalog('/','legacy');
+    const write=page.tools.find((tool:{name:string})=>tool.name===name);
+    assert.match(write.description,/exact IDs.*never guess/i);
+    assert.doesNotMatch(JSON.stringify(write.inputSchema),/resolve_(targets|project|space|member)/);
+  }
+  actor.scopes=[...REMOTE_MCP_SCOPES];
+  const cancel=await mcpServerV1Routes.request('/',{method:'POST',
+    headers:{'content-type':'application/json',authorization:'Bearer fixture'},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'calendar_event_cancel',arguments:{event_id:'bad\0id'}}})});
+  const answer=await cancel.text();
+  assert.match(answer,/server error/i);
+  assert.doesNotMatch(answer,/delete from|params:|bad/i);
+  assert.equal(records.pop().metadata.outcome,'refused');
+  for (const path of ['/','/tools/list']) {
+    const reads = new Set<string>();
+    let cursor:string|undefined;
+    do {
+      const read = await catalog(path,'read',cursor);
+      assert.ok(read.bytes<=28672);
+      for (const tool of read.tools) {
+        assert.equal(tool.annotations.readOnlyHint,true);
+        assert.ok(!reads.has(tool.name));
+        reads.add(tool.name);
+      }
+      cursor=read.nextCursor;
+    } while(cursor);
+    const page = await catalog(path,'starter');
+    assert.ok(page.tools.every((x:any)=>reads.has(x.name)));
+    assert.ok(page.tools.length >= 10 && page.tools.length <= 15);
+    assert.ok(page.bytes <= 24576 && !page.nextCursor);
+    assert.ok(page.tools.every((x:any) => x.annotations.readOnlyHint));
   }
   actor.kind = 'human';
   actor.scopes = ['read:workspace','read:tasks'];

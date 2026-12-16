@@ -1,31 +1,40 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { env } from './env.js';
-import type { McpHumanPrincipal } from './mcp-token.js';
+import type { McpHumanPrincipal, ResolvedMcpPrincipal } from './mcp-token.js';
 import type { HumanToolContext } from './mcp-tools/human/shared.js';
 
 const week = 7 * 86400000;
-function bindingKey(actor: McpHumanPrincipal, binding: unknown) {
-  const identity = actor.kind === 'oauth' ? [actor.client_id, actor.grant_id] : [actor.token_id];
-  if (!identity.every(Boolean)) throw Error('Missing connection');
-  return createHmac('sha256', env.JWT_SECRET).update(JSON.stringify([
-    'workspace-page-v1', actor.org_id, actor.user_id, actor.role, actor.kind, identity,
-    [...new Set(actor.scopes)].sort(), binding,
-  ])).digest();
+function bindingData(actor: ResolvedMcpPrincipal, binding: unknown) {
+  const identity = actor.kind === 'agent'
+    ? [actor.token_id, actor.gateway_employees[0]?.employee_id]
+    : actor.kind === 'oauth' ? [actor.client_id,actor.grant_id] : [actor.token_id];
+  if (!identity.every(Boolean) || (actor.kind === 'agent' && actor.gateway_employees.length !== 1)) {
+    throw Error('Missing connection');
+  }
+  return Buffer.from(JSON.stringify([actor.org_id,actor.kind,identity,
+    actor.kind === 'agent' ? actor.gateway_employees.map(e => [e.trust_level,e.unhealthy,e.disabled_tools])
+      : [actor.user_id,actor.role], [...new Set(actor.scopes)].sort(),binding]));
+}
+
+function pageKey() {
+  return createHmac('sha256',env.JWT_SECRET).update('workspace-page-v2').digest();
 }
 
 // Authenticated encryption keeps hidden sort coordinates and grant identifiers off the wire.
-export function sealPage(actor: McpHumanPrincipal, binding: unknown, value: unknown, now = Date.now()) {
+export function sealPage(actor: ResolvedMcpPrincipal, binding: unknown, value: unknown, now = Date.now()) {
   const nonce = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', bindingKey(actor, binding), nonce);
+  const cipher = createCipheriv('aes-256-gcm', pageKey(), nonce);
+  cipher.setAAD(bindingData(actor,binding));
   return Buffer.concat([nonce, cipher.update(JSON.stringify([now, value])), cipher.final(), cipher.getAuthTag()]).toString('base64url');
 }
 
-export function openPage(actor: McpHumanPrincipal, binding: unknown, cursor: string, now = Date.now(), ttl = week): unknown {
+export function openPage(actor: ResolvedMcpPrincipal, binding: unknown, cursor: string, now = Date.now(), ttl = week): unknown {
   if (typeof cursor !== 'string' || !cursor || cursor.length > 2048) throw Error('Invalid cursor');
   const bytes = Buffer.from(cursor, 'base64url');
   if (bytes.toString('base64url') !== cursor || bytes.length < 30) throw Error('Invalid cursor');
-  const cipher = createDecipheriv('aes-256-gcm', bindingKey(actor, binding), bytes.subarray(0,12));
+  const cipher = createDecipheriv('aes-256-gcm', pageKey(), bytes.subarray(0,12));
+  cipher.setAAD(bindingData(actor,binding));
   cipher.setAuthTag(bytes.subarray(-16));
   const [issued, value] = JSON.parse(Buffer.concat([cipher.update(bytes.subarray(12,-16)), cipher.final()]).toString());
   if (!Number.isSafeInteger(issued) || issued > now || now - issued >= ttl) throw Error('Expired cursor');
@@ -44,8 +53,8 @@ export function verifyPreview(actor: McpHumanPrincipal, operation: string, manif
   } catch { return false; }
 }
 
-export function catalogPage<T extends { name:string }>(actor: McpHumanPrincipal, tools: T[], cursor?: string) {
-  const binding = ['catalog', tools];
+export function catalogPage<T extends { name:string }>(actor: ResolvedMcpPrincipal, tools: T[], cursor?: string, budget = 23000, profile = 'legacy') {
+  const binding = ['catalog', profile, tools];
   const after = cursor === undefined ? undefined : openPage(actor, binding, cursor);
   const start = cursor === undefined ? 0 : tools.findIndex(t => t.name === after) + 1;
   if (cursor !== undefined && !start) throw Error('Invalid cursor');
@@ -53,7 +62,7 @@ export function catalogPage<T extends { name:string }>(actor: McpHumanPrincipal,
   let end = start;
   while (end < tools.length) {
     bytes += Buffer.byteLength(JSON.stringify(tools[end])) + 1;
-    if (bytes > 23000) break;
+    if (bytes > budget) break;
     end++;
   }
   if (start === end && end < tools.length) throw Error('Tool too large');

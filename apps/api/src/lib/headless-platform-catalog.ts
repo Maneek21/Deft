@@ -37,11 +37,11 @@ const short: Record<string,string> = {
   task_query:'Find visible tasks by status, project or assignee.',
   list_my_tasks:'List assigned tasks. Use paged=true when available for bounded pages. Merge repeats by ID.',
   task_update:'Change a task. patch.comment and patch.due_date are ignored and rejected alone. Use comment_on_task or task_bulk_update. New employee assignments may dispatch work.',
-  task_create:'Create a task and optional subtasks. Confirm IDs first. Employee assignment attempts dispatch, without guaranteeing completion.',
+  task_create:'Create a task and optional subtasks. Use exact IDs, never guess. Employee assignment attempts dispatch, without guaranteeing completion.',
   task_bulk_update:'Apply one change to up to 50 tasks together. Set due_date to null to clear it.',
   task_transition:'Change one task status.',
   task_saved_view_create:'Save filters and layout. Shared views are visible to others.',
-  send_message:'Send as the connected person to a space, thread or DM. Confirm exact IDs. Prefer over message_post.',
+  send_message:'Send as the connected person to a space, thread or DM. Use exact IDs, never guess. Prefer over message_post.',
   message_post:'Post as the connected person. Prefer send_message.',
   messages_recent:'Get recent visible messages.',
   messages_search:'Search visible messages.',
@@ -70,7 +70,13 @@ const short: Record<string,string> = {
   module_record_task_unlink:'Remove a task link without deleting the task.',
 };
 
-export function compactSchema(schema: Record<string,unknown>) {
+export const starterNames = new Set([
+  'workspace_capabilities','tool_describe','search','fetch','attention_digest','list_my_tasks',
+  'task_get','project_list','messages_recent','resolve_member','resolve_space','document_search',
+  'document_get','calendar_list','inbox_list',
+]);
+
+export function compactSchema(schema: Record<string,unknown>, employee = false) {
   const rest = { ...schema };
   delete rest.title;
   const name = String(schema.name);
@@ -86,7 +92,7 @@ export function compactSchema(schema: Record<string,unknown>) {
         || /ignored|reject|clear|permission|replace|visible|shared|confirm|exact|revision|omit|overwrite|notify/i.test(v))
       .map(([key,v]) => [key,['const','enum','default','examples'].includes(key) ? v : compact(v)]));
   }
-  return { ...rest, name, description:short[name] ?? description, inputSchema:compact(schema.inputSchema) };
+  return { ...rest, name, description:employee ? description : short[name] ?? description, inputSchema:compact(schema.inputSchema) };
 }
 
 export const describeInput = z.object({ query:z.string().trim().min(1).max(80).optional(),
