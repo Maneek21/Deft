@@ -7,6 +7,7 @@
  * gating for cross-scope promotion.
  */
 import { sql, and, eq, inArray, or, desc } from 'drizzle-orm';
+import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import { db } from '../db.js';
 import {
@@ -530,6 +531,24 @@ export async function memoryWrite(
 ): Promise<ToolResult> {
   if (!args.title?.trim()) return errorResult('memory_write requires title');
   if (!args.body?.trim()) return errorResult('memory_write requires body');
+  if (isKnowledgePageTooLong(args.body)) {
+    // The same key saves the same page again: one already over the limit can be
+    // sent unchanged or shorter, as everywhere else.
+    const stored = args.idempotency_key?.trim()
+      ? queryRows(await db.execute(sql`
+          SELECT p.content
+          FROM wiki_memory_syncs s
+          JOIN wiki_pages p ON p.id = s.page_id AND p.org_id = s.org_id
+          WHERE s.org_id = ${ctx.org_id}
+            AND s.agent_employee_id = ${ctx.employee_id}
+            AND s.idempotency_key = ${args.idempotency_key.trim()}
+          LIMIT 1
+        `))[0]
+      : undefined;
+    if (isKnowledgePageTooLong(args.body, stored ? String(stored.content ?? '') : null)) {
+      return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
+    }
+  }
   if (!args.type || !VALID_TYPES.has(args.type)) {
     return errorResult(
       `memory_write requires type in: ${[...VALID_TYPES].join(', ')}`,
@@ -595,6 +614,8 @@ export async function memoryWrite(
           if (existing.content_digest === digest) {
             return { id: existing.page_id, slug: existing.slug, version: existing.version, replayed: true, updated: false };
           }
+          // Another save may have made an over-limit page shorter in the meantime.
+          if (isKnowledgePageTooLong(args.body, String(existing.content ?? ''))) throw new Error(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
           if (Number(existing.version) !== Number(existing.page_version)) {
             throw new Error('memory_write: canonical page changed since the last sync; human review is required');
           }

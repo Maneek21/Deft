@@ -9,6 +9,7 @@ import {
 import { citedMessageRefusal } from './cited-message.js';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
+import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 
 export type DocumentSendArgs = {
   caller_employee_slug: string;
@@ -96,6 +97,7 @@ export async function documentSend(args: DocumentSendArgs, ctx: ToolContext): Pr
       return { ...created, idempotent: false };
     });
 
+    await raiseApprovalAttention(ctx.org_id, queued.id);
     return textResult({
       status: queued.approval_status,
       action_id: queued.id,

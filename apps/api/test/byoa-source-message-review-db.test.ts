@@ -263,10 +263,26 @@ test('an admin outside the source room cannot see, approve or reject; a room mem
   const planId = await proposePlan();
   // An assigned reviewer outside the room is still refused.
   const assignedId = await proposeDocument('assigned');
+  // Saving the proposal already assigned its reviewers, so Carol's assignment may be there.
   await withClient((client) => client.query(
-    `INSERT INTO agent_action_approvers (id, org_id, action_id, user_id) VALUES (gen_random_uuid()::text, $1, $2, $3)`,
+    `INSERT INTO agent_action_approvers (id, org_id, action_id, user_id) VALUES (gen_random_uuid()::text, $1, $2, $3)
+     ON CONFLICT (action_id, user_id) DO NOTHING`,
     [orgId, assignedId, carol],
   ));
+  const held = (userId: string) => withClient(async (client) => (await client.query<{
+    assignments: number; items: number; events: number; deliveries: number;
+  }>(
+    `SELECT
+       (SELECT count(*)::int FROM agent_action_approvers WHERE action_id = $1 AND user_id = $2) AS assignments,
+       (SELECT count(*)::int FROM attention_items WHERE source_id = $1 AND user_id = $2) AS items,
+       (SELECT count(*)::int FROM attention_events WHERE source_event_id = 'approval-requested:' || $1 AND user_id = $2) AS events,
+       (SELECT count(*)::int FROM attention_deliveries d JOIN attention_items i ON i.id = d.attention_item_id
+         WHERE i.source_id = $1 AND d.user_id = $2) AS deliveries`,
+    [assignedId, userId],
+  )).rows[0]!);
+  const assignmentOnly = { assignments: 1, items: 0, events: 0, deliveries: 0 };
+  assert.deepEqual(await held(carol), assignmentOnly);
+  assert.equal((await held(bob)).items, 1, 'the save raised it for the reviewer who can open it');
 
   await as('carol', async () => {
     assert.ok(!(await pendingIds()).includes(assignedId));
@@ -283,6 +299,9 @@ test('an admin outside the source room cannot see, approve or reject; a room mem
       assert.equal((await app.request(`/api/agent/actions/${id}/reject`, { method: 'POST' })).status, 404);
     }
   });
+  const { ensureAttentionBackfillForUser } = await import('../src/lib/attention.js');
+  await ensureAttentionBackfillForUser({ orgId, userId: carol, role: 'admin' });
+  assert.deepEqual(await held(carol), assignmentOnly, 'a Needs-you read gives Carol nothing either');
   await as('dave', async () => {
     for (const id of [documentId, planId]) {
       assert.equal((await app.request(`/api/agent/actions/${id}/approve`, { method: 'POST' })).status, 404);
