@@ -26,6 +26,7 @@ test('registration rejects only explicitly reserved lists before saving a client
     assert.equal(body.error, 'invalid_client_metadata');
     for (const name of scope.trim().split(/\s+/)) assert.ok(body.error_description.includes(name));
     assert.match(body.error_description, /explicit consent/i);
+    assert.match(body.error_description, /choose supported permissions/i);
   }
   assert.equal(inserts, 0);
   const accepted = [

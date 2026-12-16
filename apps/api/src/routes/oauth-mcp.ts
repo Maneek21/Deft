@@ -168,7 +168,7 @@ oauthPublicRoutes.post('/register', async (c) => {
     if (reserved.length) {
       return c.json({
         error: 'invalid_client_metadata',
-        error_description: `The requested permissions (${reserved.join(', ')}) are granted only with explicit consent and are unavailable here. Request supported permissions instead.`,
+        error_description: `Explicit consent is required for ${reserved.join(', ')}. Choose supported permissions instead.`,
       }, 400);
     }
     const clientId = `deft_dcr_${crypto.randomUUID()}`;
