@@ -1,4 +1,4 @@
-import { activeHumanMemberSql, withActiveReplay } from './tasks.js';
+import { activeHumanMemberSql, readableSourceMessageCondition, withActiveReplay } from './tasks.js';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, or, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../../../db.js';
@@ -615,10 +615,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
       spaceId = spaceResult.space.id;
     }
 
-    const sourceCondition = sourceMessageId ? and(
-      eq(messages.id, sourceMessageId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false),
-      activeHumanMemberSql(ctx), readableSpaceSql(ctx.user_id, messages.space_id, messages.org_id),
-    ) : undefined;
+    const sourceCondition = sourceMessageId ? readableSourceMessageCondition(ctx, sourceMessageId) : undefined;
     const missingSource = () => errorResult('Source message not found or not visible');
     if (sourceCondition) {
       const [source] = await db.select({id: messages.id}).from(messages).where(sourceCondition).limit(1);
