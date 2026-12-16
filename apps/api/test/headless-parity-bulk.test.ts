@@ -4,10 +4,12 @@ import {env} from '../src/lib/env.js';
 import assert from 'node:assert/strict';
 import {test, type TestContext} from 'node:test';
 import pg from 'pg';
-import {PgDialect} from 'drizzle-orm/pg-core';
-import type {SQL} from 'drizzle-orm';
+import {EventEmitter} from 'node:events';
+import {createServer} from 'node:http';
+import {setupSocket,captureRealtimeAccessGeneration} from '../src/socket.js';
+import {tasks} from '@deft/db/schema';
 import {db} from '../src/lib/db.js';
-import {humanTaskBulkUpdate as invokeBulk} from '../src/lib/mcp-tools/human/domains/tasks.js';
+import {humanTaskBulkUpdate as invokeBulk,timedBulkTransaction} from '../src/lib/mcp-tools/human/domains/tasks.js';
 import {errorResult, textResult, type ToolResult} from '../src/lib/mcp-tools/types.js';
 
 function humanTaskBulkUpdate(...[args,ctx]: Parameters<typeof invokeBulk>) {
@@ -22,49 +24,71 @@ const full = {success: true, requested: 2, updated: 2, updated_ids: args.task_id
 
 function fixture(t: TestContext) {
   const state = {receipt: null as ToolResult | null, visible: [...args.task_ids], active: true, guest: false,
-    eligible:true, limits:[] as number[], advance:()=>{}, onTimeout:()=>{}, onCommit:()=>{}, rowTimeout:false, accessFault:false, beforeCallback:'', rollbackLost:false, targetSql:'',
+    releases:[] as boolean[], ends:0, failRelease:false, trace:[] as string[],
+    onCheckout:()=>{}, failAt:(_n:number,_sql:string)=>false,onSetting:(_sql:string)=>{},eligible:true, limits:[] as number[], advance:()=>{}, onTimeout:()=>{}, onCommit:()=>{}, rowTimeout:false, accessFault:false, beforeCallback:'', rollbackLost:false, targetSql:'',
     controls:0, timeout:false, failReceipt:false, gate:undefined as Promise<void> | undefined, insertSql:'', assigneeSql:'',
     transactions:0, statements:0, locks:[] as string[], revoke:false, lostCommit:false, revokeToken:false, tokenActive:true,
     lookups: 0, writes: 0, activities: 0, receipts: 0, unchanged: new Set<string>(), checks: 0, memberships: 0};
   const queue = new Map<string, Promise<void>>();
-  t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => {
-    state.transactions++;
-    const prior = state.receipt;
-    if (state.beforeCallback) throw new Error('private ' + state.beforeCallback);
-    let release: (() => void) | undefined;
-    const tx = Object.create(db);
-    tx.execute = async (query: SQL) => {
-      const {sql, params} = new PgDialect().sqlToQuery(query);
-      if(sql.startsWith('SET LOCAL statement_timeout')) {
-        const match=sql.match(/statement_timeout = (\d+)/);
-        assert.ok(match); state.limits.push(Number(match[1])); state.controls++; return {rows:[]};
-      }
-      if (/^set local lock_timeout = (?:'[1-9][0-9]*s'|[1-9][0-9]*)$/i.test(sql)) { state.controls++; return {rows:[]}; }
-      assert.match(sql, /pg_advisory_xact_lock\(hashtextextended/);
-      const key = String(params[0]);
-      state.locks.push(key);
-      if (state.timeout) state.onTimeout();
-      if (state.timeout) throw new Error('lock timeout',{cause:{code:'55P03'}});
-      const previous = queue.get(key);
-      queue.set(key, new Promise<void>(resolve => { release = resolve; }));
-      await previous;
-      await state.gate;
-      if (state.revoke) state.active = false;
-      if (state.revokeToken) state.tokenActive = false;
-      return {rows:[{}]};
+  const checkout = async () => {
+    const number=++state.transactions;
+    state.onCheckout();
+    if (state.beforeCallback==='acquire') throw new Error('acquire');
+    const prior=state.receipt;
+    let unlock:(()=>void)|undefined;
+    return {
+      release(destroy=false) {
+        state.releases.push(destroy);
+        unlock?.();
+        if (state.failRelease) throw new Error('release');
+      },
+      async end(){ state.ends++; },
+      async query(q:string|{text:string},params:unknown[]=[]){
+        const sql=typeof q==='string'?q:q.text;
+        state.trace.push(sql);
+        if(state.failAt(number,sql)) throw new Error('injected');
+        if(sql.startsWith('BEGIN')) {
+          if(state.beforeCallback==='begin') throw new Error('begin');
+          return {command:'BEGIN',rows:[]};
+        }
+        if(sql==='COMMIT'){
+          state.onCommit();
+          if(state.lostCommit) throw new Error('lost commit');
+          return {command:'COMMIT',rows:[]};
+        }
+        if(sql==='ROLLBACK'){
+          state.receipt=prior;
+          if(state.rollbackLost) throw new Error('lost rollback');
+          return {command:'ROLLBACK',rows:[]};
+        }
+        if(/^(SET|RESET) /.test(sql)){
+          state.controls++;
+          const value=sql.match(/^SET LOCAL statement_timeout = (\d+)/);
+          if(value) state.limits.push(Number(value[1]));
+          state.onSetting(sql);
+          return {rows:[]};
+        }
+        if(!sql.includes('pg_advisory_xact_lock')) return query({text:sql},params);
+        const key=String(params[0]);
+        state.locks.push(key);
+        if(state.timeout) {
+          state.onTimeout();
+          throw Object.assign(new Error('lock timeout'),{code:'55P03'});
+        }
+        const previous=queue.get(key);
+        queue.set(key,new Promise<void>(resolve=>{unlock=resolve;}));
+        await previous;
+        await state.gate;
+        if(state.revoke) state.active=false;
+        if(state.revokeToken) state.tokenActive=false;
+        return {rows:[{}]};
+      },
     };
-    try {
-      const result = await fn(tx);
-      state.onCommit();
-      if (state.lostCommit) throw new Error('Lost reply');
-      return result;
-    } catch (err) {
-      if (!state.lostCommit) state.receipt=prior;
-      if (state.rollbackLost) throw new Error('Lost rollback');
-      throw err;
-    } finally { release?.(); }
-  });
-  t.mock.method(pg.Pool.prototype, 'query', async (q: {text:string}, values: unknown[]) => {
+  };
+  Object.defineProperty(db.$client,'connect',{configurable:true,value:checkout});
+  t.after(()=>{ Reflect.deleteProperty(db.$client,'connect'); });
+  t.mock.method(db,'transaction',async (fn:(tx:typeof db)=>Promise<unknown>)=>fn(db));
+  const query = async (q:{text:string}, values:unknown[]) => {
     const sql = q.text;
     try {
     state.statements++;
@@ -77,6 +101,8 @@ function fixture(t: TestContext) {
       state.assigneeSql = sql;
       return {rows:state.eligible ? [['recipient']] : []};
     }
+    if(sql.includes('notification_preferences'))return {rows:[[{},null,null]]};
+    if(sql.startsWith('insert into "notifications"')) return {rows:[['note','org','recipient','task_assigned','Assigned',null,'/tasks?mine=1',false,{},new Date(),new Date()]]};
     if (sql.includes('from "org_members"') && sql.includes('"role"')) {
       if (state.accessFault) throw new Error('private authorization detail');
       assert.match(sql, /is_active/);
@@ -115,7 +141,8 @@ function fixture(t: TestContext) {
     } else assert.fail('Unexpected query');
     return {rows: []};
     } finally {state.advance();}
-  });
+  };
+  t.mock.method(pg.Pool.prototype,'query',query);
   return state;
 }
 
@@ -436,7 +463,7 @@ test('one hot identity leaves ordinary connections available and reauthorizes ev
   const results = await Promise.all(calls);
   assert.equal(admitted,2);
   assert.deepEqual(results,Array(20).fill(textResult(full)));
-  assert.deepEqual([state.controls,state.locks.length,state.lookups,state.transactions],[144,20,20,20]);
+  assert.deepEqual([state.controls,state.locks.length,state.lookups,state.transactions],[184,20,20,20]);
 });
 
 test('fallback starts at insertion and rejects unexpected credential kinds before locking', async t => {
@@ -452,7 +479,7 @@ test('bounded lock contention and confirmed rollback differ from lost commit ack
   const state = fixture(t);
   state.timeout = true;
   assert.deepEqual(await humanTaskBulkUpdate(args,writer),errorResult('Another request is in progress. Retry shortly with the same key and input.'));
-  assert.deepEqual([state.controls,state.lookups,state.writes],[6,0,0]);
+  assert.deepEqual([state.controls,state.lookups,state.writes],[10,0,0]);
   state.timeout = false;
   state.failReceipt = true;
   assert.deepEqual(await humanTaskBulkUpdate(args,writer),errorResult('The change could not be saved. No change was committed.'));
@@ -494,7 +521,7 @@ for (const count of [1,20,50]) {
     assert.deepEqual(await sample({...request,idempotency_key:'busy'}),errorResult('Another request is in progress. Retry shortly with the same key and input.'));
     t.diagnostic('statements for ' + count + ' fresh, replay, conflict, no-op, rollback, lock timeout: ' + costs.join(', '));
     // One locked actor per transaction. A timed-out waiter must reauthorize after rollback.
-    assert.deepEqual(costs,[22,14,12,18,21,13]);
+    assert.deepEqual(costs,[24,16,14,20,23,17]);
   });
 }
 
@@ -660,7 +687,7 @@ for (const principal_kind of ['human','oauth'] as const) {
       const written=totals();
       assert.equal(first.isError,false);
       assert.deepEqual(await humanTaskBulkUpdate(request,actor),first);
-      assert.deepEqual([written-start,totals()-written],principal_kind==='human' ? [26,18] : [30,20]);
+      assert.deepEqual([written-start,totals()-written],principal_kind==='human' ? [28,20] : [31,21]);
       t.diagnostic(principal_kind + ' statements at ' + size + ' fresh, replay: ' + [written-start,totals()-written].join(', '));
       assert.deepEqual(await humanTaskBulkUpdate(request,{...actor,scopes:reader.scopes}),
         errorResult('This connection cannot perform the requested action.'));
@@ -713,4 +740,298 @@ test('empty, duplicate and oversized visibility requests authorize no targets',a
     }
     assert.equal(state.checks,0);
   });
+});
+
+test('owned checkout disposes failures on primary and busy transactions',async t=>{
+  const state=fixture(t);
+  for (const which of [1,2]) {
+    state.timeout=which===2;
+    for(const phase of ['SET statement_timeout','BEGIN','SET LOCAL lock','COMMIT','RESET']) {
+      state.releases=[];
+      state.receipt=null;
+      state.transactions=0;
+      state.failAt=(n,sql)=>n===which && sql.startsWith(phase);
+      const answer=await humanTaskBulkUpdate(args,writer);
+      assert.equal(state.releases.length,which);
+      if(phase!=='SET LOCAL lock') assert.equal(state.releases.at(-1),true);
+      if(phase==='COMMIT') assert.deepEqual(answer,which===1 ? uncertain:noChange);
+      if(phase==='BEGIN' || phase==='SET statement_timeout') assert.deepEqual(answer,noChange);
+      if(phase==='RESET' && which===1) assert.deepEqual(answer,textResult(full));
+    }
+  }
+  state.failAt=()=>false;
+  state.timeout=false;
+  state.receipt=null;
+  state.failRelease=true;
+  assert.deepEqual(await humanTaskBulkUpdate(args,writer),textResult(full));
+  assert.equal(state.ends,1);
+  state.failRelease=false;
+  state.receipt=null;
+  state.failReceipt=state.rollbackLost=true;
+  assert.deepEqual(await humanTaskBulkUpdate(args,writer),uncertain);
+  assert.equal(state.releases.at(-1),true);
+});
+
+test('exact checkout boundary, delayed setup and exhausted cleanup use positive timeouts',async t=>{
+  const state=fixture(t);
+  let now=20000;
+  t.mock.method(performance,'now',()=>now);
+  const actor={...writer,requestStartedAtMs:11501};
+  let delayed=false;
+  state.onSetting=sql=>{
+    if(sql.startsWith('SET LOCAL statement_timeout') && !delayed){ delayed=true; now+=2000; }
+  };
+  state.advance=()=>{assert.ok(state.limits.at(-1)!<=3000);};
+  assert.deepEqual(await humanTaskBulkUpdate(args,actor),textResult(full));
+  assert.ok(delayed);
+  state.receipt=null;
+  now=20000;
+  state.onSetting=sql=>{if(sql.startsWith('SET LOCAL statement_timeout')) now=26000;};
+  const start=state.trace.length;
+  assert.deepEqual(await humanTaskBulkUpdate(args,actor),noChange);
+  const cleanup=state.trace.slice(start);
+  assert.ok(cleanup.includes('ROLLBACK'));
+  assert.ok(cleanup.every(sql=>!sql.endsWith(' = 0')));
+  assert.ok(!cleanup.some(sql=>sql.includes('org_members')));
+});
+
+test('terminal database clock follows setup on fresh, replay, refusal and busy paths',async t=>{
+  const state=fixture(t);
+  const actor={...writer,principal_kind:'oauth' as const,grant_id:'grant'};
+  const call=()=>humanTaskBulkUpdate(args,actor);
+  const denied=errorResult('This connection cannot perform the requested action.');
+  for (const path of ['write','replay','busy','refusal']) {
+    state.tokenActive=true;
+    state.timeout=path==='busy';
+    state.visible=path==='refusal'?[]:[...args.task_ids];
+    state.onSetting=()=>{};
+    state.receipt=null;
+    if(path==='replay') assert.deepEqual(await call(),textResult(full));
+    state.trace=[];
+    const baseline=await call();
+    const last=state.trace.lastIndexOf('COMMIT');
+    if(path!=='refusal') assert.match(state.trace[last-1]!,/expires_at.*clock_timestamp/);
+    assert.equal(baseline.isError,path==='busy'||path==='refusal');
+    const terminal=state.trace.findLastIndex(sql=>sql.includes('clock_timestamp'));
+    assert.ok(terminal>0);
+    state.trace=[];
+    if(path!=='replay')state.receipt=null;
+    state.onSetting=()=>{if(state.trace.length===terminal)state.tokenActive=false;};
+    assert.deepEqual(await call(),path==='busy'?noChange:denied);
+    if(path==='write')assert.equal(state.receipt,null);
+  }
+});
+
+test('finish, early disconnect, duplicate callback and registration failure release exactly once',async t=>{
+  const state=fixture(t);
+  for(const mode of ['finish','closed','throw','both']){
+    let complete!:()=>Promise<void>;
+    let registrations=0;
+    const actor={...writer,afterResponse:(fn:()=>Promise<void>)=>{
+      complete=fn;
+      registrations++;
+      if(mode==='closed'||mode==='both')void fn();
+      if(mode==='throw'||mode==='both')throw new Error('private');
+    }};
+    state.receipt=null;
+    assert.deepEqual(await humanTaskBulkUpdate(args,actor),textResult(full));
+    assert.equal(registrations,1);
+    const first=complete();
+    assert.equal(complete(),first);
+    await first;
+  }
+  assert.equal(state.writes,4);
+});
+
+test('delayed connected guest routing holds three bulk slots through finish and leaves nonbulk progress',async t=>{
+  const state=fixture(t);
+  const server=setupSocket(createServer(),{verifyAccess:async()=>({} as any),
+    recordLastSeen:()=>{}});
+  const socket=Object.assign(new EventEmitter(),{
+    id:'guest-device',rooms:new Set<string>(),connected:true,handshake:{auth:{token:'fixture'}},
+    realtimeAccessGeneration:captureRealtimeAccessGeneration(),
+    user:{org_id:'org',role:'guest',id:'visitor',exp:Math.floor(Date.now()/1000)+60},
+    join(rooms:string|string[]){for(const name of [rooms].flat())this.rooms.add(name);},
+    use(){},to(){return {emit(){}};},disconnect(){this.emit('disconnect');},
+  });
+  const adapter=server.of('/').adapter;
+  const events:string[][]=[];
+  t.mock.method(adapter,'broadcast',(packet:any,opts:any)=>{
+    if(opts.rooms.has(socket.id)&&packet.data[0]==='task:bulk_updated')events.push(packet.data[1].task_ids);
+  });
+  let resume!:()=>void;
+  const gate=new Promise<void>(resolve=>{resume=resolve;});
+  let pending=0;
+  t.mock.method(pg.Pool.prototype,'query',async (q:{text:string})=>{
+    if(q.text.includes('guest_task.id AS task_id')){
+      pending++;
+      try {await gate; return {rows:[{user_id:'visitor',task_id:'one'}]};}
+      finally {pending--;}
+    }
+    return {rows:[]};
+  });
+  const finishes:Array<()=>Promise<void>>=[];
+  const deliveries:Promise<void>[]=[];
+  try {
+    server.sockets.sockets.set(socket.id,socket as any);
+    const connect=server.of('/').listeners('connection').at(-1)!;
+    await connect(socket as any);
+    assert.ok(socket.rooms.has('org:org'));
+    for(const key of ['a','b','c']){
+      state.receipt=null;
+      const ctx={...writer,afterResponse:(fn:()=>Promise<void>)=>{finishes.push(fn);}};
+      assert.deepEqual(await humanTaskBulkUpdate({...args,idempotency_key:key},ctx),textResult(full));
+    }
+    for(const finish of finishes) deliveries.push(finish(),finish());
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(pending,3);
+    const rejected=await Promise.all(Array.from({length:64},(_,i)=>
+      humanTaskBulkUpdate({...args,idempotency_key:'other'+i},writer)));
+    assert.deepEqual(rejected,Array(64).fill(noChange));
+    const nonbulk=await db.$client.connect();
+    nonbulk.release();
+    assert.equal(state.transactions,4);
+  } finally {
+    resume();
+    await Promise.allSettled(deliveries);
+    socket.disconnect();
+    server.sockets.sockets.delete(socket.id);
+    await server.close();
+  }
+  assert.deepEqual(events,[['one'],['one'],['one']]);
+  assert.equal(pending,0);
+  state.receipt=null;
+  assert.deepEqual(await humanTaskBulkUpdate(args,writer),textResult(full));
+});
+
+test('driver times explicit execute, prepared, catch and finally paths and hides unsupported methods',async t=>{
+  const state=fixture(t);
+  const client=await db.$client.connect();
+  try {
+    const {tx}=timedBulkTransaction(client,()=>5000);
+    for (const name of ['query','selectDistinct','with','transaction','session','$client']) assert.equal(Reflect.get(tx,name),undefined);
+    const read=()=>tx.select({id:tasks.id}).from(tasks);
+    // Invalid fixture SQL still passes through the timed driver.
+    for(const exec of [()=>read().execute(),()=>read().prepare('fixture').execute(),
+      ()=>read().catch(()=>[]),()=>read().finally(()=>{})]){
+      const before=state.trace.length;
+      await exec().catch(()=>{});
+      const trace=state.trace.slice(before);
+      assert.match(trace.at(-2)!,/^SET LOCAL statement_timeout = [1-9]/);
+      assert.match(trace.at(-1)!,/^select/);
+    }
+  } finally {client.release();}
+});
+
+test('real Drizzle pool BEGIN failure reproduces missing release but owned BEGIN destroys its client',async t=>{
+  const original=db.transaction.bind(db);
+  const state=fixture(t);
+  state.failAt=(_,sql)=>/^begin/i.test(sql);
+  await assert.rejects(original(async()=>assert.fail('no callback before BEGIN')));
+  assert.equal(state.releases.length,0);
+  assert.deepEqual(await humanTaskBulkUpdate(args,writer),noChange);
+  assert.deepEqual(state.releases,[true]);
+});
+
+test('grouped delivery failure after a closed response preserves one commit and logs no private data',async t=>{
+  const state=fixture(t);
+  state.visible=['one','two','three'];
+  const warnings=t.mock.method(console,'warn',()=>{});
+  let attempts=0;
+  t.mock.method(pg.Pool.prototype,'query',async ()=>{
+    attempts++;
+    throw new Error('private projection failure');
+  });
+  let completion!:Promise<void>;
+  const actor={...writer,afterResponse:(fn:()=>Promise<void>)=>{
+    completion=fn();
+    assert.equal(fn(),completion);
+    throw new Error('closed during registration');
+  }};
+  const input={...args,task_ids:state.visible,updates:{assignee_id:'recipient'}};
+  const saved=await humanTaskBulkUpdate(input,actor);
+  assert.equal(saved.isError,false);
+  await completion;
+  assert.deepEqual(await humanTaskBulkUpdate(input,actor),saved);
+  assert.equal(attempts,1);
+  assert.equal(state.receipts,1);
+  assert.deepEqual(warnings.mock.calls.map(c=>c.arguments),[['Bulk task attention sync failed']]);
+});
+
+test('short local timeout reserves rollback time and a failed cleanup is uncertain',async t=>{
+  const state=fixture(t);
+  let now=20000;
+  t.mock.method(performance,'now',()=>now);
+  const actor={...writer,requestStartedAtMs:20000};
+  state.advance=()=>{now=33495;};
+  state.failReceipt=true;
+  state.rollbackLost=true;
+  assert.deepEqual(await humanTaskBulkUpdate(args,actor),uncertain);
+  assert.ok(state.limits.includes(1));
+  assert.deepEqual(state.trace.slice(-2),['SET LOCAL statement_timeout = 1500','ROLLBACK']);
+  assert.deepEqual(state.releases,[true]);
+});
+
+test('slow checkout gets no BEGIN, and a busy recheck with a failed rollback stays neutral',async t=>{
+  const state=fixture(t);
+  let now=20000;
+  t.mock.method(performance,'now',()=>now);
+  const actor={...writer,requestStartedAtMs:11501};
+  state.onCheckout=()=>{now+=5000;};
+  assert.deepEqual(await humanTaskBulkUpdate(args,actor),noChange);
+  assert.deepEqual(state.trace,[]);
+  assert.deepEqual(state.releases,[true]);
+  state.onCheckout=()=>{};
+  state.timeout=true;
+  state.failAt=(n,sql)=>n===3 && (sql.includes('org_members') || sql==='ROLLBACK');
+  assert.deepEqual(await humanTaskBulkUpdate(args,writer),noChange);
+  assert.deepEqual(state.releases,[true,false,true]);
+});
+
+test('unaffordable setup retries never send the protected query',async t=>{
+  const state=fixture(t);
+  let now=20000;
+  t.mock.method(performance,'now',()=>now);
+  const actor={...writer,requestStartedAtMs:20000};
+  state.onSetting=sql=>{
+    if(sql.startsWith('SET LOCAL statement_timeout'))now+=Math.ceil((33499-now)*0.6);
+  };
+  assert.deepEqual(await humanTaskBulkUpdate(args,actor),noChange);
+  assert.equal(state.statements,0);
+  assert.equal(state.writes,0);
+  assert.ok(state.trace.includes('ROLLBACK'));
+});
+
+test('absent response hook waits for grouped projection and keeps capacity through exceptions',async t=>{
+  const state=fixture(t);
+  state.visible=['one','two','three'];
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const warnings=t.mock.method(console,'warn',()=>{});
+  let projections=0;
+  t.mock.method(pg.Pool.prototype,'query',async ()=>{
+    projections++;
+    await gate;
+    throw new Error('sensitive projection detail');
+  });
+  const pending:Array<Promise<ToolResult>>=[];
+  let resolved=0;
+  try {
+    for(const key of ['a','b','c']){
+      state.receipt=null;
+      const call=humanTaskBulkUpdate({task_ids:state.visible,updates:{assignee_id:'recipient'},idempotency_key:key},writer);
+      pending.push(call.then(answer=>{resolved++;return answer;}));
+      await new Promise(resolve=>setImmediate(resolve));
+    }
+    assert.equal(projections,3);
+    assert.equal(resolved,0);
+    assert.deepEqual(await humanTaskBulkUpdate(args,writer),noChange);
+    assert.equal(state.transactions,3);
+  } finally {
+    release();
+    for (const answer of await Promise.all(pending))assert.equal(answer.isError,false);
+  }
+  assert.deepEqual(warnings.mock.calls.map(c=>c.arguments),Array(3).fill(['Bulk task attention sync failed']));
+  state.receipt=null;
+  assert.deepEqual(await humanTaskBulkUpdate(args,writer),textResult(full));
 });

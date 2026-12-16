@@ -208,7 +208,7 @@ test('bulk first submissions serialize across PostgreSQL connections and roll ba
           await new Promise(resolve=>setTimeout(resolve,10));
         }
         assert.ok(blocked,'target lock must block before expiry');
-        await tx.execute(sql`SELECT pg_sleep(greatest(0,extract(epoch from (expires_at-clock_timestamp()))))
+        await tx.execute(sql`SELECT pg_sleep(greatest(0,extract(epoch from (expires_at-clock_timestamp()))) + 0.05)
           FROM oauth_access_tokens WHERE id=${tokens[0]!}`);
       });
       assert.deepEqual(await bounded(waiting!,'natural expiry'),forbidden);
