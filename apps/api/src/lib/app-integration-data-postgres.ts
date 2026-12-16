@@ -500,7 +500,7 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
    // Acquire ownership before evaluating the clock. An UPDATE predicate alone
    // can be evaluated before waiting on a competing row lock.
    const result=await db.execute(sql`WITH locked AS MATERIALIZED (
-    SELECT request_id FROM app_integration_data_invocations
+    SELECT request_id,expires_at,authority_expires_at FROM app_integration_data_invocations
     WHERE request_id=${id} AND org_id=${original.caller.org_id} AND state='inflight' AND revision=1
      AND authority_identity=${original.identity} AND purpose=${original.purpose} AND context=${context}::jsonb
      AND authority_expires_at=${new Date(original.authority_expires_at)} AND expires_at=${new Date(original.context.expires_at)}
@@ -508,7 +508,7 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
    ) UPDATE app_integration_data_invocations AS invocation
     SET state=${state},revision=revision+1,updated_at=clock_timestamp()
     FROM locked WHERE invocation.request_id=locked.request_id
-    ${state==='completed'?sql`AND clock_timestamp()<LEAST(invocation.expires_at,invocation.authority_expires_at,${new Date(deadline)}::timestamptz)`:sql.empty()}
+    ${state==='completed'?sql`AND clock_timestamp()<LEAST(locked.expires_at,locked.authority_expires_at,${new Date(deadline)}::timestamptz)`:sql.empty()}
     RETURNING invocation.request_id`);
    return result.rowCount===1&&result.rows.length===1&&result.rows[0]?.request_id===id;
   }

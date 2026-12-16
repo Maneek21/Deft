@@ -54,7 +54,7 @@ test('integration data admission through serialized transport and conditional jo
   assert.match(sql,/WITH locked AS MATERIALIZED[\s\S]*state='inflight' AND revision=1[\s\S]*authority_identity=[\s\S]*context=[\s\S]*FOR UPDATE/);
   assert.match(sql,/RETURNING invocation.request_id/);
   if(p.includes('completed')){
-   assert.match(sql,/clock_timestamp\(\)<LEAST\(invocation.expires_at,invocation.authority_expires_at,/);
+   assert.match(sql,/SELECT request_id,expires_at,authority_expires_at[\s\S]*FOR UPDATE[\s\S]*clock_timestamp\(\)<LEAST\(locked\.expires_at,locked\.authority_expires_at,/);
    assert.ok(p.includes(row.authority_identity));
   }
   if(fault==='zero'||row.state!=='inflight')return {rows:[],rowCount:0};
