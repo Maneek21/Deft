@@ -66,6 +66,7 @@ jobs:
           for k in HUDDLES WEB_APP_INSTALL APPS APP_RESOURCE_SYNC APP_ATTACHMENT_BROKER; do args+=(--build-arg "NEXT_PUBLIC_FEATURE_$k=true"); done
           # Docker Hub sometimes refuses a runner (429, 401). Then the same base image, by its pinned digest, comes from
           # Docker Hub's mirror on Google's registry: the bytes are the same.
+          if [ -f "$HOME/.docker/config.json" ]; then mv "$HOME/.docker/config.json" "$HOME/.docker/config.json.off"; echo "a saved Docker login was set aside"; fi
           base=$(sed -n 's/^ARG NODE_IMAGE=//p' Dockerfile | head -1)
           for attempt in 1 2 3; do
             from=(); [ "$attempt" = 1 ] || [ -z "$base" ] || from=(--build-arg "NODE_IMAGE=mirror.gcr.io/library/$base")
@@ -94,17 +95,6 @@ jobs:
       fail-fast: false
       matrix:
         job: ${{ fromJSON(needs.plan.outputs.jobs) }}
-    services:
-      postgres:
-        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: deft_proof
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       BASE: https://localhost:8443
       JOB: ${{ toJSON(matrix.job) }}
@@ -126,6 +116,20 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      # Docker Hub refuses runners that send a saved login it rejects (401, then 429). The database is started here,
+      # not as a service, so that login can be set aside first; Docker Hub's mirror on Google's registry is the fallback.
+      - name: Database (pgvector)
+        run: |
+          set -euo pipefail
+          if [ -f "$HOME/.docker/config.json" ]; then mv "$HOME/.docker/config.json" "$HOME/.docker/config.json.off"; echo "a saved Docker login was set aside"; fi
+          img=pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+          src=''
+          for ref in "$img" "mirror.gcr.io/$img" "$img"; do docker pull -q "$ref" && { src=$ref; break; }; sleep 20; done
+          [ -n "$src" ] || { echo "::error::the database image could not be pulled"; exit 1; }
+          docker run -d --name postgres -p 5432:5432 -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=deft_proof "$src" > /dev/null
+          for i in $(seq 1 60); do PGPASSWORD=postgres psql -h localhost -U postgres -d deft_proof -qAt -c 'select 1' > /dev/null 2>&1 && break; sleep 2; done
+          sleep 3
+          PGPASSWORD=postgres psql -h localhost -U postgres -d deft_proof -qAt -c 'select 1'
       - name: The two app images
         env:
           GH_TOKEN: ${{ github.token }}
@@ -149,7 +153,7 @@ jobs:
       - name: The pictures' day (2026-12-14) on the whole runner
         working-directory: scripts/proof
         run: |
-          docker pull -q caddy:2
+          docker pull -q caddy:2 || { docker pull -q mirror.gcr.io/library/caddy:2 && docker tag mirror.gcr.io/library/caddy:2 caddy:2; }
           bash look170/stack.sh clock story
       - name: Certificate, secrets and the stand-in seat server
         working-directory: scripts/proof
