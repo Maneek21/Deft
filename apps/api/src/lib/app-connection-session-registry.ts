@@ -260,7 +260,12 @@ export class AppConnectionSessionRegistry {
       if(result.request_id!==input.request_id||result.tool_key!==input.tool_key||result.tool_operation!==input.tool_operation||result.store_key!==input.store_key||result.input_digest!==digest)throw unavailable();return result;
     }};
   }
-  dataRuntime(scope: AppConnectionSessionScope,profile:AppConnectionProfile) {
+  dataTransportIdentity(scope: AppConnectionSessionScope,profile?:AppConnectionProfile) {
+    const entry=this.select(scope,profile);
+    const source=this.transportRoots.includes(entry)?'direct':this.entries.includes(entry)?'successor':'hosted';
+    return {source,protocol:entry.connection_protocol??'v1',digest:connectionTransportEntryDigest(entry)};
+  }
+  dataRuntime(scope: AppConnectionSessionScope,profile:AppConnectionProfile,beforeFetch?:()=>void) {
     const entry=this.select(scope,profile);
     return {request:async(raw:AppDataRuntimeRequest|AppRecordChangeRuntimeRequest,signal:AbortSignal,bytes?:Uint8Array)=>{
       const input=raw.schema_version==='deft.app_data_runtime.v2'?AppRecordChangeRuntimeRequestSchema.parse(raw):AppDataRuntimeRequestSchema.parse(raw);
@@ -269,6 +274,7 @@ export class AppConnectionSessionRegistry {
       const body=bytes===undefined?JSON.stringify(input):frameAppData(input,bytes);
       if(bytes===undefined&&Buffer.byteLength(body as string)>APP_DATA_LIMITS.json_bytes)throw unavailable();
       signal.throwIfAborted();
+      beforeFetch?.();
       const response=await this.fetcher(new URL('/v1/data',entry.endpoint),{method:'POST',redirect:'error',signal,
         headers:{Authorization:`Bearer ${entry.runtime_auth_token}`,'Content-Type':bytes===undefined?'application/json':APP_DATA_FRAME_MEDIA_TYPE,
           Accept:`application/json, ${APP_DATA_FRAME_MEDIA_TYPE}`},body:body as BodyInit});

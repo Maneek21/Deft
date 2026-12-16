@@ -491,28 +491,63 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
     ${row.identity},${new Date(row.authority_expires_at)},${row.context.operation},${row.context.input_digest},${JSON.stringify(context)}::jsonb,'inflight',1,${new Date(row.context.expires_at)})
     ON CONFLICT(request_id) DO NOTHING RETURNING request_id`);return result.rows.length===1;},
   async read(id:string):Promise<AppIntegrationInvocation|null>{const result=await db.execute(sql`SELECT * FROM app_integration_data_invocations WHERE request_id=${id}`);
-   const row=result.rows[0] as {context:unknown;authority_identity:string;authority_expires_at:Date|string;purpose:AppIntegrationSourcePurpose;state:AppIntegrationInvocation['state']}|undefined;
-   if(!row)return null;const context=metadataSchema.parse(row.context);return {caller:context.caller,target:context.target,purpose:row.purpose,
+   const row=result.rows[0] as {request_id:string;revision:number;context:unknown;authority_identity:string;authority_expires_at:Date|string;purpose:AppIntegrationSourcePurpose;state:AppIntegrationInvocation['state']}|undefined;
+   if(!row||row.request_id!==id||row.revision!==1)return null;
+   const context=metadataSchema.parse(row.context);return {caller:context.caller,target:context.target,purpose:row.purpose,
     identity:row.authority_identity,authority_expires_at:new Date(row.authority_expires_at).getTime(),context:context.authority,state:row.state};},
-  async finish(id:string,state:'completed'|'indeterminate'){await db.execute(sql`UPDATE app_integration_data_invocations SET state=${state},revision=revision+1,updated_at=clock_timestamp()
-    WHERE request_id=${id} AND state='inflight'`);}
+  async finish(id:string,state:'completed'|'indeterminate',original:AppIntegrationInvocation,deadline:number){
+   const context=JSON.stringify({caller:original.caller,target:original.target,authority:original.context});
+   // Acquire ownership before evaluating the clock. An UPDATE predicate alone
+   // can be evaluated before waiting on a competing row lock.
+   const result=await db.execute(sql`WITH locked AS MATERIALIZED (
+    SELECT request_id FROM app_integration_data_invocations
+    WHERE request_id=${id} AND org_id=${original.caller.org_id} AND state='inflight' AND revision=1
+     AND authority_identity=${original.identity} AND purpose=${original.purpose} AND context=${context}::jsonb
+     AND authority_expires_at=${new Date(original.authority_expires_at)} AND expires_at=${new Date(original.context.expires_at)}
+    FOR UPDATE
+   ) UPDATE app_integration_data_invocations AS invocation
+    SET state=${state},revision=revision+1,updated_at=clock_timestamp()
+    FROM locked WHERE invocation.request_id=locked.request_id
+    ${state==='completed'?sql`AND clock_timestamp()<LEAST(invocation.expires_at,invocation.authority_expires_at,${new Date(deadline)}::timestamptz)`:sql.empty()}
+    RETURNING invocation.request_id`);
+   return result.rowCount===1&&result.rows.length===1&&result.rows[0]?.request_id===id;
+  }
  };
+ const staleTransport=()=>new AppError('Integration transport changed','APP_STALE',409);
  const gateway=createAppIntegrationDataGateway({account,journal,
   async preauthenticate(scope,authorization){await (await import('./app-connection-session-registry.js')).preauthenticateAppConnectionTransport(scope,authorization);},
-  async authenticate(scope,authorization){(await withRegistryGeneration(()=>getAppConnectionSessionRegistry())).authenticate(scope,authorization);},
-  async transport(reviewed,request,signal){
+  async reviewTransport(reviewed){
    const registry=await withRegistryGeneration(()=>getAppConnectionSessionRegistry());
-   const profile=reviewed.profile as Parameters<typeof registry.dataRuntime>[1];
+   const proof=registry.dataTransportIdentity(reviewed.scope,reviewed.profile as Parameters<typeof registry.dataRuntime>[1]);
+   if(!reviewed.transport_digest||proof.digest!==reviewed.transport_digest)throw staleTransport();
+   return appDataDigest(proof);
+  },
+  async authenticate(scope,authorization,pin){
+   const registry=await withRegistryGeneration(()=>getAppConnectionSessionRegistry());
+   registry.authenticate(scope,authorization);
+   if(!pin||appDataDigest(registry.dataTransportIdentity(scope))!==pin)throw staleTransport();
+  },
+  async transport(reviewed,request,signal,boundary){
    const deadline=Math.min(reviewed.expires_at,Date.parse(request.expires_at));
-   if(!reviewed.transport_digest||reviewed.transport_digest!==registry.transportDigest(reviewed.scope.org_id,reviewed.scope.installation_id,profile)
-    ||!Number.isFinite(deadline)||!(deadline>Date.now()))throw new AppError('Transport review unavailable','APP_CONNECTION_PROFILE_UNAVAILABLE',503);
-   const runtime=registry.dataRuntime(reviewed.scope,profile);
-   signal.throwIfAborted();
-   if(!(deadline>Date.now()))throw new AppError('Transport review expired','APP_CONNECTION_PROFILE_UNAVAILABLE',503);
+   const checkTime=()=>{if(!Number.isFinite(deadline)||!(deadline>Date.now()))throw staleTransport();signal.throwIfAborted();};
+   checkTime();
+   const registry=await withRegistryGeneration(()=>getAppConnectionSessionRegistry());
+   checkTime();
+   const profile=reviewed.profile as Parameters<typeof registry.dataRuntime>[1];
+   const proof=registry.dataTransportIdentity(reviewed.scope,profile);
+   if(!boundary||proof.digest!==reviewed.transport_digest||appDataDigest(proof)!==boundary.pin)throw staleTransport();
+   const runtime=registry.dataRuntime(reviewed.scope,profile,()=>{checkTime();boundary.sending();});
+   await boundary.check();
+   // The journal read may itself have waited across a deployment replacement.
+   await connectionRegistryFence();
+   checkTime();
    return runtime.request(request,signal);
   }
  });
  return Object.freeze({...gateway,
+  mint:(...args:Parameters<typeof gateway.mint>)=>withRegistryGeneration(()=>gateway.mint(...args)),
+  dispatch:(...args:Parameters<typeof gateway.dispatch>)=>withRegistryGeneration(()=>gateway.dispatch(...args)),
+  callback:(...args:Parameters<typeof gateway.callback>)=>withRegistryGeneration(()=>gateway.callback(...args)),
   toolAccounts:(...args:Parameters<typeof toolAccounts>)=>withToolDeadline(args[0]?.access_expires_at,()=>withRegistryGeneration(()=>toolAccounts(...args))),
   toolAccount:(...args:Parameters<typeof toolAccount>)=>withToolDeadline(args[0]?.access_expires_at,()=>withRegistryGeneration(()=>toolAccount(...args))),
  });
