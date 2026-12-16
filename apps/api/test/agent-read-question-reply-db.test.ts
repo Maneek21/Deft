@@ -138,7 +138,8 @@ test('a real target clarification from the pending draft is still the reply', { 
   if (!ready) { t.skip(unavailable); return; }
   const spaceId = await space();
   const now = Date.now();
-  const content = '@Defty post the launch summary to ops';
+  // Write intent by wording (a #channel), so the compiler runs; it asks which channel.
+  const content = '@Defty post the launch summary to #ops';
   const requestId = await message(spaceId, content, new Date(now - 5000));
   await handleAgentReply(job(spaceId, requestId, content), {
     runQuery: (async () => result('Which channel?')) as any,
