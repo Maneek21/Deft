@@ -161,6 +161,15 @@ test('private and employee catalogs, admission and refusal records on both trans
   records.clear();
   assert.equal((await request('/',input)).status,429);
   assert.equal([...records.values()][0]?.metadata.outcome,'throttled');
+  for(const envelope of [{id:'missing',jsonrpc:'2.0'},{id:0,jsonrpc:'2.0',method:'no_such_method'}]){
+    const res=await routes.request('/',{method:'POST',headers,body:JSON.stringify(envelope)});
+    assert.equal(res.status,429);
+    const wire=await res.json() as any;
+    assert.equal(wire.id,envelope.id);
+    assert.equal(wire.error.code,-32000);
+    assert.equal(wire.error.data.status,429);
+    assert.equal(wire.error.data.code,'RATE_LIMITED');
+  }
   for(const path of ['/','/tools/call']){
     const malformed=await request(path,{arguments:null});
     assert.equal(malformed.status,429);
@@ -220,6 +229,16 @@ test('private and employee catalogs, admission and refusal records on both trans
   }
   state.actor.gateway_employees=pair;
   state.actor.gateway_employees.pop();
+  state.actor.gateway_employees=[];
+  state.actor.token_id='empty';
+  for(let i=0;i<120;i++)assert.equal((await request(i%2?'/':'/tools/call',input)).status,403);
+  for(const path of ['/','/tools/call']){
+    const reply=await request(path,input);
+    assert.equal(reply.status,429);
+    assert.ok(reply.headers.has('retry-after'));
+  }
+  state.actor.gateway_employees=pair;
+  state.actor.token_id='stable';
   state.actor.kind='oauth';
   state.actor.user_id='recovery';
   records.clear();

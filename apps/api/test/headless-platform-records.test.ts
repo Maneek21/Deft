@@ -25,9 +25,10 @@ test('live writes stay bounded and owned past retry expiry across queues',async(
 test('expired poison and permanently busy records release saturated capacity',async()=>{
   let now=0;
   const jobs:Array<()=>Promise<void>>=[];
-  let busy=0;
+  let busy=0,release!:()=>void;
+  const barrier=new Promise<void>(resolve=>{release=resolve;});
   const q=new RecordRecovery<string>(async value=>{
-    if(value==='busy'){busy++;await new Promise(()=>{});}
+    if(value==='busy'){busy++;await barrier;return;}
     throw Error('offline');
   },job=>jobs.push(job),2,()=>now,5);
   assert.ok(await q.write('busy'));
@@ -37,6 +38,8 @@ test('expired poison and permanently busy records release saturated capacity',as
   await jobs.shift()!();
   assert.ok(await q.write('new'));
   assert.equal(busy,1);
+  release();
+  await new Promise(resolve=>setImmediate(resolve));
 });
 
 test('bounded recovery does not block new calls or require incoming traffic',async()=>{

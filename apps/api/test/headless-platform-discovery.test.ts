@@ -42,6 +42,11 @@ test('immutable declarations never supply authority or retain edits across reque
   const first={installation_id:'one',account_ref:'a',declaration:declaration!};
   assert.deepEqual(uniqueInstalledTools([first,{...first,account_ref:'b'}]),[{installation_id:first.installation_id,declaration:first.declaration}]);
   assert.deepEqual(uniqueInstalledTools([first,first]),[]);
+  const plain={...first,declaration:{...first.declaration,account_input_key:undefined}};
+  const pair=[plain,{...plain,account_ref:'b'}];
+  assert.deepEqual(uniqueInstalledTools(pair),[]);
+  assert.deepEqual(uniqueInstalledTools(pair,[],'defty'),[{installation_id:'one',declaration:plain.declaration}]);
+  assert.deepEqual(uniqueInstalledTools(pair,[plain.declaration.key],'defty'),[]);
   for (const count of [0,10,50]) for (const concurrent of [1,4]) {
     const rows = Array.from({ length:count }, (_,i) => ({installation_id:'i'+i,account_ref:'a',store_key:'s',operation:'read'}));
     for (const phase of ['cold','warm','invalidation']) {

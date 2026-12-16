@@ -15,8 +15,12 @@ async function originalAttempt(tx:Executor,expected:IntegrationToolMetadata){
 
 async function boundedTransaction<T>(work:(tx:Executor)=>Promise<T>){
  return db.transaction(async tx=>{
-  await tx.execute(sql`SET LOCAL lock_timeout = '100ms'`);
-  await tx.execute(sql`SET LOCAL statement_timeout = '750ms'`);
+  // pg_settings reports both in milliseconds. Zero disables the limit.
+  // PostgreSQL LEAST ignores NULL, so a stricter existing cap always wins.
+  await tx.execute(sql`SELECT set_config('lock_timeout',
+    (SELECT least(nullif(setting::int,0),100)::text || 'ms' FROM pg_settings WHERE name='lock_timeout'),true),
+    set_config('statement_timeout',
+    (SELECT least(nullif(setting::int,0),750)::text || 'ms' FROM pg_settings WHERE name='statement_timeout'),true)`);
   return work(tx);
  });
 }
@@ -56,12 +60,18 @@ export async function beginIntegrationTool(raw:IntegrationToolMetadata){
  VALUES(${m.envelope.request_id},${m.caller.org_id},${m.caller.user_id},${m.target.installation_id},${m.caller.kind},${m.caller.principal_id},${'tool_'+m.envelope.tool_operation},${m.authority_identity},${new Date(m.authority_expires_at)},${'tool:'+m.envelope.tool_key},${m.input_digest},${JSON.stringify(m)}::jsonb,'inflight',1,${new Date(m.envelope.expires_at)}) ON CONFLICT(request_id) DO NOTHING RETURNING request_id`);
  return result.rows.length===1;
 }
-export async function finishIntegrationTool(id:string,state:'completed'|'indeterminate',prepared:IntegrationPreparedLocator|null=null,expected?:IntegrationToolMetadata){
+export async function finishIntegrationTool(id:string,state:'completed'|'indeterminate',prepared:IntegrationPreparedLocator|null=null,expected?:IntegrationToolMetadata,check?:DecisionCheck){
  if(prepared)IntegrationPreparedLocatorSchema.parse(prepared);
  if(expected){
   if(id!==expected.envelope.request_id)throw Error('APP_INTEGRATION_TOOL_JOURNAL_STALE');
   return boundedTransaction(async tx=>{
    if(!await originalAttempt(tx,expected))throw Error('APP_INTEGRATION_TOOL_JOURNAL_STALE');
+   if(state==='completed'){
+    if(!check)throw Error('APP_INTEGRATION_TOOL_JOURNAL_STALE');
+    await check(tx);
+    if(Math.min(expected.authority_expires_at,expected.caller.access_expires_at,Date.parse(expected.envelope.expires_at))<=Date.now())
+      throw Error('APP_INTEGRATION_TOOL_JOURNAL_STALE');
+   }
    await finishAttempt(tx,id,state,prepared,expected);
   });
  }

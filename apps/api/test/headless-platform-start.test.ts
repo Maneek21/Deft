@@ -7,6 +7,34 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Hono } from 'hono';
 import { EventEmitter } from 'node:events';
 
+test('registered delivery survives error or close alone and waits for the handler',async()=>{
+  const {observeMcpResponse,responseHook,drainResponseWork}=await import('../src/lib/headless-platform-request.js');
+  for(const event of ['error','close'])for(const early of [true,false]){
+    const app=new Hono(),outgoing=new EventEmitter();
+    let count=0,release!:()=>void,registered!:()=>void;
+    const barrier=new Promise<void>(resolve=>{release=resolve;});
+    const ready=new Promise<void>(resolve=>{registered=resolve;});
+    app.use('*',observeMcpResponse);
+    app.post('/',async c=>{
+      responseHook(c)!(async()=>{count++;});
+      registered();
+      await barrier;
+      return c.text('done');
+    });
+    const response=app.request('/',{method:'POST'},{outgoing});
+    await ready;
+    if(!early){release();await response;}
+    outgoing.emit(event,Error('disconnected'));
+    await delay(0);
+    assert.equal(count,early?0:1);
+    release();
+    await response;
+    await drainResponseWork();
+    assert.equal(count,1);
+    assert.deepEqual(outgoing.eventNames(),[]);
+  }
+});
+
 test('bounded response ownership includes registration waits and disconnected handlers',async()=>{
   const {observeMcpResponse,responseHook,drainResponseWork}=await import('../src/lib/headless-platform-request.js');
   const app=new Hono();

@@ -49,6 +49,7 @@ export const observeMcpResponse: MiddlewareHandler=async(c,next)=>{
   const detach=()=>{
     outgoing.off('finish',end);
     outgoing.off('close',end);
+    outgoing.off('error',end);
   };
   const complete=()=>{
     pending.delete(tracked);
@@ -67,7 +68,8 @@ export const observeMcpResponse: MiddlewareHandler=async(c,next)=>{
   try{
     outgoing.once('finish',end);
     outgoing.once('close',end);
-    if(outgoing.destroyed||outgoing.writableFinished||outgoing.closed)end();
+    outgoing.once('error',end);
+    if(outgoing.errored||outgoing.destroyed||outgoing.writableFinished||outgoing.closed)end();
     callbacks.set(c,work=>{
       if(registered||settled)throw Error('Response completion unavailable');
       registered=true;

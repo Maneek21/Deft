@@ -939,6 +939,8 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
           kind: 'personal_mcp', org_id: principal.org_id, user_id: principal.user_id, token_id: principal.token_id,
         }, reservedNames()) : undefined;
       } catch(error) {
+        if(error instanceof (await import('../lib/app-installed-tool-discovery.js')).InstalledRegistryUnavailable)
+          return {...errorResult('Installed tools are temporarily unavailable. No action was attempted.'),structuredContent:{code:'APP_REGISTRY_UNAVAILABLE'}};
         return errorResult(error instanceof Error && error.message==='APP_INSTALLED_TOOL_AMBIGUOUS'
           ? 'More than one account supplies this tool. Resolve the conflict before retrying. No action was attempted.'
           : 'Tool access could not be verified. Refresh tools/list. No action was attempted.');
@@ -1102,7 +1104,7 @@ async function recordedCatalog(c:Context,principal:ResolvedMcpPrincipal,surface:
 // sub-path routes below (`/initialize`, `/tools/list`, etc.) remain for
 // callers that happen to target them directly — they're not MCP-spec
 // but harmless.
-async function recordRejectedEnvelope(c:Context, oversized=false){
+async function recordRejectedEnvelope(c:Context, oversized=false,id:string|number|null=null){
   const bearer=extractBearer(c.req.header('Authorization'));
   if(!bearer)return;
   // Reject the body first. Never parse again or use its method/name to attribute work.
@@ -1111,7 +1113,8 @@ async function recordRejectedEnvelope(c:Context, oversized=false){
     if(oversized)await recordRefusal(principal,'jsonrpc','unknown','refused',true);
     else {
       const denied=await malformedCall(c,principal,'jsonrpc');
-      if(denied)return jsonRpcErrorResponse(c,null,-32002,denied.message,denied.status,{code:denied.code,...credentialRetry(c,denied.status)});
+      if(denied)return jsonRpcErrorResponse(c,id,denied.status===401?-32001:denied.status===403?-32002:-32000,
+        denied.message,denied.status,{status:denied.status,code:denied.code,...credentialRetry(c,denied.status)});
     }
   }catch{/* Invalid or unavailable credentials cannot establish an actor. */}
 }
@@ -1149,7 +1152,7 @@ mcpServerV1Routes.post('/', async (c) => {
       : null;
   const method = body.method;
   if (body.jsonrpc !== '2.0' || !method || typeof method !== 'string') {
-    const denied=await recordRejectedEnvelope(c);
+    const denied=await recordRejectedEnvelope(c,false,id);
     if(denied)return denied;
     return c.json({ jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request: missing method' } }, 400);
   }
@@ -1158,7 +1161,7 @@ mcpServerV1Routes.post('/', async (c) => {
   try {
     requestMetadata = validateRequestProtocolMetadata(c, body, method);
   } catch (err) {
-    const denied=await recordRejectedEnvelope(c);
+    const denied=await recordRejectedEnvelope(c,false,id);
     if(denied)return denied;
     if (err instanceof McpJsonRpcError) {
       return jsonRpcErrorResponse(c, id, err.code, err.message, err.status, err.data);
@@ -1196,6 +1199,8 @@ mcpServerV1Routes.post('/', async (c) => {
           { status: err.status, code: err.code, ...credentialRetry(c, err.status) },
         );
       }
+      if(method==='tools/list'&&err instanceof (await import('../lib/app-installed-tool-discovery.js')).InstalledRegistryUnavailable)
+        return jsonRpcErrorResponse(c,id,-32603,'Installed tools are temporarily unavailable.',500,{code:'APP_REGISTRY_UNAVAILABLE'});
       if(method==='tools/list')return jsonRpcErrorResponse(c,id,-32603,'Refresh the tool list and try again.',500,{code:'CATALOG_CHANGED'});
       const msg = clientSafeErrorMessage(err, `mcp ${method}`);
       return jsonRpcErrorResponse(c, id, -32603, msg, 500);
@@ -1281,7 +1286,7 @@ mcpServerV1Routes.post('/', async (c) => {
     });
   }
 
-  const denied=await recordRejectedEnvelope(c);
+  const denied=await recordRejectedEnvelope(c,false,id);
   if(denied)return denied;
   return jsonRpcErrorResponse(c, id, -32601, 'Method not found', 404);
 });
@@ -1378,6 +1383,8 @@ mcpServerV1Routes.post('/tools/list', async (c) => {
   catch(error){
     if(error instanceof McpAuthError)return errorResponse(c,error.status,error.code,error.message);
     if(error instanceof McpJsonRpcError)return errorResponse(c,400,'bad_request',error.message);
+    if(error instanceof (await import('../lib/app-installed-tool-discovery.js')).InstalledRegistryUnavailable)
+      return errorResponse(c,500,'APP_REGISTRY_UNAVAILABLE','Installed tools are temporarily unavailable.');
     return errorResponse(c,500,'CATALOG_CHANGED','Refresh the tool list and try again.');
   }
 });
