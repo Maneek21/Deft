@@ -712,6 +712,21 @@ test('native writes and receipts agree, retries read current permissions and nev
     const updateProject = () => humanProjectUpdate({project_id: project.id, name: 'Changed', idempotency_key: 'change'}, writer);
     const archiveProject = () => humanProjectArchive({project_id: project.id, idempotency_key: 'archive'}, writer);
     const view = () => humanTaskSavedViewCreate({name: 'View', config: {}, idempotency_key: 'view'}, writer);
+    const keyedBulk = {task_ids: [child, linked], updates: {estimation:'Private estimate'}, idempotency_key: randomUUID()};
+    const beforeBulk = await effects();
+    const firstBulk = await humanTaskBulkUpdate(keyedBulk, taskOnly);
+    const outcome = JSON.parse(firstBulk.content[0]!.text);
+    assert.deepEqual({...outcome, updated_ids: [...outcome.updated_ids].sort()}, {
+      success:true, requested:2, updated:2, updated_ids:[child, linked].sort(), fields:['estimation'],
+    });
+    assert.deepEqual(await receipt('task_bulk_update', keyedBulk.idempotency_key), outcome);
+    const afterBulk = await effects();
+    assert.equal(afterBulk.activity, beforeBulk.activity + 2);
+    assert.deepEqual(await humanTaskBulkUpdate(keyedBulk, taskOnly), firstBulk);
+    const bulkConflict = await humanTaskBulkUpdate({...keyedBulk, updates: {estimation:'New estimate'}}, taskOnly);
+    assert.equal(bulkConflict.isError, true);
+    assert.doesNotMatch(bulkConflict.content[0]!.text, /estimate|updated_ids/);
+    assert.deepEqual(await effects(), afterBulk);
     const bulk = () => humanTaskBulkUpdate({task_ids: [child], updates: {priority: 'p1'}, idempotency_key: 'bulk'}, writer);
     for (const call of [updateProject, archiveProject, view, bulk]) assert.equal((await call()).isError, false);
     const viewId = JSON.parse((await view()).content[0]!.text).saved_view.id;
@@ -751,6 +766,7 @@ test('native writes and receipts agree, retries read current permissions and nev
     await db.update(projects).set({is_deleted: true}).where(and(eq(projects.org_id, orgId), eq(projects.id, project.id)));
     await db.update(projects).set({is_deleted: true}).where(and(eq(projects.org_id, orgId), eq(projects.id, project_id)));
     const beforeDeleted = await effects();
+    assert.equal((await humanTaskBulkUpdate(keyedBulk, taskOnly)).isError, true);
     for (const mutate of [
       () => humanTaskUpdate({task_id: child, patch: {title: 'Removed'}, idempotency_key: randomUUID()}, writer),
       () => humanTaskTransition({task_id: child, status: 'cancelled', idempotency_key: randomUUID()}, writer),
