@@ -1,18 +1,21 @@
 import { isPrivateDeftySpace } from '../../../app-private-defty-message-guard.js';
-import { getActiveOrgMembership } from '../../../org-membership.js';
+import { McpWriteError } from '../../../mcp-intent.js';
+import { runMcpWrite } from '../../../mcp-receipts.js';
+import { mcpResourceUrl } from '../../../public-url.js';
 import { resolveHumanSpace } from './people.js';
 import { currentRoomNameSql, liveRoomPersonSql, activeHumanMemberSql } from './tasks.js';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../../../db.js';
 import { messageAuthorForAgentsSql } from '../../../message-author-for-agents.js';
 import { isMessageTooLong, MESSAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueueNativeMentionPublication } from '../../../native-mentions.js';
-import { messages, orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
+import { agentEmployees, mcpTokens, oauthAccessTokens, oauthGrants, messages, orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
+import { employeeNotPostingOnlyCondition } from '../../../agent-posting-only.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { readableSpaceSql } from '../../../space-membership.js';
 import { threadRootId } from '../../../thread-root.js';
-import { dispatchAgentEmployeeMessage } from '../../../dispatch-agent-message.js';
-import { projectMessagesForViewer } from '../../../agent-message-run-details.js';
+import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } from '../../../dispatch-agent-message.js';
+import { projectAgentMessageMetadata, projectMessagesForViewer } from '../../../agent-message-run-details.js';
 import {
   enqueueDeftyWake,
   finishDeftyWake,
@@ -31,7 +34,7 @@ import {
   resolveActiveMember,
   type HumanToolDescriptor,
 } from '../shared.js';
-import { isAlreadyCompletedReceipt, withIdempotency } from '../idempotency.js';
+import { withIdempotency } from '../idempotency.js';
 
 // Wake planning reads the committed DM. Lock both people while finding or
 // creating it, then check and lock delivery access again in the message write.
@@ -41,6 +44,7 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
   // so READ COMMITTED sees a conversation committed while this call waited.
   const pairKey = JSON.stringify(['human-dm', ctx.org_id, ...[ctx.user_id, otherUserId].sort()]);
   return db.transaction(async tx => {
+    if (!await currentConnection(ctx, tx)) return null;
     const {rows: [pair]} = await tx.execute<{sender_name: string | null; recipient_name: string | null}>(sql`
       SELECT me.name AS sender_name, other_person.name AS recipient_name,
         pg_advisory_xact_lock(hashtextextended(${pairKey}, 0)) AS pair_lock
@@ -87,7 +91,7 @@ async function roomWriteRefusal(ctx: HumanToolContext, spaceId: string, missing:
   return null;
 }
 
-async function lockDelivery(tx: DbTransaction, ctx: HumanToolContext, spaceId: string, parentId: string | null, recipient?: string) {
+async function lockDelivery(tx: DbTransaction, ctx: HumanToolContext, spaceId: string, parentId: string | null, recipient?: string, threadId?: string) {
   const ids = recipient ? [ctx.user_id, recipient] : [ctx.user_id];
   const rows = await tx.select({user: spaceMembers.user_id}).from(spaces)
     .innerJoin(spaceMembers, eq(spaceMembers.space_id, spaces.id))
@@ -95,85 +99,187 @@ async function lockDelivery(tx: DbTransaction, ctx: HumanToolContext, spaceId: s
     .where(and(eq(spaces.org_id, ctx.org_id), eq(spaces.id, spaceId), eq(orgMembers.is_active, true),
       inArray(spaceMembers.user_id, ids),
       eq(spaces.is_archived, false),
-      recipient ? and(eq(spaces.type, 'dm'), sql`(${spaceMembers.user_id} <> ${recipient} OR EXISTS (
+      recipient ? and(eq(spaces.type, 'dm'), sql`(SELECT count(*) FROM space_members WHERE space_id = ${spaces.id}) = 2
+        AND (${spaceMembers.user_id} <> ${recipient} OR EXISTS (
         SELECT 1 FROM users dm_target WHERE dm_target.id = ${recipient}
           AND ${liveRoomPersonSql(ctx.org_id, 'dm_target', true)} FOR SHARE))`) : undefined,
+      threadId ? sql`EXISTS (SELECT 1 FROM messages anchor WHERE anchor.id = ${threadId}
+        AND anchor.space_id = ${spaces.id} AND anchor.org_id = ${spaces.org_id} AND NOT anchor.is_deleted FOR SHARE)` : undefined,
       parentId ? sql`EXISTS (SELECT 1 FROM messages parent WHERE parent.id = ${parentId}
         AND parent.space_id = ${spaces.id} AND parent.org_id = ${spaces.org_id} AND NOT parent.is_deleted FOR SHARE)` : undefined))
     .for('share');
   return rows.length === ids.length;
 }
 
-function messageReference(result: ToolResult, send = false) {
-  try {
-    const payload = JSON.parse(result.content[0]!.text);
-    if (typeof payload?.id !== 'string' || !payload.id) return errorResult('Message not found');
-    const ref = {id: payload.id, ...(typeof payload.space_id === 'string' ? {space_id: payload.space_id} : {})};
-    // Earlier references only carried an ID. Never infer a person from a room ID.
-    if (!send || (payload.target_kind === undefined && payload.target_user_id == null)) return textResult(ref);
-    const { target_kind, target_user_id = null } = payload;
-    if (target_kind === 'dm' ? typeof target_user_id === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(target_user_id)
-      : (target_kind === 'thread' || target_kind === 'space') && target_user_id === null) {
-      return textResult({...ref, target_kind, target_user_id});
-    }
-  } catch { /* Unrecognized stored result. */ }
-  return errorResult('Message not found');
+type ChatOperation = 'message_post' | 'send_message';
+type Destination = {
+  kind: 'space' | 'thread' | 'dm';
+  spaceId?: string;
+  recipient?: string;
+  threadId?: string;
+};
+
+// Unkeyed calls go straight to execute() in withIdempotency. Check the same
+// live principal before preparation and again under locks at each commit.
+async function currentConnection(ctx: HumanToolContext, tx?: DbTransaction) {
+  if (!ctx.token_id || !ctx.scopes.includes('write:messages')) return false;
+  const executor = tx ?? db;
+  const member = and(eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.user_id, ctx.user_id),
+    eq(orgMembers.role, ctx.role), eq(orgMembers.is_active, true));
+  if (ctx.principal_kind === 'human') {
+    const query = executor.select({scopes: mcpTokens.scopes}).from(orgMembers)
+      .innerJoin(mcpTokens, and(eq(mcpTokens.org_id, orgMembers.org_id), eq(mcpTokens.user_id, orgMembers.user_id)))
+      .where(and(member, eq(mcpTokens.id, ctx.token_id), eq(mcpTokens.principal_kind, 'human'),
+        isNull(mcpTokens.agent_employee_id), isNull(mcpTokens.revoked_at)));
+    const [row] = await (tx ? query.for('share') : query);
+    return !!row && ctx.scopes.every(scope => row.scopes.includes(scope));
+  }
+  if (ctx.principal_kind !== 'oauth' || !ctx.client_id || !ctx.grant_id) return false;
+  const query = executor.select({scopes: oauthAccessTokens.scopes, grant: oauthGrants.scopes, expires: oauthAccessTokens.expires_at})
+    .from(orgMembers)
+    .innerJoin(oauthGrants, and(eq(oauthGrants.org_id, orgMembers.org_id), eq(oauthGrants.user_id, orgMembers.user_id),
+      eq(oauthGrants.id, ctx.grant_id), eq(oauthGrants.client_id, ctx.client_id), isNull(oauthGrants.revoked_at)))
+    .innerJoin(oauthAccessTokens, and(eq(oauthAccessTokens.grant_id, oauthGrants.id),
+      eq(oauthAccessTokens.org_id, orgMembers.org_id), eq(oauthAccessTokens.user_id, orgMembers.user_id),
+      eq(oauthAccessTokens.client_id, oauthGrants.client_id)))
+    .where(and(member, eq(oauthAccessTokens.id, ctx.token_id), eq(oauthAccessTokens.resource, mcpResourceUrl()),
+      isNull(oauthAccessTokens.revoked_at)));
+  const [row] = await (tx ? query.for('share') : query);
+  return !!row && row.expires.getTime() > Date.now()
+    && ctx.scopes.every(scope => row.scopes.includes(scope) && row.grant.includes(scope));
 }
 
-/** A message-write replay proves the write, not permission to read its old body. */
-async function currentMessageWriteResult(result: ToolResult, ctx: HumanToolContext, tool: 'message_post' | 'send_message'): Promise<ToolResult> {
-  if (result.isError) return result;
-  let payload: Record<string, unknown>;
-  try { payload = JSON.parse(result.content[0]?.text ?? 'null'); } catch { return errorResult('Message not found'); }
-  // A guest's replay receipt names no message (replayForViewer).
-  if (isAlreadyCompletedReceipt(payload)) {
-    return await getActiveOrgMembership(ctx.org_id, ctx.user_id) ? result : errorResult('Message not found');
-  }
-  if (!payload || typeof payload.id !== 'string') return errorResult('Message not found');
+async function projectDelivery(tx: DbTransaction, ctx: HumanToolContext, tool: ChatOperation, target: Destination, id: string, replay: boolean) {
+  const {kind, recipient, spaceId, threadId} = target;
+  // An old person name or email cannot establish the original recipient.
+  if (kind === 'dm' && (!recipient || recipient === ctx.user_id)) return undefined;
   const condition = and(
-    eq(messages.id, payload.id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false),
-    tool === 'send_message' ? eq(messages.user_id, ctx.user_id) : undefined,
-    typeof payload.space_id === 'string' ? eq(messages.space_id, payload.space_id) : undefined,
-    activeHumanMemberSql(ctx), readableSpaceSql(ctx.user_id, messages.space_id, messages.org_id),
+    eq(messages.id, id), eq(messages.org_id, ctx.org_id), eq(messages.user_id, ctx.user_id),
+    eq(messages.is_deleted, false), eq(spaces.is_archived, false),
+    spaceId ? eq(messages.space_id, spaceId) : undefined,
+    sql`NOT EXISTS (SELECT 1 FROM app_private_defty_seals seal
+      WHERE seal.org_id = ${messages.org_id} AND seal.space_id = ${messages.space_id})`,
+    threadId ? sql`EXISTS (SELECT 1 FROM messages anchor JOIN messages root ON root.id = ${messages.parent_id}
+      WHERE anchor.id = ${threadId} AND anchor.org_id = ${messages.org_id} AND anchor.space_id = ${messages.space_id}
+        AND root.org_id = anchor.org_id AND root.space_id = anchor.space_id AND NOT root.is_deleted AND NOT anchor.is_deleted
+      FOR SHARE OF anchor, root)` : isNull(messages.parent_id),
+    recipient ? and(eq(spaces.type, 'dm'), sql`(SELECT count(*) FROM space_members WHERE space_id = ${spaces.id}) = 2
+      AND EXISTS (SELECT 1 FROM space_members peer JOIN users u ON u.id = peer.user_id
+        JOIN org_members om ON om.user_id = peer.user_id AND om.org_id = ${spaces.org_id}
+        WHERE peer.space_id = ${spaces.id} AND peer.user_id = ${recipient} AND om.is_active
+          AND ${liveRoomPersonSql(ctx.org_id, 'u', true)} FOR SHARE)`) : undefined,
   );
-  if (requireScope(ctx, 'read:messages')) {
-    const [visible] = await db.select({ id: messages.id }).from(messages).where(condition).limit(1);
-    return visible ? textResult({ id: visible.id }) : errorResult('Message not found');
+  const room = and(eq(spaces.id, messages.space_id), eq(spaces.org_id, messages.org_id));
+  const membership = and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, ctx.user_id));
+  const guestReplay = replay && ctx.role === 'guest';
+  if (guestReplay || requireScope(ctx, 'read:messages')) {
+    const [visible] = await tx.select({id: messages.id}).from(messages)
+      .innerJoin(spaces, room).innerJoin(spaceMembers, membership).where(condition).for('share');
+    if (!visible) return undefined;
+    return guestReplay ? textResult({
+      status: 'already_completed', replayed: true,
+      message: 'This request was already completed. Read the current state with the matching read tool.',
+    }) : textResult({id: visible.id});
   }
-  // Resolve only the original DM recipient, still active and in this room.
-  // Use the same statement as the message read, including the viewer's live role.
-  const recipient = payload.target_kind === 'dm' && typeof payload.target_user_id === 'string'
-    ? sql<{id: string; name: string | null; email: string | null} | null>`(
-        SELECT CASE
-          WHEN sm.user_id <> ${payload.target_user_id} THEN json_build_object('id', sm.user_id)
-          WHEN recipient_member.is_active AND ${liveRoomPersonSql(ctx.org_id, 'u')} THEN json_build_object('id', u.id, 'name', u.name, 'email',
-            CASE WHEN viewer.role IN ('member','admin','owner') THEN u.email END)
-        END
-        FROM space_members sm JOIN users u ON u.id = sm.user_id
-        JOIN org_members viewer ON viewer.org_id = ${messages.org_id} AND viewer.user_id = ${ctx.user_id} AND viewer.is_active
-        LEFT JOIN org_members recipient_member ON recipient_member.user_id = u.id AND recipient_member.org_id = viewer.org_id
-        WHERE sm.space_id = ${messages.space_id} AND sm.user_id <> viewer.user_id AND ${spaces.type} = 'dm'
-        ORDER BY (sm.user_id = ${payload.target_user_id}) ASC LIMIT 1
-      )` : sql<null>`NULL`;
-  const [current] = await db.select({message: messages, name: currentRoomNameSql(ctx, 'spaces'), type: spaces.type, recipient, role: orgMembers.role}).from(messages)
-    .innerJoin(orgMembers, and(eq(orgMembers.org_id, messages.org_id), eq(orgMembers.user_id, ctx.user_id), eq(orgMembers.is_active, true)))
-    .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, messages.org_id)))
-    .where(condition).limit(1);
-  if (!current) return errorResult('Message not found');
-  const {message} = current;
-  const [projected] = await projectMessagesForViewer({ id: ctx.user_id, org_id: ctx.org_id, role: current.role }, [message]);
-  if (tool === 'message_post') return textResult(projected);
-  const kind = payload.target_kind ?? (message.parent_id ? 'thread' : 'space');
-  const person = kind === 'dm' ? current.recipient : null;
-  if ((kind === 'thread') !== !!message.parent_id || (kind === 'dm' &&
-      (current.type !== 'dm' || payload.target_user_id === ctx.user_id || (person && person.id !== payload.target_user_id)))) {
-    return errorResult('Message not found');
-  }
+  const person = recipient ? sql<{id: string; name: string | null; email: string | null} | null>`(
+    SELECT json_build_object('id', u.id, 'name', u.name, 'email', CASE WHEN ${ctx.role} IN ('member','admin','owner') THEN u.email END)
+    FROM users u WHERE u.id = ${recipient}
+  )` : sql<null>`NULL`;
+  const [current] = await tx.select({message: messages, name: currentRoomNameSql(ctx, 'spaces'), person})
+    .from(messages).innerJoin(spaces, room).innerJoin(spaceMembers, membership).where(condition).for('share');
+  if (!current) return undefined;
+  // These are the caller's own human posts. Never fetch agent details via a
+  // second connection while holding the message transaction.
+  const message = {...current.message, metadata: projectAgentMessageMetadata(current.message.metadata, false)};
+  if (tool === 'message_post') return textResult(message);
   return textResult({
-    ...projected, space_name: current.name, target_kind: kind,
-    target_user_id: person?.id ?? null, target_user_name: person?.name ?? null, target_user_email: person?.email ?? null,
+    ...message, space_name: current.name, target_kind: kind,
+    target_user_id: current.person?.id ?? null, target_user_name: current.person?.name ?? null,
+    target_user_email: current.person?.email ?? null,
     url: `/chat?space=${encodeURIComponent(message.space_id)}&message=${encodeURIComponent(message.id)}`,
   });
+}
+
+async function prepareDelivery(ctx: HumanToolContext, spaceId: string, parentId: string | null, content: string) {
+  const input = {orgId: ctx.org_id, userId: ctx.user_id, spaceId, content, parentId,
+    mentionedUserIds: await resolveMentionedUserIds(content, ctx.org_id)};
+  const wake = await planDeftyWake(input);
+  const employees = await resolveAgentEmployeeMessageTargets({
+    orgId: ctx.org_id, actorUserId: ctx.user_id, spaceId, content,
+  });
+  return {input, wake, employees};
+}
+
+type PreparedDelivery = Awaited<ReturnType<typeof prepareDelivery>>;
+
+// Target discovery happens before the transaction. Lock the current recipients
+// in one query so a stale private membership cannot authorize a queued wake.
+async function lockEmployees(tx: DbTransaction, {input, employees}: PreparedDelivery) {
+  if (!employees.employeeIds.length) return true;
+  const eligible = await tx.select({id: agentEmployees.id}).from(agentEmployees)
+    .innerJoin(spaces, and(eq(spaces.id, input.spaceId), eq(spaces.org_id, agentEmployees.org_id)))
+    .where(and(eq(agentEmployees.org_id, input.orgId), inArray(agentEmployees.id, employees.employeeIds),
+      eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false),
+      ne(agentEmployees.runtime_kind, 'defty_system'), employeeNotPostingOnlyCondition(),
+      sql`(${spaces.type} IN ('dm','agent_conversation')) = ${employees.isDirect}`,
+      sql`(${spaces.type} = 'public' OR EXISTS (SELECT 1 FROM space_members employee_member
+        WHERE employee_member.space_id = ${spaces.id} AND employee_member.user_id = ${agentEmployees.user_id} FOR SHARE))`))
+    .for('share');
+  return eligible.length === employees.employeeIds.length;
+}
+
+function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Destination, prepared?: PreparedDelivery) {
+  let completed: {outcome: DeftyWakeOutcome; messageId: string} | undefined;
+  return {
+    // Legacy results were written separately and did not bind the complete
+    // payload. Neither a missing result nor matching text proves this intent.
+    compatibility: async () => ({status: 'unknown' as const}),
+    authorize: async (tx: DbTransaction) => prepared ? currentConnection(ctx, tx) : !requireScope(ctx, 'write:messages'),
+    async effect(tx: DbTransaction) {
+      if (!prepared) throw new McpWriteError('UNKNOWN_COMPLETION');
+      const {input, wake, employees} = prepared;
+      const {spaceId, content, parentId} = input;
+      if (!await lockDelivery(tx, ctx, spaceId, parentId, target.recipient, target.threadId)
+        || !await lockEmployees(tx, prepared)) {
+        throw new McpWriteError('FORBIDDEN');
+      }
+      const [row] = await tx.insert(messages).values({
+        org_id: ctx.org_id, space_id: spaceId, user_id: ctx.user_id, content, parent_id: parentId,
+      }).returning({id: messages.id});
+      if (!row) throw new McpWriteError('INVALID_EFFECT_RESULT');
+      await enqueueNativeMentionPublication(tx, {orgId: ctx.org_id, userId: ctx.user_id}, {kind: 'message', id: row.id}, content);
+      const outcome = await enqueueDeftyWake(tx, wake, {...input, messageId: row.id});
+      await enqueueAgentEmployeeMessageJobs(employees, {messageId: row.id, spaceId, orgId: ctx.org_id}, tx);
+      completed = {outcome, messageId: row.id};
+      return row.id;
+    },
+    async project(tx: DbTransaction, id: string) {
+      const result = await projectDelivery(tx, ctx, tool, target, id, !prepared);
+      if (!result && prepared) throw new McpWriteError('FORBIDDEN');
+      return result;
+    },
+    async finish() {
+      if (completed && prepared) await finishDeftyWake(completed.outcome, {...prepared.input, messageId: completed.messageId});
+    },
+  };
+}
+
+async function deliver(ctx: HumanToolContext, tool: ChatOperation, target: Destination & {spaceId: string},
+  parentId: string | null, content: string) {
+  const prepared = await prepareDelivery(ctx, target.spaceId, parentId, content);
+  const adapter = deliveryAdapter(ctx, tool, target, prepared);
+  try {
+    const result = await runMcpWrite<ToolResult>({unkeyed: true, authorize: adapter.authorize,
+      effect: adapter.effect, project: adapter.project});
+    await adapter.finish();
+    return result.value ?? errorResult('Message not found');
+  } catch (error) {
+    if (!(error instanceof McpWriteError)) throw error;
+    // The call recorder recognizes UNKNOWN_COMPLETION. Keep the stronger
+    // unkeyed guidance because repeating this call is a new send.
+    if (error.code === 'UNKEYED_COMPLETION_UNKNOWN') return errorResult('UNKNOWN_COMPLETION: ' + error.message);
+    return errorResult(error.code + ': ' + error.message);
+  }
 }
 
 export async function humanMessagePost(args: { space_id?: string; content?: string; parent_id?: string; idempotency_key?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -184,8 +290,9 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
   if (isMessageTooLong(args.content)) return errorResult(MESSAGE_TOO_LONG_ERROR);
   const rawContent = typeof args.content === 'string' ? args.content.trim() : '';
   if (!rawContent) return errorResult('message_post requires content');
-  const result = await withIdempotency('message_post', args, ctx, async () => {
-    if (!await getActiveOrgMembership(ctx.org_id, ctx.user_id)) return errorResult('Workspace membership required');
+  const target: Destination & {spaceId: string} = {kind: args.parent_id ? 'thread' : 'space', spaceId, threadId: args.parent_id};
+  return withIdempotency('message_post', args, ctx, async () => {
+    if (!await currentConnection(ctx)) return errorResult('FORBIDDEN: Invalid connection');
     if (!(await userCanSeeSpace(ctx, spaceId))) return errorResult('message_post: space not found or not visible to user');
     const refusal = await roomWriteRefusal(ctx, spaceId, 'message_post: user is not a member of this space');
     if (refusal) return refusal;
@@ -204,35 +311,8 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
     const normalized = await normalizeChatMentions(ctx.org_id, rawContent);
     if (!normalized.ok) return errorResult(`message_post: ${normalized.error}`);
     const content = normalized.content;
-    // A08: wake Defty under exactly the web route's conditions (lib/defty-wake.ts).
-    const deftyWakeInput = {
-      orgId: ctx.org_id, userId: ctx.user_id, spaceId, content, parentId,
-      mentionedUserIds: await resolveMentionedUserIds(content, ctx.org_id),
-    };
-    const deftyWake = await planDeftyWake(deftyWakeInput);
-    let deftyWakeOutcome: DeftyWakeOutcome | null = null;
-    const row = await db.transaction(async tx => {
-      if (!await lockDelivery(tx, ctx, spaceId, parentId)) return null;
-      const [inserted] = await tx.insert(messages).values({
-        org_id: ctx.org_id, space_id: spaceId, user_id: ctx.user_id, content, parent_id: parentId,
-      }).returning();
-      await enqueueNativeMentionPublication(tx, { orgId: ctx.org_id, userId: ctx.user_id },
-        { kind: 'message', id: inserted!.id }, content);
-      deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: inserted!.id });
-      return inserted;
-    });
-    if (!row) return errorResult('Message destination unavailable');
-    await finishDeftyWake(deftyWakeOutcome, { ...deftyWakeInput, messageId: row.id });
-    await dispatchAgentEmployeeMessage({
-      messageId: row.id,
-      spaceId,
-      orgId: ctx.org_id,
-      actorUserId: ctx.user_id,
-      content,
-    });
-    return textResult({ id: row.id, space_id: row.space_id });
-  }, { storedAs: messageReference, replay: async stored => messageReference(stored) });
-  return currentMessageWriteResult(result, ctx, 'message_post');
+    return deliver(ctx, 'message_post', target, parentId, content);
+  }, {transaction: deliveryAdapter(ctx, 'message_post', target)});
 }
 
 type HumanSendMessageArgs = {
@@ -255,23 +335,28 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
   const rawContent = typeof args.content === 'string' ? args.content.trim() : '';
   if (!rawContent) return errorResult('send_message requires content');
 
-  const result = await withIdempotency('send_message', args, ctx, async () => {
-    if (!await getActiveOrgMembership(ctx.org_id, ctx.user_id)) return errorResult('Workspace membership required');
+  const target = args.target && typeof args.target === 'object' && !Array.isArray(args.target)
+    ? args.target
+    : {};
+  const blankId = args.space_id == null || (typeof args.space_id === 'string' && !args.space_id.trim());
+  const directSpace = {
+    space_id: blankId ? target.space_id ?? args.space_id : args.space_id,
+    space_name: args.space_name ?? (typeof target.space_name === 'string' ? target.space_name : undefined),
+  };
+  const threadId = args.thread_id ?? args.parent_id ?? (typeof target.thread_id === 'string' ? target.thread_id : undefined) ?? (typeof target.parent_id === 'string' ? target.parent_id : undefined);
+
+  const hasSpace = (directSpace.space_id != null && directSpace.space_id !== '') || !!directSpace.space_name;
+  const userId = args.user_id ?? (typeof target.user_id === 'string' ? target.user_id : undefined);
+  const destination: Destination = threadId ? {kind: 'thread', threadId}
+    : hasSpace ? {kind: 'space', spaceId: typeof directSpace.space_id === 'string' ? directSpace.space_id.trim() : undefined}
+    : {kind: 'dm', recipient: userId};
+  return withIdempotency('send_message', args, ctx, async () => {
+    if (!await currentConnection(ctx)) return errorResult('FORBIDDEN: Invalid connection');
     // Same mention normalisation as the web route, before any write (including
     // creating a DM space), storage and the wake decision.
     const normalized = await normalizeChatMentions(ctx.org_id, rawContent);
     if (!normalized.ok) return errorResult(`send_message: ${normalized.error}`);
     const content = normalized.content;
-    const target = args.target && typeof args.target === 'object' && !Array.isArray(args.target)
-      ? args.target
-      : {};
-    const blankId = args.space_id == null || (typeof args.space_id === 'string' && !args.space_id.trim());
-    const directSpace = {
-      space_id: blankId ? target.space_id ?? args.space_id : args.space_id,
-      space_name: args.space_name ?? (typeof target.space_name === 'string' ? target.space_name : undefined),
-    };
-    const threadId = args.thread_id ?? args.parent_id ?? (typeof target.thread_id === 'string' ? target.thread_id : undefined) ?? (typeof target.parent_id === 'string' ? target.parent_id : undefined);
-
     let spaceId: string | null = null;
     let parentId: string | null = null;
     let targetKind: 'space' | 'thread' | 'dm' = 'space';
@@ -289,7 +374,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       spaceId = parent.space_id;
       parentId = parent.id;
       targetKind = 'thread';
-    } else if ((directSpace.space_id != null && directSpace.space_id !== '') || directSpace.space_name) {
+    } else if (hasSpace) {
       const explicitId = typeof directSpace.space_id === 'string' ? directSpace.space_id.trim() : '';
       if (explicitId) {
         // Read resolution drops archived rooms. Check visibility first, then
@@ -307,7 +392,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       targetKind = 'space';
     } else {
       const memberResult = await resolveActiveMember(ctx, {
-        user_id: args.user_id ?? (typeof target.user_id === 'string' ? target.user_id : undefined),
+        user_id: userId,
         email: args.email ?? (typeof target.email === 'string' ? target.email : undefined),
         name: args.person_name ?? (typeof target.person_name === 'string' ? target.person_name : undefined) ?? (typeof target.name === 'string' ? target.name : undefined),
         label: 'send_message target',
@@ -323,45 +408,8 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
 
     if (await isPrivateDeftySpace(ctx.org_id, spaceId)) return errorResult('Use the reviewed private context turn');
     if (parentId) parentId = await threadRootId(parentId, ctx.org_id);
-    // A08: wake Defty under exactly the web route's conditions (lib/defty-wake.ts).
-    const deftyWakeInput = {
-      orgId: ctx.org_id, userId: ctx.user_id, spaceId: spaceId!, content, parentId,
-      mentionedUserIds: await resolveMentionedUserIds(content, ctx.org_id),
-    };
-    const deftyWake = await planDeftyWake(deftyWakeInput);
-    let deftyWakeOutcome: DeftyWakeOutcome | null = null;
-    const row = await db.transaction(async tx => {
-      if (!await lockDelivery(tx, ctx, spaceId!, parentId, targetUser?.id)) return null;
-      const [inserted] = await tx.insert(messages).values({
-        org_id: ctx.org_id, space_id: spaceId!, user_id: ctx.user_id, content, parent_id: parentId,
-      }).returning();
-      await enqueueNativeMentionPublication(tx, { orgId: ctx.org_id, userId: ctx.user_id },
-        { kind: 'message', id: inserted!.id }, content);
-      deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: inserted!.id });
-      return inserted;
-    });
-    if (!row) return errorResult('Message destination unavailable');
-    await finishDeftyWake(deftyWakeOutcome, { ...deftyWakeInput, messageId: row.id });
-
-    await dispatchAgentEmployeeMessage({
-      messageId: row.id,
-      spaceId: spaceId!,
-      orgId: ctx.org_id,
-      actorUserId: ctx.user_id,
-      content,
-    });
-
-    return textResult({
-      id: row.id,
-      space_id: row.space_id,
-      target_kind: targetKind,
-      target_user_id: targetUser?.id ?? null,
-      target_user_name: targetUser?.name ?? null,
-      target_user_email: targetUser?.email ?? null,
-      url: `/chat?space=${encodeURIComponent(spaceId!)}&message=${encodeURIComponent(row.id)}`,
-    });
-  }, { storedAs: answer => messageReference(answer, true), replay: async stored => messageReference(stored, true) });
-  return currentMessageWriteResult(result, ctx, 'send_message');
+    return deliver(ctx, 'send_message', {kind: targetKind, spaceId, recipient: targetUser?.id, threadId}, parentId, content);
+  }, {transaction: deliveryAdapter(ctx, 'send_message', destination)});
 }
 
 export async function humanThreadFetch(args: { parent_message_id?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {

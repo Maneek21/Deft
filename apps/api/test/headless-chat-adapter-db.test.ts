@@ -3,7 +3,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { and, eq, sql } from 'drizzle-orm';
 import {
-  jobQueue, mcpTokens, messages, nativeCreateRequests, orgMembers, orgs, spaceMembers, spaces, users,
+  agentEmployees, jobQueue, mcpTokens, messages, nativeCreateRequests, orgMembers, orgs, spaceMembers, spaces, users,
 } from '@deft/db/schema';
 import { db, type DbTransaction } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
@@ -14,6 +14,7 @@ import { wasReplayed, writeScope } from '../src/lib/mcp-tools/human/idempotency.
 import type { HumanToolContext } from '../src/lib/mcp-tools/human/shared.js';
 
 const orgId = randomUUID(), userId = randomUUID(), room = randomUUID();
+const employee = randomUUID(), employeeUser = randomUUID();
 let ctx: HumanToolContext;
 before(async () => {
   await db.insert(orgs).values({id:orgId, name:'Chat test', slug:'chat-' + orgId});
@@ -21,6 +22,14 @@ before(async () => {
   await db.insert(orgMembers).values({org_id:orgId, user_id:userId, role:'member'});
   await db.insert(spaces).values({id:room, org_id:orgId, name:'Chat', type:'private', created_by:userId});
   await db.insert(spaceMembers).values({space_id:room, user_id:userId});
+  await db.insert(users).values({id:employeeUser, name:'Robin', email:employeeUser+'@example.invalid', kind:'agent', is_agent:true});
+  await db.insert(orgMembers).values({org_id:orgId, user_id:employeeUser, role:'member'});
+  await db.insert(agentEmployees).values({
+    id:employee, org_id:orgId, user_id:employeeUser, name:'Robin', slug:'robin-'+orgId.slice(0,8),
+    role:'custom', system_prompt:'Test.', expertise_description:'Test.', created_by:userId,
+    is_active:true, is_byoa:true, runtime_kind:'custom_mcp', wake_mode:'manual',
+    starter_prompts:[], disabled_tools:[], space_ids:[], project_ids:[], trust_level:'conservative',
+  });
   const issued = await issuePersonalMcpToken({orgId,userId,createdBy:userId,name:'Chat',
     scopes:['read:messages','write:messages']});
   const principal = await resolveMcpPrincipal(issued.raw);
@@ -35,9 +44,11 @@ after(async () => {
   await db.delete(spaceMembers).where(eq(spaceMembers.space_id, room));
   await db.delete(spaces).where(eq(spaces.org_id, orgId));
   await db.delete(mcpTokens).where(eq(mcpTokens.org_id, orgId));
+  await db.delete(agentEmployees).where(eq(agentEmployees.org_id, orgId));
   await db.delete(orgMembers).where(eq(orgMembers.org_id, orgId));
   await db.delete(orgs).where(eq(orgs.id, orgId));
   await db.delete(users).where(eq(users.id, userId));
+  await db.delete(users).where(eq(users.id, employeeUser));
 });
 
 const rows = (content: string) => db.select({id:messages.id}).from(messages)
@@ -85,7 +96,7 @@ for (const [operation, call] of [['message_post', humanMessagePost], ['send_mess
     await db.update(messages).set({content:'Edited'}).where(eq(messages.id,id));
     assert.equal(JSON.parse((await call(args,ctx)).content[0]!.text).content,'Edited');
     assert.deepEqual(JSON.parse((await call(args,{...ctx,scopes:['write:messages']})).content[0]!.text),{id});
-    await db.delete(spaceMembers).where(eq(spaceMembers.space_id,room));
+    await db.delete(spaceMembers).where(and(eq(spaceMembers.space_id,room),eq(spaceMembers.user_id,userId)));
     try {
       const hidden = await call(args,ctx);
       assert.equal(hidden.isError,true);
@@ -99,8 +110,28 @@ for (const [operation, call] of [['message_post', humanMessagePost], ['send_mess
   });
 }
 
+const deliveries = () => db.select({data:jobQueue.data}).from(jobQueue)
+  .where(and(eq(jobQueue.org_id,orgId),eq(jobQueue.name,'agent-employee-message')));
+
+test('a private mention wakes only a current employee member and a reply uses the root', async () => {
+  const content = '@robin please review';
+  const first = await humanMessagePost({space_id:room,content},ctx);
+  const parent = JSON.parse(first.content[0]!.text);
+  assert.ok(parent.content.includes('<@'+employeeUser+'|'));
+  assert.equal((await deliveries()).length,0);
+  await db.insert(spaceMembers).values({space_id:room,user_id:employeeUser});
+  const reply = await humanSendMessage({target:{thread_id:parent.id},content},ctx);
+  const posted = JSON.parse(reply.content[0]!.text);
+  assert.equal(posted.parent_id,parent.id);
+  const jobs = await deliveries();
+  assert.equal(jobs.length,1);
+  assert.ok(jobs[0]!.data && typeof jobs[0]!.data === 'object');
+  assert.deepEqual(jobs[0]!.data,{messageId:posted.id,spaceId:room,orgId,employeeId:employee,isDM:false});
+});
+
 test('failure before commit leaves no post or employee delivery', async t => {
-  const content = randomUUID();
+  const content = '<@'+employeeUser+'|Robin> '+randomUUID();
+  const beforeJobs = await deliveries();
   const transact = db.transaction.bind(db);
   let injected = false;
   t.mock.method(db,'transaction', (fn: (tx:DbTransaction) => Promise<unknown>) => transact(async tx => {
@@ -108,6 +139,9 @@ test('failure before commit leaves no post or employee delivery', async t => {
     const [post] = await tx.select({id:messages.id}).from(messages)
       .where(and(eq(messages.org_id,orgId),eq(messages.content,content)));
     if (post) {
+      const staged = await tx.select().from(jobQueue).where(and(eq(jobQueue.org_id,orgId),
+        eq(jobQueue.name,'agent-employee-message'),sql`${jobQueue.data}->>'messageId' = ${post.id}`));
+      assert.equal(staged.length,1);
       injected = true;
       throw new Error('simulated transaction failure');
     }
@@ -117,6 +151,7 @@ test('failure before commit leaves no post or employee delivery', async t => {
   assert.ok(injected);
   assert.ok(!result || result.isError);
   assert.equal((await rows(content)).length,0);
+  assert.deepEqual(await deliveries(),beforeJobs);
 });
 
 test('a revoked connection cannot create a message even without a retry key', async () => {

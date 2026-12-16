@@ -107,3 +107,73 @@ test('only an access refresh on the same grant retains the receipt', async t => 
   assert.match((await humanSendMessage(args, oauth)).content[0]!.text, /FORBIDDEN/);
   assert.equal(state.projections, 1);
 });
+
+test('a guest sees only confirmed completion and still sees an input conflict', async t => {
+  const guest: HumanToolContext = {...ctx,role:'guest',scopes:['read:messages','write:messages']};
+  const state = fixture(t,'send_message',guest);
+  const replay = await humanSendMessage(args,guest);
+  assert.equal(wasReplayed(replay),true);
+  assert.equal(JSON.parse(replay.content[0]!.text).status,'already_completed');
+  assert.doesNotMatch(replay.content[0]!.text,/posted|Hello|room/);
+  const conflict = await humanSendMessage({...args,content:'different'},guest);
+  assert.match(conflict.content[0]!.text,/IDEMPOTENCY_CONFLICT/);
+  assert.equal(wasReplayed(conflict),false);
+  assert.equal(state.projections,1);
+});
+
+for (const [name, call] of operations) {
+  test(name + ' commits independent sends and rechecks authority after preparation', async t => {
+    let active = false, revoked = false, left = false, loseAck = false;
+    const statements: string[] = [];
+    const committed: string[] = [];
+    let next: string | undefined;
+    t.mock.method(db,'transaction',async (fn: (tx:typeof db) => Promise<unknown>) => {
+      assert.equal(active,false);
+      active = true;
+      next = undefined;
+      try {
+        const result = await fn(db);
+        if (next) committed.push(next);
+        if (loseAck) throw new Error('lost commit response');
+        return result;
+      } finally { active = false; }
+    });
+    t.mock.method(pg.Pool.prototype,'query',async (q:{text:string}) => {
+      const sql = q.text.trim();
+      statements.push(sql);
+      if (sql.includes('join "mcp_tokens"')) {
+        assert.equal(sql.includes('for share'),active);
+        return {rows:active && revoked ? [] : [[ctx.scopes]]};
+      }
+      if (!active) {
+        if (sql.includes('from "space_members"')) return {rows:[[false]]};
+        if (sql.includes('from "spaces"')) return {rows:[['public']]};
+        if (sql.includes('app_private_defty_seals') || sql.includes('from "agent_employees"')) return {rows:[]};
+      }
+      if (active && sql.includes('from "spaces"') && sql.includes('for share')) {
+        return {rows:left ? [] : [[ctx.user_id]]};
+      }
+      if (active && sql.startsWith('insert into "messages"')) {
+        next = 'message-' + (committed.length+1);
+        return {rows:[[next]]};
+      }
+      if (active && sql.startsWith('SELECT om.role')) return {rows:[]};
+      if (active && sql.includes('from "messages"')) return {rows:[[next]]};
+      assert.fail('Unexpected statement');
+    });
+    const send = () => call({space_id:'room',content:'Hello'},ctx);
+    const first = await send();
+    assert.deepEqual(JSON.parse(first.content[0]!.text),{id:'message-1'});
+    console.log(name,'plain unkeyed statements',statements.length);
+    assert.deepEqual(JSON.parse((await send()).content[0]!.text),{id:'message-2'});
+    revoked = true;
+    assert.match((await send()).content[0]!.text,/FORBIDDEN/);
+    revoked = false;
+    left = true;
+    assert.match((await send()).content[0]!.text,/FORBIDDEN/);
+    left = false;
+    loseAck = true;
+    assert.match((await send()).content[0]!.text,/UNKNOWN_COMPLETION: .*Do not retry automatically/);
+    assert.deepEqual(committed,['message-1','message-2','message-3']);
+  });
+}
