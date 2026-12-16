@@ -62,7 +62,7 @@ async function actorFor(caller:InstalledToolCaller):Promise<AppIntegrationToolCa
   if(!caller.token_id)throw unavailable();
   const [{db},{mcpTokens}]=await Promise.all([import('./db.js'),import('@deft/db/schema')]);
   const [token]=await db.select().from(mcpTokens).where(and(eq(mcpTokens.org_id,caller.org_id),eq(mcpTokens.user_id,caller.user_id),eq(mcpTokens.id,caller.token_id),eq(mcpTokens.principal_kind,'human'),isNull(mcpTokens.revoked_at)));
-  if(!token||token.agent_employee_id)throw unavailable();
+  if(!token||!token.user_id||token.agent_employee_id)throw unavailable();
   return {kind:'personal_mcp',org_id:token.org_id,user_id:token.user_id,principal_id:token.id,authorization_version:token.app_run_authorization_version,access_expires_at:Date.now()+300000};
  }
  if(caller.kind!=='defty'||!caller.employee_id||!caller.conversation_id)throw unavailable();
@@ -494,7 +494,7 @@ export async function resolveInstalledTool(name: string, caller: InstalledToolCa
      report({phase:'validation',outcome:'refused',message});
      throw Error('VALIDATION_ERROR');
    }
-   let input;
+   let input: ReturnType<typeof parseAppIntegrationToolDeclaredInput>;
    try {
      input=parseAppIntegrationToolDeclaredInput(declaration,raw);
      if(Buffer.byteLength(canonicalAppDataJson(input))>512*1024)throw unavailable();

@@ -1,4 +1,5 @@
 import { describeSchema, describeTools } from '../../headless-platform-catalog.js';
+import type { ToolResult } from '../types.js';
 import { permittedRole } from '../../headless-platform-policy.js';
 import { moduleTaskOperationRequiredScopes } from '@deft/shared/modules';
 import {
@@ -44,7 +45,7 @@ export const domains = {
   admin: [...adminTools, {
     name:'tool_describe', order:106, mode:'read', modeOrder:65, scope:'read:workspace', scopeOrder:101,
     schemaOrder:100, schema:() => describeSchema,
-    handler:async (args,ctx) => {
+    handler:async (args,ctx): Promise<ToolResult> => {
       const { buildHumanToolSchemas } = await import('./schemas.js');
       const { toolSchemas } = await import('../index.js');
       const schemas = buildHumanToolSchemas(toolSchemas as unknown as Record<string,unknown>[]);
