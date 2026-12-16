@@ -3,8 +3,61 @@ import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import pg from 'pg';
 import bcrypt from 'bcryptjs';
-import { resolveMcpPrincipal } from '../src/lib/mcp-token.js';
+import { resolveMcpPrincipal, mcpTokenVerificationCacheForTests as cache } from '../src/lib/mcp-token.js';
 import { mcpResourceUrl } from '../src/lib/public-url.js';
+
+test('a cold typed miss compares its prefix candidate and each historical hash once', async (t) => {
+  const raw = 'deft_mcp_' + randomBytes(32).toString('base64url');
+  const mirrored = await bcrypt.hash(raw, 4);
+  const history = await Promise.all(Array.from({ length: 5 }, async (_, i) => [
+    String(i), 'other-org', 'helper', await bcrypt.hash(randomBytes(32).toString('base64url'), 4),
+    'standard', [], false, null, true,
+  ]));
+  let count = 0;
+  t.mock.method(pg.Pool.prototype, 'query', async ({ text }: { text: string }) => {
+    if (text.includes('from "agent_employees"')) {
+      assert.match(text, /not exists.*"token_hash" = "agent_employees"."mcp_token_hash"/i);
+      return { rows: history.slice(0, count) };
+    }
+    return { rows: [['key', 'org', null, 'employee', 'agent', mirrored, 1, [], null, null]] };
+  });
+  for (count of [0, 1, 5]) {
+    cache.clear();
+    await assert.rejects(resolveMcpPrincipal(raw + 'x'), { status: 401 });
+    assert.equal(cache.stats().prefix_compares, 1);
+    assert.equal(cache.stats().gateway_compares, count);
+    t.diagnostic(`Historical rows: ${count}, total bcrypt comparisons: ${cache.stats().bcrypt_compares}`);
+  }
+});
+
+test('cold gateway scans admit two callers, release on failure and reach the last historical key', async (t) => {
+  const legacy = Array.from({ length: 3 }, () => randomBytes(32).toString('base64url'));
+  const rows = await Promise.all(legacy.map(async (raw, i) =>
+    [String(i), 'org', 'helper', await bcrypt.hash(raw, 4), 'standard', [], false, null, true]));
+  let scans = 0;
+  let fail = false;
+  t.mock.method(pg.Pool.prototype, 'query', async ({ text }: { text: string }) => {
+    if (!text.includes('from "agent_employees"')) return { rows: [] };
+    scans++;
+    if (fail) throw new Error('temporary database failure');
+    return { rows };
+  });
+  cache.clear();
+  const misses = Array.from({ length: 10 }, () => resolveMcpPrincipal('deft_mcp_' + randomBytes(32).toString('base64url')));
+  const results = await Promise.allSettled(misses);
+  const statuses = results.map(r => r.status === 'rejected' ? r.reason.status : 200);
+  assert.equal(statuses.filter(s => s === 429).length, 8);
+  assert.equal(statuses.filter(s => s === 401).length, 2);
+  assert.equal(scans, 2);
+  assert.equal(cache.stats().gateway_compares, 6);
+  fail = true;
+  for (let i = 0; i < 2; i++) await assert.rejects(resolveMcpPrincipal(legacy[2]!));
+  fail = false;
+  const resolved = await resolveMcpPrincipal(legacy[2]!);
+  assert.ok(resolved.kind === 'agent' && resolved.gateway_employees[0]?.employee_id === '2');
+  assert.equal(cache.stats().gateway_compares, 9);
+  assert.equal(scans, 5);
+});
 
 // Exercise Drizzle's actual query generation without opening a connection.
 for (const [prefix, tables] of [

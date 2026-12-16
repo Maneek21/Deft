@@ -396,7 +396,7 @@ async function lookupOAuthAccessToken(bearer: string) {
   const [row] = await db
     .select({
       id: oauthAccessTokens.id,
-      grant_id: oauthAccessTokens.grant_id,
+      grant_id: oauthGrants.id,
       org_id: oauthAccessTokens.org_id,
       user_id: oauthAccessTokens.user_id,
       client_id: oauthAccessTokens.client_id,
@@ -450,7 +450,7 @@ async function finishOAuthAccessToken(
   if (!row || row.revoked_at) throw new OAuthMcpError(401, 'unauthorized', 'Invalid OAuth access token');
   if (row.expires_at.getTime() < Date.now()) throw new OAuthMcpError(401, 'unauthorized', 'OAuth access token expired');
   if (row.resource !== mcpResourceUrl()) throw new OAuthMcpError(403, 'forbidden', 'OAuth token audience does not match this MCP server');
-  if (row.profile === null) throw new OAuthMcpError(403, 'forbidden', 'OAuth grant revoked');
+  if (row.grant_id === null) throw new OAuthMcpError(403, 'forbidden', 'OAuth grant revoked');
   if (!row.active || !row.role) throw new OAuthMcpError(403, 'forbidden', 'OAuth token owner is not an active org member');
   const usage = lastUseUpdate(oauthAccessTokens, row);
   if (usage) await db.update(oauthAccessTokens).set(usage.values).where(usage.where);

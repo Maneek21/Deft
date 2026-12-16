@@ -22,6 +22,8 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
   const orgId = randomUUID();
   const userId = randomUUID();
   const employeeId = randomUUID();
+  const otherOrg = randomUUID();
+  const historicalIds = [randomUUID(), randomUUID()];
   const grantId = randomUUID();
   const identity = { org_id: orgId, user_id: userId, client_id: randomUUID(), scopes: ['read:tasks'] };
   const token = randomToken('deft_oat');
@@ -31,6 +33,8 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
   const grant = eq(oauthGrants.org_id, orgId);
   const member = eq(orgMembers.org_id, orgId);
   t.after(async () => {
+    await db.delete(agentEmployees).where(eq(agentEmployees.org_id, otherOrg));
+    await db.delete(orgs).where(eq(orgs.id, otherOrg));
     await db.delete(oauthAccessTokens).where(byOrg);
     await db.delete(oauthGrants).where(grant);
     await db.delete(mcpTokens).where(eq(mcpTokens.org_id, orgId));
@@ -52,6 +56,7 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
   let writes = 0;
   let affected = 0;
   let revokeBeforeUse = false;
+  let gatewayIds: string[] = [];
   const query = pg.Pool.prototype.query;
   t.mock.method(pg.Pool.prototype, 'query', async function (this: pg.Pool, ...args: unknown[]) {
     const statement = (args[0] as { text?: string }).text ?? '';
@@ -60,6 +65,11 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
       await db.update(oauthAccessTokens).set({ revoked_at: new Date() }).where(byOrg);
     }
     const result = await Reflect.apply(query, this, args) as pg.QueryResult;
+    if (statement.includes('from "agent_employees"') && statement.includes('not exists')) {
+      // Count exactly the candidates returned to this request. Other tests
+      // can add or remove unrelated rows between separate SQL statements.
+      gatewayIds = result.rows.map(row => row[0]);
+    }
     if (result.command === 'SELECT') reads++;
     if (result.command === 'UPDATE') {
       writes++;
@@ -135,17 +145,31 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
     const historical = await resolveMcpPrincipal(raw);
     assert.ok(historical.kind === 'agent' && historical.gateway_employees[0]?.employee_id === employeeId && !historical.token_id);
   }
+  await db.insert(orgs).values({ id: otherOrg, name: 'Other connections', slug: otherOrg });
+  for (const id of historicalIds) {
+    await db.insert(agentEmployees).values({
+      id, org_id: otherOrg, user_id: userId, created_by: userId, name: 'Earlier assistant',
+      slug: id, role: 'custom', system_prompt: 'Help', is_byoa: true,
+      mcp_token_hash: await bcrypt.hash(randomBytes(32).toString('base64url'), 4),
+    });
+  }
   for (const prefix of ['deft_oat', 'deft_ort', 'deft_oac', 'deft_mcp']) {
     const raw = randomToken(prefix);
     const issued = await issueScopedEmployeeMcpToken({ orgId, employeeId, rawToken: raw, bcryptRounds: 4 });
-    assert.equal((await resolveMcpPrincipal(raw)).token_id, issued.tokenId);
     cache.clear();
+    gatewayIds = [];
     await assert.rejects(resolveMcpPrincipal(raw + 'x'), { status: 401 });
     assert.equal(cache.stats().prefix_compares, 1);
-    assert.equal(cache.stats().gateway_compares, 0);
+    assert.ok(historicalIds.every(id => gatewayIds.includes(id)));
+    assert.ok(!gatewayIds.includes(employeeId));
+    assert.equal(cache.stats().gateway_compares, gatewayIds.length);
+    t.diagnostic(`Typed miss: ${gatewayIds.length} historical comparisons, including two fixture rows and no mirrored fixture row`);
+    assert.equal((await resolveMcpPrincipal(raw)).token_id, issued.tokenId);
+    const warm = cache.stats();
     await db.update(mcpTokens).set({ revoked_at: now }).where(eq(mcpTokens.id, issued.tokenId));
     await assert.rejects(resolveMcpPrincipal(raw), { status: 401 });
-    assert.equal(cache.stats().gateway_compares, 0);
+    assert.equal(cache.stats().hits, warm.hits + 1);
+    assert.equal(cache.stats().bcrypt_compares, warm.bcrypt_compares);
   }
   const employee = await issueScopedEmployeeMcpToken({ orgId, employeeId, bcryptRounds: 4 });
   for (const [issued, kind, expectedReads] of [[personal, 'human', 2], [employee, 'agent', 3]] as const) {

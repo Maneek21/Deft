@@ -371,6 +371,11 @@ export async function resolveGatewayToken(bearer: string): Promise<ResolvedGatew
   return lookupGatewayToken(bearer, false);
 }
 
+// bcryptjs shares the Node event loop. Admit cold scans before fetching
+// candidates, with no waiting queue. Each scan compares one hash at a time.
+const MAX_COLD_GATEWAY_SCANS = 2;
+let coldGatewayScans = 0;
+
 async function lookupGatewayToken(bearer: string, legacyOnly: boolean): Promise<ResolvedGateway> {
   if (!bearer || bearer.length < 16) {
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed bearer token');
@@ -411,22 +416,29 @@ async function lookupGatewayToken(bearer: string, legacyOnly: boolean): Promise<
     verifiedBearers.forget(cacheKey, 'agent_employee');
   }
 
-  const candidates = await db
-    .select(gatewayColumns)
-    .from(agentEmployees)
-    .where(liveEmployeeWithHash);
-
-  if (candidates.length > 0) verifiedBearers.recordMiss();
-  for (const row of candidates) {
-    if (!row.mcp_token_hash) continue;
-    // eslint-disable-next-line no-await-in-loop
-    const ok = await compareBearer(bearer, row.mcp_token_hash, 'gateway');
-    if (!ok) continue;
-    verifiedBearers.remember(cacheKey, 'agent_employee', row.id, row.mcp_token_hash);
-    return gatewayResult(row);
+  if (coldGatewayScans >= MAX_COLD_GATEWAY_SCANS) {
+    throw new McpAuthError(429, 'rate_limited', 'MCP connection checks are busy. Try again shortly.');
   }
+  coldGatewayScans++;
+  try {
+    const candidates = await db
+      .select(gatewayColumns)
+      .from(agentEmployees)
+      .where(liveEmployeeWithHash);
 
-  throw new McpAuthError(401, 'unauthorized', 'Invalid bearer token');
+    if (candidates.length > 0) verifiedBearers.recordMiss();
+    for (const row of candidates) {
+      if (!row.mcp_token_hash) continue;
+      // eslint-disable-next-line no-await-in-loop
+      const ok = await compareBearer(bearer, row.mcp_token_hash, 'gateway');
+      if (!ok) continue;
+      verifiedBearers.remember(cacheKey, 'agent_employee', row.id, row.mcp_token_hash);
+      return gatewayResult(row);
+    }
+    throw new McpAuthError(401, 'unauthorized', 'Invalid bearer token');
+  } finally {
+    coldGatewayScans--;
+  }
 }
 
 type FirstClassTokenRow = {
@@ -451,8 +463,16 @@ export async function resolveMcpPrincipal(bearer: string): Promise<ResolvedMcpPr
     try {
       const oauth = checkPrefix ? await resolveUnambiguousOAuthToken(bearer) : await resolveOAuthAccessToken(bearer);
       if (!oauth || oauth === 'prefix-match') return oauth;
-      const { connector_profile: _profile, ...principal } = oauth;
-      return principal;
+      return {
+        kind: 'oauth',
+        token_id: oauth.token_id,
+        grant_id: oauth.grant_id,
+        org_id: oauth.org_id,
+        user_id: oauth.user_id,
+        role: oauth.role,
+        scopes: oauth.scopes,
+        client_id: oauth.client_id,
+      };
     } catch (err) {
       if (!(err instanceof OAuthMcpError)) throw err;
       if (err.code === 'unauthorized') throw new McpAuthError(401, 'unauthorized', 'Invalid bearer token');
