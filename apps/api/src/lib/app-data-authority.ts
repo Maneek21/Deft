@@ -95,6 +95,20 @@ async function finishAppDataBase(base:AppDataBase){
  const after=await readSavedAppDataConnection(base.locator);
  if(!after||after.state!=='connected'||after.revision!==base.session.revision||base.current.expires_at<=Date.now())throw appDataDenied();
 }
+/** Catalog only. One live connection snapshot, independent signed store checks,
+ * and the same closing session fence as the single-store reader. */
+export async function currentCatalogStores(caller:Parameters<typeof currentAppDataBase>[0],sessionId:string,
+ keys:readonly string[],guard:WebAuthorityGuard){
+ const base=await currentAppDataBase(caller,sessionId,guard,'none');
+ const result=new Map<string,ReturnType<typeof resolveAppDataStore>>();
+ for(const key of new Set(keys)){
+  try{result.set(key,resolveAppDataStore(base,key,false,[]));}
+  catch(error){if(!(error instanceof AppError)||error.code!=='APP_ACCESS_DENIED'||error.status!==403)throw error;}
+ }
+ await finishAppDataBase(base);
+ for(const [key,row] of result)if(row.expires_at<=Date.now())result.delete(key);
+ return result;
+}
 export async function currentAppDataAuthority(caller:Pick<ExperienceCaller,'org_id'|'user_id'|'access_expires_at'>,sessionId:string,storeKey:string,guard:WebAuthorityGuard,
  requireConsent:boolean|'optional',expectedConsentId?:string,requiredAction?:{action_key:string;action_binding_id:string}|'none'){
  return finishCurrentAppDataAuthority(caller,await currentAppDataBase(caller,sessionId,guard,requiredAction),storeKey,requireConsent,expectedConsentId);

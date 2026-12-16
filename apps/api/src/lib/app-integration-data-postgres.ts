@@ -10,7 +10,7 @@ import {appConnectionSessions,orgMembers,users} from '@deft/db/schema';
 import {db} from './db.js';
 import {currentConnectionSessionLocators} from './app-connection-current-locators.js';
 import {AppError} from './app-errors.js';
-import {currentAppDataAuthority,appDataDenied,appDataDigest} from './app-data-authority.js';
+import {currentCatalogStores,currentAppDataAuthority,appDataDenied,appDataDigest} from './app-data-authority.js';
 import type {AppIntegrationToolOperation} from '../../../../packages/app-kit/src/app-integration-tools.js';
 import {getAppConnectionSessionRegistry} from './app-connection-session-registry.js';
 import type {LiveAttachmentSyncBindingAuthority} from './app-attachment-sync-authority.js';
@@ -29,10 +29,51 @@ const metadataSchema=z.strictObject({caller:callerSchema,target:targetSchema,aut
 /** Public caller extraction is Host-owned. These metadata fields are never
  * accepted in an App/Runtime request and contain no bearer or input content. */
 export function createPostgresAppIntegrationDataGateway(options:{policyAuthority:AppIntegrationPolicyAuthority;notificationAuthority?:AppIntegrationPolicyAuthority}){
- async function account(caller:AppIntegrationSourceCaller,target:AppIntegrationAccountScope,purpose:AppIntegrationSourcePurpose,tx?:AppRunTransaction,tool?:{operation:AppIntegrationToolOperation;action?:{action_key:string;action_binding_id:string}}){
+ type GrantRow={id:string;revision:number;operations:string[];expires_at:Date|string;resource_binding_id:string;store_key:string};
+ type CatalogTarget=AppIntegrationAccountScope & {operation:AppIntegrationToolOperation};
+ // Private to a single account group. Never supplied by execution or by callers.
+ function catalogGroup(actor:AppIntegrationToolCaller,first:CatalogTarget,keys:string[]){
+  const owner={org_id:actor.org_id,user_id:actor.user_id};
+  const candidates=Promise.resolve(currentConnectionSessionLocators(db,owner,first.installation_id).limit(17));
+  const sessions=new Map<string,Promise<{stores:Awaited<ReturnType<typeof currentCatalogStores>>;identity:string;expires:number}>>();
+  let grants:Promise<GrantRow[]>|undefined;
+  async function readGrants(){
+   const result=await db.execute(sql`SELECT id,revision,operations,expires_at,resource_binding_id,store_key FROM app_integration_principal_grants
+    WHERE org_id=${owner.org_id} AND owner_user_id=${owner.user_id} AND installation_id=${first.installation_id}
+    AND account_ref=${first.account_ref} AND store_key IN (${sql.join(keys.map(key=>sql`${key}`),sql`, `)})
+    AND principal_kind=${actor.kind} AND principal_id=${actor.principal_id} AND revoked_at IS NULL ORDER BY id FOR SHARE`);
+   return result.rows as GrantRow[];
+  }
+  return {keys,candidates,sessions,grants:()=>grants??=readGrants()};
+ }
+ async function toolAccounts(caller:AppIntegrationToolCaller,targets:readonly CatalogTarget[]){
+  const actor=callerSchema.parse(caller);
+  if(actor.kind!=='personal_mcp')throw appDataDenied();
+  const groups=new Map<string,number[]>();
+  targets.forEach(({installation_id,account_ref},index)=>{
+   const key=JSON.stringify([installation_id,account_ref]);
+   if(!groups.has(key))groups.set(key,[]);
+   groups.get(key)!.push(index);
+  });
+  const results=Array<Awaited<ReturnType<typeof account>>|undefined>(targets.length).fill(undefined);
+  const queue=groups.values();
+  async function worker(){
+   for(const indices of queue){
+    const batch=catalogGroup(caller,targets[indices[0]!]!,indices.map(i=>targets[i]!.store_key));
+    for(const index of indices){
+     const {operation,...target}=targets[index]!;
+     try{results[index]=await account(caller,target,'tool_read',undefined,{operation},batch);}
+     catch{/* Match single-store discovery. Never substitute a previous decision. */}
+    }
+   }
+  }
+  await Promise.all([worker(),worker(),worker()]);
+  return results;
+ }
+ async function account(caller:AppIntegrationSourceCaller,target:AppIntegrationAccountScope,purpose:AppIntegrationSourcePurpose,tx?:AppRunTransaction,tool?:{operation:AppIntegrationToolOperation;action?:{action_key:string;action_binding_id:string}},batch?:ReturnType<typeof catalogGroup>){
   const actor=callerSchema.parse(caller),owner={org_id:actor.org_id,user_id:actor.user_id};
   if((actor.kind==='capture_policy')!==(purpose==='knowledge_capture')||(actor.kind==='notification_policy')!==(purpose==='notification_projection'))throw appDataDenied();
-  const candidates=await currentConnectionSessionLocators(tx??db,owner,target.installation_id).limit(17);
+  const candidates=batch?await batch.candidates:await currentConnectionSessionLocators(tx??db,owner,target.installation_id).limit(17);
   if(candidates.length>16)throw appDataDenied();
   const matches=candidates.filter(({session})=>{const row=session.record as {account?:{account_ref?:string}};return row.account?.account_ref===target.account_ref;});
   if(!matches.length)throw appDataDenied();
@@ -58,7 +99,15 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
   const verified=[];
   for(const {session:stored}of matches){
    try{
-    const reviewed=await currentAppDataAuthority({...owner,access_expires_at:access},stored.session_id,target.store_key,guard,false,undefined,tool?.action??'none');
+    async function readSession(){
+     const stores=await currentCatalogStores({...owner,access_expires_at:access},stored.session_id,batch!.keys,guard);
+     return {stores,identity:principalIdentity,expires:principalExpiry};
+    }
+    if(batch&&!batch.sessions.has(stored.session_id))batch.sessions.set(stored.session_id,readSession());
+    const shared=await batch?.sessions.get(stored.session_id);
+    if(shared){principalIdentity=shared.identity;principalExpiry=Math.min(principalExpiry,shared.expires);}
+    const reviewed=shared?shared.stores.get(target.store_key):await currentAppDataAuthority({...owner,access_expires_at:access},stored.session_id,target.store_key,guard,false,undefined,tool?.action??'none');
+    if(!reviewed)throw appDataDenied();
     const record=stored.record as {scope:{resource_binding_id:string};session_id:string;revision:number};
     if(reviewed.connection.account_ref!==target.account_ref||reviewed.scope.resource_binding_id!==record.scope.resource_binding_id)throw appDataDenied();
     verified.push({stored,reviewed});
@@ -83,7 +132,7 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
   if(actor.kind==='capture_policy'||actor.kind==='notification_policy')permission=await currentIntegrationPolicyAuthority(options,actor,{...target,resource_binding_id:reviewed.scope.resource_binding_id},purpose,tx);
   else if(actor.kind==='human')permission={identity:principalIdentity,expires_at:principalExpiry};
   else{
-   const result=await (tx??db).execute(sql`SELECT id, revision, operations, expires_at FROM app_integration_principal_grants
+   const result=batch?{rows:(await batch.grants()).filter(row=>row.store_key===target.store_key&&row.resource_binding_id===reviewed.scope.resource_binding_id)}:await (tx??db).execute(sql`SELECT id, revision, operations, expires_at FROM app_integration_principal_grants
     WHERE org_id=${owner.org_id} AND owner_user_id=${owner.user_id} AND installation_id=${target.installation_id}
     AND resource_binding_id=${reviewed.scope.resource_binding_id} AND account_ref=${target.account_ref} AND store_key=${target.store_key}
     AND principal_kind=${actor.kind} AND principal_id=${actor.principal_id} AND revoked_at IS NULL FOR SHARE`);
@@ -121,5 +170,5 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
   async authenticate(scope,authorization){(await getAppConnectionSessionRegistry()).authenticate(scope,authorization);},
   async transport(reviewed,request,signal){return (await getAppConnectionSessionRegistry()).dataRuntime(reviewed.scope,reviewed.profile as Parameters<Awaited<ReturnType<typeof getAppConnectionSessionRegistry>>['dataRuntime']>[1]).request(request,signal);}
  });
- return Object.freeze({...gateway,toolAccount:(caller:AppIntegrationToolCaller,target:AppIntegrationAccountScope,operation:AppIntegrationToolOperation,tx?:AppRunTransaction,action?:{action_key:string;action_binding_id:string})=>account(caller,target,'tool_read',tx,{operation,...(action?{action}:{})})});
+ return Object.freeze({...gateway,toolAccounts,toolAccount:(caller:AppIntegrationToolCaller,target:AppIntegrationAccountScope,operation:AppIntegrationToolOperation,tx?:AppRunTransaction,action?:{action_key:string;action_binding_id:string})=>account(caller,target,'tool_read',tx,{operation,...(action?{action}:{})})});
 }

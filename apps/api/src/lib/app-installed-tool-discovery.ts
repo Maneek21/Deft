@@ -37,7 +37,7 @@ async function actorFor(caller:InstalledToolCaller):Promise<AppIntegrationToolCa
   const [{db},{mcpTokens}]=await Promise.all([import('./db.js'),import('@deft/db/schema')]);
   const [token]=await db.select().from(mcpTokens).where(and(eq(mcpTokens.org_id,caller.org_id),eq(mcpTokens.user_id,caller.user_id),eq(mcpTokens.id,caller.token_id),eq(mcpTokens.principal_kind,'human'),isNull(mcpTokens.revoked_at)));
   if(!token||token.agent_employee_id)throw unavailable();
-  return {kind:'personal_mcp',org_id:caller.org_id,user_id:caller.user_id,principal_id:token.id,authorization_version:token.app_run_authorization_version,access_expires_at:Date.now()+300000};
+  return {kind:'personal_mcp',org_id:token.org_id,user_id:token.user_id,principal_id:token.id,authorization_version:token.app_run_authorization_version,access_expires_at:Date.now()+300000};
  }
  if(caller.kind!=='defty')throw unavailable();
  return {kind:'defty',org_id:caller.org_id,user_id:caller.user_id,principal_id:caller.user_id,employee_id:caller.employee_id,conversation_id:caller.conversation_id,access_expires_at:Date.now()+300000};
@@ -89,7 +89,7 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
   // Read installation, exact effective snapshot, membership and grant together.
   // Re-read after live gateway checks so a concurrent change discards the fill.
   const current = () => db.execute(sql`
-    SELECT g.id, g.revision, g.installation_id, g.account_ref, g.store_key, g.operations,
+    SELECT g.org_id, g.owner_user_id, g.principal_id, g.principal_kind, g.id, g.revision, g.installation_id, g.account_ref, g.store_key, g.operations,
       g.resource_binding_id, i.lifecycle_epoch, i.grant_epoch, i.active_version_id, i.active_grant_snapshot_id,
       m.role, m.app_run_authorization_version AS membership_revision, t.scopes,
       v.manifest->'integration_tools' AS tools, s.canonical_snapshot->'integration_tools' AS approved
@@ -108,15 +108,18 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
   const {rows} = await current();
   const pending = rows.flatMap(row => {
     const { tools, approved, ...revision } = row;
-    return catalogDeclarations([actor.org_id,actor.user_id,actor.kind,actor.principal_id,actor.authorization_version,revision], tools,approved)
+    return catalogDeclarations(revision, tools,approved)
       .filter(d => (!requested || requested === d.key) && !blocked.has(d.key) && d.visibility === 'delegated_tools'
         && d.store_key === row.store_key && Array.isArray(row.operations) && row.operations.includes(d.operation))
       .map(declaration => ({ installation_id:String(row.installation_id), account_ref:String(row.account_ref),
         store_key:declaration.store_key, operation:declaration.operation, row, declaration }));
   });
   if (!pending.length) return [];
-  const accounts = await checkAccounts(pending, ({installation_id,account_ref,store_key,operation}) =>
-    getAppIntegrationDataGateway().toolAccount(actor,{installation_id,account_ref,store_key},operation));
+  const gateway = getAppIntegrationDataGateway();
+  const accounts = !requested && actor.kind === 'personal_mcp'
+    ? await gateway.toolAccounts(actor,pending.map(({installation_id,account_ref,store_key,operation}) => ({installation_id,account_ref,store_key,operation})))
+    : await checkAccounts(pending, ({installation_id,account_ref,store_key,operation}) =>
+      gateway.toolAccount(actor,{installation_id,account_ref,store_key},operation));
   if (!isDeepStrictEqual(rows,(await current()).rows)) throw unavailable();
   const candidates:Candidate[] = [];
   pending.forEach(({installation_id,account_ref,row,declaration},index) => {

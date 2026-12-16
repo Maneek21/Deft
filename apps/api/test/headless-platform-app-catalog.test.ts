@@ -19,11 +19,14 @@ test('live account and installation changes on both catalogs, including during a
   const db = {
     select:() => ({from:() => ({where:async () => {
       reads++;
-      return [{id:'personal',app_run_authorization_version:1}];
+      return [{id:'personal',org_id:'o',user_id:'u',app_run_authorization_version:1}];
     }})}),
     execute:async () => { reads++; return {rows:structuredClone(rows)}; },
   };
   const gateway = {
+    async toolAccounts(actor:unknown,targets:{installation_id:string}[]) {
+      return Promise.all(targets.map(target=>this.toolAccount(actor,target).catch(()=>undefined)));
+    },
     async toolAccount(_actor:unknown,target:{ installation_id:string }) {
       checks++;
       if (deny) throw Error('unavailable');
