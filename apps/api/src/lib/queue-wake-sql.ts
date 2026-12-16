@@ -15,17 +15,11 @@ import { QUEUE_WAKE_CHANNEL } from './queue-wake.js';
  * `::timestamp` value), read with `::timestamptz` exactly as the claim
  * query's `run_at <= now()` reads it. A run time already due in the writing
  * statement (at or before its now()) is marked `!`: due on receipt, whatever
- * the worker's measured clock offset. A reply's own lease end names its job
- * (`@<id>`), so the worker replaces it on renewal and drops it on release; a
- * waiter's view of a holder's lease is a hint (`~<id>`).
+ * the worker's measured clock offset. A notice only ever brings the worker's
+ * next check earlier; the database alone decides what a poll claims.
  */
-export function queueWakeNotify(queue: SQL, at: SQL, leaseId?: SQL, marker: '@' | '~' = '@'): SQL {
-  // A job id the worker cannot read (longer than 64 characters, or other
-  // characters) is sent without it: a plain moment, an advisory check.
-  const tail = leaseId
-    ? sql` || CASE WHEN ${leaseId} ~ '^[A-Za-z0-9-]{1,64}$' THEN ${sql.raw(`'${marker}'`)} || ${leaseId} ELSE '' END`
-    : sql` || CASE WHEN (${at})::timestamptz <= now() THEN '!' ELSE '' END`;
-  return queueWakeSend(sql`${queue} || ':' || ceil(extract(epoch FROM (${at})::timestamptz) * 1000)::bigint::text${tail}`);
+export function queueWakeNotify(queue: SQL, at: SQL): SQL {
+  return queueWakeSend(sql`${queue} || ':' || ceil(extract(epoch FROM (${at})::timestamptz) * 1000)::bigint::text || CASE WHEN (${at})::timestamptz <= now() THEN '!' ELSE '' END`);
 }
 
 /**
@@ -39,65 +33,24 @@ function queueWakeSend(payload: SQL): SQL {
 }
 
 /**
- * For a just-written row (`row` names a CTE of RETURNING columns: id, queue,
- * name, status, org_id, data): when it is a pending reply whose space is held
- * by another running reply with a live lease, the claim query skips it until
- * that lease ends without any row changing. Send the holder's lease expiry
- * too, as a hint naming the holder (`~<id>`), so the worker polls when it
- * ends, or when the holder's release arrives (a reply is known to wait). A
- * hint is the waiter's snapshot: the worker never lets it shorten a newer
- * end or revive a released holder. The row itself is excluded: in a retry or deferral the statement's snapshot still shows it
- * running. A scalar column: adds no result rows, and for any other job the
- * outer-row condition stops it before any scan. This covers holders whose own
- * claim notice the worker missed (claimed while its listener reconnected).
- */
-export function queueWakeHolderLease(row: SQL): SQL {
-  return sql`(SELECT bool_and(${queueWakeNotify(sql`holder.queue`, sql`holder.lock_expires_at`, sql`holder.id`, '~')})
-    FROM job_queue holder
-    WHERE ${row}.name = 'agent-reply' AND ${row}.status = 'pending'
-      AND holder.status = 'running' AND holder.queue = ${row}.queue AND holder.name = 'agent-reply'
-      AND holder.id <> ${row}.id
-      AND holder.org_id = ${row}.org_id AND holder.data->>'spaceId' = ${row}.data->>'spaceId'
-      AND holder.lock_expires_at > now())`;
-}
-
-/**
- * For a claimed or renewed lease (`row`: id, queue, name, lock_expires_at): a
- * reply always sends its lease end, whether or not a reply of its space is
- * seen waiting. A waiter still uncommitted when the claim or renewal runs is
- * invisible to it, and the claim or renewal is invisible to that waiter's
- * enqueue; only an unconditional notice covers both orders. The notice names
- * the job: a renewal replaces the end it moved and a release
- * (queueWakeReplyRelease) cancels it, so a reply that finishes normally costs
- * no poll at its lease end. Nothing for any other job.
- */
-export function queueWakeReplyLease(row: SQL): SQL {
-  return sql`CASE WHEN ${row}.name = 'agent-reply' THEN ${queueWakeNotify(sql`${row}.queue`, sql`${row}.lock_expires_at`, sql`${row}.id`)} END`;
-}
-
-/**
  * For a reply that stops running (completed, retried, deferred; `row`: id,
- * queue, name, org_id, data): one notice that releases its lease end
- * (`<queue>:0@<id>`) and, when a reply of the same space is due and waiting
- * in the statement's snapshot, also says so (`<queue>:0!@<id>`: poll now,
- * the space is free), so the worker polls once, not twice. Inside the
- * settling statement: no extra statement. A waiter that commits after this
- * statement's snapshot is woken by the worker (its hint marked this holder)
- * or, at the latest, by the fallback poll. Nothing for any other job.
+ * queue, name, org_id, data): when a reply of the same space is due and
+ * waiting in the settling statement's snapshot, the space is free now, so
+ * send a due-now notice (`<queue>:<ms>!`). Nothing otherwise, and nothing
+ * for any other job. Inside the settling statement: no extra statement. A
+ * waiter the statement cannot see (committed after its snapshot) is claimed
+ * by the poll at the holder's lease end, which the queue's empty claims
+ * report (queues.ts dequeueJob), or at the latest by the fixed fallback.
  */
 export function queueWakeReplyRelease(row: SQL): SQL {
-  const waiting = sql`EXISTS (
-        SELECT 1 FROM job_queue waiting
-        WHERE waiting.status = 'pending' AND waiting.queue = ${row}.queue AND waiting.name = 'agent-reply'
-          AND waiting.id <> ${row}.id AND waiting.run_at <= now()
-          AND waiting.org_id = ${row}.org_id AND waiting.data->>'spaceId' = ${row}.data->>'spaceId'
-      )`;
-  return sql`CASE WHEN ${row}.name = 'agent-reply' THEN
-    CASE WHEN ${row}.id ~ '^[A-Za-z0-9-]{1,64}$'
-      THEN ${queueWakeSend(sql`${row}.queue || ':0' || CASE WHEN ${waiting} THEN '!' ELSE '' END || '@' || ${row}.id`)}
-      ELSE coalesce((SELECT ${queueWakeNotify(sql`${row}.queue`, sql`now()`)} WHERE ${waiting}), true)
-    END
-  END`;
+  return sql`CASE WHEN ${row}.name = 'agent-reply' THEN coalesce((
+    SELECT ${queueWakeNotify(sql`${row}.queue`, sql`now()`)}
+    WHERE EXISTS (
+      SELECT 1 FROM job_queue waiting
+      WHERE waiting.status = 'pending' AND waiting.queue = ${row}.queue AND waiting.name = 'agent-reply'
+        AND waiting.id <> ${row}.id AND waiting.run_at <= now()
+        AND waiting.org_id = ${row}.org_id AND waiting.data->>'spaceId' = ${row}.data->>'spaceId'
+    )), true) END`;
 }
 
 /**

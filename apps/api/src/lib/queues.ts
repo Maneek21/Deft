@@ -4,7 +4,8 @@
 import { sql } from 'drizzle-orm';
 import { db } from './db.js';
 import { OBSERVE_CHAT_MESSAGE_JOB, markObservationFailedFromJobData } from './chat-observation.js';
-import { queueWakeHolderLease, queueWakeNotify, queueWakeReplyLease, queueWakeReplyRelease } from './queue-wake-sql.js';
+import { queueWakeNotify, queueWakeReplyRelease } from './queue-wake-sql.js';
+import { reportQueueNext } from './queue-wake.js';
 
 export const QUEUE_NAMES = {
   AGENT_JOBS: 'agent-jobs',
@@ -132,11 +133,9 @@ export async function enqueue(
       ${dedupeKey}
     )
     ON CONFLICT DO NOTHING
-    RETURNING id, queue, run_at, name, status, org_id, data
+    RETURNING queue, run_at
     )
-    SELECT ${queueWakeNotify(sql`queued.queue`, sql`queued.run_at`)} AS woke,
-      ${queueWakeHolderLease(sql`queued`)} AS lease_woke
-    FROM queued
+    SELECT ${queueWakeNotify(sql`queued.queue`, sql`queued.run_at`)} AS woke FROM queued
   `);
 }
 
@@ -175,11 +174,9 @@ export async function enqueueOrRearmFailed(
       AND name = ${jobName}
       AND dedupe_key = ${dedupeKey}
       AND status = 'failed'
-    RETURNING id, queue, run_at, name, status, org_id, data
+    RETURNING id, queue, run_at
     )
-    SELECT rearmed.id, ${queueWakeNotify(sql`rearmed.queue`, sql`rearmed.run_at`)} AS woke,
-      ${queueWakeHolderLease(sql`rearmed`)} AS lease_woke
-    FROM rearmed
+    SELECT rearmed.id, ${queueWakeNotify(sql`rearmed.queue`, sql`rearmed.run_at`)} AS woke FROM rearmed
   `);
   return resultRows(rearmed).length === 1 ? 'rearmed' : 'active';
 }
@@ -196,10 +193,14 @@ export async function dequeueJob(
   const jobName = opts?.jobName;
   const dataKey = opts?.dataMatch?.key;
   const dataValue = opts?.dataMatch?.value;
-  // Wrapped in a CTE so a claimed reply always sends its lease end
-  // (queue-wake-sql.ts): a reply of the same space waiting behind it may be
-  // in a transaction this claim cannot see yet. Same statement, same rows;
-  // an idle claim returns nothing and sends nothing.
+  // Wrapped in a CTE so a claim that finds nothing also reports, from the
+  // same statement, when this queue next needs a look (queue-wake.ts): the
+  // nearest future run time, or the nearest live lease end (a reply waiting
+  // for its space is claimable then), at most 10 s ahead. Strictly future
+  // moments only, so a stale lease or a due job that stays blocked never
+  // asks for an immediate poll. Both reads are served by job_queue_poll_idx
+  // (status, queue, run_at) and job_queue_lease_idx (status,
+  // lock_expires_at). A claim that finds a job returns it exactly as before.
   const result = await db.execute(sql`
     WITH claimed AS (
     UPDATE job_queue
@@ -265,13 +266,26 @@ export async function dequeueJob(
     )
     RETURNING id, org_id, queue, name, data, attempts, cron_key, locked_by, lock_token, lock_expires_at
     )
-    SELECT id, org_id, name, data, attempts, cron_key, locked_by, lock_token, lock_expires_at,
-      ${queueWakeReplyLease(sql`claimed`)} AS lease_woke
-    FROM claimed
+    SELECT claimed.id, claimed.org_id, claimed.name, claimed.data, claimed.attempts, claimed.cron_key,
+      claimed.locked_by, claimed.lock_token, claimed.lock_expires_at,
+      CASE WHEN claimed.id IS NULL THEN floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint END AS db_now_ms,
+      CASE WHEN claimed.id IS NULL THEN ceil(extract(epoch FROM LEAST(
+        (SELECT min(run_at)::timestamptz FROM job_queue
+          WHERE status = 'pending' AND queue = ${queueName} AND run_at > now()),
+        (SELECT min(lock_expires_at)::timestamptz FROM job_queue
+          WHERE status = 'running' AND queue = ${queueName} AND lock_expires_at > now()),
+        now() + interval '10 seconds'
+      )) * 1000)::bigint END AS next_ms
+    FROM (SELECT 1) AS one LEFT JOIN claimed ON true
   `);
 
   const row = resultRows(result)[0];
-  if (!row) return null;
+  if (!row || row.id === null || row.id === undefined) {
+    if (row && row.db_now_ms !== null && row.db_now_ms !== undefined) {
+      reportQueueNext(queueName, row.next_ms === null || row.next_ms === undefined ? null : Number(row.next_ms), Number(row.db_now_ms));
+    }
+    return null;
+  }
 
   return {
     id: String(row.id),
@@ -295,19 +309,14 @@ export async function renewJobLease(
   leaseMs = DEFAULT_LEASE_MS,
 ): Promise<boolean> {
   const normalizedLeaseMs = positiveInteger(leaseMs, DEFAULT_LEASE_MS);
-  // A reply waiting for this reply's space learns the new lease end
-  // (queue-wake-sql.ts); nothing is sent for any other job.
   const result = await db.execute(sql`
-    WITH renewed AS (
     UPDATE job_queue
     SET lock_expires_at = now() + (${normalizedLeaseMs} * interval '1 millisecond')
     WHERE id = ${jobId}
       AND status = 'running'
       AND lock_token = ${lockToken}
       AND lock_expires_at > now()
-    RETURNING id, queue, name, org_id, data, lock_expires_at
-    )
-    SELECT renewed.id, ${queueWakeReplyLease(sql`renewed`)} AS woke FROM renewed
+    RETURNING id
   `);
   return resultRows(result).length === 1;
 }
@@ -318,8 +327,8 @@ export async function completeJob(
   lockToken: string,
   opts?: { executor?: QueueExecutor },
 ): Promise<boolean> {
-  // A finished reply releases its lease end, and wakes a reply of its space
-  // that waited for it (queue-wake-sql.ts); nothing for any other job.
+  // A finished reply wakes a due reply of its space that waited for it
+  // (queue-wake-sql.ts); nothing for any other job.
   const executor = opts?.executor ?? db;
   const result = await executor.execute(sql`
     WITH settled AS (
@@ -388,7 +397,6 @@ export async function failJob(
     SELECT settled.name, settled.data, settled.status,
       CASE WHEN settled.status = 'pending'
         THEN ${queueWakeNotify(sql`settled.queue`, sql`settled.run_at`)} END AS woke,
-      ${queueWakeHolderLease(sql`settled`)} AS lease_woke,
       ${queueWakeReplyRelease(sql`settled`)} AS released
     FROM settled
   `);
@@ -446,7 +454,6 @@ export async function deferJob(
     RETURNING id, queue, run_at, name, status, org_id, data
     )
     SELECT deferred.id, ${queueWakeNotify(sql`deferred.queue`, sql`deferred.run_at`)} AS woke,
-      ${queueWakeHolderLease(sql`deferred`)} AS lease_woke,
       ${queueWakeReplyRelease(sql`deferred`)} AS released
     FROM deferred
   `);
