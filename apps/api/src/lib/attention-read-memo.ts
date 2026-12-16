@@ -27,7 +27,8 @@ import { db } from './db.js';
  * nothing it answers. What the rule reads outside the database (the
  * Spreadsheets switch, lib/sheets-enabled.ts, and any setting added later)
  * shows in the rule's own SQL, so each entry is also kept with a fingerprint
- * of that SQL (`attentionRuleFingerprint`) and used only while it is the same.
+ * of that SQL (`attentionRuleFingerprint`, written again whenever the process
+ * environment changes) and used only while it is the same.
  *
  * The memo is in-process (the app runs as one instance), bounded
  * (`MAX_ENTRIES`, least recently used first out) and keyed by workspace and
@@ -63,15 +64,25 @@ export async function currentDatabaseSnapshot(executor: SnapshotReader = db): Pr
 }
 
 const dialect = new PgDialect();
+let fingerprintedEnvironment: string | null = null;
+let ruleFingerprint = '';
 
 /**
  * A fingerprint of the Inbox rule as this process writes it now (its whole
  * SQL and parameters, for a fixed reader): it changes whenever something
- * outside the database changes what the rule says.
+ * outside the database changes what the rule says. The settings the rule
+ * reads are environment variables (DEFT_SHEETS_ENABLED), so the rule is
+ * written again only when the process environment changed since the last
+ * fingerprint, not on every poll.
  */
 export function attentionRuleFingerprint(): string {
-  const rendered = dialect.sqlToQuery(visibleAttentionCondition('', 'all'));
-  return createHash('sha256').update(rendered.sql).update('\u0000').update(JSON.stringify(rendered.params)).digest('base64url');
+  const environment = JSON.stringify(process.env);
+  if (environment !== fingerprintedEnvironment) {
+    const rendered = dialect.sqlToQuery(visibleAttentionCondition('', 'all'));
+    ruleFingerprint = createHash('sha256').update(rendered.sql).update('\u0000').update(JSON.stringify(rendered.params)).digest('base64url');
+    fingerprintedEnvironment = environment;
+  }
+  return ruleFingerprint;
 }
 
 /**
