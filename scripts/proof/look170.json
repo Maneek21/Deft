@@ -1,12 +1,12 @@
 {
-  "asked_at": "2026-12-16T11:20:25.673Z",
+  "asked_at": "2026-12-16T12:25:41.964Z",
   "jobs": [
     {
-      "name": "k31-settled-3",
-      "before": "3204b67aed9f0ee7fa8a05a8a109ad51cefa548f",
-      "after": "2bf1d049ee84523535a640b4cdbe65f6809a6273",
+      "name": "k32-place-1",
+      "before": "2bf1d049ee84523535a640b4cdbe65f6809a6273",
+      "after": "7941bf01a23ee18360d8f9e47c67ba3ba0bf0131",
       "pages": [
-        "settled"
+        "place"
       ],
       "modes": [
         "light",
