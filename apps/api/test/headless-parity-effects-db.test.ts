@@ -46,6 +46,39 @@ test('native writes and receipts agree, retries read current permissions and nev
   try {
     await db.insert(users).values([{ id: userId, name: 'Writer' }, { id: other, name: 'Other', email: other + '@example.test' }]);
     await db.insert(orgMembers).values([userId, other].map(user_id => ({ org_id: orgId, user_id, role: 'member' as const })));
+    const scopes = [...ctx.scopes,'write:workspace','write:messages','write:tasks'];
+    const {issuePersonalMcpToken} = await import('../src/lib/mcp-token.js');
+    const {writeScope, wasReplayed} = await import('../src/lib/mcp-tools/human/idempotency.js');
+    const {mcpIntent} = await import('../src/lib/mcp-intent.js');
+    const {env} = await import('../src/lib/env.js');
+    const {createHmac} = await import('node:crypto');
+    const signingKey = createHmac('sha256',env.JWT_SECRET).update('workspace-receipts-v1').digest();
+    const {tokenId} = await issuePersonalMcpToken({orgId,userId,createdBy:userId,name:'Reference test',scopes});
+    const live = {...ctx,principal_kind:'human' as const,token_id:tokenId};
+    const prove = async (operation:string, key:string, payload:Record<string,unknown>, resource_id:string) => {
+      const intent = mcpIntent(signingKey,writeScope(operation,key,live),payload);
+      await db.insert(nativeCreateRequests).values({...intent,resource_id});
+      return intent;
+    };
+    const unchanged = async () => ({
+      calendar: await db.select().from(events).where(eq(events.org_id,orgId)).orderBy(events.id),
+      notices: await db.select().from(notifications).where(eq(notifications.org_id,orgId)).orderBy(notifications.id),
+      projects: await db.select().from(projects).where(eq(projects.org_id,orgId)).orderBy(projects.id),
+      wiki: await db.select().from(wikiPages).where(eq(wikiPages.org_id,orgId)).orderBy(wikiPages.id),
+      history: await db.select().from(nativeCreateRequests).where(eq(nativeCreateRequests.org_id,orgId)).orderBy(nativeCreateRequests.id),
+      legacy: await db.select().from(oauthAuditEvents).where(eq(oauthAuditEvents.org_id,orgId)).orderBy(oauthAuditEvents.id),
+    });
+    const unsupported = async (call:()=>Promise<ReturnType<typeof textResult>>) => {
+      const before = await unchanged();
+      assert.deepEqual(await call(),{isError:true,structuredContent:{code:'VALIDATION_ERROR'},
+        content:[{type:'text',text:'VALIDATION_ERROR: idempotency_key is not accepted for this tool.'}]});
+      assert.deepEqual(await unchanged(),before);
+    };
+    const missingProof = await humanTaskCreate({title:'No proof',project_id:randomUUID(),idempotency_key:'unproved'},
+      {...live,scopes:['write:tasks']});
+    assert.match(missingProof.content[0]!.text,/^UNKNOWN_COMPLETION:/);
+    assert.deepEqual((await unchanged()).history,[]);
+
 
     await db.insert(spaces).values({id: room, org_id: orgId, name: 'Readable', type: 'public'});
     await db.insert(messages).values({id: source, org_id: orgId, user_id: other, space_id: room, content: 'Source'});
@@ -71,7 +104,9 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.deepEqual(await memory(), { replayed: true, value: undefined });
     assert.equal((await humanFetch({id: 'wiki:' + first.value.slug}, ctx)).isError, true);
     await db.insert(spaceMembers).values({space_id: room, user_id: userId});
-    const joined = await humanWikiUpsert({scope: 'space', title: 'Joined', content: 'Text', source_message_id: source, idempotency_key: 'joined'}, ctx);
+    const joinedInput = {scope:'space' as const,title:'Joined',content:'Text',source_message_id:source};
+    await unsupported(()=>humanWikiUpsert({...joinedInput,idempotency_key:'joined'},live));
+    const joined = await humanWikiUpsert(joinedInput,live);
     assert.equal(joined.isError, false);
     const wikiState = async () => ({
       pages: await db.select().from(wikiPages).where(eq(wikiPages.org_id, orgId)).orderBy(wikiPages.id),
@@ -88,15 +123,24 @@ test('native writes and receipts agree, retries read current permissions and nev
       assert.deepEqual(await wikiState(), beforeWiki);
     }
     const post = {space_id: room, content: 'Source', idempotency_key: 'post'};
-    const chat = {...ctx, scopes: ['write:messages', 'read:messages']};
-    await withIdempotency('message_post', post, chat, async () => textResult({id: source, content: 'Source'}));
-    await db.update(messages).set({content: 'Edited'}).where(and(eq(messages.org_id, orgId), eq(messages.id, source)));
+    const chat = {...live, scopes:['write:messages','read:messages']};
+    const authored = randomUUID();
+    const postPayload = {space_id:room, content:'Source'};
+    const absent = await humanMessagePost(post,chat);
+    assert.match(absent.content[0]!.text,/^UNKNOWN_COMPLETION:/);
+    assert.equal((await humanMessagePost(post,{...chat,token_id:undefined})).isError,true);
+    await db.insert(messages).values({id:authored,org_id:orgId,user_id:userId,...postPayload});
+    await prove('message_post',post.idempotency_key,postPayload,authored);
+    await db.update(messages).set({content:'Edited'}).where(and(eq(messages.org_id,orgId),eq(messages.id,authored)));
+    const verified = await humanMessagePost(post,chat);
+    assert.ok(wasReplayed(verified));
+    assert.equal(JSON.parse(verified.content[0]!.text).id,authored);
     const livePost = JSON.parse((await humanMessagePost(post, chat)).content[0]!.text);
     assert.equal(livePost.content, 'Edited');
     assert.equal(livePost.space_id, room);
     for (const key of ['url', 'space_name', 'target_kind']) assert.ok(!(key in livePost));
     const limited = await humanMessagePost(post, {...chat, scopes: ['write:messages']});
-    assert.deepEqual(JSON.parse(limited.content[0]!.text), {id: source});
+    assert.deepEqual(JSON.parse(limited.content[0]!.text), {id:authored});
     const meeting = { title: 'Meeting', start: '2026-01-01T10:00:00Z', end: '2026-01-01T11:00:00Z' };
     const create = () => runMcpWrite({ ...calendarCreateAdapter(ctx, meeting, credential), secret, payload: meeting,
       scope: { ...identity, operation: 'calendar_event_create' }, compatibility: 'new' });
@@ -126,32 +170,39 @@ test('native writes and receipts agree, retries read current permissions and nev
     const eventWhere = and(eq(events.org_id, orgId), eq(events.id, event_id));
     const [edited] = await db.select().from(events).where(eventWhere);
     assert.deepEqual(edited?.metadata, { ...(twins[0]!.metadata as object), location: 'New room', end: '2026-01-01T12:00:00.000Z' });
-    const writeOnly = {...ctx, scopes: ['write:calendar']};
-    const createLimited = () => humanCalendarEventCreate({...meeting, title: 'Separate', idempotency_key: 'only-create'}, writeOnly);
+    const writeOnly = {...live, scopes:['write:calendar']};
+    await unsupported(()=>humanCalendarEventCreate({...meeting,title:'Separate',idempotency_key:'only-create'},writeOnly));
+    const createLimited = () => humanCalendarEventCreate({...meeting,title:'Separate'},writeOnly);
     const initialCalendar = await createLimited();
     assert.equal(initialCalendar.isError, false);
     const firstCalendar = JSON.parse(initialCalendar.content[0]!.text);
     const separate = firstCalendar.event.id;
     assert.equal(typeof separate, 'string');
     assert.deepEqual(firstCalendar, {created: true, event: {id: separate}});
-    assert.deepEqual(JSON.parse((await createLimited()).content[0]!.text), {created: true, event: {id: separate}});
+    const independent = JSON.parse((await createLimited()).content[0]!.text);
+    assert.notEqual(independent.event.id,separate);
+    assert.deepEqual(independent,{created:true,event:{id:independent.event.id}});
     const separateWhere = and(eq(events.org_id, orgId), eq(events.id, separate));
-    const updateLimited = () => humanCalendarEventUpdate({event_id: separate, location: 'Changed', idempotency_key: 'only-edit'}, writeOnly);
+    await unsupported(()=>humanCalendarEventUpdate({event_id:separate,location:'Changed',idempotency_key:'only-edit'},writeOnly));
+    const updateLimited = () => humanCalendarEventUpdate({event_id:separate,location:'Changed'},writeOnly);
     for (let i = 0; i < 2; i++) {
       assert.deepEqual(JSON.parse((await updateLimited()).content[0]!.text), {updated: true, event: {id: separate}});
     }
     const [changed] = await db.select().from(events).where(separateWhere);
     assert.equal((changed!.metadata as Record<string, unknown>).location, 'Changed');
-    await humanCalendarEventUpdate({event_id: separate, location: '', idempotency_key: 'clear'}, writeOnly);
+    await unsupported(()=>humanCalendarEventUpdate({event_id:separate,location:'',idempotency_key:'clear'},writeOnly));
+    await humanCalendarEventUpdate({event_id:separate,location:''},writeOnly);
     const [cleared] = await db.select().from(events).where(separateWhere);
     assert.equal((cleared!.metadata as Record<string, unknown>).location, null);
     await db.update(events).set({metadata: {start: meeting.start}}).where(separateWhere);
     const invalid = await humanCalendarEventUpdate({event_id: separate, start: meeting.start}, writeOnly);
     assert.equal(invalid.isError, true);
     assert.match(invalid.content[0]!.text, /Invalid date format/);
-    const cancelLimited = () => humanCalendarEventCancel({event_id: separate, idempotency_key: 'only-cancel'}, writeOnly);
-    for (let i = 0; i < 2; i++) {
-      assert.deepEqual(JSON.parse((await cancelLimited()).content[0]!.text), {cancelled: true});
+    for (const target of [separate,independent.event.id]) {
+      await unsupported(()=>humanCalendarEventCancel({event_id:target,idempotency_key:'only-cancel'},writeOnly));
+      const cancelled = await humanCalendarEventCancel({event_id:target},writeOnly);
+      assert.deepEqual(JSON.parse(cancelled.content[0]!.text),{cancelled:true});
+      assert.deepEqual(await db.select().from(events).where(and(eq(events.org_id,orgId),eq(events.id,target))),[]);
     }
     assert.deepEqual(await db.select().from(events).where(separateWhere), []);
     const repeated = await humanCalendarEventUpdate({event_id, location: 'New room'}, writeOnly);
@@ -170,7 +221,8 @@ test('native writes and receipts agree, retries read current permissions and nev
     const fresh = (await create()).value?.event;
     assert.ok(fresh && 'title' in fresh);
     assert.equal(fresh.title, 'Rescheduled');
-    const cancel = () => humanCalendarEventCancel({event_id, idempotency_key: 'cancel'}, ctx);
+    await unsupported(()=>humanCalendarEventCancel({event_id,idempotency_key:'cancel'},live));
+    const cancel = () => humanCalendarEventCancel({event_id},live);
     assert.equal((await cancel()).isError, false);
     await db.update(orgMembers).set({is_active: false}).where(membership);
     assert.equal((await cancel()).isError, true);
@@ -324,7 +376,9 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.equal((await humanTaskUpdate({task_id: child, patch: {title: 'Inactive'}}, writer)).isError, true);
     assert.equal((await humanTaskTransition({task_id: child, status: 'done'}, writer)).isError, true);
     await db.update(orgMembers).set({is_active: true, role: 'owner'}).where(membership);
-    assert.deepEqual(await humanInboxMarkAllRead({idempotency_key: randomUUID()}, writer), textResult({marked_read: 0}));
+    const owner = {...live,role:'owner' as const,scopes};
+    await unsupported(()=>humanInboxMarkAllRead({idempotency_key:randomUUID()},owner));
+    assert.deepEqual(await humanInboxMarkAllRead({},owner),textResult({marked_read:0}));
     for (const scope of ['read:workspace','read:calendar','read:tasks']) {
       for (const filter of [{space_id: room}, {space_name:'Readable'}]) {
         const refused = await humanAttentionDigest(filter, {...ctx, scopes:[scope]});
@@ -349,12 +403,22 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.ok(!(await humanFetch({id: 'task:' + child}, ctx)).content[0]!.text.includes(parent));
     const taskOnly = {...ctx, scopes: ['write:tasks']};
     for (const call of [
-      () => humanTaskUpdate({task_id: child, patch: {title: 'Renamed'}, idempotency_key: 'rename'}, taskOnly),
-      () => humanTaskUpdate({task_id: child, patch: {assignee_id: userId}, idempotency_key: 'same-user'}, taskOnly),
-      () => humanTaskTransition({task_id: child, status: 'backlog', idempotency_key: 'same-status'}, taskOnly),
-    ]) {
+      {name:'task_update', key:'rename', payload:{task_id:child,patch:{title:'Renamed'}}, run:humanTaskUpdate},
+      {name:'task_update', key:'same-user', payload:{task_id:child,patch:{assignee_id:userId}}, run:humanTaskUpdate},
+      {name:'task_transition', key:'same-status', payload:{task_id:child,status:'backlog'}, run:humanTaskTransition},
+    ] as const) {
+      const actor = {...owner,scopes:taskOnly.scopes};
+      const keyed = {...call.payload,idempotency_key:call.key};
+      const send = (withKey:boolean) => call.name === 'task_update'
+        ? call.run(withKey ? {...call.payload,idempotency_key:call.key} : call.payload,actor)
+        : call.run(withKey ? {...call.payload,idempotency_key:call.key} : call.payload,actor);
+      assert.match((await send(true)).content[0]!.text,/^UNKNOWN_COMPLETION:/);
+      const initial = await send(false);
+      assert.deepEqual(JSON.parse(initial.content[0]!.text),{id:child});
+      await prove(call.name,keyed.idempotency_key,call.payload,child);
       for (let attempt = 0; attempt < 2; attempt++) {
-        const result = await call();
+        const result = await send(true);
+        assert.ok(wasReplayed(result));
         assert.deepEqual(JSON.parse(result.content[0]!.text), {id: child});
         assert.ok(!result.content[0]!.text.includes(description));
       }
@@ -367,18 +431,24 @@ test('native writes and receipts agree, retries read current permissions and nev
       return JSON.parse(stored.content[0]!.text);
     };
     const wiki = JSON.parse(joined.content[0]!.text);
-    assert.deepEqual(await receipt('wiki_upsert', 'joined'), {operation: 'created', id: wiki.id});
-    const wikiOnly = {...ctx, scopes: ['write:wiki']};
+    assert.equal(wiki.operation,'created');
+    assert.ok(wiki.id);
+    assert.deepEqual(await db.select({id:wikiPages.id}).from(wikiPages)
+      .where(and(eq(wikiPages.org_id,orgId),eq(wikiPages.id,wiki.id))),[{id:wiki.id}]);
+    const wikiOnly = {...owner, scopes:['write:wiki']};
     let pageId: string | undefined;
     for (const operation of ['created', 'updated']) {
-      const upsert = () => humanWikiUpsert({title: 'Private heading', content: operation, scope: 'user',
-        idempotency_key: 'wiki-' + operation}, wikiOnly);
-      const initial = JSON.parse((await upsert()).content[0]!.text);
+      const page = {title:'Private heading',content:operation,scope:'user' as const};
+      await unsupported(()=>humanWikiUpsert({...page,idempotency_key:'wiki-'+operation},wikiOnly));
+      const initial = JSON.parse((await humanWikiUpsert(page,wikiOnly)).content[0]!.text);
       assert.ok(initial.id);
       pageId ??= initial.id;
       assert.deepEqual(initial, {operation, id: pageId});
-      assert.deepEqual(await receipt('wiki_upsert', 'wiki-' + operation), initial);
-      assert.deepEqual(JSON.parse((await upsert()).content[0]!.text), initial);
+      const history = await withIdempotency('wiki_upsert',{...page,idempotency_key:'wiki-'+operation},wikiOnly,
+        async()=>assert.fail('Historical lookup cannot authorize a write'));
+      assert.match(history.content[0]!.text,/^UNKNOWN_COMPLETION:/);
+      assert.deepEqual(await db.select({id:wikiPages.id,content:wikiPages.content}).from(wikiPages)
+        .where(and(eq(wikiPages.org_id,orgId),eq(wikiPages.id,initial.id))),[{id:initial.id,content:operation}]);
     }
     // No conversation exists for this pair. Both directions start independently.
     const deftyId = await ensureDeftyMembership(orgId);
@@ -620,16 +690,20 @@ test('native writes and receipts agree, retries read current permissions and nev
     await db.insert(messages).values({id: privateMessage, org_id: orgId, user_id: other, space_id: privateSpace, content: 'Hidden'});
     const beforeDenied = await effects();
     for (const source_message_id of [source, privateMessage, randomUUID()]) {
-      const denied = await humanTaskCreate({...bundleInput, source_message_id, idempotency_key: randomUUID()},
-        source_message_id === source ? taskOnly : writer);
+      const denied = await humanTaskCreate({...bundleInput,source_message_id},
+        {...owner,scopes:source_message_id === source ? taskOnly.scopes : writer.scopes});
       assert.equal(denied.isError, true);
       assert.equal(denied.content[0]!.text, source_message_id === source ? 'Missing MCP scope: read:messages' : 'Source message not found or not visible');
       assert.deepEqual(await effects(), beforeDenied);
     }
     for (const actor of [taskOnly, writer]) {
-      const args = {...bundleInput, idempotency_key: randomUUID(), ...(actor === writer ? {source_message_id: source} : {})};
+      const payload = {...bundleInput,...(actor === writer ? {source_message_id:source} : {})};
+      const args = {...payload,idempotency_key:randomUUID()};
+      const verifiedActor = {...owner,scopes:actor.scopes};
       const before = await effects();
-      const result = await humanTaskCreate(args, actor);
+      assert.match((await humanTaskCreate(args,verifiedActor)).content[0]!.text,/^UNKNOWN_COMPLETION:/);
+      assert.deepEqual(await effects(),before);
+      const result = await humanTaskCreate(payload,verifiedActor);
       assert.equal(result.isError, false, result.content[0]!.text);
       const initial = JSON.parse(result.content[0]!.text);
       assert.ok(initial.id);
@@ -642,7 +716,10 @@ test('native writes and receipts agree, retries read current permissions and nev
       const after = await effects();
       assert.equal(after.ids.length, before.ids.length + 2);
       assert.equal(after.activity, before.activity + 2);
-      assert.deepEqual(JSON.parse((await humanTaskCreate(args, actor)).content[0]!.text), {id: initial.id});
+      await prove('task_create',args.idempotency_key,payload,initial.id);
+      const replay = await humanTaskCreate(args,verifiedActor);
+      assert.ok(wasReplayed(replay));
+      assert.deepEqual(JSON.parse(replay.content[0]!.text),{id:initial.id});
       assert.deepEqual(await effects(), after);
     }
     const linked = randomUUID();
@@ -654,9 +731,9 @@ test('native writes and receipts agree, retries read current permissions and nev
       for (const call of [
         () => humanTaskGet({task_id: linked}, actor),
         () => humanFetch({id: 'task:' + linked}, actor),
-        () => humanTaskUpdate({task_id: linked, patch: {assignee_id: userId}, idempotency_key: randomUUID()}, actor),
-        () => humanTaskTransition({task_id: linked, status: 'todo', idempotency_key: randomUUID()}, actor),
-        () => humanTaskUpdate({task_id: linked, patch: {title: randomUUID()}, idempotency_key: randomUUID()}, actor),
+        () => humanTaskUpdate({task_id: linked, patch: {assignee_id: userId}}, actor),
+        () => humanTaskTransition({task_id: linked, status: 'todo'}, actor),
+        () => humanTaskUpdate({task_id: linked, patch: {title: randomUUID()}}, actor),
       ]) {
         const result = await call();
         assert.equal(result.isError, false, result.content[0]!.text);
@@ -687,15 +764,15 @@ test('native writes and receipts agree, retries read current permissions and nev
       }));
     try {
       for (const call of [
-        () => humanTaskUpdate({task_id: linked, patch: {status: 'done'}, idempotency_key: randomUUID()}, writer),
-        () => humanTaskTransition({task_id: linked, status: 'done', idempotency_key: randomUUID()}, writer),
+        () => humanTaskUpdate({task_id: linked, patch: {status: 'done'}}, writer),
+        () => humanTaskTransition({task_id: linked, status: 'done'}, writer),
       ]) {
         await assert.rejects(call(), /History unavailable/);
         assert.equal((await db.select().from(tasks).where(target))[0]!.status, 'todo');
       }
     } finally { fault.mock.restore(); }
     const changes = await Promise.all(['in_progress', 'done'].map(status =>
-      humanTaskTransition({task_id: linked, status, idempotency_key: randomUUID()}, writer)));
+      humanTaskTransition({task_id: linked, status}, writer)));
     for (const result of changes) {
       assert.equal(result.isError, false);
       assert.equal(JSON.parse(result.content[0]!.text).source_message_id, null);
@@ -707,11 +784,45 @@ test('native writes and receipts agree, retries read current permissions and nev
     const secondChange = history.find(item => item.old_value === firstChange.new_value)!;
     assert.equal(secondChange.new_value, finalStatus);
     assert.deepEqual(new Set(history.map(item => item.new_value)), new Set(['in_progress', 'done']));
+    // An unkeyed lifecycle is independent of all historical project receipts.
+    const projectInput = {name:'Independent',prefix:'P19'};
+    await unsupported(()=>humanProjectCreate({...projectInput,idempotency_key:'separate-project'},owner));
+    const created = JSON.parse((await humanProjectCreate(projectInput,owner)).content[0]!.text);
+    assert.equal(created.project.prefix,projectInput.prefix);
+    const edit = {project_id:created.project.id,name:'Changed'};
+    await unsupported(()=>humanProjectUpdate({...edit,idempotency_key:'separate-update'},owner));
+    const changedProject = JSON.parse((await humanProjectUpdate(edit,owner)).content[0]!.text);
+    assert.equal(changedProject.project.name,'Changed');
+    assert.equal(changedProject.url,'/tasks?project='+created.project.id);
+    const retire = {project_id:created.project.id,archived:true};
+    await unsupported(()=>humanProjectArchive({...retire,idempotency_key:'separate-archive'},owner));
+    const retired = JSON.parse((await humanProjectArchive(retire,owner)).content[0]!.text);
+    assert.equal(retired.project.id,created.project.id);
+    assert.equal(retired.archived,true);
     const createProject = () => humanProjectCreate({name: 'Original', prefix: 'PRJ', idempotency_key: 'project'}, writer);
     const project = JSON.parse((await createProject()).content[0]!.text).project;
     const updateProject = () => humanProjectUpdate({project_id: project.id, name: 'Changed', idempotency_key: 'change'}, writer);
     const archiveProject = () => humanProjectArchive({project_id: project.id, idempotency_key: 'archive'}, writer);
-    const view = () => humanTaskSavedViewCreate({name: 'View', config: {}, idempotency_key: 'view'}, writer);
+    const viewInput = {name:'View',config:{}};
+    const view = () => humanTaskSavedViewCreate({...viewInput,idempotency_key:'view'},owner);
+    assert.match((await view()).content[0]!.text,/^UNKNOWN_COMPLETION:/);
+    const freshView = JSON.parse((await humanTaskSavedViewCreate(viewInput,owner)).content[0]!.text);
+    assert.equal(freshView.created,true);
+    await prove('task_saved_view_create','view',viewInput,freshView.saved_view.id);
+    assert.ok(wasReplayed(await view()));
+    const bulkReceipt = async (key:string) => {
+      const rows = await db.select({metadata:oauthAuditEvents.metadata}).from(oauthAuditEvents).where(and(
+        eq(oauthAuditEvents.org_id,orgId),eq(oauthAuditEvents.user_id,userId),
+        eq(oauthAuditEvents.event,'mcp_idempotency_result'),eq(oauthAuditEvents.client_id,'personal-token:unknown')));
+      const matches = rows.filter(({metadata:m})=>m.tool_name==='task_bulk_update' && m.idempotency_key===key);
+      assert.equal(matches.length,1);
+      const result = matches[0]!.metadata.result;
+      assert.ok(result && typeof result==='object' && 'content' in result && Array.isArray(result.content));
+      const [block] = result.content;
+      assert.match(block._meta.bulkRequest,/^v3:/);
+      assert.ok(block._meta.receiptMac);
+      return JSON.parse(block.text);
+    };
     const keyedBulk = {task_ids: [child, linked], updates: {estimation:'Private estimate'}, idempotency_key: randomUUID()};
     const beforeBulk = await effects();
     const firstBulk = await humanTaskBulkUpdate(keyedBulk, taskOnly);
@@ -719,7 +830,7 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.deepEqual({...outcome, updated_ids: [...outcome.updated_ids].sort()}, {
       success:true, requested:2, updated:2, updated_ids:[child, linked].sort(), fields:['estimation'],
     });
-    assert.deepEqual(await receipt('task_bulk_update', keyedBulk.idempotency_key), outcome);
+    assert.deepEqual(await bulkReceipt(keyedBulk.idempotency_key),outcome);
     const afterBulk = await effects();
     assert.equal(afterBulk.activity, beforeBulk.activity + 2);
     assert.deepEqual(await humanTaskBulkUpdate(keyedBulk, taskOnly), firstBulk);
@@ -761,17 +872,17 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.equal(JSON.parse(guestRetry.content[0]!.text).status, 'already_completed');
     assert.ok(!guestRetry.content[0]!.text.includes(project.id));
     await db.update(orgMembers).set({role: 'owner'}).where(membership);
-    const sharedResult = await humanTaskSavedViewCreate({...sharedView, idempotency_key: randomUUID()}, writer);
+    const sharedResult = await humanTaskSavedViewCreate(sharedView,owner);
     assert.equal(sharedResult.isError, false);
     assert.equal(JSON.parse(sharedResult.content[0]!.text).saved_view.is_shared, true);
-    assert.equal((await humanTaskSavedViewCreate({...sharedView, config: {projectId: hidden}, idempotency_key: randomUUID()}, writer)).isError, true);
+    assert.equal((await humanTaskSavedViewCreate({...sharedView,config:{projectId:hidden}},owner)).isError,true);
     const editedProject = JSON.parse((await createProject()).content[0]!.text);
     assert.equal(editedProject.project.name, 'Changed');
     assert.equal(editedProject.url, '/tasks?project=' + project.id);
     await db.update(savedViews).set({name: 'Renamed'}).where(eq(savedViews.org_id, orgId));
     assert.equal(JSON.parse((await view()).content[0]!.text).saved_view.name, 'Renamed');
     const summary = {success: true, requested: 1, updated: 1, updated_ids: [child], fields: ['priority']};
-    assert.deepEqual(await receipt('task_bulk_update', 'bulk'), summary);
+    assert.deepEqual(await bulkReceipt('bulk'),summary);
     assert.deepEqual(JSON.parse((await bulk()).content[0]!.text), summary);
     await db.update(projects).set({is_deleted: true}).where(and(eq(projects.org_id, orgId), eq(projects.id, project.id)));
     await db.update(projects).set({is_deleted: true}).where(and(eq(projects.org_id, orgId), eq(projects.id, project_id)));
@@ -793,6 +904,8 @@ test('native writes and receipts agree, retries read current permissions and nev
       assert.doesNotMatch(result.content[0]!.text, /Original|Changed|config/);
     }
   } finally {
+    const {mcpTokens} = await import('@deft/db/schema');
+    await db.delete(mcpTokens).where(eq(mcpTokens.org_id,orgId));
     await db.delete(teams).where(eq(teams.org_id, orgId));
     await db.delete(oauthAuditEvents).where(eq(oauthAuditEvents.org_id, orgId));
     await db.delete(savedViews).where(eq(savedViews.org_id, orgId));
@@ -826,48 +939,134 @@ test('edited notes and documents need current read scope even with a live share'
     await fx.share(id, {user: fx.people.member}, 'edit');
     const ctx = {org_id: fx.orgId, user_id: fx.people.member, role: 'member' as const,
       scopes: ['read:workspace', 'write:workspace']};
-    const args = {title: 'Original', idempotency_key: 'create-note'};
-    const stored = textResult({created: true, document_id: id, title: 'Original', url: '/d/' + id});
-    await withIdempotency('note_create', args, ctx, async () => stored);
-    await db.update(documents).set({title: 'Revised'}).where(and(eq(documents.org_id, fx.orgId), eq(documents.id, id)));
-    const updateArgs = {note_id: id, idempotency_key: 'visible-note'};
-    const outcome = {updated: true, landing: 'direct', action_id: randomUUID()};
-    await withIdempotency('note_update', updateArgs, ctx, async () => textResult({...outcome, document_id: id}));
-    const current = await readNoteDocument(fx.orgId, ctx.user_id, id);
+    const {orgId} = fx, userId = ctx.user_id, scopes = ctx.scopes;
+    const {issuePersonalMcpToken} = await import('../src/lib/mcp-token.js');
+    const {writeScope, wasReplayed} = await import('../src/lib/mcp-tools/human/idempotency.js');
+    const {mcpIntent} = await import('../src/lib/mcp-intent.js');
+    const {env} = await import('../src/lib/env.js');
+    const {createHmac} = await import('node:crypto');
+    const signingKey = createHmac('sha256',env.JWT_SECRET).update('workspace-receipts-v1').digest();
+    const {tokenId} = await issuePersonalMcpToken({orgId,userId,createdBy:userId,name:'Reference test',scopes});
+    const live = {...ctx,principal_kind:'human' as const,token_id:tokenId};
+    const prove = async (operation:string, key:string, payload:Record<string,unknown>, resource_id:string) => {
+      const intent = mcpIntent(signingKey,writeScope(operation,key,live),payload);
+      await db.insert(nativeCreateRequests).values({...intent,resource_id});
+      return intent;
+    };
+    const data = (answer:ReturnType<typeof textResult>) => JSON.parse(answer.content[0]!.text);
+    const snapshot = async () => ({
+      docs:await db.select().from(documents).where(eq(documents.org_id,orgId)).orderBy(documents.id),
+      proofs:await db.select().from(nativeCreateRequests).where(eq(nativeCreateRequests.org_id,orgId)).orderBy(nativeCreateRequests.id),
+    });
+    const unproved = async (call:()=>Promise<ReturnType<typeof textResult>>) => {
+      const before = await snapshot();
+      const answer = await call();
+      assert.equal(answer.isError,true);
+      assert.equal(data(answer).code,'UNKNOWN_COMPLETION');
+      assert.doesNotMatch(JSON.stringify(answer),/Original|Private|action_id|document_id|Revised/);
+      assert.deepEqual(await snapshot(),before);
+    };
+    const denied = await humanNoteCreate({title:'Original',idempotency_key:'create-note'},ctx);
+    assert.equal(data(denied).code,'FORBIDDEN');
+    const poisoned = textResult({created:true,document_id:id,title:'Private',action_id:randomUUID()});
+    await db.insert(oauthAuditEvents).values({id:randomUUID(),org_id:orgId,user_id:userId,client_id:'personal-token:'+tokenId,
+      event:'mcp_idempotency_result',metadata:{tool_name:'note_create',idempotency_key:'poison',result:poisoned}});
+    await unproved(()=>humanNoteCreate({title:'Original',idempotency_key:'poison'},live));
+    const prior = {note_id:id};
+    assert.deepEqual(data(await humanNoteUpdate(prior,{...live,scopes:['write:workspace']})),{updated:false});
+    await prove('note_update','revocation',prior,id);
+    const retry = () => humanNoteUpdate({...prior,idempotency_key:'revocation'},live);
+    assert.ok(wasReplayed(await retry()));
+
+    const limited = {...live, scopes:['write:workspace']};
+    const args = {title:'Original', idempotency_key:'create-note'};
+    const stored = textResult({created:true,document_id:id,title:'Original',url:'/d/'+id});
+    await unproved(()=>humanNoteCreate(args,live));
+    const created = data(await humanNoteCreate({title:args.title},live));
+    assert.ok(created.document_id);
+    await prove('note_create',args.idempotency_key,{title:args.title},created.document_id);
+    const rename = {note_id:created.document_id,title:'Revised'};
+    assert.deepEqual(await humanNoteUpdate(rename,limited),textResult({updated:true}));
+    await db.update(documents).set({title:'Revised'}).where(and(eq(documents.org_id,orgId),eq(documents.id,id)));
+    const updateArgs = {note_id:id,idempotency_key:'visible-note'};
+    await unproved(()=>humanNoteUpdate(updateArgs,live));
+    await prove('note_update',updateArgs.idempotency_key,prior,id);
+    const current = await readNoteDocument(orgId,userId,id);
     assert.ok(current);
-    const expected = textResult({...outcome, document_id: id, url: current.url, note: {...current, document_id: id}});
-    assert.equal(JSON.stringify(await humanNoteUpdate(updateArgs, ctx)), JSON.stringify(expected));
-    const limited = {...ctx, scopes: ['write:workspace']};
+    const answer = await humanNoteUpdate(updateArgs,live);
+    assert.ok(wasReplayed(answer));
+    assert.deepEqual(data(answer),{updated:false,document_id:id,url:current.url,
+      note:{id,document_id:id,url:current.url,title:'Revised',content_omitted:true,read_tool:'document_get'}});
+    assert.doesNotMatch(answer.content[0]!.text,/action_id|landing|Original|Private/);
+    assert.deepEqual(await humanNoteUpdate(updateArgs,limited),textResult({updated:false}));
+
     const createDocument = docsTools.find(tool => tool.name === 'document_create')!.handler;
-    const docArgs = {title: 'New document', idempotency_key: 'limited-document'};
-    assert.deepEqual(await createDocument(docArgs, limited), textResult({created: true}));
-    assert.deepEqual(await createDocument(docArgs, limited), textResult({created: true}));
-    assert.equal(JSON.parse((await createDocument(docArgs, ctx)).content[0]!.text).title, 'New document');
-    const createArgs = {title: 'Personal', content: 'Private', idempotency_key: 'limited-create'};
-    for (let attempt = 0; attempt < 2; attempt++) {
-      assert.deepEqual(await humanNoteCreate(createArgs, limited), textResult({created: true}));
-    }
-    const visible = JSON.parse((await humanNoteCreate(createArgs, ctx)).content[0]!.text);
-    assert.equal(visible.note.title, 'Personal');
+    const createPrivate = async (operation:'note_create'|'document_create', payload:Record<string,string>, key:string) => {
+      const call = operation === 'note_create' ? humanNoteCreate : createDocument;
+      const keyed = {...payload,idempotency_key:key};
+      await unproved(()=>call(keyed,limited));
+      const before = await snapshot();
+      assert.deepEqual(await call(payload,limited),textResult({created:true}));
+      const fresh = (await snapshot()).docs.filter(row=>!before.docs.some(old=>old.id===row.id));
+      assert.equal(fresh.length,1);
+      assert.equal(fresh[0]!.title,payload.title);
+      await prove(operation,key,payload,fresh[0]!.id);
+      const complete = await snapshot();
+      for (let attempt=0;attempt<2;attempt++) {
+        const result = await call(keyed,limited);
+        assert.ok(wasReplayed(result));
+        assert.deepEqual(result,textResult({created:true}));
+      }
+      const visible = data(await call(keyed,live));
+      assert.equal(visible.document_id,fresh[0]!.id);
+      assert.deepEqual(await snapshot(),complete);
+      return visible;
+    };
+    const doc = await createPrivate('document_create',{title:'New document'},'limited-document');
+    assert.equal(doc.title,'New document');
+    const visible = await createPrivate('note_create',{title:'Personal',content:'Private'},'limited-create');
+    assert.equal(visible.note.title,'Personal');
     const note_id = visible.document_id;
     assert.ok(note_id);
-    for (const [call, expectedResult] of [
-      [() => humanNoteUpdate({note_id, idempotency_key: 'limited-noop'}, limited), {updated: false}],
-      [() => humanNoteUpdate({note_id, title: 'Renamed', idempotency_key: 'limited-update'}, limited), {updated: true}],
-      [() => humanNoteArchive({note_id, idempotency_key: 'limited-archive'}, limited), {archived: true}],
+    for (const [operation,call,payload,key,expectedResult] of [
+      ['note_update',humanNoteUpdate,{note_id},'limited-noop',{updated:false}],
+      ['note_update',humanNoteUpdate,{note_id,title:'Renamed'},'limited-update',{updated:true}],
+      ['note_archive',humanNoteArchive,{note_id},'limited-archive',{archived:true}],
     ] as const) {
-      assert.deepEqual(await call(), textResult(expectedResult));
-      assert.deepEqual(await call(), textResult(expectedResult));
+      const keyed = {...payload,idempotency_key:key};
+      await unproved(()=>call(keyed,limited));
+      if (operation === 'note_archive') {
+        const beforePreview = await snapshot();
+        assert.deepEqual(data(await call(payload,limited)),{code:'PREVIEW_REQUIRED',error:'Review and move this document to trash in Deft.'});
+        assert.deepEqual(await snapshot(),beforePreview);
+        const {softDeleteDocument} = await import('../src/lib/documents.js');
+        const archived = await softDeleteDocument({orgId,userId,documentId:note_id});
+        assert.deepEqual(archived.deletedIds,[note_id]);
+      } else {
+        assert.deepEqual(await call(payload,limited),textResult(expectedResult));
+      }
+      await prove(operation,key,payload,note_id);
+      const complete = await snapshot();
+      for (let attempt=0;attempt<2;attempt++) {
+        const result = await call(keyed,limited);
+        assert.ok(wasReplayed(result));
+        assert.deepEqual(result,textResult(expectedResult));
+      }
+      assert.deepEqual(await snapshot(),complete);
     }
     for (const replay of [
-      (viewer: typeof ctx) => humanNoteCreate(args, viewer),
-      (viewer: typeof ctx) => documentCreateReplay(viewer)(stored),
+      (viewer: typeof live) => humanNoteCreate(args,viewer),
+      (viewer: typeof live) => documentCreateReplay(viewer)(stored),
     ]) {
-      assert.match((await replay(ctx)).content[0]!.text, /Revised/);
-      assert.deepEqual(JSON.parse((await replay(limited)).content[0]!.text), {created: true});
+      assert.match((await replay(live)).content[0]!.text,/Revised/);
+      assert.deepEqual(data(await replay(limited)),{created:true});
     }
+    assert.equal((await fx.client.query('UPDATE mcp_tokens SET revoked_at=now() WHERE org_id=$1 AND id=$2',[orgId,tokenId])).rowCount,1);
+    assert.equal(data(await retry()).code,'FORBIDDEN');
   } finally {
     await db.delete(oauthAuditEvents).where(eq(oauthAuditEvents.org_id, fx.orgId));
+    await fx.client.query('DELETE FROM native_create_requests WHERE org_id=$1 AND user_id=$2',[fx.orgId,fx.people.member]);
+    await fx.client.query('DELETE FROM mcp_tokens WHERE org_id=$1 AND user_id=$2',[fx.orgId,fx.people.member]);
     await fx.teardown();
   }
 });
