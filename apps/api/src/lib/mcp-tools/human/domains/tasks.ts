@@ -1,3 +1,5 @@
+import { drizzle } from 'drizzle-orm/node-postgres';
+import type { PoolClient, QueryConfig } from 'pg';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { env } from '../../../env.js';
 import { DEFTY_EMAIL } from '../../../defty-identity.js';
@@ -555,51 +557,116 @@ function bulkBudget(ctx: BulkContext) {
 
 type Remaining = ReturnType<typeof bulkBudget>;
 
-// Builders are lazy. Arm the real transaction when an operation is awaited,
-// including queries built inside notification policy and visibility helpers.
-// Never race live SQL against a JS timer or patch the shared connection.
-function timedBulkTransaction(raw: DbTransaction, remaining: Remaining) {
+// Time SQL at the driver's query boundary. This includes prepared builders,
+// explicit execute(), then/catch/finally and queries in nested policy helpers.
+// No shared client or pool methods are replaced.
+export function timedBulkTransaction(client: PoolClient, remaining: Remaining) {
   let lockLimit = Infinity;
+  let lastLimit = Infinity;
   function available() {
     const ms = remaining();
     if (ms < 1) throw new BulkDeadline();
     return ms;
   }
-  async function arm() {
-    const lock = Math.min(3000,available());
-    if (lock < lockLimit) {
-      await raw.execute(sql.raw('SET LOCAL lock_timeout = ' + lock));
-      lockLimit = lock;
-    }
-    await raw.execute(sql.raw('SET LOCAL statement_timeout = ' + available()));
-    available();
-  }
-  function builder(query: object): object {
-    return new Proxy(query, {
-      get(target,key) {
-        const value = Reflect.get(target,key);
-        if (key === 'then') {
-          return (resolve: (value:unknown)=>void,reject: (error:unknown)=>void) =>
-            arm().then(() => target).then(resolve,reject);
-        }
-        if (typeof value !== 'function') return value;
-        return (...args:unknown[]) => builder(Reflect.apply(value,target,args) as object);
-      },
-    });
-  }
-  const tx = new Proxy(raw, {
-    get(target,key) {
-      if (key === 'execute') return async (statement:SQL) => {
-        await arm();
-        return target.execute(statement);
-      };
-      if (key === 'select' || key === 'insert' || key === 'update' || key === 'delete') {
-        return (...args:unknown[]) => builder(Reflect.apply(Reflect.get(target,key),target,args));
+  async function arm(local = true) {
+    // Reserve setup round-trip time. If acknowledgement used more, re-arm
+    // conservatively or refuse. Never dispatch under a stale larger limit.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const lock = Math.min(3000,available());
+      if (local && lock < lockLimit) {
+        await client.query('SET LOCAL lock_timeout = ' + lock);
+        lockLimit = lock;
       }
-      return Reflect.get(target,key);
+      const left = available();
+      const limit = Math.max(1,attempt ? Math.floor(left / 2) : left - 50);
+      await client.query((local ? 'SET LOCAL' : 'SET') + ' statement_timeout = ' + limit);
+      lastLimit = limit;
+      if (available() >= limit) return;
+    }
+    throw new BulkDeadline();
+  }
+  const driver = drizzle({client:{
+    async query(query: QueryConfig, params: unknown[]) {
+      await arm();
+      return client.query(query,params);
     },
+  } as PoolClient});
+  // Expose only the commands used by this transaction. In particular no
+  // shared pool, implicit savepoints, relational API or session is available.
+  const tx = Object.freeze({
+    select:driver.select.bind(driver), insert:driver.insert.bind(driver),
+    update:driver.update.bind(driver), delete:driver.delete.bind(driver),
+    execute:driver.execute.bind(driver),
+  }) as unknown as DbTransaction;
+  async function rollback() {
+    if (lastLimit < cleanupMs || remaining() < 1) {
+      // PostgreSQL rejects SET in an already-aborted transaction. Always
+      // attempt ROLLBACK, and discard the connection on uncertain cleanup.
+      try { await client.query('SET LOCAL statement_timeout = 1500'); }
+      catch { /* ROLLBACK is still required. */ }
+    }
+    const result = await client.query('ROLLBACK');
+    if (result.command !== 'ROLLBACK') throw new Error('Rollback not confirmed');
+  }
+  return {tx,arm,rollback};
+}
+
+class BulkNotStarted extends Error {}
+class BulkUncertain extends Error {}
+
+// Own checkout through disposal. Drizzle's pool transaction starts BEGIN
+// before entering its release finally. Never return a possibly open session.
+async function withBulkClient<T>(remaining: Remaining, work: (tx: DbTransaction) => Promise<T>,
+  terminal: (tx: DbTransaction) => Promise<void> | undefined) {
+  if (remaining() < checkoutMs) throw new BulkNotStarted();
+  let client: PoolClient;
+  try { client = await db.$client.connect(); }
+  catch { throw new BulkNotStarted(); }
+  let clean = false;
+  try {
+    const {tx,arm,rollback} = timedBulkTransaction(client,remaining);
+    try {
+      await arm(false);
+      const begun = await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      if (begun.command !== 'BEGIN') throw new BulkNotStarted();
+    } catch { throw new BulkNotStarted(); }
+    let answer: T;
+    try {
+      answer = await work(tx);
+      // The terminal database clock read arms its own timeout. No further
+      // statement may intervene between that decision and COMMIT.
+      await (terminal(tx) ?? arm());
+      if (remaining() < 1) throw new BulkDeadline();
+    } catch (error) {
+      try { await rollback(); clean = true; }
+      catch { throw new BulkUncertain(); }
+      throw error;
+    }
+    try {
+      const result = await client.query('COMMIT');
+      if (result.command !== 'COMMIT') throw new BulkUncertain();
+      clean = true;
+      return answer;
+    } catch { throw new BulkUncertain(); }
+  } finally {
+    if (clean) {
+      try { await client.query('RESET statement_timeout'); }
+      catch { clean = false; }
+    }
+    try { client.release(!clean); }
+    catch {
+      // A cleanup failure cannot change a confirmed commit or rollback.
+      try { await client.end(); } catch { /* log only the operation */ }
+      console.warn('Bulk task connection cleanup failed');
+    }
+  }
+}
+
+function terminalClock(ctx: BulkContext, tx: DbTransaction) {
+  if (ctx.principal_kind !== 'oauth') return undefined;
+  return bulkCredentialError(tx,ctx,false).then(denied => {
+    if (denied) throw new BulkExpired();
   });
-  return {tx,arm};
 }
 
 // A single hot identity can use an owner and a database waiter. Other
@@ -613,7 +680,7 @@ let extraBulkWaiter = false;
 
 async function enterBulkLane(key: string, remaining: Remaining) {
   const waitMs = Math.min(10000, remaining() - checkoutMs);
-  if (waitMs < 1) return undefined;
+  if (waitMs < 0) return undefined;
   let lane = bulkLanes.get(key);
   if (!lane) {
     if (occupied >= bulkCapacity) return undefined;
@@ -627,7 +694,7 @@ async function enterBulkLane(key: string, remaining: Remaining) {
     extraBulkWaiter = true;
     current.active++;
   } else {
-    if (current.waiting.size >= 64) return undefined;
+    if (waitMs < 1 || current.waiting.size >= 64) return undefined;
     const admitted = await new Promise<boolean>(resolve => {
       const admit = () => { clearTimeout(timer); resolve(true); };
       const timer = setTimeout(() => {
@@ -659,7 +726,8 @@ async function bulkRollback(error: unknown, ctx: BulkContext, advisory: boolean,
   if (error instanceof BulkExpired) return errorResult(new McpWriteError('FORBIDDEN').message);
   const pg = error as {code?: string; cause?: {code?: string}} | undefined;
   const code = pg?.cause?.code ?? pg?.code;
-  if (error instanceof BulkDeadline || code === '57014' || remaining() < 1) {
+  // Drizzle wraps driver-level setup failures in a query error.
+  if (error instanceof BulkDeadline || pg?.cause instanceof BulkDeadline || code === '57014' || remaining() < 1) {
     return effects ? errorResult(new McpWriteError('UNKNOWN_COMPLETION').message) : noBulkChange();
   }
   if (code !== '55P03' && code !== '40P01' && code !== '40001') {
@@ -667,14 +735,10 @@ async function bulkRollback(error: unknown, ctx: BulkContext, advisory: boolean,
   }
   if (!keyed || !advisory || remaining() < checkoutMs) return noBulkChange();
   try {
-    const allowed = await db.transaction(async raw => {
-      const {tx,arm} = timedBulkTransaction(raw,remaining);
+    const allowed = await withBulkClient(remaining,async tx => {
       const actor = await lockHumanBulkActor(tx,{orgId:ctx.org_id,userId:ctx.user_id});
-      const denied = !actor || await bulkCredentialError(tx,ctx,true) ||
-        (ctx.principal_kind === 'oauth' && await bulkCredentialError(tx,ctx,false));
-      await arm();
-      return !denied;
-    });
+      return !!actor && !await bulkCredentialError(tx,ctx,true);
+    },tx => terminalClock(ctx,tx));
     if (allowed && remaining() > 0) return errorResult(new McpWriteError('INTENT_BUSY').message);
   } catch {
     // No mutation in this transaction. Never expose an unverified busy state.
@@ -697,9 +761,9 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
   const unknown = errorResult(new McpWriteError('UNKNOWN_COMPLETION').message);
   const leave = await enterBulkLane(lock,remaining);
   if (!leave) return noBulkChange();
-  let needsAttention = false;
+  let needsDelivery = false;
   let effects = false;
-  let started = false;
+  let authorized = false;
   let advisory = false;
   let afterCommit: (() => Promise<void>) | undefined;
   const run = async (tx: DbTransaction) => {
@@ -717,6 +781,7 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
     if (!viewer) return errorResult('Workspace membership required');
     const denied = await bulkCredentialError(tx,ctx,true);
     if (denied) return denied;
+    authorized = true;
     const [existing] = await tx.select({metadata: oauthAuditEvents.metadata}).from(oauthAuditEvents)
       .where(and(eq(oauthAuditEvents.org_id,ctx.org_id), eq(oauthAuditEvents.user_id,ctx.user_id),
         eq(oauthAuditEvents.client_id,client), eq(oauthAuditEvents.event,'mcp_idempotency_result'),
@@ -726,9 +791,7 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
               AND ${oauthAuditEvents.created_at} >= statement_timestamp() - interval '2 minutes'`))
       .orderBy(desc(oauthAuditEvents.created_at)).limit(1);
     if (existing) {
-      const answer = await retry.replay(viewer,existing.metadata?.result);
-      await checkExpiry();
-      return answer;
+      return retry.replay(viewer,existing.metadata?.result);
     }
 
     const effect = await viewer.bulkUpdateHumanTasks(parsed.data, async () => {
@@ -746,40 +809,36 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
         fallback_window_seconds:signature ? 120 : null, grant_id:ctx.grant_id ?? null,
         principal_kind:ctx.principal_kind ?? 'human', result:retry.storedAs(answer)},
     });
-    await checkExpiry();
-    needsAttention = 'needsAttention' in effect && effect.needsAttention === true;
+    needsDelivery = 'needsDelivery' in effect && effect.needsDelivery === true;
     afterCommit = effect.afterCommit;
     return answer;
   };
-  let failure: {error: unknown} | undefined;
   let deferred = false;
   try {
     if (remaining() < checkoutMs) return noBulkChange();
     let result: ToolResult;
     try {
-      result = await db.transaction(async raw => {
-        started = true;
-        try {
-          const {tx,arm} = timedBulkTransaction(raw,remaining);
-          const answer = await run(tx);
-          await arm(); // COMMIT shares the cumulative budget.
-          return answer;
-        } catch (error) { failure = {error}; throw error; }
-      }, {isolationLevel:'read committed'});
+      result = await withBulkClient(remaining,async tx => {
+        try { return await run(tx); }
+        catch (error) {
+          if (authorized && error instanceof BulkTaskUpdateError) await terminalClock(ctx,tx);
+          throw error;
+        }
+      }, tx => authorized ? terminalClock(ctx,tx) : undefined);
     } catch (error) {
-      if (!started) return noBulkChange();
-      if (!failure || failure.error !== error) return unknown;
+      if (error instanceof BulkNotStarted) return noBulkChange();
+      if (error instanceof BulkUncertain) return unknown;
       return await bulkRollback(error,ctx,advisory,!!capped,remaining,effects);
     }
     const finish = async () => {
       try { await afterCommit?.(); }
       catch { console.warn('Bulk task post-commit delivery failed'); }
     };
-    if (needsAttention && ctx.afterResponse) {
+    if (needsDelivery && ctx.afterResponse) {
       // The server registers completion on both response finish and close.
       // Keep the slot until projection has settled, including on disconnect.
       let completion: Promise<void> | undefined;
-      const deliver = () => completion ??= finish().finally(leave);
+      const deliver = () => completion ??= Promise.resolve().then(finish).finally(leave);
       deferred = true;
       try { ctx.afterResponse(deliver); }
       catch { await deliver(); }
