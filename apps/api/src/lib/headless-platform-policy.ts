@@ -15,9 +15,35 @@ export function guestReceiptIsSafe(result:ToolResult, trustedReplay:boolean) {
   return result.structuredContent?.status!=='already_completed';
 }
 
+const documentWrites = new Set(['document_create','note_create','note_update','note_archive',
+  'document_edit','sheet_write_cells','document_comment']);
+
+function documentErrorOutcome(name:string,result:ToolResult,text:string) {
+  if (!documentWrites.has(name) || !text.startsWith('{') || result.content.length!==1
+    || result.content[0]?.type!=='text' || Object.keys(result.content[0]).length!==2
+    || Object.keys(result).length!==2) return;
+  try {
+    const value=JSON.parse(text);
+    // The adapter emits one JSON.stringify text block. Reject duplicate keys
+    // and nested, partial or extended lookalikes.
+    if (JSON.stringify(value)!==text || typeof value.error!=='string' || !value.error.trim()) return;
+    if (value.code==='BUSY' && Object.keys(value).length===3 && value.retryable===true) return 'refused';
+    if (Object.keys(value).length!==2) return;
+    switch (value.code) {
+      case 'FORBIDDEN': case 'VALIDATION_ERROR': return 'refused';
+      case 'UNKNOWN_COMPLETION': case 'UNKEYED_COMPLETION_UNKNOWN': return 'uncertain';
+    }
+  } catch { return; }
+}
+
 export function callOutcome(name:string, result:ToolResult, replayed=false) {
   const text=result.content[0]?.text ?? '';
   if (result.isError) {
+    const detail=result.structuredContent;
+    if (result.isError===true && detail && !Array.isArray(detail) && Object.hasOwn(detail,'code')
+      && Object.keys(detail).length===1 && detail.code==='UNKEYED_COMPLETION_UNKNOWN') return 'uncertain';
+    const docs=result.isError===true && documentErrorOutcome(name,result,text);
+    if (docs) return docs;
     if(result.structuredContent?.code==='ATTEMPT_NOT_APPLIED'&&result.structuredContent.retryable===true)return 'refused';
     switch (text.split(':',1)[0]) {
       case 'ATTEMPT_NOT_APPLIED': case 'FORBIDDEN': case 'VALIDATION_ERROR': return 'refused';
