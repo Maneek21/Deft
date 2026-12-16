@@ -1,5 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { emitKnowledgeChange } from '../knowledge-events.js';
+import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { db } from '../db.js';
 import { saveAgentMentions } from '../native-mentions.js';
 import { lockCaptureEvidence } from '../capture-evidence.js';
@@ -29,6 +30,7 @@ import { generateReceipt } from '../receipts.js';
 import { enqueue, QUEUE_NAMES } from '../queues.js';
 import { toPlainText } from '../plain-text.js';
 import { visibleWikiPageCondition } from '../wiki-visibility.js';
+import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 import {
   readFrozenTarget,
   revisionDigest,
@@ -260,6 +262,7 @@ export async function executeWikiCreate(
   const content = String(args.content ?? '').trim();
   if (!title) return errorResult('wiki_create requires title');
   if (!content) return errorResult('wiki_create requires content');
+  if (isKnowledgePageTooLong(content)) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
   const referenceError = await employeeMentionWriteError('wiki_create', args, ctx);
   if (referenceError) return errorResult(referenceError);
 
@@ -529,6 +532,7 @@ async function queueAction(
     })
     .returning({ id: agentActions.id });
   if (!row?.id) return errorResult('wiki_create: insert returned no row');
+  await raiseApprovalAttention(ctx.org_id, row.id);
   return asPseudoResult(
     row.id,
     'Action requires human approval. Tell the user the knowledge change is pending review and will execute asynchronously if approved.',
@@ -538,6 +542,8 @@ async function queueAction(
 export async function wikiCreate(args: WikiCreateArgs, ctx: ToolContext): Promise<ToolResult> {
   if (!args.title?.trim()) return errorResult('wiki_create requires title');
   if (!args.content?.trim()) return errorResult('wiki_create requires content');
+  // Before anything is queued, so nobody is asked to approve a page that cannot be saved.
+  if (isKnowledgePageTooLong(args.content.trim())) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
   if ('refusal' in cited) return errorResult(`wiki_create: ${cited.refusal}`);
 
@@ -823,6 +829,7 @@ export async function executeWikiUpdate(
       if (typeof patch.content === 'string') {
         const content = patch.content.trim();
         if (!content) refuse('wiki_update: content cannot be empty');
+        if (isKnowledgePageTooLong(content, existingPage.content)) refuse(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
         if (content !== existingPage.content) {
           update.content = content;
           update.previous_content = existingPage.content;
@@ -1071,6 +1078,9 @@ export async function wikiUpdate(args: WikiUpdateArgs, ctx: ToolContext): Promis
   if (!shouldAutoExecute('wiki_update', ctx.trust_level, args)) {
     const frozen = await wikiUpdateProposalTarget(args, ctx.org_id, ctx.employee_id);
     if (!frozen) return wikiTargetUnavailableResult();
+    if (typeof args.patch.content === 'string' && isKnowledgePageTooLong(args.patch.content.trim(), frozen.page.content)) {
+      return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
+    }
     const roomRefusal = await citedWikiSourceRefusal('wiki_update', args, frozen.page, ctx);
     if (roomRefusal) return roomRefusal;
     return queueAction('wiki_update', args as unknown as Record<string, unknown>, ctx, frozen, cited.messageId);
