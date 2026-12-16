@@ -328,26 +328,75 @@ test('group-only and overlapping mentions wake each eligible private employee on
   console.log('direct locked wake statements',statements);
 });
 
-// Run the platform lock, credential, receipt comparison and domain projection.
-// Only the database responses are simulated. A second pool read is a failure.
+function assertMembershipRead(text:string, values:unknown[], caller:HumanToolContext) {
+  assert.equal(text, 'select "id", "role" from "org_members" where ("org_members"."org_id" = $1 and ' +
+    '"org_members"."user_id" = $2 and "org_members"."is_active" = $3) limit $4');
+  assert.deepEqual(values,[caller.org_id,caller.user_id,true,1]);
+}
+
+// Exercise Drizzle's transaction boundaries, receipt host and live projection.
+// The pool is separate from the simulated client, even while a transaction runs.
 function fixture(t: TestContext, tool: string, viewer = ctx, request: Record<string,unknown> & {idempotency_key:string} = args) {
   const {idempotency_key, ...payload} = request;
   const intent = mcpIntent(secret, writeScope(tool, idempotency_key, viewer), payload);
+  const events:string[] = [];
+  const outside:{text:string;values:unknown[]}[] = [];
+  let expectedCaller:HumanToolContext | undefined;
+  let active = true;
   const state = {busy:false, revoked:false, hidden:false, statements:[] as string[], projections:0, params:[] as unknown[],
+    async check<T>(count:number, outcome:'success'|'rollback'|'hidden'|'lost', send:()=>Promise<T>, caller = viewer) {
+      const start = state.statements.length;
+      active = outcome !== 'lost';
+      const recheck = outcome !== 'success';
+      expectedCaller = recheck ? caller : undefined;
+      const result = await send();
+      expectedCaller = undefined;
+      // Check outside the error mapper so a rejected mock cannot masquerade as UNKNOWN_COMPLETION.
+      const steps = Array<string>(count).fill('tx');
+      if (state.setupFailure || state.lockError) steps[count-1] = 'interrupted';
+      assert.deepEqual(events,['begin',...steps,
+        outcome === 'rollback' || outcome === 'lost' ? 'rollback' : 'commit','release',...(recheck ? ['pool'] : [])]);
+      assert.equal(outside.length,Number(recheck));
+      if (recheck) assertMembershipRead(outside[0]!.text,outside[0]!.values,caller);
+      const transaction = state.statements.slice(start);
+      assert.equal(transaction.length,count);
+      const total = transaction.length + outside.length;
+      assert.equal(total,count+Number(recheck));
+      console.log('RECEIPT',tool,viewer.principal_kind,outcome,'tx',transaction.length,'pool',outside.length,'total',total);
+      assertTimeoutSetup(transaction[0]!);
+      for (const statement of transaction) {
+        assert.match(statement,/^select\b/i);
+        assert.doesNotMatch(statement,/\b(insert|delete|merge|truncate)\b|\bupdate\s+(?!of\b)/i);
+      }
+      events.length = outside.length = 0;
+      active = true;
+      return result;
+    },
     setupFailure:false,lockError:'',expired:false,expiredAtAuthorization:false,roomType:'user_id' in request ? 'dm' : 'public'};
-  let inside = false;
-  t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => {
-    assert.equal(inside, false);
-    inside = true;
-    try { return await fn(db); } finally { inside = false; }
+  t.mock.method(pg.Pool.prototype,'query',async (q:{text:string},values:unknown[]) => {
+    const previous = events.at(-1);
+    events.push('pool');
+    outside.push({text:q.text,values});
+    assert.ok(expectedCaller);
+    assert.equal(previous,'release');
+    assertMembershipRead(q.text,values,expectedCaller);
+    return {rows:active ? [['membership',viewer.role]] : []};
   });
-  t.mock.method(pg.Pool.prototype, 'query', async (q: {text:string}, values: unknown[]) => {
+  function interrupt(code:string): never {
+    events[events.length-1] = 'interrupted';
+    throw Object.assign(new Error('interrupted'),{code});
+  }
+  async function query(q: {text:string}, values: unknown[] = []) {
     const sql = q.text.trim();
+    if (['begin','rollback','commit'].includes(sql)) {
+      events.push(sql);
+      return {rows:[]};
+    }
+    events.push('tx');
     state.statements.push(sql);
-    assert.ok(inside);
     if (sql.includes("set_config('lock_timeout'")) {
       assertTimeoutSetup(sql);
-      if (state.setupFailure) throw Object.assign(new Error('interrupted'),{code:'57014'});
+      if (state.setupFailure) interrupt('57014');
       return {rows:[]};
     }
     if (sql.includes('clock_timestamp()')) {
@@ -369,12 +418,19 @@ function fixture(t: TestContext, tool: string, viewer = ctx, request: Record<str
         intent.request_hash, 'posted', new Date().toISOString()]] : []};
     }
     if (sql.includes('from "messages"')) {
-      if (state.lockError) throw Object.assign(new Error('lock refused'),{code:state.lockError});
+      if (state.lockError) interrupt(state.lockError);
       state.params = values;
       state.projections++;
       return {rows:state.hidden ? [] : [['posted']]};
     }
+    events.push('unexpected');
     assert.fail('Unexpected statement');
+  }
+  const client = {query,release(){events.push('release');}};
+  Object.defineProperty(db.$client,'connect',{configurable:true,value:async()=>client});
+  t.after(() => {
+    Reflect.deleteProperty(db.$client,'connect');
+    assert.deepEqual(outside,[]);
   });
   return state;
 }
@@ -383,34 +439,40 @@ for (const [tool, call] of operations) {
   test(tool + ' stops at failed receipt setup or at unknown compatibility after authorized lookup',async t => {
     const state = fixture(t,tool);
     state.setupFailure = true;
-    assert.match((await call(args,ctx)).content[0]!.text,/UNKNOWN_COMPLETION/);
+    assert.match((await state.check(1,'rollback',()=>call(args,ctx))).content[0]!.text,/UNKNOWN_COMPLETION/);
     assert.equal(state.statements.length,1);
     assertTimeoutSetup(state.statements[0]!);
     state.statements.length = 0;
     state.setupFailure = false;
-    assert.match((await call({...args,idempotency_key:'missing'},ctx)).content[0]!.text,/UNKNOWN_COMPLETION/);
+    const missing = () => call({...args,idempotency_key:'missing'},ctx);
+    assert.match((await state.check(5,'rollback',missing)).content[0]!.text,/UNKNOWN_COMPLETION/);
     assert.equal(state.statements.length,5);
     assertTimeoutSetup(state.statements[0]!);
     assert.match(state.statements[1]!,/pg_try_advisory_xact_lock/);
     assert.match(state.statements[2]!,/from "org_members"/);
     assert.match(state.statements[3]!,/from "mcp_tokens"/);
     assert.match(state.statements[4]!,/from "native_create_requests"/);
+    const lost = await state.check(5,'lost',missing);
+    assert.equal(lost.content[0]!.text,'Workspace membership required');
+    assert.equal(wasReplayed(lost),false);
+    assert.equal(state.projections,0);
   });
 
   test(tool + ' withholds replay on projection contention and rechecks the thread', async t => {
     const request = {...args,parent_id:'anchor'};
     const state = fixture(t,tool,ctx,request);
+    const replay = () => call(request,ctx);
     for (const code of ['55P03','40P01','40001','57014']) {
       state.lockError = code;
-      const refused = await call(request,ctx);
+      const refused = await state.check(7,'rollback',replay);
       assert.match(refused.content[0]!.text,/UNKNOWN_COMPLETION/);
       assert.equal(state.statements.at(-1)?.includes('from "messages"'),true);
       assert.equal(wasReplayed(refused),false);
     }
     state.lockError = 'XX000';
-    assert.match((await call(request,ctx)).content[0]!.text,/UNKNOWN_COMPLETION/);
+    assert.match((await state.check(7,'rollback',replay)).content[0]!.text,/UNKNOWN_COMPLETION/);
     state.lockError = '';
-    assert.ok(wasReplayed(await call(request,ctx)));
+    assert.ok(wasReplayed(await state.check(7,'success',replay)));
     const projection = state.statements.at(-1)!;
     assert.match(projection,/anchor\.parent_id|WITH RECURSIVE/i);
     assert.match(projection,/FOR KEY SHARE/i);
@@ -418,11 +480,11 @@ for (const [tool, call] of operations) {
     for (const type of ['dm','agent_conversation']) {
       state.roomType = type;
       state.lockError = '55P03';
-      assert.match((await call(request,ctx)).content[0]!.text,/UNKNOWN_COMPLETION/);
+      assert.match((await state.check(7,'rollback',replay)).content[0]!.text,/UNKNOWN_COMPLETION/);
       state.lockError = '';
-      assert.match((await call(request,ctx)).content[0]!.text,/UNKNOWN_COMPLETION/);
+      assert.match((await state.check(7,'rollback',replay)).content[0]!.text,/UNKNOWN_COMPLETION/);
       state.hidden = true;
-      assert.doesNotMatch((await call(request,ctx)).content[0]!.text,/UNKNOWN_COMPLETION|posted/);
+      assert.doesNotMatch((await state.check(7,'hidden',replay)).content[0]!.text,/UNKNOWN_COMPLETION|posted/);
       state.hidden = false;
     }
   });
@@ -446,7 +508,7 @@ for (const [tool, call] of operations) {
 
   test(tool + ' returns a live write-only reference and preserves replay accounting', async t => {
     const state = fixture(t, tool);
-    const result = await call(args, ctx);
+    const result = await state.check(7,'success',()=>call(args,ctx));
     assert.equal(result.isError, false, result.content[0]!.text);
     assert.equal(wasReplayed(result), true);
     assert.deepEqual(JSON.parse(result.content[0]!.text), {id:'posted'});
@@ -459,7 +521,7 @@ for (const [tool, call] of operations) {
     assert.equal(state.statements.length,7);
     assertTimeoutSetup(state.statements[0]!);
     state.hidden = true;
-    const hidden = await call(args, ctx);
+    const hidden = await state.check(7,'hidden',()=>call(args,ctx));
     assert.equal(hidden.isError, true);
     assert.doesNotMatch(hidden.content[0]!.text, /posted|Hello/);
     assert.equal(state.projections, 2);
@@ -468,33 +530,43 @@ for (const [tool, call] of operations) {
   test(tool + ' checks live authority on contention and never guesses historical absence', async t => {
     const state = fixture(t, tool);
     state.busy = true;
-    assert.match((await call(args, ctx)).content[0]!.text, /INTENT_BUSY/);
+    assert.match((await state.check(4,'rollback',()=>call(args,ctx))).content[0]!.text, /INTENT_BUSY/);
+    const lost = await state.check(4,'lost',()=>call(args,ctx));
+    assert.equal(lost.content[0]!.text,'Workspace membership required');
     state.revoked = true;
-    assert.match((await call(args, ctx)).content[0]!.text, /FORBIDDEN/);
+    assert.match((await state.check(4,'rollback',()=>call(args,ctx))).content[0]!.text, /FORBIDDEN/);
     state.busy = state.revoked = false;
     for (const change of [{content:'hello'}, {space_id:'other'}, {parent_id:'reply'}]) {
-      assert.match((await call({...args,...change}, ctx)).content[0]!.text, /IDEMPOTENCY_CONFLICT/);
+      assert.match((await state.check(5,'rollback',()=>call({...args,...change},ctx))).content[0]!.text, /IDEMPOTENCY_CONFLICT/);
     }
     for (const change of [{token_id:'new'}, {user_id:'new'}, {org_id:'new'}]) {
-      assert.match((await call(args, {...ctx,...change})).content[0]!.text, /UNKNOWN_COMPLETION/);
+      const caller = {...ctx,...change};
+      assert.match((await state.check(5,'rollback',()=>call(args,caller),caller)).content[0]!.text, /UNKNOWN_COMPLETION/);
     }
     assert.equal(state.projections, 0);
     assertTimeoutSetup(state.statements[0]!);
     assert.ok(state.statements.every(s => !/^(insert|update|delete)|oauth_audit_events/i.test(s)));
   });
 
-  test(tool + ' requires a credential even without a retry key', async t => {
-    const queries = t.mock.method(pg.Pool.prototype, 'query', async () => ({rows:[]}));
+  for (const active of [true,false]) test(tool + ' requires a credential even without a retry key, active=' + active, async t => {
+    const transaction = t.mock.method(db,'transaction',async () => assert.fail('unexpected transaction'));
+    const queries = t.mock.method(pg.Pool.prototype, 'query', async (q:{text:string},values:unknown[]) => {
+      assertMembershipRead(q.text,values,ctx);
+      return {rows:active ? [['membership',ctx.role]] : []};
+    });
     const result = await call({space_id:'room',content:'hello'}, {...ctx,token_id:undefined});
-    assert.match(result.content[0]!.text, /FORBIDDEN/);
-    assert.equal(queries.mock.callCount(), 0);
+    assert.equal(result.isError,true);
+    assert.equal(result.content[0]!.text,active ? 'FORBIDDEN: Invalid connection' : 'Workspace membership required');
+    assert.equal(wasReplayed(result),false);
+    assert.equal(queries.mock.callCount(),1);
+    assert.equal(transaction.mock.callCount(),0);
   });
 }
 
 test('only an access refresh on the same grant retains the receipt', async t => {
   const oauth: HumanToolContext = {...ctx,principal_kind:'oauth',client_id:'client',grant_id:'grant'};
   const state = fixture(t, 'send_message', oauth);
-  const result = await humanSendMessage(args, {...oauth,token_id:'refreshed'});
+  const result = await state.check(9,'success',()=>humanSendMessage(args, {...oauth,token_id:'refreshed'}));
   assert.equal(wasReplayed(result), true);
   const setup = state.statements.filter(s => s.includes('set_config'));
   assert.equal(setup.length,1);
@@ -504,10 +576,10 @@ test('only an access refresh on the same grant retains the receipt', async t => 
   console.log('OAuth replay statements',state.statements.length);
   assert.equal(state.statements.length,9);
   for (const change of [{client_id:'other'}, {grant_id:'other'}]) {
-    assert.match((await humanSendMessage(args, {...oauth,...change})).content[0]!.text, /UNKNOWN_COMPLETION/);
+    assert.match((await state.check(6,'rollback',()=>humanSendMessage(args, {...oauth,...change}))).content[0]!.text, /UNKNOWN_COMPLETION/);
   }
   state.revoked = true;
-  assert.match((await humanSendMessage(args, oauth)).content[0]!.text, /FORBIDDEN/);
+  assert.match((await state.check(4,'rollback',()=>humanSendMessage(args,oauth))).content[0]!.text, /FORBIDDEN/);
   assert.equal(state.projections, 1);
 });
 
@@ -515,7 +587,7 @@ test('OAuth expiry after platform authorization suppresses even a busy key',asyn
   const oauth:HumanToolContext = {...ctx,principal_kind:'oauth',client_id:'client',grant_id:'grant'};
   const state = fixture(t,'send_message',oauth);
   state.busy = state.expiredAtAuthorization = true;
-  assert.match((await humanSendMessage(args,oauth)).content[0]!.text,/FORBIDDEN/);
+  assert.match((await state.check(5,'rollback',()=>humanSendMessage(args,oauth))).content[0]!.text,/FORBIDDEN/);
   assert.match(state.statements.at(-1)!,/clock_timestamp\(\)/);
   assert.equal(state.projections,0);
 });
@@ -524,7 +596,7 @@ test('an OAuth credential expiring during a room wait cannot disclose a receipt'
   const oauth: HumanToolContext = {...ctx,principal_kind:'oauth',client_id:'client',grant_id:'grant'};
   const state = fixture(t,'send_message',oauth);
   state.expired = true;
-  const result = await humanSendMessage(args,oauth);
+  const result = await state.check(9,'rollback',()=>humanSendMessage(args,oauth));
   assert.match(result.content[0]!.text,/FORBIDDEN/);
   assert.doesNotMatch(result.content[0]!.text,/posted/);
   assert.ok(state.statements.findLastIndex(s => s.includes('clock_timestamp()')) >
@@ -532,7 +604,7 @@ test('an OAuth credential expiring during a room wait cannot disclose a receipt'
   for (const room of ['private','dm','agent_conversation']) {
     state.roomType = room;
     state.lockError = '55P03';
-    const failed = await humanSendMessage(args,oauth);
+    const failed = await state.check(8,'rollback',()=>humanSendMessage(args,oauth));
     assert.match(failed.content[0]!.text,/UNKNOWN_COMPLETION/);
     assert.doesNotMatch(failed.content[0]!.text,/INTENT_BUSY|posted/);
     assert.ok(state.statements.at(-1)?.includes('from "messages"'));
@@ -599,7 +671,7 @@ test('send rejects contradictory or malformed destinations before setup',async t
 test('person retries use the original payload hash and a trimmed nested recipient', async t => {
   const request = {user_id:'  ',target:{user_id:' peer '},content:'Hello',idempotency_key:'once'};
   const state = fixture(t,'send_message',ctx,request);
-  const replay = await humanSendMessage(request,ctx);
+  const replay = await state.check(10,'success',()=>humanSendMessage(request,ctx));
   assert.equal(wasReplayed(replay),true);
   assert.ok(state.params.includes('peer'));
   assert.ok(state.statements.at(-2)?.includes('for update'));
@@ -609,7 +681,7 @@ test('person retries use the original payload hash and a trimmed nested recipien
     previous = state.statements.findIndex((s,i) => i > previous && s.includes(fragment));
     assert.ok(previous >= 0,fragment);
   }
-  assert.match((await humanSendMessage({...request,user_id:'peer'},ctx)).content[0]!.text,/IDEMPOTENCY_CONFLICT/);
+  assert.match((await state.check(5,'rollback',()=>humanSendMessage({...request,user_id:'peer'},ctx))).content[0]!.text,/IDEMPOTENCY_CONFLICT/);
 });
 
 test('unknown roles never get more than a guest receipt', async t => {
@@ -646,13 +718,16 @@ test('invalid destinations and excess references cause no membership or message 
 test('a guest sees only confirmed completion and still sees an input conflict', async t => {
   const guest: HumanToolContext = {...ctx,role:'guest',scopes:['read:messages','write:messages']};
   const state = fixture(t,'send_message',guest);
-  const replay = await humanSendMessage(args,guest);
+  const replay = await state.check(7,'success',()=>humanSendMessage(args,guest));
   assert.equal(wasReplayed(replay),true);
   assert.equal(JSON.parse(replay.content[0]!.text).status,'already_completed');
   assert.doesNotMatch(replay.content[0]!.text,/posted|Hello|room/);
-  const conflict = await humanSendMessage({...args,content:'different'},guest);
+  const conflict = await state.check(5,'rollback',()=>humanSendMessage({...args,content:'different'},guest));
   assert.match(conflict.content[0]!.text,/IDEMPOTENCY_CONFLICT/);
   assert.equal(wasReplayed(conflict),false);
+  const lost = await state.check(5,'lost',()=>humanSendMessage({...args,content:'different'},guest));
+  assert.equal(lost.content[0]!.text,'Workspace membership required');
+  assert.equal(wasReplayed(lost),false);
   assert.equal(state.projections,1);
 });
 
