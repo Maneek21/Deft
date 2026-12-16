@@ -18,10 +18,130 @@ const ctx = { org_id: 'org', user_id: 'writer', role: 'member' as const, scopes:
 const stored = textResult({ id: 'message-id', created: true, document_id: 'document-id', title: 'Old', url: '/d/document-id' });
 const args = { space_id: 'room', content: 'Original', idempotency_key: 'test' };
 
+
+// Personal receipt fixtures exercise the real credential checks and intent hash.
+// Only the SQL results are supplied here. No missing receipt authorizes first use.
+type RevisionActor = import('../src/lib/mcp-tools/human/shared.js').HumanToolContext;
+const personal = (scopes: string[], role: 'member' | 'guest' = 'member') =>
+  ({...ctx, role, scopes, principal_kind: 'human' as const, token_id: 'revision-token'});
+const unsupportedKey = { ...errorResult('VALIDATION_ERROR: idempotency_key is not accepted for this tool.'),
+  structuredContent: {code:'VALIDATION_ERROR'} };
+const uncertain = errorResult('UNKNOWN_COMPLETION: Check the original receipt before trying again.');
+const forbidden = errorResult('FORBIDDEN: This connection cannot perform the requested action.');
+
+async function receiptPort(t: import('node:test').TestContext) {
+  const { createHmac } = await import('node:crypto');
+  const { env } = await import('../src/lib/env.js');
+  const { mcpIntent } = await import('../src/lib/mcp-intent.js');
+  const { writeScope, wasReplayed, withIdempotency } = await import('../src/lib/mcp-tools/human/idempotency.js');
+  const secret = createHmac('sha256',env.JWT_SECRET).update('workspace-receipts-v1').digest();
+  const trace: string[] = [], unexpected: string[] = [];
+  const state = {
+    actor: personal(ctx.scopes), active:true, revoked:false, hidden:false, malformed:false,
+    receipt: undefined as ReturnType<typeof mcpIntent> & {resource_id:string} | undefined,
+    trace, wasReplayed, withIdempotency,
+    seed(name:string, input:Record<string,unknown>, id:string) {
+      const {idempotency_key, ...payload} = input;
+      assert.ok(typeof idempotency_key === 'string');
+      state.receipt = {...mcpIntent(secret, writeScope(name,idempotency_key,state.actor),payload),resource_id:id};
+    },
+    check(...expected:string[]) {
+      assert.deepEqual(unexpected, []);
+      assert.deepEqual(trace.splice(0), expected);
+    },
+  };
+  const result = (label:string, rows:unknown[] = []) => { trace.push(label); return {rows}; };
+  const query = async ({text}: {text:string}, values:unknown[] = []) => {
+    const sql = text.trim();
+    if (/^(begin|commit|rollback)$/.test(sql)) return result(sql);
+    if (sql.includes("set_config('lock_timeout'")) return result('setup');
+    if (sql.includes('pg_try_advisory_xact_lock')) return result('lock',[{acquired:true}]);
+    if (sql.startsWith('select') && sql.includes('from "native_create_requests"')) {
+      const row = state.receipt;
+      if (!row) return result('lookup');
+      assert.deepEqual(values.slice(0,4),[row.id,row.org_id,row.user_id,row.operation]);
+      return result('lookup',[[row.id,row.org_id,row.user_id,row.operation,
+        state.malformed ? 'unreadable' : row.request_hash,row.resource_id,'2026-01-01 00:00:00']]);
+    }
+    if (sql.includes('from "spaces"') && sql.includes('for update')) {
+      assert.ok(values.includes('message-id'));
+      return result('room',state.hidden ? [] : [['room','public']]);
+    }
+    if (sql.startsWith('select') && sql.includes('from "messages"')) {
+      // Active membership is held FOR SHARE before this room-specific lock.
+      assert.match(sql,/FROM space_members sm[\s\S]*FOR KEY SHARE NOWAIT/);
+      assert.doesNotMatch(sql,/"content"/);
+      assert.ok(values.includes('message-id') && values.includes('room'));
+      return result('message',state.hidden ? [] : [['message-id']]);
+    }
+    if (sql.startsWith('select') && sql.includes('from "saved_views"')) {
+      assert.ok(values.includes('item') && values.includes(ctx.user_id));
+      assert.match(sql,/for share/);
+      const current:Record<string,unknown> = {id:'item',name:'Current',config:{},user_id:ctx.user_id,org_id:ctx.org_id};
+      return result('view',state.hidden ? [] : [Object.keys(getTableColumns(savedViews)).map(key=>current[key] ?? null)]);
+    }
+    if (sql.startsWith('SELECT t.id FROM tasks')) {
+      assert.match(sql,/FOR SHARE/);
+      assert.ok(values.includes('target'));
+      return result('task',state.hidden ? [] : [{id:'target'}]);
+    }
+    if (sql.startsWith('select') && sql.includes('from "org_members"')) {
+      assert.match(sql,/is_active/);
+      assert.ok(values.includes(ctx.org_id) && values.includes(ctx.user_id));
+      const locked = sql.includes('for share');
+      return result(locked ? 'member' : 'recheck',state.active ? [locked ? [state.actor.role] : ['membership',state.actor.role]] : []);
+    }
+    if (sql.startsWith('select') && sql.includes('from "mcp_tokens"')) {
+      assert.match(sql,/revoked_at" is null.*for share/s);
+      assert.ok(values.includes('revision-token') && values.includes('human'));
+      return result('token',state.revoked ? [] : [[state.actor.scopes]]);
+    }
+    unexpected.push(sql);
+    throw Error('Unexpected statement');
+  };
+  t.mock.method(pg.Pool.prototype,'query',query);
+  t.mock.method(db.$client,'connect',async()=>({query,release(){trace.push('release');}}));
+  t.after(()=>assert.deepEqual(unexpected,[]));
+  return state;
+}
+
+for (const [tool, call] of [['message_post',humanMessagePost],['send_message',humanSendMessage],['note_create',humanNoteCreate]] as const) {
+  test(tool + ' requires current authority and independent proof before redaction', async t => {
+    const port = await receiptPort(t);
+    const chat = tool !== 'note_create';
+    const input = chat ? args : {title:'Old',content:'Original',idempotency_key:'test'};
+    const start = ['begin',...(chat ? ['setup'] : []),'lock','member','token'];
+    const end = ['rollback','release',...(chat ? ['recheck'] : [])];
+    const tokenless = await call(input,ctx);
+    assert.equal(tokenless.isError,true);
+    assert.match(tokenless.content[0]!.text,/FORBIDDEN/);
+    port.check(...(chat ? ['recheck'] : []));
+    port.seed(tool,input,chat ? 'message-id' : 'document-id');
+    port.revoked = true;
+    assert.match((await call(input,port.actor)).content[0]!.text,/FORBIDDEN/);
+    port.check(...start,...end);
+    port.revoked = false;
+    port.malformed = true;
+    assert.match((await call(input,port.actor)).content[0]!.text,/UNKNOWN_COMPLETION/);
+    port.check(...start,'lookup',...end);
+    port.malformed = false;
+    const result = await call(input,port.actor);
+    assert.equal(result.isError,false);
+    assert.ok(port.wasReplayed(result));
+    assert.deepEqual(result,textResult(chat ? {id:'message-id'} : {created:true}));
+    assert.doesNotMatch(JSON.stringify(result),/Old|Original|url|document-id/);
+    port.check(...start,'lookup',...(chat ? ['room','message'] : []),'commit','release');
+    if (chat) {
+      port.hidden=true;
+      const hidden=await call(input,port.actor);
+      assert.equal(hidden.isError,true);
+      assert.doesNotMatch(JSON.stringify(hidden),/Old|Original|message-id|room/);
+      port.check(...start,'lookup','room','commit','release','recheck');
+    }
+  });
+}
+
 for (const [name, call] of [
-  ['post', () => humanMessagePost(args, ctx)],
-  ['send', () => humanSendMessage(args, ctx)],
-  ['note', () => humanNoteCreate(args, ctx)],
   ['document', () => documentCreateReplay(ctx)(stored)],
 ] as const) {
   test(name + ' replay after read scope removal returns only an outcome', async t => {
@@ -41,7 +161,7 @@ for (const [name, call] of [
     assert.equal(targetReads.length, 0);
     assert.equal(result.isError, false);
     assert.doesNotMatch(result.content[0]!.text, /Old|Original|url|document-id/);
-    if (name === 'post' || name === 'send') assert.deepEqual(JSON.parse(result.content[0]!.text), {id: 'message-id'});
+    assert.deepEqual(JSON.parse(result.content[0]!.text),{created:true});
   });
 }
 
@@ -137,6 +257,64 @@ test('wiki source needs message scope before any lookup on create or update', as
   assert.equal(query.mock.callCount(), 0);
 });
 
+
+// R145 and R393. Public validation and the internal receipt host have
+// independent contracts. Neither is evidence of an initial keyed effect.
+const calendarInput = {event_id:'event',title:'Private',location:'Changed',
+  start:'2026-01-01T10:00:00Z',end:'2026-01-01T11:00:00Z'};
+const unkeyedCases = [
+  ['wiki_upsert',humanWikiUpsert,{title:'Page',content:'Text'}],
+  ['calendar_event_create',humanCalendarEventCreate,calendarInput],
+  ['calendar_event_update',humanCalendarEventUpdate,calendarInput],
+  ['calendar_event_cancel',humanCalendarEventCancel,calendarInput],
+  ['project_create',humanProjectCreate,{name:'Current',prefix:'NEW'}],
+] as const;
+for (const [name,call,payload] of unkeyedCases) {
+  test(name+' validates live access without opening history or running a keyed effect',async t=>{
+    const port=await receiptPort(t);
+    port.actor=personal(['write:workspace','write:wiki','write:calendar']);
+    const input={...payload,idempotency_key:'retry'};
+    assert.deepEqual(await call(input,port.actor),unsupportedKey);
+    port.check('begin','setup','member','token','commit','release');
+    port.revoked=true;
+    assert.deepEqual(await call(input,port.actor),forbidden);
+    port.check('begin','setup','member','token','commit','release','recheck');
+    port.revoked=false;
+    assert.deepEqual(await port.withIdempotency(name,input,port.actor,async()=>assert.fail('no inferred first use')),uncertain);
+    port.check('begin','lock','member','token','lookup','rollback','release');
+  });
+}
+
+// R164. Independently verify current projection and access loss with an
+// actor-bound native receipt. Historical response fields cannot be projected.
+test('saved view replay checks proof and visibility before reading current values', async t=>{
+  const port=await receiptPort(t);
+  const request={name:'Original',config:{},idempotency_key:'saved_view'};
+  port.actor=personal(['write:tasks','read:tasks']);
+  const invoke=()=>humanTaskSavedViewCreate(request,port.actor);
+  assert.deepEqual(await invoke(),uncertain);
+  port.seed('task_saved_view_create',request,'item');
+  port.malformed=true;
+  assert.deepEqual(await invoke(),uncertain);
+  assert.equal(port.trace.filter(s=>s==='view').length,0);
+  port.malformed=false;
+  port.revoked=true;
+  assert.deepEqual(await invoke(),forbidden);
+  port.revoked=false;
+  port.hidden=true;
+  assert.deepEqual(await invoke(),errorResult('NOT_FOUND: The item is no longer available.'));
+  port.hidden=false;
+  const answer=await invoke();
+  assert.ok(port.wasReplayed(answer));
+  assert.equal(JSON.parse(answer.content[0]!.text).saved_view.name,'Current');
+  assert.doesNotMatch(JSON.stringify(answer),/Original|Private|Stale|old/);
+  port.actor=personal(['write:tasks']);
+  assert.deepEqual(await invoke(),textResult({created:true,saved_view:{id:'item'}}));
+  assert.equal(port.trace.filter(s=>s==='member').length,6);
+  assert.equal(port.trace.filter(s=>s==='lookup').length,5);
+  assert.equal(port.trace.filter(s=>s==='view').length,3);
+});
+
 for (const [operation, call, expected] of [
   ['create', humanCalendarEventCreate, {created: true, event: {id: 'event'}}],
   ['update', humanCalendarEventUpdate, {updated: true, event: {id: 'event'}}],
@@ -146,48 +324,78 @@ for (const [operation, call, expected] of [
     t.mock.method(pg.Pool.prototype, 'query', async () => ({rows: []}));
     const event = {id: 'event', title: 'Private', metadata: {location: 'Old room'}};
     const mutation = t.mock.fn(async () => [event]);
+    let visible=false;
+    const locks:string[]=[];
     const chain = {
       select: () => chain, from: () => chain, innerJoin: () => chain, where: () => chain, limit: () => chain,
-      for: async (mode: string) => mode === 'share' ? [{role: 'member', email: null}] : [event],
+      for: async (mode: string) => {
+        locks.push(mode);
+        if (mode === 'share') return visible || operation !== 'create' ? [{role:'member',email:null}] : [];
+        return visible ? [event] : [];
+      },
       insert: () => chain, values: () => chain, update: () => chain, set: () => chain,
       delete: () => chain, returning: mutation,
     };
     t.mock.method(db, 'transaction', async (fn: (tx: typeof chain) => Promise<unknown>) => fn(chain));
-    const result = await call({event_id: 'event', title: 'Private', location: 'Changed',
-      start: '2026-01-01T10:00:00Z', end: '2026-01-01T11:00:00Z', idempotency_key: operation},
-    {...ctx, scopes: ['write:calendar']});
+    const denied=await call(calendarInput,personal(['write:calendar']));
+    assert.equal(denied.isError,true);
+    assert.doesNotMatch(denied.content[0]!.text,/Private|Old room|Changed/);
+    assert.equal(mutation.mock.callCount(),0);
+    const expectedLocks=operation==='create' ? ['share'] : ['share','update'];
+    assert.deepEqual(locks.splice(0),expectedLocks);
+    visible=true;
+    const result = await call(calendarInput,personal(['write:calendar']));
+    assert.deepEqual(locks,expectedLocks);
+    assert.equal(result.isError,false,operation);
+    assert.doesNotMatch(result.content[0]!.text,/Private|Old room|Changed/);
     assert.equal(mutation.mock.callCount(), 1);
     assert.deepEqual(JSON.parse(result.content[0]!.text), expected);
   });
 }
 
 test('project and view retries restore current details while unmarked bulk results are refused', async t => {
-  const viewer = {...ctx, scopes: ['read:workspace', 'write:workspace', 'read:tasks', 'write:tasks']};
+  const viewer = {...personal(['read:workspace','write:workspace','read:tasks','write:tasks']),requestStartedAtMs:performance.now()};
   const bulk = {success: true, requested: 2, updated: 1, updated_ids: ['task'], fields: ['priority']};
   let answer = textResult({});
-  t.mock.method(db,'transaction',async (fn: (tx: typeof db) => Promise<unknown>) => fn(db));
+  const statements:string[] = [];
+  const projectWrites:string[] = [];
   t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}, values: unknown[]) => {
-    if (q.text.includes('pg_advisory_xact_lock')) return {rows:[{}]};
-    if (q.text.includes('from "org_members"') && q.text.includes('"role"')) return {rows:[['member']]};
-    if (q.text.includes('from "tasks"')) return {rows: ['task', 'unchanged'].filter(id => values.includes(id)).map(id => [id])};
-    if (q.text.includes('client_id')) return {rows: [[{result: answer}]]};
-    if (q.text.includes('from "users" left join "org_members"')) return {rows: [['member', 'human', false]]};
-    const columns = q.text.split(' from ')[0]!.split(', ');
-    const row = columns.map(col => col.endsWith('"name"') ? 'Current' : col.endsWith('"id"') ? 'item' : null);
-    return {rows: [row]};
-  });
-  for (const [key, call] of [['project', humanProjectCreate], ['saved_view', humanTaskSavedViewCreate]] as const) {
-    for (const value of [{id: 'item'}, {id: 'item', name: 'Stale', config: {body: 'Private'}}]) {
-      answer = textResult({created: true, [key]: value, url: '/old'});
-      const input = {idempotency_key: key};
-      const result = JSON.parse((await call(input, viewer)).content[0]!.text);
-      assert.equal(result[key].name, 'Current');
-      assert.doesNotMatch(JSON.stringify(result), /Stale|Private|old/);
-      if (key === 'project') assert.equal(result.url, '/tasks?project=item');
-      const limited = await call(input, {...ctx, scopes: ['write:workspace', 'write:tasks']});
-      assert.deepEqual(JSON.parse(limited.content[0]!.text), {created: true, [key]: {id: 'item'}});
+    const sql = q.text;
+    statements.push(sql);
+    if (sql.includes('pg_advisory_xact_lock')) return {rows:[{}]};
+    if (sql.includes('from "mcp_tokens"')) {
+      assert.ok(values.includes(viewer.token_id));
+      assert.match(sql,/revoked_at" is null/);
+      return {rows:[[viewer.scopes]]};
     }
+    if (sql.includes('from "users" left join "org_members"')) return {rows: [['member', 'human', false]]};
+    if (sql.includes('from "org_members"') && sql.includes('"role"')) return {rows:[['member']]};
+    if (sql.includes('from "oauth_audit_events"')) {
+      assert.ok(values.includes('personal-token:revision-token'));
+      return {rows: [[{result: answer}]]};
+    }
+    if (sql.includes('from "projects"')) return {rows:[]};
+    if (sql.startsWith('insert into "projects"')) {
+      projectWrites.push(sql);
+      const data:Record<string,unknown>={id:'item',name:'Current'};
+      return {rows:[Object.keys(getTableColumns(projects)).map(key=>data[key] ?? null)]};
+    }
+    assert.fail('Unexpected domain SQL: '+sql);
+  });
+  for (const value of [{id:'item'}, {id:'item',name:'Stale',config:{body:'Private'}}]) {
+    answer=textResult({created:true,project:value,url:'/old'});
+    const before=statements.length;
+    const payload={name:'Current',prefix:'PR'};
+    const result=await humanProjectCreate(payload,viewer);
+    const data=JSON.parse(result.content[0]!.text);
+    assert.equal(data.project.name,'Current');
+    assert.equal(data.url,'/tasks?project=item');
+    assert.doesNotMatch(JSON.stringify(data),/Stale|Private|old/);
+    const limited=await humanProjectCreate({...payload,prefix:'PX'},personal(['write:workspace']));
+    assert.deepEqual(limited,textResult({created:true,project:{id:'item'}}));
+    assert.ok(statements.slice(before).every(sql=>!sql.includes('oauth_audit_events')));
   }
+  assert.equal(projectWrites.length,4);
   // The bulk handler owns checkout even when BEGIN fails. Keep the pool
   // double used by the other tools and forward only domain SQL to it.
   const pool = db.$client;
@@ -222,6 +430,7 @@ test('project and view retries restore current details while unmarked bulk resul
           requireOrder(phase === 'active' && configured && !/set_config|^\s*(?:set|reset)\b/i.test(q.text));
           const step = q.text.includes('pg_advisory_xact_lock') ? 'lock'
             : q.text.includes('from "org_members"') ? 'member'
+            : q.text.includes('from "mcp_tokens"') ? (q.text.includes('for share') ? 'token lock' : 'token')
             : q.text.includes('from "oauth_audit_events"') ? 'receipt' : 'unexpected';
           trace.push(step);
           requireOrder(step !== 'unexpected');
@@ -269,23 +478,31 @@ test('project and view retries restore current details while unmarked bulk resul
     structuredContent: {code: 'ATTEMPT_NOT_APPLIED', retryable: true},
   });
   // Inspect outside the handler too: it deliberately catches driver failures.
-  const replay = ['BEGIN', 'member', 'lock', 'member', 'receipt', 'COMMIT', 'release'];
+  const replay = ['BEGIN', 'member', 'token', 'lock', 'member', 'token lock', 'receipt', 'COMMIT', 'release'];
   assert.deepEqual(checkouts, [replay, replay, ['BEGIN failed', 'destroy']]);
   t.diagnostic('3 checkouts: 2 committed and released, 1 failed BEGIN destroyed before domain work');
 });
 
 test('wiki and project reads require a current workspace member', async t => {
   const viewer = {...ctx, scopes: ['read:wiki', 'read:workspace', 'write:wiki']};
+  const membership:string[]=[];
   const queries: string[] = [];
   t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
-    if (q.text.includes('client_id')) return {rows: [[{result: textResult({operation: 'created', id: 'wiki'})}]]};
+    if (q.text.startsWith('select "id", "role" from "org_members"')) {
+      membership.push(q.text);
+      return {rows:[]};
+    }
     if (q.text.includes('from "users" left join "org_members"')) return {rows: [['member', 'human', false]]};
     queries.push(q.text);
     return {rows: []};
   });
   await humanMemoryList({}, viewer);
   await humanFetch({id: 'wiki:slug'}, viewer);
-  await humanWikiUpsert({title: 'Page', content: 'Text', idempotency_key: 'retry'}, viewer);
+  const denied=await humanWikiUpsert({title: 'Page', content: 'Text', idempotency_key: 'retry'}, viewer);
+  assert.deepEqual(denied,errorResult('Workspace membership required'));
+  assert.equal(membership.length,1);
+  assert.match(membership[0]!,/is_active/);
+  await humanMemoryList({type:'fact'},viewer);
   await humanProjectGet({project_id: 'project'}, viewer);
   assert.equal(queries.length, 4);
   for (const q of queries) assert.match(q, /live_reader\.is_active = true/);
@@ -390,38 +607,57 @@ test('lead edit distinguishes a deleted project from a concurrent lead change', 
   }
 });
 
-test('inactive retries fail across domains while active guest retries remain private', async t => {
-  let active = false;
-  const answer = textResult({id: 'target', operation: 'created', created: true, event: {id: 'target'},
-    project: {id: 'target'}, saved_view: {id: 'target'}, title: 'Private'});
-  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
-    if (q.text.includes('client_id')) return {rows: [[{result: answer}]]};
-    if (q.text.includes('from "users" left join "org_members"')) return {rows: [[active ? 'guest' : null, 'human', false]]};
-    if (q.text.includes('from "org_members"') && q.text.includes('"is_active"') && active) return {rows: [['member', 'guest']]};
-    return {rows: []};
+const protectedCases = [
+  ['task_update',humanTaskUpdate,{task_id:'target',patch:{title:'Original'},idempotency_key:'retry'},'target'],
+  ['task_saved_view_create',humanTaskSavedViewCreate,{name:'Original',config:{},idempotency_key:'retry'},'item'],
+] as const;
+for (const [name,call,input,resource] of protectedCases) {
+  test(name+' never projects malformed or revoked guest history',async t=>{
+    const port=await receiptPort(t);
+    port.actor=personal(['write:tasks'],'guest');
+    port.seed(name,input,resource);
+    port.malformed=true;
+    assert.deepEqual(await call(input,port.actor),uncertain);
+    port.check('begin','lock','member','token','lookup','rollback','release');
+    port.malformed=false;
+    port.revoked=true;
+    assert.deepEqual(await call(input,port.actor),forbidden);
+    port.check('begin','lock','member','token','rollback','release');
+    port.revoked=false;
+    const verified=await call(input,port.actor);
+    assert.ok(port.wasReplayed(verified));
+    assert.equal(JSON.parse(verified.content[0]!.text).status,'already_completed');
+    assert.doesNotMatch(JSON.stringify(verified),/target|Private|Original|Current|item/);
   });
-  const writer = {...ctx, scopes: ['write:wiki','write:calendar','write:tasks','write:workspace']};
-  const key = {idempotency_key: 'retry'};
-  const calls = [
-    () => humanWikiUpsert({...key, title: 'Page', content: 'Text'}, writer),
-    () => humanCalendarEventCreate(key, writer),
-    () => humanCalendarEventUpdate({...key, event_id: 'target'}, writer),
-    () => humanCalendarEventCancel({...key, event_id: 'target'}, writer),
-    () => humanTaskUpdate({...key, task_id: 'target'}, writer),
-    () => humanProjectCreate(key, writer),
-    () => humanTaskSavedViewCreate(key, writer),
-  ];
-  for (const call of calls) {
-    active = false;
-    const inactive = await call();
-    assert.equal(inactive.isError, true);
-    assert.doesNotMatch(inactive.content[0]!.text, /target|Private|already_completed/);
-    active = true;
-    const guest = await call();
-    assert.equal(guest.isError, false);
-    assert.equal(JSON.parse(guest.content[0]!.text).status, 'already_completed');
-    assert.doesNotMatch(guest.content[0]!.text, /target|Private/);
+}
+
+test('inactive retries fail across domains while active guest retries remain private', async t => {
+  const port=await receiptPort(t);
+  const scopes=['write:wiki','write:calendar','write:tasks','write:workspace'];
+  for (const [name,call,input] of [...unkeyedCases,...protectedCases] as const) {
+    const keyed={...input,idempotency_key:'retry'};
+    port.actor=personal(scopes);
+    port.active=false;
+    const inactive=await call(keyed,port.actor);
+    assert.equal(inactive.isError,true);
+    assert.doesNotMatch(inactive.content[0]!.text,/target|Private|already_completed/);
+    assert.deepEqual(inactive,name.startsWith('task_') ? forbidden : errorResult('Workspace membership required'));
+    port.active=true;
+    port.actor=personal(scopes,'guest');
+    const protectedCase=protectedCases.find(([operation])=>operation===name);
+    if (protectedCase) port.seed(name,keyed,protectedCase[3]);
+    const guest=await call(keyed,port.actor);
+    assert.doesNotMatch(guest.content[0]!.text,/target|Private|Original|Current/);
+    if (protectedCase) {
+      assert.equal(guest.isError,false);
+      assert.ok(port.wasReplayed(guest));
+      assert.equal(JSON.parse(guest.content[0]!.text).status,'already_completed');
+    } else if (name==='wiki_upsert' || name==='project_create') {
+      assert.equal(guest.isError,true);
+      assert.match(guest.content[0]!.text,/guest/i);
+    } else assert.deepEqual(guest,unsupportedKey);
   }
+  assert.equal(port.trace.filter(step=>step==='lookup').length,2);
 });
 
 test('saved view reads and unread messages guard membership in their data queries', async t => {
@@ -474,31 +710,45 @@ test('write-only memory returns only an outcome for both direct writes and adapt
 });
 
 test('undecodable matches refuse inactive task, chat and calendar callers before revealing completion state', async t => {
-  let active = false;
-  let guest = false;
-  let lookups = 0;
-  t.mock.method(pg.Pool.prototype, 'query', async (q: {text:string}) => {
-    if (q.text.includes('client_id')) { lookups++; return {rows:[[{result:{content:'unreadable'}}]]}; }
-    if (q.text.includes('from "org_members"')) return {rows:active ? [['member',guest ? 'guest' : 'member']] : []};
-    assert.fail('No projection or mutation expected for a malformed receipt');
-  });
-  const actor = {...ctx,scopes:['write:messages','write:tasks','write:calendar']};
-  const key = {idempotency_key:'corrupt'};
+  const port=await receiptPort(t);
   const calls = [
-    () => humanTaskUpdate({...key,task_id:'target'},actor),
-    () => humanMessagePost(args,actor),
-    () => humanSendMessage(args,actor),
-    () => humanCalendarEventCreate(key,actor),
-    () => humanCalendarEventUpdate({...key,event_id:'target'},actor),
-    () => humanCalendarEventCancel({...key,event_id:'target'},actor),
-  ];
-  for (const call of calls) {
-    active = false;
-    assert.deepEqual(await call(),errorResult('Workspace membership required'));
-    active = true;
-    for (guest of [false,true]) {
-      assert.deepEqual(await call(),errorResult('Check the original receipt before trying again.'));
+    ['task_update',humanTaskUpdate,{task_id:'target',patch:{title:'Original'},idempotency_key:'corrupt'}],
+    ['message_post',humanMessagePost,args],
+    ['send_message',humanSendMessage,args],
+    ['calendar_event_create',humanCalendarEventCreate,{...calendarInput,idempotency_key:'corrupt'}],
+    ['calendar_event_update',humanCalendarEventUpdate,{...calendarInput,idempotency_key:'corrupt'}],
+    ['calendar_event_cancel',humanCalendarEventCancel,{...calendarInput,idempotency_key:'corrupt'}],
+  ] as const;
+  const scopes=['write:messages','write:tasks','write:calendar'];
+  port.malformed=true;
+  for (const [name,call,input] of calls) {
+    const before=port.trace.filter(step=>step==='lookup').length;
+    port.actor=personal(scopes);
+    port.active=false;
+    const inactive=await call(input,port.actor);
+    assert.deepEqual(inactive,name==='task_update' ? forbidden : errorResult('Workspace membership required'));
+    assert.equal(port.trace.filter(step=>step==='lookup').length,before);
+    port.active=true;
+    for (const role of ['member','guest'] as const) {
+      port.actor=personal(scopes,role);
+      port.seed(name,input,'target');
+      const isCalendar=name.startsWith('calendar_');
+      if (isCalendar) assert.deepEqual(await call(input,port.actor),unsupportedKey);
+      const result=isCalendar
+        ? await port.withIdempotency(name,input,port.actor,async()=>assert.fail('no mutation on corrupt history'))
+        : await call(input,port.actor);
+      assert.deepEqual(result,uncertain);
+      assert.equal(port.wasReplayed(result),false);
     }
+    // Exercise the decoder independently with a second invalid field. The
+    // inactive request above must never contribute a history lookup.
+    port.actor=personal(scopes);
+    port.seed(name,input,'invalid receipt id');
+    port.malformed=false;
+    assert.deepEqual(await port.withIdempotency(name,input,port.actor,async()=>assert.fail('no effect')),uncertain);
+    port.malformed=true;
+    assert.equal(port.trace.filter(step=>step==='lookup').length,before+3);
   }
-  assert.equal(lookups,3 * calls.length);
+  assert.equal(port.trace.filter(s=>s==='lookup').length,3*calls.length);
+  assert.deepEqual(port.trace.filter(s=>['task','message','room','view'].includes(s)),[]);
 });
