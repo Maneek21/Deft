@@ -82,20 +82,24 @@ test('a personal connection can keep just the checked task access on phone and l
         }).click();
         await tick('read:modules');
         await tick('invoke:apps');
+        assert.ok(await page.getByRole('status').filter({ hasText: 'invoke:apps alone' }).isVisible());
         await tick('read:apps');
-        assert.ok(await page.getByRole('status').filter({ hasText: 'also needs read:modules' }).isVisible());
+        assert.ok(await page.getByRole('listitem').filter({ hasText: /propose.*batch.*review/i }).isVisible());
+        await tick('read:app-runs');
+        assert.ok(await page.getByRole('listitem').filter({ hasText: /cancel unsent/i }).isVisible());
         assert.equal(await page.getByText('Run reviewed App actions as you').count(), 0);
         await tick('read:modules');
         assert.ok(await page.getByText('Run reviewed App actions as you').isVisible());
-        assert.ok(await page.getByText('The app can inspect available App capabilities.').isVisible());
+        assert.ok(await page.getByText(/inspect actions for App records/i).isVisible());
         await tick('Offline access request');
         assert.ok(await renewal.isVisible());
-        await tick('Offline access request');
+        if (theme === 'dark') await tick('Offline access request');
         await tasks.click();
-        assert.equal(await page.locator('input:checked').count(), 1);
+        assert.equal(await page.locator('input:checked').count(), theme === 'dark' ? 1 : 2);
         assert.ok(await page.getByRole('checkbox', { name: /read:tasks/ }).isChecked());
         await page.getByRole('button', { name: 'Allow access' }).click();
-        await page.getByText('Submitted read:tasks', { exact: true }).waitFor();
+        const expected = theme === 'dark' ? 'read:tasks' : 'read:tasks offline_access';
+        await page.getByText('Submitted ' + expected, { exact: true }).waitFor();
         await page.close();
       }
     }

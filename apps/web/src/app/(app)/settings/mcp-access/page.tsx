@@ -387,24 +387,23 @@ function permissionLabel(scope: string) {
     'write:calendar': 'Create, update and cancel your Deft events',
     'write:modules': 'Create, update and archive App records. Bulk record creation needs approval in Deft.',
     'write:workspace': 'Create, trash and edit Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents.',
-    'read:apps': 'Inspect available App capabilities and permissions. Also requires read:modules.',
-    'invoke:apps': 'Run reviewed App actions. Also requires read:modules.',
-    'read:app-runs': 'Read authorized app run status and results',
+    'read:apps': 'List and inspect App actions. Inspecting actions for specific records also needs read:modules.',
+    'invoke:apps': 'Run record actions with read:modules, propose batches for review with read:apps or cancel unsent work in your batches with read:app-runs.',
+    'read:app-runs': 'Read authorized App runs, results and your own batch status.',
+    'offline_access': 'Offline access request. The app can renew this connection even without this permission.',
     'read:app-private-resources': 'Read private App context only after separate approval for this token and source. Unavailable to guests.',
   };
   return labels[scope] ?? scope;
 }
 
 function accessSummary(selected: string[]) {
-  const { effective, missingRecords } = appAccess(selected);
+  const { effective, reads, writes, warning } = appAccess(selected);
   const scopes = effective.filter(scope => scope !== 'offline_access');
-  const note = missingRecords ? ' App inspection and actions require read:modules.' : '';
-  if (!scopes.length && missingRecords) return 'These App permissions cannot be used without read:modules.';
-  if (!scopes.length) return 'No permissions granted.';
-  if (scopes.every((scope) => scope.startsWith('read:'))) return 'Read-only access within its granted permissions.' + note;
-  if (scopes.some((scope) => scope.startsWith('write:') || scope.startsWith('invoke:')))
-    return 'Can make changes within its granted permissions.' + note;
-  return 'Access is defined by the permissions below.' + note;
+  if (!scopes.length) return warning || 'No permissions granted.';
+  const summary = scopes.every(scope => scope.startsWith('read:'))
+    ? 'Read-only access within its granted permissions.'
+    : 'Can make changes within its granted permissions.';
+  return [summary, ...reads, ...writes, warning].filter(Boolean).join(' ');
 }
 
 function PermissionDetails({ scopes }: { scopes: string[] }) {
@@ -1180,13 +1179,10 @@ export default function McpAccessPage() {
                     <p className="mt-2 text-sm leading-6" style={muted}>
                       Your workspace role and the permissions on each item still apply.
                     </p>
-                    {apps.missingRecords && (
-                      <p role="status" className="mt-2 text-sm">
-                        Inspecting or running App actions also needs read:modules. Select it below only if you want the app to read records.
-                      </p>
-                    )}
-                    {apps.canInspect && <p className="mt-2 text-sm">The app can inspect available App capabilities.</p>}
-                    {apps.canInvoke && <p className="mt-2 text-sm">The app can request reviewed App actions.</p>}
+                    {apps.warning && <p role="status" className="mt-2 text-sm">{apps.warning}</p>}
+                    {[...apps.reads, ...apps.writes].map(detail => (
+                      <p key={detail} className="mt-2 text-sm">{detail}</p>
+                    ))}
                   </div>
                   {choices.length > 0 && (
                     <div>

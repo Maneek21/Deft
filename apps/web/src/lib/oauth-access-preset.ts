@@ -9,11 +9,26 @@ export function appAccess(selected: readonly string[]) {
   const records = selected.includes('read:modules');
   const inspect = selected.includes('read:apps');
   const invoke = selected.includes('invoke:apps');
+  const runs = selected.includes('read:app-runs');
+  const canInvoke = invoke && records;
+  const reads: string[] = [];
+  const writes: string[] = [];
+  if (inspect) reads.push('List and inspect available App actions where your role permits.');
+  if (inspect && records) reads.push('Inspect actions for App records you can access.');
+  if (runs) reads.push('Read authorized App runs and the status of your own action batches.');
+  if (canInvoke) writes.push('Run reviewed App actions as you on accessible records under App policies.');
+  if (invoke && inspect) writes.push('Propose batches of up to 10 items for human review where App policy allows. A proposal does not run the action.');
+  if (invoke && runs) writes.push('Cancel unsent work in your own action batches. Work already sent cannot be recalled.');
+  const inactiveInvoke = invoke && writes.length === 0;
   return {
-    canInspect: records && inspect,
-    canInvoke: records && invoke,
-    missingRecords: !records && (inspect || invoke),
-    effective: selected.filter(scope => records || (scope !== 'read:apps' && scope !== 'invoke:apps')),
+    canInvoke,
+    inactiveInvoke,
+    reads,
+    writes,
+    warning: inactiveInvoke
+      ? 'invoke:apps alone enables no actions. Choose read:apps for proposals, read:app-runs for cancellation or read:modules for record actions.'
+      : '',
+    effective: selected.filter(scope => !inactiveInvoke || scope !== 'invoke:apps'),
   };
 }
 
@@ -29,6 +44,9 @@ export function scopeGroups(available: readonly string[]): { read: string[]; act
 /** The sentence under the title: it names only what is ticked. */
 export function accessSummary(selected: readonly string[], actor: string): string {
   const reads = selected.some((scope) => scope.startsWith('read:'));
+  if (reads && selected.includes('invoke:apps')) {
+    return `This connector acts as ${actor}. It can read the selected data and make the changes listed below, subject to your role and App policies.`;
+  }
   if (selected.some(isActionScope)) {
     return reads
       ? `This connector acts as ${actor} and can read your accessible workspace context plus perform the approved write actions shown below.`

@@ -11,9 +11,9 @@ const authorize = source('../app/oauth/authorize/page.tsx');
 test('setup discloses visible event details, task breadth and renewable sessions', () => {
   for (const screen of [settings, authorize]) {
     assert.match(screen, /'read:workspace': '[^'\n]*visible calendar event details/i);
-    for (const name of ['read:apps', 'invoke:apps']) {
-      assert.ok(screen.split("'" + name + "': '")[1]!.split("'")[0]!.includes('read:modules'));
-    }
+    assert.match(screen, /'read:apps': '.*actions.*read:modules/i);
+    assert.match(screen, /'invoke:apps': '.*read:modules.*propose batches for review.*cancel unsent work/i);
+    assert.match(screen, /'read:app-runs': '.*batch/i);
     assert.match(screen, /renew.*even without offline_access/i);
     assert.match(screen, /appAccess\(/);
   }
@@ -21,23 +21,35 @@ test('setup discloses visible event details, task breadth and renewable sessions
   assert.match(apps, /read.*update.*tasks.*bulk.*unlinked/i);
   assert.match(settings, /switching to this option.*read permissions/i);
   assert.match(authorize, /starts read-only/i);
+  assert.match(settings, /'offline_access': '.*renew/i);
 });
 
-test('App capability inspection and execution each require record access', () => {
-  for (const modules of [false, true]) for (const inspect of [false, true]) for (const invoke of [false, true]) {
-    const selected = [
-      ...(modules ? ['read:modules'] : []), ...(inspect ? ['read:apps'] : []),
-      ...(invoke ? ['invoke:apps'] : []), 'read:app-runs',
-    ];
+test('record actions and action batches use independent permissions in every combination', () => {
+  const names = ['read:modules', 'read:apps', 'invoke:apps', 'read:app-runs'];
+  for (let mask = 0; mask < 16; mask++) for (const mixed of [false, true]) {
+    const selected = names.filter((_, index) => mask & (1 << index));
+    if (mixed) selected.push('write:tasks', 'offline_access');
+    const modules = selected.includes('read:modules');
+    const inspect = selected.includes('read:apps');
+    const invoke = selected.includes('invoke:apps');
+    const runs = selected.includes('read:app-runs');
     const original = [...selected];
     const access = presets.appAccess(selected);
-    assert.equal(access.canInspect, modules && inspect);
+    const reads = access.reads.join(' ');
+    const writes = access.writes.join(' ');
+    assert.equal(reads.includes('Inspect actions for App records'), modules && inspect);
+    assert.equal(reads.includes('List and inspect available App actions'), inspect);
+    assert.equal(reads.includes('status of your own action batches'), runs);
     assert.equal(access.canInvoke, modules && invoke);
-    assert.equal(access.missingRecords, !modules && (inspect || invoke));
+    assert.equal(writes.includes('Run reviewed App actions'), modules && invoke);
+    assert.equal(writes.includes('Propose batches'), inspect && invoke);
+    assert.equal(writes.includes('Cancel unsent work'), runs && invoke);
+    const inactive = invoke && !modules && !inspect && !runs;
+    assert.equal(access.inactiveInvoke, inactive);
+    assert.equal(Boolean(access.warning), inactive);
+    assert.equal(access.effective.some(presets.isActionScope), mixed || (invoke && !inactive));
     assert.deepEqual(selected, original);
-    assert.ok(access.effective.includes('read:app-runs'));
-    assert.equal(access.effective.includes('read:apps'), modules && inspect);
-    assert.equal(access.effective.includes('invoke:apps'), modules && invoke);
+    assert.deepEqual(access.effective, original.filter(scope => !inactive || scope !== 'invoke:apps'));
   }
 });
 
@@ -69,6 +81,7 @@ test('private App context is a separate choice for personal tokens', () => {
 test('the authorization action list discloses bulk effects and guest limits', () => {
   const actions = authorize.split('What this app can do')[1]!.split('</ul>')[0]!;
   assert.match(actions, /bulk updates/i);
+  assert.match(actions, /Drive documents.*suggestions/i);
   assert.match(actions, /guests cannot save workspace memory/i);
   assert.match(actions, /bulk record creation needs approval in Deft/i);
   assert.match(actions, /<Cannot>Use App records as a guest<\/Cannot>/);

@@ -32,9 +32,9 @@ const SCOPE_LABELS: Record<string, string> = {
   'read:messages': 'Visible spaces, threads, unread work, and search',
   'read:calendar': 'Native and subscribed calendar context',
   'read:modules': 'Read App records you can access',
-  'read:apps': 'Inspect available App capabilities and permissions. Also requires read:modules.',
-  'invoke:apps': 'Request reviewed App actions where your account allows them. Also requires read:modules.',
-  'read:app-runs': 'Inspect authorized App Run status, safe previews, and retained results',
+  'read:apps': 'List and inspect App actions. Inspecting actions for specific records also needs read:modules.',
+  'invoke:apps': 'Run record actions with read:modules, propose batches for review with App action discovery or cancel unsent work in your batches with App run access.',
+  'read:app-runs': 'Read authorized App runs, results and your own batch status.',
   'write:tasks': 'Create, update and comment on tasks, including bulk updates',
   'write:messages': 'Post messages into spaces and DMs you can access',
   'write:wiki': 'Create and update wiki pages and save workspace memory. Guests cannot save workspace memory.',
@@ -166,7 +166,8 @@ function OAuthAuthorizeContent() {
   const otherActions = selectedScopes.filter((scope) => isActionScope(scope) && !(scope in SCOPE_LABELS));
   const hasResourceScope = selectedScopes.some((scope) => scope !== 'offline_access');
   const hasWriteAccess = apps.effective.some(isActionScope);
-  const accessLabel = selectedScopes.some(isActionScope) ? 'Workspace helper access' : hasResourceScope ? 'Knowledge access' : 'No access chosen';
+  const inactiveOnly = apps.inactiveInvoke && !apps.effective.some(scope => scope !== 'offline_access');
+  const accessLabel = hasWriteAccess || inactiveOnly ? 'Workspace helper access' : hasResourceScope ? 'Knowledge access' : 'No access chosen';
   const preset = accessPreset(selectedScopes, availableScopes);
   const choices = narrowerChoices(selectedScopes);
 
@@ -182,10 +183,10 @@ function OAuthAuthorizeContent() {
         {preview && (
           <div className="flex flex-col gap-2">
             <span className="deft-chip self-start">
-              <ShieldCheck size={14} /> {apps.missingRecords && 'Requested '}{accessLabel}
+              <ShieldCheck size={14} /> {inactiveOnly && 'Requested '}{accessLabel}
             </span>
             <p className="text-[14px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
-              {apps.missingRecords && !apps.effective.some(scope => scope !== 'offline_access')
+              {inactiveOnly
                 ? 'The selected App permissions cannot be used on their own.'
                 : accessSummary(apps.effective, user?.email ?? 'your Deft user')}
               {' '}Ask for updates each time. Guests cannot create projects or use App records. Only owners and admins can pause agents.
@@ -268,13 +269,12 @@ function OAuthAuthorizeContent() {
                 </div>
               ))}
               <p className="mt-3 text-sm">The app can renew this connection even without offline_access. Revoke it in Personal AI connections to stop access.</p>
-              {apps.missingRecords && (
+              {apps.warning && (
                 <p role="status" className="mt-3 text-sm">
-                  Inspecting or running App actions also needs read:modules, which lets the app read records.
-                  {availableScopes.includes('read:modules') ? ' Select it above if you want that access.' : ' Request it in your app and reconnect.'}
+                  {apps.warning} If a permission is missing, request it in your app and reconnect.
                 </p>
               )}
-              {apps.canInspect && <p className="mt-3 text-sm">The app can inspect available App capabilities.</p>}
+              {apps.reads.map(detail => <p key={detail} className="mt-3 text-sm">{detail}</p>)}
             </section>
 
             <section className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-4">
@@ -316,13 +316,10 @@ function OAuthAuthorizeContent() {
                       <Cannot>Edit app records</Cannot>
                     )}
                     {canWriteWorkspace && (
-                      <Can>Create, edit and trash Drive documents and manage inbox, approvals, projects and agents within your role</Can>
+                      <Can>Create, edit and trash Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents within your role.</Can>
                     )}
-                    {apps.canInvoke ? (
-                      <Can>Run reviewed App actions as you</Can>
-                    ) : (
-                      <Cannot>Run App actions</Cannot>
-                    )}
+                    {apps.writes.map(detail => <Can key={detail}>{detail}</Can>)}
+                    {!apps.canInvoke && <Cannot>Run App actions on records</Cannot>}
                     {otherActions.map((scope) => <Can key={scope}>{scope}</Can>)}
                   </>
                 ) : (
@@ -331,7 +328,7 @@ function OAuthAuthorizeContent() {
                     <Cannot>Post messages</Cannot>
                     <Cannot>Edit wiki pages</Cannot>
                     <Cannot>Edit app records</Cannot>
-                    <Cannot>Run App actions</Cannot>
+                    <Cannot>Run App actions on records</Cannot>
                     <Cannot>Access private spaces you are not part of</Cannot>
                   </>
                 )}
