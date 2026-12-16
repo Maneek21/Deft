@@ -1,8 +1,8 @@
 {
-  "asked_at": "2026-12-16T16:31:45.552Z",
+  "asked_at": "2026-12-16T16:49:03.086Z",
   "jobs": [
     {
-      "name": "k32-film-3",
+      "name": "k32-film-3b",
       "before": "f972afc85360e7982d1a67a9b10a14d47440ad0c",
       "after": "f972afc85360e7982d1a67a9b10a14d47440ad0c",
       "pages": [
@@ -12,8 +12,7 @@
         "light"
       ],
       "devices": [
-        "laptop",
-        "phone"
+        "laptop"
       ],
       "accents": [
         "violet"
