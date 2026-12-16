@@ -28,7 +28,8 @@ after(async () => { await browser?.close(); });
 type Options = { at?: string; width?: number; height?: number; folded?: boolean; dnd?: boolean; context?: string; theme?: 'light' | 'dark'; touch?: boolean; phone?: boolean; scale?: number; from?: any; notch?: number; data?: Record<string, unknown> };
 /** `phone`: a touch screen also where it is wide (held sideways), so the touch sizes apply. */
 async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, folded = false, dnd = false, context = '', theme = 'light', touch = false, phone = false, scale = 1, from = browser, notch = 0, data = {} }: Options = {}) {
-  const session = await from.newContext({ viewport: { width, height }, hasTouch: touch || phone, isMobile: phone, deviceScaleFactor: scale });
+  // Layout checks measure where sheets, menus and screens come to rest, so the page asks for reduced motion (motion 170).
+  const session = await from.newContext({ reducedMotion: 'reduce', viewport: { width, height }, hasTouch: touch || phone, isMobile: phone, deviceScaleFactor: scale });
   t.after(() => session.close());
   const page = await session.newPage();
   page.setDefaultTimeout(8000);
@@ -387,6 +388,8 @@ for (const width of [390, 360]) test(`${width} px: the bar stays, and the menu d
     assert.ok(target.width >= 44 && target.height >= 44, `${name} is a 44 px target`);
   }
   await bellOf(page).click();
+  // Sheets and the drawer move as they open (motion 170): each is measured where it comes to rest.
+  await page.getByRole('dialog', { name: 'Notifications' }).evaluate((el: Element) => Promise.all(el.getAnimations().map((run) => run.finished)));
   const sheet = await box(page.getByRole('dialog', { name: 'Notifications' }));
   near(sheet.x, 0, 'the sheet is as wide as the phone'); near(sheet.width, width, 'the sheet is as wide as the phone'); near(sheet.y + sheet.height, 844, 'at the bottom');
   await page.keyboard.press('Escape');
@@ -394,6 +397,7 @@ for (const width of [390, 360]) test(`${width} px: the bar stays, and the menu d
   await page.getByRole('button', { name: 'Open navigation' }).click();
   const drawer = page.getByRole('dialog', { name: 'Navigation' });
   await drawer.waitFor();
+  await drawer.evaluate((el: Element) => Promise.all(el.getAnimations().map((run) => run.finished)));
   assert.equal(await searchOf(drawer).count(), 0);
   assert.equal(await drawer.getByRole('button', { name: /^Notifications/ }).count(), 0);
   // The last direct message scrolls clear of the person's row at the bottom.

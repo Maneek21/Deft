@@ -1,3 +1,4 @@
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
@@ -106,7 +107,7 @@ type Options = { event?: typeof EVENT; members?: unknown[]; touch?: boolean; wid
 
 async function open(browser: any, options: Options = {}) {
   const width = options.width ?? 390;
-  const context = await browser.newContext({
+  const context = await browser.newContext({ reducedMotion: 'reduce',
     viewport: { width, height: 844 },
     ...(options.touch ? { hasTouch: true, isMobile: true } : {}),
   });

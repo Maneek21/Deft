@@ -1,3 +1,4 @@
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
@@ -244,7 +245,7 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
     const until = new Date(CLOCK_START.getTime() + 30 * 60_000).toISOString();
     const doc = serverDoc([{ blockIds: ['b', 'f'], agentUserId: 'u-defty', askerUserId: 'u-sam', until }]);
     const outbound: Uint8Array[] = [];
-    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 900 } });
     await context.clock.install({ time: CLOCK_START });
     const tab = await context.newPage();
     tab.setDefaultTimeout(8000);
@@ -575,7 +576,7 @@ async function openPage(browser: any, css: string, js: string, url: string, view
     apply: () => ({ status: 500, body: { error: 'Not expected', code: 'INTERNAL_ERROR' } }),
     reviewGets: {}, applies: [], rejects: 0,
   };
-  const context = await browser.newContext({ viewport, ...(mobile ? { hasTouch: true, isMobile: true } : {}) });
+  const context = await browser.newContext({ reducedMotion: 'reduce', viewport, ...(mobile ? { hasTouch: true, isMobile: true } : {}) });
   await context.clock.install({ time: CLOCK_START });
   const tab = await context.newPage();
   tab.setDefaultTimeout(8000);

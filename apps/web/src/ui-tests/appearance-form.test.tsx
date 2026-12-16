@@ -93,7 +93,7 @@ test('choosing applies at once and saves; the chosen colour carries the tick', a
   await f.click(f.radio('Light'));
   assert.equal(f.page.classes(), 'light');
   assert.deepEqual(f.sent, [{ accent: 'moss' }, { mode: 'light', accent: 'moss' }]);
-  const ticked = f.find('[data-swatch]').filter((swatch) => swatch.querySelector('svg')).map((swatch) => swatch.getAttribute('data-swatch'));
+  const ticked = f.find('[data-swatch]').filter((swatch) => swatch.querySelector('svg[data-on="true"]')).map((swatch) => swatch.getAttribute('data-swatch'));
   assert.deepEqual(ticked, ['moss']);
   assert.match(f.text(), /Saved to your account\./);
 });

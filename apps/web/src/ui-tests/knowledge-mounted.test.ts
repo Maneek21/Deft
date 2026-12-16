@@ -497,6 +497,8 @@ test('a new page form on a phone has a line above its buttons', async (t) => {
   await page.getByRole('button', { name: 'New', exact: true }).click();
   const foot = page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).locator('xpath=..');
   await foot.waitFor();
+  // The dialog grows in as it opens (motion 170): measured where it comes to rest.
+  await page.getByRole('dialog').evaluate((el: Element) => Promise.all(el.getAnimations().map((run) => run.finished)));
   const [line, width, dialog] = await foot.evaluate((el: Element) => [getComputedStyle(el).borderTopWidth, el.getBoundingClientRect().width, el.closest('[role="dialog"]')!.clientWidth] as const);
   assert.equal(line, '1px');
   assert.ok(width >= dialog - 1, 'from side to side');
