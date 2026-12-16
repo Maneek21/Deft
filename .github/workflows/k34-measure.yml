@@ -1,0 +1,132 @@
+name: K34 measure (throwaway)
+
+# Throwaway measurement for one branch family only. It never runs in normal CI:
+# this file exists only on measure/170-k34-* branches, which are never merged.
+on:
+  push:
+    branches: ['measure/170-k34-*']
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      BASE_SHA: 85688a3d3f346ad289042f5b5c48a3d624ae82b7
+      PGURL: postgres://postgres:postgres@localhost:5432
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/k34_seed_test
+      JWT_SECRET: ci-test-secret-not-for-prod
+      JWT_REFRESH_SECRET: ci-test-refresh-secret-not-for-prod
+      ANTHROPIC_API_KEY: sk-ant-ci-dummy-not-a-real-key
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - name: Start Postgres with statement statistics
+        run: |
+          docker run -d --name k34pg -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=k34_seed_test \
+            pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b \
+            postgres -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track_planning=on -c pg_stat_statements.max=10000
+          for i in $(seq 1 60); do docker exec k34pg pg_isready -U postgres && break; sleep 2; done
+          sleep 3
+          psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS vector;"
+      - name: Push schema
+        run: pnpm --filter @deft/db push-full
+      - name: Seed the synthetic workspace
+        working-directory: apps/api
+        run: node --import tsx test/k34-measure/seed.ts
+      - name: Copy the seed for each run
+        run: |
+          psql "$PGURL/postgres" -c "CREATE DATABASE k34_before_test TEMPLATE k34_seed_test"
+          psql "$PGURL/postgres" -c "CREATE DATABASE k34_after_test TEMPLATE k34_seed_test"
+      - name: Measure the base
+        run: |
+          git checkout "$BASE_SHA" -- apps/api/src
+          git status --short apps/api/src | head -20
+          cd apps/api && DATABASE_URL="$PGURL/k34_before_test" node --import tsx test/k34-measure/measure.ts before ../../k34-out
+      - name: Measure the head
+        run: |
+          git checkout HEAD -- apps/api/src
+          git status --short apps/api/src | head -20
+          cd apps/api && DATABASE_URL="$PGURL/k34_after_test" node --import tsx test/k34-measure/measure.ts after ../../k34-out
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: k34-measure
+          path: k34-out
+
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_test
+      DEFT_TEST_TIMEOUT_MS: '1800000'
+      JWT_SECRET: ci-test-secret-not-for-prod
+      JWT_REFRESH_SECRET: ci-test-refresh-secret-not-for-prod
+      ANTHROPIC_API_KEY: sk-ant-ci-dummy-not-a-real-key
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS vector;"
+      - run: pnpm --filter @deft/db push-full
+      - run: pnpm db:seed
+      - run: pnpm --filter @deft/api exec tsx src/scripts/seed-test-fixtures.ts
+      - name: Attention, notification and Inbox route tests (head)
+        working-directory: apps/api
+        run: |
+          pnpm --config.enable-pre-post-scripts=false test $(cat ../../.github/k34-tests.txt) 2>&1 | tee ../../k34-tests.log
+          exit ${PIPESTATUS[0]}
+      - name: Mutation checks (each must make the new test fail)
+        if: always()
+        run: |
+          for m in M1 M2 M3 M4; do
+            git checkout -- apps/api/src/routes/attention.ts apps/api/src/lib/attention-read-memo.ts
+            python3 .github/k34-mutate.py "$m"
+            if (cd apps/api && pnpm --config.enable-pre-post-scripts=false test test/attention-read-memo-db.test.ts > "../../k34-mutation-$m.log" 2>&1); then
+              echo "MUTATION $m SURVIVED (the test passed)"; else echo "MUTATION $m KILLED (the test failed)"; fi
+            grep -E "^not ok|^# (pass|fail)|AssertionError|message:" "k34-mutation-$m.log" | head -12
+          done
+          git checkout -- apps/api/src/routes/attention.ts apps/api/src/lib/attention-read-memo.ts
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: k34-tests
+          path: k34-*.log
