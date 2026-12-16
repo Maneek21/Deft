@@ -1532,6 +1532,15 @@ test('OAuth operational profile can run reversible owner workflows with receipts
     await withClient(db => db.query('DELETE FROM document_block_authors WHERE org_id=$1 AND document_id=$2', [ORG_ID, note_id]));
   }
 
+  await refuse('note_archive', { note_id, idempotency_key: `note-archive-${TEST_ID}` }, unknown);
+  await refuse('note_archive', { note_id }, { code: 'PREVIEW_REQUIRED', error: 'Review and move this document to trash in Deft.' });
+  const archived = await softDeleteDocument({ ...actor, documentId: note_id });
+  assert.deepEqual(archived.deletedIds, [note_id]);
+  const trash = await withClient(db => db.query('SELECT is_deleted FROM documents WHERE org_id=$1 AND id=$2', [ORG_ID, note_id]));
+  assert.deepEqual(trash.rows, [{ is_deleted: true }]);
+  assert.equal(await readNoteDocument(ORG_ID, USER_ID, note_id), null);
+  assert.equal((await readNoteDocument(ORG_ID, USER_ID, secondNote.note.id))?.content.trim(), 'One operating record');
+
   const start = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000);
   const end = new Date(start.getTime() + 45 * 60 * 1000);
   const calendar = await call('calendar_event_create', { title: 'Headless owner review', start: start.toISOString(), end: end.toISOString(), idempotency_key: `event-create-${TEST_ID}` });
@@ -1560,15 +1569,6 @@ test('OAuth operational profile can run reversible owner workflows with receipts
   assert.equal(paused.employee.is_active, false);
   const resumed = await call('agent_employee_update_state', { employee_id: ATTRIBUTED_AGENT_EMPLOYEE_ID, state: 'active', idempotency_key: `agent-resume-${TEST_ID}` });
   assert.equal(resumed.employee.is_active, true);
-
-  await refuse('note_archive', { note_id, idempotency_key: `note-archive-${TEST_ID}` }, unknown);
-  await refuse('note_archive', { note_id }, { code: 'PREVIEW_REQUIRED', error: 'Review and move this document to trash in Deft.' });
-  const archived = await softDeleteDocument({ ...actor, documentId: note_id });
-  assert.deepEqual(archived.deletedIds, [note_id]);
-  const trash = await withClient(db => db.query('SELECT is_deleted FROM documents WHERE org_id=$1 AND id=$2', [ORG_ID, note_id]));
-  assert.deepEqual(trash.rows, [{ is_deleted: true }]);
-  assert.equal(await readNoteDocument(ORG_ID, USER_ID, note_id), null);
-  assert.equal((await readNoteDocument(ORG_ID, USER_ID, secondNote.note.id))?.content.trim(), 'One operating record');
 });
 
 test('OAuth refresh tokens rotate and reject replay', async () => {
