@@ -21,7 +21,12 @@ import { db } from '../src/lib/db.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../src/lib/people-visibility.js';
 import { visibleLiveMemberForOrg } from '../src/lib/member-visibility.js';
 import { escapeSearchLike } from '../src/lib/search-like.js';
-import { searchPeopleGroup, searchPeopleGroupQuery, searchRoutes } from '../src/routes/search.js';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { searchPeopleGroup, searchPeopleGroupStatement, searchRoutes } from '../src/routes/search.js';
+
+const dialect = new PgDialect();
+const newStatement = (viewer: string, q: string) =>
+  dialect.sqlToQuery(searchPeopleGroupStatement({ orgId: org, userId: viewer, q }));
 
 const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
 const run = randomUUID().slice(0, 8);
@@ -69,6 +74,13 @@ const crowdShared = Array.from({ length: 6 }, () => randomUUID());
 const crowdHidden = Array.from({ length: 3 }, () => randomUUID());
 crowdShared.forEach((id, n) => people.push([id, `Crowd Shared ${n}`, 'human', ['member', true]]));
 crowdHidden.forEach((id, n) => people.push([id, `Crowd Hidden ${n}`, 'human', ['member', true]]));
+// Twelve more match "Mob": their users rows are written in one order and
+// their memberships in the reverse order, so a plan that reads users first
+// and one that reads memberships first return different fives. Eight share a
+// room with the guest.
+const mob = Array.from({ length: 12 }, () => randomUUID());
+const mobShared = mob.slice(0, 8);
+mob.forEach((id, n) => people.push([id, `Mob ${String(n).padStart(2, '0')}`, 'human', null]));
 const emailOf = (id: string) => `s3m-${run}-${id.slice(0, 8)}@test.local`;
 const nameOf = (id: string) => `${people.find(([pid]) => pid === id)![1]} ${run}`;
 
@@ -83,6 +95,9 @@ before(async () => {
       await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, $3, $4)`,
         [org, id, membership[0], membership[1]]);
     }
+  }
+  for (const id of [...mob].reverse()) {
+    await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, 'member', true)`, [org, id]);
   }
   for (const id of [twoOrgGuest, stranger]) {
     await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, 'member', true)`, [otherOrg, id]);
@@ -103,6 +118,7 @@ before(async () => {
     [sharedRoom, guest], [sharedRoom, sharer], [sharedRoom, removed], [sharedRoom, guestAgent], [sharedRoom, listedAgent],
     [sharedRoom, shifter], [sharedRoom, twoOrgGuest],
     ...crowdShared.map((id) => [sharedRoom, id]),
+    ...mobShared.map((id) => [sharedRoom, id]),
     [dmRoom, guest], [dmRoom, friend],
     [strangerRoom, stranger], [strangerRoom, owner],
     // In the other workspace the two-workspace guest shares a room with Stella:
@@ -156,10 +172,12 @@ function oldPeopleQuery(viewer: Awaited<ReturnType<typeof peopleViewer>>, orgId:
 type Tally = { statements: number; rows: number; ms: number };
 const pool = (db as typeof db & { $client: pg.Pool }).$client;
 let tally: Tally | null = null;
-let beforeStatement: ((index: number) => Promise<void>) | null = null;
+let beforeStatement: ((index: number, text: string) => Promise<void>) | null = null;
 const originalQuery = pool.query.bind(pool) as (...args: unknown[]) => Promise<pg.QueryResult>;
+const statementText = (first: unknown) =>
+  typeof first === 'string' ? first : String((first as { text?: unknown } | null)?.text ?? '');
 (pool as unknown as { query: (...args: unknown[]) => Promise<pg.QueryResult> }).query = async (...args: unknown[]) => {
-  if (tally && beforeStatement) await beforeStatement(tally.statements);
+  if (tally && beforeStatement) await beforeStatement(tally.statements, statementText(args[0]));
   const started = performance.now();
   const result = await originalQuery(...args);
   if (tally) {
@@ -309,7 +327,7 @@ test('per-call numbers (informational): statements, returned rows, DB time p50/p
 
 test('the people statement looks the role up once, not once per use', () => {
   for (const viewer of [owner, guest, ghost]) {
-    const text = searchPeopleGroupQuery({ orgId: org, userId: viewer, q: 'x' }).toSQL().sql;
+    const text = newStatement(viewer, 'x').sql;
     const count = (needle: string) => text.split(needle).length - 1;
     assert.equal(count('FROM org_members full_view_member'), 1, 'one membership and role lookup');
     assert.equal(count('FROM users full_view_user'), 1, 'one agent fallback lookup');
@@ -330,68 +348,137 @@ test('more than five matches: old and new return the same five, in the same orde
   }
 });
 
-// The plan's join and scan nodes (InitPlans and SubPlans left out): the same
-// shape reads rows in the same order, so the limit cuts the list the same way.
-type PlanNode = { 'Node Type': string; 'Relation Name'?: string; 'Index Name'?: string; 'Parent Relationship'?: string; Plans?: PlanNode[] };
-async function planShape(query: { toSQL(): { sql: string; params: unknown[] } }): Promise<string[]> {
-  const { sql: text, params } = query.toSQL();
-  const res = await c.query(`EXPLAIN (FORMAT JSON, COSTS OFF) ${text}`, params);
-  const shape: string[] = [];
-  const walk = (node: PlanNode) => {
-    shape.push([node['Node Type'], node['Relation Name'] ?? '', node['Index Name'] ?? ''].join(':'));
-    for (const child of node.Plans ?? []) {
-      if (child['Parent Relationship'] === 'InitPlan' || child['Parent Relationship'] === 'SubPlan') continue;
-      walk(child);
+test('more than five matches where users order and membership order differ: same five, same order', async () => {
+  for (const viewer of [owner, sharer, stranger, looseAgent, looseEmployee, guest, guestAgent, twoOrgGuest]) {
+    const { newRun } = await pair(viewer, 'Mob', `${viewer.slice(0, 8)} / Mob`, true);
+    if (viewer === guest || viewer === guestAgent || viewer === twoOrgGuest) {
+      assert.ok(newRun.value.every((row) => mobShared.includes(row.id)), 'a guest sees only people who share a room');
+      assert.ok(newRun.value.every((row) => row.email === null), 'and no email');
     }
-  };
-  walk((res.rows[0] as { 'QUERY PLAN': Array<{ Plan: PlanNode }> })['QUERY PLAN'][0]!.Plan);
-  return shape;
-}
+    // Every fixture person matches the run tag: a broad match, cut to five.
+    await pair(viewer, run, `${viewer.slice(0, 8)} / broad`, true);
+  }
+});
 
-test('old and new people statements read rows through the same plan shape', async () => {
-  for (const viewer of [owner, guest, looseAgent]) {
-    for (const q of ['Crowd', nameOf(sharer), emailOf(stranger)]) {
-      const oldShape = await planShape(oldPeopleQuery(await peopleViewer(org, viewer), org, q));
-      const newShape = await planShape(searchPeopleGroupQuery({ orgId: org, userId: viewer, q }));
-      assert.deepEqual(newShape, oldShape, `${viewer.slice(0, 8)} / ${q}: same join and scan order`);
+// Plans. The shape is the plan's join and scan nodes, InitPlans and SubPlans
+// left out, and the Result and Subquery Scan wrappers the new statement adds
+// (its gate on the caller's view) passed through: the same shape reads rows
+// in the same order, so the limit cuts the list the same way.
+type PlanNode = {
+  'Node Type': string; 'Relation Name'?: string; 'Index Name'?: string; 'Parent Relationship'?: string;
+  'Actual Loops'?: number; Plans?: PlanNode[];
+};
+type Query = { sql: string; params: unknown[] };
+async function plan(query: Query, analyze = false): Promise<PlanNode> {
+  const res = await c.query(`EXPLAIN (FORMAT JSON, COSTS OFF${analyze ? ', ANALYZE, TIMING OFF' : ''}) ${query.sql}`, query.params);
+  return (res.rows[0] as { 'QUERY PLAN': Array<{ Plan: PlanNode }> })['QUERY PLAN'][0]!.Plan;
+}
+const mainChildren = (node: PlanNode) =>
+  (node.Plans ?? []).filter((child) => child['Parent Relationship'] !== 'InitPlan' && child['Parent Relationship'] !== 'SubPlan');
+function shapeOf(node: PlanNode): string[] {
+  const own = node['Node Type'] === 'Result' || node['Node Type'] === 'Subquery Scan'
+    ? [] : [[node['Node Type'], node['Relation Name'] ?? '', node['Index Name'] ?? ''].join(':')];
+  return [...own, ...mainChildren(node).flatMap(shapeOf)];
+}
+/** The new statement's two branches: [full view, guest view]. */
+function branches(root: PlanNode): [PlanNode, PlanNode] {
+  const find = (node: PlanNode): PlanNode | null =>
+    node['Node Type'] === 'Append' ? node : mainChildren(node).map(find).find(Boolean) ?? null;
+  const append = find(root);
+  assert.ok(append, 'the new statement is a UNION ALL of two branches');
+  const parts = mainChildren(append);
+  assert.equal(parts.length, 2);
+  return [parts[0]!, parts[1]!];
+}
+/** True when some scan in the subtree ran. */
+const ran = (node: PlanNode): boolean =>
+  (/Scan$/.test(node['Node Type']) && node['Node Type'] !== 'Subquery Scan' && (node['Actual Loops'] ?? 0) > 0)
+  || mainChildren(node).some(ran);
+
+test('each branch of the new statement is planned exactly like the old statement for that view', async () => {
+  for (const viewer of [owner, guest, looseAgent, ghost]) {
+    for (const q of ['Crowd', 'Mob', run, nameOf(sharer), emailOf(stranger)]) {
+      const label = `${viewer.slice(0, 8)} / ${q}`;
+      const oldFull = shapeOf(await plan(oldPeopleQuery({ orgId: org, userId: viewer, guest: false }, org, q).toSQL()));
+      const oldGuest = shapeOf(await plan(oldPeopleQuery({ orgId: org, userId: viewer, guest: true }, org, q).toSQL()));
+      const [full, guestView] = branches(await plan(newStatement(viewer, q)));
+      assert.deepEqual(shapeOf(full), oldFull, `${label}: full-view branch = old member statement`);
+      assert.deepEqual(shapeOf(guestView), oldGuest, `${label}: guest branch = old guest statement`);
     }
+  }
+});
+
+test('only the branch for the caller\'s live view reads any rows', async () => {
+  for (const [viewer, isGuest] of [[owner, false], [sharer, false], [looseAgent, false], [guest, true], [guestAgent, true], [ghost, true]] as const) {
+    const [full, guestView] = branches(await plan(newStatement(viewer, 'Mob'), true));
+    assert.equal(ran(full), !isGuest, `${viewer.slice(0, 8)}: full-view branch ${isGuest ? 'skipped' : 'ran'}`);
+    assert.equal(ran(guestView), isGuest, `${viewer.slice(0, 8)}: guest branch ${isGuest ? 'ran' : 'skipped'}`);
   }
 });
 
 test('no widening mid-request: role and list are read by one statement', async () => {
   const setMembership = (role: string, active: boolean) =>
     c.query(`UPDATE org_members SET role = $3, is_active = $4 WHERE org_id = $1 AND user_id = $2`, [org, shifter, role, active]);
-  const demoteBefore = (at: number, role: string, active: boolean) => {
-    beforeStatement = async (index) => { if (index === at) await setMembership(role, active); };
+  // Commits the change once, just before the first statement `when` picks;
+  // the returned check says whether it ran and before which statement.
+  const changeBefore = (when: (index: number, text: string) => boolean, role: string, active: boolean) => {
+    const seen = { fired: false, index: -1, text: '' };
+    beforeStatement = async (index, text) => {
+      if (seen.fired || !when(index, text)) return;
+      seen.fired = true; seen.index = index; seen.text = text;
+      await setMembership(role, active);
+    };
+    return seen;
   };
+  const isPeopleStatement = (text: string) => text.includes('search_people_viewer');
   try {
     for (const [role, active] of [['guest', true], ['member', false]] as const) {
       // Old code: the role was read by statement 0 and the list by statement 1.
       // A change committed between them still listed with the member view.
       await setMembership('member', true);
-      demoteBefore(1, role, active);
+      const oldChange = changeBefore((index) => index === 1, role, active);
       const old = await counted(() => oldPeopleGroup({ id: shifter, org_id: org }, nameOf(stranger)));
       beforeStatement = null;
+      assert.ok(oldChange.fired, 'the change ran between the old statements');
       assert.equal(old.tally.statements, 2);
       assert.deepEqual(ids(old.value), [stranger], `old (${role}/${active}): the stale view outlived the change`);
 
       // New: one statement, so there is no point between the role and the list.
-      // A change committed before it is seen; one committed after it has
-      // started is not, and the statement reads one consistent snapshot.
+      // A change committed just before it narrows it.
       await setMembership('member', true);
-      demoteBefore(0, role, active);
+      const freshChange = changeBefore((_index, text) => isPeopleStatement(text), role, active);
       const fresh = await counted(() => searchPeopleGroup({ orgId: org, userId: shifter, q: nameOf(stranger) }));
       beforeStatement = null;
+      assert.ok(freshChange.fired && freshChange.index === 0, 'the change ran just before the people statement');
       assert.equal(fresh.tally.statements, 1, 'role and list in one statement');
       assert.deepEqual(fresh.value, [], `new (${role}/${active}): the change narrows this very statement`);
 
-      // Through the route, with the session still claiming member: a change
-      // before the first statement narrows the people group.
+      // Through the route, the session still claiming member, the change
+      // committed after the route's earlier statements and just before the
+      // people statement: the people group is narrowed.
       await setMembership('member', true);
-      demoteBefore(0, role, active);
-      const people = await routePeople(shifter, 'member', nameOf(stranger));
+      const routeChange = changeBefore((_index, text) => isPeopleStatement(text), role, active);
+      const routed = await counted(() => routePeople(shifter, 'member', nameOf(stranger)));
       beforeStatement = null;
-      assert.deepEqual(people, [], `route (${role}/${active}): narrowed`);
+      assert.ok(routeChange.fired, 'the change ran inside the request');
+      assert.ok(routeChange.index > 0, 'after other statements of the same request');
+      assert.deepEqual(routed.value, [], `route (${role}/${active}): narrowed mid-request`);
+
+      // And committed right after the people statement: that statement had
+      // already read the member view, as one consistent snapshot; the next
+      // request, same session, is narrowed.
+      await setMembership('member', true);
+      let peopleIndex = -1;
+      const afterChange = changeBefore((index, text) => {
+        if (isPeopleStatement(text)) peopleIndex = index;
+        return peopleIndex >= 0 && index > peopleIndex;
+      }, role, active);
+      const late = await counted(() => routePeople(shifter, 'member', nameOf(stranger)));
+      beforeStatement = null;
+      assert.ok(peopleIndex >= 0, 'the route ran the people statement');
+      assert.ok(afterChange.fired, 'the change ran after the people statement, inside the request');
+      assert.deepEqual(ids(late.value as Array<{ id: string }>), [stranger], 'read before the change: the member view');
+      assert.deepEqual(await routePeople(shifter, 'member', nameOf(stranger)), [], 'next request: narrowed');
     }
   } finally {
     beforeStatement = null;
@@ -418,4 +505,28 @@ test('route-level numbers (informational): statements and rows per GET /api/sear
     };
   }
   console.log(`SPEED_S3_SEARCH_ROUTE ${JSON.stringify(summary)}`);
+});
+
+test('broad and cut matches (informational): statements, rows, DB time p50/p95, old and new', async () => {
+  const rounds = 40;
+  const pct = (values: number[], p: number) => {
+    const sorted = [...values].sort((a, b) => a - b);
+    return Number(sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]!.toFixed(3));
+  };
+  const summary: Record<string, unknown> = {};
+  for (const [label, viewer] of [['member', sharer], ['guest', guest], ['agent', looseAgent]] as const) {
+    for (const [qLabel, q] of [['broad', run], ['mob', 'Mob'], ['crowd', 'Crowd']] as const) {
+      const times = { old: [] as number[], new: [] as number[] };
+      let last: Awaited<ReturnType<typeof pair>> | null = null;
+      for (let i = 0; i < rounds; i += 1) {
+        last = await pair(viewer, q, `${label} ${qLabel} round ${i}`, true);
+        times.old.push(last.oldRun.tally.ms); times.new.push(last.newRun.tally.ms);
+      }
+      summary[`${label}/${qLabel}`] = {
+        old: { statements: last!.oldRun.tally.statements, rows: last!.oldRun.tally.rows, p50_ms: pct(times.old, 0.5), p95_ms: pct(times.old, 0.95) },
+        new: { statements: last!.newRun.tally.statements, rows: last!.newRun.tally.rows, p50_ms: pct(times.new, 0.5), p95_ms: pct(times.new, 0.95) },
+      };
+    }
+  }
+  console.log(`SPEED_S3_SEARCH_PEOPLE_BROAD ${JSON.stringify(summary)}`);
 });
