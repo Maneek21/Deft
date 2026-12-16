@@ -920,15 +920,17 @@ export function documentToolSchemas(callerSlug: Record<string, unknown>): Array<
 }
 
 /** A person's descriptions of the tools (buildHumanToolSchemas). */
+const personalKeyGuidance = ' Use 1 to 128 letters, digits or ._:- for idempotency_key. Unverified keys return UNKNOWN_COMPLETION. Check the original result before retrying.';
+
 export const HUMAN_DOCUMENT_TOOL_DESCRIPTIONS: Record<string, string> = {
   document_search: 'Search the Deft documents the connected user can open, by words in their title or text. Returns up to `limit` matches (default 8, at most 20), each with its title, drive name, a short snippet and its /d/ link. Use document_get for the full text.',
   document_get: 'Read one Deft document the connected user can open, by id: its title, drive, their role and its content as Markdown, each top-level block after a <!-- block:<id> --> line (the ids document_edit uses), and its /d/ link.',
   sheet_read_range: 'Read a bounded A1 range of a Deft spreadsheet the connected user can open (default A1:Z50, capped at 2,000 cells per call). Returns columns, revision, dimensions, and each row with raw A1 formulas/values, evaluated values, and formatted display strings.',
   drive_list: 'With no drive_id, list the Deft drives the connected user can open. With a drive_id, and optionally a folder_id in it, list that drive\'s folders and the documents they can open there.',
-  document_create: 'Create a Deft document from Markdown, or a spreadsheet (`kind: "spreadsheet"`) with optional columns and initial_rows, as the connected user: in drive_id (and folder_id in it) or (for documents) as a sub-page of parent_document_id, where they can edit, else in their My drive.',
-  document_edit: 'Edit a Deft document the connected user can edit, by its blocks: document_get first and use the <!-- block:<id> --> ids it shows. Each op is replace (block_id, markdown), insert_after (block_id, markdown), append (markdown) or delete (block_id). Where the edit lands follows the user\'s own setting for agent edits, the workspace trust level and the drive: straight in (landing "direct", with an undo action id) or as a suggestion they review in the document (landing "suggest"). mode "suggest" always makes it a suggestion.',
-  sheet_write_cells: 'Edit a Deft spreadsheet the connected user can edit using structured operations (set_cells, insert_rows, delete_rows, insert_cols, delete_cols, set_column): sheet_read_range first. The `ops` schema gives the fields of each operation and a worked example. Where the edit lands follows the user\'s own setting for agent edits, the workspace trust level and the drive: straight in (landing "direct", with an undo action id) or as a suggestion they review in the spreadsheet (landing "suggest"). mode "suggest" always makes it a suggestion.',
-  document_comment: 'Comment on a Deft document or spreadsheet as the connected user, who needs comment access or above: start a thread on a document block (block_id), a spreadsheet cell/range (cell_ref or range, e.g. "B5" or "B5:D8"), or on the whole item. The comment is posted now. It needs an idempotency_key, reused only to retry the same comment.',
+  document_create: 'Create a private document from Markdown or a spreadsheet with columns and initial_rows. Placement must be visible only to you, including My drive by default. Review sharing in Deft.' + personalKeyGuidance,
+  document_edit: 'Use document_get for block IDs. Edits require an idempotency_key. Only verified retries can return earlier suggestions. Make new edits and direct changes in Deft.' + personalKeyGuidance,
+  sheet_write_cells: 'Use sheet_read_range first. Edits require an idempotency_key. Only verified retries can return earlier suggestions. Make new changes in Deft.' + personalKeyGuidance,
+  document_comment: 'Comment retries require an idempotency_key and a verified result. Post new comments in Deft.' + personalKeyGuidance,
 };
 
 /** The old personal-MCP note tools (F15: backed by documents), kept as deprecated aliases (M8), and what replaces each. */

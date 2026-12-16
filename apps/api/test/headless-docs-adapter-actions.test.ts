@@ -202,7 +202,7 @@ test('unreadable live content is a typed proposal refusal before any suggestion 
   await assert.rejects(proposePersonalEdit(tx, {
     orgId: 'org', userId: 'member', documentId: 'doc', edit: { kind: 'document', ops: [{ op: 'append', markdown: 'x' }] },
     decide: async () => ({ summary: 'change', mcp_landing_reason: 'request_suggest' }),
-  }), error => error instanceof DocumentRefusal && error.code === 'INVALID_CONTENT');
+  }), error => error instanceof DocumentRefusal && error.code === 'INVALID_CONTENT' && error.status === 409);
 });
 
 test('escaped action titles and long references stay within a compact tool result', () => {
@@ -278,5 +278,16 @@ test('OAuth action replays check expiry after the target query', async t => {
     const adapter = tools.documentActionTransaction(name, edit, actor);
     assert.equal(await adapter.authorize(tx), true);
     await assert.rejects(adapter.project(tx, 'action'), { code: 'FORBIDDEN' });
+  }
+});
+
+test('personal descriptions disclose held edits and retry limits without changing employee schemas', () => {
+  for (const name of ['document_create', 'document_edit', 'sheet_write_cells', 'document_comment']) {
+    const text = tools.HUMAN_DOCUMENT_TOOL_DESCRIPTIONS[name]!;
+    assert.match(text, /128/);
+    assert.match(text, /UNKNOWN_COMPLETION/);
+    assert.doesNotMatch(text, /straight in|posted now/);
+    const original = tools.documentToolSchemas({}).find(tool => tool.name === name)!;
+    assert.match(JSON.stringify(original.inputSchema), /"maxLength":300/);
   }
 });

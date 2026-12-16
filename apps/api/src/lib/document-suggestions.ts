@@ -441,7 +441,7 @@ export async function proposePersonalEdit(tx: Tx, i: {
     else await insertTextProposal(tx, target, params, locked.document, edit.ops);
   } catch (error) {
     if (error instanceof DocumentWriteRefused) {
-      const status = { FORBIDDEN: 403, REVISION_CHANGED: 409, TOO_LARGE: 413, INVALID_CONTENT: 400, BUSY: 503 } as const;
+      const status = { FORBIDDEN: 403, REVISION_CHANGED: 409, TOO_LARGE: 413, INVALID_CONTENT: 409, BUSY: 503 } as const;
       throw new DocumentRefusal(status[error.code], error.code, error.message);
     }
     if (error instanceof DocumentEditRefused || error instanceof SheetEditRefused) {
