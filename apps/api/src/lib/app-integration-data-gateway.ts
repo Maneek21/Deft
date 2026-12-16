@@ -40,7 +40,26 @@ export function createAppIntegrationDataGateway<Tx>(ports:AppIntegrationDataGate
    ||account.scope.org_id!==caller.org_id||account.scope.owner_user_id!==caller.user_id
    ||account.scope.installation_id!==target.installation_id||account.connection.account_ref!==target.account_ref)throw denied();return account;
  }
- const dispatching=new Set<string>();
+ // Per-process only, lost on restart and not shared across instances.
+ // Fixed storage per gateway: 1024 UUIDs and deadlines, 24 KiB total.
+ // Infinity reserves an active slot even if a provider outlives its deadline.
+ const deadlines=new Float64Array(1024);
+ const ids=Buffer.alloc(deadlines.length*16);
+ function reserve(id:string){
+  const key=Buffer.from(id.replaceAll('-',''),'hex'),time=now();
+  let slot=-1;
+  for(let i=0;i<deadlines.length;i++){
+   if(deadlines[i]!<=time){if(slot<0)slot=i;continue;}
+   if(ids.compare(key,0,16,i*16,i*16+16)===0)throw uncertain();
+  }
+  if(slot<0)throw new AppError('Integration dispatch capacity reached','APP_RUNTIME_UNAVAILABLE',503,{reason:'dispatch_capacity',retryable:true});
+  key.copy(ids,slot*16);
+  deadlines[slot]=Infinity;
+  return slot;
+ }
+ const proofJournal:typeof ports.journal & {
+  withProof?<T>(id:string,work:(tx:Tx,locked:AppIntegrationInvocation|null,review:(account:AppIntegrationCurrentAccount)=>Promise<string>)=>Promise<T>):Promise<T>;
+ }=ports.journal;
  async function dataAccount(caller:AppIntegrationSourceCaller,target:AppIntegrationAccountScope,purpose:AppIntegrationSourcePurpose){
   const account=structuredClone(await ports.account(caller,target,purpose));
   checkTime(account.expires_at);
@@ -101,10 +120,10 @@ export function createAppIntegrationDataGateway<Tx>(ports:AppIntegrationDataGate
    const {input:discard,...envelope}=parsed;void discard;
    if(!isDeepStrictEqual(row.context,{...envelope,schema_version:'deft.app_data_authority.v1',input_digest:digest({operation:parsed.operation,input:parsed.input})}))throw denied();
    const id=parsed.request_id;
-   if(dispatching.has(id))throw uncertain();
-   const controller=new AbortController(),abort=()=>controller.abort(signal?.reason);signal?.throwIfAborted();signal?.addEventListener('abort',abort,{once:true});
-   const timer=setTimeout(()=>controller.abort(),Math.max(1,Date.parse(parsed.expires_at)-now()));
-   dispatching.add(id);
+   signal?.throwIfAborted();
+   const expires=Date.parse(parsed.expires_at),slot=reserve(id);
+   const controller=new AbortController(),abort=()=>controller.abort(signal?.reason);signal?.addEventListener('abort',abort,{once:true});
+   const timer=setTimeout(()=>controller.abort(),Math.max(1,expires-now()));
    let sent=false,deadline=Math.min(row.authority_expires_at,Date.parse(parsed.expires_at));
    const live=()=>{checkTime(deadline);controller.signal.throwIfAborted();};
    try{
@@ -114,7 +133,11 @@ export function createAppIntegrationDataGateway<Tx>(ports:AppIntegrationDataGate
     // Legacy transports have no send hook. Treat entry as a possible send.
     sent=!ports.reviewTransport;
     const reply=await ports.transport({...account,expires_at:deadline},parsed,controller.signal,{
-     pin:pin??'',check:async()=>{await retained(id,row);live();},sending:()=>{live();sent=true;}
+     pin:pin??'',check:async(locked?:AppIntegrationInvocation|null)=>{
+      if(locked===undefined)await retained(id,row);
+      else if(!isDeepStrictEqual(locked,row))throw stale();
+      live();
+     },sending:()=>{live();sent=true;}
     });
     live();
     if(!sent||!reply.result||reply.result.request_id!==id||reply.result.operation!==parsed.operation
@@ -130,15 +153,30 @@ export function createAppIntegrationDataGateway<Tx>(ports:AppIntegrationDataGate
     try{await ports.journal.finish(id,'indeterminate',row,deadline);}catch{/* Never replace the dispatch outcome with a cleanup error. */}
     if(sent)throw uncertain();
     throw error;
-   }finally{dispatching.delete(id);clearTimeout(timer);signal?.removeEventListener('abort',abort);}
+   }finally{deadlines[slot]=sent?expires:0;clearTimeout(timer);signal?.removeEventListener('abort',abort);}
   },
   async callback(raw:unknown,authorization:string|undefined){const input=AppDataRuntimeAuthorityRequestSchema.parse(raw);
    if(ports.preauthenticate)await ports.preauthenticate(input.scope,authorization);else await ports.authenticate(input.scope,authorization);
    const row=await retained(input.request_id);
    if(!isDeepStrictEqual(row.context,input))throw denied();const {account,pin}=await same(row);
    await retained(input.request_id,row);await ports.authenticate(input.scope,authorization,pin);
-   const {account:live}=await same(row);
-   await retained(input.request_id,row);
+   // A transport-bound callback requires a lock spanning the final proof.
+   // Credential-only fixtures retain their original ordered port checks.
+   if((ports.reviewTransport||pin)&&!proofJournal.withProof)throw stale();
+   let live:AppIntegrationCurrentAccount;
+   if(proofJournal.withProof)live=await proofJournal.withProof(input.request_id,async(tx,locked,review)=>{
+    if(!isDeepStrictEqual(locked,row))throw stale();
+    checkTime(Math.min(Date.parse(input.expires_at),account.expires_at,row.authority_expires_at));
+    const current=structuredClone(await ports.account(row.caller,row.target,row.purpose,tx));
+    if(current.identity!==account.identity||!isDeepStrictEqual(current.scope,input.scope)
+     ||!isDeepStrictEqual(current.connection,input.connection)||!isDeepStrictEqual(current.authority,input.authority)
+     ||await review(current)!==pin)throw stale();
+    return current;
+   });
+   else{
+    live=(await same(row)).account;
+    await retained(input.request_id,row);
+   }
    const deadline=Math.min(Date.parse(input.expires_at),account.expires_at,live.expires_at,row.authority_expires_at);
    checkTime(deadline);
    if(live.transport_digest!==account.transport_digest||account.identity!==live.identity||!isDeepStrictEqual(row.context,input))throw denied();

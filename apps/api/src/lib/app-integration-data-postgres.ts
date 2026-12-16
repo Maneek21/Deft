@@ -482,6 +482,13 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
     identity:JSON.stringify([permission.identity,reviewed.scope,reviewed.connection,reviewed.data_policy_digest,...(tool?[reviewed.action_consents??[]]:[])]),expires_at};
   };
  }
+ type DataAccount=import('./app-integration-data-gateway.js').AppIntegrationCurrentAccount;
+ async function reviewTransport(reviewed:DataAccount,tx?:AppRunTransaction){
+  const registry=await withRegistryGeneration(()=>getAppConnectionSessionRegistry(tx));
+  const proof=registry.dataTransportIdentity(reviewed.scope,reviewed.profile as Parameters<typeof registry.dataRuntime>[1]);
+  if(!reviewed.transport_digest||proof.digest!==reviewed.transport_digest)throw staleTransport();
+  return appDataDigest(proof);
+ }
  const journal={
   async begin(row:AppIntegrationInvocation){const context=metadataSchema.parse({caller:row.caller,target:row.target,authority:row.context});
    if(Buffer.byteLength(JSON.stringify(context))>32768)throw appDataDenied();
@@ -490,11 +497,17 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
     VALUES(${row.context.request_id},${row.caller.org_id},${row.caller.user_id},${row.target.installation_id},${row.caller.kind},${row.caller.principal_id},${row.purpose},
     ${row.identity},${new Date(row.authority_expires_at)},${row.context.operation},${row.context.input_digest},${JSON.stringify(context)}::jsonb,'inflight',1,${new Date(row.context.expires_at)})
     ON CONFLICT(request_id) DO NOTHING RETURNING request_id`);return result.rows.length===1;},
-  async read(id:string):Promise<AppIntegrationInvocation|null>{const result=await db.execute(sql`SELECT * FROM app_integration_data_invocations WHERE request_id=${id}`);
+  async read(id:string,tx?:AppRunTransaction):Promise<AppIntegrationInvocation|null>{
+   const result=await (tx??db).execute(sql`SELECT * FROM app_integration_data_invocations WHERE request_id=${id} ${tx?sql`FOR SHARE`:sql.empty()}`);
    const row=result.rows[0] as {request_id:string;revision:number;context:unknown;authority_identity:string;authority_expires_at:Date|string;purpose:AppIntegrationSourcePurpose;state:AppIntegrationInvocation['state']}|undefined;
    if(!row||row.request_id!==id||row.revision!==1)return null;
    const context=metadataSchema.parse(row.context);return {caller:context.caller,target:context.target,purpose:row.purpose,
     identity:row.authority_identity,authority_expires_at:new Date(row.authority_expires_at).getTime(),context:context.authority,state:row.state};},
+  // The immutable invocation cannot become terminal while we resolve the
+  // current principal and successor. Release the lock before external I/O.
+  async withProof<T>(id:string,work:(tx:AppRunTransaction,locked:AppIntegrationInvocation|null,review:(account:DataAccount)=>Promise<string>)=>Promise<T>):Promise<T>{
+   return db.transaction(async tx=>work(tx,await this.read(id,tx),current=>reviewTransport(current,tx)));
+  },
   async finish(id:string,state:'completed'|'indeterminate',original:AppIntegrationInvocation,deadline:number){
    const context=JSON.stringify({caller:original.caller,target:original.target,authority:original.context});
    // Acquire ownership before evaluating the clock. An UPDATE predicate alone
@@ -516,30 +529,26 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
  const staleTransport=()=>new AppError('Integration transport changed','APP_STALE',409);
  const gateway=createAppIntegrationDataGateway({account,journal,
   async preauthenticate(scope,authorization){await (await import('./app-connection-session-registry.js')).preauthenticateAppConnectionTransport(scope,authorization);},
-  async reviewTransport(reviewed){
-   const registry=await withRegistryGeneration(()=>getAppConnectionSessionRegistry());
-   const proof=registry.dataTransportIdentity(reviewed.scope,reviewed.profile as Parameters<typeof registry.dataRuntime>[1]);
-   if(!reviewed.transport_digest||proof.digest!==reviewed.transport_digest)throw staleTransport();
-   return appDataDigest(proof);
-  },
+  reviewTransport,
   async authenticate(scope,authorization,pin){
    const registry=await withRegistryGeneration(()=>getAppConnectionSessionRegistry());
    registry.authenticate(scope,authorization);
    if(!pin||appDataDigest(registry.dataTransportIdentity(scope))!==pin)throw staleTransport();
   },
-  async transport(reviewed,request,signal,boundary){
+  async transport(reviewed,request,signal,boundary?:{pin:string;check(locked:AppIntegrationInvocation|null):Promise<void>;sending():void}){
    const deadline=Math.min(reviewed.expires_at,Date.parse(request.expires_at));
    const checkTime=()=>{if(!Number.isFinite(deadline)||!(deadline>Date.now()))throw staleTransport();signal.throwIfAborted();};
    checkTime();
-   const registry=await withRegistryGeneration(()=>getAppConnectionSessionRegistry());
-   checkTime();
-   const profile=reviewed.profile as Parameters<typeof registry.dataRuntime>[1];
-   const proof=registry.dataTransportIdentity(reviewed.scope,profile);
-   if(!boundary||proof.digest!==reviewed.transport_digest||appDataDigest(proof)!==boundary.pin)throw staleTransport();
-   const runtime=registry.dataRuntime(reviewed.scope,profile,()=>{checkTime();boundary.sending();});
-   await boundary.check();
-   // The journal read may itself have waited across a deployment replacement.
-   await connectionRegistryFence();
+   const runtime=await journal.withProof(request.request_id,async(tx,locked)=>{
+    if(boundary)await boundary.check(locked);
+    checkTime();
+    const registry=await withRegistryGeneration(()=>getAppConnectionSessionRegistry(tx));
+    checkTime();
+    const profile=reviewed.profile as Parameters<typeof registry.dataRuntime>[1];
+    const proof=registry.dataTransportIdentity(reviewed.scope,profile);
+    if(!boundary||proof.digest!==reviewed.transport_digest||appDataDigest(proof)!==boundary.pin)throw staleTransport();
+    return registry.dataRuntime(reviewed.scope,profile,()=>{checkTime();boundary.sending();});
+   });
    checkTime();
    return runtime.request(request,signal);
   }

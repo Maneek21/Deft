@@ -22,7 +22,9 @@ test('transport revalidates aliases and deployment after a request memo was prim
  Object.assign(globalThis,{transportFixture:{bind(value:typeof ports){ports=value;return {};},
    proof(entries:typeof root[]){reads++;return revoked||!entries.length?[]:[{...entries[0]!,runtime_epoch:2,runtime_registration_id:successor.runtime_registration_id}];}}});
  const hook=registerHooks({resolve(name,ctx,next){
-  const body=ctx.parentURL?.endsWith('/app-connection-session-registry.ts')&&name==='./app-upgrade-trust-registry.js'?
+  const body=ctx.parentURL?.endsWith('/app-integration-data-postgres.ts')&&name==='./db.js'?
+    'export const db={transaction:async work=>work({execute:async()=>({rows:[]})})};':
+    ctx.parentURL?.endsWith('/app-connection-session-registry.ts')&&name==='./app-upgrade-trust-registry.js'?
     'export const trustedUpgradeRegistryEntries=globalThis.transportFixture.proof;':
     ctx.parentURL?.endsWith('/app-integration-data-postgres.ts')&&name==='./app-integration-data-gateway.js'?
     'export const createAppIntegrationDataGateway=globalThis.transportFixture.bind;':'';

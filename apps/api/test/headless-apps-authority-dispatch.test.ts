@@ -16,7 +16,11 @@ test('integration data admission through serialized transport and conditional jo
   endpoint:'https://setup.example.test/v1/connections',runtime_auth_token:'b'.repeat(43),authority_token_sha256:digest};
  const profile={...template.profile,operator_user_id:owner};
  const registration={org_id:randomUUID(),installation_id:randomUUID(),runtime_registration_id:randomUUID(),runtime_epoch:1};
- const direct={...template,...registration,profile};
+ const direct={...template,...registration,profile,connection_protocol:'credential_form.v1' as const};
+ const root={...direct,runtime_registration_id:randomUUID()};
+ let successor=false,revoked=false,locks=0,lockedAccounts=0,lockedRegistries=0;
+ const lockedTransactions=new Set<unknown>();
+ let delayRead:(()=>Promise<void>)|undefined;
  const start=Date.now(),expires=start+60000;
  let now=start;
  t.mock.method(Date,'now',()=>now);
@@ -32,7 +36,15 @@ test('integration data admission through serialized transport and conditional jo
  let entry:typeof direct|undefined=direct,fault='',identity='principal',reads=0;
  type Row={request_id:string;context:{authority:AppIntegrationInvocation['context']};state:string;revision:number;authority_identity:string;expires_at:Date};
  const rows=new Map<string,Row>(),dialect=new PgDialect(),sends:string[]=[];
- const db={async execute(query:SQL){
+ const db={async transaction<T>(work:(tx:unknown)=>Promise<T>){
+  const tx={execute:async(query:SQL)=>{
+   assert.match(dialect.sqlToQuery(query).sql,/FOR SHARE/);
+   lockedTransactions.add(tx);
+   locks++;
+   return db.execute(query);
+  }};
+  try{return await work(tx);}finally{lockedTransactions.delete(tx);}
+ },async execute(query:SQL){
   const {sql,params:p}=dialect.sqlToQuery(query);
   if(sql.startsWith('INSERT')){
    const request_id=String(p[0]);
@@ -42,11 +54,18 @@ test('integration data admission through serialized transport and conditional jo
   }
   const row=rows.get(String(p.find(value=>rows.has(String(value)))))!;
   if(sql.startsWith('SELECT')){
+   if(delayRead){const wait=delayRead;delayRead=undefined;const snapshot=structuredClone(row);await wait();return {rows:[snapshot]};}
    if(++reads===2){
+    if(fault==='successor')revoked=true;
     if(fault==='wait')now+=5000;
     if(fault==='closed')row.state='completed';
     if(fault==='swapped')row.authority_identity='other';
     if(fault==='deployment')entry=replacement;
+   }
+   if(reads===3){
+    if(fault==='callback-replace')entry=replacement;
+    if(fault==='callback-revoke')revoked=true;
+    if(fault==='callback-principal')identity='revoked';
    }
    return {rows:[structuredClone(row)]};
   }
@@ -65,6 +84,7 @@ test('integration data admission through serialized transport and conditional jo
   return {rows:[{request_id:fault==='wrong-id'?randomUUID():row.request_id}],rowCount:fault==='count'?0:1};
  }};
  const fetcher:typeof fetch=async(url,init)=>{
+  assert.equal(lockedTransactions.size,0,'no journal lock during provider I/O');
   sends.push(String(url)+' '+new Headers(init?.headers).get('authorization'));
   const request=JSON.parse(String(init?.body)),context=rows.get(request.request_id)!.context.authority;
   assert.deepEqual(request.input,{...ref,store_key:'records'});
@@ -72,16 +92,19 @@ test('integration data admission through serialized transport and conditional jo
   if(fault==='lost')rows.get(request.request_id)!.state='completed';
   if(fault==='network')throw Error('lost response');
   assert.equal((await gateway.callback(context,'Bearer '+token)).allowed,true);
+  if(fault==='post-callback')revoked=true;
   if(fault==='owner')identity='other';
   return Response.json({schema_version:'deft.app_data_result.v1',request_id:request.request_id,operation:request.operation,
    input_digest:context.input_digest,outcome:'completed',resource:{record_id:ref.record_id,content_digest:digest,revision:'opaque',label:'Message',
     data:{},tombstone:false,membership_generation:1,checkpoint_generation:1}});
  };
- const registry=async()=>{
+ const registry=async(tx?:unknown)=>{
+  if(tx){assert.ok(lockedTransactions.has(tx));lockedRegistries++;}
   if(fault==='outage')throw new AppError('Unavailable','APP_CONNECTION_PROFILE_UNAVAILABLE',503);
-  return new AppConnectionSessionRegistry({schema_version:'deft.app_connection_http_registrations.v1',entries:entry?[entry]:[],hosted_templates:[template]},fetcher,[],true);
+  return new AppConnectionSessionRegistry({schema_version:'deft.app_connection_http_registrations.v1',entries:successor?[root]:entry?[entry]:[],hosted_templates:[template]},fetcher,successor&&!revoked?[direct]:[],true);
  };
- const bind=(ports:AppIntegrationDataGatewayPorts<unknown>)=>createAppIntegrationDataGateway({...ports,account:async()=>{
+ const bind=(ports:AppIntegrationDataGatewayPorts<unknown>)=>createAppIntegrationDataGateway({...ports,account:async(_caller,_target,_purpose,tx)=>{
+  if(tx){assert.ok(lockedTransactions.has(tx));lockedAccounts++;}
   if(fault==='deny')throw new AppError('Denied','APP_ACCESS_DENIED',403);
   return {scope,profile,connection,authority,identity,expires_at:expires,resource_binding_id:scope.resource_binding_id,resource_key:'records',
    transport_digest:connectionTransportEntryDigest(entry??direct)};
@@ -100,7 +123,7 @@ test('integration data admission through serialized transport and conditional jo
  const {createPostgresAppIntegrationDataGateway}=await import('../src/lib/app-integration-data-postgres.js');
  const gateway=createPostgresAppIntegrationDataGateway({policyAuthority:async()=>{throw Error('unexpected policy');}});
  const mint=()=>gateway.mint(caller,target,'read','resource_read_metadata',{...ref,store_key:'records'});
- const reset=()=>{entry=direct;fault='';identity='principal';now=start;reads=0;sends.length=0;};
+ const reset=()=>{entry=direct;fault='';identity='principal';now=start;reads=0;sends.length=0;successor=revoked=false;locks=lockedAccounts=lockedRegistries=0;};
  const uncertain={status:503,details:{outcome:'indeterminate',retryable:false}};
  for(const [name,next] of Object.entries({hosted:undefined,endpoint:{...direct,endpoint:'https://other.example.test/v1/connections'},credential:replacement})){
   await t.test(name+' cannot inherit direct admission',async()=>{
@@ -126,12 +149,18 @@ test('integration data admission through serialized transport and conditional jo
   const results=await Promise.allSettled([gateway.dispatch(first),gateway.dispatch(second)]);
   assert.equal(sends.length,1);
   assert.equal(results[0]!.status,'rejected');assert.equal(results[1]!.status,'fulfilled');
+  assert.equal((results[0] as PromiseRejectedResult).reason.code,'APP_STALE');
+  assert.equal(rows.get(first.request_id)!.state,'indeterminate');
+  assert.equal(rows.get(second.request_id)!.state,'completed');
  });
  await t.test('simultaneous duplicate dispatch retains a single sender and completion owner',async()=>{
   reset();const request=await mint();
   const results=await Promise.allSettled([gateway.dispatch(request),gateway.dispatch(request)]);
   assert.equal(sends.length,1);
   assert.equal(results.filter(result=>result.status==='fulfilled').length,1);
+  const loser=results.find(result=>result.status==='rejected') as PromiseRejectedResult;
+  assert.equal(loser.reason.details.outcome,'indeterminate');
+  assert.equal(loser.reason.details.retryable,false);
   assert.equal(rows.get(request.request_id)!.state,'completed');
  });
  for(const [reason,code] of [['wait','APP_STALE'],['swapped','APP_STALE'],['closed','APP_STALE'],['deployment','APP_STALE'],
@@ -147,5 +176,69 @@ test('integration data admission through serialized transport and conditional jo
   reset();const request=await mint(),row=rows.get(request.request_id)!;
   entry=replacement;await assert.rejects(gateway.callback(row.context.authority,'Bearer '+token));
   entry=direct;row.authority_identity='other';await assert.rejects(gateway.callback(row.context.authority,'Bearer '+token));
+ });
+ await t.test('database successor disappears during send journal read with unchanged deployment',async()=>{
+  reset();successor=true;const request=await mint();fault='successor';
+  await assert.rejects(gateway.dispatch(request),{code:'APP_CONNECTION_PROFILE_UNAVAILABLE'});
+  assert.equal(sends.length,0);assert.equal(rows.get(request.request_id)!.state,'indeterminate');
+ });
+ for(const reason of ['callback-replace','callback-revoke','callback-principal']){
+  await t.test(reason+' during terminal journal read',async()=>{
+   reset();successor=reason==='callback-revoke';const request=await mint();fault=reason;
+   await assert.rejects(gateway.callback(rows.get(request.request_id)!.context.authority,'Bearer '+token),
+    {code:successor?'APP_CONNECTION_PROFILE_UNAVAILABLE':'APP_STALE'});
+   assert.equal(reads,3);assert.equal(sends.length,0);
+  });
+ }
+ await t.test('journal stays locked through final live proof on the same transaction',async()=>{
+  reset();const request=await mint();
+  assert.equal((await gateway.dispatch(request)).result?.outcome,'completed');
+  assert.equal(locks,2);assert.equal(lockedAccounts,1);assert.equal(lockedRegistries,2);
+ });
+ await t.test('folding a pre-send snapshot across callback misses unchanged-file successor revocation',async()=>{
+  reset();successor=true;
+  const admitted=await registry(),request=await mint();fault='post-callback';
+  await assert.rejects(gateway.dispatch(request),uncertain);
+  assert.equal(revoked,true);assert.equal(sends.length,1);
+  assert.equal(admitted.dataTransportIdentity(scope,profile).source,'successor');
+  const fresh=await registry();
+  assert.throws(()=>fresh.dataTransportIdentity(scope,profile),{code:'APP_CONNECTION_PROFILE_UNAVAILABLE'});
+  assert.equal(rows.get(request.request_id)!.state,'indeterminate');
+ });
+ for(const reason of ['zero','ack']){
+  await t.test('stale concurrent reader and later retry cannot resend after '+reason,async()=>{
+   reset();const request=await mint();fault=reason;
+   let resume!:()=>void;
+   delayRead=()=>new Promise<void>(resolve=>{resume=resolve;});
+   const stale=gateway.dispatch(request);
+   await assert.rejects(gateway.dispatch(request),uncertain);
+   assert.equal(rows.get(request.request_id)!.state,'inflight');
+   resume();await assert.rejects(stale,uncertain);
+   now=start+4999;await assert.rejects(gateway.dispatch(request),uncertain);
+   assert.equal(sends.length,1);
+  });
+ }
+ await t.test('capacity refuses without evicting live sends and expires at the original deadline',async()=>{
+  reset();const seed=await mint(),stored=rows.get(seed.request_id)!;
+  const active=new Map<string,AppIntegrationInvocation>();
+  const local=createAppIntegrationDataGateway({
+   account:async()=>({scope,profile,connection,authority,identity,expires_at:expires,resource_binding_id:scope.resource_binding_id,resource_key:'records'}),
+   journal:{begin:async()=>false,read:async id=>active.get(id)??null,finish:async()=>false},
+   authenticate:async()=>{},transport:async()=>{sends.push('sent');throw Error('unknown');}
+  });
+  function add(){
+   const request_id=randomUUID();
+   active.set(request_id,{caller,target,purpose:'read',identity,authority_expires_at:expires,state:'inflight',
+    context:{...stored.context.authority,request_id}});
+   return {...seed,request_id};
+  }
+  const first=add();
+  for(let i=0;i<1024;i++)await assert.rejects(local.dispatch(i?add():first),uncertain);
+  await assert.rejects(local.dispatch(add()),{code:'APP_RUNTIME_UNAVAILABLE',status:503,details:{reason:'dispatch_capacity',retryable:true}});
+  await assert.rejects(local.dispatch(first),uncertain);
+  assert.equal(sends.length,1024);
+  now+=5000;
+  const next=add();next.expires_at=new Date(now+5000).toISOString();active.get(next.request_id)!.context.expires_at=next.expires_at;
+  await assert.rejects(local.dispatch(next),uncertain);assert.equal(sends.length,1025);
  });
 });
