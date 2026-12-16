@@ -1726,7 +1726,7 @@ async function issueMcpToken({
   resourceScopes?: readonly EmployeeMcpResourceScope[];
   deactivateExisting?: boolean;
 }): Promise<{ raw: string; tokenId: string; scopes: readonly EmployeeMcpScope[] }> {
-  const keyId = crypto.randomUUID().replace(/-/g, '').slice(0, 24);
+  const keyId = crypto.randomBytes(32).toString('hex');
   const rawApiKey = `deft_${keyId}`;
   const keyPrefix = rawApiKey.slice(0, 12);
 
