@@ -12,8 +12,12 @@ test('reviewed owner connection admission enables only each eligible member’s 
     DEFT_APP_V5_RUNTIME_ACTIONS_ENABLED: 'true', DEFT_APP_RESOURCE_SYNC_CHANNEL_ENABLED: 'true',
     DEFT_APP_EXPERIENCE_RESOURCE_EXPOSURE_ENABLED: 'true', DEFT_APP_OWNER_CONNECTIONS_ENABLED: 'true' });
   const ring = (id: string) => ({ current: id, keys: { [id]: createHash('sha256').update(`owner-connections:${id}`).digest('base64') } });
-  process.env.DEFT_APP_RUN_KEYRINGS = await (await import('./fixtures/app-run-test-keyrings.js')).appRunKeyringsCoveringSharedDatabase(JSON.stringify({ schema_version: 'deft.app_run_keyring.v1',
-    run_encryption: ring('owner-enc'), receipt_signing: ring('owner-sign'), fingerprint: ring('owner-fp') }), 'owner-connections');
+  const ownKeyrings = JSON.stringify({ schema_version: 'deft.app_run_keyring.v1',
+    run_encryption: ring('owner-enc'), receipt_signing: ring('owner-sign'), fingerprint: ring('owner-fp') });
+  // The settings module checks this variable when it first loads; the runtime reads it again when it starts.
+  process.env.DEFT_APP_RUN_KEYRINGS = ownKeyrings;
+  process.env.DEFT_APP_RUN_KEYRINGS = await (await import('./fixtures/app-run-test-keyrings.js'))
+    .appRunKeyringsCoveringSharedDatabase(ownKeyrings, 'owner-connections');
   const [{ db, closeDb }, s, { and, eq }, web, runtime, attachments, { Hono }, { serve }, ownerRoutes,
     blobRoutes, experienceRoutes, channelRoutes, humanRoutes, { AppExperienceHumanActionService }, { AppExperienceExposureService }] = await Promise.all([
     import('../src/lib/db.js'), import('@deft/db/schema'), import('drizzle-orm'), import('../src/lib/web-sessions.js'),
