@@ -563,15 +563,22 @@ const timeoutSql = `SELECT set_config('lock_timeout', least($1::int, nullif(l.se
     set_config('statement_timeout', least($2::int, nullif(s.setting::int, 0))::text, true) AS statement_limit
     FROM pg_settings l CROSS JOIN pg_settings s WHERE l.name = 'lock_timeout' AND s.name = 'statement_timeout'`;
 const releaseReserveMs = 250;
+const maxBulkStatementMs = 3500;
 
 export function timedBulkTransaction(client: PoolClient, remaining: Remaining) {
   let limit = 0;
   let setupStarted = false;
   let terminal = false;
+  let writing = false;
+  let dispatched = false;
+  function beginWrites() {
+    requireTime(1);
+    writing = true;
+  }
   async function setup() {
     if (setupStarted) throw new BulkDeadline();
     setupStarted = true;
-    const ms = Math.min(3500,Math.floor(remaining()/3));
+    const ms = Math.min(maxBulkStatementMs,Math.floor(remaining()/3));
     if (ms < 1) throw new BulkDeadline();
     const result = await client.query(timeoutSql,[Math.min(3000,ms),ms]);
     if (result.rows.length !== 1 || !result.rows[0].lock_limit || !result.rows[0].statement_limit) {
@@ -587,7 +594,14 @@ export function timedBulkTransaction(client: PoolClient, remaining: Remaining) {
       // The last OAuth check and COMMIT must both fit before dispatching
       // that check. Recheck COMMIT separately after its acknowledgement.
       requireTime(terminal ? 2 : 1);
-      return client.query(query,params);
+      if (writing) dispatched = true;
+      try { return await client.query(query,params); }
+      catch (error) {
+        // An abort can restore session defaults before pg rejects. Invalidate
+        // here even if Drizzle wraps the error or a caller catches it.
+        limit = 0;
+        throw error;
+      }
     },
   } as PoolClient});
   const tx = Object.freeze({
@@ -607,16 +621,20 @@ export function timedBulkTransaction(client: PoolClient, remaining: Remaining) {
     if (result.command !== 'ROLLBACK') throw new BulkUncertain();
     return true;
   }
-  return {tx,setup,beforeCommit,checkCommit:()=>requireTime(1),rollback};
+  return {tx,setup,beginWrites,hasDispatchedWrite:()=>dispatched,
+    beforeCommit,checkCommit:()=>requireTime(1),rollback};
 }
 
 class BulkNotStarted extends Error {}
+class BulkDiscarded extends Error {
+  constructor(readonly failure: unknown) { super(); }
+}
 class BulkUncertain extends Error {}
 class BulkRefused extends Error {
   constructor(readonly answer: ToolResult) { super(); }
 }
 
-async function withBulkClient<T>(remaining: Remaining, work: (tx: DbTransaction) => Promise<T>,
+async function withBulkClient<T>(remaining: Remaining, work: (tx: DbTransaction, beginWrites: () => void) => Promise<T>,
   terminal: (tx: DbTransaction) => Promise<void> | undefined) {
   if (remaining() < checkoutMs) throw new BulkNotStarted();
   let client: PoolClient;
@@ -627,20 +645,25 @@ async function withBulkClient<T>(remaining: Remaining, work: (tx: DbTransaction)
     const guard = timedBulkTransaction(client,remaining);
     try {
       // Startup and BEGIN still depend on the driver's connection policy.
-      if (remaining() < 3) throw new BulkNotStarted();
+      // Leave one full work interval for BEGIN and at least the minimum
+      // setup budget. The first two round trips have no local guard yet.
+      if (remaining() < maxBulkStatementMs + 3) throw new BulkNotStarted();
       const begun = await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
       if (begun.command !== 'BEGIN') throw new BulkNotStarted();
       await guard.setup();
     } catch { throw new BulkNotStarted(); }
     let answer: T;
     try {
-      answer = await work(guard.tx);
+      answer = await work(guard.tx,guard.beginWrites);
       await guard.beforeCommit(terminal);
       guard.checkCommit();
     } catch (error) {
       try { clean = await guard.rollback(); }
       catch { throw new BulkUncertain(); }
-      if (!clean && !(error instanceof BulkRefused)) throw new BulkDeadline();
+      if (!clean) {
+        if (guard.hasDispatchedWrite()) throw new BulkUncertain();
+        if (!(error instanceof BulkRefused)) throw new BulkDiscarded(error);
+      }
       throw error;
     }
     try {
@@ -717,18 +740,21 @@ async function enterBulkLane(key: string, remaining: Remaining) {
 }
 
 // A busy answer reveals an in-flight identity. Hold the membership and
-// credential together through the decision, even after the first rollback.
-async function bulkRollback(error: unknown, ctx: BulkContext, advisory: boolean, keyed: boolean,
-  remaining: Remaining, effects: boolean) {
+// credential together on a fresh checkout after discarding the waiter.
+async function bulkRollback(failure: unknown, ctx: BulkContext, advisory: boolean, keyed: boolean,
+  remaining: Remaining, priorReceipt: boolean) {
+  const error = failure instanceof BulkDiscarded ? failure.failure : failure;
   if (error instanceof BulkTaskUpdateError) return errorResult(`${error.code}: ${error.message}`);
   if (error instanceof BulkExpired) return errorResult(new McpWriteError('FORBIDDEN').message);
   const pg = error as {code?: string; cause?: {code?: string}} | undefined;
   const code = pg?.cause?.code ?? pg?.code;
-  // Drizzle wraps driver-level setup failures in a query error.
+  // Rolling back this attempt says nothing about a previous submission.
+  if (priorReceipt) return errorResult(new McpWriteError('UNKNOWN_COMPLETION').message);
   if (error instanceof BulkDeadline || pg?.cause instanceof BulkDeadline || code === '57014' || remaining() < 1) {
-    return effects ? errorResult(new McpWriteError('UNKNOWN_COMPLETION').message) : noBulkChange();
+    return noBulkChange();
   }
   if (code !== '55P03' && code !== '40P01' && code !== '40001') {
+    if (failure instanceof BulkDiscarded) return noBulkChange();
     return errorResult(new McpWriteError('INVALID_EFFECT_RESULT').message);
   }
   if (!keyed || !advisory || remaining() < checkoutMs) return noBulkChange();
@@ -759,7 +785,7 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
   const unknown = errorResult(new McpWriteError('UNKNOWN_COMPLETION').message);
   const leave = await enterBulkLane(lock,remaining);
   if (!leave) return noBulkChange();
-  let effects = false;
+  let priorReceipt = false;
   let authorized = false;
   let advisory = false;
   let afterCommit: (() => Promise<void>) | undefined;
@@ -787,7 +813,7 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
     try { register(deliver); }
     catch { throw new BulkRefused(noBulkChange()); }
   }
-  const run = async (tx: DbTransaction) => {
+  const run = async (tx: DbTransaction, beginWrites: () => void) => {
     // Check advancing database time even though credential rows are locked.
     const checkExpiry = async () => {
       if (ctx.principal_kind === 'oauth' && await bulkCredentialError(tx,ctx,false)) throw new BulkExpired();
@@ -812,17 +838,21 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
               AND ${oauthAuditEvents.created_at} >= statement_timestamp() - interval '2 minutes'`))
       .orderBy(desc(oauthAuditEvents.created_at)).limit(1);
     if (existing) {
+      priorReceipt = true;
       return retry.replay(viewer,existing.metadata?.result);
     }
 
-    const effect = await viewer.bulkUpdateHumanTasks(parsed.data, async () => {
+    let prepared = false;
+    const beforeWrite = async () => {
+      if (prepared) return;
       registerDelivery();
       await checkExpiry();
-      if (remaining() < 1) throw new BulkDeadline();
-      effects = true;
-    });
-    if (!effects) await checkExpiry();
-    effects = true;
+      beginWrites();
+      prepared = true;
+    };
+    const effect = await viewer.bulkUpdateHumanTasks(parsed.data,beforeWrite);
+    // With unchanged targets the receipt itself is the first durable write.
+    if (!prepared) await beforeWrite();
     const answer = textResult(bulkSummary(effect.summary));
     await tx.insert(oauthAuditEvents).values({
       org_id:ctx.org_id, user_id:ctx.user_id, client_id:client, event:'mcp_idempotency_result',
@@ -838,8 +868,8 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
     if (remaining() < checkoutMs) return noBulkChange();
     let result: ToolResult;
     try {
-      result = await withBulkClient(remaining,async tx => {
-        try { return await run(tx); }
+      result = await withBulkClient(remaining,async (tx,beginWrites) => {
+        try { return await run(tx,beginWrites); }
         catch (error) {
           if (authorized && error instanceof BulkTaskUpdateError) await terminalClock(ctx,tx);
           throw error;
@@ -849,7 +879,7 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
       if (error instanceof BulkRefused) return error.answer;
       if (error instanceof BulkNotStarted) return noBulkChange();
       if (error instanceof BulkUncertain) return unknown;
-      return await bulkRollback(error,ctx,advisory,!!capped,remaining,effects);
+      return await bulkRollback(error,ctx,advisory,!!capped,remaining,priorReceipt);
     }
     if (settle) {
       handedOff = true;

@@ -941,24 +941,30 @@ test('delayed connected guest routing holds three bulk slots through finish and 
 
 test('driver times explicit execute, prepared, catch and finally paths and hides unsupported methods',async t=>{
   const state=fixture(t);
-  const client=await db.$client.connect();
-  try {
-    await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
-    const {tx,setup}=timedBulkTransaction(client,()=>5000);
-    await setup();
-    for (const name of ['query','selectDistinct','with','transaction','session','$client']) assert.equal(Reflect.get(tx,name),undefined);
-    const read=()=>tx.select({id:tasks.id}).from(tasks);
-    // Invalid fixture SQL still passes through the timed driver.
-    for(const exec of [()=>read().execute(),()=>read().prepare('fixture').execute(),
-      ()=>read().catch(()=>[]),()=>read().finally(()=>{})]){
+  for(const method of ['execute','prepared','catch','finally']){
+    const client=await db.$client.connect();
+    const controls=state.controls;
+    try {
+      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      const guard=timedBulkTransaction(client,()=>5000);
+      await guard.setup();
+      const {tx}=guard;
+      for (const name of ['query','selectDistinct','with','transaction','session','$client']) assert.equal(Reflect.get(tx,name),undefined);
+      const read=tx.select({id:tasks.id}).from(tasks);
+      // Each invalid statement aborts its own transaction.
       const before=state.trace.length;
-      await exec().catch(()=>{});
-      const trace=state.trace.slice(before);
-      assert.equal(trace.length,1);
-      assert.equal(state.controls,1);
-      assert.match(trace.at(-1)!,/^select/);
-    }
-  } finally {await client.query('ROLLBACK'); client.release();}
+      state.failAt=(_,sql)=>sql.startsWith('select');
+      if(method==='execute')await assert.rejects(read.execute());
+      else if(method==='prepared')await assert.rejects(read.prepare('fixture').execute());
+      else if(method==='catch')assert.deepEqual(await read.catch(()=>[]),[]);
+      else await assert.rejects(read.finally(()=>{}));
+      assert.equal(await guard.rollback(),false);
+      assert.equal(state.trace.length-before,1);
+      assert.equal(state.controls-controls,1);
+      assert.match(state.trace.at(-1)!,/^select/);
+    } finally {client.release(true);}
+  }
+  assert.deepEqual(state.releases,[true,true,true,true]);
 });
 
 test('real Drizzle pool BEGIN failure reproduces missing release but owned BEGIN destroys its client',async t=>{
