@@ -122,7 +122,10 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
     const value=Reflect.get(target,key);
     return typeof value==='function'?value.bind(target):value;
   }});
-  const fixture={db:observedDb,org,
+  const approvalSource=carrier(first);
+  let failProtocol=true;
+  const fixture={db:observedDb,org,approvalSource,
+    protocol(){if(failProtocol)throw Error('registry offline');return 'v2';},
     async authority(_:unknown,{installation_id:id}:{installation_id:string},guard:Function,_action:{action_key:string;action_binding_id:string}|'none',_tx:unknown,review:Function){
       return db.transaction(async tx=>{
         const binding=await tx.execute(sql`SELECT id FROM app_resource_bindings WHERE org_id=${org} AND owner_user_id=${owner} AND id=${id} AND state='active' FOR SHARE`);
@@ -139,6 +142,15 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
   };
   Object.assign(globalThis,{catalogDbFixture:fixture});
   const hook=registerHooks({resolve(specifier,ctx,next){
+    if(ctx.parentURL?.endsWith('/app-upgrade-trust-continuity.ts')){
+      const body=({
+       './app-connection-session-registry.js':'export const getAppConnectionSessionRegistry=async()=>({protocol:f.protocol});',
+       './app-connection-session-authority.js':'export const currentAppConnectionReadAuthority=async()=>f.approvalSource;',
+       './app-connection-current-locators.js':'export const currentConsentContinuationSourceLocators=()=>({limit:()=>[{record:f.approvalSource}]});',
+       './app-connection-upgrade-fence.js':'export const appConnectionUpgradeSourceIsAvailable=async()=>true;',
+      } as Record<string,string>)[specifier];
+      if(body)return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent('const f=globalThis.catalogDbFixture;'+body)};
+    }
     if(specifier==='./db.js'&&ctx.parentURL?.includes('/src/lib/')){
       return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent('export const db=globalThis.catalogDbFixture.db;')};
     }
@@ -151,6 +163,31 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
     return body?{shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent('const f=globalThis.catalogDbFixture;'+body)}:next(specifier,ctx);
   }});
   t.after(()=>{hook.deregister();Reflect.deleteProperty(globalThis,'catalogDbFixture');});
+  // Physical rollback of a transaction containing the real nomination loop.
+  // Synthetic admission facts isolate the outage from unrelated upgrade setup.
+  const {captureUpgradeApprovals}=await import('../src/lib/app-upgrade-trust-continuity.js');
+  const auditId=randomUUID();
+  const nominations=()=>db.transaction(async transaction=>{
+    await transaction.execute(sql`UPDATE app_installations SET state='disabled' WHERE org_id=${org} AND id=${first}`);
+    await transaction.execute(sql`INSERT INTO audit_log(id,org_id,action) VALUES (${auditId},${org},'rollback-marker')`);
+    const replies=[[{owner_user_id:owner,consent_expires_at:new Date(expiry)}],
+      [{owner_connection_admission_id:'a',operator_user_id:owner}],[{snapshot:{connection_transport_digest:digest}}],
+      [{id:owner,role:'owner'}],[],[]];
+    const query={from:()=>query,where:()=>query,orderBy:()=>query,limit:()=>query,then:(done:Function)=>done(replies.shift())};
+    const tx=new Proxy(transaction,{get:(target,key)=>key==='select'?()=>query:Reflect.get(target,key)});
+    const approved=await captureUpgradeApprovals(tx as never,org,first,first,[owner],undefined as never);
+    assert.equal(approved.length,1);
+    return approved[0]!.source.session_id;
+  });
+  await assert.rejects(nominations(),{code:'APP_CONNECTION_PROFILE_UNAVAILABLE',status:503});
+  const markerCount=async()=>(await pool.query('SELECT id FROM audit_log WHERE org_id=$1 AND id=$2',[org,auditId])).rowCount;
+  assert.equal(await markerCount(),0);
+  assert.equal((await pool.query('SELECT state FROM app_installations WHERE org_id=$1 AND id=$2',[org,first])).rows[0].state,'active');
+  failProtocol=false;
+  assert.equal(await nominations(),approvalSource.session_id);
+  assert.equal(await markerCount(),1);
+  await pool.query('DELETE FROM audit_log WHERE org_id=$1 AND id=$2',[org,auditId]);
+  await pool.query("UPDATE app_installations SET state='active' WHERE org_id=$1 AND id=$2",[org,first]);
   const {createPostgresAppIntegrationDataGateway}=await import('../src/lib/app-integration-data-postgres.js');
   const gateway=createPostgresAppIntegrationDataGateway({policyAuthority:async()=>{throw Error('unexpected policy');}});
   const list=()=>gateway.toolAccounts(actor,targets);
@@ -276,6 +313,10 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
     SELECT gen_random_uuid()::text,$1,'system','app_runtime_registration',$2,'app.upgrade_continuity.registration',value
     FROM jsonb_array_elements($3::jsonb)`,[org,outsideRegistration,JSON.stringify(items)]);};
   const unrelated=(epoch:number)=>({...alias,registration_id:outsideRegistration,installation_id:outside,runtime_epoch:epoch});
+  await addAliases([{...unrelated(1),registration_id:randomUUID()}]);
+  await assert.rejects(list(),unavailable);
+  await assert.rejects(scalarFirst(),{code:'APP_CONNECTION_PROFILE_UNAVAILABLE',status:503});
+  await pool.query('DELETE FROM audit_log WHERE org_id=$1 AND entity_id=$2',[org,outsideRegistration]);
   await addAliases(Array.from({length:255},(_,i)=>unrelated(i+1)));
   assert.deepEqual(await list(),forward);
   await drift(()=>addAliases([unrelated(256)]),scalarFirst,{code:'APP_CONNECTION_PROFILE_UNAVAILABLE',status:503});

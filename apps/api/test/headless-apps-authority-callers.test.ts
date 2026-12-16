@@ -29,7 +29,7 @@ test('registry failure and global overflow reach authority consumers',async t=>{
   resource_binding_id:randomUUID(),resource_key:'messages',target_key:'mail',runtime_epoch:1,grant_epoch:1,lifecycle_epoch:1,
   profile_digest:digest,package_digest:digest,grant_snapshot_digest:digest,consent_expires_at:new Date(Date.now()+60000).toISOString()};
  const at=new Date().toISOString();
- const source={session_id:randomUUID(),scope,profile,revision:1,state:'connected',callback_state_hash:'a'.repeat(64),
+ const source={session_id:randomUUID(),scope,profile,action_consents:[],revision:1,state:'connected',callback_state_hash:'a'.repeat(64),
   callback_consumed:true,callback_expires_at:scope.consent_expires_at,account:{account_ref:'a',label:'A'},
   runtime_session_ref:'runtime',created_at:at,updated_at:at};
  let mode='failure',reads=0,inspection='';
@@ -39,17 +39,21 @@ test('registry failure and global overflow reach authority consumers',async t=>{
   if(mode==='failure')throw Object.assign(Error('private fault'),{code:'55P03'});
   return {rows:[[1,257,root.org_id,null,null,digest,digest]]};
  }} as never);
- const fixture={source,db:{transaction:(work:Function)=>work(driver)},finish:(...args:unknown[])=>{inspection=String(args[2]);},
+ let checkouts=0,authorityFault:unknown;
+ const fixture={source,authority(){if(authorityFault)throw authorityFault;return source;},
+  db:{transaction:(work:Function)=>{checkouts++;return work(driver);}},finish:(...args:unknown[])=>{inspection=String(args[2]);},
   admission:{scope,connection:{account_ref:'a'},expires_at:Date.now()+60000,store:{supplemental_effects:[{action_key:'send',key:'effect',version:'v'}]}}};
  Object.assign(globalThis,{callerFixture:fixture});
  const hooks=registerHooks({resolve(name,ctx,next){
   const parent=ctx.parentURL?.split('/').at(-1);
   let body='';
+  if(parent==='app-data.ts'&&name==='../lib/app-resource-sync-web-authority.js')
+   body='export class ResourceSyncWebAuthenticationError extends Error{};export const resourceSyncWebAuthority=async()=>({actor:{org_id:f.source.scope.org_id,actor_id:f.source.scope.owner_user_id},web_session:{sid:"sid",expires_at:Date.now()+60000}});';
   if(parent==='app-upgrade-trust-registry.ts'&&name==='./db.js')body='export const db=f.db;';
   if(parent==='app-upgrade-trust-continuity.ts')body=({
    './app-connection-current-locators.js':'export const currentConsentContinuationSourceLocators=()=>({limit:()=>[{record:f.source}]});',
    './app-connection-session-service.js':'export const AppConnectionSessionRecordSchema={parse:v=>v};',
-   './app-connection-session-authority.js':'export const currentAppConnectionReadAuthority=async()=>f.source;',
+   './app-connection-session-authority.js':'export const currentAppConnectionReadAuthority=f.authority;',
    './app-connection-upgrade-fence.js':'export const appConnectionUpgradeSourceIsAvailable=async()=>true;',
   } as Record<string,string>)[name]??'';
   if(parent==='app-resource-observation-authority.ts'&&name==='./app-connection-upgrade-fence.js')
@@ -67,8 +71,16 @@ test('registry failure and global overflow reach authority consumers',async t=>{
    './app-data-authority.js':'export const appDataDigest=()=>"d",currentAppDataAuthority=async()=>f.admission,appDataRetainedGuard=()=>null,appDataDenied=()=>Error("unexpected denial");',
   } as Record<string,string>)[name]??'';
   if(parent==='app-runtime-authority-service.ts'&&name==='./db.js')body='export const db={select:()=>({from:()=>({where:()=>({limit:()=>[{app_installation_id:f.source.scope.installation_id}]})})})};';
+  if(parent==='app-connection-consent-continuation-service.ts')body=({
+   './db.js':'export const db={transaction:work=>f.reviewTransaction(work)};',
+   './app-connection-consent-continuation-store.js':'export class PostgresConsentContinuationStore{metadata(){return null}};export const ConsentContinuationRecordSchema={},continuationDenied=()=>Error("denied"),assertContinuationSource=()=>{},lockContinuationTarget=()=>{};',
+   './app-connection-upgrade-fence.js':'export const appConnectionUpgradeSourceIsAvailable=async()=>true;',
+   './app-attachment-sync-authority.js':'export const loadConsentContinuationBindingIdentity=()=>f.identity;',
+   './app-owner-connection-authority.js':'export const assertOwnerConnectionRegistration=()=>({reference:{}});',
+   './app-attachment-sync-consent.js':'export const attachmentSyncConsentReview=()=>({});',
+  } as Record<string,string>)[name]??'';
   if(parent==='app-connection-consent-continuation-service.ts'&&name==='./app-connection-session-authority.js')
-   body='export const currentConsentContinuationAuthority=async()=>f.source,currentAppConnectionReadAuthority=async()=>f.source,retainedWebGuard=()=>null;';
+   body='export const currentConsentContinuationAuthority=async()=>({...f.source,expires_at:Date.now()+60000}),currentAppConnectionReadAuthority=async()=>f.source,retainedWebGuard=()=>null;';
   return body?{shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent('const f=globalThis.callerFixture;'+body)}:next(name,ctx);
  }});
  t.after(()=>{hooks.deregister();Reflect.deleteProperty(globalThis,'callerFixture');});
@@ -89,7 +101,7 @@ test('registry failure and global overflow reach authority consumers',async t=>{
  const upgrades=await import('../src/lib/app-connection-upgrade-authority.js');
  const reattach=await import('../src/lib/app-connection-reattachment-authority.js');
  const continuation=await import('../src/lib/app-connection-consent-continuation-authority.js');
- const {assertFreshContinuation}=await import('../src/lib/app-connection-consent-continuation-service.js');
+ const {assertFreshContinuation,assertContinuationClosureIdentity,AppConnectionConsentContinuationService}=await import('../src/lib/app-connection-consent-continuation-service.js');
  const local=await import('../src/lib/app-local-job-service.js');
  const {productionBackgroundAccessPorts}=await import('../src/lib/app-runtime-background-access.js');
  const {runtimeBackgroundAccessAuthority}=await import('../src/lib/app-runtime-authority-service.js');
@@ -131,6 +143,32 @@ test('registry failure and global overflow reach authority consumers',async t=>{
    policy_digest:digest,resource_descriptor_digest:digest,actions:[{action_key:'send',contract_digest:digest}],
    limits:{max_records_per_page:50,max_page_bytes:100000,max_retained_records:1000,max_retained_bytes:1000000,min_interval_seconds:300},
    connection_profile:profile,connection_profile_digest:digest,connection_transport_digest:digest}};
+ const {AppError}=await import('../src/lib/app-errors.js');
+ const missing={...locked,manifest:{owner_connections:[{...policy,key:'sibling'}]}};
+ await t.test('missing policy on profiled admission remains denied',async()=>{
+  await assert.rejects(loadOwnerConnectionAdmission(fixtureTx([[admission]]),org_id,
+   {admission_id:randomUUID(),admission_digest:digest},missing as never,undefined,undefined,undefined,true),
+   {code:'APP_ACCESS_DENIED',status:403});
+ });
+ for(const error of [new AppError('absent','APP_NOT_FOUND',404),new AppError('private','APP_ACCESS_DENIED',403),
+    new AppError('review','APP_REVIEW_REQUIRED',409),new AppError('outage','APP_RUNTIME_UNAVAILABLE',503)]){
+  Object.assign(fixture,{lookup:()=>{throw error;}});
+  if(error.status===503)await assert.rejects(context.context(installation_id),error);
+  else assert.deepEqual((await context.context(installation_id)).targets,[]);
+ }
+ Object.assign(fixture,{lookup:getAppConnectionSessionRegistry});
+ let reviewTransactions=0;
+ Object.assign(fixture,{identity:{...authority,binding:{...authority.binding,consent_lifetime:null}},
+  reviewTransaction(work:Function){
+   reviewTransactions++;
+   let select=0;
+   const mock={from:()=>mock,where:()=>mock,limit:()=>[],for:()=>[{record:source}]};
+   return work(new Proxy(driver,{get:(target,key)=>{
+    if(key==='select'&&select<2){select++;return ()=>mock;}
+    if(key==='execute')return async()=>({rows:[{snapshot:{}}]});
+    return Reflect.get(target,key);
+   }}));
+  }});
  const calls:Record<string,()=>Promise<unknown>>={
   'owner admission':()=>loadOwnerConnectionAdmission(fixtureTx([[admission]]),org_id,
    {admission_id:randomUUID(),admission_digest:digest},locked as never),
@@ -145,6 +183,9 @@ test('registry failure and global overflow reach authority consumers',async t=>{
   'upgrade':()=>upgrades.appConnectionUpgradeRuntimeAuthority({},undefined),
   'session v2':()=>upgrades.appConnectionRuntimeV2Authority({},undefined),
   'continuation':()=>continuation.appConnectionConsentContinuationRuntimeAuthority({},undefined),
+  'continuation review':()=>new AppConnectionConsentContinuationService(caller,undefined as never).review({
+   installation_id,target_key,source_session_id:source.session_id,request_id:randomUUID(),consent_expires_at:scope.consent_expires_at}),
+  'continuation closure':()=>assertContinuationClosureIdentity(driver as never,caller,undefined as never,{...source,source} as never),
   'continuation service':()=>assertFreshContinuation(driver as never,caller,undefined as never,source as never),
   'worker claim':()=>local.localJobClaim({},undefined),'worker complete':()=>local.localJobComplete({},undefined),
   'worker authority':()=>local.localJobAuthority({},undefined),'worker visibility':()=>local.localJobVisibility({},undefined),
@@ -164,9 +205,11 @@ test('registry failure and global overflow reach authority consumers',async t=>{
  });
  for(mode of ['failure','overflow']){
   for(const [label,call] of Object.entries(calls)){
-   const before=reads;
+   const before=reads,opened=checkouts;
    await assert.rejects(call(),{code:'APP_CONNECTION_PROFILE_UNAVAILABLE',status:503},label);
    assert.equal(reads,before+1,label);
+   if(label==='continuation review'||label==='continuation service'||label==='continuation closure'||label==='owner admission'||label==='historical admission')
+    assert.equal(checkouts,opened,label+' must use supplied transaction');
    console.log(mode,label,'503');
   }
   const response=await appConnectionSessionRoutes.request('/runtime/authority',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
@@ -175,12 +218,22 @@ test('registry failure and global overflow reach authority consumers',async t=>{
   assert.match(message,/APP_CONNECTION_PROFILE_UNAVAILABLE/);
   assert.doesNotMatch(message,/private fault|55P03|alias_total/);
   console.log(mode,'HTTP session authority 503');
-  await t.test(mode+' must not become an empty data context',{todo:'AppDataService.contextOwned catches all AppErrors, service owner required'},async()=>{
+  await t.test(mode+' must not become an empty data context',async()=>{
    const beforeContext=reads;
    const result=context.context(scope.installation_id);
    await assert.rejects(result,{code:'APP_CONNECTION_PROFILE_UNAVAILABLE',status:503});
    assert.equal(reads,beforeContext+1);
   });
+  const routes=(await import('../src/routes/app-data.js')).createAppDataRoutes();
+  for(const operation of ['context','resolve']){
+   const result=await routes.request('/installations/'+installation_id+'/'+operation,operation==='resolve'?
+    {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({schema_version:'deft.app_data_resolve.v1',target_key,store_key:'mail'})}:{});
+   const body=await result.text();
+   assert.equal(result.status,503,body);
+   assert.match(body,/APP_CONNECTION_PROFILE_UNAVAILABLE/);
+   assert.doesNotMatch(body,/targets|private fault|55P03|alias_total/);
+   console.log(mode,operation,'HTTP 503');
+  }
   assert.equal(inspection,'indeterminate');
   console.log(mode,'inspection indeterminate');
   const replies=[[{owner_user_id:caller.user_id,consent_expires_at:new Date(Date.now()+60000)}],
@@ -193,4 +246,54 @@ test('registry failure and global overflow reach authority consumers',async t=>{
   assert.equal(replies.length,0);
   console.log(mode,'upgrade not nominated, retryable');
  }
+ assert.equal(reviewTransactions,2);
+ mode='valid';
+ const activate=async(transaction:typeof driver=driver)=>{
+  const replies=[[{owner_user_id:caller.user_id,consent_expires_at:new Date(Date.now()+60000)}],
+   [{owner_connection_admission_id:'a',operator_user_id:caller.user_id}],[{snapshot:{connection_transport_digest:digest}}],
+   [{id:caller.user_id,role:'owner'}],[],[]];
+  const query={from:()=>query,where:()=>query,orderBy:()=>query,limit:()=>query,then:(done:Function)=>done(replies.shift())};
+  const tx=new Proxy(transaction,{get:(target,key)=>key==='select'&&replies.length?()=>query:Reflect.get(target,key)});
+  return captureUpgradeApprovals(tx as never,org_id,scope.installation_id,scope.app_version_id,[caller.user_id],undefined as never);
+ };
+ for(authorityFault of [new AppError('private','APP_ACCESS_DENIED',403),new AppError('review','APP_REVIEW_REQUIRED',409)])
+  assert.deepEqual(await activate(),[]);
+ for(authorityFault of [new AppError('drift','APP_STALE',409),new AppError('changed','APP_STATE_CONFLICT',409),
+   new AppError('wrong status','APP_ACCESS_DENIED',503),Error('private')]){
+  await assert.rejects(activate(),{code:'APP_CONNECTION_PROFILE_UNAVAILABLE',status:503,
+   details:{retryable:true,outcome:'not_nominated',reason:'registry_unavailable'}});
+ }
+ authorityFault=undefined;
+ scope.profile_digest=(await import('../src/lib/app-connection-session-registry.js')).connectionProfileDigest(profile as never);
+ // Drive the real Drizzle transaction owner against an offline client. A late
+ // fault must discard earlier nominations before any publication or retry.
+ const control:string[]=[];
+ const owner=drizzle({query:async(query:{text:string})=>{
+  const sql=query.text.trim().toLowerCase();
+  if(['begin','commit','rollback'].includes(sql)){control.push(sql);return {rows:[]};}
+  assert.match(sql,/registry_alias_limit/);
+  return {rows:[]};
+ }} as never);
+ const published=new Set<string>();
+ const upgrade=async(fail:boolean)=>{
+  const result=await owner.transaction(async transaction=>{
+   const earlier=await activate(transaction as unknown as typeof driver);
+   assert.equal(earlier.length,1);
+   if(fail){
+    authorityFault=new AppError('registry changed','APP_STALE',409,{reason:'registry_changed'});
+    try{await activate(transaction as unknown as typeof driver);}finally{authorityFault=undefined;}
+   }
+   return earlier;
+  });
+  for(const item of result)published.add(item.source.session_id);
+  return result.map(item=>item.source.session_id);
+ };
+ await assert.rejects(upgrade(true),{code:'APP_CONNECTION_PROFILE_UNAVAILABLE',status:503});
+ assert.deepEqual(control,['begin','rollback']);
+ assert.equal(published.size,0);
+ assert.deepEqual(await upgrade(false),[source.session_id]);
+ assert.deepEqual(await upgrade(false),[source.session_id]);
+ assert.equal(published.size,1);
+ assert.deepEqual(control,['begin','rollback','begin','commit','begin','commit']);
+ console.log('transaction controls',control,'continuation checkout delta 0');
 });

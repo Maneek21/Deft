@@ -42,7 +42,7 @@ export function continuationSessionView(r:ConsentContinuationRecord){
 export async function assertFreshContinuation(tx:AppRunTransaction,caller:ExperienceCaller,guard:WebAuthorityGuard,r:ConsentContinuationRecord){
  const current=await currentConsentContinuationAuthority(caller,{installation_id:r.scope.installation_id,target_key:r.scope.target_key},guard,(r.scope.consent_expires_at===null?null:new Date(r.scope.consent_expires_at)),tx,r.scope.consent_lifetime);
  if(!isDeepStrictEqual(current.scope,r.scope)||!isDeepStrictEqual(current.profile,r.profile)||!isDeepStrictEqual(current.action_consents,r.action_consents))throw continuationDenied();
- const registry=await getAppConnectionSessionRegistry();if(registry.transportDigest(r.scope.org_id,r.scope.installation_id,r.profile)!==r.transport_digest)throw continuationDenied();
+ const registry=await getAppConnectionSessionRegistry(tx);if(registry.transportDigest(r.scope.org_id,r.scope.installation_id,r.profile)!==r.transport_digest)throw continuationDenied();
  await assertContinuationSource(tx,r);
  const snapshot=await tx.execute(sql`SELECT to_jsonb(b) AS snapshot FROM app_resource_bindings b WHERE b.org_id=${r.scope.org_id} AND b.id=${r.scope.resource_binding_id}`);
  if(!isDeepStrictEqual(snapshot.rows[0]?.snapshot,r.binding_before))throw continuationDenied();return current;
@@ -57,7 +57,7 @@ export async function assertContinuationClosureIdentity(tx:AppRunTransaction,cal
  const identities=(actions:typeof r.action_consents)=>actions.map(({consent_digest,expires_at,consent_lifetime,...pins})=>pins);
  if(!isDeepStrictEqual({...current.scope,consent_expires_at:r.scope.consent_expires_at,...(r.scope.consent_lifetime?{consent_lifetime:r.scope.consent_lifetime}:{})},r.scope)||!isDeepStrictEqual(current.profile,r.profile)
    ||!isDeepStrictEqual(identities(current.action_consents),identities(r.action_consents)))throw continuationDenied();
- if((await getAppConnectionSessionRegistry()).transportDigest(r.scope.org_id,r.scope.installation_id,r.profile)!==r.transport_digest)throw continuationDenied();
+ if((await getAppConnectionSessionRegistry(tx)).transportDigest(r.scope.org_id,r.scope.installation_id,r.profile)!==r.transport_digest)throw continuationDenied();
  await assertContinuationSource(tx,r);
  const snapshot=await tx.execute(sql`SELECT to_jsonb(b) AS snapshot FROM app_resource_bindings b WHERE b.org_id=${r.scope.org_id} AND b.id=${r.scope.resource_binding_id}`);
  if(!isDeepStrictEqual(snapshot.rows[0]?.snapshot,r.binding_before))throw continuationDenied();
@@ -121,7 +121,7 @@ export class AppConnectionConsentContinuationService{
    const reviewedAt=Date.now(),now=new Date(reviewedAt).toISOString(),review_expires_at=new Date(Math.min(reviewedAt+120000,fresh.expires_at,appConsentDeadline(input.consent_expires_at, input.consent_lifetime))).toISOString();
    const next=ConsentContinuationRecordSchema.parse({session_id:input.request_id,revision:0,state:'preparing',activation_started:false,scope:fresh.scope,profile:fresh.profile,
     source:{session_id:old.session_id,session_revision:old.revision,scope:old.scope,runtime_session_ref:old.runtime_session_ref,account_ref:old.account.account_ref,action_consents:old.action_consents},
-    action_consents:fresh.action_consents,transport_digest:(await getAppConnectionSessionRegistry()).transportDigest(fresh.scope.org_id,fresh.scope.installation_id,fresh.profile),review_expires_at,
+    action_consents:fresh.action_consents,transport_digest:(await getAppConnectionSessionRegistry(tx)).transportDigest(fresh.scope.org_id,fresh.scope.installation_id,fresh.profile),review_expires_at,
     reviewed_at:now,binding_before:snapshot.rows[0]!.snapshot,attachment_consent_digest,review:null,result:null,created_at:now,updated_at:now});
    continuationRequest(next,'prepare',Math.min(Date.now()+30000,Date.parse(review_expires_at)));
    return this.store.create(tx,this.caller,next,Math.min(Date.now()+30000,fresh.expires_at,Date.parse(review_expires_at),...fresh.action_consents.map(a=>appConsentDeadline(a.expires_at, a.consent_lifetime))));

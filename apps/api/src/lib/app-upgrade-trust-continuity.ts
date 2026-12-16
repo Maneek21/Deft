@@ -135,16 +135,14 @@ export async function captureUpgradeApprovals(tx: UpgradeTx, orgId: string, inst
         operator_role: operatorRole as CapturedUpgradeApproval['operator_role'], transport_digest: String(admission.snapshot.connection_transport_digest),
         connection_protocol: (await getAppConnectionSessionRegistry(tx)).protocol(source.scope, source.profile) });
     } catch (error) {
-      if (!(error instanceof AppError)) throw error;
-      if (error.code === 'APP_CONNECTION_PROFILE_UNAVAILABLE') {
-        // The caller owns the upgrade transaction. Abort before it can publish
-        // a partial approval list. No owner or installation identifiers escape.
-        const outcome = new AppError('Upgrade not nominated because the registry is unavailable',
-          'APP_CONNECTION_PROFILE_UNAVAILABLE', 503,
-          { retryable: true, outcome: 'not_nominated', reason: 'registry_unavailable' });
-        throw Object.defineProperty(outcome, 'cause', { value: error });
-      }
-      if (error.code !== 'APP_ACCESS_DENIED' && error.code !== 'APP_REVIEW_REQUIRED') throw error;
+      if (error instanceof AppError && ((error.code === 'APP_ACCESS_DENIED' && error.status === 403)
+        || (error.code === 'APP_REVIEW_REQUIRED' && error.status === 409))) continue;
+      // The caller owns the upgrade transaction. Abort before it can publish
+      // a partial approval list. No owner or installation identifiers escape.
+      const outcome = new AppError('Upgrade not nominated. Retry the same review after registry verification is available.',
+        'APP_CONNECTION_PROFILE_UNAVAILABLE', 503,
+        { retryable: true, outcome: 'not_nominated', reason: 'registry_unavailable' });
+      throw Object.defineProperty(outcome, 'cause', { value: error });
     }
   }
   return output;

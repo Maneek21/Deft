@@ -162,7 +162,7 @@ export async function loadHistoricalSyncClosureAuthority(tx: AppRunTransaction, 
     || scope.consent_lifetime !== (binding.consent_lifetime ?? undefined)
     || scope.profile_digest !== admission.connection_profile_digest || !isDeepStrictEqual(record.profile, admission.connection_profile)
     || record.runtime_session_ref !== snapshot.connection.runtime_session_ref || record.account.account_ref !== snapshot.connection.account_ref) throw fail();
-  const registry = await getAppConnectionSessionRegistry();
+  const registry = await getAppConnectionSessionRegistry(tx);
   registry.assertReady(scope, record.profile); // Metadata only; no Runtime handle or request is returned.
   const receipt = await resolveObservationConnectionReceipt(tx, record, registry);
   if (snapshot.connection.expected_custody_generation !== (receipt?.custody_generation ?? null)
