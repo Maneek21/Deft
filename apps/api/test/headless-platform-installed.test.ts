@@ -45,7 +45,7 @@ test('installed execution keeps the verified target through the last wait on bot
   const dialect=new PgDialect();
   let locked=false,transactions=0,updates=0,violation=false,listed=0;
   const persisted=new Map<string,any>();
-  let file='active',lookup='',statusReads=0,original:any;
+  let file='active',lookup='',statusReads=0,original:any,replaceOnSnapshot=false;
   const run=uuid(),recordId=uuid();
   let dispatched=false,afterInsert=false;
   let clockJump=false,shareLocks=0;
@@ -77,11 +77,16 @@ test('installed execution keeps the verified target through the last wait on bot
       if(fault==='visibility')throw Error('visibility unavailable');
       if(clockJump)Date.now=()=>now()+31000;
       const {sql,params}=dialect.sqlToQuery(query);
+      if(replaceOnSnapshot&&sql.includes('WITH custody')){
+        replaceOnSnapshot=false;
+        file='changed';
+      }
       if(lookup&&sql.startsWith('SELECT j.request_id')){
         statusReads++;
         assert.ok(params.includes(review.key));
         assert.ok(params.includes(original.metadata.field_digests.record_id));
         if(lookup.startsWith('late'))file='changed';
+        if(lookup==='late-empty')return {rows:[]};
         const row={request_id:original.metadata.envelope.request_id,accepted_run_id:run,state:'completed',safe_outcome:'approved'};
         return {rows:lookup.endsWith('many')?[row,{...row,request_id:uuid()}]:[row]};
       }
@@ -186,6 +191,7 @@ test('installed execution keeps the verified target through the last wait on bot
   const f={actor,db,gateway,stateful:()=>fault.startsWith('stateful'),remember(m:any){metadata=m;},async direct(){
       external();
       const opened=file;
+      if(lookup==='wait-choices'||lookup==='wait-catalog')replaceOnSnapshot=true;
       if(['successor-only','template-only','wrong-profile'].includes(fault))throw Error('unreviewed');
       const registry=f.registry();
       const digest=registry.transportDigest(),protocol=registry.reviewedProtocol();
@@ -229,6 +235,9 @@ test('installed execution keeps the verified target through the last wait on bot
       return fault!=='review';
     },
     read:(_id:string,_tx:unknown,lock:boolean)=>{
+      if(lookup==='wrong-input')return {...original,metadata:{...original.metadata,field_digests:{record_id:digest}}};
+      if(lookup==='wrong-owner')return {...original,metadata:{...original.metadata,caller:{...original.metadata.caller,principal_id:uuid()}}};
+      if(lookup==='wrong-run')return {...original,run_id:uuid()};
       if(lookup)return original;
       if(fault==='remove-on-lock'&&lock)fault='registry-unavailable';
       if(fault==='retry'||fault==='lost'||fault==='callback-end'&&lock)return {metadata,state:'indeterminate',prepared:null,run_id:null};
@@ -320,6 +329,23 @@ test('installed execution keeps the verified target through the last wait on bot
     }
   }
   assert.deepEqual({effects,begins,failures},{effects:0,begins:0,failures:[]});
+  for(const rpc of [true,false])for(lookup of ['wait-choices','wait-catalog','late-empty','wrong-input','wrong-owner','wrong-run']){
+    file='active';statusReads=0;
+    const params=lookup==='wait-choices'?{name:tool.key,arguments:{}}:lookup==='wait-catalog'?{name:catalog.key,arguments:{}}:
+      {name:signedStatus.key,arguments:{account:'beta',record_id:recordId}};
+    const response=await mcpServerV1Routes.request(rpc?'/':'/tools/call',{method:'POST',
+      headers:{authorization:'Bearer fixture','content-type':'application/json'},
+      body:JSON.stringify(rpc?{jsonrpc:'2.0',id:8,method:'tools/call',params}:params)});
+    const body=await response.json() as any;
+    const result=body.result??body;
+    assert.equal(result.isError,true,lookup);
+    assert.equal(records.at(-1).metadata.outcome,'refused',lookup);
+    assert.doesNotMatch(JSON.stringify(result),new RegExp('alpha|beta|approved|not_found|'+requestId+'|'+run));
+    assert.equal(statusReads,lookup.startsWith('wait-')?0:1);
+    if(lookup.startsWith('wait-'))assert.equal(file,'changed');
+    assert.equal(effects,0);
+    assert.equal(begins,0);
+  }
   lookup='';file='active';
   for(const path of ['/','/tools/call']){
     fault='';rows=structuredClone(base);
