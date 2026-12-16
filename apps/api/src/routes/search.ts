@@ -12,7 +12,7 @@ import { messageSearchMatch } from '../lib/message-search-match.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { liveProjectSql } from '../lib/my-tasks.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
-import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
+import { fullWorkspaceViewSql, personVisibleSql } from '../lib/people-visibility-sql.js';
 import { unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { humanModuleActor } from '../lib/module-service.js';
 import { searchAuthorizedModuleResourcesWithDiagnostics as searchModuleRecords } from '../lib/resource-search-service.js';
@@ -145,6 +145,41 @@ export function searchRouteDocumentsQuery(i: { orgId: string; userId: string; q:
     .limit(i.limit ?? 8);
 }
 
+/**
+ * The people group of GET /api/search: active members only (a removed member
+ * is not listed). A guest finds only the people who share a space with them,
+ * by name only, and sees no email address but their own
+ * (lib/people-visibility.ts).
+ *
+ * The caller's view is read live inside this one statement
+ * (fullWorkspaceViewSql: their active org_members role here, or the agent
+ * fallback with no membership), never from the session or token, and never
+ * kept between requests. It is the same rule as `peopleViewer`, without a
+ * separate lookup first.
+ */
+export async function searchPeopleGroup(i: { orgId: string; userId: string; q: string }) {
+  const pattern = `%${escapeSearchLike(i.q)}%`;
+  const fullView = fullWorkspaceViewSql(i.userId, sql`${i.orgId}`);
+  // The guest rule (personVisibleSql for a guest viewer), used only when the
+  // live check above says the caller has no full view.
+  const guestVisible = personVisibleSql({ orgId: i.orgId, userId: i.userId, guest: true }, users.id);
+  return db.select({
+    id: users.id, name: users.name,
+    email: sql<string | null>`CASE WHEN ${fullView} OR ${users.id} = ${i.userId} THEN ${users.email} END`,
+    avatar_url: users.avatar_url,
+  })
+    .from(users)
+    .innerJoin(orgMembers, eq(users.id, orgMembers.user_id))
+    .where(and(
+      eq(orgMembers.org_id, i.orgId),
+      eq(orgMembers.is_active, true),
+      visibleLiveMemberForOrg(orgMembers.org_id),
+      sql`CASE WHEN ${fullView} THEN true ELSE ${guestVisible} END`,
+      sql`CASE WHEN ${fullView} THEN ${or(ilike(users.name, pattern), ilike(users.email, pattern))} ELSE ${ilike(users.name, pattern)} END`,
+    ))
+    .limit(5);
+}
+
 function messageFilters(c: { req: { query: (name: string) => string | undefined } }): MessageSearchFilters {
   return {
     authorId: c.req.query('author_id') || undefined,
@@ -266,24 +301,8 @@ searchRoutes.get('/', async (c) => {
       .orderBy(desc(tasks.updated_at))
       .limit(5);
 
-    // Search people: active members only (a removed member is not listed).
-    // A guest finds only the people who share a space with them, by name
-    // only, and sees no email address (lib/people-visibility.ts).
-    const viewer = await peopleViewer(user.org_id, user.id);
-    const peopleRows = await db.select({
-      id: users.id, name: users.name, email: users.email, avatar_url: users.avatar_url,
-    })
-      .from(users)
-      .innerJoin(orgMembers, eq(users.id, orgMembers.user_id))
-      .where(and(
-        eq(orgMembers.org_id, user.org_id),
-        eq(orgMembers.is_active, true),
-        visibleLiveMemberForOrg(orgMembers.org_id),
-        personVisibleSql(viewer, users.id),
-        viewer.guest ? ilike(users.name, pattern) : or(ilike(users.name, pattern), ilike(users.email, pattern)),
-      ))
-      .limit(5);
-    const peopleResults = peopleRows.map((person) => ({ ...person, email: emailFor(viewer, person.id, person.email) }));
+    // Search people (searchPeopleGroup).
+    const peopleResults = await searchPeopleGroup({ orgId: user.org_id, userId: user.id, q });
 
     // Search messages (with optional filters: author_id, space_id, date_from, date_to): the first page;
     // GET /api/search/messages?cursor=messages_next_cursor lists the rest.
