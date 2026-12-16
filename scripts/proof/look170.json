@@ -1,10 +1,10 @@
 {
-  "asked_at": "2026-12-16T10:51:21.662Z",
+  "asked_at": "2026-12-16T11:09:25.445Z",
   "jobs": [
     {
-      "name": "sim1-toasts-before-5",
-      "before": "59d08fe8678459fd6f841e8ccf68739627f9547f",
-      "after": "59d08fe8678459fd6f841e8ccf68739627f9547f",
+      "name": "sim1-toasts-diag-1",
+      "before": "465bb8fb25bf4f0eac580f4937b53f5754a6db60",
+      "after": "465bb8fb25bf4f0eac580f4937b53f5754a6db60",
       "pages": [
         "sim1-toasts-phone"
       ],
@@ -13,10 +13,7 @@
       ],
       "devices": [
         "phone",
-        "short",
-        "w820",
-        "w820s",
-        "laptop"
+        "w820s"
       ],
       "accents": [
         "violet"
