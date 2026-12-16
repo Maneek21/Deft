@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { tsImport } from 'tsx/esm/api';
 import {
   VERIFIED_BEARER_CACHE_MAX_ENTRIES,
   VERIFIED_BEARER_CACHE_SWEEP_MS,
@@ -50,9 +51,9 @@ test('cache keys are stable within one instance and independent across fresh ins
   assert.ok(!key.includes(bearer));
   assert.ok(key === verifiedBearerKey(bearer));
   assert.ok(key !== verifiedBearerKey(bearer + 'x'));
-  // A new module URL runs the same initializer as a fresh process, without
-  // sending any inputs or derived values across a process boundary.
-  const fresh = await import(new URL('../src/lib/verified-bearer-cache.ts?fresh', import.meta.url).href);
+  // tsImport loads the same module in a fresh namespace, keeping all values in memory.
+  const fresh: typeof import('../src/lib/verified-bearer-cache.js') =
+    await tsImport('../src/lib/verified-bearer-cache.js', import.meta.url);
   const other = fresh.verifiedBearerKey(bearer);
   assert.ok(other === fresh.verifiedBearerKey(bearer));
   assert.ok(key !== other, 'fresh instances must derive independent cache keys');
