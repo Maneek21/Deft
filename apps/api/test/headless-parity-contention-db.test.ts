@@ -7,9 +7,14 @@ import {and, eq, sql} from 'drizzle-orm';
 import {agentEmployees,taskAssignees,taskWatchers,projectSpaces,oauthGrants, oauthAccessTokens, spaces, spaceMembers, orgs, users, orgMembers, projects, tasks, taskActivity, notifications, attentionItems, oauthAuditEvents, mcpTokens} from '@deft/db/schema';
 import {closeDb, db, type DbTransaction} from '../src/lib/db.js';
 import {setupSocket} from '../src/socket.js';
-import {humanTaskBulkUpdate} from '../src/lib/mcp-tools/human/domains/tasks.js';
+import {bulkUpdateTasks} from '../src/lib/task-bulk-update.js';
+import {humanTaskBulkUpdate as invokeBulk} from '../src/lib/mcp-tools/human/domains/tasks.js';
 import {errorResult} from '../src/lib/mcp-tools/types.js';
 import {safeTestDatabaseUrl} from './fixtures/safe-test-database.js';
+
+function humanTaskBulkUpdate(...[args,ctx]: Parameters<typeof invokeBulk>) {
+  return invokeBulk(args,{requestStartedAtMs:performance.now(),...ctx});
+}
 
 const url = safeTestDatabaseUrl();
 if (process.env.DEFT_API_TEST_SHARD && !url) throw new Error('Parity tests require a disposable database');
@@ -180,13 +185,46 @@ test('bulk first submissions serialize across PostgreSQL connections and roll ba
     const granted = await oauth(tokens[0]!,'oauth');
     assert.equal(granted.isError,false);
     assert.deepEqual(await oauth(tokens[1]!,'oauth'),granted);
-    for (const change of ['scope','expiry','access token','grant']) {
+    // PostgreSQL advances expiry naturally while this transaction holds the
+    // target. No credential row changes after the request starts.
+    for (const replay of [false,true]) {
+      const input = {idempotency_key:replay ? 'natural-replay':'natural-write',
+        task_ids:ids.slice(0,3),updates:replay ? {priority:'p0'} : {assignee_id:members[2]!}};
+      const natural = () => submit(input,{...ctx,principal_kind:'oauth',client_id,grant_id,token_id:tokens[0]!});
+      if (replay) assert.equal((await natural()).isError,false);
+      const prior=await facts();
+      let waiting:ReturnType<typeof natural> | undefined;
+      await db.transaction(async tx => {
+        await tx.select({id:tasks.id}).from(tasks).where(eq(tasks.id,ids[0]!)).for('update');
+        await db.update(oauthAccessTokens).set({expires_at:sql`clock_timestamp() + interval '1500 milliseconds'`})
+          .where(eq(oauthAccessTokens.id,tokens[0]!));
+        waiting=natural();
+        const end=performance.now()+1200;
+        let blocked=false;
+        while (performance.now()<end) {
+          const result=await tx.execute(sql`SELECT 1 FROM pg_locks
+            WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+          if (result.rows.length) {blocked=true; break;}
+          await new Promise(resolve=>setTimeout(resolve,10));
+        }
+        assert.ok(blocked,'target lock must block before expiry');
+        await tx.execute(sql`SELECT pg_sleep(greatest(0,extract(epoch from (expires_at-clock_timestamp()))))
+          FROM oauth_access_tokens WHERE id=${tokens[0]!}`);
+      });
+      assert.deepEqual(await bounded(waiting!,'natural expiry'),forbidden);
+      assert.deepEqual(await facts(),prior);
+      await db.update(oauthAccessTokens).set({expires_at:new Date(Date.now()+600000)})
+        .where(eq(oauthAccessTokens.id,tokens[0]!));
+    }
+    for (const change of ['scope','grant scope','expiry','access token','grant']) {
+      await db.update(oauthGrants).set({scopes:ctx.scopes}).where(eq(oauthGrants.id,grant_id));
       await db.update(oauthAccessTokens).set({scopes:ctx.scopes,expires_at:new Date(Date.now()+600000),revoked_at:null})
         .where(eq(oauthAccessTokens.grant_id,grant_id));
       held = signal(); release = signal(); owner = undefined;
       const submitted = tokens.map(id => oauth(id,'first-' + change));
       await waitForBlock(Promise.race(submitted));
-      if (change === 'grant') await db.update(oauthGrants).set({revoked_at:new Date()}).where(eq(oauthGrants.id,grant_id));
+      if (change === 'grant scope') await db.update(oauthGrants).set({scopes:[]}).where(eq(oauthGrants.id,grant_id));
+      else if (change === 'grant') await db.update(oauthGrants).set({revoked_at:new Date()}).where(eq(oauthGrants.id,grant_id));
       else await db.update(oauthAccessTokens).set(change === 'scope' ? {scopes:[]} : change === 'expiry'
         ? {expires_at:new Date(0)} : {revoked_at:new Date()}).where(eq(oauthAccessTokens.grant_id,grant_id));
       release.open();
@@ -228,17 +266,21 @@ test('bulk first submissions serialize across PostgreSQL connections and roll ba
     assert.deepEqual(loser,errorResult('Another request is in progress. Retry shortly with the same key and input.'));
     assert.deepEqual(await run('timeout'),await winner);
     // Occupy two slots with a winner and a confirmed waiter, then hold
-    // the other hot key on the third connection until independent progress.
+    // the other hot key on the third connection during the nonbulk probe.
     held = signal(); release = signal(); owner = undefined;
     const hot = [run('hot-a'),run('hot-a')];
     await waitForBlock(Promise.race(hot));
     holdNext = true;
     const hotB = [run('hot-b'),run('hot-b')];
     await atBarrier(secondHeld.wait,Promise.race(hotB));
-    const other = await bounded(run('independent',[ids[3]!],{priority:'p2'}),'independent call');
-    assert.equal(other.isError,false);
+    const overflow=Array.from({length:60},(_,i)=>run('overflow-'+i));
+    const probe=await bounded(db.execute(sql`SELECT 1 AS ok`),'nonbulk checkout');
+    assert.equal(probe.rows[0]?.ok,1);
+    for (const answer of await Promise.all(overflow)) assert.deepEqual(answer.structuredContent,
+      {code:'ATTEMPT_NOT_APPLIED',retryable:true});
     release.open();
     for (const answer of await Promise.all([...hot,...hotB])) assert.equal(answer.isError,false);
+    assert.equal((await run('independent',[ids[3]!],{priority:'p2'})).isError,false);
     spy.mock.restore();
 
     await db.insert(spaces).values({id:space_id,org_id,name:'Shared'});
@@ -312,6 +354,57 @@ test('bulk first submissions serialize across PostgreSQL connections and roll ba
         await db.update(agentEmployees).set({unhealthy:true}).where(target);
         assert.equal((await assign('unhealthy')).isError,true);
       } finally { release.open(); await Promise.allSettled([pending]); }
+      // Both surfaces see independently owned live tasks. Only the MCP
+      // transaction requires an eligible employee even with active membership.
+      const twin = [randomUUID(),randomUUID()];
+      const owner = members[2]!;
+      await db.update(projects).set({lead_id:owner}).where(eq(projects.id,project_id));
+      await db.insert(tasks).values(twin.map((id,i)=>({id,org_id,project_id,created_by:owner,
+        number:10+i,title:'Assignee comparison',priority:'p1' as const})));
+      const web = (task_ids:string[],updates:Parameters<typeof bulkUpdateTasks>[0]['updates']) =>
+        bulkUpdateTasks({task_ids,updates},{orgId:org_id,userId:user_id});
+      const assigned = async (id:string) => (await db.select({id:tasks.assignee_id}).from(tasks)
+        .where(eq(tasks.id,id)))[0]!.id;
+      await db.insert(orgMembers).values({org_id,user_id:employee,role:'member'});
+      try {
+        const healthy={is_active:true,is_deleted:false,unhealthy:false};
+        for (const [label,patch] of Object.entries({paused:{is_active:false},deleted:{is_deleted:true},unhealthy:{unhealthy:true}})) {
+          await db.update(agentEmployees).set({...healthy,...patch}).where(eq(agentEmployees.user_id,employee));
+          await db.update(tasks).set({assignee_id:null}).where(eq(tasks.id,twin[0]!));
+          assert.equal((await web([twin[0]!],{assignee_id:employee})).updated,1);
+          assert.equal(await assigned(twin[0]!),employee);
+          const prior=await facts();
+          assert.deepEqual(await run('ineligible-'+label,[twin[1]!],{assignee_id:employee}),
+            errorResult('INVALID_ASSIGNEE: Choose an active workspace member or an active, healthy, nondeleted agent.'));
+          assert.deepEqual(await facts(),prior);
+        }
+        await db.update(agentEmployees).set(healthy).where(eq(agentEmployees.user_id,employee));
+        for (const id of [employee,recipient]) {
+          assert.equal((await run('assign-'+id,[twin[1]!],{assignee_id:id})).isError,false);
+          assert.equal(await assigned(twin[1]!),id);
+        }
+      } finally {
+        await db.update(tasks).set({assignee_id:null}).where(eq(tasks.assignee_id,employee));
+        await db.delete(orgMembers).where(and(eq(orgMembers.org_id,org_id),eq(orgMembers.user_id,employee)));
+      }
+
+      const deletedProject=randomUUID();
+      const archived=[randomUUID(),randomUUID()];
+      await db.insert(projects).values({org_id,id:deletedProject,name:'Lifecycle',prefix:'LC',lead_id:owner});
+      await db.insert(tasks).values(archived.map((id,i)=>({id,org_id,project_id:deletedProject,
+        created_by:owner,number:i+1,title:'Live task',priority:'p1' as const})));
+      await db.update(projects).set({is_deleted:true}).where(eq(projects.id,deletedProject));
+      for (const mixed of [false,true]) {
+        const priority=mixed?'p3':'p2';
+        const webIds=mixed ? [archived[0]!,twin[0]!] : [archived[0]!];
+        assert.equal((await web(webIds,{priority})).updated,webIds.length);
+        const snapshot=await facts();
+        for (const id of webIds) assert.equal(snapshot.tasks.find(row=>row.id===id)?.priority,priority);
+        const mcpIds=mixed ? [archived[1]!,twin[1]!] : [archived[1]!];
+        assert.deepEqual(await run('lifecycle-'+mixed,mcpIds,{priority}),
+          errorResult('TASK_NOT_FOUND: Choose accessible tasks in a live project.'));
+        assert.deepEqual(await facts(),snapshot);
+      }
     } finally {
       await db.update(tasks).set({assignee_id:recipient}).where(eq(tasks.id,ids[3]!));
       await db.delete(agentEmployees).where(eq(agentEmployees.org_id,org_id));
@@ -326,8 +419,14 @@ test('bulk first submissions serialize across PostgreSQL connections and roll ba
       return Reflect.apply(poolQuery,this,params);
     });
     const warnings = t.mock.method(console,'warn',() => {});
-    const grouped = () => run('sync-fault',ids.slice(0,3),{assignee_id:members[2]!});
+    let finish:(()=>Promise<void>)|undefined;
+    const grouped = () => submit({task_ids:ids.slice(0,3),updates:{assignee_id:members[2]!},idempotency_key:'sync-fault'},
+      {...ctx,afterResponse:callback=>{finish=callback;}});
+
     const saved = await grouped();
+    assert.ok(finish);
+    assert.equal(warnings.mock.calls.length,0);
+    await Promise.all([finish(),finish()]);
     failSync.mock.restore();
     assert.equal(saved.isError,false);
     assert.deepEqual(await grouped(),saved);
@@ -351,21 +450,31 @@ test('bulk first submissions serialize across PostgreSQL connections and roll ba
   }
 });
 
-for (const access of ['watcher','co-assignee','project link','space member']) {
+for (const access of ['watcher','co-assignee','project link','space member','lead']) {
   test('sole ' + access + ' access is protected through commit and rechecked after revocation', {
     skip: !url, timeout: 20000,
   }, async t => {
     const org_id = randomUUID(), user_id = randomUUID(), other = randomUUID();
     const project_id = randomUUID(), task_id = randomUUID(), space_id = randomUUID();
-    const ctx = {org_id,user_id,role:access === 'watcher' ? 'member' as const : 'guest' as const,scopes:['write:tasks']};
+    const token_id=randomUUID(),client_id=randomUUID(),grant_id=randomUUID();
+    const ctx = {org_id,user_id,token_id,...(access==='lead' ? {principal_kind:'oauth' as const,client_id,grant_id} : {principal_kind:'human' as const}),
+      role:access === 'watcher' ? 'member' as const : 'guest' as const,scopes:['write:tasks']};
     const run = (key:string) => humanTaskBulkUpdate({task_ids:[task_id],updates:{priority:'p2'},idempotency_key:key},ctx);
     const held = signal(), release = signal();
     let pending:ReturnType<typeof run> | undefined;
+    let reassignment:ReturnType<typeof bulkUpdateTasks> | undefined;
+    let holder=0;
     await db.insert(orgs).values({id:org_id,name:'Access',slug:org_id});
     try {
       await db.insert(users).values([user_id,other].map(id => ({id,name:id})));
       await db.insert(orgMembers).values([{org_id,user_id,role:ctx.role},{org_id,user_id:other,role:'member'}]);
-      await db.insert(projects).values({id:project_id,org_id,name:'Access',prefix:'W',lead_id:other});
+      if(access==='lead') {
+        await db.insert(oauthGrants).values({id:grant_id,org_id,user_id,client_id,app_name:'Fixture',scopes:ctx.scopes});
+        await db.insert(oauthAccessTokens).values({id:token_id,org_id,user_id,client_id,grant_id,
+          token_hash:randomUUID(),resource:'https://example.invalid/mcp',scopes:ctx.scopes,expires_at:new Date(Date.now()+600000)});
+      } else await db.insert(mcpTokens).values({org_id,user_id,id:token_id,principal_kind:'human',name:'Test',
+        token_hash:randomUUID(),token_prefix:randomUUID().slice(0,18),scopes:ctx.scopes});
+      await db.insert(projects).values({id:project_id,org_id,name:'Access',prefix:'W',lead_id:access==='lead'?user_id:other});
       const room = access === 'project link' || access === 'space member';
       await db.insert(tasks).values({id:task_id,org_id,project_id,created_by:other,assignee_id:other,
         title:'Witness',number:1,priority:'p1',metadata:room ? {} : {visibility:'restricted'}});
@@ -374,9 +483,12 @@ for (const access of ['watcher','co-assignee','project link','space member']) {
         await db.insert(spaceMembers).values({space_id,user_id});
         await db.insert(projectSpaces).values({space_id,project_id});
       } else if (access === 'watcher') await db.insert(taskWatchers).values({task_id,user_id});
-      else await db.insert(taskAssignees).values({task_id,user_id});
+      else if (access==='co-assignee') await db.insert(taskAssignees).values({task_id,user_id});
+      const web=()=>bulkUpdateTasks({task_ids:[task_id],updates:{priority:'p0'}},{orgId:org_id,userId:user_id});
+      assert.equal((await web()).updated,1);
 
       const revoke = async (tx:DbTransaction) => {
+        if (access === 'lead') await tx.update(projects).set({lead_id:other}).where(eq(projects.id,project_id));
         if (access === 'watcher') await tx.delete(taskWatchers).where(eq(taskWatchers.task_id,task_id));
         if (access === 'co-assignee') await tx.delete(taskAssignees).where(eq(taskAssignees.task_id,task_id));
         if (access === 'project link') await tx.delete(projectSpaces).where(eq(projectSpaces.project_id,project_id));
@@ -387,6 +499,7 @@ for (const access of ['watcher','co-assignee','project link','space member']) {
         const reply = Reflect.apply(original,this,params);
         if (!(params[0] as {text?:string})?.text?.startsWith('insert into "oauth_audit_events"')) return reply;
         return Promise.resolve(reply).then(async result => {
+          holder=(this as unknown as {processID:number}).processID;
           held.open(); await bounded(release.wait,'release sole witness',7000); return result;
         });
       });
@@ -399,24 +512,47 @@ for (const access of ['watcher','co-assignee','project link','space member']) {
         }), (err:any) => (err.cause?.code ?? err.code) === '55P03');
       };
       await blocked(revoke);
+      if(access==='lead') {
+        await blocked(async tx=>tx.update(oauthAccessTokens).set({revoked_at:new Date()}).where(eq(oauthAccessTokens.id,token_id)));
+        await blocked(async tx=>tx.update(oauthGrants).set({scopes:[]}).where(eq(oauthGrants.id,grant_id)));
+      } else await blocked(async tx=>tx.update(mcpTokens).set({revoked_at:new Date()}).where(eq(mcpTokens.id,token_id)));
       if (room) await blocked(async tx => tx.update(spaces).set({name:'Changed'}).where(eq(spaces.id,space_id)));
+      if (access==='watcher') {
+        // A competing Web reassignment must wait for the MCP transaction.
+        reassignment=bulkUpdateTasks({task_ids:[task_id],updates:{assignee_id:null}},{orgId:org_id,userId:other});
+        const end=performance.now()+1800;
+        let waiting=false;
+        do {
+          const locks=await bounded(db.execute(sql`SELECT 1 FROM pg_locks
+            WHERE NOT granted AND ${holder}::int=ANY(pg_blocking_pids(pid))`),'Web assignment wait');
+          if(locks.rows.length) { waiting=true; break; }
+          await new Promise(resolve=>setTimeout(resolve,10));
+        } while(performance.now()<end);
+        assert.ok(waiting);
+      }
       release.open();
       assert.equal((await pending).isError,false);
+      if(reassignment) {
+        assert.equal((await bounded(reassignment,'Web assignment')).updated,1);
+        const [saved]=await db.select({assignee:tasks.assignee_id,priority:tasks.priority}).from(tasks).where(eq(tasks.id,task_id));
+        assert.deepEqual(saved,{assignee:null,priority:'p2'});
+      }
       pause.mock.restore();
       await db.transaction(revoke);
+      await assert.rejects(web(),(error:any)=>error.code==='TASK_NOT_FOUND');
       assert.equal((await run('revoked')).isError,true);
       const retry = await run('initial');
       if (ctx.role === 'member') assert.equal(retry.isError,true);
       else assert.equal(JSON.parse(retry.content[0]!.text).status,'already_completed');
       assert.ok(!JSON.stringify(retry).includes(task_id));
-      assert.equal((await db.select().from(taskActivity).where(eq(taskActivity.org_id,org_id))).length,1);
+      assert.equal((await db.select().from(taskActivity).where(eq(taskActivity.org_id,org_id))).length,reassignment ? 3 : 2);
       assert.equal((await db.select().from(oauthAuditEvents).where(eq(oauthAuditEvents.org_id,org_id))).length,1);
     } finally {
       release.open();
-      if (pending) await Promise.allSettled([pending]);
+      await bounded(Promise.allSettled([pending,reassignment]),'drain visibility fixture',9000);
       await db.delete(projectSpaces).where(eq(projectSpaces.project_id,project_id));
       await db.delete(spaceMembers).where(eq(spaceMembers.space_id,space_id));
-      for (const table of [oauthAuditEvents,taskActivity,tasks,projects,spaces,orgMembers]) {
+      for (const table of [oauthAccessTokens,oauthGrants,oauthAuditEvents,taskActivity,tasks,projects,spaces,mcpTokens,orgMembers]) {
         await db.delete(table).where(eq(table.org_id,org_id));
       }
       await db.delete(orgs).where(eq(orgs.id,org_id));
