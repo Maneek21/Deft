@@ -1,4 +1,5 @@
-import {createHash} from 'node:crypto';
+import {createHash, createHmac, randomBytes} from 'node:crypto';
+import {env} from '../src/lib/env.js';
 import assert from 'node:assert/strict';
 import {test, type TestContext} from 'node:test';
 import pg from 'pg';
@@ -156,14 +157,61 @@ test('OAuth refresh preserves the grant but a different grant, client, actor or 
   assert.deepEqual([state.writes,state.activities,state.receipts], [1,1,1]);
 });
 
-test('old fingerprints can reject changes but cannot establish a write-only summary', async t => {
+const uncertain = errorResult('Check the original receipt before trying again.');
+const input = {task_ids:args.task_ids, updates:args.updates};
+const connection = ['human', writer.client_id, ['token', writer.token_id]];
+const legacyHash = (credential: unknown) => createHash('sha256').update(JSON.stringify([
+  'task_bulk_update', writer.org_id, writer.user_id, credential, input,
+])).digest('hex');
+
+test('bulk receipts use a keyed versioned request proof instead of the reproducible v2 digest', async t => {
   const state = fixture(t);
-  const bulkRequest = createHash('sha256').update(JSON.stringify(['task_bulk_update', writer.org_id, writer.user_id,
-    writer.token_id, {task_ids:args.task_ids, updates:args.updates}])).digest('hex');
-  const block = {...textResult(full).content[0]!, _meta:{bulkRequest, writeOnly:true}};
-  state.receipt = {content:[block], isError:false};
-  assert.deepEqual(await humanTaskBulkUpdate(args, writer), textResult({success:true, updated_ids:args.task_ids}));
-  assert.deepEqual(await humanTaskBulkUpdate({...args, updates:{priority:'p2'}}, writer), conflict);
+  const first = await humanTaskBulkUpdate(args, writer);
+  assert.deepEqual(first, textResult(full));
+  const stored = JSON.parse(JSON.stringify(state.receipt)).content[0];
+  assert.equal(stored._meta.bulkRequest === 'v2:' + legacyHash(connection), false);
+  const expected = createHmac('sha256', env.ENCRYPTION_KEY).update('deft.task_bulk_update.request.v3\0')
+    .update(JSON.stringify([writer.org_id, writer.user_id, connection, input])).digest('hex');
+  assert.ok(stored._meta.bulkRequest === 'v3:' + expected);
+  assert.deepEqual(await humanTaskBulkUpdate(args, writer), first);
+  assert.deepEqual([state.writes,state.activities,state.receipts], [1,1,1]);
+});
+
+test('rotated keys and altered receipt data refuse replay without new effects', async t => {
+  const state = fixture(t);
+  const first = await humanTaskBulkUpdate(args, writer);
+  const original = env.ENCRYPTION_KEY;
+  try {
+    env.ENCRYPTION_KEY = randomBytes(32).toString('hex');
+    assert.deepEqual(await humanTaskBulkUpdate(args, writer), uncertain);
+  } finally {
+    env.ENCRYPTION_KEY = original;
+  }
+  assert.deepEqual(await humanTaskBulkUpdate(args, writer), first);
+  const block = JSON.parse(JSON.stringify(state.receipt)).content[0];
+  for (const altered of [
+    {...block, text:JSON.stringify({...full, updated_ids:[]})},
+    {...block, _meta:{...block._meta, writeOnly:false}},
+    {...block, _meta:{...block._meta, bulkRequest:'v3:' + '0'.repeat(64)}},
+    {...block, _meta:{...block._meta, receiptMac:undefined}},
+  ]) {
+    state.receipt = {content:[altered], isError:false};
+    assert.deepEqual(await humanTaskBulkUpdate(args, writer), uncertain);
+  }
+  assert.deepEqual([state.writes,state.activities,state.receipts], [1,1,1]);
+});
+
+test('unkeyed v1 and v2 markers never verify or repeat effects, including after a guest downgrade', async t => {
+  const state = fixture(t);
+  for (const bulkRequest of [legacyHash(writer.token_id), 'v2:' + legacyHash(connection)]) {
+    const block = {...textResult(full).content[0]!, _meta:{bulkRequest, writeOnly:true}};
+    state.receipt = {content:[block], isError:false};
+    for (const guest of [false,true]) {
+      state.guest = guest;
+      assert.deepEqual(await humanTaskBulkUpdate(args, writer), uncertain);
+      assert.deepEqual(await humanTaskBulkUpdate({...args, updates:{priority:'p2'}}, reader), uncertain);
+    }
+  }
   assert.deepEqual([state.writes,state.activities,state.receipts], [0,0,0]);
 });
 
