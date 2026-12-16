@@ -60,10 +60,7 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
   // so READ COMMITTED sees a conversation committed while this call waited.
   const pairKey = JSON.stringify(['human-dm', ctx.org_id, ...[ctx.user_id, otherUserId].sort()]);
   return db.transaction(async tx => {
-    await boundWait(tx);
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${pairKey}, 0))`);
-    await lockPeople(tx,ctx.org_id,[ctx.user_id,otherUserId]);
-    if (!await currentConnection(ctx, tx)) return errorResult('FORBIDDEN: Invalid connection');
+    await authorizeFresh(tx,ctx,otherUserId,pairKey);
     const {rows: [pair]} = await tx.execute<{sender_name: string | null; recipient_name: string | null}>(sql`
       SELECT me.name AS sender_name, other_person.name AS recipient_name
       FROM org_members sender JOIN org_members recipient ON recipient.org_id = sender.org_id
@@ -115,7 +112,7 @@ async function checkRoom(ctx: HumanToolContext, spaceId: string, hidden: string,
       WHERE peer.space_id = ${spaces.id} AND peer.user_id <> ${ctx.user_id} AND ${liveRoomPersonSql(ctx.org_id,'u')}
       LIMIT 1) END`,
     wider:sql<boolean>`${spaces.type} = 'agent_conversation' AND
-      (SELECT count(*) FROM space_members WHERE space_id = ${spaces.id}) <> 2`})
+      (SELECT count(*) FROM space_members WHERE space_id = ${spaces.id}) > 2`})
     .from(spaces).leftJoin(spaceMembers, and(eq(spaces.id, spaceMembers.space_id), eq(spaceMembers.user_id, ctx.user_id)))
     .where(and(eq(spaces.org_id, ctx.org_id), eq(spaces.id, spaceId), activeHumanMemberSql(ctx),
       sql`(${spaces.type} <> 'dm' OR (SELECT count(*) FROM space_members WHERE space_id = ${spaces.id}) = 2)`,
@@ -261,6 +258,20 @@ async function currentConnection(ctx: HumanToolContext, tx?: DbTransaction) {
     && ctx.scopes.every(scope => row.scopes.includes(scope) && row.grant.includes(scope));
 }
 
+// Keep the pair and sorted account locks ahead of membership locks. A wait
+// that fails before live authorization must reveal nothing about the target.
+async function authorizeFresh(tx:DbTransaction,ctx:HumanToolContext,peer?:string,pairKey?:string) {
+  try {
+    await boundWait(tx);
+    if (pairKey) await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${pairKey}, 0))`);
+    if (peer) await lockPeople(tx,ctx.org_id,[ctx.user_id,peer]);
+    if (!await currentConnection(ctx,tx)) throw new McpWriteError('FORBIDDEN');
+  } catch (error) {
+    if (interruptedWrite(error)) throw new McpWriteError('FORBIDDEN');
+    throw error;
+  }
+}
+
 async function checkExpiry(tx:DbTransaction,ctx:HumanToolContext) {
   if (ctx.principal_kind !== 'oauth') return;
   // Role, scopes and revocation are locked by currentConnection or liveCredential.
@@ -327,18 +338,21 @@ async function prepareDelivery(ctx: HumanToolContext, spaceId: string, parentId:
     mentionedUserIds: await resolveMentionedUserIds(content, ctx.org_id)};
   const wake = await planDeftyWake(input);
   const direct = directRoom(room.type);
-  const employees = !direct && input.mentionedUserIds.length ? await resolveAgentEmployeeMessageTargets({
+  const explicit = parseMentions(content).userIds;
+  const addressed = new Set(explicit);
+  // Only incidental recipients need a preparation snapshot. Explicit IDs
+  // are already bound by the message and require live checks under lock.
+  const employees = !direct && input.mentionedUserIds.some(id => !addressed.has(id)) ? await resolveAgentEmployeeMessageTargets({
     orgId: ctx.org_id, actorUserId: ctx.user_id, spaceId, content, mentionedUserIds: input.mentionedUserIds,
   }) : {employeeIds: [], isDirect: direct};
-  return {input, wake, employees, room, direct};
+  return {input, wake, employees, room, direct, explicit};
 }
 
 type PreparedDelivery = Awaited<ReturnType<typeof prepareDelivery>>;
 
 // Match the group syntax used by resolveMentionedUserIds. A direct mention
 // remains valid independently of membership in a mentioned group.
-function currentMention(content: string) {
-  const explicit = parseMentions(content).userIds;
+function currentMention(content: string, explicit: string[]) {
   const handles = [...new Set(Array.from(content.matchAll(/(^|[\s(>])@([a-z0-9][a-z0-9-]*[a-z0-9]|[a-z0-9])\b/g),
     match => match[2]!).filter(handle => !BROADCAST_HANDLES.includes(handle)))];
   const direct = inArray(agentEmployees.user_id,explicit);
@@ -352,19 +366,21 @@ function currentMention(content: string) {
 
 // Wait for account/employee changes before taking the room. In particular
 // an ordinary last-use update must not cause us to silently lose a wake.
-async function lockEmployees(tx: DbTransaction, {input,employees,direct}: PreparedDelivery) {
+async function lockEmployees(tx: DbTransaction, {input,employees,direct,explicit}: PreparedDelivery) {
   if (employees.isDirect !== direct) throw new McpWriteError('FORBIDDEN');
   if (direct) return [];
   // Explicit IDs survive a transient absence. A group-only recipient must
   // have been selected during preparation and still match the group now.
-  const explicit = parseMentions(input.content).userIds;
   if (!employees.employeeIds.length && !explicit.length) return [];
   const candidates = and(eq(agentEmployees.org_id,input.orgId),
     or(inArray(agentEmployees.user_id,explicit),and(inArray(agentEmployees.id,employees.employeeIds),
       inArray(agentEmployees.user_id,input.mentionedUserIds))));
+  // Serialize with authorizeAgentManagement and lockMembership, which
+  // change eligibility under account locks before touching memberships.
   const people = (await tx.select({id:users.id}).from(users)
     .where(inArray(users.id,tx.select({user:agentEmployees.user_id}).from(agentEmployees).where(candidates)))
     .orderBy(users.id).for('share')).map(row => row.id);
+  if (!people.length) return [];
   const active = await tx.select({user:orgMembers.user_id}).from(orgMembers)
     .where(and(eq(orgMembers.org_id,input.orgId),eq(orgMembers.is_active,true),
       inArray(orgMembers.user_id,people)))
@@ -372,7 +388,7 @@ async function lockEmployees(tx: DbTransaction, {input,employees,direct}: Prepar
   if (!active.length) return [];
   return tx.select({id:agentEmployees.id,user:agentEmployees.user_id}).from(agentEmployees)
     .where(and(candidates,inArray(agentEmployees.user_id,active.map(row => row.user)),
-      currentMention(input.content),
+      currentMention(input.content,explicit),
       eq(agentEmployees.is_active,true),eq(agentEmployees.is_deleted,false),
       ne(agentEmployees.runtime_kind,'defty_system'),employeeNotPostingOnlyCondition()))
     .orderBy(agentEmployees.id).for('share', {of:agentEmployees});
@@ -401,13 +417,13 @@ function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Des
     // payload. Neither a missing result nor matching text proves this intent.
     compatibility: async () => ({status: 'unknown' as const}),
     async authorize(tx:DbTransaction) {
-      await boundWait(tx);
       if (!prepared) {
+        await boundWait(tx);
         await checkExpiry(tx,ctx);
         return !requireScope(ctx,'write:messages');
       }
-      if (prepared.room.peer) await lockPeople(tx,ctx.org_id,[ctx.user_id,prepared.room.peer]);
-      return currentConnection(ctx,tx);
+      await authorizeFresh(tx,ctx,prepared.room.peer ?? undefined);
+      return true;
     },
     async effect(tx: DbTransaction) {
       if (!prepared) throw new McpWriteError('UNKNOWN_COMPLETION');
@@ -637,7 +653,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       threadId ? 'send_message: thread not found or not visible to user' : 'space not found or not visible to user',
       threadId ? 'send_message: user is not a member of the thread space' : 'send_message: user is not a member of this space');
     if ('content' in room) return room;
-    if (targetUser && room.peer !== targetUser.id) return errorResult('FORBIDDEN: Recipient unavailable');
+    if (targetUser && (room.type !== 'dm' || room.peer !== targetUser.id)) return errorResult('FORBIDDEN: Recipient unavailable');
     if (directSpace.space_name && room.type === 'group_dm') return explicitGroup();
     if (directSpace.space_name && directRoom(room.type)) return explicitPeer();
     normalized ??= await normalizeChatMentions(ctx.org_id, rawContent);
