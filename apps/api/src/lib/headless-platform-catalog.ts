@@ -38,7 +38,7 @@ const short: Record<string,string> = {
   list_my_tasks:'List assigned tasks. Use paged=true when available for bounded pages. Merge repeats by ID.',
   task_update:'Change a task. patch.comment and patch.due_date are ignored and rejected alone. Use comment_on_task or task_bulk_update. New employee assignments may dispatch work.',
   task_create:'Create a task and optional subtasks. Use exact IDs, never guess. Employee assignment attempts dispatch, without guaranteeing completion.',
-  task_bulk_update:'Apply one change to up to 50 tasks together. Set due_date to null to clear it.',
+  task_bulk_update:'Update up to 50 tasks together. Clear due_date with null. Unkeyed calls run independently. Check state before retrying.',
   task_transition:'Change one task status.',
   task_saved_view_create:'Save filters and layout. Shared views are visible to others.',
   send_message:'Send as the connected person to a space, thread or DM. Use exact IDs, never guess. Prefer over message_post.',
@@ -62,8 +62,9 @@ const short: Record<string,string> = {
   approval_reject:'Reject an assigned pending action.',
   search:'Search readable sources and return stable IDs for fetch.',
   fetch:'Read one result using the exact ID from search.',
-  document_edit:'Edit by revision or submit a suggestion under the person’s edit setting. Check the outcome.',
-  sheet_write_cells:'Write cells by revision. Check whether applied or proposed.',
+  document_edit:'This tool is not available yet.',
+  sheet_write_cells:'This tool is not available yet.',
+  document_comment:'This tool is not available yet.',
   module_record_bulk_create:'Propose up to 100 records for review. Does not directly create records.',
   module_record_update:'Replace specified fields or relations at the expected revision.',
   module_record_archive:'Archive one record at its expected revision.',
@@ -76,7 +77,7 @@ export const starterNames = new Set([
   'document_get','calendar_list','inbox_list',
 ]);
 
-export function compactSchema(schema: Record<string,unknown>, employee = false) {
+export function compactSchema(schema: Record<string,unknown>, employee = false, shortTasks = false) {
   const rest = { ...schema };
   delete rest.title;
   const name = String(schema.name);
@@ -92,7 +93,10 @@ export function compactSchema(schema: Record<string,unknown>, employee = false) 
         || /ignored|reject|clear|permission|replace|visible|shared|confirm|exact|revision|omit|overwrite|notify/i.test(v))
       .map(([key,v]) => [key,['const','enum','default','examples'].includes(key) ? v : compact(v)]));
   }
-  return { ...rest, name, description:employee ? description : short[name] ?? description, inputSchema:compact(schema.inputSchema) };
+  const personal = shortTasks && name==='task_bulk_update'
+    ? '50 tasks. null clears due_date. Unkeyed calls repeat. Check before retrying.'
+    : short[name] ?? description;
+  return { ...rest, name, description:employee ? description : personal, inputSchema:compact(schema.inputSchema) };
 }
 
 export const describeInput = z.object({ query:z.string().trim().min(1).max(80).optional(),

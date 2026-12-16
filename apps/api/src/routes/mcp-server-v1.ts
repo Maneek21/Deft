@@ -766,7 +766,9 @@ function reservedNames() {
 const taskAdapter = 'boundedAssignedTaskPage' in taskDomain && 'taskBodyPage' in taskDomain
   ? taskDomain as unknown as TaskAdapter : undefined;
 
-async function humanCatalog(principal: McpHumanPrincipal, register:(check:()=>Promise<void>)=>void) {
+async function humanCatalog(principal: McpHumanPrincipal, register:(check:()=>Promise<void>)=>void, params: unknown) {
+  const shortTasks = !principal.scopes.includes('write:workspace')
+    || (isRecord(params) && isRecord(params._meta) && params._meta['deft/catalog'] === 'group:tasks');
   if (!permittedRole(principal.role, '')) return [];
   const native = buildHumanToolSchemas(toolSchemas as unknown as Array<Record<string, unknown>>)
     .filter(schema => permittedRole(principal.role, String(schema.name))
@@ -780,7 +782,7 @@ async function humanCatalog(principal: McpHumanPrincipal, register:(check:()=>Pr
           cursor: { type:'string' }, task_id:{type:'string'}, field:{enum:['title','description']},
         });
       }
-      const compact = compactSchema(schema);
+      const compact = compactSchema(schema, false, shortTasks);
       if (name === 'list_my_tasks' && !taskAdapter) compact.description = 'List assigned tasks.';
       return { ...compact, name, annotations: finalHints(name, HUMAN_WRITE_TOOLS.has(name),
         hints.openWorldHint === true, hints.destructiveHint === true) };
@@ -1094,7 +1096,7 @@ async function recordedCatalog(c:Context,principal:ResolvedMcpPrincipal,surface:
     admit(c,principal,'tools/list',{});
     if(params!==undefined&&!isRecord(params))throw new McpJsonRpcError(-32602,'Invalid catalog request.');
     const tools=principal.kind==='agent'?agentEmployeeCatalog(principal,principal)
-      :sortedCatalog(await humanCatalog(principal,check=>{disclosure=check;}));
+      :sortedCatalog(await humanCatalog(principal,check=>{disclosure=check;},params));
     const page=presentCatalog(principal,tools,params);
     outcome='ok';
     return page;
