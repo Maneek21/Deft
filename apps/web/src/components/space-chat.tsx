@@ -119,7 +119,7 @@ import {
 } from '@/lib/approval-continuation';
 import { stripHtml } from '@/lib/strip-html';
 import { isTrustedSystemMessage, serializeQuotedMessage } from '@/lib/message-presentation';
-import { oneToOneDmAgent, settledAgentNotes, type NoteRoomMember } from '@/lib/settled-agent-note';
+import { noteEmployeeIds, oneToOneDmAgent, settledAgentNotes, type NoteRoom, type NoteRoomMember } from '@/lib/settled-agent-note';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { NativeMention } from '@/lib/editor/native-mention-extension';
 import StarterKit from '@tiptap/starter-kit';
@@ -509,6 +509,7 @@ export function SpaceChat({
   spaceDescription,
   highlightMessageId,
   threadLies = 'beside',
+  onNoteRoom,
 }: {
   spaceId: string;
   spaceName: string;
@@ -518,6 +519,8 @@ export function SpaceChat({
   highlightMessageId?: string;
   /** How the thread's panel stands with this conversation. */
   threadLies?: PanelLies;
+  /** Told this conversation's verified one-to-one agent and its notes' agent ids, for the thread panel (lib/settled-agent-note.ts). */
+  onNoteRoom?: (room: NoteRoom) => void;
 }) {
   const { user, org, sessionCacheScope } = useAuth();
   const router = useRouter();
@@ -665,11 +668,21 @@ export function SpaceChat({
     deftyUserId,
   }), [spaceType, roomMembers, spaceId, user?.id, deftyUserId]);
   const settledNotes = useMemo(
-    () => settledAgentNotes({ messages, agent: noteAgent, actionsFor: actionsUnder }),
+    () => settledAgentNotes({ messages, agent: noteAgent, deftyUserId, actionsFor: actionsUnder }),
     // actionsUnder reads these three.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [messages, noteAgent, pendingByMessage, receiptsFor, retainedFailures],
+    [messages, noteAgent, deftyUserId, pendingByMessage, receiptsFor, retainedFailures],
   );
+  // The thread panel settles the notes inside a thread with the same agent, and none if the room's notes name two agents.
+  const roomNoteEmployeeIds = useMemo(() => noteEmployeeIds(messages, deftyUserId), [messages, deftyUserId]);
+  const roomNoteKey = roomNoteEmployeeIds.join(',');
+  const onNoteRoomRef = useRef(onNoteRoom);
+  useEffect(() => { onNoteRoomRef.current = onNoteRoom; }, [onNoteRoom]);
+  useEffect(() => {
+    onNoteRoomRef.current?.({ spaceId, agent: noteAgent, noteEmployeeIds: roomNoteEmployeeIds });
+    // roomNoteKey stands for roomNoteEmployeeIds, which is a new array on every message.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spaceId, noteAgent, roomNoteKey]);
 
   const displayContentForMessage = useCallback(
     (msg: Message) => inlineApprovalDisplayContent(msg, msg.content, pendingByMessage),
@@ -902,17 +915,27 @@ export function SpaceChat({
   }, [spaceId]);
 
   const rereadMemberCount = useRef<() => void>(() => {});
+  // The member list a one-to-one agent DM is told by: only the newest read of this visit counts, a new visit starts
+  // with none, and a failed read drops it, so a note stays as written until a fresh list arrives (170, piece 31).
+  const memberListReads = useRef(0);
   useEffect(() => {
     let cancelled = false;
+    memberListReads.current += 1;
+    setRoomMembers(null);
     const read = () => {
       const showCount = beginMemberCountRead();
+      const mine = ++memberListReads.current;
+      const newest = () => !cancelled && mine === memberListReads.current;
       void api.get(`/api/spaces/${spaceId}/members`).then(async (res) => {
-        if (!res.ok) return;
+        if (!res.ok) {
+          if (newest()) setRoomMembers(null);
+          return;
+        }
         const data = await res.json();
         if (cancelled) return;
         showCount(Array.isArray(data) ? data.length : 0);
-        if (Array.isArray(data)) setRoomMembers({ spaceId, list: data as NoteRoomMember[] });
-      }).catch(() => {});
+        if (newest()) setRoomMembers(Array.isArray(data) ? { spaceId, list: data as NoteRoomMember[] } : null);
+      }).catch(() => { if (newest()) setRoomMembers(null); });
     };
     read();
     rereadMemberCount.current = read;

@@ -47,12 +47,15 @@ export type NoteAction = {
   agent_employee_id?: unknown;
 };
 
+
 export type NoteAgent = { userId: string; name: string };
 
 /**
  * The one agent of a one-to-one agent DM: a `dm` the viewer is in, whose other
  * members are exactly one agent-kind user besides Defty. Null for any other
- * conversation, so its notes stay as the server wrote them.
+ * conversation, so its notes stay as the server wrote them. Null too when
+ * Defty cannot be told apart (no Defty id and no member marked `is_defty`):
+ * Defty is an agent-kind user, so its own DM would otherwise look like one.
  */
 export function oneToOneDmAgent(input: {
   spaceType: string | null | undefined;
@@ -62,6 +65,7 @@ export function oneToOneDmAgent(input: {
 }): NoteAgent | null {
   const { spaceType, members, viewerId, deftyUserId } = input;
   if (spaceType !== 'dm' || !viewerId) return null;
+  if (!deftyUserId && !members.some((member) => member.is_defty === true)) return null;
   if (!members.some((member) => member.id === viewerId)) return null;
   const isDefty = (member: NoteRoomMember) => member.is_defty === true || (Boolean(deftyUserId) && member.id === deftyUserId);
   const others = members.filter((member) => member.id !== viewerId && !isDefty(member));
@@ -75,11 +79,27 @@ function metadataOf(message: { metadata?: unknown }): Record<string, unknown> | 
   return isTrustedSystemMessage(message.metadata) ? message.metadata as Record<string, unknown> : null;
 }
 
-/** The server-authored agent id of a delivery note, or null when the row is not one. */
-export function agentNoteEmployeeId(message: { metadata?: unknown }): string | null {
+/**
+ * The agent id a delivery note names, or null when the row is not one: it must
+ * carry server-authored metadata (`isTrustedSystemMessage`) of the subtype, an
+ * agent id, and be written by Defty, as the server writes every such note.
+ * Without Defty's id nothing is a note.
+ */
+export function agentNoteEmployeeId(message: { user_id?: string; metadata?: unknown }, deftyUserId: string | null | undefined): string | null {
+  if (!deftyUserId || message.user_id !== deftyUserId) return null;
   const metadata = metadataOf(message);
   if (!metadata || metadata.subtype !== AGENT_NOTE_SUBTYPE) return null;
   return typeof metadata.agent_employee_id === 'string' && metadata.agent_employee_id ? metadata.agent_employee_id : null;
+}
+
+/** The distinct agent ids the delivery notes of a list name. */
+export function noteEmployeeIds(messages: readonly NoteMessage[], deftyUserId: string | null | undefined): string[] {
+  const ids = new Set<string>();
+  for (const message of messages) {
+    const id = message.is_deleted ? null : agentNoteEmployeeId(message, deftyUserId);
+    if (id) ids.add(id);
+  }
+  return [...ids];
 }
 
 const threadOf = (message: { parent_id?: string | null }) => message.parent_id ?? null;
@@ -89,12 +109,27 @@ function timeOf(value: string | null | undefined): number {
 }
 
 /**
- * Whether `later` comes after `note`: by created_at, and where the two times
- * are equal or unknown, by their places in the list.
+ * The agent's replies in one thread, kept so that "is there one after this
+ * note?" is a lookup. A reply comes after a note by created_at; where the two
+ * times are equal or either is unknown, by their places in the list.
  */
-function comesAfter(later: { at: number; index: number | null }, note: { at: number; index: number }): boolean {
-  if (Number.isFinite(later.at) && Number.isFinite(note.at) && later.at !== note.at) return later.at > note.at;
-  return later.index !== null && later.index > note.index;
+type ThreadReplies = {
+  /** The latest known time of any reply. */
+  latestTime: number;
+  /** The last place in the list of any reply. */
+  latestIndex: number;
+  /** The last place of a reply whose time is unknown. */
+  latestUntimedIndex: number;
+  /** The last place of a reply at each known time, for a note at the same time. */
+  indexAtTime: Map<number, number>;
+};
+
+function hasReplyAfter(replies: ThreadReplies | undefined, at: number, index: number): boolean {
+  if (!replies) return false;
+  if (!Number.isFinite(at)) return replies.latestIndex > index;
+  return replies.latestTime > at
+    || replies.latestUntimedIndex > index
+    || (replies.indexAtTime.get(at) ?? -1) > index;
 }
 
 /**
@@ -105,36 +140,79 @@ function comesAfter(later: { at: number; index: number | null }, note: { at: num
  * A note settles once, in its own thread and after it, there is a message
  * (a file is a message with an attachment) from the DM's agent, or an approval
  * request the agent the note names made itself, under a message of that
- * thread. Defty's messages and other notes never count.
+ * thread. An approval counts only by a known time after the note's. Defty's
+ * messages and other notes never count.
+ *
+ * Nothing settles when the notes name more than one agent, here or in
+ * `otherNoteEmployeeIds` (the rest of the room): the room's one agent cannot
+ * then be the agent every note names.
+ *
+ * One pass over the list builds the replies and approval times by thread;
+ * each note is then a lookup.
  */
 export function settledAgentNotes(input: {
   messages: readonly NoteMessage[];
   agent: NoteAgent | null;
+  deftyUserId: string | null | undefined;
   actionsFor?: (messageId: string) => readonly NoteAction[] | undefined;
+  otherNoteEmployeeIds?: readonly string[];
 }): Map<string, string> {
-  const { messages, agent, actionsFor } = input;
+  const { messages, agent, deftyUserId, actionsFor, otherNoteEmployeeIds = [] } = input;
   const settled = new Map<string, string>();
-  if (!agent) return settled;
+  if (!agent || !deftyUserId) return settled;
 
-  messages.forEach((note, noteIndex) => {
-    if (note.is_deleted) return;
-    const employeeId = agentNoteEmployeeId(note);
-    if (!employeeId) return;
-    const where = { at: timeOf(note.created_at), index: noteIndex };
-    const thread = threadOf(note);
+  const notes: Array<{ id: string; employeeId: string; thread: string | null; at: number; index: number }> = [];
+  const named = new Set(otherNoteEmployeeIds);
+  const replies = new Map<string | null, ThreadReplies>();
+  // The latest known time of an approval, by thread and by the agent id that made it.
+  const approvals = new Map<string | null, Map<string, number>>();
 
-    const answered = messages.some((message, index) => {
-      if (index === noteIndex || threadOf(message) !== thread) return false;
-      // The agent's own message or file.
-      if (message.user_id === agent.userId && !message.is_deleted && !metadataOf(message)
-        && comesAfter({ at: timeOf(message.created_at), index }, where)) return true;
-      // An approval request the agent made, under a message of this thread.
-      if (!actionsFor) return false;
-      return (actionsFor(message.id) ?? []).some((action) => action.agent_employee_id === employeeId
-        && !QUEUED_WORK_ACTIONS.has(action.action ?? '')
-        && comesAfter({ at: timeOf(action.created_at), index: null }, where));
-    });
-    if (answered) settled.set(note.id, `Delivered to ${agent.name}.`);
+  messages.forEach((message, index) => {
+    const thread = threadOf(message);
+    const employeeId = agentNoteEmployeeId(message, deftyUserId);
+    if (employeeId) {
+      if (message.is_deleted) return;
+      named.add(employeeId);
+      notes.push({ id: message.id, employeeId, thread, at: timeOf(message.created_at), index });
+      return;
+    }
+    // The agent's own message or file.
+    if (message.user_id === agent.userId && !message.is_deleted && !metadataOf(message)) {
+      const at = timeOf(message.created_at);
+      const entry = replies.get(thread) ?? { latestTime: Number.NEGATIVE_INFINITY, latestIndex: -1, latestUntimedIndex: -1, indexAtTime: new Map<number, number>() };
+      entry.latestIndex = Math.max(entry.latestIndex, index);
+      if (Number.isFinite(at)) {
+        entry.latestTime = Math.max(entry.latestTime, at);
+        entry.indexAtTime.set(at, Math.max(entry.indexAtTime.get(at) ?? -1, index));
+      } else {
+        entry.latestUntimedIndex = Math.max(entry.latestUntimedIndex, index);
+      }
+      replies.set(thread, entry);
+    }
+    // An approval request an agent made, under a message of this thread.
+    for (const action of actionsFor?.(message.id) ?? []) {
+      const by = action.agent_employee_id;
+      const at = timeOf(action.created_at);
+      if (typeof by !== 'string' || !by || QUEUED_WORK_ACTIONS.has(action.action ?? '') || !Number.isFinite(at)) continue;
+      const byAgent = approvals.get(thread) ?? new Map<string, number>();
+      byAgent.set(by, Math.max(byAgent.get(by) ?? Number.NEGATIVE_INFINITY, at));
+      approvals.set(thread, byAgent);
+    }
   });
+
+  if (named.size > 1) return settled;
+  for (const note of notes) {
+    const approvedAt = approvals.get(note.thread)?.get(note.employeeId);
+    const answered = hasReplyAfter(replies.get(note.thread), note.at, note.index)
+      || (approvedAt !== undefined && Number.isFinite(note.at) && approvedAt > note.at);
+    if (answered) settled.set(note.id, `Delivered to ${agent.name}.`);
+  }
   return settled;
 }
+
+/**
+ * What a conversation shares with its thread panel: its verified one-to-one
+ * agent (or null) and the agent ids its loaded notes name, for the space it
+ * was worked out for.
+ */
+export type NoteRoom = { spaceId: string; agent: NoteAgent | null; noteEmployeeIds: readonly string[] };

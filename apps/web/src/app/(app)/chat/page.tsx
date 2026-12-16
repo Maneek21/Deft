@@ -14,6 +14,7 @@ import { api, isSameWebSession } from '@/lib/api';
 import { messageDeepLinkDestination } from '@/lib/message-deep-link';
 import { useChatContext } from '@/lib/chat-context';
 import { useAnnounceScreen } from '@/lib/motion';
+import type { NoteRoom } from '@/lib/settled-agent-note';
 
 export default function ChatPage() {
   const searchParams = useSearchParams();
@@ -22,6 +23,8 @@ export default function ChatPage() {
   const { activeSpaceId, syncActiveSpaceIdFromUrl, spaces, threadMessage, setThreadMessage, accessLostSpaceId = null, clearAccessLost } = useChatContext();
 
   const [threadLies, setThreadLies] = useState<PanelLies>('beside');
+  // The open conversation's verified one-to-one agent, so its thread settles agent notes as the conversation does.
+  const [noteRoom, setNoteRoom] = useState<NoteRoom | null>(null);
 
   const urlSpaceId = searchParams.get('space');
   const urlMessageId = searchParams.get('message');
@@ -197,6 +200,7 @@ export default function ChatPage() {
             spaceDescription={activeSpace.description}
             highlightMessageId={urlMessageId || undefined}
             threadLies={threadLies}
+            onNoteRoom={setNoteRoom}
           />
         ) : view === 'preview' && urlSpaceId ? (
           <PublicSpacePreview key={urlSpaceId} spaceId={urlSpaceId} ready={spaces.length > 0 || spacesSettled}
@@ -218,6 +222,7 @@ export default function ChatPage() {
             spaceId={effectiveSpaceId}
             spaceName={activeSpace.name}
             isDm={activeSpace.type === 'dm' || activeSpace.type === 'group_dm'}
+            noteRoom={noteRoom?.spaceId === effectiveSpaceId ? noteRoom : null}
             broadcasts={supportsChatBroadcasts(activeSpace.type)}
             onClose={() => setThreadMessage(null)}
           />

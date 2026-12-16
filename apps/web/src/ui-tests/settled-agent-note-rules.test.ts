@@ -50,7 +50,7 @@ function settled(messages: readonly NoteMessage[], options: {
 } = {}): string[] {
   const agent = oneToOneDmAgent({ spaceType: options.spaceType ?? 'dm', members: options.members ?? DM_MEMBERS, viewerId: VIEWER, deftyUserId: DEFTY });
   const actions = options.actions ?? {};
-  return [...settledAgentNotes({ messages, agent, actionsFor: (id) => actions[id] }).keys()];
+  return [...settledAgentNotes({ messages, agent, deftyUserId: DEFTY, actionsFor: (id) => actions[id] }).keys()];
 }
 
 test('the one agent of a DM: the viewer and exactly one agent, Defty aside', () => {
@@ -71,7 +71,7 @@ for (const wording of Object.keys(WORDINGS) as Wording[]) {
     const messages = [ask(0), note(1, wording), reply(30)];
     assert.deepEqual(settled(messages), ['note-1']);
     const agent = oneToOneDmAgent({ spaceType: 'dm', members: DM_MEMBERS, viewerId: VIEWER, deftyUserId: DEFTY });
-    assert.equal(settledAgentNotes({ messages, agent }).get('note-1'), 'Delivered to Forge.');
+    assert.equal(settledAgentNotes({ messages, agent, deftyUserId: DEFTY }).get('note-1'), 'Delivered to Forge.');
   });
 }
 
@@ -151,4 +151,101 @@ test('an untrusted look-alike is never touched', () => {
   assert.equal(settled([{ ...note(1), metadata: { kind: 'system_note', subtype: 'byoa_mention_received' } }, reply(30)]).length, 0, 'no agent id');
   // An agent message carrying system_note metadata is not a reply either.
   assert.equal(settled([note(1), reply(30, { metadata: { kind: 'system_note' } })]).length, 0);
+});
+
+// ---- Round 2 ----
+
+test('C: only a note Defty wrote counts: a full look-alike by the viewer or by the agent is never changed', () => {
+  // The right kind, subtype and agent id, but not written by Defty.
+  const byViewer = { ...note(1), id: 'forged-viewer', user_id: VIEWER };
+  const byAgent = { ...note(2), id: 'forged-agent', user_id: AGENT };
+  assert.deepEqual(settled([byViewer, reply(30)]), []);
+  assert.deepEqual(settled([byAgent, reply(30)]), []);
+  // The real note beside them still settles.
+  assert.deepEqual(settled([byViewer, byAgent, note(3), reply(30)]), ['note-3']);
+});
+
+test('C: with no Defty id known, nothing settles', () => {
+  const messages = [ask(0), note(1), reply(30)];
+  // No id and no member marked is_defty: the DM agent cannot be told from Defty.
+  assert.equal(oneToOneDmAgent({ spaceType: 'dm', members: DM_MEMBERS, viewerId: VIEWER, deftyUserId: null }), null);
+  assert.equal(oneToOneDmAgent({ spaceType: 'dm', members: [person(VIEWER, 'Priya'), agentMember(DEFTY, 'Defty')], viewerId: VIEWER, deftyUserId: null }), null, "Defty's own DM");
+  // Even given the agent, a note cannot be checked without Defty's id.
+  const agent = { userId: AGENT, name: 'Forge' };
+  assert.equal(settledAgentNotes({ messages, agent, deftyUserId: null }).size, 0);
+  assert.equal(settledAgentNotes({ messages, agent, deftyUserId: undefined }).size, 0);
+});
+
+test('D: notes naming two agents settle none of them', () => {
+  const other = (minute: number) => note(minute, 'offline', { id: `other-${minute}`, metadata: { kind: 'system_note', subtype: 'byoa_mention_received', agent_employee_id: 'e-other', delivery_state: 'queued' } });
+  assert.deepEqual(settled([ask(0), note(1), other(2), reply(30)]), []);
+  // A note for another agent elsewhere in the room (outside this list) counts too.
+  const agent = oneToOneDmAgent({ spaceType: 'dm', members: DM_MEMBERS, viewerId: VIEWER, deftyUserId: DEFTY });
+  assert.equal(settledAgentNotes({ messages: [ask(0), note(1), reply(30)], agent, deftyUserId: DEFTY, otherNoteEmployeeIds: ['e-other'] }).size, 0);
+  // The same agent named elsewhere is no conflict.
+  assert.deepEqual([...settledAgentNotes({ messages: [ask(0), note(1), reply(30)], agent, deftyUserId: DEFTY, otherNoteEmployeeIds: [EMPLOYEE] }).keys()], ['note-1']);
+});
+
+/** The rule as round 1 wrote it, note by note, kept here to check the indexed version against. */
+function reference(messages: readonly NoteMessage[], actions: Record<string, NoteAction[]>): string[] {
+  const queued = new Set(['chat_mention', 'heartbeat_tick', 'trigger_dispatch', 'task_assigned', 'delegation_self_report']);
+  const time = (value: string | null | undefined) => (typeof value === 'string' ? Date.parse(value) : Number.NaN);
+  const after = (later: { at: number; index: number | null }, before: { at: number; index: number }) => {
+    if (Number.isFinite(later.at) && Number.isFinite(before.at) && later.at !== before.at) return later.at > before.at;
+    return later.index !== null && later.index > before.index;
+  };
+  const isNote = (m: NoteMessage) => {
+    const meta = m.metadata as Record<string, unknown> | null | undefined;
+    return m.user_id === DEFTY && meta?.kind === 'system_note' && meta.subtype === 'byoa_mention_received' && typeof meta.agent_employee_id === 'string';
+  };
+  const out: string[] = [];
+  messages.forEach((n, i) => {
+    if (n.is_deleted || !isNote(n)) return;
+    const employee = (n.metadata as { agent_employee_id: string }).agent_employee_id;
+    const where = { at: time(n.created_at), index: i };
+    const thread = n.parent_id ?? null;
+    const answered = messages.some((m, j) => {
+      if (j === i || (m.parent_id ?? null) !== thread || isNote(m)) return false;
+      const meta = m.metadata as Record<string, unknown> | null | undefined;
+      if (m.user_id === AGENT && !m.is_deleted && meta?.kind !== 'system_note' && after({ at: time(m.created_at), index: j }, where)) return true;
+      return (actions[m.id] ?? []).some((a) => a.agent_employee_id === employee && !queued.has(a.action ?? '') && after({ at: time(a.created_at), index: null }, where));
+    });
+    if (answered) out.push(n.id);
+  });
+  return out;
+}
+
+test('E: a long conversation with many notes, replies and approvals: the indexed result is the rule\'s', () => {
+  // A fixed sequence (no randomness): times that repeat, times unknown, three threads, deleted rows, approvals.
+  let seed = 7;
+  const next = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const threads = [null, 'thread-a', 'thread-b'];
+  const messages: NoteMessage[] = [];
+  const actions: Record<string, NoteAction[]> = {};
+  for (let i = 0; i < 600; i += 1) {
+    const thread = threads[next(3)] ?? null;
+    const roll = next(10);
+    const minute = Math.floor(i / 3);
+    const created_at = next(25) === 0 ? 'not a time' : at(minute);
+    if (roll < 3) {
+      messages.push({ id: `n${i}`, user_id: DEFTY, created_at, parent_id: thread, is_deleted: next(15) === 0,
+        metadata: { kind: 'system_note', subtype: 'byoa_mention_received', agent_employee_id: EMPLOYEE } });
+    } else if (roll < 5) {
+      messages.push({ id: `r${i}`, user_id: AGENT, created_at, parent_id: thread, is_deleted: next(12) === 0, metadata: { is_agent_reply: true } });
+    } else {
+      messages.push({ id: `a${i}`, user_id: VIEWER, created_at, parent_id: thread, metadata: null });
+      if (next(6) === 0) {
+        actions[`a${i}`] = [{ action: next(4) === 0 ? 'chat_mention' : 'create_task', created_at: at(minute + next(3) - 1), agent_employee_id: next(5) === 0 ? 'e-other' : EMPLOYEE }];
+      }
+    }
+  }
+  const got = settled(messages, { actions });
+  const want = reference(messages, actions);
+  assert.ok(want.length > 20 && want.length < messages.length, `a mix of settled and waiting notes (${want.length})`);
+  assert.deepEqual(got, want);
+  // Indexed once per run: the approvals under each message are read once, not once for every note.
+  let lookups = 0;
+  const agent = oneToOneDmAgent({ spaceType: 'dm', members: DM_MEMBERS, viewerId: VIEWER, deftyUserId: DEFTY });
+  settledAgentNotes({ messages, agent, deftyUserId: DEFTY, actionsFor: (id) => { lookups += 1; return actions[id]; } });
+  assert.ok(lookups <= messages.length, `${lookups} approval lookups for ${messages.length} messages`);
 });
