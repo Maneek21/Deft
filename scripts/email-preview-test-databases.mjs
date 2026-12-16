@@ -30,9 +30,10 @@ export function waitForNoDatabaseClients({assertIdentity,count,timeoutMs=5000,
 
 /** Destructive operations are confined to named ephemeral databases in the
  * exact GitHub service container. Never disconnect clients or disable guards. */
-export function testDatabaseIsolation({docker,mainContainer,predecessorContainer,runId,attempt,record=()=>{},
+export function testDatabaseIsolation({docker,mainContainer,predecessorContainer,runId,attempt,disposableId,record=()=>{},
  now=Date.now,pause=ms=>Atomics.wait(waitBuffer,0,0,ms)}){
  assert.match(mainContainer??'',/^[a-f0-9]{64}$/);
+ assert.match(disposableId??'',/^[a-f0-9]{64}$/,'the disposable database id must be 64 lowercase hex characters');
  assert.match(runId??'',/^\d+$/);assert.match(attempt??'',/^\d+$/);
  assert.equal(predecessorContainer,`email-mailbox-predecessor-${runId}-${attempt}`);
  const template=`deft_preview_template_${runId}_${attempt}`;
@@ -63,6 +64,18 @@ export function testDatabaseIsolation({docker,mainContainer,predecessorContainer
   if(ledgerDigest)assert.equal(actual,ledgerDigest,'clones must retain the reviewed immutable migration ledger');
   return actual;
  }
+ // Tests that need a disposable database check deft.disposable_id in this
+ // database's catalog settings. CREATE DATABASE ... TEMPLATE does not copy a
+ // database's settings, so deft_test is marked again each time it is created,
+ // right after its identity check, and the mark is read back.
+ const marked=`SELECT count(*) FROM pg_catalog.pg_db_role_setting s
+ JOIN pg_catalog.pg_database d ON d.oid=s.setdatabase AND s.setrole=0
+ CROSS JOIN LATERAL unnest(s.setconfig) AS settings(entry)
+ WHERE d.datname=current_database() AND entry='deft.disposable_id=${disposableId}'`;
+ function markMain(){
+  main('postgres',`ALTER DATABASE deft_test SET deft.disposable_id='${disposableId}'`);
+  assert.equal(main('deft_test',marked),'1','the disposable test database mark must read back');
+ }
  function createTemplate(){
   assertMain();
   assert.equal(main('postgres',`SELECT count(*) FROM pg_database WHERE datname='${template}'`),'0');
@@ -73,6 +86,8 @@ export function testDatabaseIsolation({docker,mainContainer,predecessorContainer
   const start=Date.now();
   main('postgres',`CREATE DATABASE ${template} TEMPLATE deft_test OWNER postgres`);
   verifyLedger(template);
+  assert.equal(main('deft_test',identity),'deft_test|postgres|5432|127.0.0.1');
+  markMain();
   record({phase:'template',elapsed_ms:Date.now()-start,ledger_sha256:ledgerDigest,
    size_bytes:Number(main(template,'SELECT pg_database_size(current_database())'))});
  }
@@ -83,6 +98,7 @@ export function testDatabaseIsolation({docker,mainContainer,predecessorContainer
   main('postgres','DROP DATABASE deft_test');
   main('postgres',`CREATE DATABASE deft_test TEMPLATE ${template} OWNER postgres`);
   assert.equal(main('deft_test',identity),'deft_test|postgres|5432|127.0.0.1');
+  markMain();
   verifyLedger('deft_test');
   record({phase,file,elapsed_ms:Date.now()-start,ledger_sha256:ledgerDigest});
  }

@@ -3,6 +3,7 @@ import {readdirSync,readFileSync,appendFileSync,mkdirSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
 import {testDatabaseIsolation,waitForNoDatabaseClients} from './email-preview-test-databases.mjs';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
@@ -108,7 +109,10 @@ function resetPredecessor(){
 // Reject broken infrastructure before the long ordinary suite.
 assertPredecessor();
 const diagnostics=resolve(root,'.ci-api-diagnostics');mkdirSync(diagnostics,{recursive:true});
+// A new random mark for this shard's database; every test process below inherits it.
+process.env.DEFT_DISPOSABLE_DATABASE_ID=randomBytes(32).toString('hex');
 const database=testDatabaseIsolation({docker,mainContainer:process.env.DEFT_PREVIEW_POSTGRES_CONTAINER,
+ disposableId:process.env.DEFT_DISPOSABLE_DATABASE_ID,
  predecessorContainer:container,runId:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT,
  record:value=>{appendFileSync(resolve(diagnostics,'database-isolation.jsonl'),JSON.stringify(value)+'\n');console.log('[API database isolation]',JSON.stringify(value));}});
 database.assertMain();

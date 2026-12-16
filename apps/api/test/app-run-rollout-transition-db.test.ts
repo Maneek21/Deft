@@ -43,12 +43,15 @@ function fixedKey(byte: number): string {
   return Buffer.alloc(32, byte).toString('base64');
 }
 
-const keyrings = JSON.stringify({
+const ownKeyrings = JSON.stringify({
   schema_version: APP_RUN_CONTRACT_VERSIONS.keyring,
   run_encryption: { current: 'enc-v1', keys: { 'enc-v1': fixedKey(1) } },
   receipt_signing: { current: 'sig-v1', keys: { 'sig-v1': fixedKey(2) } },
   fingerprint: { current: 'fp-v1', keys: { 'fp-v1': fixedKey(3) } },
 });
+// The parent adds the key versions the shared database already references
+// before the first phase; child phases receive the result through the env.
+let keyrings = ownKeyrings;
 
 function transitionContext(): TransitionContext {
   const raw = process.env.DEFT_APP_RUN_TRANSITION_CONTEXT;
@@ -393,6 +396,13 @@ if (childPhase) {
       operationName: 'send_transition_marker',
       suffix,
     };
+    process.env.DATABASE_URL = databaseUrl;
+    const fixture = await import('./fixtures/app-run-test-keyrings.js');
+    try {
+      keyrings = await fixture.appRunKeyringsCoveringSharedDatabase(ownKeyrings, 'rollout-transition');
+    } finally {
+      await (await import('../src/lib/db.js')).closeDb();
+    }
     const client = new pg.Client({ connectionString: databaseUrl });
     await client.connect();
     try {

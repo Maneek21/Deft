@@ -734,22 +734,23 @@ const reactionCount = async (scope, emoji) => {
 test('R4-1: a failed catch-up that superseded the initial read ends the loading state and offers Retry (thread and channel)', async () => {
   const page = await open(browser, {
     harness: 'defty-chat-harness.tsx', url: '/chat?space=s1&thread=t1',
-    // Hold the initial reads (channel #1, panel's thread read #2); fail the
-    // catch-up reads that follow (channel #2, thread #3).
+    // Hold the initial reads (channel #1 and #2, the second being the
+    // open's read once its join is handled; panel's thread read #2); fail
+    // the reconnect catch-up reads that follow (channel #3, thread #3).
     override: FAKE_SERVER,
     setupArg: { channel: [ROOT, DEST], thread: [REPLY] },
     setup: ({ channel, thread }) => {
       window.__srv.channel = channel;
       window.__srv.thread = thread;
-      window.__srv.holdWhen = (path) => (path === '/api/messages/s1' && window.__srv.channelReads === 1)
+      window.__srv.holdWhen = (path) => (path === '/api/messages/s1' && window.__srv.channelReads <= 2)
         || (path === '/api/messages/t1/thread' && window.__srv.threadReads === 2);
-      window.__srv.netFailWhen = (path) => (path === '/api/messages/s1' && window.__srv.channelReads === 2)
+      window.__srv.netFailWhen = (path) => (path === '/api/messages/s1' && window.__srv.channelReads === 3)
         || (path === '/api/messages/t1/thread' && window.__srv.threadReads === 3);
     },
   });
   try {
     await page.getByRole('heading', { name: 'Thread' }).waitFor();
-    await waitHeld(page, 2);
+    await waitHeld(page, 3);
     await drop(page);
     await reconnect(page);
     const panel = page.locator('.w-\\[400px\\]');
@@ -758,7 +759,7 @@ test('R4-1: a failed catch-up that superseded the initial read ends the loading 
     const channelAlert = page.getByRole('alert').filter({ hasText: /Could not load (new )?messages\./ });
     await channelAlert.getByRole('button', { name: 'Retry' }).waitFor();
     // The superseded initial reads resolve later and must not change that.
-    await release(page, 0); await release(page, 1);
+    await release(page, 0); await release(page, 1); await release(page, 2);
     await srv(page, ([channel, thread]) => { window.__srv.channel = channel; window.__srv.thread = thread; },
       [[ROOT, DEST, MISSED_CHANNEL], [REPLY, MISSED_REPLY]]);
     await threadAlert.getByRole('button', { name: 'Retry' }).click();
@@ -1045,7 +1046,9 @@ test('W2R3-2: opening a space with more than one page reaches the very first mes
   });
   try {
     await page.getByText('Missed x 130', { exact: true }).waitFor();
-    assert.equal(await page.getByText('Missed x 080', { exact: true }).count(), 0, 'the first read shows the newest 50');
+    // After the join the open reads one page of 100 back: 031 to 130, not 030.
+    await page.getByText('Missed x 031', { exact: true }).waitFor();
+    assert.equal(await page.getByText('Missed x 030', { exact: true }).count(), 0, 'the open shows the newest 100');
     await loadEarlier(page).waitFor();
     await loadAllEarlier(page);
     await page.getByText('Missed x 001', { exact: true }).waitFor();
@@ -1080,14 +1083,16 @@ test('W2R3-2: after Retry following a failed first read, earlier history is reac
 });
 
 test('W2R3-2: an exact multiple of the page size ends on an empty page and the control disappears', async () => {
-  // 50 on open, then a full page of 100: its cursor is not null, so one more
-  // (empty) read is needed, after which the control goes away.
+  // 100 on open (the first read, then one page of 100 once the join is
+  // handled), then a full earlier page of 100: its cursor is not null, so one
+  // more (empty) read is needed, after which the control goes away.
   const page = await open(browser, {
     harness: 'defty-chat-harness.tsx', url: '/chat?space=s1', override: FAKE_SERVER,
-    setupArg: many(150), setup: (rows) => { window.__srv.channel = rows; },
+    setupArg: many(200), setup: (rows) => { window.__srv.channel = rows; },
   });
   try {
-    await page.getByText('Missed x 150', { exact: true }).waitFor();
+    await page.getByText('Missed x 200', { exact: true }).waitFor();
+    await page.getByText('Missed x 101', { exact: true }).waitFor();
     await loadEarlier(page).click();
     await page.getByText('Missed x 001', { exact: true }).waitFor();
     await loadEarlier(page).waitFor();
@@ -1100,7 +1105,7 @@ test('W2R3-2: an exact multiple of the page size ends on an empty page and the c
     const cursorReads = await page.evaluate(() => window.__deftApiCalls.filter((c) => c.path.startsWith('/api/messages/s1?') && c.path.includes('cursor=')).length);
     assert.equal(cursorReads, 2);
     const ids = (await shownIds(page)).filter((id) => id.startsWith('x-'));
-    assert.equal(ids.length, 150);
+    assert.equal(ids.length, 200);
   } finally {
     await close(page);
   }
@@ -1126,7 +1131,7 @@ test('W2R3-2: a double click while the earlier page is held fetches one page', a
     await page.waitForTimeout(300);
     assert.equal(await page.evaluate(() => window.__srv.held.length), 1, 'one earlier read');
     await release(page, 0);
-    await page.getByText('Missed x 080', { exact: true }).waitFor();
+    await page.getByText('Missed x 001', { exact: true }).waitFor();
   } finally {
     await close(page);
   }
