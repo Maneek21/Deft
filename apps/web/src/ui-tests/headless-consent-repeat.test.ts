@@ -317,6 +317,85 @@ test('authorization with no records retains batch rights and sends only the chec
   assert.deepEqual(submissions, ['invoke:apps read:apps', 'invoke:apps read:app-runs', 'read:tasks offline_access']);
 });
 
+test('personal setup names the checkbox separately from its scope through creation and revocation', async t => {
+  const name = 'Task reader';
+  const token = { id: '1', name, scopes: ['read:tasks'], token_prefix: 'fixture', last_used_at: null };
+  const sent: Submission[] = [];
+  let revoked = false;
+  const { document, win, click } = await mount(t, settings, {
+    '@/lib/api': { api: {
+      get: async () => Response.json({
+        is_guest: false, tokens: sent.length && !revoked ? [token] : [],
+        revoked_tokens: revoked ? [{ ...token, revoked_at: '2026-01-01T00:00:00Z' }] : [],
+      }),
+      post: async (_: string, body: Submission) => {
+        sent.push(body);
+        return Response.json({ token: 'fixture', token_id: token.id });
+      },
+      delete: async (path: string) => {
+        assert.equal(path, '/api/mcp-access/tokens/1');
+        revoked = true;
+        return Response.json({});
+      },
+    } },
+  });
+  const button = (prefix: string) => Array.from(document.querySelectorAll('button'))
+    .find(node => node.textContent?.trim().startsWith(prefix))!;
+  await click('Add connection');
+  await act(async () => button('Claude Code').click());
+  await click('Review access');
+  const menu = document.querySelector<HTMLSelectElement>('fieldset select')!;
+  menu.value = 'custom';
+  await act(async () => { menu.dispatchEvent(new win.Event('change', { bubbles: true })); });
+  const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('fieldset input[type=checkbox]'));
+  for (const box of boxes) if (box.checked) await act(async () => box.click());
+  assert.ok(button('Continue to connect').disabled);
+  const task = boxes.find(box => box.closest('label')!.querySelector('code')?.textContent === 'read:tasks')!;
+  const label = document.getElementById(task.getAttribute('aria-labelledby') ?? '') ?? task.closest('label')!;
+  assert.equal(label.textContent?.trim(), 'Read tasks, comments and progress');
+  const ids = Array.from(document.querySelectorAll('[id]'), node => node.id);
+  for (const box of boxes) {
+    const row = box.closest('label')!;
+    const code = row.querySelector('code')!;
+    assert.ok(code.textContent && !code.hidden);
+    assert.equal(box.getAttribute('aria-describedby'), code.id);
+    assert.equal(ids.filter(id => id === code.id).length, 1);
+    const title = document.getElementById(box.getAttribute('aria-labelledby')!);
+    assert.ok(title && row.contains(title) && !title.contains(code));
+    assert.equal(ids.filter(id => id === title.id).length, 1);
+  }
+  await act(async () => task.click());
+  await click('Continue to connect');
+  const fill = async (selector: string) => {
+    const input = document.querySelector<HTMLInputElement>(selector)!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')!.set!.call(input, name);
+      input.dispatchEvent(new win.Event('input', { bubbles: true }));
+    });
+  };
+  await fill('form input');
+  await click('Generate token');
+  assert.deepEqual(sent, [{ name, scopes: ['read:tasks'] }]);
+  const saved = document.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+  assert.equal(saved.closest('label')!.textContent, 'I have saved this token securely.');
+  assert.ok(button('Check connection').disabled);
+  await act(async () => saved.click());
+  await click('Check connection');
+  assert.match(document.body.textContent!, /Waiting for the first request/);
+  await click('Your connections');
+  await fill('input[type=search]');
+  const summary = Array.from(document.querySelectorAll('summary')).find(node => node.textContent?.includes(name))!;
+  await act(async () => summary.click());
+  await click('Revoke access');
+  await click('Keep connection');
+  assert.equal(revoked, false);
+  await click('Revoke access');
+  await click('Confirm revoke');
+  assert.match(document.body.textContent!, /No matching connections/);
+  await act(async () => button('Connection history').click());
+  assert.ok(Array.from(document.querySelectorAll('summary')).some(node => node.textContent?.includes(name)));
+});
+
 for (const finish of ['Connect another app', 'Your connections']) {
   test(finish + ' starts a fresh connection for the same client', async t => {
     const { document, win, sent, click } = await mount(t, settings);
