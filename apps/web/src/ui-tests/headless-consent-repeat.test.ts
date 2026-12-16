@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test, { type TestContext } from 'node:test';
-import { act, createElement } from 'react';
+import * as React from 'react';
+import * as jsxRuntime from 'react/jsx-runtime';
+import * as icons from 'lucide-react';
 import ts from 'typescript';
+import * as checkbox from '../components/controls/checkbox';
 import * as presets from '../lib/oauth-access-preset';
+import * as redirect from '../lib/oauth-redirect-target';
 import { serverScopes } from './server-scopes';
 
-const require = createRequire(import.meta.url);
+const { act, createElement } = React;
 const { Window } = createRequire(new URL('../../../../packages/doc-schema/package.json', import.meta.url))('happy-dom');
 const compile = (path: string) => ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
   fileName: 'page.tsx',
@@ -36,6 +40,9 @@ async function mount(t: TestContext, page: string, overrides: Record<string, unk
   });
   const sent: Submission[] = [];
   const fixtures: Record<string, unknown> = {
+    react: React,
+    'react/jsx-runtime': jsxRuntime,
+    'lucide-react': icons,
     './page.module.css': { default: {} },
     'next/link': { default: 'a' },
     '@/lib/oauth-access-preset': presets,
@@ -52,7 +59,10 @@ async function mount(t: TestContext, page: string, overrides: Record<string, unk
     ...overrides,
   };
   const exports = {} as { default: React.ComponentType };
-  new Function('require', 'exports', page)((id: string) => fixtures[id] ?? require(id), exports);
+  new Function('require', 'exports', page)((id: string) => {
+    if (!Object.hasOwn(fixtures, id)) throw new Error(`Unexpected consent dependency: ${id}`);
+    return fixtures[id];
+  }, exports);
   await act(async () => root.render(createElement(exports.default)));
 
   const click = async (name: string) => {
@@ -63,6 +73,14 @@ async function mount(t: TestContext, page: string, overrides: Record<string, unk
   return { document, win, sent, click };
 }
 
+test('the consent fixture rejects unlisted dependencies', async t => {
+  await assert.rejects(mount(t, "require('node:path')"), /Unexpected consent dependency: node:path/);
+});
+
+test('the consent fixture rejects inherited keys', async t => {
+  await assert.rejects(mount(t, "require('constructor')"), /Unexpected consent dependency: constructor/);
+});
+
 test('authorization with no records retains batch rights and sends only the checked permissions', async t => {
   const params = new URLSearchParams('client_id=example');
   const user = { email: 'reader@example.test', role: 'member' };
@@ -71,8 +89,8 @@ test('authorization with no records retains batch rights and sends only the chec
     'next/navigation': { useRouter: () => ({}), useSearchParams: () => params },
     '@/lib/auth-context': { useAuth: () => ({ user, loading: false }) },
     '@/components/auth-screen': { AuthAlert: 'aside', AuthScreen: 'main', AuthCard: 'article' },
-    '@/components/controls/checkbox': require('../components/controls/checkbox'),
-    '@/lib/oauth-redirect-target': require('../lib/oauth-redirect-target'),
+    '@/components/controls/checkbox': checkbox,
+    '@/lib/oauth-redirect-target': redirect,
     '@/lib/api': { api: {
       get: async () => Response.json({
         client: { client_name: 'Example' }, scopes: ['invoke:apps'],
