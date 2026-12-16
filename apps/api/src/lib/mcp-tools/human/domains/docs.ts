@@ -1,4 +1,4 @@
-import { and, eq, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, eq, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { EMPTY_DOCUMENT, markdownToJson } from '@deft/doc-schema';
 import { docFavorites, docFolders, docFolderLinks, documents, documentShares, driveMembers, drives } from '@deft/db/documents';
@@ -9,6 +9,7 @@ import { documentIdForNoteRef, noteContentJson, noteToolError,
   readNoteDocument, searchNoteDocuments, type JSONContent } from '../../../legacy-notes.js';
 import { createDocumentInTx, DocumentRefusal, lockDocumentActorInTx, updateDocumentInTx } from '../../../documents.js';
 import { documentFolderLinksQuery, driveRoleQuery, folderLinkRoleFor, roleAtLeast, visibleDocumentCondition, visibleDriveCondition, type DocRole } from '../../../document-access.js';
+import { ensurePersonalDrive, PrincipalCannotHoldAccessError } from '../../../drives.js';
 import { emitDocumentUpdated } from '../../../document-access-events.js';
 import { toolImages, linkToolImagesInTx } from '../../../note-tool-images.js';
 import { buildInitialSpreadsheetFromToolParams } from '../../../sheet-agent-tools.js';
@@ -90,6 +91,12 @@ function reviewPlacement(): never {
   throw new DocumentRefusal(409, 'PREVIEW_REQUIRED', 'Choose a location only you can open or review sharing in Deft.');
 }
 
+class PlacementBusy extends DocumentRefusal {
+  constructor() {
+    super(503, 'BUSY', 'This attempt made no change. Retry with the same input and reuse the key if supplied.');
+  }
+}
+
 // The domain writer checks edit rights separately. Even a personal drive
 // can have grants to other people or entire chats. Lock the drive before
 // reading grants in a fresh statement, including after waiting on a move.
@@ -108,32 +115,52 @@ async function privatePlacement(tx: DbTransaction, ctx: HumanToolContext, placem
   // Web resolves the visible parent before looking up an explicit drive.
   const selected = parentId ? (await parent()).drive_id : drive_id;
   if (parentId && drive_id && drive_id !== selected) throw wrongParent();
+  // A space role cannot stand in for the owner's own full grant. Exclude
+  // damaged defaults from the fast lock so ensure can take actor locks first.
+  const ownerFull = (id: SQL | string) => sql`EXISTS (SELECT 1 FROM ${driveMembers} owner_grant
+    WHERE owner_grant.org_id = ${orgId} AND owner_grant.drive_id = ${id}
+      AND owner_grant.principal_type = 'user' AND owner_grant.principal_id = ${userId} AND owner_grant.role = 'full')`;
   const lockDrive = async () => {
     const [row] = await tx.select({ id: drives.id, kind: drives.kind, owner_user_id: drives.owner_user_id }).from(drives)
       .where(and(eq(drives.org_id, orgId), eq(drives.is_deleted, false), isNull(drives.frozen_at),
         // A chat folder can confer edit without a role on its drive.
         selected ? and(eq(drives.id, selected), folder_id ? undefined : visibleDriveCondition(userId, orgId))
-          : and(eq(drives.kind, 'personal'), eq(drives.owner_user_id, userId)))).for('update');
+          : and(eq(drives.kind, 'personal'), eq(drives.owner_user_id, userId), ownerFull(sql`drives.id`)))).for('update');
     return row;
   };
   let drive = await lockDrive();
   if (!drive && !selected) {
-    if (folder_id) throw wrongFolder();
-    // Only first use needs exclusion against Web provisioning (account
-    // FOR SHARE). Never wait on an upgrade or conflict with FK KEY SHARE.
-    const [account] = await tx.select({ id: users.id }).from(users)
+    // No drive lock held. Serialize with Web provisioning without waiting
+    // on an account upgrade or conflicting with unrelated FK KEY SHARE.
+    const [account] = await tx.select({ id: users.id, ...(folder_id ? {
+      has_home: sql<boolean>`EXISTS (SELECT 1 FROM ${drives} WHERE org_id = ${orgId}
+        AND owner_user_id = ${userId} AND kind = 'personal' AND NOT is_deleted AND frozen_at IS NULL)`,
+    } : {}) }).from(users)
       .where(and(eq(users.id, userId), eq(users.kind, 'human'))).for('no key update', { skipLocked: true });
-    if (!account) throw new DocumentRefusal(503, 'BUSY', 'Documents are busy right now. Try again in a moment.');
-    drive = await lockDrive();
-    if (!drive) return;
+    if (!account) throw new PlacementBusy();
+    if (folder_id && !account.has_home) throw wrongFolder();
+    try {
+      // This helper reselects the live home under lock, even if another
+      // transaction provisioned it after our initial snapshot.
+      drive = await ensurePersonalDrive(orgId, userId, tx, { lockForUpdate: true });
+    } catch (error) {
+      if (error instanceof PrincipalCannotHoldAccessError) {
+        throw new DocumentRefusal(403, 'ORG_MEMBERSHIP_INACTIVE', 'Not an active member of this workspace');
+      }
+      throw error;
+    }
   }
   if (!drive) throw missing();
   // Use a fresh snapshot after any lock wait. Keep the Web role check
   // and the audience check together without treating a hidden drive as shared.
   const access = await tx.execute(sql`SELECT (${driveRoleQuery(userId, orgId, drive.id)}) AS role,
+    ${selected ? sql`` : sql`${ownerFull(drive.id)} AS owner_full,`}
     EXISTS (SELECT 1 FROM ${driveMembers} WHERE org_id = ${orgId} AND drive_id = ${drive.id}
       AND (principal_type <> 'user' OR principal_id <> ${userId})) AS shared`);
-  const grant = access.rows[0] as { role: DocRole | null; shared: boolean } | undefined;
+  const grant = access.rows[0] as { role: DocRole | null; shared: boolean; owner_full?: boolean } | undefined;
+  // The direct grant could have changed while the fast path waited. Do
+  // not repair under a drive lock or rely on an effective group grant.
+  if (!selected && grant?.owner_full !== true) throw new PlacementBusy();
   if (!roleAtLeast(grant?.role ?? null, 'edit')) {
     const linked = folder_id && await folderLinkRoleFor(userId, orgId, folder_id, tx);
     if (linked && folder_id) {
@@ -231,6 +258,7 @@ async function setFavorite(tx: DbTransaction, ctx: HumanToolContext, id: string,
 export function documentTransaction(tool: DocumentWrite, args: Record<string, unknown>, ctx: HumanToolContext) {
   const { org_id: orgId, user_id: userId } = ctx;
   const metadata = args.title !== undefined || args.icon !== undefined;
+  const unpinOnly = tool === 'note_update' && !metadata && args.content === undefined && args.is_pinned === false;
   const updated = metadata || typeof args.is_pinned === 'boolean';
   let finish: (() => Promise<void>) | undefined;
   const authority = documentWriteAuthority(ctx);
@@ -274,10 +302,11 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
         if (typeof args.note_id !== 'string' || !args.note_id.trim()) invalid('note_id is required');
         await lockActor(tx);
         const id = await documentIdForNoteRef(orgId, args.note_id, tx);
+        // Removing our own favorite needs no access to the former target.
         if (metadata) {
           await updateDocumentInTx(tx, { orgId, userId, documentId: id, patch: { title, icon } });
           finish = () => emitDocumentUpdated(orgId, [id]);
-        } else {
+        } else if (!unpinOnly) {
           // A personal pin requires view, not edit. Share writers hold the drive
           // FOR SHARE. Exclude them until the pin commits and recheck after waiting.
           const [drive] = await tx.select({ id: drives.id }).from(drives)
@@ -322,7 +351,7 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
       if (tool === 'note_archive') return textResult({ archived: true });
       if (unsupported) throw new McpWriteError('UNKNOWN_COMPLETION');
       const outcome = tool === 'note_update' ? { updated } : { created: true };
-      if (!ctx.scopes.includes('read:workspace')) return textResult(outcome);
+      if (unpinOnly || !ctx.scopes.includes('read:workspace')) return textResult(outcome);
       const visible = and(eq(documents.id, id), visibleDocumentCondition(userId, orgId), visibleDocumentKindCondition());
       const [row] = await tx.select({ title: documents.title, kind: documents.kind }).from(documents).where(visible).limit(1);
       if (!row) return textResult(outcome);
@@ -354,6 +383,7 @@ async function writeDocumentAnswer(tool: DocumentWrite, args: Record<string, unk
       return response.value ?? textResult({ code: 'NOT_FOUND', error: 'Note not found or not visible' }, true);
     } catch (error) {
       if (error instanceof McpWriteError) return textResult({ code: error.code, error: error.message }, true);
+      if (error instanceof PlacementBusy) return textResult({ code: error.code, error: error.message, retryable: true }, true);
       if (error instanceof DocumentRefusal) return textResult({ code: error.code, error: error.message }, true);
       const refusal = noteToolError(error);
       if (refusal) return textResult({ code: 'VALIDATION_ERROR', error: refusal }, true);

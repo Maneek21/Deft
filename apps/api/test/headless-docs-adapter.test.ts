@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { HumanToolContext } from '../src/lib/mcp-tools/human/shared.js';
-import { documents, documentSpreadsheets, driveMembers, drives, documentShares } from '@deft/db/documents';
+import { docFavorites, noteDocumentMap, documents, documentSpreadsheets, driveMembers, drives, documentShares } from '@deft/db/documents';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import { mcpTokens, users, orgMembers } from '@deft/db/schema';
@@ -393,10 +393,16 @@ function placementFixture(scenario: string) {
   const dialect = new PgDialect();
   const writes: Record<string, unknown>[] = [];
   const statements: string[] = [];
+  const owner = scenario.startsWith('repair ') ? scenario.slice(7) : 'full';
+  const hidden = ['hidden drive', 'linked only', 'unlinked', 'missing folder', 'view link'].includes(scenario);
   const tx = {
     execute: async (statement: SQL) => {
       const sql = dialect.sqlToQuery(statement).sql;
-      statements.push(sql);
+      statements.push(sql.includes('pg_advisory_xact_lock') ? 'room' : sql.includes('locked_account') ? 'account-share'
+        : sql.includes('held_member') ? 'holder-membership' : sql.includes('held_employee') ? 'holder-employee'
+        : sql.includes('AS can_hold') ? 'eligibility' : sql.includes('INSERT INTO drive_members') ? 'restore-owner'
+        : sql.includes('AS shared') ? 'audience' : sql.includes('access_target_folder') ? 'folder-role'
+        : sql.includes('AS role') ? 'writer-role' : 'other');
       if (sql.includes('AS can_hold')) return { rows: [{ can_hold: true }] };
       if (sql.includes('INSERT INTO drive_members')) trace.push('owner');
       if (sql.includes('private_path')) {
@@ -409,27 +415,41 @@ function placementFixture(scenario: string) {
       }
       if (sql.includes('AS shared')) {
         trace.push('audience');
-        return { rows: [{ role: scenario === 'hidden drive' || scenario === 'linked only' ? null : scenario === 'read only' ? 'view' : 'edit',
-          shared: ['default', 'extra member', 'note'].includes(scenario) }] };
+        const repaired = trace.includes('owner');
+        const role = hidden ? null : ['read only', 'read link'].includes(scenario) ? 'view'
+          : repaired || owner === 'team' ? 'full' : owner === 'missing' ? null : owner;
+        return { rows: [{ role, owner_full: scenario !== 'downgraded during wait' && (repaired || owner === 'full'),
+          shared: ['default', 'extra member', 'note', 'repair team'].includes(scenario) }] };
       }
-      return { rows: [{ role: 'edit' }] };
+      if (sql.includes('JOIN doc_folders access_target_folder')) {
+        trace.push('folder role');
+        const role = scenario === 'linked only' ? 'edit' : ['view link', 'read link'].includes(scenario) ? 'view' : null;
+        return { rows: [{ role }] };
+      }
+      if (sql.includes('AS role')) return { rows: [{ role: 'full' }] };
+      return { rows: [] };
     },
-    select: () => {
+    select: (fields?: Record<string, unknown>) => {
       let table: unknown;
+      let condition = '';
       const read = (lock?: string, config?: { skipLocked?: boolean }) => {
-        statements.push(lock ?? 'select');
+        statements.push(table === orgMembers ? 'actor-membership' : table === mcpTokens ? 'token' : table === users ? 'account-skip'
+          : table === drives ? fields ? 'placement-lock' : 'drive-lock'
+          : table === documents ? fields?.last ? 'position' : 'project' : 'other');
         if (table === orgMembers) return member;
         if (table === mcpTokens) return credential;
         if (table === users) {
           assert.equal(lock, 'no key update');
           assert.equal(config?.skipLocked, true);
           trace.push('account');
-          return scenario === 'busy' ? [] : [{ id: 'user' }];
+          return scenario === 'busy' ? [] : [{ id: 'user', has_home: scenario !== 'missing default' }];
         }
         if (table === drives) {
           trace.push('drive');
+          assert.equal(lock, 'update');
           if (scenario === 'first' && !trace.includes('setup')) return [];
-          if (['busy', 'missing default', 'missing drive'].includes(scenario)) return [];
+          if (condition.includes('owner_grant') && (owner !== 'full' || scenario === 'appeared')) return [];
+          if (['busy', 'missing default', 'missing drive', 'frozen'].includes(scenario)) return [];
           return [{ id: 'drive', owner_user_id: 'user', kind: scenario.includes('open') ? 'open' : 'personal' }];
         }
         if (table === driveMembers) return ['default', 'extra member', 'note'].includes(scenario) ? [{ id: 'other' }] : [];
@@ -442,12 +462,14 @@ function placementFixture(scenario: string) {
         if (table === documentShares) return scenario === 'parent' ? [{ id: 'share' }] : [];
         return [{ id: 'folder' }];
       };
-      const query = { from: (value: unknown) => { table = value; return query; }, where: () => query,
+      const query = { from: (value: unknown) => { table = value; return query; },
+        where: (predicate: SQL) => { condition = dialect.sqlToQuery(predicate).sql; return query; },
         limit: () => query, for: read, then: (resolve: (rows: unknown[]) => unknown) => resolve(read()) };
       return query;
     },
     insert: (table: unknown) => ({ values: (input: Record<string, unknown>) => {
-      statements.push('insert');
+      statements.push(table === drives ? 'provision' : table === documentSpreadsheets ? 'sheet-insert' : 'document-insert');
+      if (table === documentSpreadsheets) return {};
       if (table === drives) {
         assert.equal(scenario, 'first');
         assert.equal(input.owner_user_id, 'user');
@@ -493,6 +515,12 @@ const placements = [
   ['missing default', { folder_id: 'missing' }, 400, 'FOLDER_NOT_IN_DRIVE'],
   ['sheet parent', { parent_document_id: 'parent' }, 400, 'WRONG_DOCUMENT_KIND'],
   ['busy', {}, 503, 'BUSY'],
+  ['downgraded during wait', {}, 503, 'BUSY'],
+  ['frozen', { drive_id: 'drive' }, 404, 'NOT_FOUND', 'Drive not found'],
+  ['missing folder', { drive_id: 'drive', folder_id: 'absent' }, 404, 'NOT_FOUND', 'Drive not found'],
+  ['unlinked', { drive_id: 'drive', folder_id: 'folder' }, 404, 'NOT_FOUND', 'Drive not found'],
+  ['view link', { drive_id: 'drive', folder_id: 'folder' }, 403, 'FORBIDDEN_ROLE', 'You need edit access to this folder'],
+  ['read link', { drive_id: 'drive', folder_id: 'folder' }, 403, 'FORBIDDEN_ROLE', 'You need edit access to this folder'],
 ] as const;
 
 for (const [scenario, target, status, code, message] of placements) {
@@ -503,10 +531,13 @@ for (const [scenario, target, status, code, message] of placements) {
     if (scenario === 'moved') assert.equal(trace.filter(x => x === 'parent').length, 2);
     t.mock.method(db, 'transaction', async (work: (reader: DbTransaction) => Promise<unknown>) => work(placementFixture(scenario).tx));
     const answer = await call('document_create', input);
+    if (code === 'BUSY') assert.deepEqual(await call('note_create', input), answer);
     assert.ok(answer.isError);
     const body = JSON.parse(answer.content[0]!.text);
     assert.equal(body.code, code);
     if (message) assert.equal(body.error, message);
+    if (code === 'BUSY') assert.deepEqual(body, { code, retryable: true,
+      error: 'This attempt made no change. Retry with the same input and reuse the key if supplied.' });
     assert.doesNotMatch(answer.content[0]!.text, /secret/);
     assert.deepEqual(writes, []);
   });
@@ -529,7 +560,7 @@ test('first use provisions the personal drive once and subsequent notes reuse th
     const adapter = documentTransaction(tool, { title: 'private' }, ctx);
     assert.ok(await adapter.authorizeUnkeyed(tx));
     assert.equal(await adapter.effect(tx), 'new');
-    assert.deepEqual(trace, ['drive', 'account', 'drive', 'drive', 'setup', 'drive', 'owner', 'drive', 'parent']);
+    assert.deepEqual(trace, ['drive', 'account', 'drive', 'setup', 'drive', 'owner', 'audience', 'drive', 'parent']);
     assert.equal(writes[0]?.drive_id, 'drive');
     await adapter.project(tx, 'new');
     assert.equal(statements.length, 20);
@@ -570,6 +601,107 @@ test('a pin effect locks the actor before drive visibility when no unkeyed guard
       return query;
     },
   } as unknown as DbTransaction;
-  await assert.rejects(documentTransaction('note_update', { note_id: 'doc', is_pinned: false }, ctx).effect(tx), { code: 'NOT_FOUND' });
+  // Only starring requires current visibility. Removing a star is scoped cleanup.
+  await assert.rejects(documentTransaction('note_update', { note_id: 'doc', is_pinned: true }, ctx).effect(tx), { code: 'NOT_FOUND' });
   assert.deepEqual(trace, ['actor', 'actor', 'membership', 'drive']);
+});
+
+test('unpin clears only the caller document favorite and never projects the resolved target', async t => {
+  const dialect = new PgDialect();
+  for (const mapped of [true, false]) {
+    const target = mapped ? 'resolved' : 'original';
+    const tx = {
+      execute: async () => ({ rows: [] }),
+      select: () => {
+        let table: unknown;
+        const q = { from: (value: unknown) => { table = value; return q; },
+          where: (predicate: SQL) => {
+            if (table === noteDocumentMap) assert.deepEqual(dialect.sqlToQuery(predicate).params, ['org', 'note', 'original']);
+            return q;
+          }, limit: () => q,
+          for: () => table === orgMembers ? member : credential,
+          then: (resolve: (rows: unknown[]) => unknown) => {
+            assert.equal(table, noteDocumentMap);
+            resolve(mapped ? [{ target_id: target }] : []);
+          } };
+        return q;
+      },
+      delete: (table: unknown) => ({ where: (predicate: SQL) => {
+        assert.equal(table, docFavorites);
+        const { sql, params } = dialect.sqlToQuery(predicate);
+        assert.deepEqual(params, ['org', 'user', 'document', target]);
+        assert.match(sql, /org_id.*and.*user_id.*and.*target_type.*and.*target_id/i);
+        return { rowCount: 0 };
+      } }),
+    };
+    const mock = t.mock.method(db, 'transaction', async (run: (client: unknown) => Promise<unknown>) => run(tx));
+    const input = { note_id: 'original', is_pinned: false };
+    const result = await call('note_update', input);
+    assert.equal(result.isError, false);
+    assert.deepEqual(JSON.parse(result.content[0]!.text), { updated: true });
+    const replay = await documentTransaction('note_update', input, ctx).project({} as DbTransaction, target);
+    assert.deepEqual(replay, result);
+    mock.mock.restore();
+  }
+});
+
+test('ordered create traces bind repair to implicit placement and keep both Web rechecks', async t => {
+  for (const scenario of ['explicit', 'sheet', 'private', 'first', 'appeared', 'repair missing', 'repair view', 'repair comment', 'repair edit']) {
+    for (const tool of ['document_create', 'note_create'] as const) {
+      const explicit = ['explicit', 'sheet'].includes(scenario);
+      if (explicit && tool === 'note_create') continue;
+      const { tx, statements, writes } = placementFixture(scenario);
+      const adapter = documentTransaction(tool, { title: 'private', ...(explicit ? { drive_id: 'drive' } : {}),
+        ...(scenario === 'sheet' ? { kind: 'spreadsheet' } : {}) }, ctx);
+      assert.ok(await adapter.authorizeUnkeyed(tx));
+      const id = await adapter.effect(tx);
+      await adapter.project(tx, id);
+      t.diagnostic([tool, scenario, statements.length, ...statements].join(' '));
+      const slow = scenario.startsWith('repair') || ['first', 'appeared'].includes(scenario);
+      assert.deepEqual(statements, ['room', 'account-share', 'actor-membership', 'token', 'placement-lock',
+        ...(slow ? ['account-skip', 'account-share', 'holder-membership', 'holder-employee', 'eligibility',
+          'drive-lock', ...(scenario === 'first' ? ['provision', 'drive-lock'] : []), 'restore-owner'] : []),
+        'audience', 'drive-lock', 'writer-role', 'position', 'document-insert',
+        ...(scenario === 'sheet' ? ['sheet-insert'] : []), 'project']);
+      assert.equal(writes[0]?.drive_id, 'drive');
+    }
+  }
+});
+
+test('an effective team grant cannot bypass private placement or repair an explicit target', async () => {
+  for (const target of [{}, { drive_id: 'drive' }, { parent_document_id: 'parent' }]) {
+    const { tx, trace, writes } = placementFixture('repair team');
+    await assert.rejects(documentTransaction('document_create', { title: 'x', ...target }, ctx).effect(tx), { code: 'PREVIEW_REQUIRED' });
+    assert.equal(trace.includes('owner'), !Object.keys(target).length);
+    assert.deepEqual(writes, []);
+  }
+});
+
+test('expired authority rolls back unpin and never returns a retry assurance', async t => {
+  const actor = { ...ctx, principal_kind: 'oauth' as const, client_id: 'client', grant_id: 'grant' };
+  const expires = new Date(Date.now() + 60_000);
+  const clock = t.mock.method(Date, 'now', () => expires.getTime() - 1);
+  const reads = [member, [{ scopes: ctx.scopes, grant: ctx.scopes, expires }], []];
+  const effects: string[] = [];
+  const tx = {
+    execute: async () => ({ rows: [] }),
+    select: () => {
+      const q = { from: () => q, innerJoin: () => q, where: () => q,
+        for: () => reads.shift(), limit: () => q,
+        then: (resolve: (rows: unknown) => unknown) => resolve(reads.shift()) };
+      return q;
+    },
+    delete: () => ({ where: () => {
+      effects.push('delete');
+      clock.mock.mockImplementation(() => expires.getTime());
+    } }),
+  };
+  t.mock.method(db, 'transaction', async (run: (client: unknown) => Promise<unknown>) => {
+    try { return await run(tx); }
+    catch (error) { effects.push('rollback'); throw error; }
+  });
+  const result = await call('note_update', { note_id: 'doc', is_pinned: false }, actor);
+  assert.equal(JSON.parse(result.content[0]!.text).code, 'FORBIDDEN');
+  assert.doesNotMatch(result.content[0]!.text, /retryable|made no change/);
+  assert.deepEqual(effects, ['delete', 'rollback']);
 });
