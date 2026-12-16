@@ -1,3 +1,4 @@
+import {toolCommand} from './app-integration-tool-authority.js';
 import {AppError} from './app-errors.js';
 import {appConsentDeadline,appConsentExpiryValid} from '@deft/app-kit/core';
 import { and, eq, inArray, sql, asc } from 'drizzle-orm';
@@ -50,7 +51,7 @@ type SessionLocator = Readonly<{ org_id: string; session_id: string;
 export async function attachmentSyncParticipantsAreHuman(tx: AppRunTransaction,
   ownerUserId: string, operatorUserId: string): Promise<boolean> {
   const ids = [...new Set([ownerUserId, operatorUserId])];
-  const rows = await tx.select({ id: users.id, kind: users.kind, is_agent: users.is_agent }).from(users).where(inArray(users.id, ids));
+  const rows = await toolCommand(tx).select({ id: users.id, kind: users.kind, is_agent: users.is_agent }).from(users).where(inArray(users.id, ids));
   return ids.every(id => rows.some(row => row.id === id && row.kind === 'human' && row.is_agent === false));
 }
 
@@ -146,7 +147,7 @@ function failedBindingRead(input:BindingLocator,error:unknown){
 async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
   input: BindingLocator, closureLegacyPrePdf: boolean, continuationIdentityOnly=false): Promise<LiveAttachmentSyncBindingAuthority | null> {
   const started=input.strict_tool_read_started_at??Date.now();
-  const [locator] = await tx.select({
+  const [locator] = await toolCommand(tx).select({
     owner_user_id: appResourceBindings.owner_user_id,
     registration_id: appResourceBindings.runtime_registration_id,
     installation_id: appResourceBindings.app_installation_id,
@@ -167,11 +168,11 @@ async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
   } else {
     // The same sorted member -> App lock order, acquired as one scoped set.
     // Human-kind reads remain a separate post-wait statement; users are never locked.
-    await tx.select({ id: orgMembers.id }).from(orgMembers).where(and(
+    await toolCommand(tx).select({ id: orgMembers.id }).from(orgMembers).where(and(
       eq(orgMembers.org_id, input.org_id), inArray(orgMembers.user_id, participantIds)))
       .orderBy(asc(orgMembers.user_id)).for('share');
   }
-  const members = await tx.select({ user_id: orgMembers.user_id, is_active: orgMembers.is_active,
+  const members = await toolCommand(tx).select({ user_id: orgMembers.user_id, is_active: orgMembers.is_active,
     role: orgMembers.role, kind: users.kind, is_agent: users.is_agent })
     .from(orgMembers).innerJoin(users, eq(users.id, orgMembers.user_id)).where(and(
       eq(orgMembers.org_id, input.org_id), inArray(orgMembers.user_id, participantIds)));
@@ -186,10 +187,10 @@ async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
   // Fetch the rows in the same registration -> binding lock order. PostgreSQL
   // returns the current row after each lock wait; later identity comparisons
   // still reject any changed locator, version, grant, owner or epoch.
-  const [registration] = await tx.select().from(appRuntimeRegistrations).where(and(
+  const [registration] = await toolCommand(tx).select().from(appRuntimeRegistrations).where(and(
     eq(appRuntimeRegistrations.org_id, input.org_id), eq(appRuntimeRegistrations.id, locator.registration_id)))
     .limit(1).for('share');
-  const [binding] = await tx.select().from(appResourceBindings).where(and(
+  const [binding] = await toolCommand(tx).select().from(appResourceBindings).where(and(
     eq(appResourceBindings.org_id, input.org_id), eq(appResourceBindings.id, input.resource_binding_id)))
     .limit(1).for(input.binding_lock === 'update' ? 'update' : 'share');
   if(input.strict_tool_read&&!continuationIdentityOnly&&binding
@@ -197,7 +198,7 @@ async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
     throw new AppError('Invalid consent deadline','APP_STALE',409);
   const batchOwnerFacts=input.batch_owner_connection_facts===true&&!continuationIdentityOnly&&!!registration?.owner_connection_admission_id&&!!binding;
   if(!continuationIdentityOnly&&!batchOwnerFacts){
-    const pending=await tx.execute(sql`SELECT session_id FROM app_connection_consent_continuations WHERE org_id=${input.org_id} AND resource_binding_id=${input.resource_binding_id} AND record->'activation_started'='true'::jsonb AND record->>'state'<>'connected' LIMIT 1`);
+    const pending=await toolCommand(tx).execute(sql`SELECT session_id FROM app_connection_consent_continuations WHERE org_id=${input.org_id} AND resource_binding_id=${input.resource_binding_id} AND record->'activation_started'='true'::jsonb AND record->>'state'<>'connected' LIMIT 1`);
     if(pending.rows.length){
       if(input.strict_tool_read)throw new AppError('Connection transition pending','APP_STALE',409);
       return null;
@@ -248,7 +249,7 @@ async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
       ||currentFacts.operator_user_id!==registration.operator_user_id||currentFacts.resource_binding_id!==binding.id
       ||currentFacts.runtime_registration_id!==registration.id)return null;
     providerSnapshot=currentFacts.provider_snapshot;
-  }else [providerSnapshot] = await tx.select().from(capabilityProviderSnapshots).where(and(
+  }else [providerSnapshot] = await toolCommand(tx).select().from(capabilityProviderSnapshots).where(and(
     eq(capabilityProviderSnapshots.org_id, input.org_id),eq(capabilityProviderSnapshots.id, binding.provider_snapshot_id))).limit(1);
   if (!providerSnapshot) return null;
   try { if (!await verifyAttachmentProviderSnapshot([providerSnapshot, registration, binding,
@@ -272,7 +273,7 @@ async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
 /** V3 token/hash and stored target are disjoint from the v1 action channel. */
 export async function loadLiveAttachmentSyncAuthority(tx: AppRunTransaction,
   input: SessionLocator): Promise<LiveAttachmentSyncAuthority | null> {
-  const [locator] = await tx.select({ resource_binding_id: appRuntimeSessions.resource_binding_id,
+  const [locator] = await toolCommand(tx).select({ resource_binding_id: appRuntimeSessions.resource_binding_id,
     runtime_registration_id: appRuntimeSessions.runtime_registration_id,
     operator_user_id: appRuntimeSessions.operator_user_id,
     audience: appRuntimeSessions.audience, runtime_binding_id: appRuntimeSessions.runtime_binding_id })
@@ -286,9 +287,9 @@ export async function loadLiveAttachmentSyncAuthority(tx: AppRunTransaction,
   });
   if (!bindingAuthority || bindingAuthority.registration.id !== locator.runtime_registration_id
     || bindingAuthority.registration.operator_user_id !== locator.operator_user_id) return null;
-  await tx.execute(sql`SELECT id FROM app_runtime_sessions WHERE org_id = ${input.org_id}
+  await toolCommand(tx).execute(sql`SELECT id FROM app_runtime_sessions WHERE org_id = ${input.org_id}
     AND id = ${input.session_id} FOR UPDATE`);
-  const [session] = await tx.select().from(appRuntimeSessions).where(and(
+  const [session] = await toolCommand(tx).select().from(appRuntimeSessions).where(and(
     eq(appRuntimeSessions.org_id, input.org_id), eq(appRuntimeSessions.id, input.session_id),
     eq(appRuntimeSessions.token_hash, input.token_hash))).limit(1);
   if (!await attachmentSyncParticipantsAreHuman(tx, bindingAuthority.binding.owner_user_id,

@@ -43,6 +43,17 @@ export function checkToolReadStart(expiresAt:number|undefined,started:number):as
  if(expiresAt===undefined||!Number.isFinite(started)||!Number.isFinite(expiresAt))throw stale();
  if(expiresAt<=started)throw denied();
 }
+// Carry only the advancing access deadline. A command that starts after a
+// prior wait must not borrow the transaction's original timeout allowance.
+const commandDeadline=new AsyncLocalStorage<number>();
+export function withToolDeadline<T>(expiry:number|undefined,work:()=>Promise<T>){
+ return commandDeadline.run(Math.min(commandDeadline.getStore()??Infinity,expiry??NaN),work);
+}
+export function toolCommand<T>(reader:T):T{
+ const expiry=commandDeadline.getStore();
+ if(expiry!==undefined&&(!Number.isFinite(expiry)||!(expiry-Date.now()>=1)))throw stale();
+ return reader;
+}
 // Drizzle creates a transaction object per BEGIN. Share only setup completion
 // and isolation, never evidence, identities or a pooled connection.
 const transactionSetup=new WeakMap<AppRunTransaction,Promise<unknown>>();
@@ -53,7 +64,7 @@ export async function boundToolRead(tx:AppRunTransaction,expiresAt?:number,start
  if(!Number.isFinite(remaining)||remaining<1)throw stale();
  let setup=transactionSetup.get(tx);
  if(!setup){
-  setup=tx.execute(sql`SELECT set_config('lock_timeout',
+  setup=toolCommand(tx).execute(sql`SELECT set_config('lock_timeout',
    LEAST(COALESCE(NULLIF((SELECT setting::int FROM pg_settings WHERE name='lock_timeout'),0),1000),${Math.min(1000,remaining)}::int)::text,true),
    set_config('statement_timeout',
    LEAST(COALESCE(NULLIF((SELECT setting::int FROM pg_settings WHERE name='statement_timeout'),0),5000),${Math.min(5000,remaining)}::int)::text,true),
@@ -76,25 +87,25 @@ export async function currentAppIntegrationToolPrincipal(tx:AppRunTransaction,ca
  const {and,eq,isNull}=await import('drizzle-orm');
  const {orgMembers,users,webSessions,mcpTokens,agentEmployees,spaces,spaceMembers}=await import('@deft/db/schema');
  const {isCanonicalDeftyEmployee}=await import('./defty-identity.js');
- const [member]=await tx.select().from(orgMembers).where(and(eq(orgMembers.org_id,caller.org_id),eq(orgMembers.user_id,caller.user_id))).for('share');
- const [human]=await tx.select({kind:users.kind}).from(users).where(eq(users.id,caller.user_id));
+ const [member]=await toolCommand(tx).select().from(orgMembers).where(and(eq(orgMembers.org_id,caller.org_id),eq(orgMembers.user_id,caller.user_id))).for('share');
+ const [human]=await toolCommand(tx).select({kind:users.kind}).from(users).where(eq(users.id,caller.user_id));
  if(!member?.is_active||member.role==='guest'||human?.kind!=='human')throw denied();
  let identity:string,expires_at=caller.access_expires_at;
  if(caller.kind==='human'){
-  const [session]=await tx.select().from(webSessions).where(and(eq(webSessions.org_id,caller.org_id),eq(webSessions.user_id,caller.user_id),eq(webSessions.id,caller.principal_id))).for('share');
+  const [session]=await toolCommand(tx).select().from(webSessions).where(and(eq(webSessions.org_id,caller.org_id),eq(webSessions.user_id,caller.user_id),eq(webSessions.id,caller.principal_id))).for('share');
   if(!session||session.revoked_at)throw denied();
   if(started!==undefined&&!Number.isFinite(session.expires_at.getTime()))throw stale();
   expires_at=Math.min(expires_at,session.expires_at.getTime());identity=JSON.stringify(['web',session.id,session.expires_at.toISOString()]);
  }else if(caller.kind==='personal_mcp'){
-  const [token]=await tx.select().from(mcpTokens).where(and(eq(mcpTokens.org_id,caller.org_id),eq(mcpTokens.user_id,caller.user_id),eq(mcpTokens.id,caller.principal_id),eq(mcpTokens.principal_kind,'human'),isNull(mcpTokens.revoked_at))).for('share');
+  const [token]=await toolCommand(tx).select().from(mcpTokens).where(and(eq(mcpTokens.org_id,caller.org_id),eq(mcpTokens.user_id,caller.user_id),eq(mcpTokens.id,caller.principal_id),eq(mcpTokens.principal_kind,'human'),isNull(mcpTokens.revoked_at))).for('share');
   if(!token||token.agent_employee_id||token.app_run_authorization_version!==caller.authorization_version)throw denied();
   identity=JSON.stringify(['personal_mcp',token.id,token.app_run_authorization_version]);
  }else if(caller.kind==='defty'){
   if(caller.principal_id!==caller.user_id||!caller.employee_id||!caller.conversation_id)throw denied();
-  const [employee]=await tx.select().from(agentEmployees).where(and(eq(agentEmployees.org_id,caller.org_id),eq(agentEmployees.id,caller.employee_id))).for('share');
-  const [space]=await tx.select().from(spaces).where(and(eq(spaces.org_id,caller.org_id),eq(spaces.id,caller.conversation_id),eq(spaces.type,'dm'),eq(spaces.is_archived,false))).for('share');
+  const [employee]=await toolCommand(tx).select().from(agentEmployees).where(and(eq(agentEmployees.org_id,caller.org_id),eq(agentEmployees.id,caller.employee_id))).for('share');
+  const [space]=await toolCommand(tx).select().from(spaces).where(and(eq(spaces.org_id,caller.org_id),eq(spaces.id,caller.conversation_id),eq(spaces.type,'dm'),eq(spaces.is_archived,false))).for('share');
   if(!employee?.is_active||!isCanonicalDeftyEmployee(employee)||!space)throw denied();
-  const members=await tx.select({id:users.id,is_agent:users.is_agent,kind:users.kind}).from(spaceMembers).innerJoin(users,eq(users.id,spaceMembers.user_id)).where(eq(spaceMembers.space_id,space.id)).for('share');
+  const members=await toolCommand(tx).select({id:users.id,is_agent:users.is_agent,kind:users.kind}).from(spaceMembers).innerJoin(users,eq(users.id,spaceMembers.user_id)).where(eq(spaceMembers.space_id,space.id)).for('share');
   if(!employee.user_id||members.length!==2||!members.some(row=>row.id===caller.user_id&&row.kind==='human')
    ||!members.some(row=>row.id===employee.user_id&&row.is_agent&&row.kind==='agent'))throw denied();
   identity=JSON.stringify(['defty',caller.user_id,employee.id,space.id,members.map(row=>[row.id,row.kind]).sort()]);

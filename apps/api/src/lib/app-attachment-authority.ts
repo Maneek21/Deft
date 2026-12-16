@@ -1,3 +1,4 @@
+import {toolCommand} from './app-integration-tool-authority.js';
 import { and, eq, inArray, getTableColumns } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { AppDigestSchema, type DeftAppManifestV7 } from '@deft/app-kit/core';
@@ -62,7 +63,7 @@ export async function attachmentFinalAuthorityIsCurrent(tx: AppRunTransaction,
   const started=options.strict_tool_read_started_at??Date.now();
   await options.guard?.(tx);
   const ids = [...new Set(participants)];
-  const humans = await tx.select({ id: users.id, kind: users.kind, is_agent: users.is_agent }).from(users).where(inArray(users.id, ids));
+  const humans = await toolCommand(tx).select({ id: users.id, kind: users.kind, is_agent: users.is_agent }).from(users).where(inArray(users.id, ids));
   const now = (options.clock ?? (() => new Date()))();
   const webDeadline = options.guard?.current_web_session_expires_at();
   const changed=(deadline:Date)=>!Number.isFinite(deadline.getTime())||deadline.getTime()>started&&deadline<=now;
@@ -79,13 +80,13 @@ export async function attachmentFinalAuthorityIsCurrent(tx: AppRunTransaction,
  * this reader never accepts a native6 or Runtime3–5 grant as attachment rights. */
 export async function loadReviewedAttachmentApp(tx: Pick<AppRunTransaction, 'select'>, orgId: string, installationId: string) {
   assertAttachmentBrokerEnabled();
-  const [installation] = await tx.select().from(appInstallations).where(and(eq(appInstallations.org_id, orgId),
+  const [installation] = await toolCommand(tx).select().from(appInstallations).where(and(eq(appInstallations.org_id, orgId),
     eq(appInstallations.id, installationId))).limit(1).for('share');
   if (!installation || installation.state !== 'active' || !installation.active_version_id
     || installation.active_grant_snapshot_kind !== 'effective' || !installation.active_grant_snapshot_id) throw attachmentStale();
   // Installation is locked first, as before; this second statement retains the
   // version lock and reads both exact immutable grant rows with typed decoding.
-  const [rows] = await tx.select({ version: attachmentAuthorityVersionColumns,
+  const [rows] = await toolCommand(tx).select({ version: attachmentAuthorityVersionColumns,
     grant: attachmentEffectiveGrant, requested: attachmentRequestedGrant }).from(appVersions)
     .leftJoin(attachmentEffectiveGrant, and(eq(attachmentEffectiveGrant.org_id, orgId),
       eq(attachmentEffectiveGrant.id, installation.active_grant_snapshot_id),

@@ -1,3 +1,4 @@
+import {toolCommand} from './app-integration-tool-authority.js';
 import {parseAppAuthorityManifest} from './app-authority-manifest.js';
 import {AppConnectionActionConsentSchema,appConsentDeadline,appConsentExpiryValid,type AppConsentLifetime} from '@deft/app-kit/core';
 import {selectAdmittedConnectionPolicy} from './app-connection-admitted-policy.js';
@@ -23,7 +24,7 @@ import {appConnectionUpgradeSourceIsAvailable} from './app-connection-upgrade-fe
 
 type RequiredConnectionAction = {action_key:string;action_binding_id:string}|'none';
 /** Private same-admission immutable bytes; never a serialized authority or later-phase cache. */
-export type CurrentAppConnectionReviewedDeclarations = Readonly<{scope:AppConnectionSessionScope;
+export type CurrentAppConnectionReviewedDeclarations = Readonly<{scope:AppConnectionSessionScope;transport_digest?:string;
   manifest:ReturnType<typeof parseAppAuthorityManifest>;grant_record_stores:unknown}>;
 const staleAction = () => new AppError('Action consent changed', 'APP_STALE', 409);
 const denied = () => new AppError('Account connection access ended', 'APP_ACCESS_DENIED', 403);
@@ -32,7 +33,7 @@ const denied = () => new AppError('Account connection access ended', 'APP_ACCESS
 export function retainedWebGuard(caller: ExperienceCaller): WebAuthorityGuard {
   let expiry = caller.access_expires_at ?? 0;
   return Object.assign(async (tx: AppRunTransaction) => {
-    const [session] = await tx.select({ revoked_at: webSessions.revoked_at, expires_at: webSessions.expires_at }).from(webSessions).where(and(eq(webSessions.id, caller.sid),
+    const [session] = await toolCommand(tx).select({ revoked_at: webSessions.revoked_at, expires_at: webSessions.expires_at }).from(webSessions).where(and(eq(webSessions.id, caller.sid),
       eq(webSessions.org_id, caller.org_id), eq(webSessions.user_id, caller.user_id))).for('share');
     if (!session || session.revoked_at) throw denied();
     expiry = Math.min(expiry, session.expires_at.getTime());
@@ -41,6 +42,17 @@ export function retainedWebGuard(caller: ExperienceCaller): WebAuthorityGuard {
 }
 
 export type AppConnectionAuthorityOwner=Pick<ExperienceCaller,'org_id'|'user_id'|'access_expires_at'>;
+/** Called outside the caller's transaction. Never lends authority to a later
+ * read: the live reader checks readiness again under its own current locks. */
+export async function warmConnectionActionRuntime(){
+ const {APP_RUNS_ENABLED}=await import('./env.js');
+ if(!APP_RUNS_ENABLED)return;
+ try{
+  const runtime=await import('./app-run-runtime.js');
+  if(!runtime.readyAppRunRuntime())await runtime.getAppRunRuntime();
+  if(!runtime.readyAppRunRuntime()?.liveAuthorization)throw unavailableRuntime();
+ }catch(error){throw unavailableRuntime(error);}
+}
 function unavailableRuntime(cause?:unknown) {
   return Object.defineProperty(new AppError('App runtime unavailable','APP_RUNTIME_UNAVAILABLE',503),'cause',{value:cause});
 }
@@ -57,7 +69,7 @@ async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwne
     catch(error) { bootstrapFailure=unavailableRuntime(error); }
   }
   const use=async(tx:AppRunTransaction) => {
-    const locators = await currentConnectionBindingLocators(tx,caller,nomination).limit(2);
+    const locators = await currentConnectionBindingLocators(toolCommand(tx),caller,nomination).limit(2);
     if(strictToolRead&&locators.length>1)throw new AppError('Account binding is ambiguous','APP_STALE',409);
     if (locators.length !== 1) throw denied();
     let admissionRegistry: AppConnectionSessionRegistry | undefined;
@@ -75,7 +87,7 @@ async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwne
     if(!policy)throw strictToolRead?new AppError('Connection policy changed','APP_STALE',409):denied();
     // Reuse only this live reader's validated deployment acquisition. This
     // function performs a fresh read again at every later authority boundary.
-    const registry = admissionRegistry ?? await getAppConnectionSessionRegistry(tx).catch((error:unknown):never=>{
+    const registry = admissionRegistry ?? await getAppConnectionSessionRegistry(toolCommand(tx)).catch((error:unknown):never=>{
       if(strictToolRead)toolEvidenceError(error);
       throw error;
     });
@@ -106,7 +118,7 @@ async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwne
     // Data-only readers still require the enrolled transport and every live
     // connection fence, but do not disclose or authorize action capabilities.
     if(requireTransport&&requiredAction!=='none'){
-    const bindings = await tx.select({id:appRuntimeBindings.id,action_key:appRuntimeBindings.action_key}).from(appRuntimeBindings).where(and(
+    const bindings = await toolCommand(tx).select({id:appRuntimeBindings.id,action_key:appRuntimeBindings.action_key}).from(appRuntimeBindings).where(and(
       eq(appRuntimeBindings.org_id, caller.org_id), eq(appRuntimeBindings.app_installation_id, scope.installation_id),
       eq(appRuntimeBindings.app_version_id, scope.app_version_id), eq(appRuntimeBindings.grant_snapshot_id, scope.grant_snapshot_id),
       eq(appRuntimeBindings.owner_resource_binding_id, scope.resource_binding_id), eq(appRuntimeBindings.reviewed_by_user_id, caller.user_id),
@@ -166,7 +178,7 @@ async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwne
       if (actionDeadline <= Date.now()) throw actionDeadline <= started ? denied() : staleAction();
     }
     if(action_consents.length>8)throw denied();
-    onReviewedDeclarations?.({scope,manifest,grant_record_stores:(current.grant.canonical_snapshot as Record<string,unknown>).record_stores??[]});
+    onReviewedDeclarations?.({scope,manifest,transport_digest:admission.snapshot.connection_transport_digest,grant_record_stores:(current.grant.canonical_snapshot as Record<string,unknown>).record_stores??[]});
     // Private composite-reader handoff while its supplied transaction still owns
     // these exact locks. This is never a later-phase or serialized authority.
     if(suppliedTransaction)onLiveBinding?.(current);

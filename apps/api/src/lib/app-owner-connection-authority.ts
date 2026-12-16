@@ -1,3 +1,4 @@
+import {toolCommand} from './app-integration-tool-authority.js';
 import { and, eq, inArray, exists, sql } from 'drizzle-orm';
 import { appOwnerConnectionAdmissions, orgMembers, users, capabilityProviderSnapshots, appConnectionConsentContinuations, type appRuntimeRegistrations, type appResourceBindings } from '@deft/db/schema';
 import { alias } from 'drizzle-orm/pg-core';
@@ -28,7 +29,7 @@ type CurrentBindingRead=Readonly<{strictToolRead?:boolean;binding:typeof appReso
  * preserve missing participants/provider evidence as failures, not omissions. */
 async function currentBindingFacts(tx:AppRunTransaction,orgId:string,row:typeof appOwnerConnectionAdmissions.$inferSelect,
  ownerId:string,binding:typeof appResourceBindings.$inferSelect,strictToolRead=false):Promise<CurrentOwnerConnectionBindingFacts>{
- const rows=await tx.select({provider_snapshot:capabilityProviderSnapshots,
+ const rows=await toolCommand(tx).select({provider_snapshot:capabilityProviderSnapshots,
   owner:{user_id:factOwnerMember.user_id,active:factOwnerMember.is_active,role:factOwnerMember.role,kind:factOwnerUser.kind,is_agent:factOwnerUser.is_agent},
   operator:{user_id:factOperatorMember.user_id,active:factOperatorMember.is_active,role:factOperatorMember.role,kind:factOperatorUser.kind,is_agent:factOperatorUser.is_agent},
   pending:exists(tx.select({id:appConnectionConsentContinuations.session_id}).from(appConnectionConsentContinuations).where(and(
@@ -57,7 +58,7 @@ async function currentBindingFacts(tx:AppRunTransaction,orgId:string,row:typeof 
 
 export const ownerConnectionDenied = () => new AppError('Private owner connection authority unavailable', 'APP_ACCESS_DENIED', 403);
 async function assertMembers(tx: AppRunTransaction, orgId: string, ids: readonly string[]) {
-  const members = await tx.select({ user_id: orgMembers.user_id, active: orgMembers.is_active, role: orgMembers.role,
+  const members = await toolCommand(tx).select({ user_id: orgMembers.user_id, active: orgMembers.is_active, role: orgMembers.role,
     kind: users.kind, is_agent: users.is_agent }).from(orgMembers).innerJoin(users, eq(users.id, orgMembers.user_id))
     .where(and(eq(orgMembers.org_id, orgId), inArray(orgMembers.user_id, [...new Set(ids)])));
   if (!ids.every(id => members.some(member => member.user_id === id && member.active
@@ -73,7 +74,7 @@ export async function loadOwnerConnectionAdmission(tx: AppRunTransaction, orgId:
   const condition = and(eq(appOwnerConnectionAdmissions.org_id, orgId), eq(appOwnerConnectionAdmissions.id, reference.admission_id),
     eq(appOwnerConnectionAdmissions.review_digest, reference.admission_digest));
   const locator = lockedReviewed ? { app_installation_id: lockedReviewed.installation.id }
-    : (await tx.select({ app_installation_id: appOwnerConnectionAdmissions.app_installation_id })
+    : (await toolCommand(tx).select({ app_installation_id: appOwnerConnectionAdmissions.app_installation_id })
       .from(appOwnerConnectionAdmissions).where(condition).limit(1))[0];
   if (!locator) throw ownerConnectionDenied();
   // Only current authority readers may supply rows they already validated and
@@ -88,7 +89,7 @@ export async function loadOwnerConnectionAdmission(tx: AppRunTransaction, orgId:
     || reviewed.grant.org_id !== orgId || reviewed.grant.app_installation_id !== reviewed.installation.id
     || reviewed.grant.app_version_id !== reviewed.version.id || reviewed.grant.snapshot_kind !== 'effective'
     || reviewed.installation.active_grant_snapshot_id !== reviewed.grant.id) throw ownerConnectionDenied();
-  const [row] = await tx.select().from(appOwnerConnectionAdmissions).where(condition).limit(1).for('share');
+  const [row] = await toolCommand(tx).select().from(appOwnerConnectionAdmissions).where(condition).limit(1).for('share');
   if (!row || row.state !== 'active' || row.revoked_at || row.app_installation_id !== reviewed.installation.id) throw ownerConnectionDenied();
   const snapshot = OwnerConnectionAdmissionSnapshotSchema.parse(row.snapshot);
   const policy = reviewed.manifest.owner_connections?.find(item => item.key === row.policy_key);
@@ -96,7 +97,7 @@ export async function loadOwnerConnectionAdmission(tx: AppRunTransaction, orgId:
   // One current deployment/proof read belongs to this locked admission check.
   // Later invoke/disclosure phases acquire their own registry and mutable rows.
   const registry = policy && (policy.provider_profile_key !== undefined || policy.runtime_requirement_key !== undefined)
-    ? await getAppConnectionSessionRegistry(tx).catch((error:unknown):never=>{
+    ? await getAppConnectionSessionRegistry(toolCommand(tx)).catch((error:unknown):never=>{
       if(strictToolRead)toolEvidenceError(error);
       throw error;
     }) : undefined;

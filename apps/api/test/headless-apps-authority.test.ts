@@ -378,6 +378,13 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
     seen.clear();
     await assert.rejects(discover(),/APP_INTEGRATION_CATALOG_UNAVAILABLE/,state);
   }
+  state='expiry during locator';clock=started;seen.clear();
+  const priorSessions=sessionsRead.length,shortActor={...actor,access_expires_at:started+1000};
+  await assert.rejects(gateway.toolAccount(shortActor,target,'read'),{code:'APP_STALE'});
+  assert.equal(sessionsRead.length,priorSessions,'no session command after a delayed locator');
+  clock=started;
+  await assert.rejects(gateway.toolAccounts(shortActor,collisions),/APP_INTEGRATION_CATALOG_UNAVAILABLE/);
+  assert.equal(sessionsRead.length,priorSessions);
   Date.now=realNow;
   state='installed';
   await assert.rejects(gateway.toolAccounts(actor,[{...collisions[0]!,unexpected:true} as typeof collisions[number]]),/APP_INTEGRATION_CATALOG_UNAVAILABLE/);

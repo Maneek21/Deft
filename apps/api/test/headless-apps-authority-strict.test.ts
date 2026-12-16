@@ -7,6 +7,16 @@ import type {AppRunTransaction} from '../src/lib/app-run-repository.js';
 const stale={code:'APP_STALE',status:409};
 const actor={kind:'personal_mcp' as const,org_id:'org',user_id:'owner',principal_id:'principal',authorization_version:1,access_expires_at:100};
 const target={installation_id:'app',resource_binding_id:'binding',account_ref:'account',store_key:'items'};
+test('a delayed membership command cannot start the next principal query after expiry',async t=>{
+ const {withToolDeadline,currentAppIntegrationToolPrincipal}=await import('../src/lib/app-integration-tool-authority.js');
+ let now=1,queries=0;
+ t.mock.method(Date,'now',()=>now);
+ const query={from:()=>query,where:()=>query,for:async()=>{now=100;return [{role:'member',is_active:true}];}};
+ const tx={select(){queries++;return query;}} as unknown as AppRunTransaction;
+ await assert.rejects(withToolDeadline(100,()=>currentAppIntegrationToolPrincipal(tx,actor,1)),stale);
+ assert.equal(queries,1);
+});
+
 test('duplicate or changed grants cannot make another candidate unique',async()=>{
   let revision=1,now=1,duplicates=false;
   const authority=createAppIntegrationToolAuthority({

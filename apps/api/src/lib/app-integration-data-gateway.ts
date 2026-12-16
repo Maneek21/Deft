@@ -6,7 +6,7 @@ import type {AppIntegrationSourceCaller,AppIntegrationSourceAuthority} from './a
 import type {AppIntegrationSourcePurpose,AppIntegrationSourceTarget} from '../../../../packages/app-kit/src/app-integration-source.js';
 export type AppIntegrationAccountScope=Readonly<{installation_id:string;account_ref:string;store_key:string}>;
 export type AppIntegrationCurrentAccount=AppIntegrationSourceAuthority&Readonly<{resource_binding_id:string;resource_key:string;
- scope:AppDataRuntimeRequest['scope'];connection:AppDataRuntimeRequest['connection'];authority:AppDataRuntimeRequest['authority'];profile:unknown}>;
+ scope:AppDataRuntimeRequest['scope'];connection:AppDataRuntimeRequest['connection'];authority:AppDataRuntimeRequest['authority'];profile:unknown;transport_digest?:string}>;
 export type AppIntegrationInvocation=Readonly<{caller:AppIntegrationSourceCaller;target:AppIntegrationAccountScope;purpose:AppIntegrationSourcePurpose;
  identity:string;authority_expires_at:number;context:ReturnType<typeof AppDataRuntimeAuthorityRequestSchema.parse>;state:'inflight'|'completed'|'indeterminate'}>;
 export interface AppIntegrationDataGatewayPorts<Tx>{
@@ -65,7 +65,10 @@ export function createAppIntegrationDataGateway<Tx>(ports:AppIntegrationDataGate
    if(!isDeepStrictEqual(row.context,{...envelope,schema_version:'deft.app_data_authority.v1',input_digest:digest({operation:parsed.operation,input:parsed.input})}))throw denied();
    const controller=new AbortController(),abort=()=>controller.abort(signal?.reason);signal?.throwIfAborted();signal?.addEventListener('abort',abort,{once:true});
    const timer=setTimeout(()=>controller.abort(),Math.max(1,Date.parse(parsed.expires_at)-now()));
-   try{const account=await same(row);controller.signal.throwIfAborted();const reply=await ports.transport(account,parsed,controller.signal);
+   try{const account=await same(row);controller.signal.throwIfAborted();
+    const deadline=Math.min(account.expires_at,row.authority_expires_at,Date.parse(parsed.expires_at));
+    if(!Number.isFinite(deadline)||!(deadline>now()))throw denied();
+    const reply=await ports.transport({...account,expires_at:deadline},parsed,controller.signal);
     controller.signal.throwIfAborted();await same(await retained(parsed.request_id));
     if(!reply.result||reply.result.request_id!==parsed.request_id||reply.result.operation!==parsed.operation||reply.result.input_digest!==row.context.input_digest)throw denied();
     await ports.journal.finish(parsed.request_id,'completed');return reply;
@@ -77,8 +80,10 @@ export function createAppIntegrationDataGateway<Tx>(ports:AppIntegrationDataGate
    const row=await retained(input.request_id);
    if(!isDeepStrictEqual(row.context,input))throw denied();const account=await same(row);
    const after=await retained(input.request_id);if(!isDeepStrictEqual(after,row))throw denied();await ports.authenticate(input.scope,authorization);
-   const deadline=Math.min(Date.parse(input.expires_at),account.expires_at,row.authority_expires_at);
-   if(!isDeepStrictEqual(after,row)||!isDeepStrictEqual(row.context,input)||row.state!=='inflight'
+   const live=await same(row);
+   const terminal=await retained(input.request_id);
+   const deadline=Math.min(Date.parse(input.expires_at),account.expires_at,live.expires_at,row.authority_expires_at);
+   if(!isDeepStrictEqual(terminal,row)||live.transport_digest!==account.transport_digest||!isDeepStrictEqual(after,row)||!isDeepStrictEqual(row.context,input)||row.state!=='inflight'
     ||account.identity!==row.identity||!isDeepStrictEqual(account.scope,input.scope)
     ||!isDeepStrictEqual(account.connection,input.connection)||!isDeepStrictEqual(account.authority,input.authority)
     ||!Number.isFinite(deadline)||!(deadline>now()))throw denied();

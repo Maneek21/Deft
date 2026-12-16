@@ -23,10 +23,12 @@ test('released record and resource authority sample expiry after the final saved
  const row={result:{prepared,prepared_resource:prepared},access_expires_at:new Date(end+3000),web_session_id:'sid'};
  const query={from:()=>query,where:()=>query,orderBy:()=>query,limit:()=>[row]};
  let probes=0;
- const fixture={consent,db:{execute:async()=>{probes++;if(fault)throw fault;return {rows:[]};},select:()=>query,
+ let expectedTx:unknown;
+ const fixture={consent,checkTx:(tx:unknown)=>{if(expectedTx)assert.equal(tx,expectedTx);},db:{execute:async()=>{probes++;if(fault)throw fault;return {rows:[]};},select:()=>query,
   transaction:(fn:Function)=>fn({execute:async()=>({rows:[]})})},
   read(){if(++reads===2&&late)now=end;return session;},
   authority(...args:unknown[]){
+   if(expectedTx){assert.equal(args[4],expectedTx);assert.equal(args[7],true);}
    (args[5] as Function)({scope,grant_record_stores:[store],manifest:{record_stores:[store],owner_connections:[
     {resource_key:'r',provider_profile_key:'p',runtime_requirement_key:'req',max_consent_seconds:60}]}});
    return {scope,profile,connection_protocol:'v2',action_consents:[action],expires_at:end+3000};
@@ -50,7 +52,7 @@ test('released record and resource authority sample expiry after the final saved
    './app-data-connection-read.js':'export const readSavedAppDataConnection=f.read;',
    './app-connection-upgrade-fence.js':'export const appConnectionUpgradeSourceIsAvailable=()=>true;',
    './app-connection-session-authority.js':'export const currentAppConnectionReadAuthority=f.authority;',
-   './app-data-store.js':'export class PostgresAppDataStore {activeConsent(){return [f.consent]}}',
+   './app-data-store.js':'export class PostgresAppDataStore {constructor(_,tx){f.checkTx(tx)} activeConsent(){return [f.consent]} activeConsents(){return []}}',
   } as Record<string,string>)[name];
   return body?{shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent('const f=globalThis.releaseFixture;'+body)}:next(name,ctx);
  }});
@@ -62,20 +64,37 @@ test('released record and resource authority sample expiry after the final saved
   Object.defineProperty(schema,'parse',{configurable:true,value:(value:unknown)=>value});
   t.after(()=>{if(original)Object.defineProperty(schema,'parse',original);else Reflect.deleteProperty(schema,'parse');});
  }
- const {authorizeReleasedAppDataAction,appDataDigest}=await import('../src/lib/app-data-authority.js');
+ const {authorizeReleasedAppDataAction,appDataDigest,currentAppDataContext}=await import('../src/lib/app-data-authority.js');
  snapshot.data_policy_digest=appDataDigest(store);
  consent.consent_digest=appDataDigest(snapshot);
+ await t.test('optional identity probes preserve outages and resolve skips metadata',async()=>{
+  const caller={org_id:'o',user_id:'owner',access_expires_at:end};
+  let probes=0;
+  const metadata=async()=>{probes++;throw new AppError('provider unavailable','APP_PROVIDER_UNAVAILABLE',503);};
+  await assert.rejects(currentAppDataContext(caller,session.session_id,undefined as never,{},metadata),{status:503,code:'APP_PROVIDER_UNAVAILABLE'});
+  assert.equal(probes,1);
+  const result=await currentAppDataContext(caller,session.session_id,undefined as never,{includeIdentities:false},metadata);
+  assert.deepEqual(result.identities,[]);assert.equal(probes,1);
+ });
  for(const kind of ['record','resource']){
-  const release=()=>authorizeReleasedAppDataAction({...scope,org_id:'o',owner_id:'owner',runtime_registration_id:'reg',
+  const supplied={execute:async()=>({rows:[]}),select:()=>query};
+  const release=(tx?:typeof supplied)=>authorizeReleasedAppDataAction({...scope,org_id:'o',owner_id:'owner',runtime_registration_id:'reg',
    runtime_binding_id:'b',operation_name:'send',input:{...plan,[kind+'_action_version']:'deft.app_prepared_'+kind+'_action.v1',
     [kind+'_store_key']:'store',connection_session_id:session.session_id,connection_revision:1,data_consent_id:'data',
-    data_consent_digest:consent.consent_digest,prepared_digest:'digest'}});
-  for(const mode of ['valid','late','invalid','invalid-day','timeout']){
+    data_consent_digest:consent.consent_digest,prepared_digest:'digest'}},tx as never);
+  await t.test(kind+' on caller transaction performs no standalone release probe',async()=>{
+   const before=probes;
+   fault=undefined;now=start;late=false;prepared.expires_at=new Date(end).toISOString();
+   expectedTx=supplied;
+   try{assert.equal(await release(supplied),true);}finally{expectedTx=undefined;}
+   assert.equal(probes,before);
+  });
+  for(const mode of ['valid','late','invalid','invalid-day','timeout','pool','connection']){
    await t.test(kind+' '+mode,async()=>{
     reads=0;now=start;late=mode==='late';
     prepared.expires_at=mode==='invalid'?'invalid':mode==='invalid-day'?'2099-02-30T00:00:00.000Z':new Date(end).toISOString();
-    fault=mode==='timeout'?new AppError('timeout','APP_RUNTIME_UNAVAILABLE',503):undefined;
-    if(fault)await assert.rejects(release(),fault);
+    fault=mode==='pool'?Error('timeout exceeded when trying to connect'):mode==='connection'?Error('wrapped',{cause:Object.assign(Error('lost'),{code:'08006'})}):mode==='timeout'?new AppError('timeout','APP_RUNTIME_UNAVAILABLE',503):undefined;
+    if(fault)await assert.rejects(release(),{status:503});
     else {assert.equal(await release(),mode==='valid');if(!mode.startsWith('invalid'))assert.equal(reads,2);}
    });
   }
@@ -89,21 +108,26 @@ test('released record and resource authority sample expiry after the final saved
   const attempt={id:'attempt',claim_token:'token',runtime_binding_id:'b',runtime_epoch:1,runtime_session_epoch:1,
    runtime_session_id:'session',runtime_sequence:1,state:'provider_call_started',lease_expires_at:new Date(end+4000)};
   const rows=Object.assign([attempt],{for:()=>[attempt]});
-  const tx={execute:async()=>({rows:[]}),select:(fields?:unknown)=>({from:()=>({where:()=>({limit:()=>fields?[]:rows})})})};
+  const tx={execute:async(query:{queryChunks:{value?:string[]}[]})=>{
+   if(!query.queryChunks.some(chunk=>chunk?.value?.[0]?.includes('FROM app_integration_data_invocations')))return {rows:[]};
+   probes++;if(fault)throw fault;return {rows:[]};},select:(fields?:unknown)=>({from:()=>({where:()=>({limit:()=>fields?[]:rows})})})};
   const runner=new AppRunAttemptRunner({transaction:(work:Function)=>work(tx),lockRun:async()=>run} as never,
    {readInput:async()=>({resource_action_version:'deft.app_prepared_resource_action.v1'})} as never,
    {fingerprintText:()=>({fingerprint:'h'}),fingerprintTextCandidates:()=>[]} as never,{} as never,undefined,()=>new Date(start));
   const unavailable=new AppError('timeout','APP_RUNTIME_UNAVAILABLE',503);
   fault=Object.assign(Error('wrapped'),{cause:unavailable});
   probes=0;
+  fixture.db.execute=async()=>{assert.fail('second checkout');};
   await assert.rejects(runner.startRuntimeAttempt(input),unavailable);
   assert.equal(probes,1);
-  // This unowned entry catches every exception, including operational failures.
-  assert.equal(await runner.authorizeRuntimeAttempt(input),null);
+  await assert.rejects(runner.authorizeRuntimeAttempt(input),unavailable);
   assert.equal(probes,2);
   await assert.rejects(runner.completeRuntimeAttempt({org_id:'o',token_hash:'hash',result:input as never}),unavailable);
   assert.equal(probes,3);
   await assert.rejects(runner.renewLease('o','attempt','token',input),unavailable);
   assert.equal(probes,4);
+  fault=new AppError('Denied','APP_ACCESS_DENIED',403);
+  assert.equal(await runner.authorizeRuntimeAttempt(input),null);
+  assert.equal(probes,5);
  });
 });

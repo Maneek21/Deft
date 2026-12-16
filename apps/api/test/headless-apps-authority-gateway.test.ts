@@ -1,6 +1,6 @@
 import {registerHooks} from 'node:module';
 import {randomUUID} from 'node:crypto';
-import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,writeFile,rm,utimes,stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -20,7 +20,7 @@ test('transport revalidates aliases and deployment after a request memo was prim
  const successor={...root,runtime_epoch:2,runtime_registration_id:randomUUID()};
  let revoked=false,reads=0,ports:AppIntegrationDataGatewayPorts<unknown>;
  Object.assign(globalThis,{transportFixture:{bind(value:typeof ports){ports=value;return {};},
-   proof(entries:unknown[]){reads++;return revoked||!entries.length?[]:[successor];}}});
+   proof(entries:typeof root[]){reads++;return revoked||!entries.length?[]:[{...entries[0]!,runtime_epoch:2,runtime_registration_id:successor.runtime_registration_id}];}}});
  const hook=registerHooks({resolve(name,ctx,next){
   const body=ctx.parentURL?.endsWith('/app-connection-session-registry.ts')&&name==='./app-upgrade-trust-registry.js'?
     'export const trustedUpgradeRegistryEntries=globalThis.transportFixture.proof;':
@@ -32,10 +32,44 @@ test('transport revalidates aliases and deployment after a request memo was prim
   if(previous===undefined)delete process.env.DEFT_APP_CONNECTION_HTTP_CONFIG;else process.env.DEFT_APP_CONNECTION_HTTP_CONFIG=previous;
   await rm(dir,{recursive:true,force:true});});
  const {createPostgresAppIntegrationDataGateway}=await import('../src/lib/app-integration-data-postgres.js');
- const {connectionProfileDigest,getAppConnectionSessionRegistry}=await import('../src/lib/app-connection-session-registry.js');
+ const {AppConnectionSessionRegistry,connectionTransportEntryDigest,connectionProfileDigest,getAppConnectionSessionRegistry}=await import('../src/lib/app-connection-session-registry.js');
  const {withAuthorityRegistryScope}=await import('../src/lib/app-authority-registry-scope.js');
  createPostgresAppIntegrationDataGateway({policyAuthority:async()=>{throw Error('unexpected policy');}});
  const scope={...successor,operator_user_id:profile.operator_user_id,profile_digest:connectionProfileDigest(profile)};
+ const select=AppConnectionSessionRegistry.prototype.dataRuntime;
+ const send=t.mock.fn(async()=>({}));
+ let now=Date.now(),expireDuringSelection=false;
+ t.mock.method(Date,'now',()=>now);
+ t.mock.method(AppConnectionSessionRegistry.prototype,'dataRuntime',function(this:InstanceType<typeof AppConnectionSessionRegistry>,...args:Parameters<typeof select>){
+  select.apply(this,args);
+  if(expireDuringSelection)now+=20000;
+  return {request:send} as never;
+ });
+ const fixed=new Date('2025-01-01T00:00:00Z');
+ await write([root]);await utimes(path,fixed,fixed);
+ await withAuthorityRegistryScope(async()=>{
+  const before=await stat(path),cached=await getAppConnectionSessionRegistry();
+  await new Promise(resolve=>setTimeout(resolve,20));
+  await write([{...root,runtime_auth_token:'c'.repeat(43)}]);await utimes(path,fixed,fixed);
+  const after=await stat(path);
+  assert.equal(before.mtimeMs,after.mtimeMs);assert.equal(before.size,after.size);assert.equal(before.ino,after.ino);
+  assert.notEqual(before.ctimeMs,after.ctimeMs);
+  assert.notEqual((await getAppConnectionSessionRegistry())===cached,true);
+ });
+ for(const replacement of [{...root,endpoint:'https://different.example.test/v1/connections'},{...root,runtime_auth_token:'d'.repeat(43)}]){
+  await write([replacement]);
+  const invoke=(entry:typeof root,expires_at=Date.now()+20000)=>ports.transport({scope,profile,expires_at,transport_digest:connectionTransportEntryDigest(entry)} as never,
+    {expires_at:new Date(Date.now()+20000).toISOString()} as never,new AbortController().signal);
+  const count=send.mock.callCount();
+  await assert.rejects(invoke(root),{status:503});
+  await assert.rejects(invoke(replacement,Date.now()),{status:503});
+  expireDuringSelection=true;
+  await assert.rejects(invoke(replacement),{status:503});
+  expireDuringSelection=false;
+  assert.equal(send.mock.callCount(),count);
+  await invoke(replacement);
+  assert.equal(send.mock.callCount(),count+1);
+ }
  for(const fault of ['revocation','replacement']){
   await write([root]);revoked=false;
   await withAuthorityRegistryScope(async()=>{
@@ -43,7 +77,7 @@ test('transport revalidates aliases and deployment after a request memo was prim
    cached.dataRuntime(scope as never,profile);
    const before=reads;
    if(fault==='revocation')revoked=true;else await write([]);
-   await assert.rejects(ports.transport({scope,profile} as never,{} as never,new AbortController().signal),
+   await assert.rejects(ports.transport({scope,profile,transport_digest:connectionTransportEntryDigest(root),expires_at:now+10000} as never,{expires_at:new Date(now+10000).toISOString()} as never,new AbortController().signal),
      {code:'APP_CONNECTION_PROFILE_UNAVAILABLE',status:503},fault);
    assert.equal(reads,before+1);
   });
@@ -62,13 +96,13 @@ test('callback checks deadline and account identity after final authentication',
   connection:{account_ref:'a'},authority:{}};
  const row={caller:{org_id:'o',user_id:'u'},target:{installation_id:'i',account_ref:'a'},identity:'initial',context,
   state:'inflight',authority_expires_at:100};
- for(const fault of ['valid','expiry','changed','invalid']){
-  let now=1;
+ for(const fault of ['valid','expiry','changed','journal','invalid']){
+  let now=1,closed=false;
   const live={...context,identity:'initial',expires_at:100};
   const gateway=createAppIntegrationDataGateway({
-   clock:()=>now,preauthenticate:async()=>{},authenticate:async()=>{if(fault==='changed')live.identity='changed';if(fault==='expiry')now=100;},
-   account:async()=>live,
-   journal:{read:async()=>({...row,
+   clock:()=>now,preauthenticate:async()=>{},authenticate:async()=>{if(fault==='journal')closed=true;if(fault==='changed')live.identity='changed';if(fault==='expiry')now=100;},
+   account:async()=>structuredClone(live),
+   journal:{read:async()=>({...structuredClone(row),state:closed?'completed':'inflight',
     authority_expires_at:fault==='invalid'?NaN:100})},
   } as never);
   const result=gateway.callback(context,undefined);

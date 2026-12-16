@@ -1,7 +1,7 @@
 import {and,eq} from 'drizzle-orm';
 import {appConnectionSessions} from '@deft/db/schema';
 import {appConnectionForms} from '../../../../packages/db/src/schema/app-connection-forms.js';
-import {boundToolRead,checkToolReadStart,toolEvidenceError} from './app-integration-tool-authority.js';
+import {toolCommand,boundToolRead,checkToolReadStart,toolEvidenceError} from './app-integration-tool-authority.js';
 import type {AppRunTransaction} from './app-run-repository.js';
 import {db} from './db.js';
 import {AppConnectionSessionRecordSchema,type AppConnectionSessionLocator} from './app-connection-session-service.js';
@@ -14,7 +14,7 @@ import {validateStoredFormConnection} from './app-connection-form-fence.js';
  * mutation and never caches a presence/absence decision. */
 export async function readSavedAppDataConnection(locator:AppConnectionSessionLocator,strictToolRead=false,expiresAt?:number,started=Date.now(),supplied?:AppRunTransaction){
  if(strictToolRead)checkToolReadStart(expiresAt,started);
- const [row]=await (supplied??db).select({record:appConnectionSessions.record,form_session_id:appConnectionForms.session_id})
+ const [row]=await toolCommand(supplied??db).select({record:appConnectionSessions.record,form_session_id:appConnectionForms.session_id})
   .from(appConnectionSessions).leftJoin(appConnectionForms,and(
    eq(appConnectionForms.org_id,appConnectionSessions.org_id),
    eq(appConnectionForms.owner_user_id,appConnectionSessions.owner_user_id),
