@@ -3,7 +3,7 @@ name: MCP response checks
 on:
   pull_request:
     branches: ['measure/170-ready-27-29']
-    types: [opened, reopened, synchronize, labeled]
+    types: [opened, reopened, synchronize]
   push:
     branches: ['measure/headless-*']
 
@@ -12,30 +12,45 @@ permissions:
 
 jobs:
   calculations:
-    if: github.event_name == 'push' || (startsWith(github.head_ref, 'headless/') && (github.event.action != 'labeled' || github.event.label.name == 'mcp-performance'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    if: github.event_name == 'push' || startsWith(github.head_ref, 'headless/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
-      modes: ${{ steps.select.outputs.modes }}
+      subject: ${{ steps.select.outputs.subject }}
+      owner: ${{ steps.select.outputs.owner }}
+      base: ${{ steps.select.outputs.base }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
         with:
-          node-version: 22
-      - run: node --test apps/api/test/headless-bench/gates.test.mjs
-      - run: node --test apps/api/test/headless-bench/report.test.mjs
+          version: 11.10.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22.24.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: |
+          for file in apps/api/test/headless-bench/*.test.mjs; do node --test "$file"; done
       - id: select
         env:
-          FULL: ${{ github.event_name == 'push' || github.head_ref == 'headless/bench' || contains(github.event.pull_request.labels.*.name, 'mcp-performance') }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          SUBJECT: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || '85688a3d3f346ad289042f5b5c48a3d624ae82b7' }}
         run: |
-          if [[ "$FULL" == true ]]; then
-            echo 'modes=["quick","small","large"]' >> "$GITHUB_OUTPUT"
+          if [[ "$BRANCH" =~ ^headless/([a-z0-9-]+)$ ]]; then
+            owner="${BASH_REMATCH[1]}"
+          elif [[ "$BRANCH" =~ ^measure/headless-proof-([a-z0-9-]+)-([0-9a-f]{40})$ ]]; then
+            owner="${BASH_REMATCH[1]}"
+            SUBJECT="${BASH_REMATCH[2]}"
           else
-            echo 'modes=["quick"]' >> "$GITHUB_OUTPUT"
+            owner=final
           fi
+          echo "owner=$owner" >> "$GITHUB_OUTPUT"
+          echo "subject=$SUBJECT" >> "$GITHUB_OUTPUT"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
 
   measure:
     needs: calculations
@@ -44,10 +59,17 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
+        mode: [quick, small, large]
         role: [member, guest, admin]
-        mode: ${{ fromJSON(needs.calculations.outputs.modes) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.mode == 'quick' && 15 || 60 }}
+    concurrency:
+      group: mcp-workspace-measurements
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.mode == 'quick' && 20 || 120 }}
+    env:
+      SUBJECT: ${{ needs.calculations.outputs.subject }}
+      OWNER: ${{ needs.calculations.outputs.owner }}
+      BASE: ${{ needs.calculations.outputs.base }}
     services:
       postgres:
         image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
@@ -61,44 +83,95 @@ jobs:
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          path: head
+          path: runner
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: head
+          ref: ${{ env.SUBJECT }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: base
-          ref: 85688a3d3f346ad289042f5b5c48a3d624ae82b7
+          ref: ${{ env.BASE }}
           persist-credentials: false
-      - uses: pnpm/action-setup@v6.1.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: vars.MCP_KR1_ACCEPTED_SHA != ''
+        with:
+          path: accepted
+          ref: ${{ vars.MCP_KR1_ACCEPTED_SHA }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
         with:
           version: 11.10.0
           package_json_file: head/package.json
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: 22
+          node-version: 22.24.0
           cache: pnpm
           cache-dependency-path: head/pnpm-lock.yaml
       - name: Prepare both revisions
+        env:
+          ACCEPTED: ${{ vars.MCP_KR1_ACCEPTED_SHA }}
         run: |
-          cp -R head/apps/api/test/headless-bench base/apps/api/test/
+          if [[ -n "$ACCEPTED" ]]; then
+            test "$(git -C accepted rev-parse HEAD)" = "$ACCEPTED"
+            cp accepted/scripts/headless-bench/kr1.json "$RUNNER_TEMP/accepted.json"
+          else
+            echo '[]' > "$RUNNER_TEMP/accepted.json"
+          fi
           for dir in head base; do
-            (cd "$dir" && pnpm install --frozen-lockfile && pnpm --filter @deft/app-kit build)
+            mkdir -p "$dir/apps/api/test/headless-bench" "$dir/scripts/headless-bench"
+            cp runner/apps/api/test/headless-bench/*.mjs "$dir/apps/api/test/headless-bench/"
+            cp runner/scripts/headless-bench/{verify.mjs,catalog.json} "$dir/scripts/headless-bench/"
+            (cd "$dir" && pnpm install --frozen-lockfile --ignore-scripts && pnpm --filter @deft/app-kit build)
           done
           (cd head && node scripts/check-app-boundary.mjs)
-          npm install --prefix "$RUNNER_TEMP/encoding" --ignore-scripts --no-fund js-tiktoken@1.0.21
-      - name: Check requests against cloned workspaces
-        working-directory: head
+          mkdir "$RUNNER_TEMP/encoding"
+          cp runner/scripts/headless-bench/encoding-lock.json "$RUNNER_TEMP/encoding/package-lock.json"
+          cd "$RUNNER_TEMP/encoding"
+          node -e "require('node:fs').writeFileSync('package.json',JSON.stringify(require('./package-lock.json').packages['']))"
+          npm ci --ignore-scripts --no-fund
+      - name: Measure the same workspace on both revisions
+        working-directory: runner
         env:
           NODE_ENV: test
           JWT_SECRET: disposable-mcp-test-signing-value
           JWT_REFRESH_SECRET: disposable-mcp-test-refresh-value
+          DB_CONTAINER: ${{ job.services.postgres.id }}
         run: bash scripts/headless-bench/compare.sh ${{ matrix.role }} ${{ matrix.mode }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: mcp-${{ matrix.mode }}-${{ matrix.role }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/results/
           if-no-files-found: error
+          retention-days: 14
+
+  inventory:
+    needs: measure
+    if: always() && needs.measure.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22.24.0
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: mcp-*-*-${{ github.run_attempt }}
+          path: evidence
+      - run: node scripts/headless-bench/inventory.mjs evidence/*/inventory.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: inventory-proposal-${{ github.run_attempt }}
+          path: inventory-proposal.json
           retention-days: 14

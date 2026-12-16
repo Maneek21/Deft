@@ -7,49 +7,77 @@ root="$PWD"
 out="$RUNNER_TEMP/results"
 mkdir -p "$out"
 export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=postgres
-database() {
+export FIXTURE_DAY="$(date -u +%F)T00:00:00Z"
+runner=apps/api/test/headless-bench/run.mjs
+image=node@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+container=''
+cleanup() {
+  if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+select_side() {
+  cd "$GITHUB_WORKSPACE/$1"
   export DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/bench_${1}_test"
   export DEFT_TEST_DATABASE_URL="$DATABASE_URL"
+  private="$RUNNER_TEMP/$1"
 }
-database seed
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS vector'
-pnpm --filter @deft/db push-full
-runner=apps/api/test/headless-bench/run.mjs
-# Application diagnostics stay in the disposable runner. Only allowlisted data is published.
-if ! node --import tsx "$runner" seed "$role" "$RUNNER_TEMP" >/dev/null 2>&1; then
-  echo 'Could not prepare workspace fixtures'
-  exit 1
+rounds=1
+if [[ "$mode" != quick ]]; then
+  rounds=3
+  docker pull "$image"
 fi
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'ANALYZE'
-failed=0
 for side in base head; do
-  cd "$root"
-  if [[ "$side" == base ]]; then cd "$GITHUB_WORKSPACE/base"; fi
-  revision=$(git rev-parse HEAD)
-  createdb -T bench_seed_test "bench_${side}_test"
-  database "$side"
-  private="$RUNNER_TEMP/$side"
+  select_side "$side"
   mkdir -p "$private" "$out/$side"
-  cp "$RUNNER_TEMP/fixture.json" "$private/"
-  command=(node --import tsx "$runner" quick "$role" "$private")
-  if [[ "$mode" != quick ]]; then
-    quota=6250
-    if [[ "$mode" == large ]]; then quota=25000; fi
-    command=(docker run --rm --network host --cpu-period 100000 --cpu-quota "$quota"
-      --user "$(id -u):$(id -g)" -e DATABASE_URL -e DEFT_TEST_DATABASE_URL -e GITHUB_ACTIONS
-      -e NODE_ENV -e JWT_SECRET -e JWT_REFRESH_SECRET -v "$PWD:$PWD:ro" -w "$PWD"
-      -v "$private:/samples" node:22-bookworm-slim node --import tsx "$runner" "$mode" "$role" /samples)
-  fi
-  if ! timeout 25m "${command[@]}" >/dev/null 2>&1; then
-    echo "Incomplete $side measurement"
+  git rev-parse HEAD > "$out/$side/revision"
+  createdb "bench_${side}_test"
+  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS vector'
+  pnpm --filter @deft/db push-full
+  # Compare canonical schema, excluding dump-specific random psql restriction markers.
+  docker exec "$DB_CONTAINER" pg_dump -U postgres --schema-only --no-owner --no-privileges "bench_${side}_test" |
+    sed -E '/^\\(un)?restrict /d' > "$private/schema"
+  if ! node --import tsx "$runner" seed "$role" "$private" >/dev/null 2>&1; then
+    echo "Could not prepare $side fixtures"
     if [[ -f "$private/failure.txt" ]]; then cat "$private/failure.txt"; fi
+    exit 1
+  fi
+  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'ANALYZE'
+done
+cmp "$RUNNER_TEMP/base/schema" "$RUNNER_TEMP/head/schema"
+cmp "$RUNNER_TEMP/base/fixture.json" "$RUNNER_TEMP/head/fixture.json"
+failed=0
+for ((round=1; round<=rounds; round++)); do
+  order=(base head)
+  if ((round == 2)); then order=(head base); fi
+  for side in "${order[@]}"; do
+    select_side "$side"
+    echo "Measuring $side round $round"
+    command=(node --import tsx "$runner" quick "$role" "$private" "$round")
+    if [[ "$mode" != quick ]]; then
+      quota=6250
+      if [[ "$mode" == large ]]; then quota=25000; fi
+      container="bench-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$role-$mode-$side-$round"
+      command=(docker run --name "$container" --rm --network host --cpu-period 100000 --cpu-quota "$quota"
+        --user "$(id -u):$(id -g)" -e DATABASE_URL -e DEFT_TEST_DATABASE_URL -e GITHUB_ACTIONS
+        -e NODE_ENV -e JWT_SECRET -e JWT_REFRESH_SECRET -v "$PWD:$PWD:ro" -w "$PWD"
+        -v "$private:/samples" "$image" node --import tsx "$runner" "$mode" "$role" /samples "$round")
+    fi
+    if ! timeout -k 15s 16m "${command[@]}" >/dev/null 2>&1; then
+      echo "Incomplete $side round $round"
+      if [[ -f "$private/failure.txt" ]]; then cat "$private/failure.txt"; fi
+      failed=1
+    fi
+    cleanup
+    container=''
+  done
+  if ((failed)); then break; fi
+done
+for side in base head; do
+  select_side "$side"
+  if ! node "$root/scripts/headless-bench/analyze.mjs" "$private" "$out/$side" "$(git rev-parse HEAD)" "$role" "$mode"; then
     failed=1
   fi
-  args=()
-  if [[ "$side" == head && "$mode" != quick ]]; then args+=("$out/base"); fi
-  if ! node "$root/scripts/headless-bench/analyze.mjs" "$private" "$out/$side" "$revision" "${args[@]}"; then
-    # Existing budget failures are recorded separately. Missing evidence always fails.
-    if [[ "$side" == head || ! -s "$out/$side/summary.json" ]]; then failed=1; fi
-  fi
 done
+node "$root/scripts/headless-bench/compare.mjs" "$out" "$RUNNER_TEMP/accepted.json" "$OWNER" "$BASE" "$SUBJECT" "$role" "$mode" || failed=1
 exit "$failed"
