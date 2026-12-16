@@ -26,6 +26,11 @@ test('only exact personal Docs errors and explicit unkeyed uncertainty change re
     {code:'VALIDATION_ERROR',error:'Check the request and retry key.'},
     {code:'UNKNOWN_COMPLETION',error:'Check the original receipt before trying again.'},unknown];
   const failures:string[]=[];
+  for(const name of ['document_create','document_edit','document_comment','sheet_write_cells']){
+    // Employee failure() emits the error-first form, including missing titles.
+    const result=textResult({error:'title is required',code:'VALIDATION_ERROR'},true);
+    assert.equal(callOutcome(name,result),'failed',name);
+  }
   for(const path of ['/','/tools/call']){
     actor.user_id=actor.token_id=path==='/'?'rpc':'legacy';
     const check=async(name:string,answer:ToolResult,expected:string)=>{

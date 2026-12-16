@@ -24,11 +24,12 @@ function documentErrorOutcome(name:string,result:ToolResult,text:string) {
     || Object.keys(result).length!==2) return;
   try {
     const value=JSON.parse(text);
-    // The adapter emits one JSON.stringify text block. Reject duplicate keys
-    // and nested, partial or extended lookalikes.
-    if (JSON.stringify(value)!==text || typeof value.error!=='string' || !value.error.trim()) return;
-    if (value.code==='BUSY' && Object.keys(value).length===3 && value.retryable===true) return 'refused';
-    if (Object.keys(value).length!==2) return;
+    // Match the personal adapter's exact serialization. Employee failure()
+    // emits error first. Reject duplicate keys and extended lookalikes too.
+    const {code,error}=value;
+    if (typeof error!=='string' || !error.trim()) return;
+    if (code==='BUSY' && text===JSON.stringify({code,error,retryable:true})) return 'refused';
+    if (text!==JSON.stringify({code,error})) return;
     switch (value.code) {
       case 'FORBIDDEN': case 'VALIDATION_ERROR': return 'refused';
       case 'UNKNOWN_COMPLETION': case 'UNKEYED_COMPLETION_UNKNOWN': return 'uncertain';
