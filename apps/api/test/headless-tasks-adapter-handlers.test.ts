@@ -7,7 +7,8 @@ import {db} from '../src/lib/db.js';
 import * as domain from '../src/lib/mcp-tools/human/domains/tasks.js';
 import {wasReplayed} from '../src/lib/mcp-tools/human/idempotency.js';
 import type {HumanToolContext} from '../src/lib/mcp-tools/human/shared.js';
-import {errorResult, textResult} from '../src/lib/mcp-tools/types.js';
+import {McpWriteError} from '../src/lib/mcp-intent.js';
+import {errorResult, textResult, type ToolResult} from '../src/lib/mcp-tools/types.js';
 
 const ctx = {org_id: 'org', user_id: 'actor', role: 'member' as const, scopes: ['write:tasks'],
   principal_kind: 'human' as const, token_id: 'fixture'};
@@ -151,11 +152,29 @@ test('update, transition, comment and saved view handlers project only live refe
   for (const call of calls) assert.match((await call()).content[0]!.text, /NOT_FOUND/);
 });
 
+function assertBulkError(result:ToolResult, reason:'IDEMPOTENCY_CONFLICT'|'UNKNOWN_COMPLETION'|'NOT_FOUND'|'INACTIVE') {
+  const text = {
+    IDEMPOTENCY_CONFLICT:'This key belongs to different input. Use a new key for a new request.',
+    UNKNOWN_COMPLETION:'Check the original receipt before trying again.',
+    NOT_FOUND:'Tasks not found',
+    INACTIVE:'Workspace membership required',
+  }[reason];
+  if (reason === 'IDEMPOTENCY_CONFLICT' || reason === 'UNKNOWN_COMPLETION') {
+    assert.equal(text,new McpWriteError(reason).message);
+  }
+  assert.deepEqual(result,{content:[{type:'text',text}],isError:true});
+  for (const key of ['structuredContent','_meta']) {
+    assert.equal(Object.hasOwn(result,key),false);
+    assert.equal(Object.hasOwn(result.content[0]!,key),false);
+  }
+}
+
 // Bulk owns a timed checkout and a signed Settings receipt. Never use the
 // isolated task_create history adapter to authorize a first bulk call.
 function bulkFixture(t: TestContext) {
   const state = {
-    visible:['a','b'], unchanged:false, role:'member', scopes:[...ctx.scopes], active:true,
+    visible:['a','b'], unchanged:false, role:'member', scopes:[...ctx.scopes], active:true, memberActive:true,
+    priorities:new Map([['a','p1'],['b','p3']]), changes:[] as unknown[][],
     writes:0, activities:0, fields:0, statements:0, deliveries:0, releases:0,
     records:new Map<string, {result:{content:[{text:string; _meta:{receiptMac:string; bulkRequest:string; writeOnly:boolean}}]}}>(),
     checks:[] as string[][], traces:[] as string[][],
@@ -170,7 +189,7 @@ function bulkFixture(t: TestContext) {
     const trace: string[] = [];
     state.traces.push(trace);
     const client = actor.client_id ?? 'personal-token:' + actor.token_id;
-    const scope = JSON.stringify([actor.org_id,actor.user_id,client,batch.idempotency_key]);
+    const scope = bulkScope(actor);
     return {
       release() { state.releases++; trace.push('release'); },
       async query(q:string | {text:string}, values:unknown[] = []) {
@@ -197,7 +216,7 @@ function bulkFixture(t: TestContext) {
           if (sql.includes('from "org_members"') && !sql.includes('from "tasks"')) {
             assert.match(sql,/is_active/);
             assert.deepEqual(values.slice(0,2),[actor.org_id,actor.user_id]);
-            return {rows:[[state.role]]};
+            return {rows:state.memberActive ? [[state.role]] : []};
           }
           if (sql.includes('from "oauth_access_tokens"') || sql.includes('from "mcp_tokens"')) {
             assert.match(sql,/revoked_at" is null/);
@@ -222,14 +241,22 @@ function bulkFixture(t: TestContext) {
             const stored = state.records.get(scope);
             return {rows:stored ? [[stored]] : []};
           }
-          if (sql.startsWith('update "tasks"')) state.writes++;
+          if (sql.startsWith('update "tasks"')) {
+            state.writes++;
+            const priority = values.find(value => value === 'p2' || value === 'p3');
+            assert.ok(priority === 'p2' || priority === 'p3');
+            for (const id of state.visible) if (values.includes(id)) state.priorities.set(id,priority);
+          }
           else if (sql.startsWith('insert into "task_activity"')) {
             state.activities++;
+            values.forEach((value,i) => {
+              if (value === 'priority_changed') state.changes.push(values.slice(i-3,i+4));
+            });
             state.fields += values.filter(value => value === 'priority_changed').length;
           } else if (sql.includes('from "tasks"')) {
             const ids = state.visible.filter(id => values.includes(id));
             if (sql.includes('"estimation"')) return {rows:ids.map(id =>
-              [id,'garden','todo',id === 'b' || state.unchanged ? 'p3' : 'p1',null,null,null,null])};
+              [id,'garden','todo',state.unchanged ? 'p3' : state.priorities.get(id) ?? 'p1',null,null,null,null])};
             assert.match(sql,/is_deleted/);
             state.checks.push(batch.task_ids.filter(id => values.includes(id)));
             return {rows:ids.map(id => [id])};
@@ -288,6 +315,66 @@ test('no-op conflict precedes guest visibility and the unchanged target remains 
   assert.deepEqual([state.writes,state.activities,state.records.size,state.deliveries],[0,0,1,1]);
 });
 
+function bulkScope(actor:HumanToolContext) {
+  return JSON.stringify([actor.org_id,actor.user_id,actor.client_id ?? 'personal-token:' + actor.token_id,batch.idempotency_key]);
+}
+
+const originalCaller = {...ctx,principal_kind:'oauth' as const,grant_id:'grant',client_id:'client',token_id:'oauth-token'};
+const independentCallers = [
+  ['personal token',ctx],
+  ['other client',{...originalCaller,client_id:'second-client',grant_id:'second-grant',token_id:'second-token'}],
+  ['other member',{...originalCaller,user_id:'second-user',grant_id:'member-grant',token_id:'member-token'}],
+] as const;
+
+for (const [label,caller] of independentCallers) {
+  for (const change of [false,true]) {
+    test('independent bulk history for ' + label + (change ? ' changes only b' : ' records a no-op'),async t => {
+      // Each case owns one garden project. Both callers are authorized there.
+      const state = bulkFixture(t);
+      const first = await state.call(batch,originalCaller);
+      assert.deepEqual(first,textResult({success:true,requested:2,updated:1,updated_ids:['a'],fields:['priority']}));
+      const original = state.records.get(bulkScope(originalCaller))!;
+      const bytes = JSON.stringify(original);
+      assert.equal(state.records.has(bulkScope(caller)),false);
+      const request = change ? {...batch,task_ids:['b'],updates:{priority:'p2'}} : batch;
+      const expected = textResult({success:true,requested:change ? 1 : 2,updated:change ? 1 : 0,
+        updated_ids:change ? ['b'] : [],fields:change ? ['priority'] : []});
+      const second = await state.call(request,caller);
+      assert.deepEqual(second,expected);
+      assert.deepEqual(await state.call(request,caller),expected);
+      const own = state.records.get(bulkScope(caller))!;
+      assert.equal(own.result.content[0].text,expected.content[0]!.text);
+      assert.notEqual(own.result.content[0]._meta.receiptMac,original.result.content[0]._meta.receiptMac);
+      assert.equal(JSON.stringify(state.records.get(bulkScope(originalCaller))),bytes);
+      assert.equal(JSON.stringify(second).includes(original.result.content[0]._meta.receiptMac),false);
+      assert.doesNotMatch(second.content[0]!.text,/"a"|bulkRequest|receiptMac|_meta|oauth-token/);
+      assert.deepEqual(Object.fromEntries(state.priorities),{a:'p3',b:change ? 'p2' : 'p3'});
+      assert.deepEqual(state.changes,[
+        ['org','a','actor','priority_changed','priority','p1','p3'],
+        ...(change ? [['org','b',caller.user_id,'priority_changed','priority','p3','p2']] : []),
+      ]);
+      const count = change ? 2 : 1;
+      assert.deepEqual([state.writes,state.activities,state.fields,state.records.size,state.deliveries],[count,count,count,2,2]);
+    });
+  }
+}
+
+test('current guest must still see every original target and retain active membership',async t => {
+  const state = bulkFixture(t);
+  assert.deepEqual(await state.call(batch,originalCaller),textResult({success:true,requested:2,updated:1,updated_ids:['a'],fields:['priority']}));
+  const before = JSON.stringify([...state.records]);
+  state.role = 'guest';
+  const guest = {...originalCaller,role:'guest' as const};
+  assert.deepEqual(await state.call(batch,guest),textResult({status:'already_completed',replayed:true,
+    message:'This request was already completed. Read the current state with the matching read tool.'}));
+  state.visible = ['a'];
+  assertBulkError(await state.call(batch,guest),'NOT_FOUND');
+  state.memberActive = false;
+  assertBulkError(await state.call(batch,guest),'INACTIVE');
+  assert.equal(JSON.stringify([...state.records]),before);
+  assert.deepEqual([state.writes,state.activities,state.fields,state.deliveries],[1,1,1,1]);
+});
+
 test('bulk checks live OAuth scopes on rotation and rejects an unverified receipt in each caller namespace', async t => {
   const state = bulkFixture(t);
   const oauth = {...ctx,principal_kind:'oauth' as const,grant_id:'grant',client_id:'client'};
@@ -301,19 +388,22 @@ test('bulk checks live OAuth scopes on rotation and rejects an unverified receip
     errorResult('This connection cannot perform the requested action.'));
   const original = [...state.records.values()][0]!;
   // A valid proof bound to the original grant cannot be used on another grant.
-  assert.deepEqual(await state.call(batch,{...rotated,grant_id:'other'}),
-    errorResult('This key belongs to different input. Use a new key for a new request.'));
-  for (const other of [ctx,{...oauth,grant_id:'other'},{...oauth,client_id:'other'},{...oauth,user_id:'other'}]) {
-    const caller: HumanToolContext = other;
-    const scope = JSON.stringify([caller.org_id,caller.user_id,caller.client_id ?? 'personal-token:' + caller.token_id,'batch']);
+  const otherGrant = {...rotated,grant_id:'other',token_id:'other-token'};
+  assertBulkError(await state.call(batch,otherGrant),'IDEMPOTENCY_CONFLICT');
+  assert.deepEqual([state.writes,state.activities,state.records.size],[1,1,1]);
+  for (const caller of [otherGrant,...independentCallers.map(([,principal]) => principal)]) {
+    const scope = bulkScope(caller);
+    const previous = state.records.get(scope);
     // This caller has ambiguous history, not evidence of first use.
     const invalid = structuredClone(original);
     invalid.result.content[0]._meta.receiptMac = '0'.repeat(64);
     state.records.set(scope,invalid);
     const result = await state.call(batch,caller);
-    assert.deepEqual(result,errorResult('Check the original receipt before trying again.'));
+    assertBulkError(result,'UNKNOWN_COMPLETION');
     assert.doesNotMatch(JSON.stringify(result),/updated_ids|priority/);
-    state.records.delete(scope);
+    assert.equal(state.records.get(scope),invalid);
+    if (previous) state.records.set(scope,previous);
+    else state.records.delete(scope);
   }
   state.active = false;
   assert.deepEqual(await state.call(batch,rotated),errorResult('This connection cannot perform the requested action.'));
@@ -352,9 +442,10 @@ test('complete bulk no-op still checks unchanged targets, scopes and conflict be
   const minimal = await state.call(batch,guest);
   assert.deepEqual(JSON.parse(minimal.content[0]!.text), {status:'already_completed',replayed:true,
     message:'This request was already completed. Read the current state with the matching read tool.'});
-  assert.match((await state.call({...batch,task_ids:['b','a']},guest)).content[0]!.text,/IDEMPOTENCY_CONFLICT/);
+  assertBulkError(await state.call({...batch,task_ids:['b','a']},guest),'IDEMPOTENCY_CONFLICT');
   state.visible = ['a'];
-  assert.match((await state.call(batch,guest)).content[0]!.text, /NOT_FOUND/);
+  assertBulkError(await state.call(batch,guest),'NOT_FOUND');
+  assert.deepEqual([state.records.size,state.deliveries],[1,1]);
   assert.equal(state.activities, 0);
   assert.equal(state.writes, 0);
 });
@@ -366,13 +457,14 @@ test('partial batch replays the original changes and rejects reordered duplicate
   state.unchanged = true;
   assert.deepEqual(await state.call(batch, ctx), first);
   const changed = await state.call({...batch,task_ids:['a','b','a']},ctx);
-  assert.match(changed.content[0]!.text, /IDEMPOTENCY_CONFLICT/);
+  assertBulkError(changed,'IDEMPOTENCY_CONFLICT');
   state.visible = ['a'];
-  assert.match((await state.call(batch,ctx)).content[0]!.text, /NOT_FOUND/);
+  assertBulkError(await state.call(batch,ctx),'NOT_FOUND');
   state.visible = ['a','b'];
   const proof = [...state.records.values()][0]!.result.content[0]._meta;
   proof.receiptMac = (proof.receiptMac[0] === 'a' ? 'b' : 'a') + proof.receiptMac.slice(1);
-  assert.match((await state.call(batch,ctx)).content[0]!.text, /UNKNOWN_COMPLETION/);
+  assertBulkError(await state.call(batch,ctx),'UNKNOWN_COMPLETION');
+  assert.deepEqual([state.records.size,state.deliveries],[1,1]);
   assert.equal(state.activities, 1);
   assert.equal(state.writes, 1);
 });
@@ -385,15 +477,18 @@ test('grant refresh preserves receipts, scope loss narrows them and different pr
   assert.equal(first.isError, false, first.content[0]!.text);
   assert.deepEqual(await state.call(batch, {...oauth, token_id:'rotated'}),
     textResult({success:true,updated_ids:['a']}));
-  state.unchanged = true; // The first effect already set a and b to p3.
-  for (const other of [ctx, {...oauth,grant_id:'other'}, {...oauth,client_id:'other'}, {...oauth,user_id:'other'}]) {
-    const result = await state.call(batch, other);
-    assert.match(result.content[0]!.text, /UNKNOWN_COMPLETION/);
-    assert.doesNotMatch(result.content[0]!.text, /updated_ids|priority/);
-  }
+  const before = JSON.stringify([...state.records]);
+  assertBulkError(await state.call(batch,{...oauth,grant_id:'other',token_id:'different'}),'IDEMPOTENCY_CONFLICT');
   state.role = 'guest';
-  assert.match((await state.call(batch,oauth)).content[0]!.text, /FORBIDDEN/);
-  assert.equal(state.writes, 1);
+  const guest = {...oauth,role:'guest' as const};
+  assert.deepEqual(await state.call(batch,guest),textResult({status:'already_completed',replayed:true,
+    message:'This request was already completed. Read the current state with the matching read tool.'}));
+  state.visible = ['a'];
+  assertBulkError(await state.call(batch,guest),'NOT_FOUND');
+  state.memberActive = false;
+  assertBulkError(await state.call(batch,guest),'INACTIVE');
+  assert.equal(JSON.stringify([...state.records]),before);
+  assert.deepEqual([state.writes,state.activities,state.fields,state.deliveries],[1,1,1,1]);
 });
 
 test('readable create returns the live project and benchmark task identity', async t => {

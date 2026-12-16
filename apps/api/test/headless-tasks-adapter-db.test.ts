@@ -9,7 +9,8 @@ import { closeDb, db } from '../src/lib/db.js';
 import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { taskWritersWithHistory, humanTaskBulkUpdate, humanTaskCreate } from '../src/lib/mcp-tools/human/domains/tasks.js';
 import { withIdempotency } from '../src/lib/mcp-tools/human/idempotency.js';
-import { textResult } from '../src/lib/mcp-tools/types.js';
+import { McpWriteError } from '../src/lib/mcp-intent.js';
+import { textResult, type ToolResult } from '../src/lib/mcp-tools/types.js';
 import { prepareHumanTaskBundle } from '../src/lib/task-bundle.js';
 import { bulkUpdateHumanTasks, visibleHumanBulkTargets } from '../src/lib/task-bulk-update.js';
 import { setupDrivesFixture } from './fixtures/drives-fixture.js';
@@ -178,6 +179,21 @@ test('human task effects roll back with receipts and serialize equal and conflic
   const ids = rows.map(row => row.id);
   const batch = {task_ids:ids, updates:{priority:'p3'}, idempotency_key:'priorities'};
   await db.update(tasks).set({priority:'p3'}).where(and(eq(tasks.org_id,orgId),eq(tasks.id,parent.id)));
+  function assertBulkError(result:ToolResult, reason:'IDEMPOTENCY_CONFLICT'|'UNKNOWN_COMPLETION'|'NOT_FOUND') {
+    const text = {
+      IDEMPOTENCY_CONFLICT:'This key belongs to different input. Use a new key for a new request.',
+      UNKNOWN_COMPLETION:'Check the original receipt before trying again.',
+      NOT_FOUND:'Tasks not found',
+    }[reason];
+    if (reason === 'IDEMPOTENCY_CONFLICT' || reason === 'UNKNOWN_COMPLETION') {
+      assert.equal(text,new McpWriteError(reason).message);
+    }
+    assert.deepEqual(result,{content:[{type:'text',text}],isError:true});
+    for (const key of ['structuredContent','_meta']) {
+      assert.equal(Object.hasOwn(result,key),false);
+      assert.equal(Object.hasOwn(result.content[0]!,key),false);
+    }
+  }
   let deliveries = 0;
   async function bulk(input:typeof batch) {
     let finish: (() => Promise<void>) | undefined;
@@ -210,8 +226,24 @@ test('human task effects roll back with receipts and serialize equal and conflic
     assert.equal(block._meta.writeOnly,true);
     assert.equal(block.text,(metadata.idempotency_key === 'noop' ? noop : partial).content[0]!.text);
   }
-  assert.match((await bulk({...batch, task_ids:ids.slice().reverse()})).content[0]!.text,
-    /IDEMPOTENCY_CONFLICT/);
+  const beforeRefusals = await snapshot();
+  const stored = proofs.find(row => row.metadata.idempotency_key === batch.idempotency_key)!;
+  const corrupt = structuredClone(stored.metadata);
+  const result = JSON.parse(JSON.stringify(corrupt.result));
+  result.content[0].text += ' ';
+  corrupt.result = result;
+  const ownReceipt = and(eq(oauthAuditEvents.id,stored.id),eq(oauthAuditEvents.org_id,orgId),
+    eq(oauthAuditEvents.user_id,people.member),eq(oauthAuditEvents.client_id,'personal-token:' + issued.tokenId));
+  await db.update(oauthAuditEvents).set({metadata:corrupt}).where(ownReceipt);
+  try {
+    assertBulkError(await bulk(batch),'UNKNOWN_COMPLETION');
+  } finally {
+    await db.update(oauthAuditEvents).set({metadata:stored.metadata}).where(ownReceipt);
+  }
+  assertBulkError(await bulk({...batch,task_ids:ids.slice().reverse()}),'IDEMPOTENCY_CONFLICT');
+  assert.deepEqual(await bulk(batch),partial);
+  assert.deepEqual(await snapshot(),beforeRefusals);
+  assert.equal(deliveries,2);
   assert.equal((await snapshot()).activity, 5);
   const assign = {task_ids: ids, updates: {assignee_id: people.member2}};
   const committed = await snapshot();
@@ -228,9 +260,13 @@ test('human task effects roll back with receipts and serialize equal and conflic
   await db.update(projects).set({is_deleted: true}).where(and(eq(projects.org_id, orgId), eq(projects.id, projectId)));
   assert.equal(await db.transaction(tx => visibleHumanBulkTargets(tx, ids, actor)), false);
   await assert.rejects(db.transaction(tx => bulkUpdateHumanTasks(tx, assign, actor)), /not found/);
+  const beforeHidden = await snapshot();
   for (const input of [batch, unchanged]) {
-    assert.match((await bulk(input)).content[0]!.text, /NOT_FOUND/);
+    assertBulkError(await bulk(input),'NOT_FOUND');
   }
+  assert.deepEqual(await snapshot(),beforeHidden);
+  assert.equal(deliveries,2);
+  assert.deepEqual(await db.select().from(oauthAuditEvents).where(ownReceipt),[stored]);
   const hidden = await create(parent.title);
   assert.match(hidden.content[0]!.text, /NOT_FOUND/);
   assert.ok(!hidden.content[0]!.text.includes(parent.id));
