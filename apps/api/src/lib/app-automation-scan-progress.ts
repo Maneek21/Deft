@@ -5,6 +5,7 @@ import { jobQueue } from '@deft/db/schema';
 import { appAutomationScanDatabase } from './app-automation-scan-db.js';
 import { APP_AUTOMATIONS_ENABLED } from './env.js';
 import { QUEUE_NAMES } from './queues.js';
+import { notifyQueueWake } from './queue-wake-sql.js';
 
 export const APP_AUTOMATION_SCAN_JOB = 'app-automation-scan';
 export const APP_AUTOMATION_SCAN_CRON = 'cron:app-automation-scan';
@@ -99,21 +100,24 @@ export async function ensureAppAutomationScan(options: Readonly<{
     const immediate = !!completed && !progress.complete && (previous?.id === options.completed_job_id
       || (previous?.status === 'pending'
         && JSON.stringify(previous.data) === JSON.stringify(completed.data)));
-    await tx.insert(jobQueue).values({
+    const [inserted] = await tx.insert(jobQueue).values({
       id: randomUUID(), queue: QUEUE_NAMES.SCHEDULED_JOBS, name: APP_AUTOMATION_SCAN_JOB,
       cron_key: APP_AUTOMATION_SCAN_CRON, data: { automation_scan: progress },
       status: 'pending', max_attempts: 2,
       run_at: new Date(Date.now() + (immediate ? 0 : 60_000)),
-    }).onConflictDoNothing();
+    }).onConflictDoNothing().returning({ run_at: jobQueue.run_at });
+    // Wakes the worker at the successor's run time once this commits (queue-wake-sql.ts).
+    if (inserted) await notifyQueueWake(tx, QUEUE_NAMES.SCHEDULED_JOBS, inserted.run_at);
     if (immediate) {
       // Maintenance may have inserted the same successor between settlement
       // and this call. Bring that exact pending hint forward without touching
       // running work or replacing another delivery's progress.
-      await tx.update(jobQueue).set({ run_at: sql`LEAST(${jobQueue.run_at}, clock_timestamp())` }).where(and(
+      const advanced = await tx.update(jobQueue).set({ run_at: sql`LEAST(${jobQueue.run_at}, clock_timestamp())` }).where(and(
         eq(jobQueue.name, APP_AUTOMATION_SCAN_JOB), eq(jobQueue.queue, QUEUE_NAMES.SCHEDULED_JOBS),
         eq(jobQueue.cron_key, APP_AUTOMATION_SCAN_CRON), eq(jobQueue.status, 'pending'),
         sql`${jobQueue.data} = ${JSON.stringify({ automation_scan: progress })}::jsonb`,
-      ));
+      )).returning({ run_at: jobQueue.run_at });
+      if (advanced[0] && !inserted) await notifyQueueWake(tx, QUEUE_NAMES.SCHEDULED_JOBS, advanced[0].run_at);
     }
   });
 }

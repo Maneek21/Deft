@@ -7,6 +7,7 @@ import { db } from './db.js';
 import { isAppResourceSyncSchedulerEnabled } from './env.js';
 import type { AppResourceSyncAdmissionService } from './app-resource-sync-admission.js';
 import { QUEUE_NAMES } from './queues.js';
+import { queueWakeNotify } from './queue-wake-sql.js';
 
 export const APP_RESOURCE_SYNC_SCAN_JOB = 'app-resource-sync-scan';
 export const APP_RESOURCE_SYNC_SCAN_CRON = 'cron:app-resource-sync-scan';
@@ -21,7 +22,9 @@ const initialCursor = { after_binding_id: null };
  * restarting the pass remains safe because admission owns replay fencing. */
 export async function ensureAppResourceSyncScan(delayMs = APP_RESOURCE_SYNC_SCAN_INTERVAL_MS): Promise<void> {
   if (!isAppResourceSyncSchedulerEnabled()) return;
+  // The wake notice rides in the same statement (queue-wake-sql.ts).
   await db.execute(sql`
+    WITH registered AS (
     INSERT INTO job_queue (id, queue, name, data, status, max_attempts, run_at, cron_key)
     VALUES (${randomUUID()}, ${QUEUE_NAMES.SCHEDULED_JOBS}, ${APP_RESOURCE_SYNC_SCAN_JOB},
       COALESCE((SELECT data FROM job_queue
@@ -30,6 +33,9 @@ export async function ensureAppResourceSyncScan(delayMs = APP_RESOURCE_SYNC_SCAN
         ORDER BY created_at DESC, id DESC LIMIT 1), ${JSON.stringify(initialCursor)}::jsonb),
       'pending', 2, now() + (${Math.max(0, delayMs)} * interval '1 millisecond'),
       ${APP_RESOURCE_SYNC_SCAN_CRON}) ON CONFLICT DO NOTHING
+    RETURNING queue, run_at
+    )
+    SELECT ${queueWakeNotify(sql`registered.queue`, sql`registered.run_at`)} AS woke FROM registered
   `);
 }
 

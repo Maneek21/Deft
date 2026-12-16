@@ -40,6 +40,18 @@ const poolMaxima = [
 
 export const APP_DATABASE_POOL_MAX_CONNECTIONS = poolMaxima.reduce((sum, value) => sum + value, 0);
 
+/**
+ * The job queue's LISTEN connection (queue-wake.ts) is not an extra pool: it
+ * is one of the ordinary pool's connections, checked out while the workers
+ * run (db.ts connectQueueWakeListener). It adds nothing to the totals above;
+ * the other ordinary connections keep serving queries.
+ */
+export const QUEUE_WAKE_LISTENER_CONNECTIONS = Object.freeze({ pool: 'ordinary', connections: 1 } as const);
+
+if (APP_DATABASE_POOL_BUDGET.ordinary - QUEUE_WAKE_LISTENER_CONNECTIONS.connections < 3) {
+  throw new Error('The queue wake listener must leave at least three ordinary connections for queries');
+}
+
 if (APP_DATABASE_POOL_MAX_CONNECTIONS
   > APP_DATABASE_POOL_BUDGET.minimum_server_connections - APP_DATABASE_POOL_BUDGET.reserved_connections) {
   throw new Error('App database pool budget exceeds the supported PostgreSQL connection floor');

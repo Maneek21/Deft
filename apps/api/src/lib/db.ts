@@ -9,6 +9,7 @@ import { closeExperienceExposureDatabase } from './app-experience-exposure-db.js
 import { closePrivateSearchDatabase } from './app-resource-private-search-db.js';
 import { APP_DATABASE_POOL_BUDGET } from './app-database-pool-budget.js';
 import { DATABASE_POOL_RECYCLING } from './database-pool-recycling.js';
+import type { QueueWakeListenClient } from './queue-wake.js';
 
 const { Pool } = pg;
 
@@ -51,6 +52,38 @@ handleDatabaseConnectionErrors(pool);
 handleDatabaseConnectionErrors(advisoryPool);
 
 export const db = drizzle(pool, { schema });
+
+/**
+ * The job queue's LISTEN connection (queue-wake.ts): one of the ordinary
+ * pool's own connections, checked out for as long as the workers run, so it
+ * adds nothing to APP_DATABASE_POOL_BUDGET (QUEUE_WAKE_LISTENER_CONNECTIONS).
+ * Release always destroys it: a session that LISTENed is never reused.
+ */
+export async function connectQueueWakeListener(): Promise<QueueWakeListenClient> {
+  const client = await pool.connect();
+  let released = false;
+  return {
+    query: async (text, values) => ({ rows: (await client.query(text, values)).rows }),
+    onNotification: (listener) => {
+      client.on('notification', (message) => listener(message.payload, message.channel));
+    },
+    onLost: (listener) => {
+      client.on('error', (error) => listener(error));
+      client.on('end', () => listener());
+    },
+    release: (reason) => {
+      if (released) return;
+      released = true;
+      client.release(reason);
+    },
+  };
+}
+
+/** The ordinary pool's size and use, for the queue wake budget test. */
+export function ordinaryPoolUsage(): { max: number; total: number; idle: number; waiting: number } {
+  const max = (pool as unknown as { options?: { max?: number } }).options?.max ?? APP_DATABASE_POOL_BUDGET.ordinary;
+  return { max, total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount };
+}
 
 /**
  * Serialize a crash-resumable workflow across processes while allowing the

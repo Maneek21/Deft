@@ -4,6 +4,7 @@
 import { sql } from 'drizzle-orm';
 import { db } from './db.js';
 import { OBSERVE_CHAT_MESSAGE_JOB, markObservationFailedFromJobData } from './chat-observation.js';
+import { queueWakeNotify } from './queue-wake-sql.js';
 
 export const QUEUE_NAMES = {
   AGENT_JOBS: 'agent-jobs',
@@ -113,7 +114,10 @@ export async function enqueue(
 
   // A bare ON CONFLICT handles both the tenant-aware dedupe constraint and any
   // future producer-specific uniqueness without requiring executor metadata.
+  // The wake notice rides in the same statement: sent only for a row really
+  // inserted, delivered only when it commits (queue-wake-sql.ts).
   await executor.execute(sql`
+    WITH queued AS (
     INSERT INTO job_queue (
       id, org_id, queue, name, data, status, max_attempts, run_at, dedupe_key
     ) VALUES (
@@ -128,6 +132,9 @@ export async function enqueue(
       ${dedupeKey}
     )
     ON CONFLICT DO NOTHING
+    RETURNING queue, run_at
+    )
+    SELECT ${queueWakeNotify(sql`queued.queue`, sql`queued.run_at`)} AS woke FROM queued
   `);
 }
 
@@ -148,6 +155,7 @@ export async function enqueueOrRearmFailed(
   const maxAttempts = positiveInteger(opts.maxAttempts, 3);
   await enqueue(queueName, jobName, data, { ...opts, dedupeKey, executor });
   const rearmed = await executor.execute(sql`
+    WITH rearmed AS (
     UPDATE job_queue
     SET status = 'pending',
         data = ${JSON.stringify(data)}::jsonb,
@@ -165,7 +173,9 @@ export async function enqueueOrRearmFailed(
       AND name = ${jobName}
       AND dedupe_key = ${dedupeKey}
       AND status = 'failed'
-    RETURNING id
+    RETURNING id, queue, run_at
+    )
+    SELECT rearmed.id, ${queueWakeNotify(sql`rearmed.queue`, sql`rearmed.run_at`)} AS woke FROM rearmed
   `);
   return resultRows(rearmed).length === 1 ? 'rearmed' : 'active';
 }
@@ -314,7 +324,9 @@ export async function failJob(
   opts?: FailJobOptions,
 ): Promise<boolean> {
   const terminal = opts?.terminal === true;
+  // A retry wakes the worker at its backoff run time (queue-wake-sql.ts).
   const result = await db.execute(sql`
+    WITH settled AS (
     UPDATE job_queue
     SET status = CASE
           WHEN ${terminal} OR attempts >= max_attempts THEN 'failed'
@@ -343,7 +355,12 @@ export async function failJob(
       AND status = 'running'
       AND lock_token = ${lockToken}
       AND lock_expires_at > now()
-    RETURNING name, data, status
+    RETURNING name, data, status, queue, run_at
+    )
+    SELECT settled.name, settled.data, settled.status,
+      CASE WHEN settled.status = 'pending'
+        THEN ${queueWakeNotify(sql`settled.queue`, sql`settled.run_at`)} END AS woke
+    FROM settled
   `);
 
   const row = resultRows(result)[0];
@@ -381,6 +398,7 @@ export async function deferJob(
 ): Promise<boolean> {
   const normalizedDelayMs = Math.max(1_000, Math.floor(delayMs));
   const result = await db.execute(sql`
+    WITH deferred AS (
     UPDATE job_queue
     SET status = 'pending',
         attempts = GREATEST(attempts - 1, 0),
@@ -395,7 +413,9 @@ export async function deferJob(
       AND status = 'running'
       AND lock_token = ${lockToken}
       AND lock_expires_at > now()
-    RETURNING id
+    RETURNING id, queue, run_at
+    )
+    SELECT deferred.id, ${queueWakeNotify(sql`deferred.queue`, sql`deferred.run_at`)} AS woke FROM deferred
   `);
   return resultRows(result).length === 1;
 }
@@ -410,6 +430,7 @@ export async function ensureCronJob(
 ): Promise<void> {
   const delayMs = Math.max(0, delay ?? 0);
   await db.execute(sql`
+    WITH registered AS (
     INSERT INTO job_queue (
       id, queue, name, data, status, max_attempts, run_at, cron_key
     ) VALUES (
@@ -423,12 +444,17 @@ export async function ensureCronJob(
       ${cronKey}
     )
     ON CONFLICT DO NOTHING
+    RETURNING queue, run_at
+    )
+    SELECT ${queueWakeNotify(sql`registered.queue`, sql`registered.run_at`)} AS woke FROM registered
   `);
 }
 
 /** Recover only jobs whose ownership lease has expired (or legacy rows lacked one). */
 export async function cleanupStaleJobs(): Promise<number> {
+  // A recovered retry wakes the worker at its run time (queue-wake-sql.ts).
   const result = await db.execute(sql`
+    WITH recovered AS (
     UPDATE job_queue
     SET status = CASE
           WHEN attempts < max_attempts THEN 'pending'
@@ -446,7 +472,12 @@ export async function cleanupStaleJobs(): Promise<number> {
         lock_expires_at = NULL
     WHERE status = 'running'
       AND (lock_expires_at IS NULL OR lock_expires_at <= now())
-    RETURNING name, data, status, error
+    RETURNING name, data, status, error, queue, run_at
+    )
+    SELECT recovered.name, recovered.data, recovered.status, recovered.error,
+      CASE WHEN recovered.status = 'pending'
+        THEN ${queueWakeNotify(sql`recovered.queue`, sql`recovered.run_at`)} END AS woke
+    FROM recovered
   `);
   const rows = resultRows(result);
   for (const row of rows) {

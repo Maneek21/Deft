@@ -10,6 +10,7 @@ import {EmailDraftStore,emailDraftContext} from './email-draft-store.js';
 import {EmailOutboxSnapshotSchema,EmailOutboxScheduleSchema,EmailOutboxEnqueueSchema,EMAIL_OUTBOX_JOB,type EmailOutboxSnapshot,type EmailOutboxGuard,type EmailOutboxLease,type EmailOutboxState,type EmailOutboxPublic,type EmailOutboxSchedule} from './email-outbox-contract.js';
 import type {EmailScope} from './email-mailbox-service.js';
 import {EMAIL_SENT_COPY_JOB,EmailSentCopyJobSchema,EmailSentCopyValueSchema,type EmailSentCopyLease} from './email-sent-copy-contract.js';
+import {notifyQueueWake} from './queue-wake-sql.js';
 const schema={emailOutbox,emailOutboxEvents,emailDrafts,emailAccounts,emailProviderDraftMirrors,jobQueue};
 type Database=Pick<NodePgDatabase<typeof schema>,'transaction'>;
 type Tx=Parameters<Parameters<Database['transaction']>[0]>[0];
@@ -82,6 +83,7 @@ export class EmailOutboxStore{
    await tx.insert(emailOutboxEvents).values({...scope,outbox_id:outboxId,revision:1,envelope:this.crypto.seal({state:'queued',reason:null,at:at.toISOString(),attempt_id:null},context(scope,outboxId,'event',1)),created_at:at});
    await tx.update(emailDrafts).set({status:'submitted',revision:draft.revision+1,submitted_at:at,updated_at:at}).where(draftKey(scope,draft.draft_id));
    await tx.insert(jobQueue).values({id:jobId,org_id:scope.org_id,queue:'scheduled-jobs',name:EMAIL_OUTBOX_JOB,data:{...scope,outbox_id:outboxId,operation_id:operationId,authority_revision:authorityRevision},status:'pending',run_at:earliest,max_attempts:2,dedupe_key:`email-outbox:${scope.owner_user_id}:${scope.account_id}:${outboxId}`});
+   await notifyQueueWake(tx,'scheduled-jobs',earliest);
    await guard(tx);signal?.throwIfAborted();return this.project(scope,row!);
   }finally{sealed.ciphertext.fill(0);}
  }
@@ -109,6 +111,7 @@ export class EmailOutboxStore{
    const due=new Date(Math.max(Date.parse(schedule.instant),Date.parse(snapshot.undo_until)));if(due.getTime()<this.now().getTime())throw Error('EMAIL_OUTBOX_SCHEDULE_PAST');
    const updated=await this.transition(tx,scope,row,'queued',{...state,schedule,reason:null},{earliest_dispatch_at:due});
    const [job]=await tx.update(jobQueue).set({status:'pending',attempts:0,run_at:due,completed_at:null,error:null,lock_token:null,locked_by:null,lock_expires_at:null}).where(and(eq(jobQueue.id,row.job_id),eq(jobQueue.org_id,scope.org_id))).returning();if(!job)throw Error('EMAIL_OUTBOX_UNAVAILABLE');
+   await notifyQueueWake(tx,job.queue,job.run_at);
    await guard(tx);signal?.throwIfAborted();return this.project(scope,updated);
   });
  }
@@ -155,6 +158,7 @@ export class EmailOutboxStore{
    if(!account)throw Error('EMAIL_OUTBOX_UNAVAILABLE');await tx.insert(jobQueue).values({id:randomUUID(),org_id:scope.org_id,queue:'scheduled-jobs',name:EMAIL_SENT_COPY_JOB,
     data:EmailSentCopyJobSchema.parse({...scope,outbox_id:outboxId,operation_id:row.operation_id,mime_digest:row.mime_digest,authority_revision:account.revision}),status:'pending',run_at:this.now(),max_attempts:2,
     dedupe_key:`email-sent-copy:${scope.owner_user_id}:${scope.account_id}:${outboxId}`});
+   await notifyQueueWake(tx,'scheduled-jobs',this.now());
   }
   await guard(tx);signal?.throwIfAborted();return this.project(scope,updated);
  });}
@@ -192,6 +196,7 @@ export class EmailOutboxStore{
   if(!['started','unknown'].includes(value.state)||value.plan.operation_id!==row.operation_id||value.plan.mime_digest!==row.mime_digest||value.plan.principal_digest!==this.values(scope,row).snapshot.identity.principal_digest||canonicalCapabilityJson(value.plan.scope)!==canonicalCapabilityJson(scope))throw Error('EMAIL_SENT_COPY_RECONCILE_CONFLICT');
   const [account]=await tx.select({revision:emailAccounts.authority_revision}).from(emailAccounts).where(and(eq(emailAccounts.org_id,scope.org_id),eq(emailAccounts.owner_user_id,scope.owner_user_id),eq(emailAccounts.account_id,scope.account_id))).limit(1);if(!account)throw Error('EMAIL_SENT_COPY_RECONCILE_CONFLICT');
   await tx.update(jobQueue).set({status:'pending',data:{...data,authority_revision:account.revision},attempts:0,run_at:this.now(),completed_at:null,error:null,lock_token:null,locked_by:null,lock_expires_at:null}).where(and(eq(jobQueue.id,job.id),eq(jobQueue.org_id,scope.org_id)));
+  await notifyQueueWake(tx,job.queue,this.now());
   await guard(tx);signal?.throwIfAborted();return {outbox_id:outboxId,operation_id:row.operation_id,outcome:'pending' as const,delivery_status:'unknown' as const};
  });}
  async list(scope:EmailScope,limit:number,cursor:string|null,guard:EmailOutboxGuard,signal?:AbortSignal){
