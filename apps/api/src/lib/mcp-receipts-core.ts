@@ -16,6 +16,7 @@ export type LegacyResult = z.infer<typeof legacyResult>;
 type Compatibility = 'new' | (() => Promise<LegacyResult>);
 
 type Adapter<T> = {
+  tryLock(id: string): Promise<boolean>;
   authorize(): Promise<boolean>;
   lookup(): Promise<McpReceipt | undefined>;
   save(row: McpReceipt): Promise<void>;
@@ -23,12 +24,14 @@ type Adapter<T> = {
   project(id: string): Promise<T | undefined>;
 };
 
-/** Called under the intent lock. authorize checks the live caller independently
- * of target resolution. The effect and projection enforce target access. */
+/** Check the live caller after the lock attempt, even on contention.
+ * Only authorized calls can learn whether another write is underway. */
 export async function resolveMcpWrite<T>(
   intent: McpIntent | undefined, compatibility: Compatibility, adapter: Adapter<T>,
 ) {
+  const acquired = !intent || await adapter.tryLock(intent.id);
   if (await adapter.authorize() !== true) throw new McpWriteError('FORBIDDEN');
+  if (acquired !== true) throw new McpWriteError('INTENT_BUSY');
   const stored = intent && await adapter.lookup();
   let prior = stored;
   if (stored && !receipt.safeParse(stored).success) throw new McpWriteError('UNKNOWN_COMPLETION');

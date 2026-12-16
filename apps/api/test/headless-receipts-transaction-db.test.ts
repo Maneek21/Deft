@@ -6,7 +6,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import * as schema from '@deft/db/schema';
 import { mcpIntent } from '../src/lib/mcp-intent.js';
 import { and, eq, sql } from 'drizzle-orm';
-import { nativeCreateRequests, orgs, users } from '@deft/db/schema';
+import { nativeCreateRequests, orgMembers, orgs, users } from '@deft/db/schema';
 import { closeDb, db, type DbTransaction } from '../src/lib/db.js';
 import { runMcpWrite } from '../src/lib/mcp-receipts.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -30,9 +30,16 @@ test('concurrent calls and lost replies share one committed effect and survive a
   await db.insert(orgs).values({ id: orgId, name: 'Original', slug: orgId });
   try {
     await db.insert(users).values({ id: userId, name: 'Writer' });
+    await db.insert(orgMembers).values({ org_id: orgId, user_id: userId, role: 'admin' });
+    const membership = and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, userId));
     let calls = 0;
     let allowed = true;
-    let visible = true;
+    const project = async (tx: DbTransaction, id: string) => {
+      const [row] = await tx.select({ name: orgs.name }).from(orgs)
+        .innerJoin(orgMembers, eq(orgMembers.org_id, orgs.id))
+        .where(and(membership, eq(orgs.id, id), eq(orgMembers.is_active, true), eq(orgMembers.role, 'admin')));
+      return row;
+    };
     const invoke = (key = scope.key, fail = false) => runMcpWrite({
       secret, scope: { ...scope, key }, payload, compatibility: 'new',
       authorize: async () => allowed,
@@ -42,11 +49,7 @@ test('concurrent calls and lost replies share one committed effect and survive a
         if (fail) throw new Error('Interrupted');
         return orgId;
       },
-      project: async (tx, id) => {
-        if (!visible) return undefined;
-        const [row] = await tx.select({ name: orgs.name }).from(orgs).where(and(eq(orgs.id, orgId), eq(orgs.id, id)));
-        return row;
-      },
+      project,
     });
     allowed = false;
     await assert.rejects(invoke(), { code: 'FORBIDDEN' });
@@ -65,8 +68,9 @@ test('concurrent calls and lost replies share one committed effect and survive a
     allowed = false;
     await assert.rejects(invoke(), { code: 'FORBIDDEN' });
     allowed = true;
-    visible = false;
+    await db.update(orgMembers).set({ role: 'member' }).where(membership);
     assert.deepEqual(await invoke(), { replayed: true, value: undefined });
+    await db.update(orgMembers).set({ role: 'admin' }).where(membership);
     assert.equal(calls, 1);
     await assert.rejects(invoke('rollback', true), /Interrupted/);
     const [org] = await db.select().from(orgs).where(eq(orgs.id, orgId));
@@ -82,7 +86,7 @@ test('concurrent calls and lost replies share one committed effect and survive a
         await tx.update(orgs).set({ name: 'Changed' }).where(eq(orgs.id, orgId));
         return orgId;
       },
-      project: async (_tx: DbTransaction, id: string) => id,
+      project,
     };
     const options = { ...actions, scope, payload, secret, compatibility: 'new' as const };
     const transaction = db.transaction.bind(db);
@@ -102,14 +106,20 @@ test('concurrent calls and lost replies share one committed effect and survive a
     const pool = new pg.Pool({ connectionString: url, max: 1 });
     try {
       const fresh = drizzle(pool, { schema });
-      assert.deepEqual(await runMcpWrite({
+      const recover = () => runMcpWrite({
         ...options, scope: { ...scope, key: 'rollback' }, secret: Uint8Array.from(secret),
-      }, fresh),
-        { replayed: true, value: orgId });
+      }, fresh);
+      await db.update(orgMembers).set({ role: 'member' }).where(membership);
+      assert.deepEqual(await recover(), { replayed: true, value: undefined });
+      await db.update(orgMembers).set({ role: 'admin' }).where(membership);
+      assert.deepEqual(await recover(), { replayed: true, value: { name: 'Changed' } });
       const locked = { ...scope, key: 'locked' };
       const { id } = mcpIntent(secret, locked, payload);
       await fresh.transaction(async tx => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'native-create:' + id}, 0))`);
+        allowed = false;
+        await assert.rejects(runMcpWrite({ ...options, scope: locked }), { code: 'FORBIDDEN' });
+        allowed = true;
         await assert.rejects(runMcpWrite({ ...options, scope: locked }), { code: 'INTENT_BUSY', message: /same key/i });
       });
       assert.equal(calls, 4);
@@ -123,9 +133,8 @@ test('concurrent calls and lost replies share one committed effect and survive a
       await assert.rejects(runMcpWrite({ ...actions, ...mixed, unkeyed: true }), { code: 'VALIDATION_ERROR' });
     }
     assert.equal(calls, 5);
-    const oauth = { family: 'oauth' as const, clientId: 'one', grantId: 'first' };
-    for (const credential of [oauth, { ...oauth, clientId: 'two' }, { ...oauth, grantId: 'second' }]) {
-      const request = { ...options, scope: { ...scope, credential } };
+    for (const [clientId, grantId] of [['one', 'first'], ['two', 'first'], ['one', 'second']] as const) {
+      const request = { ...options, scope: { ...scope, credential: { family: 'oauth' as const, clientId, grantId } } };
       assert.equal((await runMcpWrite(request)).replayed, false);
       assert.equal((await runMcpWrite(request)).replayed, true);
     }
@@ -164,6 +173,7 @@ test('concurrent calls and lost replies share one committed effect and survive a
     const [unchanged] = await db.select().from(orgs).where(eq(orgs.id, orgId));
     assert.equal(unchanged?.name, 'A');
   } finally {
+    await db.delete(orgMembers).where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, userId)));
     await db.delete(orgs).where(eq(orgs.id, orgId));
     await db.delete(users).where(eq(users.id, userId));
   }

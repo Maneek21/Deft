@@ -7,8 +7,8 @@ import { resolveMcpWrite, type LegacyResult } from './mcp-receipts-core.js';
 type LegacyProof = (tx: DbTransaction) => Promise<LegacyResult>;
 
 export type McpWrite<T> = {
-  /** Check current credential, actor, organization, roles and scopes under
-   * lock. Return false for forbidden, throw the transport's typed authentication
+  /** Check current credential, actor, organization, roles and scopes after
+   * the lock attempt, including busy calls. Return false for forbidden, throw the transport's typed authentication
    * or scope error for a specific challenge. Hold relevant rows or enforce equivalent guards in the mutation. */
   authorize(tx: DbTransaction): Promise<boolean>;
   /** Check target rights and versions, then mutate using only this transaction.
@@ -36,6 +36,8 @@ export type McpWrite<T> = {
 });
 
 /** One call per write. Do not send a result until this promise resolves.
+ * Pass only a top-level database transaction host. An existing transaction
+ * would release a savepoint here and leave the actual commit undecided.
  * A lost reply can be recovered by resubmitting the identical keyed intent.
  * Keep the deployment key stable across restarts and credential rotations.
  * Dispatch or callbacks require a durable work item in this same transaction. */
@@ -50,13 +52,13 @@ export async function runMcpWrite<T>(options: McpWrite<T>, database: Pick<typeof
   let awaitingCommit = false;
   try {
     return await database.transaction(async tx => {
-      if (intent) {
-        const lock = await tx.execute<{ acquired: boolean }>(sql`
-          SELECT pg_try_advisory_xact_lock(hashtextextended(${'native-create:' + intent.id}, 0)) AS acquired
-        `);
-        if (lock.rows[0]?.acquired !== true) throw new McpWriteError('INTENT_BUSY');
-      }
       const result = await resolveMcpWrite<T>(intent, compatibility === 'new' ? 'new' : () => compatibility(tx), {
+        tryLock: async id => {
+          const lock = await tx.execute<{ acquired: boolean }>(sql`
+            SELECT pg_try_advisory_xact_lock(hashtextextended(${'native-create:' + id}, 0)) AS acquired
+          `);
+          return lock.rows[0]?.acquired === true;
+        },
         authorize: () => options.authorize(tx),
         effect: () => options.effect(tx),
         project: id => options.project(tx, id),

@@ -17,6 +17,7 @@ function fixture(initial?: McpReceipt) {
   let saved = initial;
   const events: string[] = [];
   const adapter = {
+    tryLock: async () => true,
     authorize: async () => { events.push('authorize'); return true; },
     effect: async () => { events.push('effect'); return 'message'; },
     project: async (id: string) => { events.push('project'); return id; },
@@ -71,6 +72,16 @@ test('promote matching proof once and only return a live view', async () => {
   assert.equal(events.filter(e => e === 'save').length, 1);
   assert.deepEqual(await resolveMcpWrite(intent, 'new', { ...adapter, project: async () => undefined }),
     { replayed: true, value: undefined });
+});
+
+test('only a currently authorized caller can see contention, without reading the receipt', async () => {
+  const { adapter, events } = fixture(prior);
+  const busy = { ...adapter, tryLock: async () => { events.push('lock'); return false; } };
+  await assert.rejects(resolveMcpWrite(intent, 'new', busy), { code: 'INTENT_BUSY' });
+  await assert.rejects(resolveMcpWrite(intent, 'new', {
+    ...busy, authorize: async () => { events.push('denied'); return false; },
+  }), { code: 'FORBIDDEN' });
+  assert.deepEqual(events, ['lock', 'authorize', 'lock', 'denied']);
 });
 
 test('caller denial precedes receipt and target resolution', async () => {
