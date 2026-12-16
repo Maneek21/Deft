@@ -23,10 +23,14 @@ export class AppIntegrationToolDenied extends AppError {
  constructor(){super('APP_INTEGRATION_TOOL_ACCESS_DENIED','APP_ACCESS_DENIED',403);}
 }
 const stale=()=>new AppError('Tool authority changed','APP_STALE',409);
-/** Apply once inside each existing strict-read transaction. Never change
- * pooled session defaults or lengthen a shorter server deadline. */
-export async function boundToolRead(tx:AppRunTransaction,expiresAt?:number){
- const remaining=Math.floor((expiresAt??Date.now()+5000)-Date.now());
+export function checkToolReadStart(expiresAt:number|undefined,started:number):asserts expiresAt is number{
+ if(expiresAt===undefined||!Number.isFinite(started)||!Number.isFinite(expiresAt))throw stale();
+ if(expiresAt<=started)throw denied();
+}
+/** Clamp once per existing strict transaction, preserving shorter server limits. */
+export async function boundToolRead(tx:AppRunTransaction,expiresAt?:number,started=Date.now()){
+ checkToolReadStart(expiresAt,started);
+ const remaining=Math.floor(expiresAt-Date.now());
  if(!Number.isFinite(remaining)||remaining<1)throw stale();
  await tx.execute(sql`SELECT set_config('lock_timeout',
    LEAST(COALESCE(NULLIF((SELECT setting::int FROM pg_settings WHERE name='lock_timeout'),0),1000),${Math.min(1000,remaining)}::int)::text,true),

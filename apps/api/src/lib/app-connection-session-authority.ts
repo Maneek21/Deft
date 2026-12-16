@@ -10,7 +10,7 @@ import {currentConnectionBindingLocators} from './app-connection-current-locator
 import { db } from './db.js';
 import { AppError } from './app-errors.js';
 import { loadLiveAttachmentSyncBindingAuthority,loadConsentContinuationBindingIdentity,type LiveAttachmentSyncBindingAuthority } from './app-attachment-sync-authority.js';
-import {boundToolRead} from './app-integration-tool-authority.js';
+import {boundToolRead,checkToolReadStart,toolEvidenceError} from './app-integration-tool-authority.js';
 import { attachmentFinalAuthorityIsCurrent } from './app-attachment-authority.js';
 import { connectionProfileDigest, getAppConnectionSessionRegistry, type AppConnectionSessionRegistry } from './app-connection-session-registry.js';
 import { AppConnectionSessionRecordSchema, type AppConnectionSessionPorts, type AppConnectionSessionAuthority } from './app-connection-session-service.js';
@@ -42,6 +42,7 @@ export function retainedWebGuard(caller: ExperienceCaller): WebAuthorityGuard {
 export type AppConnectionAuthorityOwner=Pick<ExperienceCaller,'org_id'|'user_id'|'access_expires_at'>;
 async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwner,
   nomination: { installation_id: string; target_key: string }, guard: WebAuthorityGuard, requireTransport:boolean, requestedMode:'v1'|'v2'|'credential_form.v1'|'declared'='v1',requiredAction?:RequiredConnectionAction,suppliedTransaction?:AppRunTransaction,continuationExpiry?:Date|null,continuationLifetime?:AppConsentLifetime,onReviewedDeclarations?:(reviewed:CurrentAppConnectionReviewedDeclarations)=>void,onLiveBinding?:(authority:LiveAttachmentSyncBindingAuthority)=>void,batchOwnerFacts=false,strictToolRead=false,started=Date.now()) {
+  if(strictToolRead)checkToolReadStart(caller.access_expires_at,started);
   const use=async(tx:AppRunTransaction) => {
     const locators = await currentConnectionBindingLocators(tx,caller,nomination).limit(2);
     if(strictToolRead&&locators.length>1)throw new AppError('Account binding is ambiguous','APP_STALE',409);
@@ -60,11 +61,14 @@ async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwne
     if(!policy)throw denied();
     // Reuse only this live reader's validated deployment acquisition. This
     // function performs a fresh read again at every later authority boundary.
-    const registry = admissionRegistry ?? await getAppConnectionSessionRegistry(tx);
+    const registry = admissionRegistry ?? await getAppConnectionSessionRegistry(tx).catch((error:unknown):never=>{
+      if(strictToolRead)toolEvidenceError(error);
+      throw error;
+    });
     const profile = registry.profile(caller.org_id, nomination.installation_id, policy, current.registration.operator_user_id);
     if(admission.snapshot.connection_profile_digest!==connectionProfileDigest(profile)
       ||admission.snapshot.connection_transport_digest!==registry.transportDigest(caller.org_id,nomination.installation_id,profile)
-      ||!isDeepStrictEqual(admission.snapshot.connection_profile,profile))throw denied();
+      ||!isDeepStrictEqual(admission.snapshot.connection_profile,profile))throw strictToolRead?new AppError('Deployment evidence changed','APP_STALE',409):denied();
     const scope: AppConnectionSessionScope = { org_id: caller.org_id, owner_user_id: caller.user_id,
       installation_id: current.installation.id, app_version_id: current.version.id, grant_snapshot_id: current.grant.id,
       package_digest: current.version.package_digest, grant_snapshot_digest: current.grant.snapshot_digest,
@@ -78,7 +82,7 @@ async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwne
       ||appConsentDeadline(continuationExpiry,continuationLifetime)<=appConsentDeadline(current.binding.consent_expires_at,current.binding.consent_lifetime??undefined)
       ||(continuationLifetime==='until_revoked'?policy.allow_until_revoked!==true:continuationExpiry!.getTime()>Date.now()+policy.max_consent_seconds*1000)))throw denied();
     let runtime_ready=false,mode:'v1'|'v2'|'credential_form.v1'=requestedMode==='declared'?registry.reviewedProtocol(scope.org_id,scope.installation_id,profile):requestedMode==='v2'?'v2':requestedMode==='credential_form.v1'?'credential_form.v1':'v1';
-    try{if(requestedMode==='declared'){if(registry.protocol(scope,profile)!==mode)throw denied();registry.assertReady(scope,profile);}
+    try{if(requestedMode==='declared'){if(registry.protocol(scope,profile)!==mode)throw strictToolRead?new AppError('Deployment protocol changed','APP_STALE',409):denied();registry.assertReady(scope,profile);}
       else if(mode==='v2')registry.runtimeV2(scope,profile);else if(mode==='credential_form.v1')registry.formRuntime(scope,profile);else registry.runtime(scope,profile);
       runtime_ready=true;}
     catch(error){if(requireTransport||!(error instanceof AppError))throw error;}
@@ -135,7 +139,7 @@ async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwne
       expires_at: Math.min(guard.current_web_session_expires_at().getTime(), caller.access_expires_at ?? 0) };
   };
   return suppliedTransaction?use(suppliedTransaction):db.transaction(async tx=>{
-    if(strictToolRead)await boundToolRead(tx,caller.access_expires_at);
+    if(strictToolRead)await boundToolRead(tx,caller.access_expires_at,started);
     return use(tx);
   });
 }

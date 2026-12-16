@@ -37,6 +37,13 @@ test('strict binding reads reject ambiguous locators and propagate descriptor lo
     process.env[key]='true';
     t.after(()=>{if(prior===undefined)delete process.env[key];else process.env[key]=prior;});
   }
+  const {db}=await import('../src/lib/db.js');
+  const unexpected=()=>{throw Error('Unexpected database access in strict authority unit test');};
+  t.mock.method(db,'select',unexpected);
+  t.mock.method(db,'transaction',unexpected);
+  t.mock.method(db,'execute',unexpected);
+  t.mock.method(db.$client,'query',unexpected);
+  t.mock.method(db.$client,'connect',unexpected);
   const {AppError}=await import('../src/lib/app-errors.js');
   const {appHttpFailure}=await import('../src/routes/app-http-errors.js');
   const {Hono}=await import('hono');
@@ -55,7 +62,13 @@ test('strict binding reads reject ambiguous locators and propagate descriptor lo
   }
   const {attachmentFinalAuthorityIsCurrent}=await import('../src/lib/app-attachment-authority.js');
   const {currentAppConnectionReadAuthority}=await import('../src/lib/app-connection-session-authority.js');
-  const {loadLiveAttachmentSyncBindingAuthority}=await import('../src/lib/app-attachment-sync-authority.js');
+  const {loadLiveAttachmentSyncBindingAuthority,verifyAttachmentProviderSnapshot}=await import('../src/lib/app-attachment-sync-authority.js');
+  const invalid=[{id:'p',org_id:'org',provider_kind:'app_runtime',provider_instance_id:'r',
+    adapter_contract_version:'deft.app_runtime_channel.v3',safe_snapshot:{},snapshot_digest:'invalid',captured_at:new Date()},
+    {id:'r',owner_connection_admission_id:'a',runtime_epoch:1},{org_id:'org',provider_snapshot_id:'p'},{},false,
+    {installation:{id:'i',lifecycle_epoch:1,grant_epoch:1},version:{id:'v'},grant:{id:'g',snapshot_digest:'d'}}] as unknown as Parameters<typeof verifyAttachmentProviderSnapshot>[0];
+  assert.equal(await verifyAttachmentProviderSnapshot(invalid,false),false);
+  await assert.rejects(verifyAttachmentProviderSnapshot(invalid,true),stale);
   const guard=Object.assign(async()=>{},{current_web_session_expires_at:()=>new Date(Date.now()+60000)});
   const rows:unknown[][]=[[{id:'a'},{id:'b'}],[{owner_user_id:'owner',operator_user_id:'owner',registration_id:'r',
     installation_id:'i',registration_installation_id:'i',resource_key:'items'}],[],[{user_id:'owner',role:'admin',is_active:true,kind:'human',is_agent:false}]];
@@ -63,7 +76,16 @@ test('strict binding reads reject ambiguous locators and propagate descriptor lo
   const chain={from:()=>chain,innerJoin:()=>chain,where:()=>chain,orderBy:()=>chain,limit:()=>chain,for:()=>chain,
     then(resolve:Function,reject:Function){if(rows.length)resolve(rows.shift());else reject(failure);}};
   const tx={select:()=>chain} as unknown as AppRunTransaction;
-  await assert.rejects(currentAppConnectionReadAuthority(actor,{installation_id:'i',target_key:'items'},guard,'none',tx,undefined,undefined,true),stale);
+  const {boundToolRead}=await import('../src/lib/app-integration-tool-authority.js');
+  const denied={code:'APP_ACCESS_DENIED',status:403};
+  const {readSavedAppDataConnection}=await import('../src/lib/app-data-connection-read.js');
+  const locator={org_id:'org',owner_user_id:'owner',session_id:'session'};
+  await assert.rejects(readSavedAppDataConnection(locator,true,100,100),denied);
+  await assert.rejects(readSavedAppDataConnection(locator,true,undefined,100),stale);
+  await assert.rejects(boundToolRead(tx,100,100),denied);
+  await assert.rejects(boundToolRead(tx,100,99),stale);
+  await assert.rejects(currentAppConnectionReadAuthority(actor,{installation_id:'i',target_key:'items'},guard,'none',tx,undefined,undefined,true,100),denied);
+  await assert.rejects(currentAppConnectionReadAuthority({...actor,access_expires_at:Date.now()+60000},{installation_id:'i',target_key:'items'},guard,'none',tx,undefined,undefined,true),stale);
   await assert.rejects(loadLiveAttachmentSyncBindingAuthority(tx,{org_id:'org',resource_binding_id:'binding',clock:()=>new Date(),strict_tool_read:true}),
     error=>error===failure);
   rows.push([{id:'owner',kind:'human',is_agent:false}]);

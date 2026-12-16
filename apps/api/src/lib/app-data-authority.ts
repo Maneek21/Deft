@@ -21,7 +21,7 @@ import {appDataConnectionActionSelection,appDataRuntimeConnectionActionSelection
 import {readSavedAppDataConnection} from './app-data-connection-read.js';
 import {getAppConnectionSessionRegistry} from './app-connection-session-registry.js';
 import {withAuthorityRegistryScope} from './app-authority-registry-scope.js';
-import {boundToolRead,toolEvidenceError} from './app-integration-tool-authority.js';
+import {boundToolRead,checkToolReadStart,toolEvidenceError} from './app-integration-tool-authority.js';
 import {AppConnectionSessionRecordSchema,type AppConnectionSessionRecord} from './app-connection-session-service.js';
 import * as consentRepair from './app-data-consent-repair.js';
 import {PostgresAppDataStore} from './app-data-store.js';
@@ -43,9 +43,9 @@ export function appDataRetainedGuard(caller:ExperienceCaller):WebAuthorityGuard 
 }
 // The general repair reader opens its own transaction. Strict reads need the
 // timeout inside that same boundary, retaining the shared source validator.
-async function strictRepairLineage(current:AppConnectionSessionRecord,expiresAt?:number){
+async function strictRepairLineage(current:AppConnectionSessionRecord,expiresAt:number|undefined,started:number){
  return db.transaction(async tx=>{
-  await boundToolRead(tx,expiresAt);
+  await boundToolRead(tx,expiresAt,started);
   const lineage=[current],seen=new Set([current.session_id]);
   let record=current;
   while(record.credential_repair){
@@ -68,11 +68,11 @@ async function currentAppDataBase(caller:Pick<ExperienceCaller,'org_id'|'user_id
  requiredAction?:{action_key:string;action_binding_id:string}|'none',strictToolRead=false,began=Date.now()){
  if(process.env.DEFT_APPS_ENABLED!=='true'||!isAppOwnerConnectionsEnabled())throw appDataDenied();
  const access=caller.access_expires_at;
- if(strictToolRead&&access!==undefined&&access<=began)throw appDataDenied();
+ if(strictToolRead)checkToolReadStart(access,began);
  const locator={org_id:caller.org_id,owner_user_id:caller.user_id,session_id:sessionId};
- const session=await measureAppDataPhase('session_read',()=>readSavedAppDataConnection(locator,strictToolRead,access));if(!session||session.state!=='connected'||!session.runtime_session_ref||!session.account)throw appDataDenied();
+ const session=await measureAppDataPhase('session_read',()=>readSavedAppDataConnection(locator,strictToolRead,access,began));if(!session||session.state!=='connected'||!session.runtime_session_ref||!session.account)throw appDataDenied();
  if(!await db.transaction(async tx=>{
-  if(strictToolRead)await boundToolRead(tx,access);
+  if(strictToolRead)await boundToolRead(tx,access,began);
   return appConnectionUpgradeSourceIsAvailable(tx,{...locator,purpose:'saved_read'});
  }))throw strictToolRead?staleEvidence():appDataDenied();
  let reviewedDeclarations:CurrentAppConnectionReviewedDeclarations|undefined;
@@ -85,7 +85,7 @@ async function currentAppDataBase(caller:Pick<ExperienceCaller,'org_id'|'user_id
  if(declared==='credential_form.v1'){
   try{
    await db.transaction(async tx=>{
-    if(strictToolRead)await boundToolRead(tx,access);
+    if(strictToolRead)await boundToolRead(tx,access,began);
     if(!await validateStoredFormConnection(tx,locator,session))await validateContinuationCarrier(tx,session,true);
    });
   }catch(error){
@@ -113,7 +113,7 @@ async function currentAppDataBase(caller:Pick<ExperienceCaller,'org_id'|'user_id
  const policy=manifest.owner_connections?.find(item=>item.resource_key===current.scope.resource_key&&item.provider_profile_key===current.profile.key
   &&item.runtime_requirement_key===current.profile.runtime_requirement_key);if(!policy)throw appDataDenied();
  const connection=AppDataConnectionSchema.parse({session_id:sessionId,session_revision:session.revision,runtime_session_ref:session.runtime_session_ref,account_ref:session.account.account_ref});
- const consentConnections=await measureAppDataPhase('consent_connections',()=>strictToolRead&&session.credential_repair?strictRepairLineage(session,access):consentRepair.appDataConsentConnections(session));
+ const consentConnections=await measureAppDataPhase('consent_connections',()=>strictToolRead&&session.credential_repair?strictRepairLineage(session,access,began):consentRepair.appDataConsentConnections(session));
  if(strictToolRead){
   const now=Date.now(),deadline=Math.min(current.expires_at,appConsentDeadline(current.scope.consent_expires_at,current.scope.consent_lifetime));
   if(!Number.isFinite(deadline)||!Number.isFinite(began)||!Number.isFinite(now))throw staleEvidence();
@@ -140,7 +140,7 @@ function resolveAppDataStore(base:AppDataBase,storeKey:string,requireConsent:boo
   consent_max_seconds:policy.max_consent_seconds,allow_until_revoked:policy.allow_until_revoked};
 }
 async function finishAppDataBase(base:AppDataBase,strictToolRead=false){
- const after=await readSavedAppDataConnection(base.locator,strictToolRead,base.access);
+ const after=await readSavedAppDataConnection(base.locator,strictToolRead,base.access,base.began);
  if(!after||after.state!=='connected'||after.revision!==base.session.revision){
   if(strictToolRead)throw new AppError('Connection changed during review','APP_STALE',409);
   throw appDataDenied();

@@ -78,6 +78,12 @@ async function validProviderSnapshot(row: ProviderSnapshot, registration: Regist
   }catch(error){if(error===invalidProviderProof)return false;throw error;}
 }
 
+export async function verifyAttachmentProviderSnapshot(args:Parameters<typeof validProviderSnapshot>,strictToolRead:boolean){
+  const valid=await validProviderSnapshot(...args);
+  if(!valid&&strictToolRead)throw new AppError('Provider proof unavailable','APP_STALE',409);
+  return valid;
+}
+
 /** Immutable discovery-schema proof only. Every live row, current admission,
  * membership, epoch and deadline check remains outside this content cache. */
 async function reconstructProviderSnapshot(row: ProviderSnapshot, registration: Registration,
@@ -199,7 +205,7 @@ async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
   let ownerAdmission,currentFacts:CurrentOwnerConnectionBindingFacts|undefined;
   if (registration?.owner_connection_admission_id) {
     try { ownerAdmission = await assertOwnerConnectionRegistration(tx, registration, { owner_user_id: locator.owner_user_id,
-      resource_key: locator.resource_key, lockedReviewed: reviewed, onConnectionRegistry: input.onConnectionRegistry,
+      resource_key: locator.resource_key, lockedReviewed: reviewed, strictToolRead:input.strict_tool_read, onConnectionRegistry: input.onConnectionRegistry,
       ...(batchOwnerFacts?{currentBindingRead:{binding:binding!,strictToolRead:input.strict_tool_read,onFacts:(facts:CurrentOwnerConnectionBindingFacts)=>{currentFacts=facts;}}}:{}) }); }
     catch(error){return failedBindingRead(input,error);}
   } else if (owner.role === 'member') return null;
@@ -244,11 +250,8 @@ async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
   }else [providerSnapshot] = await tx.select().from(capabilityProviderSnapshots).where(and(
     eq(capabilityProviderSnapshots.org_id, input.org_id),eq(capabilityProviderSnapshots.id, binding.provider_snapshot_id))).limit(1);
   if (!providerSnapshot) return null;
-  try { if (!await validProviderSnapshot(providerSnapshot, registration, binding,
-    reviewed.descriptor, closureLegacyPrePdf, reviewed)) {
-      if(input.strict_tool_read)throw new AppError('Provider proof unavailable','APP_STALE',409);
-      return null;
-    } }
+  try { if (!await verifyAttachmentProviderSnapshot([providerSnapshot, registration, binding,
+    reviewed.descriptor, closureLegacyPrePdf, reviewed],input.strict_tool_read===true)) return null; }
   catch(error){return failedBindingRead(input,error);}
   // The final helper below performs this same participant-kind read after the
   // provider proof. No wait or effect separates these adjacent final predicates.
