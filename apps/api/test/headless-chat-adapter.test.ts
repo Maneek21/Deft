@@ -40,10 +40,16 @@ test('group-only and overlapping mentions wake each eligible private employee on
       if (s.includes('from "agent_employees"') && !s.includes('join "users"')) return {rows:[['ea','a'],['eb','b'],['ex','outsider']]};
       return {rows:[]};
     }
+    if (s.includes('from "org_members"')) return {rows:scale ? roster().map(([,id])=>[id]) : [['a'],['b']]};
     if (s.includes('from "agent_employees"')) {
-      if (scale) return {rows:roster().filter(([id]) => values.includes(id)).map(([id]) => [id])};
+      assert.ok(s.includes('for share'));
+      if (scale) return {rows:roster().filter(([id]) => values.includes(id))};
       candidates.push(values.filter((v): v is string => typeof v === 'string' && ['ea','eb','ex'].includes(v)));
-      return {rows:[['ea']]}; // b lost private membership after discovery
+      return {rows:[['ea','a'],['eb','b']]};
+    }
+    if (s.includes('from "space_members"')) {
+      assert.match(s,/for key share.*skip locked/i);
+      return {rows:scale ? roster().map(([,id])=>[id]) : [['a']]};
     }
     if (s.includes('from "spaces"') && s.includes('for update')) return {rows:[['room','private']]};
     if (s.includes('from "spaces"') && s.includes('for share')) return {rows:[['author']]};
@@ -76,7 +82,8 @@ test('group-only and overlapping mentions wake each eligible private employee on
 function fixture(t: TestContext, tool: string, viewer = ctx, request: Record<string,unknown> & {idempotency_key:string} = args) {
   const {idempotency_key, ...payload} = request;
   const intent = mcpIntent(secret, writeScope(tool, idempotency_key, viewer), payload);
-  const state = {busy:false, revoked:false, hidden:false, statements:[] as string[], projections:0, params:[] as unknown[]};
+  const state = {busy:false, revoked:false, hidden:false, statements:[] as string[], projections:0, params:[] as unknown[],
+    lockError:'',roomType:'user_id' in request ? 'dm' : 'public'};
   let inside = false;
   t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => {
     assert.equal(inside, false);
@@ -87,7 +94,7 @@ function fixture(t: TestContext, tool: string, viewer = ctx, request: Record<str
     const sql = q.text.trim();
     state.statements.push(sql);
     assert.ok(inside);
-    if (sql.includes('for update') && sql.includes('from "spaces"')) return {rows:[['room','dm']]};
+    if (sql.includes('for update') && sql.includes('from "spaces"')) return {rows:[['room',state.roomType]]};
     if (sql.includes('pg_try_advisory_xact_lock')) return {rows:[{acquired:!state.busy}]};
     if (sql.includes('from "org_members"')) return {rows:[[viewer.role]]};
     if (sql.includes('from "mcp_tokens"')) return {rows:state.revoked ? [] : [[viewer.scopes]]};
@@ -99,6 +106,7 @@ function fixture(t: TestContext, tool: string, viewer = ctx, request: Record<str
         intent.request_hash, 'posted', new Date().toISOString()]] : []};
     }
     if (sql.includes('from "messages"')) {
+      if (state.lockError) throw Object.assign(new Error('lock refused'),{code:state.lockError});
       state.params = values;
       state.projections++;
       return {rows:state.hidden ? [] : [['posted']]};
@@ -109,6 +117,44 @@ function fixture(t: TestContext, tool: string, viewer = ctx, request: Record<str
 }
 
 for (const [tool, call] of operations) {
+  test(tool + ' separates replay contention from unknown history and rechecks the thread', async t => {
+    const request = {...args,parent_id:'anchor'};
+    const state = fixture(t,tool,ctx,request);
+    for (const code of ['55P03','40P01','40001']) {
+      state.lockError = code;
+      const refused = await call(request,ctx);
+      assert.match(refused.content[0]!.text,/INTENT_BUSY/);
+      assert.equal(wasReplayed(refused),false);
+    }
+    state.lockError = 'XX000';
+    assert.match((await call(request,ctx)).content[0]!.text,/UNKNOWN_COMPLETION/);
+    state.lockError = '';
+    assert.ok(wasReplayed(await call(request,ctx)));
+    const projection = state.statements.at(-1)!;
+    assert.match(projection,/anchor\.parent_id|WITH RECURSIVE/i);
+    assert.match(projection,/FOR KEY SHARE/i);
+    assert.match(projection,/for share of "messages" nowait/i);
+    state.roomType = 'dm';
+    assert.equal((await call(request,ctx)).isError,true,'room-only receipts cannot attest to the original DM peer');
+  });
+
+  test(tool + ' rejects a reply whose root was deleted before Defty setup', async t => {
+    const seen: string[] = [];
+    t.mock.method(pg.Pool.prototype,'query',async (q:{text:string}) => {
+      const s = q.text.trim();
+      seen.push(s);
+      if (s.includes('join "mcp_tokens"')) return {rows:[[ctx.scopes]]};
+      if (s.includes('from "spaces"')) return {rows:[[false,'private',false,'author']]};
+      if (s.includes('WITH RECURSIVE')) return {rows:s.includes('is_deleted') ? [] : [{id:'gone'}]};
+      if (s.includes('from "messages"')) return {rows:[['anchor','room']]};
+      return {rows:[]};
+    });
+    const result = await call({space_id:'room',parent_id:'anchor',content:'@defty help'},ctx);
+    assert.equal(result.isError,true);
+    assert.ok(seen.some(s => s.includes('WITH RECURSIVE') && s.includes('is_deleted')));
+    assert.ok(!seen.some(s => /^(insert|update|delete)|from "users" where/i.test(s)));
+  });
+
   test(tool + ' returns a live write-only reference and preserves replay accounting', async t => {
     const state = fixture(t, tool);
     const result = await call(args, ctx);
@@ -164,6 +210,25 @@ test('only an access refresh on the same grant retains the receipt', async t => 
   state.revoked = true;
   assert.match((await humanSendMessage(args, oauth)).content[0]!.text, /FORBIDDEN/);
   assert.equal(state.projections, 1);
+});
+
+test('send rejects contradictory or malformed destinations before setup',async t => {
+  const seen:string[] = [];
+  t.mock.method(pg.Pool.prototype,'query',async(q:{text:string}) => {
+    seen.push(q.text);
+    if (q.text.includes('join "mcp_tokens"')) return {rows:[[ctx.scopes]]};
+    if (q.text.includes('from "messages"')) return {rows:[['anchor','other']]};
+    return {rows:[]};
+  });
+  for (const fields of [{target:'bad'}, {target:{name:1}}, {target:{email:1}}, {space_name:42}, {person_name:[]},
+    {space_id:'room',target:{space_id:'other'}},{space_id:'room',user_id:'peer'}, {thread_id:'a',parent_id:'b'}]) {
+    const result = await humanSendMessage({...fields,content:'@defty help'} as Parameters<typeof humanSendMessage>[0],ctx);
+    assert.match(result.content[0]!.text,/VALIDATION_ERROR/);
+  }
+  assert.deepEqual(seen,[]);
+  const mismatch = await humanSendMessage({space_id:'room',thread_id:'anchor',content:'@defty help'},ctx);
+  assert.equal(mismatch.isError,true);
+  assert.ok(!seen.some(s => /^(insert|update|delete)|from "users" where/i.test(s)));
 });
 
 test('person retries use the original payload hash and a trimmed nested recipient', async t => {

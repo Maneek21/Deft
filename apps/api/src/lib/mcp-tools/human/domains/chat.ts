@@ -3,7 +3,7 @@ import { runMcpWrite } from '../../../mcp-receipts.js';
 import { mcpResourceUrl } from '../../../public-url.js';
 import { resolveHumanSpace } from './people.js';
 import { currentRoomNameSql, liveRoomPersonSql, activeHumanMemberSql } from './tasks.js';
-import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, sql, type SQLWrapper } from 'drizzle-orm';
 import { db, type DbTransaction } from '../../../db.js';
 import { messageAuthorForAgentsSql } from '../../../message-author-for-agents.js';
 import { extractNativeMentions, isMessageTooLong, MESSAGE_TOO_LONG_ERROR, NativeMentionLimitError } from '@deft/shared';
@@ -12,7 +12,8 @@ import { agentEmployees, mcpTokens, oauthAccessTokens, oauthGrants, messages, or
 import { employeeNotPostingOnlyCondition } from '../../../agent-posting-only.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { readableSpaceSql, unjoinedPublicSpaceReadableSql } from '../../../space-membership.js';
-import { threadRootId } from '../../../thread-root.js';
+import { DEFTY_EMAIL } from '../../../defty-identity.js';
+import { BROADCAST_HANDLES, parseMentions } from '../../../mentions.js';
 import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } from '../../../dispatch-agent-message.js';
 import { projectAgentMessageMetadata, projectMessagesForViewer } from '../../../agent-message-run-details.js';
 import {
@@ -56,7 +57,7 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
           SELECT 1 FROM space_members mine JOIN spaces shared ON shared.id = mine.space_id
           JOIN space_members theirs ON theirs.space_id = mine.space_id
           WHERE shared.org_id = sender.org_id AND mine.user_id = sender.user_id AND theirs.user_id = recipient.user_id
-          FOR SHARE OF mine, theirs, shared
+          FOR SHARE OF shared FOR KEY SHARE OF mine, theirs NOWAIT
         ))
       FOR SHARE OF sender, recipient
     `);
@@ -67,7 +68,7 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
       JOIN space_members theirs ON theirs.space_id = s.id AND theirs.user_id = ${otherUserId}
       WHERE s.org_id = ${ctx.org_id} AND s.type = 'dm' AND NOT s.is_archived
         AND (SELECT count(*) FROM space_members WHERE space_id = s.id) = 2
-      LIMIT 1 FOR SHARE OF s, mine, theirs
+      LIMIT 1 FOR SHARE OF s FOR KEY SHARE OF mine, theirs NOWAIT
     `);
     if (existing) return existing;
     const [space] = await tx.insert(spaces).values({
@@ -81,11 +82,17 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
 }
 
 type RoomType = typeof spaces.$inferSelect.type;
+type CheckedRoom = {type: RoomType; peer: string | null};
 const sealedRoom = sql<boolean>`EXISTS (SELECT 1 FROM app_private_defty_seals seal
   WHERE seal.org_id = ${spaces.org_id} AND seal.space_id = ${spaces.id})`;
 
 async function checkRoom(ctx: HumanToolContext, spaceId: string, hidden: string, missing: string) {
-  const [room] = await db.select({archived: spaces.is_archived, type: spaces.type, sealed: sealedRoom, member: spaceMembers.user_id})
+  const [room] = await db.select({archived: spaces.is_archived, type: spaces.type, sealed: sealedRoom, member: spaceMembers.user_id,
+    peer: sql<string | null>`CASE WHEN ${spaces.type} = 'dm' THEN (
+      SELECT peer.user_id FROM space_members peer JOIN users u ON u.id = peer.user_id
+      JOIN org_members om ON om.user_id = u.id AND om.org_id = ${spaces.org_id} AND om.is_active
+      WHERE peer.space_id = ${spaces.id} AND peer.user_id <> ${ctx.user_id} AND ${liveRoomPersonSql(ctx.org_id,'u')}
+      LIMIT 1) END`})
     .from(spaces).leftJoin(spaceMembers, and(eq(spaces.id, spaceMembers.space_id), eq(spaceMembers.user_id, ctx.user_id)))
     .where(and(eq(spaces.org_id, ctx.org_id), eq(spaces.id, spaceId), activeHumanMemberSql(ctx),
       sql`(${spaces.type} <> 'dm' OR (SELECT count(*) FROM space_members WHERE space_id = ${spaces.id}) = 2)`,
@@ -95,7 +102,55 @@ async function checkRoom(ctx: HumanToolContext, spaceId: string, hidden: string,
   if (!room.member) return errorResult(missing);
   if (room.archived) return errorResult('This space is archived');
   if (room.sealed) return errorResult('Use the reviewed private context turn');
-  return room.type;
+  if (room.type === 'dm' && !room.peer) return errorResult('FORBIDDEN: Recipient unavailable');
+  return {type:room.type,peer:room.peer};
+}
+
+// Use the same bounded ancestry for preflight, publication and replay. A
+// missing, deleted, cross-room or cyclic link never resolves to a live root.
+function threadPath(orgId: string, anchor: string) {
+  return sql`WITH RECURSIVE path AS (
+    SELECT id, parent_id, space_id, 0 AS depth FROM messages
+    WHERE org_id = ${orgId} AND id = ${anchor} AND NOT is_deleted
+    UNION ALL
+    SELECT m.id, m.parent_id, m.space_id, p.depth + 1 FROM path p JOIN messages m ON m.id = p.parent_id
+    WHERE m.org_id = ${orgId} AND m.space_id = p.space_id AND NOT m.is_deleted AND p.depth < 50
+  )`;
+}
+
+async function liveRoot(ctx: HumanToolContext, anchor: string) {
+  const result = await db.execute<{id:string;space_id:string}>(sql`${threadPath(ctx.org_id,anchor)}
+    SELECT id, space_id FROM path WHERE parent_id IS NULL`);
+  return result.rows[0];
+}
+
+function lockedThread(ctx: HumanToolContext, anchor: string, root: string | SQLWrapper) {
+  return sql`EXISTS (${threadPath(ctx.org_id,anchor)}, locked AS (
+    SELECT m.id FROM path p JOIN messages m ON m.id = p.id
+    WHERE m.org_id = ${ctx.org_id} AND m.space_id = ${spaces.id} AND NOT m.is_deleted
+      AND m.parent_id IS NOT DISTINCT FROM p.parent_id
+    ORDER BY m.id FOR SHARE OF m NOWAIT
+  ) SELECT 1 FROM path p WHERE p.parent_id IS NULL AND p.id = ${root}
+      AND (SELECT count(*) FROM locked) = p.depth + 1)`;
+}
+
+// space_member_unique covers both identity columns. KEY SHARE excludes
+// deletes and key moves while allowing mute/read updates. All mutable
+// authority flags remain protected by SHARE, including employee retirement.
+function joined(userId: string) {
+  return sql`EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = ${spaces.id}
+    AND sm.user_id = ${userId} FOR KEY SHARE NOWAIT)`;
+}
+
+function lockedPeer(ctx: HumanToolContext, peer: string) {
+  return sql`${spaces.type} = 'dm' AND (SELECT count(*) FROM space_members WHERE space_id = ${spaces.id}) = 2
+    AND ${joined(peer)}
+    AND EXISTS (SELECT 1 FROM users u JOIN org_members om ON om.user_id = u.id AND om.org_id = ${ctx.org_id}
+      WHERE u.id = ${peer} AND om.is_active
+        AND (u.kind <> 'agent' OR u.email = ${DEFTY_EMAIL} OR EXISTS (
+          SELECT 1 FROM agent_employees e WHERE e.org_id = om.org_id AND e.user_id = u.id
+            AND e.is_active AND NOT e.is_deleted FOR SHARE NOWAIT))
+      FOR SHARE OF u, om NOWAIT)`;
 }
 
 // Message and participant triggers take this same lock. A distinct following
@@ -114,23 +169,13 @@ async function lockDelivery(tx: DbTransaction, ctx: HumanToolContext, spaceId: s
   roomType: RoomType, recipient?: string, threadId?: string) {
   const room = await lockRoom(tx, ctx, {spaceId});
   if (!room || room.type !== roomType) return false;
-  const ids = recipient ? [ctx.user_id, recipient] : [ctx.user_id];
-  const rows = await tx.select({user: spaceMembers.user_id}).from(spaces)
-    .innerJoin(spaceMembers, eq(spaceMembers.space_id, spaces.id))
-    .innerJoin(orgMembers, and(eq(orgMembers.org_id, spaces.org_id), eq(orgMembers.user_id, spaceMembers.user_id)))
-    .where(and(eq(spaces.org_id, ctx.org_id), eq(spaces.id, spaceId), eq(orgMembers.is_active, true),
-      inArray(spaceMembers.user_id, ids),
-      eq(spaces.is_archived, false), sql`NOT ${sealedRoom}`,
-      roomType === 'dm' ? sql`(SELECT count(*) FROM space_members WHERE space_id = ${spaces.id}) = 2` : undefined,
-      recipient ? and(eq(spaces.type, 'dm'), sql`(${spaceMembers.user_id} <> ${recipient} OR EXISTS (
-        SELECT 1 FROM users dm_target WHERE dm_target.id = ${recipient}
-          AND ${liveRoomPersonSql(ctx.org_id, 'dm_target', true)} FOR SHARE))`) : undefined,
-      threadId ? sql`EXISTS (SELECT 1 FROM messages anchor WHERE anchor.id = ${threadId}
-        AND anchor.space_id = ${spaces.id} AND anchor.org_id = ${spaces.org_id} AND NOT anchor.is_deleted FOR SHARE NOWAIT)` : undefined,
-      parentId ? sql`EXISTS (SELECT 1 FROM messages parent WHERE parent.id = ${parentId}
-        AND parent.space_id = ${spaces.id} AND parent.org_id = ${spaces.org_id} AND NOT parent.is_deleted FOR SHARE NOWAIT)` : undefined))
-    .for('share', {of: [spaceMembers, orgMembers], noWait: true});
-  return rows.length === ids.length;
+  const [visible] = await tx.select({id:spaces.id}).from(spaces)
+    .where(and(eq(spaces.org_id,ctx.org_id),eq(spaces.id,spaceId),eq(spaces.is_archived,false),
+      sql`NOT ${sealedRoom}`, joined(ctx.user_id),
+      recipient ? lockedPeer(ctx,recipient) : ne(spaces.type,'dm'),
+      threadId && parentId ? lockedThread(ctx,threadId,parentId) : undefined))
+    .for('share', {of:spaces});
+  return !!visible;
 }
 
 type ChatOperation = 'message_post' | 'send_message';
@@ -175,29 +220,24 @@ async function projectDelivery(tx: DbTransaction, ctx: HumanToolContext, tool: C
   const {kind, recipient, spaceId, threadId} = target;
   // An old person name or email cannot establish the original recipient.
   if (kind === 'dm' && (!recipient || recipient === ctx.user_id)) return undefined;
-  const lockedId = replay ? (await lockRoom(tx, ctx, {messageId: id}))?.id : spaceId;
+  const locked = replay ? await lockRoom(tx,ctx,{messageId:id}) : undefined;
+  const lockedId = replay ? locked?.id : spaceId;
   if (!lockedId || (spaceId && lockedId !== spaceId)) return undefined;
+  // The original peer cannot be inferred from today's two-person roster.
+  // Only a person-target receipt binds that identity in the original request.
+  if (locked?.type === 'dm' && !recipient) return undefined;
   const condition = and(
-    eq(messages.id, id), eq(messages.org_id, ctx.org_id), eq(messages.user_id, ctx.user_id),
-    eq(messages.is_deleted, false), eq(spaces.is_archived, false),
-    eq(messages.space_id, lockedId),
-    sql`NOT ${sealedRoom}`,
-    sql`(${spaces.type} <> 'dm' OR (SELECT count(*) FROM space_members WHERE space_id = ${spaces.id}) = 2)`,
-    threadId ? sql`EXISTS (SELECT 1 FROM messages anchor JOIN messages root ON root.id = ${messages.parent_id}
-      WHERE anchor.id = ${threadId} AND anchor.org_id = ${messages.org_id} AND anchor.space_id = ${messages.space_id}
-        AND root.org_id = anchor.org_id AND root.space_id = anchor.space_id AND NOT root.is_deleted AND NOT anchor.is_deleted
-      FOR SHARE OF anchor, root NOWAIT)` : isNull(messages.parent_id),
-    recipient ? and(eq(spaces.type, 'dm'), sql`EXISTS (SELECT 1 FROM space_members peer JOIN users u ON u.id = peer.user_id
-        JOIN org_members om ON om.user_id = peer.user_id AND om.org_id = ${spaces.org_id}
-        WHERE peer.space_id = ${spaces.id} AND peer.user_id = ${recipient} AND om.is_active
-          AND ${liveRoomPersonSql(ctx.org_id, 'u', true)} FOR SHARE NOWAIT)`) : undefined,
+    eq(messages.id,id), eq(messages.org_id,ctx.org_id), eq(messages.user_id,ctx.user_id),
+    eq(messages.is_deleted,false), eq(spaces.is_archived,false), eq(messages.space_id,lockedId),
+    sql`NOT ${sealedRoom}`, joined(ctx.user_id),
+    threadId ? lockedThread(ctx,threadId,messages.parent_id) : isNull(messages.parent_id),
+    recipient ? lockedPeer(ctx,recipient) : undefined,
   );
-  const room = and(eq(spaces.id, messages.space_id), eq(spaces.org_id, messages.org_id));
-  const membership = and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, ctx.user_id));
+  const room = and(eq(spaces.id,messages.space_id),eq(spaces.org_id,messages.org_id));
   const guestReplay = replay && isGuestRole(ctx.role);
   if (guestReplay || requireScope(ctx, 'read:messages')) {
     const [visible] = await tx.select({id: messages.id}).from(messages)
-      .innerJoin(spaces, room).innerJoin(spaceMembers, membership).where(condition).for('share', {noWait: true});
+      .innerJoin(spaces, room).where(condition).for('share', {of:messages,noWait:true});
     if (!visible) return undefined;
     return guestReplay ? textResult({
       status: 'already_completed', replayed: true,
@@ -209,7 +249,7 @@ async function projectDelivery(tx: DbTransaction, ctx: HumanToolContext, tool: C
     FROM users u WHERE u.id = ${recipient}
   )` : sql<null>`NULL`;
   const [current] = await tx.select({message: messages, name: currentRoomNameSql(ctx, 'spaces'), person})
-    .from(messages).innerJoin(spaces, room).innerJoin(spaceMembers, membership).where(condition).for('share', {noWait: true});
+    .from(messages).innerJoin(spaces, room).where(condition).for('share', {of:messages,noWait:true});
   if (!current) return undefined;
   // These are the caller's own human posts. Never fetch agent details via a
   // second connection while holding the message transaction.
@@ -223,35 +263,69 @@ async function projectDelivery(tx: DbTransaction, ctx: HumanToolContext, tool: C
   });
 }
 
-async function prepareDelivery(ctx: HumanToolContext, spaceId: string, parentId: string | null, content: string, roomType: RoomType) {
+async function prepareDelivery(ctx: HumanToolContext, spaceId: string, parentId: string | null, content: string, room: CheckedRoom) {
   const input = {orgId: ctx.org_id, userId: ctx.user_id, spaceId, content, parentId,
     mentionedUserIds: await resolveMentionedUserIds(content, ctx.org_id)};
   const wake = await planDeftyWake(input);
-  const direct = roomType === 'dm' || roomType === 'agent_conversation';
+  const direct = room.type === 'dm' || room.type === 'agent_conversation';
   const employees = direct || input.mentionedUserIds.length ? await resolveAgentEmployeeMessageTargets({
     orgId: ctx.org_id, actorUserId: ctx.user_id, spaceId, content, mentionedUserIds: input.mentionedUserIds,
   }) : {employeeIds: [], isDirect: false};
-  return {input, wake, employees, roomType, direct};
+  return {input, wake, employees, room, direct};
 }
 
 type PreparedDelivery = Awaited<ReturnType<typeof prepareDelivery>>;
 
-// Target discovery happens before the transaction. Lock the current recipients
-// in one query so a stale private membership cannot authorize a queued wake.
-async function lockEmployees(tx: DbTransaction, {input, employees, direct}: PreparedDelivery) {
+// Match the group syntax used by resolveMentionedUserIds. A direct mention
+// remains valid independently of membership in a mentioned group.
+function currentMention(content: string) {
+  const explicit = parseMentions(content).userIds;
+  const handles = [...new Set(Array.from(content.matchAll(/(^|[\s(>])@([a-z0-9][a-z0-9-]*[a-z0-9]|[a-z0-9])\b/g),
+    match => match[2]!).filter(handle => !BROADCAST_HANDLES.includes(handle)))];
+  const direct = inArray(agentEmployees.user_id,explicit);
+  if (!handles.length) return direct;
+  return sql`(${direct} OR EXISTS (
+    SELECT 1 FROM user_groups g JOIN user_group_members gm ON gm.group_id = g.id
+    WHERE g.org_id = ${agentEmployees.org_id} AND gm.user_id = ${agentEmployees.user_id}
+      AND g.handle IN (${sql.join(handles.map(handle => sql`${handle}`),sql`, `)})
+    FOR SHARE OF g, gm))`;
+}
+
+// Wait for account/employee changes before taking the room. In particular
+// an ordinary last-use update must not cause us to silently lose a wake.
+async function lockEmployees(tx: DbTransaction, {input,employees,direct}: PreparedDelivery) {
   if (employees.isDirect !== direct) throw new McpWriteError('FORBIDDEN');
-  if (!employees.employeeIds.length) return employees;
-  const eligible = await tx.select({id: agentEmployees.id}).from(agentEmployees)
-    .innerJoin(spaces, and(eq(spaces.id, input.spaceId), eq(spaces.org_id, agentEmployees.org_id)))
-    .where(and(eq(agentEmployees.org_id, input.orgId), inArray(agentEmployees.id, employees.employeeIds),
-      direct ? undefined : inArray(agentEmployees.user_id, input.mentionedUserIds),
-      eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false),
-      ne(agentEmployees.runtime_kind, 'defty_system'), employeeNotPostingOnlyCondition(),
-      sql`(${spaces.type} IN ('dm','agent_conversation')) = ${employees.isDirect}`,
-      sql`(${spaces.type} = 'public' OR EXISTS (SELECT 1 FROM space_members employee_member
-        WHERE employee_member.space_id = ${spaces.id} AND employee_member.user_id = ${agentEmployees.user_id} FOR SHARE NOWAIT))`))
-    .for('share', {of: agentEmployees});
-  return {employeeIds: eligible.map(row => row.id), isDirect: direct};
+  if (!employees.employeeIds.length) return [];
+  const candidates = and(eq(agentEmployees.org_id,input.orgId),inArray(agentEmployees.id,employees.employeeIds),
+    direct ? undefined : inArray(agentEmployees.user_id,input.mentionedUserIds));
+  const active = await tx.select({user:orgMembers.user_id}).from(orgMembers)
+    .where(and(eq(orgMembers.org_id,input.orgId),eq(orgMembers.is_active,true),
+      inArray(orgMembers.user_id,tx.select({user:agentEmployees.user_id}).from(agentEmployees).where(candidates))))
+    .orderBy(orgMembers.user_id).for('share');
+  if (!active.length) return [];
+  return tx.select({id:agentEmployees.id,user:agentEmployees.user_id}).from(agentEmployees)
+    .where(and(candidates,inArray(agentEmployees.user_id,active.map(row => row.user)),
+      direct ? undefined : currentMention(input.content),
+      eq(agentEmployees.is_active,true),eq(agentEmployees.is_deleted,false),
+      ne(agentEmployees.runtime_kind,'defty_system'),employeeNotPostingOnlyCondition()))
+    .orderBy(agentEmployees.id).for('share', {of:agentEmployees});
+}
+
+// Only incidental audience rows may be skipped on a competing deletion.
+// A named or implicit DM peer must pass lockedPeer independently.
+async function employeeAudience(tx: DbTransaction, prepared: PreparedDelivery,
+  candidates: Awaited<ReturnType<typeof lockEmployees>>) {
+  let eligible = candidates;
+  if (candidates.length && prepared.room.type !== 'public') {
+    const members = await tx.select({user:spaceMembers.user_id}).from(spaceMembers)
+      .innerJoin(spaces,eq(spaces.id,spaceMembers.space_id))
+      .where(and(eq(spaces.org_id,prepared.input.orgId),eq(spaces.id,prepared.input.spaceId),
+        inArray(spaceMembers.user_id,candidates.map(row => row.user))))
+      .for('key share',{of:spaceMembers,skipLocked:true});
+    const joinedUsers = new Set(members.map(row => row.user));
+    eligible = candidates.filter(row => joinedUsers.has(row.user));
+  }
+  return {employeeIds:eligible.map(row => row.id),isDirect:prepared.direct};
 }
 
 function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Destination, prepared?: PreparedDelivery) {
@@ -263,12 +337,13 @@ function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Des
     authorize: async (tx: DbTransaction) => prepared ? currentConnection(ctx, tx) : !requireScope(ctx, 'write:messages'),
     async effect(tx: DbTransaction) {
       if (!prepared) throw new McpWriteError('UNKNOWN_COMPLETION');
-      const {input, wake, roomType} = prepared;
+      const {input, wake, room} = prepared;
       const {spaceId, content, parentId} = input;
-      if (!await lockDelivery(tx, ctx, spaceId, parentId, roomType, target.recipient, target.threadId)) {
+      const candidates = await lockEmployees(tx,prepared);
+      if (!await lockDelivery(tx, ctx, spaceId, parentId, room.type, room.peer ?? undefined, target.threadId)) {
         throw new McpWriteError('FORBIDDEN');
       }
-      const employees = await lockEmployees(tx, prepared);
+      const employees = await employeeAudience(tx,prepared,candidates);
       const [row] = await tx.insert(messages).values({
         org_id: ctx.org_id, space_id: spaceId, user_id: ctx.user_id, content, parent_id: parentId,
       }).returning({id: messages.id});
@@ -280,9 +355,14 @@ function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Des
       return row.id;
     },
     async project(tx: DbTransaction, id: string) {
-      const result = await projectDelivery(tx, ctx, tool, target, id, !prepared);
-      if (!result && prepared) throw new McpWriteError('FORBIDDEN');
-      return result;
+      try {
+        const result = await projectDelivery(tx, ctx, tool, target, id, !prepared);
+        if (!result && prepared) throw new McpWriteError('FORBIDDEN');
+        return result;
+      } catch (error) {
+        if (!prepared && contention(error)) throw new McpWriteError('INTENT_BUSY');
+        throw error;
+      }
     },
     async finish() {
       if (completed && prepared) await finishDeftyWake(completed.outcome, {...prepared.input, messageId: completed.messageId});
@@ -290,9 +370,15 @@ function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Des
   };
 }
 
+function contention(error: unknown) {
+  if (!(error instanceof Error)) return false;
+  const cause = error.cause instanceof Error ? error.cause : error;
+  return 'code' in cause && (cause.code === '55P03' || cause.code === '40P01' || cause.code === '40001');
+}
+
 async function deliver(ctx: HumanToolContext, tool: ChatOperation, target: Destination & {spaceId: string},
-  parentId: string | null, content: string, roomType: RoomType) {
-  const prepared = await prepareDelivery(ctx, target.spaceId, parentId, content, roomType);
+  parentId: string | null, content: string, room: CheckedRoom) {
+  const prepared = await prepareDelivery(ctx, target.spaceId, parentId, content, room);
   const adapter = deliveryAdapter(ctx, tool, target, prepared);
   let result;
   try {
@@ -300,12 +386,7 @@ async function deliver(ctx: HumanToolContext, tool: ChatOperation, target: Desti
       effect: adapter.effect, project: adapter.project});
   } catch (error) {
     if (error instanceof NativeMentionLimitError) return errorResult('VALIDATION_ERROR: ' + error.message);
-    if (error instanceof Error) {
-      const cause = error.cause instanceof Error ? error.cause : error;
-      if ('code' in cause && (cause.code === '55P03' || cause.code === '40P01' || cause.code === '40001')) {
-        return errorResult('CONFLICT: The destination changed. No message was sent.');
-      }
-    }
+    if (contention(error)) return errorResult('CONFLICT: The destination changed. No message was sent.');
     if (!(error instanceof McpWriteError)) throw error;
     // The call recorder recognizes UNKNOWN_COMPLETION. Keep the stronger
     // unkeyed guidance because repeating this call is a new send.
@@ -348,24 +429,20 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
     if (!await currentConnection(ctx)) return errorResult('FORBIDDEN: Invalid connection');
     const limit = checkMentionLimit(rawContent);
     if (limit) return limit;
-    const roomType = await checkRoom(ctx, spaceId, 'message_post: space not found or not visible to user',
+    const room = await checkRoom(ctx, spaceId, 'message_post: space not found or not visible to user',
       'message_post: user is not a member of this space');
-    if (typeof roomType !== 'string') return roomType;
+    if ('content' in room) return room;
     let parentId: string | null = null;
     if (threadId) {
-      const [parent] = await db
-        .select({ id: messages.id, space_id: messages.space_id })
-        .from(messages)
-        .where(and(eq(messages.id, threadId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
-        .limit(1);
+      const parent = await liveRoot(ctx,threadId);
       if (!parent || parent.space_id !== spaceId) return errorResult('message_post: parent message not found in target space');
-      parentId = await threadRootId(parent.id, ctx.org_id);
+      parentId = parent.id;
     }
     // Same mention normalisation as the web route, before storage and the wake decision.
     const normalized = await normalizeChatMentions(ctx.org_id, rawContent);
     if (!normalized.ok) return errorResult(`message_post: ${normalized.error}`);
     const content = normalized.content;
-    return deliver(ctx, 'message_post', target, parentId, content, roomType);
+    return deliver(ctx, 'message_post', target, parentId, content, room);
   }, {transaction: deliveryAdapter(ctx, 'message_post', target)}).then(retryGuidance);
 }
 
@@ -389,12 +466,16 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
   const rawContent = typeof args.content === 'string' ? args.content.trim() : '';
   if (!rawContent) return errorResult('send_message requires content');
 
-  const target = args.target && typeof args.target === 'object' && !Array.isArray(args.target)
-    ? args.target
-    : {};
-  const ids = [args.space_id, args.thread_id, args.parent_id, args.user_id,
-    target.space_id, target.thread_id, target.parent_id, target.user_id];
-  if (ids.some(id => id != null && typeof id !== 'string')) return errorResult('VALIDATION_ERROR: Invalid destination ID');
+  const invalid = () => errorResult('VALIDATION_ERROR: Provide one consistent message destination.');
+  if (args.target != null && (typeof args.target !== 'object' || Array.isArray(args.target))) return invalid();
+  const target = args.target ?? {};
+  const forms = [[args.space_id,target.space_id],[args.thread_id,args.parent_id,target.thread_id,target.parent_id],
+    [args.user_id,target.user_id],[args.space_name,target.space_name],[args.email,target.email],
+    [args.person_name,target.person_name,target.name]];
+  for (const form of forms) {
+    if (form.some(v => v != null && typeof v !== 'string')) return invalid();
+    if (new Set(form.map(v => typeof v === 'string' ? v.trim() : '').filter(Boolean)).size > 1) return invalid();
+  }
   const first = (...values: unknown[]) => values.map(value => typeof value === 'string' ? value.trim() : '').find(Boolean);
   const directSpace = {
     space_id: first(args.space_id, target.space_id),
@@ -404,7 +485,11 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
 
   const hasSpace = !!(directSpace.space_id || directSpace.space_name);
   const userId = first(args.user_id, target.user_id);
-  const destination: Destination = threadId ? {kind: 'thread', threadId}
+  const email = first(args.email,target.email);
+  const name = first(args.person_name,target.person_name,target.name);
+  if ((hasSpace || threadId) && (userId || email || name)) return invalid();
+  if (threadId && directSpace.space_name) return invalid();
+  const destination: Destination = threadId ? {kind: 'thread', threadId,spaceId:directSpace.space_id}
     : hasSpace ? {kind: 'space', spaceId: directSpace.space_id}
     : {kind: 'dm', recipient: userId};
   return withIdempotency('send_message', args, ctx, async () => {
@@ -417,12 +502,10 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
     let targetUser: { id: string; name: string | null; email: string | null } | null = null;
 
     if (threadId) {
-      const [parent] = await db
-        .select({ id: messages.id, space_id: messages.space_id })
-        .from(messages)
-        .where(and(eq(messages.id, threadId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
-        .limit(1);
-      if (!parent) return errorResult('send_message: thread not found or not visible to user');
+      const parent = await liveRoot(ctx,threadId);
+      if (!parent || (directSpace.space_id && directSpace.space_id !== parent.space_id)) {
+        return errorResult('send_message: thread not found or not visible to user');
+      }
       spaceId = parent.space_id;
       parentId = parent.id;
       targetKind = 'thread';
@@ -439,29 +522,31 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
     } else {
       const memberResult = await resolveActiveMember(ctx, {
         user_id: userId,
-        email: args.email ?? (typeof target.email === 'string' ? target.email : undefined),
-        name: args.person_name ?? (typeof target.person_name === 'string' ? target.person_name : undefined) ?? (typeof target.name === 'string' ? target.name : undefined),
+        email, name,
         label: 'send_message target',
       });
       if (memberResult.error) return memberResult.error;
       targetUser = memberResult.user;
       if (!targetUser) return errorResult('send_message requires a space, thread, or person target');
-      const dm = await findOrCreateHumanDmSpace(ctx, targetUser.id);
+      const dm = await findOrCreateHumanDmSpace(ctx, targetUser.id).catch(error => {
+        if (contention(error)) return errorResult('CONFLICT: The destination changed. No message was sent.');
+        throw error;
+      });
       if (!dm) return errorResult('send_message: recipient unavailable');
       if ('content' in dm) return dm;
       spaceId = dm.id;
       targetKind = 'dm';
     }
 
-    const roomType = await checkRoom(ctx, spaceId,
+    const room = await checkRoom(ctx, spaceId,
       threadId ? 'send_message: thread not found or not visible to user' : 'space not found or not visible to user',
       threadId ? 'send_message: user is not a member of the thread space' : 'send_message: user is not a member of this space');
-    if (typeof roomType !== 'string') return roomType;
-    if (parentId) parentId = await threadRootId(parentId, ctx.org_id);
+    if ('content' in room) return room;
+    if (targetUser && room.peer !== targetUser.id) return errorResult('FORBIDDEN: Recipient unavailable');
     const normalized = await normalizeChatMentions(ctx.org_id, rawContent);
     if (!normalized.ok) return errorResult(`send_message: ${normalized.error}`);
     return deliver(ctx, 'send_message', {kind: targetKind, spaceId, recipient: targetUser?.id, threadId},
-      parentId, normalized.content, roomType);
+      parentId, normalized.content, room);
   }, {transaction: deliveryAdapter(ctx, 'send_message', destination)}).then(retryGuidance);
 }
 
