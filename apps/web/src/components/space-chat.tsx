@@ -9,7 +9,7 @@ import { AnchoredOverlay } from '@/components/overlay-primitives';
 import { decorateSpaceChatHtml, formatChatInline, isSafeChatHref } from '@/lib/chat-links';
 import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 
-import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
@@ -119,6 +119,7 @@ import {
 } from '@/lib/approval-continuation';
 import { stripHtml } from '@/lib/strip-html';
 import { isTrustedSystemMessage, serializeQuotedMessage } from '@/lib/message-presentation';
+import { oneToOneDmAgent, settledAgentNotes, type NoteRoomMember } from '@/lib/settled-agent-note';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { NativeMention } from '@/lib/editor/native-mention-extension';
 import StarterKit from '@tiptap/starter-kit';
@@ -158,6 +159,8 @@ async function apiErrorMessage(res: Response, fallback: string) {
 type Message = {
   space_id?: string;
   id: string;
+  /** Set on a thread reply; the list here holds top-level messages. */
+  parent_id?: string | null;
   content: string;
   user_id: string;
   user_name: string;
@@ -597,6 +600,8 @@ export function SpaceChat({
   const [savedMessageIds, setSavedMessageIds] = useState<Set<string>>(new Set());
   // The count belongs to the space it was read for; none is shown until then.
   const [memberCount, setMemberCount] = useState<{ spaceId: string; count: number } | null>(null);
+  // Who is in the space, as the header's read last answered: a one-to-one agent DM's agent is read from it (170, piece 31).
+  const [roomMembers, setRoomMembers] = useState<{ spaceId: string; list: NoteRoomMember[] } | null>(null);
   const { pins, reloadPins, dropPin } = usePins(spaceId);
   const [pinsOpen, setPinsOpen] = useState(false);
   const pinsButtonRef = useRef<HTMLButtonElement>(null);
@@ -651,6 +656,20 @@ export function SpaceChat({
   const pendingActionsLoaded = pendingByMessage !== undefined
     && !pendingActionsLoading
     && !pendingActionsError;
+
+  // A "Sent to…"/"Queued for…" note in a one-to-one agent DM settles once the agent has answered (lib/settled-agent-note.ts).
+  const noteAgent = useMemo(() => oneToOneDmAgent({
+    spaceType,
+    members: roomMembers?.spaceId === spaceId ? roomMembers.list : [],
+    viewerId: user?.id ?? null,
+    deftyUserId,
+  }), [spaceType, roomMembers, spaceId, user?.id, deftyUserId]);
+  const settledNotes = useMemo(
+    () => settledAgentNotes({ messages, agent: noteAgent, actionsFor: actionsUnder }),
+    // actionsUnder reads these three.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, noteAgent, pendingByMessage, receiptsFor, retainedFailures],
+  );
 
   const displayContentForMessage = useCallback(
     (msg: Message) => inlineApprovalDisplayContent(msg, msg.content, pendingByMessage),
@@ -890,7 +909,9 @@ export function SpaceChat({
       void api.get(`/api/spaces/${spaceId}/members`).then(async (res) => {
         if (!res.ok) return;
         const data = await res.json();
-        if (!cancelled) showCount(Array.isArray(data) ? data.length : 0);
+        if (cancelled) return;
+        showCount(Array.isArray(data) ? data.length : 0);
+        if (Array.isArray(data)) setRoomMembers({ spaceId, list: data as NoteRoomMember[] });
       }).catch(() => {});
     };
     read();
@@ -1734,6 +1755,7 @@ export function SpaceChat({
             // Detect system messages (task status changes, BYOA mention notices, etc.)
             const msgMeta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
             const isSystemMessage = isTrustedSystemMessage(msgMeta);
+            const settledNote = isSystemMessage ? settledNotes.get(msg.id) : undefined;
             const continuationGate = approvalContinuationGate({
               spaceType,
               confirmationId: msg.id,
@@ -1777,12 +1799,19 @@ export function SpaceChat({
                   <div className={`flex justify-center py-1.5 ${clearOfPanel}`}>
                     <span
                       className="inline-block max-w-[75ch] rounded-[var(--radius-md)] px-3 py-1 text-center text-[12px] leading-4 [&_.message-content]:!text-[12px] [&_.message-content]:!leading-4"
-                      style={{
+                      data-agent-note={settledNote ? 'settled' : undefined}
+                      style={settledNote ? {
+                        // Settled: the agent answered. Muted, with no fill, in the note's own place.
+                        color: 'var(--outline)',
+                        backgroundColor: 'transparent',
+                      } : {
                         color: 'var(--on-surface-variant)',
-                        background: 'var(--surface-container-low)',
+                        backgroundColor: 'var(--surface-container-low)',
                       }}
                     >
-                      {renderContent(displayContentForMessage(msg), broadcasts, false)}
+                      {settledNote
+                        ? <span className="message-content">{settledNote}</span>
+                        : renderContent(displayContentForMessage(msg), broadcasts, false)}
                     </span>
                   </div>
                 )}
