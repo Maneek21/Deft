@@ -13,12 +13,17 @@ import { QUEUE_WAKE_CHANNEL } from './queue-wake.js';
  * clock, so a notice delivered late (a long transaction) still tells the
  * worker the job is already due. `at` is a timestamp column (or a
  * `::timestamp` value), read with `::timestamptz` exactly as the claim
- * query's `run_at <= now()` reads it. A reply's lease end names its job
- * (`@<id>`), so the worker replaces it on renewal and drops it on release.
+ * query's `run_at <= now()` reads it. A run time already due in the writing
+ * statement (at or before its now()) is marked `!`: due on receipt, whatever
+ * the worker's measured clock offset. A reply's own lease end names its job
+ * (`@<id>`), so the worker replaces it on renewal and drops it on release; a
+ * waiter's view of a holder's lease is a hint (`~<id>`).
  */
-export function queueWakeNotify(queue: SQL, at: SQL, leaseId?: SQL): SQL {
-  const job = leaseId ? sql` || '@' || ${leaseId}` : sql``;
-  return sql`(pg_notify(${QUEUE_WAKE_CHANNEL}, ${queue} || ':' || ceil(extract(epoch FROM (${at})::timestamptz) * 1000)::bigint::text${job}) IS NOT NULL)`;
+export function queueWakeNotify(queue: SQL, at: SQL, leaseId?: SQL, marker: '@' | '~' = '@'): SQL {
+  const tail = leaseId
+    ? sql` || ${sql.raw(`'${marker}'`)} || ${leaseId}`
+    : sql` || CASE WHEN (${at})::timestamptz <= now() THEN '!' ELSE '' END`;
+  return sql`(pg_notify(${QUEUE_WAKE_CHANNEL}, ${queue} || ':' || ceil(extract(epoch FROM (${at})::timestamptz) * 1000)::bigint::text${tail}) IS NOT NULL)`;
 }
 
 /**
@@ -26,14 +31,16 @@ export function queueWakeNotify(queue: SQL, at: SQL, leaseId?: SQL): SQL {
  * name, status, org_id, data): when it is a pending reply whose space is held
  * by another running reply with a live lease, the claim query skips it until
  * that lease ends without any row changing. Send the holder's lease expiry
- * too (naming the holder), so the worker polls when it ends. The row itself
- * is excluded: in a retry or deferral the statement's snapshot still shows it
+ * too, as a hint naming the holder (`~<id>`), so the worker polls when it
+ * ends, or when the holder's release arrives (a reply is known to wait). A
+ * hint is the waiter's snapshot: the worker never lets it shorten a newer
+ * end or revive a released holder. The row itself is excluded: in a retry or deferral the statement's snapshot still shows it
  * running. A scalar column: adds no result rows, and for any other job the
  * outer-row condition stops it before any scan. This covers holders whose own
  * claim notice the worker missed (claimed while its listener reconnected).
  */
 export function queueWakeHolderLease(row: SQL): SQL {
-  return sql`(SELECT bool_and(${queueWakeNotify(sql`holder.queue`, sql`holder.lock_expires_at`, sql`holder.id`)})
+  return sql`(SELECT bool_and(${queueWakeNotify(sql`holder.queue`, sql`holder.lock_expires_at`, sql`holder.id`, '~')})
     FROM job_queue holder
     WHERE ${row}.name = 'agent-reply' AND ${row}.status = 'pending'
       AND holder.status = 'running' AND holder.queue = ${row}.queue AND holder.name = 'agent-reply'

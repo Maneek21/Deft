@@ -3,6 +3,7 @@
 // of polling every queue every second. No database: a fake table, a fake
 // database clock, a fake listen connection and fake timers drive every case.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   QUEUE_WAKE_CHANNEL,
@@ -140,6 +141,7 @@ function harness(world: World, options?: {
   fallbackMs?: number;
   disconnectedPollMs?: number;
   maxDeadlinesPerQueue?: number;
+  resyncMs?: number;
 }) {
   const { clock } = world;
   const polls: Array<{ queue: string; at: number; reason: string }> = [];
@@ -161,6 +163,7 @@ function harness(world: World, options?: {
     maxDeadlinesPerQueue: options?.maxDeadlinesPerQueue,
     deadlineSlackMs: 15,
     deadlineResolutionMs: 50,
+    resyncMs: options?.resyncMs,
     timers: clock.timers,
   });
   return { waker, clock, polls, connects: () => connects };
@@ -992,6 +995,205 @@ test('capacity: a slot freed before the poll that filled it has finished still p
   await flush();
   assert.equal(runs, 3, 'not at capacity: no extra poll');
   assert.equal(clock.pendingCount(), 0, 'no timer involved');
+});
+
+test('payloads: a run time due when written says so (!); a waiter\'s view of a holder\'s lease is a hint (~)', () => {
+  assert.deepEqual(parseQueueWakePayload('agent-jobs:1700000000123!'), { queue: 'agent-jobs', dueMs: 1_700_000_000_123, dueNow: true });
+  assert.deepEqual(parseQueueWakePayload('agent-jobs:1700000000123~job-1'),
+    { queue: 'agent-jobs', dueMs: 1_700_000_000_123, leaseId: 'job-1', hint: true });
+  assert.equal(parseQueueWakePayload('agent-jobs:0~job-1'), null, 'only the holder itself releases');
+  assert.equal(parseQueueWakePayload('agent-jobs:12!!'), null);
+  assert.equal(parseQueueWakePayload('agent-jobs:12~'), null);
+  assert.equal(parseQueueWakePayload('agent-jobs:12@a~b'), null);
+});
+
+test('writer SQL: due-now marker on run times, hint marker on a waiter\'s holder lease, plain @ only from the holder', () => {
+  const source = readFileSync(new URL('../src/lib/queue-wake-sql.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const fn = (name: string) => {
+    const start = source.indexOf(`export function ${name}(`);
+    assert.ok(start >= 0, name);
+    return source.slice(start, source.indexOf('\n}\n', start));
+  };
+  assert.match(fn('queueWakeNotify'), /CASE WHEN \(\$\{at\}\)::timestamptz <= now\(\) THEN '!' ELSE '' END/,
+    'a run time due at write says so');
+  assert.match(fn('queueWakeHolderLease'), /queueWakeNotify\(sql`holder\.queue`, sql`holder\.lock_expires_at`, sql`holder\.id`, '~'\)/,
+    'a waiter sends the holder lease as a hint');
+  assert.match(fn('queueWakeReplyLease'), /queueWakeNotify\(sql`\$\{row\}\.queue`, sql`\$\{row\}\.lock_expires_at`, sql`\$\{row\}\.id`\)/,
+    'the holder sends its own lease end (@)');
+});
+
+test('due-now: a notice for a job due when written polls at once even when the clock sample was taken late (proof of the deadline path)', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  client.hold = true; // the first read's clock sample is taken, then delivered 20 ms later
+  const { waker, polls, clock } = harness(world, { clients: [client] });
+  waker.start();
+  await flush();
+  await clock.advance(20);
+  client.hold = false;
+  client.held.shift()!();
+  await flush();
+  assert.equal(waker.state, 'listening');
+  polls.length = 0;
+  // Proof: the job's run time is the database clock at write, delivered at
+  // once. The offset is short by the read's 20 ms, so it maps to the future
+  // and takes the run-time path (a timer, rounded up) instead of polling.
+  client.notifyAt('agent-jobs', world.dbNow());
+  assert.equal(pollsOf(polls, 'agent-jobs', 'notify'), 0, 'cause: a zero-delay job looks briefly future');
+  assert.equal(waker.pendingDeadlines('agent-jobs').length, 1, 'cause: armed as a run time');
+  // The writer knows the row is due: the notice says so, and polls at once.
+  client.notifyRaw(`agent-jobs:${world.dbNow()}!`);
+  assert.deepEqual(polls.map((poll) => [poll.queue, poll.reason]), [['agent-jobs', 'notify']]);
+  await waker.stop();
+});
+
+test('stale holder hints: a waiter\'s older view of a lease never replaces a renewal (future or passed)', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  const { waker, polls, clock } = harness(world, { clients: [client] });
+  waker.start(); await flush(); polls.length = 0;
+  const t1 = world.inMs(3_000);
+  const t2 = world.inMs(4_000);
+  client.notifyRaw(`agent-jobs:${t1}@H`); // the claim
+  client.notifyRaw(`agent-jobs:${t2}@H`); // the renewal, which commits first
+  client.notifyRaw(`agent-jobs:${t1}~H`); // the waiter, which read the old end, commits later
+  assert.equal(waker.pendingLeases(), 1);
+  await clock.advance(3_500);
+  assert.equal(pollsOf(polls, 'agent-jobs', 'deadline'), 0, 'no poll at the stale end while the holder holds');
+  client.notifyRaw(`agent-jobs:${t1}~H`); // the stale view again, now passed
+  assert.equal(polls.length, 0, 'a passed stale view polls nothing');
+  await clock.advance(600);
+  assert.deepEqual(polls.map((poll) => [poll.queue, poll.reason]), [['agent-jobs', 'deadline']], 'woken at the renewed end');
+  await waker.stop();
+});
+
+test('holder hints: a hint is a lease end when the holder\'s own notice was missed; it never revives a released holder', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  const { waker, polls, clock } = harness(world, { clients: [client] });
+  waker.start(); await flush(); polls.length = 0;
+  client.notifyRaw(`agent-jobs:${world.inMs(1_000)}~H`); // only the waiter's view of H
+  assert.equal(waker.pendingLeases(), 1, 'kept as H\'s lease end');
+  await clock.advance(1_100);
+  assert.deepEqual(polls.map((poll) => poll.reason), ['deadline'], 'polled when it ends');
+  polls.length = 0;
+  const end = world.inMs(2_000);
+  client.notifyRaw(`agent-jobs:${end}@R`);
+  client.notifyRaw('agent-jobs:0@R'); // R finished
+  client.notifyRaw(`agent-jobs:${end}~R`); // a waiter that read R running commits after
+  assert.equal(waker.pendingLeases(), 0, 'a released holder is not revived by a later hint');
+  await clock.advance(2_500);
+  assert.equal(polls.length, 0, 'nothing at its old end');
+  client.notifyRaw(`agent-jobs:${world.inMs(1_000)}@R`); // R reclaimed: a new attempt
+  client.notifyRaw(`agent-jobs:${world.inMs(1_000)}~R`); // a waiter of the new attempt
+  assert.equal(waker.pendingLeases(), 1, 'a new claim of the same job is tracked again');
+  await waker.stop();
+});
+
+test('settlement race: a waiter committed between the holder\'s settling statement and its commit is woken by the release', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  const { waker, polls } = harness(world, { clients: [client] });
+  waker.start(); await flush(); polls.length = 0;
+  const end = world.inMs(30_000);
+  client.notifyRaw(`agent-jobs:${end}@H`); // H claimed
+  client.notifyRaw(`agent-jobs:${world.dbNow()}!`); // the waiter commits first: polls, still blocked by H
+  client.notifyRaw(`agent-jobs:${end}~H`); // its view of H: a reply waits for H
+  polls.length = 0;
+  client.notifyRaw('agent-jobs:0@H'); // H commits: its statement did not see the waiter
+  assert.deepEqual(polls.map((poll) => [poll.queue, poll.reason]), [['agent-jobs', 'notify']], 'the space is free: poll now');
+  assert.equal(waker.pendingLeases(), 0);
+  // The other order: H commits first, then the waiter (its own notice polls).
+  polls.length = 0;
+  client.notifyRaw(`agent-jobs:${end}@K`);
+  client.notifyRaw('agent-jobs:0@K');
+  assert.equal(polls.length, 0, 'no reply was known to wait: a release polls nothing');
+  client.notifyRaw(`agent-jobs:${world.dbNow()}!`);
+  client.notifyRaw(`agent-jobs:${end}~K`);
+  assert.deepEqual(polls.map((poll) => poll.reason), ['notify'], 'the waiter\'s own notice, once');
+  assert.equal(waker.pendingLeases(), 0);
+  await waker.stop();
+});
+
+test('a read in flight never replaces a renewal or revives a release that arrived while it ran', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  const { waker, polls, clock } = harness(world, { clients: [client], resyncMs: 1_000 });
+  waker.start(); await flush(); polls.length = 0;
+  const h = { queue: 'agent-jobs', kind: 'lease' as const, id: 'H', due: world.inMs(4_000) };
+  const r = { queue: 'agent-jobs', kind: 'lease' as const, id: 'R', due: world.inMs(4_000) };
+  world.table.push(h, r);
+  client.hold = true;
+  await clock.advance(1_000); // the resync read is sent: H and R end 3 s from now
+  assert.equal(client.held.length, 1);
+  h.due = world.inMs(5_000);
+  client.notifyRaw(`agent-jobs:${h.due}@H`); // H renewed after the read's snapshot
+  world.table.splice(world.table.indexOf(r), 1);
+  client.notifyRaw('agent-jobs:0@R'); // R finished after the read's snapshot
+  client.hold = false;
+  client.held.shift()!();
+  await flush();
+  assert.equal(waker.pendingLeases(), 1, 'only H, at its renewed end');
+  await clock.advance(4_900); // past the snapshot's end (4 000), short of the renewed end (6 000)
+  assert.equal(pollsOf(polls, 'agent-jobs', 'deadline'), 0, 'nothing at the snapshot\'s old end');
+  await clock.advance(200);
+  assert.equal(pollsOf(polls, 'agent-jobs', 'deadline'), 1, 'woken at the renewed end');
+  await waker.stop();
+});
+
+test('dispatcher: a slot freed in the microtask after the poll settles is not lost', async () => {
+  const clock = fakeTimers();
+  const inFlight = new Map<string, Promise<void>>();
+  const holds: Array<(full: boolean) => void> = [];
+  let runs = 0;
+  const dispatcher = new QueuePollDispatcher<string>({
+    inFlight,
+    run: () => { runs += 1; return new Promise<boolean>((resolve) => holds.push(resolve)); },
+    isRunning: () => true, retryOnFailure: () => true, timers: clock.timers,
+  });
+  dispatcher.dispatch('agent-jobs', true);
+  holds.shift()!(true); // stopped at capacity
+  void Promise.resolve().then(() => dispatcher.released('agent-jobs')); // a job finishes in the next microtask
+  await flush();
+  assert.equal(runs, 2, 'the freed slot polls');
+  holds.shift()!(false);
+  await flush();
+  assert.equal(inFlight.size, 0);
+  assert.equal(clock.pendingCount(), 0);
+});
+
+test('dispatcher stop: a poll that settles after stop logs nothing, arms nothing and leaves no capacity or streak behind', async () => {
+  const clock = fakeTimers();
+  const inFlight = new Map<string, Promise<void>>();
+  const settle: Array<{ resolve(full: boolean): void; reject(error: Error): void }> = [];
+  const logs: string[] = [];
+  let runs = 0;
+  let running = true;
+  const dispatcher = new QueuePollDispatcher<string>({
+    inFlight,
+    run: () => { runs += 1; return new Promise<boolean>((resolve, reject) => settle.push({ resolve, reject })); },
+    isRunning: () => running, retryOnFailure: () => true, timers: clock.timers,
+    onFailing: (queue) => logs.push(`failing ${queue}`),
+    onRecovered: (queue) => logs.push(`recovered ${queue}`),
+  });
+  dispatcher.dispatch('agent-jobs', true);
+  dispatcher.dispatch('scheduled-jobs', true);
+  running = false;
+  dispatcher.stop();
+  settle.shift()!.reject(new Error('connection lost'));
+  settle.shift()!.resolve(true);
+  await flush();
+  assert.deepEqual(logs, [], 'no failure logged after stop');
+  assert.equal(clock.pendingCount(), 0, 'no retry armed after stop');
+  assert.equal(inFlight.size, 0);
+  running = true; // started again
+  dispatcher.released('scheduled-jobs');
+  await flush();
+  assert.equal(runs, 2, 'a capacity mark from before stop polls nothing');
+  dispatcher.dispatch('agent-jobs', true);
+  settle.shift()!.resolve(false);
+  await flush();
+  assert.deepEqual(logs, [], 'no recovery line: no streak survived stop');
 });
 
 test('poll failure then recovery: the retry claims a job that became due during the gap, with no notice and no fallback', async () => {

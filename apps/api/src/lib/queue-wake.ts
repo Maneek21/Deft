@@ -103,21 +103,35 @@ export function resolveQueueWakeConfig(env: Readonly<Record<string, string | und
   };
 }
 
-export type QueueWakeNotice = { queue: string; dueMs: number; leaseId?: string };
+export type QueueWakeNotice = { queue: string; dueMs: number; dueNow?: true; leaseId?: string; hint?: true };
 
 /**
  * `<queue>:<epoch ms on the database clock>`; a queue name may contain colons.
- * A reply's lease adds `@<job id>`: a later lease notice for the same job
- * replaces it, and `<queue>:0@<job id>` (a release) cancels it.
+ * - `!` after the moment: the row was already due when written (its run time
+ *   at or before the writing statement's now()), so it is due on receipt
+ *   whatever the clock offset says.
+ * - `@<job id>`: the running reply's own lease end, from its claim, renewal
+ *   or settlement. The latest replaces any earlier one for that job, and
+ *   `<queue>:0@<job id>` (a release) cancels it.
+ * - `~<job id>`: a waiting reply's view of that holder's lease end (a hint,
+ *   read in the waiter's snapshot, maybe older than a renewal already seen).
+ *   It never shortens a known end and never revives a released holder.
  */
 export function parseQueueWakePayload(payload: string | undefined): QueueWakeNotice | null {
   if (!payload) return null;
   const at = payload.lastIndexOf(':');
   if (at <= 0) return null;
-  const match = /^(\d{1,15})(?:@([A-Za-z0-9-]{1,64}))?$/.exec(payload.slice(at + 1));
+  const match = /^(\d{1,15})(!)?(?:([@~])([A-Za-z0-9-]{1,64}))?$/.exec(payload.slice(at + 1));
   if (!match) return null;
   const notice: QueueWakeNotice = { queue: payload.slice(0, at), dueMs: Number(match[1]) };
-  if (match[2] !== undefined) notice.leaseId = match[2];
+  if (match[2] !== undefined) notice.dueNow = true;
+  if (match[4] !== undefined) {
+    notice.leaseId = match[4];
+    if (match[3] === '~') {
+      if (notice.dueMs === 0) return null; // only the holder itself releases
+      notice.hint = true;
+    }
+  }
   return notice;
 }
 
@@ -206,9 +220,14 @@ export class QueueWaker {
   private offsetMs: number | null = null;
   /** Notices that arrived before this connection's first read. */
   private early: QueueWakeNotice[] = [];
-  /** Per running reply (job id): its queue and lease end (timer clock). A
-   * renewal replaces it, a release removes it; it polls only if it passes. */
-  private readonly leases = new Map<string, { queue: string; local: number }>();
+  /** Per running reply (job id): its queue, lease end (timer clock) and
+   * whether a reply is known to wait for it. The holder's own notices
+   * replace the end, a release removes it (and polls if a reply waits);
+   * waiters' hints and reads only ever extend it. It polls if it passes. */
+  private readonly leases = new Map<string, { queue: string; local: number; waiters: boolean }>();
+  /** Replies released on this connection (oldest first, bounded): a later
+   * hint or read for one of them is stale and is ignored. */
+  private readonly released = new Set<string>();
   /** Per queue: armed moments (timer clock, rounded up, sorted, unique). */
   private readonly deadlines = new Map<string, number[]>();
   /** Per queue: moments after this were cut; a read runs when it passes. */
@@ -240,6 +259,11 @@ export class QueueWaker {
   /** Reply lease ends held by job (test seam). */
   pendingLeases(): number {
     return this.leases.size;
+  }
+
+  /** Whether a reply's lease end is held (test seam). */
+  hasLease(jobId: string): boolean {
+    return this.leases.has(jobId);
   }
 
   /** The queue's horizon, if its list was cut (test seam). */
@@ -277,6 +301,7 @@ export class QueueWaker {
   private resetMoments(): void {
     this.deadlines.clear();
     this.leases.clear();
+    this.released.clear();
     this.horizons.clear();
     this.offsetMs = null;
     this.early = [];
@@ -406,31 +431,77 @@ export class QueueWaker {
   }
 
   private onNotice(notice: QueueWakeNotice): void {
-    if (notice.leaseId === undefined) this.onMoment(notice.queue, notice.dueMs);
+    if (notice.leaseId === undefined) this.onMoment(notice.queue, notice.dueMs, notice.dueNow === true);
+    else if (notice.hint) this.onHint(notice.queue, notice.leaseId, notice.dueMs);
     else this.onLease(notice.queue, notice.leaseId, notice.dueMs);
   }
 
-  /** A reply's lease end (replacing any earlier one for that job), or its
-   * release (0). A passed lease end polls at once. */
+  private passed(dueMs: number): boolean {
+    return dueMs - (this.offsetMs ?? 0) <= this.timers.now();
+  }
+
+  /** The holder's own lease end (claim or renewal: replaces any earlier one
+   * for that job), or its release (0). Notices arrive in commit order, and a
+   * holder's own notices are only sent by its current attempt (its token
+   * guards every settle and renewal), so the latest is the truth. A passed
+   * lease end polls at once; a release polls when a reply waits for it. */
   private onLease(queue: string, leaseId: string, dueMs: number): void {
+    const existing = this.leases.get(leaseId);
     this.leases.delete(leaseId);
-    if (dueMs > 0) {
-      if (dueMs - (this.offsetMs ?? 0) <= this.timers.now()) {
-        this.options.poll(queue, 'notify');
-      } else if (this.leases.size < this.maxDeadlines * this.queues.size) {
-        this.leases.set(leaseId, { queue, local: this.toLocal(dueMs) });
-      } else {
-        this.addDeadline(queue, this.toLocal(dueMs)); // never lost, only no longer cancellable
-      }
+    if (dueMs === 0) {
+      this.forgetLater(leaseId);
+      // A reply that waits for this one may have committed after the
+      // settling statement's snapshot (so the statement did not wake it):
+      // its space is free now.
+      if (existing?.waiters) this.options.poll(queue, 'notify');
+    } else {
+      this.released.delete(leaseId); // a new attempt of the same job
+      if (this.passed(dueMs)) this.options.poll(queue, 'notify');
+      else this.setLease(leaseId, queue, this.toLocal(dueMs), existing?.waiters ?? false);
     }
     this.armDeadlineTimer();
   }
 
+  /** A waiting reply's view of a holder's lease end: a reply waits for it.
+   * It may be older than a renewal or release already seen (the waiter read
+   * it before they committed): it never shortens a known end, never revives
+   * a released holder, and a passed view needs nothing (the waiter's own
+   * notice polls). With no known end (the holder's notice was missed), it is
+   * the holder's lease end. */
+  private onHint(queue: string, leaseId: string, dueMs: number): void {
+    if (this.released.has(leaseId)) return;
+    const existing = this.leases.get(leaseId);
+    if (existing) {
+      existing.waiters = true;
+      const local = this.toLocal(dueMs);
+      if (local > existing.local) existing.local = local;
+    } else if (!this.passed(dueMs)) {
+      this.setLease(leaseId, queue, this.toLocal(dueMs), true);
+    }
+    this.armDeadlineTimer();
+  }
+
+  private setLease(leaseId: string, queue: string, local: number, waiters: boolean): void {
+    if (this.leases.size < this.maxDeadlines * this.queues.size) this.leases.set(leaseId, { queue, local, waiters });
+    else this.addDeadline(queue, local); // never lost, only no longer cancellable
+  }
+
+  /** Remember a released reply, so a stale hint or read cannot revive it. */
+  private forgetLater(leaseId: string): void {
+    this.released.delete(leaseId);
+    this.released.add(leaseId);
+    if (this.released.size > this.maxDeadlines * this.queues.size) {
+      const oldest = this.released.values().next().value;
+      if (oldest !== undefined) this.released.delete(oldest);
+    }
+  }
+
   /** A claimable moment from a notice: poll now if it has passed, else arm it. */
-  private onMoment(queue: string, dueMs: number): void {
-    // The offset is never larger than the truth, so a moment that maps to
-    // now or earlier has passed on the database clock too: claim at once.
-    if (dueMs - (this.offsetMs ?? 0) <= this.timers.now()) {
+  private onMoment(queue: string, dueMs: number, dueNow: boolean): void {
+    // Due when written: due now. Otherwise the offset is never larger than
+    // the truth, so a moment that maps to now or earlier has passed on the
+    // database clock too: claim at once.
+    if (dueNow || this.passed(dueMs)) {
       this.options.poll(queue, 'notify');
       return;
     }
@@ -455,7 +526,18 @@ export class QueueWaker {
       const dueMs = Number(row.due_ms);
       if (!queue || !this.queues.has(queue) || !Number.isFinite(dueMs)) continue;
       if (row.kind === 'lease' && typeof row.lease_id === 'string') {
-        this.leases.set(row.lease_id, { queue, local: this.toLocal(dueMs) });
+        // A snapshot: a renewal or release that arrived while the read ran
+        // is newer. Only extend a known end; never revive a release. A
+        // lease row means a reply waits for it.
+        if (this.released.has(row.lease_id)) continue;
+        const local = this.toLocal(dueMs);
+        const existing = this.leases.get(row.lease_id);
+        if (existing) {
+          existing.waiters = true;
+          if (local > existing.local) existing.local = local;
+        } else {
+          this.leases.set(row.lease_id, { queue, local, waiters: true });
+        }
         continue;
       }
       const into = row.kind === 'lease' ? leases : runs;
@@ -645,12 +727,23 @@ export class QueuePollDispatcher<Q extends string> {
       started = Promise.reject(error);
     }
     let promise!: Promise<void>;
-    promise = started
-      .then((full) => this.succeeded(queue, full === true), () => this.failed(queue))
-      .finally(() => {
-        if (inFlight.get(queue) === promise) inFlight.delete(queue);
+    // One reaction settles the poll: it leaves the in-flight map, reports,
+    // and drains a coalesced wake in the same microtask, so a release can
+    // never land between the report and the in-flight removal.
+    const settle = (ok: boolean, full: boolean): void => {
+      if (inFlight.get(queue) === promise) inFlight.delete(queue);
+      if (!this.options.isRunning()) {
+        this.forget(queue); // settled after stop: no log, no retry, no marks
+        return;
+      }
+      try {
+        if (ok) this.succeeded(queue, full);
+        else this.failed(queue);
+      } finally {
         if (this.again.delete(queue)) this.dispatch(queue, true);
-      });
+      }
+    };
+    promise = started.then((full) => settle(true, full === true), () => settle(false, false));
     inFlight.set(queue, promise);
   }
 
@@ -665,6 +758,16 @@ export class QueuePollDispatcher<Q extends string> {
     }
     if (!this.full.delete(queue)) return;
     this.dispatch(queue, true);
+  }
+
+  private forget(queue: Q): void {
+    this.again.delete(queue);
+    this.failing.delete(queue);
+    this.full.delete(queue);
+    this.freedInFlight.delete(queue);
+    const timer = this.retryTimers.get(queue);
+    if (timer !== undefined) this.timers.clearTimeout(timer);
+    this.retryTimers.delete(queue);
   }
 
   /** Clears the retry timers, coalesced wakes and capacity marks (worker stop). */

@@ -313,10 +313,15 @@ export async function renewJobLease(
 }
 
 /** Settle a job only if this worker still owns its current claim token. */
-export async function completeJob(jobId: string, lockToken: string): Promise<boolean> {
+export async function completeJob(
+  jobId: string,
+  lockToken: string,
+  opts?: { executor?: QueueExecutor },
+): Promise<boolean> {
   // A finished reply releases its lease end, and wakes a reply of its space
   // that waited for it (queue-wake-sql.ts); nothing for any other job.
-  const result = await db.execute(sql`
+  const executor = opts?.executor ?? db;
+  const result = await executor.execute(sql`
     WITH settled AS (
     UPDATE job_queue
     SET status = 'completed',
