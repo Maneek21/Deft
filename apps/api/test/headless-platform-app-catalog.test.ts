@@ -14,7 +14,7 @@ function fixture(i:number) {
 
 test('live account and installation changes on both catalogs, including during a fill', async t => {
   let rows:ReturnType<typeof fixture>[] = [];
-  let checks=0, reads=0, deny=false, change=false;
+  let checks=0, reads=0, deny=false, change=false, missingGrant=false;
   const actor = { kind:'human',org_id:'o',user_id:'u',token_id:'personal',role:'member',scopes:['read:tasks'] };
   const db = {
     select:() => ({from:() => ({where:async () => {
@@ -34,7 +34,7 @@ test('live account and installation changes on both catalogs, including during a
       const id=target.installation_id;
       const row=rows[Number(id)]!;
       return { expires_at:Date.now()+10000,scope:{org_id:'o',installation_id:id,app_version_id:row.active_version_id,
-        grant_snapshot_id:'s',resource_binding_id:'r'},delegated_grant:{id:'g'+id,revision:row.revision} };
+        grant_snapshot_id:'s',resource_binding_id:'r'},delegated_grant:missingGrant ? undefined : {id:'g'+id,revision:row.revision} };
     },
   };
   Object.assign(globalThis,{platformFixture:{actor,db,gateway}});
@@ -76,6 +76,9 @@ test('live account and installation changes on both catalogs, including during a
     }
   }
   rows=[fixture(0)];
+  missingGrant=true;
+  for(const path of ['/','/tools/list']) assert.deepEqual(await list(path),[]);
+  missingGrant=false;
   change=true;
   assert.equal(await list('/'),undefined);
 });

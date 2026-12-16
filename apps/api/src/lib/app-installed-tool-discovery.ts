@@ -124,11 +124,12 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
   const candidates:Candidate[] = [];
   pending.forEach(({installation_id,account_ref,row,declaration},index) => {
     const account = accounts[index];
-    if (!account || account.expires_at <= Date.now() || account.scope.org_id !== actor.org_id
+    const grant = account?.delegated_grant;
+    if (!account || !grant || account.expires_at <= Date.now() || account.scope.org_id !== actor.org_id
       || account.scope.installation_id !== installation_id || account.scope.app_version_id !== row.active_version_id
       || account.scope.grant_snapshot_id !== row.active_grant_snapshot_id
       || account.scope.resource_binding_id !== row.resource_binding_id
-      || account.delegated_grant?.id !== row.id || account.delegated_grant.revision !== row.revision) return;
+      || grant.id !== row.id || grant.revision !== row.revision) return;
     candidates.push({installation_id,account_ref,declaration});
   });
   return candidates;
