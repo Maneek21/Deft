@@ -36,6 +36,23 @@ import {
 } from '../shared.js';
 import { withIdempotency } from '../idempotency.js';
 
+function unexpiredToken(ctx:HumanToolContext) {
+  return sql`SELECT 1 FROM oauth_access_tokens
+    WHERE org_id = ${ctx.org_id} AND user_id = ${ctx.user_id} AND id = ${ctx.token_id}
+      AND expires_at > clock_timestamp()`;
+}
+
+// Bound each local lock wait, preserving any tighter session setting.
+// This does not extend the statement timeout or impose a whole-call deadline.
+async function boundWait(tx:DbTransaction, authorized?:HumanToolContext) {
+  const oauth = authorized?.principal_kind === 'oauth' ? authorized : undefined;
+  const result = await tx.execute<{live:boolean}>(sql`SELECT set_config('lock_timeout',
+    least(1500,coalesce(nullif(setting::integer,0),1500))::text || 'ms',true),
+    ${oauth ? sql`EXISTS (${unexpiredToken(oauth)})` : sql`true`} AS live
+    FROM pg_settings WHERE name='lock_timeout'`);
+  if (oauth && !result.rows[0]?.live) throw new McpWriteError('FORBIDDEN');
+}
+
 // Wake planning reads the committed DM. Lock both people while finding or
 // creating it, then check and lock delivery access again in the message write.
 async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: string, create = false) {
@@ -44,6 +61,7 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
   // so READ COMMITTED sees a conversation committed while this call waited.
   const pairKey = JSON.stringify(['human-dm', ctx.org_id, ...[ctx.user_id, otherUserId].sort()]);
   return db.transaction(async tx => {
+    await boundWait(tx);
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${pairKey}, 0))`);
     await lockPeople(tx,ctx.org_id,[ctx.user_id,otherUserId]);
     if (!await currentConnection(ctx, tx)) return errorResult('FORBIDDEN: Invalid connection');
@@ -96,16 +114,19 @@ async function checkRoom(ctx: HumanToolContext, spaceId: string, hidden: string,
       SELECT peer.user_id FROM space_members peer JOIN users u ON u.id = peer.user_id
       JOIN org_members om ON om.user_id = u.id AND om.org_id = ${spaces.org_id} AND om.is_active
       WHERE peer.space_id = ${spaces.id} AND peer.user_id <> ${ctx.user_id} AND ${liveRoomPersonSql(ctx.org_id,'u')}
-      LIMIT 1) END`})
+      LIMIT 1) END`,
+    wider:sql<boolean>`${spaces.type} = 'agent_conversation' AND
+      (SELECT count(*) FROM space_members WHERE space_id = ${spaces.id}) <> 2`})
     .from(spaces).leftJoin(spaceMembers, and(eq(spaces.id, spaceMembers.space_id), eq(spaceMembers.user_id, ctx.user_id)))
     .where(and(eq(spaces.org_id, ctx.org_id), eq(spaces.id, spaceId), activeHumanMemberSql(ctx),
-      sql`(${spaces.type} NOT IN ('dm','agent_conversation') OR (SELECT count(*) FROM space_members WHERE space_id = ${spaces.id}) = 2)`,
+      sql`(${spaces.type} <> 'dm' OR (SELECT count(*) FROM space_members WHERE space_id = ${spaces.id}) = 2)`,
       sql`(${spaceMembers.user_id} IS NOT NULL OR ${unjoinedPublicSpaceReadableSql(ctx.user_id)})`))
     .limit(1);
   if (!room) return errorResult(hidden);
   if (!room.member) return errorResult(missing);
   if (room.archived) return errorResult('This space is archived');
   if (room.sealed) return errorResult('Use the reviewed private context turn');
+  if (room.wider) return errorResult('Confirm all participants and send this agent conversation in Web.');
   if (directRoom(room.type) && !room.peer) return errorResult('FORBIDDEN: Recipient unavailable');
   return {type:room.type,peer:room.peer};
 }
@@ -186,14 +207,21 @@ async function lockRoom(tx: DbTransaction, ctx: HumanToolContext, target: {space
 async function lockDelivery(tx: DbTransaction, ctx: HumanToolContext, spaceId: string, parentId: string | null,
   roomType: RoomType, recipient?: string, threadId?: string) {
   const room = await lockRoom(tx, ctx, {spaceId});
-  if (!room || room.type !== roomType) return false;
-  const [visible] = await tx.select({id:spaces.id}).from(spaces)
+  if (!room || room.type !== roomType || directRoom(room.type) !== !!recipient) return undefined;
+  // A direct wake belongs to the locked peer. Preparation may have seen a
+  // transient absence or posting-only setting, so derive eligibility here.
+  const wakes = recipient ? sql<string[]>`ARRAY(
+    SELECT id FROM agent_employees WHERE org_id = ${ctx.org_id} AND user_id = ${recipient}
+      AND is_active AND NOT is_deleted AND runtime_kind <> 'defty_system'
+      AND ${employeeNotPostingOnlyCondition()} ORDER BY id FOR SHARE NOWAIT
+  )` : sql<string[]>`ARRAY[]::text[]`;
+  const [visible] = await tx.select({id:spaces.id,wakes}).from(spaces)
     .where(and(eq(spaces.org_id,ctx.org_id),eq(spaces.id,spaceId),eq(spaces.is_archived,false),
       sql`NOT ${sealedRoom}`, joined(ctx.user_id),
-      recipient ? lockedPeer(ctx,recipient) : ne(spaces.type,'dm'),
+      recipient ? lockedPeer(ctx,recipient) : sql`${spaces.type} NOT IN ('dm','agent_conversation')`,
       threadId && parentId ? lockedThread(ctx,threadId,parentId) : undefined))
     .for('share', {of:spaces});
-  return !!visible;
+  return visible;
 }
 
 type ChatOperation = 'message_post' | 'send_message';
@@ -220,7 +248,7 @@ async function currentConnection(ctx: HumanToolContext, tx?: DbTransaction) {
     return !!row && ctx.scopes.every(scope => row.scopes.includes(scope));
   }
   if (ctx.principal_kind !== 'oauth' || !ctx.client_id || !ctx.grant_id) return false;
-  const query = executor.select({scopes: oauthAccessTokens.scopes, grant: oauthGrants.scopes, expires: oauthAccessTokens.expires_at})
+  const query = executor.select({scopes: oauthAccessTokens.scopes, grant: oauthGrants.scopes})
     .from(orgMembers)
     .innerJoin(oauthGrants, and(eq(oauthGrants.org_id, orgMembers.org_id), eq(oauthGrants.user_id, orgMembers.user_id),
       eq(oauthGrants.id, ctx.grant_id), eq(oauthGrants.client_id, ctx.client_id), isNull(oauthGrants.revoked_at)))
@@ -228,14 +256,18 @@ async function currentConnection(ctx: HumanToolContext, tx?: DbTransaction) {
       eq(oauthAccessTokens.org_id, orgMembers.org_id), eq(oauthAccessTokens.user_id, orgMembers.user_id),
       eq(oauthAccessTokens.client_id, oauthGrants.client_id)))
     .where(and(member, eq(oauthAccessTokens.id, ctx.token_id), eq(oauthAccessTokens.resource, mcpResourceUrl()),
-      isNull(oauthAccessTokens.revoked_at)));
+      isNull(oauthAccessTokens.revoked_at),sql`${oauthAccessTokens.expires_at} > clock_timestamp()`));
   const [row] = await (tx ? query.for('share') : query);
-  return !!row && row.expires.getTime() > Date.now()
+  return !!row
     && ctx.scopes.every(scope => row.scopes.includes(scope) && row.grant.includes(scope));
 }
 
 async function checkExpiry(tx:DbTransaction,ctx:HumanToolContext) {
-  if (ctx.principal_kind === 'oauth' && !await currentConnection(ctx,tx)) throw new McpWriteError('FORBIDDEN');
+  if (ctx.principal_kind !== 'oauth') return;
+  // Role, scopes and revocation are locked by currentConnection or liveCredential.
+  // Only expiry advances while those locks are held.
+  const result = await tx.execute(unexpiredToken(ctx));
+  if (!result.rows.length) throw new McpWriteError('FORBIDDEN');
 }
 
 async function projectDelivery(tx: DbTransaction, ctx: HumanToolContext, tool: ChatOperation, target: Destination, id: string, replay: boolean) {
@@ -244,7 +276,6 @@ async function projectDelivery(tx: DbTransaction, ctx: HumanToolContext, tool: C
   if (kind === 'dm' && recipient === ctx.user_id) return undefined;
   if (replay && recipient) await lockPeople(tx,ctx.org_id,[recipient]);
   const locked = replay ? await lockRoom(tx,ctx,{messageId:id}) : undefined;
-  await checkExpiry(tx,ctx);
   const lockedId = replay ? locked?.id : spaceId;
   if (!lockedId || (spaceId && lockedId !== spaceId)) return undefined;
   // The original peer cannot be inferred from today's two-person roster.
@@ -264,7 +295,10 @@ async function projectDelivery(tx: DbTransaction, ctx: HumanToolContext, tool: C
     const [visible] = await tx.select({id: messages.id}).from(messages)
       .innerJoin(spaces, room).where(condition).for('share', {of:messages,noWait:true});
     if (!visible) return undefined;
-    if (missingPeer) throw new McpWriteError('UNKNOWN_COMPLETION');
+    if (missingPeer) {
+      await checkExpiry(tx,ctx);
+      throw new McpWriteError('UNKNOWN_COMPLETION');
+    }
     return guestReplay ? textResult({
       status: 'already_completed', replayed: true,
       message: 'This request was already completed. Read the current state with the matching read tool.',
@@ -294,9 +328,9 @@ async function prepareDelivery(ctx: HumanToolContext, spaceId: string, parentId:
     mentionedUserIds: await resolveMentionedUserIds(content, ctx.org_id)};
   const wake = await planDeftyWake(input);
   const direct = directRoom(room.type);
-  const employees = direct || input.mentionedUserIds.length ? await resolveAgentEmployeeMessageTargets({
+  const employees = !direct && input.mentionedUserIds.length ? await resolveAgentEmployeeMessageTargets({
     orgId: ctx.org_id, actorUserId: ctx.user_id, spaceId, content, mentionedUserIds: input.mentionedUserIds,
-  }) : {employeeIds: [], isDirect: false};
+  }) : {employeeIds: [], isDirect: direct};
   return {input, wake, employees, room, direct};
 }
 
@@ -314,18 +348,17 @@ function currentMention(content: string) {
     SELECT 1 FROM user_groups g JOIN user_group_members gm ON gm.group_id = g.id
     WHERE g.org_id = ${agentEmployees.org_id} AND gm.user_id = ${agentEmployees.user_id}
       AND g.handle IN (${sql.join(handles.map(handle => sql`${handle}`),sql`, `)})
-    FOR SHARE OF g, gm))`;
+    ORDER BY g.id,gm.user_id FOR SHARE OF g, gm))`;
 }
 
 // Wait for account/employee changes before taking the room. In particular
 // an ordinary last-use update must not cause us to silently lose a wake.
-async function lockEmployees(tx: DbTransaction, {input,employees,direct,room}: PreparedDelivery) {
+async function lockEmployees(tx: DbTransaction, {input,employees,direct}: PreparedDelivery) {
   if (employees.isDirect !== direct) throw new McpWriteError('FORBIDDEN');
-  if (room.peer) await lockPeople(tx,input.orgId,[room.peer]);
   if (!employees.employeeIds.length) return [];
   const candidates = and(eq(agentEmployees.org_id,input.orgId),inArray(agentEmployees.id,employees.employeeIds),
-    room.peer ? eq(agentEmployees.user_id,room.peer) : inArray(agentEmployees.user_id,input.mentionedUserIds));
-  const people = room.peer ? [room.peer] : (await tx.select({id:users.id}).from(users)
+    inArray(agentEmployees.user_id,input.mentionedUserIds));
+  const people = (await tx.select({id:users.id}).from(users)
     .where(inArray(users.id,tx.select({user:agentEmployees.user_id}).from(agentEmployees).where(candidates)))
     .orderBy(users.id).for('share')).map(row => row.id);
   const active = await tx.select({user:orgMembers.user_id}).from(orgMembers)
@@ -363,16 +396,21 @@ function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Des
     // Legacy results were written separately and did not bind the complete
     // payload. Neither a missing result nor matching text proves this intent.
     compatibility: async () => ({status: 'unknown' as const}),
-    authorize: async (tx: DbTransaction) => prepared ? currentConnection(ctx, tx) : !requireScope(ctx, 'write:messages'),
+    async authorize(tx:DbTransaction) {
+      await boundWait(tx,prepared ? undefined : ctx);
+      if (!prepared) return !requireScope(ctx,'write:messages');
+      if (prepared.room.peer) await lockPeople(tx,ctx.org_id,[ctx.user_id,prepared.room.peer]);
+      return currentConnection(ctx,tx);
+    },
     async effect(tx: DbTransaction) {
       if (!prepared) throw new McpWriteError('UNKNOWN_COMPLETION');
       const {input, wake, room} = prepared;
       const {spaceId, content, parentId} = input;
       const candidates = await lockEmployees(tx,prepared);
-      if (!await lockDelivery(tx, ctx, spaceId, parentId, room.type, room.peer ?? undefined, target.threadId)) {
-        throw new McpWriteError('FORBIDDEN');
-      }
-      const employees = await employeeAudience(tx,prepared,candidates);
+      const visible = await lockDelivery(tx,ctx,spaceId,parentId,room.type,room.peer ?? undefined,target.threadId);
+      if (!visible) throw new McpWriteError('FORBIDDEN');
+      const employees = prepared.direct ? {employeeIds:visible.wakes,isDirect:true}
+        : await employeeAudience(tx,prepared,candidates);
       await checkExpiry(tx,ctx);
       const [row] = await tx.insert(messages).values({
         org_id: ctx.org_id, space_id: spaceId, user_id: ctx.user_id, content, parent_id: parentId,
@@ -391,7 +429,9 @@ function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Des
         if (!result && prepared) throw new McpWriteError('FORBIDDEN');
         return result;
       } catch (error) {
-        if (!prepared && contention(error)) throw new McpWriteError('INTENT_BUSY');
+        // A failed locking statement aborts the transaction. No current
+        // audience or terminal expiry proof is available for retry advice.
+        if (!prepared && contention(error)) throw new McpWriteError('UNKNOWN_COMPLETION');
         throw error;
       }
     },
@@ -403,8 +443,8 @@ function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Des
 
 function contention(error: unknown) {
   if (!(error instanceof Error)) return false;
-  const cause = error.cause instanceof Error ? error.cause : error;
-  return 'code' in cause && (cause.code === '55P03' || cause.code === '40P01' || cause.code === '40001');
+  return [error,error.cause].some(cause => cause instanceof Error && 'code' in cause
+    && (cause.code === '55P03' || cause.code === '40P01' || cause.code === '40001'));
 }
 
 async function deliver(ctx: HumanToolContext, tool: ChatOperation, target: Destination & {spaceId: string},
@@ -521,6 +561,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
   if ((directSpace.space_id && directSpace.space_name) || [userId,email,name].filter(Boolean).length > 1) return invalid();
   if ((hasSpace || threadId) && (userId || email || name)) return invalid();
   if (threadId && directSpace.space_name) return invalid();
+  const explicitPeer = () => errorResult('Confirm the recipient and use user_id for a direct message, or open the conversation in Web.');
   const destination: Destination = threadId ? {kind: 'thread', threadId,spaceId:directSpace.space_id}
     : hasSpace ? {kind: 'space', spaceId: directSpace.space_id}
     : {kind: 'dm', recipient: userId};
@@ -549,6 +590,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
         const spaceResult = await resolveHumanSpace(ctx, directSpace);
         if (spaceResult.error) return spaceResult.error;
         if (!spaceResult.space) return errorResult('send_message: space not found');
+        if (spaceResult.space.type === 'dm' || spaceResult.space.type === 'agent_conversation') return explicitPeer();
         spaceId = spaceResult.space.id;
       }
       targetKind = 'space';
@@ -584,6 +626,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       threadId ? 'send_message: user is not a member of the thread space' : 'send_message: user is not a member of this space');
     if ('content' in room) return room;
     if (targetUser && room.peer !== targetUser.id) return errorResult('FORBIDDEN: Recipient unavailable');
+    if (directSpace.space_name && directRoom(room.type)) return explicitPeer();
     normalized ??= await normalizeChatMentions(ctx.org_id, rawContent);
     if (!normalized.ok) return errorResult(`send_message: ${normalized.error}`);
     return deliver(ctx, 'send_message', {kind: targetKind, spaceId, recipient: targetUser?.id, threadId},
