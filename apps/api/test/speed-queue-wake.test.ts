@@ -632,6 +632,60 @@ test('a connect that finishes after stop is released at once', async () => {
   assert.equal(client.queries.length, 0, 'nothing runs on it');
 });
 
+test('clock: an empty claim answered 3 s late, after another queue\'s fresher sample, never moves the offset; a future notice polls on time', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  const { waker, polls, clock } = harness(world, { clients: [client], silent: true });
+  waker.start(); await flush();
+  // Queue A's claim is sent at 0; the database samples its clock at once,
+  // but the answer reaches the worker only at 3 s.
+  const sampledA = world.dbNow();
+  const sentA = clock.now();
+  await clock.advance(1_000);
+  // Queue B's claim is sent at 1 s and answered at once: the fresher sample.
+  const sentB = clock.now();
+  reportQueueNext('scheduled-jobs', null, world.dbNow(), { sentAt: sentB, receivedAt: clock.now() });
+  await clock.advance(2_000);
+  reportQueueNext('agent-jobs', null, sampledA, { sentAt: sentA, receivedAt: clock.now() });
+  polls.length = 0;
+  // A future notice (run time 2 s ahead) must be checked at 5 s, within 100 ms.
+  client.notifyAt('agent-jobs', world.inMs(2_000));
+  await clock.advance(6_000);
+  const times = deadlinePollTimes(polls, 'agent-jobs');
+  assert.equal(times.length, 1, `one check (${times})`);
+  assert.ok(times[0]! >= 5_000 && times[0]! <= 5_100, `checked at ${times[0]} ms, not 3 s late, never early`);
+  await waker.stop();
+});
+
+test('clock: a report maps its own next moment with its own bounds (never early), and a strictly newer send replaces the offset', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  const { waker, polls, clock } = harness(world, { clients: [client], silent: true });
+  waker.start(); await flush();
+  const sent = clock.now();
+  const sampled = world.dbNow();
+  await clock.advance(400); // the answer takes 400 ms
+  reportQueueNext('agent-jobs', sampled + 1_000, sampled, { sentAt: sent, receivedAt: clock.now() });
+  // Its own bounds: the moment is at least 1 000 ms after the send (0), at
+  // most after the receipt (400). Never early: not before 1 000.
+  const at = waker.nextCheck('agent-jobs')!;
+  assert.ok(at >= 1_000 && at <= 1_500, `next check at ${at}`);
+  await clock.advance(1_200);
+  assert.ok(deadlinePollTimes(polls, 'agent-jobs').every((t) => t >= 1_000));
+  // An older send answered later never replaces a newer one; an equal send neither.
+  const freshSent = clock.now();
+  reportQueueNext('scheduled-jobs', null, world.dbNow(), { sentAt: freshSent, receivedAt: freshSent });
+  reportQueueNext('scheduled-jobs', null, world.dbNow() - 900, { sentAt: freshSent, receivedAt: freshSent });
+  reportQueueNext('scheduled-jobs', null, world.dbNow() - 900, { sentAt: freshSent - 1, receivedAt: freshSent });
+  polls.length = 0;
+  client.notifyAt('scheduled-jobs', world.inMs(1_000));
+  await clock.advance(1_200);
+  const times = deadlinePollTimes(polls, 'scheduled-jobs');
+  assert.ok(times.length === 1 && times[0]! >= clock.now() - 1_200 + 1_000 && times[0]! <= clock.now() - 1_200 + 1_100,
+    `fresh offset kept (${times})`);
+  await waker.stop();
+});
+
 test('due-now: a notice for a job due when written polls at once even when the clock sample was taken late (proof of the deadline path)', async () => {
   const world = makeWorld();
   const client = fakeClient(world);
@@ -934,6 +988,9 @@ test('claim report: dequeueJob computes the queue\'s next moment in its own clai
   assert.match(body, /now\(\) \+ interval '10 seconds'/, 'at most 10 s ahead');
   assert.match(body, /clock_timestamp\(\)/, 'the database clock, read last in the statement (a lower bound at receipt)');
   assert.match(body, /reportQueueNext\(queueName,/);
+  assert.match(body, /const sentAt = performance\.now\(\);\s+const result = await db\.execute\(/, 'send time taken right before the statement');
+  assert.match(body, /`\);\s+const receivedAt = performance\.now\(\);/, 'receive time right after it');
+  assert.match(body, /\{ sentAt, receivedAt \}/, 'both passed with the report');
   assert.match(body, /return null;\n  \}/, 'an empty claim still returns null');
 });
 

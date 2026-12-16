@@ -201,6 +201,9 @@ export async function dequeueJob(
   // asks for an immediate poll. Both reads are served by job_queue_poll_idx
   // (status, queue, run_at) and job_queue_lease_idx (status,
   // lock_expires_at). A claim that finds a job returns it exactly as before.
+  // The statement's own send and receive times bound the database clock it
+  // read, so the waker's clock offset never depends on when it handles this.
+  const sentAt = performance.now();
   const result = await db.execute(sql`
     WITH claimed AS (
     UPDATE job_queue
@@ -278,11 +281,13 @@ export async function dequeueJob(
       )) * 1000)::bigint END AS next_ms
     FROM (SELECT 1) AS one LEFT JOIN claimed ON true
   `);
+  const receivedAt = performance.now();
 
   const row = resultRows(result)[0];
   if (!row || row.id === null || row.id === undefined) {
     if (row && row.db_now_ms !== null && row.db_now_ms !== undefined) {
-      reportQueueNext(queueName, row.next_ms === null || row.next_ms === undefined ? null : Number(row.next_ms), Number(row.db_now_ms));
+      reportQueueNext(queueName, row.next_ms === null || row.next_ms === undefined ? null : Number(row.next_ms), Number(row.db_now_ms),
+        { sentAt, receivedAt });
     }
     return null;
   }

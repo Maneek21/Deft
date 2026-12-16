@@ -56,7 +56,7 @@ const notices: SeenNotice[] = [];
 /** Every wake notice, any queue (the reply tests use the real agent queue). */
 const allNotices: SeenNotice[] = [];
 /** Every empty claim's report of its queue's next moment (dequeueJob), any queue. */
-const reports: Array<{ queue: string; nextMs: number | null; dbNowMs: number; at: number }> = [];
+const reports: Array<{ queue: string; nextMs: number | null; dbNowMs: number; at: number; sentAt?: number; receivedAt?: number }> = [];
 let stopReports: () => void = () => undefined;
 
 before(async () => {
@@ -69,7 +69,9 @@ before(async () => {
     if (wake?.queue.startsWith(`speed-wake:${RUN}:`)) notices.push({ ...wake, at: performance.now() });
   });
   await observer.query(`LISTEN ${QUEUE_WAKE_CHANNEL}`);
-  stopReports = onQueueNext((queue, nextMs, dbNowMs) => { reports.push({ queue, nextMs, dbNowMs, at: performance.now() }); });
+  stopReports = onQueueNext((queue, nextMs, dbNowMs, timing) => {
+    reports.push({ queue, nextMs, dbNowMs, at: performance.now(), sentAt: timing?.sentAt, receivedAt: timing?.receivedAt });
+  });
 });
 
 after(async () => {
@@ -514,6 +516,9 @@ test('a Drizzle writer notice reads run_at exactly as the claim query does (and 
   assert.equal(reported[0]!.nextMs, noticesFor(queue)[0]!.dueMs, 'the notice and the claim report name the same moment');
   assert.equal(reported[0]!.nextMs, Number((await row(queue))[0].due_ms));
   assert.ok(reported[0]!.dbNowMs < reported[0]!.nextMs!, 'reported with the database clock');
+  assert.ok(reported[0]!.sentAt !== undefined && reported[0]!.receivedAt !== undefined
+    && reported[0]!.sentAt <= reported[0]!.receivedAt && reported[0]!.receivedAt <= reported[0]!.at,
+    'with the statement\'s own send and receive times');
 });
 
 test('claim report: an empty claim reports the nearest future run time or live lease end, at most 10 s ahead; passed moments never', async () => {

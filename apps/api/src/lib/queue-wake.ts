@@ -36,8 +36,16 @@ const QUEUE_WAKE_MAX_FALLBACK_MS = 12_000;
 /** Poll interval while the listener is down: the old fixed loop. */
 export const QUEUE_WAKE_DISCONNECTED_POLL_MS = 1_000;
 
+/**
+ * When the claim statement was sent and its answer received, on the waker's
+ * timer clock (performance.now() in production). The database read its
+ * clock between the two, so the true offset (database minus timer clock)
+ * lies within [dbNow - receivedAt, dbNow - sentAt].
+ */
+export type QueueClaimTiming = { sentAt: number; receivedAt: number };
+
 /** A queue's nearest database moment, reported by an empty claim. */
-export type QueueNextListener = (queue: string, nextMs: number | null, dbNowMs: number) => void;
+export type QueueNextListener = (queue: string, nextMs: number | null, dbNowMs: number, timing?: QueueClaimTiming) => void;
 const nextListeners = new Set<QueueNextListener>();
 
 /** Hear every queue's empty-claim report (the waker; tests). Returns the unsubscribe. */
@@ -49,12 +57,14 @@ export function onQueueNext(listener: QueueNextListener): () => void {
 /**
  * Called by dequeueJob when a claim comes back empty, with the queue's
  * nearest moment (epoch ms on the database clock, or null) and the database
- * clock, both read in the claim statement itself.
+ * clock, both read in the claim statement itself, and the statement's own
+ * send and receive times. Without timing, the report counts as sent and
+ * received when the waker handles it.
  */
-export function reportQueueNext(queue: string, nextMs: number | null, dbNowMs: number): void {
+export function reportQueueNext(queue: string, nextMs: number | null, dbNowMs: number, timing?: QueueClaimTiming): void {
   for (const listener of nextListeners) {
     try {
-      listener(queue, nextMs, dbNowMs);
+      listener(queue, nextMs, dbNowMs, timing);
     } catch {
       // A waker's bookkeeping never fails the claim.
     }
@@ -188,9 +198,11 @@ export class QueueWaker {
   private reconnectTimer: unknown = null;
   private checkTimer: unknown = null;
   private checkTimerAt = Number.POSITIVE_INFINITY;
-  /** Database clock minus timer clock, from the latest report; never larger
-   * than the truth. Null until the first report. */
+  /** Database clock minus timer clock: the lower bound of the sample with the
+   * newest send (never larger than the truth). Null until the first report. */
   private offsetMs: number | null = null;
+  /** The send time of the sample offsetMs came from; only a strictly newer send replaces it. */
+  private offsetSentAt = Number.NEGATIVE_INFINITY;
   /** The one next check per queue (timer clock, rounded up). */
   private readonly next = new Map<string, number>();
   private unsubscribe: (() => void) | null = null;
@@ -217,7 +229,7 @@ export class QueueWaker {
   start(): void {
     if (this.current !== 'stopped') return;
     this.current = 'disconnected';
-    this.unsubscribe = onQueueNext((queue, nextMs, dbNowMs) => this.report(queue, nextMs, dbNowMs));
+    this.unsubscribe = onQueueNext((queue, nextMs, dbNowMs, timing) => this.report(queue, nextMs, dbNowMs, timing));
     this.fallbackAt = this.timers.now() + Math.max(1, this.options.fallbackMs);
     this.armFallback();
     this.armDisconnected();
@@ -241,6 +253,7 @@ export class QueueWaker {
     this.checkTimerAt = Number.POSITIVE_INFINITY;
     this.next.clear();
     this.offsetMs = null;
+    this.offsetSentAt = Number.NEGATIVE_INFINITY;
     const client = this.client;
     this.client = null;
     if (client) this.destroy(client, true);
@@ -383,12 +396,24 @@ export class QueueWaker {
   }
 
   /** An empty claim's report: the queue's nearest moment, read in the claim
-   * statement. Only brings the next check earlier. */
-  private report(queue: string, nextMs: number | null, dbNowMs: number): void {
+   * statement. Only brings the next check earlier. The sample's own lower
+   * bound (dbNow - receivedAt, never the time it is handled) maps its own
+   * moment; the shared offset moves only to a sample with a strictly newer
+   * send, so an answer delayed in transit never drags it back. */
+  private report(queue: string, nextMs: number | null, dbNowMs: number, timing?: QueueClaimTiming): void {
     if (this.current === 'stopped' || !this.queues.has(queue)) return;
-    if (Number.isFinite(dbNowMs)) this.offsetMs = dbNowMs - this.timers.now();
+    if (!Number.isFinite(dbNowMs)) return;
+    const handled = this.timers.now();
+    const sentAt = timing && Number.isFinite(timing.sentAt) ? timing.sentAt : handled;
+    const receivedAt = timing && Number.isFinite(timing.receivedAt) ? Math.max(sentAt, timing.receivedAt) : handled;
+    const lowerBound = dbNowMs - receivedAt;
+    if (sentAt > this.offsetSentAt) {
+      this.offsetMs = lowerBound;
+      this.offsetSentAt = sentAt;
+    }
     if (nextMs === null || !Number.isFinite(nextMs)) return;
-    this.advance(queue, this.toLocal(nextMs));
+    // Both are lower bounds of the same offset: the larger is the closer, and never early.
+    this.advance(queue, this.toLocal(nextMs, Math.max(lowerBound, this.offsetMs ?? lowerBound)));
   }
 
   private passed(dueMs: number): boolean {
@@ -396,8 +421,8 @@ export class QueueWaker {
   }
 
   /** Database epoch ms to a rounded-up timer-clock moment (never early). */
-  private toLocal(dueMs: number): number {
-    const raw = dueMs - (this.offsetMs ?? 0) + this.slackMs;
+  private toLocal(dueMs: number, offsetMs = this.offsetMs ?? 0): number {
+    const raw = dueMs - offsetMs + this.slackMs;
     return Math.ceil(raw / this.resolutionMs) * this.resolutionMs;
   }
 
