@@ -42,7 +42,7 @@ test('smoke requires all roles and exact source, gate and attempt before the con
   const {smoke} = await import('../../../../scripts/headless-bench/inventory.mjs');
   const context={base:'a'.repeat(40),head:'b'.repeat(40),gates:'c'.repeat(40),owner:'bench',run:'1',attempt:'1'};
   const samples=['member/quick/0apps','guest/quick/10apps','admin/quick/50apps'].map(fixture=>({
-    ...context,fixture,schema:'d'.repeat(64),candidates:[]}));
+    ...context,complete:true,fixture,schema:'d'.repeat(64),candidates:[]}));
   smoke(samples,context);
   assert.throws(()=>smoke(samples.slice(1),context));
   assert.throws(()=>smoke(samples,{...context,attempt:'2'}));
@@ -73,4 +73,22 @@ test('a same-maximum distribution change records the actual increased rank',()=>
   const costly={...row,reads:7,statements:8};
   const change=compare(proof([row,costly]),proof([costly,costly]),[],[],'bench');
   assert.deepEqual(change.deltas.find(d=>d.key.endsWith('/reads')).increase,{rank:1,base:5,head:7});
+});
+
+
+test('permission credentials and their first use remain distinct',()=>{
+  const row = (probe,role='guest')=>analysis.permissionRow({probe,kind:'denied',wire:'{}'},()=>50,'sha',role);
+  assert.equal(row('hidden').profile,'legacy');
+  assert.equal(row('write').profile,'read');
+  assert.equal(row('module').profile,'moduleViewer');
+  assert.equal(row('module').stage,'permissionCold');
+  assert.equal(row('module','admin').profile,'legacy');
+  assert.equal(row('privateRead').profile,'private');
+  assert.equal(row('other').stage,'permissionCold');
+});
+test('an extra last-use update after cache expiry remains a strict increase',()=>{
+  const cached={...row,batchComparisons:{prefix:0,gateway:0},authWrites:0};
+  const expired={...row,batchComparisons:{prefix:1,gateway:0},authWrites:1};
+  const changes=fails([cached,expired],[expired,expired]);
+  for (const key of ['authWrites','prefixComparisons']) assert.ok(changes.some(c=>c.endsWith('/'+key)));
 });

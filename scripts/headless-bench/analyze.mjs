@@ -41,7 +41,10 @@ const report = summarize(info, rows, end);
 const fixture = [role, mode, info.size.apps + 'apps'].join('/');
 const invalid = report.invalid;
 report.probes = probes;
-if (probes.length!==7 || probes.some(p=>!p.valid) || ['gatewayMiss','hidden','write','module','privateCatalog','privateRead','other']
+const misses=probes.filter(p=>p.probe==='gatewayMiss');
+const rounds=mode==='quick'?1:3;
+if (probes.length!==6+rounds || misses.length!==rounds || misses.some((p,i)=>p.round!==i+1) ||
+    probes.some(p=>!p.valid) || ['hidden','write','module','privateCatalog','privateRead','other']
     .some(name=>!probes.some(p=>p.probe===name))) invalid.push('Missing or oversized permission probe');
 const metrics = metricRows(fixture, [...rows,...probes], report.timing);
 const save = (file, data) => writeFileSync(output + '/' + file + '.json', JSON.stringify(data));

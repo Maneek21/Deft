@@ -12,7 +12,7 @@ import { createReviewedResourceSyncFixture } from '../fixtures/resource-sync-v5.
 import { humanModuleActor, installModuleFromManifest, updateModuleInstallation,
   createModuleRecord, getModuleRecord } from '../../src/lib/module-service.ts';
 import { REMOTE_MCP_DEFAULT_READ_SCOPES } from '../../src/lib/oauth-mcp.ts';
-import { catalogPages, checkNames, denial, privateRead } from '../../../../scripts/headless-bench/verify.mjs';
+import { catalogPages, checkNames, denial, moduleRead, privateRead } from '../../../../scripts/headless-bench/verify.mjs';
 
 async function post(app, path, token, body) {
   const response = await app.request('http://localhost' + path, { method:'POST',
@@ -67,11 +67,10 @@ export async function verifyAccess(app, ids, tokens, save) {
     assert.ok(!fetch.wire.includes('Sample vendor'));
     record(save,'module',fetch);
   } else {
-    const web = await getModuleRecord(viewer, vendor.id);
-    const result = JSON.parse(fetch.body.result.content[0].text);
-    assert.equal(result.resource_id, vendor.resource_id);
-    assert.deepEqual(result,JSON.parse(JSON.stringify(web)));
-    record(save,'module',fetch,'point');
+    const web = JSON.parse(JSON.stringify(await getModuleRecord(viewer, vendor.id)));
+    assert.equal(web.resource_id,vendor.resource_id);
+    moduleRead(fetch.body,web);
+    record(save,'module',{...fetch,web},'point');
   }
   return { hiddenTaskDenied:true, readOnlyWriteDenied:true, moduleParity:true };
 }
@@ -120,7 +119,7 @@ export async function verifyPrivate(app,save) {
   const read = token => call(app, token, 'app_private_resource_read', {
     schema_version:'deft.app_private_mcp_read.v1', grant_id:grant.body.grant_id });
   const allowed = await read(personal.raw);
-  record(save,'privateRead',allowed,'point');
+  record(save,'privateRead',{...allowed,grantId:grant.body.grant_id},'point');
   privateRead(allowed.body,grant.body.grant_id);
   const other = await read((await issue()).raw);
   denial(other.status,other.body,'Private App context is unavailable for this credential.');

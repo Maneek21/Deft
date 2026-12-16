@@ -72,7 +72,14 @@ export function observeQuery(query) {
   };
 }
 
-export function measure(app, token, request, deadline = 15000) {
+export async function measure(...args) {
+  const result = await observeRequest(...args);
+  // The worker terminates on rejection, including during permissions and pagination.
+  if (result.timedOut) throw Object.assign(Error('Timeout'),{code:'BENCH_TIMEOUT'});
+  return result;
+}
+
+function observeRequest(app, token, request, deadline = 15000) {
   const stats = { setupStatements:0, authCalls:0, poolMs: 0, lockStatementMs: 0, statements: 0, rows: 0, reads: 0, oauthReads: 0, taskReads: 0, authWrites: 0 };
   const req = new Request('http://localhost/api/mcp/v1', {
     method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },

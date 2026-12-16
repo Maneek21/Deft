@@ -44,14 +44,15 @@ export function summarize(info, rows, end, baseline) {
     const historical = rows.filter(row=>row.profile === profile);
     const lookups = historical.filter(row=>row.stage.startsWith('lookup'));
     const batches = historical.filter(row=>row.batchComparisons);
-    if (batches.length !== 2 + (full ? 3*(1+200+50) : 0) ||
+    const rounds = full ? 3 : 1;
+    if (batches.length !== rounds * (full ? 253 : 2) ||
         historical.some(row=>row.concurrency===1 && !row.batchComparisons)) {
       failures.add('missing historical comparison counters');
     }
-    if (lookups.length !== 2 || lookups.some((row,i)=>row.name !== 'tools/list' ||
-        row.stage !== ['lookupCold','lookupWarm'][i])) failures.add('missing gateway lookup');
+    if (lookups.length !== 2*rounds || lookups.some((row,i)=>row.name !== 'tools/list' || row.round!==Math.floor(i/2)+1 ||
+        row.stage !== ['lookupCold','lookupWarm'][i%2])) failures.add('missing gateway lookup');
   }
-  const expected = 15 + pairs.length * (full ? 1203 : 1);
+  const expected = (full ? 23 : 15) + pairs.length * (full ? 1203 : 1);
   if (!end?.complete || rows.length !== expected) failures.add('incomplete');
   const writes = info.role === 'guest' ? 0 : full ? 1203 : 1;
   if (end?.writes !== writes) failures.add('unverified writes');

@@ -1,6 +1,8 @@
+import { createInterface } from 'node:readline';
+
 import { registerHooks } from 'node:module';
 import { quota } from './quota.mjs';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { walkCatalogs } from '../../../../scripts/headless-bench/verify.mjs';
 import { Hono } from 'hono';
@@ -39,6 +41,10 @@ registerHooks({
 });
 
 let phase = 'startup';
+async function send(data) {
+  await new Promise((resolve,reject)=>process.stdout.write('\n@bench '+JSON.stringify(data)+'\n',
+    error=>error?reject(error):resolve()));
+}
 async function run() {
   const privateFile = dir + '/local.json';
   const registry = dir + '/registry.json';
@@ -68,109 +74,68 @@ async function run() {
   if (mode !== 'quick') {
     phase = 'quota';
     cpu = quota(mode);
-    writeFileSync(dir + '/cpu-'+round+'.json',JSON.stringify(cpu));
+    await send({cpu});
     if (!cpu.valid) throw Error('CPU quota');
   }
   phase = 'fixture-read';
   const ids = JSON.parse(readFileSync(fixture, 'utf8'));
   phase = 'credentials';
   const tokens = Object.assign(await credentials(ids, round),local.tokens);
+  phase = 'loader';
   const { measure } = await import('./observe.mjs');
   const { mcpTokenVerificationCacheForTests:cache } = await import('../../src/lib/mcp-token.ts');
   const { mcpServerV1Routes } = await import('../../src/routes/mcp-server-v1.ts');
   const app = new Hono().route('/api/mcp/v1', mcpServerV1Routes);
-  const save = row => appendFileSync(dir + '/samples.ndjson', JSON.stringify(row) + '\n');
-  if (round === 1) save({ role, size: profiles[role], mode, cpu,
-    boundary:'Hono route through response body, database outside CPU quota' });
-  const startSerial = (round - 1) * 401;
-  let serial = startSerial;
-  const receipts = new Map();
-  const catalog = (profile = 'legacy') => ({ name: 'tools/list', profile,
-    kind: profile === 'unrelated' ? 'read' : ['personal','employee','contributed','gateway','gatewayOAuth'].includes(profile) ? 'legacy' : profile });
-  const point = { name: 'task_get', kind: 'point', args: () => ({ task_id: ids.task_id }) };
-  const list = limit => ({ name: 'list_my_tasks', kind: 'list', args: () => ({ limit }) });
-  const search = { name: 'search', kind: 'search', args: () => ({ query: 'Parcel update', limit: 5 }) };
-  const write = { name: 'task_create', kind: 'write', args: () => ({
-    project_id: ids.project_id, title: 'Shipment ' + ++serial, idempotency_key: 'shipment-' + serial,
-  }) };
-  const digest = { name: 'attention_digest', kind: 'search', args: () => ({ limit: 5, since:new Date(ids.day-86400000).toISOString() }) };
-  const document = { name: 'document_get', kind: 'document', args: () => ({ document_id: ids.document_id }) };
-  const critical = [catalog(), point, list(20), search, digest];
-  if (role !== 'guest') critical.push(document, write);
-
-  if (mode !== 'quick') critical.push(catalog('unrelated'),catalog('contributed'),catalog('gateway'),catalog('gatewayOAuth'));
-
-  async function batch(tool, stage, concurrency = 1) {
-    const { name, kind, profile = 'legacy' } = tool;
-    const requests = Array.from({length:concurrency}, () => ({
-      jsonrpc:'2.0', id:1, method:tool.args ? 'tools/call' : 'tools/list',
-      params:tool.args ? { name, arguments:tool.args() } : {},
-    }));
-    // No response logging, projection, parsing or disk activity while a sibling is timed.
-    const before = cache.stats();
-    const results = await Promise.all(requests.map(req => measure(app,tokens[profile],req)));
-    const all = tool.args ? results.map(first => [first]) :
-      await walkCatalogs(results,(i,cursor)=>measure(app,tokens[profile],{...requests[i],params:{cursor}}));
-    const after = cache.stats();
-    const comparisons = { gateway:after.gateway_compares-before.gateway_compares,
-      prefix:after.prefix_compares-before.prefix_compares };
-    for (const [i,pages] of all.entries()) {
-      const request = requests[i];
-      save({ stage,name,kind,profile,concurrency,round,request,pages,
-        batchComparisons:i===0 ? comparisons : undefined });
-      if (pages.some(p => p.timedOut)) throw Error('Timeout');
-      if (tool === write) {
-        const payload = JSON.parse(JSON.parse(pages[0].wire).result.content[0].text);
-        receipts.set(request.params.arguments.title, { id:payload.id, number:payload.number });
-      }
-    }
-  }
-  phase = 'checks';
-  if (round === 1) {
-    await batch(catalog(), 'cold');
-    for (const profile of Object.keys(tokens)) await batch(catalog(profile),'catalog');
-    // A fresh credential cannot match any hash. This scan is independent of DB row order.
-    const before = cache.stats();
-    const miss = await measure(app,randomBytes(32).toString('base64url'),{jsonrpc:'2.0',id:1,method:'tools/list',params:{}});
-    const compared = cache.stats().gateway_compares-before.gateway_compares;
-    save({ ...miss, probe:'gatewayMiss', kind:'denied', compared, population:profiles[role].gateways });
-    for (const [profile,token] of Object.entries(local.gateways)) {
-      tokens[profile] = token;
-      phase = profile;
-      await batch(catalog(profile),'lookupCold');
-      await batch(catalog(profile),'lookupWarm');
-    }
-    phase = 'growth';
-    for (const n of [1,20,50]) await batch(list(n),'growth');
-  }
   Object.assign(tokens,local.gateways);
-  for (const tool of critical) {
-    phase = tool.name;
-    await batch(tool,'warmup');
-    if (mode === 'quick') continue;
-    for (const concurrency of [1,4]) {
-      for (let i = 0; i < 200; i += concurrency) await batch(tool,'warm',concurrency);
+  tokens.gatewayMiss = randomBytes(32).toString('base64url');
+  const receipts = new Map();
+  const commands = createInterface({input:process.stdin,crlfDelay:Infinity});
+  await send({ready:true});
+  for await (const line of commands) {
+    const {id,op,profile,requests,deadline} = JSON.parse(line);
+    if (op==='finish') {
+      phase='effects';
+      await verifyEffects(ids,receipts,role==='guest'?0:mode==='quick'?1:401*round);
+      await closeDb();
+      await send({id,complete:true});
+      return;
     }
+    if (op==='permissions') {
+      phase='access';
+      const { verifyAccess,verifyPrivate } = await import('./access.mjs');
+      const probes=[];
+      const save=probe=>probes.push(probe);
+      const checks=await verifyAccess(app,ids,tokens,save);
+      phase='private';
+      Object.assign(checks,await verifyPrivate(app,save));
+      tokens.employee=await employee(ids);
+      await send({id,probes,checks});
+      continue;
+    }
+    phase='requests';
+    const before = cache.stats();
+    const results = await Promise.all(requests.map(req=>measure(app,tokens[profile],req,deadline)));
+    const pages = requests[0].method==='tools/list' && profile!=='gatewayMiss'
+      ? await walkCatalogs(results,(i,cursor)=>measure(app,tokens[profile],{...requests[i],params:{cursor}}))
+      : results.map(first=>[first]);
+    const after = cache.stats();
+    for (const [i,req] of requests.entries()) {
+      if (req.params.name!=='task_create') continue;
+      const payload = JSON.parse(JSON.parse(results[i].wire).result.content[0].text);
+      receipts.set(req.params.arguments.title,{id:payload.id,number:payload.number});
+    }
+    await send({id,pages,comparisons:{gateway:after.gateway_compares-before.gateway_compares,
+      prefix:after.prefix_compares-before.prefix_compares}});
   }
-  const last = mode === 'quick' || round === 3;
-  let checks;
-  if (last) {
-    phase = 'access';
-    const { verifyAccess, verifyPrivate } = await import('./access.mjs');
-    checks = await verifyAccess(app,ids,tokens,save);
-    phase = 'private';
-    Object.assign(checks, await verifyPrivate(app,save));
-    phase = 'employee';
-    tokens.employee = await employee(ids);
-    await batch(catalog('employee'),'catalog');
-  }
-  phase = 'effects';
+  throw Error('Incomplete session');
+}
+
+async function verifyEffects(ids,receipts,writes) {
   const { db } = await import('../../src/lib/db.ts');
   const { tasks } = await import('@deft/db/schema');
   const { and, eq, like } = await import('drizzle-orm');
   const rows = await db.select().from(tasks)
     .where(and(eq(tasks.org_id, ids.org_id),like(tasks.title,'Shipment %')));
-  const writes = role === 'guest' ? 0 : serial;
   rows.sort((a,b)=>a.number-b.number);
   if (rows.some((row,i)=>row.number !== ids.firstWrite+i) || rows.length !== writes || new Set(rows.map(row => row.title)).size !== writes ||
       rows.some(row => row.project_id !== ids.project_id || row.created_by !== ids.user_id || row.is_deleted ||
@@ -179,12 +144,11 @@ async function run() {
         row.title === title && row.id === id && row.number === number))) {
     throw Error('Wrong write effect');
   }
-  await closeDb();
-  if (last) save({complete:true,writes,checks});
 }
 
-run().then(() => process.exit(0), error => {
-  const code = /^[A-Z0-9_]{2,48}$/.test(error?.code) ? error.code : 'CHECK_FAILED';
-  writeFileSync(dir + '/failure.txt', phase + ' ' + code + '\n');
-  process.exit(1);
+run().then(()=>process.exit(0),async error=>{
+  const code = error?.code==='BENCH_TIMEOUT' ? 67 : ['EROFS','EACCES'].includes(error?.code) ? 70 : {startup:51,fixtures:52,contributions:53,'gateway-fixtures':54,quota:55,
+    'fixture-read':56,credentials:57,loader:58,access:59,private:60,effects:61,requests:62}[phase] ?? 63;
+  if (mode!=='seed') await send({failure:code}).catch(()=>{});
+  process.exit(code);
 });

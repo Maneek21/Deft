@@ -7,8 +7,6 @@ function read(file) {
   if (!stat?.isFile() || stat.size>512) return '';
   return readFileSync(path,'utf8').trim();
 }
-const stage=read('failure.txt').split(' ')[0];
-if (/^[a-zA-Z][a-zA-Z0-9_/-]{0,30}$/.test(stage)) console.log('Failed stage',stage);
 if (mode!=='quick' && round!=='seed') {
   const raw=read('cpu-'+round+'.json');
   let observed;

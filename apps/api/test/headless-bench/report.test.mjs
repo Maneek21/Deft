@@ -54,7 +54,7 @@ test('all nine cells require the correct timed catalog profiles and permission r
     const add = (name,stage,profile='legacy',round=1,concurrency=1,extra={}) =>
       rows.push({name,stage,profile,round,concurrency,ok:true,failures:[],ms:1,reads:2,taskReads:1,
         statements:3,oauthReads:1,kind:'legacy',...extra});
-    for (const p of ['gateway','gatewayOAuth']) for (const stage of ['lookupCold','lookupWarm']) add('tools/list',stage,p);
+    for (const r of mode==='quick'?[1]:[1,2,3]) for (const p of ['gateway','gatewayOAuth']) for (const stage of ['lookupCold','lookupWarm']) add('tools/list',stage,p,r);
     add('tools/list','cold');
     for (const p of ['legacy','read','group','personal','employee','contributed','unrelated']) add('tools/list','catalog',p);
     for (const limit of [1,20,50]) add('list_my_tasks','growth','legacy',1,1,{returned:limit,request:{params:{arguments:{limit}}}});

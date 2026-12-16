@@ -1,0 +1,121 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as selection from '../../../../scripts/headless-bench/selection.mjs';
+import * as verify from '../../../../scripts/headless-bench/verify.mjs';
+import { compare, metricRows } from '../../../../scripts/headless-bench/pair.mjs';
+
+test('proof names do not establish ownership, revision pins or ancestry',()=>{
+  const a='a'.repeat(40),b='b'.repeat(40),c='c'.repeat(40);
+  const proof={owner:'auth',base:a,subject:b};
+  const refs=new Map([['headless/auth',b],['measure/170-ready-27-29',a]]);
+  const check=(patch,ancestor=true)=>selection.verifyProof({...proof,...patch},ref=>refs.get(ref),
+    (base,head)=>ancestor && base===a && head===b);
+  check({});
+  for (const patch of [{owner:'tasks'},{base:c},{subject:c},{base:b},{subject:a}]) assert.throws(()=>check(patch));
+  assert.throws(()=>check({},false));
+});
+
+test('module response has exactly the web record and no conflicting output',()=>{
+  const web={id:'one',resource_id:'module_record:one',revision:1,data:{name:'Sample vendor'}};
+  const item={type:'text',text:JSON.stringify(web)};
+  const check=patch=>verify.moduleRead({jsonrpc:'2.0',id:1,result:{content:[item],isError:false,...patch}},web);
+  check({});
+  check({structuredContent:web});
+  for (const patch of [{content:[item,item]},{structuredContent:{...web,revision:2}},
+      {extra:'hidden'},{isError:true},{content:[{...item,text:JSON.stringify({...web,revision:2})}]}]) {
+    assert.throws(()=>check(patch));
+  }
+});
+
+test('catalog transport totals and smaller pages cannot silently grow',()=>{
+  const proof = sizes=>{
+    const pages=sizes.map(bytes=>({bytes,tokens:bytes,oauthReads:1}));
+    const total=sizes.reduce((a,b)=>a+b,0);
+    const row={profile:'read',stage:'warm',concurrency:1,name:'tools/list',pages,
+      bytes:total,tokens:total,logicalBytes:150,logicalTokens:150,maxBytes:500,maxTokens:500,
+      reads:3,statements:4,taskReads:0,oauthReads:3,authWrites:1};
+    return {fixture:'f',schema:'s',invalid:[],metrics:metricRows('f',[row],[])};
+  };
+  const run=sizes=>compare(proof([100,50,40]),proof(sizes),[],[],'bench').failures;
+  assert.deepEqual(run([100,49,39]),[]);
+  assert.ok(run([100,51,39]).some(f=>f.includes('pageBytes')));
+  assert.ok(run([100,51,39]).some(f=>f.includes('pageTokens')));
+  for (const key of ['wireBytes','wireTokens']) assert.ok(run([100,50,42]).some(f=>f.includes(key)));
+});
+
+
+test('the host owns request identity and rejects injected or impossible observations',async()=>{
+  const { observeBatch }=await import('../../../../scripts/headless-bench/driver.mjs');
+  const page={wire:'{}',ms:3,status:200,authCalls:1,timedOut:false};
+  const check=(pages,elapsed=7)=>observeBatch({pages,comparisons:{prefix:0,gateway:1}},2,elapsed);
+  assert.equal(check([[page],[page]]).elapsed,7);
+  for (const pages of [[],[[page]],[[page],[]],[[page],[{...page,authCalls:0}]]]) assert.throws(()=>check(pages));
+  assert.throws(()=>check([[page],[page]],1));
+});
+
+test('historical setup has a separate deadline and a timeout ends any batch',async()=>{
+  const driver=await import('../../../../scripts/headless-bench/driver.mjs');
+  for (const stage of ['lookupCold','miss']) assert.ok(driver.deadline(stage)>120000);
+  for (const stage of ['warm','lookupWarm','warmup']) assert.equal(driver.deadline(stage),15000);
+  const page={wire:'',authCalls:1,ms:1,timedOut:true};
+  assert.throws(()=>driver.observeBatch({pages:[[page]],comparisons:{gateway:1,prefix:0}},1,2),/Timeout/);
+});
+test('only unordered cold successes use a population bound',()=>{
+  const counters=(stage,gateway)=>metricRows('admin',[{name:'tools/list',stage,profile:'gateway',pages:[],
+    batchComparisons:{gateway,prefix:0},population:50}],[]).find(m=>m.key.endsWith(stage==='lookupCold'?'/gatewayComparisonBound':'/gatewayComparisons'));
+  assert.equal(counters('lookupCold',42).value,50);
+  assert.equal(counters('lookupCold',42).limit,50);
+  assert.throws(()=>counters('lookupCold',51));
+  assert.equal(counters('lookupWarm',3).value,3);
+});
+test('write normalization requires a string identifier',()=>{
+  const id=['19511a83-34b7-495b-84eb-ad77b902b33a'];
+  assert.throws(()=>verify.comparable('task_create',{content:[{text:JSON.stringify({id})}]},1));
+});
+
+test('quick host records every request and stops immediately on a full miss timeout',async t=>{
+  const {drive}=await import('../../../../scripts/headless-bench/driver.mjs');
+  const {EventEmitter}=await import('node:events');
+  const {PassThrough}=await import('node:stream');
+  const {mkdtempSync,readFileSync,writeFileSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  for(const timeout of [true,false]) {
+    const dir=mkdtempSync(join(tmpdir(),'bench-host-'));
+    t.after(()=>rmSync(dir,{recursive:true,force:true}));
+    writeFileSync(join(dir,'fixture.json'),JSON.stringify({day:1}));
+    const ops=[];
+    const launch=()=>{
+      const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough()});
+      const send=data=>child.stdout.write('@bench '+JSON.stringify(data)+'\n');
+      send({ready:true});
+      child.stdin.on('data',line=>{
+        const {id,op,profile,requests,deadline}=JSON.parse(line);
+        ops.push(profile??op);
+        if(op==='finish'){
+          send({id,complete:true});
+          child.stdout.end();
+          child.emit('close',0);
+        } else if(op==='permissions'){
+          send({id,checks:{},probes:['hidden','write','module','privateCatalog','privateRead','other'].map(probe=>({probe}))});
+        } else {
+          if(profile==='gatewayMiss') assert.equal(deadline,240000);
+          send({id,comparisons:{prefix:0,gateway:0},pages:requests.map(()=>[{
+            wire:'{}',authCalls:1,ms:0.001,timedOut:timeout && profile==='gatewayMiss'}])});
+        }
+      });
+      return child;
+    };
+    const run=()=>drive([dir,'quick','member','1'],launch);
+    if(timeout) {
+      await assert.rejects(run(),/Timeout/);
+      assert.equal(ops.at(-1),'gatewayMiss');
+    } else {
+      await run();
+      const rows=readFileSync(join(dir,'samples.ndjson'),'utf8').trim().split('\n').map(JSON.parse);
+      assert.equal(rows.filter(r=>r.request).length,22);
+      assert.equal(rows.at(-1).complete,true);
+      assert.equal(rows.at(-1).writes,1);
+    }
+  }
+});

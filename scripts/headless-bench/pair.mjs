@@ -29,10 +29,8 @@ export function metricRows(fixture, rows, timing) {
       const key = prefix + '/' + name;
       const previous = maxima.get(key);
       if (previous && previous.limit !== limit) throw Error('Inconsistent budget');
-      if (!['pageBytes','pageTokens'].includes(name)) {
-        if (!distributions.has(key)) distributions.set(key,[]);
-        distributions.get(key).push(value);
-      }
+      if (!distributions.has(key)) distributions.set(key,[]);
+      distributions.get(key).push(value);
       maxima.set(key,{ key, value:Math.max(previous?.value ?? 0,value), limit, owner });
     };
     const perPage = row.name === 'tools/list' && row.pages.every(p=>Number.isInteger(p.oauthReads));
@@ -41,7 +39,14 @@ export function metricRows(fixture, rows, timing) {
     }
     if (row.compared !== undefined) add('gatewayComparisons',row.compared);
     if (row.batchComparisons) {
-      add('gatewayComparisons',row.batchComparisons.gateway);
+      const count=row.batchComparisons.gateway;
+      if (row.stage==='lookupCold' && ['gateway','gatewayOAuth'].includes(row.profile)) {
+        // SQL has no ordering guarantee. Record the observed position in samples,
+        // and require the search to stop within one pass over the fixture.
+        if (!Number.isSafeInteger(row.population) || row.population<1 ||
+            !Number.isSafeInteger(count) || count<0 || count>row.population) throw Error('Invalid cold scan');
+        add('gatewayComparisonBound',row.population,row.population);
+      } else add('gatewayComparisons',count);
       add('prefixComparisons',row.batchComparisons.prefix);
     }
     if (perPage) {
@@ -50,6 +55,8 @@ export function metricRows(fixture, rows, timing) {
     if (row.name === 'tools/list') {
       add('bytes',row.logicalBytes);
       add('tokens',row.logicalTokens);
+      add('wireBytes',row.pages.reduce((n,page)=>n+page.bytes,0));
+      add('wireTokens',row.pages.reduce((n,page)=>n+page.tokens,0));
       for (const page of row.pages) {
         add('pageBytes',page.bytes,row.maxBytes);
         add('pageTokens',page.tokens,row.maxTokens);
@@ -125,8 +132,9 @@ export function compare(base, head, previous, current, owner) {
       continue;
     }
     const lengths = [a,b].map(metric=>metric.distribution?.length ?? 1);
-    if (lengths[0] !== lengths[1]) failures.push('Unequal sample counts ' + key);
-    const index = a.distribution?.findIndex((v,i)=>b.distribution?.[i] > v) ?? -1;
+    const comparable = lengths[0] === lengths[1];
+    if (!comparable && !/\/page(Bytes|Tokens)$/.test(key)) failures.push('Unequal sample counts ' + key);
+    const index = comparable ? a.distribution?.findIndex((v,i)=>b.distribution?.[i] > v) ?? -1 : -1;
     const increase = index<0 ? undefined :
       {rank:index+1,base:a.distribution[index],head:b.distribution[index]};
     const regression = increased(a,b) || index>=0;

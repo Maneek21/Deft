@@ -103,7 +103,7 @@ export function comparable(name,result,number) {
       data[date] = '2026-12-16T00:00:00.000Z';
     }
     if (name === 'task_create') {
-      if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(data.id) || !Number.isInteger(number)) throw Error('Unexpected write');
+      if (typeof data.id!=='string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(data.id) || !Number.isInteger(number)) throw Error('Unexpected write');
       data.id = data.task_id = '19511a83-34b7-495b-84eb-ad77b902b33a';
       data.number = number;
       data.identifier = data.task_key = 'ORD-' + number;
@@ -113,6 +113,16 @@ export function comparable(name,result,number) {
   copy.content[0].text = JSON.stringify(normalize(JSON.parse(copy.content[0].text)));
   if (copy.structuredContent) normalize(copy.structuredContent);
   return copy;
+}
+
+export function moduleRead(body,web) {
+  const result = body?.result;
+  const text = result?.content?.[0]?.text;
+  const expected = {content:[{type:'text',text}]};
+  if (Object.hasOwn(result,'isError')) expected.isError=false;
+  if (Object.hasOwn(result,'structuredContent')) expected.structuredContent=web;
+  if (!isDeepStrictEqual(JSON.parse(text),web) ||
+      !isDeepStrictEqual(body,{jsonrpc:'2.0',id:1,result:expected})) throw Error('Unexpected module response');
 }
 
 export function privateRead(body,grantId) {

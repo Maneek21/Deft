@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { inspect } from './gates.mjs';
-import { checkNames, comparable, validateResult, denial, privateRead } from './verify.mjs';
+import { checkNames, comparable, validateResult, denial, moduleRead, privateRead } from './verify.mjs';
 
 const originalBase = '85688a3d3f346ad289042f5b5c48a3d624ae82b7';
 
@@ -65,6 +65,14 @@ export function analyzeRow(sample, ids, count, sha) {
     try { checkNames(profile, ids.role, names, sha); } catch { fail('catalog permissions or coverage'); }
   }
   if (['gateway','gatewayOAuth'].includes(profile)) row.credential='historical employee';
+  if (sample.observedBatchMs!==undefined) {
+    row.observedBatchMs=sample.observedBatchMs;
+    if (!Number.isFinite(row.observedBatchMs) || row.observedBatchMs<=0 || row.ms>row.observedBatchMs+1) fail('host timing');
+  }
+  if (stage==='lookupCold') {
+    row.population=({member:2,guest:10,admin:50})[ids.role];
+    if (sha===originalBase && !(sample.batchComparisons?.gateway>0)) fail('missing cold lookup');
+  }
   if (sample.batchComparisons) {
     const {gateway,prefix} = sample.batchComparisons;
     if (![gateway,prefix].every(n=>Number.isSafeInteger(n) && n>=0)) fail('invalid comparison counters');
@@ -91,13 +99,15 @@ export function probe({probe:name,wire,status,kind},count) {
 export function permissionRow(sample,count,sha,role) {
   const {probe:name,wire,status,kind} = sample;
   if (name === 'privateCatalog') {
-    const row = analyzeRow({stage:'permission',profile:'private',kind:'legacy',name:'tools/list',
+    const row = analyzeRow({stage:'permissionCold',profile:'private',kind:'legacy',name:'tools/list',
       concurrency:1,request:{jsonrpc:'2.0',id:1,method:'tools/list',params:{}},pages:sample.pages},
       {role:'owner'},count,sha);
     return {...row,probe:name,valid:row.ok && !row.failures.length};
   }
-  const oauth = ['hidden','write','module'].includes(name);
-  const row = {...probe(sample,count),probe:name,stage:'permission',profile:oauth?'read':'personal',concurrency:1};
+  const profile = {hidden:'legacy',write:'read',module:role==='guest'?'moduleViewer':'legacy',
+    privateRead:'private',other:'privateOther',gatewayMiss:'gatewayMiss'}[name];
+  const cold = ['moduleViewer','privateOther','gatewayMiss'].includes(profile);
+  const row = {...probe(sample,count),probe:name,stage:cold?'permissionCold':'permission',profile,concurrency:1};
   for (const key of ['oauthReads','reads','statements','authWrites','taskReads']) {
     row[key] = sample[key];
     if (!Number.isSafeInteger(row[key]) || row[key]<0) row.valid=false;
@@ -107,6 +117,9 @@ export function permissionRow(sample,count,sha,role) {
   try {
     const rpc = JSON.parse(wire);
     if (name==='gatewayMiss') {
+      row.round=sample.round;
+      row.ms=sample.ms;
+      row.observedBatchMs=sample.observedBatchMs;
       row.compared=sample.compared;
       row.population=sample.population;
       if (status!==401 || sample.population!==({member:2,guest:10,admin:50})[role] ||
@@ -118,17 +131,29 @@ export function permissionRow(sample,count,sha,role) {
       if (kind!=='point') row.valid=false;
       const item=rpc.result.content[0];
       const value=JSON.parse(item.text);
-      if (name==='privateRead') privateRead(rpc,value.grant_id);
-      else if (value.data?.name!=='Sample vendor' || value.resource_id!=='module_record:'+value.id) row.valid=false;
+      if (name==='privateRead') {
+        if (typeof sample.grantId!=='string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sample.grantId)) {
+          throw Error('Unexpected grant');
+        }
+        privateRead(rpc,sample.grantId);
+      }
+      else {
+        moduleRead(rpc,sample.web);
+        if (value.data?.name!=='Sample vendor' || value.resource_id!=='module_record:'+value.id) row.valid=false;
+      }
       for (const key of ['created_at','updated_at','expires_at']) {
-        if (key in value && new Date(value[key]).toISOString()===value[key]) value[key]='2026-12-16T00:00:00.000Z';
+        if (!(key in value) || value[key]===null) continue;
+        if (typeof value[key]!=='string' || new Date(value[key]).toISOString()!==value[key]) throw Error('Timestamp');
+        value[key]='2026-12-16T00:00:00.000Z';
       }
       for (const key of ['id','grant_id','installation_id','resource_id']) {
         if (key in value) value[key]=value[key].replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi,
           '19511a83-34b7-495b-84eb-ad77b902b33a');
       }
       item.text=JSON.stringify(value);
+      if (rpc.result.structuredContent) rpc.result.structuredContent=value;
       row.logicalTokens=count(JSON.stringify(rpc.result));
+      row.logicalBytes=Buffer.byteLength(JSON.stringify(rpc));
     } else {
       const reason={hidden:'task_get: task not found',write:'write:tasks',
         module:JSON.stringify({error:'App not found',code:'MODULE_NOT_FOUND'}),

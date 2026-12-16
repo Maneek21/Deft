@@ -48,7 +48,7 @@ test('observer preserves callbacks, synchronous overloads and rejection, flags g
   }};
   assert.equal((await measure(app,'test',{})).status, 200);
   assert.equal(finishes, 3);
-  assert.equal((await measure({ fetch: () => new Promise(() => {}) }, 'test', {}, 2)).timedOut, true);
+  await assert.rejects(measure({ fetch: () => new Promise(() => {}) }, 'test', {}, 2),{code:'BENCH_TIMEOUT'});
 });
 
 test('guest task samples omit hidden parents, their titles and other members’ addresses',()=>{
