@@ -287,4 +287,203 @@ test('catalog and single account decisions and identities agree for the same liv
       await assert.rejects(list(),{message:'APP_INSTALLED_TOOL_UNAVAILABLE'});
     });
   }
+
+  // Start from the gateway's own grant fixture, including operations at the same xmin.
+  state='installed';
+  const grants:unknown[]=(await fixture.db.execute({queryChunks:[]})).rows;
+  const coherent=(await discovery.execute()).rows.map(row=>{
+    const grant=grants.find(g=>g&&typeof g==='object'&&'id' in g&&g.id===row.id);
+    assert.ok(grant&&typeof grant==='object'&&'operations' in grant&&Array.isArray(grant.operations));
+    assert.ok('version' in grant&&'revision' in grant&&'store_key' in grant&&'installation_id' in grant&&'account_ref' in grant);
+    assert.equal(grant.version,row.grant_revision);
+    assert.equal(grant.revision,row.revision);
+    assert.equal(grant.store_key,row.store_key);
+    assert.equal(grant.installation_id,row.installation_id);
+    assert.equal(grant.account_ref,row.account_ref);
+    assert.deepEqual(grant.operations,row.store_key==='store_7'?[]:['read']);
+    const operations:string[]=grant.operations;
+    return {...row,operations:[...operations]};
+  });
+  type Reader=typeof gateway.toolAccounts;
+  type Input=Parameters<Reader>[1];
+  type Result=Awaited<ReturnType<Reader>>;
+  const targetFor=(installation_id:string,store_key='store_8')=>({installation_id,account_ref:'a',store_key,operation:'read' as const});
+  const locate=(input:Input,target:Input[number])=>input.findIndex(item=>
+    item.installation_id===target.installation_id&&item.account_ref===target.account_ref&&
+    item.store_key===target.store_key&&item.operation===target.operation);
+  const rowFor=(target:Input[number])=>{
+    const row=coherent.find(r=>r.installation_id===target.installation_id&&r.account_ref===target.account_ref&&r.store_key===target.store_key);
+    assert.ok(row);
+    return row;
+  };
+  const observe=async(snapshot:typeof coherent,exercise:()=>Promise<void>,alter?:(out:Result,input:Input,who:Parameters<Reader>[0])=>Result)=>{
+    const original=discovery.execute;
+    const calls:{who:Parameters<Reader>[0];input:Input;originalInput:Input;out:Result}[]=[];
+    const intercept:Reader=async(who,input)=>{
+      const out=await gateway.toolAccounts(who,input);
+      calls.push({who,input,originalInput:structuredClone(input),out});
+      return alter?alter(out,input,who):out;
+    };
+    Object.assign(discovery,{execute:async()=>({rows:structuredClone(snapshot)})});
+    Object.assign(fixture,{gateway:{...gateway,toolAccounts:intercept}});
+    try{await exercise();}
+    finally{Object.assign(fixture,{gateway});Object.assign(discovery,{execute:original});}
+    assert.equal(calls.length,1);
+    const call=calls[0]!;
+    assert.deepEqual(call.originalInput,snapshot.filter(r=>r.operations.includes('read')).map(r=>targetFor(r.installation_id,r.store_key)));
+    assert.equal(call.input.some(item=>item.store_key==='store_7'),false);
+    assert.equal(call.out.length,call.input.length);
+    return call;
+  };
+  const parcels=(wire:string)=>{
+    const body=JSON.parse(wire);
+    return (body.result??body).tools.filter((item:{name:string})=>item.name.startsWith('parcel_')) as {name:string;description:string}[];
+  };
+  const {PgDialect}=await import('drizzle-orm/pg-core');
+  const dialect=new PgDialect();
+  for(const path of ['/','/tools/list']){
+    await t.test('uninstalled without declarations returns an empty App catalog '+path,async()=>{
+      state='uninstalled';
+      const response=await route(path);
+      assert.equal(response.status,200);
+      assert.deepEqual(parcels(await response.text()),[]);
+    });
+    await t.test('remaining declarations with vanished locators fail privately '+path,async sub=>{
+      state='uninstalled';
+      const {who,input,out}=await observe(coherent,async()=>{
+        const response=await route(path);
+        const body=await response.json();
+        sub.diagnostic(JSON.stringify({path,status:response.status,body}));
+        const message='Refresh the tool list and try again.',code='CATALOG_CHANGED';
+        assert.equal(response.status,500);
+        assert.deepEqual(body,path==='/'?{jsonrpc:'2.0',id:1,error:{code:-32603,message,data:{code}}}:{error:{code,message}});
+      });
+      assert.ok(out.every(slot=>slot===undefined));
+      for(const [i,target] of input.entries()){
+        assert.ok(Object.hasOwn(out,i));
+        assert.equal(postgres.catalogDenialDeadline(out,i,who,input,target,rowFor(target)),undefined);
+      }
+    });
+    for(const mode of ['installed','mixed']){
+      await t.test('transparent gateway preserves '+(mode==='installed'?40:32)+' authorized tools and bounded transaction setup '+path,async sub=>{
+        state=mode;
+        const execute=fixture.db.execute;
+        const setup:{sql:string;params:unknown[]}[]=[];
+        sub.mock.method(fixture.db,'execute',async(query:Parameters<typeof execute>[0])=>{
+          const rendered=dialect.sqlToQuery(query);
+          if(rendered.sql.includes('set_config('))setup.push(rendered);
+          return execute(query);
+        });
+        const {who,input,out}=await observe(coherent,async()=>{
+          const response=await route(path);
+          assert.equal(response.status,200);
+          const expected=coherent.filter(r=>r.store_key!=='store_7'&&r.store_key!=='store_8'&&(mode==='installed'||r.installation_id!=='app0'));
+          assert.equal(expected.length,mode==='installed'?40:32);
+          assert.deepEqual(parcels(await response.text()).map(p=>p.name),expected.map(r=>r.tools.find(tool=>tool.store_key===r.store_key)!.key).sort());
+        });
+        assert.equal(input.length,45);
+        for(const [i,target] of input.entries()){
+          const row=rowFor(target);
+          if(target.store_key==='store_8'||(mode==='mixed'&&target.installation_id==='app0')){
+            assert.equal(out[i],undefined);
+            assert.ok((postgres.catalogDenialDeadline(out,i,who,input,target,row)??0)>Date.now());
+          }else{
+            assert.equal(out[i]?.scope.installation_id,target.installation_id);
+            assert.equal(out[i]?.delegated_grant?.id,row.id);
+          }
+        }
+        sub.diagnostic(JSON.stringify({mode,path,transactions:setup.length,first:setup[0]}));
+        assert.equal(setup.length,6);
+        for(const {sql,params} of setup){
+          assert.match(sql,/set_config\('lock_timeout',[^]*?\$1::int\)::text,true\)/);
+          assert.match(sql,/set_config\('statement_timeout',[^]*?\$2::int\)::text,true\)/);
+          assert.match(sql,/current_setting\('transaction_isolation'\) AS isolation/);
+          assert.deepEqual(params,[1000,5000]);
+        }
+      });
+    }
+    for(const order of [['app0','app1'],['app1','app0']]){
+      await t.test('only the allowed orchard description survives collision with '+order[0]+' first '+path,async sub=>{
+        state='mixed';
+        const pair=order.map(id=>{
+          const row=rowFor(targetFor(id,'store_1'));
+          const tool={...row.tools[1]!,key:'parcel_lookup',description:id==='app0'?'Read the meadow parcel.':'Read the orchard parcel.'};
+          return {...row,tools:[tool],approved:[structuredClone(tool)]};
+        });
+        const {who,input,out}=await observe(pair,async()=>{
+          const response=await route(path);
+          assert.equal(response.status,200);
+          const wire=await response.text();
+          assert.deepEqual(parcels(wire).map(p=>[p.name,p.description]),[['parcel_lookup','Read the orchard parcel.']]);
+          assert.doesNotMatch(wire,/meadow|app0|app1|session_revision|resource_binding_id|delegated_grant|installation_id|00000000-0000-4000-8000-000000000[01]00/i);
+        });
+        const i=locate(input,targetFor('app0','store_1')),j=locate(input,targetFor('app1','store_1'));
+        assert.equal(out[i],undefined);
+        assert.ok((postgres.catalogDenialDeadline(out,i,who,input,input[i]!,pair[i]!)??0)>Date.now());
+        assert.equal(out[j]?.scope.installation_id,'app1');
+        assert.equal(out[j]?.delegated_grant?.id,pair[j]!.id);
+      });
+    }
+  }
+
+  const denied=targetFor('app0'),otherDenied=targetFor('app1'),sibling=targetFor('app1','store_1');
+  const trio=[denied,otherDenied,sibling].map(rowFor);
+  await t.test('two genuine denials reject changing only index or only target',async sub=>{
+    state='installed';
+    const {who,input,out}=await observe(trio,async()=>{assert.deepEqual((await list()).map(tool=>tool.name),['parcel_catalog_11']);});
+    const i=locate(input,denied),j=locate(input,otherDenied);
+    assert.notEqual(i,j);
+    for(const k of [i,j]){
+      assert.equal(out[k],undefined);
+      assert.ok((postgres.catalogDenialDeadline(out,k,who,input,input[k]!,trio[k]!)??0)>Date.now());
+    }
+    assert.equal(postgres.catalogDenialDeadline(out,j,who,input,denied,trio[i]!),undefined);
+    assert.equal(postgres.catalogDenialDeadline(out,i,who,input,otherDenied,trio[i]!),undefined);
+    assert.equal(out[locate(input,sibling)]?.delegated_grant?.id,rowFor(sibling).id);
+  });
+  for(const fault of ['plain denial','copied array','swapped denial positions','changed operation','missing grant fence','missing connected custody','expired caller','inactive principal']){
+    await t.test('coherent catalog fails closed on '+fault,async sub=>{
+      state=fault==='inactive principal'?'role change':'installed';
+      const removed:string[]=[];
+      const missing=fault==='missing grant fence'?trio[0]!.id:fault==='missing connected custody'?trio[0]!.sessions[0]![0]:undefined;
+      if(missing){
+        const execute=fixture.db.execute;
+        sub.mock.method(fixture.db,'execute',async(query:Parameters<typeof execute>[0])=>{
+          const result=await execute(query);
+          if(!dialect.sqlToQuery(query).sql.includes('WITH catalog_bindings'))return result;
+          return {rows:result.rows.filter(row=>{
+            if(!row||typeof row!=='object'||!('id' in row)||typeof row.id!=='string'||row.id!==missing)return true;
+            removed.push(row.id);
+            return false;
+          })};
+        });
+      }
+      const verifiedBefore:boolean[]=[];
+      let returned:Result|undefined;
+      const {who,input,originalInput,out}=await observe(trio,async()=>{
+        await assert.rejects(list(),{message:'APP_INSTALLED_TOOL_UNAVAILABLE'});
+      },(result,targets,caller)=>{
+        const i=locate(targets,denied),j=locate(targets,otherDenied);
+        verifiedBefore.push(...[i,j].map(k=>(postgres.catalogDenialDeadline(result,k,caller,targets,targets[k]!,trio[k]!)??0)>Date.now()));
+        returned=fault==='copied array'?[...result]:result;
+        if(fault==='plain denial')Object.assign(result,{[i]:{kind:'denied',index:i,...denied}});
+        if(fault==='swapped denial positions'){
+          Object.assign(targets[i]!,otherDenied);
+          Object.assign(targets[j]!,denied);
+        }
+        if(fault==='changed operation')Object.assign(targets[i]!,{operation:'send'});
+        if(fault==='expired caller')sub.mock.method(Date,'now',()=>caller.access_expires_at+1);
+        return returned;
+      });
+      assert.ok(returned);
+      assert.deepEqual(verifiedBefore,[!missing&&fault!=='inactive principal',fault!=='inactive principal']);
+      assert.equal(postgres.catalogDenialDeadline(returned,locate(originalInput,denied),who,input,denied,trio[0]!),undefined);
+      assert.equal(!!postgres.catalogDenialDeadline(returned,locate(originalInput,otherDenied),who,input,otherDenied,trio[1]!),
+        !['inactive principal','expired caller','swapped denial positions','copied array'].includes(fault));
+      assert.deepEqual(removed,missing?[missing,missing]:[]);
+      if(fault==='inactive principal')assert.ok(out.every(slot=>slot===undefined));
+      else assert.equal(out[locate(input,sibling)]?.delegated_grant?.id,rowFor(sibling).id);
+      if(fault==='expired caller')assert.ok(Date.now()>=who.access_expires_at);
+    });
+  }
 });
