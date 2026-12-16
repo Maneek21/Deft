@@ -33,6 +33,7 @@ import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
 import { useToast } from './toast';
 import { useKeepAtEnd } from '@/hooks/use-keep-at-end';
+import { NoticeSlot } from '@/components/notification-toasts';
 import { AgentActionCard } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { roomActions, useRoomPendingApprovals, useRoomReceipts } from '@/hooks/use-room-receipts';
@@ -898,8 +899,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
       }
       style={{ background: 'var(--surface)', borderLeft: isMobile ? undefined : '1px solid var(--ghost-border)' }}
     >
-      {/* Header */}
+      {/* Header; notification cards stand under it (components/notification-toasts.tsx). */}
       <div
+        data-room-header=""
         className="flex min-h-[48px] flex-shrink-0 items-center justify-between px-4"
         style={{ borderBottom: '1px solid var(--ghost-border)' }}
       >
@@ -927,6 +929,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
           </button>
         )}
       </div>
+
+      {/* Notification cards take their room here, under the header, at every width (components/notification-toasts.tsx). */}
+      <NoticeSlot listRef={listRef} />
 
       {/* Content */}
       <div ref={listRef} className="flex-1 overflow-y-auto px-4">
