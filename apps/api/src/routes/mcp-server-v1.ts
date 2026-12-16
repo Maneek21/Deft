@@ -602,19 +602,21 @@ async function auditMcpCall(params: {
 
 async function auditMcpDiscovery(params: {
   resolved: ResolvedGateway;
+  outcome: string;
   metadata?: Record<string, unknown>;
 }) {
-  try {
-    for (const employee of params.resolved.gateway_employees) {
+  for (const employee of params.resolved.gateway_employees) {
+    try {
       await recordAttempt(id=>({kind:'agent',row:{
         id,org_id: params.resolved.org_id,
         employee_id: employee.employee_id,
         tool_name: 'tools/list',
-        success: true,
-        error: null,
-        metadata: {...params.metadata,request_id:id,outcome:'ok'},
+        success: params.outcome==='ok',
+        error: params.outcome==='ok'?null:'Catalog request failed',
+        metadata: {...params.metadata,request_id:id,outcome:params.outcome},
       }}));
 
+      if(params.outcome!=='ok')continue;
       await db.execute(sql`
         UPDATE agent_employees
         SET
@@ -627,9 +629,9 @@ async function auditMcpDiscovery(params: {
         WHERE id = ${employee.employee_id}
           AND org_id = ${params.resolved.org_id}
       `);
+    } catch {
+      console.warn('[mcp-v1] employee catalog recording failed');
     }
-  } catch (err) {
-    console.warn('[mcp-v1] auditMcpDiscovery failed:');
   }
 }
 
@@ -800,6 +802,9 @@ function presentCatalog(principal: ResolvedMcpPrincipal, catalog: Array<{name:st
 
 async function employeeCall(c: Context, resolved: ResolvedGateway, requested: string,
   args: Record<string,unknown>, protocol?: RequestProtocolMetadata) {
+  if(resolved.gateway_employees.length!==1){
+    await recordRefusal({...resolved,kind:'agent',scopes:resolved.scopes??[]},protocol?'jsonrpc':'legacy');
+  }
   const employee = resolveAuthenticatedEmployee(resolved);
   const name = canonicalName(requested, TOOL_ALIASES);
   const ctx: ToolContext = {
@@ -901,10 +906,17 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
           : await HUMAN_TOOLS[name]!(args, scoped);
       }
     } else {
-      const execute = principal.kind === 'human' && name && !reservedNames().includes(name)
+      let execute;
+      try {
+        execute = principal.kind === 'human' && name && !reservedNames().includes(name)
         ? await (await import('../lib/app-installed-tool-discovery.js')).resolveInstalledTool(name, {
           kind: 'personal_mcp', org_id: principal.org_id, user_id: principal.user_id, token_id: principal.token_id,
         }, reservedNames()) : undefined;
+      } catch(error) {
+        return errorResult(error instanceof Error && error.message==='APP_INSTALLED_TOOL_AMBIGUOUS'
+          ? 'More than one account supplies this tool. Resolve the conflict before retrying. No action was attempted.'
+          : 'Tool access could not be verified. Refresh tools/list. No action was attempted.');
+      }
       if (!execute) {
         if (modern) throw new McpJsonRpcError(-32602, 'Unknown tool', 200);
         return errorResult('Unknown tool');
@@ -912,7 +924,7 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
       operation = name;
       result = textResult(await execute(args));
     }
-    if (native && principal.role==='guest' && !guestReceiptIsSafe(result)) {
+    if (native && principal.role==='guest' && !guestReceiptIsSafe(result,wasReplayed(result))) {
       outcome='uncertain';
       return errorResult('UNKNOWN_COMPLETION: Check the current state before retrying.');
     }
@@ -944,10 +956,14 @@ async function recordPersonal(principal:McpHumanPrincipal,operation:string,surfa
     }}));
 }
 
+function admissionOutcome(error:unknown){
+  return error instanceof McpAuthError && error.status===429?'throttled':'refused';
+}
+
 async function malformedCall(c:Context,principal:ResolvedMcpPrincipal,surface:string){
   try { admit(c,principal,'unknown',{}); }
   catch(error){
-    await recordRefusal(principal,surface,'unknown','throttled');
+    await recordRefusal(principal,surface,'unknown',admissionOutcome(error));
     if(error instanceof McpAuthError)return error;
     throw error;
   }
@@ -956,6 +972,18 @@ async function malformedCall(c:Context,principal:ResolvedMcpPrincipal,surface:st
 
 async function recordRefusal(principal:ResolvedMcpPrincipal,surface:string,name='unknown',outcome='refused'){
   if(principal.kind!=='agent')return recordPersonal(principal,name,surface,outcome);
+  if(principal.gateway_employees.length!==1){
+    // Record the credential refusal on each associated employee without selecting
+    // an acting employee or marking any of them reachable.
+    for(const candidate of principal.gateway_employees){
+      await recordAttempt(id=>({kind:'agent',row:{
+        id,org_id:principal.org_id,employee_id:candidate.employee_id,tool_name:'unknown',
+        success:false,error:'Tool request failed',
+        metadata:{surface,outcome,principal_kind:'agent',request_id:id,ambiguous_principal:true},
+      }}));
+    }
+    return;
+  }
   const employee=resolveAuthenticatedEmployee(principal);
   await auditMcpCall({ctx:{org_id:principal.org_id,employee_id:employee.employee_id,employee_slug:employee.slug,
     trust_level:employee.trust_level,token_id:principal.token_id,scopes:principal.scopes},
@@ -965,12 +993,12 @@ async function recordRefusal(principal:ResolvedMcpPrincipal,surface:string,name=
 async function privateCall(c:Context, principal:ResolvedMcpPrincipal, name:typeof PRIVATE_MCP_TOOL_NAMES[number],
   args:Record<string,unknown>,surface:string){
   try{admit(c,principal,name,args);}
-  catch(error){await recordRefusal(principal,surface,name,'throttled');throw error;}
+  catch(error){await recordRefusal(principal,surface,name,admissionOutcome(error));throw error;}
   const disabled=principal.kind==='agent' && principal.gateway_employees.some(employee=>
     isAgentToolDisabled(employee.disabled_tools,name,{}, {source:'external'}));
   const schema=name==='app_private_resource_read'?PrivateMcpReadInput:
     name==='app_private_resource_cite'?PrivateMcpCiteInput:PrivateMcpSearchInput;
-  if(disabled||!privateMcpCatalog(principal).some(tool=>tool.name===name)
+  if(c.req.raw.signal.aborted||disabled||!privateMcpCatalog(principal).some(tool=>tool.name===name)
       ||Buffer.byteLength(JSON.stringify(args))>PRIVATE_MCP_WIRE_LIMITS.input_bytes||!schema.safeParse(args).success){
     await recordRefusal(principal,surface,name);
     return errorResult(disabled ? 'Tool is disabled for this agent employee' : 'Private App context is unavailable for this credential.');
@@ -979,9 +1007,24 @@ async function privateCall(c:Context, principal:ResolvedMcpPrincipal, name:typeo
   return dispatchPrivateMcpTool(principal,name,args,c.req.raw.signal);
 }
 
-async function admitCatalog(c:Context,principal:ResolvedMcpPrincipal,surface:string){
-  try{admit(c,principal,'tools/list',{});}
-  catch(error){await recordRefusal(principal,surface,'tools/list','throttled');throw error;}
+async function recordedCatalog(c:Context,principal:ResolvedMcpPrincipal,surface:string,params:unknown,
+  metadata:Record<string,unknown>={}){
+  let outcome='refused';
+  try {
+    admit(c,principal,'tools/list',{});
+    if(params!==undefined&&!isRecord(params))throw new McpJsonRpcError(-32602,'Invalid catalog request.');
+    const tools=principal.kind==='agent'?agentEmployeeCatalog(principal,principal)
+      :sortedCatalog(await humanCatalog(principal));
+    const page=presentCatalog(principal,tools,params);
+    outcome='ok';
+    return page;
+  } catch(error) {
+    outcome=error instanceof McpAuthError?admissionOutcome(error):error instanceof McpJsonRpcError?'refused':'failed';
+    throw error;
+  } finally {
+    if(principal.kind==='agent')await auditMcpDiscovery({resolved:principal,outcome,metadata:{...metadata,surface,method:'tools/list'}});
+    else await recordPersonal(principal,'tools/list',surface,outcome);
+  }
 }
 
 // ─── MCP streamable-http single-endpoint dispatcher ──────────────────────
@@ -1107,28 +1150,7 @@ mcpServerV1Routes.post('/', async (c) => {
       const bearer = extractBearer(c.req.header('Authorization'));
       if (!bearer) throw new McpAuthError(401, 'unauthorized', 'Missing bearer token');
       const principal = await resolveMcpPrincipal(bearer, () => clientKey(c));
-      await admitCatalog(c,principal,'jsonrpc');
-      if (principal.kind === 'human' || principal.kind === 'oauth') {
-        const tools = sortedCatalog(await humanCatalog(principal));
-        return {
-          ...presentCatalog(principal,tools,body.params),
-          ...(requestMetadata.era === 'modern'
-            ? { ttlMs: 0, cacheScope: 'private' as const }
-            : {}),
-        };
-      }
-      const resolved = principal as ResolvedGateway;
-      const catalog = agentEmployeeCatalog(resolved, principal);
-      const page = presentCatalog(principal,catalog,body.params);
-      await auditMcpDiscovery({
-        resolved,
-        metadata: {
-          surface: 'jsonrpc',
-          request_id: randomUUID(),
-          method: 'tools/list',
-          ...requestAuditMetadata(requestMetadata),
-        },
-      });
+      const page=await recordedCatalog(c,principal,'jsonrpc',body.params,requestAuditMetadata(requestMetadata));
       return {
         ...page,
         ...(requestMetadata.era === 'modern'
@@ -1238,8 +1260,6 @@ mcpServerV1Routes.post('/tools/list', async (c) => {
     return errorResponse(c, 500, 'internal', 'Auth resolver error');
   }
 
-  try { await admitCatalog(c,principal,'legacy'); }
-  catch(error){if(error instanceof McpAuthError)return errorResponse(c,error.status,error.code,error.message);throw error;}
   let params:unknown;
   if (c.req.raw.body) {
     try {
@@ -1251,31 +1271,21 @@ mcpServerV1Routes.post('/tools/list', async (c) => {
       }));
       params=await readMcpRequestJson(new Request(c.req.raw.url,{method:'POST',headers:c.req.raw.headers,
         body:stream,signal:c.req.raw.signal,duplex:'half'} as RequestInit));
-      if(!isRecord(params))return errorResponse(c,400,'bad_request','Invalid catalog request');
+    } catch(error){
+      const limit=requestBodyLimitResponse(c,error);
+      if(limit){
+        try {await recordedCatalog(c,principal,'legacy',null);} catch { /* Retain transport limit. */ }
+        return limit;
+      }
+      params=null;
     }
-    catch (error) { return requestBodyLimitResponse(c,error) ?? errorResponse(c,400,'bad_request','Invalid catalog request'); }
   }
-  if (principal.kind === 'human' || principal.kind === 'oauth') {
-    try { return c.json(presentCatalog(principal,sortedCatalog(await humanCatalog(principal)),params)); }
-    catch (error) { return error instanceof McpJsonRpcError ? errorResponse(c,400,'bad_request',error.message)
-      : errorResponse(c,500,'CATALOG_CHANGED','Refresh the tool list and try again.'); }
+  try {return c.json(await recordedCatalog(c,principal,'legacy',params));}
+  catch(error){
+    if(error instanceof McpAuthError)return errorResponse(c,error.status,error.code,error.message);
+    if(error instanceof McpJsonRpcError)return errorResponse(c,400,'bad_request',error.message);
+    return errorResponse(c,500,'CATALOG_CHANGED','Refresh the tool list and try again.');
   }
-
-  const resolved = principal as ResolvedGateway;
-
-  // Discovery describes capabilities; trust and approval policy is enforced
-  // for the resolved caller at tools/call time. Conservative employees must
-  // still be able to propose governed writes for human review.
-  const catalog = agentEmployeeCatalog(resolved, principal);
-  let page;
-  try { page = presentCatalog(principal,catalog,params); }
-  catch { return errorResponse(c,400,'bad_request','Restart tools/list with a valid catalog request.'); }
-  await auditMcpDiscovery({
-    resolved,
-    metadata: { surface: 'legacy', method: 'tools/list' },
-  });
-
-  return c.json(page);
 });
 
 mcpServerV1Routes.post('/tools/call', async (c) => {
@@ -1302,10 +1312,13 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
   try {
     body = await requestJson<typeof body>(c);
   } catch (error) {
+    const limited = requestBodyLimitResponse(c, error);
+    if (limited) {
+      await malformedCall(c,principal,'legacy');
+      return limited;
+    }
     const denied=await malformedCall(c,principal,'legacy');
     if(denied)return errorResponse(c,denied.status,denied.code,denied.message);
-    const limited = requestBodyLimitResponse(c, error);
-    if (limited) return limited;
     return errorResponse(c, 400, 'bad_request', 'Invalid JSON body');
   }
   const toolName = body?.name;

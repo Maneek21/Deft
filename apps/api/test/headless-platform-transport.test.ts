@@ -77,6 +77,19 @@ test('private and employee catalogs, admission and refusal records on both trans
       }while(cursor);
       return all;
     };
+    for(const kind of ['human','agent','oauth']){
+      state.actor.kind=kind;
+      records.clear();
+      const invalid=await request(list,{cursor:'invalid'},'tools/list');
+      assert.equal(invalid.status,rpc?200:400);
+      assert.equal(records.size,1);
+      assert.equal([...records.values()][0].metadata.outcome,'refused');
+      records.clear();
+      await names();
+      assert.ok(records.size>0);
+      assert.ok([...records.values()].every(r=>r.metadata.outcome==='ok'));
+    }
+    state.actor.kind='human';
     const expected=[...inventory.read,...priv].sort();
     const actual=await names();
     t.diagnostic(JSON.stringify({rpc,expected:expected.length,actual:actual.length,extra:actual.filter(x=>!expected.includes(x)),missing:expected.filter(x=>!actual.includes(x))}));
@@ -145,6 +158,28 @@ test('private and employee catalogs, admission and refusal records on both trans
     assert.equal(malformed.status,429);
     assert.ok(malformed.headers.has('retry-after'));
   }
+  const chunk=new Uint8Array(1024*1024);
+  for(const path of ['/','/tools/call','/tools/list']){
+    const stream=new ReadableStream({start(controller){
+      for(let i=0;i<33;i++)controller.enqueue(chunk);
+      controller.close();
+    }});
+    records.clear();
+    const response=await routes.request(path,{method:'POST',headers:{...headers,'content-length':'1'},body:stream,duplex:'half'} as RequestInit);
+    assert.equal(response.status,413,path);
+    assert.equal(records.size,path==='/'?0:1);
+  }
+  state.actor.kind='agent';
+  state.actor.gateway_employees.push({...state.actor.gateway_employees[0]!,employee_id:'second'});
+  for(const path of ['/','/tools/list','/tools/call']){
+    records.clear();
+    const response=await request(path,path==='/tools/call'?input:{},path==='/tools/call'?'tools/call':'tools/list');
+    assert.equal(response.status,403);
+    assert.equal(records.size,2);
+    assert.ok([...records.values()].every(record=>record.metadata.outcome==='refused'));
+  }
+  state.actor.gateway_employees.pop();
+  state.actor.kind='oauth';
   state.actor.user_id='recovery';
   records.clear();
   state.failures=2;

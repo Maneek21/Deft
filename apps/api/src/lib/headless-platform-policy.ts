@@ -1,12 +1,13 @@
 import type { ToolResult } from './mcp-tools/types.js';
 
 // A minimal completion receipt can never serve as a historical projection.
-export function guestReceiptIsSafe(result:ToolResult) {
+export function guestReceiptIsSafe(result:ToolResult, trustedReplay:boolean) {
   for (const item of result.content) {
     let value;
     try { value=JSON.parse(item.text); } catch { continue; }
     if (value?.status!=='already_completed') continue;
-    return value.replayed===true && Object.keys(value).length===2 && result.content.length===1
+    return trustedReplay && item.type==='text' && (result.isError===undefined||result.isError===false)
+      && value.replayed===true && Object.keys(value).length===2 && result.content.length===1
       && !result.structuredContent && Object.keys(item).length===2
       && Object.keys(result).every(key=>key==='content'||key==='isError')
       && JSON.stringify(value)===item.text;

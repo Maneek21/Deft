@@ -25,10 +25,13 @@ test('aliases and final hints cannot inherit authority', () => {
 test('guest completion envelopes cannot carry an old projection',()=>{
   const text=JSON.stringify({status:'already_completed',replayed:true});
   const result={content:[{type:'text' as const,text}]};
-  assert.ok(guestReceiptIsSafe(result));
-  assert.ok(!guestReceiptIsSafe({...result,structuredContent:{id:'old'}}));
-  assert.ok(!guestReceiptIsSafe({content:[...result.content,...result.content]}));
-  assert.ok(!guestReceiptIsSafe({content:[{type:'text',text:JSON.stringify({...JSON.parse(text),id:'old'})}]}));
+  assert.ok(guestReceiptIsSafe(result,true));
+  assert.ok(!guestReceiptIsSafe(result,false));
+  assert.ok(!guestReceiptIsSafe({...result,isError:true},true));
+  assert.ok(!guestReceiptIsSafe({content:[{type:'image' as 'text',text}]},true));
+  assert.ok(!guestReceiptIsSafe({...result,structuredContent:{id:'old'}},true));
+  assert.ok(!guestReceiptIsSafe({content:[...result.content,...result.content]},true));
+  assert.ok(!guestReceiptIsSafe({content:[{type:'text',text:JSON.stringify({...JSON.parse(text),id:'old'})}]},true));
 });
 
 test('records separate refusal, pending approval, replay and uncertain writes',()=>{
