@@ -211,7 +211,7 @@ export function AuthorshipHover({ editor, authors, readAt = 0, names, onStale }:
   const top = hovered.top - 30 >= 8 ? hovered.top - 30 : hovered.top + 4;
   return (
     <div role="tooltip" className="pointer-events-none fixed z-30 max-w-[min(420px,calc(100vw-16px))] truncate rounded-md px-2 py-1 text-[12px] shadow-md"
-      style={{ top, left: Math.max(hovered.left, 8), background: 'var(--surface-container-high)', color: 'var(--on-surface)', border: '1px solid var(--outline-variant)' }}>
+      style={{ top, left: Math.max(hovered.left, 8), background: 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--ghost-border)' }}>
       {line}
     </div>
   );

@@ -177,10 +177,10 @@ function LockedCardNextStep({ author, selfId }: { author?: MessageAuthor | null;
   return <span className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Ask whoever posted it to share it with you.</span>;
 }
 
-const CARD_FRAME = 'mt-1.5 flex w-full max-w-[360px] min-w-0 items-center gap-3 rounded-lg px-3 py-2';
-const CARD_FRAME_STYLE = { background: 'var(--surface-container)', border: '1px solid var(--outline-variant)' } as const;
+const CARD_FRAME = 'mt-1.5 flex w-full max-w-[360px] min-w-0 items-center gap-3 rounded-lg px-3 py-2.5';
+const CARD_FRAME_STYLE = { background: 'var(--surface-container)', border: '1px solid var(--ghost-border)' } as const;
 /** The 40 px icon tile. */
-const CARD_TILE = 'flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg text-[18px] leading-none';
+const CARD_TILE = 'flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-md text-[16px] leading-none';
 const CARD_TILE_STYLE = { background: 'var(--surface-container-high)' } as const;
 
 /**
@@ -217,7 +217,7 @@ export function DocumentCard({ card, documentId, author, selfId }: {
   }
   const home = card.drive_name ?? 'Shared with you';
   return (
-    <Link href={`/d/${card.id}`} className={`${CARD_FRAME} hover:opacity-90`} style={CARD_FRAME_STYLE} data-testid="document-card">
+    <Link href={`/d/${card.id}`} className={`${CARD_FRAME} transition-colors hover:!border-[var(--input-border)]`} style={CARD_FRAME_STYLE} data-testid="document-card">
       <span className={CARD_TILE} style={CARD_TILE_STYLE}>
         {card.icon ?? <FileText size={18} strokeWidth={1.5} style={{ color: 'var(--on-surface-variant)' }} />}
       </span>

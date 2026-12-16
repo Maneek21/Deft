@@ -29,7 +29,7 @@
 // over its size limit (`history_over_limit`, sent to full access only) is
 // told so.
 
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type RefObject } from 'react';
 import useSWR, { useSWRConfig } from 'swr';
 import useSWRInfinite from 'swr/infinite';
 import { Check, History } from 'lucide-react';
@@ -42,6 +42,7 @@ import { compareVersions, documentFingerprint } from '@/lib/version-compare';
 import { versionCredit, versionDisplayLabel, type VersionKind } from '@/lib/version-labels';
 import { diffSheetSnapshots, evaluateSheet, sameSheetSnapshots, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/sheet-schema';
 import { Callout } from '@/components/controls/callout';
+import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
 import { ChangesPanel } from './changes-panel';
 import { LazyDocumentReadOnly, LazySheetReadOnly } from './document-lazy';
 import { SuggestionChangeList } from './suggestion-change-list';
@@ -334,64 +335,19 @@ function VersionChanges({ comparison: { state, rows, removed } }: { comparison: 
 }
 
 type ViewMode = 'changes' | 'full';
-const VIEW_LABEL: Record<ViewMode, string> = { changes: 'Changes', full: 'Full text' };
+const VIEW_MODES: ReadonlyArray<{ id: ViewMode; label: string }> = [{ id: 'changes', label: 'Changes' }, { id: 'full', label: 'Full text' }];
 
-const VIEW_MODES: readonly ViewMode[] = ['changes', 'full'];
-
-/** The tab a key moves to (the WAI-ARIA tabs pattern): Left and Right wrap around, Home and End go to the ends. */
-export function nextTabIndex(key: string, index: number, count: number): number | null {
-  if (key === 'ArrowRight') return (index + 1) % count;
-  if (key === 'ArrowLeft') return (index - 1 + count) % count;
-  if (key === 'Home') return 0;
-  if (key === 'End') return count - 1;
-  return null;
-}
-
-/**
- * An open version: "Changes" (the default) and "Full text", as segmented tabs, full width. Fix round 1: the tabs
- * pattern by keyboard: one tab stop (the selected tab, roving tabIndex), arrows and Home/End select and focus.
- */
+/** An open version: "Changes" (the default) and "Full text", on the shared tabs (their keyboard is theirs). */
 function VersionView({ scope, documentId, versionId, liveContent, names, isSpreadsheet }: {
   scope: SessionScope; documentId: string; versionId: string; liveContent: LiveContent | null; names: ReadonlyMap<string, string>; isSpreadsheet: boolean;
 }) {
   const [mode, setMode] = useState<ViewMode>('changes');
   const comparison = useComparison(scope, documentId, versionId, liveContent, { isSpreadsheet });
   const ids = useId();
-  const tabs = useRef<Array<HTMLButtonElement | null>>([]);
-  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    const next = nextTabIndex(event.key, index, VIEW_MODES.length);
-    if (next === null) return;
-    event.preventDefault();
-    setMode(VIEW_MODES[next]!);
-    tabs.current[next]?.focus();
-  };
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <div role="tablist" aria-label="Compare with current" className="flex min-w-0 gap-1 rounded-[10px] p-0.5" style={{ background: 'var(--surface-container-high)' }}>
-        {VIEW_MODES.map((value, index) => (
-          <button
-            key={value}
-            ref={(element) => { tabs.current[index] = element; }}
-            type="button"
-            role="tab"
-            id={`${ids}-${value}-tab`}
-            aria-selected={mode === value}
-            aria-controls={`${ids}-view`}
-            tabIndex={mode === value ? 0 : -1}
-            onKeyDown={(event) => onKeyDown(event, index)}
-            onClick={() => setMode(value)}
-            className="deft-control deft-control-sm min-w-0 flex-1 rounded-lg px-2 text-[12px]"
-            style={{
-              background: mode === value ? 'var(--surface)' : 'transparent',
-              color: mode === value ? 'var(--on-surface)' : 'var(--on-surface-variant)',
-              fontWeight: mode === value ? 600 : 400,
-            }}
-          >
-            {VIEW_LABEL[value]}
-          </button>
-        ))}
-      </div>
-      <div role="tabpanel" id={`${ids}-view`} aria-labelledby={`${ids}-${mode}-tab`} className="min-w-0">
+      <SegmentedTabs label="Compare with current" items={VIEW_MODES} value={mode} onChange={setMode} panelId={ids} />
+      <div role="tabpanel" id={ids} aria-labelledby={segmentedTabId(ids, mode)} className="min-w-0">
         {mode === 'changes'
           ? <VersionChanges comparison={comparison} />
           : <VersionPreview scope={scope} documentId={documentId} versionId={versionId} names={names} />}
@@ -509,10 +465,9 @@ export function DocumentHistoryPanel({ documentId, scope, names, liveContent = n
           placeholder="Name this version"
           aria-label="Name this version"
           maxLength={200}
-          className="min-w-0 flex-1 rounded-lg px-2.5 py-1.5 text-[13px]"
-          style={{ background: 'var(--surface)', border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}
+          className="deft-input flex-1"
         />
-        <button type="submit" disabled={busy || !name.trim()} className="deft-btn deft-btn-sm deft-btn-secondary flex-shrink-0">
+        <button type="submit" disabled={busy || !name.trim()} className="deft-btn deft-btn-secondary flex-shrink-0 self-center">
           Save
         </button>
       </form>
@@ -539,7 +494,7 @@ export function DocumentHistoryPanel({ documentId, scope, names, liveContent = n
             const label = versionDisplayLabel(version, names);
             const open = viewing === version.id;
             return (
-              <li key={version.id} className="flex min-w-0 flex-col gap-1.5 rounded-lg px-2 py-2" style={{ background: open ? 'var(--surface-container)' : 'transparent' }}>
+              <li key={version.id} className={`flex min-w-0 flex-col gap-1.5 rounded-md border p-2 ${open ? 'border-[var(--ghost-border)] bg-[var(--surface-container)]' : 'border-transparent'}`}>
                 <div className="flex min-w-0 items-start gap-2">
                   <History size={14} strokeWidth={1.5} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--outline)' }} />
                   <div className="min-w-0 flex-1">

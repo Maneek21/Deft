@@ -86,11 +86,11 @@ export function CanvasPanel({ spaceId, onClose }: Props) {
           <FileText size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
           <input value={title} onChange={e => setTitle(e.target.value)}
             onBlur={() => api.patch(`/api/spaces/${spaceId}/canvas`, { title })}
-            className="text-[0.875rem] font-semibold bg-transparent outline-none"
+            aria-label="Canvas name" className="min-w-0 bg-transparent text-[14px] font-semibold outline-none"
             style={{ color: 'var(--on-surface)' }} />
         </div>
-        <button onClick={onClose} className="p-2 md:p-1 rounded-md min-w-[36px] min-h-[36px] flex items-center justify-center" style={{ color: 'var(--outline)' }}>
-          <X size={14} strokeWidth={1.5} />
+        <button type="button" aria-label="Close" onClick={onClose} className="deft-icon-button flex-shrink-0">
+          <X size={16} strokeWidth={1.75} aria-hidden="true" />
         </button>
       </div>
       <div className="flex-1 overflow-y-auto px-4 py-3">
@@ -98,8 +98,8 @@ export function CanvasPanel({ spaceId, onClose }: Props) {
       </div>
       <div className="px-4 py-2 flex items-center justify-between flex-shrink-0"
         style={{ borderTop: '1px solid var(--ghost-border)' }}>
-        <span className="text-[0.6875rem]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
-          {saving ? 'Saving...' : lastEdited ? `Last edited ${lastEdited}` : ''}
+        <span className="deft-label">
+          {saving ? 'Saving…' : lastEdited ? `Last edited ${lastEdited}` : ''}
         </span>
       </div>
     </div>

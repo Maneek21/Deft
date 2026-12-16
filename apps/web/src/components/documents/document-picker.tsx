@@ -67,7 +67,6 @@ export function DocumentPicker({
     });
   };
 
-  const fieldStyle = { background: 'var(--surface)', border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' } as const;
   return (
     <AppDialog
       onClose={onClose}
@@ -99,36 +98,47 @@ export function DocumentPicker({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter by title"
             aria-label="Filter by title"
-            className="deft-control deft-control-md min-w-0 flex-1 rounded-md px-2 text-[13px]"
-            style={fieldStyle}
+            className="deft-input min-w-0 flex-1"
           />
         </div>
-        <div className="max-h-[320px] min-h-[120px] overflow-y-auto" role="listbox" aria-multiselectable="true" aria-label="Documents">
-          {active.error && <p className="px-2 py-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Couldn&apos;t load documents.</p>}
-          {!active.error && !active.data && <p className="px-2 py-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Loading…</p>}
+        <div className="max-h-[320px] min-h-[120px] overflow-y-auto">
+          {active.error && !active.data && (
+            <div role="alert" className="flex flex-wrap items-center gap-3 px-2 py-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+              <span>Couldn&apos;t load documents.</span>
+              <button type="button" onClick={() => { void active.mutate(); }} className="deft-btn deft-btn-secondary deft-btn-sm">Try again</button>
+            </div>
+          )}
+          {!active.error && !active.data && (
+            <div role="status" aria-label="Loading documents" className="flex flex-col gap-2 px-2 py-2">
+              {[0, 1, 2].map((row) => <div key={row} aria-hidden="true" className="skeleton h-6 w-full" />)}
+            </div>
+          )}
           {active.data && listed.length === 0 && (
             <p className="px-2 py-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>No documents found.</p>
           )}
-          {listed.map((doc) => {
-            const selected = picked.some((item) => item.id === doc.id);
-            const full = !selected && picked.length >= room;
-            return (
-              <button
-                key={doc.id}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                disabled={full}
-                onClick={() => toggle(doc)}
-                className="deft-control deft-control-md flex w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left disabled:opacity-50"
-                style={{ background: selected ? 'var(--accent-muted)' : 'transparent' }}
-              >
-                <span className="flex-shrink-0 text-[13px] leading-none">{doc.icon ?? <FileText size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />}</span>
-                <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: 'var(--on-surface)' }}>{doc.title.trim() || 'Untitled'}</span>
-                {selected && <Check size={14} strokeWidth={2} className="flex-shrink-0" style={{ color: 'var(--primary)' }} />}
-              </button>
-            );
-          })}
+          {listed.length > 0 && (
+            <div role="listbox" aria-multiselectable="true" aria-label="Documents">
+              {listed.map((doc) => {
+                const selected = picked.some((item) => item.id === doc.id);
+                const full = !selected && picked.length >= room;
+                return (
+                  <button
+                    key={doc.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    disabled={full}
+                    onClick={() => toggle(doc)}
+                    className={`deft-control deft-control-md flex w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[var(--on-surface)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:text-[var(--on-surface-variant)] ${selected ? 'deft-option-chosen' : ''}`}
+                  >
+                    <span className="flex-shrink-0 text-[13px] leading-none">{doc.icon ?? <FileText size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />}</span>
+                    <span className="min-w-0 flex-1 truncate text-[13px]">{doc.title.trim() || 'Untitled'}</span>
+                    {selected && <Check size={14} strokeWidth={2} className="flex-shrink-0" style={{ color: 'var(--primary)' }} />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
     </AppDialog>
@@ -141,11 +151,11 @@ export function PendingDocuments({ documents, onRemove }: { documents: readonly 
   return (
     <div className="flex min-w-0 flex-wrap gap-2 px-3 pt-1.5 md:px-4" data-testid="pending-documents">
       {documents.map((doc) => (
-        <div key={doc.id} className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg px-2 py-1 text-[11px]" style={{ background: 'var(--surface-container)' }}>
-          <FileText size={12} className="flex-shrink-0" style={{ color: 'var(--muted)' }} />
-          <span className="max-w-[160px] truncate" style={{ color: 'var(--foreground-secondary)' }}>{doc.title}</span>
-          <button type="button" aria-label={`Remove ${doc.title}`} onClick={() => onRemove(doc.id)} className="p-0.5" style={{ color: 'var(--muted)' }}>
-            <X size={10} strokeWidth={1.5} />
+        <div key={doc.id} className="flex min-w-0 max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-[12px]" style={{ background: 'var(--surface-container)', borderColor: 'var(--ghost-border)' }}>
+          <FileText size={12} className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
+          <span className="max-w-[160px] truncate" style={{ color: 'var(--on-surface-variant)' }}>{doc.title}</span>
+          <button type="button" aria-label={`Remove ${doc.title}`} onClick={() => onRemove(doc.id)} className="deft-icon-button -my-1 -mr-1 flex-shrink-0" style={{ minWidth: 24, minHeight: 24 }}>
+            <X size={12} strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
       ))}
