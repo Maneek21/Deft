@@ -1,17 +1,44 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
-import { api } from '@/lib/api';
+import { useState, useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
+import { api } from '@/lib/api';
+import { PREFIX_MAX, PREFIX_MIN, projectPrefixFrom } from '@/lib/project-prefix';
+import { AppDialog } from './overlay-primitives';
 
-const PRESET_COLORS = [
-  '#D4A853', // amber
-  '#3B82F6', // blue
-  '#8B5CF6', // purple
-  '#22C55E', // green
-  '#EF4444', // red
-  '#6B7280', // gray
+/** The colours a project can have. The colour is the project's data, not the interface's. */
+export const PRESET_COLORS = [
+  { value: '#D4A853', name: 'Amber' },
+  { value: '#3B82F6', name: 'Blue' },
+  { value: '#8B5CF6', name: 'Purple' },
+  { value: '#22C55E', name: 'Green' },
+  { value: '#EF4444', name: 'Red' },
+  { value: '#6B7280', name: 'Gray' },
 ];
+
+/** Six swatches; the chosen one has a ring. Shared by the create and settings boxes. */
+export function ProjectColorField({ value, onChange }: { value: string; onChange: (color: string) => void }) {
+  const labelId = useId();
+  return (
+    <div>
+      <span id={labelId} className="deft-label mb-1.5 block">Color</span>
+      <div role="group" aria-labelledby={labelId} className="-mx-1.5 flex flex-wrap">
+        {PRESET_COLORS.map((color) => {
+          const chosen = value.toLowerCase() === color.value.toLowerCase();
+          return (
+            <button key={color.value} type="button" aria-label={color.name} aria-pressed={chosen} title={color.name} onClick={() => onChange(color.value)} className="deft-control flex h-10 w-10 items-center justify-center rounded-full">
+              <span
+                aria-hidden="true"
+                className="h-7 w-7 rounded-full"
+                style={{ background: color.value, boxShadow: chosen ? '0 0 0 2px var(--surface-container), 0 0 0 4px var(--on-surface)' : undefined }}
+              />
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 type Project = {
   id: string;
@@ -32,23 +59,13 @@ export function CreateProjectModal({ onClose, onCreated }: Props) {
   const [name, setName] = useState('');
   const [prefix, setPrefix] = useState('');
   const [description, setDescription] = useState('');
-  const [color, setColor] = useState('#D4A853');
+  const [color, setColor] = useState(PRESET_COLORS[0]!.value);
   const [prefixManuallyEdited, setPrefixManuallyEdited] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    nameRef.current?.focus();
-  }, []);
-
-  useEffect(() => {
-    function handleEscape(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
-    }
-    document.addEventListener('keydown', handleEscape);
-    return () => document.removeEventListener('keydown', handleEscape);
-  }, [onClose]);
+  const formId = useId();
+  const errorId = `${formId}-error`;
 
   // Auto-generate prefix from name
   useEffect(() => {
@@ -56,22 +73,24 @@ export function CreateProjectModal({ onClose, onCreated }: Props) {
       const words = name.split(/\s+/).filter(Boolean);
       let auto = words.map((w) => w[0]).join('').toUpperCase().slice(0, 4);
       // API requires min 2 chars — pad with next letters from the first word
-      if (auto.length < 2 && words[0]) {
+      if (auto.length < PREFIX_MIN && words[0]) {
         auto = words[0].slice(0, 4).toUpperCase();
       }
       setPrefix(auto);
     }
   }, [name, prefixManuallyEdited]);
 
+  const prefixTooShort = prefix.length > 0 && prefix.length < PREFIX_MIN;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
-    if (prefix.trim().length < 2) {
-      setError('Prefix must be at least 2 characters');
+    if (!name.trim() || submitting) return;
+    if (prefix.trim().length < PREFIX_MIN) {
+      setError(`Prefix must be at least ${PREFIX_MIN} characters`);
       return;
     }
-    if (prefix.trim().length > 6) {
-      setError('Prefix must be 6 characters or fewer');
+    if (prefix.trim().length > PREFIX_MAX) {
+      setError(`Prefix must be ${PREFIX_MAX} characters or fewer`);
       return;
     }
 
@@ -110,188 +129,52 @@ export function CreateProjectModal({ onClose, onCreated }: Props) {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[80] flex items-center justify-center"
-      style={{ background: 'rgba(0, 0, 0, 0.5)' }}
-      onClick={onClose}
+    <AppDialog
+      onClose={onClose}
+      title="Create a project"
+      width={480}
+      initialFocusRef={nameRef}
+      headerActions={<button type="button" onClick={onClose} className="deft-icon-button" aria-label="Close"><X size={16} aria-hidden="true" /></button>}
+      footer={
+        <button type="submit" form={formId} disabled={submitting || !name.trim() || !prefix.trim()} aria-busy={submitting} className="deft-btn deft-btn-primary w-full">
+          {submitting ? 'Creating...' : 'Create project'}
+        </button>
+      }
     >
-      <div
-        className="w-[calc(100vw-2rem)] max-w-[480px] max-h-[90vh] overflow-y-auto rounded-2xl"
-        style={{
-          background: 'var(--card-bg)',
-          border: '1px solid var(--border)',
-          boxShadow: 'var(--shadow-lg)',
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div
-          className="px-5 py-4 flex items-center justify-between"
-          style={{ borderBottom: '1px solid var(--border)' }}
-        >
-          <h2
-            className="text-[15px] font-semibold"
-            style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-          >
-            Create a project
-          </h2>
-          <button
-            onClick={onClose}
-            className="p-1 rounded-md"
-            style={{ color: 'var(--muted)' }}
-            aria-label="Close"
-          >
-            <X size={16} strokeWidth={1.5} />
-          </button>
-        </div>
+      <form id={formId} onSubmit={handleSubmit} className="flex flex-col gap-4">
+        <label className="block">
+          <span className="deft-label mb-1 block">Name</span>
+          <input ref={nameRef} type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Mobile App" className="deft-input" />
+        </label>
 
-        <form onSubmit={handleSubmit} className="p-5">
-          {/* Name */}
-          <div className="mb-3">
-            <label
-              className="text-[12px] font-medium mb-1 block"
-              style={{ color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}
-            >
-              Name
-            </label>
-            <input
-              ref={nameRef}
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Mobile App"
-              className="w-full px-3 py-2 rounded-lg text-[13px] outline-none"
-              style={{
-                background: 'var(--input-bg)',
-                border: '1px solid var(--input-border)',
-                color: 'var(--foreground)',
-                fontFamily: 'var(--font-body)',
-              }}
-              onFocus={(e) => {
-                (e.target as HTMLElement).style.borderColor = 'var(--accent)';
-                (e.target as HTMLElement).style.boxShadow = '0 0 0 3px var(--input-focus)';
-              }}
-              onBlur={(e) => {
-                (e.target as HTMLElement).style.borderColor = 'var(--input-border)';
-                (e.target as HTMLElement).style.boxShadow = 'none';
-              }}
-            />
-          </div>
-
-          {/* Prefix */}
-          <div className="mb-3">
-            <label
-              className="text-[12px] font-medium mb-1 block"
-              style={{ color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}
-            >
-              Prefix <span style={{ color: 'var(--muted)' }}>(used in task IDs like PRJ-1)</span>
-            </label>
+        <div>
+          <label className="block">
+            <span className="deft-label mb-1 block">Prefix (used in task IDs like PRJ-1)</span>
             <input
               type="text"
               value={prefix}
-              onChange={(e) => {
-                setPrefixManuallyEdited(true);
-                setPrefix(e.target.value.toUpperCase().slice(0, 4));
-              }}
+              // No maxLength here: it would cut a pasted "  beacon" before the spaces are taken out.
+              onChange={(e) => { setPrefixManuallyEdited(true); setError(null); setPrefix(projectPrefixFrom(e.target.value)); }}
               placeholder="e.g. MOB"
-              maxLength={4}
-              className="w-full px-3 py-2 rounded-lg text-[13px] outline-none uppercase"
-              style={{
-                background: 'var(--input-bg)',
-                border: '1px solid var(--input-border)',
-                color: 'var(--foreground)',
-                fontFamily: 'var(--font-body)',
-                letterSpacing: '0.05em',
-              }}
-              onFocus={(e) => {
-                (e.target as HTMLElement).style.borderColor = 'var(--accent)';
-                (e.target as HTMLElement).style.boxShadow = '0 0 0 3px var(--input-focus)';
-              }}
-              onBlur={(e) => {
-                (e.target as HTMLElement).style.borderColor = 'var(--input-border)';
-                (e.target as HTMLElement).style.boxShadow = 'none';
-              }}
+              autoCapitalize="characters"
+              autoComplete="off"
+              spellCheck={false}
+              aria-describedby={`${formId}-prefix-rule`}
+              className="deft-input font-mono"
             />
-          </div>
+          </label>
+          <p id={`${formId}-prefix-rule`} className={`mt-1 text-[12px] leading-4 ${prefixTooShort ? 'text-[var(--danger)]' : 'text-[var(--outline)]'}`}>Two to six letters or digits.</p>
+        </div>
 
-          {/* Description */}
-          <div className="mb-4">
-            <label
-              className="text-[12px] font-medium mb-1 block"
-              style={{ color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}
-            >
-              Description <span style={{ color: 'var(--muted)' }}>(optional)</span>
-            </label>
-            <textarea
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="What is this project about?"
-              className="w-full px-3 py-2 rounded-lg text-[13px] outline-none resize-none"
-              rows={2}
-              style={{
-                background: 'var(--input-bg)',
-                border: '1px solid var(--input-border)',
-                color: 'var(--foreground)',
-                fontFamily: 'var(--font-body)',
-              }}
-              onFocus={(e) => {
-                (e.target as HTMLElement).style.borderColor = 'var(--accent)';
-                (e.target as HTMLElement).style.boxShadow = '0 0 0 3px var(--input-focus)';
-              }}
-              onBlur={(e) => {
-                (e.target as HTMLElement).style.borderColor = 'var(--input-border)';
-                (e.target as HTMLElement).style.boxShadow = 'none';
-              }}
-            />
-          </div>
+        <label className="block">
+          <span className="deft-label mb-1 block">Description (optional)</span>
+          <textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What is this project about?" rows={2} className="deft-input resize-none" />
+        </label>
 
-          {/* Color picker */}
-          <div className="mb-4">
-            <label
-              className="text-[12px] font-medium mb-2 block"
-              style={{ color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}
-            >
-              Color
-            </label>
-            <div className="flex gap-2">
-              {PRESET_COLORS.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => setColor(c)}
-                  className="w-7 h-7 rounded-full flex items-center justify-center transition-transform"
-                  style={{
-                    background: c,
-                    transform: color === c ? 'scale(1.15)' : 'scale(1)',
-                    boxShadow: color === c ? `0 0 0 2px var(--card-bg), 0 0 0 4px ${c}` : 'none',
-                  }}
-                />
-              ))}
-            </div>
-          </div>
+        <ProjectColorField value={color} onChange={setColor} />
 
-          {/* Error */}
-          {error && (
-            <p className="text-[12px] mb-3" style={{ color: 'var(--danger)' }}>
-              {error}
-            </p>
-          )}
-
-          {/* Submit */}
-          <button
-            type="submit"
-            disabled={submitting || !name.trim() || !prefix.trim()}
-            className="w-full py-2 rounded-lg text-[13px] font-medium text-white transition-opacity"
-            style={{
-              background: 'var(--accent-fill)',
-              opacity: submitting || !name.trim() || !prefix.trim() ? 0.5 : 1,
-              fontFamily: 'var(--font-heading)',
-            }}
-          >
-            {submitting ? 'Creating...' : 'Create project'}
-          </button>
-        </form>
-      </div>
-    </div>
+        {error && <p id={errorId} role="alert" className="text-[13px] leading-5 text-[var(--danger)]">{error}</p>}
+      </form>
+    </AppDialog>
   );
 }

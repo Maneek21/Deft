@@ -139,10 +139,10 @@ try {
     'A task description has no Notify mentions button: saving tells the people tagged');
   await page.waitForTimeout(9000);
   await shot('06-task-description-published');
-  await page.getByRole('button', { name: /References/ }).click();
+  await page.getByRole('tab', { name: /References/ }).click();
   await page.getByText(/Mentioned in ·/).waitFor();
   await shot('07-task-backlinks');
-  await page.getByRole('button', { name: /^Comments/ }).click();
+  await page.getByRole('tab', { name: /^Comments/ }).click();
   const comment = page.locator('[contenteditable=true]').first();
   await comment.fill('Comment review by ');
   await choose(comment, 'Sam', /^Sam$/);
