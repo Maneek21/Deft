@@ -43,17 +43,25 @@ export function checkToolReadStart(expiresAt:number|undefined,started:number):as
  if(expiresAt===undefined||!Number.isFinite(started)||!Number.isFinite(expiresAt))throw stale();
  if(expiresAt<=started)throw denied();
 }
+// Drizzle creates a transaction object per BEGIN. Share only setup completion
+// and isolation, never evidence, identities or a pooled connection.
+const transactionSetup=new WeakMap<AppRunTransaction,Promise<unknown>>();
 /** Clamp once per existing strict transaction, preserving shorter server limits. */
 export async function boundToolRead(tx:AppRunTransaction,expiresAt?:number,started=Date.now(),requireFreshSnapshot=false){
  checkToolReadStart(expiresAt,started);
  const remaining=Math.floor(expiresAt-Date.now());
  if(!Number.isFinite(remaining)||remaining<1)throw stale();
- const result=await tx.execute(sql`SELECT set_config('lock_timeout',
+ let setup=transactionSetup.get(tx);
+ if(!setup){
+  setup=tx.execute(sql`SELECT set_config('lock_timeout',
    LEAST(COALESCE(NULLIF((SELECT setting::int FROM pg_settings WHERE name='lock_timeout'),0),1000),${Math.min(1000,remaining)}::int)::text,true),
    set_config('statement_timeout',
    LEAST(COALESCE(NULLIF((SELECT setting::int FROM pg_settings WHERE name='statement_timeout'),0),5000),${Math.min(5000,remaining)}::int)::text,true),
-   current_setting('transaction_isolation') AS isolation`);
- if(requireFreshSnapshot&&result.rows[0]?.isolation!=='read committed')throw stale();
+   current_setting('transaction_isolation') AS isolation`).then(result=>result.rows[0]?.isolation);
+  transactionSetup.set(tx,setup);
+ }
+ const isolation=await setup;
+ if(requireFreshSnapshot&&isolation!=='read committed'||!(expiresAt>Date.now()))throw stale();
 }
 export function toolEvidenceError(error:unknown):never{
  if(error instanceof ZodError||error instanceof AppError&&error.code==='APP_ACCESS_DENIED'&&error.status===403

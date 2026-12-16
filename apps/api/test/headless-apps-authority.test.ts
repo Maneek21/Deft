@@ -37,7 +37,7 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
     schema_version:'deft.app_upgrade_registration.v1',org_id:uuid(900),installation_id:uuid(901),
     registration_id:uuid(i),binding_id:uuid(i),runtime_epoch:2,source_registration_id:uuid(902),
     source_runtime_epoch:1,profile_digest:digest,transport_digest:digest,proof_id:uuid(903),
-  }])}));
+  },uuid(900),uuid(i)])}));
   const failure=Object.assign(Error('timeout'),{code:'55P03'});
   type Session=import('../src/lib/app-connection-session-service.js').AppConnectionSessionRecord;
   let repaired:Session|undefined;
@@ -81,8 +81,10 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
         const gate=state.startsWith('alias ')?aliasRows.slice(0,state==='alias overflow'&&afterGrant?257:256):[];
         if(state==='alias duplicate'&&afterGrant)gate[1]={...gate[1]!,version:gate[0]!.version};
         if(state==='alias changed'&&afterGrant)gate.pop();
+        if(state==='alias entity'&&afterGrant)gate[0]={...gate[0]!,version:JSON.stringify([...JSON.parse(gate[0]!.version).slice(0,3),uuid(850)])};
+        if(state.startsWith('foreign bad')&&afterGrant)gate.push({...aliasRows[0]!,kind:'foreign_alias',version:'[1,null]'});
         if(state==='alias invalid'&&afterGrant)gate[1]={...gate[1]!,version:'[1,null]'};
-        return {rows:[...gate,...(state.startsWith('foreign ')?[{kind:'eligibility',id:afterGrant?(state==='foreign churn'?'2':'257'):'1'}]:[]),
+        return {rows:[...gate,...(state.startsWith('foreign ')?[{kind:'eligibility',id:afterGrant?(state==='foreign overflow'?'257':'2'):'1'}]:[]),
           {kind:'action_binding',id:action.action_binding_id,version:'1'},
           {kind:'action_registration',id:'reg',version:state==='action drift'&&afterGrant?'2':'1'},
           {kind:'action_provider',id:'prov',version:'1'},...grants,{kind:'active_binding',id:'binding',version:state==='revocation'&&order.includes('app1')?2:1},
@@ -252,15 +254,20 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
   state='action drift';afterGrant=false;
   await assert.rejects(actionRead(),{code:'APP_STALE',status:409});
   callerOwned=true;
-  const outer={...tx,execute:fixture.db.execute};
+  let outer={...tx,execute:fixture.db.execute};
   const release=()=>gateway.toolAccount(actor,target,'read',outer as never,action);
+  setup=0;
   state='action valid';
   assert.equal((await release()).expires_at,Date.parse(consent.expires_at));
+  await release();
+  assert.equal(setup,1,'one T1 statement per supplied transaction');
   for(state of ['fixed snapshot','action drift','drift successor','drift continuation','drift registry_proof','drift registry_trust']){
+    outer={...tx,execute:fixture.db.execute};
     afterGrant=false;
     await assert.rejects(release(),{code:'APP_STALE',status:409},state);
     assert.equal(afterGrant,state!=='fixed snapshot');
   }
+  outer={...tx,execute:fixture.db.execute};
   state='file wait';
   process.env.DEFT_APP_CONNECTION_HTTP_CONFIG=path;
   for(const testRead of [release,()=>gateway.toolAccount(actor,target,'read')]){
@@ -312,11 +319,19 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
   assert.ok((await gateway.toolAccounts(aliasActor,collisions)).every(Boolean));
   state='alias changed';afterGrant=false;
   await assert.rejects(gateway.toolAccount(aliasActor,target,read),{code:'APP_STALE',status:409});
+  afterGrant=false;
+  await assert.rejects(gateway.toolAccounts(aliasActor,collisions),/APP_INTEGRATION_CATALOG_UNAVAILABLE/);
   state='foreign churn';afterGrant=false;
   assert.ok((await gateway.toolAccount(actor,target,read)).identity);
-  state='foreign overflow';afterGrant=false;
-  await assert.rejects(gateway.toolAccount(actor,target,read),{code:'APP_CONNECTION_PROFILE_UNAVAILABLE',status:503});
-  for(state of ['alias overflow','alias duplicate','alias invalid']){
+  afterGrant=false;
+  assert.ok((await gateway.toolAccounts(actor,collisions)).every(Boolean));
+  for(state of ['foreign bad','foreign overflow']){
+    afterGrant=false;
+    await assert.rejects(gateway.toolAccounts(actor,collisions),/APP_INTEGRATION_CATALOG_UNAVAILABLE/);
+    afterGrant=false;
+    await assert.rejects(gateway.toolAccount(actor,target,read),{code:'APP_CONNECTION_PROFILE_UNAVAILABLE',status:503});
+  }
+  for(state of ['alias entity','alias overflow','alias duplicate','alias invalid']){
     afterGrant=false;
     await assert.rejects(gateway.toolAccount(aliasActor,target,read),{code:'APP_CONNECTION_PROFILE_UNAVAILABLE',status:503},state);
     afterGrant=false;
@@ -434,6 +449,15 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
   const {currentCatalogStores,currentAppDataAuthority}=await import('../src/lib/app-data-authority.js');
   const owner={...actor,org_id:root.scope.org_id,user_id:root.scope.owner_user_id};
   const guard=Object.assign(async()=>{},{current_web_session_expires_at:()=>expiry});
+  setup=0;
+  predecessors.push(prior,root);
+  const web=()=>currentAppDataAuthority(owner,repaired!.session_id,'store_1',guard,false,undefined,'none',false,started,outer as never);
+  assert.deepEqual((await web()).consent_connection_ids,[repaired.session_id,prior.session_id,root.session_id]);
+  predecessors.push(prior,{...root,revision:2});
+  await assert.rejects(web(),{code:'APP_ACCESS_DENIED',status:403});
+  predecessors.push(prior,{...root,state:'disconnected'});
+  await assert.rejects(web(),{code:'APP_ACCESS_DENIED',status:403});
+  assert.equal(setup,0,'no tool settings on Web transaction');
   predecessors.push(prior,root,prior,root);
   const scalarStore=await currentAppDataAuthority(owner,repaired.session_id,'store_1',guard,false,undefined,'none',true);
   const listing=await currentCatalogStores(owner,repaired.session_id,['store_1'],guard);

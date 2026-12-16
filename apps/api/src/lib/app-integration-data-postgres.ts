@@ -44,7 +44,7 @@ async function catalogFence(reader:Pick<AppRunTransaction,'execute'>,actor:AppIn
   ), eligible_aliases AS (
    -- Match the registry's active-version join before narrowing to this owner.
    -- Count an audit row once even when the registration has multiple bindings.
-   SELECT a.org_id,a.id,a.xmin::text AS version,
+   SELECT a.org_id,a.id,a.entity_id,a.xmin::text AS version,
      CASE WHEN octet_length(a.metadata::text)<=4096 THEN a.metadata END AS metadata
    FROM audit_log a
    WHERE a.org_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(deployment.orgs)}::jsonb)) AND a.actor_type='system' AND a.entity_type='app_runtime_registration'
@@ -126,7 +126,8 @@ async function catalogFence(reader:Pick<AppRunTransaction,'execute'>,actor:AppIn
      AND app_installation_id IN (SELECT id FROM installs) AND app_version_id IN (SELECT active_version_id FROM installs)
    UNION ALL SELECT 'source_action',p.id,coalesce(b.xmin::text,'absent')
      FROM action_pins p LEFT JOIN app_runtime_bindings b ON b.org_id=${org} AND b.id=p.id
-   UNION ALL SELECT 'alias',id,jsonb_build_array(version,metadata)::text FROM aliases
+   UNION ALL SELECT CASE WHEN org_id=${org} THEN 'alias' ELSE 'foreign_alias' END,
+     id,jsonb_build_array(version,metadata,org_id,entity_id)::text FROM eligible_aliases
    UNION ALL SELECT 'registry_proof',id,version FROM proofs
    UNION ALL SELECT 'registry_trust',id,xmin::text FROM audit_log WHERE org_id=${org}
      AND actor_type='human' AND entity_type='app_installation' AND entity_id IN (SELECT id FROM installs)
@@ -135,21 +136,23 @@ async function catalogFence(reader:Pick<AppRunTransaction,'execute'>,actor:AppIn
   ) SELECT kind,id,version FROM versions ORDER BY kind,id,version`);
  const unavailable=()=>new AppError('Connection registry not verified','APP_CONNECTION_PROFILE_UNAVAILABLE',503);
  if(rows.rows.some(row=>row.kind==='eligibility'&&Number(row.id)>256))throw unavailable();
- const aliases=rows.rows.filter(row=>row.kind==='alias');
+ const aliases=rows.rows.filter(row=>row.kind==='alias'||row.kind==='foreign_alias');
  if(aliases.length>256)throw unavailable();
  if(aliases.length){
   const {UpgradeRegistrationAliasSchema}=await import('./app-upgrade-trust-registry.js');
   const seen=new Set<string>();
   for(const row of aliases){
-   const alias=UpgradeRegistrationAliasSchema.safeParse(JSON.parse(String(row.version))[1]);
-   if(!alias.success||alias.data.org_id!==org)throw unavailable();
-   const key=JSON.stringify([alias.data.registration_id,alias.data.runtime_epoch]);
+   const [,metadata,auditOrg,registration]=JSON.parse(String(row.version));
+   const alias=UpgradeRegistrationAliasSchema.safeParse(metadata);
+   if(!alias.success||alias.data.org_id!==auditOrg||alias.data.registration_id!==registration
+      ||(row.kind==='alias')!==(auditOrg===org))throw unavailable();
+   const key=JSON.stringify([auditOrg,alias.data.registration_id,alias.data.runtime_epoch]);
    if(seen.has(key))throw unavailable();
    seen.add(key);
   }
  }
  if((await connectionRegistryFence()).generation!==deployment.generation)throw changed();
- return [...rows.rows.filter(row=>row.kind!=='eligibility'),{kind:'deployment',id:'registry',version:deployment.generation}];
+ return [...rows.rows.filter(row=>row.kind!=='eligibility'&&row.kind!=='foreign_alias'),{kind:'deployment',id:'registry',version:deployment.generation}];
 }
 const callerSchema=z.strictObject({org_id:z.string().min(1),user_id:z.string().min(1),kind:z.enum(['human','defty','personal_mcp','capture_policy','notification_policy']),
  principal_id:z.string().min(1),access_expires_at:z.number().finite().optional(),authorization_version:z.number().int().positive().optional(),
@@ -322,7 +325,7 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
      if(error instanceof AppError&&isAppIntegrationAccountDenied(error))return error;
      throw error;
     });
-   if(tx)await boundToolRead(tx,actor.data.access_expires_at,started,true);
+   if(actor.data.access_expires_at<=Date.now())throw changed();
    if(!isDeepStrictEqual(before,await observe()))throw changed();
    const now=Date.now();
    if(!Number.isFinite(now)||actor.data.access_expires_at<=now)throw changed();
@@ -425,7 +428,7 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
   }
   const {guard}=principal;
   if(tx){
-   if(tool)await boundToolRead(tx,access,started,true);
+   if(tool&&access<=Date.now())throw changed();
    let live:LiveAttachmentSyncBindingAuthority|undefined;
    const locked=await currentAppConnectionReadAuthority({...owner,access_expires_at:access},{installation_id:reviewed.scope.installation_id,target_key:reviewed.scope.target_key},guard,tool?.action??'none',tx,undefined,value=>{live=value;},!!tool,started);
    if(!isDeepStrictEqual(locked.scope,reviewed.scope)||!isDeepStrictEqual(locked.action_consents??[],reviewed.action_consents??[])
@@ -446,7 +449,7 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
    if(actor.kind==='capture_policy'||actor.kind==='notification_policy')permission=await currentIntegrationPolicyAuthority(options,actor,{...target,resource_binding_id:reviewed.scope.resource_binding_id},purpose,tx);
    else if(actor.kind==='human')permission={identity:principalIdentity,expires_at:principalExpiry};
    else{
-    if(tx&&tool)await boundToolRead(tx,access,started,true);
+    if(tx&&tool&&access<=Date.now())throw changed();
     // NOWAIT bounds row contention without changing the scalar autocommit
     // boundary. The caller-owned execution path keeps its original lock.
     const result=grants?{rows:grants.get(grantKey(target,reviewed.scope.resource_binding_id))??[]}:await (tx??db).execute(sql`SELECT id, revision, operations, expires_at${observation?sql`,xmin::text AS version`:sql.empty()} FROM app_integration_principal_grants
@@ -495,7 +498,7 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
  const gateway=createAppIntegrationDataGateway({account,journal,
   async preauthenticate(scope,authorization){await (await import('./app-connection-session-registry.js')).preauthenticateAppConnectionTransport(scope,authorization);},
   async authenticate(scope,authorization){(await withRegistryGeneration(()=>getAppConnectionSessionRegistry())).authenticate(scope,authorization);},
-  async transport(reviewed,request,signal){return (await getAppConnectionSessionRegistry()).dataRuntime(reviewed.scope,reviewed.profile as Parameters<Awaited<ReturnType<typeof getAppConnectionSessionRegistry>>['dataRuntime']>[1]).request(request,signal);}
+  async transport(reviewed,request,signal){return (await withRegistryGeneration(()=>getAppConnectionSessionRegistry())).dataRuntime(reviewed.scope,reviewed.profile as Parameters<Awaited<ReturnType<typeof getAppConnectionSessionRegistry>>['dataRuntime']>[1]).request(request,signal);}
  });
  return Object.freeze({...gateway,
   toolAccounts:(...args:Parameters<typeof toolAccounts>)=>withRegistryGeneration(()=>toolAccounts(...args)),

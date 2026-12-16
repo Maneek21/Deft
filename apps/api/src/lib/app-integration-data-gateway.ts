@@ -77,7 +77,12 @@ export function createAppIntegrationDataGateway<Tx>(ports:AppIntegrationDataGate
    const row=await retained(input.request_id);
    if(!isDeepStrictEqual(row.context,input))throw denied();const account=await same(row);
    const after=await retained(input.request_id);if(!isDeepStrictEqual(after,row))throw denied();await ports.authenticate(input.scope,authorization);
-   return AppDataRuntimeAuthorityResultSchema.parse({...input,allowed:true,expires_at:new Date(Math.min(Date.parse(input.expires_at),account.expires_at,row.authority_expires_at)).toISOString()});
+   const deadline=Math.min(Date.parse(input.expires_at),account.expires_at,row.authority_expires_at);
+   if(!isDeepStrictEqual(after,row)||!isDeepStrictEqual(row.context,input)||row.state!=='inflight'
+    ||account.identity!==row.identity||!isDeepStrictEqual(account.scope,input.scope)
+    ||!isDeepStrictEqual(account.connection,input.connection)||!isDeepStrictEqual(account.authority,input.authority)
+    ||!Number.isFinite(deadline)||!(deadline>now()))throw denied();
+   return AppDataRuntimeAuthorityResultSchema.parse({...input,allowed:true,expires_at:new Date(deadline).toISOString()});
   }
  });
 }

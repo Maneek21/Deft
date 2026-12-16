@@ -30,7 +30,7 @@ export async function readSavedAppDataConnection(locator:AppConnectionSessionLoc
  const record=parsed.data;
  if(row.form_session_id!==null){
   const validate=async(tx:AppRunTransaction)=>{
-   if(strictToolRead)await boundToolRead(tx,expiresAt,started);
+   if(strictToolRead&&!supplied)await boundToolRead(tx,expiresAt,started);
    return validateStoredFormConnection(tx,locator,record,strictToolRead);
   };
   try{await (supplied?validate(supplied):db.transaction(validate));}

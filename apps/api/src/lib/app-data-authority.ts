@@ -1,3 +1,4 @@
+import {z} from 'zod';
 import {parseAppAuthorityManifest} from './app-authority-manifest.js';
 import {collectAppDataContext} from './app-data-context-collection.js';
 import {withAppDataDiagnostic,measureAppDataPhase} from './app-data-diagnostics.js';
@@ -46,26 +47,26 @@ type AuthorityTx=import('./app-run-repository.js').AppRunTransaction;
 function onAuthorityConnection<T>(tx:AuthorityTx|undefined,work:(connection:AuthorityTx)=>Promise<T>){
  return tx?work(tx):db.transaction(work);
 }
-async function strictRepairLineage(current:AppConnectionSessionRecord,expiresAt:number|undefined,started:number,supplied?:AuthorityTx){
+async function repairLineage(strictToolRead:boolean,current:AppConnectionSessionRecord,expiresAt:number|undefined,started:number,supplied?:AuthorityTx){
  return onAuthorityConnection(supplied,async tx=>{
-  await boundToolRead(tx,expiresAt,started);
+  if(strictToolRead&&!supplied)await boundToolRead(tx,expiresAt,started);
   const lineage=[current],seen=new Set([current.session_id]);
   let record=current;
   while(record.credential_repair){
    const id:string=record.credential_repair.source.session_id;
-   if(seen.has(id))throw staleEvidence();
+   if(seen.has(id))throw strictToolRead?staleEvidence():appDataDenied();
    seen.add(id);
    const [row]=await tx.select({repairRecord:appConnectionSessions.record}).from(appConnectionSessions)
     .where(and(eq(appConnectionSessions.org_id,current.scope.org_id),eq(appConnectionSessions.owner_user_id,current.scope.owner_user_id),
      eq(appConnectionSessions.session_id,id))).for('share');
-   if(!row)throw staleEvidence();
+   if(!row)throw strictToolRead?staleEvidence():appDataDenied();
    const source=AppConnectionSessionRecordSchema.parse(row.repairRecord);
    consentRepair.assertAppDataConsentRepairSource(current,record,source);
    lineage.push(source);
    record=source;
   }
   return lineage;
- }).catch(toolEvidenceError);
+ }).catch(error=>{if(strictToolRead)toolEvidenceError(error);throw error;});
 }
 async function currentAppDataBase(caller:Pick<ExperienceCaller,'org_id'|'user_id'|'access_expires_at'>,sessionId:string,guard:WebAuthorityGuard,
  requiredAction?:{action_key:string;action_binding_id:string}|'none',strictToolRead=false,began=Date.now(),supplied?:AuthorityTx){
@@ -75,7 +76,7 @@ async function currentAppDataBase(caller:Pick<ExperienceCaller,'org_id'|'user_id
  const locator={org_id:caller.org_id,owner_user_id:caller.user_id,session_id:sessionId};
  const session=await measureAppDataPhase('session_read',()=>readSavedAppDataConnection(locator,strictToolRead,access,began,supplied));if(!session||session.state!=='connected'||!session.runtime_session_ref||!session.account)throw appDataDenied();
  if(!await onAuthorityConnection(supplied,async tx=>{
-  if(strictToolRead)await boundToolRead(tx,access,began);
+  if(strictToolRead&&!supplied)await boundToolRead(tx,access,began);
   return appConnectionUpgradeSourceIsAvailable(tx,{...locator,purpose:'saved_read'});
  }))throw strictToolRead?staleEvidence():appDataDenied();
  let reviewedDeclarations:CurrentAppConnectionReviewedDeclarations|undefined;
@@ -88,7 +89,7 @@ async function currentAppDataBase(caller:Pick<ExperienceCaller,'org_id'|'user_id
  if(declared==='credential_form.v1'){
   try{
    await onAuthorityConnection(supplied,async tx=>{
-    if(strictToolRead)await boundToolRead(tx,access,began);
+    if(strictToolRead&&!supplied)await boundToolRead(tx,access,began);
     if(!await validateStoredFormConnection(tx,locator,session))await validateContinuationCarrier(tx,session,true);
    });
   }catch(error){
@@ -116,7 +117,7 @@ async function currentAppDataBase(caller:Pick<ExperienceCaller,'org_id'|'user_id
  const policy=manifest.owner_connections?.find(item=>item.resource_key===current.scope.resource_key&&item.provider_profile_key===current.profile.key
   &&item.runtime_requirement_key===current.profile.runtime_requirement_key);if(!policy)throw appDataDenied();
  const connection=AppDataConnectionSchema.parse({session_id:sessionId,session_revision:session.revision,runtime_session_ref:session.runtime_session_ref,account_ref:session.account.account_ref});
- const consentConnections=await measureAppDataPhase('consent_connections',()=>(strictToolRead||supplied)&&session.credential_repair?strictRepairLineage(session,access,began,supplied):consentRepair.appDataConsentConnections(session));
+ const consentConnections=await measureAppDataPhase('consent_connections',()=>(strictToolRead||supplied)&&session.credential_repair?repairLineage(strictToolRead,session,access,began,supplied):consentRepair.appDataConsentConnections(session));
  if(strictToolRead){
   const now=Date.now(),deadline=Math.min(current.expires_at,appConsentDeadline(current.scope.consent_expires_at,current.scope.consent_lifetime));
   if(!Number.isFinite(deadline)||!Number.isFinite(began)||!Number.isFinite(now))throw staleEvidence();
@@ -202,7 +203,7 @@ export async function currentAppDataContext(caller:Pick<ExperienceCaller,'org_id
   capture:()=>currentAppDataBase(caller,sessionId,guard,'none'),
   identity:base=>({scope:base.current.scope,profile:base.current.profile,connection:base.connection,declarations:base.declarations,policy:base.policy,consentConnections:base.consentConnections}),
   ...(options.includeIdentities===false?{}:{metadata:async(base:AppDataBase)=>{for(const declaration of selected(base)){
-   try{const identities=await metadata(declaration.key);if(identities.length)return identities;}catch(error){if(!(error instanceof AppError)||(error.code==='APP_CONNECTION_PROFILE_UNAVAILABLE'||error.details?.reason==='registry_changed'))throw error;}
+   try{const identities=await metadata(declaration.key);if(identities.length)return identities;}catch(error){if(!(error instanceof AppError)||error.status===503||error.details?.reason==='registry_changed')throw error;}
   }return [];}}),
   stores:async base=>{
    const declarations=selected(base),keys=declarations.map(item=>item.key);
@@ -211,7 +212,7 @@ export async function currentAppDataContext(caller:Pick<ExperienceCaller,'org_id
    const stores=[];for(const declaration of declarations){try{
     const authority=resolveAppDataStore(base,declaration.key,'optional',rows.filter(row=>row.store_key===declaration.key));
     stores.push(authority);
-   }catch(error){if(!(error instanceof AppError))throw error;}}
+   }catch(error){if(!(error instanceof AppError)||error.status===503||error.details?.reason==='registry_changed')throw error;}}
    return stores;
   },finish:finishAppDataBase,denied:appDataDenied,
  });
@@ -258,6 +259,22 @@ async function appDataRuntimeAuthorityOwned(raw:unknown,authorization:string|und
  return AppDataRuntimeAuthorityResultSchema.parse({...input,allowed:true,expires_at:new Date(deadline).toISOString()});
 }
 
+function propagateReleaseFailure(error:unknown) {
+ // A wrapped operational failure must not turn into a definitive refusal.
+ let cause=error;
+ for(let depth=0;depth<8&&cause instanceof Error;depth++,cause=cause.cause){
+  if(cause instanceof AppError&&(cause.status===503||cause.details?.reason==='registry_changed'))throw cause;
+  if('code' in cause&&['55P03','57014','40001','40P01'].includes(String(cause.code)))
+   throw Object.defineProperty(new AppError('App authority unavailable','APP_RUNTIME_UNAVAILABLE',503), 'cause',{value:error});
+ }
+}
+const preparationTimestamp=z.iso.datetime();
+function preparationLive(value:unknown){
+ const parsed=preparationTimestamp.safeParse(value);
+ if(!parsed.success)return false;
+ const deadline=Date.parse(parsed.data);
+ return Number.isFinite(deadline)&&deadline>Date.now();
+}
 /** Additional data proof only. The action runner must independently validate
  * its current action registration/binding, human release and owner action grant.
  * Resource and action registrations can legitimately be distinct. */
@@ -282,7 +299,7 @@ export async function authorizeReleasedAppDataAction(nomination:{org_id:string;o
    sql`${appDataInvocations.result}->'prepared'->>'snapshot_digest'=${input.prepared_digest}`,
    sql`${appDataInvocations.result}->'prepared'->'input'=${JSON.stringify(preparedInput)}::jsonb`)).limit(1);
   const candidates=rows.filter(row=>{const prepared=row.result?.prepared as Record<string,unknown>|undefined;
-   return !!prepared&&prepared.snapshot_id===input.snapshot_id&&prepared.snapshot_digest===input.prepared_digest&&prepared.action_key===nomination.operation_name&&typeof prepared.expires_at==='string'&&Date.parse(prepared.expires_at)>Date.now();});
+   return !!prepared&&prepared.snapshot_id===input.snapshot_id&&prepared.snapshot_digest===input.prepared_digest&&prepared.action_key===nomination.operation_name&&preparationLive(prepared.expires_at);});
   if(!candidates.length)return false;
   const row=candidates.find(candidate=>isDeepStrictEqual((candidate.result!.prepared as Record<string,unknown>).input,preparedInput));if(!row)return false;
   const prepared=verifiedRetainedPreparedRecordAction(row.result!.prepared,nomination.runtime_binding_id);
@@ -294,8 +311,8 @@ export async function authorizeReleasedAppDataAction(nomination:{org_id:string;o
   return current.scope.installation_id===nomination.installation_id&&current.scope.app_version_id===nomination.app_version_id
    &&current.scope.grant_snapshot_id===nomination.grant_snapshot_id&&current.connection.session_revision===input.connection_revision
    &&current.consent?.consent_id===input.data_consent_id&&current.consent.consent_digest===input.data_consent_digest
-   &&current.connection.account_ref===input.account_ref;
- }catch(error){if(error instanceof AppError&&(error.code==='APP_CONNECTION_PROFILE_UNAVAILABLE'||error.details?.reason==='registry_changed'))throw error;return false;}
+   &&current.connection.account_ref===input.account_ref&&preparationLive(prepared.expires_at);
+ }catch(error){propagateReleaseFailure(error);return false;}
 }
 
 /** Future authority never falls back to a retained browser invocation. Only
@@ -342,7 +359,7 @@ async function authorizeReleasedAppDataResourceAction(nomination:Parameters<type
  for(const row of rows){
   const prepared=row.result?.prepared_resource as Record<string,unknown>|undefined;
   if(!prepared||prepared.schema_version!=='deft.app_prepared_resource_action.v1'||prepared.action_key!==nomination.operation_name
-    ||typeof prepared.expires_at!=='string'||Date.parse(prepared.expires_at)<=Date.now()||!isDeepStrictEqual(prepared.input,planInput))continue;
+    ||!preparationLive(prepared.expires_at)||!isDeepStrictEqual(prepared.input,planInput))continue;
   try{
    const caller={org_id:nomination.org_id,user_id:nomination.owner_id,sid:row.web_session_id,access_expires_at:row.access_expires_at.getTime()};
    const current=await currentAppDataAuthority(caller,connection_session_id,resource_store_key,appDataRetainedGuard(caller),true,data_consent_id,{action_key:nomination.operation_name,action_binding_id:nomination.runtime_binding_id});
@@ -350,8 +367,8 @@ async function authorizeReleasedAppDataResourceAction(nomination:Parameters<type
     &&current.scope.grant_snapshot_id===nomination.grant_snapshot_id&&current.connection.session_revision===connection_revision
     &&current.consent?.consent_id===data_consent_id&&current.consent.consent_digest===data_consent_digest
     &&current.connection.account_ref===input.account_ref&&current.scope.resource_key===prepared.resource_key
-    &&current.action_consents?.some(consent=>consent.action_key===nomination.operation_name&&consent.action_binding_id===nomination.runtime_binding_id))return true;
-  }catch(error){if(error instanceof AppError&&(error.code==='APP_CONNECTION_PROFILE_UNAVAILABLE'||error.details?.reason==='registry_changed'))throw error;/* Try only another exact immutable completed disclosure under fresh current human access. */}
+    &&current.action_consents?.some(consent=>consent.action_key===nomination.operation_name&&consent.action_binding_id===nomination.runtime_binding_id)&&preparationLive(prepared.expires_at))return true;
+  }catch(error){propagateReleaseFailure(error);/* Try only another exact immutable completed disclosure under fresh current human access. */}
  }
  return false;
 }
