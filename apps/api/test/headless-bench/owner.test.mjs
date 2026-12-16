@@ -33,15 +33,17 @@ test('workflow selects a stacked owner without requiring benchmark files in the 
   pin('headless/bench',runner);
   const block=marker=>workflow.split(marker)[1].split('run: |')[1].split(/\n      - |\n  smoke:/)[0].trim();
   const shell=process.platform==='win32'?join(execFileSync('git',['--exec-path'],{encoding:'utf8'}).trim(),'../../../bin/bash.exe'):'/bin/bash';
-  function run(b=base,h=subject,combined=false){
+  function run(b=base,h=subject,combined=false,pinned=''){
     writeFileSync(join(cwd,'output'),'');
     const result=spawnSync(shell,['-eo','pipefail','-c',block('Check the executing workflow')+'\n'+block('- id: select')],{
       cwd,encoding:'utf8',env:{...env,GITHUB_EVENT_NAME:'push',GITHUB_SHA:runner,GITHUB_OUTPUT:'output',
-        SOURCE:runner,BASE:combined?b:target,SUBJECT:runner,ACCEPTED:'',BRANCH:combined?'measure/headless-42':'measure/headless-proof-tasks-'+b+'-'+h}});
+        SOURCE:runner,BASE:combined?b:target,SUBJECT:runner,ACCEPTED:pinned,BRANCH:combined?'measure/headless-42':'measure/headless-proof-tasks-'+b+'-'+h}});
     return {status:result.status,output:readFileSync(join(cwd,'output'),'utf8'),error:result.stderr};
   }
   assert.equal(run(target,runner,true).status,0);
   assert.notEqual(run('a'.repeat(40),runner,true).status,0);
+  assert.equal(run(base,subject,false,runner).status,0);
+  assert.notEqual(run(base,subject,false,target).status,0);
   const good=run();
   assert.equal(good.status,0,good.error);
   for(const pair of ['gates='+runner,'base='+base,'subject='+subject,'owner=tasks']) assert.ok(good.output.includes(pair));

@@ -9,6 +9,7 @@ const originalBase = '85688a3d3f346ad289042f5b5c48a3d624ae82b7';
 // overhead (including escapes and spacing at either level) in the sample.
 function encoded(wire,normalized,count) {
   const raw=JSON.parse(wire);
+  const originalModel=JSON.stringify(raw.result);
   const item=raw.result.content[0];
   item.text=JSON.stringify(JSON.parse(item.text));
   const before=JSON.stringify(raw);
@@ -16,7 +17,7 @@ function encoded(wire,normalized,count) {
   return {
     logicalBytes:Buffer.byteLength(wire)-Buffer.byteLength(before)+Buffer.byteLength(after),
     logicalTokens:count(wire)-count(before)+count(after),
-    modelTokens:count(JSON.stringify(normalized)),
+    modelTokens:count(originalModel)-count(JSON.stringify(raw.result))+count(JSON.stringify(normalized)),
   };
 }
 

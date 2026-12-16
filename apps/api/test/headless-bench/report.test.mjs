@@ -78,6 +78,10 @@ test('all nine cells require the correct timed catalog profiles and permission r
     }
     assert.deepEqual(summarize(info,rows,end).failures,[]);
     if (mode!=='quick') {
+      if (mode==='small' && role==='member') {
+        const prior=rows.map(row=>({...row,routeMs:0.5}));
+        assert.ok(summarize(info,rows,end,prior).failures.some(f=>f.includes('/route/1/regression-p95')));
+      }
       const sample=rows.find(row=>row.stage==='warm' && row.round===3 && row.profile==='legacy');
       sample.blockElapsedMs=300001;
       assert.ok(summarize(info,rows,end).invalid.length);

@@ -102,8 +102,8 @@ export function summarize(info, rows, end, baseline) {
         failures.add('invalid credential window');
       }
       const result = evaluate(runs, runs[0][0]?.kind, info.mode, baseline && series(baseline));
-      const routeRuns=runs.map(run=>run.map(row=>({...row,ms:row.routeMs})));
-      const route=evaluate(routeRuns,runs[0][0]?.kind,info.mode);
+      const routes=sets=>sets.map(run=>run.map(row=>({...row,ms:row.routeMs})));
+      const route=evaluate(routes(runs),runs[0][0]?.kind,info.mode,baseline && routes(series(baseline)));
       timing.push({ name, profile, concurrency, ...result,routeStats:route.stats });
       for (const failure of route.failures) failures.add(name + '/route/' + concurrency + '/' + failure);
       for (const failure of result.failures) failures.add(name + '/' + concurrency + '/' + failure);

@@ -1,10 +1,18 @@
 import { isDeepStrictEqual } from 'node:util';
 
+// Compare canonical token magnitudes and raw cap crossings separately on the
+// same metric. Volatile IDs may change the raw count without changing either.
+function missed(metric) {
+  return metric.limit!==null && (metric.value>metric.limit ||
+    (metric.key.endsWith('/tokens') && Number.isSafeInteger(metric.rawBreaches) && metric.rawBreaches>0 &&
+      Number.isSafeInteger(metric.rawMax) && metric.rawMax>metric.limit));
+}
+
 export function subset(previous, current) {
   for (const entries of [previous, current]) {
     if (!Array.isArray(entries) || new Set(entries.map(e => e.key)).size !== entries.length ||
         entries.some(e => !e.key || !Number.isFinite(e.value) || !Number.isFinite(e.limit) ||
-          e.value <= e.limit || !e.owner)) throw Error('Invalid KR1 inventory');
+          e.value<0 || !missed(e) || !e.owner)) throw Error('Invalid KR1 inventory');
   }
   const accepted = new Map(previous.map(entry => [entry.key, entry]));
   for (const entry of current) {
@@ -22,7 +30,7 @@ export function metricRows(fixture, rows, timing) {
     const oauth = ['legacy','group','read'].includes(row.profile);
     const limits = { tokens: row.maxTokens, bytes: row.maxBytes,
       oauthReads: oauth && !['cold','lookupCold','permissionCold'].includes(row.stage) ? 1 : null, taskReads: row.name === 'task_get' ? 2 : null };
-    const add = (name, value, limit = null) => {
+    const add = (name, value, limit = null, rawBreach=false) => {
       const owner = ['oauthReads','authReadsPerRpc'].includes(name) ? 'auth' : row.name === 'tools/list' ? 'platform' :
         row.name === 'document_get' ? 'docs' : row.name === 'attention_digest' ? 'digest' :
         row.name === 'task_create' ? 'tasks' : 'parity';
@@ -31,7 +39,12 @@ export function metricRows(fixture, rows, timing) {
       if (previous && previous.limit !== limit) throw Error('Inconsistent budget');
       if (!distributions.has(key)) distributions.set(key,[]);
       distributions.get(key).push(value);
-      maxima.set(key,{ key, value:Math.max(previous?.value ?? 0,value), limit, owner });
+      const metric={key,value:Math.max(previous?.value ?? 0,value),limit,owner};
+      if (rawBreach || previous?.rawBreaches) {
+        metric.rawBreaches=(previous?.rawBreaches??0)+Number(rawBreach);
+        metric.rawMax=Math.max(previous?.rawMax??0,row.tokens);
+      }
+      maxima.set(key,metric);
     };
     const perPage = row.name === 'tools/list' && row.pages.every(p=>Number.isInteger(p.oauthReads));
     for (const key of ['reads','statements','oauthReads','taskReads','authWrites']) {
@@ -65,9 +78,7 @@ export function metricRows(fixture, rows, timing) {
       add('bytes',row.logicalBytes ?? row.bytes,limits.bytes);
       if (row.logicalTokens!==undefined) {
         add('wireTokens',row.logicalTokens);
-        add('tokens',row.modelTokens ?? row.logicalTokens,limits.tokens);
-        // Even a verified generated identifier cannot hide a raw absolute miss.
-        add('rawTokenExcess',Math.max(0,row.tokens-limits.tokens),0);
+        add('tokens',row.modelTokens ?? row.logicalTokens,limits.tokens,row.tokens>limits.tokens);
       } else add('tokens',row.tokens,limits.tokens);
     }
   }
@@ -98,6 +109,7 @@ export function metricRows(fixture, rows, timing) {
 }
 
 function increased(a,b,paired = true) {
+  if ((b.rawBreaches??0)>(a.rawBreaches??0)) return true;
   if (!/\/p(50|95)$/.test(a.key)) return b.value > a.value;
   if (!Array.isArray(a.values) || a.values.length !== 3 ||
       a.values.some(v => !Number.isFinite(v) || v <= 0) || b.value > a.value * 1.1) return true;
@@ -150,15 +162,16 @@ export function compare(base, head, previous, current, owner) {
     if (regression) failures.push('Regression ' + key);
     const entry = { key, value: a.value, limit: a.limit, owner: a.owner };
     if (timing) entry.values = a.values;
+    if (a.rawBreaches) Object.assign(entry,{rawBreaches:a.rawBreaches,rawMax:a.rawMax});
     const frozen = active.get(key);
-    const known = !!frozen && frozen.owner === a.owner && frozen.limit === a.limit && a.value > a.limit &&
+    const known = !!frozen && frozen.owner === a.owner && frozen.limit === a.limit && missed(a) &&
       !increased(frozen,a,false) && !increased(frozen,b,false) && !regression;
     if (frozen && (frozen.owner !== a.owner || frozen.limit !== a.limit || increased(frozen,a,false))) {
       failures.push('Frozen baseline drift ' + key);
     }
-    if (a.limit !== null && a.value > a.limit) historical.push(entry);
-    if (b.limit !== null && b.value > b.limit) {
-      absolute.push({ ...entry, head: b.value, known });
+    if (missed(a)) historical.push(entry);
+    if (missed(b)) {
+      absolute.push({ ...entry, head: b.value, known, headRawBreaches:b.rawBreaches,headRawMax:b.rawMax });
       if (!known) failures.push('Absolute limit ' + key);
     }
   }
@@ -168,7 +181,7 @@ export function compare(base, head, previous, current, owner) {
     if (active.has(key)) continue;
     const result = after.get(key);
     if (!result || entry.owner !== owner || result.limit !== entry.limit ||
-        result.owner !== entry.owner || result.value > result.limit) failures.push('Unverified removal ' + key);
+        result.owner !== entry.owner || missed(result)) failures.push('Unverified removal ' + key);
     else removed.push({ ...entry, head: result.value, sha: head.sha });
   }
   return { failures, absolute, deltas, historical, removed };
