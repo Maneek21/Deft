@@ -52,7 +52,7 @@ const CLIENT_OPTIONS: ClientOption[] = [
     name: 'Codex',
     fit: 'Recommended token setup',
     detail:
-      'Best for owner-operator workflows: triage messages, read tasks, write wiki, post updates, and leave receipts.',
+      'Review messages and tasks. With write access, update wiki pages and post replies as yourself.',
     setupKind: 'token',
     defaultPreset: 'work',
     tokenName: 'Codex',
@@ -61,7 +61,7 @@ const CLIENT_OPTIONS: ClientOption[] = [
     id: 'claude-code',
     name: 'Claude Code',
     fit: 'Token setup',
-    detail: 'Use the Claude Code CLI with Deft as a remote HTTP MCP server and a bearer header.',
+    detail: 'Connect Claude Code over HTTP with a personal token. Choose only the permissions you need.',
     setupKind: 'token',
     defaultPreset: 'work',
     tokenName: 'Claude Code',
@@ -71,7 +71,7 @@ const CLIENT_OPTIONS: ClientOption[] = [
     name: 'Claude / Claude Desktop',
     fit: 'Remote OAuth connector',
     detail:
-      'Add Deft from Claude settings, not inside a chat. Claude connects from Anthropic cloud and authenticates through OAuth.',
+      'Add Deft in Claude settings if your account allows custom connectors. Review the permissions in Deft when you connect.',
     setupKind: 'oauth',
     defaultPreset: 'read',
     tokenName: 'Claude connector',
@@ -81,7 +81,7 @@ const CLIENT_OPTIONS: ClientOption[] = [
     name: 'ChatGPT / hosted AI apps',
     fit: 'Plan-dependent access',
     detail:
-      'ChatGPT Pro currently supports read/fetch. Full read/write MCP requires an eligible Business or Enterprise/Edu workspace using Developer Mode.',
+      'Check whether your account and workspace allow custom apps and write actions. Some accounts can only search and read.',
     setupKind: 'oauth',
     defaultPreset: 'read',
     tokenName: 'Remote AI app',
@@ -89,9 +89,9 @@ const CLIENT_OPTIONS: ClientOption[] = [
   {
     id: 'headless',
     name: 'Headless / automation',
-    fit: 'Full workspace operation',
+    fit: 'Workspace actions',
     detail:
-      'For scripts and AI clients that operate notes, inbox, approvals, projects, calendar, and agent state without opening Deft.',
+      'For scripts that check your inbox, manage projects or update calendar events. Some actions still need Deft.',
     setupKind: 'token',
     defaultPreset: 'operate',
     tokenName: 'Headless operator',
@@ -138,7 +138,7 @@ const PRESETS: Array<{ id: AccessPreset; title: string; detail: string; scopes: 
   {
     id: 'operate',
     title: 'Operate the workspace',
-    detail: 'Adds calendar writes plus notes, inbox, approvals, projects, and agent operations for headless use.',
+    detail: 'Adds calendar changes, Drive documents, inbox, approvals, projects and agent controls within your permissions.',
     scopes: ALL_SCOPES,
   },
   {
@@ -385,7 +385,7 @@ function permissionLabel(scope: string) {
     'write:wiki': 'Create and update accessible knowledge',
     'write:calendar': 'Create, update and cancel your Deft events',
     'write:modules': 'Create, update and archive app records',
-    'write:workspace': 'Manage your notes, inbox, approvals, projects and agent operations',
+    'write:workspace': 'Manage Drive documents, inbox, approvals, projects and agents. Document edits may become suggestions.',
     'read:apps': 'View installed apps, permissions and health',
     'invoke:apps': 'Prepare and invoke reviewed app actions',
     'read:app-runs': 'Read authorized app run status and results',
@@ -675,14 +675,14 @@ export default function McpAccessPage() {
     ? [
         'In Claude, open Settings or Customize -> Connectors. Do not paste MCP JSON or tokens into a chat.',
         'Add a custom connector and use the Connector URL below.',
-        'Click Connect in Claude. On the Deft approval screen, choose the exact read and write permissions before allowing access.',
+        'Click Connect in Claude. Check the read permissions in Deft and select only the write permissions you need. If Claude requests read-only access, reconnect with a request for write access.',
         'Enable the connector for the chat where Claude should use Deft tools.',
       ]
     : [
         'In ChatGPT web, enable developer mode for an eligible account, then open Settings -> Apps -> Create.',
         'Use the Connector URL below and choose OAuth authentication. Deft publishes the discovery metadata automatically.',
-        'Click Scan Tools and complete the Deft authorization screen. Deft starts scope-less connections read-only; add write permissions only when your ChatGPT plan supports full MCP.',
-        "Create the draft app, enable it in a new chat, and confirm a read. On Business or Enterprise/Edu, test a write action and approve ChatGPT's confirmation prompt.",
+        'Click Scan Tools and review permissions in Deft. If the app specifies no permissions, Deft starts read-only. Choose write permissions only if your account supports actions.',
+        "Enable the draft app in a new chat and test a read. If you allowed writes, review any confirmation before making a change.",
       ];
   const claudeConnectorFields = [
     {
@@ -800,7 +800,9 @@ export default function McpAccessPage() {
                     Your connections
                   </h2>
                   <p className="mt-1 text-sm" style={muted}>
-                    These apps act as you and can only access work you can see.
+                    These apps act as you. Ask for updates each time. A read-only connection cannot make changes.
+                    To request write access, reconnect with the permissions you need if your account allows it.
+                    Document edits may become suggestions. Use Deft for chat corrections, sharing, uploads, meeting invitations and room membership.
                   </p>
                 </div>
                 <button
