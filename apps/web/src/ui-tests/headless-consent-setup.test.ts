@@ -60,7 +60,18 @@ test('private App context is a separate choice for personal tokens', () => {
   assert.doesNotMatch(settings.match(/const APP_SCOPES = .+/)![0], /read:app-private-resources/);
   assert.match(settings, /AVAILABLE_SCOPES = .*'read:app-private-resources'/);
   assert.doesNotMatch(settings, /remote\?\.scopes \?\? AVAILABLE_SCOPES/);
-  assert.match(settings.split('function finishSetup()')[1]!.split('return (')[0]!, /setCustomScopes\(READ_SCOPES\)/);
+  const reset = settings.split('function resetSetup()')[1]!.split('return (')[0]!;
+  assert.match(reset, /setCustomScopes\(READ_SCOPES\)/);
+  assert.match(reset, /setAccessPreset\(selectedClientOption.defaultPreset\)/);
+  assert.match(reset, /setTokenName\(selectedClientOption.tokenName\)/);
+});
+
+test('the authorization action list discloses bulk effects and guest limits', () => {
+  const actions = authorize.split('What this app can do')[1]!.split('</ul>')[0]!;
+  assert.match(actions, /bulk updates/i);
+  assert.match(actions, /guests cannot save workspace memory/i);
+  assert.match(actions, /bulk record creation needs approval in Deft/i);
+  assert.match(actions, /<Cannot>Use App records as a guest<\/Cannot>/);
 });
 
 test('every active resource permission belongs to just one area and narrowing preserves order', () => {

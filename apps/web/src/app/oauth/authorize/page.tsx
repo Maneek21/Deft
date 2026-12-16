@@ -288,7 +288,7 @@ function OAuthAuthorizeContent() {
                       <>
                         <Can>Create tasks in projects you can access</Can>
                         <Can>Comment on visible tasks</Can>
-                        <Can>Update visible task fields, including status</Can>
+                        <Can>Change visible task fields and status, including bulk updates</Can>
                       </>
                     ) : (
                       <Cannot>Create or update tasks</Cannot>
@@ -299,7 +299,7 @@ function OAuthAuthorizeContent() {
                       <Cannot>Post chat messages</Cannot>
                     )}
                     {canWriteWiki ? (
-                      <Can>Create and update wiki knowledge pages</Can>
+                      <Can>Create and update wiki pages within your role. Guests cannot save workspace memory.</Can>
                     ) : (
                       <Cannot>Edit wiki pages</Cannot>
                     )}
@@ -307,7 +307,11 @@ function OAuthAuthorizeContent() {
                       <Can>Manage your native Deft calendar events</Can>
                     )}
                     {canWriteModules ? (
-                      <Can>Create, update, and archive records in apps that are on</Can>
+                      user?.role === 'guest' ? (
+                        <Cannot>Use App records as a guest</Cannot>
+                      ) : (
+                        <Can>Create, update and archive App records. Bulk record creation needs approval in Deft.</Can>
+                      )
                     ) : (
                       <Cannot>Edit app records</Cannot>
                     )}

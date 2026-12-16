@@ -398,12 +398,13 @@ function permissionLabel(scope: string) {
 function accessSummary(selected: string[]) {
   const { effective, missingRecords } = appAccess(selected);
   const scopes = effective.filter(scope => scope !== 'offline_access');
-  if (missingRecords) return 'The selected App capabilities or actions also need read:modules to work. Other permissions still apply.';
+  const note = missingRecords ? ' App inspection and actions require read:modules.' : '';
+  if (!scopes.length && missingRecords) return 'These App permissions cannot be used without read:modules.';
   if (!scopes.length) return 'No permissions granted.';
-  if (scopes.every((scope) => scope.startsWith('read:'))) return 'Read-only access within its granted permissions.';
+  if (scopes.every((scope) => scope.startsWith('read:'))) return 'Read-only access within its granted permissions.' + note;
   if (scopes.some((scope) => scope.startsWith('write:') || scope.startsWith('invoke:')))
-    return 'Can read or make changes within its granted permissions.';
-  return 'Access is defined by the permissions below.';
+    return 'Can make changes within its granted permissions.' + note;
+  return 'Access is defined by the permissions below.' + note;
 }
 
 function PermissionDetails({ scopes }: { scopes: string[] }) {
@@ -769,16 +770,22 @@ export default function McpAccessPage() {
     setSetupOpen(false);
   }
 
-  function finishSetup() {
-    closeSetup();
+  function resetSetup() {
     setCustomScopes(READ_SCOPES);
     setAccessPreset(selectedClientOption.defaultPreset);
-    setSetupStarted(false);
-    setSetupStep(0);
+    setTokenName(selectedClientOption.tokenName);
     setNewToken(null);
     setIssuedTokenId(null);
     setTokenSaved(false);
     setSelectedGrantId('');
+    setError(null);
+    moveStep(0);
+  }
+
+  function finishSetup() {
+    closeSetup();
+    setSetupStarted(false);
+    resetSetup();
   }
 
   return (
@@ -1519,13 +1526,7 @@ export default function McpAccessPage() {
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      setNewToken(null);
-                      setIssuedTokenId(null);
-                      setTokenSaved(false);
-                      setSelectedGrantId('');
-                      moveStep(0);
-                    }}
+                    onClick={resetSetup}
                     className="deft-btn deft-btn-secondary"
                   >
                     Connect another app
