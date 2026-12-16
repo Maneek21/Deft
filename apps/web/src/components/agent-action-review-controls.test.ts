@@ -42,23 +42,25 @@ test('B-review: every Approve and Dismiss control in the card is gated by the vi
         ts.isJsxAttribute(attr) && attr.name.getText(card) === 'onClick'
       ));
       const handler = onClick && ts.isJsxAttribute(onClick) ? onClick.initializer?.getText(card) : '';
-      if (handler === '{handleApprove}') approveButtons.push(node);
+      assert.notEqual(handler, '{handleApprove}', 'the approval goes through the rule of lib/approval-press.ts');
+      if (handler === '{pressMain}') approveButtons.push(node);
       if (handler === '{handleReject}') rejectButtons.push(node);
     }
     ts.forEachChild(node, visit);
   }
   visit(card);
-  assert.equal(approveButtons.length, 2);
-  assert.equal(rejectButtons.length, 2);
+  // One row of buttons for the compact and the full card (170).
+  assert.equal(approveButtons.length, 1);
+  assert.equal(rejectButtons.length, 1);
   const guardOf = (button: ts.JsxElement) => {
     let parent: ts.Node = button.parent;
     while (ts.isParenthesizedExpression(parent)) parent = parent.parent;
     assert.ok(ts.isBinaryExpression(parent), 'the button is rendered behind a condition');
     return parent.left.getText(card);
   };
-  for (const button of approveButtons) assert.equal(guardOf(button), 'reviewControls.approve');
+  for (const button of approveButtons) assert.equal(guardOf(button), "reviewControls.approve && press !== 'none'");
   for (const button of rejectButtons) assert.equal(guardOf(button), 'reviewControls.reject');
-  assert.equal(cardText.match(/\{waitingForReview\}/g)?.length, 2);
+  assert.equal(cardText.match(/\{waitingForReview\}/g)?.length, 1);
   assert.match(cardText, />Waiting for review</);
 });
 

@@ -12,7 +12,6 @@ import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { focusStops, useKeepFocusIn, windowOpen } from '@/hooks/use-keep-focus-in';
 import { SEARCH_OPENED_EVENT } from '@/lib/global-shortcuts';
-import { api } from '@/lib/api';
 
 /**
  * Opens over the page, beside the side menu (which clips what is inside it, so the panel hangs on the body). On a phone
@@ -99,21 +98,11 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
     };
   }, [dismiss, onClose]);
 
-  const { retain, retainedFor } = useRetainedApprovalFailures();
+  const { decide, retainedFor } = useRetainedApprovalFailures();
   const failedApprovals = retainedFor('needs_you', items.flatMap((item) => (item.approval ? [item.approval] : [])));
 
-  const mutateApproval = async (card: AgentAction, action: 'approve' | 'reject') => {
-    const response = await api.post(`/api/agent/actions/${card.id}/${action}`, {});
-    if (!response.ok) {
-      const body = await response.json().catch(() => null) as { error?: string } | null;
-      throw new Error(body?.error ?? `${action} failed`);
-    }
-    const result = await response.json().catch(() => ({ status: action === 'approve' ? 'approved' : 'rejected' }));
-    // A failed approval stays on screen with its reason after the refresh drops it.
-    if (action === 'approve') retain('needs_you', card, result);
-    await refresh();
-    return result;
-  };
+  // Its receipt, or the reason it failed, stays on screen after the refresh drops it.
+  const mutateApproval = (card: AgentAction, action: 'approve' | 'reject') => decide('needs_you', card, action, refresh);
 
   return createPortal(
     <OverlayParentContext.Provider value={layer}>
@@ -150,6 +139,8 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
           </div>
         ))}{items.map((item) => {
           if (item.kind === 'approval' && item.approval) {
+            // What was decided here stands above; this row is an older read of it.
+            if (failedApprovals.some((kept) => kept.id === item.approval!.id)) return null;
             const action: AgentAction = actionFromApproval(item);
             return (
               <div key={item.id} data-approval="" className="py-2">
@@ -158,6 +149,7 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
                   variant="compact"
                   onApprove={() => mutateApproval(action, 'approve')}
                   onReject={() => mutateApproval(action, 'reject')}
+                  keepIn="needs_you"
                 />
               </div>
             );
