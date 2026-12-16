@@ -551,6 +551,15 @@ const journeys = {
         if (!shown) throw new Error(`late card: the card did not show within ${Math.round((Date.now() - askedAt) / 1000)} s of the request`);
         await pause(600);
         note.late_after = await where();
+        // Conductor fix 2 (round 4 films): the card hangs under its request, which has later lines after it, so on a short
+        // or wide screen its buttons can sit outside what the list shows (under the header, or behind the message box).
+        // A person scrolls it into view; the burst is still up. Whether it was in view first is kept.
+        note.late_in_view = await card.evaluate((el) => {
+          const list = el.closest('.overflow-y-auto'); const l = list?.getBoundingClientRect();
+          return [...el.querySelectorAll('button')].filter((b) => b.getBoundingClientRect().height > 0)
+            .every((b) => { const r = b.getBoundingClientRect(); return Boolean(l) && r.top >= l.top && r.bottom <= l.bottom; });
+        });
+        if (!note.late_in_view) { await card.evaluate((el) => el.scrollIntoView({ block: 'end' })); await pause(400); note.late_scrolled = await where(); }
         const parts = {
           main: card.locator('button.deft-btn-primary').first(),
           Dismiss: card.getByRole('button', { name: /^(Dismiss|Decline|Reject)$/ }).first(),
