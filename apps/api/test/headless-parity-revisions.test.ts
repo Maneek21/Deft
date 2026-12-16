@@ -223,6 +223,7 @@ for (const [kind, call] of [
   ['same status', () => humanTaskTransition({task_id: 'task', status: 'todo'}, {...ctx, scopes: ['write:tasks']})],
 ] as const) {
   test('write-only task result omits private description on ' + kind, async t => {
+    t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => fn(db));
     const values: Record<string, unknown> = {id: 'task', title: 'Secret', description: 'Private text',
       status: 'todo', priority: 'p2', assignee_id: 'writer', project_id: 'project'};
     const row = Object.keys(getTableColumns(tasks)).map(key => values[key] ?? null);

@@ -38,6 +38,7 @@ for (const canRead of [false, true]) {
       if (sql.startsWith('select "is_agent"')) dispatches++;
       if (sql.includes('from "users" left join "org_members"')) return {rows: [['member', 'human', false]]};
       if (sql.includes('FROM org_members om')) return {rows: [{id: 'person', name: 'Assignee', email: 'person@example.test'}]};
+      if (sql.includes('from "org_members"')) return {rows: [['membership', 'member']]};
       if (sql.includes('from "projects"')) return {rows: [['project', 'Project name', 'PRJ']]};
       return {rows: []};
     });
@@ -98,6 +99,7 @@ test('old send references restore DM addressing and current fields without repla
   const viewer = {...writer, scopes: ['read:messages', 'write:messages']};
   let receipt: Record<string, unknown> = {};
   let reads = 0;
+  let recipient: {id: string; name: string; email: string} | null = {id: 'person', name: 'Renamed', email: 'now@example.test'};
   t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
     if (q.text.includes('client_id')) return {rows: [[{result: textResult(receipt)}]]};
     if (q.text.includes('from "users" left join "org_members"')) return {rows: [['member','human',false]]};
@@ -105,8 +107,7 @@ test('old send references restore DM addressing and current fields without repla
       assert.match(q.text, /\"messages\".\"user_id\" = /);
       reads++;
       const row: Record<string, unknown> = {id: 'sent', user_id: 'writer', space_id: 'direct', content: 'Current', metadata: {}};
-      return {rows: [[...Object.keys(getTableColumns(messages)).map(key => row[key] ?? null), 'Direct',
-        {id: 'person', name: 'Renamed', email: 'now@example.test'}]]};
+      return {rows: [[...Object.keys(getTableColumns(messages)).map(key => row[key] ?? null), 'Direct', 'dm', recipient, 'member']]};
     }
     assert.fail('Unexpected additional lookup');
   });
@@ -137,6 +138,14 @@ test('old send references restore DM addressing and current fields without repla
     assert.equal((await send()).isError, true);
   }
   assert.equal(reads, 3);
+  receipt = {id: 'sent', target_kind: 'dm', target_user_id: 'wrong'};
+  assert.equal((await send()).isError, true);
+  recipient = null;
+  receipt = {id: 'sent', target_kind: 'dm', target_user_id: 'person', target_user_email: 'stale@example.test'};
+  const visibleMessage = JSON.parse((await send()).content[0]!.text);
+  assert.equal(visibleMessage.content, 'Current');
+  assert.equal(visibleMessage.target_kind, 'dm');
+  for (const key of ['target_user_id', 'target_user_name', 'target_user_email']) assert.equal(visibleMessage[key], null);
 });
 
 test('inactive document and inbox retries never report completion', async t => {

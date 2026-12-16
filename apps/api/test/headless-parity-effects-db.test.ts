@@ -11,8 +11,8 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
-import { events, jobQueue, oauthAuditEvents, nativeCreateRequests, orgMembers, orgs, projects, tasks, taskActivity, taskComments, users, spaces, spaceMembers, messages, wikiOpsLog, wikiCitations, savedViews, wikiPages } from '@deft/db/schema';
-import { closeDb, db } from '../src/lib/db.js';
+import { notifications, projectSpaces, attentionItems, events, jobQueue, oauthAuditEvents, nativeCreateRequests, orgMembers, orgs, projects, tasks, taskActivity, taskComments, users, spaces, spaceMembers, messages, wikiOpsLog, wikiCitations, savedViews, wikiPages } from '@deft/db/schema';
+import { closeDb, db, type DbTransaction } from '../src/lib/db.js';
 import { runMcpWrite } from '../src/lib/mcp-receipts.js';
 import { calendarCreateAdapter, humanCalendarEventUpdate, humanCalendarEventCancel, humanCalendarEventCreate } from '../src/lib/mcp-tools/human/domains/calendar.js';
 import { memoryWriteAdapter, humanMemoryList, humanMemoryWrite, humanWikiUpsert } from '../src/lib/mcp-tools/human/domains/knowledge.js';
@@ -21,7 +21,7 @@ import { withIdempotency } from '../src/lib/mcp-tools/human/idempotency.js';
 import { textResult } from '../src/lib/mcp-tools/types.js';
 import { humanMessagePost, humanSendMessage } from '../src/lib/mcp-tools/human/domains/chat.js';
 import { humanFetch } from '../src/lib/mcp-tools/human/domains/search.js';
-import { humanAttentionDigest } from '../src/lib/mcp-tools/human/domains/triage.js';
+import { humanAttentionDigest, humanAttentionList, humanInboxMarkAllRead } from '../src/lib/mcp-tools/human/domains/triage.js';
 import { humanMemberGet } from '../src/lib/mcp-tools/human/domains/people.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -31,6 +31,7 @@ after(closeDb);
 
 test('native writes and receipts agree, retries read current permissions and never repeat effects', { skip: !url }, async t => {
   const orgId = randomUUID(), userId = randomUUID(), other = randomUUID();
+  const room = randomUUID(), source = randomUUID();
   const ctx = { org_id: orgId, user_id: userId, role: 'member' as const,
     scopes: ['read:messages', 'read:workspace', 'read:tasks', 'read:wiki', 'read:calendar', 'write:wiki', 'write:calendar'] };
   const sockets = setupSocket(createServer());
@@ -44,7 +45,7 @@ test('native writes and receipts agree, retries read current permissions and nev
   try {
     await db.insert(users).values([{ id: userId, name: 'Writer' }, { id: other, name: 'Other', email: other + '@example.test' }]);
     await db.insert(orgMembers).values([userId, other].map(user_id => ({ org_id: orgId, user_id, role: 'member' as const })));
-    const room = randomUUID(), source = randomUUID();
+
     await db.insert(spaces).values({id: room, org_id: orgId, name: 'Readable', type: 'public'});
     await db.insert(messages).values({id: source, org_id: orgId, user_id: other, space_id: room, content: 'Source'});
     for (const target of [{space_id: room}, {space_name: 'Readable'}, {source_message_id: source}]) {
@@ -266,9 +267,43 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.ok(!JSON.stringify(inactiveWiki).includes(joinedPage.id));
     assert.doesNotMatch(inactiveWiki.content[0]!.text, /Joined|slug|url/);
     const writer = {...ctx, scopes: [...ctx.scopes, 'write:tasks', 'write:workspace']};
+    // Retain the room link and lead assignment after workspace membership ends.
+    const led = and(eq(projects.org_id, orgId), eq(projects.id, hidden));
+    await db.update(projects).set({lead_id: userId}).where(led);
+    await db.insert(projectSpaces).values({project_id, space_id: room});
+    const notice = randomUUID();
+    await db.insert(notifications).values({id: notice, org_id: orgId, user_id: userId, title: 'Unread', type: 'system'});
+    const inactiveEffects = async () => ({
+      spaces: (await db.select().from(spaces).where(eq(spaces.org_id, orgId))).length,
+      messages: (await db.select().from(messages).where(eq(messages.org_id, orgId))).length,
+      jobs: (await db.select().from(jobQueue).where(eq(jobQueue.org_id, orgId))).length,
+      tasks: (await db.select({id: tasks.id}).from(tasks).where(eq(tasks.org_id, orgId))).length,
+      counters: await db.select({counter: projects.task_counter}).from(projects).where(eq(projects.org_id, orgId)).orderBy(projects.id),
+      activity: (await db.select().from(taskActivity).where(eq(taskActivity.org_id, orgId))).length,
+      attention: (await db.select().from(attentionItems).where(eq(attentionItems.org_id, orgId))).length,
+      receipts: (await db.select().from(oauthAuditEvents).where(eq(oauthAuditEvents.org_id, orgId))).length,
+      broadcasts: broadcast.mock.callCount(),
+    });
+    const inactiveBefore = await inactiveEffects();
+    for (const call of [
+      () => humanMessagePost({space_id: room, content: 'Inactive post', idempotency_key: randomUUID()}, chat),
+      () => humanSendMessage({space_id: room, content: 'Inactive send', idempotency_key: randomUUID()}, chat),
+      () => humanSendMessage({thread_id: source, content: 'Inactive reply', idempotency_key: randomUUID()}, chat),
+      () => humanSendMessage({user_id: other, content: 'Inactive direct', idempotency_key: randomUUID()}, chat),
+      () => humanTaskCreate({project_id, title: 'Inactive room', assignee_id: other, idempotency_key: randomUUID()}, writer),
+      () => humanTaskCreate({project_id: hidden, title: 'Inactive lead', assignee_id: other, idempotency_key: randomUUID()}, writer),
+      () => humanInboxMarkAllRead({idempotency_key: randomUUID()}, writer),
+      () => humanAttentionList({}, writer),
+    ]) assert.equal((await call()).isError, true);
+    assert.deepEqual(await inactiveEffects(), inactiveBefore);
+    assert.equal((await db.select().from(notifications).where(eq(notifications.id, notice)))[0]!.is_read, false);
+    await db.delete(notifications).where(eq(notifications.org_id, orgId));
+    await db.delete(projectSpaces).where(eq(projectSpaces.space_id, room));
+    await db.update(projects).set({lead_id: null}).where(led);
     assert.equal((await humanTaskUpdate({task_id: child, patch: {title: 'Inactive'}}, writer)).isError, true);
     assert.equal((await humanTaskTransition({task_id: child, status: 'done'}, writer)).isError, true);
     await db.update(orgMembers).set({is_active: true, role: 'owner'}).where(membership);
+    assert.deepEqual(await humanInboxMarkAllRead({idempotency_key: randomUUID()}, writer), textResult({marked_read: 0}));
     const parentWhere = and(eq(projects.org_id, orgId), eq(projects.id, hidden));
     const readChild = async () => JSON.parse((await humanTaskGet({task_id: child}, ctx)).content[0]!.text).task;
     assert.equal((await readChild()).parent_task_id, parent);
@@ -323,9 +358,9 @@ test('native writes and receipts agree, retries read current permissions and nev
     for (const [key, address, kind, person] of [
       ['person', {user_id: other}, 'dm', other],
       ['thread', {thread_id: sent.id}, 'thread', null],
-      ['direct-room', {space_id: dm}, 'space', null],
+      ['fresh-room', {space_id: dm}, 'space', null],
     ] as const) {
-      const args = {...address, content: 'Hello', idempotency_key: key};
+      const args = {...address, content: 'Hello ' + key, idempotency_key: key};
       const initial = JSON.parse((await humanSendMessage(args, chat)).content[0]!.text);
       assert.equal(initial.target_kind, kind);
       assert.equal(initial.target_user_id, person);
@@ -334,6 +369,12 @@ test('native writes and receipts agree, retries read current permissions and nev
       assert.deepEqual(JSON.parse((await humanSendMessage(args, chat)).content[0]!.text), initial);
       assert.deepEqual(JSON.parse((await humanSendMessage(args, {...chat, scopes: ['write:messages']})).content[0]!.text), {id: initial.id});
     }
+    await db.delete(spaceMembers).where(and(eq(spaceMembers.user_id, other), eq(spaceMembers.space_id, dm)));
+    const afterDeparture = await humanSendMessage({user_id: other, content: 'Hello person', idempotency_key: 'person'}, chat);
+    assert.equal(afterDeparture.isError, false);
+    const delivered = JSON.parse(afterDeparture.content[0]!.text);
+    assert.equal(delivered.content, 'Hello person');
+    for (const key of ['target_user_id', 'target_user_name', 'target_user_email']) assert.equal(delivered[key], null);
     await db.delete(spaceMembers).where(and(eq(spaceMembers.user_id, userId), eq(spaceMembers.space_id, dm)));
     assert.equal((await send()).isError, true);
     const posted = await humanMessagePost({...post, idempotency_key: 'new-post'}, chat);
@@ -389,6 +430,68 @@ test('native writes and receipts agree, retries read current permissions and nev
       assert.deepEqual(JSON.parse((await humanTaskCreate(args, actor)).content[0]!.text), {id: initial.id});
       assert.deepEqual(await effects(), after);
     }
+    const linked = randomUUID();
+    await db.insert(tasks).values({id: linked, title: 'Linked', project_id, org_id: orgId, number: 500,
+      created_by: userId, assignee_id: userId, status: 'todo', source_message_id: privateMessage});
+    const target = and(eq(tasks.org_id, orgId), eq(tasks.id, linked));
+    const activityForTarget = and(eq(taskActivity.org_id, orgId), eq(taskActivity.task_id, linked));
+    const checkLinks = async (actor: typeof writer, expected: string | null) => {
+      for (const call of [
+        () => humanTaskGet({task_id: linked}, actor),
+        () => humanFetch({id: 'task:' + linked}, actor),
+        () => humanTaskUpdate({task_id: linked, patch: {assignee_id: userId}, idempotency_key: randomUUID()}, actor),
+        () => humanTaskTransition({task_id: linked, status: 'todo', idempotency_key: randomUUID()}, actor),
+        () => humanTaskUpdate({task_id: linked, patch: {title: randomUUID()}, idempotency_key: randomUUID()}, actor),
+      ]) {
+        const result = await call();
+        assert.equal(result.isError, false, result.content[0]!.text);
+        const value = JSON.parse(result.content[0]!.text);
+        assert.equal((value.task ?? value).source_message_id, expected);
+        if (!expected) assert.ok(!result.content[0]!.text.includes(privateMessage));
+      }
+    };
+    await db.insert(spaceMembers).values({space_id: privateSpace, user_id: userId});
+    await checkLinks(writer, privateMessage);
+    await checkLinks({...writer, scopes: ['read:tasks', 'write:tasks']}, null);
+    await db.update(messages).set({is_deleted: true}).where(and(eq(messages.org_id, orgId), eq(messages.id, privateMessage)));
+    await checkLinks(writer, null);
+    await db.update(messages).set({is_deleted: false}).where(and(eq(messages.org_id, orgId), eq(messages.id, privateMessage)));
+    await db.delete(spaceMembers).where(and(eq(spaceMembers.space_id, privateSpace), eq(spaceMembers.user_id, userId)));
+    await checkLinks(writer, null);
+
+    // Inject a history failure on the real transaction after the task UPDATE.
+    const transaction = db.transaction.bind(db);
+    const fault = t.mock.method(db, 'transaction', (fn: (tx: DbTransaction) => Promise<unknown>) =>
+      transaction(async tx => {
+        const insert = tx.insert.bind(tx);
+        t.mock.method(tx, 'insert', (table: Parameters<typeof tx.insert>[0]) => {
+          if (table === taskActivity) throw new Error('History unavailable');
+          return insert(table);
+        });
+        return fn(tx);
+      }));
+    try {
+      for (const call of [
+        () => humanTaskUpdate({task_id: linked, patch: {status: 'done'}, idempotency_key: randomUUID()}, writer),
+        () => humanTaskTransition({task_id: linked, status: 'done', idempotency_key: randomUUID()}, writer),
+      ]) {
+        await assert.rejects(call(), /History unavailable/);
+        assert.equal((await db.select().from(tasks).where(target))[0]!.status, 'todo');
+      }
+    } finally { fault.mock.restore(); }
+    const changes = await Promise.all(['in_progress', 'done'].map(status =>
+      humanTaskTransition({task_id: linked, status, idempotency_key: randomUUID()}, writer)));
+    for (const result of changes) {
+      assert.equal(result.isError, false);
+      assert.equal(JSON.parse(result.content[0]!.text).source_message_id, null);
+    }
+    const finalStatus = (await db.select().from(tasks).where(target))[0]!.status;
+    const history = await db.select().from(taskActivity).where(and(activityForTarget, eq(taskActivity.field, 'status')));
+    assert.equal(history.length, 2);
+    const firstChange = history.find(item => item.old_value === 'todo')!;
+    const secondChange = history.find(item => item.old_value === firstChange.new_value)!;
+    assert.equal(secondChange.new_value, finalStatus);
+    assert.deepEqual(new Set(history.map(item => item.new_value)), new Set(['in_progress', 'done']));
     const createProject = () => humanProjectCreate({name: 'Original', prefix: 'PRJ', idempotency_key: 'project'}, writer);
     const project = JSON.parse((await createProject()).content[0]!.text).project;
     const updateProject = () => humanProjectUpdate({project_id: project.id, name: 'Changed', idempotency_key: 'change'}, writer);
@@ -412,10 +515,16 @@ test('native writes and receipts agree, retries read current permissions and nev
       assert.doesNotMatch(inactive.content[0]!.text, /already_completed|Original|Changed|config/);
     }
     await db.update(orgMembers).set({is_active: true, role: 'guest'}).where(membership);
+    const sharedView = {name: 'Shared', project_id, config: {filters: {projectId: project_id}}, is_shared: true};
+    assert.equal((await humanTaskSavedViewCreate({...sharedView, idempotency_key: randomUUID()}, writer)).isError, true);
     const guestRetry = await createProject();
     assert.equal(JSON.parse(guestRetry.content[0]!.text).status, 'already_completed');
     assert.ok(!guestRetry.content[0]!.text.includes(project.id));
     await db.update(orgMembers).set({role: 'owner'}).where(membership);
+    const sharedResult = await humanTaskSavedViewCreate({...sharedView, idempotency_key: randomUUID()}, writer);
+    assert.equal(sharedResult.isError, false);
+    assert.equal(JSON.parse(sharedResult.content[0]!.text).saved_view.is_shared, true);
+    assert.equal((await humanTaskSavedViewCreate({...sharedView, config: {projectId: hidden}, idempotency_key: randomUUID()}, writer)).isError, true);
     const editedProject = JSON.parse((await createProject()).content[0]!.text);
     assert.equal(editedProject.project.name, 'Changed');
     assert.equal(editedProject.url, '/tasks?project=' + project.id);
@@ -445,6 +554,9 @@ test('native writes and receipts agree, retries read current permissions and nev
   } finally {
     await db.delete(oauthAuditEvents).where(eq(oauthAuditEvents.org_id, orgId));
     await db.delete(savedViews).where(eq(savedViews.org_id, orgId));
+    await db.delete(notifications).where(eq(notifications.org_id, orgId));
+    await db.delete(attentionItems).where(eq(attentionItems.org_id, orgId));
+    await db.delete(projectSpaces).where(eq(projectSpaces.space_id, room));
     await db.delete(taskComments).where(eq(taskComments.org_id, orgId));
     await db.delete(taskActivity).where(eq(taskActivity.org_id, orgId));
     await db.delete(tasks).where(eq(tasks.org_id, orgId));
