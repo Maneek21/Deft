@@ -9,34 +9,11 @@
 //   document_edit    { document_id, ops, summary, mode?, work_item_id? }               write:workspace
 //   document_comment { document_id, block_id?, quote?, body_markdown }                 write:workspace
 //
-// document_comment (S1) follows document_edit's rules without a work item: a
-// person comments now, as themselves, with comment access or above; an
-// employee comments as its own user through its own grants, as a governed
-// write (comment_on_document through executeActionDirect: its trust decides
-// whether it waits for approval; it always waits while it is unhealthy).
-// Both need an idempotency_key (fix round 1): one request is the caller, the
-// key, the document and the comment (commentRequestKey, stored on the
-// thread), and a retry answers with the first call's outcome by references.
-//
-// The parameters mirror Defty's tools (M3's search_documents, read_document
-// and list_drive; M7's create_document and edit_document), and each runs the
-// same code: every read and write goes through the one access check
-// (lib/document-access.ts) and the one writer (rule C2). MCP answers its
-// caller only, so nothing is held to a conversation's audience (#629).
-//
-// A person (HumanToolContext) acts as themselves, `ctx.user_id`:
-// - reads see what they can open;
-// - document_create makes the document now, as them (F5's checks), and is
-//   retry-safe by its idempotency_key (mcp-tools/human.ts withIdempotency,
-//   keeping references only, rule C4);
-// - document_edit lands by their own setting (controller ruling 1): they are
-//   the asker and the call is their own instruction, so no phrase is needed,
-//   and their `mode: 'direct'` never goes above the setting. The workspace's
-//   Conservative trust and a drive set to suggestions only still make it a
-//   suggestion, which only they review. It needs an idempotency_key (fix
-//   round 1, I5): retries of one request (the same key, document and
-//   operations) reuse its claim and outcome (M4, M7), and a call without one
-//   is refused before anything is written.
+// Person creates and note writes use the transaction adapters in
+// human/domains/docs.ts. Required-key edits and comments check the caller
+// and receipt before any action. Their existing services cannot yet commit
+// inside that transaction, so those operations are held for people.
+// Employee actions keep their own grants, approval and work-item checks.
 //
 // An agent employee (ToolContext) acts with its own user's grants, never an
 // open drive's default role (F3 grants agents nothing through an open drive):
@@ -69,22 +46,21 @@ import { db } from '../db.js';
 import { ASKER_INACTIVE_ERROR, runDocumentReadTool, searchDocumentsForAgent } from '../agent-document-tools.js';
 import { readSheetRangeForAgent, visibleDocumentSummaryForAgent } from '../sheet-agent-tools.js';
 import { canHoldDocumentAccess } from '../document-access.js';
-import { jsonToMarkdown } from '@deft/doc-schema';
 import {
-  CREATE_DOCUMENT_ACTION, createDocumentFromParams, editLeavesContent, employeeEditPath, liveDocumentState, mcpDocumentEditRequestKey,
-  mcpSheetEditRequestKey, parseEditDocumentInput, parseWriteSheetCellsInput, personEditPath, runMcpDocumentEditCall, runMcpSheetEditCall,
+  CREATE_DOCUMENT_ACTION, employeeEditPath, mcpDocumentEditRequestKey,
+  mcpSheetEditRequestKey, parseEditDocumentInput, parseWriteSheetCellsInput, runMcpDocumentEditCall, runMcpSheetEditCall,
   lowerTrustLevel, type DocumentEditOutcome, type EditPath,
 } from '../agent-document-write-tools.js';
-import { noteContentJson } from '../legacy-notes.js';
 import { executeAction, executeActionDirect } from '../agent-actions.js';
 import { loadActionRequesterId, MESSAGE_BINDING_WINDOW, requesterActionColumns } from '../agent-action-requester.js';
 import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
 import { storableRef } from '../document-audience.js';
 import { sheetEditOpsJsonSchema } from '../sheet-edit.js';
 import {
-  COMMENT_ON_DOCUMENT_ACTION, commentAsPerson, commentByRequestKey, CommentRefusal, commentRequestKey, isCommentRequestConflict,
+  COMMENT_ON_DOCUMENT_ACTION, commentByRequestKey, CommentRefusal, commentRequestKey, isCommentRequestConflict,
 } from '../document-comments.js';
 import { errorResult, textResult, type ToolContext, type ToolResult, type TrustLevel } from './types.js';
+import { withIdempotency } from './human/idempotency.js';
 import type { HumanToolContext } from './human.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -196,22 +172,6 @@ export const humanDocumentGet = humanRead('document_get');
 export const humanSheetReadRange = humanRead('sheet_read_range');
 export const humanDriveList = humanRead('drive_list');
 
-/** document_create for a person: the document or spreadsheet, made now, as them. human.ts wraps it in withIdempotency. */
-export async function humanDocumentCreate(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
-  const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES.document_create);
-  if (refused) return refused;
-  const created = await createDocumentFromParams({ orgId: ctx.org_id, creatorId: ctx.user_id, params: createParams(args) });
-  if (!created.ok) return failure({ error: created.error, code: created.code });
-  const summary = await visibleDocumentSummaryForAgent(ctx.org_id, ctx.user_id, created.documentId);
-  return textResult({
-    created: true,
-    document_id: created.documentId,
-    ...(summary?.kind === 'spreadsheet' ? { kind: 'spreadsheet' } : {}),
-    title: summary?.title ?? null,
-    url: `/d/${created.documentId}`,
-  });
-}
-
 /** What document_create keeps for replay (rule C4): the outcome and the document, never its title. */
 export function documentCreateReference(result: ToolResult): ToolResult {
   try {
@@ -239,33 +199,28 @@ export function documentCreateReplay(ctx: HumanToolContext): (stored: ToolResult
 /** Fix round 1 (I5): a person's document_edit without an idempotency_key. */
 export const IDEMPOTENCY_KEY_REQUIRED_COPY = 'document_edit needs an idempotency_key: send one with each edit, and reuse it when you retry the same edit.';
 
-/** The person's MCP client, as their request keys name it. */
-const clientOf = (ctx: HumanToolContext) => ctx.client_id ?? `personal-token:${ctx.token_id ?? 'unknown'}`;
-
 /** A trimmed idempotency_key from the call, or null. */
 function idempotencyKeyOf(args: unknown): string | null {
   const record = isRecord(args) ? args : {};
   return typeof record.idempotency_key === 'string' && record.idempotency_key.trim() ? record.idempotency_key.trim().slice(0, 300) : null;
 }
 
-/**
- * document_edit for a person: they are the asker, and the landing follows
- * their own setting (the header). One request is the same idempotency_key
- * (with the client), document and operations; the key is required (fix
- * round 1, I5), so a retry never applies an edit twice.
- */
-export async function humanDocumentEdit(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
-  const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES.document_edit);
+// The old action and comment keys mix the target and payload into the
+// lookup key. A miss cannot distinguish a new operation from changed input.
+// Until those services participate in the receipt transaction, allow only
+// the shared credential, contention and conflict checks.
+function requiredDocumentWrite(tool: 'document_edit' | 'sheet_write_cells' | 'document_comment',
+  args: unknown, ctx: HumanToolContext, required: string) {
+  const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES[tool]);
   if (refused) return refused;
-  const idempotencyKey = idempotencyKeyOf(args);
-  if (!idempotencyKey) return failure({ error: IDEMPOTENCY_KEY_REQUIRED_COPY, code: 'IDEMPOTENCY_KEY_REQUIRED' });
-  const key = mcpDocumentEditRequestKey(ctx.org_id, ['person', ctx.user_id, clientOf(ctx), idempotencyKey], args);
-  if (!key) return invalidEdit();
-  const outcome = await runMcpDocumentEditCall({
-    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(),
-    executeDirect: executeActionDirect, executeExisting: executeAction,
-  });
-  return editAnswer(ctx.org_id, outcome);
+  if (!isRecord(args) || args.idempotency_key === undefined) {
+    return failure({ error: required, code: 'IDEMPOTENCY_KEY_REQUIRED' });
+  }
+  return withIdempotency(tool, args, ctx, async () => failure({ code: 'IDEMPOTENCY_KEY_REQUIRED', error: required }));
+}
+
+export async function humanDocumentEdit(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
+  return requiredDocumentWrite('document_edit', args, ctx, IDEMPOTENCY_KEY_REQUIRED_COPY);
 }
 
 export const SHEET_EDIT_IDEMPOTENCY_KEY_REQUIRED_COPY = 'sheet_write_cells needs an idempotency_key: send one with each edit, and reuse it when you retry the same edit.';
@@ -275,19 +230,8 @@ const invalidSheetEdit = () => failure({
   code: 'VALIDATION_ERROR',
 });
 
-/** sheet_write_cells for a person: same landing, idempotency_key, and Undo/Suggest rules as document_edit. */
 export async function humanSheetWriteCells(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
-  const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES.sheet_write_cells);
-  if (refused) return refused;
-  const idempotencyKey = idempotencyKeyOf(args);
-  if (!idempotencyKey) return failure({ error: SHEET_EDIT_IDEMPOTENCY_KEY_REQUIRED_COPY, code: 'IDEMPOTENCY_KEY_REQUIRED' });
-  const key = mcpSheetEditRequestKey(ctx.org_id, ['person', ctx.user_id, clientOf(ctx), idempotencyKey], args);
-  if (!key) return invalidSheetEdit();
-  const outcome = await runMcpSheetEditCall({
-    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(),
-    executeDirect: executeActionDirect, executeExisting: executeAction,
-  });
-  return editAnswer(ctx.org_id, outcome);
+  return requiredDocumentWrite('sheet_write_cells', args, ctx, SHEET_EDIT_IDEMPOTENCY_KEY_REQUIRED_COPY);
 }
 
 /** Fix round 1: a document_comment without an idempotency_key (document_edit's rule, I5). */
@@ -295,82 +239,12 @@ export const COMMENT_IDEMPOTENCY_KEY_REQUIRED_COPY = 'document_comment needs an 
 
 const INVALID_COMMENT_COPY = 'A comment needs document_id and body_markdown; block_id and quote are optional';
 
-/**
- * document_comment for a person (S1): the comment, made now, as them. One
- * request is the person, their client and idempotency_key (required, as for
- * document_edit), the document and the comment; a retry answers with the
- * first call's thread, by references only (fix round 1).
- */
 export async function humanDocumentComment(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
-  const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES.document_comment);
-  if (refused) return refused;
-  const idempotencyKey = idempotencyKeyOf(args);
-  if (!idempotencyKey) return failure({ error: COMMENT_IDEMPOTENCY_KEY_REQUIRED_COPY, code: 'IDEMPOTENCY_KEY_REQUIRED' });
-  const key = commentRequestKey(ctx.org_id, ['person', ctx.user_id, clientOf(ctx), idempotencyKey], args);
-  if (!key) return failure({ error: INVALID_COMMENT_COPY, code: 'VALIDATION_ERROR' });
-  try {
-    const created = await commentAsPerson(ctx.user_id, ctx.org_id, args, key);
-    return textResult({
-      commented: true, document_id: created.document_id, comment_id: created.id, url: `/d/${created.document_id}?comment=${created.id}`,
-      ...(created.replayed ? { replayed: true } : {}),
-    });
-  } catch (error) {
-    if (error instanceof CommentRefusal) return failure({ error: error.message, code: error.code });
-    throw error;
-  }
+  return requiredDocumentWrite('document_comment', args, ctx, COMMENT_IDEMPOTENCY_KEY_REQUIRED_COPY);
 }
 
 // ---------------------------------------------------------------------------
 // The old note tools as adapters (fix round 1, I4)
-
-/** The longest note a note_update content change can replace through document_edit (its 200-operation cap). */
-const NOTE_UPDATE_MAX_BLOCKS = 200;
-
-/**
- * note_update's content change, through document_edit's own path (fix round
- * 1, I4): the note's whole content replaced (its first block replaced with
- * the new content, the others deleted), as the person's own call, so it
- * lands by their setting, the workspace trust and the drive, as
- * document_edit does. One request is the note_update's idempotency_key, or
- * else (M8 consult O-F2) the document's state as the call starts, its
- * revision and a hash of its live content, with the content asked for: a
- * retry from the same state is the same request, and the same content asked
- * for from any other state (A, B, then A again) is a new one. Without a key,
- * content the note already has changes nothing (`unchanged`), so a retry
- * after the edit went in needs no request at all.
- */
-export async function editNoteContentAsPerson(ctx: HumanToolContext, documentId: string, content: string, idempotencyKey: string | null): Promise<
-  { ok: true; outcome: DocumentEditOutcome } | { ok: true; unchanged: true } | { ok: false; error: string; code: string }
-> {
-  const state = await liveDocumentState(ctx.org_id, documentId);
-  if (!state) return { ok: false, error: 'Note not found or not visible', code: 'DOCUMENT_NOT_FOUND' };
-  const { blockIds } = state;
-  if (blockIds.length > NOTE_UPDATE_MAX_BLOCKS) {
-    return { ok: false, error: 'This note is too long to replace with note_update: use document_edit on the blocks that change.', code: 'TOO_MANY_BLOCKS' };
-  }
-  let markdown: string;
-  try {
-    markdown = jsonToMarkdown(noteContentJson(content));
-  } catch {
-    return { ok: false, error: 'The note content isn’t valid', code: 'VALIDATION_ERROR' };
-  }
-  const [first, ...rest] = blockIds;
-  const ops = first
-    ? [{ op: 'replace', block_id: first, markdown }, ...rest.map((id) => ({ op: 'delete', block_id: id }))]
-    : [{ op: 'append', markdown }];
-  const input = { document_id: documentId, ops, summary: 'Replace the note content (note_update)' };
-  if (!idempotencyKey && editLeavesContent(state.json, input)) return { ok: true, unchanged: true };
-  const request = idempotencyKey
-    ?? `state:${createHash('sha256').update(`${state.revision}\u0000${state.contentHash}\u0000${content}`).digest('hex')}`;
-  const key = mcpDocumentEditRequestKey(ctx.org_id, ['note_update', ctx.user_id, clientOf(ctx), request], input);
-  if (!key) return { ok: false, error: 'The note content isn’t valid', code: 'VALIDATION_ERROR' };
-  const outcome = await runMcpDocumentEditCall({
-    orgId: ctx.org_id, askerId: ctx.user_id, input, askerMessageText: null, key, path: personEditPath(),
-    executeDirect: executeActionDirect, executeExisting: executeAction,
-  });
-  if (outcome.pending?.existingActionId) await surfaceSuggestion(ctx.org_id, outcome.pending.existingActionId);
-  return { ok: true, outcome };
-}
 
 /** The block markers document_get's Markdown carries, which a note's content never showed. */
 const BLOCK_MARKER = /^<!-- block:[^\n]*? -->\n?/gm;

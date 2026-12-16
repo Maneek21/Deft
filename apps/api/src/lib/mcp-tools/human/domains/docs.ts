@@ -1,119 +1,31 @@
-import { and, eq } from 'drizzle-orm';
-import { db } from '../../../db.js';
+import { and, eq, gt, isNull } from 'drizzle-orm';
+import * as Y from 'yjs';
+import { readCurrentDocument } from '../../../../collab/server.js';
+import { EMPTY_DOCUMENT, markdownToJson, yDocToJson } from '@deft/doc-schema';
+import { docFavorites, documents, drives } from '@deft/db/documents';
+import { mcpTokens, oauthAccessTokens, oauthGrants } from '@deft/db/schema';
+import type { DbTransaction } from '../../../db.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
-import { docFavorites } from '@deft/db/documents';
-import { documentIdForNoteRef, noteContentJson, noteToolError, readNoteDocument, searchNoteDocuments } from '../../../legacy-notes.js';
-import { DocumentRefusal, softDeleteDocument, updateDocument } from '../../../documents.js';
+import { createNoteDocumentInTx, documentIdForNoteRef, documentMarkdown, noteContentJson, noteToolError,
+  readNoteDocument, searchNoteDocuments, type JSONContent } from '../../../legacy-notes.js';
+import { createDocumentInTx, DocumentRefusal, lockDocumentForEditInTx } from '../../../documents.js';
+import { lockActorInTx } from '../../../drive-locks.js';
+import { documentRoleFor, visibleDocumentCondition } from '../../../document-access.js';
+import { emitDocumentUpdated } from '../../../document-access-events.js';
+import { toolImages, linkToolImagesInTx } from '../../../note-tool-images.js';
+import { buildInitialSpreadsheetFromToolParams } from '../../../sheet-agent-tools.js';
+import { visibleDocumentKindCondition } from '../../../sheets-flag.js';
+import { McpWriteError } from '../../../mcp-intent.js';
+import { runMcpWrite } from '../../../mcp-receipts.js';
+import { mcpResourceUrl } from '../../../public-url.js';
 import {
-  DEPRECATED_HUMAN_NOTE_TOOLS,
-  DOCUMENT_TOOL_SCOPES,
-  documentCreateReference,
-  documentCreateReplay,
-  editNoteContentAsPerson,
-  humanDocumentComment,
-  humanDocumentCreate,
-  humanDocumentEdit,
-  humanDocumentGet,
-  humanDocumentSearch,
-  humanDriveList,
-  humanSheetReadRange,
-  humanSheetWriteCells,
-  logDeprecatedHumanNoteTool,
-  noteGetAdapter,
-  noteListAdapter,
+  DEPRECATED_HUMAN_NOTE_TOOLS, DOCUMENT_TOOL_SCOPES, humanDocumentComment, humanDocumentEdit,
+  humanDocumentGet, humanDocumentSearch, humanDriveList, humanSheetReadRange, humanSheetWriteCells,
+  logDeprecatedHumanNoteTool, noteGetAdapter, noteListAdapter,
 } from '../../documents.js';
-import { createDocumentFromParams } from '../../../agent-document-write-tools.js';
-import { getActiveOrgMembership } from '../../../org-membership.js';
-import { type HumanToolContext, requireScope, userIsSpaceMember, isRecordValue, type HumanToolDescriptor } from '../shared.js';
+import { type HumanToolContext, requireScope, type HumanToolDescriptor } from '../shared.js';
 import { withActiveReplay } from './tasks.js';
 import { read, write, id, limit } from '../schema-helpers.js';
-
-/** The document a note tool's answer names, or null (rule C4, M7). */
-function noteAnswerDocumentId(result: ToolResult): string | null {
-  try {
-    const payload = JSON.parse(result.content[0]?.text ?? '') as Record<string, any>;
-    const note = payload && typeof payload.note === 'object' && payload.note !== null ? payload.note as Record<string, unknown> : {};
-    const id = [payload?.document_id, note.document_id, note.id].find((value) => typeof value === 'string' && value.length > 0);
-    return typeof id === 'string' ? id : null;
-  } catch {
-    return null;
-  }
-}
-
-/** An id a note answer may keep (the same shape stored references are held to). */
-const NOTE_ANSWER_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
-
-/**
- * The outcome a note tool's answer reports, and nothing else: created,
- * updated, archived and, for a note_update content change through
- * document_edit's path (M8 fix round 2, N3), its landing, reason, the
- * suggestion's action_id and the direct edit's undo, all SQL-free status
- * values or ids, never text.
- */
-function noteAnswerOutcome(result: ToolResult): Record<string, unknown> {
-  try {
-    const payload = JSON.parse(result.content[0]?.text ?? '') as Record<string, unknown>;
-    const outcome: Record<string, unknown> = Object.fromEntries(['created', 'updated', 'archived']
-      .flatMap((key) => (typeof payload?.[key] === 'boolean' ? [[key, payload[key] as boolean]] : [])));
-    if (payload?.landing === 'direct' || payload?.landing === 'suggest') outcome.landing = payload.landing;
-    if (typeof payload?.reason === 'string' && /^[a-z_]{1,40}$/.test(payload.reason)) outcome.reason = payload.reason;
-    if (typeof payload?.action_id === 'string' && NOTE_ANSWER_ID.test(payload.action_id)) outcome.action_id = payload.action_id;
-    const undo = payload?.undo as Record<string, unknown> | undefined;
-    if (undo && typeof undo === 'object' && typeof undo.action_id === 'string' && NOTE_ANSWER_ID.test(undo.action_id)) {
-      outcome.undo = { action_id: undo.action_id };
-    }
-    return outcome;
-  } catch {
-    return {};
-  }
-}
-
-/**
- * A note tool's answer as kept for replay (rule C4, M7): the outcome and the
- * document, never its title or content, which a replay reads again.
- */
-function noteAnswerReference(result: ToolResult): ToolResult {
-  const id = noteAnswerDocumentId(result);
-  return textResult({ ...noteAnswerOutcome(result), ...(id ? { document_id: id, url: `/d/${id}`, note: { id, document_id: id } } : {}) });
-}
-
-/**
- * A note tool's replay (rule C4, M7): the note read again, as the caller may
- * open it now (readNoteDocument, the one access check); a caller who can't
- * gets only the outcome. Whatever an older stored
- * answer held is never served.
- */
-function noteAnswerReplay(ctx: HumanToolContext): (stored: ToolResult) => Promise<ToolResult> {
-  return async (stored) => {
-    const id = noteAnswerDocumentId(stored);
-    const note = id && !requireScope(ctx, 'read:workspace') ? await readNoteDocument(ctx.org_id, ctx.user_id, id) : null;
-    if (!id) return errorResult('Note not found or not visible');
-    if (!note) {
-      const prior = noteAnswerOutcome(stored);
-      const outcome = Object.fromEntries(Object.entries(prior).filter(([, value]) => typeof value === 'boolean'));
-      return textResult(outcome);
-    }
-    return textResult({ ...noteAnswerOutcome(stored), document_id: id, url: note.url, note: { ...note, document_id: note.id } });
-  };
-}
-
-// The note tools read and write documents since the notes move (F15,
-// lib/legacy-notes.ts), with the same names and arguments. A note id may be a
-// document id or an old note id (mapped to its document). Every read and
-// write is the connected person's own access to the document
-// (lib/document-access.ts); content is read as Markdown, and written from
-// HTML (what Notes stored) or Markdown. Links are `/d/<documentId>`.
-
-/** A favourite (what a pinned note became), set or cleared for the connected person. */
-async function setNoteFavorite(ctx: HumanToolContext, documentId: string, pinned: boolean): Promise<void> {
-  if (pinned) {
-    await db.insert(docFavorites).values({ org_id: ctx.org_id, user_id: ctx.user_id, target_type: 'document', target_id: documentId })
-      .onConflictDoNothing();
-  } else {
-    await db.delete(docFavorites).where(and(eq(docFavorites.org_id, ctx.org_id), eq(docFavorites.user_id, ctx.user_id),
-      eq(docFavorites.target_type, 'document'), eq(docFavorites.target_id, documentId)));
-  }
-}
 
 export async function humanNoteList(args: { query?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace');
@@ -135,148 +47,214 @@ function validNoteVisibility(value: unknown): value is 'private' | 'org' | 'spac
   return typeof value === 'string' && ['private', 'org', 'space'].includes(value);
 }
 
-async function validateNoteSpace(ctx: HumanToolContext, visibility: string, spaceId?: string | null): Promise<ToolResult | null> {
-  if (visibility !== 'space') return null;
-  if (!spaceId) return errorResult('visibility_space_id is required for a space-visible note');
-  return await userIsSpaceMember(ctx, spaceId) ? null : errorResult('You are not a member of that space');
-}
+type DocumentWrite = 'document_create' | 'note_create' | 'note_update' | 'note_archive';
 
-async function validateNoteOrgVisibility(ctx: HumanToolContext, visibility: string): Promise<ToolResult | null> {
-  if (visibility !== 'org') return null;
-  const membership = await getActiveOrgMembership(ctx.org_id, ctx.user_id);
-  if (!membership || membership.role === 'guest') {
-    return errorResult('Guests cannot set note visibility to org');
+// withIdempotency checks live credentials only for keyed calls. Unkeyed
+// writes must also hold the actor and credential through the commit.
+async function authorizeUnkeyed(tx: DbTransaction, ctx: HumanToolContext) {
+  const { org_id: orgId, user_id: userId, token_id: tokenId } = ctx;
+  if (!tokenId || !ctx.scopes.includes('write:workspace')) return false;
+  if (await lockActorInTx(tx, { id: userId, org_id: orgId }) !== ctx.role) return false;
+  if (ctx.principal_kind === 'human') {
+    const [token] = await tx.select({ scopes: mcpTokens.scopes }).from(mcpTokens).where(and(
+      eq(mcpTokens.org_id, orgId), eq(mcpTokens.user_id, userId), eq(mcpTokens.id, tokenId),
+      eq(mcpTokens.principal_kind, 'human'), isNull(mcpTokens.agent_employee_id), isNull(mcpTokens.revoked_at),
+    )).for('share');
+    return !!token && ctx.scopes.every(scope => token.scopes.includes(scope));
   }
-  return null;
+  if (ctx.principal_kind !== 'oauth' || !ctx.client_id || !ctx.grant_id) return false;
+  const [access] = await tx.select({
+    scopes: oauthAccessTokens.scopes, grant: oauthGrants.scopes, expires: oauthAccessTokens.expires_at,
+  }).from(oauthAccessTokens).innerJoin(oauthGrants, and(
+    eq(oauthGrants.id, oauthAccessTokens.grant_id), eq(oauthGrants.org_id, orgId), eq(oauthGrants.user_id, userId),
+    eq(oauthGrants.client_id, ctx.client_id), isNull(oauthGrants.revoked_at),
+  )).where(and(
+    eq(oauthAccessTokens.org_id, orgId), eq(oauthAccessTokens.user_id, userId), eq(oauthAccessTokens.id, tokenId),
+    eq(oauthAccessTokens.client_id, ctx.client_id), eq(oauthAccessTokens.grant_id, ctx.grant_id),
+    eq(oauthAccessTokens.resource, mcpResourceUrl()), isNull(oauthAccessTokens.revoked_at),
+    gt(oauthAccessTokens.expires_at, new Date()),
+  )).for('share');
+  return !!access && access.expires.getTime() > Date.now()
+    && ctx.scopes.every(scope => access.scopes.includes(scope) && access.grant.includes(scope));
 }
 
-// Keep a reference for future authorized retries before narrowing the first answer.
-async function writeDocumentAnswer(tool: 'note_create' | 'note_update' | 'note_archive' | 'document_create', args: Record<string, unknown>, ctx: HumanToolContext, execute: () => Promise<ToolResult>) {
-  const storedAs = tool === 'document_create' ? documentCreateReference : noteAnswerReference;
-  const replay = tool === 'document_create' ? documentCreateReplay(ctx) : noteAnswerReplay(ctx);
-  let first = false;
-  const answer = await withActiveReplay(tool, args, ctx, () => {
-    first = true;
-    return execute();
-  }, { storedAs, replay });
-  if (!first || answer.isError || !requireScope(ctx, 'read:workspace')) return answer;
-  return replay(answer);
+function invalid(message: string): never {
+  throw new DocumentRefusal(400, 'VALIDATION_ERROR', message);
 }
 
-export async function humanNoteCreate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
-  const scopeError = requireScope(ctx, 'write:workspace');
-  if (scopeError) return scopeError;
-  if (args.title !== undefined && typeof args.title !== 'string') return errorResult('title must be a string');
-  return writeDocumentAnswer('note_create', args, ctx, async () => {
-    const visibility = validNoteVisibility(args.visibility) ? args.visibility : 'private';
-    const spaceId = typeof args.visibility_space_id === 'string' ? args.visibility_space_id : null;
-    const orgError = await validateNoteOrgVisibility(ctx, visibility);
-    if (orgError) return orgError;
-    const spaceError = await validateNoteSpace(ctx, visibility, spaceId);
-    if (spaceError) return spaceError;
-    let documentId: string;
-    try {
-      const title = typeof args.title === 'string' ? args.title.trim() : '';
-      const json = noteContentJson(typeof args.content === 'string' ? args.content : '');
-      // M8 fix rounds 1 and 2 (I4): every note is document_create's document, made through its internal entry:
-      // a private one in the person's My drive; a workspace or chat one with its placement, an internal option
-      // of that entry (no tool's schema has it).
-      const placement = visibility === 'org' ? { kind: 'org' as const }
-        : visibility === 'space' && spaceId ? { kind: 'space' as const, spaceId } : undefined;
-      const created = await createDocumentFromParams({
-        orgId: ctx.org_id, creatorId: ctx.user_id, params: { title: title || 'Untitled' }, json, placement,
+async function createInTx(tx: DbTransaction, ctx: HumanToolContext, args: Record<string, unknown>) {
+  const orgId = ctx.org_id;
+  const userId = ctx.user_id;
+  const title = (typeof args.title === 'string' && args.title.trim()) || invalid('title is required');
+  const target = (id: unknown) => {
+    if (id === undefined || id === null || id === '') return undefined;
+    return typeof id === 'string' ? id : invalid('Invalid action target');
+  };
+  const input = { orgId, userId, title, driveId: target(args.drive_id), folderId: target(args.folder_id),
+    parentDocumentId: target(args.parent_document_id) };
+  if (args.markdown != null && typeof args.markdown !== 'string') invalid('markdown must be text');
+  const markdown = typeof args.markdown === 'string' ? args.markdown : '';
+  if (args.kind === 'spreadsheet') {
+    if (markdown.trim()) invalid('Spreadsheets do not accept markdown; use columns and initial_rows instead');
+    const built = buildInitialSpreadsheetFromToolParams(args);
+    if (!built.ok) throw new DocumentRefusal(400, built.code, built.error);
+    return createDocumentInTx(tx, { ...input, kind: 'spreadsheet', sheet: built.snapshot });
+  }
+  if (args.kind != null && args.kind !== '' && args.kind !== 'document') invalid('kind must be "document" or "spreadsheet"');
+  const json = (markdown.trim() ? markdownToJson(markdown) : structuredClone(EMPTY_DOCUMENT)) as JSONContent;
+  const images = await toolImages(tx, { orgId, uploaderId: userId, documentId: null, json });
+  const created = await createDocumentInTx(tx, { ...input, json: images.json });
+  await linkToolImagesInTx(tx, { orgId, uploaderId: userId, documentId: created.document.id, fileIds: images.link });
+  return created;
+}
+
+async function setFavorite(tx: DbTransaction, ctx: HumanToolContext, id: string, pinned: boolean) {
+  if (pinned) {
+    await tx.insert(docFavorites).values({ org_id: ctx.org_id, user_id: ctx.user_id, target_type: 'document', target_id: id })
+      .onConflictDoNothing();
+  } else {
+    await tx.delete(docFavorites).where(and(eq(docFavorites.org_id, ctx.org_id), eq(docFavorites.user_id, ctx.user_id),
+      eq(docFavorites.target_type, 'document'), eq(docFavorites.target_id, id)));
+  }
+}
+
+export function documentTransaction(tool: DocumentWrite, args: Record<string, unknown>, ctx: HumanToolContext) {
+  const { org_id: orgId, user_id: userId } = ctx;
+  const metadata = args.title !== undefined || args.icon !== undefined;
+  const updated = metadata || typeof args.is_pinned === 'boolean';
+  let finish: (() => Promise<void>) | undefined;
+  const unsupported = tool === 'note_archive' || (tool === 'note_update' && args.content !== undefined);
+  return {
+    authorizeUnkeyed: (tx: DbTransaction) => authorizeUnkeyed(tx, ctx),
+    // Check target-specific permissions under the drive locks in effect,
+    // after the platform has compared the exact intent. Replay uses the
+    // current reader's visibility in project, never the original writer's.
+    authorize: async () => ctx.scopes.includes('write:workspace'),
+    // Old results were recorded AFTER the effect, without a payload
+    // fingerprint. Neither a hit nor a miss proves what committed.
+    compatibility: async () => ({ status: 'unknown' as const }),
+    async effect(tx: DbTransaction) {
+      // Content edits and subtree deletion own independent transactions.
+      // Never partially apply metadata or pins before these operations.
+      if (unsupported) throw new DocumentRefusal(409, 'UNSUPPORTED_IN_CLIENT', 'Open the document in Deft to make this change.');
+      if (tool === 'note_update') {
+        if (args.visibility !== undefined || args.visibility_space_id !== undefined) {
+          invalid('Notes are documents now: change who can open one by sharing it, not with visibility');
+        }
+        if (typeof args.note_id !== 'string') invalid('note_id is required');
+        const id = await documentIdForNoteRef(orgId, args.note_id, tx);
+        if (metadata) {
+          await lockDocumentForEditInTx(tx, { id: userId, org_id: orgId }, id);
+          if (args.icon !== undefined && args.icon !== null && typeof args.icon !== 'string') invalid('Invalid icon');
+          const now = new Date();
+          await tx.update(documents).set({
+            ...(typeof args.title === 'string' ? { title: args.title.trim() } : {}),
+            ...(args.icon === null || typeof args.icon === 'string' ? { icon: args.icon } : {}),
+            last_edited_by: userId, last_edited_at: now, updated_at: now,
+          }).where(and(eq(documents.org_id, orgId), eq(documents.id, id), eq(documents.is_deleted, false)));
+          finish = () => emitDocumentUpdated(orgId, [id]);
+        } else {
+          // A personal pin requires view, not edit. Lock the drive before
+          // checking access again so a move or lost share cannot race it.
+          const [drive] = await tx.select({ id: drives.id }).from(drives)
+            .innerJoin(documents, and(eq(documents.drive_id, drives.id), eq(documents.org_id, drives.org_id)))
+            .where(and(eq(drives.org_id, orgId), eq(documents.id, id), visibleDocumentCondition(userId, orgId)))
+            .for('share', { of: drives });
+          const [current] = drive ? await tx.select({ id: documents.id }).from(documents).where(and(
+            eq(documents.id, id), eq(documents.drive_id, drive.id), visibleDocumentCondition(userId, orgId),
+          )).limit(1) : [];
+          if (!current) throw new DocumentRefusal(404, 'NOT_FOUND', 'Note not found or not visible');
+        }
+        if (typeof args.is_pinned === 'boolean') await setFavorite(tx, ctx, id, args.is_pinned);
+        return id;
+      }
+      if (tool === 'document_create') {
+        const created = await createInTx(tx, ctx, args);
+        finish = created.finish;
+        return created.document.id;
+      }
+      const visibility = validNoteVisibility(args.visibility) ? args.visibility : 'private';
+      if (visibility === 'org' && ctx.role === 'guest') throw new McpWriteError('FORBIDDEN');
+      const spaceId = typeof args.visibility_space_id === 'string' ? args.visibility_space_id : null;
+      if (visibility === 'space' && !spaceId) invalid('visibility_space_id is required for a space-visible note');
+      const created = await createNoteDocumentInTx(tx, {
+        orgId, userId, visibility, spaceId, title: (typeof args.title === 'string' && args.title.trim()) || 'Untitled',
+        json: noteContentJson(typeof args.content === 'string' ? args.content : ''),
         icon: typeof args.icon === 'string' ? args.icon : null,
       });
-      if (!created.ok) return errorResult(created.error);
-      documentId = created.documentId;
-    } catch (error) {
-      const refusal = noteToolError(error);
-      if (refusal) return errorResult(refusal);
-      throw error;
-    }
-    if (args.is_pinned === true) await setNoteFavorite(ctx, documentId, true);
-    const note = requireScope(ctx, 'read:workspace') ? null : await readNoteDocument(ctx.org_id, ctx.user_id, documentId);
-    return textResult({ created: true, note: note ? { ...note, document_id: documentId } : { id: documentId, document_id: documentId },
-      document_id: documentId, url: `/d/${documentId}` });
-  });
-}
-
-export async function humanNoteUpdate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
-  const scopeError = requireScope(ctx, 'write:workspace');
-  if (scopeError) return scopeError;
-  if (args.title !== undefined && typeof args.title !== 'string') return errorResult('title must be a string');
-  if (typeof args.note_id !== 'string') return errorResult('note_id is required');
-  return writeDocumentAnswer('note_update', args, ctx, async () => {
-    if (args.visibility !== undefined || args.visibility_space_id !== undefined) {
-      return errorResult('Notes are documents now: change who can open one by sharing it, not with visibility');
-    }
-    const documentId = await documentIdForNoteRef(ctx.org_id, args.note_id as string);
-    const current = await readNoteDocument(ctx.org_id, ctx.user_id, documentId);
-    if (!current) return errorResult('Note not found or not visible');
-    const changes = ['title', 'content', 'icon', 'is_pinned'].filter((field) => args[field] !== undefined);
-    if (changes.length === 0) return textResult({ updated: false, note: { ...current, document_id: current.id }, url: current.url });
-    // M8 fix round 1 (I4): a content change goes through document_edit's own path, so it lands by the
-    // person's setting, the workspace trust and the drive: straight in, or a suggestion they review.
-    let landing: Record<string, unknown> | null = null;
-    if (typeof args.content === 'string') {
-      const idempotencyKey = typeof args.idempotency_key === 'string' && args.idempotency_key.trim() ? args.idempotency_key.trim() : null;
-      const edited = await editNoteContentAsPerson(ctx, documentId, args.content, idempotencyKey);
-      if (!edited.ok) return errorResult(edited.error);
-      // M8 consult O-F2: content the note already has: updated, with nothing written.
-      if ('outcome' in edited) {
-        if (edited.outcome.failed) {
-          const reply = edited.outcome.reply;
-          return errorResult(typeof reply.error === 'string' ? reply.error : 'The note could not be updated');
+      if (args.is_pinned === true) await setFavorite(tx, ctx, created.document.id, true);
+      finish = created.finish;
+      return created.document.id;
+    },
+    async project(tx: DbTransaction, id: string) {
+      if (unsupported) throw new McpWriteError('UNKNOWN_COMPLETION');
+      const outcome = tool === 'note_update' ? { updated } : { created: true };
+      if (!ctx.scopes.includes('read:workspace')) return textResult(outcome);
+      const visible = and(eq(documents.id, id), visibleDocumentCondition(userId, orgId), visibleDocumentKindCondition());
+      if (tool === 'document_create') {
+        const [row] = await tx.select({ title: documents.title, kind: documents.kind }).from(documents).where(visible).limit(1);
+        return row ? textResult({ created: true, document_id: id, title: row.title, url: `/d/${id}`,
+          ...(row.kind === 'spreadsheet' ? { kind: row.kind } : {}) }) : textResult(outcome);
+      }
+      const role = await documentRoleFor(userId, orgId, id, tx);
+      if (!role) return textResult(outcome);
+      // Match the live note reader. Recheck visibility in the final query
+      // after the collaboration read, including when a share was removed.
+      const state = await readCurrentDocument(id, orgId, tx);
+      const [row] = await tx.select({
+        title: documents.title, content_json: documents.content_json, drive_kind: drives.kind, is_template: documents.is_template,
+        created_at: documents.created_at, updated_at: documents.updated_at,
+      }).from(documents).innerJoin(drives, and(eq(drives.id, documents.drive_id), eq(drives.org_id, orgId)))
+        .where(visible).limit(1);
+      if (!row) return textResult(outcome);
+      const { content_json, ...fields } = row;
+      let content = content_json as JSONContent;
+      if (state) {
+        const doc = new Y.Doc();
+        try {
+          Y.applyUpdate(doc, state);
+          content = yDocToJson(doc);
+        } finally {
+          doc.destroy();
         }
-        const reply = edited.outcome.reply;
-        landing = {
-          landing: reply.landing, reason: reply.reason,
-          ...(isRecordValue(reply.undo) ? { undo: reply.undo } : {}),
-          ...(edited.outcome.pending?.existingActionId ? { action_id: edited.outcome.pending.existingActionId } : {}),
-        };
       }
-    }
+      const url = `/d/${id}`;
+      return textResult({ ...outcome, document_id: id, url, note: { ...fields, id, document_id: id, url, role,
+        content_format: 'markdown', content: documentMarkdown(content) } });
+    },
+    afterCommit: async () => { await finish?.(); },
+  };
+}
+
+async function writeDocumentAnswer(tool: DocumentWrite, args: Record<string, unknown>, ctx: HumanToolContext) {
+  const refused = requireScope(ctx, 'write:workspace');
+  if (refused) return refused;
+  if (args.title !== undefined && typeof args.title !== 'string') return errorResult('title must be a string');
+  const transaction = documentTransaction(tool, args, ctx);
+  const result = await withActiveReplay(tool, args, ctx, async () => {
     try {
-      if (typeof args.title === 'string' || args.icon !== undefined) {
-        await updateDocument({ orgId: ctx.org_id, userId: ctx.user_id, documentId, patch: {
-          ...(typeof args.title === 'string' ? { title: args.title.trim() } : {}),
-          ...(args.icon === null || typeof args.icon === 'string' ? { icon: args.icon } : {}),
-        } });
-      }
+      const response = await runMcpWrite({ unkeyed: true, authorize: transaction.authorizeUnkeyed,
+        effect: transaction.effect, project: transaction.project });
+      return response.value ?? errorResult('Note not found or not visible');
     } catch (error) {
+      if (error instanceof McpWriteError) return errorResult(error.code + ': ' + error.message);
+      if (error instanceof DocumentRefusal) return textResult({ code: error.code, error: error.message }, true);
       const refusal = noteToolError(error);
       if (refusal) return errorResult(refusal);
-      throw error;
+      return errorResult('Server error processing the document. Check the current state before retrying.');
     }
-    if (typeof args.is_pinned === 'boolean') await setNoteFavorite(ctx, documentId, args.is_pinned);
-    // A content change left as a suggestion changed nothing yet: `updated` says whether the note changed now.
-    const changedNow = landing === null || landing.landing === 'direct' || changes.some((field) => field !== 'content');
-    if (requireScope(ctx, 'read:workspace')) return textResult({ updated: changedNow, ...(landing ?? {}), document_id: documentId });
-    const updated = await readNoteDocument(ctx.org_id, ctx.user_id, documentId);
-    return updated ? textResult({ updated: changedNow, ...(landing ?? {}), note: { ...updated, document_id: updated.id }, url: updated.url })
-      : errorResult('Note not found or not visible');
-  });
+  }, { transaction });
+  if (!result.isError) {
+    try { await transaction.afterCommit(); }
+    catch { console.warn('[mcp-documents] could not announce a committed document change'); }
+  }
+  return result;
 }
 
-export async function humanNoteArchive(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
-  const scopeError = requireScope(ctx, 'write:workspace');
-  if (scopeError) return scopeError;
-  if (typeof args.note_id !== 'string') return errorResult('note_id is required');
-  return writeDocumentAnswer('note_archive', args, ctx, async () => {
-    const documentId = await documentIdForNoteRef(ctx.org_id, args.note_id as string);
-    const current = await readNoteDocument(ctx.org_id, ctx.user_id, documentId);
-    if (!current) return errorResult('Note not found or not visible');
-    try {
-      await softDeleteDocument({ orgId: ctx.org_id, userId: ctx.user_id, documentId });
-    } catch (error) {
-      if (error instanceof DocumentRefusal) return errorResult(error.status === 404 ? 'Note not found or not visible' : error.message);
-      throw error;
-    }
-    return textResult({ archived: true, note: { id: documentId, document_id: documentId, title: current.title } });
-  });
-}
+export const humanNoteCreate = (args: Record<string, unknown>, ctx: HumanToolContext) => writeDocumentAnswer('note_create', args, ctx);
+export const humanNoteUpdate = (args: Record<string, unknown>, ctx: HumanToolContext) => writeDocumentAnswer('note_update', args, ctx);
+export const humanNoteArchive = (args: Record<string, unknown>, ctx: HumanToolContext) => writeDocumentAnswer('note_archive', args, ctx);
 
-/** The opening of a deprecated note tool's description (M8): "Deprecated: use <new>. ". */
 function deprecatedNote(name: keyof typeof DEPRECATED_HUMAN_NOTE_TOOLS): string {
   return `Deprecated: use ${DEPRECATED_HUMAN_NOTE_TOOLS[name]}. `;
 }
@@ -305,8 +283,7 @@ export const docsTools: HumanToolDescriptor[] = [
   {
     name: 'document_create', order: 70, mode: 'write', modeOrder: 18,
     scope: DOCUMENT_TOOL_SCOPES.document_create, scopeOrder: 49,
-    handler: (args: Record<string, unknown>, ctx: HumanToolContext) => writeDocumentAnswer('document_create', args, ctx,
-      () => humanDocumentCreate(args, ctx)),
+    handler: (args: Record<string, unknown>, ctx: HumanToolContext) => writeDocumentAnswer('document_create', args, ctx),
   },
   {
     name: 'document_edit', order: 71, mode: 'write', modeOrder: 19,
