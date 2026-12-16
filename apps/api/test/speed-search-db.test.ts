@@ -2037,7 +2037,8 @@ async function seed() {
   for (let i = 0; i < 2; i += 1) seeded.recordIds.push(await create(ownerActor, crew, 'crew', `${WORD} crew ${i}`));
   seeded.recordIds.push(await create(ownerActor, off, 'entries', `${MARKER} ${WORD} switched off`));
   seeded.deletedRecordId = await create(ownerActor, boats, 'boats', `${MARKER} ${WORD} archived boat`);
-  await q('UPDATE module_records SET is_deleted = true WHERE id = $1', [seeded.deletedRecordId]);
+  await q(`UPDATE module_records SET is_deleted = true, deleted_at = now(), deleted_by_actor_type = 'human', deleted_by_actor_id = $2
+    WHERE id = $1`, [seeded.deletedRecordId, owner]);
   await updateModuleInstallation(ownerActor, `off-${run}`, { enabled: false });
   await updateModuleInstallation(ownerActor, `boats-${run}`, { agent_access: 'read' });
   const outsiderActor = humanModuleActor({ orgId: fx.otherOrgId, userId: outsider, role: 'owner', source: 'rest' });
