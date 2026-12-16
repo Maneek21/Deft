@@ -4,6 +4,9 @@
  * viewer, with far fewer statements and no more rows. The clock of `Date` stands still for each pair of calls, so the
  * two answers agree in every byte, their time of answer too. Time per call is printed, not asserted.
  *
+ * Messages of one and the same time are the one case the route as it was gave no rule for. The rows compared above
+ * have none; the last test has them.
+ *
  * Run: pnpm --filter @deft/api test test/speed-dashboard-db.test.ts
  */
 import assert from 'node:assert/strict';
@@ -18,6 +21,12 @@ const { dashboardRoutes } = await import('../src/routes/dashboard.js');
 const { dashboardBeforeRoutes } = await import('./speed-dashboard-before.test.js');
 
 const skip = !safeTestDatabaseUrl();
+// In CI a skipped comparison would read as a passed one.
+if (skip && /^(?:1|true)$/i.test(process.env.CI ?? '')) {
+  test('CI gives this comparison its database', () => {
+    assert.fail('nothing was compared: set DEFT_TEST_DATABASE_URL to the disposable database DATABASE_URL names');
+  });
+}
 const run = randomUUID().replace(/-/g, '').slice(0, 8);
 let fx: DrivesFixture;
 
@@ -59,8 +68,8 @@ async function chat(type: 'public' | 'private' | 'dm', members: string[], option
   return id;
 }
 
-async function say(space: string, user: string, content: string, at: string, options: { parent?: string; deleted?: boolean } = {}) {
-  const id = randomUUID();
+async function say(space: string, user: string, content: string, at: string, options: { parent?: string; deleted?: boolean; id?: string } = {}) {
+  const id = options.id ?? randomUUID();
   await q('INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id, is_deleted, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
     [id, fx.orgId, space, user, content, options.parent ?? null, options.deleted === true, at]);
   return id;
@@ -101,10 +110,10 @@ async function seed() {
   await say(withPerson, member2, 'a<b & "q" <p>x</p>', ago(40));
   const sameTime = ago(300);
   for (let i = 0; i < 3; i += 1) await say(await chat('public', [member, member2, guest]), member2, `Same moment ${i}`, sameTime);
-  const tied = await chat('public', [member, member2]);
-  const tiedAt = ago(200);
-  await say(tied, member2, 'First of two at one time', tiedAt);
-  await say(tied, admin, 'Second of two at one time', tiedAt);
+  const close = await chat('public', [member, member2]);
+  const closeAt = ago(200);
+  await say(close, member2, 'First of two within a millisecond', closeAt);
+  await say(close, admin, 'Second of two within a millisecond', `${closeAt}001`);
   const read = await chat('public', [member, member2]);
   const readAt = `${ago(100).slice(0, 19)}.123456`;
   await say(read, member2, 'Read already', readAt);
@@ -331,8 +340,8 @@ test('the same bytes, at most three statements, with more than two hundred unrea
     const at = ago(2000 + i);
     const before = await say(room, writer, `Earlier in ${i}`, ago(9000 + i));
     await say(room, writer, `Newest in ${i}`, at);
-    // Two last messages of one time: in chats the card shows, and in one far down the list.
-    if (i < 3 || i === 200) await say(room, writer, `Also newest in ${i}`, at);
+    // Two last messages a microsecond apart: in chats the card shows, and in one far down the list.
+    if (i < 3 || i === 200) await say(room, writer, `Also newest in ${i}`, `${at}001`);
     if (i === 4) await say(room, person, 'Mine, the last one', ago(1999));
     if (i === 5) await say(room, writer, 'Removed', ago(10), { deleted: true });
     if (i === 6) await say(room, writer, 'A reply, later', ago(10), { parent: before });
@@ -346,8 +355,8 @@ test('the same bytes, at most three statements, with more than two hundred unrea
   assert.deepEqual([all, unread], [230, 220]);
   const answer = JSON.parse(was.text);
   assert.equal(answer.unread_spaces.length, 8);
-  assert.ok(answer.unread_spaces.filter((space: { last_message: string }) => /^(Also n|N)ewest in [012]$/.test(space.last_message)).length === 3,
-    'the chats whose last two messages share one time are among those shown');
+  assert.equal(answer.unread_spaces.filter((space: { last_message: string }) => /^Also newest in [012]$/.test(space.last_message)).length, 3,
+    'the chats whose last two messages are a microsecond apart are shown with the later one');
   const loops = all + unread + 3 * answer.projects.length;
   const rest = was.statements - loops;
   const line = `chats ${all}, unread ${unread}, projects ${answer.projects.length}; statements ${was.statements} -> ${is.statements}, `
@@ -356,4 +365,66 @@ test('the same bytes, at most three statements, with more than two hundred unrea
   assert.ok(rest > 0, `the counter missed statements: ${line}`);
   assert.ok(is.statements - rest <= 3, line);
   assert.ok(is.rows <= was.rows, line);
+});
+
+// The route as it was could read any one of them. Now it is the one with the highest id, on the card and off it: a
+// chat off the card still takes of the card's mention names, so which of its messages is read shows on the card.
+test('of messages of one time the one with the highest id is read, every time, on the card and off it', { skip }, async () => {
+  const person = await fx.addPerson();
+  const writer = fx.people.member2;
+  for (let i = 0; i < 11; i += 1) await chat('public', [person]);
+  // Mention names are looked up chat by chat, in the order the person's chats are read in: read as the route does.
+  const { rows: inOrder } = await q(`SELECT space_members.space_id, space_members.last_read_at, spaces.name, spaces.type
+    FROM space_members INNER JOIN spaces ON space_members.space_id = spaces.id
+    WHERE space_members.user_id = $1 AND spaces.org_id = $2 AND spaces.is_archived = false`, [person, fx.orgId]);
+  const [crowded, ...rest] = inOrder.map((row) => row.space_id as string);
+  const shown = rest.slice(0, 8);
+  const hidden = rest.slice(8);
+
+  const ask = `[[deft:person:${writer}]]`;
+  // As many mentions as the card's messages share between them.
+  const crowd = Array.from({ length: 200 }, () => `[[deft:person:${randomUUID()}]]`).join(' ');
+  /** Two messages of one time, the higher id ending in z; `highFirst` says which is stored first. */
+  async function two(room: string, at: string, low: string, high: string, highFirst: boolean) {
+    const base = randomUUID();
+    const rows = [{ id: `${base}-a`, content: low }, { id: `${base}-z`, content: high }];
+    for (const row of highFirst ? [rows[1]!, rows[0]!] : rows) await say(room, writer, row.content, at, { id: row.id });
+  }
+  await two(crowded!, ago(5000), 'Nothing to name', crowd, true);
+  await two(shown[0]!, ago(100), `Low, ask ${ask}`, `High, ask ${ask}`, true);
+  await two(shown[1]!, ago(101), `Low, ask ${ask}`, `High, ask ${ask}`, false);
+  for (const [at, room] of shown.slice(2).entries()) await say(room, writer, `Ask ${ask}`, ago(102 + at));
+  for (const [at, room] of hidden.entries()) await say(room, writer, 'Far down', ago(6000 + at));
+
+  const now = Date.now();
+  async function answer(path: string): Promise<Buffer> {
+    mock.timers.enable({ apis: ['Date'], now });
+    try {
+      return (await call(person, path)).bytes;
+    } finally {
+      mock.timers.reset();
+    }
+  }
+  const card = (bytes: Buffer) => new Map<string, string>(JSON.parse(bytes.toString('utf8')).unread_spaces
+    .map((space: { space_id: string; last_message: string }) => [space.space_id, space.last_message]));
+  const lowerIds = (step: string) => q(`UPDATE messages SET created_at = created_at ${step} interval '1 microsecond'
+    WHERE space_id = ANY($1::text[]) AND id LIKE '%-a'`, [[crowded, ...shown]]);
+
+  // First the mentions sit on the higher id, then on the lower one: the id decides, not what a message says.
+  for (const [crowdOn, name] of [['z', '@Person'], ['a', '@member2']] as const) {
+    await q(`UPDATE messages SET content = CASE WHEN id LIKE '%-' || $2 THEN $3 ELSE 'Nothing to name' END
+      WHERE space_id = $1`, [crowded, crowdOn, crowd]);
+    const tied = await answer('/api/dashboard');
+    for (let run = 0; run < 3; run += 1) assertSameBytes(await answer('/api/dashboard'), tied, `again, mentions on -${crowdOn}`);
+    const previews = card(tied);
+    assert.deepEqual([...previews.keys()].sort(), [...shown].sort(), 'the card holds the newest eight');
+    assert.deepEqual([previews.get(shown[0]!), previews.get(shown[1]!), previews.get(shown[2]!)],
+      [`High, ask ${name}`, `High, ask ${name}`, `Ask ${name}`]);
+
+    // With the lower ids a microsecond earlier there is nothing left to choose, and the route as it was answers these
+    // very bytes: the choice made above is one it could have made, and no new outcome is possible.
+    await lowerIds('-');
+    assertSameBytes(tied, await answer('/api/before'), `as before, mentions on -${crowdOn}`);
+    await lowerIds('+');
+  }
 });

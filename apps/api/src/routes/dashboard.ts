@@ -1,7 +1,6 @@
 import {visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
 import { Hono } from 'hono';
 import { eq, and, desc, sql, lt, gte, inArray, count } from 'drizzle-orm';
-import { unionAll } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
 import { roomReadMarker } from '../lib/room-read-marker.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
@@ -31,18 +30,11 @@ function isWorkspaceMember(role: string | undefined): boolean {
 const UNREAD_PREVIEW_LENGTH = 80;
 
 /**
- * How many of Home's reads run at once. The ordinary pool holds four connections: of those, one may be held by a
- * listener that stays open and one is left for other callers.
+ * How many of Home's top-level reads run at once. The ordinary pool holds four connections: of those, one may be held
+ * by a listener that stays open and one is left for other callers. What one read does inside itself is as it was:
+ * the approval facts and the mention names have side-by-side lookups of their own.
  */
 const HOME_READ_CONCURRENCY = 2;
-
-/** How many chats the Unread card shows. */
-const UNREAD_SHOWN = 8;
-
-/** The newest last message first; chats of one time keep the order they came in. */
-function byLastMessage(a: { last_message_at: Date | null }, b: { last_message_at: Date | null }): number {
-  return (b.last_message_at?.getTime() ?? 0) - (a.last_message_at?.getTime() ?? 0);
-}
 
 /**
  * Runs independent reads, at most `limit` at a time, and gives each result under its read's name. After one fails no
@@ -204,9 +196,8 @@ dashboardRoutes.get('/', async (c) => {
             eq(spaces.is_archived, false),
           ));
 
-        // One statement for the chats with unread ones: each one's count, its last message, and whether another of
-        // its messages has that same time. A chat with nothing unread has no row. The chats' ids go as one value, so
-        // the statement is the same at any number of chats.
+        // One statement for the chats with unread ones: each one's count and its last message. A chat with nothing
+        // unread has no row. The chats' ids go as one value, so the statement is the same at any number of chats.
         const topLevel = and(eq(messages.is_deleted, false), sql`${messages.parent_id} IS NULL`);
         const unreadToMe = sql`${messages.created_at} > ${roomReadMarker(user.id)} and ${messages.user_id} != ${user.id}`;
         const counted = db.$with('counted').as(db.select({
@@ -220,15 +211,18 @@ dashboardRoutes.get('/', async (c) => {
             topLevel,
           ))
           .groupBy(messages.space_id));
+        // The last message: the newest, and of messages with one time the one with the highest id. Every chat's is
+        // read by this rule, on the card or not, since all of them share one lookup of mention names below.
+        // `last_at` is the newest time, given so that only the messages of that time are looked at.
         const latest = db.select({
           content: messages.content,
           user_name: users.name,
           created_at: messages.created_at,
-          tied: sql<boolean>`count(*) over () > 1`.as('tied'),
         })
           .from(messages)
           .innerJoin(users, eq(messages.user_id, users.id))
           .where(and(eq(messages.space_id, counted.space_id), eq(messages.created_at, counted.last_at), topLevel))
+          .orderBy(desc(messages.created_at), desc(messages.id))
           .limit(1)
           .as('latest');
         const found = userSpaces.length > 0
@@ -239,14 +233,13 @@ dashboardRoutes.get('/', async (c) => {
                 content: latest.content,
                 user_name: latest.user_name,
                 created_at: latest.created_at,
-                tied: latest.tied,
               })
               .from(counted)
               .innerJoinLateral(latest, sql`true`)
               .where(sql`${counted.count} > 0`)
           : [];
         const foundOf = new Map(found.map((row) => [row.space_id, row]));
-        // In the order of the person's chats, which is what equal times keep after the sorts below.
+        // In the order of the person's chats, which is what equal times keep after the sort below.
         const unreadSpaces = userSpaces.flatMap((s) => {
           const last = foundOf.get(s.space_id);
           if (!last) return [];
@@ -260,41 +253,6 @@ dashboardRoutes.get('/', async (c) => {
             last_message_at: last.created_at as Date | null,
           }];
         });
-
-        // Between two messages of one time no rule says which is read: it follows from how the database looks for
-        // them. So a chat the card shows whose last message shares its time is asked again as it always was, by a
-        // select of its own with its id given; `union all` makes those one statement, never of more selects than the card shows.
-        const askAgain = [...unreadSpaces].sort(byLastMessage).slice(0, UNREAD_SHOWN)
-          .filter((space) => foundOf.get(space.space_id)!.tied);
-        if (askAgain.length > 0) {
-          const lastMessageOf = (spaceId: string) => db.select({
-            space_id: messages.space_id,
-            content: messages.content,
-            user_name: users.name,
-            created_at: messages.created_at,
-          })
-            .from(messages)
-            .innerJoin(users, eq(messages.user_id, users.id))
-            .where(and(
-              eq(messages.space_id, spaceId),
-              eq(messages.is_deleted, false),
-              sql`${messages.parent_id} IS NULL`,
-            ))
-            .orderBy(desc(messages.created_at))
-            .limit(1);
-          // Drizzle types `unionAll` for selects written out one by one; this is the same function over a list.
-          const together = unionAll as unknown as (
-            ...selects: Array<ReturnType<typeof lastMessageOf>>
-          ) => ReturnType<typeof lastMessageOf>;
-          const selects = askAgain.map((space) => lastMessageOf(space.space_id));
-          const rows = await (selects.length > 1 ? together(...selects) : selects[0]!);
-          for (const row of rows) {
-            const space = askAgain.find((one) => one.space_id === row.space_id)!;
-            space.last_message = row.content;
-            space.last_message_by = row.user_name || null;
-            space.last_message_at = row.created_at;
-          }
-        }
         // The card previews each last message as plain text, the same text a push
         // alert carries (lib/message-preview-text.ts): the whole message is read
         // first (HTML once, Markdown marks out, each mention named as this reader
@@ -305,7 +263,11 @@ dashboardRoutes.get('/', async (c) => {
           { orgId: user.org_id, userId: user.id }, unreadSpaces.map((space) => space.last_message), UNREAD_PREVIEW_LENGTH,
         );
         unreadSpaces.forEach((space, at) => { space.last_message = unreadPreviews[at] || null; });
-        unreadSpaces.sort(byLastMessage);
+        unreadSpaces.sort((a, b) => {
+          const ta = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
+          const tb = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
+          return tb - ta;
+        });
 
         // In a direct message the card draws the other one, so it is told what that is: an agent or a person.
         const directIds = unreadSpaces.filter((space) => space.space_type === 'dm').map((space) => space.space_id);
@@ -313,7 +275,7 @@ dashboardRoutes.get('/', async (c) => {
           ? await db.select({ space_id: spaceMembers.space_id, kind: users.kind })
               .from(spaceMembers)
               .innerJoin(users, eq(spaceMembers.user_id, users.id))
-              .where(and(inArray(spaceMembers.space_id, directIds), sql`${spaceMembers.user_id} != ${user.id}`))
+              .where(and(sql`${spaceMembers.space_id} = any(${sql.param(directIds)}::text[])`, sql`${spaceMembers.user_id} != ${user.id}`))
           : [];
         const directKind = new Map(others.map((other) => [other.space_id, other.kind]));
         return { unreadSpaces, directKind };
@@ -399,7 +361,10 @@ dashboardRoutes.get('/', async (c) => {
               mine: sql<number>`(count(*) filter (where ${tasks.assignee_id} = ${user.id}))::int`,
             })
               .from(tasks)
-              .where(and(inArray(tasks.project_id, myProjects.map((p) => p.id)), eq(tasks.is_deleted, false)))
+              .where(and(
+                sql`${tasks.project_id} = any(${sql.param(myProjects.map((p) => p.id))}::text[])`,
+                eq(tasks.is_deleted, false),
+              ))
               .groupBy(tasks.project_id)
           : [];
         const countsOf = new Map(counts.map((row) => [row.project_id, row]));
@@ -578,7 +543,7 @@ dashboardRoutes.get('/', async (c) => {
       overdue,
       in_progress: inProgress,
       my_work: myWork,
-      unread_spaces: unreadSpaces.slice(0, UNREAD_SHOWN).map((space) => ({ ...space, dm_kind: directKind.get(space.space_id) })),
+      unread_spaces: unreadSpaces.slice(0, 8).map((space) => ({ ...space, dm_kind: directKind.get(space.space_id) })),
       recent_activity: activity,
       projects: projectStats,
       unread_notifications: notifCount[0]?.count || 0,
