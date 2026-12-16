@@ -122,7 +122,7 @@ test('#987 legacy normalization and wake outcomes through MCP',async t => {
     }
     if (s.includes('set_config') || s.includes('from "users"')) return {rows:[]};
     if (s.includes('from "spaces"') && s.includes('for update')) return {rows:[['room','private']]};
-    if (s.includes('from "spaces"')) return {rows:[['room',[],[],'sys']]};
+    if (s.includes('from "spaces"')) return {rows:[['room',[],[],'sys',true]]};
     if (s.includes('from "orgs"')) return {rows:[[{ollama_url:'http://localhost:11434'},'Chat']]};
     if (s.startsWith('insert into "messages"')) { stored = values; return {rows:[['posted']]}; }
     if (s.startsWith('INSERT INTO job_queue')) { jobs++; return {rows:[]}; }
@@ -775,7 +775,7 @@ for (const [name, call] of operations) {
       if (active && sql.includes('from "spaces"') && sql.includes('for update')) return {rows:[['room',changed ? 'private' : 'public']]};
       if (active && sql.includes('from "spaces"') && sql.includes('for share')) {
         if (lockError) throw Object.assign(new Error('interrupted'),{code:lockError});
-        return {rows:left || (sealed && sql.includes('app_private_defty_seals')) ? [] : [['room',[],[],null]]};
+        return {rows:left || (sealed && sql.includes('app_private_defty_seals')) ? [] : [name === 'message_post' ? ['room',[],[],null,true] : ['room',[],[],null]]};
       }
       if (active && sql.startsWith('insert into "messages"')) {
         next = 'message-' + (committed.length+1);
