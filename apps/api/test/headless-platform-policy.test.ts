@@ -61,4 +61,34 @@ test('same authority matrix on legacy and JSON-RPC calls', async t => {
       assert.ok(!JSON.stringify(records.pop()).includes('should-never-appear'));
     }
   }
+  const { REMOTE_MCP_READ_SCOPES: read, REMOTE_MCP_WRITE_SCOPES: write } = await import('../src/lib/oauth-mcp.js');
+  const broad = [...read, ...write];
+  for (const [profile, scopes] of Object.entries({ historical: broad.filter(s => !s.endsWith(':modules')),
+    member: broad, admin: broad, guest: [...read], tasks:['read:tasks','write:tasks'] })) {
+    actor.role = profile === 'admin' || profile === 'guest' ? profile : 'member';
+    actor.scopes = scopes;
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const start = performance.now();
+      const res = await mcpServerV1Routes.request('/', { method:'POST',
+        headers:{ 'content-type':'application/json', authorization:'Bearer fixture' },
+        body:JSON.stringify({ jsonrpc:'2.0', id:1, method:'tools/list', params:{cursor} }) });
+      const wire = await res.text();
+      const elapsed = performance.now()-start;
+      const result = JSON.parse(wire).result;
+      assert.ok(result?.tools);
+      for (const tool of result.tools) {
+        assert.ok(!seen.has(tool.name));
+        seen.add(tool.name);
+        assert.equal(tool.annotations.idempotentHint, tool.annotations.readOnlyHint);
+        if (tool.name === 'project_archive') assert.ok(tool.annotations.destructiveHint);
+      }
+      t.diagnostic(JSON.stringify({profile, bytes:Buffer.byteLength(wire), ms:elapsed, count:result.tools.length,
+        ...(process.env.PLATFORM_CATALOG_FIXTURE === '1' ? {wire} : {}) }));
+      cursor = result.nextCursor;
+    } while (cursor);
+    assert.equal(seen.has('agent_employee_update_state'), profile === 'admin');
+    assert.ok(seen.has('list_my_tasks'));
+  }
 });

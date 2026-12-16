@@ -1,3 +1,7 @@
+import { compactSchema } from '../lib/headless-platform-catalog.js';
+import { catalogPage, taskPage, type TaskAdapter } from '../lib/headless-platform-pages.js';
+import * as taskDomain from '../lib/mcp-tools/human/domains/tasks.js';
+import { domains } from '../lib/mcp-tools/human/registry.js';
 import { randomUUID } from 'node:crypto';
 import { ActorLimits, canonicalName, finalHints, permittedRole } from '../lib/headless-platform-policy.js';
 import { PRIVATE_MCP_TOOL_NAMES } from '../lib/app-private-mcp-contract.js';
@@ -720,6 +724,11 @@ function reservedNames() {
     ...PRIVATE_MCP_TOOL_NAMES, ...Object.getOwnPropertyNames(Object.prototype)];
 }
 
+// The domain adapter arrives separately. Never offer page inputs on a server
+// which only understands the original array response.
+const taskAdapter = 'boundedAssignedTaskPage' in taskDomain && 'taskBodyPage' in taskDomain
+  ? taskDomain as unknown as TaskAdapter : undefined;
+
 async function humanCatalog(principal: McpHumanPrincipal) {
   const native = buildHumanToolSchemas(toolSchemas as unknown as Array<Record<string, unknown>>)
     .filter(schema => permittedRole(principal.role, String(schema.name))
@@ -727,7 +736,13 @@ async function humanCatalog(principal: McpHumanPrincipal) {
     .map(schema => {
       const name = String(schema.name);
       const hints = isRecord(schema.annotations) ? schema.annotations : {};
-      return { ...schema, name, annotations: finalHints(name, HUMAN_WRITE_TOOLS.has(name),
+      if (taskAdapter && name === 'list_my_tasks' && isRecord(schema.inputSchema) && isRecord(schema.inputSchema.properties)) {
+        Object.assign(schema.inputSchema.properties, {
+          paged: { type:'boolean', description:'Return pages. Repeat filters on continuation. Use task_id and field for full bodies.' },
+          cursor: { type:'string' }, task_id:{type:'string'}, field:{enum:['title','description']},
+        });
+      }
+      return { ...compactSchema(schema), name, annotations: finalHints(name, HUMAN_WRITE_TOOLS.has(name),
         hints.openWorldHint === true, hints.destructiveHint === true) };
     });
   const installed = await discoverPersonalInstalledTools({ ...principal, principal_kind: principal.kind }, reservedNames());
@@ -758,7 +773,27 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
         if (principal.kind === 'oauth') throw new McpAuthError(403, 'insufficient_scope', message, scope);
         return errorResult(message);
       }
-      result = await HUMAN_TOOLS[name]!(args, ctx);
+      if (name === 'list_my_tasks' && ['paged','cursor','task_id','field'].some(key => Object.hasOwn(args,key))) {
+        if (!taskAdapter || args.paged !== true) return errorResult('Task paging is unavailable. Use the original task list.');
+        const {paged, ...input} = args;
+        try { result = textResult(await taskPage(principal,input,taskAdapter)); }
+        catch { return errorResult('Task or page unavailable. Check access and restart from the first page.'); }
+      } else if (name === 'workspace_capabilities') {
+        // Installed tools are discovered only through tools/list.
+        result = await HUMAN_TOOLS[name]!(args, { ...ctx, principal_kind:undefined });
+        if (!result.isError) {
+          const payload = JSON.parse(result.content[0]!.text);
+          const available = new Set(payload.available_tools);
+          payload.groups = Object.fromEntries(Object.entries(domains).map(([group,tools]) =>
+            [group,tools.filter(tool => available.has(tool.name)).length]).filter(([,count]) => count));
+          payload.guidance += ' Use tools/list for installed Apps and tool_describe for workspace examples.';
+          result = textResult(payload);
+        }
+      } else {
+        const scoped = (name === 'search' || name === 'fetch') && !ctx.scopes.includes('read:calendar')
+          ? { ...ctx, scopes:ctx.scopes.filter(scope => scope !== 'read:workspace') } : ctx;
+        result = await HUMAN_TOOLS[name]!(args, scoped);
+      }
     } else {
       const execute = principal.kind === 'human' && name && !reservedNames().includes(name)
         ? await (await import('../lib/app-installed-tool-discovery.js')).resolveInstalledTool(name, {
@@ -914,8 +949,16 @@ mcpServerV1Routes.post('/', async (c) => {
       if (!bearer) throw new McpAuthError(401, 'unauthorized', 'Missing bearer token');
       const principal = await resolveMcpPrincipal(bearer, () => clientKey(c));
       if (principal.kind === 'human' || principal.kind === 'oauth') {
+        const tools = sortedCatalog(await humanCatalog(principal));
+        const cursor = isRecord(body.params) ? body.params.cursor : undefined;
+        let page;
+        try {
+          if (cursor !== undefined && typeof cursor !== 'string') throw Error();
+          page = cursor !== undefined || Buffer.byteLength(JSON.stringify(tools)) > 64500
+            ? catalogPage(principal, tools, cursor) : { tools };
+        } catch { throw new McpJsonRpcError(-32602, 'Catalog changed or cursor invalid. Restart tools/list.'); }
         return {
-          tools: sortedCatalog(await humanCatalog(principal)),
+          ...page,
           ...(requestMetadata.era === 'modern'
             ? { ttlMs: 0, cacheScope: 'private' as const }
             : {}),

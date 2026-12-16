@@ -1,3 +1,5 @@
+import { describeSchema, describeTools } from '../../headless-platform-catalog.js';
+import { permittedRole } from '../../headless-platform-policy.js';
 import { moduleTaskOperationRequiredScopes } from '@deft/shared/modules';
 import {
   APP_ACTION_OPERATION_NAMES,
@@ -40,6 +42,21 @@ export const domains = {
   resources: resourcesTools,
   files: filesTools,
   admin: adminTools,
+  workspace: [{
+    name:'tool_describe', order:106, mode:'read', modeOrder:65, scope:'read:workspace', scopeOrder:101,
+    schemaOrder:100, schema:() => describeSchema,
+    handler:async (args,ctx) => {
+      const { buildHumanToolSchemas } = await import('./schemas.js');
+      const { toolSchemas } = await import('../index.js');
+      const schemas = buildHumanToolSchemas(toolSchemas as unknown as Record<string,unknown>[]);
+      return describeTools(args, schemas.flatMap(schema => {
+        const name = String(schema.name);
+        if (!permittedRole(ctx.role,name) || !humanToolHasRequiredScope(ctx.scopes,name)) return [];
+        const group = Object.entries(domains).find(([,tools]) => tools.some(tool => tool.name === name))?.[0] ?? 'workspace';
+        return [{name,group,description:String(schema.description)}];
+      }));
+    },
+  }] as HumanToolDescriptor[],
 };
 
 const registered = Object.values(domains).flat().sort((a, b) => a.order - b.order);
