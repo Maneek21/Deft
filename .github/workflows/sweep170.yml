@@ -62,11 +62,14 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
           args=()
           for k in HUDDLES WEB_APP_INSTALL APPS APP_RESOURCE_SYNC APP_ATTACHMENT_BROKER; do args+=(--build-arg "NEXT_PUBLIC_FEATURE_$k=true"); done
-          # The image registry sometimes refuses a runner for a minute (429): try again, at most three times.
+          # Docker Hub sometimes refuses a runner (429, 401). Then the same base image, by its pinned digest, comes from
+          # Docker Hub's mirror on Google's registry: the bytes are the same.
+          base=$(sed -n 's/^ARG NODE_IMAGE=//p' Dockerfile | head -1)
           for attempt in 1 2 3; do
-            docker build "${args[@]}" --build-arg "DEFT_RELEASE_VERSION=$(jq -r .version package.json)" --build-arg VCS_REF=look170 -t "look170:$COMMIT" . && break
+            from=(); [ "$attempt" = 1 ] || [ -z "$base" ] || from=(--build-arg "NODE_IMAGE=mirror.gcr.io/library/$base")
+            docker build "${args[@]}" "${from[@]}" --build-arg "DEFT_RELEASE_VERSION=$(jq -r .version package.json)" --build-arg VCS_REF=look170 -t "look170:$COMMIT" . && break
             [ "$attempt" = 3 ] && exit 1
-            sleep 90
+            sleep 30
           done
           docker save "look170:$COMMIT" | zstd -T0 -3 -q -o "$RUNNER_TEMP/image.tar.zst"
           ls -la "$RUNNER_TEMP/image.tar.zst"
@@ -165,6 +168,9 @@ jobs:
       - name: Plain pictures
         if: matrix.job.kind == 'base'
         working-directory: scripts/proof
+        # Every still job first lets this build make its own team pulse, so Home shows real Team cards everywhere.
+        env:
+          PULSE: always
         run: |
           set -euo pipefail
           bash look170/stack.sh start "look170:$COMMIT" look_after after
