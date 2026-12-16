@@ -11,8 +11,7 @@
 //
 // Person creates and note writes use the transaction adapters in
 // human/domains/docs.ts. Required-key edits and comments check the caller
-// and receipt before any action. Their existing services cannot yet commit
-// inside that transaction, so those operations are held for people.
+// and receipt before any action. Historical keys without proof stay held.
 // Employee actions keep their own grants, approval and work-item checks.
 //
 // An agent employee (ToolContext) acts with its own user's grants, never an
@@ -42,12 +41,13 @@
 import { createHash } from 'node:crypto';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { agentActions, agentEmployees, messages } from '@deft/db/schema';
+import { documentComments, documents, documentSuggestions } from '@deft/db/documents';
 import { db } from '../db.js';
 import { ASKER_INACTIVE_ERROR, runDocumentReadTool, searchDocumentsForAgent } from '../agent-document-tools.js';
 import { readSheetRangeForAgent, visibleDocumentSummaryForAgent } from '../sheet-agent-tools.js';
-import { canHoldDocumentAccess } from '../document-access.js';
+import { canHoldDocumentAccess, visibleDocumentCondition } from '../document-access.js';
 import {
-  CREATE_DOCUMENT_ACTION, employeeEditPath, mcpDocumentEditRequestKey,
+  CREATE_DOCUMENT_ACTION, employeeEditPath, humanEditInTx, mcpDocumentEditRequestKey,
   mcpSheetEditRequestKey, parseEditDocumentInput, parseWriteSheetCellsInput, runMcpDocumentEditCall, runMcpSheetEditCall,
   lowerTrustLevel, type DocumentEditOutcome, type EditPath,
 } from '../agent-document-write-tools.js';
@@ -57,7 +57,7 @@ import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority
 import { storableRef } from '../document-audience.js';
 import { sheetEditOpsJsonSchema } from '../sheet-edit.js';
 import {
-  COMMENT_ON_DOCUMENT_ACTION, commentByRequestKey, CommentRefusal, commentRequestKey, isCommentRequestConflict,
+  COMMENT_ON_DOCUMENT_ACTION, commentAsPersonInTx, commentByRequestKey, CommentRefusal, commentRequestKey, isCommentRequestConflict,
 } from '../document-comments.js';
 import { errorResult, textResult, type ToolContext, type ToolResult, type TrustLevel } from './types.js';
 import { withIdempotency } from './human/idempotency.js';
@@ -205,18 +205,84 @@ function idempotencyKeyOf(args: unknown): string | null {
   return typeof record.idempotency_key === 'string' && record.idempotency_key.trim() ? record.idempotency_key.trim().slice(0, 300) : null;
 }
 
-// The old action and comment keys mix the target and payload into the
-// lookup key. A miss cannot distinguish a new operation from changed input.
-// Until those services participate in the receipt transaction, allow only
-// the shared credential, contention and conflict checks.
-function requiredDocumentWrite(tool: 'document_edit' | 'sheet_write_cells' | 'document_comment',
+type HumanAction = 'document_edit' | 'sheet_write_cells' | 'document_comment';
+
+export function documentActionTransaction(tool: HumanAction, args: Record<string, unknown>, ctx: HumanToolContext) {
+  const { org_id: orgId, user_id: userId } = ctx;
+  let finish: (() => Promise<void>) | undefined;
+  let created = false;
+  return {
+    authorize: async () => ctx.scopes.includes('write:workspace'),
+    // The old action and thread keys include the payload. A miss cannot
+    // disprove an earlier effect with this key and different arguments.
+    compatibility: async () => ({ status: 'unknown' as const }),
+    async effect(tx: Tx) {
+      if (tool === 'document_comment') {
+        const thread = await commentAsPersonInTx(tx, userId, orgId, args);
+        finish = thread.finish;
+        created = true;
+        return thread.id;
+      }
+      const id = await humanEditInTx(tx, { orgId, userId, tool, input: args });
+      finish = async () => {
+        const [action] = await db.select().from(agentActions).where(and(
+          eq(agentActions.org_id, orgId), eq(agentActions.id, id), eq(agentActions.user_id, userId),
+          eq(agentActions.approval_status, 'pending'),
+        )).limit(1);
+        if (action) {
+          const { syncApprovalToAttention } = await import('../attention.js');
+          await syncApprovalToAttention(action, { deliver: false });
+        }
+      };
+      return id;
+    },
+    async project(tx: Tx, id: string) {
+      const minimal = () => textResult(tool === 'document_comment' ? { commented: true } : { landing: 'suggest' });
+      if (!ctx.scopes.includes('read:workspace')) return minimal();
+      const documentId = typeof args.document_id === 'string' ? args.document_id.trim() : '';
+      const visible = and(eq(documents.id, documentId), visibleDocumentCondition(userId, orgId));
+      if (tool === 'document_comment') {
+        const [row] = await tx.select({ id: documentComments.id }).from(documentComments)
+          .innerJoin(documents, and(eq(documents.id, documentComments.document_id), eq(documents.org_id, documentComments.org_id)))
+          .where(and(visible, eq(documentComments.org_id, orgId), eq(documentComments.id, id),
+            eq(documentComments.author_user_id, userId), eq(documentComments.is_deleted, false),
+            isNull(documentComments.action_id), isNull(documentComments.agent_user_id))).limit(1);
+        return row ? textResult({ commented: true, document_id: documentId, comment_id: id,
+          url: `/d/${documentId}?comment=${id}`, ...(!created ? { replayed: true } : {}) }) : minimal();
+      }
+      const [row] = await tx.select({ title: documents.title, params: agentActions.params }).from(agentActions)
+        .innerJoin(documentSuggestions, and(eq(documentSuggestions.action_id, agentActions.id),
+          eq(documentSuggestions.org_id, agentActions.org_id)))
+        .innerJoin(documents, and(eq(documents.id, documentSuggestions.document_id), eq(documents.org_id, documentSuggestions.org_id)))
+        .where(and(visible, eq(documents.kind, tool === 'document_edit' ? 'document' : 'spreadsheet'),
+          eq(agentActions.org_id, orgId), eq(agentActions.id, id), eq(agentActions.user_id, userId),
+          eq(agentActions.source, 'mcp'), isNull(agentActions.agent_employee_id), eq(agentActions.action, 'edit_document'),
+          eq(documentSuggestions.asker_user_id, userId), eq(documentSuggestions.agent_user_id, userId))).limit(1);
+      if (!row) return minimal();
+      const reason = isRecord(row.params) ? row.params.mcp_landing_reason : null;
+      const known = ['conservative_trust', 'drive_suggest_only', 'request_suggest', 'mode_suggest', 'others_open', 'destructive_call'];
+      return textResult({ document_id: documentId, title: row.title, url: `/d/${documentId}`, landing: 'suggest',
+        reason: typeof reason === 'string' && known.includes(reason) ? reason : 'already_suggested', action_id: id });
+    },
+    afterCommit: async () => { await finish?.(); },
+  };
+}
+
+async function requiredDocumentWrite(tool: 'document_edit' | 'sheet_write_cells' | 'document_comment',
   args: unknown, ctx: HumanToolContext, required: string) {
   const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES[tool]);
   if (refused) return refused;
   if (!isRecord(args) || args.idempotency_key === undefined) {
     return failure({ error: required, code: 'IDEMPOTENCY_KEY_REQUIRED' });
   }
-  return withIdempotency(tool, args, ctx, async () => failure({ code: 'IDEMPOTENCY_KEY_REQUIRED', error: required }));
+  const transaction = documentActionTransaction(tool, args, ctx);
+  const answer = await withIdempotency(tool, args, ctx,
+    async () => failure({ code: 'IDEMPOTENCY_KEY_REQUIRED', error: required }), { transaction });
+  if (!answer.isError) {
+    try { await transaction.afterCommit(); }
+    catch { console.warn('[mcp-documents] could not announce a committed document action'); }
+  }
+  return answer;
 }
 
 export async function humanDocumentEdit(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {

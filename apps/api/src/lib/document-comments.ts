@@ -54,6 +54,7 @@ import { extractNativeMentions, NativeMentionLimitError } from '@deft/shared';
 import { getDocumentSchema, jsonToText, markdownToJson } from '@deft/doc-schema';
 import {
   buildSheetCommentAnchorFromCorners,
+  parseA1Range,
   parseCellKey,
   resolveSheetCommentAnchor,
   type SheetCommentAnchor,
@@ -64,7 +65,8 @@ import { readCurrentSheet } from './sheets.js';
 import { resolveSheetCommentA1Target } from './sheet-agent-tools.js';
 import { sheetsEnabled } from './sheets-flag.js';
 import { documentRoleFor, roleAtLeast, type DocRole } from './document-access.js';
-import { liveDocumentState } from './agent-document-write-tools.js';
+import { liveDocumentBlockIds, liveDocumentState } from './agent-document-write-tools.js';
+import { lockDocumentForCommentInTx } from './documents.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { asStoredNotificationType } from './notification-types.js';
 import { peopleViewer, visiblePersonIds } from './people-visibility.js';
@@ -196,13 +198,21 @@ async function resolveBlockOrCellForWrite(
   documentId: string,
   blockId: string | null,
   anchor: CommentAnchorInput | null | undefined,
+  locked?: { tx: Tx; kind: 'document' | 'spreadsheet'; a1?: string },
 ): Promise<{ blockId: string | null; anchor: DocumentCommentAnchor | null }> {
-  const kind = await documentKindOf(orgId, documentId);
+  const kind = locked?.kind ?? await documentKindOf(orgId, documentId);
   if (!kind) throw notFound();
   if (kind === 'spreadsheet') {
     if (!sheetsEnabled()) throw notFound();
-    const sheet = await readCurrentSheet(orgId, documentId);
+    const sheet = await readCurrentSheet(orgId, documentId, locked?.tx);
     if (!sheet) throw notFound();
+    if (locked?.a1) {
+      const { rows, cols } = sheet.snapshot;
+      const range = parseA1Range(locked.a1, rows.length, cols.length);
+      if (!range) throw new CommentRefusal(400, 'CELL_NOT_FOUND', 'That cell or range is not in the spreadsheet');
+      anchor = { kind: 'sheet_range', startRowId: rows[range.startRow]!, endRowId: rows[range.endRow]!,
+        startColId: cols[range.startCol]!, endColId: cols[range.endCol]! };
+    }
     if (isSheetRangeAnchorInput(anchor)) {
       const built = buildSheetCommentAnchorFromCorners(sheet.snapshot.rows, sheet.snapshot.cols, {
         startRowId: anchor.startRowId,
@@ -236,10 +246,13 @@ async function resolveBlockOrCellForWrite(
     }
     return { blockId: null, anchor: null };
   }
-  if (isSheetRangeAnchorInput(anchor)) {
+  if (locked?.a1 || isSheetRangeAnchorInput(anchor)) {
     throw new CommentRefusal(400, 'INVALID_ANCHOR', 'Document comments cannot use a sheet_range anchor');
   }
-  if (blockId !== null) await requireBlock(orgId, documentId, blockId);
+  if (blockId !== null && locked) {
+    const ids = await liveDocumentBlockIds(orgId, documentId, locked.tx);
+    if (!ids?.includes(blockId)) throw new CommentRefusal(400, 'BLOCK_NOT_FOUND', 'That block is not in the document');
+  } else if (blockId !== null) await requireBlock(orgId, documentId, blockId);
   return { blockId, anchor: (anchor as DocumentCommentAnchor | null | undefined) ?? null };
 }
 
@@ -346,18 +359,40 @@ export async function createComment(userId: string, orgId: string, documentId: s
   options: { requestKey?: string | null } = {}): Promise<{ id: string }> {
   await requireRole(db, userId, orgId, documentId, 'comment');
   const resolvedTarget = await resolveBlockOrCellForWrite(orgId, documentId, input.block_id, input.anchor ?? null);
-  const id = randomUUID();
-  const text = bodyText(input.body_json);
-  const notices = await db.transaction(async (tx) => {
+  const created = await db.transaction(async tx => {
     await requireRole(tx, userId, orgId, documentId, 'comment');
-    await tx.insert(documentComments).values({
-      id, org_id: orgId, document_id: documentId, block_id: resolvedTarget.blockId, anchor: resolvedTarget.anchor,
-      body_json: input.body_json, body_text: text, author_user_id: userId, request_key: options.requestKey ?? null,
-    });
-    return queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId: id, replyId: null, text }, `comment:${id}`);
+    return storeThreadInTx(tx, userId, orgId, documentId, input.body_json, resolvedTarget, options.requestKey);
   });
-  await tryCommentNotices(notices);
-  return { id };
+  await created.finish();
+  return { id: created.id };
+}
+
+async function storeThreadInTx(tx: Tx, userId: string, orgId: string, documentId: string, body: Body,
+  target: { blockId: string | null; anchor: DocumentCommentAnchor | null }, requestKey?: string | null) {
+  const id = randomUUID();
+  const text = bodyText(body);
+  await tx.insert(documentComments).values({
+    id, org_id: orgId, document_id: documentId, block_id: target.blockId, anchor: target.anchor,
+    body_json: body, body_text: text, author_user_id: userId, request_key: requestKey ?? null,
+  });
+  const notices = await queueCommentNoticesInTx(tx, {
+    orgId, actorId: userId, documentId, commentId: id, replyId: null, text,
+  }, `comment:${id}`);
+  return { id, finish: () => tryCommentNotices(notices) };
+}
+
+/** Receipt-owned thread. The caller saves its id in this transaction and
+ * invokes finish only after commit. The notice job survives a lost reply. */
+export async function commentAsPersonInTx(tx: Tx, userId: string, orgId: string, params: unknown) {
+  const parsed = agentCommentSchema.safeParse(params);
+  if (!parsed.success) throw new CommentRefusal(400, 'VALIDATION_ERROR', 'A comment needs document_id and body_markdown');
+  const { document_id: documentId, block_id, quote, cell_ref, range, body_markdown } = parsed.data;
+  const document = await lockDocumentForCommentInTx(tx, { id: userId, org_id: orgId }, documentId);
+  const target = await resolveBlockOrCellForWrite(orgId, documentId, block_id ?? null, quote ? { quote } : null,
+    { tx, kind: document.kind, a1: range ?? cell_ref });
+  const body = commentBodySchema.safeParse(markdownToJson(body_markdown));
+  if (!body.success) throw new CommentRefusal(400, 'VALIDATION_ERROR', 'Invalid comment body');
+  return storeThreadInTx(tx, userId, orgId, documentId, body.data, target);
 }
 
 /** A reply by `userId` (comment or above) in a live thread of the document. */
