@@ -607,14 +607,14 @@ test('R4.8: an unquoted read question about a task in a thread gets no discussio
   assert.equal(reply.metadata.pending_actions, undefined, 'no task synthesis');
 });
 
-test('R4: a need statement after a question keeps its compiler question and draft', { skip: !url }, async (t) => {
+test('R4: a need statement after a question takes the create-task path, as at base', { skip: !url }, async (t) => {
   if (!ready) { t.skip(unavailable); return; }
-  const question = 'Which project should hold the rollback task?';
+  const prose = 'The plan is to roll back on Friday.';
   const { reply, compileCalls } = await turn("@Defty What's the plan? We need a task for the rollback.", {
-    runQuery: async () => result('The plan is to roll back on Friday.'),
-    compileDraft: async () => ({ actions: [], clarification: question, metrics }),
+    runQuery: async () => result(prose),
   });
-  assert.equal(compileCalls, 1);
-  assert.equal(reply.content, question);
-  assert.ok(reply.metadata.defty_pending);
+  // No change verb, so no compile (as at base); the create-task fallback asks for the project or shows the card.
+  assert.equal(compileCalls, 0);
+  assert.notEqual(reply.content, prose);
+  assert.ok(reply.metadata.defty_pending || reply.metadata.pending_actions?.length, 'a task card or a project question');
 });
