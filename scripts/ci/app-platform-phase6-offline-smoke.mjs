@@ -1,7 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, relative, resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { reportSignInFailure, waitForHydration } from '../lib/browser-sign-in.mjs';
 
 const webUrl = (process.env.DEFT_WEB_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
 const email = process.env.DEFT_TEST_EMAIL || 'diego@testers-tomatoes.com';
@@ -21,21 +20,15 @@ function requireCondition(condition, code) {
 
 async function login(page) {
   await page.goto(`${webUrl}/login`, { waitUntil: 'domcontentloaded' });
-  await waitForHydration(page);
   await page.locator('#login-email').fill(email);
   await page.locator('#login-password').fill(password);
-  try {
-    const response = page.waitForResponse((candidate) => (
-      candidate.request().method() === 'POST'
-      && new URL(candidate.url()).pathname === '/api/auth/login'
-    ), { timeout: 20_000 });
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    requireCondition((await response).ok(), 'OFFLINE_LOGIN_FAILED');
-    await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 20_000 });
-  } catch (error) {
-    await reportSignInFailure(page, resolve(evidenceDirectory, 'phase6-offline-sign-in-failure.png'));
-    throw error;
-  }
+  const response = page.waitForResponse((candidate) => (
+    candidate.request().method() === 'POST'
+    && new URL(candidate.url()).pathname === '/api/auth/login'
+  ));
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  requireCondition((await response).ok(), 'OFFLINE_LOGIN_FAILED');
+  await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 20_000 });
 }
 
 function appCard(page) {

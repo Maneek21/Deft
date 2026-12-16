@@ -1,7 +1,7 @@
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { reportSignInFailure, waitForHydration } from './lib/browser-sign-in.mjs';
+import { reportSignInFailure, signInError, waitForHydration } from './lib/browser-sign-in.mjs';
 import assert from 'node:assert/strict';
 const fixturePath = process.env.DEFT_MENTION_FIXTURE_PATH;
 const output = process.env.DEFT_MENTION_EVIDENCE_DIR;
@@ -25,22 +25,30 @@ page.on('websocket', socket => {
 });
 const shot = async name => { await page.screenshot({ path: path.join(output, name + '.png'), fullPage: true }); results.push(name); };
 const signIn = async (targetPage, email) => {
-  await targetPage.goto(base + '/login', { waitUntil: 'domcontentloaded' });
-  // The SSR form is visible before React attaches its submit handler.
-  await waitForHydration(targetPage, 30_000);
-  await targetPage.locator('#login-email').fill(email);
-  await targetPage.locator('#login-password').fill(fixture.password);
+  // One failure boundary for the whole sign-in: a failure is reported with
+  // form facts and a masked screenshot, and rethrown without its message.
+  let stage = 'open';
   try {
+    await targetPage.goto(base + '/login', { waitUntil: 'domcontentloaded' });
+    // The SSR form is visible before React attaches its submit handler.
+    stage = 'hydration';
+    await waitForHydration(targetPage, 30_000);
+    stage = 'fill';
+    await targetPage.locator('#login-email').fill(email);
+    await targetPage.locator('#login-password').fill(fixture.password);
+    stage = 'submit';
     const [response] = await Promise.all([
       targetPage.waitForResponse(response => response.request().method() === 'POST'
         && new URL(response.url()).pathname === '/api/auth/login'),
       targetPage.getByRole('button', { name: /Sign [Ii]n/ }).click(),
     ]);
+    stage = 'response';
     assert(response.ok(), 'The browser signs in through the authenticated API');
+    stage = 'redirect';
     await targetPage.waitForURL(url => !url.pathname.includes('login'));
   } catch (error) {
     await reportSignInFailure(targetPage, path.join(output, 'sign-in-failure.png'));
-    throw error;
+    throw signInError(stage, error);
   }
 };
 const choose = async (editor, query, label) => {
