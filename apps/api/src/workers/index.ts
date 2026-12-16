@@ -673,32 +673,35 @@ function launchClaimedGroup(queueName: QueueName, jobs: DequeuedJob[], grouped: 
     releaseQueueSlots(queueName, jobs.length);
     processingInFlight.delete(lifecycle);
     lastPollAt = new Date();
-    // With the wake listener there is no 1 s loop to notice freed capacity
-    // (or a reply whose space just freed): claim again once a slot frees.
-    if (queueWaker) dispatchPoll(queueName, true);
+    // With the wake listener, a freed slot polls only when the queue's last
+    // poll stopped at capacity (work may be waiting for it). A reply whose
+    // space just freed is woken by its completion's own notice.
+    if (queueWaker) pollDispatcher.released(queueName);
   });
   processingInFlight.add(lifecycle);
   return processing;
 }
 
+/** Resolves true when the poll stopped at capacity (work may be waiting). */
 async function pollQueueBatch(
   queueName: QueueName,
   opts?: { claimWhenStopped?: boolean; processOverrides?: WorkerProcessOverrides; backgroundDispatch?: boolean },
-): Promise<void> {
+): Promise<boolean> {
   const jobs: DequeuedJob[] = [];
   const batchSize = queueName === QUEUE_NAMES.SCHEDULED_JOBS
     ? ATTENTION_PROJECTION_BATCH_SIZE
     : WORKER_BATCH_SIZE;
   const free = batchSize - (reservedQueueSlots.get(queueName) ?? 0);
-  if (free <= 0) return; // Full capacity is not a heartbeat or a dequeue.
+  if (free <= 0) return true; // Full capacity is not a heartbeat or a dequeue.
   let claimError: unknown;
+  let full = true; // until a claim comes back empty
   for (let i = 0; i < free; i += 1) {
-    if (!workersRunning && !opts?.claimWhenStopped) break;
+    if (!workersRunning && !opts?.claimWhenStopped) { full = false; break; }
     if ((reservedQueueSlots.get(queueName) ?? 0) >= batchSize) break;
     reservedQueueSlots.set(queueName, (reservedQueueSlots.get(queueName) ?? 0) + 1);
     try {
       const job = await dequeueJob(queueName, { leaseMs: opts?.processOverrides?.leaseMs ?? JOB_LEASE_MS });
-      if (!job) { releaseQueueSlots(queueName, 1); break; }
+      if (!job) { releaseQueueSlots(queueName, 1); full = false; break; }
       jobs.push(job);
     } catch (error) {
       releaseQueueSlots(queueName, 1); claimError = error; break;
@@ -707,7 +710,7 @@ async function pollQueueBatch(
   if (jobs.length === 0) {
     if (claimError) throw claimError;
     if (workersRunning || opts?.claimWhenStopped) lastPollAt = new Date();
-    return;
+    return full;
   }
   const projectionGroups = new Map<string, DequeuedJob[]>();
   const ordinaryJobs: DequeuedJob[] = [];
@@ -728,6 +731,7 @@ async function pollQueueBatch(
   ];
   if (!opts?.backgroundDispatch) await Promise.all(processing);
   if (claimError) throw claimError;
+  return full;
 }
 
 export async function _processDequeuedJobForTest(
@@ -744,6 +748,7 @@ export async function _pollQueueBatchForTest(
 ): Promise<void> {
   while (pollInFlight.has(queueName)) await pollInFlight.get(queueName);
   const promise = pollQueueBatch(queueName, { claimWhenStopped: true, processOverrides: overrides })
+    .then(() => undefined)
     .finally(() => { if (pollInFlight.get(queueName) === promise) pollInFlight.delete(queueName); });
   pollInFlight.set(queueName, promise);
   await promise;
@@ -761,7 +766,8 @@ let startingPromise: Promise<void> | null = null;
 let stoppingPromise: Promise<void> | null = null;
 const pollInFlight = new Map<QueueName, Promise<void>>();
 /** Claim polls: one per queue in flight, wakes coalesced, a failed poll
- * retried after 1 s while the waker runs (logged once per failure streak). */
+ * retried after 1 s while the waker runs (logged once per failure streak),
+ * and a freed slot polls only after a poll that stopped at capacity. */
 const pollDispatcher = new QueuePollDispatcher<QueueName>({
   inFlight: pollInFlight,
   run: (queueName) => pollQueueBatch(queueName, { backgroundDispatch: true }),
