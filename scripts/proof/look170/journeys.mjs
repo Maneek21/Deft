@@ -327,6 +327,25 @@ const journeys = {
       if (!approve) throw new Error('the card for this question did not show after it moved');
       await approve.scrollIntoViewIfNeeded();
       await pause(2500);
+      // A notice arrives while the card is on screen: Kai mentions Nadia in #design. Notices take their room under the
+      // conversation's header (NoticeSlot) when the bottom column would lie over the conversation, so the card and the
+      // notice are both in the film. A notice shows for 6 seconds; the film holds still for it.
+      const nadiaId = nadia.userId ?? state.sessions?.nadia?.userId;
+      if (nadiaId && state.ids.spaces.design) {
+        await kai.post(`/api/messages/${state.ids.spaces.design}`, { content: `<p><@${nadiaId}|${people.nadia.name}> can you look at the launch banner before noon? (${device})</p>` })
+          .catch(() => null);
+        note.notice_shown = await page.locator('[data-notification-toast]').first().waitFor({ timeout: 8000 }).then(() => true, () => false);
+        if (note.notice_shown) {
+          await pause(800);
+          note.notice_place = await page.evaluate(`(() => document.querySelector('[data-notice-slot] [data-notification-toast]') ? 'under the header' : 'bottom column')()`);
+          note.card_and_notice_in_view = await page.evaluate(`(() => {
+            const seen = (el) => { if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight; };
+            const cards = [...document.querySelectorAll('[data-approval-card]')].filter((c) => (c.textContent ?? '').includes(${JSON.stringify(title)}));
+            return seen(cards.pop()) && seen(document.querySelector('[data-notification-toast]'));
+          })()`);
+          await pause(3000);
+        }
+      } else note.notice_shown = false;
       // An action raised to full review opens in full first; then the button says what it does.
       if (/^Review/.test(await approve.innerText())) {
         note.read_in_full = true;
