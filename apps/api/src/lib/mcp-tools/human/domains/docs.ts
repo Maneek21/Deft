@@ -1,8 +1,8 @@
-import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { EMPTY_DOCUMENT, markdownToJson } from '@deft/doc-schema';
 import { docFavorites, documents, drives } from '@deft/db/documents';
-import { mcpTokens, oauthAccessTokens, oauthGrants } from '@deft/db/schema';
+import { mcpTokens } from '@deft/db/schema';
 import type { DbTransaction } from '../../../db.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { createNoteDocumentInTx, documentIdForNoteRef, noteContentJson, noteToolError,
@@ -12,12 +12,11 @@ import { visibleDocumentCondition } from '../../../document-access.js';
 import { emitDocumentUpdated } from '../../../document-access-events.js';
 import { toolImages, linkToolImagesInTx } from '../../../note-tool-images.js';
 import { buildInitialSpreadsheetFromToolParams } from '../../../sheet-agent-tools.js';
-import { visibleDocumentKindCondition } from '../../../sheets-flag.js';
+import { sheetsEnabled, visibleDocumentKindCondition } from '../../../sheets-flag.js';
 import { McpWriteError } from '../../../mcp-intent.js';
 import { runMcpWrite } from '../../../mcp-receipts.js';
-import { mcpResourceUrl } from '../../../public-url.js';
 import {
-  compactDocumentAnswer, compactDocumentTitle, documentWriteAnswer, DEPRECATED_HUMAN_NOTE_TOOLS, DOCUMENT_TOOL_SCOPES,
+  compactDocumentAnswer, compactDocumentTitle, documentWriteAnswer, documentWriteAuthority, DEPRECATED_HUMAN_NOTE_TOOLS, DOCUMENT_TOOL_SCOPES,
   humanDocumentComment, humanDocumentEdit,
   humanDocumentGet, humanDocumentSearch, humanDriveList, humanSheetReadRange, humanSheetWriteCells,
   logDeprecatedHumanNoteTool, noteGetAdapter, noteListAdapter,
@@ -60,7 +59,7 @@ type DocumentWrite = 'document_create' | 'note_create' | 'note_update' | 'note_a
 
 // withIdempotency checks live credentials only for keyed calls. Unkeyed
 // writes must also hold the actor and credential through the commit.
-async function authorizeUnkeyed(tx: DbTransaction, ctx: HumanToolContext) {
+async function authorizeUnkeyed(tx: DbTransaction, ctx: HumanToolContext, authorize: (tx: DbTransaction) => Promise<boolean>) {
   const { org_id: orgId, user_id: userId, token_id: tokenId } = ctx;
   if (!tokenId || !ctx.scopes.includes('write:workspace')) return false;
   if (await lockDocumentActorInTx(tx, { id: userId, org_id: orgId }) !== ctx.role) return false;
@@ -71,20 +70,7 @@ async function authorizeUnkeyed(tx: DbTransaction, ctx: HumanToolContext) {
     )).for('share');
     return !!token && ctx.scopes.every(scope => token.scopes.includes(scope));
   }
-  if (ctx.principal_kind !== 'oauth' || !ctx.client_id || !ctx.grant_id) return false;
-  const [access] = await tx.select({
-    scopes: oauthAccessTokens.scopes, grant: oauthGrants.scopes, expires: oauthAccessTokens.expires_at,
-  }).from(oauthAccessTokens).innerJoin(oauthGrants, and(
-    eq(oauthGrants.id, oauthAccessTokens.grant_id), eq(oauthGrants.org_id, orgId), eq(oauthGrants.user_id, userId),
-    eq(oauthGrants.client_id, ctx.client_id), isNull(oauthGrants.revoked_at),
-  )).where(and(
-    eq(oauthAccessTokens.org_id, orgId), eq(oauthAccessTokens.user_id, userId), eq(oauthAccessTokens.id, tokenId),
-    eq(oauthAccessTokens.client_id, ctx.client_id), eq(oauthAccessTokens.grant_id, ctx.grant_id),
-    eq(oauthAccessTokens.resource, mcpResourceUrl()), isNull(oauthAccessTokens.revoked_at),
-    gt(oauthAccessTokens.expires_at, new Date()),
-  )).for('share');
-  return !!access && access.expires.getTime() > Date.now()
-    && ctx.scopes.every(scope => access.scopes.includes(scope) && access.grant.includes(scope));
+  return authorize(tx);
 }
 
 function invalid(message: string): never {
@@ -99,8 +85,11 @@ async function createInTx(tx: DbTransaction, ctx: HumanToolContext, args: Record
     if (id === undefined || id === null || id === '') return undefined;
     return typeof id === 'string' ? id : invalid('Invalid action target');
   };
-  const input = { orgId, userId, title, icon: typeof args.icon === 'string' ? args.icon : null,
+  const input = { orgId, userId, title,
     driveId: target(args.drive_id), folderId: target(args.folder_id), parentDocumentId: target(args.parent_document_id) };
+  if (args.kind === 'spreadsheet' && !sheetsEnabled()) {
+    throw new DocumentRefusal(404, 'FEATURE_DISABLED', 'Spreadsheets are not enabled');
+  }
   if (args.markdown != null && typeof args.markdown !== 'string') invalid('markdown must be text');
   const markdown = typeof args.markdown === 'string' ? args.markdown : '';
   if (args.kind === 'spreadsheet') {
@@ -132,32 +121,34 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
   const metadata = args.title !== undefined || args.icon !== undefined;
   const updated = metadata || typeof args.is_pinned === 'boolean';
   let finish: (() => Promise<void>) | undefined;
+  const authority = documentWriteAuthority(ctx);
   const unsupported = tool === 'note_update' && args.content !== undefined;
   return {
-    authorizeUnkeyed: (tx: DbTransaction) => authorizeUnkeyed(tx, ctx),
+    authorizeUnkeyed: (tx: DbTransaction) => authorizeUnkeyed(tx, ctx, authority.authorize),
     // Check target-specific permissions under the drive locks in effect,
     // after the platform has compared the exact intent. Replay uses the
     // current reader's visibility in project, never the original writer's.
-    authorize: async () => ctx.scopes.includes('write:workspace'),
+    authorize: authority.authorize,
     // Old results were recorded AFTER the effect, without a payload
     // fingerprint. Neither a hit nor a miss proves what committed.
     compatibility: async () => ({ status: 'unknown' as const }),
-    async effect(tx: DbTransaction) {
+    effect: authority.guard(async (tx: DbTransaction) => {
       if (tool === 'note_archive') {
         // Neither a destructive hint nor caller-supplied confirmation binds
         // the audience and descendants to an informed, reviewed decision.
         throw new DocumentRefusal(409, 'PREVIEW_REQUIRED', 'Review and move this document to trash in Deft.');
       }
-      const parsed = metadataSchema.safeParse(args);
+      if (tool === 'note_update' && (args.visibility !== undefined || args.visibility_space_id !== undefined)) {
+        invalid('Notes are documents now. Use sharing in Deft to change who can open one.');
+      }
+      // Legacy document_create ignores undeclared note fields, including icon.
+      const parsed = metadataSchema.safeParse(tool === 'document_create' ? { title: args.title } : args);
       if (!parsed.success) invalid('Check the title, icon, pin, content and visibility.');
       const { title, icon, is_pinned, content } = parsed.data;
       // Direct content edits own independent transactions.
       // Never partially apply metadata or pins before these operations.
       if (unsupported) throw new DocumentRefusal(409, 'UNSUPPORTED_IN_CLIENT', 'Open the document in Deft to make this change.');
       if (tool === 'note_update') {
-        if (args.visibility !== undefined || args.visibility_space_id !== undefined) {
-          invalid('Notes are documents now: change who can open one by sharing it, not with visibility');
-        }
         if (typeof args.note_id !== 'string' || !args.note_id.trim()) invalid('note_id is required');
         const id = await documentIdForNoteRef(orgId, args.note_id, tx);
         if (metadata) {
@@ -179,23 +170,27 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
         return id;
       }
       if (tool === 'document_create') {
-        const created = await createInTx(tx, ctx, { ...args, title, icon });
+        const created = await createInTx(tx, ctx, args);
         finish = created.finish;
         return created.document.id;
       }
       const visibility = parsed.data.visibility ?? 'private';
       if (visibility === 'org' && ctx.role === 'guest') throw new McpWriteError('FORBIDDEN');
-      const spaceId = parsed.data.visibility_space_id ?? null;
-      if (visibility === 'space' && !spaceId) invalid('visibility_space_id is required for a space-visible note');
+      if (visibility === 'space' && !parsed.data.visibility_space_id) invalid('visibility_space_id is required for a space-visible note');
+      // Do not parse content, prepare images or resolve a shared placement
+      // before a trusted review has bound the audience to this request.
+      if (visibility !== 'private') {
+        throw new DocumentRefusal(409, 'PREVIEW_REQUIRED', 'Create a private note and review sharing in Deft.');
+      }
       const created = await createNoteDocumentInTx(tx, {
-        orgId, userId, visibility, spaceId, title: title || 'Untitled',
+        orgId, userId, visibility, spaceId: null, title: title || 'Untitled',
         json: parseContent(() => noteContentJson(content ?? '')), icon: icon ?? null,
       });
       if (args.is_pinned === true) await setFavorite(tx, ctx, created.document.id, true);
       finish = created.finish;
       return created.document.id;
-    },
-    async project(tx: DbTransaction, id: string) {
+    }),
+    project: authority.guard(async (tx: DbTransaction, id: string) => {
       // A completed archive never grants access to a trashed (or later restored) document.
       if (tool === 'note_archive') return textResult({ archived: true });
       if (unsupported) throw new McpWriteError('UNKNOWN_COMPLETION');
@@ -205,12 +200,18 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
       const [row] = await tx.select({ title: documents.title, kind: documents.kind }).from(documents).where(visible).limit(1);
       if (!row) return textResult(outcome);
       const url = '/d/' + id;
-      const fields = { ...compactDocumentTitle(row.title), document_id: id, url };
-      if (tool === 'document_create') return compactDocumentAnswer({ ...outcome, ...fields,
-        ...(row.kind === 'spreadsheet' ? { kind: row.kind } : {}) }, outcome);
-      return compactDocumentAnswer({ ...outcome, document_id: id, url, note: { ...fields, id,
-        content_omitted: true, read_tool: row.kind === 'spreadsheet' ? 'sheet_read_range' : 'document_get' } }, outcome);
-    },
+      const ids = { ...outcome, document_id: id };
+      const reference = { ...ids, url };
+      const display = compactDocumentTitle(row.title);
+      if (tool === 'document_create') {
+        const fields = { ...reference, ...(row.kind === 'spreadsheet' ? { kind: row.kind } : {}) };
+        return compactDocumentAnswer({ ...fields, ...display }, outcome, { ...fields, title_omitted: true }, ids);
+      }
+      const read = { content_omitted: true, read_tool: row.kind === 'spreadsheet' ? 'sheet_read_range' : 'document_get' };
+      const note = { id, document_id: id, url, ...read };
+      return compactDocumentAnswer({ ...reference, note: { ...note, ...display } }, outcome,
+        { ...reference, note: { ...note, title_omitted: true } }, { ...reference, note: read }, { ...ids, ...read });
+    }),
     afterCommit: async () => { const run = finish; finish = undefined; await run?.(); },
   };
 }
@@ -308,20 +309,20 @@ export const docsTools: HumanToolDescriptor[] = [
     scope: 'write:workspace', scopeOrder: 53,
     handler: (args: any, ctx: HumanToolContext) => { logDeprecatedHumanNoteTool('note_create'); return humanNoteCreate(args, ctx); },
     schemaOrder: 5,
-    schema: () => write('note_create', 'Create Deft Note', `${deprecatedNote('note_create')}Create a Drive document. It starts private unless you choose org or space at creation.`, { title: { type: 'string' }, content: { type: 'string' }, icon: { type: 'string' }, is_pinned: { type: 'boolean' }, visibility: { type: 'string', enum: ['private', 'org', 'space'], description: 'Defaults to private. org shares with the workspace (unavailable to guests). space shares with a chat you belong to.' }, visibility_space_id: id('Required for space visibility') }),
+    schema: () => write('note_create', 'Create Deft Note', `${deprecatedNote('note_create')}Create a private Drive document. Review sharing in Deft.`, { title: { type: 'string' }, content: { type: 'string' }, icon: { type: 'string' }, is_pinned: { type: 'boolean' }, visibility: { type: 'string', enum: ['private', 'org', 'space'], description: 'Defaults to private. org and space require review in Deft.' }, visibility_space_id: id('Required for space visibility') }),
   },
   {
     name: 'note_update', order: 77, mode: 'write', modeOrder: 23,
     scope: 'write:workspace', scopeOrder: 54,
     handler: (args: any, ctx: HumanToolContext) => { logDeprecatedHumanNoteTool('note_update'); return humanNoteUpdate(args, ctx); },
     schemaOrder: 6,
-    schema: () => write('note_update', 'Update Deft Note', `${deprecatedNote('note_update')}Change the title, content, icon or pin of a Drive document. Content edits may become suggestions. Visibility changes are unsupported. Use sharing in Deft.`, { note_id: id('Note id'), title: { type: 'string' }, content: { type: 'string' }, icon: { type: ['string', 'null'] }, is_pinned: { type: 'boolean' }, visibility: { type: 'string', enum: ['private', 'org', 'space'], description: 'Unsupported on update. Omit this field.' }, visibility_space_id: { type: ['string', 'null'], description: 'Unsupported on update. Omit this field.' } }, ['note_id']),
+    schema: () => write('note_update', 'Update Deft Note', `${deprecatedNote('note_update')}Change a Drive document title, icon or pin. Edit content and sharing in Deft.`, { note_id: id('Note id'), title: { type: 'string' }, content: { type: 'string' }, icon: { type: ['string', 'null'] }, is_pinned: { type: 'boolean' }, visibility: { type: 'string', enum: ['private', 'org', 'space'], description: 'Unsupported on update. Omit this field.' }, visibility_space_id: { type: ['string', 'null'], description: 'Unsupported on update. Omit this field.' } }, ['note_id']),
   },
   {
     name: 'note_archive', order: 78, mode: 'write', modeOrder: 24,
     scope: 'write:workspace', scopeOrder: 55,
     handler: (args: any, ctx: HumanToolContext) => { logDeprecatedHumanNoteTool('note_archive'); return humanNoteArchive(args, ctx); },
     schemaOrder: 7,
-    schema: () => ({ ...write('note_archive', 'Move Drive Document to Trash', `${deprecatedNote('note_archive')}Move the Drive document to trash.`, { note_id: id('Note id') }, ['note_id']), annotations: { readOnlyHint: false, destructiveHint: true } }),
+    schema: () => ({ ...write('note_archive', 'Move Drive Document to Trash', `${deprecatedNote('note_archive')}Review and move the document to trash in Deft. This call cannot authorize deletion.`, { note_id: id('Note id') }, ['note_id']), annotations: { readOnlyHint: false, destructiveHint: true } }),
   },
 ];

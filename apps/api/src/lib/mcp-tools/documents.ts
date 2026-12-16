@@ -39,8 +39,10 @@
 //   employee closes a finished one with work_item_close. An optional
 //   idempotency_key names the request too (consult O-F2).
 import { createHash } from 'node:crypto';
-import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
-import { agentActions, agentEmployees, messages } from '@deft/db/schema';
+import { and, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { McpWriteError } from '../mcp-intent.js';
+import { mcpResourceUrl } from '../public-url.js';
+import { agentActions, agentEmployees, messages, oauthAccessTokens, oauthGrants } from '@deft/db/schema';
 import { documentComments, documents, documentSuggestions } from '@deft/db/documents';
 import { db } from '../db.js';
 import { ASKER_INACTIVE_ERROR, runDocumentReadTool, searchDocumentsForAgent } from '../agent-document-tools.js';
@@ -207,9 +209,13 @@ function idempotencyKeyOf(args: unknown): string | null {
 
 // Bound the serialized answer including escaped controls and repeated ids.
 // Never truncate a title or expose a partial identifier.
-export function compactDocumentAnswer(fields: Record<string, unknown>, minimal: Record<string, unknown>) {
-  const result = textResult(fields);
-  return Buffer.byteLength(JSON.stringify(result)) <= 700 ? result : textResult(minimal);
+export function compactDocumentAnswer(fields: Record<string, unknown>, minimal: Record<string, unknown>,
+  ...references: Record<string, unknown>[]) {
+  for (const candidate of [fields, ...references]) {
+    const result = textResult(candidate);
+    if (Buffer.byteLength(JSON.stringify(result)) <= 700) return result;
+  }
+  return textResult(minimal);
 }
 
 export function compactDocumentTitle(title: string) {
@@ -220,10 +226,52 @@ export function documentWriteAnswer(result: ToolResult) {
   if (!result.isError) return result;
   const text = result.content[0]?.text ?? '';
   if (text.startsWith('{')) return result;
-  if (text.startsWith('Missing MCP scope:')) return failure({ code: 'FORBIDDEN', error: text });
+  if (text.startsWith('Missing MCP scope:')) return failure({ code: 'SCOPE_MISSING', error: text + '. Reconnect with this scope.' });
   const match = /^([A-Z_]+): (.+)$/.exec(text);
   return textResult(match ? { code: match[1], error: match[2] }
     : { code: 'UNKNOWN_COMPLETION', error: 'Check the original receipt before trying again.' }, true);
+}
+
+// The receipt host checks credentials but doesn't expose the locked OAuth
+// deadline. Bind it to this transaction until the host supplies that value.
+// Row locks prevent revocation races, but time can pass during any await.
+export function documentWriteAuthority(ctx: HumanToolContext) {
+  const deadlines = new WeakMap<Tx, number>();
+  async function authorize(tx: Tx) {
+    if (!ctx.scopes.includes('write:workspace')) return false;
+    if (ctx.principal_kind === 'human') return !!ctx.token_id;
+    const { org_id: orgId, user_id: userId, token_id: tokenId } = ctx;
+    if (ctx.principal_kind !== 'oauth' || !ctx.client_id || !ctx.grant_id || !tokenId) return false;
+    const [access] = await tx.select({
+      scopes: oauthAccessTokens.scopes, grant: oauthGrants.scopes, expires: oauthAccessTokens.expires_at,
+    }).from(oauthAccessTokens).innerJoin(oauthGrants, and(
+      eq(oauthGrants.id, oauthAccessTokens.grant_id), eq(oauthGrants.org_id, orgId), eq(oauthGrants.user_id, userId),
+      eq(oauthGrants.client_id, ctx.client_id), isNull(oauthGrants.revoked_at),
+    )).where(and(
+      eq(oauthAccessTokens.org_id, orgId), eq(oauthAccessTokens.user_id, userId), eq(oauthAccessTokens.id, tokenId),
+      eq(oauthAccessTokens.client_id, ctx.client_id), eq(oauthAccessTokens.grant_id, ctx.grant_id),
+      eq(oauthAccessTokens.resource, mcpResourceUrl()), isNull(oauthAccessTokens.revoked_at),
+      gt(oauthAccessTokens.expires_at, new Date()),
+    )).for('share');
+    if (!access || !ctx.scopes.every(scope => access.scopes.includes(scope) && access.grant.includes(scope))) return false;
+    const deadline = access.expires.getTime();
+    if (!(deadline > Date.now())) return false;
+    deadlines.set(tx, deadline);
+    return true;
+  }
+
+  function check(tx: Tx) {
+    if (ctx.principal_kind === 'oauth' && !((deadlines.get(tx) ?? 0) > Date.now())) throw new McpWriteError('FORBIDDEN');
+  }
+
+  function guard<A extends unknown[], T>(work: (tx: Tx, ...args: A) => Promise<T>) {
+    return async (tx: Tx, ...args: A) => {
+      check(tx);
+      try { return await work(tx, ...args); }
+      finally { check(tx); }
+    };
+  }
+  return { authorize, guard };
 }
 
 type HumanAction = 'document_edit' | 'sheet_write_cells' | 'document_comment';
@@ -232,12 +280,13 @@ export function documentActionTransaction(tool: HumanAction, args: Record<string
   const { org_id: orgId, user_id: userId } = ctx;
   let finish: (() => Promise<void>) | undefined;
   let created = false;
+  const authority = documentWriteAuthority(ctx);
   return {
-    authorize: async () => ctx.scopes.includes('write:workspace'),
+    authorize: authority.authorize,
     // The old action and thread keys include the payload. A miss cannot
     // disprove an earlier effect with this key and different arguments.
     compatibility: async () => ({ status: 'unknown' as const }),
-    async effect(tx: Tx) {
+    effect: authority.guard(async (tx: Tx) => {
       if (tool === 'document_comment') {
         const thread = await commentAsPersonInTx(tx, userId, orgId, args);
         finish = thread.finish;
@@ -256,8 +305,8 @@ export function documentActionTransaction(tool: HumanAction, args: Record<string
         }
       };
       return id;
-    },
-    async project(tx: Tx, id: string) {
+    }),
+    project: authority.guard(async (tx: Tx, id: string) => {
       const minimal = () => textResult(tool === 'document_comment' ? { commented: true } : { landing: 'suggest' });
       if (!ctx.scopes.includes('read:workspace')) return minimal();
       const documentId = typeof args.document_id === 'string' ? args.document_id.trim() : '';
@@ -269,7 +318,8 @@ export function documentActionTransaction(tool: HumanAction, args: Record<string
             eq(documentComments.author_user_id, userId), eq(documentComments.is_deleted, false),
             isNull(documentComments.action_id), isNull(documentComments.agent_user_id))).limit(1);
         return row ? compactDocumentAnswer({ commented: true, document_id: documentId, comment_id: id,
-          url: `/d/${documentId}?comment=${id}`, ...(!created ? { replayed: true } : {}) }, { commented: true }) : minimal();
+          url: `/d/${documentId}?comment=${id}`, ...(!created ? { replayed: true } : {}) }, { commented: true },
+          { commented: true, document_id: documentId, comment_id: id, ...(!created ? { replayed: true } : {}) }) : minimal();
       }
       const [row] = await tx.select({ title: documents.title, params: agentActions.params }).from(agentActions)
         .innerJoin(documentSuggestions, and(eq(documentSuggestions.action_id, agentActions.id),
@@ -282,9 +332,12 @@ export function documentActionTransaction(tool: HumanAction, args: Record<string
       if (!row) return minimal();
       const reason = isRecord(row.params) ? row.params.mcp_landing_reason : null;
       const known = ['conservative_trust', 'drive_suggest_only', 'request_suggest', 'mode_suggest', 'others_open', 'destructive_call'];
-      return compactDocumentAnswer({ document_id: documentId, ...compactDocumentTitle(row.title), url: `/d/${documentId}`, landing: 'suggest',
-        reason: typeof reason === 'string' && known.includes(reason) ? reason : 'already_suggested', action_id: id }, { landing: 'suggest' });
-    },
+      const ids = { document_id: documentId, action_id: id, landing: 'suggest' };
+      const reference = { ...ids, url: '/d/' + documentId,
+        reason: typeof reason === 'string' && known.includes(reason) ? reason : 'already_suggested' };
+      return compactDocumentAnswer({ ...reference, ...compactDocumentTitle(row.title) }, { landing: 'suggest' },
+        { ...reference, title_omitted: true }, ids);
+    }),
     afterCommit: async () => { const run = finish; finish = undefined; await run?.(); },
   };
 }
