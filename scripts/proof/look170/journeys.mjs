@@ -342,11 +342,14 @@ const journeys = {
       note.checks = [];
       await agent.initialize();
       await tool('fetch_unread', {}).catch(() => {});
-      // Two fresh cards, raised while the DM is open.
+      // Two fresh cards, raised while the DM is open. Every device plays on the same stack, so each run marks its
+      // cards' words: a card is then found by its whole words, never by an earlier run's card that says the same.
+      const run = `run ${Date.now().toString(36).slice(-5)}`;
       const asks = [
-        { words: 'Please post the beta survey link in the launch channel. Show me first.', content: 'Beta survey for the launch teams: five questions, two minutes. Link in the brief.' },
-        { words: 'Please post the demo time in the launch channel. Show me first.', content: 'The launch demo is on Wednesday at 16:00 in the big room and on the call.' },
+        { words: 'Please post the beta survey link in the launch channel. Show me first.', content: `Beta survey for the launch teams: five questions, two minutes. Link in the brief (${run}).` },
+        { words: 'Please post the demo time in the launch channel. Show me first.', content: `The launch demo is on Wednesday at 16:00 in the big room and on the call (${run}).` },
       ];
+      note.run = run;
       for (const ask of asks) {
         const asked = await nadia.post(`/api/messages/${dm}`, { content: `<p>${ask.words}</p>` });
         await tool('fetch_unread', {}).catch(() => {});
@@ -355,7 +358,7 @@ const journeys = {
         await pause(1500);
       }
       // Each card by the words it would post; if a card does not show them, the two newest cards.
-      let cards = asks.map((ask) => page.locator('section[data-approval-card]').filter({ hasText: ask.content.slice(0, 30) }).last());
+      let cards = asks.map((ask) => page.locator('section[data-approval-card]').filter({ hasText: `(${run})` }).filter({ hasText: ask.content.slice(0, 30) }).last());
       try {
         for (const card of cards) await card.waitFor({ timeout: 12_000 });
         note.cards_by = 'their words';
@@ -417,7 +420,12 @@ const journeys = {
       const composer = page.locator('[contenteditable="true"]').last();
       // Every button of the conversation's header (both rows), clear of the toasts, and a real click would reach it.
       const headerClear = async (name) => {
-        const buttons = page.locator('[data-room-header] button').filter({ visible: true });
+        await page.evaluate(() => {
+          if (document.querySelector('[data-room-header]')) return;
+          const more = [...document.querySelectorAll('button[aria-label]')].find((b) => /^(More space actions|Catch up on this space)$/.test(b.getAttribute('aria-label') ?? ''));
+          more?.closest('.border-b')?.setAttribute('data-journey-header', '');
+        });
+        const buttons = page.locator('[data-room-header] button, [data-journey-header] button').filter({ visible: true });
         const count = await buttons.count();
         if (!count) throw new Error(`${name}: no header buttons found`);
         for (let i = 0; i < count; i += 1) {
@@ -474,7 +482,10 @@ const journeys = {
         for (const [name, button] of Object.entries(parts)) await check(`a burst of four: ${name}`, button);
         await check('a burst of four: the message box', composer);
         const over = await card.evaluate((el) => {
-          const c = el.getBoundingClientRect();
+          const whole = el.getBoundingClientRect();
+          const box = el.closest('.overflow-y-auto')?.getBoundingClientRect() ?? whole;
+          const c = { left: Math.max(whole.left, box.left), right: Math.min(whole.right, box.right), top: Math.max(whole.top, box.top), bottom: Math.min(whole.bottom, box.bottom) };
+          if (c.right <= c.left || c.bottom <= c.top) return 0;
           return [...document.querySelectorAll('[data-notification-toasts-top], [data-notification-toast], [aria-label="Notifications"] > button')]
             .map((n) => n.getBoundingClientRect()).filter((n) => n.height > 0 && n.left < c.right && n.right > c.left && n.top < c.bottom && n.bottom > c.top).length;
         });
