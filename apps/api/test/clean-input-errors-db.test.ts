@@ -1,22 +1,31 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import pg from 'pg';
-import bcrypt from 'bcryptjs';
-import { Hono } from 'hono';
-import { spaceRoutes } from '../src/routes/spaces.js';
-import { dailyNoteRoutes } from '../src/routes/daily-notes.js';
-import { projectRoutes } from '../src/routes/projects.js';
-import { agentWebhookRoutes } from '../src/routes/agent-webhooks.js';
-import { mcpServerRoutes } from '../src/routes/mcp-server.js';
-import { appNativeRoutes } from '../src/routes/app-native.js';
-import { humanProjectUpdate, humanNoteCreate, humanNoteUpdate, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
+import type { HumanToolContext } from '../src/lib/mcp-tools/human.js';
+import { processTestDatabaseUrl } from './fixtures/safe-test-database-target.js';
 
-import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
-import { wasReplayed } from '../src/lib/mcp-tools/human/idempotency.js';
-import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+// Reject missing or unsafe explicit targets before loading runtime configuration or the application.
+const required = 'Clean input errors test requires a matching disposable test database';
+const intended = processTestDatabaseUrl();
+assert.ok(intended, required);
+const { safeTestDatabaseUrl } = await import('./fixtures/safe-test-database.js');
+const connectionString = safeTestDatabaseUrl();
+assert.equal(connectionString, intended, required);
 
-const client = new pg.Client({ connectionString: process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/deft' });
+const { default: pg } = await import('pg');
+const { default: bcrypt } = await import('bcryptjs');
+const { Hono } = await import('hono');
+const { spaceRoutes } = await import('../src/routes/spaces.js');
+const { dailyNoteRoutes } = await import('../src/routes/daily-notes.js');
+const { projectRoutes } = await import('../src/routes/projects.js');
+const { agentWebhookRoutes } = await import('../src/routes/agent-webhooks.js');
+const { mcpServerRoutes } = await import('../src/routes/mcp-server.js');
+const { appNativeRoutes } = await import('../src/routes/app-native.js');
+const { humanProjectUpdate, humanNoteCreate, humanNoteUpdate } = await import('../src/lib/mcp-tools/human.js');
+const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
+const { wasReplayed } = await import('../src/lib/mcp-tools/human/idempotency.js');
+
+const client = new pg.Client({ connectionString });
 const outsider = randomUUID();
 const org = randomUUID(), owner = `clean-owner-${randomUUID()}`, other = randomUUID(), third = randomUUID();
 const key = randomUUID() + randomUUID();
@@ -46,7 +55,6 @@ before(async () => {
   // Its document id is what humanNoteUpdate and the notes routes take.
   folder = randomUUID();
   await client.query("INSERT INTO note_folders(id,org_id,user_id,name) VALUES($1,$2,$3,'Folder')", [folder, org, owner]);
-  assert.ok(safeTestDatabaseUrl(), 'Note credentials require a disposable test database');
   const { tokenId } = await issuePersonalMcpToken({
     orgId: org, userId: owner, createdBy: owner, scopes: ctx.scopes, name: 'Clean input note fixture',
   });
