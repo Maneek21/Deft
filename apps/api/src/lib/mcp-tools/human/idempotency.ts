@@ -5,9 +5,9 @@ import { and, eq, gt, isNull } from 'drizzle-orm';
 import { mcpTokens, oauthAccessTokens, oauthGrants, orgMembers } from '@deft/db/schema';
 import { env } from '../../env.js';
 import { mcpResourceUrl } from '../../public-url.js';
-import type { DbTransaction } from '../../db.js';
+import { db, type DbTransaction } from '../../db.js';
 import { runMcpWrite, type McpWrite } from '../../mcp-receipts.js';
-import { McpWriteError, type McpIntentScope } from '../../mcp-intent.js';
+import { McpWriteError, takeTaskCreateWitnessFailure, type McpIntentScope } from '../../mcp-intent.js';
 import { errorResult, type ToolResult } from '../types.js';
 import type { HumanToolContext } from './shared.js';
 
@@ -61,6 +61,54 @@ type Adapter = Pick<McpWrite<ToolResult>,'authorize'|'effect'|'project'> & {
   compatibility: Extract<McpWrite<ToolResult>,{ scope:McpIntentScope }>['compatibility'];
 };
 
+// Drizzle's top-level node-postgres transaction awaits ROLLBACK before
+// rethrowing the callback error. A failed rollback replaces that error.
+// Issue a fresh, private marker here so no adapter can supply the acknowledgement.
+function taskCreateAttempt() {
+  const rollback = new Error();
+  let interrupted = false;
+  return {
+    async save<T>(tx: DbTransaction, effect: (tx: DbTransaction) => Promise<T>) {
+      try { return await effect(tx); }
+      catch (error) {
+        if (!takeTaskCreateWitnessFailure(tx, error)) throw error;
+        interrupted = true;
+        throw rollback;
+      }
+    },
+    refusal(error: unknown, unknownCode: 'UNKNOWN_COMPLETION' | 'UNKEYED_COMPLETION_UNKNOWN'): ToolResult | undefined {
+      if (!interrupted) return undefined;
+      if (error !== rollback) return errorResult(unknownCode + ': ' + new McpWriteError(unknownCode).message);
+      return {
+        ...errorResult('ATTEMPT_NOT_APPLIED: This attempt made no change. Retry with the same input and reuse the key if supplied.'),
+        structuredContent: {code:'ATTEMPT_NOT_APPLIED', retryable:true},
+      };
+    },
+  };
+}
+
+// Unkeyed task_create owns a separate top-level transaction. Never infer
+// rollback from an arbitrary execute() callback in withIdempotency.
+export async function runUnkeyedTaskCreate<T>(ctx: HumanToolContext, save: (tx: DbTransaction) => Promise<T>)
+  : Promise<{value:T} | {failure:ToolResult}> {
+  const attempt = taskCreateAttempt();
+  let awaitingCommit = false;
+  try {
+    const value = await db.transaction(async tx => {
+      const result = ctx.role === 'guest' ? await attempt.save(tx, save) : await save(tx);
+      awaitingCommit = true;
+      return result;
+    });
+    return {value};
+  } catch (error) {
+    const failure = attempt.refusal(error, 'UNKEYED_COMPLETION_UNKNOWN');
+    if (failure) return {failure};
+    if (awaitingCommit) return {failure:errorResult('UNKEYED_COMPLETION_UNKNOWN: ' +
+      new McpWriteError('UNKEYED_COMPLETION_UNKNOWN').message)};
+    throw error;
+  }
+}
+
 export async function withIdempotency(
   toolName: string,
   args: { idempotency_key?: unknown } & Record<string, unknown>,
@@ -82,8 +130,11 @@ export async function withIdempotency(
     return errorResult('VALIDATION_ERROR: Use a 1–128 character retry key with letters, digits or ._:-');
   }
   let effectStarted=false;
+  let checkingLock = false;
+  const attempt = toolName === 'task_create' && ctx.role === 'guest' ? taskCreateAttempt() : undefined;
   try {
     const adapter = options.transaction;
+    const proof = adapter?.compatibility;
     // Existing callbacks use their own database handles. A surrounding transaction
     // could not roll them back. Never treat a missing historical answer as proof.
     const unknown = async ():Promise<never> => { throw new McpWriteError('UNKNOWN_COMPLETION'); };
@@ -91,14 +142,27 @@ export async function withIdempotency(
       scope:writeScope(toolName,key,ctx),
       payload:options.bind===undefined ? payload : {target:options.bind,input:payload},
       secret:createHmac('sha256',env.JWT_SECRET).update('workspace-receipts-v1').digest(),
-      compatibility:adapter?.compatibility ?? (async () => ({status:'unknown' as const})),
-      authorize:async tx => await liveCredential(tx,ctx) && (!adapter || await adapter.authorize(tx)),
+      compatibility:proof === 'new' ? proof : async tx => {
+        checkingLock = false;
+        return proof ? proof(tx) : {status:'unknown' as const};
+      },
+      authorize:async tx => {
+        const authorized = await liveCredential(tx,ctx) && (!adapter || await adapter.authorize(tx));
+        // Only the receipt host checks the advisory result immediately after
+        // authorization. A callback cannot establish same-intent contention.
+        checkingLock = authorized === true;
+        return authorized;
+      },
       effect:async tx=>{
+        checkingLock = false;
         if(!adapter)return unknown();
         effectStarted=true;
-        return adapter.effect(tx);
+        return attempt ? attempt.save(tx, inner => adapter.effect(inner)) : adapter.effect(tx);
       },
-      project:adapter?.project ?? unknown,
+      project:async (tx,id) => {
+        checkingLock = false;
+        return adapter ? adapter.project(tx,id) : unknown();
+      },
     });
     if (result.replayed && result.value) {
       const projection = { ...result.value };
@@ -107,10 +171,12 @@ export async function withIdempotency(
     }
     return result.value ?? errorResult('NOT_FOUND: The item is no longer available.');
   } catch (error) {
+    const failure = attempt?.refusal(error, 'UNKNOWN_COMPLETION');
+    if (failure) return failure;
     if(error instanceof McpAuthError)throw error;
     // Commit ambiguity is already classified by runMcpWrite. Never forward
     // exception text or infer validation from a database error.
-    const code=error instanceof McpWriteError ? error.code
+    const code=error instanceof McpWriteError && (error.code !== 'INTENT_BUSY' || checkingLock) ? error.code
       : !effectStarted && error instanceof ZodError ? 'VALIDATION_ERROR' : 'UNKNOWN_COMPLETION';
     const safe=new McpWriteError(code);
     return errorResult(safe.code + ': ' + safe.message);
