@@ -76,9 +76,9 @@ import {
 } from './document-edit-landing.js';
 import {
   DIRECT_EDIT_CANCELLED, DIRECT_EDIT_NOT_OWNED, DIRECT_EDIT_SUGGESTED, DOCUMENT_EDIT_ACTION, isRefusalResult, MCP_EDIT_SOURCE,
-  proposeDocumentEdit, proposeSheetEdit, suggestOwnedDirectEdit,
+  proposePersonalEdit, suggestOwnedDirectEdit,
 } from './document-suggestions.js';
-import { createDocumentInTx, DocumentRefusal, lockDocumentForEditInTx } from './documents.js';
+import { createDocumentInTx, DocumentRefusal } from './documents.js';
 import { createNoteDocumentInTx, deftyUserId } from './legacy-notes.js';
 import { linkToolImagesInTx, ToolImageChanged, toolImages } from './note-tool-images.js';
 import { buildInitialSpreadsheetFromToolParams, WRITE_SHEET_CELLS_TOOL } from './sheet-agent-tools.js';
@@ -565,6 +565,11 @@ export async function chatEditLandingInTx(tx: Tx, i: {
     .innerJoin(drives, and(eq(drives.id, documents.drive_id), eq(drives.org_id, documents.org_id)))
     .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false))).limit(1);
   if (!doc || !role) return { landing: 'refuse', reason: 'asker_cannot_edit' };
+  return landingForActor(tx, i, role, doc);
+}
+
+async function landingForActor(tx: Tx, i: Parameters<typeof chatEditLandingInTx>[1], role: EditLandingInput['askerRole'],
+  doc: { kind: EditLandingInput['drive']['kind']; owner: string | null; suggestOnly: boolean }): Promise<ChatEditLanding> {
   const [org] = await tx.select({ trust_level: orgs.trust_level }).from(orgs).where(eq(orgs.id, i.orgId)).limit(1);
   let trustLevel = lowerTrustLevel(org?.trust_level);
   if (i.agentEmployeeId) {
@@ -602,31 +607,23 @@ export async function humanEditInTx(tx: Tx, i: {
   const call = sheetCall ?? textCall;
   if (!call) throw new DocumentRefusal(400, 'VALIDATION_ERROR', 'Check the document, summary and operations.');
   const { documentId, summary } = call;
-  const target = await lockDocumentForEditInTx(tx, { id: userId, org_id: orgId }, documentId);
-  if ((target.kind === 'spreadsheet') !== sheet) {
-    throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Use the edit tool for this document kind.');
-  }
-  const landing = await chatEditLandingInTx(tx, {
-    orgId, askerId: userId, documentId, params: i.input, askerMessageText: null,
-    requestOverride: personRequestOverrideOf(call.mode),
+  if (recheckHookForTest) await recheckHookForTest(documentId);
+  return proposePersonalEdit(tx, {
+    orgId, documentId, userId,
+    edit: sheetCall ? { kind: 'spreadsheet', ops: sheetCall.ops } : { kind: 'document', ops: textCall!.ops },
+    async decide({ role, drive }) {
+      const landing = await landingForActor(tx, {
+        orgId, askerId: userId, documentId, params: i.input, askerMessageText: null,
+        requestOverride: personRequestOverrideOf(call.mode),
+      }, role, { kind: drive.kind, owner: drive.owner_user_id, suggestOnly: drive.agent_suggest_only });
+      if (landing.landing === 'refuse') throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'You cannot edit this document.');
+      if (landing.landing === 'direct') {
+        // The collaboration writer owns the content commit. Never downgrade a direct edit.
+        throw new DocumentRefusal(409, 'UNSUPPORTED_IN_CLIENT', 'Open the document in Deft to apply a direct edit.');
+      }
+      return { summary: documentEditActionParams({ document_id: documentId, summary }).summary, mcp_landing_reason: landing.reason };
+    },
   });
-  if (landing.landing === 'refuse') throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'You cannot edit this document.');
-  if (landing.landing === 'direct') {
-    // Only the collaboration writer may mutate live content. It owns its
-    // commit and cannot yet join this transaction. Do not change the
-    // requested landing or create an action with no committed version.
-    throw new DocumentRefusal(409, 'UNSUPPORTED_IN_CLIENT', 'Open the document in Deft to apply a direct edit.');
-  }
-  const [action] = await tx.insert(agentActions).values({
-    org_id: orgId, user_id: userId, action: DOCUMENT_EDIT_ACTION, source: MCP_EDIT_SOURCE,
-    approval_status: 'pending', approval_tier: 'quick', tool_use_id: `mcp:${randomUUID()}`,
-    params: { ...documentEditActionParams({ document_id: documentId, summary }), mcp_landing_reason: landing.reason },
-  }).returning({ id: agentActions.id });
-  if (!action) throw new DocumentRefusal(409, 'INVALID_STATE', 'The edit could not be queued.');
-  const proposal = { orgId, documentId, actionId: action.id, askerId: userId, agentUserId: userId };
-  if (sheetCall) await proposeSheetEdit(tx, { ...proposal, ops: sheetCall.ops });
-  else await proposeDocumentEdit(tx, { ...proposal, ops: textCall!.ops });
-  return action.id;
 }
 
 // One edit per request (fix round 1, I5)

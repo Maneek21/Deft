@@ -66,7 +66,7 @@ import { resolveSheetCommentA1Target } from './sheet-agent-tools.js';
 import { sheetsEnabled } from './sheets-flag.js';
 import { documentRoleFor, roleAtLeast, type DocRole } from './document-access.js';
 import { liveDocumentBlockIds, liveDocumentState } from './agent-document-write-tools.js';
-import { lockDocumentForCommentInTx } from './documents.js';
+import { DocumentRefusal, lockDocumentForCommentInTx } from './documents.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { asStoredNotificationType } from './notification-types.js';
 import { peopleViewer, visiblePersonIds } from './people-visibility.js';
@@ -246,7 +246,8 @@ async function resolveBlockOrCellForWrite(
     }
     return { blockId: null, anchor: null };
   }
-  if (locked?.a1 || isSheetRangeAnchorInput(anchor)) {
+  if (locked?.a1) throw new CommentRefusal(400, 'INVALID_ANCHOR', 'cell_ref and range are only valid on spreadsheets');
+  if (isSheetRangeAnchorInput(anchor)) {
     throw new CommentRefusal(400, 'INVALID_ANCHOR', 'Document comments cannot use a sheet_range anchor');
   }
   if (blockId !== null && locked) {
@@ -368,7 +369,7 @@ export async function createComment(userId: string, orgId: string, documentId: s
 }
 
 async function storeThreadInTx(tx: Tx, userId: string, orgId: string, documentId: string, body: Body,
-  target: { blockId: string | null; anchor: DocumentCommentAnchor | null }, requestKey?: string | null) {
+  target: { blockId: string | null; anchor: DocumentCommentAnchor | null }, requestKey?: string | null, creator?: string | null) {
   const id = randomUUID();
   const text = bodyText(body);
   await tx.insert(documentComments).values({
@@ -376,7 +377,7 @@ async function storeThreadInTx(tx: Tx, userId: string, orgId: string, documentId
     body_json: body, body_text: text, author_user_id: userId, request_key: requestKey ?? null,
   });
   const notices = await queueCommentNoticesInTx(tx, {
-    orgId, actorId: userId, documentId, commentId: id, replyId: null, text,
+    orgId, actorId: userId, documentId, commentId: id, replyId: null, text, newThread: { creator },
   }, `comment:${id}`);
   return { id, finish: () => tryCommentNotices(notices) };
 }
@@ -387,12 +388,20 @@ export async function commentAsPersonInTx(tx: Tx, userId: string, orgId: string,
   const parsed = agentCommentSchema.safeParse(params);
   if (!parsed.success) throw new CommentRefusal(400, 'VALIDATION_ERROR', 'A comment needs document_id and body_markdown');
   const { document_id: documentId, block_id, quote, cell_ref, range, body_markdown } = parsed.data;
-  const document = await lockDocumentForCommentInTx(tx, { id: userId, org_id: orgId }, documentId);
+  if ((range && cell_ref) || ((range || cell_ref) && (quote !== undefined || block_id !== undefined))) {
+    throw new CommentRefusal(400, 'VALIDATION_ERROR', 'Choose one cell, range or document anchor');
+  }
+  let body: Body;
+  try { body = commentBodySchema.parse(markdownToJson(body_markdown)); }
+  catch { throw new CommentRefusal(400, 'VALIDATION_ERROR', 'Invalid comment body'); }
+  const document = await lockDocumentForCommentInTx(tx, { id: userId, org_id: orgId }, documentId).catch(error => {
+    if (!(error instanceof DocumentRefusal)) throw error;
+    if (error.status === 403) throw cannotComment();
+    throw notFound();
+  });
   const target = await resolveBlockOrCellForWrite(orgId, documentId, block_id ?? null, quote ? { quote } : null,
     { tx, kind: document.kind, a1: range ?? cell_ref });
-  const body = commentBodySchema.safeParse(markdownToJson(body_markdown));
-  if (!body.success) throw new CommentRefusal(400, 'VALIDATION_ERROR', 'Invalid comment body');
-  return storeThreadInTx(tx, userId, orgId, documentId, body.data, target);
+  return storeThreadInTx(tx, userId, orgId, documentId, body, target, null, document.created_by);
 }
 
 /** A reply by `userId` (comment or above) in a live thread of the document. */
@@ -806,22 +815,27 @@ async function queueCommentNoticesInTx(tx: Tx, i: {
   orgId: string; actorId: string; documentId: string; commentId: string; replyId: string | null; text: string;
   /** An edit's body before it: only the people newly mentioned are told, and nobody by document_comment. */
   previousText?: string;
+  newThread?: { creator?: string | null };
 }, key: string): Promise<CommentNoticeJob | null> {
   const edit = i.previousText !== undefined;
   const before = edit ? new Set(mentionedPeople(i.previousText!)) : new Set<string>();
-  const visible = await visiblePersonIds(await peopleViewer(i.orgId, i.actorId, tx), tx);
-  const mentioned = mentionedPeople(i.text).filter((id) => id !== i.actorId && !before.has(id) && canSeePerson(visible, id))
-    .slice(0, MAX_RECIPIENTS);
+  const candidates = mentionedPeople(i.text).filter(id => id !== i.actorId && !before.has(id));
+  const visible = candidates.length ? await visiblePersonIds(await peopleViewer(i.orgId, i.actorId, tx), tx) : null;
+  const mentioned = candidates.filter(id => canSeePerson(visible, id)).slice(0, MAX_RECIPIENTS);
   let commenters: string[] = [];
   if (!edit) {
-    const [document] = await tx.select({ created_by: documents.created_by }).from(documents)
-      .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId))).limit(1);
-    const [thread] = await tx.select({ author: documentComments.author_user_id }).from(documentComments)
+    let creator = i.newThread?.creator;
+    if (creator === undefined) {
+      const [document] = await tx.select({ created_by: documents.created_by }).from(documents)
+        .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId))).limit(1);
+      creator = document?.created_by;
+    }
+    const [thread] = i.newThread ? [] : await tx.select({ author: documentComments.author_user_id }).from(documentComments)
       .where(and(eq(documentComments.id, i.commentId), eq(documentComments.org_id, i.orgId))).limit(1);
-    const repliers = await tx.select({ author: documentCommentReplies.author_user_id }).from(documentCommentReplies).where(and(
+    const repliers = i.newThread ? [] : await tx.select({ author: documentCommentReplies.author_user_id }).from(documentCommentReplies).where(and(
       eq(documentCommentReplies.org_id, i.orgId), eq(documentCommentReplies.comment_id, i.commentId), eq(documentCommentReplies.is_deleted, false),
     ));
-    commenters = [...new Set([thread?.author, ...repliers.map((row) => row.author), document?.created_by]
+    commenters = [...new Set([thread?.author, ...repliers.map((row) => row.author), creator]
       .filter((id): id is string => typeof id === 'string' && id !== i.actorId && !mentioned.includes(id)))].slice(0, MAX_RECIPIENTS);
   }
   if (mentioned.length === 0 && commenters.length === 0) return null;
