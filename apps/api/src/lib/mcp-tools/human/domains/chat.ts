@@ -403,6 +403,9 @@ export async function humanMessagesRecent(args: HumanMessagesRecentArgs, ctx: Hu
     label: 'messages_recent author',
   });
   if (authorResult.error) return authorResult.error;
+  if (!authorResult.user && (args.author_user_id !== undefined || args.author_name !== undefined)) {
+    return errorResult('messages_recent author: member not found');
+  }
 
   const since = parseOptionalDate(args.since, 'since');
   if (since && 'content' in since) return since;

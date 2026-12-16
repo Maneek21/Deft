@@ -40,18 +40,34 @@ export async function humanSpaceList(args: { query?: string; type?: string; limi
   if (scopeError) return scopeError;
   const query = (args.query ?? '').trim().toLowerCase();
   const limit = Math.min(Math.max(1, args.limit ?? 50), 100);
+  // Channel names don't depend on the roster. Only the first page of matching
+  // channels can survive the final sort alongside the live DM labels.
+  const pattern = `%${query}%`;
   const rows = await db.execute(sql`
+    WITH visible AS NOT MATERIALIZED (
+      SELECT s.id, s.name, s.type, s.description, s.is_default, s.created_at, s.updated_at
+      FROM spaces s
+      WHERE s.org_id = ${ctx.org_id} AND NOT s.is_archived
+        AND ${activeHumanMemberSql(ctx)} AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
+        AND (${args.type ? sql`s.type = ${args.type}` : sql`true`})
+    ), channels AS (
+      SELECT * FROM visible
+      WHERE type NOT IN ('dm', 'group_dm')
+        AND (${query ? sql`lower(name) LIKE ${pattern} OR lower(coalesce(description, '')) LIKE ${pattern}` : sql`true`})
+      ORDER BY is_default DESC, name ASC
+      LIMIT ${limit}
+    )
     SELECT s.id, roster.name, s.type, s.description, s.is_default, s.created_at, s.updated_at, roster.member_count
-    FROM spaces s
+    FROM (
+      SELECT * FROM channels
+      UNION ALL
+      SELECT * FROM visible WHERE type IN ('dm', 'group_dm')
+    ) s
     CROSS JOIN LATERAL (
       SELECT ${rosterNameSql(ctx)} AS name, count(*)::int AS member_count
       ${roomRoster(ctx)} WHERE sm.space_id = s.id
     ) roster
-    WHERE s.org_id = ${ctx.org_id}
-      AND s.is_archived = false
-      AND ${activeHumanMemberSql(ctx)} AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
-      AND (${args.type ? sql`s.type = ${args.type}` : sql`true`})
-      AND (${query ? sql`lower(roster.name) LIKE ${`%${query}%`} OR lower(coalesce(s.description, '')) LIKE ${`%${query}%`}` : sql`true`})
+    WHERE ${query ? sql`s.type NOT IN ('dm', 'group_dm') OR lower(roster.name) LIKE ${pattern} OR lower(coalesce(s.description, '')) LIKE ${pattern}` : sql`true`}
     ORDER BY s.is_default DESC, roster.name ASC
     LIMIT ${limit}
   `);
@@ -88,8 +104,17 @@ async function rankedSpaces(ctx: HumanToolContext, query: string, limit?: number
 // The shared name resolver ranks stored DM names, including in ambiguous errors.
 // Use the same projected candidates as resolve_space before choosing a write target.
 export async function resolveHumanSpace(ctx: HumanToolContext, args: {space_id?: unknown; space_name?: unknown}) {
-  const query = typeof args.space_name === 'string' ? args.space_name.trim().replace(/^#/, '') : '';
-  if (!query || (typeof args.space_id === 'string' && args.space_id.trim())) return resolveVisibleSpace(ctx, args);
+  if (args.space_id === undefined && args.space_name === undefined) return {space: null, error: undefined};
+  const missing = () => ({space: null, error: errorResult('space not found or not visible to user')});
+  if (args.space_id !== undefined) {
+    if (typeof args.space_id !== 'string' || !args.space_id.trim()) return missing();
+    // A member can read an archived room but the shared active-room lookup
+    // returns no row. Only an omitted filter may select all readable rooms.
+    const result = await resolveVisibleSpace(ctx, args);
+    return result.space || result.error ? result : missing();
+  }
+  const query = typeof args.space_name === 'string' ? args.space_name.trim().replace(/^#/, '').trim() : '';
+  if (!query) return missing();
   const response = await rankedSpaces(ctx, query, 5);
   if (response.selected) return {space: response.selected, error: undefined};
   const matches = response.candidates.map(row => row.name).join(', ');
@@ -320,8 +345,17 @@ async function teamResult(ctx: HumanToolContext,
   if (profile.status !== 'resolved') return textResult(profile);
   const direct = profile.resources.filter(row => row.type === 'space' && row.access === 'visible'
     && (row.metadata?.type === 'dm' || row.metadata?.type === 'group_dm'));
-  if (!direct.length) return textResult(profile);
   const ids = new Set(direct.map(row => row.resource_id));
+  // Resource metadata and recent messages are read independently. A room
+  // missing from the earlier visible roster can still contribute a message.
+  if ('work' in profile && profile.work.recent_messages.length) {
+    const channels = new Set(profile.resources.filter(row => row.type === 'space' && row.access === 'visible'
+      && (row.metadata?.type === 'public' || row.metadata?.type === 'private')).map(row => row.resource_id));
+    for (const message of profile.work.recent_messages) {
+      if (!channels.has(message.space_id)) ids.add(message.space_id);
+    }
+  }
+  if (!ids.size) return textResult(profile);
   const {rows} = await db.execute<{id: string; name: string}>(sql`
     SELECT s.id, ${currentRoomNameSql(ctx)} AS name FROM spaces s
     WHERE s.org_id = ${ctx.org_id} AND ${inArray(sql`s.id`, [...ids])}
