@@ -7,7 +7,13 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
   const actor={kind:'personal_mcp' as const,org_id:'org',user_id:'owner',principal_id:'p',authorization_version:1,access_expires_at:Date.now()+90000};
   const expiry=new Date(actor.access_expires_at);
   let state='installed',reads=0,locatorReads=0,grantReads=0,fences=0;
+  let setup=0;
   const order:string[]=[];
+  const sessionsRead:string[]=[];
+  const started=Date.now();
+  const realNow=Date.now;
+  let clock=started;
+  t.after(()=>{Date.now=realNow;});
   const rows=Array.from({length:10},(_,i)=>({store_key:'store_'+i,id:'g'+i,revision:1,
     operations:['read'],resource_binding_id:'binding',expires_at:expiry}));
   const profile={key:'provider',runtime_requirement_key:'runtime'};
@@ -16,10 +22,10 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
   const seen=new Map<string,number>();
   const installations=new Map<string,string>();
   const tx={select:(fields?:unknown)=>({from:()=>({where:()=>fields?[{kind:'human'}]:{for:async()=>[{
-    is_active:state!=='role change',role:state==='guest'?'guest':'member',id:'p',app_run_authorization_version:state==='rotated'?2:1,
+    is_active:state!=='role change',role:state==='guest'?'guest':'member',id:state==='retained'&&sessionsRead.at(-1)?.endsWith('01')?'retained':'p',app_run_authorization_version:state==='rotated'?2:1,
   }]}})})};
   const fixture={
-    db:{transaction:async(fn:Function)=>fn({...tx,execute:fixture.db.execute}),execute:async(query:any)=>{
+    db:{transaction:async(fn:Function):Promise<unknown>=>fn({...tx,execute:fixture.db.execute}),execute:async(query:any)=>{
       if(query.queryChunks.some((c:any)=>c.value?.[0]?.includes('WITH catalog_bindings'))){
         fences++;
         const sessions=Array.from({length:5},(_,i)=>[0,1].map(n=>({
@@ -28,6 +34,8 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
         return {rows:[{kind:'active_binding',id:'binding',version:state==='revocation'&&order.includes('app1')?2:1},
           ...(state==='absent'?[]:sessions)]};
       }
+      if(query.queryChunks.some((c:any)=>c.value?.[0]?.includes("set_config('lock_timeout'"))){setup++;return {rows:[]};}
+      if(state==='late grant')clock=started+5000;
       grantReads++;
       const requested=query.queryChunks.find((value:any)=>typeof value==='string'&&value.startsWith('[{'));
       if(requested){
@@ -40,8 +48,9 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
       const accounts=state==='accounts'?['a','b']:['a'];
       const ids=installation?[installation]:['app0','app1','app2','app3','app4'];
       if(state==='timeout')throw Object.assign(Error('lock timeout'),{code:'55P03'});
+      if(state==='duplicate'&&(!installation||installation==='app1'))ids.push('app1');
       return {rows:accounts.filter(a=>!account||account===a).flatMap(account_ref=>ids.flatMap(installation_id=>rows.filter(row=>(!scalar||row.store_key===scalar)&&state!=='revoked grant')
-        .map(row=>({...row,expires_at:state==='expired grant'?new Date(0):expiry,id:installation_id+account_ref+row.id,installation_id,account_ref,operations:state==='disabled tool'||(state!=='capacity'&&row.store_key==='store_7')?[]:row.operations}))))};
+        .map(row=>({...row,expires_at:state==='expired grant'?new Date(0):state==='late grant'&&installation_id==='app1'?new Date(started+1000):expiry,id:installation_id+account_ref+row.id,installation_id,account_ref,operations:state==='disabled tool'||(state!=='capacity'&&row.store_key==='store_7')?[]:row.operations}))))};
     }},
     locators:(_:unknown,owner:typeof actor,id:string)=>({limit:(n:number)=>{
       assert.equal(n,17);
@@ -52,7 +61,7 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
         then(resolve:Function){
           locatorReads++;
           resolve(owner.org_id!=='org'||state==='uninstalled'?[]:ids.flatMap(installation_id=>
-            Array.from({length:state==='overflow'&&installation_id==='app0'?17:state==='ambiguous'||state==='accounts'?2:1},(_,i)=>{
+            Array.from({length:state==='overflow'&&installation_id==='app0'?17:state==='ambiguous'||state==='accounts'||state==='retained'?2:1},(_,i)=>{
               const session_id='00000000-0000-4000-8000-000000000'+installation_id.slice(-1)+String(i).padStart(2,'0');
               installations.set(session_id,installation_id);
               return {session:{session_id,record:{account:{account_ref:state==='accounts'&&i===1?'b':'a'},scope:{installation_id,resource_binding_id:'binding'}}}};
@@ -61,8 +70,10 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
       };
     }}),
     session:async({session_id}:{session_id:string})=>{
+      sessionsRead.push(session_id);
       const count=(seen.get(session_id)??0)+1;
       seen.set(session_id,count);
+      if(state==='late session'&&count===2&&installations.get(session_id)==='app1')clock=started+5000;
       return {
       state:state==='revoked connection'?'revoked':'connected',revision:state==='changed during read'?count:1,session_id,profile,
       runtime_session_ref:'runtime',account:{account_ref:state==='accounts'&&session_id.endsWith('01')?'b':'a'},scope:scope(installations.get(session_id)!),
@@ -70,6 +81,7 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
     async authority(_:unknown,{installation_id}:{installation_id:string},guard:Function,_action:unknown,_tx:unknown,review:Function){
       reads++;order.push(installation_id);
       await guard(tx);
+      if(state==='retained'&&sessionsRead.at(-1)?.endsWith('01'))throw new AppError('obsolete','APP_ACCESS_DENIED',403);
       if(state==='private'||(state==='mixed'&&installation_id==='app0'))throw new AppError('denied','APP_ACCESS_DENIED',403);
       if(state==='fault'&&installation_id==='app1')throw Error('unavailable');
       const current=scope(installation_id);
@@ -79,9 +91,15 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
       }
       review({scope:current,grant_record_stores:stores,manifest:{record_stores:stores,
         owner_connections:[{resource_key:'resource',provider_profile_key:'provider',runtime_requirement_key:'runtime'}]}});
-      return {scope:current,profile,connection_protocol:'v2',expires_at:state==='expired session'?0:actor.access_expires_at};
+      return {scope:current,profile,connection_protocol:state.startsWith('form')&&installation_id==='app1'?'credential_form.v1':'v2',
+        expires_at:state==='late session'&&installation_id==='app1'?started+1000:state==='expired session'?0:actor.access_expires_at};
     },
   };
+  Object.assign(fixture,{
+    available:async(_:unknown,q:{session_id:string})=>!(state==='pending'&&installations.get(q.session_id)==='app1'),
+    form:async()=>{if(state==='form split')throw Error('invalid pair');return null;},
+    continuation:async()=>{throw new AppError('missing continuation','APP_ACCESS_DENIED',403);},
+  });
   const old=process.env.DEFT_APPS_ENABLED;
   process.env.DEFT_APPS_ENABLED='true';
   t.after(()=>{if(old===undefined)delete process.env.DEFT_APPS_ENABLED;else process.env.DEFT_APPS_ENABLED=old;});
@@ -98,7 +116,9 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
       './app-connection-current-locators.js':'export const currentConnectionSessionLocators=f.locators;',
       './env.js':'export const isAppOwnerConnectionsEnabled=()=>true;',
       './app-data-connection-read.js':'export const readSavedAppDataConnection=f.session;',
-      './app-connection-upgrade-fence.js':'export const appConnectionUpgradeSourceIsAvailable=async()=>true;',
+      './app-connection-upgrade-fence.js':'export const appConnectionUpgradeSourceIsAvailable=f.available;',
+      './app-connection-form-fence.js':'export const validateStoredFormConnection=f.form;',
+      './app-connection-consent-continuation-fence.js':'export const validateContinuationCarrier=f.continuation;',
       './app-connection-session-authority.js':'export const currentAppConnectionReadAuthority=f.authority;',
       './app-data-consent-repair.js':'export const appDataConsentConnections=async session=>[session];',
     } as Record<string,string>)[specifier];
@@ -144,11 +164,16 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
   assert.deepEqual(decisions,[entry(await gateway.toolAccount(actor,target,'read')),undefined]);
   await assert.rejects(gateway.toolAccounts({...actor,kind:'human'},operations),isAppIntegrationAccountDenied);
   const collisions=['app1','app0'].map(installation_id=>({installation_id,account_ref:'a',store_key:'store_1',operation:'read' as const}));
+  const before=entry(await gateway.toolAccount(actor,target,'read'));
+  state='retained';
+  assert.deepEqual(entry(await gateway.toolAccount(actor,target,'read')),before);
+  assert.deepEqual(await gateway.toolAccounts(actor,[operations[0]!]),[before]);
   state='accounts';
   const accounts=collisions.flatMap(target=>['b','a','missing'].map(account_ref=>({...target,account_ref})));
   const scalar=await Promise.all(accounts.map(({operation,...target})=>gateway.toolAccount(actor,target,operation).catch(decision)));
   assert.equal(scalar.filter(Boolean).length,4);
   assert.deepEqual(await gateway.toolAccounts(actor,accounts),scalar.map(entry));
+  assert.notEqual(scalar[0]?.identity,scalar[1]?.identity);
   const tools=[{key:'parcel_lookup',description:'Read a granted record',operation:'read',mode:'data',
     store_key:'store_1',resource_key:'resource',runtime_requirement_key:'runtime',
     input_schema:{type:'object',additionalProperties:false,properties:{account:{type:'string'}}},
@@ -164,11 +189,33 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
   assert.deepEqual(await discover(),[]);
   state='mixed';
   assert.deepEqual((await discover()).map(t=>t.name),['parcel_lookup']);
-  for(state of ['timeout','fault','revocation','absent','store failure','ambiguous','overflow','changed during read']){
+  Date.now=()=>clock;
+  for(state of ['form missing','form split','pending','late session','late grant']){
+    clock=started;
+    seen.clear();
+    const {operation,...target}=collisions[0]!;
+    await assert.rejects(gateway.toolAccount(actor,target,operation),{code:'APP_STALE',status:409},state);
+    clock=started;
+    seen.clear();
+    await assert.rejects(discover(),/APP_INTEGRATION_CATALOG_UNAVAILABLE/,state);
+  }
+  Date.now=realNow;
+  state='installed';
+  await assert.rejects(gateway.toolAccounts(actor,[{...collisions[0]!,unexpected:true} as typeof collisions[number]]));
+  await assert.rejects(gateway.toolAccount(actor,{...target,extra:'no'} as typeof target,'read'));
+  state='accounts';
+  sessionsRead.length=0;
+  await gateway.toolAccounts(actor,accounts);
+  assert.deepEqual(sessionsRead,[...sessionsRead].sort());
+  for(state of ['duplicate','timeout','fault','revocation','absent','store failure','ambiguous','overflow','changed during read']){
     order.length=0;
     await assert.rejects(gateway.toolAccounts(actor,collisions),/APP_INTEGRATION_CATALOG_UNAVAILABLE/,state);
     order.length=0;
     await assert.rejects(discover(),/APP_INTEGRATION_CATALOG_UNAVAILABLE/,state);
+    if(state==='duplicate'||state==='ambiguous'||state==='overflow'){
+      const {operation,...candidate}=collisions[state==='overflow'?1:0]!;
+      await assert.rejects(gateway.toolAccount(actor,candidate,operation),{code:'APP_STALE',status:409});
+    }
     if(state==='fault'||state==='store failure'){
       const {operation,...target}=collisions[0]!;
       await assert.rejects(gateway.toolAccount(actor,target,operation),/unavailable/);
@@ -177,13 +224,14 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
   state='capacity';
   for(const size of [0,10,50])for(const concurrency of [1,4]){
     const targets=Array.from({length:size},(_,i)=>({...collisions[0]!,installation_id:'app'+Math.floor(i/10),store_key:'store_'+(i%10)}));
-    reads=grantReads=locatorReads=fences=0;
+    reads=grantReads=locatorReads=fences=setup=0;
     const results=await Promise.all(Array.from({length:concurrency},()=>gateway.toolAccounts(actor,targets)));
     for(const result of results)assert.equal(result.filter(Boolean).length,size);
     assert.equal(reads,concurrency*size/10);
     assert.equal(grantReads,size?concurrency:0);
     assert.equal(locatorReads,size?concurrency:0);
     assert.equal(fences,size?2*concurrency:0);
-    console.log({size,concurrency,reads,grantReads,locatorReads,fences});
+    assert.equal(setup,size?concurrency:0);
+    console.log({size,concurrency,reads,grantReads,locatorReads,fences,setup});
   }
 });
