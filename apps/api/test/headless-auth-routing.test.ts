@@ -183,9 +183,14 @@ test('expired and revoked OAuth credentials stop after the joined read', async (
   }
 });
 
-for (const prefix of ['deft_oat_', 'deft_ort_', 'deft_oac_', 'deft_mcp_']) {
-  test(`${prefix} employee matches take precedence, including revocation`, async (t) => {
-    const bearer = prefix + randomBytes(32).toString('base64url');
+for (const [label, generate] of [
+  ...['deft_oat_', 'deft_ort_', 'deft_oac_', 'deft_mcp_'].map(prefix =>
+    [prefix, () => prefix + randomBytes(32).toString('base64url')] as const),
+  ['historical route', () => 'deft_' + randomBytes(12).toString('hex')],
+  ['current route', () => 'deft_' + randomBytes(32).toString('hex')],
+] as const) {
+  test(`${label} employee matches take precedence, including revocation`, async (t) => {
+    const bearer = generate();
     const hash = await bcrypt.hash(bearer, 4);
     let revoked: Date | null = null;
     let gatewayReads = 0;
@@ -203,6 +208,7 @@ for (const prefix of ['deft_oat_', 'deft_ort_', 'deft_oac_', 'deft_mcp_']) {
       gatewayReads++;
       return { rows: [] };
     });
+    assert.equal((await resolveMcpPrincipal(bearer)).token_id, 'employee-key');
     assert.equal((await resolveMcpPrincipal(bearer)).token_id, 'employee-key');
     revoked = new Date();
     await assert.rejects(resolveMcpPrincipal(bearer), { status: 401 });
