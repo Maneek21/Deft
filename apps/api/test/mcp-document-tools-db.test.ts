@@ -1581,13 +1581,53 @@ test('fix round 2 (I4 b): note_list with no query lists, through document_search
   assert.equal(noWords.content.code, 'QUERY_REQUIRED', noWords.text);
 });
 
-test('fix round 2 (N3): a retried note_update answers its landing again: direct with its undo, a suggestion with its action', { skip }, async () => {
+async function noteWriter() {
+  const ctx = personCtx(fx.people.member);
+  const { tokenId } = await issuePersonalMcpToken({
+    orgId: ctx.org_id, userId: ctx.user_id, createdBy: ctx.user_id, name: 'Note fixture', scopes: ctx.scopes,
+  });
+  return { ...ctx, token_id: tokenId };
+}
+
+async function assertContentHeld(ctx: ReturnType<typeof personCtx>, note_id: string, content: string, key?: string) {
+  const state = () => Promise.all([revisionOf(note_id), blocks(note_id), agentVersions(note_id),
+    editActions(note_id), suggestionsOf(note_id), effectCounts()]);
+  const before = await state();
+  const args = { note_id, content, ...(key ? { idempotency_key: key } : {}) };
+  const result = await HUMAN_TOOLS.note_update!(args, ctx);
+  assert.equal(result.isError, true);
+  assert.equal(wasReplayed(result), false);
+  assert.equal(JSON.parse(result.content[0]!.text).code, key ? 'UNKNOWN_COMPLETION' : 'UNSUPPORTED_IN_CLIENT');
+  assert.deepEqual(await state(), before);
+}
+
+test('N3: keyed note content stays unknown and unkeyed content is unsupported on both drives', { skip }, async () => {
+  const ctx = await noteWriter();
+  await setTrust('standard');
+  await setMode(ctx.user_id, 'direct');
+  const driveId = await privateDrive([[ctx.user_id, 'full']]);
+  await fx.client.query('UPDATE drives SET agent_suggest_only = true WHERE id = $1', [driveId]);
+  for (const [drive, label, body, key] of [
+    [fx.workspaceDriveId, 'direct', `<p>Direct ${token('n3dbody')}</p>`, `m8-n3d-${run}`],
+    [driveId, 'suggest', `<p>Suggested ${token('n3sbody')}</p>`, `m8-n3s-${run}`],
+  ] as const) {
+    const doc = await twoBlocks(drive, token('n3' + label), 'Held ' + label);
+    await assertContentHeld(ctx, doc.id, body, key);
+    await assertContentHeld(ctx, doc.id, body, key);
+    await assertContentHeld(ctx, doc.id, body);
+    const stored = await fx.client.query(`SELECT 1 FROM oauth_audit_events WHERE org_id = $1
+      AND event = 'mcp_idempotency_result' AND metadata->>'idempotency_key' = $2`, [fx.orgId, key]);
+    assert.deepEqual(stored.rows, []);
+  }
+});
+
+test('N3 writer control: direct retry retains undo and suggestion retry retains the action', { skip }, async () => {
   const { member } = fx.people;
   await setTrust('standard');
   await setMode(member, 'direct');
   const direct = await twoBlocks(fx.workspaceDriveId, token('n3direct'), 'Replayed direct');
-  const directArgs = { note_id: direct.id, content: `<p>Direct ${token('n3dbody')}</p>`, idempotency_key: `m8-n3d-${run}` };
-  const first = await person('note_update', directArgs);
+  const directArgs = replaceB(direct, `Direct ${token('n3dbody')}`);
+  const first = await domainEdit(directArgs);
   assert.equal(first.content.landing, 'direct', first.text);
   // Fix round 3 (R4): the first answer checked against the edit action it made, before the replay is compared to it.
   const [written] = await editActions(direct.id);
@@ -1595,25 +1635,28 @@ test('fix round 2 (N3): a retried note_update answers its landing again: direct 
   assert.deepEqual(first.content.undo, { action_id: written.id }, 'the undo names the persisted edit action');
   assert.equal(written.result.landing, 'direct');
   assert.equal(written.result.version_id, (await agentVersions(direct.id))[0]?.id, 'the action holds the version written');
-  const again = await person('note_update', directArgs);
-  for (const key of ['updated', 'landing', 'reason', 'undo'] as const) assert.deepEqual(again.content[key], first.content[key], `direct ${key}`);
+  const again = await domainEdit(directArgs);
+  assert.equal(again.content.reason, 'already_applied');
+  assert.equal(again.content.landing, first.content.landing);
+  assert.deepEqual(again.content.undo, first.content.undo);
   assert.equal((await editActions(direct.id)).length, 1, 'one edit action');
   assert.equal((await agentVersions(direct.id)).length, 1, 'written once');
 
   const driveId = await privateDrive([[member, 'full']]);
   await fx.client.query('UPDATE drives SET agent_suggest_only = true WHERE id = $1', [driveId]);
   const suggested = await twoBlocks(driveId, token('n3suggest'), 'Replayed suggestion');
-  const suggestArgs = { note_id: suggested.id, content: `<p>Suggested ${token('n3sbody')}</p>`, idempotency_key: `m8-n3s-${run}` };
-  const queued = await person('note_update', suggestArgs);
+  const suggestArgs = replaceB(suggested, `Suggested ${token('n3sbody')}`);
+  const queued = await domainEdit(suggestArgs);
   assert.equal(queued.content.landing, 'suggest', queued.text);
   assert.ok(queued.content.action_id, 'the suggestion\'s action');
-  const replayed = await person('note_update', suggestArgs);
-  for (const key of ['updated', 'landing', 'reason', 'action_id'] as const) assert.deepEqual(replayed.content[key], queued.content[key], `suggest ${key}`);
+  const replayed = await domainEdit(suggestArgs);
+  assert.equal(replayed.content.reason, 'already_suggested');
+  assert.equal(replayed.content.landing, queued.content.landing);
+  assert.equal(replayed.content.action_id, queued.content.action_id);
   assert.equal((await suggestionsOf(suggested.id)).length, 1, 'one suggestion');
-  // What is kept for the replay is status and ids only.
-  const { rows: [stored] } = await fx.client.query(`SELECT metadata FROM oauth_audit_events WHERE org_id = $1 AND event = 'mcp_idempotency_result'
-    AND metadata->>'idempotency_key' = $2`, [fx.orgId, suggestArgs.idempotency_key]);
-  assert.ok(!text(stored.metadata).includes(token('n3sbody')), 'no content kept');
+  const actions = await editActions(suggested.id);
+  assert.equal(actions.length, 1);
+  assert.ok(!text(actions[0].params).includes(token('n3sbody')), 'no content in action parameters');
 });
 
 // ---------------------------------------------------------------------------
@@ -1985,28 +2028,50 @@ test('consult O-F1: the asker\'s "just do it" counts only from a message less th
   assert.equal((await blocks(queued.doc.id))[1]![1], queued.body);
 });
 
-test('consult O-F2: note_update without a key is one request per starting state: A, B, then A again writes; an exact retry replays; content it has already changes nothing', { skip }, async () => {
+test('O-F2: unkeyed note content stays unsupported across changes, repeats and suggestions', { skip }, async () => {
   const { member } = fx.people;
   await setTrust('standard');
   await setMode(member, 'direct');
   const note = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: `O-F2 ${run}`, json: { type: 'doc', content: [paragraph(`${token('of2')}-a`, 'Start')] } });
   const contentA = `<p>Alpha ${token('of2a')}</p>`;
   const contentB = `<p>Bravo ${token('of2b')}</p>`;
-  const update = (noteId: string, content: string) => person('note_update', { note_id: noteId, content });
+  const ctx = await noteWriter();
+  for (const content of [contentA, contentB, contentA, contentA, '<p>Start</p>']) {
+    await assertContentHeld(ctx, note, content);
+  }
+  const driveId = await privateDrive([[member, 'full']]);
+  await fx.client.query('UPDATE drives SET agent_suggest_only = true WHERE id = $1', [driveId]);
+  const suggested = await fx.insertDocument({ driveId, title: `O-F2 suggest ${run}`, json: { type: 'doc', content: [paragraph(`${token('of2s')}-a`, 'Start')] } });
+  await assertContentHeld(ctx, suggested, contentA);
+  await assertContentHeld(ctx, suggested, contentA);
+});
+
+test('O-F2 writer control: A/B/A writes three versions, unchanged content and repeated suggestions are stable', { skip }, async () => {
+  const { liveDocumentState, editLeavesContent } = await import('../src/lib/agent-document-write-tools.js');
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const note = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: `O-F2 ${run}`, json: { type: 'doc', content: [paragraph(`${token('of2')}-a`, 'Start')] } });
+  const contentA = `Alpha ${token('of2a')}`;
+  const contentB = `Bravo ${token('of2b')}`;
+  const inputFor = async (id: string, body: string) => {
+    const state = await liveDocumentState(fx.orgId, id);
+    assert.ok(state && state.blockIds[0]);
+    const input = replaceB({ id, b: state.blockIds[0] }, body, { idempotency_key: state.contentHash });
+    return { input, unchanged: editLeavesContent(state.json, input) };
+  };
   const bodies = async (documentId: string) => (await blocks(documentId)).map(([, body]) => body);
   for (const [step, content] of [['A', contentA], ['B', contentB], ['A again', contentA]] as const) {
-    const answered = await update(note, content);
+    const { input, unchanged } = await inputFor(note, content);
+    assert.equal(unchanged, false);
+    const answered = await domainEdit(input);
     assert.equal(answered.isError, false, `${step}: ${answered.text}`);
-    assert.equal(answered.content.updated, true, `${step}: ${answered.text}`);
     assert.equal(answered.content.landing, 'direct', `${step}: ${answered.text}`);
   }
   assert.equal((await agentVersions(note)).length, 3, 'the third call wrote');
   assert.deepEqual(await bodies(note), [`Alpha ${token('of2a')}`], 'the note reads A');
-  // Content it already has: updated, nothing written.
   const revision = await revisionOf(note);
-  const same = await update(note, contentA);
-  assert.equal(same.isError, false, same.text);
-  assert.equal(same.content.updated, true, same.text);
+  assert.equal((await inputFor(note, contentA)).unchanged, true);
   assert.equal((await agentVersions(note)).length, 3, 'no new version');
   assert.equal(await revisionOf(note), revision, 'nothing stored');
 
@@ -2014,10 +2079,10 @@ test('consult O-F2: note_update without a key is one request per starting state:
   const driveId = await privateDrive([[member, 'full']]);
   await fx.client.query('UPDATE drives SET agent_suggest_only = true WHERE id = $1', [driveId]);
   const suggested = await fx.insertDocument({ driveId, title: `O-F2 suggest ${run}`, json: { type: 'doc', content: [paragraph(`${token('of2s')}-a`, 'Start')] } });
-  const queued = await update(suggested, contentA);
+  const queued = await domainEdit((await inputFor(suggested, contentA)).input);
   assert.equal(queued.content.landing, 'suggest', queued.text);
   assert.ok(queued.content.action_id, queued.text);
-  const replayed = await update(suggested, contentA);
+  const replayed = await domainEdit((await inputFor(suggested, contentA)).input);
   assert.equal(replayed.content.landing, 'suggest', replayed.text);
   assert.equal(replayed.content.action_id, queued.content.action_id, 'the same request');
   assert.equal((await suggestionsOf(suggested)).length, 1, 'one suggestion');

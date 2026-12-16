@@ -290,32 +290,43 @@ function budgetSheet() {
   };
 }
 
-test('MCP spreadsheet document_create and replay', async (t) => {
+async function sheetCreator() {
+  const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
+  const ctx = humanCtx(fx!.people.member);
+  const { tokenId } = await issuePersonalMcpToken({
+    orgId: ctx.org_id, userId: ctx.user_id, createdBy: ctx.user_id, name: 'Sheet fixture', scopes: ctx.scopes,
+  });
+  return { ...ctx, token_id: tokenId };
+}
+
+async function assertCreateHeld(input: Record<string, unknown>, ctx?: HumanToolContext) {
+  const actor = ctx ?? await sheetCreator();
+  const counts = () => Promise.all(['documents', 'document_spreadsheets', 'document_versions', 'document_shares',
+    'agent_actions', 'job_queue', 'notifications', 'native_create_requests'].map(async table =>
+    (await fx!.client.query('SELECT count(*) FROM ' + table + ' WHERE org_id = $1', [actor.org_id])).rows));
+  const before = await counts();
+  const result = await callHuman('document_create', input, actor);
+  assert.equal(result.isError, true);
+  assert.equal(result.content.code, 'UNKNOWN_COMPLETION');
+  assert.deepEqual(await counts(), before);
+}
+
+test('MCP spreadsheet creation holds keyed attempts and permits private unkeyed creation', async (t) => {
   if (!fx) return t.skip(SKIP);
-
   await withSheetsFlag('true', async () => {
-    const memberCtx = humanCtx(fx!.people.member, 'member');
-    const createKey = `p5-create-${run}`;
+    const memberCtx = await sheetCreator();
+    const idempotency_key = `p5-create-${run}`;
+    const input = { ...budgetSheet(), idempotency_key };
+    await assertCreateHeld(input, memberCtx);
+    await assertCreateHeld(input, memberCtx);
+    await assertCreateHeld({ title: input.title, kind: input.kind, drive_id: input.drive_id, idempotency_key }, memberCtx);
 
-    // 1. Create a spreadsheet via MCP document_create with columns + initial_rows (including a formula)
-    const created = await callHuman('document_create', {
-      ...budgetSheet(),
-      idempotency_key: createKey,
-    }, memberCtx);
+    const { drive_id: _workspace, ...privateInput } = budgetSheet();
+    const created = await callHuman('document_create', privateInput, memberCtx);
     assert.equal(created.isError, false, created.text);
     assert.equal(created.content.created, true);
     assert.equal(created.content.kind, 'spreadsheet');
-    const sheetId = created.content.document_id as string;
-
-    // Idempotent replay succeeds without WrongDocumentKindError
-    const replayed = await callHuman('document_create', {
-      title: 'Budget Plan',
-      kind: 'spreadsheet',
-      drive_id: fx!.workspaceDriveId,
-      idempotency_key: createKey,
-    }, memberCtx);
-    assert.equal(replayed.isError, false, replayed.text);
-    assert.equal(replayed.content.document_id, sheetId);
+    assert.ok(created.content.document_id);
   });
 });
 
@@ -335,12 +346,14 @@ test('sheet reads, Defty withholding and independently posted range comments', a
     assert.equal(readRes.content.rows[0].cells.D.display, '$2,200');
 
     // 3. 2,000-cell truncation cap when reading a wide/deep range (e.g. 500 rows × 10 cols = 5,000 cells -> capped at 200 rows)
-    const bigSheetId = await seedSheet({
+    const bigSheetIdInput = {
       title: 'Large Sheet',
       kind: 'spreadsheet',
       drive_id: fx!.workspaceDriveId,
       initial_rows: Array.from({ length: 300 }, (_, i) => [i + 1, i * 2, i * 3, i * 4, i * 5, i * 6, i * 7, i * 8, i * 9, i * 10]),
-    });
+    };
+    await assertCreateHeld({ ...bigSheetIdInput, idempotency_key: `p5-big-${run}` });
+    const bigSheetId = await seedSheet(bigSheetIdInput);
     const bigRead = await callHuman('sheet_read_range', { document_id: bigSheetId, range: 'A1:J300' }, memberCtx);
     assert.equal(bigRead.isError, false, bigRead.text);
     assert.equal(bigRead.content.truncated, true);
@@ -357,11 +370,13 @@ test('sheet reads, Defty withholding and independently posted range comments', a
     assert.equal(sheetReadOnDoc.content.code, 'WRONG_DOCUMENT_KIND');
 
     // 5. Shared-chat audience withholding for read_sheet_range: private My Drive sheet withheld in team chat
-    const privateSheetId = await seedSheet({
+    const privateSheetIdInput = {
       title: 'Secret Compensation',
       kind: 'spreadsheet',
       initial_rows: [['CEO', 999999]],
-    });
+    };
+    await assertCreateHeld({ ...privateSheetIdInput, idempotency_key: `p5-priv-${run}` });
+    const privateSheetId = await seedSheet(privateSheetIdInput);
 
     const rawAgentRead = await readSheetRangeForAgent(fx!.orgId, fx!.people.member, { document_id: privateSheetId, range: 'A1:B1' });
     const held = await holdDocumentToolResponse({
@@ -404,7 +419,7 @@ test('sheet_write_cells Direct mode + one-click Undo: clean revert, ColumnMeta c
     await setEditMode(fx!.people.member, 'direct');
     const memberCtx = humanCtx(fx!.people.member, 'member');
 
-    const sheetId = await seedSheet({
+    const sheetIdInput = {
       title: 'Direct Edit Sheet',
       kind: 'spreadsheet',
       drive_id: fx!.workspaceDriveId,
@@ -417,7 +432,9 @@ test('sheet_write_cells Direct mode + one-click Undo: clean revert, ColumnMeta c
         ['Beta', 20],
         ['Gamma', 30],
       ],
-    });
+    };
+    await assertCreateHeld({ ...sheetIdInput, idempotency_key: `p5-dir-create-${run}` });
+    const sheetId = await seedSheet(sheetIdInput);
 
     // 1. Direct edit: update cell B1, add a column C, add a row, delete row index 2 (Gamma)
     const canaryValue = 998877661;
@@ -527,7 +544,7 @@ test('sheet_write_cells Suggest mode: live conflicts, partial apply with depende
     await setEditMode(fx!.people.member, 'suggest');
     const memberCtx = humanCtx(fx!.people.member, 'member');
 
-    const sheetId = await seedSheet({
+    const sheetIdInput = {
       title: 'Suggest Mode Sheet',
       kind: 'spreadsheet',
       drive_id: fx!.workspaceDriveId,
@@ -539,7 +556,9 @@ test('sheet_write_cells Suggest mode: live conflicts, partial apply with depende
         ['Design', 8],
         ['Build', 16],
       ],
-    });
+    };
+    await assertCreateHeld({ ...sheetIdInput, idempotency_key: `p5-sug-create-${run}` });
+    const sheetId = await seedSheet(sheetIdInput);
 
     // 1. Propose suggestion: update B1 (8 -> 12), insert 1 row at index 2, set cells in the newly added row (A3='Test', B3=6)
     const sug1Input = {
