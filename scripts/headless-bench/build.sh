@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
 # Run only in the build container. Later read-only mounts need existing targets.
-mkdir -p apps/api/test/headless-bench scripts/headless-bench
-pnpm install --frozen-lockfile --ignore-scripts
-pnpm --filter @deft/app-kit build
-node scripts/check-app-boundary.mjs
+exec >/dev/null 2>&1
+mkdir -p apps/api/test/headless-bench scripts/headless-bench || exit 41
+pnpm install --frozen-lockfile --ignore-scripts || exit 42
+pnpm --filter @deft/app-kit build || exit 43
+node scripts/check-app-boundary.mjs || exit 44
