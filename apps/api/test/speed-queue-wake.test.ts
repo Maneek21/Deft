@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import {
   QUEUE_WAKE_CHANNEL,
   QUEUE_WAKE_UPCOMING_SQL,
+  QueuePollDispatcher,
   QueueWaker,
   parseQueueWakePayload,
   resolveQueueWakeConfig,
@@ -76,6 +77,12 @@ type FakeClient = QueueWakeListenClient & {
   notifyAt(queue: string, dueMs: number, channel?: string): void;
   notifyRaw(payload: string, channel?: string): void;
   lose(error?: Error): void;
+  /** While set, upcoming reads (computed when sent) wait until released. */
+  hold: boolean;
+  held: Array<() => void>;
+  reads: number;
+  readsInFlight: number;
+  maxReadsInFlight: number;
 };
 
 function fakeClient(world: World, opts?: { failListen?: boolean }): FakeClient {
@@ -101,6 +108,14 @@ function fakeClient(world: World, opts?: { failListen?: boolean }): FakeClient {
         for (const r of [...runs, ...leases]) rows.push({ db_now_ms: String(now), queue, due_ms: String(r.due), kind: r.kind });
       }
       if (rows.length === 0) rows.push({ db_now_ms: String(now), queue: null, due_ms: null, kind: null });
+      client.reads += 1;
+      client.readsInFlight += 1;
+      client.maxReadsInFlight = Math.max(client.maxReadsInFlight, client.readsInFlight);
+      try {
+        if (client.hold) await new Promise<void>((resolve) => client.held.push(resolve));
+      } finally {
+        client.readsInFlight -= 1;
+      }
       return { rows };
     },
     onNotification(listener) { onNotification = listener; },
@@ -109,6 +124,11 @@ function fakeClient(world: World, opts?: { failListen?: boolean }): FakeClient {
     notifyAt(queue, dueMs, channel = QUEUE_WAKE_CHANNEL) { onNotification?.(`${queue}:${dueMs}`, channel); },
     notifyRaw(payload, channel = QUEUE_WAKE_CHANNEL) { onNotification?.(payload, channel); },
     lose(error) { onLost?.(error); },
+    hold: false,
+    held: [],
+    reads: 0,
+    readsInFlight: 0,
+    maxReadsInFlight: 0,
   };
   return client;
 }
@@ -429,6 +449,86 @@ test('REGRESSION 3: a reconnect re-reads with a fresh horizon; nothing cut befor
   await waker.stop();
 });
 
+test('reads are serialized per listener: simultaneous horizons and a resync never overlap, and coalesce', async () => {
+  const world = makeWorld();
+  for (const queue of QUEUES) {
+    for (const ms of [1_000, 2_000, 3_000]) world.table.push({ queue, due: world.inMs(ms), kind: 'run' });
+  }
+  const client = fakeClient(world);
+  const clock = world.clock;
+  const polls: Array<{ queue: string; at: number; reason: string }> = [];
+  const waker = new QueueWaker({
+    queues: QUEUES, connect: async () => client,
+    poll: (queue, reason) => polls.push({ queue, at: clock.now(), reason }),
+    fallbackMs: 60_000, disconnectedPollMs: 60_000, maxDeadlinesPerQueue: 2, deadlineSlackMs: 15, deadlineResolutionMs: 50,
+    resyncMs: 2_050, timers: clock.timers,
+  });
+  waker.start(); await flush();
+  assert.equal(waker.state, 'listening');
+  assert.equal(waker.horizon('agent-jobs'), 2_050);
+  assert.equal(waker.horizon('scheduled-jobs'), 2_050);
+  const readsBefore = client.reads;
+  client.hold = true;
+  // Both horizons and the resync come due at 2050.
+  await clock.advance(2_100);
+  assert.equal(client.maxReadsInFlight, 1, 'never two reads at once on the listener');
+  assert.equal(client.reads - readsBefore, 1, 'the horizons and the resync share one read');
+  assert.equal(pollsOf(polls.filter((poll) => poll.at > 2_050), 'agent-jobs', 'deadline'), 0, 'post-read polls wait for the read');
+  // Another horizon or resync while the read is in flight is queued, not sent.
+  client.notifyAt('agent-jobs', world.inMs(100));
+  await clock.advance(2_050);
+  assert.equal(client.readsInFlight, 1);
+  client.hold = false;
+  client.held.shift()!();
+  await flush(); await flush();
+  assert.equal(client.maxReadsInFlight, 1, 'the queued read ran after the first, not beside it');
+  for (const queue of QUEUES) {
+    assert.ok(polls.some((poll) => poll.queue === queue && poll.reason === 'deadline' && poll.at >= 4_150),
+      `${queue}: the post-read poll is kept`);
+  }
+  const times = (queue: string) => polls.filter((poll) => poll.queue === queue && poll.reason === 'deadline').map((poll) => poll.at);
+  for (const queue of QUEUES) {
+    assert.ok(times(queue).some((at) => at >= 3_000), `${queue}: the run time past the cut (3 s) was polled (${times(queue)})`);
+  }
+  await waker.stop();
+});
+
+test('reads are per listener: an old read left hanging by a lost connection never blocks the new one', async () => {
+  const world = makeWorld();
+  for (const ms of [1_000, 2_000, 3_000]) world.table.push({ queue: 'agent-jobs', due: world.inMs(ms), kind: 'run' });
+  const first = fakeClient(world);
+  const second = fakeClient(world);
+  const { waker, polls, clock } = harness(world, { clients: [first, second], maxDeadlinesPerQueue: 2 });
+  waker.start(); await flush();
+  first.hold = true;
+  await clock.advance(2_100); // the horizon (2050) read hangs on the first listener
+  assert.equal(first.readsInFlight, 1);
+  first.lose(new Error('gone'));
+  // The second listener has its own horizon over fresh rows.
+  // At 5-8 s from the start of the test (the clock is now at 2.1 s).
+  const fromStart = (ms: number) => world.dbNow() - world.clock.now() + ms;
+  for (const ms of [5_000, 6_000, 7_000, 8_000]) world.table.push({ queue: 'agent-jobs', due: fromStart(ms), kind: 'run' });
+  await clock.advance(1_000); // reconnects
+  assert.equal(waker.state, 'listening');
+  const secondHorizon = waker.horizon('agent-jobs');
+  assert.ok(secondHorizon !== null, 'the new read was cut too');
+  const readsBefore = second.reads;
+  await clock.advance(secondHorizon! - clock.now() + 50);
+  assert.equal(second.reads - readsBefore, 1, 'the new horizon is read on the new listener');
+  // The old read resolves late: nothing of it is applied or polled.
+  const pollsBefore = polls.length;
+  first.held.shift()!();
+  await flush(); await flush();
+  assert.equal(polls.length, pollsBefore, 'the stale read neither applies moments nor polls');
+  await clock.advance(5_000);
+  const times = deadlinePollTimes(polls, 'agent-jobs');
+  for (const due of [5_000, 6_000, 7_000, 8_000]) {
+    assert.ok(times.some((at) => at >= due && at < due + 100), `run time ${due} polled (deadline polls at ${times})`);
+  }
+  assert.equal(second.maxReadsInFlight, 1);
+  await waker.stop();
+});
+
 test('fallback while listening: one poll per queue per fallback interval, no busy spin', async () => {
   const world = makeWorld();
   const client = fakeClient(world);
@@ -562,7 +662,7 @@ test('a connect that finishes after stop is released at once', async () => {
   assert.equal(client.queries.length, 0, 'nothing runs on it');
 });
 
-test('REGRESSION 2 (SQL side): enqueue, retry, deferral and re-arm send the holder lease; claim and renewal send the new end', async () => {
+test('REGRESSION 2 (SQL side): enqueue, retry, deferral and re-arm send another holder\'s lease; a reply claim or renewal always sends its own', async () => {
   const { readFileSync } = await import('node:fs');
   const queues = readFileSync(new URL('../src/lib/queues.ts', import.meta.url), 'utf8');
   const body = (from: string, to: string) => queues.slice(queues.indexOf(from), queues.indexOf(to));
@@ -570,10 +670,241 @@ test('REGRESSION 2 (SQL side): enqueue, retry, deferral and re-arm send the hold
   assert.match(body('export async function enqueueOrRearmFailed', 'export async function dequeueJob'), /queueWakeHolderLease\(sql`rearmed`\)/);
   assert.match(body('export async function failJob', 'async function noticeFailedAgentReply'), /queueWakeHolderLease\(sql`settled`\)/);
   assert.match(body('export async function deferJob', 'export async function ensureCronJob'), /queueWakeHolderLease\(sql`deferred`\)/);
-  assert.match(body('export async function renewJobLease', 'export async function completeJob'), /queueWakeLeaseRenewed\(sql`renewed`\)/);
-  // Two replies already pending when the first is claimed: neither enqueue saw
-  // a holder, so the claim itself sends the new lease end (only when a reply
-  // waits, and inside the claim statement: no extra idle statement).
-  assert.match(body('export async function dequeueJob', 'export async function renewJobLease'), /queueWakeLeaseRenewed\(sql`claimed`\)/);
+  // A claim or renewal always sends a reply's lease end: a waiter still
+  // uncommitted when the claim or renewal ran is invisible to it, and the
+  // claim or renewal is invisible to that waiter's enqueue (two transactions).
+  assert.match(body('export async function dequeueJob', 'export async function renewJobLease'), /queueWakeReplyLease\(sql`claimed`\)/);
+  assert.match(body('export async function renewJobLease', 'export async function completeJob'), /queueWakeReplyLease\(sql`renewed`\)/);
+  const helpers = readFileSync(new URL('../src/lib/queue-wake-sql.ts', import.meta.url), 'utf8');
+  const start = helpers.indexOf('export function queueWakeReplyLease');
+  assert.ok(start >= 0, 'queueWakeReplyLease exists');
+  const reply = helpers.slice(start).split(/\r?\n\}\r?\n/)[0]!;
+  assert.doesNotMatch(reply, /EXISTS|waiting\./, 'the lease end is sent without looking for a waiter');
+  assert.match(reply, /lock_expires_at/);
+  assert.doesNotMatch(queues, /queueWakeLeaseRenewed/, 'no claim or renewal depends on a visible waiter');
+  const holder = helpers.slice(helpers.indexOf('export function queueWakeHolderLease')).split(/\r?\n\}\r?\n/)[0]!;
+  assert.match(holder, /holder\.id <> \$\{row\}\.id/, 'a retried or deferred reply never sends its own old lease');
   assert.match(QUEUE_WAKE_UPCOMING_SQL, /holder\.lock_expires_at/, 'the startup and reconnect read includes holder leases');
 });
+
+// ─── Poll dispatch: one poll per queue in flight, coalesced wakes, and a
+// transient claim failure retried after 1 s (wake mode), logged once. ───
+
+function dispatchWorld(opts?: { retry?: boolean }) {
+  const clock = fakeTimers();
+  const inFlight = new Map<string, Promise<void>>();
+  const logs: string[] = [];
+  const runs: Array<{ queue: string; retry: boolean; at: number }> = [];
+  /** Each run takes the next outcome; default: succeed at once. */
+  const outcomes: Array<'fail' | 'ok' | 'hold'> = [];
+  const holds: Array<() => void> = [];
+  let running = true;
+  const dispatcher = new QueuePollDispatcher<string>({
+    inFlight,
+    run: (queue, retry) => {
+      runs.push({ queue, retry, at: clock.now() });
+      const outcome = outcomes.shift() ?? 'ok';
+      if (outcome === 'fail') return Promise.reject(new Error('connection refused'));
+      if (outcome === 'hold') return new Promise<void>((resolve) => holds.push(resolve));
+      return Promise.resolve();
+    },
+    isRunning: () => running,
+    retryOnFailure: () => opts?.retry ?? true,
+    timers: clock.timers,
+    onFailing: (queue) => logs.push(`failing ${queue}`),
+    onRecovered: (queue) => logs.push(`recovered ${queue}`),
+  });
+  return { clock, inFlight, logs, runs, outcomes, holds, dispatcher, stopRunning: () => { running = false; } };
+}
+
+test('poll failure: retried after 1 s, logged once per failure streak, recovery logged once', async () => {
+  const w = dispatchWorld();
+  w.outcomes.push('fail', 'fail', 'fail', 'ok');
+  w.dispatcher.dispatch('agent-jobs', true);
+  await flush();
+  assert.deepEqual(w.runs.map((r) => [r.at, r.retry]), [[0, false]]);
+  assert.deepEqual(w.logs, ['failing agent-jobs']);
+  assert.equal(w.inFlight.size, 0, 'a failed poll is not left in flight');
+  await w.clock.advance(999);
+  assert.equal(w.runs.length, 1, 'no retry before 1 s');
+  await w.clock.advance(1);
+  await w.clock.advance(2_000);
+  assert.deepEqual(w.runs.map((r) => [r.at, r.retry]), [[0, false], [1_000, true], [2_000, true], [3_000, true]]);
+  assert.deepEqual(w.logs, ['failing agent-jobs', 'recovered agent-jobs'], 'one line per streak, not per failure');
+  await w.clock.advance(10_000);
+  assert.equal(w.runs.length, 4, 'no retry after recovery');
+  assert.equal(w.clock.pendingCount(), 0);
+  // A new streak logs again.
+  w.outcomes.push('fail');
+  w.dispatcher.dispatch('agent-jobs', true);
+  await flush();
+  assert.deepEqual(w.logs.slice(2), ['failing agent-jobs']);
+});
+
+test('poll failure: one retry timer per queue however many polls fail; other wakes (fallback) still poll', async () => {
+  const w = dispatchWorld();
+  w.outcomes.push('fail', 'fail', 'fail');
+  w.dispatcher.dispatch('agent-jobs', true); // fails at 0, retry armed for 1000
+  await flush();
+  await w.clock.advance(300);
+  w.dispatcher.dispatch('agent-jobs', true); // a fallback or notice wake still polls, and fails
+  await flush();
+  await w.clock.advance(300);
+  w.dispatcher.dispatch('agent-jobs', true);
+  await flush();
+  assert.deepEqual(w.runs.map((r) => r.at), [0, 300, 600], 'wakes during a failure streak still poll');
+  assert.equal(w.clock.pendingCount(), 1, 'still one retry timer, not one per failure');
+  assert.deepEqual(w.logs, ['failing agent-jobs']);
+  await w.clock.advance(400);
+  assert.deepEqual(w.runs.map((r) => [r.at, r.retry]).slice(3), [[1_000, true]], 'the single retry runs on time');
+  assert.deepEqual(w.logs, ['failing agent-jobs', 'recovered agent-jobs']);
+});
+
+test('poll failure: a success from any wake ends the streak and cancels the retry', async () => {
+  const w = dispatchWorld();
+  w.outcomes.push('fail', 'ok');
+  w.dispatcher.dispatch('agent-jobs', true);
+  await flush();
+  await w.clock.advance(200);
+  w.dispatcher.dispatch('agent-jobs', true);
+  await flush();
+  assert.equal(w.clock.pendingCount(), 0, 'the retry is cancelled');
+  await w.clock.advance(5_000);
+  assert.equal(w.runs.length, 2);
+  assert.deepEqual(w.logs, ['failing agent-jobs', 'recovered agent-jobs']);
+});
+
+test('poll dispatch: a wake during an in-flight poll runs once more after it; the fixed loop keeps its skip', async () => {
+  const w = dispatchWorld();
+  w.outcomes.push('hold');
+  w.dispatcher.dispatch('agent-jobs', true);
+  w.dispatcher.dispatch('agent-jobs', true);
+  w.dispatcher.dispatch('agent-jobs', true);
+  w.dispatcher.dispatch('agent-jobs', false);
+  assert.equal(w.runs.length, 1);
+  w.holds.shift()!();
+  await flush();
+  assert.equal(w.runs.length, 2, 'coalesced: one more poll, not three');
+  await flush();
+  assert.equal(w.runs.length, 2);
+  const fixed = dispatchWorld();
+  fixed.outcomes.push('hold');
+  fixed.dispatcher.dispatch('scheduled-jobs', false);
+  fixed.dispatcher.dispatch('scheduled-jobs', false);
+  fixed.holds.shift()!();
+  await flush();
+  assert.equal(fixed.runs.length, 1, 'a fixed-loop tick during a poll is skipped, as before');
+});
+
+test('poll failure: the fixed 1 s loop (no listener) is not given a second timer, but still logs once', async () => {
+  const w = dispatchWorld({ retry: false });
+  w.outcomes.push('fail', 'fail');
+  w.dispatcher.dispatch('agent-jobs', false);
+  await flush();
+  w.dispatcher.dispatch('agent-jobs', false);
+  await flush();
+  assert.equal(w.clock.pendingCount(), 0);
+  assert.deepEqual(w.logs, ['failing agent-jobs']);
+});
+
+test('poll failure: stop clears the retry timer; nothing polls after stop', async () => {
+  const w = dispatchWorld();
+  w.outcomes.push('fail');
+  w.dispatcher.dispatch('agent-jobs', true);
+  await flush();
+  assert.equal(w.clock.pendingCount(), 1);
+  w.stopRunning();
+  w.dispatcher.stop();
+  assert.equal(w.clock.pendingCount(), 0, 'the retry timer is cleared');
+  await w.clock.advance(5_000);
+  assert.equal(w.runs.length, 1);
+  w.dispatcher.dispatch('agent-jobs', true);
+  assert.equal(w.runs.length, 1, 'stopped: no poll');
+  // A failure that lands after stop arms nothing.
+  const late = dispatchWorld();
+  late.outcomes.push('hold');
+  late.dispatcher.dispatch('agent-jobs', true);
+  late.stopRunning();
+  late.dispatcher.stop();
+  late.holds.shift()!();
+  await flush();
+  assert.equal(late.clock.pendingCount(), 0);
+});
+
+test('poll failure then recovery: the retry claims a job that became due during the gap, with no notice and no fallback', async () => {
+  const world = makeWorld();
+  const clock = world.clock;
+  const table: Array<{ id: string; dueAt: number; claimed: boolean }> = [];
+  const claims: Array<{ id: string; at: number; retry: boolean }> = [];
+  let failing = true;
+  const inFlight = new Map<string, Promise<void>>();
+  const dispatcher = new QueuePollDispatcher<string>({
+    inFlight,
+    run: async (queue, retry) => {
+      if (failing) throw new Error('connection refused');
+      for (const job of table) {
+        if (!job.claimed && job.dueAt <= clock.now()) { job.claimed = true; claims.push({ id: job.id, at: clock.now(), retry }); }
+      }
+    },
+    isRunning: () => true,
+    retryOnFailure: () => true,
+    timers: clock.timers,
+  });
+  dispatcher.dispatch('agent-jobs', true); // the poll fails at 0
+  await flush();
+  // During the gap: the database comes back, and a job becomes due whose
+  // notice the worker never hears (written while the poll was failing).
+  await clock.advance(400);
+  failing = false;
+  table.push({ id: 'gap-job', dueAt: 500, claimed: false });
+  await clock.advance(700);
+  assert.deepEqual(claims, [{ id: 'gap-job', at: 1_000, retry: true }], 'the 1 s retry claimed it');
+});
+
+// ─── Every app writer that makes a job claimable sends its wake in the same
+// statement or transaction. Any new write site fails here until it is wired
+// (or listed with the reason it needs no wake). ───
+
+test('writers: every job_queue write in the API sends a wake, or is listed with the reason it needs none', async () => {
+  const { readFileSync, readdirSync, statSync } = await import('node:fs');
+  const { join, relative } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const root = fileURLToPath(new URL('../src', import.meta.url));
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) walk(path);
+      else if (/\.ts$/.test(name) && !/\.test\.ts$/.test(name)) files.push(path);
+    }
+  };
+  walk(root);
+  const WRITE = /\b(?:INSERT\s+INTO|UPDATE)\s+(?:public\.)?job_queue\b|\.(?:insert|update)\(jobQueue\)/g;
+  const WAKE = /\b(?:notifyQueueWake|queueWakeNotify|queueWakeReplyLease)\(/;
+  const found: Record<string, string[]> = {};
+  for (const file of files) {
+    const text = readFileSync(file, 'utf8');
+    const sites = [...text.matchAll(WRITE)].map((match) => match.index!);
+    if (sites.length === 0) continue;
+    const key = relative(root, file).split('\\').join('/');
+    found[key] = sites.map((at, index) => {
+      // The wake must follow the write, before the next write site.
+      const until = index + 1 < sites.length ? sites[index + 1]! : text.length;
+      return WAKE.test(text.slice(at, until)) ? 'wake' : 'none';
+    });
+  }
+  const expected: Record<string, string[]> = {
+    // queues.ts: enqueue, re-arm, claim (reply lease), renewal (reply lease), complete (settles: nothing to
+    // wake), fail (retry run time), defer, cron, stale recovery, prune is a DELETE.
+    'lib/queues.ts': ['wake', 'wake', 'wake', 'wake', 'none', 'wake', 'wake', 'wake', 'wake'],
+    // progress data on its own running row (no run time changes), then insert and LEAST(run_at).
+    'lib/app-automation-scan-progress.ts': ['none', 'wake', 'wake'],
+    // cron insert, then progress data on its own running row.
+    'lib/app-resource-sync-scanner.ts': ['wake', 'none'],
+    'lib/chat-observation.ts': ['wake'],
+    // outbox insert, completion of the outbox job (settles), reschedule, sent copy, reconcile.
+    'lib/email-outbox-store.ts': ['wake', 'none', 'wake', 'wake', 'wake'],
+  };
+  assert.deepEqual(found, expected);
+});
+

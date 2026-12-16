@@ -19,38 +19,37 @@ export function queueWakeNotify(queue: SQL, at: SQL): SQL {
 }
 
 /**
- * For a just-written row (`row` names a CTE of RETURNING columns: queue,
+ * For a just-written row (`row` names a CTE of RETURNING columns: id, queue,
  * name, status, org_id, data): when it is a pending reply whose space is held
- * by a running reply with a live lease, the claim query skips it until that
- * lease ends without any row changing. Send the holder's lease expiry too, so
- * the worker polls when it ends. A scalar column: adds no result rows, and
- * for any other job the outer-row condition stops it before any scan.
+ * by another running reply with a live lease, the claim query skips it until
+ * that lease ends without any row changing. Send the holder's lease expiry
+ * too, so the worker polls when it ends. The row itself is excluded: in a
+ * retry or deferral the statement's snapshot still shows it running. A
+ * scalar column: adds no result rows, and for any other job the outer-row
+ * condition stops it before any scan. This covers holders whose own claim
+ * notice the worker missed (claimed while its listener was reconnecting).
  */
 export function queueWakeHolderLease(row: SQL): SQL {
   return sql`(SELECT bool_and(${queueWakeNotify(sql`holder.queue`, sql`holder.lock_expires_at`)})
     FROM job_queue holder
     WHERE ${row}.name = 'agent-reply' AND ${row}.status = 'pending'
       AND holder.status = 'running' AND holder.queue = ${row}.queue AND holder.name = 'agent-reply'
+      AND holder.id <> ${row}.id
       AND holder.org_id = ${row}.org_id AND holder.data->>'spaceId' = ${row}.data->>'spaceId'
       AND holder.lock_expires_at > now())`;
 }
 
 /**
- * For a claimed or renewed lease (`row`: id, queue, name, org_id, data,
- * lock_expires_at): when another reply waits for this reply's space, send the
- * new expiry. Nothing for any other job, and nothing when no reply waits. The
- * claim's own row still reads as pending in the statement's snapshot, so it
- * is excluded by id.
+ * For a claimed or renewed lease (`row`: queue, name, lock_expires_at): a
+ * reply always sends its lease end, whether or not a reply of its space is
+ * seen waiting. A waiter still uncommitted when the claim or renewal runs is
+ * invisible to it, and the claim or renewal is invisible to that waiter's
+ * enqueue; only an unconditional notice covers both orders. Nothing for any
+ * other job. Cost: while a reply runs, one claim poll per renewal (at the
+ * lease end it replaced); idle claims and renewals of other jobs send nothing.
  */
-export function queueWakeLeaseRenewed(row: SQL): SQL {
-  return sql`CASE WHEN ${row}.name = 'agent-reply' THEN
-    CASE WHEN EXISTS (
-      SELECT 1 FROM job_queue waiting
-      WHERE waiting.status = 'pending' AND waiting.queue = ${row}.queue AND waiting.name = 'agent-reply'
-        AND waiting.id <> ${row}.id
-        AND waiting.org_id = ${row}.org_id AND waiting.data->>'spaceId' = ${row}.data->>'spaceId'
-    ) THEN ${queueWakeNotify(sql`${row}.queue`, sql`${row}.lock_expires_at`)} END
-  END`;
+export function queueWakeReplyLease(row: SQL): SQL {
+  return sql`CASE WHEN ${row}.name = 'agent-reply' THEN ${queueWakeNotify(sql`${row}.queue`, sql`${row}.lock_expires_at`)} END`;
 }
 
 export type QueueWakeExecutor = { execute(query: SQL): Promise<unknown> };

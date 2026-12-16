@@ -151,6 +151,16 @@ export type QueueWakerOptions = {
 
 export type QueueWakeState = 'stopped' | 'connecting' | 'listening' | 'disconnected';
 
+/** One listener's read queue: requests made while a read runs wait for it
+ * and are merged into the next read; nothing of it outlives the listener. */
+type QueueWakeReader = {
+  client: QueueWakeListenClient;
+  pending: Set<string>;
+  /** Queues polled after their read (a horizon refill). */
+  pollAfter: Set<string>;
+  running: boolean;
+};
+
 const MAX_TIMER_MS = 2_147_483_647;
 
 const realTimers: QueueWakeTimers = {
@@ -191,7 +201,8 @@ export class QueueWaker {
   private readonly deadlines = new Map<string, number[]>();
   /** Per queue: moments after this were cut; a read runs when it passes. */
   private readonly horizons = new Map<string, number>();
-  private readonly refilling = new Set<string>();
+  /** Reads (horizon refills, resync) of the current listener, one at a time. */
+  private reader: QueueWakeReader | null = null;
 
   constructor(private readonly options: QueueWakerOptions) {
     this.queues = new Set(options.queues);
@@ -231,6 +242,7 @@ export class QueueWaker {
     if (this.current === 'stopped') return;
     this.current = 'stopped';
     this.generation += 1;
+    this.reader = null;
     for (const timer of [this.fallbackTimer, this.reconnectTimer, this.deadlineTimer, this.resyncTimer]) {
       if (timer !== null) this.timers.clearTimeout(timer);
     }
@@ -315,6 +327,7 @@ export class QueueWaker {
       this.lost(client, error instanceof Error ? error : new Error('queue wake listener failed'));
       return;
     }
+    this.reader = { client, pending: new Set(), pollAfter: new Set(), running: false };
     const early = this.early;
     this.early = [];
     for (const notice of early) this.onMoment(notice.queue, notice.dueMs);
@@ -332,15 +345,15 @@ export class QueueWaker {
     this.resyncTimer = this.timers.setTimeout(() => {
       this.resyncTimer = null;
       if (this.client !== client || this.current !== 'listening') return;
-      void this.read(client, [...this.queues]).then(() => {
-        if (this.client === client) this.armResync(client);
-      });
+      this.armResync(client);
+      this.requestRead([...this.queues], false);
     }, this.resyncMs);
   }
 
   private lost(client: QueueWakeListenClient, error?: Error): void {
     if (this.client !== client) return;
     this.client = null;
+    this.reader = null;
     this.generation += 1;
     this.destroy(client, error ?? true);
     if (this.current === 'stopped') return;
@@ -462,25 +475,47 @@ export class QueueWaker {
       const horizon = this.horizons.get(queue);
       if (horizon !== undefined && horizon <= now) {
         this.horizons.delete(queue);
-        void this.refill(queue);
+        this.refill(queue);
       }
     }
     this.armDeadlineTimer();
   }
 
-  /** The horizon passed: read the queue's next run times and leases. */
-  private async refill(queue: string): Promise<void> {
-    const client = this.client;
-    // Disconnected: the reconnect reads every queue again.
-    if (!client || this.refilling.has(queue)) return;
-    this.refilling.add(queue);
+  /** The horizon passed: read the queue's next run times and leases, then
+   * poll it (a run time that passed between the horizon poll and the read is
+   * in neither). Disconnected: the reconnect reads every queue again. */
+  private refill(queue: string): void {
+    this.requestRead([queue], true);
+  }
+
+  /** Queue a read on the current listener. Reads never overlap: a request
+   * made while one runs is merged into the next. */
+  private requestRead(queues: string[], pollAfter: boolean): void {
+    const reader = this.reader;
+    if (!reader) return;
+    for (const queue of queues) {
+      reader.pending.add(queue);
+      if (pollAfter) reader.pollAfter.add(queue);
+    }
+    if (reader.running) return;
+    reader.running = true;
+    void this.drain(reader);
+  }
+
+  private async drain(reader: QueueWakeReader): Promise<void> {
     try {
-      await this.read(client, [queue]);
-      // A run time that passed between the horizon poll and this read is in
-      // neither: claim it now, as a connect does after its read.
-      if (this.client === client) this.options.poll(queue, 'deadline');
+      await Promise.resolve(); // requests made in the same turn share the read
+      while (this.reader === reader && reader.pending.size > 0) {
+        const queues = [...reader.pending];
+        reader.pending.clear();
+        const polls = queues.filter((queue) => reader.pollAfter.delete(queue));
+        await this.read(reader.client, queues);
+        // A lost listener's read is dropped whole: the new one reads again.
+        if (this.reader !== reader) return;
+        for (const queue of polls) this.options.poll(queue, 'deadline');
+      }
     } finally {
-      this.refilling.delete(queue);
+      reader.running = false;
     }
   }
 
@@ -491,5 +526,96 @@ export class QueueWaker {
     } catch (error) {
       this.lost(client, error instanceof Error ? error : new Error('queue wake read failed'));
     }
+  }
+}
+
+export type QueuePollDispatcherOptions<Q extends string> = {
+  /** The worker's in-flight claim polls by queue (shared with its drain). */
+  inFlight: Map<Q, Promise<void>>;
+  /** One claim poll; `retry` is true for the poll a failure scheduled. */
+  run(queue: Q, retry: boolean): Promise<void>;
+  isRunning(): boolean;
+  /** Wake mode: no fixed loop polls again, so a failed poll is retried. */
+  retryOnFailure(): boolean;
+  /** Delay before a failed poll is retried (default 1 s, the old cadence). */
+  retryMs?: number;
+  timers?: QueueWakeTimers;
+  /** Once per failure streak of a queue. */
+  onFailing?(queue: Q): void;
+  /** Once when a failing queue polls successfully again. */
+  onRecovered?(queue: Q): void;
+};
+
+/**
+ * One claim poll per queue at a time. A wake that lands while its queue's
+ * poll is in flight polls once more after it (the poll may have read before
+ * the new row committed); a fixed-loop tick keeps the old skip. A poll that
+ * fails (a lost database connection, say) is retried after 1 s while the
+ * waker runs, with one timer per queue however many polls fail, and logged
+ * once per failure streak. Other wakes (fallback, notices) still poll during
+ * a streak; any success ends it and cancels the retry.
+ */
+export class QueuePollDispatcher<Q extends string> {
+  private readonly again = new Set<Q>();
+  private readonly failing = new Set<Q>();
+  private readonly retryTimers = new Map<Q, unknown>();
+  private readonly timers: QueueWakeTimers;
+  private readonly retryMs: number;
+
+  constructor(private readonly options: QueuePollDispatcherOptions<Q>) {
+    this.timers = options.timers ?? realTimers;
+    this.retryMs = Math.max(1, options.retryMs ?? 1_000);
+  }
+
+  dispatch(queue: Q, coalesce: boolean, retry = false): void {
+    if (!this.options.isRunning()) return;
+    const { inFlight } = this.options;
+    if (inFlight.has(queue)) {
+      if (coalesce) this.again.add(queue);
+      return;
+    }
+    let started: Promise<void>;
+    try {
+      started = this.options.run(queue, retry);
+    } catch (error) {
+      started = Promise.reject(error);
+    }
+    let promise!: Promise<void>;
+    promise = started
+      .then(() => this.succeeded(queue), () => this.failed(queue))
+      .finally(() => {
+        if (inFlight.get(queue) === promise) inFlight.delete(queue);
+        if (this.again.delete(queue)) this.dispatch(queue, true);
+      });
+    inFlight.set(queue, promise);
+  }
+
+  /** Clears the retry timers and coalesced wakes (worker stop). */
+  stop(): void {
+    for (const timer of this.retryTimers.values()) this.timers.clearTimeout(timer);
+    this.retryTimers.clear();
+    this.again.clear();
+    this.failing.clear();
+  }
+
+  private succeeded(queue: Q): void {
+    const timer = this.retryTimers.get(queue);
+    if (timer !== undefined) {
+      this.timers.clearTimeout(timer);
+      this.retryTimers.delete(queue);
+    }
+    if (this.failing.delete(queue)) this.options.onRecovered?.(queue);
+  }
+
+  private failed(queue: Q): void {
+    if (!this.failing.has(queue)) {
+      this.failing.add(queue);
+      this.options.onFailing?.(queue);
+    }
+    if (!this.options.isRunning() || !this.options.retryOnFailure() || this.retryTimers.has(queue)) return;
+    this.retryTimers.set(queue, this.timers.setTimeout(() => {
+      this.retryTimers.delete(queue);
+      this.dispatch(queue, true, true);
+    }, this.retryMs));
   }
 }

@@ -4,7 +4,7 @@
 import { sql } from 'drizzle-orm';
 import { db } from './db.js';
 import { OBSERVE_CHAT_MESSAGE_JOB, markObservationFailedFromJobData } from './chat-observation.js';
-import { queueWakeHolderLease, queueWakeLeaseRenewed, queueWakeNotify } from './queue-wake-sql.js';
+import { queueWakeHolderLease, queueWakeNotify, queueWakeReplyLease } from './queue-wake-sql.js';
 
 export const QUEUE_NAMES = {
   AGENT_JOBS: 'agent-jobs',
@@ -132,7 +132,7 @@ export async function enqueue(
       ${dedupeKey}
     )
     ON CONFLICT DO NOTHING
-    RETURNING queue, run_at, name, status, org_id, data
+    RETURNING id, queue, run_at, name, status, org_id, data
     )
     SELECT ${queueWakeNotify(sql`queued.queue`, sql`queued.run_at`)} AS woke,
       ${queueWakeHolderLease(sql`queued`)} AS lease_woke
@@ -196,10 +196,10 @@ export async function dequeueJob(
   const jobName = opts?.jobName;
   const dataKey = opts?.dataMatch?.key;
   const dataValue = opts?.dataMatch?.value;
-  // Wrapped in a CTE so a claimed reply that other replies of its space now
-  // wait behind sends its lease end (queue-wake-sql.ts): replies queued
-  // before any of them ran saw no holder at enqueue. Same statement, same
-  // rows; an idle claim returns nothing and sends nothing.
+  // Wrapped in a CTE so a claimed reply always sends its lease end
+  // (queue-wake-sql.ts): a reply of the same space waiting behind it may be
+  // in a transaction this claim cannot see yet. Same statement, same rows;
+  // an idle claim returns nothing and sends nothing.
   const result = await db.execute(sql`
     WITH claimed AS (
     UPDATE job_queue
@@ -266,7 +266,7 @@ export async function dequeueJob(
     RETURNING id, org_id, queue, name, data, attempts, cron_key, locked_by, lock_token, lock_expires_at
     )
     SELECT id, org_id, name, data, attempts, cron_key, locked_by, lock_token, lock_expires_at,
-      ${queueWakeLeaseRenewed(sql`claimed`)} AS lease_woke
+      ${queueWakeReplyLease(sql`claimed`)} AS lease_woke
     FROM claimed
   `);
 
@@ -307,7 +307,7 @@ export async function renewJobLease(
       AND lock_expires_at > now()
     RETURNING id, queue, name, org_id, data, lock_expires_at
     )
-    SELECT renewed.id, ${queueWakeLeaseRenewed(sql`renewed`)} AS woke FROM renewed
+    SELECT renewed.id, ${queueWakeReplyLease(sql`renewed`)} AS woke FROM renewed
   `);
   return resultRows(result).length === 1;
 }
@@ -373,7 +373,7 @@ export async function failJob(
       AND status = 'running'
       AND lock_token = ${lockToken}
       AND lock_expires_at > now()
-    RETURNING name, data, status, queue, run_at, org_id
+    RETURNING id, name, data, status, queue, run_at, org_id
     )
     SELECT settled.name, settled.data, settled.status,
       CASE WHEN settled.status = 'pending'
