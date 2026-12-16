@@ -279,60 +279,174 @@ test('fix round 3: text copied from a private read into a plan\'s literal is sho
 test('an MCP note tool\'s replay never serves stored content: it reads the note again with the caller\'s access now', { skip }, async () => {
   const { member } = fx.people;
   const ctx: HumanToolContext = { org_id: fx.orgId, user_id: member, role: 'member', scopes: ['read:workspace', 'write:workspace'], client_id: `m7c4-${run}` };
-  // M8 fix round 1 (I4): note_update's content goes through document_edit's landing; on Standard, with nobody
-  // else in the note, the member's default setting puts it straight in.
-  await fx.client.query('UPDATE orgs SET trust_level = $1 WHERE id = $2', ['standard', fx.orgId]);
   const drive = await fx.insertDrive({ kind: 'private', name: 'M7 C4 MCP' });
-  const title = `MCP note ${token('mcptitle')}`;
-  const doc = await fx.insertDocument({ driveId: drive, title, json: { type: 'doc', content: [paragraph(`${run}-m`, 'Before')] } });
-  await fx.share(doc, { user: member }, 'edit');
   const phrase = token('update');
-  const args = { note_id: doc, content: `<p>${phrase}</p>`, idempotency_key: `m7c4-update-${run}` };
-  const first = await humanNoteUpdate(args, ctx);
-  assert.notEqual(first.isError, true, text(first));
-  assert.ok(text(first).includes(phrase), 'the caller gets the note as it is now');
-
-  const stored = async () => (await fx.client.query(`SELECT id, metadata FROM oauth_audit_events WHERE org_id = $1 AND user_id = $2
-    AND event = 'mcp_idempotency_result' AND metadata->>'idempotency_key' = $3`, [fx.orgId, member, args.idempotency_key])).rows;
-  const [row, ...more] = await stored();
-  assert.equal(more.length, 0);
-  assert.ok(!text(row.metadata).includes(phrase) && !text(row.metadata).includes(token('mcptitle')), 'the stored answer keeps references only');
-  assert.ok(text(row.metadata).includes(doc), 'it names the document');
-
-  // A replay while the caller can still open it reads it again.
-  const again = await humanNoteUpdate(args, ctx);
-  assert.ok(text(again).includes(phrase), 'a replay with access reads the note as it is now');
-
-  // After the caller loses the document, a replay tells nothing of it.
-  await fx.client.query('DELETE FROM document_shares WHERE document_id = $1', [doc]);
-  const lost = await humanNoteUpdate(args, ctx);
-  assert.ok(!text(lost).includes(phrase) && !text(lost).includes(token('mcptitle')), text(lost));
-  const hiddenOutcome = (answer: typeof lost) => {
-    assert.equal(answer.isError, false);
-    assert.deepEqual(JSON.parse(answer.content[0]!.text), { updated: true });
-    assert.ok(!text(answer).includes(doc) && !text(answer).includes(title) && !text(answer).includes(phrase));
-    assert.doesNotMatch(text(answer), /action_id|document_id|url|\/d\/|undo/);
+  const title = `MCP note ${token('mcptitle')}`;
+  const doc = await fx.insertDocument({ driveId: drive, title, json: { type: 'doc', content: [paragraph(`${run}-m`, phrase)] } });
+  await fx.share(doc, { user: member }, 'edit');
+  const args = { note_id: doc, content: `<p>changed ${phrase}</p>`, idempotency_key: `m7c4-update-${run}` };
+  const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
+  const { humanNoteGet } = await import('../src/lib/mcp-tools/human/domains/docs.js');
+  const { wasReplayed, writeScope } = await import('../src/lib/mcp-tools/human/idempotency.js');
+  const { mcpIntent } = await import('../src/lib/mcp-intent.js');
+  const { createHmac } = await import('node:crypto');
+  const { env } = await import('../src/lib/env.js');
+  const { orgId, client } = fx;
+  const scopes = ['read:workspace', 'write:workspace'];
+  const { tokenId } = await issuePersonalMcpToken({ orgId, userId: member, createdBy: member, name: 'C4', scopes });
+  const live: HumanToolContext = { org_id: orgId, user_id: member, role: 'member', principal_kind: 'human', token_id: tokenId, scopes };
+  const secret = createHmac('sha256', env.JWT_SECRET).update('workspace-receipts-v1').digest();
+  const receipts = async () => (await client.query(
+    'SELECT * FROM native_create_requests WHERE org_id=$1 AND user_id=$2 ORDER BY id', [orgId, member])).rows;
+  const state = async () => (await client.query(
+    'SELECT * FROM documents WHERE org_id=$1 ORDER BY id', [orgId])).rows;
+  type Answer = Awaited<ReturnType<typeof humanNoteUpdate>>;
+  const value = (answer: Answer) => JSON.parse(answer.content[0]!.text);
+  const refused = (answer: Answer, code: string) => {
+    assert.equal(answer.isError, true);
+    assert.equal(value(answer).code, code);
+    assert.equal(wasReplayed(answer), false);
+    for (const field of [doc, title, phrase, 'prior-action', '/d/', 'undo']) assert.ok(!text(answer).includes(field));
   };
-  hiddenOutcome(lost);
-  // A row stored before this rule (it kept the note) is not served either.
-  await fx.client.query(`UPDATE oauth_audit_events SET metadata = jsonb_set(metadata, '{result}', $2::jsonb) WHERE id = $1`, [row.id,
-    JSON.stringify({ ...first, content: [{ type: 'text', text: JSON.stringify({
-      ...JSON.parse(first.content[0]!.text), document_id: doc, url: `/d/${doc}`,
+  // Seed only a completed effect observed in this fixture, using the production
+  // intent format. A historical audit event alone cannot prove completion.
+  const seeded: string[] = [];
+  const prove = async (operation: 'note_update' | 'note_create', key: string, payload: Record<string, unknown>, id: string) => {
+    const intent = mcpIntent(secret, writeScope(operation, key, live), payload);
+    await client.query(`INSERT INTO native_create_requests (id,org_id,user_id,operation,request_hash,resource_id)
+      VALUES ($1,$2,$3,$4,$5,$6)`, [intent.id, orgId, member, intent.operation, intent.request_hash, id]);
+    seeded.push(intent.id);
+    return intent;
+  };
+  const poison = async (key: string) => {
+    const metadata = { tool_name: 'note_update', idempotency_key: key, result: { content: [{ type: 'text', text: text({
+      note: { id: doc, title, content: phrase }, document_id: doc, url: '/d/' + doc,
       action_id: 'prior-action', undo: { action_id: 'prior-action' },
-    }) }] })]);
-  const legacy = await humanNoteUpdate(args, ctx);
-  assert.ok(!text(legacy).includes(phrase) && !text(legacy).includes(token('mcptitle')), text(legacy));
+    }) }] } };
+    await client.query(`INSERT INTO oauth_audit_events (id,org_id,user_id,client_id,event,metadata)
+      VALUES ($1,$2,$3,$4,'mcp_idempotency_result',$5::jsonb)`,
+    [randomUUID(), orgId, member, 'personal-token:' + tokenId, text(metadata)]);
+  };
+  const revoke = async () => {
+    assert.equal((await client.query('UPDATE mcp_tokens SET revoked_at=now() WHERE org_id=$1 AND id=$2', [orgId, tokenId])).rowCount, 1);
+  };
+  const privateIds = async (name: string) => {
+    const { rows } = await client.query(`SELECT d.id, h.kind, h.owner_user_id,
+      EXISTS (SELECT 1 FROM document_shares s WHERE s.org_id=d.org_id AND s.document_id=d.id) AS shared
+      FROM documents d JOIN drives h ON h.org_id=d.org_id AND h.id=d.drive_id
+      WHERE d.org_id=$1 AND d.title=$2`, [orgId, name]);
+    for (const row of rows) {
+      assert.equal(row.kind, 'personal');
+      assert.equal(row.owner_user_id, member);
+      assert.equal(row.shared, false);
+    }
+    return rows.map(row => row.id).sort();
+  };
 
-  hiddenOutcome(legacy);
+  try {
+    const before = await state();
+    const initial = await receipts();
+    refused(await humanNoteUpdate(args, ctx), 'FORBIDDEN');
+    refused(await humanNoteUpdate(args, live), 'UNKNOWN_COMPLETION');
+    const unsupported = await humanNoteUpdate({ note_id: doc, content: args.content }, live);
+    refused(unsupported, 'UNSUPPORTED_IN_CLIENT');
+    assert.equal(value(unsupported).error, 'Open the document in Deft to make this change.');
+    assert.deepEqual(await state(), before);
+    assert.deepEqual(await receipts(), initial);
 
-  // note_create: stored as references; its replay still finds the same note.
-  const createPhrase = token('create');
-  const createArgs = { title: `Created ${createPhrase}`, content: `<p>${createPhrase}</p>`, idempotency_key: `m7c4-create-${run}` };
-  const created = JSON.parse((await humanNoteCreate(createArgs, ctx)).content[0]!.text);
-  const { rows: [createdRow] } = await fx.client.query(`SELECT metadata FROM oauth_audit_events WHERE org_id = $1 AND user_id = $2
-    AND event = 'mcp_idempotency_result' AND metadata->>'idempotency_key' = $3`, [fx.orgId, member, createArgs.idempotency_key]);
-  assert.ok(!text(createdRow.metadata).includes(createPhrase), 'the stored create keeps references only');
-  const replayed = JSON.parse((await humanNoteCreate(createArgs, ctx)).content[0]!.text);
-  assert.equal(replayed.note.id, created.note.id);
-  assert.equal(replayed.document_id, created.document_id);
+    const update = { note_id: doc, icon: 'pin' };
+    const keyed = { ...update, idempotency_key: 'metadata-' + run };
+    refused(await humanNoteUpdate(keyed, live), 'UNKNOWN_COMPLETION');
+    await poison(keyed.idempotency_key);
+    refused(await humanNoteUpdate(keyed, live), 'UNKNOWN_COMPLETION');
+    assert.deepEqual(await receipts(), initial);
+    assert.deepEqual(await state(), before);
+    const first = await humanNoteUpdate(update, live);
+    assert.equal(first.isError, false, text(first));
+    assert.equal(value(first).note.title, title);
+    assert.equal((await client.query('SELECT icon FROM documents WHERE org_id=$1 AND id=$2', [orgId, doc])).rows[0].icon, update.icon);
+    const read = () => humanNoteGet({ note_id: doc }, live);
+    const current = await read();
+    assert.equal(current.isError, false);
+    assert.ok(value(current).content.includes(phrase));
+    const proof = await prove('note_update', keyed.idempotency_key, update, doc);
+    const stored = (await receipts()).filter(row => row.id === proof.id);
+    assert.equal(stored.length, 1);
+    assert.deepEqual(stored[0], { ...proof, resource_id: doc, created_at: stored[0].created_at });
+    assert.ok(!text(stored).includes(phrase) && !text(stored).includes(token('mcptitle')));
+
+    // D2. The current title changes independently of both snapshots.
+    const now = token('renamed');
+    await client.query('UPDATE documents SET title=$3 WHERE org_id=$1 AND id=$2', [orgId, doc, now]);
+    const again = await humanNoteUpdate(keyed, live);
+    assert.ok(wasReplayed(again));
+    assert.equal(value(again).note.title, now);
+    assert.equal(value(again).note.content_omitted, true);
+    assert.equal(value(again).note.read_tool, 'document_get');
+    assert.ok(!text(again).includes(phrase) && !text(again).includes(title));
+    const fresh = await read();
+    assert.equal(value(fresh).title, now);
+    assert.ok(value(fresh).content.includes(phrase));
+    assert.equal((await client.query('DELETE FROM document_shares WHERE org_id=$1 AND document_id=$2 AND principal_id=$3',
+      [orgId, doc, member])).rowCount, 1);
+    const hidden = await read();
+    assert.equal(hidden.isError, true);
+    assert.equal(hidden.content[0]!.text, 'Note not found or not visible');
+    const hiddenOutcome = (answer: Answer) => {
+      assert.ok(wasReplayed(answer));
+      assert.equal(answer.isError, false);
+      assert.deepEqual(value(answer), { updated: true });
+      for (const field of [doc, title, now, phrase, 'prior-action']) assert.ok(!text(answer).includes(field));
+      assert.doesNotMatch(text(answer), /action_id|document_id|url|\/d\/|undo/);
+    };
+    hiddenOutcome(await humanNoteUpdate(keyed, live));
+    await poison(args.idempotency_key);
+    refused(await humanNoteUpdate(args, live), 'UNKNOWN_COMPLETION');
+    hiddenOutcome(await humanNoteUpdate(keyed, live));
+    assert.deepEqual(await receipts(), [...initial, ...stored].sort((a, b) => a.id.localeCompare(b.id)));
+
+    // D3. Identical unkeyed inputs create separate private documents.
+    const createPhrase = token('create');
+    const payload = { title: 'Created ' + createPhrase, content: '<p>' + createPhrase + '</p>' };
+    const createArgs = { ...payload, idempotency_key: 'm7c4-create-' + run };
+    refused(await humanNoteCreate(createArgs, live), 'UNKNOWN_COMPLETION');
+    assert.deepEqual(await privateIds(payload.title), []);
+    const create = async () => {
+      const result = await humanNoteCreate(payload, live);
+      assert.equal(result.isError, false, text(result));
+      assert.equal(wasReplayed(result), false);
+      const answer = value(result);
+      assert.ok(answer.document_id);
+      assert.equal(answer.note.id, answer.document_id);
+      assert.ok(value(await humanNoteGet({ note_id: answer.note.id }, live)).content.includes(createPhrase));
+      return answer;
+    };
+    const created = await create();
+    const other = await create();
+    assert.notEqual(created.document_id, other.document_id);
+    const ids = [created.document_id, other.document_id].sort();
+    assert.deepEqual(await privateIds(payload.title), ids);
+    const receipt = await prove('note_create', createArgs.idempotency_key, payload, created.document_id);
+    const createdRows = (await receipts()).filter(row => row.id === receipt.id);
+    assert.equal(createdRows.length, 1);
+    assert.deepEqual(createdRows[0], { ...receipt, resource_id: created.document_id, created_at: createdRows[0].created_at });
+    assert.ok(!text(createdRows).includes(createPhrase), 'the stored create keeps references only');
+    const replay = await humanNoteCreate(createArgs, live);
+    assert.ok(wasReplayed(replay));
+    const replayed = value(replay);
+    assert.equal(replayed.note.id, created.note.id);
+    assert.equal(replayed.document_id, created.document_id);
+    assert.deepEqual(await privateIds(payload.title), ids);
+    const completed = await state();
+    const history = await receipts();
+    await revoke();
+    refused(await humanNoteUpdate(keyed, live), 'FORBIDDEN');
+    refused(await humanNoteCreate(createArgs, live), 'FORBIDDEN');
+    assert.deepEqual(await state(), completed);
+    assert.deepEqual(await receipts(), history);
+  } finally {
+    await client.query('DELETE FROM native_create_requests WHERE org_id=$1 AND user_id=$2 AND id=ANY($3::text[])',
+      [orgId, member, seeded]);
+    await client.query('DELETE FROM mcp_tokens WHERE org_id=$1 AND id=$2', [orgId, tokenId]);
+  }
 });
