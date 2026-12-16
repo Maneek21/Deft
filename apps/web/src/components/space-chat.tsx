@@ -87,9 +87,10 @@ import { personName } from '@/lib/person-name';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { useAgentStates, useAgentUserIds } from '@/hooks/use-agent-states';
-import { goneActions, isAgentEmployeeAction, isDrawnChatMessage, placeActions, placementKey } from '@/lib/approval-place';
+import { isAgentEmployeeAction, isDrawnChatMessage, placeActions, placementKey } from '@/lib/approval-place';
 import { useSteadyReading } from '@/hooks/use-steady-reading';
 import { useHeldPlacement } from '@/hooks/use-held-placement';
+import { useCommitPlacedUnder, useReservedReplies } from '@/hooks/use-reserved-replies';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { REMINDER_CHOICES, reminderTime, type ReminderChoice } from '@/lib/message-reminders';
 import { parseReminderTime } from './slash-command-autocomplete';
@@ -661,7 +662,6 @@ export function SpaceChat({
   // What waits under a message, then the receipts of what is finished.
   const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
   const actionsUnder = (msgId: string) => roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId));
-  const seenActions = useRef(new Map<string, Map<string, ReturnType<typeof actionsUnder>[number]>>());
   // Which user each agent is, from the same read, so its approval card can sit under its own message (170, piece 32).
   // Read as soon as the room has an agent's action, so the first live answer does not show the card above it first.
   const roomHasAgentActions = Object.values(pendingByMessage ?? {}).some((list) => list.some(isAgentEmployeeAction))
@@ -676,20 +676,25 @@ export function SpaceChat({
   };
   // Each card, receipt and kept failure under the proposing agent's own message once it has one, else under the
   // request it was asked in (lib/approval-place.ts). A decision still names the request.
-  const placedNext = useMemo(
-    () => placeActions({ messages, actionsFor: actionsUnder, agentUserIds,
-      // A card dismissed or settled elsewhere keeps its answer, so the cards left do not move (round 3, item 2).
-      gone: goneActions(seenActions.current, messages.map((message) => message.id), actionsUnder) }),
-    // actionsUnder reads these three.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [messages, agentUserIds, pendingByMessage, receiptsFor, retainedFailures],
-  );
-  // A card the person is using stays where it is until they put it down (hooks/use-held-placement.ts).
   // Only rows drawn and not deleted: a held card never stays under a row that is gone.
   const shownMessageIds = useMemo(() => new Set(messages
     .filter((message) => !message.is_deleted && isDrawnChatMessage(message as { metadata?: unknown }))
     .map((message) => message.id)), [messages]);
+  // Every action the lists hold now; a card that has gone keeps only the message it was drawn under (round 4).
+  const listedActionIds = useMemo(() => new Set(messages.flatMap((message) => actionsUnder(message.id).map((action) => action.id))),
+    // actionsUnder reads these three.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, pendingByMessage, receiptsFor, retainedFailures]);
+  const { reserved: reservedMessageIds, commit: commitPlacedUnder } = useReservedReplies(listedActionIds, shownMessageIds);
+  const placedNext = useMemo(
+    () => placeActions({ messages, actionsFor: actionsUnder, agentUserIds, reserved: reservedMessageIds }),
+    // actionsUnder reads these three.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, agentUserIds, pendingByMessage, receiptsFor, retainedFailures, reservedMessageIds],
+  );
+  // A card the person is using stays where it is until they put it down (hooks/use-held-placement.ts).
   const { placed: placedActions, reportInUse } = useHeldPlacement(placedNext, scrollContainerRef, shownMessageIds);
+  useCommitPlacedUnder(commitPlacedUnder, placedActions, listedActionIds, shownMessageIds);
   // A card that moves to the agent's message leaves what the person is reading where it was.
   useSteadyReading(scrollContainerRef, listEnd, placementKey(placedActions), '[data-message-id]', 'data-message-id');
   const pendingActionsLoaded = pendingByMessage !== undefined

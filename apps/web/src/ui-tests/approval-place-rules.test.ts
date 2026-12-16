@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { goneActions, placeActions, PLACE_WINDOW_MS, type PlaceAction, type PlaceMessage } from '../lib/approval-place';
+import { nextPlacedUnder, placeActions, PLACE_WINDOW_MS, reservedReplies, type PlaceAction, type PlaceMessage, type PlacedUnder } from '../lib/approval-place';
 import { roomActions } from '../hooks/use-room-receipts';
 import type { AgentAction } from '../components/agent-action-card';
 
@@ -212,34 +212,76 @@ const ASTRA = [
 ];
 const timed = (id: string, seconds: number) => ({ ...act(id, 'e-scout', 0), created_at: sec(seconds) });
 
-/** Place with the room's memory, as SpaceChat and ThreadPanel do: what a request listed before still claims its answer. */
-function placeRemembering(seen: Map<string, Map<string, AgentAction>>, lists: Record<string, AgentAction[]>) {
-  const actionsFor = (id: string) => lists[id];
-  const placed = placeActions({ messages: ASTRA, actionsFor, agentUserIds: AGENTS,
-    gone: goneActions(seen, ASTRA.map((message) => message.id), actionsFor) });
-  return Object.fromEntries([...placed].flatMap(([anchor, list]) => list.map((entry) => [entry.action.id, anchor])));
+/**
+ * A room as SpaceChat and ThreadPanel keep it: each placement uses the messages that cards no longer listed still hold
+ * (reservedReplies), then commits where each card was drawn (nextPlacedUnder). `messages` may grow between calls.
+ */
+function room() {
+  let under: PlacedUnder = new Map();
+  return (messages: PlaceMessage[], lists: Record<string, AgentAction[]>) => {
+    const listed = new Set(Object.values(lists).flat().map((action) => action.id));
+    const shown = new Set(messages.filter((message) => !message.is_deleted).map((message) => message.id));
+    const placed = placeActions({ messages, actionsFor: (id: string) => lists[id], agentUserIds: AGENTS, reserved: reservedReplies(under, listed, shown) });
+    under = nextPlacedUnder(placed, under, listed, shown);
+    return Object.fromEntries([...placed].flatMap(([anchor, list]) => list.map((entry) => [entry.action.id, anchor])));
+  };
+}
+function placeRemembering(place: ReturnType<typeof room>, lists: Record<string, AgentAction[]>) {
+  return place(ASTRA, lists);
 }
 
 test('Round 3. Astra\'s timeline: A is dismissed elsewhere; B stays under its own answer and A is not drawn', () => {
-  const seen = new Map<string, Map<string, AgentAction>>();
+  const seen = room();
   assert.deepEqual(placeRemembering(seen, { askA: [timed('a', 4.1)], askB: [timed('b', 5)] }), { a: 'replyA', b: 'replyB' });
-  // A goes from the lists. Without the memory B would take A's answer (1 s from B's card, against 3 s).
+  // A goes from the lists. A keeps the answer it was drawn under; without that B would take it (1 s from B's card, against 3 s).
   assert.deepEqual(placeRemembering(seen, { askB: [timed('b', 5)] }), { b: 'replyB' });
   // Read again and again: it stays.
   assert.deepEqual(placeRemembering(seen, { askB: [timed('b', 5)] }), { b: 'replyB' });
 });
 
 test('Round 3. the mirror: B is dismissed elsewhere; A stays under its own answer', () => {
-  const seen = new Map<string, Map<string, AgentAction>>();
+  const seen = room();
   assert.deepEqual(placeRemembering(seen, { askA: [timed('a', 4.1)], askB: [timed('b', 5)] }), { a: 'replyA', b: 'replyB' });
   assert.deepEqual(placeRemembering(seen, { askA: [timed('a', 4.1)] }), { a: 'replyA' });
 });
 
 test('Round 3. a card that comes back is drawn again where it was; one never listed claims nothing', () => {
-  const seen = new Map<string, Map<string, AgentAction>>();
+  const seen = room();
   placeRemembering(seen, { askA: [timed('a', 4.1)], askB: [timed('b', 5)] });
   placeRemembering(seen, { askB: [timed('b', 5)] });
   assert.deepEqual(placeRemembering(seen, { askA: [timed('a', 4.1)], askB: [timed('b', 5)] }), { a: 'replyA', b: 'replyB' });
   // A fresh room that only ever saw B: B takes the nearest answer, as before.
-  assert.deepEqual(placeRemembering(new Map(), { askB: [timed('b', 5)] }), { b: 'replyA' });
+  assert.deepEqual(placeRemembering(room(), { askB: [timed('b', 5)] }), { b: 'replyA' });
+});
+
+// ---- Round 4 (R3-1): only the answer a card was drawn under is kept for it ----
+
+test('Round 4. Astra\'s sequence, messages arriving over time: A waits without a word and is dismissed; B\'s request, Scout\'s answer and B\'s card come: B is under that answer, as in a fresh view', () => {
+  const place = room();
+  const askA = msg('askA', 'u-nadia', 0, { created_at: sec(0) });
+  const askB = msg('askB', 'u-nadia', 0, { created_at: sec(6) });
+  const replyB = msg('replyB', 'u-scout', 0, { created_at: sec(7) });
+  const a = timed('a', 2), b = timed('b', 14);
+  assert.deepEqual(place([askA], { askA: [a] }), { a: 'askA' }, 'A waits under its request');
+  assert.deepEqual(place([askA], {}), {}, 'A is dismissed');
+  assert.deepEqual(place([askA, askB], {}), {});
+  assert.deepEqual(place([askA, askB, replyB], {}), {});
+  const live = place([askA, askB, replyB], { askB: [b] });
+  const fresh = placeActions({ messages: [askA, askB, replyB], actionsFor: (id) => ({ askB: [b] } as Record<string, AgentAction[]>)[id], agentUserIds: AGENTS });
+  assert.deepEqual(live, { b: 'replyB' }, 'A was never under an answer, so it holds none: B takes the only one (A was 5 s from it, B 7 s)');
+  assert.deepEqual(live, Object.fromEntries([...fresh].flatMap(([anchor, list]) => list.map((entry) => [entry.action.id, anchor]))), 'the same as a fresh view');
+});
+
+test('Round 4. a card that has gone keeps its answer only while that answer is shown; once it is deleted the hold ends and passes to no one', () => {
+  const place = room();
+  const lists = { askA: [timed('a', 4.1)], askB: [timed('b', 5)] };
+  assert.deepEqual(place(ASTRA, lists), { a: 'replyA', b: 'replyB' });
+  assert.deepEqual(place(ASTRA, { askB: [timed('b', 5)] }), { b: 'replyB' }, 'A dismissed: its answer stays its own');
+  // Scout's answer to A is deleted: A held only that one, so nothing is held now, and B stays where it is.
+  const deleted = ASTRA.map((message) => (message.id === 'replyA' ? { ...message, is_deleted: true } : message));
+  assert.deepEqual(place(deleted, { askB: [timed('b', 5)] }), { b: 'replyB' });
+  const under = new Map([['a', 'replyA']]);
+  const shown = new Set(deleted.filter((message) => !message.is_deleted).map((message) => message.id));
+  assert.deepEqual([...reservedReplies(under, new Set(['b']), shown)], [], 'a deleted answer is held by no one');
+  assert.deepEqual([...nextPlacedUnder(new Map(), under, new Set(['b']), shown)], [], 'and the hold is dropped');
 });

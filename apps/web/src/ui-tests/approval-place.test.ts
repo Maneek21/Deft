@@ -591,3 +591,82 @@ test('E. a reload where the request is older than the loaded page and its file i
   assert.equal(mounted.document.querySelectorAll('[data-approval-place="p3-send"]').length, 1);
   assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
 });
+
+// ---- Round 4: the laptop film's room (the seed's finished post, a waiting post, Defty's answer), then a new card ----
+
+const FIN = { id: 'act-fin', message_id: 'ask1', action: 'send_message', agent_employee_id: 'e-scout', employee_name: 'Scout', proposer: 'employee',
+  params: { target: { space_id: 'c1' }, content: 'Reminder for the launch team: pricing answers are due tomorrow at noon.' }, approval_tier: 'quick', created_at: at(12),
+  approval_status: 'approved', executed_at: at(12), result: { message_id: 'posted' }, receipt: receiptOf(at(12)) };
+const POST = { id: 'act-post', message_id: 'ask0', action: 'send_message', agent_employee_id: 'e-scout', employee_name: 'Scout', proposer: 'employee',
+  params: { target: { space_id: 'c1' }, content: 'Question for Larkspur Health: which day this week can you confirm the Team plan?' }, approval_tier: 'quick',
+  approval_status: 'pending', status: 'pending', created_at: at(19), review_level: 'card', connected_tool: false, content_withheld: false, content_redacted: false, target: null };
+const FILM_HISTORY = [
+  row('c1', 'ask1', 'u-priya', 'Priya Shah', 'human', 10, '@Scout which beta teams have not answered the pricing question yet?'),
+  row('c1', 's1', 'u-scout', 'Scout', 'agent', 11, 'Three teams have not answered yet.', { is_agent_reply: true }),
+  row('c1', 'posted', 'u-scout', 'Scout', 'agent', 12, 'Reminder for the launch team: pricing answers are due tomorrow at noon.', { agent_action_id: 'act-fin', source_message_id: 'ask1' }),
+  row('c1', 'ask0', 'u-priya', 'Priya Shah', 'human', 19, '@Scout please ask Larkspur Health for a date. Show me the message first.'),
+  row('c1', 's0', 'u-scout', 'Scout', 'agent', 19, 'The message is ready. I will post it when you approve.', { is_agent_reply: true }),
+  row('c1', 'dask', 'u-priya', 'Priya Shah', 'human', 22, '@Defty what is still open before Wednesday?'),
+  row('c1', 'dreply', 'u-defty', 'Defty', 'agent', 23, 'Three things are still open before Wednesday.'),
+];
+
+for (const order of ['reply first', 'card first'] as const) {
+  test(`Round 4. the laptop film's room: a new request, Scout's answer and its card (${order}): the card shows under the answer`, async () => {
+    const room: Room = { history: FILM_HISTORY, pending: [POST], receipts: [FIN], agents: [SCOUT] };
+    room.answer = (method, bare) => (bare === '/api/agent/actions/pending-by-space' ? { body: room.pending }
+      : bare === '/api/agent/actions/settled-by-space' ? { body: room.receipts } : undefined);
+    const mounted = openRoom(room);
+    await until(mounted, () => marker(mounted, 'act-post') !== null && marker(mounted, 'act-fin') !== null, 'the seeded card and receipt');
+    const cardArrives = async () => {
+      room.pending = [CARD, POST];
+      mounted.window.__deftDeliver('attention:new', { source_type: 'agent_action', source_id: 'act-scout' });
+    };
+    mounted.window.__deftDeliver('message:new', ask(null));
+    mounted.window.__deftDeliver('message:new', scoutNote(null));
+    if (order === 'card first') await cardArrives();
+    await pause(300);
+    mounted.window.__deftDeliver('message:new', replyRow('chat'));
+    if (order === 'reply first') { await pause(300); await cardArrives(); }
+    await until(mounted, () => marker(mounted, 'act-scout') !== null, `the new card: ${[...mounted.document.querySelectorAll('[data-approval-place]')].map((m) => m.getAttribute('data-approval-place')).join()}`);
+    await until(mounted, () => underReply(mounted), 'under Scout\'s answer');
+    assert.equal(anchorOf(mounted, 'act-post'), 's0', 'the waiting post stays under its own answer');
+    assertOneCard(mounted, 'act-scout');
+    assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
+  });
+}
+
+// ---- Round 4 (R3-1): a card dismissed before it had an answer never takes a later request's only answer ----
+
+/** Scout's card in `ask` at `minute`, waiting. */
+const scoutCard = (id: string, ask: string, minute: number) => ({ ...CARD, id, message_id: ask, created_at: at(minute) });
+const ASTRA_A = scoutCard('act-a', 'askA', 30);
+const ASTRA_B = scoutCard('act-b', 'askB', 42);
+const askRow = (id: string, minute: number, text: string) => row('c1', id, 'u-priya', 'Priya Shah', 'human', minute, `@Scout ${text}`);
+const scoutRow = (id: string, minute: number, text: string) => row('c1', id, 'u-scout', 'Scout', 'agent', minute, text, { is_agent_reply: true });
+const ASK_A = askRow('askA', 29, 'please add a task for the launch checklist');
+const ASK_B = askRow('askB', 33, 'please add a task for the pricing answers');
+const REPLY_B = scoutRow('replyB', 35, 'I can add the pricing task. Please check it first.');
+
+test('Round 4. Astra\'s sequence, live: A waits without a word and is dismissed; then B is asked, Scout answers, B\'s card comes: it shows under that answer, as after a reload', async () => {
+  const room: Room = { history: [ASK_A], pending: [ASTRA_A], agents: [SCOUT] };
+  room.answer = (method, bare) => (bare === '/api/agent/actions/pending-by-space' ? { body: room.pending }
+    : bare === '/api/agent/actions/settled-by-space' ? { body: [] } : undefined);
+  const mounted = openRoom(room);
+  await until(mounted, () => anchorOf(mounted, 'act-a') === 'askA', 'A under its request');
+  // A is dismissed somewhere else: the lists no longer hold it.
+  room.pending = [];
+  mounted.window.__deftDeliver('attention:updated', { source_type: 'agent_action', source_id: 'act-a' });
+  await until(mounted, () => marker(mounted, 'act-a') === null, 'A gone');
+  mounted.window.__deftDeliver('message:new', ASK_B);
+  mounted.window.__deftDeliver('message:new', REPLY_B);
+  await until(mounted, () => textAt(mounted, 'I can add the pricing task.') !== null, 'Scout\'s answer');
+  room.pending = [ASTRA_B];
+  mounted.window.__deftDeliver('attention:new', { source_type: 'agent_action', source_id: 'act-b' });
+  await until(mounted, () => marker(mounted, 'act-b') !== null, 'B\'s card');
+  await until(mounted, () => anchorOf(mounted, 'act-b') === 'replyB', `B under Scout's answer, not ${anchorOf(mounted, 'act-b')}`);
+  assert.equal(marker(mounted, 'act-a'), null, 'A is not drawn');
+  assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
+
+  const reloaded = openRoom({ history: [ASK_A, ASK_B, REPLY_B], pending: [ASTRA_B], agents: [SCOUT] });
+  await until(reloaded, () => anchorOf(reloaded, 'act-b') === 'replyB', 'the same after a reload');
+});

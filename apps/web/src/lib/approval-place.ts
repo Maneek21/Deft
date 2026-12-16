@@ -76,28 +76,28 @@ const metaText = (message: PlaceMessage, key: string): string | null => {
   return typeof value === 'string' && value ? value : null;
 };
 
+/** Each action drawn under an agent's message rather than its own request: that message's id. Ids only. */
+export type PlacedUnder = ReadonlyMap<string, string>;
+
 /**
- * What `actionsFor` listed under each request before and lists no longer (dismissed or settled somewhere else, or
- * dropped from the lists). `seen` is the room's memory, one per mounted list; it only grows. placeActions lets these
- * keep the answer they were paired with, so a card that goes never moves a card still drawn (round 3, item 2).
+ * The messages that actions no longer listed (dismissed or settled elsewhere, or dropped from the lists) still hold:
+ * each holds only the message it was drawn under in the last committed placement (`under`), while that message is
+ * shown. An action that sat under its own request holds nothing, and a hold never passes to another message, so a card
+ * that goes never moves a card still drawn, and never takes a later request's answer (170 piece 32, round 4).
  */
-export function goneActions<A extends { id: string }>(seen: Map<string, Map<string, A>>, messageIds: readonly string[],
-  actionsFor: (messageId: string) => readonly A[] | undefined): (messageId: string) => readonly A[] | undefined {
-  const gone = new Map<string, A[]>();
-  for (const id of messageIds) {
-    const listed = actionsFor(id) ?? [];
-    const before = seen.get(id);
-    if (before) {
-      const now = new Set(listed.map((action) => action.id));
-      const left = [...before.values()].filter((action) => !now.has(action.id));
-      if (left.length > 0) gone.set(id, left);
-    }
-    if (listed.length === 0) continue;
-    const memory = before ?? new Map<string, A>();
-    for (const action of listed) memory.set(action.id, action);
-    seen.set(id, memory);
-  }
-  return (messageId) => gone.get(messageId);
+export function reservedReplies(under: PlacedUnder, listed: ReadonlySet<string>, shown: ReadonlySet<string>): Set<string> {
+  const reserved = new Set<string>();
+  for (const [actionId, messageId] of under) if (!listed.has(actionId) && shown.has(messageId)) reserved.add(messageId);
+  return reserved;
+}
+
+/** The next committed `under`: where each card is drawn now, and the holds of those gone whose message is still shown. */
+export function nextPlacedUnder(placed: ReadonlyMap<string, readonly PlacedAction<{ id: string }>[]>, before: PlacedUnder,
+  listed: ReadonlySet<string>, shown: ReadonlySet<string>): Map<string, string> {
+  const next = new Map<string, string>();
+  for (const [actionId, messageId] of before) if (!listed.has(actionId) && shown.has(messageId)) next.set(actionId, messageId);
+  for (const [anchor, list] of placed) for (const { sourceId, action } of list) if (anchor !== sourceId) next.set(action.id, anchor);
+  return next;
 }
 
 /**
@@ -105,9 +105,9 @@ export function goneActions<A extends { id: string }>(seen: Map<string, Map<stri
  * `agentUserIds` maps an agent employee id to its user id; null while it is
  * unknown (not read yet, or the read failed), which leaves every card where
  * the server hung it. `shownElsewhere` holds requests drawn outside `messages`
- * (a thread's parent), whose actions are never drawn here. `gone` gives the
- * actions a request listed before and no longer (goneActions): they still take
- * part in the pairing, so the cards left keep their places, and are not drawn.
+ * (a thread's parent), whose actions are never drawn here. `reserved` holds
+ * the messages that cards no longer listed still hold (reservedReplies): no
+ * card is paired with one of them by time.
  */
 export function placeActions<A extends PlaceAction>(input: {
   messages: readonly PlaceMessage[];
@@ -115,9 +115,9 @@ export function placeActions<A extends PlaceAction>(input: {
   agentUserIds: ReadonlyMap<string, string> | null;
   windowMs?: number;
   shownElsewhere?: ReadonlySet<string>;
-  gone?: (messageId: string) => readonly A[] | undefined;
+  reserved?: ReadonlySet<string>;
 }): Map<string, PlacedAction<A>[]> {
-  const { messages, actionsFor, agentUserIds, windowMs = PLACE_WINDOW_MS, shownElsewhere, gone } = input;
+  const { messages, actionsFor, agentUserIds, windowMs = PLACE_WINDOW_MS, shownElsewhere, reserved } = input;
   const placed = new Map<string, PlacedAction<A>[]>();
   const put = (anchorId: string, entry: PlacedAction<A>) => {
     const list = placed.get(anchorId);
@@ -156,15 +156,10 @@ export function placeActions<A extends PlaceAction>(input: {
     }
   });
 
-  // A request's actions, with those it listed before and no longer: those still claim their answer, unseen.
   const sources: Array<{ index: number; actions: readonly A[] }> = [];
-  const ghosts = new Set<string>();
   messages.forEach((message, index) => {
-    const listed = actionsFor(message.id) ?? [];
-    const left = (gone?.(message.id) ?? []).filter((action) => !listed.some((other) => other.id === action.id));
-    for (const action of left) ghosts.add(action.id);
-    const actions = left.length > 0 ? [...listed, ...left] : listed;
-    if (actions.length > 0) sources.push({ index, actions });
+    const actions = actionsFor(message.id);
+    if (actions && actions.length > 0) sources.push({ index, actions });
   });
   const agentUser = (action: A): string | null => {
     const employeeId = action.agent_employee_id;
@@ -215,8 +210,9 @@ export function placeActions<A extends PlaceAction>(input: {
   for (const turn of turns.values()) {
     const thread = threadOf(messages[turn.index]!);
     for (const j of bySender.get(`${thread}\u0000${turn.userId}`) ?? []) {
-      // A message that names an action is that action's alone, also when the named one is not on this screen.
-      if (namesAction.has(j) || !after(j, turn.index)) continue;
+      // A message that names an action is that action's alone, also when the named one is not on this screen; one a
+      // card that has gone was drawn under stays its own (reservedReplies).
+      if (namesAction.has(j) || reserved?.has(messages[j]!.id) || !after(j, turn.index)) continue;
       const distances = turn.actionTimes.map((actionAt) => gap(j, actionAt));
       if (!distances.some((distance) => !Number.isFinite(distance) || distance <= windowMs)) continue;
       pairs.push({ turn, j, distance: Math.min(...distances) });
@@ -234,7 +230,6 @@ export function placeActions<A extends PlaceAction>(input: {
   for (const { index, actions } of sources) {
     const source = messages[index]!;
     for (const action of actions) {
-      if (ghosts.has(action.id)) continue;
       const userId = userOf(action, source);
       const key = userId ? turnKey(index, userId) : null;
       const anchor = anchorOf.get(action.id) ?? (key ? exactTurn.get(key) ?? turnAnchor.get(key) : undefined);

@@ -52,9 +52,10 @@ import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { CALL_ROOM } from '@/lib/bottom-dock';
 import { useAgentStates, useAgentUserIds } from '@/hooks/use-agent-states';
-import { goneActions, isAgentEmployeeAction, isDrawnChatMessage, placeActions, placementKey, type PlacedAction } from '@/lib/approval-place';
+import { isAgentEmployeeAction, isDrawnChatMessage, placeActions, placementKey, type PlacedAction } from '@/lib/approval-place';
 import { useSteadyReading } from '@/hooks/use-steady-reading';
 import { useHeldPlacement } from '@/hooks/use-held-placement';
+import { useCommitPlacedUnder, useReservedReplies } from '@/hooks/use-reserved-replies';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { MESSAGE_TEXT } from './message-text';
 import { AnchoredOverlay, useOverlayDismiss } from './overlay-primitives';
@@ -737,25 +738,26 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const roomHasAgentActions = Object.values(pendingByMessage ?? {}).some((list) => list.some(isAgentEmployeeAction))
     || replies.some((reply) => roomActions(undefined, receiptsFor(reply.id), retainedFailures(reply.id)).some(isAgentEmployeeAction));
   const agentUserIds = useAgentUserIds(connectedAgentShown || roomHasAgentActions);
-  const seenReplyActions = useRef(new Map<string, Map<string, AgentAction>>());
-  const placedNextReplyActions = useMemo(() => {
-    const actionsFor = (id: string) => roomActions(pendingByMessage?.[id], receiptsFor(id), retainedFailures(id));
-    return placeActions({
-      messages: replies.map((reply) => ({ ...reply, parent_id: messageId })),
-      actionsFor,
-      agentUserIds,
-      // The parent draws its own, also when a reply names one of them.
-      shownElsewhere: new Set([messageId]),
-      // A card dismissed or settled elsewhere keeps its answer, so the cards left do not move (round 3, item 2).
-      gone: goneActions(seenReplyActions.current, replies.map((reply) => reply.id), actionsFor),
-    });
-  }, [replies, messageId, agentUserIds, pendingByMessage, receiptsFor, retainedFailures]);
-  // A card the person is using stays where it is until they put it down (hooks/use-held-placement.ts).
   // Only replies drawn and not deleted: a held card never stays under a reply that is gone.
   const shownReplyIds = useMemo(() => new Set(replies
     .filter((reply) => !reply.is_deleted && isDrawnChatMessage(reply as { metadata?: unknown }))
     .map((reply) => reply.id)), [replies]);
+  // Every action the replies' lists hold now; a card that has gone keeps only the reply it was drawn under (round 4).
+  const listedReplyActionIds = useMemo(() => new Set(replies.flatMap((reply) =>
+    roomActions(pendingByMessage?.[reply.id], receiptsFor(reply.id), retainedFailures(reply.id)).map((action) => action.id))),
+  [replies, pendingByMessage, receiptsFor, retainedFailures]);
+  const { reserved: reservedReplyIds, commit: commitPlacedUnder } = useReservedReplies(listedReplyActionIds, shownReplyIds);
+  const placedNextReplyActions = useMemo(() => placeActions({
+    messages: replies.map((reply) => ({ ...reply, parent_id: messageId })),
+    actionsFor: (id) => roomActions(pendingByMessage?.[id], receiptsFor(id), retainedFailures(id)),
+    agentUserIds,
+    // The parent draws its own, also when a reply names one of them.
+    shownElsewhere: new Set([messageId]),
+    reserved: reservedReplyIds,
+  }), [replies, messageId, agentUserIds, pendingByMessage, receiptsFor, retainedFailures, reservedReplyIds]);
+  // A card the person is using stays where it is until they put it down (hooks/use-held-placement.ts).
   const { placed: placedReplyActions, reportInUse } = useHeldPlacement(placedNextReplyActions, listRef, shownReplyIds);
+  useCommitPlacedUnder(commitPlacedUnder, placedReplyActions, listedReplyActionIds, shownReplyIds);
   // A card that moves to the agent's reply leaves what the person is reading where it was.
   useSteadyReading(listRef, listEnd, placementKey(placedReplyActions), '[data-thread-reply]', 'data-thread-reply');
   const renderPendingActions = (msgId: string, isParent: boolean) => {
