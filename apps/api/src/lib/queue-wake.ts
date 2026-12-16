@@ -621,6 +621,8 @@ export class QueuePollDispatcher<Q extends string> {
   private readonly retryTimers = new Map<Q, unknown>();
   /** Queues whose last poll stopped at capacity. */
   private readonly full = new Set<Q>();
+  /** Queues where a slot freed while their poll was still in flight. */
+  private readonly freedInFlight = new Set<Q>();
   private readonly timers: QueueWakeTimers;
   private readonly retryMs: number;
 
@@ -655,6 +657,12 @@ export class QueuePollDispatcher<Q extends string> {
   /** A slot of the queue freed (a job finished): poll only if the last poll
    * stopped at capacity. */
   released(queue: Q): void {
+    if (this.options.inFlight.has(queue)) {
+      // The poll that claimed this job may not have reported yet: decide
+      // when it does (it polls again only if it stopped at capacity).
+      this.freedInFlight.add(queue);
+      return;
+    }
     if (!this.full.delete(queue)) return;
     this.dispatch(queue, true);
   }
@@ -666,10 +674,15 @@ export class QueuePollDispatcher<Q extends string> {
     this.again.clear();
     this.failing.clear();
     this.full.clear();
+    this.freedInFlight.clear();
   }
 
   private succeeded(queue: Q, full: boolean): void {
-    if (full) this.full.add(queue);
+    const freed = this.freedInFlight.delete(queue);
+    if (full && freed) {
+      this.full.delete(queue);
+      this.again.add(queue); // a slot already freed: poll again when this one ends
+    } else if (full) this.full.add(queue);
     else this.full.delete(queue);
     const timer = this.retryTimers.get(queue);
     if (timer !== undefined) {
@@ -680,6 +693,7 @@ export class QueuePollDispatcher<Q extends string> {
   }
 
   private failed(queue: Q): void {
+    this.freedInFlight.delete(queue);
     if (!this.failing.has(queue)) {
       this.failing.add(queue);
       this.options.onFailing?.(queue);

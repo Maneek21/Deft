@@ -969,6 +969,31 @@ test('capacity: slots freed while a poll is in flight coalesce into one more pol
   assert.equal(runs, 3, 'stopped: nothing');
 });
 
+test('capacity: a slot freed before the poll that filled it has finished still polls once it reports capacity', async () => {
+  const clock = fakeTimers();
+  const inFlight = new Map<string, Promise<void>>();
+  const holds: Array<(full: boolean) => void> = [];
+  let runs = 0;
+  const dispatcher = new QueuePollDispatcher<string>({
+    inFlight,
+    run: () => { runs += 1; return new Promise<boolean>((resolve) => holds.push(resolve)); },
+    isRunning: () => true, retryOnFailure: () => true, timers: clock.timers,
+  });
+  dispatcher.dispatch('agent-jobs', true);
+  dispatcher.released('agent-jobs'); // a job it claimed finished before the poll returned
+  holds.shift()!(true); // the poll then reports it stopped at capacity
+  await flush();
+  assert.equal(runs, 2, 'the freed slot is not lost: one more poll');
+  holds.shift()!(false);
+  await flush();
+  dispatcher.dispatch('agent-jobs', true);
+  dispatcher.released('agent-jobs'); // freed during a poll that does not stop at capacity
+  holds.shift()!(false);
+  await flush();
+  assert.equal(runs, 3, 'not at capacity: no extra poll');
+  assert.equal(clock.pendingCount(), 0, 'no timer involved');
+});
+
 test('poll failure then recovery: the retry claims a job that became due during the gap, with no notice and no fallback', async () => {
   const world = makeWorld();
   const clock = world.clock;
