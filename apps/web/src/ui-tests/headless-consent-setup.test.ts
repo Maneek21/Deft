@@ -61,6 +61,28 @@ test('record actions and action batches use independent permissions in every com
   }
 });
 
+test('guest App permissions keep own batch rights and unrelated choices only', () => {
+  const names = ['read:modules', 'write:modules', 'read:apps', 'read:app-private-resources', 'invoke:apps', 'read:app-runs'];
+  for (let mask = 0; mask < 1 << names.length; mask++) {
+    const selected = names.filter((_, index) => mask & (1 << index));
+    selected.push('write:tasks', 'offline_access');
+    const original = [...selected];
+    const runs = selected.includes('read:app-runs');
+    const invoke = selected.includes('invoke:apps');
+    const guest = presets.appAccess(selected, true);
+    assert.equal(guest.canInvoke, false);
+    assert.equal(guest.inactiveInvoke, invoke && !runs);
+    assert.equal(guest.reads.length, Number(runs));
+    if (runs) assert.match(guest.reads.join(' '), /status of your own action batches/);
+    assert.equal(guest.writes.length, Number(invoke && runs));
+    if (invoke && runs) assert.match(guest.writes.join(' '), /Cancel unsent work/);
+    assert.doesNotMatch(guest.warning, /invoke:apps alone|choose read:apps|choose read:modules/i);
+    assert.deepEqual(guest.effective, original.filter(scope =>
+      scope === 'write:tasks' || scope === 'offline_access' || scope === 'read:app-runs' || (scope === 'invoke:apps' && runs)));
+    assert.deepEqual(selected, original);
+  }
+});
+
 test('first setup and authorization explain requests and private data before connecting', () => {
   const first = settings.split('id="setup-heading"')[1]!.split('{error &&')[0]!;
   const empty = settings.split('Connect your first AI app')[1]!.split('</p>')[0]!;

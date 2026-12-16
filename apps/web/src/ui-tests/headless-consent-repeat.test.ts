@@ -179,7 +179,7 @@ for (const state of ['delayed', 'failed', 'missing', 'malformed']) {
     const custom = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.startsWith('Custom MCP client'))!;
     await act(async () => custom.click());
     await click('Review access');
-    const menu = document.querySelector('fieldset select')!;
+    const menu = document.querySelector<HTMLSelectElement>('fieldset select')!;
     const select = async (id: string) => {
       menu.value = id;
       await act(async () => { menu.dispatchEvent(new win.Event('change', { bubbles: true })); });
@@ -232,7 +232,7 @@ test('refresh clears previous membership even for a resumed token form', async t
   const custom = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.startsWith('Custom MCP client'))!;
   await act(async () => custom.click());
   await click('Review access');
-  const menu = document.querySelector('fieldset select')!;
+  const menu = document.querySelector<HTMLSelectElement>('fieldset select')!;
   menu.value = 'apps';
   await act(async () => { menu.dispatchEvent(new win.Event('change', { bubbles: true })); });
   await click('Continue to connect');
@@ -268,7 +268,7 @@ test('guest Settings shows batch controls through token creation', async t => {
   const custom = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.startsWith('Custom MCP client'))!;
   await act(async () => custom.click());
   await click('Review access');
-  const menu = document.querySelector('fieldset select')!;
+  const menu = document.querySelector<HTMLSelectElement>('fieldset select')!;
   menu.value = 'apps';
   await act(async () => { menu.dispatchEvent(new win.Event('change', { bubbles: true })); });
   checkGuest(document.body.textContent!);
@@ -320,7 +320,7 @@ for (const finish of ['Connect another app', 'Your connections']) {
   test(finish + ' starts a fresh connection for the same client', async t => {
     const { document, win, sent, click } = await mount(t, settings);
     const select = async (value: string) => {
-      const menu = document.querySelector('fieldset select')!;
+      const menu = document.querySelector<HTMLSelectElement>('fieldset select')!;
       menu.value = value;
       await act(async () => { menu.dispatchEvent(new win.Event('change', { bubbles: true })); });
     };
