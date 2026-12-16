@@ -41,20 +41,21 @@ export function retainedWebGuard(caller: ExperienceCaller): WebAuthorityGuard {
 }
 
 export type AppConnectionAuthorityOwner=Pick<ExperienceCaller,'org_id'|'user_id'|'access_expires_at'>;
-async function connectionAuthorizer(transactionOnly: boolean) {
-  if (!transactionOnly) return (await (await import('./app-run-runtime.js')).getAppRunRuntime()).liveAuthorization;
-  const { APP_RUNS_ENABLED, APP_AUTOMATIONS_ENABLED } = await import('./env.js');
-  if (!APP_RUNS_ENABLED) {
-    const { AppRunError } = await import('./app-run-errors.js');
-    throw new AppRunError('APP_RUNS_DISABLED');
-  }
-  const { PostgresAppRunLiveAuthorization } = await import('./app-run-live-authorization.js');
-  return new PostgresAppRunLiveAuthorization(() => APP_AUTOMATIONS_ENABLED);
+function unavailableRuntime(cause?:unknown) {
+  return Object.defineProperty(new AppError('App runtime unavailable','APP_RUNTIME_UNAVAILABLE',503),'cause',{value:cause});
 }
 
 async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwner,
   nomination: { installation_id: string; target_key: string }, guard: WebAuthorityGuard, requireTransport:boolean, requestedMode:'v1'|'v2'|'credential_form.v1'|'declared'='v1',requiredAction?:RequiredConnectionAction,suppliedTransaction?:AppRunTransaction,continuationExpiry?:Date|null,continuationLifetime?:AppConsentLifetime,onReviewedDeclarations?:(reviewed:CurrentAppConnectionReviewedDeclarations)=>void,onLiveBinding?:(authority:LiveAttachmentSyncBindingAuthority)=>void,batchOwnerFacts=false,strictToolRead=false,started=Date.now()) {
   if(strictToolRead)checkToolReadStart(caller.access_expires_at,started);
+  // Standalone action reads can initialize before taking any locks. A supplied
+  // connection may only use the already verified runtime, never await startup.
+  const runtime=requireTransport&&requiredAction!=='none'?await import('./app-run-runtime.js'):undefined;
+  let bootstrapFailure:AppError|undefined;
+  if(runtime&&!suppliedTransaction) {
+    try { await runtime.getAppRunRuntime(); }
+    catch(error) { bootstrapFailure=unavailableRuntime(error); }
+  }
   const use=async(tx:AppRunTransaction) => {
     const locators = await currentConnectionBindingLocators(tx,caller,nomination).limit(2);
     if(strictToolRead&&locators.length>1)throw new AppError('Account binding is ambiguous','APP_STALE',409);
@@ -121,18 +122,17 @@ async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwne
       if(!matches.length)throw denied();
       if(matches.length!==1||matches[0]!.id!==requiredAction.action_binding_id)throw staleAction();
     }
-    // Runtime bootstrap inventories key references through the pool. A live
-    // consent capture needs only the transaction-bound authorization adapter.
-    const authorizer = bindings.some(binding => allowed.includes(binding.action_key))
-      ? await connectionAuthorizer(!!suppliedTransaction || strictToolRead) : null;
+    const authorizer = runtime?.readyAppRunRuntime()?.liveAuthorization;
+    if ((bootstrapFailure || !authorizer) && bindings.some(binding => allowed.includes(binding.action_key)))
+      throw bootstrapFailure ?? unavailableRuntime();
     for (const binding of bindings.sort((a, b) => a.action_key.localeCompare(b.action_key))) {
       if(mode!=='v1'&&allowed.includes(binding.action_key)&&bindings.filter(row=>row.action_key===binding.action_key).length!==1)throw requiredAction?staleAction():denied();
       if (!allowed.includes(binding.action_key) || bindings.filter(row => row.action_key === binding.action_key).length !== 1) continue;
       if(requiredAction&&(binding.id!==requiredAction.action_binding_id||binding.action_key!==requiredAction.action_key))continue;
       try {
         const actionInput={org_id:caller.org_id,user_id:caller.user_id,runtime_binding_id:binding.id};
-        const reviewed = continuationExpiry!==undefined ? await authorizer!.captureConsentContinuationPurposes(tx,actionInput,continuationExpiry,continuationLifetime)
-          : await authorizer!.captureReviewedRuntimeInTransaction(tx,actionInput);
+        const reviewed = await authorizer!.captureFreshConsentInTransaction(tx,actionInput,continuationExpiry,continuationLifetime);
+        if (runtime?.readyAppRunRuntime()?.liveAuthorization !== authorizer) throw unavailableRuntime();
         if (reviewed.protocol_version !== '7' || reviewed.operator_user_id !== scope.operator_user_id
           || !appConsentExpiryValid(reviewed.owner_target_consent_expires_at ?? null, reviewed.owner_target_consent_lifetime)) {
           if (requiredAction) throw staleAction();

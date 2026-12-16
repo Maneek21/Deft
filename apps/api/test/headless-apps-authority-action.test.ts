@@ -15,7 +15,11 @@ test('explicit capture requires one live consent through the last participant ch
  let mode='valid',captures=0,now=started;
  const original=Date.now;
  Date.now=()=>now;
- const fixture={current,registry:{profile:()=>profile,transportDigest:()=>'t',reviewedProtocol:()=>'v2',protocol:()=>'v2',assertReady:()=>{}},
+ let ready=true,inside=false,bootstraps=0;
+ const fixture={runtime:()=>ready?verified:undefined,
+  bootstrap(){assert.equal(inside,false);bootstraps++;if(!ready)throw Error('missing referenced key');return fixture.runtime();},
+  async transaction(fn:Function){assert.equal(inside,false);inside=true;try{return await fn(tx);}finally{inside=false;}},
+  current,registry:{profile:()=>profile,transportDigest:()=>'t',reviewedProtocol:()=>'v2',protocol:()=>'v2',assertReady:()=>{}},
   final(){if(mode==='late')now=started+2000;return true;},
   capture(){
    captures++;
@@ -24,6 +28,7 @@ test('explicit capture requires one live consent through the last participant ch
    return {protocol_version:'7',operator_user_id:mode==='operator'?'other':owner,registration:{runtime_epoch:1},
     owner_target_consent_expires_at:new Date(mode==='expired'?started:started+1000),authorization_snapshot:{}};
   }};
+ const verified={liveAuthorization:{captureFreshConsentInTransaction:fixture.capture}};
  Object.assign(globalThis,{captureFixture:fixture});
  const hook=registerHooks({resolve(specifier,context,next){
   if(!context.parentURL?.endsWith('/app-connection-session-authority.ts'))return next(specifier,context);
@@ -32,7 +37,8 @@ test('explicit capture requires one live consent through the last participant ch
    './app-attachment-sync-authority.js':'export const loadLiveAttachmentSyncBindingAuthority=()=>f.current,loadConsentContinuationBindingIdentity=()=>null;',
    './app-attachment-authority.js':'export const attachmentFinalAuthorityIsCurrent=f.final;',
    './app-connection-session-registry.js':'export const connectionProfileDigest=()=>"d",getAppConnectionSessionRegistry=async()=>f.registry;',
-   './app-run-runtime.js':'export const getAppRunRuntime=()=>{throw Error("cold runtime opened inside transaction")};',
+   './app-run-runtime.js':'export const getAppRunRuntime=f.bootstrap,readyAppRunRuntime=f.runtime;',
+   './db.js':'export const db={transaction:f.transaction};',
    './app-run-live-authorization.js':'export class PostgresAppRunLiveAuthorization {captureReviewedRuntimeInTransaction=f.capture}',
    './env.js':'export const APP_RUNS_ENABLED=true,APP_AUTOMATIONS_ENABLED=false;',
    './app-grant-service.js':'export const digestAppGrantValue=()=>"sha256:"+"b".repeat(64);',
@@ -47,6 +53,15 @@ test('explicit capture requires one live consent through the last participant ch
   {installation_id:'i',target_key:'t'},guard,requested,tx,undefined,undefined,true,started);
  assert.equal((await read('none')).expires_at,end);
  assert.equal(captures,0);
+ ready=false;
+ await assert.rejects(read(),{code:'APP_RUNTIME_UNAVAILABLE',status:503});
+ assert.equal(bootstraps,0);
+ const standalone=()=>currentAppConnectionReadAuthority({org_id:'o',user_id:owner,access_expires_at:end},
+  {installation_id:'i',target_key:'t'},guard,action);
+ await assert.rejects(standalone(),{code:'APP_RUNTIME_UNAVAILABLE',status:503});
+ ready=true;
+ assert.equal((await standalone()).action_consents?.length,1);
+ assert.equal(bootstraps,2);
  const allowed=await read();
  assert.equal(allowed.expires_at,started+1000);
  assert.equal(allowed.action_consents?.length,1);

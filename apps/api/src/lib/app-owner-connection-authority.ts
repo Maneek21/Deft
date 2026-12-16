@@ -92,6 +92,7 @@ export async function loadOwnerConnectionAdmission(tx: AppRunTransaction, orgId:
   if (!row || row.state !== 'active' || row.revoked_at || row.app_installation_id !== reviewed.installation.id) throw ownerConnectionDenied();
   const snapshot = OwnerConnectionAdmissionSnapshotSchema.parse(row.snapshot);
   const policy = reviewed.manifest.owner_connections?.find(item => item.key === row.policy_key);
+  if (!policy) throw ownerConnectionDenied();
   // One current deployment/proof read belongs to this locked admission check.
   // Later invoke/disclosure phases acquire their own registry and mutable rows.
   const registry = policy && (policy.provider_profile_key !== undefined || policy.runtime_requirement_key !== undefined)
@@ -104,7 +105,7 @@ export async function loadOwnerConnectionAdmission(tx: AppRunTransaction, orgId:
     || snapshot.connection_transport_digest !== registry!.transportDigest(orgId, reviewed.installation.id, profile)
     || digestAppGrantValue(snapshot.connection_profile) !== digestAppGrantValue(profile)
     : snapshot.connection_profile !== undefined || snapshot.connection_profile_digest !== undefined) throw strictToolRead?new AppError('Deployment evidence changed','APP_STALE',409):ownerConnectionDenied();
-  if (!policy || digestAppGrantValue(snapshot) !== row.review_digest || snapshot.org_id !== orgId
+  if (digestAppGrantValue(snapshot) !== row.review_digest || snapshot.org_id !== orgId
     || snapshot.installation_id !== row.app_installation_id || snapshot.app_version_id !== reviewed.version.id
     || snapshot.grant_snapshot_id !== reviewed.grant.id || row.app_version_id !== reviewed.version.id || row.grant_snapshot_id !== reviewed.grant.id
     || snapshot.operator_user_id !== row.operator_user_id || snapshot.package_digest !== reviewed.version.package_digest
