@@ -45,7 +45,11 @@ export async function integrationToolAuthority(raw:unknown,authorization:string|
  const after=await readIntegrationTool(input.request_id);if(!after||after.state!=='inflight'||!isDeepStrictEqual(after.metadata,row.metadata))throw denied();
  if(row.metadata.caller.kind==='personal_mcp'){
   const {assertInstalledContinuation}=await import('./app-installed-tool-discovery.js');
-  await assertInstalledContinuation(row.metadata);
+  await withAuthorityRegistryScope(()=>assertInstalledContinuation(row.metadata));
+  const current=await withAuthorityRegistryScope(()=>getAppConnectionSessionRegistry());
+  if(row.metadata.authority_expires_at<=Date.now()||Date.parse(row.metadata.envelope.expires_at)<=Date.now())throw denied();
+  current.authenticate(input.scope,authorization);
+  return {...input,allowed:true as const};
  }
  registry.authenticate(input.scope,authorization);return {...input,allowed:true as const};});
 }
@@ -160,7 +164,8 @@ export async function executeIntegrationTool(caller:AppIntegrationToolCaller,raw
   tool_key:declaration.key,tool_operation:declaration.operation,store_key:declaration.store_key,input,source_refs,expires_at:new Date(Math.min(Date.now()+30000,account.expires_at)).toISOString(),
   ...(declaration.mode==='review'?{prepare_expires_at:new Date(Math.min(Date.now()+300000,account.expires_at)).toISOString()}:{})});
  const metadata=toolMetadata(outer,declaration,{caller:actor,target,grant:account.delegated_grant,authority_identity:account.identity,authority_expires_at:account.expires_at});
- const runtime=pin?(await getAppConnectionSessionRegistry()).integrationToolRuntime(account.scope,account.profile):undefined;
+ // Preflight before opening the journal. Never carry a transport across journal waits.
+ if(pin)(await getAppConnectionSessionRegistry()).integrationToolRuntime(account.scope,account.profile);
  await fence();
  if(!await beginIntegrationTool(metadata)){
   const original=await readIntegrationTool(request.request_id);if(!original||original.metadata.caller.org_id!==actor.org_id||original.metadata.caller.user_id!==actor.user_id
@@ -175,7 +180,8 @@ export async function executeIntegrationTool(caller:AppIntegrationToolCaller,raw
  const controller=new AbortController(),abort=()=>controller.abort(signal?.reason),timer=setTimeout(()=>controller.abort(),Math.max(1,Date.parse(outer.expires_at)-Date.now()));signal?.addEventListener('abort',abort,{once:true});
  try{
   signal?.throwIfAborted();await currentOriginalTool({metadata,state:'inflight',prepared:null,run_id:null,run_input_digest:null,runtime_binding_id:null});
-  const endpoint=runtime??(await getAppConnectionSessionRegistry()).integrationToolRuntime(account.scope,account.profile);
+  const registry=pin?await withAuthorityRegistryScope(()=>getAppConnectionSessionRegistry()):await getAppConnectionSessionRegistry();
+  const endpoint=registry.integrationToolRuntime(account.scope,account.profile);
   await fence();
   controller.signal.throwIfAborted();
   pin?.report({phase:'dispatch',outcome:'indeterminate'});

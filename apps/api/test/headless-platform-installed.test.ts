@@ -8,9 +8,9 @@ test('installed execution keeps the verified target through the last wait on bot
   const installation=uuid(),version=uuid(),snapshot=uuid(),digest='sha256:'+'a'.repeat(64);
   const tool={key:'parcel_read',description:'Read an approved parcel',operation:'read',mode:'data',store_key:'records',
     resource_key:'inbox',runtime_requirement_key:'provider',account_input_key:'account',
-    input_schema:{type:'object',additionalProperties:false,properties:{account:{type:'string'}}},
-    data_operations:['record_read'],input_pins:[],visibility:'delegated_tools'};
-  const catalog={...tool,key:'parcel_accounts',mode:'catalog',data_operations:[],input_schema:{type:'object',additionalProperties:false,properties:{}}};
+    input_schema:{type:'object',additionalProperties:false,properties:{account:{type:'string'},record_id:{type:'string'}}},
+    data_operations:['record_read'],input_pins:[{operation:'record_read',outer_key:'record_id',inner_field:'record_id',required:false}],visibility:'delegated_tools'};
+  const catalog={...tool,key:'parcel_accounts',mode:'catalog',data_operations:[],input_pins:[],input_schema:{type:'object',additionalProperties:false,properties:{}}};
   Reflect.deleteProperty(catalog,'account_input_key');
   const tools=[tool,catalog];
   const accounts=['alpha','beta'].map(account_ref=>{
@@ -33,6 +33,7 @@ test('installed execution keeps the verified target through the last wait on bot
   const records:any[]=[];
   const gateway={
     async toolAccount(_:unknown,target:any){
+      if(fault==='registry-sibling'&&target.account_ref==='alpha')throw Error('registry unavailable');
       const a=structuredClone(accounts.find(a=>a.connection.account_ref===target.account_ref)!);
       if(target.resource_binding_id){
         assert.equal(target.resource_binding_id,a.scope.resource_binding_id);
@@ -54,14 +55,19 @@ test('installed execution keeps the verified target through the last wait on bot
       begins++;metadata=m;
       if(fault==='late-collision')rows.push({...base[0]!,installation_id:uuid()});
       if(fault==='late-revoke')rows.pop();
+      if(fault==='registry-after-journal')fault='registry-unavailable';
       return fault!=='review';
     },
-    read:()=>({metadata,state:'completed',prepared:{},run_id:null}),
+    read:()=>{
+      if(fault==='callback-removal')fault='registry-unavailable';
+      return {metadata,state:fault==='review'?'completed':'inflight',prepared:{},run_id:null};
+    },
     registry(){
+      if(fault==='registry-unavailable')throw Error('registry unavailable');
       if(fault==='revoke')rows.pop();
       if(fault==='collision')rows.push({...base[0]!,installation_id:uuid()});
       if(fault==='declaration')rows[0]!.tools[0]!.description='changed';
-      return {integrationToolRuntime:()=>({request:async(outer:any)=>{
+      return {authenticate:()=>{},integrationToolRuntime:()=>({request:async(outer:any)=>{
         effects++;
         assert.equal(outer.connection.account_ref,'beta');
         assert.equal(outer.scope.resource_binding_id,accounts[1]!.scope.resource_binding_id);
@@ -114,7 +120,7 @@ test('installed execution keeps the verified target through the last wait on bot
     const listing=await call({},catalog.key);
     assert.deepEqual(JSON.parse(listing.result.content[0].text).accounts.map((a:any)=>a.account_ref),['alpha','beta']);
     assert.doesNotMatch(listing.result.content[0].text,/resource_binding_id|session_id|delegated_grant/);
-    for(fault of ['grant','session','binding','version','identity','collision','declaration','revoke']){
+    for(fault of ['grant','session','binding','version','identity','collision','declaration','revoke','registry-sibling','registry-unavailable']){
       rows=structuredClone(base);
       const {result,record}=await call({account:'beta'});
       assert.equal(result.isError,true,fault);
@@ -122,7 +128,7 @@ test('installed execution keeps the verified target through the last wait on bot
       assert.equal(effects,start);
     }
     assert.equal(begins,initial,'preflight drift cannot write the invocation journal');
-    for(fault of ['late-collision','late-revoke']){
+    for(fault of ['late-collision','late-revoke','registry-after-journal']){
       rows=structuredClone(base);
       const {result,record}=await call({account:'beta'});
       assert.equal(result.isError,true);
@@ -139,9 +145,26 @@ test('installed execution keeps the verified target through the last wait on bot
     assert.equal(effects,start+2);
     const {assertInstalledContinuation}=await import('../src/lib/app-installed-tool-discovery.js');
     await assertInstalledContinuation(metadata);
+    const {integrationToolAuthority}=await import('../src/lib/app-integration-tool-runtime.js');
+    const {integrationDigest}=await import('../src/lib/app-integration-tool-journal.js');
+    const inner={operation:'record_read',input:{store_key:'records',record_id:metadata.envelope.request_id}};
+    const callback={...metadata.envelope,schema_version:'deft.app_integration_tool_authority.v1',input_digest:metadata.input_digest,
+      inner:{...inner,store_key:'records',input_digest:integrationDigest(inner)}};
+    assert.equal((await integrationToolAuthority(callback,undefined)).allowed,true);
+    fault='callback-removal';
+    await assert.rejects(integrationToolAuthority(callback,undefined),/registry unavailable/);
+    fault='';
     rows.push({...base[0]!,installation_id:uuid()});
     await assert.rejects(assertInstalledContinuation(metadata));
     rows=structuredClone(base);
     await assert.rejects(assertInstalledContinuation({...metadata,target:{...metadata.target,account_ref:'alpha'}}));
+    fault='registry-sibling';
+    const {installedToolSchemas,resolveInstalledTool,executeInstalledTool}=await import('../src/lib/app-installed-tool-discovery.js');
+    const caller={...actor,kind:'personal_mcp' as const};
+    await assert.rejects(installedToolSchemas(caller),/registry unavailable/);
+    await assert.rejects(resolveInstalledTool(tool.key,caller,[]),/registry unavailable/);
+    await assert.rejects(executeInstalledTool(tool.key,{account:'beta'},caller),/registry unavailable/);
+    await assert.rejects(assertInstalledContinuation(metadata),/registry unavailable/);
+    assert.equal(effects,start+2);
   }
 });
