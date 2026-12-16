@@ -74,6 +74,13 @@ jobs:
             [[ "$ACCEPTED" =~ ^[0-9a-f]{40}$ ]]
             [[ "$BRANCH" == headless/bench || "$(git rev-parse HEAD)" == "$ACCEPTED" ]]
           fi
+          if [[ "$BRANCH" == measure/headless-proof-* ]]; then
+            runner="$ACCEPTED"
+            if [[ -z "$runner" ]]; then
+              runner=$(git -C event-source rev-parse --verify refs/remotes/origin/headless/bench^{commit})
+            fi
+            test "$(git rev-parse HEAD)" = "$runner"
+          fi
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             git -C event-source merge-base --is-ancestor "$BASE" "$SUBJECT"
           fi
