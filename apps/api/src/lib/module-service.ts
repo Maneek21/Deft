@@ -3635,6 +3635,137 @@ export async function getModuleRecord(
   return record;
 }
 
+/** One answer of getModuleRecords: what getModuleRecord returns for that id, or the error it throws. */
+export type ModuleRecordLookup =
+  | Readonly<{ ok: true; record: ModuleRecord }>
+  | Readonly<{ ok: false; error: unknown }>;
+
+/**
+ * getModuleRecord for several records of one actor: one answer per id, in the
+ * order asked (a repeated id gets the same answer). Every record passes the
+ * checks getModuleRecord makes, in the same order (guest lookup, the record in
+ * this workspace and not archived, its installation found, readable by this
+ * actor, turned on and with a usable stored file, its validated version and
+ * both files verified, its record type in the active file), and its answer is
+ * the record getModuleRecord returns or the error it throws. Only the reads
+ * are shared: one for the records, one for their installations with their
+ * active versions, one for their validated versions, and one relation and
+ * member read per installation. A read that fails is thrown, as
+ * getModuleRecord throws it. Nothing is kept after the call.
+ */
+export async function getModuleRecords(
+  actorValue: ModuleActor,
+  recordIds: readonly string[],
+): Promise<ModuleRecordLookup[]> {
+  if (recordIds.length === 0) return [];
+  const actor = validatedActor(actorValue);
+  assertNotGuestLookup(actor);
+  const ids = [...new Set(recordIds)];
+  const answers = new Map<string, ModuleRecordLookup>();
+  const fail = (id: string, error: unknown) => {
+    answers.set(id, { ok: false, error });
+  };
+  // A stored file is verified once per version in this call; getModuleRecord
+  // verifies the same files, with the same outcome, each time it is asked.
+  const verified = new Map<string, Promise<DeftModuleManifestV1>>();
+  const manifestOf = (version: VersionRow) => {
+    let manifest = verified.get(version.id);
+    if (!manifest) {
+      manifest = verifyManifest(version);
+      manifest.catch(() => undefined);
+      verified.set(version.id, manifest);
+    }
+    return manifest;
+  };
+
+  const rows = await db
+    .select()
+    .from(moduleRecords)
+    .where(and(
+      inArray(moduleRecords.id, ids),
+      eq(moduleRecords.org_id, actor.org_id),
+      eq(moduleRecords.is_deleted, false),
+    ));
+  const rowById = new Map(rows.map((row) => [row.id, row]));
+
+  // findInstallation(db, actor, { installationId }, 'read') for each record's installation, from one read.
+  const installationIds = [...new Set(rows.map((row) => row.installation_id))];
+  const installationRows = installationIds.length === 0 ? [] : await db
+    .select({ installation: moduleInstallations, version: moduleVersions })
+    .from(moduleInstallations)
+    .innerJoin(moduleVersions, installationJoinCondition())
+    .where(and(
+      eq(moduleInstallations.org_id, actor.org_id),
+      eq(moduleInstallations.is_deleted, false),
+      inArray(moduleInstallations.id, installationIds),
+    ));
+  const installationById = new Map<string, InstallationVersionRow>();
+  for (const row of installationRows) {
+    if (!installationById.has(row.installation.id)) installationById.set(row.installation.id, row);
+  }
+  const readableInstallation = async (installationId: string): Promise<InstallationVersionRow> => {
+    const row = installationById.get(installationId);
+    if (!row) throw new ModuleError('App not found', 'MODULE_NOT_FOUND', 404);
+    assertInstallationAccess(actor, row.installation, 'read', undefined);
+    await manifestOf(row.version);
+    return row;
+  };
+
+  const found: Array<{ row: RecordRow; installation: InstallationVersionRow }> = [];
+  for (const id of ids) {
+    const row = rowById.get(id);
+    if (!row) {
+      fail(id, new ModuleError('Record not found', 'MODULE_RECORD_NOT_FOUND', 404));
+      continue;
+    }
+    try {
+      found.push({ row, installation: await readableInstallation(row.installation_id) });
+    } catch (error) {
+      fail(id, error);
+    }
+  }
+
+  const versionIds = [...new Set(found.map(({ row }) => row.validated_version_id))];
+  const versions = versionIds.length === 0 ? [] : await db
+    .select()
+    .from(moduleVersions)
+    .where(and(
+      inArray(moduleVersions.id, versionIds),
+      eq(moduleVersions.org_id, actor.org_id),
+    ));
+
+  const byInstallation = new Map<string, { manifest: DeftModuleManifestV1; entries: Array<{ id: string; record: ModuleRecord }> }>();
+  for (const { row, installation } of found) {
+    try {
+      const validatedVersion = versions.find((version) => (
+        version.id === row.validated_version_id && version.installation_id === installation.installation.id
+      ));
+      if (!validatedVersion) throw new Error(`Validated app version ${row.validated_version_id} is missing`);
+      await manifestOf(validatedVersion);
+      const activeManifest = await manifestOf(installation.version);
+      // resolveModuleRecordFields refuses a record type the active file does not declare.
+      collectionFor(activeManifest, row.collection_key);
+      const group = byInstallation.get(installation.installation.id)
+        ?? { manifest: activeManifest, entries: [] };
+      group.entries.push({ id: row.id, record: toRecord(row, installation.installation, validatedVersion) });
+      byInstallation.set(installation.installation.id, group);
+    } catch (error) {
+      fail(row.id, error);
+    }
+  }
+
+  for (const group of byInstallation.values()) {
+    const records = await resolveModuleRecordFields(db, actor, group.entries.map((entry) => entry.record), group.manifest);
+    group.entries.forEach((entry, index) => {
+      const record = records[index];
+      answers.set(entry.id, record
+        ? { ok: true, record }
+        : { ok: false, error: new Error(`Record ${entry.id} could not be found`) });
+    });
+  }
+  return recordIds.map((id) => answers.get(id)!);
+}
+
 export type ModuleScalarFieldReadResult = Readonly<{
   ref: ModuleResourceRefV1;
   fields: Readonly<Record<string, ModuleRecordFieldValue>>;

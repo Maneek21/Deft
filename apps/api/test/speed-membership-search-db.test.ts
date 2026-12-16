@@ -169,10 +169,14 @@ function oldPeopleQuery(viewer: Awaited<ReturnType<typeof peopleViewer>>, orgId:
 // people group sends goes through pool.query; neither side opens a transaction).
 // `beforeStatement`, when set, runs before each counted statement is sent:
 // the tests use it to change a membership between two statements of one request.
+// `afterStatement`, when set, runs once a counted statement has returned and
+// before its rows go back to the caller. The search route overlaps its reads,
+// so "issued after" another statement does not mean "ran after" it.
 type Tally = { statements: number; rows: number; ms: number };
 const pool = (db as typeof db & { $client: pg.Pool }).$client;
 let tally: Tally | null = null;
 let beforeStatement: ((index: number, text: string) => Promise<void>) | null = null;
+let afterStatement: ((text: string) => Promise<void>) | null = null;
 const originalQuery = pool.query.bind(pool) as (...args: unknown[]) => Promise<pg.QueryResult>;
 const statementText = (first: unknown) =>
   typeof first === 'string' ? first : String((first as { text?: unknown } | null)?.text ?? '');
@@ -185,6 +189,7 @@ const statementText = (first: unknown) =>
     tally.rows += Array.isArray(result?.rows) ? result.rows.length : 0;
     tally.ms += performance.now() - started;
   }
+  if (tally && afterStatement) await afterStatement(statementText(args[0]));
   return result;
 };
 async function counted<T>(work: () => Promise<T>): Promise<{ value: T; tally: Tally }> {
@@ -467,21 +472,24 @@ test('no widening mid-request: role and list are read by one statement', async (
       // And committed right after the people statement: that statement had
       // already read the member view, as one consistent snapshot; the next
       // request, same session, is narrowed.
+      // The change is committed once the people statement has returned, so it
+      // cannot land before that statement reads, whatever else is in flight.
       await setMembership('member', true);
-      let peopleIndex = -1;
-      const afterChange = changeBefore((index, text) => {
-        if (isPeopleStatement(text)) peopleIndex = index;
-        return peopleIndex >= 0 && index > peopleIndex;
-      }, role, active);
+      const afterChange = { fired: false };
+      afterStatement = async (text) => {
+        if (afterChange.fired || !isPeopleStatement(text)) return;
+        afterChange.fired = true;
+        await setMembership(role, active);
+      };
       const late = await counted(() => routePeople(shifter, 'member', nameOf(stranger)));
-      beforeStatement = null;
-      assert.ok(peopleIndex >= 0, 'the route ran the people statement');
-      assert.ok(afterChange.fired, 'the change ran after the people statement, inside the request');
+      afterStatement = null;
+      assert.ok(afterChange.fired, 'the route ran the people statement, and the change ran right after it, inside the request');
       assert.deepEqual(ids(late.value as Array<{ id: string }>), [stranger], 'read before the change: the member view');
       assert.deepEqual(await routePeople(shifter, 'member', nameOf(stranger)), [], 'next request: narrowed');
     }
   } finally {
     beforeStatement = null;
+    afterStatement = null;
     await setMembership('member', true);
   }
 });
