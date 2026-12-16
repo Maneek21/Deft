@@ -67,6 +67,38 @@ test('live personal catalog with constrained installations and concurrent writer
     const live=await loadLiveAttachmentSyncBindingAuthority(tx,{org_id:org,resource_binding_id:first.resource_binding_id,
       clock:()=>new Date(),strict_tool_read:true,batch_owner_connection_facts:true});
     assert.ok(live);
+    // Inject only the pending flag after the real locked deployment reads.
+    // The constrained journal cannot otherwise be put into synthetic states.
+    for(const batch of [false,true]){
+      let observed=false;
+      const pending=new Proxy(tx,{get(target,key){
+        if(key==='execute'&&!batch)return async(query:Parameters<typeof tx.execute>[0])=>{
+          if(String((query as any).queryChunks?.[0]?.value?.[0]).includes('SELECT session_id FROM app_connection_consent_continuations')){
+            observed=true;
+            return {rows:[{session_id:randomUUID()}]};
+          }
+          return tx.execute(query);
+        };
+        if(key==='select'&&batch)return (fields:any)=>{
+          if(!fields?.pending||!fields.provider_snapshot)return fields?tx.select(fields):tx.select();
+          return {from:(table:any)=>{
+            const builder=tx.select(fields).from(table);
+            const limit=builder.limit.bind(builder);
+            Object.assign(builder,{limit:async(n:number)=>{
+              const facts=await limit(n);
+              observed=true;
+              return facts.map(fact=>({...fact,pending:true}));
+            }});
+            return builder;
+          }};
+        };
+        const value=Reflect.get(target,key);
+        return typeof value==='function'?value.bind(target):value;
+      }});
+      await assert.rejects(loadLiveAttachmentSyncBindingAuthority(pending,{org_id:org,resource_binding_id:first.resource_binding_id,
+        clock:()=>new Date(),strict_tool_read:true,batch_owner_connection_facts:batch?true:undefined}),{code:'APP_STALE',status:409});
+      assert.ok(observed);
+    }
     const proof={org_id:org,operator_user_id:owner,binding:live.binding,reviewed:live,
       owner_connection_admission:live.owner_connection_admission!.reference};
     assert.equal(await verifyAttachmentBindingContent(proof,true),true);
@@ -106,6 +138,17 @@ test('live personal catalog with constrained installations and concurrent writer
     assert.ok(Date.now()-started<10000);
   }finally{await writer.query('ROLLBACK');}
 
+  for(const query of [
+    'SELECT id FROM app_resource_bindings WHERE org_id=$1 AND id=$2 FOR UPDATE',
+    "SELECT session_id FROM app_connection_sessions WHERE org_id=$1 AND record->'scope'->>'resource_binding_id'=$2 FOR UPDATE",
+  ]){
+    await writer.query('BEGIN');
+    try{
+      assert.equal((await writer.query(query,[org,second.resource_binding_id])).rowCount,1);
+      await assert.rejects(list(),error=>error instanceof Error&&error.cause instanceof Error&&error.cause.message==='lock_timeout');
+    }finally{await writer.query('ROLLBACK');}
+  }
+
   // The actual database rejects a grant naming another installation's binding.
   await assert.rejects(writer.query(`INSERT INTO app_integration_principal_grants
     (id,org_id,owner_user_id,installation_id,resource_binding_id,account_ref,store_key,principal_kind,principal_id,operations,revision,expires_at)
@@ -133,6 +176,34 @@ test('live personal catalog with constrained installations and concurrent writer
     FROM app_integration_principal_grants WHERE org_id=$3 AND id=$4`,[randomUUID(),binding.binding_id,org,first.id])).rowCount,1);
   assert.ok((await list()).every((entry,i)=>entry?.identity===expected[i]));
 
+  // Advance only the application clock, keeping both signed binding records
+  // intact. The fixture normally sets each grant one hour shorter than consent.
+  const deadlines=await writer.query<{id:string;consent_expires_at:Date}>(
+    'SELECT id,consent_expires_at FROM app_resource_bindings WHERE org_id=$1 AND id=ANY($2::text[]) ORDER BY consent_expires_at',
+    [org,[first.resource_binding_id,second.resource_binding_id]]);
+  const [early,late]=deadlines.rows;
+  assert.ok(early&&late&&early.consent_expires_at<late.consent_expires_at);
+  const ordered=early.id===first.resource_binding_id?pair:[...pair].reverse();
+  const {operation,...expiring}=ordered[0]!;
+  const expires=early.consent_expires_at.getTime();
+  await writer.query('UPDATE app_integration_principal_grants SET expires_at=$1,revision=revision+1 WHERE org_id=$2 AND id=ANY($3::uuid[])',
+    [late.consent_expires_at,org,[first.id,second.id]]);
+  const laterActor={...actor,access_expires_at:expires+60000};
+  t.mock.timers.enable({apis:['Date'],now:expires-5000});
+  try{
+    await writer.query('BEGIN');
+    const lock=await writer.query('SELECT id FROM app_resource_bindings WHERE org_id=$1 AND id=$2 FOR UPDATE',[org,early.id]);
+    assert.equal(lock.rowCount,1);
+    const stale=assert.rejects(gateway.toolAccount(laterActor,expiring,operation),{code:'APP_STALE',status:409});
+    const aborted=assert.rejects(gateway.toolAccounts(laterActor,ordered),error=>error instanceof Error&&error.cause instanceof Error&&error.cause.message==='stale');
+    try{await waitForReaders(2);t.mock.timers.setTime(expires);}finally{await writer.query('ROLLBACK');}
+    await Promise.all([stale,aborted]);
+    await assert.rejects(gateway.toolAccount(laterActor,expiring,operation),{code:'APP_ACCESS_DENIED',status:403});
+    const [denied,healthy]=await gateway.toolAccounts(laterActor,ordered);
+    assert.equal(denied,undefined);
+    assert.ok(healthy?.identity);
+  }finally{t.mock.timers.reset();}
+  const refreshed=await list();
   await blockSecond();
   const revoked=assert.rejects(list(),/APP_INTEGRATION_CATALOG_UNAVAILABLE/);
   try{
@@ -143,5 +214,5 @@ test('live personal catalog with constrained installations and concurrent writer
   await revoked;
   const after=await list();
   assert.equal(after[0],undefined);
-  assert.ok(after[1]?.identity===expected[1]);
+  assert.ok(after[1]&&after[1].identity===refreshed[1]?.identity);
 });

@@ -156,6 +156,32 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
     await pool.query(restore,[org,first]);
     assert.deepEqual(await list(),forward);
   }
+  // Neither an unrelated registration proof nor another installation's
+  // carrier can invalidate a fill. A successor of this source always must.
+  await pool.query(`INSERT INTO app_connection_sessions (org_id,owner_user_id,session_id,record)
+    SELECT $1,$2,'unrelated-'||n,jsonb_build_object('state','connected','scope',jsonb_build_object('installation_id','outside'))
+    FROM generate_series(1,4000) n`,[org,owner]);
+  await pool.query(`INSERT INTO audit_log(id,org_id,actor_type,entity_type,entity_id,action)
+    SELECT 'audit-'||n,$1,'system','app_runtime_registration','other-'||n,'app.upgrade_continuity.registration'
+    FROM generate_series(1,4000) n`,[org]);
+  onLock=async id=>{
+    if(id!==second)return;
+    await pool.query("UPDATE audit_log SET metadata='{}' WHERE org_id=$1 AND id='audit-1'",[org]);
+    await pool.query("UPDATE app_connection_sessions SET revision=2 WHERE org_id=$1 AND session_id='unrelated-1'",[org]);
+  };
+  assert.deepEqual(await list(),forward);
+  onLock=async id=>{
+    if(id!==second)return;
+    const result=await pool.query(`UPDATE app_connection_sessions SET record=record||jsonb_build_object('restore',
+      jsonb_build_object('source',jsonb_build_object('session_id',(SELECT session_id FROM app_connection_sessions
+      WHERE org_id=$1 AND record->'scope'->>'installation_id'=$2)),'schema_version','deft.app_connection_restore.v1'))
+      WHERE org_id=$1 AND session_id='unrelated-1'`,[org,first]);
+    assert.equal(result.rowCount,1);
+  };
+  await assert.rejects(list(),unavailable);
+  onLock=async()=>{};
+  await pool.query("DELETE FROM app_connection_sessions WHERE org_id=$1 AND session_id LIKE 'unrelated-%'",[org]);
+  assert.deepEqual(await list(),forward);
   const extra=randomUUID();
   await pool.query("INSERT INTO app_resource_bindings(org_id,owner_user_id,id,app_installation_id,state,target_key) VALUES ($1,$2,$3,$4,'active','secondary')",[org,owner,extra,first]);
   await grant(org,first,extra);
