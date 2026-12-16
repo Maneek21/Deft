@@ -6,11 +6,33 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   VERIFIED_BEARER_CACHE_MAX_ENTRIES,
+  VERIFIED_BEARER_CACHE_SWEEP_MS,
   VERIFIED_BEARER_CACHE_TTL_MS,
   VerifiedBearerCache,
+  firstMatchInOrder,
   sameStoredHash,
   verifiedBearerKey,
+  type VerifiedBearerCacheTimers,
 } from '../src/lib/verified-bearer-cache.js';
+
+/** A timer the test fires by hand; records what is pending. */
+function fakeTimers() {
+  const pending = new Map<number, { callback: () => void; ms: number }>();
+  let next = 1;
+  const timers: VerifiedBearerCacheTimers = {
+    set(callback, ms) { const id = next++; pending.set(id, { callback, ms }); return id; },
+    clear(handle) { pending.delete(handle as number); },
+  };
+  return {
+    timers,
+    pending,
+    fireAll() {
+      const due = [...pending.entries()];
+      pending.clear();
+      for (const [, t] of due) t.callback();
+    },
+  };
+}
 
 const HASH_A = '$2b$10$abcdefghijklmnopqrstuvABCDEFGHIJKLMNOPQRSTUVWXYZ01234';
 const HASH_B = '$2b$10$abcdefghijklmnopqrstuvABCDEFGHIJKLMNOPQRSTUVWXYZ01235';
@@ -118,4 +140,82 @@ test('clear empties the cache and its counters', () => {
   cache.recordMiss();
   cache.clear();
   assert.deepEqual(cache.stats(), { size: 0, hits: 0, misses: 0 });
+});
+
+test('forget only drops an entry of the given kind', () => {
+  const cache = new VerifiedBearerCache({ timers: fakeTimers().timers });
+  const key = verifiedBearerKey('bearer-forget-long-enough');
+  cache.remember(key, 'agent_employee', 'emp-1', HASH_A);
+  cache.forget(key, 'mcp_token');
+  assert.equal(cache.candidate(key, 'agent_employee'), 'emp-1', 'the other path keeps its entry');
+  cache.forget(key, 'agent_employee');
+  assert.equal(cache.stats().size, 0);
+});
+
+test('an idle expired entry is removed by the sweep timer without any lookup', () => {
+  let now = 5_000_000;
+  const fake = fakeTimers();
+  const cache = new VerifiedBearerCache({ ttlMs: 1000, sweepMs: 250, now: () => now, timers: fake.timers });
+  assert.equal(fake.pending.size, 0, 'no timer while the cache is empty');
+  cache.remember(verifiedBearerKey('bearer-idle-long-enough'), 'mcp_token', 'r1', HASH_A);
+  assert.equal(fake.pending.size, 1, 'one sweep timer once an entry exists');
+  assert.equal([...fake.pending.values()][0]!.ms, 250);
+
+  now += 999;
+  fake.fireAll();
+  assert.equal(cache.stats().size, 1, 'not yet expired');
+  assert.equal(fake.pending.size, 1, 're-armed while entries remain');
+
+  now += 1; // expiry reached; no candidate() or confirm() is called from here on
+  fake.fireAll();
+  assert.equal(cache.stats().size, 0, 'removed by the sweep alone');
+  assert.equal(fake.pending.size, 0, 'no timer left once empty');
+});
+
+test('the sweep keeps entries for at most one sweep interval past the TTL by default', () => {
+  assert.ok(VERIFIED_BEARER_CACHE_SWEEP_MS > 0 && VERIFIED_BEARER_CACHE_SWEEP_MS <= VERIFIED_BEARER_CACHE_TTL_MS);
+});
+
+test('the real sweep timer does not keep the process alive, and clear cancels it', () => {
+  const cache = new VerifiedBearerCache();
+  cache.remember(verifiedBearerKey('bearer-unref-long-enough'), 'mcp_token', 'r1', HASH_A);
+  const handle = (cache as unknown as { sweepTimer: { hasRef(): boolean } }).sweepTimer;
+  assert.equal(handle.hasRef(), false, 'unref() was called');
+  cache.clear();
+  assert.equal((cache as unknown as { sweepTimer: unknown }).sweepTimer, null);
+});
+
+test('a write drops expired entries before evicting a live one', () => {
+  let now = 9_000_000;
+  const cache = new VerifiedBearerCache({ maxEntries: 2, ttlMs: 1000, now: () => now, timers: fakeTimers().timers });
+  const live = verifiedBearerKey('bearer-live-long-enough');
+  const old = verifiedBearerKey('bearer-old-long-enough');
+  cache.remember(old, 'mcp_token', 'old', HASH_A);
+  now += 600;
+  cache.remember(live, 'mcp_token', 'live', HASH_A);
+  now += 500; // old has expired, live has not
+  cache.remember(verifiedBearerKey('bearer-new-long-enough'), 'mcp_token', 'new', HASH_A);
+  assert.equal(cache.stats().size, 2);
+  assert.equal(cache.candidate(live, 'mcp_token'), 'live', 'the live entry was kept');
+});
+
+test('firstMatchInOrder: a cached row matches only at its own position; an earlier match wins', async () => {
+  type Row = { id: string; matches: boolean };
+  const revokedA: Row = { id: 'A', matches: true };
+  const liveB: Row = { id: 'B', matches: true };
+  const other: Row = { id: 'C', matches: false };
+  const run = async (order: Row[], cachedId: string | null) => {
+    const compared: string[] = [];
+    const found = await firstMatchInOrder(order, (row) => row.id === cachedId, async (row) => { compared.push(row.id); return row.matches; });
+    return { found: found && { id: found.row.id, compared: found.compared }, compared };
+  };
+  // Returned order [A, B] with B cached: A is compared first and wins, as without the cache.
+  assert.deepEqual(await run([revokedA, liveB], 'B'), { found: { id: 'A', compared: true }, compared: ['A'] });
+  assert.deepEqual(await run([revokedA, liveB], null), { found: { id: 'A', compared: true }, compared: ['A'] });
+  // Returned order [B, A] with B cached: B is matched at its position with no compare.
+  assert.deepEqual(await run([liveB, revokedA], 'B'), { found: { id: 'B', compared: false }, compared: [] });
+  assert.deepEqual(await run([liveB, revokedA], null), { found: { id: 'B', compared: true }, compared: ['B'] });
+  // Non-matching rows before the cached row are still compared.
+  assert.deepEqual(await run([other, liveB], 'B'), { found: { id: 'B', compared: false }, compared: ['C'] });
+  assert.deepEqual(await run([other], 'B'), { found: null, compared: ['C'] });
 });

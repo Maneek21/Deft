@@ -17,7 +17,7 @@ import { db } from './db.js';
 import { agentEmployees, mcpTokens, orgMembers } from '@deft/db/schema';
 import type { TrustLevel } from './mcp-tools/types.js';
 import { OAuthMcpError, resolveOAuthAccessToken } from './oauth-mcp.js';
-import { VerifiedBearerCache, verifiedBearerKey } from './verified-bearer-cache.js';
+import { VerifiedBearerCache, firstMatchInOrder, verifiedBearerKey } from './verified-bearer-cache.js';
 
 const BCRYPT_ROUNDS = 10;
 
@@ -29,11 +29,11 @@ const BCRYPT_ROUNDS = 10;
  * process; another process simply starts cold and runs the full compare.
  */
 const verifiedBearers = new VerifiedBearerCache();
-let bcryptCompares = 0;
+const compareCounts = { prefix: 0, gateway: 0 };
 
-/** Every bearer compare in this module goes through here so tests can count them. */
-async function compareBearer(bearer: string, storedHash: string): Promise<boolean> {
-  bcryptCompares += 1;
+/** Every bearer compare in this module goes through here so tests can count them per loop. */
+async function compareBearer(bearer: string, storedHash: string, loop: 'prefix' | 'gateway'): Promise<boolean> {
+  compareCounts[loop] += 1;
   return bcrypt.compare(bearer, storedHash);
 }
 
@@ -44,10 +44,16 @@ async function compareBearer(bearer: string, storedHash: string): Promise<boolea
 export const mcpTokenVerificationCacheForTests = Object.freeze({
   clear(): void {
     verifiedBearers.clear();
-    bcryptCompares = 0;
+    compareCounts.prefix = 0;
+    compareCounts.gateway = 0;
   },
-  stats(): { size: number; hits: number; misses: number; bcrypt_compares: number } {
-    return { ...verifiedBearers.stats(), bcrypt_compares: bcryptCompares };
+  stats(): { size: number; hits: number; misses: number; bcrypt_compares: number; prefix_compares: number; gateway_compares: number } {
+    return {
+      ...verifiedBearers.stats(),
+      bcrypt_compares: compareCounts.prefix + compareCounts.gateway,
+      prefix_compares: compareCounts.prefix,
+      gateway_compares: compareCounts.gateway,
+    };
   },
 });
 
@@ -375,6 +381,11 @@ export async function resolveGatewayToken(bearer: string): Promise<ResolvedGatew
   // A bearer this process already matched: read only that employee, with the
   // same filters as the scan, and skip the compare only if its stored hash is
   // still byte-identical. Otherwise fall through to the full scan.
+  // The scan below has no defined order, so when more than one employee hash
+  // matches one bearer, which one wins is not defined today either. Issuance
+  // never gives two employees the same raw token: values are random, and
+  // cloning an employee does not copy its hash. A hit still re-reads that one
+  // row with the scan's filters.
   const cachedEmployeeId = verifiedBearers.candidate(cacheKey, 'agent_employee');
   if (cachedEmployeeId) {
     const [row] = await db
@@ -385,7 +396,7 @@ export async function resolveGatewayToken(bearer: string): Promise<ResolvedGatew
     if (row && verifiedBearers.confirm(cacheKey, 'agent_employee', row.id, row.mcp_token_hash)) {
       return gatewayResult(row);
     }
-    verifiedBearers.forget(cacheKey);
+    verifiedBearers.forget(cacheKey, 'agent_employee');
   }
 
   const candidates = await db
@@ -397,7 +408,7 @@ export async function resolveGatewayToken(bearer: string): Promise<ResolvedGatew
   for (const row of candidates) {
     if (!row.mcp_token_hash) continue;
     // eslint-disable-next-line no-await-in-loop
-    const ok = await compareBearer(bearer, row.mcp_token_hash);
+    const ok = await compareBearer(bearer, row.mcp_token_hash, 'gateway');
     if (!ok) continue;
     verifiedBearers.remember(cacheKey, 'agent_employee', row.id, row.mcp_token_hash);
     return gatewayResult(row);
@@ -438,30 +449,28 @@ export async function resolveMcpPrincipal(bearer: string): Promise<ResolvedMcpPr
       .from(mcpTokens)
       .where(eq(mcpTokens.token_prefix, bearer.slice(0, 18)));
 
-  // The same prefix read as always. A bearer this process already matched
-  // skips the compare only when the freshly read row is the same row and its
-  // stored hash is byte-identical to the hash that matched; then exactly the
-  // same post-match checks run as after a compare.
+  // The same prefix read as always, walked in the order it returned. A bearer
+  // this process already matched skips the compare only at its cached row's
+  // own position, and only when that freshly read row's stored hash is
+  // byte-identical to the hash that matched; every other candidate is
+  // compared, so an earlier matching row still wins. Then exactly the same
+  // post-match checks run as after a compare.
   const cacheKey = verifiedBearerKey(bearer);
-  let matched: FirstClassTokenRow | undefined;
   const cachedTokenId = verifiedBearers.candidate(cacheKey, 'mcp_token');
-  if (cachedTokenId) {
-    const row = tokenCandidates.find((candidate) => candidate.id === cachedTokenId);
-    if (row && verifiedBearers.confirm(cacheKey, 'mcp_token', row.id, row.token_hash)) matched = row;
-    else verifiedBearers.forget(cacheKey);
-  }
-  let comparedNow = false;
-  if (!matched) {
-    if (tokenCandidates.length > 0) verifiedBearers.recordMiss();
-    for (const row of tokenCandidates) {
-      // eslint-disable-next-line no-await-in-loop
-      const ok = await compareBearer(bearer, row.token_hash);
-      if (!ok) continue;
-      matched = row;
-      comparedNow = true;
-      break;
-    }
-  }
+  let prefixCompares = 0;
+  const found = await firstMatchInOrder(
+    tokenCandidates,
+    (row) => row.id === cachedTokenId && verifiedBearers.confirm(cacheKey, 'mcp_token', row.id, row.token_hash),
+    (row) => {
+      prefixCompares += 1;
+      return compareBearer(bearer, row.token_hash, 'prefix');
+    },
+  );
+  if (prefixCompares > 0) verifiedBearers.recordMiss();
+  // The cached row was gone, changed, or not the row that matched first.
+  if (cachedTokenId && !(found && !found.compared)) verifiedBearers.forget(cacheKey, 'mcp_token');
+  const matched: FirstClassTokenRow | undefined = found?.row;
+  const comparedNow = found?.compared ?? false;
   if (matched) {
     // Everything after the match is the same whether the match came from this
     // request's compare or from a verified cache hit: the same fresh reads,
@@ -546,8 +555,11 @@ export async function resolveMcpPrincipal(bearer: string): Promise<ResolvedMcpPr
         throw new McpAuthError(403, 'forbidden', 'MCP token principal is invalid');
       }
     } catch (err) {
-      // A refused credential never keeps an entry.
-      verifiedBearers.forget(cacheKey);
+      // A refused credential never keeps an entry. A matched first-class row
+      // also decides this bearer before the gateway path can be reached, so
+      // a gateway entry for it is dropped too.
+      verifiedBearers.forget(cacheKey, 'mcp_token');
+      verifiedBearers.forget(cacheKey, 'agent_employee');
       throw err;
     }
     // Written only after this request's successful compare and a successful

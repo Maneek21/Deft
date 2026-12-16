@@ -44,6 +44,30 @@ export const VERIFIED_BEARER_CACHE_MAX_ENTRIES = 1000;
  */
 export const VERIFIED_BEARER_CACHE_TTL_MS = 5 * 60 * 1000;
 
+/**
+ * How often expired entries are removed while the process is idle. No entry
+ * outlives its TTL by more than this.
+ */
+export const VERIFIED_BEARER_CACHE_SWEEP_MS = 60 * 1000;
+
+/** Timer functions, injectable so tests can run the sweep without waiting. */
+export type VerifiedBearerCacheTimers = {
+  set(callback: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+};
+
+const realTimers: VerifiedBearerCacheTimers = {
+  set(callback, ms) {
+    const handle = setTimeout(callback, ms);
+    // The sweep must never keep the process alive on its own.
+    handle.unref?.();
+    return handle;
+  },
+  clear(handle) {
+    clearTimeout(handle as ReturnType<typeof setTimeout>);
+  },
+};
+
 export function verifiedBearerKey(bearer: string): string {
   return createHash('sha256').update(bearer, 'utf8').digest('hex');
 }
@@ -60,13 +84,42 @@ export class VerifiedBearerCache {
   private readonly maxEntries: number;
   private readonly ttlMs: number;
   private readonly now: () => number;
+  private readonly sweepMs: number;
+  private readonly timers: VerifiedBearerCacheTimers;
+  private sweepTimer: unknown = null;
   private hits = 0;
   private misses = 0;
 
-  constructor(options: { maxEntries?: number; ttlMs?: number; now?: () => number } = {}) {
+  constructor(options: {
+    maxEntries?: number;
+    ttlMs?: number;
+    now?: () => number;
+    sweepMs?: number;
+    timers?: VerifiedBearerCacheTimers;
+  } = {}) {
     this.maxEntries = Math.max(1, options.maxEntries ?? VERIFIED_BEARER_CACHE_MAX_ENTRIES);
     this.ttlMs = Math.max(1, options.ttlMs ?? VERIFIED_BEARER_CACHE_TTL_MS);
     this.now = options.now ?? Date.now;
+    this.sweepMs = Math.max(1, options.sweepMs ?? VERIFIED_BEARER_CACHE_SWEEP_MS);
+    this.timers = options.timers ?? realTimers;
+  }
+
+  /** Remove every expired entry. Runs on each write and from the idle sweep timer. */
+  sweepExpired(): void {
+    const now = this.now();
+    for (const [key, entry] of this.entries) {
+      if (entry.expiresAt <= now) this.entries.delete(key);
+    }
+  }
+
+  /** One pending sweep while any entry exists; none while the cache is empty. */
+  private armSweep(): void {
+    if (this.sweepTimer !== null || this.entries.size === 0) return;
+    this.sweepTimer = this.timers.set(() => {
+      this.sweepTimer = null;
+      this.sweepExpired();
+      this.armSweep();
+    }, this.sweepMs);
   }
 
   /**
@@ -119,6 +172,8 @@ export class VerifiedBearerCache {
 
   /** Call only right after a successful bcrypt compare of this bearer against `storedHash`. */
   remember(key: string, kind: VerifiedBearerKind, rowId: string, storedHash: string): void {
+    // Expired entries go first, so they never push out a live one.
+    this.sweepExpired();
     this.entries.delete(key);
     this.entries.set(key, {
       kind,
@@ -131,13 +186,19 @@ export class VerifiedBearerCache {
       if (oldest.done) break;
       this.entries.delete(oldest.value);
     }
+    this.armSweep();
   }
 
-  forget(key: string): void {
-    this.entries.delete(key);
+  /** Drop the entry for this key only if it belongs to this kind's path. */
+  forget(key: string, kind: VerifiedBearerKind): void {
+    if (this.entries.get(key)?.kind === kind) this.entries.delete(key);
   }
 
   clear(): void {
+    if (this.sweepTimer !== null) {
+      this.timers.clear(this.sweepTimer);
+      this.sweepTimer = null;
+    }
     this.entries.clear();
     this.hits = 0;
     this.misses = 0;
@@ -146,4 +207,24 @@ export class VerifiedBearerCache {
   stats(): VerifiedBearerCacheStats {
     return { size: this.entries.size, hits: this.hits, misses: this.misses };
   }
+}
+
+/**
+ * Walk credential candidates in the order the database returned them, as the
+ * uncached code does, and stop at the first match. A candidate that is the
+ * verified cached row (`isVerifiedCachedRow`) counts as matched at its own
+ * position without a compare; every other candidate is compared. So a cached
+ * row never takes precedence over an earlier candidate that also matches.
+ */
+export async function firstMatchInOrder<Row>(
+  candidates: readonly Row[],
+  isVerifiedCachedRow: (row: Row) => boolean,
+  compare: (row: Row) => Promise<boolean>,
+): Promise<{ row: Row; compared: boolean } | null> {
+  for (const row of candidates) {
+    if (isVerifiedCachedRow(row)) return { row, compared: false };
+    // eslint-disable-next-line no-await-in-loop
+    if (await compare(row)) return { row, compared: true };
+  }
+  return null;
 }

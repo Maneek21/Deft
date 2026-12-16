@@ -14,6 +14,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { format } from 'node:util';
 import { performance } from 'node:perf_hooks';
 import { Hono } from 'hono';
+import pg from 'pg';
 
 const DATABASE_URL = process.env.DEFT_TEST_DATABASE_URL;
 if (!DATABASE_URL || !/(?:test|ci|acceptance)/i.test(new URL(DATABASE_URL).pathname)) {
@@ -36,31 +37,110 @@ let agentEmployeeRoutes: typeof import('../src/routes/agent-employees.js').agent
 let mcpServerV1Routes: typeof import('../src/routes/mcp-server-v1.js').mcpServerV1Routes;
 const employeeUserIds: string[] = [];
 
-// ── console capture: no bearer, cache key or stored hash may be printed ──
-const secrets = new Set<string>();
+// ── output capture: no bearer, cache key or stored hash, nor a short piece
+// of one, may be printed. Every console method and both process streams are
+// checked BEFORE the text is passed on; a match is recorded by label only
+// and is passed on masked, never as the value.
+const secrets = new Map<string, string>(); // fragment -> label
 const captured: string[] = [];
+const leaks: string[] = [];
+let lastForwarded = '';
+function screen(text: string): string {
+  let out = text;
+  for (const [fragment, label] of secrets) {
+    if (out.includes(fragment)) {
+      leaks.push(label);
+      out = out.split(fragment).join('*'.repeat(fragment.length));
+    }
+  }
+  return out;
+}
 const consoleMethods = ['log', 'info', 'warn', 'error', 'debug'] as const;
 const originalConsole = Object.fromEntries(consoleMethods.map((m) => [m, console[m]])) as Record<typeof consoleMethods[number], (...args: unknown[]) => void>;
 for (const method of consoleMethods) {
   console[method] = (...args: unknown[]) => {
-    captured.push(format(...args));
-    originalConsole[method]!.apply(console, args);
+    const text = format(...args);
+    captured.push(text);
+    const checked = screen(text);
+    lastForwarded = checked;
+    originalConsole[method]!.call(console, checked);
   };
 }
-/** Measurement output bypasses the capture; it carries numbers only. */
+const originalWrites = { stdout: process.stdout.write, stderr: process.stderr.write };
+for (const name of ['stdout', 'stderr'] as const) {
+  const stream = process[name];
+  const original = originalWrites[name];
+  stream.write = function checkedWrite(this: NodeJS.WriteStream, chunk: unknown, ...rest: unknown[]) {
+    if (typeof chunk === 'string' || chunk instanceof Uint8Array) {
+      // latin1 keeps one character per byte, so a masked chunk keeps its
+      // exact byte length and framed reporter output stays intact.
+      const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('latin1');
+      captured.push(text);
+      const checked = screen(text);
+      if (checked !== text) chunk = typeof chunk === 'string' ? checked : Buffer.from(checked, 'latin1');
+    }
+    return (original as (...a: unknown[]) => boolean).call(this, chunk, ...rest);
+  } as typeof stream.write;
+}
+/** Measurement output carries numbers only, and goes through the same check. */
 function report(line: string) {
-  originalConsole.log.call(console, `[mcp-auth-cost] ${line}`);
+  console.log(`[mcp-auth-cost] ${line}`);
+}
+function addSecret(fragment: string, label: string) {
+  if (fragment.length >= 8) secrets.set(fragment, label);
 }
 function rememberSecretBearer(raw: string) {
-  secrets.add(raw);
-  secrets.add(verifiedBearerKey(raw)); // the cache key
-  secrets.add(raw.slice(0, 18));
+  const key = verifiedBearerKey(raw); // the cache key
+  addSecret(raw, 'bearer');
+  addSecret(raw.slice(0, 18), 'bearer stored prefix');
+  addSecret(raw.slice(0, 12), 'bearer short prefix');
+  addSecret(raw.slice(-10), 'bearer short suffix');
+  addSecret(key, 'cache key');
+  addSecret(key.slice(0, 16), 'cache key short prefix');
 }
 function rememberSecretHash(hash: string | null | undefined) {
   if (!hash) return;
-  secrets.add(hash);
-  secrets.add(hash.slice(0, 29)); // version, cost and salt
-  secrets.add(hash.slice(29)); // digest
+  addSecret(hash, 'stored hash');
+  addSecret(hash.slice(0, 29), 'stored hash version, cost and salt');
+  addSecret(hash.slice(7, 29), 'stored hash salt');
+  addSecret(hash.slice(29), 'stored hash digest');
+}
+
+// ── query spy: records each SQL text, and can reorder the rows of the
+// first-class prefix read so a test controls the order it returns. ──
+const queryLog: string[] = [];
+let prefixRowsFirst: string | null = null;
+const originalClientQuery = pg.Client.prototype.query;
+function rowHas(row: unknown, id: string): boolean {
+  return (Array.isArray(row) ? row : Object.values(row as object)).includes(id);
+}
+function adjust(text: string, result: unknown) {
+  const res = result as { rows?: unknown[] } | undefined;
+  if (prefixRowsFirst && res?.rows && /from "mcp_tokens"/i.test(text) && /"token_prefix" = \$1/.test(text)) {
+    const first = prefixRowsFirst;
+    res.rows = [...res.rows].sort((a, b) => Number(rowHas(b, first)) - Number(rowHas(a, first)));
+  }
+  return result;
+}
+pg.Client.prototype.query = function spiedQuery(this: unknown, ...args: unknown[]) {
+  const config = args[0] as string | { text?: string } | undefined;
+  const text = typeof config === 'string' ? config : config?.text ?? '';
+  queryLog.push(text);
+  const last = args.length - 1;
+  if (typeof args[last] === 'function') {
+    const callback = args[last] as (err: unknown, res: unknown) => void;
+    args[last] = (err: unknown, res: unknown) => callback(err, err ? res : adjust(text, res));
+    return (originalClientQuery as (...a: unknown[]) => unknown).apply(this, args);
+  }
+  const result = (originalClientQuery as (...a: unknown[]) => unknown).apply(this, args);
+  if (result && typeof (result as Promise<unknown>).then === 'function') {
+    return (result as Promise<unknown>).then((res) => adjust(text, res));
+  }
+  return result;
+} as typeof pg.Client.prototype.query;
+/** Gateway reads of agent_employees: the ones that select the stored hash. */
+function gatewayReads(texts: string[]) {
+  return texts.filter((t) => /from "agent_employees"/i.test(t) && /"mcp_token_hash"/.test(t));
 }
 
 const rowsOf = <T>(result: unknown): T[] => (((result as { rows?: T[] }).rows ?? result) as T[]);
@@ -83,6 +163,9 @@ before(async () => {
 
 after(async () => {
   for (const method of consoleMethods) console[method] = originalConsole[method]! as never;
+  process.stdout.write = originalWrites.stdout;
+  process.stderr.write = originalWrites.stderr;
+  pg.Client.prototype.query = originalClientQuery;
   const cleanup = [
     // Even if a delete below is blocked, no live hash of this file is left for later gateway scans.
     sql`UPDATE agent_employees SET mcp_token_hash = NULL, is_active = false WHERE org_id = ${ORG_ID}`,
@@ -121,7 +204,14 @@ function counters() {
 }
 function since(start: ReturnType<typeof counters>) {
   const now = counters();
-  return { compares: now.bcrypt_compares - start.bcrypt_compares, hits: now.hits - start.hits, misses: now.misses - start.misses, size: now.size };
+  return {
+    compares: now.bcrypt_compares - start.bcrypt_compares,
+    prefix: now.prefix_compares - start.prefix_compares,
+    gateway: now.gateway_compares - start.gateway_compares,
+    hits: now.hits - start.hits,
+    misses: now.misses - start.misses,
+    size: now.size,
+  };
 }
 
 async function refusal(promise: Promise<unknown>): Promise<{ status: number; code: string; message: string } | 'ok'> {
@@ -153,6 +243,12 @@ async function storedRounds(sqlText: ReturnType<typeof sql>): Promise<number> {
   const [row] = rowsOf<{ hash: string }>(await db.execute(sqlText));
   assert.ok(row?.hash);
   return bcrypt.getRounds(row.hash);
+}
+
+async function liveEmployeeHashCount(): Promise<number> {
+  const [row] = rowsOf<{ n: number }>(await db.execute(sql`
+    SELECT count(*)::int AS n FROM agent_employees WHERE mcp_token_hash IS NOT NULL AND is_active = true AND is_deleted = false`));
+  return row!.n;
 }
 
 // ── measurement helpers (printed, never asserted) ──
@@ -247,17 +343,27 @@ test(`gateway path: ${LEGACY_AGENT_COUNT} legacy employee hashes; a hit reads on
   assert.equal(firstCost.size, 1);
 
   start = counters();
+  let queriesFrom = queryLog.length;
   const second = await tokens.resolveMcpPrincipal(target.raw);
   const secondCost = since(start);
   assert.deepEqual(second, first);
   assert.equal(secondCost.compares, 0, 'a hit scans no other agent');
   assert.equal(secondCost.hits, 1);
+  // Exactly one gateway read, filtered to the cached employee's id, with a limit.
+  let reads = gatewayReads(queryLog.slice(queriesFrom));
+  assert.equal(reads.length, 1, 'a hit reads one employee row');
+  assert.match(reads[0]!, /"agent_employees"\."id" = \$\d+/);
+  assert.match(reads[0]!, /limit \$\d+/i);
   assert.equal(tokens.firstClassMcpAuthentication(second), null, 'a legacy hash never gets a first-class record');
 
   // resolveGatewayToken on its own takes the same one-row read.
   start = counters();
+  queriesFrom = queryLog.length;
   const gateway = await tokens.resolveGatewayToken(target.raw);
   assert.equal(since(start).compares, 0);
+  reads = gatewayReads(queryLog.slice(queriesFrom));
+  assert.equal(reads.length, 1);
+  assert.match(reads[0]!, /"agent_employees"\."id" = \$\d+/);
   assert.equal(gateway.gateway_employees[0]!.employee_id, target.employeeId);
 
   report(`compares per request, legacy employee hash (gateway path, scan=${scan!.total}): first=${firstCost.compares} hit=${secondCost.compares}`);
@@ -302,12 +408,20 @@ test('unknown bearer (miss path): never cached, costs one compare per live emplo
   rememberSecretBearer(unknown);
   cache().clear();
   for (let i = 0; i < 3; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const before = await liveEmployeeHashCount();
     const start = counters();
     // eslint-disable-next-line no-await-in-loop
     assert.deepEqual(await refusal(tokens.resolveMcpPrincipal(unknown)), { status: 401, code: 'unauthorized', message: 'Invalid bearer token' });
     const cost = since(start);
+    // eslint-disable-next-line no-await-in-loop
+    const afterCount = await liveEmployeeHashCount();
     assert.equal(cost.size, 0, 'a refused bearer is never cached');
     assert.equal(cost.hits, 0);
+    assert.equal(cost.prefix, 0, 'no first-class row has this prefix');
+    assert.ok(cost.gateway >= Math.min(before, afterCount) && cost.gateway <= Math.max(before, afterCount),
+      `one gateway compare per live employee hash (${cost.gateway} vs ${before}..${afterCount})`);
+    assert.equal(cost.compares, cost.prefix + cost.gateway);
     if (i === 0) report(`compares per request, unknown bearer (miss path): ${cost.compares} (unchanged by the cache)`);
   }
   await measureColdAndWarm('resolveMcpPrincipal unknown-bearer', () => refusal(tokens.resolveMcpPrincipal(unknown)), 5);
@@ -518,6 +632,115 @@ test('versions and scopes: each bump shows up fresh in the first-class record on
   );
 });
 
+const REFUSED = { status: 401, code: 'unauthorized', message: 'Invalid bearer token' };
+const tokenIdOf = (principal: unknown) => (principal as { token_id?: string }).token_id;
+
+test('same bearer on two first-class rows: the row the prefix read returns first decides, cold or warm', async () => {
+  for (const revoke of ['first inserted', 'second inserted'] as const) {
+    // eslint-disable-next-line no-await-in-loop
+    const agent = await createAgent(`Twin Scout ${revoke}`);
+    // eslint-disable-next-line no-await-in-loop
+    const [original] = rowsOf<{ id: string }>(await db.execute(sql`
+      SELECT id FROM mcp_tokens WHERE org_id = ${ORG_ID} AND agent_employee_id = ${agent.employeeId} AND revoked_at IS NULL`));
+    // The same raw bearer on a second row, with its own salted hash.
+    // eslint-disable-next-line no-await-in-loop
+    const twin = await tokens.issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: agent.employeeId, rawToken: agent.raw, bcryptRounds: 10 });
+    rememberSecretHash(twin.tokenHash);
+    assert.notEqual(twin.tokenId, original!.id);
+    const [revokedId, liveId] = revoke === 'first inserted' ? [original!.id, twin.tokenId] : [twin.tokenId, original!.id];
+    // eslint-disable-next-line no-await-in-loop
+    await db.execute(sql`UPDATE mcp_tokens SET revoked_at = now() WHERE id = ${revokedId}`);
+    try {
+      // Live row returned first: accepted, and the cache now holds that row.
+      prefixRowsFirst = liveId;
+      cache().clear();
+      // eslint-disable-next-line no-await-in-loop
+      assert.equal(tokenIdOf(await tokens.resolveMcpPrincipal(agent.raw)), liveId);
+      let start = counters();
+      // eslint-disable-next-line no-await-in-loop
+      assert.equal(tokenIdOf(await tokens.resolveMcpPrincipal(agent.raw)), liveId);
+      assert.equal(since(start).compares, 0, 'a hit at the cached row\'s own position');
+
+      // Revoked row returned first, cache warm on the live row: the earlier
+      // row is compared, matches, and decides; the request is refused.
+      prefixRowsFirst = revokedId;
+      start = counters();
+      // eslint-disable-next-line no-await-in-loop
+      assert.deepEqual(await refusal(tokens.resolveMcpPrincipal(agent.raw)), REFUSED);
+      const warm = since(start);
+      assert.equal(warm.prefix, 1, 'the earlier row was compared and the cached row was not reached');
+      assert.equal(warm.gateway, 0, 'no fall-through to the employee hash');
+      assert.equal(warm.hits, 0);
+      assert.equal(warm.size, 0, 'the entry was dropped');
+
+      // The same with the cache cold.
+      cache().clear();
+      start = counters();
+      // eslint-disable-next-line no-await-in-loop
+      assert.deepEqual(await refusal(tokens.resolveMcpPrincipal(agent.raw)), REFUSED);
+      const cold = since(start);
+      assert.equal(cold.prefix, 1);
+      assert.equal(cold.gateway, 0);
+      assert.equal(cold.size, 0);
+    } finally {
+      prefixRowsFirst = null;
+    }
+  }
+});
+
+test('cross path: cached on the gateway path, then a revoked first-class row for the same bearer: refused, no gateway fall-through, entry dropped', async () => {
+  const target = legacy[2]!;
+  cache().clear();
+  assert.equal(tokenIdOf(await tokens.resolveMcpPrincipal(target.raw)), undefined, 'matched on the gateway path');
+  let start = counters();
+  await tokens.resolveMcpPrincipal(target.raw);
+  assert.deepEqual([since(start).compares, since(start).hits, since(start).size], [0, 1, 1], 'a gateway hit');
+
+  const issued = await tokens.issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: target.employeeId, rawToken: target.raw, bcryptRounds: 10 });
+  rememberSecretHash(issued.tokenHash);
+  // Keep the employee hash the gateway entry was verified against, so only
+  // the new first-class row can change the answer.
+  await db.execute(sql`UPDATE agent_employees SET mcp_token_hash = ${target.hash} WHERE id = ${target.employeeId}`);
+  await db.execute(sql`UPDATE mcp_tokens SET revoked_at = now() WHERE id = ${issued.tokenId}`);
+
+  start = counters();
+  assert.deepEqual(await refusal(tokens.resolveMcpPrincipal(target.raw)), REFUSED);
+  const cost = since(start);
+  assert.equal(cost.prefix, 1, 'the first-class row was compared and matched');
+  assert.equal(cost.gateway, 0, 'no fall-through to the employee hash');
+  assert.equal(cost.hits, 0);
+  assert.equal(cost.size, 0, 'the gateway entry was dropped');
+  assert.deepEqual(await refusal(tokens.resolveMcpPrincipal(target.raw)), REFUSED, 'refused again with nothing cached');
+});
+
+test('cross path: cached on the gateway path, then a live first-class row for the same bearer: the first-class principal, and the entry becomes first-class', async () => {
+  const target = legacy[3]!;
+  cache().clear();
+  assert.equal(tokenIdOf(await tokens.resolveMcpPrincipal(target.raw)), undefined, 'matched on the gateway path');
+
+  const issued = await tokens.issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: target.employeeId, rawToken: target.raw, bcryptRounds: 10 });
+  rememberSecretHash(issued.tokenHash);
+  await db.execute(sql`UPDATE agent_employees SET mcp_token_hash = ${target.hash} WHERE id = ${target.employeeId}`);
+
+  let start = counters();
+  const principal = await tokens.resolveMcpPrincipal(target.raw);
+  const cost = since(start);
+  assert.equal(principal.kind, 'agent');
+  assert.equal(tokenIdOf(principal), issued.tokenId, 'the first-class row decides');
+  assert.ok(tokens.firstClassMcpAuthentication(principal), 'with a first-class record');
+  assert.equal(cost.prefix, 1);
+  assert.equal(cost.gateway, 0);
+  assert.equal(cost.size, 1, 'one entry for this bearer');
+
+  // The entry is now first-class: the next request hits on the first-class path.
+  start = counters();
+  const again = await tokens.resolveMcpPrincipal(target.raw);
+  const hit = since(start);
+  assert.deepEqual(again, principal);
+  assert.equal(hit.compares, 0);
+  assert.equal(hit.hits, 1);
+});
+
 test('wrong token with the same 18-character prefix: misses, runs bcrypt and is refused', async () => {
   const agent = await createAgent('Prefix Scout');
   await tokens.resolveMcpPrincipal(agent.raw); // the real bearer is cached
@@ -529,10 +752,14 @@ test('wrong token with the same 18-character prefix: misses, runs bcrypt and is 
   rememberSecretBearer(impostor);
 
   const sizeBefore = counters().size;
+  const before = await liveEmployeeHashCount();
   const start = counters();
   assert.deepEqual(await refusal(tokens.resolveMcpPrincipal(impostor)), { status: 401, code: 'unauthorized', message: 'Invalid bearer token' });
   const cost = since(start);
-  assert.ok(cost.compares >= 1, 'the impostor ran bcrypt');
+  const afterCount = await liveEmployeeHashCount();
+  assert.equal(cost.prefix, 1, 'the one first-class row with this prefix was compared');
+  assert.ok(cost.gateway >= Math.min(before, afterCount) && cost.gateway <= Math.max(before, afterCount),
+    `one gateway compare per live employee hash (${cost.gateway} vs ${before}..${afterCount})`);
   assert.equal(cost.hits, 0);
   assert.equal(cost.size, sizeBefore, 'nothing was cached for the impostor and the real entry stayed');
   const ping = await app().request('/api/mcp/v1/ping', { method: 'POST', body: '{}', headers: { 'content-type': 'application/json', authorization: `Bearer ${impostor}` } });
@@ -540,9 +767,29 @@ test('wrong token with the same 18-character prefix: misses, runs bcrypt and is 
   assert.equal(await refusal(tokens.resolveMcpPrincipal(agent.raw)), 'ok', 'the real bearer still works');
 });
 
-test('logs: no bearer, cache key, stored hash or hash prefix was printed', () => {
+test('output check: a short piece of a secret written to the console or a stream is caught and masked', () => {
+  const canary = randomBytes(24).toString('base64url');
+  const piece = canary.slice(3, 13); // a 10-character piece, not a whole value
+  const leaksBefore = leaks.length;
+  secrets.set(piece, 'self-test piece');
+  try {
+    console.log(`self-test ${canary}`);
+    assert.equal(leaks.length, leaksBefore + 1);
+    assert.equal(leaks[leaks.length - 1], 'self-test piece');
+    assert.ok(!lastForwarded.includes(piece), 'the piece was masked before it was passed on');
+    process.stderr.write(`self-test ${piece}\n`);
+    assert.equal(leaks.length, leaksBefore + 2, 'a direct stream write is checked too');
+  } finally {
+    secrets.delete(piece);
+    leaks.splice(leaksBefore);
+  }
+});
+
+test('logs: no bearer, cache key or stored hash, nor a short piece of one, was printed', () => {
   assert.ok(secrets.size > 0);
+  // Checked at write time; anything printed before a value was known is checked here.
+  assert.deepEqual([...new Set(leaks)], [], 'a secret appeared in output (labels shown, never values)');
   const output = captured.join('\n');
-  const leaked = [...secrets].filter((s) => s.length >= 8 && output.includes(s));
-  assert.equal(leaked.length, 0, `${leaked.length} secret value(s) appeared in console output`);
+  const late = [...secrets].filter(([fragment]) => output.includes(fragment)).map(([, label]) => label);
+  assert.deepEqual([...new Set(late)], [], 'a secret appeared in output (labels shown, never values)');
 });
