@@ -196,22 +196,39 @@ async function requireDocumentRole(tx: Tx, actor: DriveActor, documentId: string
  * (routes/upload.ts).
  */
 export async function lockDocumentForEditInTx(tx: Tx, actor: DriveActor, documentId: string): Promise<DocumentRow> {
-  return lockDocumentForWriteInTx(tx, actor, documentId, 'edit');
+  return (await lockDocumentForWriteInTx(tx, actor, documentId, 'edit')).document;
 }
 
 /** Use the same actor, drive and document locks for a new comment. */
 export async function lockDocumentForCommentInTx(tx: Tx, actor: DriveActor, documentId: string): Promise<DocumentRow> {
-  return lockDocumentForWriteInTx(tx, actor, documentId, 'comment');
+  return (await lockDocumentForWriteInTx(tx, actor, documentId, 'comment')).document;
 }
 
-async function lockDocumentForWriteInTx(tx: Tx, actor: DriveActor, documentId: string, role: 'comment' | 'edit') {
+// Only the same transaction and actor can reuse the locks taken before
+// credential verification. Always evaluate target permissions after waits.
+const lockedActors = new WeakMap<Tx, DriveActor>();
+
+export async function lockDocumentActorInTx(tx: Tx, actor: DriveActor) {
+  const role = await lockActorInTx(tx, actor);
+  if (role) lockedActors.set(tx, { ...actor });
+  return role;
+}
+
+async function ensureActorLock(tx: Tx, actor: DriveActor) {
+  const held = lockedActors.get(tx);
+  if (held?.id !== actor.id || held.org_id !== actor.org_id) await lockActorInTx(tx, actor);
+}
+
+export async function lockDocumentForWriteInTx(tx: Tx, actor: DriveActor, documentId: string, role: 'comment' | 'edit') {
   const driveId = await liveDriveOf(tx, actor.org_id, documentId);
   if (!driveId) throw notFound();
-  await lockActorInTx(tx, actor);
-  await driveAccess(tx, actor, driveId, true);
+  await ensureActorLock(tx, actor);
+  const access = await driveAccess(tx, actor, driveId, true);
+  if (!access) throw notFound();
   const document = await lockedDocument(tx, actor.org_id, documentId, driveId);
-  await requireDocumentRole(tx, actor, document.id, role);
-  return document;
+  if (document.kind === 'spreadsheet' && !sheetsEnabled()) throw notFound();
+  const granted = await requireDocumentRole(tx, actor, document.id, role);
+  return { document, drive: access.drive, role: granted };
 }
 
 /**
@@ -323,7 +340,7 @@ export type CreateDocumentInput = {
   /** Optional server-generated UUID (internal use only, e.g. Notion import link rewriting; never accepted from HTTP clients). */
   id?: string;
   orgId: string; userId: string; driveId?: string; folderId?: string | null; parentDocumentId?: string | null;
-  kind?: DocumentKind; title?: string; json?: JSONContent; sheet?: SheetSnapshotV1; isTemplate?: boolean; useInKnowledge?: boolean | null;
+  kind?: DocumentKind; title?: string; icon?: string | null; json?: JSONContent; sheet?: SheetSnapshotV1; isTemplate?: boolean; useInKnowledge?: boolean | null;
 };
 
 function initialSpreadsheetContent(sheet: SheetSnapshotV1 | undefined) {
@@ -424,7 +441,7 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
   const parentDriveId = parentId ? await liveDriveOf(tx, orgId, parentId) : null;
   if (parentId && !parentDriveId) throw notFound();
   if (parentDriveId && input.driveId && input.driveId !== parentDriveId) throw parentNotInDrive();
-  await lockActorInTx(tx, actor);
+  await ensureActorLock(tx, actor);
   const driveId = input.driveId ?? parentDriveId ?? (await myDriveInTx(tx, orgId, userId));
   await lockDriveForCreateInTx(tx, actor, driveId, folderId, parentId ? notFound() : notFound('Drive'));
   if (parentId) {
@@ -444,6 +461,7 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
     parent_document_id: parentId,
     kind,
     title: input.title ?? '',
+    icon: input.icon ?? null,
     position: await nextDocumentPosition(tx, orgId, driveId, folderId, parentId),
     ...content,
     is_template: kind === 'spreadsheet' ? false : (input.isTemplate ?? false),
@@ -583,6 +601,26 @@ async function copySharesInTx(tx: Tx, orgId: string, parentId: string, documentI
 // ---------------------------------------------------------------------------
 // Changing, moving, deleting and restoring
 
+export async function updateDocumentInTx(tx: Tx, input: { orgId: string; userId: string; documentId: string; patch: DocumentPatch }) {
+  const { orgId, userId, patch } = input;
+  let document = await lockDocumentForEditInTx(tx, actorOf(orgId, userId), input.documentId);
+  if (document.kind === 'spreadsheet' && patch.isTemplate === true) {
+    throw wrongKind('Spreadsheets cannot be saved as document templates');
+  }
+  const set: Partial<typeof documents.$inferInsert> = {};
+  if (patch.title !== undefined) set.title = patch.title;
+  if (patch.icon !== undefined) set.icon = patch.icon;
+  if (patch.isTemplate !== undefined) set.is_template = patch.isTemplate;
+  const changed = Object.keys(set).length > 0;
+  if (changed) {
+    const now = new Date();
+    const [updated] = await tx.update(documents).set({ ...set, last_edited_by: userId, last_edited_at: now, updated_at: now })
+      .where(and(eq(documents.org_id, orgId), eq(documents.id, document.id), eq(documents.is_deleted, false))).returning();
+    document = updated!;
+  }
+  return { document, changed };
+}
+
 export type DocumentPatch = { title?: string; icon?: string | null; isTemplate?: boolean };
 
 /**
@@ -594,23 +632,9 @@ export type DocumentPatch = { title?: string; icon?: string | null; isTemplate?:
 export async function updateDocument(input: { orgId: string; userId: string; documentId: string; patch: DocumentPatch }): Promise<{
   document: DocumentRow; view: ViewerDocument;
 }> {
-  const { orgId, userId, patch } = input;
+  const { orgId, userId } = input;
   const outcome = await db.transaction(async (tx) => {
-    let document = await lockDocumentForEditInTx(tx, actorOf(orgId, userId), input.documentId);
-    if (document.kind === 'spreadsheet' && patch.isTemplate === true) {
-      throw wrongKind('Spreadsheets cannot be saved as document templates');
-    }
-    const set: Partial<typeof documents.$inferInsert> = {};
-    if (patch.title !== undefined) set.title = patch.title;
-    if (patch.icon !== undefined) set.icon = patch.icon;
-    if (patch.isTemplate !== undefined) set.is_template = patch.isTemplate;
-    const changed = Object.keys(set).length > 0;
-    if (changed) {
-      const now = new Date();
-      const [updated] = await tx.update(documents).set({ ...set, last_edited_by: userId, last_edited_at: now, updated_at: now })
-        .where(eq(documents.id, document.id)).returning();
-      document = updated!;
-    }
+    const { document, changed } = await updateDocumentInTx(tx, input);
     return { document, view: await viewerDocumentInTx(tx, userId, orgId, document.id), changed };
   });
   if (outcome.changed) await emitDocumentUpdated(orgId, [outcome.document.id]);
@@ -695,11 +719,21 @@ export async function softDeleteDocument(input: { orgId: string; userId: string;
 export async function softDeleteDocumentInTx(tx: Tx, input: { orgId: string; userId: string; documentId: string }) {
   const { orgId, userId } = input;
   const document = await lockDocumentForEditInTx(tx, actorOf(orgId, userId), input.documentId);
-  const ids = await subtreeIds(tx, orgId, document.id, true);
+  // Earlier tombstones still contribute to the monotonic deletion stamp.
+  // Only paths with no tombstone are eligible for this deletion.
+  const tree = await tx.execute(sql`WITH RECURSIVE subtree AS (
+    SELECT ${document.id}::text AS id, true AS live
+    UNION
+    SELECT child.id, subtree.live AND NOT child.is_deleted
+      FROM documents child JOIN subtree ON child.parent_document_id = subtree.id
+      WHERE child.org_id = ${orgId}
+  ) SELECT id, live FROM subtree ORDER BY id`);
+  const rows = tree.rows as Array<{ id: string; live: boolean }>;
+  const ids = rows.filter(row => row.live).map(row => row.id);
   const visible = await tx.select({ id: documents.id }).from(documents)
     .where(and(inArray(documents.id, ids), visibleDocumentCondition(userId, orgId)));
   const deleted = await tx.execute(sql`WITH delete_stamp AS MATERIALIZED (
-      SELECT ${deleteStampSql(orgId, await subtreeIds(tx, orgId, document.id, false))} AS at
+      SELECT ${deleteStampSql(orgId, rows.map(row => row.id))} AS at
     )
     UPDATE documents SET is_deleted = true, deleted_by = ${userId},
       deleted_at = (SELECT at FROM delete_stamp), updated_at = (SELECT at FROM delete_stamp)
@@ -707,7 +741,8 @@ export async function softDeleteDocumentInTx(tx: Tx, input: { orgId: string; use
     RETURNING documents.id`);
   const deletedIds = (deleted.rows as Array<{ id: string }>).map((row) => row.id).sort();
   const loss = await accessLossInTx(tx, { orgId, driveId: document.drive_id, documentIds: deletedIds });
-  const visibleIds = visible.map((row) => row.id).filter((id) => deletedIds.includes(id)).sort();
+  const removed = new Set(deletedIds);
+  const visibleIds = visible.map((row) => row.id).filter((id) => removed.has(id)).sort();
   return {
     deletedIds, visibleIds,
     finish: async () => {

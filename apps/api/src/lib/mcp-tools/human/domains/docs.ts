@@ -1,16 +1,14 @@
-import { and, eq, gt, isNull } from 'drizzle-orm';
-import * as Y from 'yjs';
-import { readCurrentDocument } from '../../../../collab/server.js';
-import { EMPTY_DOCUMENT, markdownToJson, yDocToJson } from '@deft/doc-schema';
+import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { EMPTY_DOCUMENT, markdownToJson } from '@deft/doc-schema';
 import { docFavorites, documents, drives } from '@deft/db/documents';
 import { mcpTokens, oauthAccessTokens, oauthGrants } from '@deft/db/schema';
 import type { DbTransaction } from '../../../db.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
-import { createNoteDocumentInTx, documentIdForNoteRef, documentMarkdown, noteContentJson, noteToolError,
+import { createNoteDocumentInTx, documentIdForNoteRef, noteContentJson, noteToolError,
   readNoteDocument, searchNoteDocuments, type JSONContent } from '../../../legacy-notes.js';
-import { createDocumentInTx, DocumentRefusal, lockDocumentForEditInTx, softDeleteDocumentInTx } from '../../../documents.js';
-import { lockActorInTx } from '../../../drive-locks.js';
-import { documentRoleFor, visibleDocumentCondition } from '../../../document-access.js';
+import { createDocumentInTx, DocumentRefusal, lockDocumentActorInTx, updateDocumentInTx } from '../../../documents.js';
+import { visibleDocumentCondition } from '../../../document-access.js';
 import { emitDocumentUpdated } from '../../../document-access-events.js';
 import { toolImages, linkToolImagesInTx } from '../../../note-tool-images.js';
 import { buildInitialSpreadsheetFromToolParams } from '../../../sheet-agent-tools.js';
@@ -19,12 +17,13 @@ import { McpWriteError } from '../../../mcp-intent.js';
 import { runMcpWrite } from '../../../mcp-receipts.js';
 import { mcpResourceUrl } from '../../../public-url.js';
 import {
-  DEPRECATED_HUMAN_NOTE_TOOLS, DOCUMENT_TOOL_SCOPES, humanDocumentComment, humanDocumentEdit,
+  compactDocumentAnswer, compactDocumentTitle, documentWriteAnswer, DEPRECATED_HUMAN_NOTE_TOOLS, DOCUMENT_TOOL_SCOPES,
+  humanDocumentComment, humanDocumentEdit,
   humanDocumentGet, humanDocumentSearch, humanDriveList, humanSheetReadRange, humanSheetWriteCells,
   logDeprecatedHumanNoteTool, noteGetAdapter, noteListAdapter,
 } from '../../documents.js';
 import { type HumanToolContext, requireScope, type HumanToolDescriptor } from '../shared.js';
-import { withActiveReplay } from './tasks.js';
+import { withIdempotency } from '../idempotency.js';
 import { read, write, id, limit } from '../schema-helpers.js';
 
 export async function humanNoteList(args: { query?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -43,8 +42,18 @@ export async function humanNoteGet(args: { note_id?: string }, ctx: HumanToolCon
   return row ? textResult({ ...row, document_id: row.id }) : errorResult('Note not found or not visible');
 }
 
-function validNoteVisibility(value: unknown): value is 'private' | 'org' | 'space' {
-  return typeof value === 'string' && ['private', 'org', 'space'].includes(value);
+const metadataSchema = z.object({
+  title: z.string().trim().max(500).optional(),
+  icon: z.string().trim().min(1).max(64).nullable().optional(),
+  is_pinned: z.boolean().optional(),
+  content: z.string().optional(),
+  visibility: z.enum(['private', 'org', 'space']).optional(),
+  visibility_space_id: z.string().trim().min(1).optional(),
+});
+
+function parseContent(convert: () => JSONContent) {
+  try { return convert(); }
+  catch { return invalid('Invalid document content'); }
 }
 
 type DocumentWrite = 'document_create' | 'note_create' | 'note_update' | 'note_archive';
@@ -54,7 +63,7 @@ type DocumentWrite = 'document_create' | 'note_create' | 'note_update' | 'note_a
 async function authorizeUnkeyed(tx: DbTransaction, ctx: HumanToolContext) {
   const { org_id: orgId, user_id: userId, token_id: tokenId } = ctx;
   if (!tokenId || !ctx.scopes.includes('write:workspace')) return false;
-  if (await lockActorInTx(tx, { id: userId, org_id: orgId }) !== ctx.role) return false;
+  if (await lockDocumentActorInTx(tx, { id: userId, org_id: orgId }) !== ctx.role) return false;
   if (ctx.principal_kind === 'human') {
     const [token] = await tx.select({ scopes: mcpTokens.scopes }).from(mcpTokens).where(and(
       eq(mcpTokens.org_id, orgId), eq(mcpTokens.user_id, userId), eq(mcpTokens.id, tokenId),
@@ -90,8 +99,8 @@ async function createInTx(tx: DbTransaction, ctx: HumanToolContext, args: Record
     if (id === undefined || id === null || id === '') return undefined;
     return typeof id === 'string' ? id : invalid('Invalid action target');
   };
-  const input = { orgId, userId, title, driveId: target(args.drive_id), folderId: target(args.folder_id),
-    parentDocumentId: target(args.parent_document_id) };
+  const input = { orgId, userId, title, icon: typeof args.icon === 'string' ? args.icon : null,
+    driveId: target(args.drive_id), folderId: target(args.folder_id), parentDocumentId: target(args.parent_document_id) };
   if (args.markdown != null && typeof args.markdown !== 'string') invalid('markdown must be text');
   const markdown = typeof args.markdown === 'string' ? args.markdown : '';
   if (args.kind === 'spreadsheet') {
@@ -101,7 +110,7 @@ async function createInTx(tx: DbTransaction, ctx: HumanToolContext, args: Record
     return createDocumentInTx(tx, { ...input, kind: 'spreadsheet', sheet: built.snapshot });
   }
   if (args.kind != null && args.kind !== '' && args.kind !== 'document') invalid('kind must be "document" or "spreadsheet"');
-  const json = (markdown.trim() ? markdownToJson(markdown) : structuredClone(EMPTY_DOCUMENT)) as JSONContent;
+  const json = parseContent(() => (markdown.trim() ? markdownToJson(markdown) : structuredClone(EMPTY_DOCUMENT)) as JSONContent);
   const images = await toolImages(tx, { orgId, uploaderId: userId, documentId: null, json });
   const created = await createDocumentInTx(tx, { ...input, json: images.json });
   await linkToolImagesInTx(tx, { orgId, uploaderId: userId, documentId: created.document.id, fileIds: images.link });
@@ -111,7 +120,7 @@ async function createInTx(tx: DbTransaction, ctx: HumanToolContext, args: Record
 async function setFavorite(tx: DbTransaction, ctx: HumanToolContext, id: string, pinned: boolean) {
   if (pinned) {
     await tx.insert(docFavorites).values({ org_id: ctx.org_id, user_id: ctx.user_id, target_type: 'document', target_id: id })
-      .onConflictDoNothing();
+      .onConflictDoUpdate({ target: [docFavorites.user_id, docFavorites.target_type, docFavorites.target_id], set: { created_at: sql`now()` } });
   } else {
     await tx.delete(docFavorites).where(and(eq(docFavorites.org_id, ctx.org_id), eq(docFavorites.user_id, ctx.user_id),
       eq(docFavorites.target_type, 'document'), eq(docFavorites.target_id, id)));
@@ -135,13 +144,13 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
     compatibility: async () => ({ status: 'unknown' as const }),
     async effect(tx: DbTransaction) {
       if (tool === 'note_archive') {
-        if (typeof args.note_id !== 'string') invalid('note_id is required');
-        const documentId = await documentIdForNoteRef(orgId, args.note_id, tx);
-        const deleted = await softDeleteDocumentInTx(tx, { orgId, userId, documentId });
-        if (!deleted.deletedIds.includes(documentId)) throw new McpWriteError('INVALID_EFFECT_RESULT');
-        finish = deleted.finish;
-        return documentId;
+        // Neither a destructive hint nor caller-supplied confirmation binds
+        // the audience and descendants to an informed, reviewed decision.
+        throw new DocumentRefusal(409, 'PREVIEW_REQUIRED', 'Review and move this document to trash in Deft.');
       }
+      const parsed = metadataSchema.safeParse(args);
+      if (!parsed.success) invalid('Check the title, icon, pin, content and visibility.');
+      const { title, icon, is_pinned, content } = parsed.data;
       // Direct content edits own independent transactions.
       // Never partially apply metadata or pins before these operations.
       if (unsupported) throw new DocumentRefusal(409, 'UNSUPPORTED_IN_CLIENT', 'Open the document in Deft to make this change.');
@@ -149,17 +158,10 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
         if (args.visibility !== undefined || args.visibility_space_id !== undefined) {
           invalid('Notes are documents now: change who can open one by sharing it, not with visibility');
         }
-        if (typeof args.note_id !== 'string') invalid('note_id is required');
+        if (typeof args.note_id !== 'string' || !args.note_id.trim()) invalid('note_id is required');
         const id = await documentIdForNoteRef(orgId, args.note_id, tx);
         if (metadata) {
-          await lockDocumentForEditInTx(tx, { id: userId, org_id: orgId }, id);
-          if (args.icon !== undefined && args.icon !== null && typeof args.icon !== 'string') invalid('Invalid icon');
-          const now = new Date();
-          await tx.update(documents).set({
-            ...(typeof args.title === 'string' ? { title: args.title.trim() } : {}),
-            ...(args.icon === null || typeof args.icon === 'string' ? { icon: args.icon } : {}),
-            last_edited_by: userId, last_edited_at: now, updated_at: now,
-          }).where(and(eq(documents.org_id, orgId), eq(documents.id, id), eq(documents.is_deleted, false)));
+          await updateDocumentInTx(tx, { orgId, userId, documentId: id, patch: { title, icon } });
           finish = () => emitDocumentUpdated(orgId, [id]);
         } else {
           // A personal pin requires view, not edit. Lock the drive before
@@ -173,22 +175,21 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
           )).limit(1) : [];
           if (!current) throw new DocumentRefusal(404, 'NOT_FOUND', 'Note not found or not visible');
         }
-        if (typeof args.is_pinned === 'boolean') await setFavorite(tx, ctx, id, args.is_pinned);
+        if (is_pinned !== undefined) await setFavorite(tx, ctx, id, is_pinned);
         return id;
       }
       if (tool === 'document_create') {
-        const created = await createInTx(tx, ctx, args);
+        const created = await createInTx(tx, ctx, { ...args, title, icon });
         finish = created.finish;
         return created.document.id;
       }
-      const visibility = validNoteVisibility(args.visibility) ? args.visibility : 'private';
+      const visibility = parsed.data.visibility ?? 'private';
       if (visibility === 'org' && ctx.role === 'guest') throw new McpWriteError('FORBIDDEN');
-      const spaceId = typeof args.visibility_space_id === 'string' ? args.visibility_space_id : null;
+      const spaceId = parsed.data.visibility_space_id ?? null;
       if (visibility === 'space' && !spaceId) invalid('visibility_space_id is required for a space-visible note');
       const created = await createNoteDocumentInTx(tx, {
-        orgId, userId, visibility, spaceId, title: (typeof args.title === 'string' && args.title.trim()) || 'Untitled',
-        json: noteContentJson(typeof args.content === 'string' ? args.content : ''),
-        icon: typeof args.icon === 'string' ? args.icon : null,
+        orgId, userId, visibility, spaceId, title: title || 'Untitled',
+        json: parseContent(() => noteContentJson(content ?? '')), icon: icon ?? null,
       });
       if (args.is_pinned === true) await setFavorite(tx, ctx, created.document.id, true);
       finish = created.finish;
@@ -201,64 +202,41 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
       const outcome = tool === 'note_update' ? { updated } : { created: true };
       if (!ctx.scopes.includes('read:workspace')) return textResult(outcome);
       const visible = and(eq(documents.id, id), visibleDocumentCondition(userId, orgId), visibleDocumentKindCondition());
-      if (tool === 'document_create') {
-        const [row] = await tx.select({ title: documents.title, kind: documents.kind }).from(documents).where(visible).limit(1);
-        return row ? textResult({ created: true, document_id: id, title: row.title, url: `/d/${id}`,
-          ...(row.kind === 'spreadsheet' ? { kind: row.kind } : {}) }) : textResult(outcome);
-      }
-      const role = await documentRoleFor(userId, orgId, id, tx);
-      if (!role) return textResult(outcome);
-      // Match the live note reader. Recheck visibility in the final query
-      // after the collaboration read, including when a share was removed.
-      const state = await readCurrentDocument(id, orgId, tx);
-      const [row] = await tx.select({
-        title: documents.title, content_json: documents.content_json, drive_kind: drives.kind, is_template: documents.is_template,
-        created_at: documents.created_at, updated_at: documents.updated_at,
-      }).from(documents).innerJoin(drives, and(eq(drives.id, documents.drive_id), eq(drives.org_id, orgId)))
-        .where(visible).limit(1);
+      const [row] = await tx.select({ title: documents.title, kind: documents.kind }).from(documents).where(visible).limit(1);
       if (!row) return textResult(outcome);
-      const { content_json, ...fields } = row;
-      let content = content_json as JSONContent;
-      if (state) {
-        const doc = new Y.Doc();
-        try {
-          Y.applyUpdate(doc, state);
-          content = yDocToJson(doc);
-        } finally {
-          doc.destroy();
-        }
-      }
-      const url = `/d/${id}`;
-      return textResult({ ...outcome, document_id: id, url, note: { ...fields, id, document_id: id, url, role,
-        content_format: 'markdown', content: documentMarkdown(content) } });
+      const url = '/d/' + id;
+      const fields = { ...compactDocumentTitle(row.title), document_id: id, url };
+      if (tool === 'document_create') return compactDocumentAnswer({ ...outcome, ...fields,
+        ...(row.kind === 'spreadsheet' ? { kind: row.kind } : {}) }, outcome);
+      return compactDocumentAnswer({ ...outcome, document_id: id, url, note: { ...fields, id,
+        content_omitted: true, read_tool: row.kind === 'spreadsheet' ? 'sheet_read_range' : 'document_get' } }, outcome);
     },
-    afterCommit: async () => { await finish?.(); },
+    afterCommit: async () => { const run = finish; finish = undefined; await run?.(); },
   };
 }
 
 async function writeDocumentAnswer(tool: DocumentWrite, args: Record<string, unknown>, ctx: HumanToolContext) {
   const refused = requireScope(ctx, 'write:workspace');
-  if (refused) return refused;
-  if (args.title !== undefined && typeof args.title !== 'string') return errorResult('title must be a string');
+  if (refused) return documentWriteAnswer(refused);
   const transaction = documentTransaction(tool, args, ctx);
-  const result = await withActiveReplay(tool, args, ctx, async () => {
+  const result = await withIdempotency(tool, args, ctx, async () => {
     try {
       const response = await runMcpWrite({ unkeyed: true, authorize: transaction.authorizeUnkeyed,
         effect: transaction.effect, project: transaction.project });
-      return response.value ?? errorResult('Note not found or not visible');
+      return response.value ?? textResult({ code: 'NOT_FOUND', error: 'Note not found or not visible' }, true);
     } catch (error) {
-      if (error instanceof McpWriteError) return errorResult(error.code + ': ' + error.message);
+      if (error instanceof McpWriteError) return textResult({ code: error.code, error: error.message }, true);
       if (error instanceof DocumentRefusal) return textResult({ code: error.code, error: error.message }, true);
       const refusal = noteToolError(error);
-      if (refusal) return errorResult(refusal);
-      return errorResult('Server error processing the document. Check the current state before retrying.');
+      if (refusal) return textResult({ code: 'VALIDATION_ERROR', error: refusal }, true);
+      return textResult({ code: 'UNKNOWN_COMPLETION', error: 'Server error processing the document. Check the current state before retrying.' }, true);
     }
   }, { transaction });
   if (!result.isError) {
     try { await transaction.afterCommit(); }
     catch { console.warn('[mcp-documents] could not announce a committed document change'); }
   }
-  return result;
+  return documentWriteAnswer(result);
 }
 
 export const humanNoteCreate = (args: Record<string, unknown>, ctx: HumanToolContext) => writeDocumentAnswer('note_create', args, ctx);

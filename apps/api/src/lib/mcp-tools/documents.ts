@@ -205,6 +205,27 @@ function idempotencyKeyOf(args: unknown): string | null {
   return typeof record.idempotency_key === 'string' && record.idempotency_key.trim() ? record.idempotency_key.trim().slice(0, 300) : null;
 }
 
+// Bound the serialized answer including escaped controls and repeated ids.
+// Never truncate a title or expose a partial identifier.
+export function compactDocumentAnswer(fields: Record<string, unknown>, minimal: Record<string, unknown>) {
+  const result = textResult(fields);
+  return Buffer.byteLength(JSON.stringify(result)) <= 700 ? result : textResult(minimal);
+}
+
+export function compactDocumentTitle(title: string) {
+  return Buffer.byteLength(JSON.stringify(title)) <= 300 ? { title } : { title_omitted: true };
+}
+
+export function documentWriteAnswer(result: ToolResult) {
+  if (!result.isError) return result;
+  const text = result.content[0]?.text ?? '';
+  if (text.startsWith('{')) return result;
+  if (text.startsWith('Missing MCP scope:')) return failure({ code: 'FORBIDDEN', error: text });
+  const match = /^([A-Z_]+): (.+)$/.exec(text);
+  return textResult(match ? { code: match[1], error: match[2] }
+    : { code: 'UNKNOWN_COMPLETION', error: 'Check the original receipt before trying again.' }, true);
+}
+
 type HumanAction = 'document_edit' | 'sheet_write_cells' | 'document_comment';
 
 export function documentActionTransaction(tool: HumanAction, args: Record<string, unknown>, ctx: HumanToolContext) {
@@ -231,7 +252,7 @@ export function documentActionTransaction(tool: HumanAction, args: Record<string
         )).limit(1);
         if (action) {
           const { syncApprovalToAttention } = await import('../attention.js');
-          await syncApprovalToAttention(action, { deliver: false });
+          await syncApprovalToAttention(action);
         }
       };
       return id;
@@ -247,8 +268,8 @@ export function documentActionTransaction(tool: HumanAction, args: Record<string
           .where(and(visible, eq(documentComments.org_id, orgId), eq(documentComments.id, id),
             eq(documentComments.author_user_id, userId), eq(documentComments.is_deleted, false),
             isNull(documentComments.action_id), isNull(documentComments.agent_user_id))).limit(1);
-        return row ? textResult({ commented: true, document_id: documentId, comment_id: id,
-          url: `/d/${documentId}?comment=${id}`, ...(!created ? { replayed: true } : {}) }) : minimal();
+        return row ? compactDocumentAnswer({ commented: true, document_id: documentId, comment_id: id,
+          url: `/d/${documentId}?comment=${id}`, ...(!created ? { replayed: true } : {}) }, { commented: true }) : minimal();
       }
       const [row] = await tx.select({ title: documents.title, params: agentActions.params }).from(agentActions)
         .innerJoin(documentSuggestions, and(eq(documentSuggestions.action_id, agentActions.id),
@@ -261,17 +282,17 @@ export function documentActionTransaction(tool: HumanAction, args: Record<string
       if (!row) return minimal();
       const reason = isRecord(row.params) ? row.params.mcp_landing_reason : null;
       const known = ['conservative_trust', 'drive_suggest_only', 'request_suggest', 'mode_suggest', 'others_open', 'destructive_call'];
-      return textResult({ document_id: documentId, title: row.title, url: `/d/${documentId}`, landing: 'suggest',
-        reason: typeof reason === 'string' && known.includes(reason) ? reason : 'already_suggested', action_id: id });
+      return compactDocumentAnswer({ document_id: documentId, ...compactDocumentTitle(row.title), url: `/d/${documentId}`, landing: 'suggest',
+        reason: typeof reason === 'string' && known.includes(reason) ? reason : 'already_suggested', action_id: id }, { landing: 'suggest' });
     },
-    afterCommit: async () => { await finish?.(); },
+    afterCommit: async () => { const run = finish; finish = undefined; await run?.(); },
   };
 }
 
 async function requiredDocumentWrite(tool: 'document_edit' | 'sheet_write_cells' | 'document_comment',
   args: unknown, ctx: HumanToolContext, required: string) {
   const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES[tool]);
-  if (refused) return refused;
+  if (refused) return documentWriteAnswer(refused);
   if (!isRecord(args) || args.idempotency_key === undefined) {
     return failure({ error: required, code: 'IDEMPOTENCY_KEY_REQUIRED' });
   }
@@ -282,7 +303,7 @@ async function requiredDocumentWrite(tool: 'document_edit' | 'sheet_write_cells'
     try { await transaction.afterCommit(); }
     catch { console.warn('[mcp-documents] could not announce a committed document action'); }
   }
-  return answer;
+  return documentWriteAnswer(answer);
 }
 
 export async function humanDocumentEdit(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
