@@ -15,9 +15,13 @@ test('person creates use the transaction-owned document, spreadsheet, placement 
 });
 
 test('required-key person calls never fall through into independent action or comment transactions', () => {
-  const person = tools.slice(tools.indexOf('function requiredDocumentWrite'), tools.indexOf('const BLOCK_MARKER'));
+  const person = tools.slice(tools.indexOf('function documentActionTransaction'), tools.indexOf('const BLOCK_MARKER'));
   for (const fn of ['runMcpDocumentEditCall(', 'runMcpSheetEditCall(', 'commentAsPerson(']) {
     assert.ok(!person.includes(fn), fn);
   }
   assert.ok(person.includes('withIdempotency('));
+  assert.ok(person.includes('commentAsPersonInTx(tx,'));
+  assert.ok(person.includes('humanEditInTx(tx,'));
+  assert.ok(person.includes('syncApprovalToAttention(action, { deliver: false })'));
+  assert.ok(!person.includes("compatibility: 'new'"));
 });
