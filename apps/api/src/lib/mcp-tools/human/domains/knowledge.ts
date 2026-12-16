@@ -3,6 +3,7 @@ import { activeHumanMemberSql, readableSourceIds, readableSourceMessageCondition
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, or, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../../../db.js';
+import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { McpWriteError } from '../../../mcp-intent.js';
 import { messages, orgMembers, projects, spaceMembers, spaces, users, wikiCitations, wikiOpsLog, wikiPages, wikiPageVersions } from '@deft/db/schema';
 import { retrieveContext, type ContextResult } from '../../../retrieve-context.js';
@@ -533,6 +534,7 @@ export async function humanMemoryWrite(args: { title?: string; body?: string; ty
   if (isGuestRole(ctx.role)) return errorResult(`memory_write: ${GUEST_ORG_MEMORY_ERROR}`);
   if (!args.title?.trim()) return errorResult('memory_write requires title');
   if (!args.body?.trim()) return errorResult('memory_write requires body');
+  if (isKnowledgePageTooLong(args.body)) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
   const type = args.type ?? 'fact';
   const slugBase = args.title.toLowerCase().replace(/[^a-z0-9\s-]/g, '').replace(/\s+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 80);
   const slug = `${slugBase || 'memory'}-${Math.random().toString(36).slice(2, 8)}`;
@@ -627,9 +629,28 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
 
     const sourceCondition = sourceMessageId ? readableSourceMessageCondition(ctx, sourceMessageId) : undefined;
     const missingSource = () => errorResult('Source message not found or not visible');
+    const requestedSlug = args.slug?.trim() ? slugify(args.slug.trim()) : null;
+    const titleKey = title.toLowerCase();
+    const target = (room: string | null) => sql`
+      FROM wiki_pages
+      WHERE org_id = ${ctx.org_id}
+        AND is_deleted = false
+        AND ${writableWikiPageCondition(ctx.user_id, ctx.org_id)}
+        AND (${requestedSlug ? sql`slug = ${requestedSlug}` : sql`lower(title) = ${titleKey}`})
+        AND (${scope === 'space' ? sql`scope = 'space' AND space_id = ${room}` : sql`scope = ${scope}`})
+      ORDER BY updated_at DESC
+      LIMIT 1`;
+    let initialSpaceId = spaceId;
     if (sourceCondition) {
-      const [source] = await db.select({id: messages.id}).from(messages).where(sourceCondition).limit(1);
+      const [source] = await db.select({id: messages.id, space_id: messages.space_id}).from(messages).where(sourceCondition).limit(1);
       if (!source) return missingSource();
+      if (!initialSpaceId && scope === 'space') initialSpaceId = source.space_id;
+    }
+    // Only an existing writable page can qualify for the stored-length exception.
+    if (isKnowledgePageTooLong(content)) {
+      if (scope === 'space' && !initialSpaceId) return errorResult('wiki_upsert: space scope requires space_id or space_name');
+      const {rows: [prior]} = await db.execute<{content: string}>(sql`SELECT content ${target(initialSpaceId)}`);
+      if (isKnowledgePageTooLong(content, prior?.content)) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
     }
     return db.transaction(async tx => {
       const [member] = await tx.select({ role: orgMembers.role }).from(orgMembers).where(and(
@@ -663,20 +684,10 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
         if (!joined) return errorResult('Not a member of this space');
       }
 
-      const requestedSlug = args.slug?.trim() ? slugify(args.slug.trim()) : null;
-      const titleKey = title.toLowerCase();
-      const existingRows = await tx.execute(sql`
-        SELECT *
-        FROM wiki_pages
-        WHERE org_id = ${ctx.org_id}
-          AND is_deleted = false
-          AND ${writableWikiPageCondition(ctx.user_id, ctx.org_id)}
-          AND (${requestedSlug ? sql`slug = ${requestedSlug}` : sql`lower(title) = ${titleKey}`})
-          AND (${scope === 'space' ? sql`scope = 'space' AND space_id = ${spaceId}` : sql`scope = ${scope}`})
-        ORDER BY updated_at DESC
-        LIMIT 1 FOR UPDATE
-      `);
+      const existingRows = await tx.execute(sql`SELECT * ${target(spaceId)} FOR UPDATE`);
       const existing = (((existingRows as any).rows ?? []) as Array<Record<string, any>>)[0];
+      // A competing save may have shortened the page while this writer waited.
+      if (isKnowledgePageTooLong(content, existing?.id ? String(existing.content ?? '') : null)) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
       const tags = Array.isArray(args.tags)
         ? args.tags.map((tag) => String(tag).trim()).filter(Boolean).slice(0, 20)
         : [];

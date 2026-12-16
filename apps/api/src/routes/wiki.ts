@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { eq, and, desc, gt, ne, sql, or, ilike, inArray, getTableColumns, isNull, isNotNull } from 'drizzle-orm';
-import { nativeMentionIdsAmong } from '@deft/shared';
+import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR, nativeMentionIdsAmong } from '@deft/shared';
 import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, orgMembers, messages } from '@deft/db/schema';
@@ -1179,6 +1179,7 @@ wikiRoutes.post('/', async (c) => {
     }
 
     const { title, content, type, scope, space_id, summary, confidence, tags, metadata, related_slugs } = parsed.data;
+    if (isKnowledgePageTooLong(content)) return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
 
     // W2-AI-001: a guest never writes team-wide (org) memory.
     if (!canWriteMemoryScope(user.role, scope)) {
@@ -1312,15 +1313,9 @@ wikiRoutes.patch('/:slug', async (c) => {
       return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
     }
 
-    // Snapshot current state before any update
-    await db.insert(wikiPageVersions).values({
-      page_id: existing.id,
-      version: existing.version,
-      title: existing.title,
-      content: existing.content,
-      summary: existing.summary,
-      edited_by: user.id,
-    }).onConflictDoNothing();
+    if (isKnowledgePageTooLong(parsed.data.content, existing.content)) {
+      return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
+    }
 
     const updates: Record<string, any> = {};
     if (parsed.data.title !== undefined) updates.title = parsed.data.title;
@@ -1341,6 +1336,7 @@ wikiRoutes.patch('/:slug', async (c) => {
     }
 
     const relatedSlugs = parsed.data.related_slugs;
+    let tooLong = false;
     await db.transaction(async (tx) => {
       // The page row lock covers the field update and the link replacement.
       let previousContent = existing.content;
@@ -1351,6 +1347,9 @@ wikiRoutes.patch('/:slug', async (c) => {
           .where(and(eq(wikiPages.id, existing.id), eq(wikiPages.org_id, user.org_id)))
           .limit(1).for('no key update');
         if (!current) return;
+        // Another save may have made an over-limit page shorter in the meantime.
+        tooLong = isKnowledgePageTooLong(updates.content, current.content);
+        if (tooLong) return;
         previousContent = current.content;
       } else if (relatedSlugs) {
         await lockWikiPageForLinkWrite(tx, user.org_id, existing.id);
@@ -1359,6 +1358,16 @@ wikiRoutes.patch('/:slug', async (c) => {
       if (Object.keys(updates).length > 0) {
         await tx.update(wikiPages).set(updates).where(eq(wikiPages.id, existing.id));
       }
+      // Keep the state from before the save in the history; a refused save leaves none.
+      // The page row is locked by now: always the page first, then its history.
+      await tx.insert(wikiPageVersions).values({
+        page_id: existing.id,
+        version: existing.version,
+        title: existing.title,
+        content: existing.content,
+        summary: existing.summary,
+        edited_by: user.id,
+      }).onConflictDoNothing();
       // A person tagged in the saved page is told without a separate action.
       if (typeof updates.content === 'string') {
         await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
@@ -1389,6 +1398,7 @@ wikiRoutes.patch('/:slug', async (c) => {
         }
       }
     });
+    if (tooLong) return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
 
     // Log operation
     await db.insert(wikiOpsLog).values({

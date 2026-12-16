@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { McpWriteError } from '../../../mcp-intent.js';
 import { APP_DATABASE_POOL_BUDGET } from '../../../app-database-pool-budget.js';
 import { db, type DbTransaction } from '../../../db.js';
+import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { projectNameSchema } from '../../../input-text.js';
 import { enqueueNativeMentionPublication } from '../../../native-mentions.js';
 import { mcpTokens, oauthAccessTokens, oauthAuditEvents, oauthGrants, messages, orgMembers, projects, taskActivity, taskComments, tasks, savedViews } from '@deft/db/schema';
@@ -1354,6 +1355,7 @@ export async function humanCommentOnTask(args: { task_id?: string; content?: str
   const taskId = args.task_id;
   const content = args.content?.trim();
   if (!content) return errorResult('comment_on_task requires content');
+  if (isTaskCommentTooLong(content)) return errorResult(TASK_COMMENT_TOO_LONG_ERROR);
   return withActiveReplay('comment_on_task', args, ctx, async () => {
     const result = await db.transaction(async tx => {
       const [task] = await tx.select().from(tasks)
