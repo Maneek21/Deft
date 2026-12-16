@@ -19,7 +19,7 @@ const record = (name, detail = '') => {
 
 async function settle(page, path) {
   await page.goto(`${webUrl}${path}`, { waitUntil: 'domcontentloaded' });
-  await page.locator('main').waitFor({ state: 'visible', timeout: 15_000 });
+  await page.locator('main[data-print-shell-main]').waitFor({ state: 'visible', timeout: 15_000 });
   await page.waitForTimeout(350);
 }
 
