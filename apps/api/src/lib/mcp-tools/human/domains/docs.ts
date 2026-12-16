@@ -87,7 +87,12 @@ function noteAnswerReplay(ctx: HumanToolContext): (stored: ToolResult) => Promis
   return async (stored) => {
     const id = noteAnswerDocumentId(stored);
     const note = id ? await readNoteDocument(ctx.org_id, ctx.user_id, id) : null;
-    if (!id || !note) return noteAnswerReference(stored);
+    if (!id) return errorResult('Note not found or not visible');
+    if (!note) {
+      const prior = noteAnswerOutcome(stored);
+      const outcome = Object.fromEntries(Object.entries(prior).filter(([, value]) => typeof value === 'boolean'));
+      return textResult({ ...outcome, document_id: id });
+    }
     return textResult({ ...noteAnswerOutcome(stored), document_id: id, url: note.url, note: { ...note, document_id: note.id } });
   };
 }

@@ -13,7 +13,6 @@ import {
   type HumanToolContext,
   hasScope,
   requireScope,
-  userCanSeeSpace,
   rankResolverCandidates,
   buildResolverResponse,
   type HumanToolDescriptor,
@@ -71,12 +70,12 @@ export async function humanSpaceGet(args: { space_id?: string }, ctx: HumanToolC
   const scopeError = requireScope(ctx, 'read:messages');
   if (scopeError) return scopeError;
   if (!args.space_id) return errorResult('space_get requires space_id');
-  if (!(await userCanSeeSpace(ctx, args.space_id))) return errorResult('space_get: space not found');
   const rows = await db.execute(sql`
     SELECT s.id, s.name, s.type, s.description, s.is_default, s.created_at, s.updated_at
     FROM spaces s
     WHERE s.org_id = ${ctx.org_id}
       AND s.id = ${args.space_id}
+      AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
       AND s.is_archived = false
     LIMIT 1
   `);
@@ -86,7 +85,9 @@ export async function humanSpaceGet(args: { space_id?: string }, ctx: HumanToolC
     SELECT u.id, u.name, u.email, u.is_agent
     FROM space_members sm
     JOIN users u ON u.id = sm.user_id
-    WHERE sm.space_id = ${args.space_id}
+    JOIN spaces room ON room.id = sm.space_id AND room.org_id = ${ctx.org_id}
+    WHERE sm.space_id = ${args.space_id} AND room.is_archived = false
+      AND ${readableSpaceSql(ctx.user_id, sql`room.id`, sql`room.org_id`)}
     ORDER BY u.name ASC
     LIMIT 100
   `);

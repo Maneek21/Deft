@@ -67,6 +67,14 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
   return space!.id;
 }
 
+function messageReference(result: ToolResult) {
+  try {
+    const payload = JSON.parse(result.content[0]!.text);
+    if (typeof payload?.id === 'string') return textResult({ id: payload.id });
+  } catch { /* Unrecognized stored result. */ }
+  return errorResult('Message not found');
+}
+
 /** A message-write replay proves the write, not permission to read its old body. */
 async function currentMessageWriteResult(result: ToolResult, ctx: HumanToolContext): Promise<ToolResult> {
   if (result.isError) return result;
@@ -134,7 +142,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
       content,
     });
     return textResult({ id: row!.id });
-  });
+  }, { storedAs: messageReference, replay: async stored => messageReference(stored) });
   return currentMessageWriteResult(result, ctx);
 }
 
@@ -251,7 +259,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       space_name: spaceName,
       url: `/chat?space=${encodeURIComponent(spaceId!)}&message=${encodeURIComponent(row!.id)}`,
     });
-  });
+  }, { storedAs: messageReference, replay: async stored => messageReference(stored) });
   return currentMessageWriteResult(result, ctx);
 }
 
@@ -261,7 +269,8 @@ export async function humanThreadFetch(args: { parent_message_id?: string; limit
   if (!args.parent_message_id) return errorResult('thread_fetch requires parent_message_id');
   const [parent] = await db.select().from(messages).where(and(eq(messages.id, args.parent_message_id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false))).limit(1);
   if (!parent || !(await userCanSeeSpace(ctx, parent.space_id))) return errorResult('thread_fetch: thread not visible');
-  const replies = await db.select().from(messages).where(and(eq(messages.parent_id, parent.id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false))).orderBy(desc(messages.created_at)).limit(Math.min(Math.max(1, args.limit ?? 100), 200));
+  const replies = await db.select().from(messages).where(and(eq(messages.parent_id, parent.id), eq(messages.org_id, ctx.org_id),
+    eq(messages.space_id, parent.space_id), readableSpaceSql(ctx.user_id, messages.space_id, messages.org_id), eq(messages.is_deleted, false))).orderBy(desc(messages.created_at)).limit(Math.min(Math.max(1, args.limit ?? 100), 200));
   const [projectedParent, ...projectedReplies] = await projectMessagesForViewer(
     { id: ctx.user_id, org_id: ctx.org_id, role: ctx.role }, [parent, ...replies.reverse()]);
   return textResult({ parent: projectedParent, replies: projectedReplies });
