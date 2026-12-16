@@ -17,8 +17,45 @@ import { db } from './db.js';
 import { agentEmployees, mcpTokens, orgMembers } from '@deft/db/schema';
 import type { TrustLevel } from './mcp-tools/types.js';
 import { OAuthMcpError, resolveOAuthAccessToken } from './oauth-mcp.js';
+import { VerifiedBearerCache, firstMatchInOrder, verifiedBearerKey } from './verified-bearer-cache.js';
 
 const BCRYPT_ROUNDS = 10;
+
+/**
+ * Bearers that already passed bcrypt against a stored hash (see
+ * verified-bearer-cache.ts). It only lets a request skip a compare whose
+ * answer is already known: the row is still read fresh on every request and
+ * every filter, version, scope and membership check still runs. One per
+ * process; another process simply starts cold and runs the full compare.
+ */
+const verifiedBearers = new VerifiedBearerCache();
+const compareCounts = { prefix: 0, gateway: 0 };
+
+/** Every bearer compare in this module goes through here so tests can count them per loop. */
+async function compareBearer(bearer: string, storedHash: string, loop: 'prefix' | 'gateway'): Promise<boolean> {
+  compareCounts[loop] += 1;
+  return bcrypt.compare(bearer, storedHash);
+}
+
+/**
+ * Test hooks: empty the cache and read its counters. Neither can add an
+ * entry or change what a bearer resolves to.
+ */
+export const mcpTokenVerificationCacheForTests = Object.freeze({
+  clear(): void {
+    verifiedBearers.clear();
+    compareCounts.prefix = 0;
+    compareCounts.gateway = 0;
+  },
+  stats(): { size: number; hits: number; misses: number; bcrypt_compares: number; prefix_compares: number; gateway_compares: number } {
+    return {
+      ...verifiedBearers.stats(),
+      bcrypt_compares: compareCounts.prefix + compareCounts.gateway,
+      prefix_compares: compareCounts.prefix,
+      gateway_compares: compareCounts.gateway,
+    };
+  },
+});
 
 export type GatewayEmployee = {
   employee_id: string;
@@ -71,8 +108,11 @@ export type FirstClassMcpAuthentication = Readonly<{
   employee_authorization_version: number | null;
   membership_authorization_version: number;
 }>;
-// Only the successful first-class bcrypt path can populate this map. Plain
-// ToolContext objects, actor strings, cloned principals and OAuth cannot do so.
+// Only a first-class credential whose bearer passed bcrypt can populate this
+// map: either the compare in this request, or a cache entry that was written
+// only after such a compare and whose freshly read row still holds the
+// byte-identical hash. Plain ToolContext objects, actor strings, cloned
+// principals and OAuth cannot do so.
 const firstClassAuthentications = new WeakMap<ResolvedMcpPrincipal, FirstClassMcpAuthentication>();
 export function firstClassMcpAuthentication(principal: ResolvedMcpPrincipal): FirstClassMcpAuthentication | null {
   return firstClassAuthentications.get(principal) ?? null;
@@ -288,54 +328,106 @@ export async function issuePersonalMcpToken(params: {
  * In MVP this is a linear scan. Fine at the <100 employee scale a
  * self-hosted Deft instance operates at.
  */
+const gatewayColumns = {
+  id: agentEmployees.id,
+  org_id: agentEmployees.org_id,
+  slug: agentEmployees.slug,
+  mcp_token_hash: agentEmployees.mcp_token_hash,
+  trust_level: agentEmployees.trust_level,
+  disabled_tools: agentEmployees.disabled_tools,
+  unhealthy: agentEmployees.unhealthy,
+  unhealthy_reason: agentEmployees.unhealthy_reason,
+  is_active: agentEmployees.is_active,
+};
+
+type GatewayRow = {
+  id: string;
+  org_id: string;
+  slug: string;
+  trust_level: string;
+  disabled_tools: string[] | null;
+  unhealthy: boolean;
+  unhealthy_reason: string | null;
+};
+
+function gatewayResult(row: GatewayRow): ResolvedGateway {
+  return {
+    org_id: row.org_id,
+    gateway_employees: [
+      {
+        employee_id: row.id,
+        slug: row.slug,
+        trust_level: row.trust_level as TrustLevel,
+        disabled_tools: row.disabled_tools ?? [],
+        unhealthy: row.unhealthy,
+        unhealthy_reason: row.unhealthy_reason,
+      },
+    ],
+  };
+}
+
 export async function resolveGatewayToken(bearer: string): Promise<ResolvedGateway> {
   if (!bearer || bearer.length < 16) {
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed bearer token');
   }
 
-  const candidates = await db
-    .select({
-      id: agentEmployees.id,
-      org_id: agentEmployees.org_id,
-      slug: agentEmployees.slug,
-      mcp_token_hash: agentEmployees.mcp_token_hash,
-      trust_level: agentEmployees.trust_level,
-      disabled_tools: agentEmployees.disabled_tools,
-      unhealthy: agentEmployees.unhealthy,
-      unhealthy_reason: agentEmployees.unhealthy_reason,
-      is_active: agentEmployees.is_active,
-    })
-    .from(agentEmployees)
-    .where(
-      and(
-        isNotNull(agentEmployees.mcp_token_hash),
-        eq(agentEmployees.is_active, true),
-        eq(agentEmployees.is_deleted, false),
-      ),
-    );
+  const liveEmployeeWithHash = and(
+    isNotNull(agentEmployees.mcp_token_hash),
+    eq(agentEmployees.is_active, true),
+    eq(agentEmployees.is_deleted, false),
+  );
+  const cacheKey = verifiedBearerKey(bearer);
 
+  // A bearer this process already matched: read only that employee, with the
+  // same filters as the scan, and skip the compare only if its stored hash is
+  // still byte-identical. Otherwise fall through to the full scan.
+  // The scan below has no defined order, so when more than one employee hash
+  // matches one bearer, which one wins is not defined today either. Issuance
+  // never gives two employees the same raw token: values are random, and
+  // cloning an employee does not copy its hash. A hit still re-reads that one
+  // row with the scan's filters.
+  const cachedEmployeeId = verifiedBearers.candidate(cacheKey, 'agent_employee');
+  if (cachedEmployeeId) {
+    const [row] = await db
+      .select(gatewayColumns)
+      .from(agentEmployees)
+      .where(and(eq(agentEmployees.id, cachedEmployeeId), liveEmployeeWithHash))
+      .limit(1);
+    if (row && verifiedBearers.confirm(cacheKey, 'agent_employee', row.id, row.mcp_token_hash)) {
+      return gatewayResult(row);
+    }
+    verifiedBearers.forget(cacheKey, 'agent_employee');
+  }
+
+  const candidates = await db
+    .select(gatewayColumns)
+    .from(agentEmployees)
+    .where(liveEmployeeWithHash);
+
+  if (candidates.length > 0) verifiedBearers.recordMiss();
   for (const row of candidates) {
     if (!row.mcp_token_hash) continue;
     // eslint-disable-next-line no-await-in-loop
-    const ok = await bcrypt.compare(bearer, row.mcp_token_hash);
+    const ok = await compareBearer(bearer, row.mcp_token_hash, 'gateway');
     if (!ok) continue;
-    return {
-      org_id: row.org_id,
-      gateway_employees: [
-        {
-          employee_id: row.id,
-          slug: row.slug,
-          trust_level: row.trust_level as TrustLevel,
-          disabled_tools: row.disabled_tools ?? [],
-          unhealthy: row.unhealthy,
-          unhealthy_reason: row.unhealthy_reason,
-        },
-      ],
-    };
+    verifiedBearers.remember(cacheKey, 'agent_employee', row.id, row.mcp_token_hash);
+    return gatewayResult(row);
   }
 
   throw new McpAuthError(401, 'unauthorized', 'Invalid bearer token');
 }
+
+type FirstClassTokenRow = {
+  id: string;
+  org_id: string;
+  user_id: string | null;
+  agent_employee_id: string | null;
+  principal_kind: string;
+  token_hash: string;
+  authorization_version: number;
+  scopes: string[] | null;
+  revoked_at: Date | null;
+};
 
 export async function resolveMcpPrincipal(bearer: string): Promise<ResolvedMcpPrincipal> {
   if (!bearer || bearer.length < 16) {
@@ -357,86 +449,123 @@ export async function resolveMcpPrincipal(bearer: string): Promise<ResolvedMcpPr
       .from(mcpTokens)
       .where(eq(mcpTokens.token_prefix, bearer.slice(0, 18)));
 
-  for (const row of tokenCandidates) {
-    // eslint-disable-next-line no-await-in-loop
-    const ok = await bcrypt.compare(bearer, row.token_hash);
-    if (!ok) continue;
-    // A revoked first-class employee credential must never be resurrected by
-    // the compatibility hash copied to agent_employees.
-    if (row.revoked_at) throw new McpAuthError(401, 'unauthorized', 'Invalid bearer token');
-    if (row.principal_kind === 'human' && row.user_id) {
-      const [member] = await db
-        .select({ role: orgMembers.role, is_active: orgMembers.is_active, authorization_version: orgMembers.app_run_authorization_version })
-        .from(orgMembers)
-        .where(and(eq(orgMembers.org_id, row.org_id), eq(orgMembers.user_id, row.user_id)))
-        .limit(1);
-      if (!member?.is_active) {
-        throw new McpAuthError(403, 'forbidden', 'MCP token owner is not an active org member');
+  // The same prefix read as always, walked in the order it returned. A bearer
+  // this process already matched skips the compare only at its cached row's
+  // own position, and only when that freshly read row's stored hash is
+  // byte-identical to the hash that matched; every other candidate is
+  // compared, so an earlier matching row still wins. Then exactly the same
+  // post-match checks run as after a compare.
+  const cacheKey = verifiedBearerKey(bearer);
+  const cachedTokenId = verifiedBearers.candidate(cacheKey, 'mcp_token');
+  let prefixCompares = 0;
+  const found = await firstMatchInOrder(
+    tokenCandidates,
+    (row) => row.id === cachedTokenId && verifiedBearers.confirm(cacheKey, 'mcp_token', row.id, row.token_hash),
+    (row) => {
+      prefixCompares += 1;
+      return compareBearer(bearer, row.token_hash, 'prefix');
+    },
+  );
+  if (prefixCompares > 0) verifiedBearers.recordMiss();
+  // The cached row was gone, changed, or not the row that matched first.
+  if (cachedTokenId && !(found && !found.compared)) verifiedBearers.forget(cacheKey, 'mcp_token');
+  const matched: FirstClassTokenRow | undefined = found?.row;
+  const comparedNow = found?.compared ?? false;
+  if (matched) {
+    // Everything after the match is the same whether the match came from this
+    // request's compare or from a verified cache hit: the same fresh reads,
+    // the same filters, the same principal or the same error.
+    const row = matched;
+    let principal: ResolvedMcpPrincipal;
+    try {
+      // A revoked first-class employee credential must never be resurrected by
+      // the compatibility hash copied to agent_employees.
+      if (row.revoked_at) throw new McpAuthError(401, 'unauthorized', 'Invalid bearer token');
+      if (row.principal_kind === 'human' && row.user_id) {
+        const [member] = await db
+          .select({ role: orgMembers.role, is_active: orgMembers.is_active, authorization_version: orgMembers.app_run_authorization_version })
+          .from(orgMembers)
+          .where(and(eq(orgMembers.org_id, row.org_id), eq(orgMembers.user_id, row.user_id)))
+          .limit(1);
+        if (!member?.is_active) {
+          throw new McpAuthError(403, 'forbidden', 'MCP token owner is not an active org member');
+        }
+        await db.update(mcpTokens).set({ last_used_at: new Date() }).where(eq(mcpTokens.id, row.id));
+        const human: McpHumanPrincipal = {
+          kind: 'human',
+          token_id: row.id,
+          org_id: row.org_id,
+          user_id: row.user_id,
+          role: member.role as McpHumanPrincipal['role'],
+          scopes: row.scopes ?? [],
+        };
+        firstClassAuthentications.set(human, Object.freeze({
+          token_id: row.id, org_id: row.org_id, principal_kind: 'human', user_id: row.user_id,
+          employee_id: null, token_authorization_version: row.authorization_version,
+          token_hash_digest: createHash('sha256').update(row.token_hash).digest('hex'),
+          scopes: Object.freeze([...(row.scopes ?? [])].sort()), employee_authorization_version: null,
+          membership_authorization_version: member.authorization_version,
+        }));
+        principal = human;
+      } else if (row.principal_kind === 'agent' && row.agent_employee_id) {
+        const [employee] = await db.select({
+          id: agentEmployees.id,
+          slug: agentEmployees.slug,
+          trust_level: agentEmployees.trust_level,
+          disabled_tools: agentEmployees.disabled_tools,
+          unhealthy: agentEmployees.unhealthy,
+          unhealthy_reason: agentEmployees.unhealthy_reason,
+          user_id: agentEmployees.user_id,
+          authorization_version: agentEmployees.app_run_authorization_version,
+        }).from(agentEmployees).where(and(
+          eq(agentEmployees.org_id, row.org_id),
+          eq(agentEmployees.id, row.agent_employee_id),
+          eq(agentEmployees.is_active, true),
+          eq(agentEmployees.is_deleted, false),
+        )).limit(1);
+        if (!employee) {
+          throw new McpAuthError(403, 'forbidden', 'Agent employee is inactive or unavailable');
+        }
+        const [membership] = await db.select({ authorization_version: orgMembers.app_run_authorization_version })
+          .from(orgMembers).where(and(eq(orgMembers.org_id, row.org_id), eq(orgMembers.user_id, employee.user_id))).limit(1);
+        await db.update(mcpTokens).set({ last_used_at: new Date() }).where(eq(mcpTokens.id, row.id));
+        const agent: McpAgentPrincipal = {
+          kind: 'agent',
+          token_id: row.id,
+          org_id: row.org_id,
+          scopes: row.scopes ?? [],
+          gateway_employees: [{
+            employee_id: employee.id,
+            slug: employee.slug,
+            trust_level: employee.trust_level as TrustLevel,
+            disabled_tools: employee.disabled_tools ?? [],
+            unhealthy: employee.unhealthy,
+            unhealthy_reason: employee.unhealthy_reason,
+          }],
+        };
+        firstClassAuthentications.set(agent, Object.freeze({
+          token_id: row.id, org_id: row.org_id, principal_kind: 'agent', user_id: employee.user_id,
+          employee_id: employee.id, token_authorization_version: row.authorization_version,
+          token_hash_digest: createHash('sha256').update(row.token_hash).digest('hex'),
+          scopes: Object.freeze([...(row.scopes ?? [])].sort()), employee_authorization_version: employee.authorization_version,
+          membership_authorization_version: membership?.authorization_version ?? -1,
+        }));
+        principal = agent;
+      } else {
+        throw new McpAuthError(403, 'forbidden', 'MCP token principal is invalid');
       }
-      await db.update(mcpTokens).set({ last_used_at: new Date() }).where(eq(mcpTokens.id, row.id));
-      const principal: McpHumanPrincipal = {
-        kind: 'human',
-        token_id: row.id,
-        org_id: row.org_id,
-        user_id: row.user_id,
-        role: member.role as McpHumanPrincipal['role'],
-        scopes: row.scopes ?? [],
-      };
-      firstClassAuthentications.set(principal, Object.freeze({
-        token_id: row.id, org_id: row.org_id, principal_kind: 'human', user_id: row.user_id,
-        employee_id: null, token_authorization_version: row.authorization_version,
-        token_hash_digest: createHash('sha256').update(row.token_hash).digest('hex'),
-        scopes: Object.freeze([...(row.scopes ?? [])].sort()), employee_authorization_version: null,
-        membership_authorization_version: member.authorization_version,
-      }));
-      return principal;
+    } catch (err) {
+      // A refused credential never keeps an entry. A matched first-class row
+      // also decides this bearer before the gateway path can be reached, so
+      // a gateway entry for it is dropped too.
+      verifiedBearers.forget(cacheKey, 'mcp_token');
+      verifiedBearers.forget(cacheKey, 'agent_employee');
+      throw err;
     }
-    if (row.principal_kind === 'agent' && row.agent_employee_id) {
-      const [employee] = await db.select({
-        id: agentEmployees.id,
-        slug: agentEmployees.slug,
-        trust_level: agentEmployees.trust_level,
-        disabled_tools: agentEmployees.disabled_tools,
-        unhealthy: agentEmployees.unhealthy,
-        unhealthy_reason: agentEmployees.unhealthy_reason,
-        user_id: agentEmployees.user_id,
-        authorization_version: agentEmployees.app_run_authorization_version,
-      }).from(agentEmployees).where(and(
-        eq(agentEmployees.org_id, row.org_id),
-        eq(agentEmployees.id, row.agent_employee_id),
-        eq(agentEmployees.is_active, true),
-        eq(agentEmployees.is_deleted, false),
-      )).limit(1);
-      if (!employee) {
-        throw new McpAuthError(403, 'forbidden', 'Agent employee is inactive or unavailable');
-      }
-      const [membership] = await db.select({ authorization_version: orgMembers.app_run_authorization_version })
-        .from(orgMembers).where(and(eq(orgMembers.org_id, row.org_id), eq(orgMembers.user_id, employee.user_id))).limit(1);
-      await db.update(mcpTokens).set({ last_used_at: new Date() }).where(eq(mcpTokens.id, row.id));
-      const principal: McpAgentPrincipal = {
-        kind: 'agent',
-        token_id: row.id,
-        org_id: row.org_id,
-        scopes: row.scopes ?? [],
-        gateway_employees: [{
-          employee_id: employee.id,
-          slug: employee.slug,
-          trust_level: employee.trust_level as TrustLevel,
-          disabled_tools: employee.disabled_tools ?? [],
-          unhealthy: employee.unhealthy,
-          unhealthy_reason: employee.unhealthy_reason,
-        }],
-      };
-      firstClassAuthentications.set(principal, Object.freeze({
-        token_id: row.id, org_id: row.org_id, principal_kind: 'agent', user_id: employee.user_id,
-        employee_id: employee.id, token_authorization_version: row.authorization_version,
-        token_hash_digest: createHash('sha256').update(row.token_hash).digest('hex'),
-        scopes: Object.freeze([...(row.scopes ?? [])].sort()), employee_authorization_version: employee.authorization_version,
-        membership_authorization_version: membership?.authorization_version ?? -1,
-      }));
-      return principal;
-    }
-    throw new McpAuthError(403, 'forbidden', 'MCP token principal is invalid');
+    // Written only after this request's successful compare and a successful
+    // authentication; never for a failure or a refused credential.
+    if (comparedNow) verifiedBearers.remember(cacheKey, 'mcp_token', row.id, row.token_hash);
+    return principal;
   }
 
   try {
