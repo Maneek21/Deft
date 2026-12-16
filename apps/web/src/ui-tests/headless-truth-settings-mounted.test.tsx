@@ -19,7 +19,7 @@ const fixtures: Record<string, string> = {
   '@/components/app-header-context': 'export function useSetPageContext() {}',
   '@/lib/api': `export const api = { get: async path => Response.json(path === '/api/oauth/readiness'
     ? { https_ready: true, mcp_endpoint_url: 'https://workspace.example.test/api/mcp/v1' }
-    : { tokens: [], grants: [], revoked_tokens: [], revoked_grants: [] }) };`,
+    : { is_guest: false, tokens: [], grants: [], revoked_tokens: [], revoked_grants: [] }) };`,
 };
 
 test('first connection, access choices and hosted connector instructions', async () => {
