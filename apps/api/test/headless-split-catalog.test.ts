@@ -110,11 +110,14 @@ function fingerprint(text: string) {
 // Keep the HTTP handler, schema transforms, sorting and serialization real.
 // Supply only fixture identities, private availability and in-memory event sinks.
 test('personal and employee catalogs retain their wire order and capabilities', async t => {
-  const records = new Map<string,Record<string,unknown>>();
-  const attempts:Record<string,unknown>[]=[];
+  const accounting = () => ({records:new Map<string,Record<string,unknown>>(), attempts:[] as Record<string,unknown>[]});
+  const originalProfiles = accounting();
+  const paginated = accounting();
+  let active = originalProfiles;
   let discoveryReads=0;
   const sink={
     save(entry:any){
+      const {records,attempts}=active;
       attempts.push(structuredClone(entry));
       if(!records.has(entry.id)){
         records.set(entry.id,structuredClone(entry));
@@ -161,11 +164,16 @@ test('personal and employee catalogs retain their wire order and capabilities', 
   const { toolSchemas } = await import('../src/lib/mcp-tools/index.js');
   const employee = JSON.stringify(toolSchemas);
   const snapshot: Record<string, unknown> = {};
-  for (const [name, scopes] of Object.entries(profiles)) {
+  // All Apps scopes plus the admin-only agent control cross the real page
+  // boundary. This separate OAuth caller exercises the personal cursor binding.
+  for (const [name, scopes] of Object.entries({...profiles,pagedPersonal:profiles.apps})) {
+    const extra = name === 'pagedPersonal';
+    active = extra ? paginated : originalProfiles;
+    const {records} = active;
     const principal = {
       org_id: 'org', user_id: 'user', token_id: 'fixture-'+name, scopes,
       ...(!['employee','private'].includes(name)?{client_id:'client-'+name,grant_id:'grant-'+name}:{}),
-      role: name === 'admin' || name === 'guest' ? name : 'member',
+      role: extra ? 'admin' : name === 'admin' || name === 'guest' ? name : 'member',
       kind: name === 'employee' ? 'agent' : name === 'private' ? 'human' : 'oauth',
       gateway_employees: [{ employee_id: 'employee', slug:'helper', unhealthy:false, trust_level:'standard', disabled_tools: [] }],
     };
@@ -190,6 +198,7 @@ test('personal and employee catalogs retain their wire order and capabilities', 
     do {
       const wire=await rpc('tools/list',cursor?{cursor}:{});
       assert.ok(Buffer.byteLength(wire)<=65536);
+      if (name === 'apps') assert.equal(Buffer.byteLength(wire),64431);
       const page=JSON.parse(wire);
       assert.ok(Array.isArray(page.result.tools)&&page.result.tools.length);
       collected.push(...page.result.tools);
@@ -246,6 +255,37 @@ test('personal and employee catalogs retain their wire order and capabilities', 
     assert.equal(new Set(names).size,names.length);
     assert.deepEqual(names.filter(n=>n.startsWith('app_private_')),name==='private'
       ? ['app_private_resource_cite','app_private_resource_read','app_private_resource_search']:[]);
+    if (name === 'apps') {
+      assert.equal(names.length,106);
+      assert.equal(pages.length,1);
+      assert.equal(Buffer.byteLength(list),64431);
+    }
+    if (extra) {
+      assert.equal(pages.length,2);
+      assert.equal(cursors.size,1);
+      assert.equal(names.length,107);
+      assert.deepEqual(names,[...expectedNames('apps'),'agent_employee_update_state'].sort());
+      assert.deepEqual(names,[...names].sort());
+      assert.equal(paginated.records.size,11);
+      assert.equal(paginated.attempts.length,22);
+      const patches = [{},{},{},{},{org_id:'other'},{user_id:'other'},{client_id:'other'},
+        {},{grant_id:'other'},{},{}];
+      for (const [index,[id,entry]] of [...paginated.records].entries()) {
+        const who = {...principal,...patches[index]};
+        const ok = index === 0 || index === 10;
+        assert.match(id,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+        assert.ok(!originalProfiles.records.has(id));
+        assert.deepEqual(paginated.attempts.slice(2*index,2*index+2),[entry,entry]);
+        assert.deepEqual(entry,{
+          id,org_id:who.org_id,user_id:who.user_id,client_id:who.client_id,event:'mcp_tool_call',
+          metadata:{tool_name:'tools/list',idempotency_key:null,idempotency_digest:null,
+            success:ok,outcome:ok?'ok':'refused',surface:'jsonrpc',request_id:id,
+            principal_kind:'oauth',token_id:null,grant_id:who.grant_id},
+        });
+      }
+      t.diagnostic('Personal continuation passed with two pages, nine cursor refusals and 11 matching retry pairs');
+      continue;
+    }
     assert.deepEqual(names,expectedNames(name));
     assert.deepEqual(names, [...names].sort());
     assert.equal(names.includes('app_private_resource_read'), name === 'private');
@@ -271,8 +311,9 @@ test('personal and employee catalogs retain their wire order and capabilities', 
     snapshot[name] = [names.length, pages, ...fingerprint(JSON.stringify(names)), ...fingerprint(list), ...fingerprint(JSON.stringify(JSON.parse(capabilities).result.capabilities)),
       ...(workspace ? fingerprint(workspace) : [])];
   }
-  assert.equal(records.size,34);
-  assert.equal(attempts.length,68);
+  const {records,attempts}=originalProfiles;
+  assert.equal(records.size,24);
+  assert.equal(attempts.length,48);
   const kinds:string[]=[];
   for(const [id,entry] of records){
     assert.match(id,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
@@ -281,11 +322,20 @@ test('personal and employee catalogs retain their wire order and capabilities', 
     assert.equal(metadata.request_id,id);
     kinds.push(String(entry.tool_name??metadata.tool_name));
   }
-  assert.deepEqual(kinds.sort(),[...Array(2).fill('tool_describe'),...Array(27).fill('tools/list'),...Array(5).fill('workspace_capabilities')]);
+  assert.deepEqual(kinds.sort(),[...Array(2).fill('tool_describe'),...Array(17).fill('tools/list'),...Array(5).fill('workspace_capabilities')]);
   const entries=[...records.values()];
-  assert.equal(entries.filter(row=>(row.metadata as any).outcome==='refused').length,17);
+  assert.equal(entries.filter(row=>(row.metadata as any).outcome==='refused').length,8);
   assert.equal(entries.filter(row=>row.tool_name==='tools/list'&&row.success===true).length,2);
-  assert.equal(entries.filter(row=>(row.metadata as any).outcome==='ok').length,17);
+  assert.equal(entries.filter(row=>(row.metadata as any).outcome==='ok').length,16);
+  const outcomes = entries.map(row => {
+    const metadata = row.metadata as Record<string,unknown>;
+    return String(row.tool_name ?? metadata.tool_name) + '/' + String(metadata.outcome);
+  });
+  assert.deepEqual(outcomes.sort(), [
+    ...Array(2).fill('tool_describe/ok'), ...Array(9).fill('tools/list/ok'),
+    ...Array(8).fill('tools/list/refused'), ...Array(5).fill('workspace_capabilities/ok'),
+  ]);
+  t.diagnostic('Original profiles passed with 24 records, 48 attempts, 16 successes and eight refusals');
   assert.equal(JSON.stringify(toolSchemas), employee);
   const { HUMAN_TOOLS: tools, HUMAN_TOOL_SCOPES, HUMAN_READ_TOOLS, HUMAN_WRITE_TOOLS } = human;
   assert.equal(tools.wiki_search, tools.memory_recall);
