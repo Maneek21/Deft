@@ -777,6 +777,7 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
   // Each unkeyed submission occupies its own slot and evaluates live targets.
   const leave = await enterBulkLane(intent?.lock ?? Symbol(),remaining);
   if (!leave) return noBulkChange();
+  const releaseLane = leave;
   let priorReceipt = false;
   let authorized = false;
   let advisory = false;
@@ -800,7 +801,7 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
     const deliver = () => completion ??= ready.then(async committed => {
       if (!committed) return;
       try { await finish(); }
-      finally { leave(); }
+      finally { releaseLane(); }
     });
     try { register(deliver); }
     catch { throw new BulkRefused(noBulkChange()); }
