@@ -1,14 +1,14 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { EMPTY_DOCUMENT, markdownToJson } from '@deft/doc-schema';
-import { docFavorites, documents, drives } from '@deft/db/documents';
-import { mcpTokens } from '@deft/db/schema';
+import { docFavorites, docFolders, docFolderLinks, documents, documentShares, driveMembers, drives } from '@deft/db/documents';
+import { mcpTokens, users } from '@deft/db/schema';
 import type { DbTransaction } from '../../../db.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { createNoteDocumentInTx, documentIdForNoteRef, noteContentJson, noteToolError,
   readNoteDocument, searchNoteDocuments, type JSONContent } from '../../../legacy-notes.js';
 import { createDocumentInTx, DocumentRefusal, lockDocumentActorInTx, updateDocumentInTx } from '../../../documents.js';
-import { visibleDocumentCondition } from '../../../document-access.js';
+import { documentFolderLinksQuery, visibleDocumentCondition, visibleDriveCondition } from '../../../document-access.js';
 import { emitDocumentUpdated } from '../../../document-access-events.js';
 import { toolImages, linkToolImagesInTx } from '../../../note-tool-images.js';
 import { buildInitialSpreadsheetFromToolParams } from '../../../sheet-agent-tools.js';
@@ -77,28 +77,106 @@ function invalid(message: string): never {
   throw new DocumentRefusal(400, 'VALIDATION_ERROR', message);
 }
 
-async function createInTx(tx: DbTransaction, ctx: HumanToolContext, args: Record<string, unknown>) {
+const targetId = z.string().trim().min(1).max(200);
+const placementSchema = z.object({
+  drive_id: targetId.optional(),
+  folder_id: targetId.nullable().optional(),
+  parent_document_id: targetId.nullable().optional(),
+  kind: z.enum(['document', 'spreadsheet']).optional(),
+});
+type Placement = z.infer<typeof placementSchema>;
+
+function reviewPlacement(): never {
+  throw new DocumentRefusal(409, 'PREVIEW_REQUIRED', 'Choose a location only you can open or review sharing in Deft.');
+}
+
+// The domain writer checks edit rights separately. Even a personal drive
+// can have grants to other people or entire chats. Lock the drive before
+// reading grants in a fresh statement, including after waiting on a move.
+async function privatePlacement(tx: DbTransaction, ctx: HumanToolContext, placement: Placement) {
+  const { org_id: orgId, user_id: userId } = ctx;
+  const { drive_id, folder_id, parent_document_id: parentId } = placement;
+  const parent = async () => {
+    const [row] = await tx.select({ drive_id: documents.drive_id }).from(documents)
+      .where(and(eq(documents.id, parentId!), visibleDocumentCondition(userId, orgId))).limit(1);
+    return row?.drive_id ?? reviewPlacement();
+  };
+  const selected = drive_id ?? (parentId ? await parent() : undefined);
+  const lockDrive = async () => {
+    const [row] = await tx.select({ id: drives.id, kind: drives.kind, owner_user_id: drives.owner_user_id }).from(drives)
+      .where(and(eq(drives.org_id, orgId), eq(drives.is_deleted, false), isNull(drives.frozen_at),
+        selected ? and(eq(drives.id, selected), visibleDriveCondition(userId, orgId))
+          : and(eq(drives.kind, 'personal'), eq(drives.owner_user_id, userId)))).for('update');
+    return row;
+  };
+  let drive = await lockDrive();
+  if (!drive && !selected && !folder_id) {
+    // No My drive yet. Its provisioner locks the account FOR SHARE.
+    // Serialize first use without waiting on a competing lock upgrade,
+    // then check again before allowing the normal private setup.
+    const [account] = await tx.select({ id: users.id }).from(users)
+      .where(and(eq(users.id, userId), eq(users.kind, 'human'))).for('update', { skipLocked: true });
+    if (!account) reviewPlacement();
+    drive = await lockDrive();
+    if (!drive) return;
+  }
+  if (!drive || (drive.kind !== 'private' && !(drive.kind === 'personal' && drive.owner_user_id === userId))) reviewPlacement();
+  const [other] = await tx.select({ id: driveMembers.id }).from(driveMembers).where(and(
+    eq(driveMembers.org_id, orgId), eq(driveMembers.drive_id, drive.id),
+    or(ne(driveMembers.principal_type, 'user'), ne(driveMembers.principal_id, userId)),
+  )).limit(1);
+  if (other) reviewPlacement();
+  if (parentId) {
+    if (await parent() !== drive.id) reviewPlacement();
+    const [share] = await tx.select({ id: documentShares.id }).from(documentShares).where(and(
+      eq(documentShares.org_id, orgId), eq(documentShares.document_id, parentId),
+      or(ne(documentShares.principal_type, 'user'), ne(documentShares.principal_id, userId)),
+    )).limit(1);
+    if (share || (await tx.execute(documentFolderLinksQuery(orgId, parentId))).rows.length) reviewPlacement();
+  }
+  if (folder_id) {
+    // A link on any ancestor grants the chat access, regardless of
+    // whether the caller is a member of that chat.
+    const tree = await tx.execute(sql`WITH RECURSIVE path(id, parent) AS (
+      SELECT id, parent_folder_id FROM ${docFolders}
+      WHERE org_id = ${orgId} AND drive_id = ${drive.id} AND id = ${folder_id} AND NOT is_deleted
+      UNION
+      SELECT f.id, f.parent_folder_id FROM ${docFolders} f JOIN path p ON p.parent = f.id
+      WHERE f.org_id = ${orgId} AND f.drive_id = ${drive.id} AND NOT f.is_deleted
+    ) SELECT bool_or(path.parent IS NULL) AND count(link.id) = 0 AS private_path
+      FROM path LEFT JOIN ${docFolderLinks} link ON link.folder_id = path.id
+        AND link.drive_id = ${drive.id} AND link.org_id = ${orgId}`);
+    if ((tree.rows[0] as { private_path?: boolean } | undefined)?.private_path !== true) reviewPlacement();
+  }
+  return selected;
+}
+
+async function createInTx(tx: DbTransaction, ctx: HumanToolContext, args: Record<string, unknown>,
+  lockActor: () => Promise<void>) {
   const orgId = ctx.org_id;
   const userId = ctx.user_id;
   const title = (typeof args.title === 'string' && args.title.trim()) || invalid('title is required');
-  const target = (id: unknown) => {
-    if (id === undefined || id === null || id === '') return undefined;
-    return typeof id === 'string' ? id : invalid('Invalid action target');
-  };
-  const input = { orgId, userId, title,
-    driveId: target(args.drive_id), folderId: target(args.folder_id), parentDocumentId: target(args.parent_document_id) };
+  const parsed = placementSchema.safeParse(args);
+  if (!parsed.success) invalid('Use nonempty placement IDs up to 200 characters and a valid document kind.');
+  const { folder_id: folderId, parent_document_id: parentDocumentId } = parsed.data;
+  if (folderId && parentDocumentId) invalid('Choose a folder or a parent document.');
   if (args.kind === 'spreadsheet' && !sheetsEnabled()) {
     throw new DocumentRefusal(404, 'FEATURE_DISABLED', 'Spreadsheets are not enabled');
   }
   if (args.markdown != null && typeof args.markdown !== 'string') invalid('markdown must be text');
   const markdown = typeof args.markdown === 'string' ? args.markdown : '';
+  if (args.kind === 'spreadsheet' && parentDocumentId) {
+    throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Spreadsheets cannot be nested as sub-pages');
+  }
+  await lockActor();
+  const driveId = await privatePlacement(tx, ctx, parsed.data);
+  const input = { orgId, userId, title, driveId, folderId, parentDocumentId };
   if (args.kind === 'spreadsheet') {
     if (markdown.trim()) invalid('Spreadsheets do not accept markdown; use columns and initial_rows instead');
     const built = buildInitialSpreadsheetFromToolParams(args);
     if (!built.ok) throw new DocumentRefusal(400, built.code, built.error);
     return createDocumentInTx(tx, { ...input, kind: 'spreadsheet', sheet: built.snapshot });
   }
-  if (args.kind != null && args.kind !== '' && args.kind !== 'document') invalid('kind must be "document" or "spreadsheet"');
   const json = parseContent(() => (markdown.trim() ? markdownToJson(markdown) : structuredClone(EMPTY_DOCUMENT)) as JSONContent);
   const images = await toolImages(tx, { orgId, uploaderId: userId, documentId: null, json });
   const created = await createDocumentInTx(tx, { ...input, json: images.json });
@@ -122,9 +200,19 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
   const updated = metadata || typeof args.is_pinned === 'boolean';
   let finish: (() => Promise<void>) | undefined;
   const authority = documentWriteAuthority(ctx);
+  const locked = new WeakSet<DbTransaction>();
+  async function lockActor(tx: DbTransaction) {
+    if (locked.has(tx)) return;
+    if (await lockDocumentActorInTx(tx, { id: userId, org_id: orgId }) !== ctx.role) throw new McpWriteError('FORBIDDEN');
+    locked.add(tx);
+  }
   const unsupported = tool === 'note_update' && args.content !== undefined;
   return {
-    authorizeUnkeyed: (tx: DbTransaction) => authorizeUnkeyed(tx, ctx, authority.authorize),
+    authorizeUnkeyed: async (tx: DbTransaction) => {
+      if (!await authorizeUnkeyed(tx, ctx, authority.authorize)) return false;
+      locked.add(tx);
+      return true;
+    },
     // Check target-specific permissions under the drive locks in effect,
     // after the platform has compared the exact intent. Replay uses the
     // current reader's visibility in project, never the original writer's.
@@ -150,6 +238,7 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
       if (unsupported) throw new DocumentRefusal(409, 'UNSUPPORTED_IN_CLIENT', 'Open the document in Deft to make this change.');
       if (tool === 'note_update') {
         if (typeof args.note_id !== 'string' || !args.note_id.trim()) invalid('note_id is required');
+        await lockActor(tx);
         const id = await documentIdForNoteRef(orgId, args.note_id, tx);
         if (metadata) {
           await updateDocumentInTx(tx, { orgId, userId, documentId: id, patch: { title, icon } });
@@ -170,7 +259,7 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
         return id;
       }
       if (tool === 'document_create') {
-        const created = await createInTx(tx, ctx, args);
+        const created = await createInTx(tx, ctx, args, () => lockActor(tx));
         finish = created.finish;
         return created.document.id;
       }
@@ -182,6 +271,8 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
       if (visibility !== 'private') {
         throw new DocumentRefusal(409, 'PREVIEW_REQUIRED', 'Create a private note and review sharing in Deft.');
       }
+      await lockActor(tx);
+      await privatePlacement(tx, ctx, {});
       const created = await createNoteDocumentInTx(tx, {
         orgId, userId, visibility, spaceId: null, title: title || 'Untitled',
         json: parseContent(() => noteContentJson(content ?? '')), icon: icon ?? null,

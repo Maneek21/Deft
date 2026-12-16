@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { HumanToolContext } from '../src/lib/mcp-tools/human/shared.js';
-import { documents, documentSpreadsheets } from '@deft/db/documents';
+import { documents, documentSpreadsheets, driveMembers, drives, documentShares } from '@deft/db/documents';
+import { orgMembers } from '@deft/db/schema';
 import { db, type DbTransaction } from '../src/lib/db.js';
 import { docsTools, documentTransaction } from '../src/lib/mcp-tools/human/domains/docs.js';
 import { mcpIntent } from '../src/lib/mcp-intent.js';
@@ -140,15 +141,16 @@ test('creation exercises the real drive guard, document and sheet writers in ord
     const tx = {
       execute: async () => { trace.push('lock/role'); return { rows: [{ role }] }; },
       select: () => {
+        let current: unknown;
         const query = {
-          from: () => query, where: () => query, limit: () => query,
+          from: (table: unknown) => { current = table; return query; }, where: () => query, limit: () => query,
           for: (lock: string) => {
             trace.push(lock);
-            return lock === 'update' ? [{ id: 'drive' }] : [{ role: 'member', scopes: ctx.scopes }];
+            return lock === 'update' ? [{ id: 'drive', kind: 'personal', owner_user_id: 'user' }] : [{ role: 'member', scopes: ctx.scopes }];
           },
           then: (resolve: (rows: unknown[]) => unknown) => {
             trace.push('read');
-            resolve([{ last: 1, kind, title: 'created' }]);
+            resolve(current === driveMembers ? [] : [{ last: 1, kind, title: 'created' }]);
           },
         };
         return query;
@@ -158,18 +160,19 @@ test('creation exercises the real drive guard, document and sheet writers in ord
           trace.push('insert');
           writes.push(table);
           if (table === documentSpreadsheets) assert.equal(values.document_id, 'doc');
-          else assert.deepEqual([values.org_id, values.created_by, values.kind, values.icon], ['org', 'user', kind, undefined]);
+          else assert.deepEqual([values.org_id, values.created_by, values.kind, values.icon, values.drive_id], ['org', 'user', kind, undefined, 'drive']);
           return { returning: () => [{ id: 'doc' }] };
         },
       }),
     } as unknown as DbTransaction;
-    const adapter = documentTransaction('document_create', { title: 'created', icon: ' pin ', drive_id: 'drive', kind }, ctx);
+    const adapter = documentTransaction('document_create', { title: 'created', icon: ' pin ', drive_id: ' drive ', folder_id: null, parent_document_id: null, kind }, ctx);
     if (kind === 'spreadsheet') {
       process.env.DEFT_SHEETS_ENABLED = 'false';
       await assert.rejects(adapter.effect(tx), { code: 'FEATURE_DISABLED' });
       assert.deepEqual(trace, []);
     }
     process.env.DEFT_SHEETS_ENABLED = 'true';
+    assert.equal(await adapter.authorizeUnkeyed(tx), true);
     await assert.rejects(adapter.effect(tx), { code: 'FORBIDDEN_ROLE' });
     assert.deepEqual(writes, []);
     trace.length = 0;
@@ -181,7 +184,7 @@ test('creation exercises the real drive guard, document and sheet writers in ord
     assert.equal(projected.document_id, 'doc');
     assert.equal(projected.kind ?? 'document', kind);
     assert.deepEqual(writes, kind === 'document' ? [documents] : [documents, documentSpreadsheets]);
-    assert.equal(trace.length, kind === 'document' ? 9 : 10);
+    assert.equal(trace.length, kind === 'document' ? 11 : 12);
     t.diagnostic(kind + ' explicit drive, no images, through projection: ' + trace.length + ' statements');
     writes.length = 0;
     let transactions = 0;
@@ -190,7 +193,7 @@ test('creation exercises the real drive guard, document and sheet writers in ord
       await run(tx);
       throw new Error('lost reply');
     });
-    const lost = await call('document_create', { title: 'created', icon: ' pin ', drive_id: 'drive', kind });
+    const lost = await call('document_create', { title: 'created', icon: ' pin ', drive_id: ' drive ', folder_id: null, parent_document_id: null, kind });
     assert.match(lost.content[0]!.text, /UNKEYED_COMPLETION_UNKNOWN/);
     assert.equal(transactions, 1);
     assert.equal(writes.filter(table => table === documents).length, 1);
@@ -366,4 +369,79 @@ test('expiry after a staged pin rolls back without starting projection', async t
   assert.equal(JSON.parse(answer.content[0]!.text).code, 'FORBIDDEN');
   assert.deepEqual(effects, ['staged', 'rollback']);
   assert.equal(reads.length, 0);
+});
+
+test('malformed placement never falls back to the default drive', async () => {
+  for (const kind of ['document', 'spreadsheet']) {
+    for (const key of ['drive_id', 'folder_id', 'parent_document_id']) {
+      for (const value of ['', '   ', 5, false, 'x'.repeat(201), ...(key === 'drive_id' ? [null] : [])]) {
+        const adapter = documentTransaction('document_create', { kind, title: 'new', [key]: value }, ctx);
+        await assert.rejects(adapter.effect({} as DbTransaction), { code: 'VALIDATION_ERROR' });
+      }
+    }
+    for (const value of [null, '', 'other']) {
+      await assert.rejects(documentTransaction('document_create', { kind: value, title: 'new' }, ctx)
+        .effect({} as DbTransaction), { code: 'VALIDATION_ERROR' });
+    }
+  }
+});
+
+test('a shared drive, parent grant, linked folder or moved parent stops creation before setup', async () => {
+  for (const scenario of ['open', 'extra member', 'default', 'parent', 'moved', 'folder', 'note']) {
+    for (const kind of ['document', 'spreadsheet']) {
+      if (kind === 'spreadsheet' && ['parent', 'moved', 'note'].includes(scenario)) continue;
+      const trace: string[] = [];
+      const tx = {
+        execute: async () => ({ rows: [{ role: 'edit' }] }),
+        select: () => {
+          let table: unknown;
+          const read = () => {
+            if (table === orgMembers) return [{ role: 'member' }];
+            if (table === drives) { trace.push('drive'); return [{ id: 'drive', owner_user_id: 'user',
+              kind: scenario === 'open' ? 'open' : 'personal' }]; }
+            if (table === driveMembers) { trace.push('members'); return ['default', 'extra member', 'note'].includes(scenario) ? [{ id: 'other' }] : []; }
+            if (table === documents) {
+              trace.push('parent');
+              return [{ id: 'parent', drive_id: scenario === 'moved' && trace.includes('drive') ? 'other' : 'drive', kind: 'document' }];
+            }
+            if (table === documentShares) return [{ id: 'share' }];
+            throw new Error('unexpected preparation');
+          };
+          const query = { from: (value: unknown) => { table = value; return query; }, where: () => query,
+            limit: () => query, for: read, then: (resolve: (rows: unknown[]) => unknown) => resolve(read()) };
+          return query;
+        },
+      } as unknown as DbTransaction;
+      const args = { title: 'new', kind, confirmed: true, plan_token: 'untrusted',
+        ...(scenario === 'default' || scenario === 'note' ? {} : { drive_id: 'drive' }),
+        ...(['parent', 'moved'].includes(scenario) ? { parent_document_id: 'parent' } : {}),
+        ...(scenario === 'folder' ? { folder_id: 'folder' } : {}),
+        ...(kind === 'document' ? { markdown: '<img src="file:private">' } : { columns: 123 }) };
+      const adapter = documentTransaction(scenario === 'note' ? 'note_create' : 'document_create', args, ctx);
+      await assert.rejects(adapter.effect(tx), { code: 'PREVIEW_REQUIRED' }, scenario);
+      assert.ok(trace.includes('drive'));
+    }
+  }
+});
+
+test('a pin effect locks the actor before drive visibility when no unkeyed guard ran', async () => {
+  const trace: string[] = [];
+  const tx = {
+    execute: async () => { trace.push('actor'); return { rows: [] }; },
+    select: () => {
+      let table: unknown;
+      const query = {
+        from: (value: unknown) => { table = value; return query; }, where: () => query, innerJoin: () => query,
+        limit: () => query, then: (resolve: (rows: unknown[]) => unknown) => resolve([]),
+        for: () => {
+          if (table === orgMembers) { trace.push('membership'); return member; }
+          trace.push('drive');
+          return [];
+        },
+      };
+      return query;
+    },
+  } as unknown as DbTransaction;
+  await assert.rejects(documentTransaction('note_update', { note_id: 'doc', is_pinned: false }, ctx).effect(tx), { code: 'NOT_FOUND' });
+  assert.deepEqual(trace, ['actor', 'actor', 'membership', 'drive']);
 });

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
 import { nativeCreateRequests, oauthClients, oauthGrants } from '@deft/db/schema';
 import * as oauth from '../src/lib/oauth-mcp.js';
+import { createDocument } from '../src/lib/documents.js';
 import { env } from '../src/lib/env.js';
 import { mcpIntent } from '../src/lib/mcp-intent.js';
 import { test } from 'node:test';
@@ -21,7 +22,8 @@ test('document receipt and document share the same commit and live authority', {
     const { tokenId } = await issuePersonalMcpToken({ orgId, userId: member, createdBy: member, name: 'fixture', scopes });
     const ctx = { org_id: orgId, user_id: member, role: 'member' as const, principal_kind: 'human' as const,
       token_id: tokenId, scopes };
-    const payload = { title: 'transaction fixture', drive_id: fx.workspaceDriveId };
+    const personalDrive = await fx.insertDrive({ kind: 'personal', ownerUserId: member });
+    const payload = { title: 'transaction fixture', drive_id: personalDrive };
     const create = docsTools.find(tool => tool.name === 'document_create')!.handler;
     assert.match((await create({ ...payload, idempotency_key: 'legacy' }, ctx)).content[0]!.text, /UNKNOWN_COMPLETION/);
     // The isolated test operation has never had a legacy writer. Production
@@ -84,8 +86,58 @@ test('document receipt and document share the same commit and live authority', {
         'notifications', 'attention_items', 'native_create_requests'].map(async name =>
         (await client.query('SELECT count(*) FROM ' + name + ' WHERE org_id=$1', [orgId])).rows[0].count)),
     });
-    const baseline = await state();
     const createNote = docsTools.find(tool => tool.name === 'note_create')!.handler;
+    const shared = await fx.insertDrive({ kind: 'private' });
+    await fx.addDriveMember(shared, { user: member }, 'full');
+    await fx.addDriveMember(shared, { space: fx.spaces.team }, 'view');
+    const parent = await fx.insertDocument({ driveId: personalDrive });
+    await fx.share(parent, { user: fx.people.member2 }, 'view');
+    const inherited = await createDocument({ orgId, userId: member, title: 'Web child', parentDocumentId: parent });
+    assert.equal((await client.query('SELECT id FROM document_shares WHERE org_id=$1 AND document_id=$2 AND principal_id=$3',
+      [orgId, inherited.id, fx.people.member2])).rowCount, 1);
+    const folder = await fx.insertFolder({ driveId: personalDrive });
+    const nested = await fx.insertFolder({ driveId: personalDrive, parentFolderId: folder });
+    await fx.linkFolder(folder, fx.spaces.team, 'view');
+    const previousFlag = process.env.DEFT_SHEETS_ENABLED;
+    try {
+      process.env.DEFT_SHEETS_ENABLED = 'true';
+      for (const kind of ['document', 'spreadsheet']) {
+        const input = { kind, title: 'Private ' + kind };
+        const created = await create(input, ctx);
+        const id = JSON.parse(created.content[0]!.text).document_id;
+        assert.equal((await client.query('SELECT drive_id FROM documents WHERE org_id=$1 AND id=$2', [orgId, id])).rows[0].drive_id, personalDrive);
+        const before = await state();
+        for (const target of [{ drive_id: fx.workspaceDriveId }, { drive_id: shared }, { folder_id: nested },
+          ...(kind === 'document' ? [{ parent_document_id: parent }, { parent_document_id: inherited.id }] : [])]) {
+          assert.match((await create({ ...input, ...target, confirmed: true }, ctx)).content[0]!.text, /PREVIEW_REQUIRED/);
+          assert.deepEqual(await state(), before);
+        }
+        await client.query('BEGIN');
+        await client.query('SELECT id FROM drives WHERE org_id=$1 AND id=$2 FOR UPDATE', [orgId, personalDrive]);
+        const changing = create(input, ctx);
+        try {
+          const deadline = Date.now() + 5000;
+          while (!(await client.query('SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))')).rowCount) {
+            assert.ok(Date.now() < deadline, 'default drive must block creation');
+            await new Promise(resolve => setTimeout(resolve, 20));
+          }
+          await fx.addDriveMember(personalDrive, { user: fx.people.member2 }, 'view');
+          await client.query('COMMIT');
+        } catch (error) {
+          await client.query('ROLLBACK');
+          throw error;
+        }
+        assert.match((await changing).content[0]!.text, /PREVIEW_REQUIRED/);
+        assert.match((await createNote({ title: 'default' }, ctx)).content[0]!.text, /PREVIEW_REQUIRED/);
+        await client.query('DELETE FROM drive_members WHERE org_id=$1 AND drive_id=$2 AND principal_id=$3',
+          [orgId, personalDrive, fx.people.member2]);
+        assert.deepEqual(await state(), before);
+      }
+    } finally {
+      if (previousFlag === undefined) delete process.env.DEFT_SHEETS_ENABLED;
+      else process.env.DEFT_SHEETS_ENABLED = previousFlag;
+    }
+    const baseline = await state();
     for (const visibility of ['space', 'org']) {
       const result = await createNote({ visibility, visibility_space_id: fx.spaces.team, is_pinned: true, confirmed: true,
         content: '<img src="file:private">' }, renewed);
@@ -100,7 +152,7 @@ test('document receipt and document share the same commit and live authority', {
       const expires = new Date(Date.now() + 2500);
       await client.query('UPDATE oauth_access_tokens SET expires_at=$3 WHERE org_id=$1 AND id=$2', [orgId, renewed.token_id, expires]);
       await client.query('BEGIN');
-      await client.query('SELECT id FROM drives WHERE org_id=$1 AND id=$2 FOR UPDATE', [orgId, fx.workspaceDriveId]);
+      await client.query('SELECT id FROM drives WHERE org_id=$1 AND id=$2 FOR UPDATE', [orgId, personalDrive]);
       const pending = attempt();
       try {
         let blocked = false;
@@ -113,10 +165,10 @@ test('document receipt and document share the same commit and live authority', {
         await new Promise(resolve => setTimeout(resolve, Math.max(0, expires.getTime() - Date.now()) + 50));
       } finally {
         await client.query('ROLLBACK');
-        const result = await pending;
-        assert.equal(JSON.parse(result.content[0]!.text).code, 'FORBIDDEN');
-        assert.doesNotMatch(result.content[0]!.text, /expired title|expired creation|document_id/);
       }
+      const result = await pending;
+      assert.equal(JSON.parse(result.content[0]!.text).code, 'FORBIDDEN');
+      assert.doesNotMatch(result.content[0]!.text, /expired title|expired creation|document_id/);
       assert.deepEqual(await state(), baseline);
     }
     await client.query('UPDATE oauth_access_tokens SET expires_at=$3 WHERE org_id=$1 AND id=$2',
