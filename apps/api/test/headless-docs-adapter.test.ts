@@ -158,12 +158,12 @@ test('creation exercises the real drive guard, document and sheet writers in ord
           trace.push('insert');
           writes.push(table);
           if (table === documentSpreadsheets) assert.equal(values.document_id, 'doc');
-          else assert.deepEqual([values.org_id, values.created_by, values.kind], ['org', 'user', kind]);
+          else assert.deepEqual([values.org_id, values.created_by, values.kind, values.icon], ['org', 'user', kind, 'pin']);
           return { returning: () => [{ id: 'doc' }] };
         },
       }),
     } as unknown as DbTransaction;
-    const adapter = documentTransaction('document_create', { title: 'created', drive_id: 'drive', kind }, ctx);
+    const adapter = documentTransaction('document_create', { title: 'created', icon: ' pin ', drive_id: 'drive', kind }, ctx);
     if (kind === 'spreadsheet') {
       process.env.DEFT_SHEETS_ENABLED = 'false';
       await assert.rejects(adapter.effect(tx), { code: 'FEATURE_DISABLED' });
@@ -181,7 +181,7 @@ test('creation exercises the real drive guard, document and sheet writers in ord
     assert.equal(projected.document_id, 'doc');
     assert.equal(projected.kind ?? 'document', kind);
     assert.deepEqual(writes, kind === 'document' ? [documents] : [documents, documentSpreadsheets]);
-    assert.equal(trace.length, kind === 'document' ? 12 : 13);
+    assert.equal(trace.length, kind === 'document' ? 9 : 10);
     t.diagnostic(kind + ' explicit drive, no images, through projection: ' + trace.length + ' statements');
     writes.length = 0;
     let transactions = 0;
@@ -190,7 +190,7 @@ test('creation exercises the real drive guard, document and sheet writers in ord
       await run(tx);
       throw new Error('lost reply');
     });
-    const lost = await call('document_create', { title: 'created', drive_id: 'drive', kind });
+    const lost = await call('document_create', { title: 'created', icon: ' pin ', drive_id: 'drive', kind });
     assert.match(lost.content[0]!.text, /UNKEYED_COMPLETION_UNKNOWN/);
     assert.equal(transactions, 1);
     assert.equal(writes.filter(table => table === documents).length, 1);
@@ -206,4 +206,54 @@ test('transaction faults return a fixed error without internal detail', async t 
     assert.doesNotMatch(result.content[0]!.text, /fixture private detail/);
     assert.match(result.content[0]!.text, /UNKNOWN_COMPLETION|Server error/);
   }
+});
+
+test('credentials and intent comparison precede domain validation', async t => {
+  const secret = createHmac('sha256', env.JWT_SECRET).update('workspace-receipts-v1').digest();
+  const receipt = { ...mcpIntent(secret, writeScope('document_create', 'create', ctx), { title: 'original' }), resource_id: 'doc' };
+  fake(t, [member, [], member, credential, [receipt]]);
+  for (const [input, code] of [[{ title: 123 }, 'FORBIDDEN'], [{ ...args, title: 123 }, 'IDEMPOTENCY_CONFLICT']] as const) {
+    const result = await call('document_create', input);
+    assert.equal(JSON.parse(result.content[0]!.text).code, code);
+  }
+});
+
+test('metadata validation matches web limits before locks', async () => {
+  for (const tool of ['note_create', 'document_create', 'note_update'] as const) {
+    for (const fields of [{ title: 'x'.repeat(501) }, { title: 7 }, { icon: ' ' }, { icon: 'a'.repeat(65) },
+      { icon: 2 }, { is_pinned: 'true' }]) {
+      await assert.rejects(documentTransaction(tool, { title: 'ok', note_id: 'id', ...fields }, ctx)
+        .effect({} as DbTransaction), { code: 'VALIDATION_ERROR' });
+    }
+    for (const icon of [null, ' a ', ' ' + 'a'.repeat(64)]) {
+      const stop = new Proxy({}, { get() { throw new Error('entered service'); } });
+      await assert.rejects(documentTransaction(tool, { note_id: 'id', drive_id: 'drive', title: 'x'.repeat(500) + ' ', icon }, ctx)
+        .effect(stop as DbTransaction), /entered service/);
+    }
+  }
+});
+
+test('dense note writes read only metadata and point to a separate content read', async () => {
+  for (const kind of ['document', 'spreadsheet']) {
+    const tx = { select(fields: object) {
+      assert.deepEqual(Object.keys(fields).sort(), ['kind', 'title']);
+      const query = { from: () => query, where: () => query, limit: () => [{ kind, title: '\u0001'.repeat(500) }] };
+      return query;
+    } } as unknown as DbTransaction;
+    const answer = await documentTransaction('note_update', { is_pinned: true }, ctx).project(tx, 'doc');
+    const text = answer.content[0]!.text;
+    assert.ok(Buffer.byteLength(text) <= 750);
+    assert.equal(JSON.parse(text).note.read_tool, kind === 'document' ? 'document_get' : 'sheet_read_range');
+    assert.equal(JSON.parse(text).note.title_omitted, true);
+  }
+});
+
+test('archive checks live authority but never enters a target transaction step', async t => {
+  const trace = fake(t, [member, [], member, credential]);
+  for (const code of ['FORBIDDEN', 'PREVIEW_REQUIRED']) {
+    const answer = await call('note_archive', { note_id: 'doc', confirmed: true, title: 12 });
+    assert.equal(answer.isError, true);
+    assert.equal(JSON.parse(answer.content[0]!.text).code, code);
+  }
+  assert.deepEqual(trace, ['lock', 'lock', 'read', 'read', 'lock', 'lock', 'read', 'read']);
 });

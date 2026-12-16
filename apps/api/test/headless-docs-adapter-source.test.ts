@@ -22,6 +22,6 @@ test('required-key person calls never fall through into independent action or co
   assert.ok(person.includes('withIdempotency('));
   assert.ok(person.includes('commentAsPersonInTx(tx,'));
   assert.ok(person.includes('humanEditInTx(tx,'));
-  assert.ok(person.includes('syncApprovalToAttention(action, { deliver: false })'));
+  assert.ok(person.includes('syncApprovalToAttention(action)'));
   assert.ok(!person.includes("compatibility: 'new'"));
 });

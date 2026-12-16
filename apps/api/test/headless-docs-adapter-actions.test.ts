@@ -8,6 +8,9 @@ import { writeScope } from '../src/lib/mcp-tools/human/idempotency.js';
 import { docsTools, documentTransaction } from '../src/lib/mcp-tools/human/domains/docs.js';
 import * as tools from '../src/lib/mcp-tools/documents.js';
 import { documentComments, documents, drives } from '@deft/db/documents';
+import { users, agentActions } from '@deft/db/schema';
+import { proposePersonalEdit } from '../src/lib/document-suggestions.js';
+import { DocumentRefusal } from '../src/lib/documents.js';
 import { commentRequestKey } from '../src/lib/document-comments.js';
 
 const ctx = { org_id: 'org', user_id: 'member', role: 'member' as const, principal_kind: 'human' as const,
@@ -60,14 +63,19 @@ for (const [name, input] of [['document_comment', comment], ['note_archive', arc
   });
 }
 
-test('archive enters the locked domain writer and refuses a missing target', async () => {
-  const reads: string[] = [];
-  const tx = { select() {
-    const query = { from: () => query, where: () => query, limit: () => { reads.push('read'); return []; } };
-    return query;
-  } } as unknown as DbTransaction;
-  await assert.rejects(documentTransaction('note_archive', archive, ctx).effect(tx), { code: 'NOT_FOUND' });
-  assert.equal(reads.length, 2);
+test('archive refuses before traversal even with caller assertions', async () => {
+  for (const extra of [{}, { title: 123 }, { preview: true }, { confirmed: true, manifest: 'unsigned' }]) {
+    await assert.rejects(documentTransaction('note_archive', { ...archive, ...extra }, ctx).effect({} as DbTransaction),
+      { code: 'PREVIEW_REQUIRED' });
+  }
+});
+
+test('invalid comment anchors and bodies fail before target locks', async () => {
+  for (const extra of [{ body_markdown: ' ' }, { range: 'A1', quote: 'x' }, { cell_ref: 'A1', block_id: 'b' },
+    { range: 'A1', cell_ref: 'A1' }]) {
+    await assert.rejects(tools.documentActionTransaction('document_comment', { ...comment, ...extra }, ctx)
+      .effect({} as DbTransaction), { code: 'VALIDATION_ERROR' });
+  }
 });
 
 test('action effects reject malformed inputs before any write', async () => {
@@ -122,7 +130,7 @@ test('thread creation locks the actor, drive and document, then checks the role 
     body_text: 'private', body_json: (inserted as Record<string, unknown> | undefined)?.body_json, request_key: null,
   });
   assert.equal(trace.indexOf('insert'), 8);
-  assert.equal(trace.length, 13);
+  assert.equal(trace.length, 9);
   t.diagnostic('comment, own document, zero recipients, effect only: ' + trace.length);
 });
 
@@ -138,5 +146,69 @@ test('a human edit cannot insert an action before obtaining edit access', async 
       },
     } as unknown as DbTransaction;
     await assert.rejects(tools.documentActionTransaction(tool, payload, ctx).effect(tx), { code: 'FORBIDDEN_ROLE' });
+  }
+});
+
+test('a hidden spreadsheet never discloses its kind through either edit tool', async t => {
+  const previous = process.env.DEFT_SHEETS_ENABLED;
+  t.after(() => {
+    if (previous === undefined) delete process.env.DEFT_SHEETS_ENABLED;
+    else process.env.DEFT_SHEETS_ENABLED = previous;
+  });
+  for (const enabled of ['false', 'true']) {
+    process.env.DEFT_SHEETS_ENABLED = enabled;
+    for (const [name, payload] of [['document_edit', edit], ['sheet_write_cells', sheet]] as const) {
+      for (const role of ['view', 'edit']) {
+        const tx = {
+          execute: async () => ({ rows: [{ role }] }),
+          select: () => {
+            const row = { id: 'doc', drive_id: 'drive', kind: 'spreadsheet', role: 'member' };
+            const query = { from: () => query, where: () => query, for: () => [row], limit: () => query,
+              then: (resolve: (rows: unknown[]) => unknown) => resolve([row]) };
+            return query;
+          },
+        } as unknown as DbTransaction;
+        if (enabled === 'true' && name === 'sheet_write_cells' && role === 'edit') continue;
+        await assert.rejects(tools.documentActionTransaction(name, payload, ctx).effect(tx),
+          { code: enabled === 'false' ? 'NOT_FOUND' : role === 'view' ? 'FORBIDDEN_ROLE' : 'WRONG_DOCUMENT_KIND' });
+      }
+    }
+  }
+});
+
+test('unreadable live content is a typed proposal refusal before any suggestion insert', async () => {
+  const tx = {
+    execute: async () => ({ rows: [{ role: 'edit' }] }),
+    select: () => {
+      let table: unknown;
+      const read = () => {
+        if (table === users) return [{ kind: 'human' }];
+        if (table === drives) return [{ kind: 'open', id: 'drive' }];
+        if (table === documents) return [{ kind: 'document', drive_id: 'drive', id: 'doc', revision: 3, ydoc_state: Buffer.from([255]) }];
+        return [{ role: 'member' }];
+      };
+      const query = {
+        from: (value: unknown) => { table = value; return query; },
+        where: () => query, limit: () => query, for: read,
+        then: (resolve: (rows: unknown[]) => unknown) => resolve(read()),
+      };
+      return query;
+    },
+    insert: (table: unknown) => {
+      assert.equal(table, agentActions);
+      return { values: () => ({ returning: () => [{ id: 'action' }] }) };
+    },
+  } as unknown as DbTransaction;
+  await assert.rejects(proposePersonalEdit(tx, {
+    orgId: 'org', userId: 'member', documentId: 'doc', edit: { kind: 'document', ops: [{ op: 'append', markdown: 'x' }] },
+    decide: async () => ({ summary: 'change', mcp_landing_reason: 'request_suggest' }),
+  }), error => error instanceof DocumentRefusal && error.code === 'INVALID_CONTENT');
+});
+
+test('escaped action titles and long references stay within a compact tool result', () => {
+  for (const title of ['\u0001'.repeat(500), '\"'.repeat(130), 'a'.repeat(500)]) {
+    const full = { ...tools.compactDocumentTitle(title), action_id: 'a'.repeat(256), url: 'b'.repeat(256) };
+    const result = tools.compactDocumentAnswer(full, { landing: 'suggest' });
+    assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 750);
   }
 });
