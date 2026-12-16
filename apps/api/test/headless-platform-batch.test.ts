@@ -10,7 +10,8 @@ test('catalog and single account decisions and identities agree for the same liv
   const rows=Array.from({length:10},(_,i)=>({store_key:'store_'+i,id:'g'+i,revision:1,
     operations:['read'],resource_binding_id:'binding',expires_at:expiry}));
   const profile={key:'provider',runtime_requirement_key:'runtime'};
-  const scope=(id:string)=>({org_id:'org',installation_id:id,app_version_id:'v',grant_snapshot_id:'s',resource_binding_id:'binding',resource_key:'resource',
+  const scope=(id:string)=>({runtime_registration_id:'reg-'+id,runtime_epoch:1,profile_digest:'profile-'+id,operator_user_id:'operator',
+    org_id:'org',installation_id:id,app_version_id:'v',grant_snapshot_id:'s',resource_binding_id:'binding',resource_key:'resource',
     consent_expires_at:expiry,target_key:'key'});
   const seen=new Map<string,number>();
   const installations=new Map<string,string>();
@@ -23,10 +24,14 @@ test('catalog and single account decisions and identities agree for the same liv
         const sessions=Array.from({length:5},(_,i)=>[0,1].map(n=>({
           kind:'connected',id:'00000000-0000-4000-8000-000000000'+i+'0'+n,version:1,
         }))).flat();
-        return {rows:[{kind:'active_binding',id:'binding',version:1},
+        const grants=Array.from({length:5},(_,i)=>['a','b'].flatMap(a=>rows.map(row=>({
+          kind:'grant',id:'app'+i+a+row.id,version:'1',
+        })))).flat();
+        return {rows:[...grants,{kind:'active_binding',id:'binding',version:1},
           ...(state==='absent'?[]:sessions)]};
       }
 
+      if(query.queryChunks.some((c:any)=>c.value?.[0]?.includes("set_config('lock_timeout'")))return {rows:[{isolation:'read committed'}]};
       const requested=query.queryChunks.find((value:any)=>typeof value==='string'&&value.startsWith('[{'));
       if(requested){
         const keys=JSON.parse(requested);
@@ -39,7 +44,7 @@ test('catalog and single account decisions and identities agree for the same liv
       const ids=installation?[installation]:['app0','app1','app2','app3','app4'];
       if(state==='timeout')throw Object.assign(Error('lock timeout'),{code:'55P03'});
       return {rows:accounts.filter(a=>!account||account===a).flatMap(account_ref=>ids.flatMap(installation_id=>rows.filter(row=>(!scalar||row.store_key===scalar)&&state!=='revoked grant')
-        .map(row=>({...row,expires_at:state==='expired grant'?new Date(0):expiry,id:installation_id+account_ref+row.id,installation_id,account_ref,operations:state==='disabled tool'||(state!=='capacity'&&row.store_key==='store_7')?[]:row.operations}))))};
+        .map(row=>({...row,version:'1',expires_at:state==='expired grant'?new Date(0):expiry,id:installation_id+account_ref+row.id,installation_id,account_ref,operations:state==='disabled tool'||(state!=='capacity'&&row.store_key==='store_7')?[]:row.operations}))))};
     }},
     locators:(_:unknown,owner:typeof actor,id:string)=>({limit:(n:number)=>{
       assert.equal(n,17);
@@ -52,7 +57,7 @@ test('catalog and single account decisions and identities agree for the same liv
             Array.from({length:state==='overflow'&&installation_id==='app0'?17:state==='ambiguous'||state==='accounts'?2:1},(_,i)=>{
               const session_id='00000000-0000-4000-8000-000000000'+installation_id.slice(-1)+String(i).padStart(2,'0');
               installations.set(session_id,installation_id);
-              return {session:{session_id,record:{account:{account_ref:state==='accounts'&&i===1?'b':'a'},scope:{installation_id,resource_binding_id:'binding'}}}};
+              return {session:{session_id,revision:1,record:{state:'connected',account:{account_ref:state==='accounts'&&i===1?'b':'a'},scope:{installation_id,resource_binding_id:'binding'}}}};
             })));
         },
       };
@@ -80,6 +85,10 @@ test('catalog and single account decisions and identities agree for the same liv
   t.after(()=>{if(old===undefined)delete process.env.DEFT_APPS_ENABLED;else process.env.DEFT_APPS_ENABLED=old;});
   Object.assign(globalThis,{accountFixture:fixture});
   const hook=registerHooks({resolve(specifier,ctx,next){
+    if(ctx.parentURL?.endsWith('/app-installed-tool-discovery.ts')&&specifier==='./headless-platform-deployment.js'){
+      const deployment="export class DirectDeploymentError extends Error{};export const directDeployment=async()=>({verify(){},supports(s,t){return s.org_id==='org'&&s.runtime_registration_id==='reg-'+s.installation_id&&s.runtime_epoch===1&&s.profile_digest==='profile-'+s.installation_id&&s.operator_user_id==='operator'&&t==='transport-'+s.installation_id}})";
+      return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(deployment)};
+    }
     const discovery=ctx.parentURL?.endsWith('/app-installed-tool-discovery.ts');
     const stub=ctx.parentURL?.endsWith('/routes/mcp-server-v1.ts')&&specifier==='../lib/mcp-token.js'
       ? 'export const resolveMcpPrincipal=async()=>({kind:"human",role:"member",org_id:"org",user_id:"owner",token_id:"p",scopes:["read:tasks"]});'
@@ -143,13 +152,14 @@ test('catalog and single account decisions and identities agree for the same liv
   assert.notEqual(pair[0]?.identity,pair[1]?.identity);
   const discovery={
     select:()=>({from:()=>({where:async()=>[{id:'p',org_id:'org',user_id:'owner',app_run_authorization_version:1}]})}),
-    execute:async()=>({rows:Array.from({length:50},(_,position)=>{
+    execute:async()=>({rows:state==='uninstalled'?[]:Array.from({length:50},(_,position)=>{
       const i=Math.floor(position/10);
       const tools=rows.map((store,j)=>({key:'parcel_catalog_'+(i*10+j),description:'Read a granted record',operation:'read',mode:'data',
         store_key:store.store_key,resource_key:'resource',runtime_requirement_key:'runtime',
         input_schema:{type:'object',additionalProperties:false,properties:{account:{type:'string'}}},
         account_input_key:'account',data_operations:['record_read'],input_pins:[],visibility:'delegated_tools'}));
-      return {tools,approved:tools,evidence_present:true,installation_id:'app'+i,account_ref:'a',store_key:'store_'+position%10,operations:['read'],
+      return {registration_id:'reg-app'+i,runtime_epoch:1,reviewed_profile:'profile-app'+i,reviewed_transport:'transport-app'+i,grant_revision:'1',
+        tools,approved:tools,evidence_present:true,installation_id:'app'+i,account_ref:'a',store_key:'store_'+position%10,operations:['read'],
         active_version_id:'v',active_grant_snapshot_id:'s',resource_binding_id:'binding',id:'app'+i+'ag'+position%10,revision:1,
         sessions:[['00000000-0000-4000-8000-000000000'+i+'00',1,'a','binding','connected']]};
     })}),
@@ -180,4 +190,101 @@ test('catalog and single account decisions and identities agree for the same liv
       await assert.rejects(gateway.toolAccounts(actor,accounts),/APP_INTEGRATION_CATALOG_UNAVAILABLE/);
     }
   });
+  // Exercise the real gateway, including the identity of its returned array.
+  const {installedToolSchemas}=await import('../src/lib/app-installed-tool-discovery.js');
+  const caller={kind:'personal_mcp' as const,org_id:'org',user_id:'owner',token_id:'p'};
+  const list=()=>installedToolSchemas(caller);
+  const route=async(path:string)=>mcpServerV1Routes.request(path,{method:'POST',
+    headers:{authorization:'Bearer fixture','content-type':'application/json'},
+    body:JSON.stringify(path==='/'?{jsonrpc:'2.0',id:1,method:'tools/list'}:{})});
+  for(const path of ['/','/tools/list']){
+    await t.test('multi-installation timeout stays private '+path,async()=>{
+      state='timeout';
+      const response=await route(path);
+      const message='Refresh the tool list and try again.',code='CATALOG_CHANGED';
+      const body=await response.json();
+      t.diagnostic(JSON.stringify({path,status:response.status,body}));
+      assert.equal(response.status,500);
+      assert.deepEqual(body,path==='/'?{jsonrpc:'2.0',id:1,error:{code:-32603,message,data:{code}}}:{error:{code,message}});
+    });
+    await t.test('only app1 survives a proven mixed collision '+path,async()=>{
+      state='mixed';
+      const original=discovery.execute;
+      const colliding=async()=>{
+        const {rows}=await original();
+        return {rows:[rows[11]!,rows[1]!].map(row=>{
+          const tools=[{...row.tools[1]!,key:'parcel_lookup'}];
+          return {...row,tools,approved:tools};
+        })};
+      };
+      Object.assign(discovery,{execute:colliding});
+      try{
+        const response=await route(path);
+        assert.equal(response.status,200);
+        const wire=await response.text(),json=JSON.parse(wire);
+        const names=(json.result??json).tools.map((item:{name:string})=>item.name).filter((name:string)=>name.startsWith('parcel_'));
+        assert.deepEqual(names,['parcel_lookup']);
+        assert.doesNotMatch(wire,/session_revision|resource_binding_id|delegated_grant|app0|app1|registry_unavailable/);
+      }finally{Object.assign(discovery,{execute:original});}
+    });
+  }
+  await t.test('catalog errors require gateway identity, scalar denials stay typed',async()=>{
+    state='timeout';
+    await assert.rejects(list(),error=>error instanceof Error&&error.message==='APP_INTEGRATION_CATALOG_UNAVAILABLE'
+      &&error.cause instanceof Error&&error.cause.message==='lock_timeout');
+    const fake=new Error('APP_INTEGRATION_CATALOG_UNAVAILABLE',{cause:new Error('lock_timeout')});
+    Object.assign(fixture,{gateway:{...gateway,toolAccounts:async()=>{throw fake;}}});
+    try{await assert.rejects(list(),{message:'APP_INSTALLED_TOOL_UNAVAILABLE'});}
+    finally{Object.assign(fixture,{gateway});}
+    state='installed';
+    const {operation,...target}=accounts[0]!;
+    await assert.rejects(gateway.toolAccount(actor,{...target,store_key:'store_7'},operation),postgres.isAppIntegrationAccountDenied);
+    assert.ok((await gateway.toolAccount(actor,target,operation)).identity);
+  });
+  for(const fault of ['plain','copy','hole','wrong index','wrong target','other request','other actor','expired','principal','missing grant','missing custody']){
+    await t.test('a denial cannot be reused or fabricated: '+fault,async sub=>{
+      state=fault==='principal'?'role change':fault==='missing grant'?'revoked grant':fault==='missing custody'?'revoked connection':'installed';
+      let exercised=false;
+      const intercepted:typeof gateway.toolAccounts=async(who,input)=>{
+        const a=input[7]!,b=input[8]!;
+        const saved={...a};
+        if(fault==='wrong index'){
+          Object.assign(a,b);
+          Object.assign(b,saved);
+        }
+        if(fault==='wrong target')Object.assign(a,{operation:'send'});
+        const out=await gateway.toolAccounts(fault==='other actor'?{...who}:who,fault==='other request'?[...input]:input);
+        if(fault==='wrong index')Object.assign(b,a);
+        Object.assign(a,saved);
+        assert.equal(out[7],undefined);
+        exercised=true;
+        if(fault==='expired')sub.mock.method(Date,'now',()=>who.access_expires_at+1);
+        if(fault==='hole')delete out[7];
+        if(fault==='plain')Object.assign(out,{7:{kind:'denied',index:7,...input[7]}});
+        return fault==='copy'?[...out]:out;
+      };
+      Object.assign(fixture,{gateway:{...gateway,toolAccounts:intercepted}});
+      try{
+        await assert.rejects(list(),{message:'APP_INSTALLED_TOOL_UNAVAILABLE'});
+        assert.equal(exercised,true);
+      }finally{Object.assign(fixture,{gateway});}
+    });
+  }
+  for(const fault of ['absent grant fence','wrong grant version','wrong session','wrong session revision','duplicate session']){
+    await t.test('discovery cannot corroborate a denial: '+fault,async sub=>{
+      state='installed';
+      const original=discovery.execute;
+      sub.mock.method(discovery,'execute',async()=>{
+        const result=await original();
+        const denied=result.rows[8]!;
+        if(fault==='absent grant fence')denied.id='missing';
+        if(fault==='wrong grant version')denied.grant_revision='2';
+        if(fault==='wrong session')denied.sessions[0]![0]='wrong';
+        if(fault==='wrong session revision')denied.sessions[0]![1]=2;
+        if(fault==='duplicate session')denied.sessions.push([...denied.sessions[0]!]);
+        return result;
+      });
+      await assert.rejects(list(),{message:'APP_INSTALLED_TOOL_UNAVAILABLE'});
+    });
+  }
 });

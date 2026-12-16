@@ -166,6 +166,34 @@ const actionSchema=z.strictObject({action_key:z.string().min(1),action_binding_i
 const scalarTargetSchema=targetSchema.extend({resource_binding_id:z.string().min(1).optional()});
 const changed=()=>new AppError('Tool authority changed','APP_STALE',409);
 const compare=(x:string,y:string)=>x<y?-1:x>y?1:0;
+const catalogFailures=new WeakSet<Error>();
+export function isIntegrationCatalogFailure(error:unknown){
+ return error instanceof Error&&catalogFailures.has(error);
+}
+
+type CatalogTarget=AppIntegrationAccountScope & {operation:AppIntegrationToolOperation};
+type DenialPin={session:string;revision:number;binding:string;expires:number;grant?:{id:string;revision:number}};
+// Only the exact completed read can explain an empty slot. Keep proofs off
+// the wire and out of the scalar and positional return values.
+const catalogDenials=new WeakMap<object,{
+ caller:AppIntegrationToolCaller;actor:z.infer<typeof callerSchema>;input:readonly CatalogTarget[];
+ targets:CatalogTarget[];pins:Map<number,DenialPin>;versions:Map<unknown,unknown>;
+}>();
+export function catalogDenialDeadline(result:readonly unknown[],index:number,caller:AppIntegrationToolCaller,
+ input:readonly CatalogTarget[],target:CatalogTarget,row:Record<string,unknown>){
+ const proof=catalogDenials.get(result),pin=proof?.pins.get(index);
+ const slot=Object.getOwnPropertyDescriptor(result,index);
+ if(!proof||!pin||!slot||!('value' in slot)||slot.value!==undefined||result.length!==proof.targets.length
+  ||proof.caller!==caller||proof.input!==input||!isDeepStrictEqual(proof.actor,caller)
+  ||!isDeepStrictEqual(proof.targets[index],target)||!isDeepStrictEqual(input[index],target)
+  ||!(pin.expires>Date.now())||pin.binding!==row.resource_binding_id
+  ||typeof row.id!=='string'||!row.id||typeof row.grant_revision!=='string'||!row.grant_revision
+  ||proof.versions.get(row.id)!==row.grant_revision
+  ||(pin.grant&&(pin.grant.id!==row.id||pin.grant.revision!==row.revision))
+  ||!Array.isArray(row.sessions)||!row.sessions.some(s=>Array.isArray(s)&&s[0]===pin.session&&s[1]===pin.revision
+    &&s[2]===target.account_ref&&s[3]===pin.binding&&s[4]==='connected'))return undefined;
+ return pin.expires;
+}
 function catalogFailure(error:unknown){
  let reason='unavailable';
  for(let i=0;i<6&&error instanceof Error;i++){
@@ -175,7 +203,9 @@ function catalogFailure(error:unknown){
   if(code==='APP_STALE'){reason='stale';break;}
   error=error.cause;
  }
- return new Error('APP_INTEGRATION_CATALOG_UNAVAILABLE',{cause:new Error(reason)});
+ const failure=new Error('APP_INTEGRATION_CATALOG_UNAVAILABLE',{cause:new Error(reason)});
+ catalogFailures.add(failure);
+ return failure;
 }
 const metadataSchema=z.strictObject({caller:callerSchema,target:targetSchema,authority:AppDataRuntimeAuthorityRequestSchema});
 /** Public caller extraction is Host-owned. These metadata fields are never
@@ -184,9 +214,9 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
  type GrantRow={id:string;revision:number;operations:string[];expires_at:Date|string;resource_binding_id:string;store_key:string;installation_id:string;account_ref:string};
  const grantKey=(row:AppIntegrationAccountScope,binding:string)=>
   JSON.stringify([row.installation_id,row.account_ref,row.store_key,binding]);
- type CatalogTarget=AppIntegrationAccountScope & {operation:AppIntegrationToolOperation};
  type Locator=Awaited<ReturnType<typeof currentConnectionSessionLocators>>[number];
  type CatalogGroup={
+  custody?:DenialPin;
   started:number;
   keys:string[];
   candidates:Locator[];
@@ -248,6 +278,19 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
     return compare(x.installation_id,y.installation_id)||compare(x.account_ref,y.account_ref)
      ||compare(x.store_key,y.store_key)||compare(x.operation,y.operation)||a-b;
    });
+   const pins=new Map<number,DenialPin>();
+   function denied(index:number,error:unknown,grants?:Map<string,GrantRow[]>){
+    if(!isAppIntegrationAccountDenied(error))throw error;
+    if(error instanceof AppIntegrationToolDenied)return;
+    const target=targets[index]!,pin=group(target).custody;
+    if(!pin||!connected.has(pin.session)||!bindings.has(pin.binding))return;
+    if(!grants){pins.set(index,pin);return;}
+    const rows=grants.get(grantKey(target,pin.binding));
+    if(rows?.length!==1||rows[0]!.operations.includes(target.operation))return;
+    const grant=rows[0]!;
+    pins.set(index,{...pin,grant:{id:grant.id,revision:grant.revision},
+     expires:Math.min(pin.expires,new Date(grant.expires_at).getTime())});
+   }
    for(const index of indices){
     const target=targets[index]!;
     group(target).keys.push(target.store_key);
@@ -255,7 +298,7 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
    for(const index of indices){
     const {operation,...target}=targets[index]!;
     try{pending.set(index,await reviewAccount(actor,target,'tool_read',undefined,{operation},group(targets[index]!)));}
-    catch(error){if(!isAppIntegrationAccountDenied(error))throw error;}
+    catch(error){denied(index,error);}
    }
    await toolCommand(db).transaction(async tx=>{
     await boundToolRead(tx,actor.access_expires_at,started);
@@ -287,7 +330,7 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
        const {session_id,session_revision}=connection;
        results[index]={identity,scope,delegated_grant,expires_at,connection:{session_id,session_revision}};
       }
-      catch(error){if(!isAppIntegrationAccountDenied(error))throw error;}
+      catch(error){denied(index,error,byTarget);}
      }
     }
     if(!isDeepStrictEqual(before,await catalogFence(tx,actor,ids,keys)))throw changed();
@@ -295,6 +338,10 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
    if((await connectionRegistryFence()).generation!==before.at(-1)?.version)throw changed();
    const now=Date.now();
    if(!Number.isFinite(now)||actor.access_expires_at<=now||results.some(row=>row&&row.expires_at<=now))throw changed();
+   if(pins.size){
+    const versions=new Map(before.filter(row=>row.kind==='grant').map(row=>[row.id,row.version]));
+    catalogDenials.set(results,{caller,actor,input,targets,pins,versions});
+   }
    return results;
   }catch(error){throw catalogFailure(error);}
  }
@@ -422,8 +469,18 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
     const principal=sessionPrincipal();
     const {guard}=principal;
     async function readSession(){
-     const stores=await currentCatalogStores({...owner,access_expires_at:access},stored.session_id,batch!.keys,guard,started);
-     return {stores,identity:principal.identity,expires:principal.expiry};
+     try{
+      const stores=await currentCatalogStores({...owner,access_expires_at:access},stored.session_id,batch!.keys,guard,started);
+      return {stores,identity:principal.identity,expires:principal.expiry};
+     }finally{
+      // A missing locator or failed caller guard is never target-specific.
+      const scope=stored.record.scope;
+      if(batch&&matches.length===1&&principal.identity&&stored.record.state==='connected'
+       &&Number.isSafeInteger(stored.revision)&&stored.revision>=0&&scope&&typeof scope==='object'
+       &&'resource_binding_id' in scope&&typeof scope.resource_binding_id==='string'&&scope.resource_binding_id){
+       batch.custody={session:stored.session_id,revision:stored.revision,binding:scope.resource_binding_id,expires:principal.expiry};
+      }
+     }
     }
     if(tool)toolCommand(tx);
     if(batch&&!batch.sessions.has(stored.session_id))batch.sessions.set(stored.session_id,readSession());

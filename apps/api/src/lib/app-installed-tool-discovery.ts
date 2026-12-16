@@ -297,14 +297,27 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
   if (!pending.length) return [];
   const gateway = getAppIntegrationDataGateway();
   type Account=Awaited<ReturnType<typeof gateway.toolAccount>>|Awaited<ReturnType<typeof gateway.toolAccounts>>[number];
-  type Decision={kind:'verified';account:Account}|{kind:'unavailable'}|{kind:'unknown';error:unknown};
+  type Decision={kind:'verified';account:Account}|{kind:'denied';deadline:number}|{kind:'unavailable'}|{kind:'unknown';error:unknown};
   const failed=(error:unknown):Decision=>infrastructureFailure(error)?{kind:'unavailable'}:{kind:'unknown',error};
   async function batch(){
+    const {catalogDenialDeadline,isIntegrationCatalogFailure}=await import('./app-integration-data-postgres.js');
+    const input=pending.map(({installation_id,account_ref,store_key,operation}) => ({installation_id,account_ref,store_key,operation}));
     try{
-      const accounts=await gateway.toolAccounts(actor,pending.map(({installation_id,account_ref,store_key,operation}) => ({installation_id,account_ref,store_key,operation})));
-      if(!Array.isArray(accounts))throw unavailable();
-      return accounts.map((account):Decision=>account?{kind:'verified',account}:{kind:'unknown',error:unavailable()});
+      const accounts=await gateway.toolAccounts(actor,input);
+      if(!Array.isArray(accounts)||accounts.length!==pending.length)throw unavailable();
+      return pending.map((item,index):Decision=>{
+        if(!Object.hasOwn(accounts,index))throw unavailable();
+        const account=accounts[index];
+        if(account)return {kind:'verified',account};
+        if(account===undefined){
+          const {installation_id,account_ref,store_key,operation,row}=item;
+          const deadline=catalogDenialDeadline(accounts,index,actor,input,{installation_id,account_ref,store_key,operation},row);
+          if(deadline!==undefined)return {kind:'denied',deadline};
+        }
+        return {kind:'unknown',error:unavailable()};
+      });
     }catch(error){
+      if(isIntegrationCatalogFailure(error))throw error;
       // A whole-batch failure has no positional attribution.
       if(new Set(pending.map(item=>item.installation_id)).size!==1)throw unavailable();
       return pending.map(()=>failed(error));
@@ -351,6 +364,10 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
   pending.forEach(({installation_id,account_ref,row,declaration},index) => {
     const decision=decisions[index];
     if(!decision)throw unavailable();
+    if(decision.kind==='denied'){
+      earliestExpiry=Math.min(earliestExpiry,decision.deadline);
+      return;
+    }
     if(decision.kind==='unavailable'){
       outages.push({installation_id,account_ref,declaration});
       notices.add(installation_id);

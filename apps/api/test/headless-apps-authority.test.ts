@@ -27,7 +27,8 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
   const rows=Array.from({length:10},(_,i)=>({store_key:'store_'+i,id:'g'+i,revision:1,
     operations:['read'],resource_binding_id:'binding',expires_at:expiry}));
   const profile={key:'provider',runtime_requirement_key:'runtime'};
-  const scope=(id:string)=>({org_id:state.startsWith('alias ')?uuid(900):'org',installation_id:id,app_version_id:'v',grant_snapshot_id:'s',resource_binding_id:'binding',resource_key:'resource',
+  const scope=(id:string)=>({runtime_registration_id:'reg-'+id,runtime_epoch:1,profile_digest:'profile-'+id,operator_user_id:'operator',
+    org_id:state.startsWith('alias ')?uuid(900):'org',installation_id:id,app_version_id:'v',grant_snapshot_id:'s',resource_binding_id:'binding',resource_key:'resource',
     consent_expires_at:expiry,target_key:'key'});
   const seen=new Map<string,number>();
   const installations=new Map<string,string>();
@@ -50,7 +51,7 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
     if(state==='repair timeout')throw failure;
     return state==='repair missing'?[]:[{repairRecord:{}}];
   }}:fields?[{kind:'human'}]:{for:async()=>[{
-    record:{account:{account_ref:'a'},scope:{installation_id:'app1',resource_binding_id:'binding'}},
+    record:{state:'connected',account:{account_ref:'a'},scope:{installation_id:'app1',resource_binding_id:'binding'}},
     is_active:state!=='role change',role:state==='guest'?'guest':'member',id:state==='retained'&&sessionsRead.at(-1)?.endsWith('01')?'retained':'p',app_run_authorization_version:state==='rotated'?2:1,
   }]}})})};
   const fixture={
@@ -129,7 +130,7 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
             Array.from({length:state==='overflow'&&installation_id==='app0'?17:state==='ambiguous'||state==='accounts'||state==='retained'?2:1},(_,i)=>{
               const session_id='00000000-0000-4000-8000-000000000'+installation_id.slice(-1)+String(i).padStart(2,'0');
               installations.set(session_id,installation_id);
-              return {session:{session_id,record:{account:{account_ref:state==='accounts'&&i===1?'b':'a'},scope:{installation_id,resource_binding_id:'binding'}}}};
+              return {session:{session_id,revision:1,record:{state:'connected',account:{account_ref:state==='accounts'&&i===1?'b':'a'},scope:{installation_id,resource_binding_id:'binding'}}}};
             })));
         },
       };
@@ -177,6 +178,10 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
   t.after(()=>{if(old===undefined)delete process.env.DEFT_APPS_ENABLED;else process.env.DEFT_APPS_ENABLED=old;});
   Object.assign(globalThis,{accountFixture:fixture});
   const hook=registerHooks({resolve(specifier,ctx,next){
+    if(ctx.parentURL?.endsWith('/app-installed-tool-discovery.ts')&&specifier==='./headless-platform-deployment.js'){
+      const deployment="export class DirectDeploymentError extends Error{};export const directDeployment=async()=>({verify(){},supports(s,t){return s.org_id==='org'&&s.runtime_registration_id==='reg-'+s.installation_id&&s.runtime_epoch===1&&s.profile_digest==='profile-'+s.installation_id&&s.operator_user_id==='operator'&&t==='transport-'+s.installation_id}})";
+      return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(deployment)};
+    }
     if(ctx.parentURL?.includes('/src/lib/')&&specifier==='./db.js'&&!ctx.parentURL.endsWith('/app-installed-tool-discovery.ts')){
       return {shortCircuit:true,url:'data:text/javascript,export const db=globalThis.accountFixture.db;'};
     }
@@ -354,7 +359,10 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
     account_input_key:'account',data_operations:['record_read'],input_pins:[],visibility:'delegated_tools'}];
   Object.assign(fixture,{gateway,discovery:{
     select:()=>({from:()=>({where:async()=>[{id:'p',org_id:'org',user_id:'owner',app_run_authorization_version:1}]})}),
-    execute:async()=>({rows:collisions.map(target=>({...target,operations:['read'],tools,approved:tools,revision:1,
+    execute:async()=>({rows:collisions.map(target=>({...target,evidence_present:true,grant_revision:'1',
+      sessions:[['00000000-0000-4000-8000-000000000'+target.installation_id.slice(-1)+'00',1,'a','binding','connected']],
+      registration_id:'reg-'+target.installation_id,runtime_epoch:1,reviewed_profile:'profile-'+target.installation_id,
+      reviewed_transport:'transport-'+target.installation_id,operations:['read'],tools,approved:tools,revision:1,
       id:target.installation_id+'ag1',resource_binding_id:'binding',active_version_id:'v',active_grant_snapshot_id:'s'}))}),
   }});
   const {installedToolSchemas}=await import('../src/lib/app-installed-tool-discovery.js');
