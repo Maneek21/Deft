@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { tmpdir } from 'node:os';
+import { rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 // Sign-in before hydration, in a browser. The real Providers and the real
@@ -202,6 +204,39 @@ test('a password autofilled before hydration goes only into the sign-in request'
     assert.equal(attributes.filter(holds).length, 0, 'no attribute holds the password');
     assert.equal(holds(await f.tab.evaluate(() => document.documentElement.outerHTML)), false, 'the page markup does not hold the password');
   } finally {
+    await f.tab.close();
+  }
+});
+
+test('the smoke scripts wait for hydration, and a failed sign-in is reported without any field value', async () => {
+  // Loaded by path: a plain .mjs the browser smoke scripts share.
+  const helper = await import(pathToFileURL(path.join(web, '../../scripts/lib/browser-sign-in.mjs')).href);
+  const f = await open();
+  const printed: string[] = [];
+  const consoleError = console.error;
+  const shot = path.join(tmpdir(), `deft-sign-in-failure-${process.pid}.png`);
+  try {
+    await f.tab.locator('#login-password').fill(PASSWORD);
+    console.error = (...parts: unknown[]) => { printed.push(parts.map(String).join(' ')); };
+    const facts = await helper.reportSignInFailure(f.tab, shot);
+    console.error = consoleError;
+    assert.deepEqual(facts, { path: '/login', hydrated: false, form_found: true, form_valid: false, empty_fields: ['login-email'] });
+    assert.equal(printed.length, 1);
+    assert.match(printed[0], /^\[sign-in\] failed: \{.*"form_valid":false.*"empty_fields":\["login-email"\]/);
+    assert.equal(printed[0].includes(PASSWORD), false, 'the report never holds the password');
+    assert.ok((await stat(shot)).size > 0, 'a screenshot is saved');
+
+    // The wait resolves only once React has hydrated.
+    let settled = false;
+    const waiting = helper.waitForHydration(f.tab, 6000).then(() => { settled = true; });
+    await f.tab.waitForTimeout(200);
+    assert.equal(settled, false, 'still waiting while the client chunk is held back');
+    f.release();
+    await waiting;
+    assert.equal(await f.tab.locator('html[data-deft-browser-features]').count(), 1);
+  } finally {
+    console.error = consoleError;
+    await rm(shot, { force: true });
     await f.tab.close();
   }
 });

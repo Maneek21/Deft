@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { chromium } from 'playwright';
+import { reportSignInFailure, waitForHydration } from '../lib/browser-sign-in.mjs';
 
 const webUrl = (process.env.DEFT_WEB_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
 const email = process.env.DEFT_TEST_EMAIL || 'diego@testers-tomatoes.com';
@@ -71,19 +72,25 @@ function secretMarkers() {
 async function login(page) {
   await page.goto(`${webUrl}/login`, { waitUntil: 'domcontentloaded' });
   await page.locator('#login-email').waitFor({ state: 'visible', timeout: 20_000 });
+  await waitForHydration(page);
   await page.locator('#login-email').fill(email);
   await page.locator('#login-password').fill(password);
-  const loginResponse = page.waitForResponse(
-    (response) => response.request().method() === 'POST'
-      && response.url().includes('/api/auth/login'),
-    { timeout: 20_000 },
-  );
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  const response = await loginResponse;
-  if (!response.ok()) {
-    throw new Error(`Demo login returned HTTP ${response.status()}`);
+  try {
+    const loginResponse = page.waitForResponse(
+      (response) => response.request().method() === 'POST'
+        && response.url().includes('/api/auth/login'),
+      { timeout: 20_000 },
+    );
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    const response = await loginResponse;
+    if (!response.ok()) {
+      throw new Error(`Demo login returned HTTP ${response.status()}`);
+    }
+    await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 20_000 });
+  } catch (error) {
+    await reportSignInFailure(page, resolve(evidenceDirectory, 'apps-sign-in-failure.png'));
+    throw error;
   }
-  await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 20_000 });
 }
 
 async function assertAppsSurface(page, viewport, markers, apiFailures) {

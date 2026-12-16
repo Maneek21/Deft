@@ -1,6 +1,7 @@
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { reportSignInFailure, waitForHydration } from './lib/browser-sign-in.mjs';
 import assert from 'node:assert/strict';
 const fixturePath = process.env.DEFT_MENTION_FIXTURE_PATH;
 const output = process.env.DEFT_MENTION_EVIDENCE_DIR;
@@ -26,16 +27,21 @@ const shot = async name => { await page.screenshot({ path: path.join(output, nam
 const signIn = async (targetPage, email) => {
   await targetPage.goto(base + '/login', { waitUntil: 'domcontentloaded' });
   // The SSR form is visible before React attaches its submit handler.
-  await targetPage.waitForFunction(() => document.documentElement.hasAttribute('data-deft-browser-features'));
+  await waitForHydration(targetPage, 30_000);
   await targetPage.locator('#login-email').fill(email);
   await targetPage.locator('#login-password').fill(fixture.password);
-  const [response] = await Promise.all([
-    targetPage.waitForResponse(response => response.request().method() === 'POST'
-      && new URL(response.url()).pathname === '/api/auth/login'),
-    targetPage.getByRole('button', { name: /Sign [Ii]n/ }).click(),
-  ]);
-  assert(response.ok(), 'The browser signs in through the authenticated API');
-  await targetPage.waitForURL(url => !url.pathname.includes('login'));
+  try {
+    const [response] = await Promise.all([
+      targetPage.waitForResponse(response => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/api/auth/login'),
+      targetPage.getByRole('button', { name: /Sign [Ii]n/ }).click(),
+    ]);
+    assert(response.ok(), 'The browser signs in through the authenticated API');
+    await targetPage.waitForURL(url => !url.pathname.includes('login'));
+  } catch (error) {
+    await reportSignInFailure(targetPage, path.join(output, 'sign-in-failure.png'));
+    throw error;
+  }
 };
 const choose = async (editor, query, label) => {
   await editor.pressSequentially('@' + query, { delay: 90 });

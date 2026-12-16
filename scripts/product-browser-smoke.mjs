@@ -1,5 +1,8 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { checkThemeFirstPaint } from './theme-first-paint-check.mjs';
+import { reportSignInFailure, waitForHydration } from './lib/browser-sign-in.mjs';
 
 const webUrl = (process.env.DEFT_WEB_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
 const email = process.env.DEFT_TEST_EMAIL || 'diego@testers-tomatoes.com';
@@ -131,12 +134,18 @@ async function main() {
 
   try {
     await page.goto(`${webUrl}/login`, { waitUntil: 'domcontentloaded' });
+    await waitForHydration(page, 15_000);
     await page.locator('#login-email').fill(email);
     await page.locator('#login-password').fill(password);
-    await Promise.all([
-      page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 15_000 }),
-      page.getByRole('button', { name: 'Sign in', exact: true }).click(),
-    ]);
+    try {
+      await Promise.all([
+        page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 15_000 }),
+        page.getByRole('button', { name: 'Sign in', exact: true }).click(),
+      ]);
+    } catch (error) {
+      await reportSignInFailure(page, join(process.env.DEFT_BROWSER_SMOKE_ARTIFACT_DIR || tmpdir(), 'product-browser-sign-in-failure.png'));
+      throw error;
+    }
     record('Login through the production UI', email);
 
     // Check 7 option B: the four isolation headers reach the browser from the

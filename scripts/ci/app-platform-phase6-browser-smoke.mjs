@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { reportSignInFailure, waitForHydration } from '../lib/browser-sign-in.mjs';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const webUrl = (process.env.DEFT_WEB_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
@@ -257,17 +258,23 @@ async function runPhase5Baseline() {
 async function login(page) {
   await page.goto(`${webUrl}/login`, { waitUntil: 'domcontentloaded' });
   await page.locator('#login-email').waitFor({ state: 'visible', timeout: 20_000 });
+  await waitForHydration(page);
   await page.locator('#login-email').fill(email);
   await page.locator('#login-password').fill(password);
-  const loginResponse = page.waitForResponse(
-    (response) => response.request().method() === 'POST'
-      && new URL(response.url()).pathname === '/api/auth/login',
-    { timeout: 20_000 },
-  );
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  const response = await loginResponse;
-  requireCondition(response.ok(), 'LOGIN_FAILED');
-  await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 20_000 });
+  try {
+    const loginResponse = page.waitForResponse(
+      (response) => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/api/auth/login',
+      { timeout: 20_000 },
+    );
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    const response = await loginResponse;
+    requireCondition(response.ok(), 'LOGIN_FAILED');
+    await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 20_000 });
+  } catch (error) {
+    await reportSignInFailure(page, resolve(evidenceDirectory, 'phase6-sign-in-failure.png'));
+    throw error;
+  }
 }
 
 async function openApps(page, viewport) {
