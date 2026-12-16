@@ -76,14 +76,18 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
     recommended_next_actions: [],
   };
 
+  const filtered = args.space_id !== undefined || args.space_name !== undefined;
+  const roomScopeError = filtered ? requireScope(ctx, 'read:messages') : null;
+  if (roomScopeError) {
+    // Keep revoked callers' empty digest without resolving a room or returning candidates.
+    return await getActiveOrgMembership(ctx.org_id, ctx.user_id) ? roomScopeError : textResult(digest);
+  }
   const workspace = hasScope(ctx, 'read:workspace') ? await activeWorkspace(ctx) : undefined;
   if (hasScope(ctx, 'read:workspace') && !workspace) return textResult(digest);
-  const filtered = args.space_id || args.space_name;
-  const me = workspace?.user ?? (hasScope(ctx, 'read:messages') || filtered
+  const me = workspace?.user ?? (hasScope(ctx, 'read:messages')
     ? (await db.select({ name: users.name }).from(users)
       .where(and(eq(users.id, ctx.user_id), activeHumanMemberSql(ctx))).limit(1))[0] : undefined);
   if (!me && hasScope(ctx, 'read:messages')) return textResult(digest);
-  if (filtered && !me) return errorResult('Workspace membership required');
   const spaceResult = await resolveHumanSpace(ctx, args);
   if (spaceResult.error) return spaceResult.error;
 

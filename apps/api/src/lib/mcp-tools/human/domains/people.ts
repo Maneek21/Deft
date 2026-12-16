@@ -106,8 +106,9 @@ async function rankedSpaces(ctx: HumanToolContext, query: string, limit?: number
 export async function resolveHumanSpace(ctx: HumanToolContext, args: {space_id?: unknown; space_name?: unknown}) {
   if (args.space_id === undefined && args.space_name === undefined) return {space: null, error: undefined};
   const missing = () => ({space: null, error: errorResult('space not found or not visible to user')});
-  if (args.space_id !== undefined) {
-    if (typeof args.space_id !== 'string' || !args.space_id.trim()) return missing();
+  // Clients may send an empty ID alongside a name. A real ID is authoritative.
+  if (args.space_id != null && typeof args.space_id !== 'string') return missing();
+  if (typeof args.space_id === 'string' && args.space_id.trim()) {
     // A member can read an archived room but the shared active-room lookup
     // returns no row. Only an omitted filter may select all readable rooms.
     const result = await resolveVisibleSpace(ctx, args);

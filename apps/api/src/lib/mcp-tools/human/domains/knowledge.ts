@@ -618,7 +618,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
 
   return withActiveReplay('wiki_upsert', args, ctx, async () => {
     let spaceId: string | null = null;
-    if (args.space_id || args.space_name) {
+    if ((args.space_id != null && args.space_id !== '') || args.space_name) {
       const spaceResult = await resolveHumanSpace(ctx, args);
       if (spaceResult.error) return spaceResult.error;
       if (!spaceResult.space) return errorResult('wiki_upsert: space scope requires space_id or space_name');

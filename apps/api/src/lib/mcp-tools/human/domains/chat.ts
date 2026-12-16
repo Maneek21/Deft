@@ -265,8 +265,9 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
     const target = args.target && typeof args.target === 'object' && !Array.isArray(args.target)
       ? args.target
       : {};
+    const blankId = args.space_id == null || (typeof args.space_id === 'string' && !args.space_id.trim());
     const directSpace = {
-      space_id: args.space_id ?? (typeof target.space_id === 'string' ? target.space_id : undefined),
+      space_id: blankId ? target.space_id ?? args.space_id : args.space_id,
       space_name: args.space_name ?? (typeof target.space_name === 'string' ? target.space_name : undefined),
     };
     const threadId = args.thread_id ?? args.parent_id ?? (typeof target.thread_id === 'string' ? target.thread_id : undefined) ?? (typeof target.parent_id === 'string' ? target.parent_id : undefined);
@@ -288,7 +289,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       spaceId = parent.space_id;
       parentId = parent.id;
       targetKind = 'thread';
-    } else if (directSpace.space_id || directSpace.space_name) {
+    } else if ((directSpace.space_id != null && directSpace.space_id !== '') || directSpace.space_name) {
       const explicitId = typeof directSpace.space_id === 'string' ? directSpace.space_id.trim() : '';
       if (explicitId) {
         // Read resolution drops archived rooms. Check visibility first, then
@@ -397,6 +398,9 @@ export async function humanMessagesRecent(args: HumanMessagesRecentArgs, ctx: Hu
   const spaceResult = await resolveHumanSpace(ctx, args);
   if (spaceResult.error) return spaceResult.error;
 
+  if (args.author_user_id != null && typeof args.author_user_id !== 'string') {
+    return errorResult('messages_recent author: member not found');
+  }
   const authorResult = await resolveActiveMember(ctx, {
     user_id: args.author_user_id,
     name: args.author_name,
