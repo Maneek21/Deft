@@ -14,6 +14,22 @@ if(process.env.CI!=='true'||!marker||!/^[a-f0-9]{64}$/.test(marker))throw Error(
 const url=process.env.DEFT_TEST_DATABASE_URL;
 if(!url||!/(?:test|ci|acceptance)/i.test(new URL(url).pathname))throw Error('Requires a disposable test database');
 
+// A session GUC can be forged by connection options. Require the independent
+// CI marker on this database's catalog row and verify the actual database name.
+const expectedDatabase=decodeURIComponent(new URL(url).pathname.slice(1));
+if(process.env.PGOPTIONS||[...new URL(url).searchParams.keys()].some(key=>key.toLowerCase()==='options'))
+ throw Error('Session options are not disposable database evidence');
+const identityQuery=`SELECT d.oid::text AS oid,d.datname AS name,entry AS marker
+ FROM pg_catalog.pg_database d JOIN pg_catalog.pg_db_role_setting s ON s.setdatabase=d.oid AND s.setrole=0
+ CROSS JOIN LATERAL unnest(s.setconfig) AS settings(entry)
+ WHERE d.datname=current_database() AND split_part(entry,'=',1)='deft.disposable_id'`;
+function verifiedDatabase(rows:Record<string,unknown>[]){
+ const row=rows[0];
+ if(rows.length!==1||!row||row.name!==expectedDatabase||row.marker!=='deft.disposable_id='+marker
+  ||typeof row.oid!=='string'||!/^[1-9][0-9]*$/.test(row.oid))throw Error('Unverified disposable database');
+ return row.oid;
+}
+
 // Two clients need the same rows. Use empty copies of the CI tables in a
 // throwaway namespace so no production-shaped credential or provider is needed.
 // These copies intentionally allow corrupt journals. The separate live-db
@@ -26,8 +42,7 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
   const db=drizzle(pool);
   let created=false;
   t.after(async()=>{try{if(created)await pool.query('DROP SCHEMA IF EXISTS '+namespace+' CASCADE');}finally{await pool.end();}});
-  const verified=await pool.query("SELECT current_setting('deft.disposable_id',true) AS id");
-  if(verified.rows[0]?.id!==marker)throw Error('Unverified disposable database');
+  verifiedDatabase((await pool.query(identityQuery)).rows);
   const previous=process.env.DEFT_APPS_ENABLED;
   process.env.DEFT_APPS_ENABLED='true';
   t.after(async()=>{
@@ -255,8 +270,8 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
   }
   const otherOwner=randomUUID(),outside=randomUUID(),outsideRegistration=randomUUID();
   await pool.query("INSERT INTO app_installations(org_id,id,state,active_version_id) VALUES ($1,$2,'active',$2)",[org,outside]);
-  await pool.query(`INSERT INTO app_resource_bindings(org_id,id,app_installation_id,owner_user_id,app_version_id,runtime_registration_id)
-    VALUES ($1,$2,$2,$3,$2,$4)`,[org,outside,otherOwner,outsideRegistration]);
+  await pool.query(`INSERT INTO app_resource_bindings(org_id,id,app_installation_id,owner_user_id,app_version_id,runtime_registration_id,state)
+    VALUES ($1,$2,$2,$3,$2,$4,'active')`,[org,outside,otherOwner,outsideRegistration]);
   const addAliases=async(items:typeof alias[])=>{await pool.query(`INSERT INTO audit_log(id,org_id,actor_type,entity_type,entity_id,action,metadata)
     SELECT gen_random_uuid()::text,$1,'system','app_runtime_registration',$2,'app.upgrade_continuity.registration',value
     FROM jsonb_array_elements($3::jsonb)`,[org,outsideRegistration,JSON.stringify(items)]);};

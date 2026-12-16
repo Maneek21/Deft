@@ -17,6 +17,22 @@ if(!url||url!==process.env.DATABASE_URL||!/(?:test|ci|acceptance)/i.test(new URL
   throw Error('Requires a dedicated migrated test database');
 }
 
+// A session GUC can be forged by connection options. Require the independent
+// CI marker on this database's catalog row and verify the actual database name.
+const expectedDatabase=decodeURIComponent(new URL(url).pathname.slice(1));
+if(process.env.PGOPTIONS||[...new URL(url).searchParams.keys()].some(key=>key.toLowerCase()==='options'))
+ throw Error('Session options are not disposable database evidence');
+const identityQuery=`SELECT d.oid::text AS oid,d.datname AS name,entry AS marker
+ FROM pg_catalog.pg_database d JOIN pg_catalog.pg_db_role_setting s ON s.setdatabase=d.oid AND s.setrole=0
+ CROSS JOIN LATERAL unnest(s.setconfig) AS settings(entry)
+ WHERE d.datname=current_database() AND split_part(entry,'=',1)='deft.disposable_id'`;
+function verifiedDatabase(rows:Record<string,unknown>[]){
+ const row=rows[0];
+ if(rows.length!==1||!row||row.name!==expectedDatabase||row.marker!=='deft.disposable_id='+marker
+  ||typeof row.oid!=='string'||!/^[1-9][0-9]*$/.test(row.oid))throw Error('Unverified disposable database');
+ return row.oid;
+}
+
 // This file runs alone on a disposable migrated database. Use the ordinary
 // application pool, deployment registry and admission routes. The fixture
 // supplies only the external Runtime replies and test credentials.
@@ -42,9 +58,9 @@ test('live personal catalog with constrained installations and concurrent writer
   const writer=new pg.Client({connectionString:url,statement_timeout:10000});
   await writer.connect();
   t.after(()=>writer.end());
-  const verified=await db.execute(sql`SELECT current_setting('deft.disposable_id',true) AS id`);
-  const writerCheck=await writer.query("SELECT current_setting('deft.disposable_id',true) AS id");
-  if(verified.rows[0]?.id!==marker||writerCheck.rows[0]?.id!==marker)throw Error('Unverified disposable database');
+  const databaseOid=verifiedDatabase((await db.execute(sql.raw(identityQuery))).rows);
+  const writerOid=verifiedDatabase((await writer.query(identityQuery)).rows);
+  if(databaseOid!==writerOid)throw Error('Writer database differs from application database');
   const {orgs,users,orgMembers}=await import('@deft/db/schema');
   const org=randomUUID(),owner=randomUUID();
   await db.insert(orgs).values({id:org,name:'Catalog',slug:org});
