@@ -156,19 +156,31 @@ const LIST_LEAST = 64;
 
 type Decision =
   | { at: 'corner' }
-  | { at: 'slot'; slot: HTMLElement; one: boolean }
+  /** `drawn`: how tall the cards there were last seen, once drawn (long previews make a card taller than CARD_MOST). */
+  | { at: 'slot'; slot: HTMLElement; one: boolean; drawn?: number }
   /** Somewhere for them, but not yet: under the header there is not room for even one (`need`, once measured). */
   | { at: 'wait'; slot: HTMLElement | null; need?: number };
 type Place = { at: 'corner' } | { at: 'slot'; slot: HTMLElement; one: boolean };
 
 /**
+ * How often, at most, a burst standing in the corner looks again at what lies under it (content that arrived since:
+ * the next message, an agent's approval card). Looked at on the page's changes, not on a clock.
+ */
+const RECHECK_MS = 200;
+
+/**
  * Where the cards that are up now stand, or null while they wait: nothing to show, a phone's open call sheet is up
  * (it covers most of the screen, with its own header and Minimize at the top; components/huddle-overlay.tsx), there
- * is no room for one, or the room for them under a header is out of sight. Decided when they arrive (decide) and kept
- * until they have all gone: looked at again only when the screen changes size, when that conversation goes or is
- * covered by another (on a phone a thread opens over its channel), or when what it holds grows so the cards would
- * leave it too little room (then fewer: one card, or none until there is room). A dialog, the search or the phone's
- * menu opened over the header changes nothing: the cards stay where they are, the same cards, their time going on.
+ * is no room for them, or the room for them under a header is not all in sight. Decided when they arrive (decide) and
+ * kept until they have all gone. Looked at again:
+ * - in the corner, when the page changes (at most every RECHECK_MS): content that arrived under the stack, or a
+ *   conversation a dialog hid when they arrived, moves them once to that conversation's header, never back;
+ * - under a header, when what the conversation keeps (its message box, the call's room) or the screen changes size:
+ *   fewer when the room has less (one card, or none until there is room);
+ * - when the screen changes size, or that conversation goes or is covered by another (on a phone a thread opens
+ *   over its channel).
+ * A dialog, the search or the phone's menu opened over the header changes nothing: the cards stay where they are, the
+ * same cards, their time going on.
  */
 function usePlacement(active: boolean, phone: boolean): Place | null {
   const [place, setPlace] = useState<Place | null>(null);
@@ -177,34 +189,66 @@ function usePlacement(active: boolean, phone: boolean): Place | null {
   const look = useRef<(resized?: boolean) => void>(() => {});
   useLayoutEffect(() => {
     let decision: Decision | null = null;
+    // Moved from the corner during this burst: it stays under that header until the burst is over.
+    let moved = false;
+    let lookedAt = 0;
+    let later: ReturnType<typeof setTimeout> | undefined;
+    let frame = 0;
+    let grew = false;
+    const soon = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; const r = grew; grew = false; run(r); }); };
+    // What the chosen conversation keeps (its message box, the call's room): when it changes size, the room does.
+    const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(soon) : null;
+    let watched: HTMLElement | null = null;
+    const watch = (slot: HTMLElement | null) => {
+      if (slot === watched || !sizes) return;
+      sizes.disconnect();
+      watched = slot;
+      if (!slot?.parentElement) return;
+      for (const part of kept(slot.parentElement, slot)) sizes.observe(part);
+      const spacer = callSpacer(slot);
+      if (spacer) sizes.observe(spacer);
+    };
     const run = (resized = false) => {
       const { active: up, phone: small } = live.current;
       const held = [...document.querySelectorAll('[data-huddle-view="sheet-phone"]')].some((sheet) => sheet.getBoundingClientRect().height > 0);
-      if (!up) decision = null;
+      if (!up) { decision = null; moved = false; }
       else if (!held) {
+        const stays = decision?.at === 'slot' && usable(decision.slot) ? decision.slot : null;
         // A card measured too tall for the room waits until the room grows (or the screen changes): deciding again
         // at once would show it, find it too tall, and hide it, over and over.
         const waiting = decision?.at === 'wait' && decision.need !== undefined && decision.slot && usable(decision.slot) && roomFor(decision.slot) < decision.need;
-        if (!decision || resized || (decision.at === 'wait' && !waiting) || (decision.at === 'slot' && !usable(decision.slot))) decision = decide(small);
-        else if (decision.at === 'slot') {
-          // What the cards there take now, measured (long previews make a card taller than CARD_MOST), or what they
-          // would take; fewer when the room has less: the stack becomes one card, and one card waits.
+        if (moved && stays && resized) decision = fit(stays, small);
+        else if (!decision || resized || (decision.at === 'wait' && !waiting) || (decision.at === 'slot' && !stays)) {
+          decision = decide(small);
+          lookedAt = performance.now();
+        } else if (decision.at === 'corner') {
+          const since = performance.now() - lookedAt;
+          if (since >= RECHECK_MS) {
+            lookedAt = performance.now();
+            const next = decide(small);
+            if (next.at !== 'corner') { decision = next; moved = true; }
+          } else if (later === undefined) later = setTimeout(() => { later = undefined; run(); }, RECHECK_MS - since);
+        }
+        if (decision.at === 'slot') {
+          // What the cards there take, measured once drawn, or what they would take; fewer when the room has less:
+          // the stack becomes one card, and one card waits.
+          const drawn = taken(decision.slot);
+          if (drawn > 0 && drawn !== decision.drawn) decision = { ...decision, drawn };
           const room = roomFor(decision.slot);
           const one = decision.one || small;
-          const need = Math.max(one ? ONE_NEEDS : STACK_NEEDS, taken(decision.slot));
-          if (room < need) decision = !one && room >= ONE_NEEDS ? { ...decision, one: true } : { at: 'wait', slot: decision.slot, need: one ? need : ONE_NEEDS };
+          const need = Math.max(one ? ONE_NEEDS : STACK_NEEDS, decision.drawn ?? 0);
+          if (room < need) decision = !one && room >= ONE_NEEDS ? { at: 'slot', slot: decision.slot, one: true } : { at: 'wait', slot: decision.slot, need: one ? need : ONE_NEEDS };
         }
       }
+      // Under a header, only once all the room they take can be seen: no card's time runs where it cannot be.
       const next: Place | null = !up || held || !decision || decision.at === 'wait' ? null
         : decision.at === 'corner' ? decision
-          : inView(decision.slot) ? decision : null;
+          : inView(decision.slot, Math.max(decision.one || small ? ONE_NEEDS : STACK_NEEDS, decision.drawn ?? 0)) ? decision : null;
+      watch(decision && decision.at !== 'corner' ? decision.slot : null);
       setPlace((now) => (same(now, next) ? now : next));
     };
     look.current = run;
     run();
-    let frame = 0;
-    let grew = false;
-    const soon = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; const r = grew; grew = false; run(r); }); };
     const resized = () => { grew = true; soon(); };
     const changes = typeof MutationObserver === 'function' ? new MutationObserver(soon) : null;
     changes?.observe(document.body, { childList: true, subtree: true });
@@ -214,10 +258,12 @@ function usePlacement(active: boolean, phone: boolean): Place | null {
     view?.addEventListener('scroll', soon);
     return () => {
       changes?.disconnect();
+      sizes?.disconnect();
       window.removeEventListener('resize', resized);
       view?.removeEventListener('resize', soon);
       view?.removeEventListener('scroll', soon);
       if (frame) cancelAnimationFrame(frame);
+      if (later !== undefined) clearTimeout(later);
     };
   }, []);
   // Arrivals, and the last one going, are decided at once: before the screen is drawn.
@@ -263,7 +309,11 @@ function decide(phone: boolean): Decision {
   const zone = cornerZone(phone ? CARD_MOST : STACK_NEEDS - 16);
   const over = zone ? roomSlots().filter((slot) => crossesContent(slot, zone)) : [];
   const slot = over[over.length - 1];
-  if (!slot) return { at: 'corner' };
+  return slot ? fit(slot, phone) : { at: 'corner' };
+}
+
+/** Under this header: the stack, one card, or none yet, as the room there allows. */
+function fit(slot: HTMLElement, phone: boolean): Decision {
   const room = roomFor(slot);
   if (!phone && room >= STACK_NEEDS) return { at: 'slot', slot, one: false };
   if (room >= ONE_NEEDS) return { at: 'slot', slot, one: true };
@@ -289,62 +339,122 @@ function cornerZone(tall: number): Box | null {
   return right > left ? { left, right, top, bottom } : null;
 }
 
+/** What a person can press or see as one thing: an approval card (read and pressed whole), a control, a picture. */
+const CONTENT = 'section[data-approval-card], button, a[href], input, textarea, select, [role="button"], [contenteditable="true"], img, video';
+/** Past this many children an element's children are taken as a column (a list's messages) and searched by height. */
+const MANY = 16;
+
 /**
- * Whether anything the conversation shows lies in `zone`: a line of a message's text, a control (an approval card's
- * buttons, a reaction, the message box), a picture. What its list has scrolled out of sight does not count, nor what
- * is not drawn (a message's buttons that show only under the pointer).
+ * Whether anything the conversation shows lies in `zone`: a line of a message's text, a control (an approval card,
+ * a reaction, the message box), a picture. What its list has scrolled out of sight does not count, nor what is not
+ * drawn (a message's buttons that show only under the pointer). Only what lies across the zone is looked into: a
+ * part of the page whose box misses it is skipped whole, and of a long list's messages only those at the zone's
+ * height are measured, so a conversation of any length costs about the same.
  */
 function crossesContent(slot: HTMLElement, zone: Box): boolean {
   const column = slot.parentElement!;
-  if (!crosses(column.getBoundingClientRect(), zone)) return false;
   const list = lists.get(slot)?.current ?? null;
-  const shown = list?.getBoundingClientRect();
-  const seen = (element: Element, box: Box): Box | null => {
-    if (!list || !shown || !list.contains(element)) return box;
+  const shown = list?.getBoundingClientRect() ?? null;
+  const range = document.createRange();
+  // What the list shows of a box inside it: cut at its edges, or nothing.
+  const seen = (inList: boolean, box: Box): Box | null => {
+    if (!inList || !shown) return box;
     const top = Math.max(box.top, shown.top);
     const bottom = Math.min(box.bottom, shown.bottom);
     return bottom > top ? { left: box.left, right: box.right, top, bottom } : null;
   };
   const drawn = (element: Element) => typeof element.checkVisibility !== 'function' || element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-  // An approval card is read and pressed as one thing: a card over any of it covers it, its empty right too.
-  for (const element of column.querySelectorAll('section[data-approval-card], button, a[href], input, textarea, select, [role="button"], [contenteditable="true"], img, video')) {
-    if (element.closest(FLOATING)) continue;
-    const box = seen(element, element.getBoundingClientRect());
-    if (box && crosses(box, zone) && drawn(element)) return true;
-  }
-  const words = document.createTreeWalker(column, NodeFilter.SHOW_TEXT, { acceptNode: (node) => (node.nodeValue?.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT) });
-  const range = document.createRange();
-  for (let node = words.nextNode(); node; node = words.nextNode()) {
-    const parent = node.parentElement;
-    if (!parent || parent.closest(FLOATING) || !crosses(parent.getBoundingClientRect(), zone) || !drawn(parent)) continue;
-    range.selectNodeContents(node);
-    for (const line of range.getClientRects()) {
-      const box = seen(parent, line);
-      if (box && crosses(box, zone)) return true;
+  const visit = (element: Element, inList: boolean): boolean => {
+    if (element.matches(FLOATING)) return false;
+    const rect = element.getBoundingClientRect();
+    // No box of its own (display: contents, like the message box's wrapper): its children have theirs.
+    if (rect.width === 0 && rect.height === 0) return getComputedStyle(element).display === 'contents' && children(element, inList);
+    const box = seen(inList, rect);
+    if (!box || !crosses(box, zone)) return false;
+    if (element.matches(CONTENT) && drawn(element)) return true;
+    for (const node of element.childNodes) {
+      if (node.nodeType !== Node.TEXT_NODE || !node.nodeValue?.trim()) continue;
+      range.selectNodeContents(node);
+      for (const line of range.getClientRects()) {
+        const part = seen(inList, line);
+        if (part && crosses(part, zone) && drawn(element)) return true;
+      }
     }
-  }
-  return false;
+    return children(element, inList || element === list);
+  };
+  const children = (element: Element, inList: boolean): boolean => {
+    const kids = element.children;
+    let from = 0;
+    if (kids.length > MANY) {
+      // One under the other: the first whose bottom reaches the zone's top, found by halves.
+      let low = 0;
+      let high = kids.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        const r = kids[middle]!.getBoundingClientRect();
+        // One with no box (hidden, or display: contents) says nothing about where it is: look at it on the way.
+        if (r.height === 0 && r.width === 0) { high = middle; continue; }
+        if (r.bottom <= zone.top) low = middle + 1;
+        else high = middle;
+      }
+      from = low;
+    }
+    for (let index = from; index < kids.length; index += 1) {
+      const kid = kids[index]!;
+      if (visit(kid, inList)) return true;
+      // Below the zone, and the rest under it too.
+      if (kids.length > MANY && kid.getBoundingClientRect().top >= zone.bottom) break;
+    }
+    return false;
+  };
+  return visit(column, false);
+}
+
+/** The part of the page that can be seen: above a phone's or tablet's keyboard, below what it has scrolled off. */
+function inSight(): { top: number; bottom: number } {
+  const view = window.visualViewport;
+  return view ? { top: view.offsetTop, bottom: view.offsetTop + view.height } : { top: 0, bottom: window.innerHeight };
 }
 
 /**
- * How much room the cards could take under the slot's header: the conversation's height, less everything in it that
- * keeps its size (the header, the message box, the call and typing lines; not the list, which gives way), less what
- * the list keeps at least.
+ * What a conversation keeps at its size while cards stand under its header: its header, its bars, its message box
+ * (also inside a wrapper with no box of its own, display: contents), not its list, which gives way.
+ */
+function kept(column: Element, slot: HTMLElement): Element[] {
+  const parts: Element[] = [];
+  const add = (parent: Element) => {
+    for (const child of parent.children) {
+      if (child === slot) continue;
+      const style = getComputedStyle(child);
+      if (style.display === 'contents') add(child);
+      else if (style.display !== 'none' && style.flexGrow === '0' && style.position !== 'absolute' && style.position !== 'fixed') parts.push(child);
+    }
+  };
+  add(column);
+  return parts;
+}
+
+/** The room a call's strip takes at the end of the conversation's list (lib/bottom-dock.ts, CALL_ROOM). */
+function callSpacer(slot: HTMLElement): HTMLElement | null {
+  return lists.get(slot)?.current?.querySelector<HTMLElement>('.deft-call-room') ?? null;
+}
+
+/**
+ * How much room the cards could take under the slot's header: the part of the conversation that can be seen (above a
+ * keyboard, on the screen), less everything in it that keeps its size, less the call strip's room at the end of its
+ * list, less what the list keeps at least.
  */
 function roomFor(slot: HTMLElement): number {
   const column = slot.parentElement;
   if (!column) return 0;
-  // The part of it on screen: a column whose list keeps a least height grows past the bottom of the screen as the
-  // cards take room, and its own height would then always seem to have room for them.
+  // The part of it in sight: a column can reach below the screen, or under a keyboard, and its own height would then
+  // always seem to have room.
   const rect = column.getBoundingClientRect();
-  const height = Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0);
-  const kept = [...column.children].filter((child) => {
-    if (child === slot) return false;
-    const style = getComputedStyle(child);
-    return style.flexGrow === '0' && style.position !== 'absolute' && style.position !== 'fixed';
-  })
-    .reduce((sum, child) => sum + child.getBoundingClientRect().height, 0);
-  return height - kept - LIST_LEAST;
+  const sight = inSight();
+  const height = Math.min(rect.bottom, sight.bottom) - Math.max(rect.top, sight.top);
+  const fixed = kept(column, slot).reduce((sum, part) => sum + part.getBoundingClientRect().height, 0);
+  const call = callSpacer(slot)?.getBoundingClientRect().height ?? 0;
+  return height - fixed - call - LIST_LEAST;
 }
 
 /** The height the cards under this header take now, their room's padding included; 0 when none stand there. */
@@ -353,14 +463,15 @@ function taken(slot: HTMLElement): number {
   return into && into.childElementCount > 0 ? into.getBoundingClientRect().height : 0;
 }
 
-/** The room under a header can be seen: the phone's keyboard has not pushed it above the top of what shows. */
-function inView(slot: HTMLElement) {
-  const view = window.visualViewport;
-  const top = view ? view.offsetTop : 0;
-  const bottom = top + (view ? view.height : window.innerHeight);
+/** All of the `need` px under a header can be seen: no keyboard has pushed any of it out of sight. */
+function inView(slot: HTMLElement, need: number) {
+  const sight = inSight();
   const rect = slot.getBoundingClientRect();
-  return rect.top >= top - 1 && rect.top + ONE_NEEDS <= bottom + 1;
+  return rect.top >= sight.top - 1 && rect.top + need <= sight.bottom + 1;
 }
+
+/** For the mounted tests: the overlap check as usePlacement runs it, to count what it measures. */
+export const placementForTests = { cornerZone, roomSlots, crossesContent, STACK_NEEDS, CARD_MOST };
 
 /** Each conversation's list, for the room under its header to measure what it shows. */
 const lists = new WeakMap<HTMLElement, RefObject<HTMLElement | null>>();
@@ -483,6 +594,21 @@ export function NoticeSlot({ listRef }: { listRef: RefObject<HTMLElement | null>
   );
 }
 
+/**
+ * Each card's time, as it stands: a card that moves from the corner to under a header is drawn again there, and goes
+ * on from here (the time it had left, no rise again) instead of starting over. Written while the card is up (`up`),
+ * and when it goes (`at`); what was written more than MOVED_MS after it went is a card that has gone, not moved.
+ */
+const times = new Map<string, { life?: string; left: number; runningSince: number | null; up: boolean; at: number }>();
+const MOVED_MS = 300;
+
+/** The time left for `id` if it is the same card moving (drawn again in the same change), else null. */
+function movedTime(id: string, life: string | undefined): number | null {
+  const time = times.get(id);
+  if (!time || time.life !== life || (!time.up && Date.now() - time.at > MOVED_MS)) return null;
+  return Math.max(0, time.left - (time.runningSince === null ? 0 : Date.now() - time.runningSince));
+}
+
 function ToastCard({
   card, life, onOpen, onDismiss,
 }: {
@@ -493,18 +619,26 @@ function ToastCard({
   onDismiss: (id: string) => void;
 }) {
   const [leaving, setLeaving] = useState(false);
-  const remaining = useRef(NOTIFICATION_TOAST_MS);
+  // Moved here from the corner: the time it had left, and no rise (it is the same card, already seen).
+  const [moved] = useState(() => movedTime(card.id, life));
+  const remaining = useRef(moved ?? NOTIFICATION_TOAST_MS);
   const startedAt = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const hovered = useRef(false);
   const focused = useRef(false);
+  // A new arrival on the same card: its full time again, still held while the pointer or focus is on it.
+  const lived = useRef(life);
 
+  const note = useCallback((up: boolean) => {
+    times.set(card.id, { life: lived.current, left: remaining.current, runningSince: timer.current === undefined ? null : startedAt.current, up, at: Date.now() });
+  }, [card.id]);
   const stop = useCallback(() => {
     if (timer.current === undefined) return;
     clearTimeout(timer.current);
     timer.current = undefined;
     remaining.current = Math.max(0, remaining.current - (Date.now() - startedAt.current));
-  }, []);
+    note(true);
+  }, [note]);
   const start = useCallback(() => {
     if (timer.current !== undefined || hovered.current || focused.current) return;
     startedAt.current = Date.now();
@@ -512,17 +646,16 @@ function ToastCard({
       timer.current = undefined;
       setLeaving(true);
     }, remaining.current);
-  }, []);
+    note(true);
+  }, [note]);
 
   // Stopped, not just cleared, on cleanup: an effect run twice (React's StrictMode, or a remount) starts the
   // time again from where it was, instead of finding a stale timer and leaving the card up for good.
   useEffect(() => {
     start();
-    return stop;
-  }, [start, stop]);
+    return () => { stop(); note(false); };
+  }, [start, stop, note]);
 
-  // A new arrival on the same card: its full time again, still held while the pointer or focus is on it.
-  const lived = useRef(life);
   useEffect(() => {
     if (lived.current === life) return;
     lived.current = life;
@@ -534,6 +667,7 @@ function ToastCard({
 
   useEffect(() => {
     if (!leaving) return;
+    times.delete(card.id);
     // Under reduced motion it goes at once (motion 170).
     if (prefersReducedMotion()) { onDismiss(card.id); return; }
     const done = setTimeout(() => onDismiss(card.id), FADE_MS);
@@ -557,7 +691,7 @@ function ToastCard({
       onBlur={onBlur}
       // Leaving (motion 170): nothing on it can be reached, by pointer or keyboard, while it fades.
       inert={leaving}
-      className="deft-motion-rise pointer-events-auto flex items-start gap-1 rounded-xl p-2 motion-safe:transition-opacity motion-safe:duration-200 motion-safe:ease-[var(--ease-leave)]"
+      className={`${moved === null ? 'deft-motion-rise ' : ''}pointer-events-auto flex items-start gap-1 rounded-xl p-2 motion-safe:transition-opacity motion-safe:duration-200 motion-safe:ease-[var(--ease-leave)]`}
       style={{
         background: 'var(--surface-container)',
         border: '1px solid var(--ghost-border)',

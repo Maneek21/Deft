@@ -91,6 +91,8 @@ after(async () => { await browser?.close(); });
 async function open(t: any, width: number, height: number, { saved = '', down = false, answers = {} as Record<string, unknown>, touch = width < 768, ready = 'No recent actions.', theme = 'light' as 'light' | 'dark' } = {}) {
   const session = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
   t.after(() => session.close());
+  // Code handed to the page keeps the names esbuild gives its functions.
+  await session.addInitScript('globalThis.__name = (value) => value;');
   const page = await session.newPage();
   page.setDefaultTimeout(8000);
   const errors: string[] = [];
@@ -461,7 +463,13 @@ for (const [width, height] of [[1440, 900], [1280, 800]]) test(`P1, ${width} px:
 // each other. Now, at every size of the card, in light and dark, wherever the rows are scrolled to: the link takes a
 // press at its middle, the footer is drawn on an opaque surface with a line above it, and every point of its band,
 // down to the bottom of the body, is the footer's own (no row shows there); the last row still scrolls clear of it.
-for (const theme of ['light', 'dark'] as const) test(`L, 1440 px, ${theme}: the Needs you footer hides the rows under it, at every size of the card`, async (t) => {
+// Round 4 (G): above the hairline a row going under the footer fades out: with a row's letters standing across the
+// hairline, the 3 px just above it show them at most at FADE_MOST of their contrast (without the fade, as much as
+// they have elsewhere: the same strip is measured with the fade turned off, to show the letters are there).
+/** The most of a row's letter contrast the 3 px just above the footer's hairline may show. */
+const FADE_MOST = 0.35;
+for (const theme of ['light', 'dark'] as const) test(`L, 1440 px, ${theme}: the Needs you footer hides the rows under it, and fades them out above it, at every size of the card`, async (t) => {
+  let faded = 0;
   for (const [w, h] of [[4, 3], [6, 3], [6, 4], [12, 3], [6, 6]]) {
     const saved = JSON.stringify({ version: 2, placements: [place('needs-you', 0, 0, w!, h!), place('calendar', 0, h!, 4, 6), place('agent', 4, h!, 4, 4)] });
     const { page, errors } = await open(t, 1440, 900, { saved, answers: NEEDS_MANY, theme });
@@ -499,6 +507,59 @@ for (const theme of ['light', 'dark'] as const) test(`L, 1440 px, ${theme}: the 
       assert.ok(seen.line >= 1, `${at}: a line above the footer`);
       assert.deepEqual(seen.strays, [], `${at}: nothing of the rows shows in the footer's band (${seen.gap}px below it)`);
     }
+    // G: a row's first line 10 px above the hairline, where its letters cross the 3 px just above it.
+    const under = await body(page, 'Needs you').evaluate((scroller: Element) => {
+      const foot = scroller.querySelector('[data-needs-you-footer]') as HTMLElement;
+      const line = foot.getBoundingClientRect().top;
+      const most = scroller.scrollHeight - scroller.clientHeight;
+      const range = document.createRange();
+      const words = document.createTreeWalker(scroller, NodeFilter.SHOW_TEXT, { acceptNode: (node) => (node.nodeValue!.trim() && !foot.contains(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT) });
+      for (let node = words.nextNode(); node; node = words.nextNode()) {
+        range.selectNodeContents(node);
+        const first = range.getClientRects()[0];
+        if (!first || first.width < 60) continue;
+        const to = scroller.scrollTop + first.top - (line - 10);
+        if (to < 0 || to > most) continue;
+        scroller.scrollTop = to;
+        const r = range.getClientRects()[0]!;
+        const f = foot.getBoundingClientRect();
+        return { line: foot.getBoundingClientRect().top, top: r.top, left: Math.max(r.left, f.left), right: Math.min(r.right, f.right), words: node.nodeValue!.trim().slice(0, 24), ink: getComputedStyle(node.parentElement!).color, surface: getComputedStyle(foot).backgroundColor };
+      }
+      return null;
+    });
+    if (under) {
+      const strip = { x: Math.ceil(under.left), y: Math.round(under.line) - 3, width: Math.floor(under.right - under.left), height: 3 };
+      const contrast = async () => page.evaluate(async ({ png, ink, surface }: { png: string; ink: string; surface: string }) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${png}`;
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const g = canvas.getContext('2d', { willReadFrequently: true })!;
+        // A colour as drawn: the canvas reads any CSS colour.
+        const drawn = (colour: string) => { g.clearRect(0, 0, 1, 1); g.fillStyle = colour; g.fillRect(0, 0, 1, 1); return [...g.getImageData(0, 0, 1, 1).data.slice(0, 3)]; };
+        const S = drawn(surface);
+        const I = drawn(ink);
+        g.clearRect(0, 0, canvas.width, canvas.height);
+        g.drawImage(image, 0, 0);
+        const d = g.getImageData(0, 0, canvas.width, canvas.height).data;
+        const far = (p: number[]) => Math.hypot(p[0]! - S[0]!, p[1]! - S[1]!, p[2]! - S[2]!);
+        let most = 0;
+        for (let i = 0; i < d.length; i += 4) most = Math.max(most, far([d[i]!, d[i + 1]!, d[i + 2]!]));
+        return most / far(I);
+      }, { png: (await page.screenshot({ clip: strip })).toString('base64'), ink: under.ink, surface: under.surface });
+      await page.addStyleTag({ content: '[data-needs-you-footer]::before { display: none !important; }' }).then((tag: any) => tag.evaluate((el: Element) => el.setAttribute('data-no-fade', '')));
+      await page.waitForTimeout(50);
+      const bare = await contrast();
+      await page.evaluate(() => document.querySelector('style[data-no-fade]')!.remove());
+      await page.waitForTimeout(50);
+      const shown = await contrast();
+      console.log(`G ${where}: "${under.words}" line top ${Math.round(under.top - under.line)} px from the hairline; the strip above it at ${shown.toFixed(2)} of the letters' contrast (${bare.toFixed(2)} with no fade)`);
+      assert.ok(bare >= 0.6, `${where}: the letters cross the strip (${bare.toFixed(2)} with no fade)`);
+      assert.ok(shown <= FADE_MOST, `${where}: the strip just above the hairline fades the letters out (${shown.toFixed(2)} of their contrast)`);
+      faded += 1;
+    }
     const lastDecision = card(page, 'Needs you').getByRole('link', { name: 'Decision 3: ship the notes on Fridays' });
     await lastDecision.evaluate((el: Element) => el.scrollIntoView({ block: 'nearest' }));
     await body(page, 'Needs you').evaluate((el: Element) => { el.scrollTop = el.scrollHeight; });
@@ -512,6 +573,7 @@ for (const theme of ['light', 'dark'] as const) test(`L, 1440 px, ${theme}: the 
     assert.deepEqual(clear, { pressed: true, above: true }, `${where}: the last row scrolls fully clear of the footer`);
     assert.deepEqual(errors, []);
   }
+  assert.ok(faded >= 3, `a row was brought under the footer at ${faded} sizes`);
 });
 
 // Round 2 (F7): with both footer links up ("All N in Notifications" and "N more" approvals, each 44 px under a finger,

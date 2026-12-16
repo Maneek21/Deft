@@ -39,8 +39,11 @@ const CLEAR = 8;
 
 /**
  * Nothing covers a card's buttons (170): where they have scrolled under the pill, it stands higher, just above the
- * highest of them it would otherwise meet, until they have scrolled away again. Looked at as the list scrolls or
- * changes size, at most once a frame.
+ * highest of them it would otherwise meet, until they have scrolled away again. It is lifted no higher than keeps it
+ * whole inside the list (8 px under its top); where even that would leave a button under it, it is hidden until a
+ * scroll or a change clears the way (a covered button is worse than no pill for a moment). Looked at, at most once a
+ * frame, as the list scrolls or changes size, as what it holds changes size (Details opening, a picture loading, a
+ * card's buttons appearing), and as the call strip's room at its end changes (--call-room, which also moves the pill).
  */
 function useClearOfButtons(pill: RefObject<HTMLButtonElement | null>) {
   useEffect(() => {
@@ -49,6 +52,7 @@ function useClearOfButtons(pill: RefObject<HTMLButtonElement | null>) {
     while (list && !/(auto|scroll)/.test(getComputedStyle(list).overflowY)) list = list.parentElement;
     if (!element || !list) return;
     let lift = 0;
+    let hidden = false;
     const place = () => {
       const r = element.getBoundingClientRect();
       // Where it stands without being lifted.
@@ -56,15 +60,21 @@ function useClearOfButtons(pill: RefObject<HTMLButtonElement | null>) {
       const right = r.right;
       const bottom = r.bottom + lift;
       const height = r.height;
+      // The most it can be lifted and still stand whole in the list, 8 px under its top.
+      const most = Math.max(0, Math.floor(bottom - height - list!.getBoundingClientRect().top - CLEAR));
       const buttons = [...list!.querySelectorAll(CARD_BUTTONS)].filter((button) => button !== element)
         .map((button) => button.getBoundingClientRect()).filter((b) => b.height > 0 && Math.min(b.right, right) - Math.max(b.left, left) > 0.5);
+      const meets = (up: number) => buttons.filter((b) => Math.min(b.bottom, bottom - up) - Math.max(b.top, bottom - up - height) > 0.5);
       let up = 0;
       // From the bottom up: each button it would still meet lifts it above that one.
       for (let round = 0; round < 4; round += 1) {
-        const meets = buttons.filter((b) => Math.min(b.bottom, bottom - up) - Math.max(b.top, bottom - up - height) > 0.5);
-        if (meets.length === 0) break;
-        up = Math.ceil(bottom - Math.min(...meets.map((b) => b.top)) + CLEAR);
+        const met = meets(up);
+        if (met.length === 0) break;
+        up = Math.ceil(bottom - Math.min(...met.map((b) => b.top)) + CLEAR);
       }
+      const blocked = up > most && meets(most).length > 0;
+      up = blocked ? 0 : Math.min(up, most);
+      if (blocked !== hidden) { hidden = blocked; element.style.visibility = blocked ? 'hidden' : ''; }
       if (up === lift) return;
       lift = up;
       element.style.bottom = lift ? `calc(var(--call-room, 0px) + 16px + ${lift}px)` : '';
@@ -76,12 +86,17 @@ function useClearOfButtons(pill: RefObject<HTMLButtonElement | null>) {
     window.addEventListener('resize', soon);
     const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(soon) : null;
     sizes?.observe(list);
+    // What the list holds (its cards), and the call strip's room at its end.
+    if (list.firstElementChild) sizes?.observe(list.firstElementChild);
+    const spacer = list.querySelector('.deft-call-room');
+    if (spacer) sizes?.observe(spacer);
     return () => {
       list!.removeEventListener('scroll', soon);
       window.removeEventListener('resize', soon);
       sizes?.disconnect();
       if (frame) cancelAnimationFrame(frame);
       element.style.bottom = '';
+      element.style.visibility = '';
     };
   }, [pill]);
 }

@@ -28,11 +28,12 @@ import { BottomNotices } from '@/components/bottom-notices';
 import { HuddleOverlay } from '@/components/huddle-overlay';
 import { HuddleRingToast } from '@/components/huddle-ring-toast';
 import { IosInstallHint } from '@/components/ios-install-hint';
-import { NotificationToasts } from '@/components/notification-toasts';
+import { NotificationToasts, placementForTests } from '@/components/notification-toasts';
 import { Toasts, useToast } from '@/components/toast';
 import { SPACES } from './test/mounted/deft-chat-fixtures';
 
 const noop = () => {};
+window.__placement = placementForTests;
 const none = new Map();
 const endRing = () => window.__show({ ring: false });
 function Page() {
@@ -64,7 +65,8 @@ function Page() {
               {Array.from({ length: 12 }, (_, i) => <button key={i} className="block w-full" style={{ height: 160 }}>{'Widget ' + (i + 1)}</button>)}
             </div>
           // The app's own bar above the page, as a phone or a small tablet has it.
-          : window.__appBar ? <div className="flex h-full flex-col"><AppHeader onMenuClick={noop} /><div className="min-h-0 flex-1"><ChatPage /></div></div>
+          // With __tall, the page under it is taller than the screen: the conversation reaches below its bottom edge.
+          : window.__appBar ? <div className="flex h-full flex-col"><AppHeader onMenuClick={noop} /><div className="min-h-0 flex-1">{window.__tall ? <div style={{ height: 1000 }}><ChatPage /></div> : <ChatPage />}</div></div>
           : <ChatPage />}</main>
         {show.call && <HuddleOverlay huddleId="h1" spaceId="s1" duration={show.people > 2 ? 3725 : 65} connection="connected" selfUserId="u-priya" cameraOn={false}
           participants={[{ user_id: 'u-priya', user_name: 'Priya Shah', muted: show.muted }, { user_id: 'u-rahul', user_name: 'Rahul Mehta', muted: false },
@@ -114,7 +116,7 @@ after(() => browser?.close());
 type Shape = { width: number; height: number };
 const SHAPES: Shape[] = [{ width: 1440, height: 900 }, { width: 390, height: 844 }, { width: 390, height: 480 }];
 
-async function open(shape: Shape, { thread = false, home = false, long = false, touch = false, motion = false, card = false, cardOn = 30, review = false, few = false, appBar = false, sidebar = false } = {}) {
+async function open(shape: Shape, { thread = false, home = false, long = false, touch = false, motion = false, card = false, cardOn = 0, review = false, few = false, appBar = false, sidebar = false, count = 30, tall = false } = {}) {
   const phone = shape.width < 768;
   const context = await browser.newContext({
     viewport: shape, ...(phone ? { userAgent: IPHONE } : {}), ...(touch ? { isMobile: true, hasTouch: true } : {}), reducedMotion: motion ? 'no-preference' : 'reduce',
@@ -130,35 +132,38 @@ async function open(shape: Shape, { thread = false, home = false, long = false, 
   if (home) await page.evaluate(() => { (window as any).__home = true; });
   if (appBar) await page.evaluate(() => { (window as any).__appBar = true; });
   if (sidebar) await page.evaluate(() => { (window as any).__sidebar = true; });
-  // Thirty messages, and as many replies; somebody has reacted to the last of each. With `card`, a message (the last,
+  if (tall) await page.evaluate(() => { (window as any).__tall = true; });
+  // Thirty messages (or `count`), and as many replies; somebody has reacted to the last of each. With `card`, a message (the last,
   // or number `cardOn`) waits on an approval: its card, with its main button, Dismiss and Details. With `review`, the
   // approval is one the server asks to be read whole first: its main button is Review, which opens the card.
   // With `few`, a conversation of one message and a thread of one reply.
-  if (long || few) await page.evaluate(({ card, cardOn, review, few }: { card: boolean; cardOn: number; review: boolean; few: boolean }) => {
-    const many = (kind: string) => Array.from({ length: 30 }, (_, i) => ({
-      id: `${kind}-${i + 1}`, space_id: 's1', content: i === 29 ? `The last ${kind}` : `Line ${i + 1} of the ${kind}`, user_id: i % 2 ? 'u-rahul' : 'u-mei', user_name: i % 2 ? 'Rahul Mehta' : 'Mei Tan',
+  if (long || few) await page.evaluate(({ card, cardOn, review, few, count }: { card: boolean; cardOn: number; review: boolean; few: boolean; count: number }) => {
+    const many = (kind: string) => Array.from({ length: count }, (_, i) => ({
+      id: `${kind}-${i + 1}`, space_id: 's1', content: i === count - 1 ? `The last ${kind}` : `Line ${i + 1} of the ${kind}`, user_id: i % 2 ? 'u-rahul' : 'u-mei', user_name: i % 2 ? 'Rahul Mehta' : 'Mei Tan',
       user_avatar: null, is_deleted: false, edited_at: null, created_at: new Date(Date.UTC(2026, 9, 22, 11, i * 2)).toISOString(),
-      reactions: i === 29 ? [{ emoji: '👍', count: 1, users: ['u-mei'] }] : [], reply_count: 0, latest_reply_at: null, file_ids: [],
+      reactions: i === count - 1 ? [{ emoji: '👍', count: 1, users: ['u-mei'] }] : [], reply_count: 0, latest_reply_at: null, file_ids: [],
     }));
     const root = { ...many('message')[0]!, id: 't1', content: 'Destination message from Priya', reply_count: few ? 1 : 30 };
-    const pending = card ? [{ id: 'act-1', message_id: `message-${cardOn}`, action: 'create_task', params: { title: 'Pack the crates', description: 'For Friday.' },
+    const pending = card ? [{ id: 'act-1', message_id: `message-${cardOn || count}`, action: 'create_task', params: { title: 'Pack the crates', description: 'For Friday.' },
       approval_status: 'pending', approval_tier: 'quick', created_at: new Date(Date.UTC(2026, 9, 22, 12, 0)).toISOString(), proposer: 'defty',
       review_level: review ? 'confirm' : 'card', connected_tool: false, content_withheld: false, content_redacted: false, target: null }] : [];
     (window as any).__sent = [];
     (window as any).__deftApiOverride = (method: string, path: string) => {
       if (method === 'GET' && path === '/api/messages/s1') return { body: { messages: few ? [root] : [root, ...many('message')] } };
       if (method === 'GET' && path === '/api/messages/t1/thread') return { body: { parent: root, replies: few ? many('reply').slice(-1) : many('reply') } };
-      if (method === 'GET' && path === '/api/agent/actions/pending-by-space') return { body: pending };
+      // Tests add approvals that arrive later to __pending.
+      if (method === 'GET' && path === '/api/agent/actions/pending-by-space') return { body: (window as any).__pending };
       if (method === 'POST' && path.startsWith('/api/agent/actions/act-1/')) {
         (window as any).__sent.push(path);
         return { body: path.endsWith('/reject') ? { status: 'rejected', success: true } : { status: 'approved' } };
       }
       return undefined;
     };
-  }, { card, cardOn, review, few });
+    (window as any).__pending = pending;
+  }, { card, cardOn, review, few, count });
   await page.addScriptTag({ content: js });
   if (!home) {
-    await page.getByText('Destination message from Priya').first().waitFor({ state: 'attached' });
+    await page.getByText('Destination message from Priya').first().waitFor({ state: 'attached', timeout: count > 100 ? 40_000 : 10_000 });
     if (thread) await page.getByText(long || few ? 'The last reply' : 'for the detail.').first().waitFor();
     await page.locator('.deft-editor').last().waitFor();
   }
@@ -1176,7 +1181,7 @@ for (const shape of [{ width: 390, height: 844 }, { width: 820, height: 1024 }])
       // Up a little, so the pill shows; then Dismiss at the pill's height.
       await approval.evaluate((card: Element) => { const list = card.closest('.overflow-y-auto')! as HTMLElement; list.scrollTop -= 500; });
       const pill = f.page.getByRole('button', { name: '↓ Jump to latest' });
-      try { await pill.waitFor(); } catch (error) {
+      try { await pill.waitFor(); } catch {
         throw new Error(`no pill: ${JSON.stringify(await approval.evaluate((card: Element) => { const list = card.closest('.overflow-y-auto')! as HTMLElement; return { cls: list.className, top: list.scrollTop, height: list.scrollHeight, client: list.clientHeight, pills: [...document.querySelectorAll('button')].filter((b) => /Jump/.test(b.textContent!)).map((b) => b.outerHTML.slice(0, 200)) }; }))}`);
       }
       const dismiss = approval.getByRole('button', { name: 'Dismiss', exact: true });
@@ -1208,3 +1213,588 @@ for (const shape of [{ width: 390, height: 844 }, { width: 820, height: 1024 }])
     } finally { await f.close(); }
   });
 }
+
+// ── Round 4 ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A message from Defty arriving now; with `card`, the approval card that goes with it (the room's list is read again). */
+const arrives = (page: any, id: string, { card = false, words = 'Here it is: the task for the hall' } = {}) => page.evaluate(({ id, card, words }: { id: string; card: boolean; words: string }) => {
+  const w = window as any;
+  w.__arrived = (w.__arrived ?? 0) + 1;
+  const at = new Date(Date.UTC(2026, 9, 22, 12, 30, w.__arrived)).toISOString();
+  if (card) w.__pending = [...w.__pending, { id: `act-${id}`, message_id: id, action: 'create_task', params: { title: 'Book the hall', description: 'For the launch.' },
+    approval_status: 'pending', approval_tier: 'quick', created_at: at, proposer: 'defty', review_level: 'card', connected_tool: false, content_withheld: false,
+    content_redacted: false, target: null }];
+  w.__deftDeliver('message:new', { id, space_id: 's1', content: words, user_id: 'u-defty', user_name: 'Defty', user_avatar: null, is_deleted: false,
+    edited_at: null, created_at: at, reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [] });
+  if (card) w.__deftDeliver('attention:new', { source_type: 'agent_action' });
+}, { id, card, words });
+
+/**
+ * A short conversation grown, a message at a time, until its last message stands just above where the corner's cards
+ * would stand (`gap` px or less above them), not under them: the burst then stands in the corner, and what arrives
+ * next lands under it.
+ */
+const fillTo = (page: any, gap: number) => page.evaluate(async (most: number) => {
+  const w = window as any;
+  const phone = matchMedia('(max-width: 639.98px), (max-height: 499.98px)').matches;
+  const zone = () => w.__placement.cornerZone(phone ? w.__placement.CARD_MOST : w.__placement.STACK_NEEDS - 16);
+  const last = () => [...document.querySelectorAll('[data-message-id]')].pop()!.getBoundingClientRect().bottom;
+  let added = 0;
+  while (added < 40 && zone().top - last() > most) {
+    added += 1;
+    w.__deftDeliver('message:new', { id: `fill-${added}`, space_id: 's1', content: `Filler line ${added} of the plan`, user_id: added % 2 ? 'u-rahul' : 'u-mei',
+      user_name: added % 2 ? 'Rahul Mehta' : 'Mei Tan', user_avatar: null, is_deleted: false, edited_at: null,
+      created_at: new Date(Date.UTC(2026, 9, 22, 12, 0, added)).toISOString(), reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [] });
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  }
+  return { added, gap: zone().top - last() };
+}, gap);
+
+/**
+ * Records, page-side, when each notification card first shows and when it starts to go (its time up), by its title;
+ * when cards first stand under a header; and when an approval card first shows.
+ */
+const clock = (page: any) => page.evaluate(() => {
+  const w = window as any;
+  w.__shown = {}; w.__going = {}; w.__underAt = null; w.__cardAt = null;
+  const title = (card: Element) => card.querySelector('[data-toast-title]')?.textContent ?? '';
+  const scan = () => {
+    const now = performance.now();
+    for (const card of document.querySelectorAll('[data-notification-toast]')) {
+      const name = title(card);
+      if (!(name in w.__shown)) w.__shown[name] = now;
+      if ((card as HTMLElement).inert && !(name in w.__going)) w.__going[name] = now;
+    }
+    if (w.__underAt === null && document.querySelector('[data-notification-toasts-top] [data-notification-toast]')) w.__underAt = now;
+    if (w.__cardAt === null && document.querySelector('section[data-approval-card]')) w.__cardAt = now;
+  };
+  // A card's title can change in place (the phone's "N new messages"): text changes count too.
+  new MutationObserver(scan).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['inert'] });
+  scan();
+});
+
+/** The list of the open conversation. */
+const theList = 'document.querySelector(".deft-call-room").closest(".overflow-y-auto")';
+
+// A: a short conversation; a burst stands in the corner (it covers nothing there). Then Defty's reply arrives with an
+// approval card (on a phone, the next message), under the corner. Within one look (200 ms) the cards move under the
+// header, once: the card's buttons take a press at their middle, the cards keep their time (no new 6 s), and they
+// stay there when the list scrolls.
+for (const shape of [{ width: 820, height: 1024 }, { width: 390, height: 844 }]) {
+  const phone = shape.width < 640;
+  test(`A4, ${shape.width}×${shape.height}: ${phone ? 'a new message' : 'an approval card'} arriving under the corner's cards moves them under the header, once, with their time`, async () => {
+    const f = await open(shape, { few: true, touch: phone, sidebar: !phone });
+    const t0 = Date.now();
+    const lap = (what: string) => console.log(`A4 ${shape.width}: ${what} at ${Date.now() - t0} ms`);
+    try {
+      await f.page.getByText('Destination message from Priya').last().waitFor();
+      const filled = await fillTo(f.page, phone ? 40 : 60);
+      lap(`filled ${JSON.stringify(filled)}`);
+      await frames(f.page);
+      await clock(f.page);
+      await burst(f.page);
+      let seen = await look(f.page);
+      assert.deepEqual(seen.tops, [], `the burst stands in the corner first (filled ${JSON.stringify(filled)})`);
+      assert.ok(cardsUp(seen).length > 0, 'cards are up');
+      lap('burst up');
+      const title = phone ? '4 new messages' : 'Rahul mentioned you in #launch (4)';
+      const words = phone ? 'And one more thing about the crates before Friday' : 'Here it is: the task for the hall';
+      await arrives(f.page, 'late-1', { card: !phone, words });
+      if (!phone) await f.page.locator('section[data-approval-card]').waitFor();
+      else await f.page.getByText(words).waitFor();
+      await f.page.waitForFunction(() => (window as any).__underAt !== null, undefined, { timeout: 2_000 });
+      const timing = await f.page.evaluate(() => { const w = window as any; return { under: w.__underAt, card: w.__cardAt }; });
+      lap('moved');
+      await frames(f.page);
+      seen = await look(f.page);
+      assert.deepEqual(seen.corner, [], 'nothing left in the corner');
+      assert.equal(seen.tops.length, phone ? 1 : 3, 'the cards under the header');
+      if (!phone) {
+        // Within one look of the card showing (200 ms, and a frame or two).
+        assert.ok(timing.under - timing.card <= 300, `moved ${Math.round(timing.under - timing.card)} ms after the card showed`);
+        for (const button of await cardButtons(f.page)) assert.equal(button.reached, true, `${button.name} takes a press: ${JSON.stringify(button)}`);
+      } else {
+        const reached = await f.page.getByText(words).last().evaluate((element: Element) => {
+          const r = element.getBoundingClientRect();
+          return Boolean(element.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)));
+        });
+        assert.equal(reached, true, 'the new message takes a press at its middle');
+      }
+      nothingCovered(seen, 'after the move');
+      // Scrolled away within the burst: they stay under the header.
+      await f.page.evaluate(`${theList}.scrollTop = 0`);
+      await f.page.waitForTimeout(400);
+      seen = await look(f.page);
+      assert.deepEqual([seen.tops.length, seen.corner.length], [phone ? 1 : 3, 0], 'still under the header after a scroll');
+      // Its time: it goes 6 s after it first showed, not 6 s after the move.
+      await f.page.waitForFunction((name: string) => name in (window as any).__going, title, { timeout: 9_000 });
+      const lived = await f.page.evaluate((name: string) => { const w = window as any; return { shown: w.__shown[name], going: w.__going[name], moved: w.__underAt }; }, title);
+      assert.ok(Math.abs(lived.going - lived.shown - 6_000) <= 100, `"${title}" went ${Math.round(lived.going - lived.shown)} ms after it showed (moved at ${Math.round(lived.moved - lived.shown)} ms)`);
+      assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+  });
+}
+
+// A: what arrives above the corner's cards (a short conversation's next message, high on the screen) moves nothing.
+test('A4, 820×1024: a message that arrives clear of the corner\'s cards leaves them in the corner', async () => {
+  const f = await open({ width: 820, height: 1024 }, { few: true, sidebar: true });
+  try {
+    await f.page.getByText('Destination message from Priya').last().waitFor();
+    await clock(f.page);
+    await burst(f.page);
+    assert.deepEqual((await look(f.page)).tops, [], 'in the corner');
+    await arrives(f.page, 'late-2', { words: 'Thanks, all good' });
+    await f.page.getByText('Thanks, all good').waitFor();
+    await f.page.waitForTimeout(600);
+    const seen = await look(f.page);
+    assert.deepEqual(seen.tops, [], 'still in the corner');
+    assert.equal(seen.corner.length, 4, 'three cards and "+1 more"');
+    assert.equal(await f.page.evaluate(() => (window as any).__underAt), null, 'never under the header');
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+// The overlap check of the old corner stack, walking everything (59d08fe86), to compare answers with.
+const fullWalk = (page: any) => page.evaluate(() => {
+  const P = (window as any).__placement;
+  const zone = P.cornerZone(P.STACK_NEEDS - 16);
+  const crosses = (a: any, b: any) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5;
+  const floating = '#deft-bottom-notices, [data-notification-toasts-top], [data-huddle-view]';
+  return P.roomSlots().map((slot: HTMLElement) => {
+    const column = slot.parentElement!;
+    if (!crosses(column.getBoundingClientRect(), zone)) return false;
+    const list = [...column.querySelectorAll('.overflow-y-auto')].find((one) => one.querySelector('.deft-call-room')) ?? null;
+    const shown = list?.getBoundingClientRect();
+    const seen = (element: Element, box: any) => {
+      if (!list || !shown || !list.contains(element)) return box;
+      const top = Math.max(box.top, shown.top);
+      const bottom = Math.min(box.bottom, shown.bottom);
+      return bottom > top ? { left: box.left, right: box.right, top, bottom } : null;
+    };
+    const drawn = (element: Element) => element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    for (const element of column.querySelectorAll('section[data-approval-card], button, a[href], input, textarea, select, [role="button"], [contenteditable="true"], img, video')) {
+      if (element.closest(floating)) continue;
+      const box = seen(element, element.getBoundingClientRect());
+      if (box && crosses(box, zone) && drawn(element)) return true;
+    }
+    const words = document.createTreeWalker(column, NodeFilter.SHOW_TEXT, { acceptNode: (node) => (node.nodeValue?.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT) });
+    const range = document.createRange();
+    for (let node = words.nextNode(); node; node = words.nextNode()) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest(floating) || !crosses(parent.getBoundingClientRect(), zone) || !drawn(parent)) continue;
+      range.selectNodeContents(node);
+      for (const line of range.getClientRects()) { const box = seen(parent, line); if (box && crosses(box, zone)) return true; }
+    }
+    return false;
+  });
+});
+
+/** One overlap check as usePlacement runs it, counting every box it reads (getBoundingClientRect and getClientRects). */
+const countedCheck = (page: any) => page.evaluate(() => {
+  const P = (window as any).__placement;
+  const zone = P.cornerZone(P.STACK_NEEDS - 16);
+  const slots = P.roomSlots();
+  let reads = 0;
+  const spy = (proto: any, name: string) => { const own = proto[name]; proto[name] = function counted(this: unknown, ...args: unknown[]) { reads += 1; return own.apply(this, args); }; return () => { proto[name] = own; }; };
+  const undo = [spy(Element.prototype, 'getBoundingClientRect'), spy(Element.prototype, 'getClientRects'), spy(Range.prototype, 'getBoundingClientRect'), spy(Range.prototype, 'getClientRects')];
+  try { return { answers: slots.map((slot: HTMLElement) => P.crossesContent(slot, zone)), reads }; } finally { for (const restore of undo) restore(); }
+});
+
+/** The most boxes one overlap check may read, whatever the conversation's length. */
+const READS_MOST = 150;
+
+// B: in a conversation of 500 messages, one overlap check reads at most READS_MOST boxes, at its end (where the
+// corner covers the messages) and in its middle on a laptop (where it covers nothing, the costliest answer), and
+// gives the answer the full walk gives.
+for (const [shape, where] of [[{ width: 820, height: 1024 }, 'end'], [{ width: 1440, height: 900 }, 'middle']] as const) {
+  test(`B4, ${shape.width}×${shape.height}, 500 messages, at the ${where}: one overlap check reads at most ${READS_MOST} boxes and answers as the full walk does`, async () => {
+    const f = await open(shape, { long: true, count: 500, card: true, cardOn: where === 'end' ? 0 : 250 });
+    try {
+      await atEndOf(f.page, 'The last message');
+      if (where === 'middle') await f.page.evaluate(`${theList}.scrollTop = ${theList}.scrollHeight / 2`);
+      await frames(f.page);
+      const counted = await countedCheck(f.page);
+      const full = await fullWalk(f.page);
+      console.log(`B4 ${shape.width}×${shape.height} at the ${where}: ${counted.reads} boxes read, answers ${JSON.stringify(counted.answers)}`);
+      assert.deepEqual(counted.answers, full, 'the same answer as the full walk');
+      assert.deepEqual(counted.answers, [where === 'end'], where === 'end' ? 'the corner covers the messages' : 'the corner covers nothing');
+      assert.ok(counted.reads <= READS_MOST, `${counted.reads} boxes read`);
+      assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+  });
+}
+
+// B: the answers of round 3's A cases, as the full walk gives them: the laptop's corner covers nothing, and at 900 px
+// the corner crosses the approval card.
+for (const shape of [{ width: 1440, height: 900 }, { width: 900, height: 1024 }]) {
+  test(`B4, ${shape.width}×${shape.height}: the overlap check answers as the full walk does`, async () => {
+    const f = await open(shape, { long: true, card: true });
+    try {
+      const approval = f.page.locator('section[data-approval-card]').last();
+      await approval.waitFor();
+      await atEndOf(f.page, 'The last message');
+      await approval.evaluate((element: Element) => element.scrollIntoView({ block: 'end' }));
+      await frames(f.page);
+      const counted = await countedCheck(f.page);
+      assert.deepEqual(counted.answers, await fullWalk(f.page));
+      assert.deepEqual(counted.answers, [shape.width === 900]);
+      assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+  });
+}
+
+/** Where the pill is, whether it is drawn, and whether a press at its middle reaches it; null when it is not there. */
+const pillState = (page: any) => page.evaluate(() => {
+  const pill = [...document.querySelectorAll('button')].find((one) => one.textContent!.includes('Jump to latest'));
+  if (!pill) return null;
+  const r = pill.getBoundingClientRect();
+  const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+  return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, shown: getComputedStyle(pill).visibility !== 'hidden', reached: Boolean(hit && pill.contains(hit)) };
+});
+/** Every list's scroll position, to show nothing scrolled. */
+const scrolls = (page: any) => page.evaluate(() => [...document.querySelectorAll('.overflow-y-auto')].map((list) => list.scrollTop));
+
+// C: Details opens on the card without a scroll; what it shows stands above the card's buttons, which move down to
+// where the pill stands. The pill stands clear of them again, and a press at the middle of Dismiss and of Details
+// reaches each.
+test('C4, 820×1024: Details opening under the pill, with no scroll, moves the pill clear of the card\'s buttons', async () => {
+  const f = await open({ width: 820, height: 1024 }, { long: true, card: true, cardOn: 26, sidebar: true });
+  try {
+    const approval = f.page.locator('section[data-approval-card]').last();
+    await approval.waitFor();
+    await atEndOf(f.page, 'The last message');
+    await f.page.evaluate(`${theList}.scrollTop -= 500`);
+    await f.page.getByRole('button', { name: '↓ Jump to latest' }).waitFor();
+    // How far Details moves the buttons down: opened and closed again, the card in the middle of the list.
+    const details = approval.getByRole('button', { name: 'Details', exact: true });
+    // Measured from the card's top: the list may hold its end in place as the card grows.
+    const dismissTop = () => approval.evaluate((card: Element) => [...card.querySelectorAll('button')].find((b) => b.textContent!.trim() === 'Dismiss')!.getBoundingClientRect().top - card.getBoundingClientRect().top);
+    await frames(f.page);
+    const closed = await dismissTop();
+    await details.evaluate((button: HTMLElement) => button.click());
+    await frames(f.page);
+    const shift = (await dismissTop()) - closed;
+    await details.evaluate((button: HTMLElement) => button.click());
+    await frames(f.page);
+    assert.ok(shift > 40, `Details moves the buttons down by more than they are tall: ${shift}`);
+    // The card's buttons above the pill, clear of it, where Details will bring them onto it.
+    const at = (await pillState(f.page))!;
+    await approval.getByRole('button', { name: 'Dismiss', exact: true }).evaluate((button: Element, to: number) => {
+      (button.closest('.overflow-y-auto') as HTMLElement).scrollTop += button.getBoundingClientRect().top - to;
+    }, at.top + 4 - shift);
+    await frames(f.page);
+    for (const button of await cardButtons(f.page)) assert.equal(button.reached, true, `before: ${button.name} takes a press`);
+    const before = await scrolls(f.page);
+    await approval.getByRole('button', { name: 'Details', exact: true }).evaluate((button: HTMLElement) => button.click());
+    await frames(f.page);
+    await frames(f.page);
+    assert.deepEqual(await scrolls(f.page), before, 'nothing scrolled');
+    const buttons = await cardButtons(f.page);
+    const dismiss = buttons.find((one: any) => one.name === 'Dismiss')!;
+    // What makes this test count: unmoved, the pill would now stand on the card's buttons.
+    assert.ok(cross(at, dismiss), `the buttons moved down to where the pill stood: ${JSON.stringify({ dismiss, at })}`);
+    for (const name of ['Dismiss', 'Details']) {
+      const button = buttons.find((one: any) => one.name === name)!;
+      assert.equal(button.reached, true, `after: ${name} takes a press: ${JSON.stringify({ button, pill: await pillState(f.page) })}`);
+    }
+    const now = await pillState(f.page);
+    if (now?.shown) for (const button of buttons) assert.equal(cross(now, button), false, `the pill over ${button.name}`);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+// L: reading older messages, Dismiss stands about a call strip's height above the pill. A call's strip arrives (as when
+// a call is minimized to it) with no scroll: the pill rises by the strip's room (--call-room). It stands clear of the card's buttons, which
+// take a press at their middle before and after.
+test('L4, 820×1024: a call strip arriving, with no scroll, does not bring the pill over the card\'s buttons', async () => {
+  const f = await open({ width: 820, height: 1024 }, { long: true, card: true, cardOn: 26, sidebar: true });
+  try {
+    const approval = f.page.locator('section[data-approval-card]').last();
+    await approval.waitFor();
+    await atEndOf(f.page, 'The last message');
+    await f.page.evaluate(`${theList}.scrollTop -= 500`);
+    await f.page.getByRole('button', { name: '↓ Jump to latest' }).waitFor();
+    const room = () => f.page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--call-room')) || 0);
+    const roomBefore = await room();
+    const at = (await pillState(f.page))!;
+    await approval.getByRole('button', { name: 'Dismiss', exact: true }).evaluate((button: Element, pillTop: number) => {
+      (button.closest('.overflow-y-auto') as HTMLElement).scrollTop += button.getBoundingClientRect().bottom - (pillTop - 40);
+    }, at.top);
+    await frames(f.page);
+    for (const button of await cardButtons(f.page)) assert.equal(button.reached, true, `before: ${button.name} takes a press`);
+    const before = await scrolls(f.page);
+    await f.page.evaluate(() => (window as any).__show({ call: true }));
+    await f.page.waitForFunction((was: number) => (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--call-room')) || 0) > was + 20, roomBefore);
+    await frames(f.page);
+    await frames(f.page);
+    assert.deepEqual(await scrolls(f.page), before, 'nothing scrolled');
+    const buttons = await cardButtons(f.page);
+    const dismiss = buttons.find((one: any) => one.name === 'Dismiss')!;
+    const rise = (await room()) - roomBefore;
+    // What makes this test count: unmoved, the pill would now stand on Dismiss.
+    assert.ok(cross({ ...at, top: at.top - rise, bottom: at.bottom - rise }, dismiss), `unmoved, the pill would stand on Dismiss: ${JSON.stringify({ at, rise, dismiss })}`);
+    for (const name of ['Dismiss', 'Details']) {
+      const button = buttons.find((one: any) => one.name === name)!;
+      assert.equal(button.reached, true, `after: ${name} takes a press: ${JSON.stringify({ button, pill: await pillState(f.page) })}`);
+    }
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+// D: at 700×500 with the app bar, by touch (44 px buttons and pill), a 198 px card in a list that shows less than
+// that. Below 768 px the pill stands at the list's right and the card's buttons at its left, so a 240 px column at the
+// left narrows the conversation until Details stands under the pill; a call's strip at the list's end raises the pill. Wherever the card is scrolled, the pill stands
+// whole in the list (8 px under its top at the highest), never on a card button (it hides instead where even its
+// highest would be on one), and is back once a scroll clears the way.
+test('D4, 700×500: the pill never leaves the list, never stands on a card button, and is back after a scroll', async () => {
+  const f = await open({ width: 700, height: 500 }, { long: true, card: true, cardOn: 26, appBar: true, touch: true, sidebar: true });
+  try {
+    const approval = f.page.locator('section[data-approval-card]').last();
+    await approval.waitFor();
+    await atEndOf(f.page, 'The last message');
+    // A tall draft and a call's strip: the list shows less than the card, and the pill stands higher in it.
+    await tallDraft(f.page, 7);
+    await f.page.evaluate(() => (window as any).__show({ call: true }));
+    await f.page.waitForFunction(() => (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--call-room')) || 0) > 20);
+    await f.page.evaluate(`${theList}.scrollTop -= 400`);
+    await f.page.getByRole('button', { name: '↓ Jump to latest' }).waitFor();
+    const list = await f.page.evaluate(`(() => { const r = ${theList}.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; })()`) as { top: number; bottom: number };
+    let hidden = 0;
+    let shown = 0;
+    // The card from just below the list's bottom up past its top, 12 px at a time.
+    await approval.evaluate((card: Element) => { const l = card.closest('.overflow-y-auto') as HTMLElement; l.scrollTop += card.getBoundingClientRect().top - l.getBoundingClientRect().bottom; });
+    let under = 0;
+    let hiddenAt = 0;
+    for (let step = 0; step < 40; step += 1) {
+      await f.page.evaluate(`${theList}.scrollTop += 12`);
+      await frames(f.page);
+      const pill = await pillState(f.page);
+      if (!pill) continue;
+      // What makes this test count: Details stands across the pill's column.
+      if ((await cardButtons(f.page)).some((button: any) => Math.min(button.right, pill.right) - Math.max(button.left, pill.left) > 0.5)) under += 1;
+      if (!pill.shown) { hidden += 1; hiddenAt = await f.page.evaluate(`${theList}.scrollTop`) as number; continue; }
+      shown += 1;
+      assert.ok(pill.top >= list.top + 7.5 && pill.bottom <= list.bottom + 0.5, `step ${step}: the pill stands in the list: ${JSON.stringify({ pill, list })}`);
+      assert.equal(pill.reached, true, `step ${step}: the pill takes a press`);
+      for (const button of await cardButtons(f.page)) assert.equal(cross(pill, button), false, `step ${step}: the pill over ${button.name}: ${JSON.stringify({ pill, button })}`);
+    }
+    assert.ok(under > 0, 'a card button stands across the pill\'s column');
+    assert.ok(hidden > 0 && shown > 0, `it hides where it cannot clear the card, and shows elsewhere (hidden ${hidden}, shown ${shown})`);
+    // Back where it hid, then a scroll that takes the card down out of the way: the pill is back.
+    await f.page.evaluate(`${theList}.scrollTop = ${hiddenAt}`);
+    await frames(f.page);
+    assert.equal((await pillState(f.page))?.shown, false, 'hidden where it cannot clear the card');
+    await f.page.evaluate(`${theList}.scrollTop -= 160`);
+    await frames(f.page);
+    const back = await pillState(f.page);
+    assert.ok(back && back.shown && back.reached, `the pill is back: ${JSON.stringify(back)}`);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+/** A tablet's keyboard: the page keeps its size; what can be seen is `height` px from `top`. Null: the keyboard closes. */
+const keyboardTo = (page: any, view: { top: number; height: number } | null) => page.evaluate((to: { top: number; height: number } | null) => {
+  const v = window.visualViewport as any;
+  if (to) {
+    Object.defineProperty(v, 'height', { configurable: true, get: () => to.height });
+    Object.defineProperty(v, 'offsetTop', { configurable: true, get: () => to.top });
+  } else { delete v.height; delete v.offsetTop; }
+  v.dispatchEvent(new Event('resize'));
+}, view);
+
+// E: a touch tablet's keyboard shrinks what can be seen, not the page. Three cards stand under the header, then the
+// keyboard opens: what can be seen has no room for three, so one card stands for them (or none, until there is).
+test('E4, 820×1180 by touch: a keyboard that leaves 500 px in sight drops the stack under the header to one card', async () => {
+  const f = await open({ width: 820, height: 1180 }, { long: true, touch: true, card: true });
+  try {
+    const approval = f.page.locator('section[data-approval-card]').last();
+    await approval.waitFor();
+    await atEndOf(f.page, 'The last message');
+    await approval.evaluate((element: Element) => element.scrollIntoView({ block: 'end' }));
+    await burst(f.page);
+    assert.equal((await look(f.page)).tops.length, 3, 'three cards under the header (the corner would cross the approval card)');
+    await keyboardTo(f.page, { top: 0, height: 500 });
+    await f.page.waitForTimeout(300);
+    await frames(f.page);
+    const seen = await look(f.page);
+    assert.ok(seen.tops.length <= 1, `one card at most: ${JSON.stringify(seen.tops.map((one: any) => one.name))}`);
+    for (const one of seen.tops) assert.ok(one.bottom <= 500, `"${one.name}" in sight: ${JSON.stringify(one)}`);
+    await keyboardTo(f.page, null);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+// J: a wide burst arrives while a keyboard leaves only 250 px in sight, for 7 s. No card stands with any part of it
+// out of sight (no time runs where it cannot be seen); once the keyboard closes, the cards show with their full time.
+test('J4, 700×800: a burst with 250 px in sight for 7 s: no card stands partly out of sight, and after the keyboard all have their full time', async () => {
+  const f = await open({ width: 700, height: 800 }, { long: true });
+  try {
+    await atEndOf(f.page, 'The last message');
+    await keyboardTo(f.page, { top: 0, height: 250 });
+    await burst(f.page, { wait: false });
+    for (let sample = 0; sample < 14; sample += 1) {
+      for (const one of cardsUp(await look(f.page))) assert.ok(one.top >= -0.5 && one.bottom <= 250.5, `sample ${sample}: "${one.name}" partly out of sight: ${JSON.stringify(one)}`);
+      await f.page.waitForTimeout(500);
+    }
+    await keyboardTo(f.page, null);
+    await f.page.getByText('+1 more').first().waitFor();
+    await frames(f.page);
+    assert.equal(cardsUp(await look(f.page)).length, 3, 'the three cards show');
+    await f.page.waitForTimeout(5_000);
+    assert.deepEqual(await f.page.evaluate(() => [...document.querySelectorAll('[data-notification-toast]')].map((card) => (card as HTMLElement).inert)), [false, false, false], 'all with their full time');
+    nothingCovered(await look(f.page), 'after the keyboard');
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+// F: the conversation reaches below the bottom of the screen (the page under the app bar is 1000 px tall in a 540 px
+// window; the page at its top, the approval card brought into sight at the screen's bottom, so the corner would cross
+// it). Its whole height would leave room for three cards; what can be seen of it leaves room for one.
+test('F4, 700×540 with the app bar, a conversation taller than the screen: the stack drops to one card', async () => {
+  const f = await open({ width: 700, height: 540 }, { long: true, appBar: true, tall: true, card: true });
+  try {
+    await f.page.locator('[data-app-bar]').waitFor();
+    await atEndOf(f.page, 'The last message');
+    // The page at its top (bringing the last message into view scrolled it too), and the approval card in sight at the
+    // bottom of the screen, where the corner's cards would stand over it.
+    const column = await f.page.locator('section[data-approval-card]').last().evaluate((card: Element) => {
+      const slot = document.querySelector('[data-notice-slot]')!.parentElement!;
+      for (let up: Element | null = slot.parentElement; up; up = up.parentElement) up.scrollTop = 0;
+      const list = card.closest('.overflow-y-auto') as HTMLElement;
+      list.scrollTop += card.getBoundingClientRect().bottom - (innerHeight - 10);
+      const r = slot.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, card: card.getBoundingClientRect().bottom };
+    });
+    assert.ok(column.bottom > 540 && column.top >= 0 && column.top < 100, `the conversation starts under the app bar and reaches below the screen: ${JSON.stringify(column)}`);
+    await frames(f.page);
+    await burst(f.page, { wait: false });
+    await f.page.waitForTimeout(300);
+    await frames(f.page);
+    const seen = await look(f.page);
+    console.log(`F4: ${seen.tops.length} under the header, ${seen.corner.length} in the corner: ${JSON.stringify([...seen.tops, ...seen.corner].map((one: any) => [one.name.slice(0, 20), Math.round(one.top), Math.round(one.bottom)]))}`);
+    // What makes this test count: the cards stand under the header (the corner would cross the card), as one.
+    assert.equal(seen.tops.length, 1, `one card under the header: ${JSON.stringify(cardsUp(seen).map((one: any) => one.name))}`);
+    assert.ok(cardsUp(seen).length <= 1, `one card at most: ${JSON.stringify(cardsUp(seen).map((one: any) => one.name))}`);
+    for (const one of cardsUp(seen)) assert.ok(one.bottom <= 540, `"${one.name}" on the screen`);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+/** A draft of `lines` lines in the message box. */
+async function tallDraft(page: any, lines: number) {
+  await page.locator('.deft-editor').last().click();
+  for (let line = 1; line <= lines; line += 1) {
+    await page.keyboard.type(`Line ${line} of the note for the crew`);
+    if (line < lines) await page.keyboard.press('Shift+Enter');
+  }
+  await frames(page);
+}
+
+// I: at 700×500 with the app bar and short previews, the room under the header counts the message box (inside a
+// wrapper with no box of its own) and the call's room: the message box and Send stay whole on the screen with a tall
+// draft (a) before the burst, (b) growing during it, (c) with a call strip arriving during it, and (d) as it turns.
+for (const kind of ['a tall draft first', 'the draft grows during the burst', 'a call strip arrives during the burst', 'turning, with a tall draft'] as const) {
+  test(`I4, 700×500 with the app bar, short previews: ${kind}: the message box and Send stay whole`, async () => {
+    const f = await open({ width: 700, height: 500 }, { long: true, appBar: true });
+    try {
+      await f.page.locator('[data-app-bar]').waitFor();
+      await atEndOf(f.page, 'The last message');
+      await tallDraft(f.page, kind === 'the draft grows during the burst' ? 1 : 8);
+      await burst(f.page, { wait: false });
+      await f.page.waitForTimeout(300);
+      await frames(f.page);
+      nothingCovered(await look(f.page), `${kind}, the burst`);
+      if (kind === 'the draft grows during the burst') {
+        for (let line = 2; line <= 8; line += 1) {
+          await f.page.keyboard.press('Shift+Enter');
+          await f.page.keyboard.type(`Line ${line} of the note for the crew`);
+          await frames(f.page);
+          await frames(f.page);
+          nothingCovered(await look(f.page), `line ${line}`);
+        }
+      }
+      if (kind === 'a call strip arrives during the burst') {
+        await f.page.evaluate(() => (window as any).__show({ call: true }));
+        await f.page.waitForTimeout(300);
+        await frames(f.page);
+        nothingCovered(await look(f.page), 'with the call strip');
+      }
+      if (kind === 'turning, with a tall draft') {
+        for (const size of [{ width: 500, height: 700 }, { width: 700, height: 500 }, { width: 500, height: 700 }]) {
+          await f.page.setViewportSize(size);
+          await f.page.waitForTimeout(300);
+          await frames(f.page);
+          nothingCovered(await look(f.page), `${size.width}×${size.height}`);
+        }
+      }
+      assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+  });
+}
+
+/** A dialog over the whole page (its scrim over the conversation's header too). */
+const dialogOpen = (page: any) => page.evaluate(() => {
+  const dialog = document.createElement('div');
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  dialog.className = 'deft-scrim';
+  dialog.style.cssText = 'position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.4)';
+  dialog.id = 'test-dialog';
+  document.body.appendChild(dialog);
+});
+const dialogClose = (page: any) => page.evaluate(() => document.getElementById('test-dialog')!.remove());
+
+// K (a): a dialog over the header of a busy chat when a burst arrives: no conversation can be seen to take the cards,
+// so they stand in the corner. When the dialog closes the corner is looked at again: it lies over the conversation,
+// so the cards move under its header, once. Nothing then covers Dismiss, Details or Send.
+test('K4, 820×1024: a dialog open when a burst arrives, then closed: the cards move clear of the card\'s buttons and Send', async () => {
+  const f = await open({ width: 820, height: 1024 }, { long: true, card: true, sidebar: true });
+  try {
+    const approval = f.page.locator('section[data-approval-card]').last();
+    await approval.waitFor();
+    await atEndOf(f.page, 'The last message');
+    await approval.evaluate((element: Element) => element.scrollIntoView({ block: 'end' }));
+    await dialogOpen(f.page);
+    await burst(f.page);
+    assert.deepEqual((await look(f.page)).tops, [], 'with the dialog up, the cards stand in the corner');
+    await dialogClose(f.page);
+    await f.page.waitForTimeout(400);
+    await frames(f.page);
+    const seen = await look(f.page);
+    assert.equal(seen.tops.length, 3, 'under the header after the dialog');
+    for (const button of await cardButtons(f.page)) assert.equal(button.reached, true, `${button.name} takes a press: ${JSON.stringify(button)}`);
+    nothingCovered(seen, 'after the dialog');
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+// K (b): the other order at 820: a burst under the header of a busy chat, then a dialog opens over it and closes. The
+// cards stay in the same place, the same nodes (not drawn again), their time going on.
+test('K4, 820×1024: a burst under the header, then a dialog opens and closes: the same cards in the same place', async () => {
+  const f = await open({ width: 820, height: 1024 }, { long: true, card: true, sidebar: true });
+  try {
+    await f.page.locator('section[data-approval-card]').last().waitFor();
+    await atEndOf(f.page, 'The last message');
+    await burst(f.page);
+    assert.equal((await look(f.page)).tops.length, 3, 'under the header');
+    await f.page.evaluate(() => {
+      const w = window as any;
+      w.__cards = [...document.querySelectorAll('[data-notification-toasts-top] [data-notification-toast]')];
+      w.__added = 0;
+      new MutationObserver((records) => {
+        for (const record of records) for (const node of record.addedNodes) if (node instanceof Element && node.matches('[data-notification-toast], [data-notification-toast] *')) w.__added += 1;
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await dialogOpen(f.page);
+    await f.page.waitForTimeout(500);
+    await dialogClose(f.page);
+    await f.page.waitForTimeout(500);
+    const same = await f.page.evaluate(() => {
+      const w = window as any;
+      const now = [...document.querySelectorAll('[data-notification-toasts-top] [data-notification-toast]')];
+      return { same: now.length === w.__cards.length && now.every((card, index) => card === w.__cards[index]), added: w.__added };
+    });
+    assert.deepEqual(same, { same: true, added: 0 }, 'the same cards, none drawn again');
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
