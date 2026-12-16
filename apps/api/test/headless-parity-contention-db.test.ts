@@ -8,17 +8,50 @@ import {agentEmployees,taskAssignees,taskWatchers,projectSpaces,oauthGrants, oau
 import {closeDb, db, type DbTransaction} from '../src/lib/db.js';
 import {setupSocket} from '../src/socket.js';
 import {bulkUpdateTasks} from '../src/lib/task-bulk-update.js';
-import {humanTaskBulkUpdate as invokeBulk} from '../src/lib/mcp-tools/human/domains/tasks.js';
+import {humanTaskBulkUpdate as invokeBulk,timedBulkTransaction} from '../src/lib/mcp-tools/human/domains/tasks.js';
 import {errorResult} from '../src/lib/mcp-tools/types.js';
 import {safeTestDatabaseUrl} from './fixtures/safe-test-database.js';
 
-function humanTaskBulkUpdate(...[args,ctx]: Parameters<typeof invokeBulk>) {
-  return invokeBulk(args,{requestStartedAtMs:performance.now(),...ctx});
+async function humanTaskBulkUpdate(...[args,ctx]: Parameters<typeof invokeBulk>) {
+  let finish: (() => Promise<void>) | undefined;
+  const answer = await invokeBulk(args,{requestStartedAtMs:performance.now(),
+    ...(ctx.principal_kind ? {afterResponse:(callback:()=>Promise<void>)=>{finish=callback;}} : {}),...ctx});
+  await finish?.();
+  return answer;
 }
 
 const url = safeTestDatabaseUrl();
 if (process.env.DEFT_API_TEST_SHARD && !url) throw new Error('Parity tests require a disposable database');
 after(closeDb);
+
+for (const outcome of ['COMMIT','ROLLBACK'] as const) {
+  test('bulk local settings restore on the next command after '+outcome,{skip:!url,timeout:15000},async()=>{
+    const client=await db.$client.connect();
+    // Hold one real pool checkout across both boundary reads. No intervening
+    // query, client replacement or reset can conceal a session-level setting.
+    const settings=async()=>{
+      const result=await client.query(`SELECT pg_backend_pid() AS pid,
+        current_setting('lock_timeout') AS lock_text, current_setting('statement_timeout') AS statement_text,
+        l.setting::int AS lock_ms, s.setting::int AS statement_ms
+        FROM pg_settings l CROSS JOIN pg_settings s WHERE l.name='lock_timeout' AND s.name='statement_timeout'`);
+      return result.rows[0] as {pid:number;lock_text:string;statement_text:string;lock_ms:number;statement_ms:number};
+    };
+    let clean=false;
+    try {
+      const baseline=await settings();
+      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      const guard=timedBulkTransaction(client,()=>12000);
+      await guard.setup();
+      const inside=await settings();
+      assert.equal(inside.pid,baseline.pid);
+      assert.equal(inside.lock_ms,Math.min(baseline.lock_ms||3000,3000));
+      assert.equal(inside.statement_ms,Math.min(baseline.statement_ms||3500,3500));
+      assert.equal((await client.query(outcome)).command,outcome);
+      assert.deepEqual(await settings(),baseline);
+      clean=true;
+    } finally {client.release(!clean);}
+  });
+}
 
 function signal() {
   let open!: () => void;
@@ -187,9 +220,9 @@ test('bulk first submissions serialize across PostgreSQL connections and roll ba
     assert.deepEqual(await oauth(tokens[1]!,'oauth'),granted);
     // PostgreSQL advances expiry naturally while this transaction holds the
     // target. No credential row changes after the request starts.
-    for (const replay of [false,true]) {
-      const input = {idempotency_key:replay ? 'natural-replay':'natural-write',
-        task_ids:ids.slice(0,3),updates:replay ? {priority:'p0'} : {assignee_id:members[2]!}};
+    for (const pad of [0,0.05]) for (const replay of [false,true]) {
+      const input = {idempotency_key:(replay ? 'natural-replay':'natural-write')+pad,
+        task_ids:ids.slice(0,3),updates:replay ? {priority:pad ? 'p1':'p0'} : {assignee_id:members[2]!}};
       const natural = () => submit(input,{...ctx,principal_kind:'oauth',client_id,grant_id,token_id:tokens[0]!});
       if (replay) assert.equal((await natural()).isError,false);
       const prior=await facts();
@@ -208,7 +241,7 @@ test('bulk first submissions serialize across PostgreSQL connections and roll ba
           await new Promise(resolve=>setTimeout(resolve,10));
         }
         assert.ok(blocked,'target lock must block before expiry');
-        await tx.execute(sql`SELECT pg_sleep(greatest(0,extract(epoch from (expires_at-clock_timestamp()))) + 0.05)
+        await tx.execute(sql`SELECT pg_sleep(greatest(0,extract(epoch from (expires_at-clock_timestamp()))) + ${pad}::double precision)
           FROM oauth_access_tokens WHERE id=${tokens[0]!}`);
       });
       assert.deepEqual(await bounded(waiting!,'natural expiry'),forbidden);

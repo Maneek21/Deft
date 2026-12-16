@@ -12,10 +12,17 @@ import {db} from '../src/lib/db.js';
 import {humanTaskBulkUpdate as invokeBulk,timedBulkTransaction} from '../src/lib/mcp-tools/human/domains/tasks.js';
 import {errorResult, textResult, type ToolResult} from '../src/lib/mcp-tools/types.js';
 
-function humanTaskBulkUpdate(...[args,ctx]: Parameters<typeof invokeBulk>) {
-  return invokeBulk(args,{requestStartedAtMs:performance.now(),...ctx});
+async function humanTaskBulkUpdate(...[args,ctx]: Parameters<typeof invokeBulk>) {
+  let finish: (() => Promise<void>) | undefined;
+  const answer = await invokeBulk(args,{requestStartedAtMs:performance.now(),
+    ...(ctx.principal_kind ? {afterResponse:(callback:()=>Promise<void>)=>{finish=callback;}} : {}),...ctx});
+  await finish?.();
+  return answer;
 }
 
+const timeoutSql = `SELECT set_config('lock_timeout', least($1::int, nullif(l.setting::int, 0))::text, true) AS lock_limit,
+    set_config('statement_timeout', least($2::int, nullif(s.setting::int, 0))::text, true) AS statement_limit
+    FROM pg_settings l CROSS JOIN pg_settings s WHERE l.name = 'lock_timeout' AND s.name = 'statement_timeout'`;
 const writer = {org_id: 'org', user_id: 'actor', client_id: 'client', token_id: 'token',
   role: 'member' as const, scopes: ['write:tasks']};
 const reader = {...writer, scopes: ['write:tasks', 'read:tasks']};
@@ -25,12 +32,19 @@ const full = {success: true, requested: 2, updated: 2, updated_ids: args.task_id
 function fixture(t: TestContext) {
   const state = {receipt: null as ToolResult | null, visible: [...args.task_ids], active: true, guest: false,
     releases:[] as boolean[], ends:0, failRelease:false, trace:[] as string[],
-    onCheckout:()=>{}, failAt:(_n:number,_sql:string)=>false,onSetting:(_sql:string)=>{},eligible:true, limits:[] as number[], advance:()=>{}, onTimeout:()=>{}, onCommit:()=>{}, rowTimeout:false, accessFault:false, beforeCallback:'', rollbackLost:false, targetSql:'',
+    onRollback:()=>{},onRelease:()=>{},onCheckout:()=>{}, failAt:(_n:number,_sql:string)=>false,onSetting:(_sql:string)=>{},eligible:true, limits:[] as number[], advance:()=>{}, onTimeout:()=>{}, onCommit:()=>{}, rowTimeout:false, accessFault:false, beforeCallback:'', rollbackLost:false, targetSql:'',
     controls:0, timeout:false, failReceipt:false, gate:undefined as Promise<void> | undefined, insertSql:'', assigneeSql:'',
-    transactions:0, statements:0, locks:[] as string[], revoke:false, lostCommit:false, revokeToken:false, tokenActive:true,
+    transactions:0, statements:0, locks:[] as string[], revoke:false, lostCommit:false, revokeToken:false, tokenActive:true,expiresAt:Infinity,databaseNow:0,
     lookups: 0, writes: 0, activities: 0, receipts: 0, unchanged: new Set<string>(), checks: 0, memberships: 0};
   const queue = new Map<string, Promise<void>>();
+  let invalid=false;
+  function verify(ok:boolean) {
+    if(!ok) invalid=true;
+    assert.ok(ok,'Unexpected checkout or control SQL');
+  }
+  t.after(()=>assert.equal(invalid,false));
   const checkout = async () => {
+    let begun=false,configured=false;
     const number=++state.transactions;
     state.onCheckout();
     if (state.beforeCallback==='acquire') throw new Error('acquire');
@@ -39,6 +53,7 @@ function fixture(t: TestContext) {
     return {
       release(destroy=false) {
         state.releases.push(destroy);
+        state.onRelease();
         unlock?.();
         if (state.failRelease) throw new Error('release');
       },
@@ -47,28 +62,40 @@ function fixture(t: TestContext) {
         const sql=typeof q==='string'?q:q.text;
         state.trace.push(sql);
         if(state.failAt(number,sql)) throw new Error('injected');
-        if(sql.startsWith('BEGIN')) {
+        if(sql==='BEGIN ISOLATION LEVEL READ COMMITTED') {
+          verify(!begun);
+          begun=true;
           if(state.beforeCallback==='begin') throw new Error('begin');
           return {command:'BEGIN',rows:[]};
         }
         if(sql==='COMMIT'){
+          verify(begun && configured);
           state.onCommit();
           if(state.lostCommit) throw new Error('lost commit');
           return {command:'COMMIT',rows:[]};
         }
         if(sql==='ROLLBACK'){
+          verify(begun);
+          state.onRollback();
           state.receipt=prior;
           if(state.rollbackLost) throw new Error('lost rollback');
           return {command:'ROLLBACK',rows:[]};
         }
-        if(/^(SET|RESET) /.test(sql)){
+        if(sql===timeoutSql){
+          verify(begun && !configured && params.length===2);
+          const [lock,limit]=params.map(Number);
+          verify(Number.isInteger(limit) && limit!>0 && limit!<=3500);
+          verify(Number.isInteger(lock) && lock!>0 && lock!<=Math.min(limit!,3000));
+          configured=true;
           state.controls++;
-          const value=sql.match(/^SET LOCAL statement_timeout = (\d+)/);
-          if(value) state.limits.push(Number(value[1]));
+          state.limits.push(limit!);
           state.onSetting(sql);
-          return {rows:[]};
+          return {rows:[{lock_limit:String(lock),statement_limit:String(limit)}]};
         }
+        verify(begun && configured && typeof q!=='string' && !/set_config|^\s*(?:set|reset)\b/i.test(sql));
         if(!sql.includes('pg_advisory_xact_lock')) return query({text:sql},params);
+        verify(sql==='SELECT pg_advisory_xact_lock(hashtextextended($1, 0))' &&
+          params.length===1 && typeof params[0]==='string' && params[0].length>0);
         const key=String(params[0]);
         state.locks.push(key);
         if(state.timeout) {
@@ -87,7 +114,7 @@ function fixture(t: TestContext) {
   };
   Object.defineProperty(db.$client,'connect',{configurable:true,value:checkout});
   t.after(()=>{ Reflect.deleteProperty(db.$client,'connect'); });
-  t.mock.method(db,'transaction',async (fn:(tx:typeof db)=>Promise<unknown>)=>fn(db));
+  t.mock.method(db,'transaction',()=>verify(false));
   const query = async (q:{text:string}, values:unknown[]) => {
     const sql = q.text;
     try {
@@ -95,7 +122,7 @@ function fixture(t: TestContext) {
     if (sql.includes('from "oauth_access_tokens"') || sql.includes('from "mcp_tokens"')) {
       assert.match(sql,/revoked_at" is null/);
       if (sql.includes('oauth_access_tokens')) assert.match(sql,/expires_at" > clock_timestamp/);
-      return {rows:state.tokenActive ? [[['write:tasks'],['write:tasks']]] : []};
+      return {rows:state.tokenActive && state.expiresAt>state.databaseNow ? [[['write:tasks'],['write:tasks']]] : []};
     }
     if (sql.includes('from "users"') && sql.includes('agent_employees')) {
       state.assigneeSql = sql;
@@ -142,7 +169,7 @@ function fixture(t: TestContext) {
     return {rows: []};
     } finally {state.advance();}
   };
-  t.mock.method(pg.Pool.prototype,'query',query);
+  t.mock.method(pg.Pool.prototype,'query',()=>verify(false));
   return state;
 }
 
@@ -395,6 +422,7 @@ test('twenty first submissions wait before lookup and commit one effect and rece
   assert.deepEqual(results, Array(20).fill(textResult(full)));
   assert.deepEqual([state.lookups,state.writes,state.activities,state.receipts], [20,1,1,1]);
   assert.deepEqual([state.transactions,state.locks.length,new Set(state.locks).size], [20,20,1]);
+  assert.equal(state.controls,20);
   assert.equal(state.statements,84); // one fewer membership read per transaction
   t.diagnostic('statements for 20 calls including transaction control and locks: ' +
     (state.statements + state.controls + state.locks.length + 2*state.transactions));
@@ -463,7 +491,7 @@ test('one hot identity leaves ordinary connections available and reauthorizes ev
   const results = await Promise.all(calls);
   assert.equal(admitted,2);
   assert.deepEqual(results,Array(20).fill(textResult(full)));
-  assert.deepEqual([state.controls,state.locks.length,state.lookups,state.transactions],[184,20,20,20]);
+  assert.deepEqual([state.controls,state.locks.length,state.lookups,state.transactions],[20,20,20,20]);
 });
 
 test('fallback starts at insertion and rejects unexpected credential kinds before locking', async t => {
@@ -479,7 +507,7 @@ test('bounded lock contention and confirmed rollback differ from lost commit ack
   const state = fixture(t);
   state.timeout = true;
   assert.deepEqual(await humanTaskBulkUpdate(args,writer),errorResult('Another request is in progress. Retry shortly with the same key and input.'));
-  assert.deepEqual([state.controls,state.lookups,state.writes],[10,0,0]);
+  assert.deepEqual([state.controls,state.lookups,state.writes],[2,0,0]);
   state.timeout = false;
   state.failReceipt = true;
   assert.deepEqual(await humanTaskBulkUpdate(args,writer),errorResult('The change could not be saved. No change was committed.'));
@@ -521,7 +549,7 @@ for (const count of [1,20,50]) {
     assert.deepEqual(await sample({...request,idempotency_key:'busy'}),errorResult('Another request is in progress. Retry shortly with the same key and input.'));
     t.diagnostic('statements for ' + count + ' fresh, replay, conflict, no-op, rollback, lock timeout: ' + costs.join(', '));
     // One locked actor per transaction. A timed-out waiter must reauthorize after rollback.
-    assert.deepEqual(costs,[24,16,14,20,23,17]);
+    assert.deepEqual(costs,[12,8,7,10,12,9]);
   });
 }
 
@@ -565,9 +593,9 @@ test('elapsed ingress time limits checkout, setup and every subsequent query',as
   state.advance=()=>{now+=35;};
   const actor={...writer,requestStartedAtMs:11600};
   assert.deepEqual(await humanTaskBulkUpdate({...args,requestStartedAtMs:0} as typeof args,actor),textResult(full));
-  assert.ok(state.limits.length>=state.statements+state.locks.length+1);
+  assert.equal(state.limits.length,1);
   assert.ok(state.limits.every((n,i)=>n>0 && n<5100 && (!i || n<=state.limits[i-1]!)));
-  assert.ok(state.limits.at(-1)!<state.limits[0]!);
+  assert.equal(state.trace.filter(q=>q===timeoutSql).length,1);
 });
 
 test('budget expiration before writes, after mutation and at commit are distinct',async t=>{
@@ -587,6 +615,7 @@ test('budget expiration before writes, after mutation and at commit are distinct
   state.advance=()=>{};
   state.onCommit=()=>{now=35000;};
   assert.deepEqual(await call(),textResult(full));
+  assert.equal(state.releases.at(-1),true);
 });
 
 test('OAuth expiry after target waits, after effects and on protected replay never discloses success',async t=>{
@@ -687,7 +716,7 @@ for (const principal_kind of ['human','oauth'] as const) {
       const written=totals();
       assert.equal(first.isError,false);
       assert.deepEqual(await humanTaskBulkUpdate(request,actor),first);
-      assert.deepEqual([written-start,totals()-written],principal_kind==='human' ? [28,20] : [31,21]);
+      assert.deepEqual([written-start,totals()-written],principal_kind==='human' ? [14,10] : [16,11]);
       t.diagnostic(principal_kind + ' statements at ' + size + ' fresh, replay: ' + [written-start,totals()-written].join(', '));
       assert.deepEqual(await humanTaskBulkUpdate(request,{...actor,scopes:reader.scopes}),
         errorResult('This connection cannot perform the requested action.'));
@@ -732,31 +761,34 @@ test('a previously admitted waiter must still fit the full checkout cap',async t
 
 test('empty, duplicate and oversized visibility requests authorize no targets',async t=>{
   const state=fixture(t);
-  await db.transaction(async tx=>{
+  const client=await db.$client.connect();
+  try {
+    await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+    const {tx,setup}=timedBulkTransaction(client,()=>5000);
+    await setup();
     const actor=await lockHumanBulkActor(tx,{orgId:'org',userId:'actor'});
     assert.ok(actor);
     for (const ids of [[],['one','one'],Array.from({length:51},(_,i)=>String(i))]) {
       assert.equal(await actor.visible(ids),false);
     }
     assert.equal(state.checks,0);
-  });
+  } finally { await client.query('ROLLBACK'); client.release(); }
 });
 
 test('owned checkout disposes failures on primary and busy transactions',async t=>{
   const state=fixture(t);
   for (const which of [1,2]) {
     state.timeout=which===2;
-    for(const phase of ['SET statement_timeout','BEGIN','SET LOCAL lock','COMMIT','RESET']) {
+    for(const phase of ['BEGIN',timeoutSql,'COMMIT']) {
       state.releases=[];
       state.receipt=null;
       state.transactions=0;
       state.failAt=(n,sql)=>n===which && sql.startsWith(phase);
       const answer=await humanTaskBulkUpdate(args,writer);
       assert.equal(state.releases.length,which);
-      if(phase!=='SET LOCAL lock') assert.equal(state.releases.at(-1),true);
+      assert.deepEqual(state.releases,which===1?[true]:[false,true]);
       if(phase==='COMMIT') assert.deepEqual(answer,which===1 ? uncertain:noChange);
-      if(phase==='BEGIN' || phase==='SET statement_timeout') assert.deepEqual(answer,noChange);
-      if(phase==='RESET' && which===1) assert.deepEqual(answer,textResult(full));
+      if(phase==='BEGIN' || phase===timeoutSql) assert.deepEqual(answer,noChange);
     }
   }
   state.failAt=()=>false;
@@ -779,18 +811,19 @@ test('exact checkout boundary, delayed setup and exhausted cleanup use positive 
   const actor={...writer,requestStartedAtMs:11501};
   let delayed=false;
   state.onSetting=sql=>{
-    if(sql.startsWith('SET LOCAL statement_timeout') && !delayed){ delayed=true; now+=2000; }
+    if(sql===timeoutSql && !delayed){ delayed=true; now+=2000; }
   };
   state.advance=()=>{assert.ok(state.limits.at(-1)!<=3000);};
   assert.deepEqual(await humanTaskBulkUpdate(args,actor),textResult(full));
   assert.ok(delayed);
   state.receipt=null;
   now=20000;
-  state.onSetting=sql=>{if(sql.startsWith('SET LOCAL statement_timeout')) now=26000;};
+  state.onSetting=sql=>{if(sql===timeoutSql) now=26000;};
   const start=state.trace.length;
   assert.deepEqual(await humanTaskBulkUpdate(args,actor),noChange);
   const cleanup=state.trace.slice(start);
-  assert.ok(cleanup.includes('ROLLBACK'));
+  assert.ok(!cleanup.includes('ROLLBACK'));
+  assert.equal(state.releases.at(-1),true);
   assert.ok(cleanup.every(sql=>!sql.endsWith(' = 0')));
   assert.ok(!cleanup.some(sql=>sql.includes('org_members')));
 });
@@ -804,7 +837,7 @@ test('terminal database clock follows setup on fresh, replay, refusal and busy p
     state.tokenActive=true;
     state.timeout=path==='busy';
     state.visible=path==='refusal'?[]:[...args.task_ids];
-    state.onSetting=()=>{};
+    state.advance=()=>{};
     state.receipt=null;
     if(path==='replay') assert.deepEqual(await call(),textResult(full));
     state.trace=[];
@@ -816,7 +849,7 @@ test('terminal database clock follows setup on fresh, replay, refusal and busy p
     assert.ok(terminal>0);
     state.trace=[];
     if(path!=='replay')state.receipt=null;
-    state.onSetting=()=>{if(state.trace.length===terminal)state.tokenActive=false;};
+    state.advance=()=>{if(state.trace.length===terminal)state.tokenActive=false;};
     assert.deepEqual(await call(),path==='busy'?noChange:denied);
     if(path==='write')assert.equal(state.receipt,null);
   }
@@ -834,13 +867,14 @@ test('finish, early disconnect, duplicate callback and registration failure rele
       if(mode==='throw'||mode==='both')throw new Error('private');
     }};
     state.receipt=null;
-    assert.deepEqual(await humanTaskBulkUpdate(args,actor),textResult(full));
+    const rejected=mode==='throw'||mode==='both';
+    assert.deepEqual(await humanTaskBulkUpdate(args,actor),rejected ? noChange : textResult(full));
     assert.equal(registrations,1);
     const first=complete();
     assert.equal(complete(),first);
     await first;
   }
-  assert.equal(state.writes,4);
+  assert.equal(state.writes,2);
 });
 
 test('delayed connected guest routing holds three bulk slots through finish and leaves nonbulk progress',async t=>{
@@ -908,7 +942,9 @@ test('driver times explicit execute, prepared, catch and finally paths and hides
   const state=fixture(t);
   const client=await db.$client.connect();
   try {
-    const {tx}=timedBulkTransaction(client,()=>5000);
+    await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+    const {tx,setup}=timedBulkTransaction(client,()=>5000);
+    await setup();
     for (const name of ['query','selectDistinct','with','transaction','session','$client']) assert.equal(Reflect.get(tx,name),undefined);
     const read=()=>tx.select({id:tasks.id}).from(tasks);
     // Invalid fixture SQL still passes through the timed driver.
@@ -917,10 +953,11 @@ test('driver times explicit execute, prepared, catch and finally paths and hides
       const before=state.trace.length;
       await exec().catch(()=>{});
       const trace=state.trace.slice(before);
-      assert.match(trace.at(-2)!,/^SET LOCAL statement_timeout = [1-9]/);
+      assert.equal(trace.length,1);
+      assert.equal(state.controls,1);
       assert.match(trace.at(-1)!,/^select/);
     }
-  } finally {client.release();}
+  } finally {await client.query('ROLLBACK'); client.release();}
 });
 
 test('real Drizzle pool BEGIN failure reproduces missing release but owned BEGIN destroys its client',async t=>{
@@ -946,7 +983,7 @@ test('grouped delivery failure after a closed response preserves one commit and 
   const actor={...writer,afterResponse:(fn:()=>Promise<void>)=>{
     completion=fn();
     assert.equal(fn(),completion);
-    throw new Error('closed during registration');
+    // The response closed during registration. Completion waits for commit.
   }};
   const input={...args,task_ids:state.visible,updates:{assignee_id:'recipient'}};
   const saved=await humanTaskBulkUpdate(input,actor);
@@ -963,12 +1000,13 @@ test('short local timeout reserves rollback time and a failed cleanup is uncerta
   let now=20000;
   t.mock.method(performance,'now',()=>now);
   const actor={...writer,requestStartedAtMs:20000};
-  state.advance=()=>{now=33495;};
+  state.onCheckout=()=>{now=33495;};
   state.failReceipt=true;
   state.rollbackLost=true;
   assert.deepEqual(await humanTaskBulkUpdate(args,actor),uncertain);
   assert.ok(state.limits.includes(1));
-  assert.deepEqual(state.trace.slice(-2),['SET LOCAL statement_timeout = 1500','ROLLBACK']);
+  assert.equal(state.trace.at(-1),'ROLLBACK');
+  assert.equal(state.controls,1);
   assert.deepEqual(state.releases,[true]);
 });
 
@@ -988,13 +1026,13 @@ test('slow checkout gets no BEGIN, and a busy recheck with a failed rollback sta
   assert.deepEqual(state.releases,[true,false,true]);
 });
 
-test('unaffordable setup retries never send the protected query',async t=>{
+test('unaffordable setup acknowledgements never send the protected query',async t=>{
   const state=fixture(t);
   let now=20000;
   t.mock.method(performance,'now',()=>now);
   const actor={...writer,requestStartedAtMs:20000};
   state.onSetting=sql=>{
-    if(sql.startsWith('SET LOCAL statement_timeout'))now+=Math.ceil((33499-now)*0.6);
+    if(sql===timeoutSql)now=30600;
   };
   assert.deepEqual(await humanTaskBulkUpdate(args,actor),noChange);
   assert.equal(state.statements,0);
@@ -1002,7 +1040,7 @@ test('unaffordable setup retries never send the protected query',async t=>{
   assert.ok(state.trace.includes('ROLLBACK'));
 });
 
-test('absent response hook waits for grouped projection and keeps capacity through exceptions',async t=>{
+test('direct caller without transport waits for grouped projection and keeps capacity through exceptions',async t=>{
   const state=fixture(t);
   state.visible=['one','two','three'];
   let release!:()=>void;
@@ -1034,4 +1072,140 @@ test('absent response hook waits for grouped projection and keeps capacity throu
   assert.deepEqual(warnings.mock.calls.map(c=>c.arguments),Array(3).fill(['Bulk task attention sync failed']));
   state.receipt=null;
   assert.deepEqual(await humanTaskBulkUpdate(args,writer),textResult(full));
+});
+
+test('transport completion must register before mutation, including batch and error paths',async t=>{
+  const state=fixture(t);
+  const actor={...writer,principal_kind:'human' as const,requestStartedAtMs:performance.now()};
+  assert.deepEqual(await invokeBulk(args,actor),noChange);
+  assert.deepEqual([state.writes,state.receipts],[0,0]);
+  let finish: (()=>Promise<void>)|undefined;
+  const request={...actor,afterResponse:(fn:()=>Promise<void>)=>{
+    if(finish) throw Error('already registered');
+    finish=fn;
+  }};
+  assert.deepEqual(await invokeBulk(args,request),textResult(full));
+  state.receipt=null;
+  assert.deepEqual(await invokeBulk({...args,idempotency_key:'second'},request),noChange);
+  assert.deepEqual([state.writes,state.receipts],[1,1]);
+  assert.ok(finish);
+  await Promise.all([finish(),finish()]);
+});
+
+test('joint terminal and commit budget, and delayed final acknowledgement stop before COMMIT',async t=>{
+  const state=fixture(t);
+  let now=20000;
+  t.mock.method(performance,'now',()=>now);
+  for(const afterRead of [false,true]){
+    now=20000;
+    state.trace=[];
+    state.receipts=0;
+    state.advance=()=>{
+      if(!state.receipts)return;
+      const read=state.trace.at(-1)!.includes('clock_timestamp');
+      if(read===afterRead) now=afterRead ? 30600 : 27500;
+    };
+    const actor={...writer,principal_kind:'oauth' as const,grant_id:'grant'};
+    assert.deepEqual(await humanTaskBulkUpdate(args,actor),uncertain);
+    assert.equal(state.trace.includes('COMMIT'),false);
+    assert.equal(state.trace.at(-1),'ROLLBACK');
+    assert.equal(state.trace.at(-2)!.includes('clock_timestamp'),afterRead);
+    assert.equal(state.receipt,null);
+  }
+});
+
+test('aborted SQL, delayed rollback and disposal cannot authorize another checkout',async t=>{
+  const state=fixture(t);
+  let now=20000;
+  t.mock.method(performance,'now',()=>now);
+  state.failAt=(_,sql)=>{
+    if(sql.includes('org_members'))throw Object.assign(Error('aborted'),{code:'25P02'});
+    return false;
+  };
+  state.onRollback=()=>{now=34999;};
+  assert.deepEqual(await humanTaskBulkUpdate(args,writer),noChange);
+  assert.equal(state.trace.at(-1),'ROLLBACK');
+  assert.deepEqual(state.releases,[true]);
+  now=20000;
+  state.onRollback=()=>{};
+  state.onRelease=()=>{now=35000;};
+  state.failAt=()=>false;
+  state.timeout=true;
+  assert.deepEqual(await humanTaskBulkUpdate(args,writer),noChange);
+  assert.equal(state.transactions,2);
+});
+
+test('preauthorization refusal rolls back without a commit or a lookup',async t=>{
+  const state=fixture(t);
+  state.active=false;
+  assert.deepEqual(await humanTaskBulkUpdate(args,writer),errorResult('Workspace membership required'));
+  assert.equal(state.trace.at(-1),'ROLLBACK');
+  assert.deepEqual([state.controls,state.lookups,state.writes],[1,0,0]);
+});
+
+test('OAuth equality is expired and cannot start task work',async t=>{
+  const state=fixture(t);
+  state.expiresAt=100;
+  state.databaseNow=100;
+  assert.deepEqual(await humanTaskBulkUpdate(args,{...writer,principal_kind:'oauth',grant_id:'grant'}),
+    errorResult('This connection cannot perform the requested action.'));
+  assert.deepEqual([state.locks.length,state.writes,state.receipts],[0,0,0]);
+});
+
+test('shared attention BEGIN failure under saturation preserves commits and releases bulk capacity',async t=>{
+  const original=db.transaction.bind(db);
+  const state=fixture(t);
+  state.visible=['one','two','three'];
+  const warnings=t.mock.method(console,'warn',()=>{});
+  const callbacks:Array<()=>Promise<void>>=[];
+  const answers:ToolResult[]=[];
+  for(const key of ['a','b','c']){
+    state.receipt=null;
+    const result=await humanTaskBulkUpdate({task_ids:state.visible,updates:{assignee_id:'recipient'},idempotency_key:key},
+      {...writer,afterResponse:finish=>{callbacks.push(finish);}});
+    answers.push(result);
+  }
+  assert.equal(callbacks.length,3);
+  assert.deepEqual(state.releases,[false,false,false]);
+  assert.deepEqual(await humanTaskBulkUpdate(args,writer),noChange);
+  // Only postcommit attention may use the installed Drizzle transaction here.
+  let attentionStarts=0;
+  const shared=t.mock.method(db,'transaction',original);
+  t.mock.method(pg.Pool.prototype,'query',async (q:{text:string})=>{
+    assert.match(q.text,/from "attention_events"/);
+    return {rows:[]};
+  });
+  state.failAt=(_,sql)=>{
+    if(sql==='begin'){attentionStarts++;return true;}
+    return false;
+  };
+  await Promise.all(callbacks.map(finish=>finish()));
+  shared.mock.restore();
+  assert.equal(attentionStarts,3);
+  assert.equal(state.transactions,6);
+  assert.equal(state.receipts,3);
+  assert.ok(answers.every(answer=>!answer.isError));
+  assert.deepEqual(warnings.mock.calls.map(c=>c.arguments),Array(3).fill(['Bulk task attention sync failed']));
+  // The shared driver's checkout cleanup is tracked separately by the conductor.
+  state.receipt=null;
+  assert.deepEqual(await humanTaskBulkUpdate(args,writer),textResult(full));
+});
+
+test('each execution method checks the installed bound without another setup',async t=>{
+  const state=fixture(t);
+  const client=await db.$client.connect();
+  let remaining=12000;
+  try {
+    await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+    const {tx,setup}=timedBulkTransaction(client,()=>remaining);
+    await setup();
+    await assert.rejects(setup());
+    remaining=state.limits[0]!-1;
+    const read=()=>tx.select({id:tasks.id}).from(tasks);
+    await assert.rejects(read().execute());
+    await assert.rejects(read().prepare('budget').execute());
+    await assert.rejects(read().finally(()=>{}));
+    assert.deepEqual(await read().catch(()=>[]),[]);
+    assert.deepEqual(state.trace,['BEGIN ISOLATION LEVEL READ COMMITTED',timeoutSql]);
+  } finally { await client.query('ROLLBACK'); client.release(); }
 });
