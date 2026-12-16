@@ -196,12 +196,21 @@ async function requireDocumentRole(tx: Tx, actor: DriveActor, documentId: string
  * (routes/upload.ts).
  */
 export async function lockDocumentForEditInTx(tx: Tx, actor: DriveActor, documentId: string): Promise<DocumentRow> {
+  return lockDocumentForWriteInTx(tx, actor, documentId, 'edit');
+}
+
+/** Use the same actor, drive and document locks for a new comment. */
+export async function lockDocumentForCommentInTx(tx: Tx, actor: DriveActor, documentId: string): Promise<DocumentRow> {
+  return lockDocumentForWriteInTx(tx, actor, documentId, 'comment');
+}
+
+async function lockDocumentForWriteInTx(tx: Tx, actor: DriveActor, documentId: string, role: 'comment' | 'edit') {
   const driveId = await liveDriveOf(tx, actor.org_id, documentId);
   if (!driveId) throw notFound();
   await lockActorInTx(tx, actor);
   await driveAccess(tx, actor, driveId, true);
   const document = await lockedDocument(tx, actor.org_id, documentId, driveId);
-  await requireDocumentRole(tx, actor, document.id, 'edit');
+  await requireDocumentRole(tx, actor, document.id, role);
   return document;
 }
 
@@ -676,28 +685,36 @@ export async function moveDocument(input: { orgId: string; userId: string; docum
  * the caller's answer.
  */
 export async function softDeleteDocument(input: { orgId: string; userId: string; documentId: string }): Promise<{ deletedIds: string[]; visibleIds: string[] }> {
+  const { deletedIds, visibleIds, finish } = await db.transaction(tx => softDeleteDocumentInTx(tx, input));
+  await finish();
+  return { deletedIds, visibleIds };
+}
+
+/** Delete and cancel affected suggestions in the caller's transaction.
+ * Run finish once after the outermost commit, never on replay or rollback. */
+export async function softDeleteDocumentInTx(tx: Tx, input: { orgId: string; userId: string; documentId: string }) {
   const { orgId, userId } = input;
-  const outcome = await db.transaction(async (tx) => {
-    const document = await lockDocumentForEditInTx(tx, actorOf(orgId, userId), input.documentId);
-    const ids = await subtreeIds(tx, orgId, document.id, true);
-    const visible = await tx.select({ id: documents.id }).from(documents)
-      .where(and(inArray(documents.id, ids), visibleDocumentCondition(userId, orgId)));
-    const deleted = await tx.execute(sql`WITH delete_stamp AS MATERIALIZED (
-        SELECT ${deleteStampSql(orgId, await subtreeIds(tx, orgId, document.id, false))} AS at
-      )
-      UPDATE documents SET is_deleted = true, deleted_by = ${userId},
-        deleted_at = (SELECT at FROM delete_stamp), updated_at = (SELECT at FROM delete_stamp)
-      WHERE documents.org_id = ${orgId} AND documents.id = ANY(${sql.param(ids)}::text[]) AND documents.is_deleted = false
-      RETURNING documents.id`);
-    const deletedIds = (deleted.rows as Array<{ id: string }>).map((row) => row.id).sort();
-    const loss = await accessLossInTx(tx, { orgId, driveId: document.drive_id, documentIds: deletedIds });
-    const visibleIds = visible.map((row) => row.id).filter((id) => deletedIds.includes(id)).sort();
-    return { driveId: document.drive_id, deletedIds, visibleIds, loss };
-  });
-  // No document:updated: nobody can view a deleted document (header).
-  await finishLoss(outcome.loss);
-  emitDocumentEvent({ type: 'deleted', orgId, documentIds: outcome.deletedIds, fromDriveId: outcome.driveId, actorId: userId });
-  return { deletedIds: outcome.deletedIds, visibleIds: outcome.visibleIds };
+  const document = await lockDocumentForEditInTx(tx, actorOf(orgId, userId), input.documentId);
+  const ids = await subtreeIds(tx, orgId, document.id, true);
+  const visible = await tx.select({ id: documents.id }).from(documents)
+    .where(and(inArray(documents.id, ids), visibleDocumentCondition(userId, orgId)));
+  const deleted = await tx.execute(sql`WITH delete_stamp AS MATERIALIZED (
+      SELECT ${deleteStampSql(orgId, await subtreeIds(tx, orgId, document.id, false))} AS at
+    )
+    UPDATE documents SET is_deleted = true, deleted_by = ${userId},
+      deleted_at = (SELECT at FROM delete_stamp), updated_at = (SELECT at FROM delete_stamp)
+    WHERE documents.org_id = ${orgId} AND documents.id = ANY(${sql.param(ids)}::text[]) AND documents.is_deleted = false
+    RETURNING documents.id`);
+  const deletedIds = (deleted.rows as Array<{ id: string }>).map((row) => row.id).sort();
+  const loss = await accessLossInTx(tx, { orgId, driveId: document.drive_id, documentIds: deletedIds });
+  const visibleIds = visible.map((row) => row.id).filter((id) => deletedIds.includes(id)).sort();
+  return {
+    deletedIds, visibleIds,
+    finish: async () => {
+      await finishLoss(loss);
+      emitDocumentEvent({ type: 'deleted', orgId, documentIds: deletedIds, fromDriveId: document.drive_id, actorId: userId });
+    },
+  };
 }
 
 /**

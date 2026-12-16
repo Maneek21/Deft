@@ -8,7 +8,7 @@ import type { DbTransaction } from '../../../db.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { createNoteDocumentInTx, documentIdForNoteRef, documentMarkdown, noteContentJson, noteToolError,
   readNoteDocument, searchNoteDocuments, type JSONContent } from '../../../legacy-notes.js';
-import { createDocumentInTx, DocumentRefusal, lockDocumentForEditInTx } from '../../../documents.js';
+import { createDocumentInTx, DocumentRefusal, lockDocumentForEditInTx, softDeleteDocumentInTx } from '../../../documents.js';
 import { lockActorInTx } from '../../../drive-locks.js';
 import { documentRoleFor, visibleDocumentCondition } from '../../../document-access.js';
 import { emitDocumentUpdated } from '../../../document-access-events.js';
@@ -123,7 +123,7 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
   const metadata = args.title !== undefined || args.icon !== undefined;
   const updated = metadata || typeof args.is_pinned === 'boolean';
   let finish: (() => Promise<void>) | undefined;
-  const unsupported = tool === 'note_archive' || (tool === 'note_update' && args.content !== undefined);
+  const unsupported = tool === 'note_update' && args.content !== undefined;
   return {
     authorizeUnkeyed: (tx: DbTransaction) => authorizeUnkeyed(tx, ctx),
     // Check target-specific permissions under the drive locks in effect,
@@ -134,7 +134,15 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
     // fingerprint. Neither a hit nor a miss proves what committed.
     compatibility: async () => ({ status: 'unknown' as const }),
     async effect(tx: DbTransaction) {
-      // Content edits and subtree deletion own independent transactions.
+      if (tool === 'note_archive') {
+        if (typeof args.note_id !== 'string') invalid('note_id is required');
+        const documentId = await documentIdForNoteRef(orgId, args.note_id, tx);
+        const deleted = await softDeleteDocumentInTx(tx, { orgId, userId, documentId });
+        if (!deleted.deletedIds.includes(documentId)) throw new McpWriteError('INVALID_EFFECT_RESULT');
+        finish = deleted.finish;
+        return documentId;
+      }
+      // Direct content edits own independent transactions.
       // Never partially apply metadata or pins before these operations.
       if (unsupported) throw new DocumentRefusal(409, 'UNSUPPORTED_IN_CLIENT', 'Open the document in Deft to make this change.');
       if (tool === 'note_update') {
@@ -187,6 +195,8 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
       return created.document.id;
     },
     async project(tx: DbTransaction, id: string) {
+      // A completed archive never grants access to a trashed (or later restored) document.
+      if (tool === 'note_archive') return textResult({ archived: true });
       if (unsupported) throw new McpWriteError('UNKNOWN_COMPLETION');
       const outcome = tool === 'note_update' ? { updated } : { created: true };
       if (!ctx.scopes.includes('read:workspace')) return textResult(outcome);
