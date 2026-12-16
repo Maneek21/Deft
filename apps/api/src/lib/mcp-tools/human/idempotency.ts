@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { oauthAuditEvents } from '@deft/db/schema';
-import { textResult, type ToolResult } from '../types.js';
+import { McpWriteError } from '../../mcp-intent.js';
+import { errorResult, textResult, type ToolResult } from '../types.js';
 import { peopleViewer } from '../../people-visibility.js';
 import { type HumanToolContext } from './shared.js';
 
@@ -183,8 +184,11 @@ export async function withIdempotency(
       ))
       .orderBy(desc(oauthAuditEvents.created_at))
       .limit(1);
-    const replay = storedToolResult(existing?.metadata?.result);
-    if (replay) return replayForViewer(options.replay ? await options.replay(replay) : replay, ctx);
+    if (existing) {
+      const replay = storedToolResult(existing.metadata?.result);
+      if (!replay) return errorResult(new McpWriteError('UNKNOWN_COMPLETION').message);
+      return replayForViewer(options.replay ? await options.replay(replay) : replay, ctx);
+    }
   }
 
   const result = await execute();
