@@ -5,7 +5,7 @@ import { eventRoutes } from '../src/routes/events.js';
 import { documents } from '@deft/db/documents';
 import { setupDrivesFixture } from './fixtures/drives-fixture.js';
 import { readNoteDocument } from '../src/lib/legacy-notes.js';
-import { humanNoteCreate, humanNoteUpdate } from '../src/lib/mcp-tools/human/domains/docs.js';
+import { docsTools, humanNoteArchive, humanNoteCreate, humanNoteUpdate } from '../src/lib/mcp-tools/human/domains/docs.js';
 import { documentCreateReplay } from '../src/lib/mcp-tools/documents.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,7 +16,7 @@ import { closeDb, db } from '../src/lib/db.js';
 import { runMcpWrite } from '../src/lib/mcp-receipts.js';
 import { calendarCreateAdapter, humanCalendarEventUpdate, humanCalendarEventCancel, humanCalendarEventCreate } from '../src/lib/mcp-tools/human/domains/calendar.js';
 import { memoryWriteAdapter, humanMemoryList, humanMemoryWrite, humanWikiUpsert } from '../src/lib/mcp-tools/human/domains/knowledge.js';
-import { assignedTaskPage, humanCommentOnTask, humanTaskGet, taskBodyPage, humanTaskUpdate, humanTaskTransition, humanProjectGet, humanProjectCreate, humanProjectUpdate, humanProjectArchive, humanTaskSavedViewGet, humanTaskSavedViewList, humanTaskSavedViewCreate, humanTaskBulkUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
+import { assignedTaskPage, humanTaskCreate, humanCommentOnTask, humanTaskGet, taskBodyPage, humanTaskUpdate, humanTaskTransition, humanProjectGet, humanProjectCreate, humanProjectUpdate, humanProjectArchive, humanTaskSavedViewGet, humanTaskSavedViewList, humanTaskSavedViewCreate, humanTaskBulkUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
 import { withIdempotency } from '../src/lib/mcp-tools/human/idempotency.js';
 import { textResult } from '../src/lib/mcp-tools/types.js';
 import { humanMessagePost, humanSendMessage } from '../src/lib/mcp-tools/human/domains/chat.js';
@@ -319,6 +319,23 @@ test('native writes and receipts agree, retries read current permissions and nev
     const retried = JSON.parse((await send()).content[0]!.text);
     assert.equal(retried.url, '/chat?space=' + dm + '&message=' + sent.id);
     assert.equal(retried.space_name, 'Direct');
+    assert.deepEqual(retried, sent);
+    for (const [key, address, kind, person] of [
+      ['person', {user_id: other}, 'dm', other],
+      ['thread', {thread_id: sent.id}, 'thread', null],
+      ['direct-room', {space_id: dm}, 'space', null],
+    ] as const) {
+      const args = {...address, content: 'Hello', idempotency_key: key};
+      const initial = JSON.parse((await humanSendMessage(args, chat)).content[0]!.text);
+      assert.equal(initial.target_kind, kind);
+      assert.equal(initial.target_user_id, person);
+      assert.equal(initial.target_user_email, person ? other + '@example.test' : null);
+      assert.deepEqual(await receipt('send_message', key), {id: initial.id, space_id: dm, target_kind: kind, target_user_id: person});
+      assert.deepEqual(JSON.parse((await humanSendMessage(args, chat)).content[0]!.text), initial);
+      assert.deepEqual(JSON.parse((await humanSendMessage(args, {...chat, scopes: ['write:messages']})).content[0]!.text), {id: initial.id});
+    }
+    await db.delete(spaceMembers).where(and(eq(spaceMembers.user_id, userId), eq(spaceMembers.space_id, dm)));
+    assert.equal((await send()).isError, true);
     const posted = await humanMessagePost({...post, idempotency_key: 'new-post'}, chat);
     const message = JSON.parse(posted.content[0]!.text);
     assert.deepEqual(await receipt('message_post', 'new-post'), {id: message.id, space_id: room});
@@ -334,6 +351,44 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.equal((await humanCommentOnTask(comment, writer)).isError, false);
     await db.update(taskComments).set({is_deleted: true}).where(and(eq(taskComments.org_id, orgId), eq(taskComments.id, commentId)));
     assert.equal((await humanCommentOnTask(comment, writer)).isError, true);
+    const bundleInput = {title: 'New parent', description: 'Details', project_id, assignee_id: other,
+      subtasks: [{title: 'New child'}]};
+    const effects = async () => ({
+      ids: (await db.select({id: tasks.id}).from(tasks).where(eq(tasks.org_id, orgId))).map(r => r.id).sort(),
+      activity: (await db.select({id: taskActivity.id}).from(taskActivity).where(eq(taskActivity.org_id, orgId))).length,
+      jobs: (await db.select({id: jobQueue.id}).from(jobQueue).where(eq(jobQueue.org_id, orgId))).length,
+      broadcasts: broadcast.mock.callCount(),
+    });
+    const privateSpace = randomUUID(), privateMessage = randomUUID();
+    await db.insert(spaces).values({id: privateSpace, org_id: orgId, name: 'Hidden', type: 'private'});
+    await db.insert(messages).values({id: privateMessage, org_id: orgId, user_id: other, space_id: privateSpace, content: 'Hidden'});
+    const beforeDenied = await effects();
+    for (const source_message_id of [source, privateMessage, randomUUID()]) {
+      const denied = await humanTaskCreate({...bundleInput, source_message_id, idempotency_key: randomUUID()},
+        source_message_id === source ? taskOnly : writer);
+      assert.equal(denied.isError, true);
+      assert.equal(denied.content[0]!.text, source_message_id === source ? 'Missing MCP scope: read:messages' : 'Source message not found or not visible');
+      assert.deepEqual(await effects(), beforeDenied);
+    }
+    for (const actor of [taskOnly, writer]) {
+      const args = {...bundleInput, idempotency_key: randomUUID(), ...(actor === writer ? {source_message_id: source} : {})};
+      const before = await effects();
+      const result = await humanTaskCreate(args, actor);
+      assert.equal(result.isError, false, result.content[0]!.text);
+      const initial = JSON.parse(result.content[0]!.text);
+      assert.ok(initial.id);
+      if (actor === taskOnly) assert.deepEqual(initial, {id: initial.id});
+      else {
+        assert.equal(initial.assignee_email, other + '@example.test');
+        assert.equal(initial.source_message_id, source);
+        assert.equal(initial.subtasks[0].title, 'New child');
+      }
+      const after = await effects();
+      assert.equal(after.ids.length, before.ids.length + 2);
+      assert.equal(after.activity, before.activity + 2);
+      assert.deepEqual(JSON.parse((await humanTaskCreate(args, actor)).content[0]!.text), {id: initial.id});
+      assert.deepEqual(await effects(), after);
+    }
     const createProject = () => humanProjectCreate({name: 'Original', prefix: 'PRJ', idempotency_key: 'project'}, writer);
     const project = JSON.parse((await createProject()).content[0]!.text).project;
     const updateProject = () => humanProjectUpdate({project_id: project.id, name: 'Changed', idempotency_key: 'change'}, writer);
@@ -343,6 +398,9 @@ test('native writes and receipts agree, retries read current permissions and nev
     for (const call of [updateProject, archiveProject, view, bulk]) assert.equal((await call()).isError, false);
     const viewId = JSON.parse((await view()).content[0]!.text).saved_view.id;
     await db.update(orgMembers).set({is_active: false}).where(membership);
+    const personal = await humanTaskSavedViewCreate({name: 'Inactive', config: {}, idempotency_key: randomUUID()}, writer);
+    assert.equal(personal.isError, true);
+    assert.deepEqual(await db.select({id: savedViews.id}).from(savedViews).where(eq(savedViews.org_id, orgId)), [{id: viewId}]);
     assert.equal((await humanTaskSavedViewGet({saved_view_id: viewId}, writer)).isError, true);
     assert.deepEqual(JSON.parse((await humanTaskSavedViewList({}, writer)).content[0]!.text), []);
     const unread = await humanAttentionDigest({include_recent: false}, {...ctx, scopes: ['read:messages']});
@@ -368,6 +426,14 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.deepEqual(JSON.parse((await bulk()).content[0]!.text), summary);
     await db.update(projects).set({is_deleted: true}).where(and(eq(projects.org_id, orgId), eq(projects.id, project.id)));
     await db.update(projects).set({is_deleted: true}).where(and(eq(projects.org_id, orgId), eq(projects.id, project_id)));
+    const beforeDeleted = await effects();
+    for (const mutate of [
+      () => humanTaskUpdate({task_id: child, patch: {title: 'Removed'}, idempotency_key: randomUUID()}, writer),
+      () => humanTaskTransition({task_id: child, status: 'cancelled', idempotency_key: randomUUID()}, writer),
+      () => humanCommentOnTask({task_id: child, content: 'Removed', idempotency_key: randomUUID()}, writer),
+      () => humanTaskBulkUpdate({task_ids: [child], updates: {priority: 'p0'}, idempotency_key: randomUUID()}, writer),
+    ]) assert.equal((await mutate()).isError, true);
+    assert.deepEqual(await effects(), beforeDeleted);
     assert.equal((await bulk()).isError, true);
     await db.update(tasks).set({is_deleted: true}).where(and(eq(tasks.org_id, orgId), eq(tasks.id, child)));
     await db.delete(savedViews).where(eq(savedViews.org_id, orgId));
@@ -418,6 +484,27 @@ test('edited notes and documents need current read scope even with a live share'
     const expected = textResult({...outcome, document_id: id, url: current.url, note: {...current, document_id: id}});
     assert.equal(JSON.stringify(await humanNoteUpdate(updateArgs, ctx)), JSON.stringify(expected));
     const limited = {...ctx, scopes: ['write:workspace']};
+    const createDocument = docsTools.find(tool => tool.name === 'document_create')!.handler;
+    const docArgs = {title: 'New document', idempotency_key: 'limited-document'};
+    assert.deepEqual(await createDocument(docArgs, limited), textResult({created: true}));
+    assert.deepEqual(await createDocument(docArgs, limited), textResult({created: true}));
+    assert.equal(JSON.parse((await createDocument(docArgs, ctx)).content[0]!.text).title, 'New document');
+    const createArgs = {title: 'Personal', content: 'Private', idempotency_key: 'limited-create'};
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.deepEqual(await humanNoteCreate(createArgs, limited), textResult({created: true}));
+    }
+    const visible = JSON.parse((await humanNoteCreate(createArgs, ctx)).content[0]!.text);
+    assert.equal(visible.note.title, 'Personal');
+    const note_id = visible.document_id;
+    assert.ok(note_id);
+    for (const [call, expectedResult] of [
+      [() => humanNoteUpdate({note_id, idempotency_key: 'limited-noop'}, limited), {updated: false}],
+      [() => humanNoteUpdate({note_id, title: 'Renamed', idempotency_key: 'limited-update'}, limited), {updated: true}],
+      [() => humanNoteArchive({note_id, idempotency_key: 'limited-archive'}, limited), {archived: true}],
+    ] as const) {
+      assert.deepEqual(await call(), textResult(expectedResult));
+      assert.deepEqual(await call(), textResult(expectedResult));
+    }
     for (const replay of [
       (viewer: typeof ctx) => humanNoteCreate(args, viewer),
       (viewer: typeof ctx) => documentCreateReplay(viewer)(stored),

@@ -119,6 +119,11 @@ test('registered handler uses platform continuation and never treats caller data
     if (!cursor) assert.equal(page.page.coverage, 'rescan_required');
   } while (cursor);
   assert.equal(start, rows.length);
+  const empty = await handler({}, withPaging);
+  assert.equal(JSON.parse(empty.content[0]!.text).page.coverage, 'best_effort');
+  const secondPass = {...withPaging, taskPaging: {...withPaging.taskPaging, reconciling: true}};
+  const terminal = await handler({cursor: [...verified.keys()].at(-1)}, secondPass);
+  assert.equal(JSON.parse(terminal.content[0]!.text).page.coverage, 'best_effort');
 });
 
 test('wiki source needs message scope before any lookup on create or update', async t => {
