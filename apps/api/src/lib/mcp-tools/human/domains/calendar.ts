@@ -1,12 +1,12 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../../../db.js';
+import { getActiveOrgMembership } from '../../../org-membership.js';
 import { McpWriteError } from '../../../mcp-intent.js';
-import { events, orgMembers, users } from '@deft/db/schema';
+import { events, meetingBriefs, orgMembers, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { liveHumanCalendarEventCondition } from '../../../calendar-event-visibility.js';
 import { createNativeCalendarEventInTransaction } from '../../../native-calendar.js';
 import { validateCalendarEventRange } from '../../../calendar-event-range.js';
-import { deleteOwnNativeEvent } from '../../../native-event-delete.js';
 import { type HumanToolContext, requireScope, type HumanToolDescriptor } from '../shared.js';
 import { withIdempotency } from '../idempotency.js';
 import { read, write, id, limit, iso } from '../schema-helpers.js';
@@ -95,8 +95,7 @@ function eventReceipt(ctx: HumanToolContext, operation: 'created' | 'updated') {
       const ref = reference(answer);
       if (ref.isError) return ref;
       const { event: { id } } = JSON.parse(ref.content[0]!.text) as {event: {id: string}};
-      const [event] = await db.select().from(events).where(and(eq(events.id, id), eq(events.user_id, ctx.user_id),
-        eq(events.source, 'native'), liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id)));
+      const [event] = await db.select().from(events).where(and(ownedNativeEvent(ctx, id), liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id)));
       if (!event) return errorResult('Event not found or not visible');
       return requireScope(ctx, 'read:calendar') ? ref : textResult({ [operation]: true, event, url: `/calendar?event=${id}` });
     },
@@ -110,10 +109,7 @@ export function calendarCreateAdapter(ctx: HumanToolContext, input: CalendarInpu
   return {
     async authorize(tx: DbTransaction) {
       if (requireScope(ctx, 'write:calendar') || !await credential(tx)) return false;
-      const [member] = await tx.select({ role: orgMembers.role }).from(orgMembers).where(and(
-        eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.user_id, ctx.user_id), eq(orgMembers.is_active, true),
-      )).for('share');
-      return !!member && ['guest', 'member', 'admin', 'owner'].includes(member.role);
+      return lockEventOwner(tx, ctx);
     },
     async effect(tx: DbTransaction) {
       return (await insertCalendarEvent(tx, ctx, validated)).id;
@@ -136,48 +132,93 @@ export async function humanCalendarEventCreate(args: Record<string, unknown>, ct
     const start = parseRequiredDate(args.start, 'start'); if (!(start instanceof Date)) return start;
     const end = parseRequiredDate(args.end, 'end'); if (!(end instanceof Date)) return end;
     if (end <= start) return errorResult('end must be after start');
-    const created = await db.transaction(tx => insertCalendarEvent(tx, ctx, {
-      title: args.title as string, start: start.toISOString(), end: end.toISOString(),
-      description: typeof args.description === 'string' ? args.description : undefined,
-      location: typeof args.location === 'string' ? args.location : undefined, all_day: args.all_day === true,
-    }));
-    return textResult({ created: true, event: created, url: `/calendar?event=${created.id}` });
+    try {
+      const created = await db.transaction(tx => insertCalendarEvent(tx, ctx, {
+        title: args.title as string, start: start.toISOString(), end: end.toISOString(),
+        description: typeof args.description === 'string' ? args.description : undefined,
+        location: typeof args.location === 'string' ? args.location : undefined, all_day: args.all_day === true,
+      }));
+      return textResult({ created: true, event: created, url: `/calendar?event=${created.id}` });
+    } catch (error) {
+      if (error instanceof McpWriteError) return errorResult(error.message);
+      throw error;
+    }
   }, eventReceipt(ctx, 'created'));
+}
+
+function ownedNativeEvent(ctx: HumanToolContext, id: string) {
+  return and(eq(events.id, id), eq(events.org_id, ctx.org_id), eq(events.user_id, ctx.user_id),
+    eq(events.source, 'native'), eq(events.event_type, 'calendar_event'));
+}
+
+// The web route allows active guests to manage their own native events.
+// Keep the membership stable until the event and its related rows commit.
+async function lockEventOwner(tx: DbTransaction, ctx: HumanToolContext) {
+  const [member] = await tx.select({role: orgMembers.role}).from(orgMembers).where(and(
+    eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.user_id, ctx.user_id), eq(orgMembers.is_active, true),
+  )).for('share');
+  return !!member && ['guest', 'member', 'admin', 'owner'].includes(member.role);
 }
 
 export async function humanCalendarEventUpdate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:calendar');
   if (scopeError) return scopeError;
-  if (typeof args.event_id !== 'string') return errorResult('event_id is required');
-  return withIdempotency('calendar_event_update', args, ctx, async () => {
-    const [current] = await db.select().from(events).where(and(eq(events.id, args.event_id as string), eq(events.org_id, ctx.org_id), eq(events.user_id, ctx.user_id), eq(events.source, 'native'))).limit(1);
-    if (!current) return errorResult('Native event not found or not editable');
+  const id = args.event_id;
+  if (typeof id !== 'string') return errorResult('event_id is required');
+  const missing = () => errorResult('Event not found or not editable');
+  return withIdempotency('calendar_event_update', args, ctx, () => db.transaction(async tx => {
+    if (!await lockEventOwner(tx, ctx)) return missing();
+    const target = ownedNativeEvent(ctx, id);
+    const [current] = await tx.select().from(events).where(target).limit(1).for('update');
+    if (!current) return missing();
     const metadata = { ...(current.metadata as Record<string, unknown>) };
-    const updates: Record<string, unknown> = {};
-    if (typeof args.title === 'string' && args.title.trim()) updates.title = args.title.trim();
+    const updates: Partial<typeof events.$inferInsert> = {};
+    if (args.title !== undefined) {
+      if (typeof args.title !== 'string' || !args.title.trim()) return errorResult('Invalid event update');
+      updates.title = args.title.trim();
+    }
     if (args.description !== undefined) updates.body = typeof args.description === 'string' ? args.description : null;
-    if (args.start !== undefined) { const start = parseRequiredDate(args.start, 'start'); if (!(start instanceof Date)) return start; updates.timestamp = start; metadata.start = start.toISOString(); }
-    if (args.end !== undefined) { const end = parseRequiredDate(args.end, 'end'); if (!(end instanceof Date)) return end; metadata.end = end.toISOString(); }
-    if (args.location !== undefined) metadata.location = typeof args.location === 'string' ? args.location : null;
-    const startValue = new Date(String(metadata.start ?? current.timestamp)); const endValue = new Date(String(metadata.end ?? current.timestamp));
-    if (!Number.isNaN(endValue.getTime()) && endValue <= startValue) return errorResult('end must be after start');
+    if (args.start !== undefined || args.end !== undefined) {
+      const start = args.start ?? metadata.start ?? current.timestamp.toISOString();
+      const end = args.end ?? metadata.end;
+      if (typeof start !== 'string' || typeof end !== 'string') return errorResult('Invalid date format');
+      const range = validateCalendarEventRange(start, end);
+      if (!range.ok) return errorResult(range.error);
+      updates.timestamp = range.start;
+      metadata.start = range.start.toISOString();
+      metadata.end = range.end.toISOString();
+    }
+    if (args.location !== undefined) metadata.location = typeof args.location === 'string' && args.location || null;
     updates.metadata = metadata;
-    const [updated] = await db.update(events).set(updates).where(and(eq(events.id, current.id),
-      eq(events.org_id, ctx.org_id), eq(events.user_id, ctx.user_id), eq(events.source, 'native'))).returning();
-    if (!updated) return errorResult('Native event not found or not editable');
-    return textResult({ updated: true, event: updated, url: `/calendar?event=${updated!.id}` });
-  }, eventReceipt(ctx, 'updated'));
+    const [updated] = await tx.update(events).set(updates).where(target).returning();
+    if (!updated) return missing();
+    return textResult({ updated: true, event: updated, url: `/calendar?event=${updated.id}` });
+  }), eventReceipt(ctx, 'updated'));
 }
 
 export async function humanCalendarEventCancel(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:calendar');
   if (scopeError) return scopeError;
-  if (typeof args.event_id !== 'string') return errorResult('event_id is required');
-  return withIdempotency('calendar_event_cancel', args, ctx, async () => {
-    // Its meeting-prep briefs go with it (lib/native-event-delete.ts).
-    const deleted = await deleteOwnNativeEvent(ctx.org_id, ctx.user_id, args.event_id as string);
-    return deleted ? textResult({ cancelled: true, event: deleted }) : errorResult('Native event not found or not cancellable');
-  }, { storedAs: () => textResult({ cancelled: true }), replay: async () => textResult({ cancelled: true }) });
+  const id = args.event_id;
+  if (typeof id !== 'string') return errorResult('event_id is required');
+  const missing = () => errorResult('Event not found or not deletable');
+  let replayed = false;
+  const result = await withIdempotency('calendar_event_cancel', args, ctx, () => db.transaction(async tx => {
+    if (!await lockEventOwner(tx, ctx)) return missing();
+    const target = ownedNativeEvent(ctx, id);
+    const [current] = await tx.select({id: events.id}).from(events).where(target).limit(1).for('update');
+    if (!current) return missing();
+    // As in deleteOwnNativeEvent, delete the dependent briefs first in this transaction.
+    await tx.delete(meetingBriefs).where(and(eq(meetingBriefs.org_id, ctx.org_id), eq(meetingBriefs.event_id, id)));
+    const [deleted] = await tx.delete(events).where(target).returning({id: events.id, title: events.title});
+    if (!deleted) throw new McpWriteError('INVALID_EFFECT_RESULT');
+    return textResult({ cancelled: true, event: deleted });
+  }), { storedAs: () => textResult({ cancelled: true }), replay: async () => {
+    replayed = true;
+    return textResult({ cancelled: true });
+  } });
+  if (replayed && !await getActiveOrgMembership(ctx.org_id, ctx.user_id)) return missing();
+  return result;
 }
 
 export const calendarTools: HumanToolDescriptor[] = [

@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { and, desc, eq, or, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../../../db.js';
 import { McpWriteError } from '../../../mcp-intent.js';
-import { messages, orgMembers, orgs, projects, users, wikiCitations, wikiOpsLog, wikiPages, wikiPageVersions } from '@deft/db/schema';
+import { messages, orgMembers, orgs, projects, spaceMembers, spaces, users, wikiCitations, wikiOpsLog, wikiPages, wikiPageVersions } from '@deft/db/schema';
 import { retrieveContext, type ContextResult } from '../../../retrieve-context.js';
 import { visibleProjectSql } from '../../../project-visibility.js';
-import { visibleWikiPageCondition } from '../../../wiki-visibility.js';
+import { visibleWikiPageCondition, writableWikiPageCondition } from '../../../wiki-visibility.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql } from '../../../wiki-provenance.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { listTeamSummaries } from '../../team-context.js';
@@ -591,7 +591,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
 
   return withIdempotency('wiki_upsert', args, ctx, async () => {
     let spaceId: string | null = null;
-    if (scope === 'space' || args.space_id || args.space_name) {
+    if (args.space_id || args.space_name) {
       const spaceResult = await resolveVisibleSpace(ctx, args);
       if (spaceResult.error) return spaceResult.error;
       if (!spaceResult.space) return errorResult('wiki_upsert: space scope requires space_id or space_name');
@@ -606,11 +606,12 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
       const [member] = await tx.select({ role: orgMembers.role }).from(orgMembers).where(and(
         eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.user_id, ctx.user_id), eq(orgMembers.is_active, true),
       )).for('share');
-      if (!member || (scope === 'org' && isGuestRole(member.role))) return errorResult(`wiki_upsert: ${GUEST_ORG_MEMORY_ERROR}`);
+      if (!member) return errorResult('Workspace membership required');
+      if (scope === 'org' && isGuestRole(member.role)) return errorResult(`wiki_upsert: ${GUEST_ORG_MEMORY_ERROR}`);
       if (spaceId) {
         const readable = await tx.execute(sql`SELECT 1 FROM spaces s WHERE s.org_id = ${ctx.org_id}
-          AND s.id = ${spaceId} AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}`);
-        if (!readable.rows.length) return errorResult('wiki_upsert: space scope requires space_id or space_name');
+          AND s.id = ${spaceId} AND s.is_archived = false AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}`);
+        if (!readable.rows.length) return errorResult('space not found or not visible to user');
       }
       let sourceMessage: { id: string; space_id: string; user_id: string; content: string } | null = null;
       const sourceMessageId = args.source_message_id?.trim() || null;
@@ -621,9 +622,23 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
           .where(and(eq(messages.id, sourceMessageId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false),
             readableSpaceSql(ctx.user_id, messages.space_id, messages.org_id)))
           .limit(1);
-        if (!row) return errorResult('Source message not found');
+        if (!row) {
+          const [exists] = await tx.select({id: messages.id}).from(messages).where(and(
+            eq(messages.id, sourceMessageId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)));
+          return errorResult(`source_message_id ${sourceMessageId} ${exists ? 'is not visible to user' : 'not found'}`);
+        }
         sourceMessage = row;
         if (!spaceId && scope === 'space') spaceId = sourceMessage?.space_id ?? null;
+      }
+
+      if (scope === 'space') {
+        if (!spaceId) return errorResult('wiki_upsert: space scope requires space_id or space_name');
+        // Match requireSpaceMembership and retain the membership until commit.
+        const [joined] = await tx.select({id: spaceMembers.id}).from(spaceMembers)
+          .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
+          .where(and(eq(spaces.org_id, ctx.org_id), eq(spaces.is_archived, false),
+            eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, ctx.user_id))).for('share');
+        if (!joined) return errorResult('Not a member of this space');
       }
 
       const requestedSlug = args.slug?.trim() ? slugify(args.slug.trim()) : null;
@@ -633,7 +648,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
         FROM wiki_pages
         WHERE org_id = ${ctx.org_id}
           AND is_deleted = false
-          AND ${visibleWikiPageCondition(ctx.user_id, ctx.org_id)}
+          AND ${writableWikiPageCondition(ctx.user_id, ctx.org_id)}
           AND (${requestedSlug ? sql`slug = ${requestedSlug}` : sql`lower(title) = ${titleKey}`})
           AND (${scope === 'space' ? sql`scope = 'space' AND space_id = ${spaceId}` : sql`scope = ${scope}`})
         ORDER BY updated_at DESC
