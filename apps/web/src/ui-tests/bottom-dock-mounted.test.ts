@@ -46,6 +46,8 @@ function Page() {
     unreadCounts: none, mentionCounts: none, markSpaceRead: noop, refreshSpaces: noop, orgMembers: [], openDmWith: async () => false,
     startHuddle: async () => {}, joinHuddleBySpace: async () => {}, huddleSpaceId: null, huddleBusy: false, huddleError: null,
     clearHuddleError: noop, activeHuddles: none }), [threadMessage]);
+  // What the cards ask to be dismissed (by a press, or as their time runs out), in order; the stack here keeps them.
+  const dismissed = (id: string) => { ((window as any).__dismissed ??= []).push(id); };
   const cards = [{ id: 'n1', title: 'Rahul mentioned you in #launch', body: 'Crate two is at the gate and the long version of this goes on', href: '/a', chat: true },
     { id: 'n2', title: 'A task was assigned to you', body: 'Book the van', href: '/b', chat: false },
     { id: 'n3', title: 'Mei Tan replied in #launch', body: 'The crates are on the van', href: '/c', chat: true }].slice(0, show.alerts);
@@ -77,7 +79,7 @@ function Page() {
           {show.hint && <IosInstallHint />}
           {show.ring && <HuddleRingToast rings={[{ id: 'r1', huddle_id: 'h2', space_id: 's1', space_name: 'launch', created_by_name: 'Rahul Mehta', participants: [{}] }]} spaces={[{ id: 's1', type: 'public' }]} busy={false} onJoin={noop} onDismiss={endRing} />}
           <Toasts />
-          <NotificationToasts stack={{ cards, more: show.burst ? 1 : show.more }} onOpen={noop} onDismiss={noop} onMore={noop} />
+          <NotificationToasts stack={{ cards, more: show.burst ? 1 : show.more }} onOpen={noop} onDismiss={dismissed} onMore={noop} />
         </BottomNotices>
       </div>
     </ChatContext.Provider>
@@ -1798,3 +1800,67 @@ test('K4, 820×1024: a burst under the header, then a dialog opens and closes: t
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });
+
+/** The titles of the notification cards that are up (drawn and not going), and the one the keyboard is on, if any. */
+const notices = (page: any) => page.evaluate(() => {
+  const up = [...document.querySelectorAll<HTMLElement>('[data-notification-toast]')].filter((card) => !card.inert && card.getBoundingClientRect().height > 0);
+  const title = (card: Element) => card.querySelector('[data-toast-title]')?.textContent ?? '';
+  const active = document.activeElement;
+  const holder = active?.closest('[data-notification-toast]');
+  return { titles: up.map(title), focused: holder ? title(holder) : null, on: active?.getAttribute('aria-label') ?? active?.tagName ?? null };
+});
+
+// M (round 5): the keyboard on a corner card's Dismiss when content arrives under the corner. The cards stay where they
+// are while it is there (moving them would draw them again elsewhere and drop the focus): past the cards' 6 s that
+// card is still up, still focused, and Enter dismisses it and only it. Once the focus leaves the cards, within one look
+// (200 ms), a press at the middle of what arrived reaches it.
+for (const shape of [{ width: 820, height: 1024 }, { width: 390, height: 844 }]) {
+  const phone = shape.width < 640;
+  test(`M${phone ? 2 : 1}, ${shape.width}×${shape.height}: the keyboard on a corner card's Dismiss keeps it through ${phone ? 'a new message' : 'an approval card'} arriving under it; Enter dismisses only it, then what arrived takes a press`, async () => {
+    const f = await open(shape, { few: true, touch: phone, sidebar: !phone });
+    try {
+      await f.page.getByText('Destination message from Priya').last().waitFor();
+      const filled = await fillTo(f.page, phone ? 40 : 60);
+      await frames(f.page);
+      await clock(f.page);
+      await burst(f.page);
+      assert.deepEqual((await look(f.page)).tops, [], `the burst stands in the corner first (filled ${JSON.stringify(filled)})`);
+      // The keyboard on one card's Dismiss (on a phone, the one card that stands for all).
+      const chosen = phone ? '4 new messages' : 'Rahul mentioned you in #launch (3)';
+      const card = f.page.locator('#deft-bottom-notices [data-notification-toast]').filter({ hasText: chosen });
+      await card.getByRole('button', { name: 'Dismiss notification' }).focus();
+      assert.equal((await notices(f.page)).focused, chosen, 'the keyboard on the chosen card');
+      const words = phone ? 'And one more thing about the crates before Friday' : 'Here it is: the task for the hall';
+      await arrives(f.page, 'late-m', { card: !phone, words });
+      if (!phone) await f.page.locator('section[data-approval-card]').waitFor();
+      else await f.page.getByText(words).waitFor();
+      // Past the cards' time.
+      await f.page.waitForTimeout(6_800);
+      const before = await notices(f.page);
+      assert.ok(before.titles.includes(chosen), `"${chosen}" still up after 6.8 s: ${JSON.stringify(before)}`);
+      assert.deepEqual([before.focused, before.on], [chosen, 'Dismiss notification'], 'the keyboard still on its Dismiss');
+      // Enter dismisses that notice, and only it (this harness keeps the cards in its stack: what is asked is recorded).
+      // On a phone the one card stands for all of the burst's cards, and dismisses them all.
+      const asked = () => f.page.evaluate(() => [...((window as any).__dismissed ?? [])]);
+      const already = await asked();
+      await f.page.keyboard.press('Enter');
+      await f.page.waitForTimeout(400);
+      assert.deepEqual((await asked()).slice(already.length), phone ? ['b4', 'b3', 'b2'] : ['b3'], `Enter dismisses "${chosen}" only (asked before: ${JSON.stringify(already)})`);
+      // The focus leaves the cards (to nothing, if it is still on one); within one look what arrived takes a press.
+      await f.page.evaluate(() => { const active = document.activeElement as HTMLElement | null; if (active?.closest('#deft-bottom-notices')) active.blur(); });
+      await f.page.waitForTimeout(250);
+      if (!phone) {
+        const buttons = await cardButtons(f.page);
+        assert.ok(buttons.length >= 3, JSON.stringify(buttons));
+        for (const button of buttons) assert.equal(button.reached, true, `${button.name} takes a press: ${JSON.stringify({ button, seen: await look(f.page) })}`);
+      } else {
+        const reached = await f.page.getByText(words).last().evaluate((element: Element) => {
+          const r = element.getBoundingClientRect();
+          return Boolean(element.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)));
+        });
+        assert.equal(reached, true, 'the new message takes a press at its middle');
+      }
+      assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+  });
+}

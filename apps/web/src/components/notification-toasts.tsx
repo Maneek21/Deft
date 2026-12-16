@@ -174,7 +174,9 @@ const RECHECK_MS = 200;
  * is no room for them, or the room for them under a header is not all in sight. Decided when they arrive (decide) and
  * kept until they have all gone. Looked at again:
  * - in the corner, when the page changes (at most every RECHECK_MS): content that arrived under the stack, or a
- *   conversation a dialog hid when they arrived, moves them once to that conversation's header, never back;
+ *   conversation a dialog hid when they arrived, moves them once to that conversation's header, never back. Not while
+ *   the keyboard is on one of them (holdsFocus): moving them would draw them again elsewhere and drop that focus, and
+ *   the card would start to run out. Looked at again as soon as the focus leaves them;
  * - under a header, when what the conversation keeps (its message box, the call's room) or the screen changes size:
  *   fewer when the room has less (one card, or none until there is room);
  * - when the screen changes size, or that conversation goes or is covered by another (on a phone a thread opens
@@ -221,7 +223,7 @@ function usePlacement(active: boolean, phone: boolean): Place | null {
         else if (!decision || resized || (decision.at === 'wait' && !waiting) || (decision.at === 'slot' && !stays)) {
           decision = decide(small);
           lookedAt = performance.now();
-        } else if (decision.at === 'corner') {
+        } else if (decision.at === 'corner' && !holdsFocus()) {
           const since = performance.now() - lookedAt;
           if (since >= RECHECK_MS) {
             lookedAt = performance.now();
@@ -256,8 +258,13 @@ function usePlacement(active: boolean, phone: boolean): Place | null {
     window.addEventListener('resize', resized);
     view?.addEventListener('resize', soon);
     view?.addEventListener('scroll', soon);
+    // The focus leaving the corner's cards lets a held look go ahead (focusout: also when it goes to nothing).
+    document.addEventListener('focusin', soon);
+    document.addEventListener('focusout', soon);
     return () => {
       changes?.disconnect();
+      document.removeEventListener('focusin', soon);
+      document.removeEventListener('focusout', soon);
       sizes?.disconnect();
       window.removeEventListener('resize', resized);
       view?.removeEventListener('resize', soon);
@@ -273,6 +280,12 @@ function usePlacement(active: boolean, phone: boolean): Place | null {
 
 const same = (one: Place | null, other: Place | null) => one === other || (one !== null && other !== null && one.at === other.at
   && (one.at === 'corner' || (other.at === 'slot' && one.slot === other.slot && one.one === other.one)));
+
+/** The keyboard is on one of the cards in the corner (a card's button, "+N more"). */
+function holdsFocus() {
+  const active = document.activeElement;
+  return Boolean(cornerRegion && active && active !== cornerRegion && cornerRegion.contains(active));
+}
 
 /** A conversation still there, shown, and not covered by another (space-chat.tsx makes a covered one inert). */
 function usable(slot: HTMLElement) {
