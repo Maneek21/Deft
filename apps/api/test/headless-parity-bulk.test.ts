@@ -17,12 +17,14 @@ const full = {success: true, requested: 2, updated: 2, updated_ids: args.task_id
 
 function fixture(t: TestContext) {
   const state = {receipt: null as ToolResult | null, visible: [...args.task_ids], active: true, guest: false,
+    rowTimeout:false, accessFault:false, beforeCallback:'', rollbackLost:false, targetSql:'',
     controls:0, timeout:false, failReceipt:false, gate:undefined as Promise<void> | undefined, insertSql:'', assigneeSql:'',
     transactions:0, statements:0, locks:[] as string[], revoke:false, lostCommit:false, revokeToken:false, tokenActive:true,
     lookups: 0, writes: 0, activities: 0, receipts: 0, unchanged: new Set<string>(), checks: 0, memberships: 0};
   const queue = new Map<string, Promise<void>>();
   t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => {
     state.transactions++;
+    if (state.beforeCallback) throw new Error('private ' + state.beforeCallback);
     let release: (() => void) | undefined;
     const tx = Object.create(db);
     tx.execute = async (query: SQL) => {
@@ -31,7 +33,7 @@ function fixture(t: TestContext) {
       assert.match(sql, /pg_advisory_xact_lock\(hashtextextended/);
       const key = String(params[0]);
       state.locks.push(key);
-      if (state.timeout) throw Object.assign(new Error('lock timeout'), {code:'55P03'});
+      if (state.timeout) throw new Error('lock timeout',{cause:{code:'55P03'}});
       const previous = queue.get(key);
       queue.set(key, new Promise<void>(resolve => { release = resolve; }));
       await previous;
@@ -44,17 +46,25 @@ function fixture(t: TestContext) {
       const result = await fn(tx);
       if (state.lostCommit) throw new Error('Lost reply');
       return result;
+    } catch (err) {
+      if (state.rollbackLost) throw new Error('Lost rollback');
+      throw err;
     } finally { release?.(); }
   });
   t.mock.method(pg.Pool.prototype, 'query', async (q: {text:string}, values: unknown[]) => {
     const sql = q.text;
     state.statements++;
-    if (sql.includes('from "oauth_access_tokens"') || sql.includes('from "mcp_tokens"')) return {rows:state.tokenActive ? [[['write:tasks'],['write:tasks']]] : []};
+    if (sql.includes('from "oauth_access_tokens"') || sql.includes('from "mcp_tokens"')) {
+      assert.match(sql,/revoked_at" is null/);
+      if (sql.includes('oauth_access_tokens')) assert.match(sql,/expires_at" > clock_timestamp/);
+      return {rows:state.tokenActive ? [[['write:tasks'],['write:tasks']]] : []};
+    }
     if (sql.includes('from "users"') && sql.includes('agent_employees')) {
       state.assigneeSql = sql;
       return {rows:[['recipient']]};
     }
     if (sql.includes('from "org_members"') && sql.includes('"role"')) {
+      if (state.accessFault) throw new Error('private authorization detail');
       assert.match(sql, /is_active/);
       return {rows:state.active ? [[state.guest ? 'guest' : 'member']] : []};
     }
@@ -77,9 +87,11 @@ function fixture(t: TestContext) {
     else if (sql.startsWith('insert into "task_activity"')) state.activities++;
     else if (sql.includes('from "tasks"')) {
       const ids = state.visible.filter(id => values.includes(id));
+      if (state.rowTimeout) throw Object.assign(new Error('task wait'),{code:'55P03'});
       if (sql.includes('"estimation"')) {
         return {rows: ids.map(id => [id, 'project', 'todo', state.unchanged.has(id) ? 'p3' : 'p1', null,null,null,null])};
       }
+      state.targetSql = sql;
       assert.match(sql, /is_deleted/);
       if (sql.includes('for share')) assert.match(sql, /inner join "projects"/);
       else assert.match(sql, /live_reader\.is_active/);
@@ -341,7 +353,7 @@ test('twenty first submissions wait before lookup and commit one effect and rece
   assert.deepEqual(results, Array(20).fill(textResult(full)));
   assert.deepEqual([state.lookups,state.writes,state.activities,state.receipts], [20,1,1,1]);
   assert.deepEqual([state.transactions,state.locks.length,new Set(state.locks).size], [20,20,1]);
-  assert.equal(state.statements,104);
+  assert.equal(state.statements,84); // one fewer membership read per transaction
   t.diagnostic('statements for 20 calls including transaction control and locks: ' +
     (state.statements + state.controls + state.locks.length + 2*state.transactions));
 });
@@ -466,6 +478,112 @@ for (const count of [1,20,50]) {
     state.timeout = true;
     assert.deepEqual(await sample({...request,idempotency_key:'busy'}),errorResult('Another request is in progress. Retry shortly with the same key and input.'));
     t.diagnostic('statements for ' + count + ' fresh, replay, conflict, no-op, rollback, lock timeout: ' + costs.join(', '));
-    assert.deepEqual(costs,[13,9,7,11,13,5]);
+    // One locked actor per transaction. A timed-out waiter must reauthorize after rollback.
+    assert.deepEqual(costs,[12,8,7,10,12,6]);
   });
 }
+
+test('saturated queue rechecks revoked, inactive and unavailable authority before disclosing contention',async t => {
+  const state = fixture(t);
+  t.mock.timers.enable({apis:['setTimeout']});
+  let resume!: () => void;
+  state.gate = new Promise(resolve => {resume=resolve;});
+  const actor = {...writer,principal_kind:'human' as const};
+  const call = () => humanTaskBulkUpdate(args,actor);
+  const pending = [call(),call()];
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  await turn();
+  try {
+    for (const loss of ['active','tokenActive','accessFault'] as const) {
+      const waiting = call();
+      await turn();
+      state[loss] = !state[loss];
+      t.mock.timers.tick(10001);
+      assert.deepEqual(await waiting,loss==='active' ? errorResult('Workspace membership required')
+        : loss==='accessFault' ? uncertain : errorResult('This connection cannot perform the requested action.'));
+      state[loss] = !state[loss];
+    }
+    assert.equal(state.lookups,0);
+  } finally {
+    state.active=state.tokenActive=true;
+    state.accessFault=false;
+    resume();
+    await Promise.all(pending);
+  }
+});
+
+test('two hot scopes leave an ordinary connection for an independent call',async t => {
+  const state = fixture(t);
+  let release!: () => void;
+  state.gate = new Promise(resolve => {release=resolve;});
+  const pending = ['a','b'].flatMap(idempotency_key => Array.from({length:10},
+    () => humanTaskBulkUpdate({...args,idempotency_key},writer)));
+  await new Promise(resolve => setImmediate(resolve));
+  const occupied = state.transactions;
+  state.gate = undefined;
+  try {
+    assert.equal(occupied,3);
+    assert.deepEqual(await humanTaskBulkUpdate({...args,idempotency_key:'other'},writer),textResult(full));
+  } finally { release(); await Promise.all(pending); }
+});
+
+test('acquire and BEGIN failure precede execution, failed rollback remains uncertain',async t => {
+  const state = fixture(t);
+  for (const stage of ['acquire','begin']) {
+    state.beforeCallback = stage;
+    const response = await humanTaskBulkUpdate(args,writer);
+    assert.equal(response.isError,true);
+    assert.match(response.content[0]!.text,/could not start/i);
+    assert.doesNotMatch(response.content[0]!.text,/original receipt|in progress|private/);
+  }
+  assert.equal(state.lookups,0);
+  state.beforeCallback='';
+  state.failReceipt=state.rollbackLost=true;
+  assert.deepEqual(await humanTaskBulkUpdate(args,writer),uncertain);
+});
+
+test('only locked access can authorize a bulk target, including watcher, co-assignee and space access',async t => {
+  const state = fixture(t);
+  for (const guest of [false,true]) {
+    state.guest=guest;
+    state.receipt=null;
+    assert.deepEqual(await humanTaskBulkUpdate(args,writer),textResult(full));
+    assert.match(state.targetSql,/task_assignees[^)]*for share/i);
+    if (guest) assert.match(state.targetSql,/project_spaces[\s\S]*for share of [^)]*link[^)]*membership[^)]*room/i);
+    else assert.match(state.targetSql,/task_watchers[^)]*for share/i);
+  }
+});
+
+for (const principal_kind of ['human','oauth'] as const) {
+  test(principal_kind + ' bulk cost includes current credentials, locks and transaction control', async t => {
+    const state = fixture(t);
+    const actor = {...writer, principal_kind, grant_id:principal_kind === 'oauth' ? 'grant' : undefined};
+    const totals = () => state.statements + state.controls + state.locks.length + 2 * state.transactions;
+    for (const size of [1,20,50]) {
+      state.receipt=null;
+      state.visible = Array.from({length:size},(_,i) => 'target-' + i);
+      const request = {...args,idempotency_key:'count-' + size,task_ids:state.visible};
+      const start=totals();
+      const first=await humanTaskBulkUpdate(request,actor);
+      const written=totals();
+      assert.equal(first.isError,false);
+      assert.deepEqual(await humanTaskBulkUpdate(request,actor),first);
+      assert.deepEqual([written-start,totals()-written],[14,10]);
+      t.diagnostic(principal_kind + ' statements at ' + size + ' fresh, replay: ' + [written-start,totals()-written].join(', '));
+      assert.deepEqual(await humanTaskBulkUpdate(request,{...actor,scopes:reader.scopes}),
+        errorResult('This connection cannot perform the requested action.'));
+    }
+  });
+}
+
+test('unkeyed and unrelated row timeouts never claim a matching request is running',async t => {
+  const state = fixture(t);
+  state.timeout=true;
+  const unkeyed=await humanTaskBulkUpdate(input,writer);
+  assert.equal(unkeyed.isError,true);
+  assert.doesNotMatch(unkeyed.content[0]!.text,/another request|same key/i);
+  state.timeout=false;
+  state.rowTimeout=true;
+  assert.deepEqual(await humanTaskBulkUpdate(args,writer),unkeyed);
+  assert.equal(state.writes,0);
+});
