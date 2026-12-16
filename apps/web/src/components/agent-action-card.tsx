@@ -987,11 +987,11 @@ export function AgentActionCard({
         {waitingForReview}
         {appRunInspectorButton}
         <button type="button" onClick={() => setShowDetails((value) => !value)} aria-expanded={showDetails} aria-controls={showDetails ? detailsId : undefined}
-          className="deft-btn deft-btn-ghost">
+          className="deft-btn deft-btn-ghost deft-slim">
           Details
         </button>
         {variant === 'compact' && view === 'full' && (
-          <button type="button" onClick={() => setOpenedFor(null)} className="deft-btn deft-btn-ghost">Show less</button>
+          <button type="button" onClick={() => setOpenedFor(null)} className="deft-btn deft-btn-ghost deft-slim">Show less</button>
         )}
       </div>
       {appRunInspector}

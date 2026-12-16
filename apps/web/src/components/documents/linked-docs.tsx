@@ -146,7 +146,7 @@ export function LinkedDocumentsView({
         </div>
       ))}
       {hasMore && (
-        <button type="button" disabled={loadingMore} onClick={onLoadMore} className="deft-btn deft-btn-ghost mt-1 self-start" style={{ color: 'var(--primary)' }}>
+        <button type="button" disabled={loadingMore} onClick={onLoadMore} className="deft-btn deft-btn-ghost mt-1 self-start max-[720px]:mt-1.5 pointer-coarse:mt-1.5" style={{ color: 'var(--primary)' }}>
           {loadingMore ? 'Loading…' : 'Load more'}
         </button>
       )}

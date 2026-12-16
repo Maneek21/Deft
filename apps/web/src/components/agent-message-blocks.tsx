@@ -112,7 +112,7 @@ export function AgentMessageBlocks({
 
       {/* Tool-use chips with collapsible input */}
       {toolUses.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 mt-2.5">
+        <div className="flex flex-wrap gap-1.5 mt-2.5 max-[720px]:mt-3 pointer-coarse:mt-3">
           {toolUses.map((b) => (
             <ToolUseChip key={b.id} block={b} />
           ))}
@@ -129,13 +129,14 @@ export function AgentMessageBlocks({
               const label = c.title.length > 40 ? c.title.slice(0, 40) + '...' : c.title;
               const className = "deft-chip max-w-full";
               const key = `${c.id}:${href ?? ''}`;
+              // A finger's pill is one line: the title is cut at its end by the box, which leaves the tap area whole.
               return href
-                ? <a key={key} href={href} title={c.title} className={className}>{label}</a>
+                ? <a key={key} href={href} title={c.title} aria-label={label === c.title ? undefined : c.title} className={className}><span className="min-w-0 max-[720px]:truncate pointer-coarse:truncate">{label}</span></a>
                 : <span key={key} title={c.title} className={className}>{label}</span>;
             })}
             {citationSources.length > 5 && (
               <button type="button" onClick={() => setShowAllCitations(value => !value)} aria-expanded={showAllCitations}
-                className="deft-btn deft-btn-ghost deft-btn-sm">
+                className="deft-btn deft-btn-ghost deft-btn-sm deft-slim">
                 {showAllCitations ? 'Show fewer sources' : `+${citationSources.length - 5} more`}
               </button>
             )}

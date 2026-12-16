@@ -172,10 +172,10 @@ function RingCard({
 
           {/* Actions */}
           <div className="mt-2.5 flex items-center gap-2">
-            <button ref={joinRef} type="button" onClick={handleJoin} disabled={busy} aria-busy={busy} className="deft-btn deft-btn-primary min-h-[44px] disabled:cursor-wait">
+            <button ref={joinRef} type="button" onClick={handleJoin} disabled={busy} aria-busy={busy} className="deft-btn deft-btn-primary disabled:cursor-wait">
               {busy ? 'Connecting…' : 'Join'}
             </button>
-            <button type="button" onClick={() => onDismiss(ring.id)} className="deft-btn deft-btn-secondary min-h-[44px]">
+            <button type="button" onClick={() => onDismiss(ring.id)} className="deft-btn deft-btn-secondary">
               Dismiss
             </button>
           </div>

@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { tapSize } from '../../test/mounted/tap-area';
 
 // The real /drive/[driveId] page inside the real AuthProvider, mounted in
 // Chromium with the API mocked (plan Task F11, fix round 2; plan U9a):
@@ -792,12 +793,10 @@ test('Drive page (h): at 390×844 with touch nothing scrolls sideways, rows show
     assert.equal(await tab.locator('[role="columnheader"]').first().isVisible(), false, 'the column headers hide');
     await tab.getByRole('button', { name: 'Sort' }).waitFor();
     await tab.getByRole('button', { name: 'New folder' }).waitFor();
-    const sizes = await tab.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>(
-      '[role="treegrid"] [data-row], [role="treegrid"] button[aria-expanded], [role="treegrid"] button[aria-haspopup="menu"], header button',
-    )).map((el) => {
-      const box = el.getBoundingClientRect();
-      return { name: el.getAttribute('aria-label') ?? el.textContent, width: box.width, height: box.height };
-    }));
+    const sizes: Array<{ name: string; width: number; height: number }> = [];
+    for (const target of await tab.locator('[role="treegrid"] [data-row], [role="treegrid"] button[aria-expanded], [role="treegrid"] button[aria-haspopup="menu"], header button').all()) {
+      sizes.push({ name: (await target.getAttribute('aria-label')) ?? (await target.textContent()), ...(await tapSize(target)) });
+    }
     assert.ok(sizes.length >= 8);
     for (const size of sizes) assert.ok(size.width >= 44 && size.height >= 44, `${size.name} is ${size.width}×${size.height}`);
 
@@ -838,7 +837,8 @@ test('Drive page (h): at 390×844 with touch nothing scrolls sideways, rows show
       width: 390, height: 844, touch: true, ready: (t) => t.getByText('This drive is empty').waitFor(),
     });
     const action = (await empty.tab.locator('button', { hasText: /^New document$/ }).boundingBox())!;
-    assert.ok(action.width >= 44 && action.height >= 44, `the empty drive's New document is ${action.width}×${action.height}`);
+    const press = await tapSize(empty.tab.locator('button', { hasText: /^New document$/ }));
+    assert.ok(press.width >= 44 && press.height >= 44, `the empty drive's New document is ${action.width}×${action.height}`);
     await empty.tab.close();
   } finally {
     await browser.close();
@@ -869,7 +869,8 @@ test('Drive page (polish2 D5): at 390 px the drive name is whole, the access lin
       for (const name of ['New folder', 'New document']) {
         const box = (await tab.getByRole('button', { name, exact: true }).boundingBox())!;
         assert.ok(box.y >= chip.y + chip.height, `${name} is below the access line (${JSON.stringify(box)})`);
-        assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.height >= 44, `${name} is on screen and 44 px`);
+        const size = await tapSize(tab.getByRole('button', { name, exact: true }));
+        assert.ok(box.x >= 0 && box.x + box.width <= 390 && size.height >= 44, `${name} is on screen and takes 44 px`);
       }
       assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= 390), 'no sideways scroll');
       await tab.close();
@@ -898,7 +899,8 @@ test('Drive page (170): with every action offered, the row of actions stays on t
         const button = tab.getByRole('button', { name, exact: true });
         await button.waitFor();
         const box = (await button.boundingBox())!;
-        assert.ok(box.x >= 0 && box.x + box.width <= width && box.height >= 44, `${width}: ${name} is on screen and 44 px (${JSON.stringify(box)})`);
+        const size = await tapSize(button);
+        assert.ok(box.x >= 0 && box.x + box.width <= width && size.height >= 44, `${width}: ${name} is on screen and takes 44 px (${JSON.stringify(box)})`);
       }
       const tops: number[] = [];
       for (const name of ['New folder', 'Upload files', 'Import documents', 'New spreadsheet', 'New document', 'More ways to start']) tops.push((await tab.getByRole('button', { name, exact: true }).boundingBox())!.y);

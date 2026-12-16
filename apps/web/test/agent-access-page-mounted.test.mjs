@@ -21,7 +21,7 @@ const tailwind = require('@tailwindcss/postcss');
 //
 // What it holds the page to, at a desktop width and two phone widths (390, 360), light and dark:
 // - Save is a button named "Save" with the Settings pages' filled primary look (the Settings action colour, white
-//   text, the 40px control height), not plain text;
+//   text, 32px tall with 44px for a finger on a phone), not plain text;
 // - the channel list's border is the Settings border colour, not the text colour;
 // - the page has the other Settings pages' side padding (16px at phone width, 24px from 768px), and the
 //   "What this employee can do" heading stays inside it, wrapping instead of running to the screen edge;
@@ -131,9 +131,18 @@ test('"What this employee can do" page: Save is the Settings primary button, the
             assert.equal(m.save.type, 'button', `${where}: Save is a button that doesn't submit a form`);
             assert.equal(m.save.background, m.tokens.action, `${where}: Save is filled with the Settings action colour (${m.tokens.action}), not ${m.save.background}`);
             assert.equal(m.save.color, 'rgb(255, 255, 255)', `${where}: Save's text is white, not ${m.save.color}`);
-            // A finger needs 44px on a phone; a laptop keeps the shared 32px.
-            const least = width < 768 ? 44 : 32;
-            assert.ok(m.save.height >= least, `${where}: Save is ${m.save.height}px tall, at least ${least}px here`);
+            // Save draws the shared 32px at every width; on a phone a finger still gets 44px around it.
+            assert.ok(Math.abs(m.save.height - 32) < 0.5, `${where}: Save draws 32px tall, not ${m.save.height}px`);
+            if (width < 768) {
+              const takes44 = await save.evaluate((button) => {
+                button.scrollIntoView({ block: 'center', inline: 'center' });
+                const r = button.getBoundingClientRect();
+                const x = r.left + r.width / 2;
+                const y = r.top + r.height / 2;
+                return [-21, 21].every((dy) => button.contains(document.elementFromPoint(x, y + dy)));
+              });
+              assert.ok(takes44, `${where}: a finger gets 44px around Save`);
+            }
             assert.ok(Number(m.save.fontWeight) >= 600, `${where}: Save's text is semibold, not ${m.save.fontWeight}`);
 
             // The channel list's border is the Settings border colour, not the text colour.

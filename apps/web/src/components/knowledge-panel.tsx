@@ -288,7 +288,7 @@ function AddForm({ spaceId, onDone, onCancel }: { spaceId: string; onDone: () =>
   return (
     <div className="flex-shrink-0 border-b border-[var(--ghost-border)] bg-[var(--surface-container-low)] px-3 py-3">
       {/* Type selector — scrollable row */}
-      <div className="no-scrollbar mb-2 flex items-center gap-1.5 overflow-x-auto" role="group" aria-label="Type">
+      <div className="no-scrollbar mb-2 flex items-center gap-1.5 overflow-x-auto max-[721px]:py-1.5 pointer-coarse:py-1.5" role="group" aria-label="Type">
         {CREATE_TYPES.map(t => {
           const { label, icon: Icon } = wikiTypeVisual(t);
           return (

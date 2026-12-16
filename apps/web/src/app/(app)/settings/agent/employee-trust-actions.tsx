@@ -55,7 +55,7 @@ export function EmployeeTrustActions({
         <p className="mt-1.5 text-[11px]" style={{ color: 'var(--muted)' }}>{TRUST_READ_ONLY_NOTE}</p>
       )}
       {lower.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]" style={{ color: 'var(--muted)' }}>
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] max-[720px]:mt-3 pointer-coarse:mt-3" style={{ color: 'var(--muted)' }}>
           <span>Lower trust to</span>
           {lower.map((level) => (
             <button

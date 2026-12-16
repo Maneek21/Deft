@@ -26,9 +26,10 @@ test('the pill sits at the right below md, and is centred from md up', () => {
   assert.ok(!list.includes('-translate-x-1/2'), 'no bare -translate-x-1/2');
 });
 
-test('final review I5: the pill is a deft button, so the 44 px coarse-pointer floor applies; 30 px on desktop through deft-btn-sm', () => {
+test('final review I5: the pill is a deft button with a 44 px coarse-pointer tap area (deft-slim: 32 px seen); 30 px on desktop through deft-btn-sm', () => {
   const list = classes();
   assert.ok(list.includes('deft-btn'), 'the shared button class carries the floor');
+  assert.ok(list.includes('deft-slim'), 'shown as a slim pill under a finger, its tap area still 44 px (170)');
   assert.ok(list.includes('deft-btn-sm'), 'the desktop size comes from the size modifier');
   assert.ok(!list.some((name) => /^min-[hw]-\[/.test(name)), 'never a min-size utility on a deft class');
   assert.ok(!list.includes('block'), 'display:block would leave the label at the top of the 44 px box');

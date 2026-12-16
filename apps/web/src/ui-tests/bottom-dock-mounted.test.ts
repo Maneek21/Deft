@@ -9,6 +9,7 @@ import path from 'node:path';
 import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { takes44 } from '../../test/mounted/tap-area';
 
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
@@ -1207,10 +1208,75 @@ for (const shape of [{ width: 390, height: 844 }, { width: 820, height: 1024 }])
         return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height, reached: Boolean(hit && element.contains(hit)) };
       });
       assert.equal(pillNow.reached, true, 'the pill takes a press');
-      if (touch) assert.ok(pillNow.height >= 44, `44 px under a finger: ${pillNow.height}`);
+      // Under a finger it shows 32 px and takes 44 by 44, as the other pills do.
+      if (touch) assert.equal(Math.round(pillNow.height), 32, `a slim pill under a finger: ${pillNow.height}`);
+      if (touch) assert.ok(await takes44(pill), 'the pill takes a tap over 44 by 44');
       for (const button of buttons) assert.equal(cross(pillNow, button), false, `the pill over ${button.name}: ${JSON.stringify({ pillNow, button })}`);
       await pill.click();
       await atEndOf(f.page, 'The last message');
+      assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+  });
+}
+
+// J2 (170): under a finger the pill shows 32 px and takes a tap over 44, and the card's buttons do too. The room it
+// keeps is between those tap areas, not between the painted boxes: whatever stands just above or just below it, a tap
+// in the 6 px band round the pill reaches the pill, and a tap on a button's edge reaches that button.
+for (const shape of [{ width: 390, height: 844 }, { width: 820, height: 1024 }]) {
+  test(`J2, ${shape.width}×${shape.height}, touch: the pill's tap area and a card button's never share a tap`, async () => {
+    const f = await open(shape, { long: true, card: true, cardOn: 26, touch: true, sidebar: shape.width >= 768 });
+    try {
+      const approval = f.page.locator('section[data-approval-card]').last();
+      await approval.waitFor();
+      await atEndOf(f.page, 'The last message');
+      await approval.evaluate((card: Element) => { const list = card.closest('.overflow-y-auto')! as HTMLElement; list.scrollTop -= 500; });
+      const pill = f.page.getByRole('button', { name: '↓ Jump to latest' });
+      await pill.waitFor();
+      const pillBox = () => pill.evaluate((element: Element) => { const r = element.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right }; });
+      const start = await pillBox();
+      assert.equal(Math.round(start.bottom - start.top), 32, 'a slim pill');
+      const dismiss = approval.getByRole('button', { name: 'Dismiss', exact: true });
+      // Dismiss just above the pill's place, just below it, and across it.
+      for (const [where, offset] of [['above', -2], ['below', 2], ['across', null]] as const) {
+        // Back to the end, and up again, so each place is reached from the same start.
+        await approval.evaluate((card: Element) => { const list = card.closest('.overflow-y-auto')! as HTMLElement; list.scrollTop = list.scrollHeight; });
+        await atEndOf(f.page, 'The last message');
+        await approval.evaluate((card: Element) => { const list = card.closest('.overflow-y-auto')! as HTMLElement; list.scrollTop -= 500; });
+        await pill.waitFor();
+        await dismiss.evaluate((button: Element, at: { pill: { top: number; bottom: number }; offset: number | null }) => {
+          const list = button.closest('.overflow-y-auto')! as HTMLElement;
+          const r = button.getBoundingClientRect();
+          const want = at.offset === null ? (at.pill.top + at.pill.bottom) / 2 - r.height / 2 : at.offset < 0 ? at.pill.top + at.offset - r.height : at.pill.bottom + at.offset;
+          list.scrollTop += r.top - want;
+        }, { pill: start, offset });
+        await frames(f.page);
+        await f.page.waitForTimeout(150);
+        await frames(f.page);
+        const faults = await pill.evaluate((element: HTMLElement) => {
+          const card = [...document.querySelectorAll('section[data-approval-card]')].at(-1)!;
+          const tap = (r: DOMRect) => ({ left: r.left - Math.max(0, 44 - r.width) / 2, right: r.right + Math.max(0, 44 - r.width) / 2, top: r.top - Math.max(0, 44 - r.height) / 2, bottom: r.bottom + Math.max(0, 44 - r.height) / 2 });
+          const box = element.getBoundingClientRect();
+          const mine = tap(box);
+          const found: string[] = [];
+          for (const button of card.querySelectorAll('button')) {
+            const r = button.getBoundingClientRect();
+            if (!r.height) continue;
+            const theirs = tap(r);
+            if (mine.left < theirs.right - 0.5 && theirs.left < mine.right - 0.5 && mine.top < theirs.bottom - 0.5 && theirs.top < mine.bottom - 0.5) found.push(`the pill and ${button.textContent} share tap area (${Math.round(mine.top)}-${Math.round(mine.bottom)} / ${Math.round(theirs.top)}-${Math.round(theirs.bottom)})`);
+            for (const y of [r.top + 1, r.bottom - 1]) {
+              const hit = document.elementFromPoint((r.left + r.right) / 2, y);
+              if (y > 0 && y < innerHeight && hit && !button.contains(hit) && element.contains(hit)) found.push(`a tap on the edge of ${button.textContent} reaches the pill`);
+            }
+          }
+          const x = (box.left + box.right) / 2;
+          for (const y of [box.top - 5, box.top - 1, box.bottom + 1, box.bottom + 5]) {
+            const hit = document.elementFromPoint(x, y);
+            if (!hit || !element.contains(hit)) found.push(`a tap ${Math.round(y - box.top)} px from the pill's top reaches ${(hit?.textContent || hit?.tagName || 'nothing').slice(0, 24)}`);
+          }
+          return found;
+        });
+        assert.deepEqual(faults, [], `Dismiss ${where} the pill's place`);
+      }
       assert.deepEqual(f.errors, []);
     } finally { await f.close(); }
   });

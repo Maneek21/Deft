@@ -252,7 +252,7 @@ export function DocumentSuggestionCard({
               {REJECT}
             </button>
           </div>
-          <div className="mt-1">
+          <div className="mt-1 max-[720px]:mt-1.5 pointer-coarse:mt-1.5">
             <Link href={suggestionReviewHref(ids.documentId, ids.suggestionId)}
               className="inline-flex min-h-[44px] items-center gap-1 text-[12px] font-medium underline underline-offset-2">
               {REVIEW_IN_DOCUMENT}

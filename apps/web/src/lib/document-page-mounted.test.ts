@@ -9,6 +9,7 @@ import * as Y from 'yjs';
 import { yDocToJson } from '@deft/doc-schema';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { PAPER_EDITOR_CLASS, paperPage, paperTaskView, type PaperRow } from '../../test/mounted/paper-169';
+import { tapSize } from '../../test/mounted/tap-area';
 
 // The real /d/[documentId] page inside the real AuthProvider, mounted in
 // Chromium with the API mocked and the app's Tailwind utilities, at a phone
@@ -1169,7 +1170,7 @@ test('mounted: at 390×844 with touch the Share dialog has no sideways scroll an
     ];
     assert.ok(targets.length >= 8, `targets measured: ${targets.length}`);
     for (const target of targets) {
-      const box = await target.boundingBox();
+      const box = await tapSize(target);
       const name = ((await target.getAttribute('aria-label')) ?? (await target.textContent()) ?? '').trim();
       assert.ok(box, `${name}: on screen`);
       assert.ok(box.width >= 44 - 0.5 && box.height >= 44 - 0.5, `${name}: ${box.width}×${box.height}`);
@@ -1629,7 +1630,8 @@ test('U13 (f): at 390×844 with touch, presence shows 2 avatars and "+n", and Hi
     for (const name of ['History', 'Share', 'More actions']) {
       const box = await tab.getByRole('button', { name, exact: true }).boundingBox();
       assert.ok(box, `${name}: on screen`);
-      assert.ok(box.width >= 44 - 0.5 && box.height >= 44 - 0.5, `${name}: ${box.width}×${box.height}`);
+      const size = await tapSize(tab.getByRole('button', { name, exact: true }));
+      assert.ok(size.width >= 44 - 0.5 && size.height >= 44 - 0.5, `${name}: ${box.width}×${box.height}`);
       assert.ok(box.x >= 0 && box.x + box.width <= 390.5, `${name}: inside the viewport`);
     }
     const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -2298,7 +2300,8 @@ test('170: on a phone with three people here the title can be read in the bar: t
       let edge = shown.x + shown.width;
       for (const button of ['Comments', 'Share', 'More actions']) {
         const box = (await tab.getByRole('button', { name: button, exact: true }).boundingBox())!;
-        assert.ok(box.width >= 44 - 0.5 && box.height >= 44 - 0.5, `${width}: ${button} is ${box.width}×${box.height}`);
+        const size = await tapSize(tab.getByRole('button', { name: button, exact: true }));
+        assert.ok(size.width >= 44 - 0.5 && size.height >= 44 - 0.5, `${width}: ${button} is ${box.width}×${box.height}`);
         assert.ok(box.x >= edge - 0.5 && box.x + box.width <= width + 0.5, `${width}: ${button} has its own place`);
         edge = box.x + box.width;
       }

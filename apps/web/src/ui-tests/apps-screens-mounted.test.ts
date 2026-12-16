@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { takes44 } from '../../test/mounted/tap-area';
 
 // The Apps screens (170) in a browser, measured as drawn: a class name does not say which rule wins. The real pages are
 // mounted with the network, socket and sign-in replaced (test/mounted).
@@ -204,10 +205,21 @@ for (const [name, options] of [['a phone', { width: 390, height: 844, touch: tru
   const { page, errors } = await open(t, 'workspace', options);
   await page.getByRole('textbox', { name: 'Search records' }).waitFor();
   assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), true, 'the screen is a touch screen');
-  const controls = 'div:has(> input[aria-label="Search records"]), label:has(> select[aria-label="Sort records"]), a[aria-label^="Open "], summary';
+  const controls = 'div:has(> input[aria-label="Search records"]), label:has(> select[aria-label="Sort records"]), a[aria-label^="Open "], summary:not(.deft-slim)';
   const found = await heights(page, controls);
-  assert.ok(found.length >= 2, 'the controls are found');
+  // A phone shows the search alone; the wider screens show the sort and the Open links with it.
+  assert.ok(found.length >= 1, 'the controls are found');
   assert.deepEqual(found.filter((height) => height < 44), [], `${found}`);
+  // The one rounded summary of this screen is slim (170): 32 px to the eye, 44 by 44 to a finger, and a tap opens it.
+  const tools = page.locator('summary', { hasText: 'Tools & saved views' });
+  assert.equal(Math.round((await tools.boundingBox()).height), 32);
+  assert.ok(await takes44(tools), 'Tools & saved views takes a tap over 44 by 44');
+  // The Filter pill beside the 44 px sort field stays slim: it is centred, not stretched to the row.
+  const filter = page.getByRole('button', { name: /^Filter( \d+)?$/ }).filter({ visible: true });
+  assert.equal(Math.round((await filter.boundingBox()).height), 32, 'Filter');
+  assert.ok(await takes44(filter), 'Filter takes a tap over 44 by 44');
+  await tools.tap();
+  assert.equal(await tools.evaluate((el: Element) => (el.parentElement as HTMLDetailsElement).open), true);
   assert.deepEqual(errors, []);
 });
 
