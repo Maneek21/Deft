@@ -32,14 +32,16 @@ test('explicit capture requires one live consent through the last participant ch
    './app-attachment-sync-authority.js':'export const loadLiveAttachmentSyncBindingAuthority=()=>f.current,loadConsentContinuationBindingIdentity=()=>null;',
    './app-attachment-authority.js':'export const attachmentFinalAuthorityIsCurrent=f.final;',
    './app-connection-session-registry.js':'export const connectionProfileDigest=()=>"d",getAppConnectionSessionRegistry=async()=>f.registry;',
-   './app-run-runtime.js':'export const getAppRunRuntime=()=>({liveAuthorization:{captureReviewedRuntimeInTransaction:f.capture}});',
+   './app-run-runtime.js':'export const getAppRunRuntime=()=>{throw Error("cold runtime opened inside transaction")};',
+   './app-run-live-authorization.js':'export class PostgresAppRunLiveAuthorization {captureReviewedRuntimeInTransaction=f.capture}',
+   './env.js':'export const APP_RUNS_ENABLED=true,APP_AUTOMATIONS_ENABLED=false;',
    './app-grant-service.js':'export const digestAppGrantValue=()=>"sha256:"+"b".repeat(64);',
   } as Record<string,string>)[specifier];
   return body?{shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent('const f=globalThis.captureFixture;'+body)}:next(specifier,context);
  }});
  t.after(()=>{hook.deregister();Date.now=original;Reflect.deleteProperty(globalThis,'captureFixture');});
  const {currentAppConnectionReadAuthority}=await import('../src/lib/app-connection-session-authority.js');
- const tx={select:()=>({from:()=>({where:()=>({limit:()=>Array.from({length:mode==='duplicate'?2:1},()=>({id:binding,action_key:'send'}))})})})} as unknown as AppRunTransaction;
+ const tx={select:()=>({from:()=>({where:()=>({limit:()=>Array.from({length:mode==='removed'?0:mode==='duplicate'?2:1},()=>({id:mode==='rotated'?randomUUID():binding,action_key:'send'}))})})})} as unknown as AppRunTransaction;
  const guard=Object.assign(async()=>{},{current_web_session_expires_at:()=>new Date(end)});
  const read=(requested:typeof action|'none'=action)=>currentAppConnectionReadAuthority({org_id:'o',user_id:owner,access_expires_at:end},
   {installation_id:'i',target_key:'t'},guard,requested,tx,undefined,undefined,true,started);
@@ -48,7 +50,9 @@ test('explicit capture requires one live consent through the last participant ch
  const allowed=await read();
  assert.equal(allowed.expires_at,started+1000);
  assert.equal(allowed.action_consents?.length,1);
- for(mode of ['stale','operator','duplicate','late'])await assert.rejects(read(),{code:'APP_STALE',status:409},mode);
+ mode='removed';
+ await assert.rejects(read(),{code:'APP_ACCESS_DENIED',status:403});
+ for(mode of ['stale','operator','duplicate','rotated','late'])await assert.rejects(read(),{code:'APP_STALE',status:409},mode);
  mode='expired';now=started;
  await assert.rejects(read(),{code:'APP_ACCESS_DENIED',status:403});
  mode='failure';

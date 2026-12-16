@@ -10,7 +10,7 @@ import {currentConnectionBindingLocators} from './app-connection-current-locator
 import { db } from './db.js';
 import { AppError } from './app-errors.js';
 import { loadLiveAttachmentSyncBindingAuthority,loadConsentContinuationBindingIdentity,type LiveAttachmentSyncBindingAuthority } from './app-attachment-sync-authority.js';
-import {boundToolRead,checkToolReadStart,toolEvidenceError} from './app-integration-tool-authority.js';
+import {withRegistryGeneration,boundToolRead,checkToolReadStart,toolEvidenceError} from './app-integration-tool-authority.js';
 import { attachmentFinalAuthorityIsCurrent } from './app-attachment-authority.js';
 import { connectionProfileDigest, getAppConnectionSessionRegistry, type AppConnectionSessionRegistry } from './app-connection-session-registry.js';
 import { AppConnectionSessionRecordSchema, type AppConnectionSessionPorts, type AppConnectionSessionAuthority } from './app-connection-session-service.js';
@@ -41,6 +41,17 @@ export function retainedWebGuard(caller: ExperienceCaller): WebAuthorityGuard {
 }
 
 export type AppConnectionAuthorityOwner=Pick<ExperienceCaller,'org_id'|'user_id'|'access_expires_at'>;
+async function connectionAuthorizer(transactionOnly: boolean) {
+  if (!transactionOnly) return (await (await import('./app-run-runtime.js')).getAppRunRuntime()).liveAuthorization;
+  const { APP_RUNS_ENABLED, APP_AUTOMATIONS_ENABLED } = await import('./env.js');
+  if (!APP_RUNS_ENABLED) {
+    const { AppRunError } = await import('./app-run-errors.js');
+    throw new AppRunError('APP_RUNS_DISABLED');
+  }
+  const { PostgresAppRunLiveAuthorization } = await import('./app-run-live-authorization.js');
+  return new PostgresAppRunLiveAuthorization(() => APP_AUTOMATIONS_ENABLED);
+}
+
 async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwner,
   nomination: { installation_id: string; target_key: string }, guard: WebAuthorityGuard, requireTransport:boolean, requestedMode:'v1'|'v2'|'credential_form.v1'|'declared'='v1',requiredAction?:RequiredConnectionAction,suppliedTransaction?:AppRunTransaction,continuationExpiry?:Date|null,continuationLifetime?:AppConsentLifetime,onReviewedDeclarations?:(reviewed:CurrentAppConnectionReviewedDeclarations)=>void,onLiveBinding?:(authority:LiveAttachmentSyncBindingAuthority)=>void,batchOwnerFacts=false,strictToolRead=false,started=Date.now()) {
   if(strictToolRead)checkToolReadStart(caller.access_expires_at,started);
@@ -59,6 +70,7 @@ async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwne
     const admission=current.owner_connection_admission;
     if(!admission)throw denied();
     const policy=selectAdmittedConnectionPolicy(manifest.owner_connections??[],admission.policy,{resource_key:current.binding.resource_key,runtime_requirement_key:current.descriptor.runtime_requirement_key});
+    if(!policy&&!manifest.owner_connections?.some(candidate=>candidate.key===admission.policy.key))throw denied();
     if(!policy)throw strictToolRead?new AppError('Connection policy changed','APP_STALE',409):denied();
     // Reuse only this live reader's validated deployment acquisition. This
     // function performs a fresh read again at every later authority boundary.
@@ -106,11 +118,13 @@ async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwne
     if(requiredAction){
       if(mode==='v1'||!allowed.includes(requiredAction.action_key))throw denied();
       const matches=bindings.filter(binding=>binding.action_key===requiredAction.action_key);
+      if(!matches.length)throw denied();
       if(matches.length!==1||matches[0]!.id!==requiredAction.action_binding_id)throw staleAction();
     }
-    const { getAppRunRuntime } = await import('./app-run-runtime.js');
+    // Runtime bootstrap inventories key references through the pool. A live
+    // consent capture needs only the transaction-bound authorization adapter.
     const authorizer = bindings.some(binding => allowed.includes(binding.action_key))
-      ? (await getAppRunRuntime()).liveAuthorization : null;
+      ? await connectionAuthorizer(!!suppliedTransaction || strictToolRead) : null;
     for (const binding of bindings.sort((a, b) => a.action_key.localeCompare(b.action_key))) {
       if(mode!=='v1'&&allowed.includes(binding.action_key)&&bindings.filter(row=>row.action_key===binding.action_key).length!==1)throw requiredAction?staleAction():denied();
       if (!allowed.includes(binding.action_key) || bindings.filter(row => row.action_key === binding.action_key).length !== 1) continue;
@@ -212,7 +226,10 @@ export function productionAppConnectionSessionPorts(caller: ExperienceCaller, gu
 
 /** Runtime-only online introspection: exact inflight operation, durable pins,
  * retained human SID/deadline and current admin/owner authority are required. */
-export async function appConnectionRuntimeAuthority(raw: unknown, authorization: string | undefined) {
+export function appConnectionRuntimeAuthority(raw: unknown, authorization: string | undefined) {
+  return withRegistryGeneration(() => verifyConnectionCallback(raw, authorization));
+}
+async function verifyConnectionCallback(raw: unknown, authorization: string | undefined) {
   const input = AppConnectionRuntimeAuthorityRequestSchema.parse(raw);
   const registry = await getAppConnectionSessionRegistry();
   registry.authenticate(input.scope, authorization);
@@ -237,5 +254,6 @@ export async function appConnectionRuntimeAuthority(raw: unknown, authorization:
       || input.action_consent && appConsentDeadline(input.action_consent.expires_at,input.action_consent.consent_lifetime) <= Date.now())
     || deadline <= Date.now()) throw denied();
   (await getAppConnectionSessionRegistry()).authenticate(current.scope, authorization);
+  if (deadline <= Date.now()) throw denied();
   return AppConnectionRuntimeAuthorityResultSchema.parse({ ...input, allowed: true, expires_at: new Date(deadline).toISOString() });
 }

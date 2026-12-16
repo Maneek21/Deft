@@ -138,7 +138,7 @@ export async function verifyAttachmentBindingContent(input:Parameters<typeof val
 }
 
 function failedBindingRead(input:BindingLocator,error:unknown){
-  if(error instanceof AppError&&error.code==='APP_CONNECTION_PROFILE_UNAVAILABLE')throw error;
+  if(error instanceof AppError&&(error.code==='APP_CONNECTION_PROFILE_UNAVAILABLE'||error.details?.reason==='registry_changed'))throw error;
   if(input.strict_tool_read&&!(error instanceof AppError&&error.code==='APP_ACCESS_DENIED'&&error.status===403))throw error;
   return null;
 }
