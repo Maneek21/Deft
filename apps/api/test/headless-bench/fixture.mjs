@@ -1,10 +1,18 @@
-import { randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import * as schema from '@deft/db/schema';
 import { documents, drives, driveMembers } from '@deft/db/documents';
 import { db } from '../../src/lib/db.ts';
 import * as oauth from '../../src/lib/oauth-mcp.ts';
 import { issueEmployeeToken, issuePersonalMcpToken } from '../../src/lib/mcp-token.ts';
+import { visibleTaskCondition } from '../../src/lib/task-visibility.ts';
+
+// Only synthetic record identities are deterministic. Credential generation is unchanged.
+let sequence = 0;
+function randomUUID() {
+  const hex = createHash('sha256').update('shipping-' + ++sequence).digest('hex');
+  return [hex.slice(0,8),hex.slice(8,12),'4'+hex.slice(13,16),'8'+hex.slice(17,20),hex.slice(20,32)].join('-');
+}
 
 export const profiles = {
   member: { apps: 0, tasks: 50, messages: 50, history: 0 },
@@ -62,6 +70,7 @@ async function insertRows(table, count, make) {
 }
 
 export async function seed(role) {
+  sequence = 0;
   const size = profiles[role];
   const org_id = randomUUID(), user_id = randomUUID(), owner = randomUUID();
   const project_id = randomUUID(), space_id = randomUUID();
@@ -71,15 +80,23 @@ export async function seed(role) {
     await db.insert(schema.orgMembers).values({ id: randomUUID(), org_id, user_id: id, role: name, is_active: true });
   }
   await db.insert(schema.projects).values({ id: project_id, org_id, name: 'Orders', prefix: 'ORD',
-    lead_id: owner, task_counter: size.tasks });
+    lead_id: owner, task_counter: size.tasks + 1 });
   await db.insert(schema.spaces).values({ id: space_id, org_id, name: 'orders', created_by: owner });
   await db.insert(schema.spaceMembers).values({ id: randomUUID(), space_id, user_id });
+  const hidden = randomUUID();
+  await db.insert(schema.tasks).values({ id: hidden, org_id, project_id, number: size.tasks + 1,
+    title: 'Restricted shipment', created_by: owner, metadata: { visibility: 'restricted' } });
   const ids = Array.from({ length: size.tasks }, () => randomUUID());
+  const day = Date.parse(process.env.FIXTURE_DAY);
+  const dates = i => ({ created_at: new Date(day - i * 1000), updated_at: new Date(day - i * 1000) });
   await insertRows(schema.tasks, size.tasks, i => ({ id: ids[i], org_id, project_id, number: i + 1,
+    ...dates(i), parent_task_id: role === 'guest' ? hidden : null,
     title: 'Parcel ' + i, status: 'todo', priority: 'p1', assignee_id: user_id, created_by: owner }));
-  await insertRows(schema.messages, size.messages, i => ({ id: randomUUID(), org_id, user_id, space_id,
-    content: 'Parcel update ' + i }));
+  const messages = Array.from({ length: size.messages }, () => randomUUID());
+  await insertRows(schema.messages, size.messages, i => ({ id: messages[i], org_id, user_id: owner, space_id,
+    ...dates(i), content: 'Parcel update ' + i + ' @' + role + ' ' + user_id }));
   await insertRows(schema.taskActivity, size.history, i => ({ id: randomUUID(), org_id, user_id,
+    created_at: new Date(day - i * 1000),
     task_id: ids[i % ids.length], action: 'status_changed', field: 'status', old_value: 'backlog', new_value: 'todo' }));
   await installApps(org_id, owner, size.apps);
   const drive_id = randomUUID(), document_id = randomUUID();
@@ -90,13 +107,20 @@ export async function seed(role) {
       principal_id: user_id, role: 'full' });
     await db.insert(documents).values({ id: document_id, org_id, drive_id, title: 'Parcel 42',
       created_by: user_id, content_text: 'Shipping checklist', content_json: { type: 'doc', content: [
-        { type: 'paragraph', content: [{ type: 'text', text: 'Shipping checklist' }] },
+        { type: 'paragraph', attrs:{ id:'shipping-checklist' }, content: [{ type: 'text', text: 'Shipping checklist' }] },
       ] } });
   }
-  return { org_id, user_id, project_id, task_id: ids[0], space_id, document_id };
+  const visible = await db.select({ id: schema.tasks.id }).from(schema.tasks)
+    .innerJoin(schema.projects, eq(schema.projects.id, schema.tasks.project_id))
+    .where(and(eq(schema.tasks.org_id, org_id), eq(schema.projects.org_id, org_id), visibleTaskCondition(user_id)));
+  const allowed = new Set(visible.map(t => t.id));
+  if (allowed.has(hidden) || !ids.every(id => allowed.has(id))) throw Error('Web task visibility mismatch');
+  return { org_id, user_id, project_id, task_id: ids[0], space_id, document_id, drive_id,
+    assigned: ids.slice(0, 50), hidden, messages: messages.slice(0, 5), owner, role, day };
 }
 
-export async function credentials({ org_id, user_id }) {
+export async function credentials({ org_id, user_id, role }, round) {
+  sequence = 1000000 + round * 100;
   const client_id = randomUUID();
   await db.insert(schema.oauthClients).values({ client_id, client_name: 'Shipping', redirect_uris: ['http://localhost/callback'] });
   async function issue(scopes) {
@@ -105,10 +129,11 @@ export async function credentials({ org_id, user_id }) {
       connector_profile: oauth.profileForScopes(scopes), scopes });
     return (await oauth.issueTokensForGrant(id, org_id, user_id, client_id, oauth.metadataUrls().resource, scopes)).access_token;
   }
-  const broad = [...oauth.REMOTE_MCP_SCOPES];
+  const guest = ['read:workspace','read:messages','read:tasks'];
+  const broad = role === 'guest' ? guest : [...oauth.REMOTE_MCP_SCOPES];
   return {
     legacy: await issue(broad),
-    read: await issue([...oauth.REMOTE_MCP_DEFAULT_READ_SCOPES]),
+    read: await issue(role === 'guest' ? guest : [...oauth.REMOTE_MCP_DEFAULT_READ_SCOPES]),
     group: await issue(['read:tasks', 'write:tasks']),
     personal: (await issuePersonalMcpToken({ orgId: org_id, userId: user_id, createdBy: user_id,
       name: 'Shipping', scopes: broad })).raw,
