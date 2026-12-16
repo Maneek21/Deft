@@ -302,7 +302,7 @@ export function EventDetailModal({
                 </Link>
               )}
               {notes.kind === 'create' && (
-                <div data-testid="meeting-notes-create" className="flex flex-col items-stretch gap-2 max-[720px]:gap-3 pointer-coarse:gap-3 sm:flex-row sm:items-center">
+                <div data-testid="meeting-notes-create" className="flex flex-col items-stretch gap-2 max-[720px]:gap-y-3 pointer-coarse:gap-y-3 sm:flex-row sm:items-center">
                   <button type="button" onClick={handleCreateNotes} disabled={creatingNotes} aria-busy={creatingNotes || undefined}
                     className="deft-btn deft-btn-primary w-full sm:w-auto">
                     <FilePlus size={14} aria-hidden="true" />

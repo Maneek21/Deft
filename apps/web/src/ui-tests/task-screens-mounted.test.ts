@@ -108,9 +108,9 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 // 1190 px is the page's panel on a 1440 px screen with the side menu open, 1030 px on a 1280 px screen.
-type Options = { touch?: boolean; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null };
-async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false }: Options = {}) {
-  const session = await browser.newContext({ viewport: { width: Math.max(width, 390), height: 800 }, hasTouch: touch });
+type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null };
+async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false }: Options = {}) {
+  const session = await browser.newContext({ viewport: { width: Math.max(width, 390), height }, hasTouch: touch });
   t.after(() => session.close());
   const page = await session.newPage();
   page.setDefaultTimeout(8000);
@@ -1021,6 +1021,27 @@ test('References shows no number while app records have another page', async (t)
   assert.match(await tab.textContent(), /2/);
 });
 
+test('on a touch tablet the slim buttons of app records take no tap from a record or from each other', async (t) => {
+  const link = (id: string) => ({ edge_id: `e-${id}`, resource_id: `module_record:${id}`, record_id: id, module_slug: 'crm', module_name: 'Customers', collection_key: 'people', collection_name: 'People', title: `Record ${id}`, url: `/apps/crm/${id}`, created_at: '2026-12-01T09:00:00.000Z' });
+  const at = '/tasks?project=p1&view=board&task=FEST-4#references';
+  const listed = await open(t, { width: 820, height: 1024, touch: true, at, records: { 0: { links: [link('a')], total: 2, limit: 25, offset: 0, next_offset: 25 } } });
+  const records = panelOf(listed.page).getByRole('region', { name: 'App records' });
+  await records.getByRole('button', { name: /^Load more records/ }).waitFor();
+  // Attach stands above the record, "Load more" below it: a tap on either edge of the record stays the record's.
+  const whole = await records.getByRole('link', { name: /Record a/ }).evaluate((el: HTMLElement) => {
+    el.scrollIntoView({ block: 'center' });
+    const r = el.getBoundingClientRect();
+    return [r.top + 1, r.bottom - 1].map((y) => [0.1, 0.5, 0.95].every((across) => el.contains(document.elementFromPoint(r.left + r.width * across, y))));
+  });
+  assert.deepEqual(whole, [true, true], 'the top and the bottom edge of the record');
+
+  const unread = await open(t, { width: 820, height: 1024, touch: true, at, failing: ['GET /api/tasks/t4/module-records'] });
+  const alone = panelOf(unread.page).getByRole('region', { name: 'App records' });
+  const pair = alone.getByRole('button', { name: 'Attach' }).or(alone.getByRole('button', { name: 'Try again' }));
+  await alone.getByRole('button', { name: 'Try again' }).waitFor();
+  assert.deepEqual(await tapFaults(pair), []);
+});
+
 test('Repeats opens its choices like the other fields, as a sheet on a phone', async (t) => {
   for (const width of [1190, 390]) {
     const { page } = await open(t, { width, at: '/tasks?project=p1&view=board&task=FEST-4' });
@@ -1084,7 +1105,7 @@ test('on a phone the view picker is a slim pill beside Assignee and Priority, an
 
 // The fields are one grid and the bulk bar's labels one stack of rows: a button in each takes a tap past what it shows,
 // so the rows keep 12 px between them.
-for (const [where, size] of [['a phone', { width: 390 }], ['a touch tablet', { width: 820, touch: true }]] as const) {
+for (const [where, size] of [['a phone', { width: 390, height: 844, touch: true }], ['a touch tablet', { width: 820, height: 1024, touch: true }]] as const) {
   test(`on ${where} no tap on one field of an open task reaches the field above or below it`, async (t) => {
     const { page, errors } = await open(t, { ...size, at: '/tasks?project=p1&view=board&task=FEST-4' });
     await heading(page, 'Saddle stitch and trim').waitFor();

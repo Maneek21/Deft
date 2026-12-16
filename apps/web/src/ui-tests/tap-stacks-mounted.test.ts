@@ -19,6 +19,8 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { AgentMessageBlocks } from './src/components/agent-message-blocks';
 import { ModuleBoardMoveDialog } from './src/components/modules/module-board-move-dialog';
+import { ModuleRecordFormDialog } from './src/components/modules/module-record-form';
+import { AppDialog } from './src/components/overlay-primitives';
 import { ExperienceRecordChanges } from './src/components/apps/experience-record-changes';
 import { ExperienceCapabilityUpgradeSettings } from './src/components/apps/experience-capability-upgrade';
 import { SheetColumnMenu } from './src/components/sheets/sheet-column-menu';
@@ -29,10 +31,15 @@ const field = { key: 'stage', label: 'Stage', type: 'select', required: false, o
 const collection = { key: 'venues', name: 'Venues', singularName: 'Venue', titleField: 'name', subtitleFields: [], fields: [{ key: 'name', label: 'Name', type: 'text', options: [] }, field] };
 const record = { id: 'r1-venue', data: { name: 'Harbor Hall', stage: 'a' } };
 const signal = new AbortController().signal;
+const longCollection = { key: 'venues', name: 'Venues', singularName: 'Venue', titleField: 'f0', subtitleFields: [], views: [],
+  fields: Array.from({ length: 16 }, (_, i) => ({ key: 'f' + i, label: 'Detail ' + i, type: 'text', required: true, options: [] })) };
 const target = { target_key: 'calendar', scope: {}, profile: { label: 'Calendar' }, session: { state: 'connected', account: { label: 'ana@example.test' } }, runtime_ready: true };
 
 const SCENES = {
   footer: () => <ModuleBoardMoveDialog record={record} field={field} collection={collection} manifestDigest="d" onMove={async () => {}} onClose={none} />,
+  form: () => <ModuleRecordFormDialog open collection={longCollection} slug="venues" collections={[longCollection]} onClose={none} onSubmit={async () => {}} />,
+  header: () => <AppDialog title="Compose" onClose={none} headerActions={<button type="button" className="deft-btn deft-btn-ghost">Preview</button>}>
+    {longCollection.fields.map((one) => <input key={one.key} aria-label={one.label} className="deft-input mb-2 w-full" />)}</AppDialog>,
   changes: () => <div style={{ padding: 16 }}><ExperienceRecordChanges node={{ record_id: 'r1', store_key: 's1', record_changes: [{ operation_key: 'a', label: 'Replace heading' }, { operation_key: 'b', label: 'Insert sign-off' }] }}
     writer={() => null} ports={{}} signal={signal} current={() => true} disabled={false} onBusy={none} /></div>,
   connection: () => <div style={{ padding: 16 }}><ExperienceCapabilityUpgradeSettings target={target} client={{ upgradeReview: () => null, upgradePending: () => false }} disabled={false}
@@ -83,7 +90,7 @@ async function open(t: any, scene: string, size: { width: number; height: number
   await page.goto('http://127.0.0.1/');
   await page.evaluate((name: string) => { (window as any).__scene = name; }, scene);
   await page.addScriptTag({ content: js });
-  await page.locator('[data-ready]').waitFor({ state: 'attached' });
+  await page.locator('[data-ready]').waitFor({ state: 'attached' }).catch((error: Error) => assert.fail(`${errors.join(' ')} ${error.message}`));
   assert.deepEqual(errors, []);
   assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), true, 'the screen is a touch screen');
   return { page, errors };
@@ -103,11 +110,53 @@ async function apart(page: any, names: (string | RegExp)[], extra?: any) {
   for (const [index, control] of controls.entries()) assert.ok(await takes44(control), `${names[index] ?? 'the summary'} takes a tap over 44 by 44`);
 }
 
+/**
+ * A dialog's body scrolls between its title and its buttons, so a field can stand half in sight against either. Puts a
+ * field across that edge and says what a tap takes: 1 px inside the body, and 5 px past the button on the body's side.
+ */
+async function atTheEdge(page: any, name: string, edge: 'top' | 'bottom') {
+  const button = page.getByRole('button', { name, exact: true });
+  await button.waitFor();
+  await page.evaluate(() => Promise.all(document.getAnimations().filter((animation) => animation.effect?.getTiming().iterations !== Infinity).map((animation) => animation.finished.catch(() => null))));
+  return button.evaluate((el: HTMLElement, side: string) => {
+    const body = el.closest('[role="dialog"]')!.querySelector<HTMLElement>('.overflow-y-auto')!;
+    // The bottom edge: the first field below the fold. The top edge: the third, scrolled up to it.
+    body.scrollTop = 0;
+    const fields = [...body.querySelectorAll('input')];
+    const field = side === 'bottom' ? fields.find((one) => one.getBoundingClientRect().top > body.getBoundingClientRect().bottom)! : fields[2]!;
+    body.scrollTop += field.getBoundingClientRect().top + field.getBoundingClientRect().height / 2 - body.getBoundingClientRect()[side as 'top' | 'bottom'];
+    const port = body.getBoundingClientRect();
+    const own = el.getBoundingClientRect();
+    const x = own.left + own.width / 2;
+    const at = field.getBoundingClientRect();
+    return {
+      crosses: at.top < port[side as 'top' | 'bottom'] - 4 && at.bottom > port[side as 'top' | 'bottom'] + 4,
+      field: document.elementFromPoint(x, side === 'bottom' ? port.bottom - 1 : port.top + 1) === field,
+      button: el.contains(document.elementFromPoint(x, side === 'bottom' ? own.top - 5 : own.bottom + 5)),
+    };
+  }, edge);
+}
+
 for (const [where, size] of [['a 390x844 phone', PHONE], ['an 820x1024 tablet', TABLET]] as const) {
   // The six dialog footers are one pattern: a column turned upside down, Save above Cancel.
   test(`on ${where} a dialog footer keeps Save and Cancel apart`, async (t) => {
     const { page, errors } = await open(t, 'footer', size);
     await apart(page, ['Cancel', 'Save change']);
+    assert.deepEqual(errors, []);
+  });
+
+  // The footer's buttons are slim, and the body above them scrolls: their taps must stop where the body ends.
+  test(`on ${where} a long form's field at the bottom edge takes its own tap, not the footer button's`, async (t) => {
+    const { page, errors } = await open(t, 'form', size);
+    for (const name of size === PHONE ? ['Create venue'] : ['Create venue', 'Cancel']) {
+      assert.deepEqual(await atTheEdge(page, name, 'bottom'), { crosses: true, field: true, button: true }, name);
+    }
+    assert.deepEqual(errors, []);
+  });
+
+  test(`on ${where} a field at the top edge of a dialog takes its own tap, not the header button's`, async (t) => {
+    const { page, errors } = await open(t, 'header', size);
+    assert.deepEqual(await atTheEdge(page, 'Preview', 'top'), { crosses: true, field: true, button: true });
     assert.deepEqual(errors, []);
   });
 

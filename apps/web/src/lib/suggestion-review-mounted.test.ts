@@ -552,6 +552,13 @@ test('mounted I3 (U7 f): at 390 px the requester\'s card shows three changes the
       assert.equal(await link.count(), 1);
       const linkBox = await box(link);
       assert.ok(linkBox.height >= 44, `${variant}: the link is 44 px tall`);
+      // The buttons above are slim and take a tap 6 px past themselves: that stops where the link begins.
+      const top = await link.evaluate((el: HTMLElement) => {
+        el.scrollIntoView({ block: 'center' });
+        const r = el.getBoundingClientRect();
+        return [0.15, 0.5, 0.85].every((across) => el.contains(document.elementFromPoint(r.left + r.width * across, r.top + 1)));
+      });
+      assert.ok(top, `${variant}: a tap at the top edge of the link reaches the link`);
       assert.ok(linkBox.y >= accept.y + accept.height - 1, `${variant}: the link sits on its own line`);
       const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(overflow <= 0, `${variant}: nothing past the viewport (overflow ${overflow}px)`);
