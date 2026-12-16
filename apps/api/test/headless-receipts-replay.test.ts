@@ -44,22 +44,51 @@ test('unkeyed A, B, A and identical sends always express separate writes', async
   assert.deepEqual(events, Array(4).fill(['authorize', 'project']).flat());
 });
 
-test('legacy proof must bind both identity and payload, a miss cannot prove a new intent', async () => {
+
+test('only authoritative absence allows a new legacy write', async () => {
   const { adapter, events } = fixture();
-  for (const proof of [undefined, { ...prior, id: 'other' }]) {
-    await assert.rejects(resolveMcpWrite(intent, async () => proof, adapter), { code: 'UNKNOWN_COMPLETION' });
+  for (const proof of [undefined, {}, { status: 'unknown' }, { status: 'absent' },
+    { status: 'absent', serialized: true, receipt: prior }, { status: 'found' },
+    ...[{ id: 'other' }, { org_id: 'other' }, { user_id: 'other' }, { operation: 'other' },
+      { request_hash: 'short' }, { resource_id: 'raw text' }, { resource_id: null }]
+      .map(change => ({ status: 'found', receipt: { ...prior, ...change } }))]) {
+    await assert.rejects(resolveMcpWrite(intent, async () => proof as never, adapter), { code: 'UNKNOWN_COMPLETION' });
   }
-  await assert.rejects(resolveMcpWrite(intent, async () => ({ ...prior, request_hash: 'other' }), adapter),
-    { code: 'IDEMPOTENCY_CONFLICT' });
-  assert.equal((await resolveMcpWrite(intent, async () => prior, adapter)).replayed, true);
+  const changed = mcpIntent(secret, scope, { ...payload, version: 2 });
+  await assert.rejects(resolveMcpWrite(intent, async () => ({
+    status: 'found', receipt: { ...changed, resource_id: 'message' },
+  }), adapter), { code: 'IDEMPOTENCY_CONFLICT' });
+  assert.equal(events.includes('effect'), false);
+  assert.equal((await resolveMcpWrite(intent, async () => ({ status: 'absent', serialized: true }), adapter)).replayed, false);
+  assert.equal(events.filter(e => e === 'effect').length, 1);
+});
+
+test('promote matching proof once and only return a live view', async () => {
+  const { adapter, events } = fixture();
+  assert.equal((await resolveMcpWrite(intent, async () => ({ status: 'found', receipt: prior }), adapter)).replayed, true);
   assert.equal((await resolveMcpWrite(intent, async () => assert.fail(), adapter)).value, 'message');
   assert.equal(events.includes('effect'), false);
   assert.equal(events.filter(e => e === 'save').length, 1);
+  assert.deepEqual(await resolveMcpWrite(intent, 'new', { ...adapter, project: async () => undefined }),
+    { replayed: true, value: undefined });
 });
 
-test('revoked access stops replay and invalid effect IDs cannot become receipts', async () => {
+test('caller denial precedes receipt and target resolution', async () => {
   const { adapter, events } = fixture(prior);
-  await assert.rejects(resolveMcpWrite(intent, 'new', { ...adapter, authorize: async () => false }), { code: 'NOT_FOUND' });
+  await assert.rejects(resolveMcpWrite(intent, 'new', { ...adapter, authorize: async () => false }), { code: 'FORBIDDEN' });
+  const challenge = Object.assign(new Error('Reconnect'), { code: 'SCOPE_MISSING' });
+  await assert.rejects(resolveMcpWrite(intent, 'new', {
+    ...adapter, authorize: async () => { throw challenge; },
+  }), error => error === challenge);
   assert.deepEqual(events, []);
-  await assert.rejects(resolveMcpWrite(intent, 'new', { ...fixture().adapter, effect: async () => 'some raw text' }));
+});
+
+test('invalid new results roll back while incomplete stored proof is uncertain', async () => {
+  for (const id of ['', 'bad id', 'a'.repeat(257), null as unknown as string]) {
+    const { adapter, events } = fixture();
+    await assert.rejects(resolveMcpWrite(intent, 'new', { ...adapter, effect: async () => id }), { code: 'INVALID_EFFECT_RESULT' });
+    assert.deepEqual(events, ['authorize', 'lookup']);
+    await assert.rejects(resolveMcpWrite(intent, 'new', fixture({ ...prior, resource_id: id }).adapter),
+      { code: 'UNKNOWN_COMPLETION' });
+  }
 });
