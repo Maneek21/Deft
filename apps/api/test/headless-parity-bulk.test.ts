@@ -15,7 +15,7 @@ const full = {success: true, requested: 2, updated: 2, updated_ids: args.task_id
 
 function fixture(t: TestContext) {
   const state = {receipt: null as ToolResult | null, visible: [...args.task_ids], active: true, guest: false,
-    writes: 0, activities: 0, receipts: 0, unchanged: new Set<string>(), checks: 0, memberships: 0};
+    lookups: 0, writes: 0, activities: 0, receipts: 0, unchanged: new Set<string>(), checks: 0, memberships: 0};
   t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => fn(db));
   t.mock.method(pg.Pool.prototype, 'query', async (q: {text:string}, values: unknown[]) => {
     const sql = q.text;
@@ -24,6 +24,7 @@ function fixture(t: TestContext) {
       state.receipt = JSON.parse(String(metadata)).result;
       state.receipts++;
     } else if (sql.includes('client_id')) {
+      state.lookups++;
       return {rows: state.receipt ? [[{result: state.receipt}]] : []};
     } else if (sql.includes('from "users" left join "org_members"')) {
       return {rows: [[!state.active ? null : state.guest ? 'guest' : 'member', 'human', false]]};
@@ -95,14 +96,12 @@ test('losing permission never expands a bulk replay', async t => {
   assert.equal(state.activities, 1);
 });
 
-test('legacy bulk references stay minimal without read scope and strip unrelated stored data', async t => {
+test('unmarked bulk results cannot prove a matching request for any scope', async t => {
   const state = fixture(t);
   const minimal = {success:true, updated_ids:args.task_ids};
   for (const legacy of [minimal, {...full, fields:['priority','Private value'], title:'Old title'}]) {
     state.receipt = textResult(legacy);
-    assert.deepEqual(await humanTaskBulkUpdate(args, writer), textResult(minimal));
-    const visible = await humanTaskBulkUpdate(args, reader);
-    assert.deepEqual(visible, textResult('fields' in legacy ? full : {success:true, updated:2, updated_ids:args.task_ids}));
+    for (const ctx of [reader, writer]) assert.deepEqual(await humanTaskBulkUpdate(args, ctx), uncertain);
   }
   assert.equal(state.writes, 0);
   assert.equal(state.receipts, 0);
@@ -184,6 +183,12 @@ test('rotated keys and altered receipt data refuse replay without new effects', 
   try {
     env.ENCRYPTION_KEY = randomBytes(32).toString('hex');
     assert.deepEqual(await humanTaskBulkUpdate(args, writer), uncertain);
+    state.guest = true;
+    assert.deepEqual(await humanTaskBulkUpdate(args, writer), uncertain);
+    state.active = false;
+    assert.deepEqual(await humanTaskBulkUpdate(args, writer), errorResult('Workspace membership required'));
+    state.active = true;
+    state.guest = false;
   } finally {
     env.ENCRYPTION_KEY = original;
   }
@@ -216,16 +221,70 @@ test('unkeyed v1 and v2 markers never verify or repeat effects, including after 
 });
 
 for (const updated_ids of [['one'], []]) {
-  test('legacy replay checks unchanged targets in one batch with ' + updated_ids.length + ' changes', async t => {
+  test('verified replay checks unchanged targets in one batch with ' + updated_ids.length + ' changes', async t => {
     const state = fixture(t);
-    state.receipt = textResult({success:true, updated_ids});
+    state.unchanged = new Set(args.task_ids.filter(id => !updated_ids.includes(id)));
+    const first = await humanTaskBulkUpdate(args, writer);
+    assert.deepEqual(JSON.parse(first.content[0]!.text).updated_ids, updated_ids);
     state.visible = ['one'];
     for (const ctx of [reader, writer]) {
       assert.deepEqual(await humanTaskBulkUpdate(args, ctx), errorResult('Tasks not found'));
     }
     state.visible = [...args.task_ids];
-    assert.deepEqual(await humanTaskBulkUpdate(args, writer), state.receipt);
-    assert.deepEqual([state.checks,state.memberships], [3,0]);
-    assert.deepEqual([state.writes,state.activities,state.receipts], [0,0,0]);
+    assert.deepEqual(await humanTaskBulkUpdate(args, writer), first);
+    assert.deepEqual([state.checks,state.memberships], [4,0]);
+    const count = updated_ids.length ? 1 : 0;
+    assert.deepEqual([state.writes,state.activities,state.receipts], [count,count,1]);
   });
 }
+
+test('concurrent retries of an existing receipt recheck visibility and never repeat effects', async t => {
+  const state = fixture(t);
+  const first = await humanTaskBulkUpdate(args, writer);
+  const retry = () => Promise.all(Array.from({length:5}, () => humanTaskBulkUpdate(args, writer)));
+  assert.deepEqual(await retry(), Array(5).fill(first));
+  state.visible = ['one'];
+  assert.deepEqual(await retry(), Array(5).fill(errorResult('Tasks not found')));
+  assert.deepEqual([state.lookups,state.checks,state.writes,state.activities,state.receipts], [11,11,1,1,1]);
+});
+
+test('stripped, inherited, extra or unreadable bulk proofs cannot produce a replay', async t => {
+  const state = fixture(t);
+  await humanTaskBulkUpdate(args, writer);
+  const block = JSON.parse(JSON.stringify(state.receipt)).content[0];
+  const plain = textResult(full).content[0]!;
+  for (const bad of [plain, Object.assign(Object.create({_meta:block._meta}), plain),
+    {...block,_meta:Object.create(block._meta)}, {...block,_meta:{...block._meta,extra:true}},
+    {...block,text:42}]) {
+    state.receipt = {content:[bad],isError:false};
+    for (const guest of [false,true]) {
+      state.guest = guest;
+      assert.deepEqual(await humanTaskBulkUpdate(args, writer), uncertain);
+    }
+  }
+  assert.deepEqual([state.writes,state.activities,state.receipts], [1,1,1]);
+});
+
+test('receipt binds the trimmed capped explicit key and rejects cross-key or fallback substitution', async t => {
+  const state = fixture(t);
+  const key = 'private-key-'.repeat(14).slice(0,160);
+  const call = (idempotency_key?: string) => humanTaskBulkUpdate({...args,idempotency_key}, writer);
+  const first = await call('  ' + key + 'tail ');
+  assert.deepEqual(first, textResult(full));
+  assert.ok(!JSON.stringify(state.receipt).includes(key));
+  assert.deepEqual(await call(key), first);
+  assert.deepEqual(await call(key + 'different'), first);
+  for (const other of [key.slice(1), 'other', undefined, ' ']) assert.deepEqual(await call(other), uncertain);
+  assert.deepEqual([state.lookups,state.writes,state.activities,state.receipts], [7,1,1,1]);
+});
+
+test('implicit receipts follow shared fallback identity including raw fields omitted by validation', async t => {
+  const state = fixture(t);
+  const implicit = {task_ids:args.task_ids,updates:{priority:'p3',extra:'a'}};
+  const first = await humanTaskBulkUpdate(implicit, writer);
+  assert.deepEqual(first, textResult(full));
+  assert.deepEqual(await humanTaskBulkUpdate({...implicit,updates:{extra:'a',priority:'p3'},idempotency_key:'  '}, writer), first);
+  assert.deepEqual(await humanTaskBulkUpdate({...implicit,updates:{priority:'p3',extra:'b'}}, writer), uncertain);
+  assert.deepEqual(await humanTaskBulkUpdate({...implicit,idempotency_key:'fallback'}, writer), uncertain);
+  assert.deepEqual([state.lookups,state.writes,state.activities,state.receipts], [4,1,1,1]);
+});

@@ -12,7 +12,7 @@ import { humanSearch, humanFetch } from '../src/lib/mcp-tools/human/domains/sear
 import { memoryWriteAdapter, humanMemoryWrite, humanMemoryList, humanWikiUpsert } from '../src/lib/mcp-tools/human/domains/knowledge.js';
 import { humanCalendarEventCreate, humanCalendarEventCancel, humanCalendarEventUpdate } from '../src/lib/mcp-tools/human/domains/calendar.js';
 import { humanTaskSavedViewGet, humanTaskSavedViewList, humanTaskUpdate, humanTaskTransition, boundedAssignedTaskPage, humanProjectArchive, humanProjectGet, humanProjectUpdate, humanProjectCreate, humanTaskSavedViewCreate, humanTaskBulkUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
-import { textResult } from '../src/lib/mcp-tools/types.js';
+import { errorResult, textResult } from '../src/lib/mcp-tools/types.js';
 
 const ctx = { org_id: 'org', user_id: 'writer', role: 'member' as const, scopes: ['write:messages', 'write:workspace'] };
 const stored = textResult({ id: 'message-id', created: true, document_id: 'document-id', title: 'Old', url: '/d/document-id' });
@@ -161,7 +161,7 @@ for (const [operation, call, expected] of [
   });
 }
 
-test('visible project, view and bulk retries restore current details and safe counts', async t => {
+test('project and view retries restore current details while unmarked bulk results are refused', async t => {
   const viewer = {...ctx, scopes: ['read:workspace', 'write:workspace', 'read:tasks', 'write:tasks']};
   const bulk = {success: true, requested: 2, updated: 1, updated_ids: ['task'], fields: ['priority']};
   let answer = textResult({});
@@ -187,10 +187,10 @@ test('visible project, view and bulk retries restore current details and safe co
   }
   const input = {task_ids: ['task', 'unchanged'], updates: {priority: 'p1'}, idempotency_key: 'bulk'};
   answer = textResult({...bulk, fields: ['priority', 'Private'], content: 'Old'});
-  assert.deepEqual(JSON.parse((await humanTaskBulkUpdate(input, viewer)).content[0]!.text), bulk);
+  const unknown = errorResult('Check the original receipt before trying again.');
+  assert.deepEqual(await humanTaskBulkUpdate(input, viewer), unknown);
   answer = textResult({success: true, updated_ids: ['task']});
-  assert.deepEqual(JSON.parse((await humanTaskBulkUpdate(input, viewer)).content[0]!.text),
-    {success: true, updated_ids: ['task'], updated: 1});
+  assert.deepEqual(await humanTaskBulkUpdate(input, viewer), unknown);
 });
 
 test('wiki and project reads require a current workspace member', async t => {
