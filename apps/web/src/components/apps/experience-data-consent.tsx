@@ -2,6 +2,9 @@
 import {appConsentDeadline} from '../../../../../packages/app-kit/src/consent-lifetime';
 import {useEffect,useRef,useState} from 'react';
 import {api} from '@/lib/api';
+import {experienceAuthorityResponse} from '@/lib/app-experience-connection';
+import {AppRequestNotice} from './app-request-notice';
+const deniedContext=Symbol('denied context');
 import {RecordAccessStatusRow} from './record-access-status-row';
 import {AppDialog} from '@/components/overlay-primitives';
 import {AppDataContextSchema,AppDataConsentSnapshotSchema,AppDataConsentReferenceSchema} from '../../../../../packages/app-kit/src/app-data';
@@ -16,18 +19,23 @@ export function recordAccessSummary(rows:readonly {active:boolean}[]){
 export function ExperienceDataConsent({installationId,targetKey,storeKeys,scopeKey,onChanged,showEnabled=false,onOpenSettings}:{installationId:string;targetKey:string;storeKeys:readonly string[];scopeKey:string;onChanged?:()=>void;showEnabled?:boolean;onOpenSettings?:()=>void}){
  const [targets,setTargets]=useState<Target[]>([]),[review,setReview]=useState<Review|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[blocked,setBlocked]=useState(false);
  const [permissionLifetime,setPermissionLifetime]=useState<'date'|'until_revoked'>('date'),[until,setUntil]=useState(()=>{const d=new Date(Date.now()+24*60*60*1000),pad=(v:number)=>String(v).padStart(2,'0');return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;}),[clock,setClock]=useState(Date.now());
+ const [unavailable,setUnavailable]=useState(false),[retry,setRetry]=useState(0);
  const lifetime=useRef<AbortController|null>(null),generation=useRef(0);
  const current=(request:number)=>request===generation.current&&!lifetime.current?.signal.aborted;
  async function load(request=generation.current){const response=await api.fetch(`/api/app-data/installations/${encodeURIComponent(installationId)}/context?target_key=${encodeURIComponent(targetKey)}`,{signal:lifetime.current?.signal,cache:'no-store'});
-  if(!response.ok)throw Error('Record access unavailable');const value=AppDataContextSchema.parse(await response.json());
-  if(!current(request)||value.installation_id!==installationId)return;const selected=value.targets.filter(target=>target.target_key===targetKey);
+  if(!response.ok)throw experienceAuthorityResponse(response)==='denied'?deniedContext:Error('Record access unavailable');const value=AppDataContextSchema.parse(await response.json());
+  if(!current(request))return;if(value.installation_id!==installationId)throw Error('Record access unavailable');setUnavailable(false);const selected=value.targets.filter(target=>target.target_key===targetKey);
   setTargets(selected);return value;
  }
  useEffect(()=>{const request=++generation.current,abort=new AbortController();lifetime.current=abort;setTargets([]);setReview(null);setBusy(false);setNotice('');setBlocked(false);
-  void load(request).catch(()=>{if(current(request))setNotice('Connect an account to use private records.');});return()=>{abort.abort();generation.current++;};},[installationId,targetKey,scopeKey]);
+  void load(request).catch(error=>{
+   if(!current(request))return;
+   setUnavailable(error!==deniedContext);
+   if(error===deniedContext)setNotice('Connect an account to use private records.');
+  });return()=>{abort.abort();generation.current++;};},[installationId,targetKey,scopeKey,retry]);
  async function begin(target:Target,storeKey:string){if(busy)return;const request=generation.current;setBusy(true);setNotice('');setBlocked(false);
   try{const selected=permissionLifetime==='until_revoked'?{expires_at:null,consent_lifetime:'until_revoked' as const}:{expires_at:new Date(until).toISOString()};if(permissionLifetime==='until_revoked'&&target.allow_until_revoked!==true||appConsentDeadline(selected.expires_at,selected.consent_lifetime)<=Date.now())throw Error('Invalid record lifetime');const response=await api.fetch(`/api/app-data/connections/${encodeURIComponent(target.session_id)}/consent/review`,{
-   method:'POST',signal:lifetime.current?.signal,body:JSON.stringify({store_key:storeKey,...selected})});if(!response.ok)throw Error('Record access unavailable');
+   method:'POST',signal:lifetime.current?.signal,body:JSON.stringify({store_key:storeKey,...selected})});if(!response.ok)throw experienceAuthorityResponse(response)==='denied'?deniedContext:Error('Record access unavailable');
    const value=await response.json(),snapshot=AppDataConsentSnapshotSchema.parse(value.snapshot);
    if(!current(request)||snapshot.store.key!==storeKey||snapshot.connection.session_id!==target.session_id||snapshot.connection.account_ref!==target.account.account_ref||snapshot.scope.installation_id!==installationId
     ||snapshot.scope.target_key!==target.target_key||!/^sha256:[a-f0-9]{64}$/u.test(value.review_digest)||snapshot.consent_lifetime!==selected.consent_lifetime||appConsentDeadline(snapshot.expires_at,snapshot.consent_lifetime)>appConsentDeadline(selected.expires_at,selected.consent_lifetime)||appConsentDeadline(snapshot.expires_at,snapshot.consent_lifetime)<=Date.now()||Date.parse(snapshot.review_expires_at??snapshot.expires_at!)<=Date.now())throw Error('Record review changed');
@@ -55,6 +63,8 @@ export function ExperienceDataConsent({installationId,targetKey,storeKeys,scopeK
  const statusRow=(row:(typeof visibleTargets)[number])=><RecordAccessStatusRow key={`${row.target.session_id}/${row.store.declaration.key}`} label={row.target.account.label} storeKey={row.store.declaration.key} active={row.active} busy={busy} onReview={()=>void begin(row.target,row.store.declaration.key)} onRevoke={showEnabled&&row.store.consent?()=>void revoke(row.target,row.store.declaration.key,row.store.consent!.consent_id):undefined}/>;
  const visibleNotice=showEnabled||notice!=='Private record access enabled.'?notice:'';
  if(!showEnabled&&!storeKeys.length)return null;
+ if(unavailable)return <AppRequestNotice message="Access status is unavailable." action={
+  <button type="button" className="deft-btn deft-btn-secondary" onClick={()=>setRetry(n=>n+1)}>Retry</button>}/>;
  if(!review&&!visibleNotice&&!visibleTargets.some(row=>showEnabled||!row.active))return null;
  if(!showEnabled&&onOpenSettings&&!review)return <section aria-label="Private record access" className="flex shrink-0 flex-wrap items-center gap-2 px-5 py-2 text-xs text-[var(--foreground-secondary)]">
   <p role="status">{visibleNotice||`Saving ${visibleTargets.filter(row=>!row.active).map(row=>row.store.declaration.key.replaceAll('_',' ')).join(', ')} needs access.`}</p>
