@@ -1,8 +1,8 @@
 import {visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
 import { Hono } from 'hono';
 import { eq, and, desc, sql, lt, gte, inArray, count } from 'drizzle-orm';
+import { unionAll } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
-import { APP_DATABASE_POOL_BUDGET } from '../lib/app-database-pool-budget.js';
 import { roomReadMarker } from '../lib/room-read-marker.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { withActionReceipts } from '../lib/agent-action-receipts.js';
@@ -31,10 +31,13 @@ function isWorkspaceMember(role: string | undefined): boolean {
 const UNREAD_PREVIEW_LENGTH = 80;
 
 /**
- * How many of Home's reads run at once: one fewer than the ordinary pool holds, so one page load never takes every
- * connection from other requests.
+ * How many of Home's reads run at once. The ordinary pool holds four connections: of those, one may be held by a
+ * listener that stays open and one is left for other callers.
  */
-const HOME_READ_CONCURRENCY = APP_DATABASE_POOL_BUDGET.ordinary - 1;
+const HOME_READ_CONCURRENCY = 2;
+
+/** How many chats' last messages one statement asks for, so the statement stays a bounded size. */
+const LAST_MESSAGES_PER_STATEMENT = 200;
 
 /**
  * Runs independent reads, at most `limit` at a time, and gives each result under its read's name. After one fails no
@@ -196,18 +199,26 @@ dashboardRoutes.get('/', async (c) => {
             eq(spaces.is_archived, false),
           ));
 
-        // One statement for all of them: each chat's unread count and, only where it is not zero, its last message.
-        const counted = db.select({ unread_count: sql<number>`count(*)::int`.as('unread_count') })
-          .from(messages)
-          .where(and(
-            eq(messages.space_id, spaces.id),
-            sql`${messages.created_at} > ${roomReadMarker(user.id)}`,
-            eq(messages.is_deleted, false),
-            sql`${messages.user_id} != ${user.id}`,
-            sql`${messages.parent_id} IS NULL`,
-          ))
-          .as('counted');
-        const latest = db.select({
+        // One statement for every chat's unread count; a chat with none has no row.
+        const counts = userSpaces.length > 0
+          ? await db.select({ space_id: messages.space_id, count: sql<number>`count(*)::int` })
+              .from(messages)
+              .where(and(
+                inArray(messages.space_id, userSpaces.map((s) => s.space_id)),
+                sql`${messages.created_at} > ${roomReadMarker(user.id)}`,
+                eq(messages.is_deleted, false),
+                sql`${messages.user_id} != ${user.id}`,
+                sql`${messages.parent_id} IS NULL`,
+              ))
+              .groupBy(messages.space_id)
+          : [];
+        const unreadOf = new Map(counts.map((row) => [row.space_id, row.count]));
+
+        // The last message of each chat with unread ones. Each chat has a select of its own with its id given, as
+        // when it was read alone, so it reads the same row, also between two messages of one time. Joined by
+        // `union all`, they go to the database as one statement.
+        const lastMessageOf = (spaceId: string) => db.select({
+          space_id: messages.space_id,
           content: messages.content,
           user_name: users.name,
           created_at: messages.created_at,
@@ -215,43 +226,36 @@ dashboardRoutes.get('/', async (c) => {
           .from(messages)
           .innerJoin(users, eq(messages.user_id, users.id))
           .where(and(
-            eq(messages.space_id, spaces.id),
+            eq(messages.space_id, spaceId),
             eq(messages.is_deleted, false),
             sql`${messages.parent_id} IS NULL`,
-            sql`${counted.unread_count} > 0`,
           ))
           .orderBy(desc(messages.created_at))
-          .limit(1)
-          .as('latest');
-        const unreadRows = userSpaces.length > 0
-          ? await db.select({
-              space_id: spaces.id,
-              unread_count: counted.unread_count,
-              content: latest.content,
-              user_name: latest.user_name,
-              created_at: latest.created_at,
-            })
-              .from(spaces)
-              .innerJoinLateral(counted, sql`true`)
-              .leftJoinLateral(latest, sql`true`)
-              .where(and(
-                inArray(spaces.id, userSpaces.map((s) => s.space_id)),
-                sql`${counted.unread_count} > 0`,
-              ))
-          : [];
-        const unreadOf = new Map(unreadRows.map((row) => [row.space_id, row]));
+          .limit(1);
+        // Drizzle types `unionAll` for selects written out one by one; this is the same function over a list.
+        const together = unionAll as unknown as (
+          ...selects: Array<ReturnType<typeof lastMessageOf>>
+        ) => ReturnType<typeof lastMessageOf>;
+        const unreadIds = [...unreadOf.keys()];
+        const lastOf = new Map<string, Awaited<ReturnType<typeof lastMessageOf>>[number]>();
+        for (let at = 0; at < unreadIds.length; at += LAST_MESSAGES_PER_STATEMENT) {
+          const selects = unreadIds.slice(at, at + LAST_MESSAGES_PER_STATEMENT).map((id) => lastMessageOf(id));
+          const found = await (selects.length > 1 ? together(...selects) : selects[0]!);
+          for (const row of found) lastOf.set(row.space_id, row);
+        }
         // In the order of the person's chats, which is what equal times keep after the sort below.
         const unreadSpaces = userSpaces.flatMap((s) => {
-          const row = unreadOf.get(s.space_id);
-          if (!row) return [];
+          const unreadCount = unreadOf.get(s.space_id);
+          if (!unreadCount) return [];
+          const last = lastOf.get(s.space_id);
           return [{
             space_id: s.space_id,
             space_name: s.space_name,
             space_type: s.space_type,
-            unread_count: row.unread_count,
-            last_message: row.content ?? null,
-            last_message_by: row.user_name || null,
-            last_message_at: row.created_at || null,
+            unread_count: unreadCount,
+            last_message: last?.content ?? null,
+            last_message_by: last?.user_name || null,
+            last_message_at: last?.created_at || null,
           }];
         });
         // The card previews each last message as plain text, the same text a push
@@ -385,31 +389,34 @@ dashboardRoutes.get('/', async (c) => {
           nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))),
       // 8b. Recent/pending agent activity for the cockpit surface. This keeps
       // the dashboard useful even when the frontend only renders a subset.
-      recentAgentActivity: () => db.select({
-        id: agentActions.id,
-        action: agentActions.action,
-        source: agentActions.source,
-        approval_tier: agentActions.approval_tier,
-        approval_status: agentActions.approval_status,
-        created_at: agentActions.created_at,
-        executed_at: agentActions.executed_at,
-        error: agentActions.error,
-        source_space_id: sql<string | null>`COALESCE(${agentActions.params}->>'source_space_id',${agentActions.params}->>'origin_space_id',${agentActions.params}->>'space_id')`,
-        source_message_id: sql<string | null>`${agentActions.params}->>'source_message_id'`,
-        employee_name: agentEmployees.name,
-        employee_slug: agentEmployees.slug,
-        content_visible: actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }),
-      })
-        .from(agentActions)
-        .leftJoin(agentEmployees, eq(agentActions.agent_employee_id, agentEmployees.id))
-        .where(and(
-          eq(agentActions.org_id, user.org_id),
-          visibleCaptureActionSql(user),
-          visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }),
-        ))
-        .orderBy(desc(agentActions.created_at))
-        .limit(12)
-        .then(async (rows) => withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent)))),
+      recentAgentActivity: async () => {
+        const rows = await db.select({
+          id: agentActions.id,
+          action: agentActions.action,
+          source: agentActions.source,
+          approval_tier: agentActions.approval_tier,
+          approval_status: agentActions.approval_status,
+          created_at: agentActions.created_at,
+          executed_at: agentActions.executed_at,
+          error: agentActions.error,
+          source_space_id: sql<string | null>`COALESCE(${agentActions.params}->>'source_space_id',${agentActions.params}->>'origin_space_id',${agentActions.params}->>'space_id')`,
+          source_message_id: sql<string | null>`${agentActions.params}->>'source_message_id'`,
+          employee_name: agentEmployees.name,
+          employee_slug: agentEmployees.slug,
+          content_visible: actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }),
+        })
+          .from(agentActions)
+          .leftJoin(agentEmployees, eq(agentActions.agent_employee_id, agentEmployees.id))
+          .where(and(
+            eq(agentActions.org_id, user.org_id),
+            visibleCaptureActionSql(user),
+            visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }),
+          ))
+          .orderBy(desc(agentActions.created_at))
+          .limit(12);
+        const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent)));
+        return shown;
+      },
       recentDecisions: () => db.select({
         id: wikiPages.id,
         title: wikiPages.title,

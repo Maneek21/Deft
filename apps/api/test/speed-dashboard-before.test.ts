@@ -1,5 +1,6 @@
-// GET /api/dashboard as it was before its reads were batched (commit 85688a3d3), kept word for word so
-// speed-dashboard-db.test.ts can compare the two answers on the same rows. Not a test of its own.
+// GET /api/dashboard as it was before its reads were batched (commit 85688a3d3), so speed-dashboard-db.test.ts can
+// compare the two answers on the same rows. Not a test of its own. The handler and its helpers are word for word.
+// One thing is not the route's own: the calendar invitation read. The route imports it; here a stand-in does.
 import {visibleCaptureActionSql} from '../src/lib/agent-action-visibility.js';
 import { Hono } from 'hono';
 import { eq, and, desc, sql, lt, gte, lte, inArray, count } from 'drizzle-orm';
@@ -22,12 +23,16 @@ import { visibleLiveMemberForOrg } from '../src/lib/member-visibility.js';
 import { peopleViewer, personVisibleSql } from '../src/lib/people-visibility.js';
 import { visibleWikiPageCondition } from '../src/lib/wiki-visibility.js';
 
-/** Stands in for the calendar invitation read of the route. */
+/**
+ * Stands in for the route's calendar invitation read, which a test may not import: the check of what core may import
+ * allows that path only where it is already recorded. Assumption, asserted by speed-dashboard-db.test.ts: no event of
+ * the fixture is an invitation (metadata.email_invitation.schema_version). For none, the real read is this one
+ * statement and answers an empty list. With invitation rows the comparison would not hold, and it is not tried.
+ */
 async function readEmailCalendarOccurrences(database: typeof db, input: { org_id: string; owner_user_id: string; from: Date; to: Date }): Promise<any[]> {
-  const rows = await database.select({ id: events.id, title: events.title, body: events.body, url: events.url, event_type: events.event_type, timestamp: events.timestamp, metadata: events.metadata, source: events.source }).from(events)
+  await database.select({ id: events.id, title: events.title, body: events.body, url: events.url, event_type: events.event_type, timestamp: events.timestamp, metadata: events.metadata, source: events.source }).from(events)
     .where(and(eq(events.org_id, input.org_id), eq(events.user_id, input.owner_user_id), eq(events.source, 'native'), eq(events.event_type, 'calendar_event'),
       sql`${events.metadata}->'email_invitation'->>'schema_version' = 'deft.email_calendar_event.v1'`, lte(events.timestamp, input.to))).limit(513);
-  if (rows.length > 0) throw new Error('This comparison has no calendar invitations');
   return [];
 }
 

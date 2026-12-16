@@ -1,13 +1,14 @@
 /**
- * GET /api/dashboard after its two per-item loops became one statement each and its reads started to overlap: the
- * same bytes as before (speed-dashboard-before.test.ts, the route as it was) on the same rows, for every kind of
- * viewer, with far fewer statements and no more rows. Time per call is printed, not asserted.
+ * GET /api/dashboard after its two per-item loops became at most three statements and its reads started to overlap:
+ * the same bytes as before (speed-dashboard-before.test.ts, the route as it was) on the same rows, for every kind of
+ * viewer, with far fewer statements and no more rows. The clock of `Date` stands still for each pair of calls, so the
+ * two answers agree in every byte, their time of answer too. Time per call is printed, not asserted.
  *
  * Run: pnpm --filter @deft/api test test/speed-dashboard-db.test.ts
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { after, before, test } from 'node:test';
+import { after, before, mock, test } from 'node:test';
 import pg from 'pg';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -211,18 +212,40 @@ after(async () => {
   await closeDb();
 });
 
-/** One request, with what it asked of the database. The one field that is the time of the request is blanked. */
+/** One request, with what it asked of the database. */
 async function call(userId: string, path: string) {
   Object.assign(counter, { on: true, statements: 0, rows: 0, ms: 0 });
   const started = performance.now();
   const response = await fx.request(userId, 'GET', path);
-  const text = await response.text();
+  const bytes = Buffer.from(await response.arrayBuffer());
   const wall = performance.now() - started;
   counter.on = false;
+  const text = bytes.toString('utf8');
   assert.equal(response.status, 200, text);
-  const stamp = /^(\{"greeting":"[^"]+","date":")[^"]+"/;
-  assert.match(text, stamp);
-  return { text: text.replace(stamp, '$1"'), statements: counter.statements, rows: counter.rows, ms: counter.ms, wall };
+  return { bytes, text, statements: counter.statements, rows: counter.rows, ms: counter.ms, wall };
+}
+
+/** The route as it was and as it is, asked at one instant. Only `Date` stands still; `performance.now` runs on. */
+async function pair(userId: string, zone: string) {
+  const now = Date.now();
+  mock.timers.enable({ apis: ['Date'], now });
+  try {
+    const was = await call(userId, `/api/before${zone}`);
+    const is = await call(userId, `/api/dashboard${zone}`);
+    return { was, is, at: new Date(now).toISOString() };
+  } finally {
+    mock.timers.reset();
+  }
+}
+
+/** Fails at the first byte two answers differ in, showing what surrounds it: whole answers are cut short in a log. */
+function assertSameBytes(is: Buffer, was: Buffer, label: string) {
+  if (is.equals(was)) return;
+  let at = 0;
+  while (at < is.length && at < was.length && is[at] === was[at]) at += 1;
+  const around = (body: Buffer) => JSON.stringify(body.subarray(Math.max(0, at - 250), at + 150).toString('utf8'));
+  assert.fail(`${label}: first difference at byte ${at} (${was.length} bytes before, ${is.length} now)\n`
+    + `before: ${around(was)}\nnow:    ${around(is)}`);
 }
 
 /** The person's chats, how many of them are unread, as the route counts them: the sizes the old loops ran over. */
@@ -236,14 +259,20 @@ async function chats(userId: string) {
   return found as { all: number; unread: number };
 }
 
-test('Home answers the same bytes as before, with one statement for the chats and one for the projects', { skip }, async (t) => {
+test('Home answers the same bytes as before, with at most three statements for its chats and projects', { skip }, async (t) => {
+  // What the stand-in of speed-dashboard-before.test.ts rests on.
+  const { rows: [invitations] } = await q(`SELECT count(*)::int AS found FROM events
+    WHERE org_id = ANY($1::text[]) AND metadata->'email_invitation'->>'schema_version' = 'deft.email_calendar_event.v1'`,
+  [[fx.orgId, fx.otherOrgId]]);
+  assert.equal(invitations.found, 0, 'the comparison holds only without calendar invitations');
+
   const viewers = ['owner', 'admin', 'member', 'member2', 'guest', 'agentUser', 'outsider'] as const;
   for (const who of viewers) {
     for (const zone of ['', '?tz=Pacific/Kiritimati', '?tz=America/Los_Angeles']) {
       const id = fx.people[who];
-      const was = await call(id, `/api/before${zone}`);
-      const is = await call(id, `/api/dashboard${zone}`);
-      assert.equal(is.text, was.text, `${who}${zone}`);
+      const { was, is, at } = await pair(id, zone);
+      assertSameBytes(is.bytes, was.bytes, `${who}${zone}`);
+      assert.equal(JSON.parse(was.text).date, at, 'the clock stood still');
 
       const { all, unread } = await chats(id);
       const projects = JSON.parse(was.text).projects.length as number;

@@ -1,6 +1,6 @@
 /**
  * How GET /api/dashboard reads the database: a fixed number of statements however many chats and projects the person
- * has, independent reads together but never the whole connection pool, and the same answers when a read fails.
+ * has, independent reads two at a time, and the same answers when a read fails.
  *
  * No database: the driver's pool is replaced, so only the statements themselves are looked at. Whether the answer is
  * the same as before is speed-dashboard-db.test.ts, which needs one.
@@ -18,10 +18,11 @@ process.env.DATABASE_URL ||= 'postgres://fake:fake@127.0.0.1:1/speed_dashboard_t
 const { dashboardRoutes } = await import('../src/routes/dashboard.js');
 const { APP_DATABASE_POOL_BUDGET } = await import('../src/lib/app-database-pool-budget.js');
 
+const LAST_MESSAGES = /order by "messages"\."created_at" desc/;
 const world = { spaces: 1, projects: 1, failing: null as RegExp | null };
 const seen = { statements: [] as string[], running: 0, most: 0 };
 
-/** The rows of the two lists the route loops over; every other read finds nothing. Rows are arrays, as drizzle asks. */
+/** The chats, each with one unread message, and the projects; every other read finds nothing. Rows are arrays, as drizzle asks. */
 function rows(text: string): unknown[][] {
   if (text.includes('"space_members"."last_read_at", "spaces"."name"')) {
     return Array.from({ length: world.spaces }, (_, at) => [`space-${at}`, null, `Chat ${at}`, 'public']);
@@ -29,6 +30,8 @@ function rows(text: string): unknown[][] {
   if (/"icon".* from "projects"/.test(text)) {
     return Array.from({ length: world.projects }, (_, at) => [`project-${at}`, `Project ${at}`, `P${at}`, null, null, null]);
   }
+  if (/group by "messages"\."space_id"/.test(text)) return Array.from({ length: world.spaces }, (_, at) => [`space-${at}`, 1]);
+  if (LAST_MESSAGES.test(text)) return [['space-0', 'Hello', 'Bea', '2026-12-16 10:00:00.123456']];
   return [];
 }
 
@@ -79,10 +82,33 @@ test('the number of statements does not grow with the number of chats and projec
   assert.equal(seen.statements.length, one);
 });
 
-test('independent reads run together, leaving a connection of the pool free', async () => {
+// Each chat's select names that chat, as the read of one chat alone does, so between two messages of one time it
+// reads the row it always did; a join over all chats could be planned differently and read the other.
+test('the last messages are one statement with a select for each unread chat, its id given', async () => {
+  world.spaces = 9;
+  const answer = await home();
+  const asked = seen.statements.filter((text) => LAST_MESSAGES.test(text));
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0]!.split('union all').length, 9);
+  assert.equal(asked[0]!.match(/"messages"\."space_id" = \$/g)?.length, 9);
+  assert.equal(answer.body.unread_spaces.length, 8);
+  const first = answer.body.unread_spaces[0];
+  assert.deepEqual([first.space_id, first.unread_count, first.last_message, first.last_message_by, first.last_message_at],
+    ['space-0', 1, 'Hello', 'Bea', '2026-12-16T10:00:00.123Z']);
+
+  seen.statements = [];
+  world.spaces = 201;
   assert.equal((await home()).status, 200);
-  assert.ok(seen.most > 1, `reads ran one at a time`);
-  assert.ok(seen.most < APP_DATABASE_POOL_BUDGET.ordinary, `${seen.most} reads ran at once`);
+  assert.equal(seen.statements.filter((text) => LAST_MESSAGES.test(text)).length, 2, 'two hundred chats a statement');
+});
+
+test('two independent reads run at a time, never more', async () => {
+  world.spaces = 9;
+  world.projects = 7;
+  assert.equal((await home()).status, 200);
+  assert.equal(seen.most, 2, `${seen.most} reads ran at once`);
+  // Of the pool's connections, one may be held by a listener that stays open and one is left for other callers.
+  assert.ok(APP_DATABASE_POOL_BUDGET.ordinary - seen.most >= 2);
 });
 
 test('a failed read answers the same error and leaves no read running', async () => {
