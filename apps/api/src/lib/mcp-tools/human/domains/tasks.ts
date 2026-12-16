@@ -1,3 +1,4 @@
+import { DEFTY_EMAIL } from '../../../defty-identity.js';
 import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { McpWriteError } from '../../../mcp-intent.js';
@@ -58,6 +59,44 @@ function validTaskStatus(value: unknown): value is TaskStatus {
 export function activeHumanMemberSql(ctx: HumanToolContext) {
   return sql`EXISTS (SELECT 1 FROM org_members live_reader WHERE live_reader.org_id = ${ctx.org_id}
     AND live_reader.user_id = ${ctx.user_id} AND live_reader.is_active = true)`;
+}
+
+// Match the web room roster. The system account has no required employee row.
+export function liveRoomPersonSql(orgId: string, alias: 'u' | 'other_person' | 'dm_target', lock = false) {
+  const person = sql.identifier(alias);
+  return sql`(${person}.kind <> 'agent' OR ${person}.email = ${DEFTY_EMAIL} OR EXISTS (
+    SELECT 1 FROM agent_employees employee WHERE employee.org_id = ${orgId}
+      AND employee.user_id = ${person}.id AND employee.is_active AND NOT employee.is_deleted
+      ${lock ? sql`FOR SHARE` : sql``}))`;
+}
+
+// Keep counts and member details on the same live roster as the web DM list.
+export function roomRoster(ctx: HumanToolContext) {
+  return sql`FROM space_members sm
+    JOIN users u ON u.id = sm.user_id
+    JOIN org_members target ON target.user_id = u.id AND target.org_id = ${ctx.org_id} AND target.is_active
+      AND ${liveRoomPersonSql(ctx.org_id, 'u')}`;
+}
+
+// A generated label can outlive its members. Rebuild it from live names in
+// display order. Preserve a custom one-to-one label while both people remain.
+export function rosterNameSql(ctx: HumanToolContext, alias: 's' | 'spaces' = 's') {
+  const room = sql.identifier(alias);
+  return sql<string>`CASE
+    WHEN ${room}.type NOT IN ('dm', 'group_dm') THEN ${room}.name
+    WHEN count(*) FILTER (WHERE u.id <> ${ctx.user_id}) = 0 THEN 'Unknown'
+    WHEN ${room}.type = 'dm' AND count(*) = 2 AND bool_or(u.id = ${ctx.user_id})
+      AND strpos(${room}.name, ', ') = 0 THEN ${room}.name
+    ELSE coalesce(string_agg(u.name, ', ' ORDER BY array_position(string_to_array(${room}.name, ', '), u.name), u.id)
+      FILTER (WHERE ${room}.type IN ('dm', 'group_dm')), 'Unknown')
+  END`;
+}
+
+export function currentRoomNameSql(ctx: HumanToolContext, alias: 's' | 'spaces' = 's') {
+  const room = sql.identifier(alias);
+  return sql<string>`CASE WHEN ${room}.type IN ('dm', 'group_dm') THEN (
+    SELECT ${rosterNameSql(ctx, alias)} ${roomRoster(ctx)} WHERE sm.space_id = ${room}.id
+  ) ELSE ${room}.name END`;
 }
 
 /** The caller joins tasks t to projects p by both project and workspace. */
@@ -471,14 +510,14 @@ export async function humanProjectGet(args: { project_id?: string }, ctx: HumanT
   const project = ((rows as any).rows ?? [])[0];
   if (!project) return errorResult('project_get: project not found');
   const linkedSpaces = await db.execute(sql`
-    SELECT s.id, s.name, s.type
+    SELECT s.id, ${currentRoomNameSql(ctx)} AS name, s.type
     FROM project_spaces ps
     JOIN spaces s ON s.id = ps.space_id AND s.org_id = ${ctx.org_id}
     LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = ${ctx.user_id}
     WHERE ps.project_id = ${args.project_id} AND ${activeHumanMemberSql(ctx)}
       AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
       AND s.is_archived = false
-    ORDER BY s.name ASC
+    ORDER BY name ASC
   `);
   return textResult({ project, linked_spaces: (linkedSpaces as any).rows ?? [] });
 }

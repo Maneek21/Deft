@@ -1,3 +1,4 @@
+import { visibleLiveMemberForOrg } from '../../../member-visibility.js';
 import { activeHumanMemberSql, readableSourceIds, readableSourceMessageCondition, withActiveReplay } from './tasks.js';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, or, sql } from 'drizzle-orm';
@@ -12,7 +13,7 @@ import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { listTeamSummaries } from '../../team-context.js';
 import { calendarDayInZone, resolveViewerTimezone } from '../../../task-dates.js';
 import { getActiveOrgMembership } from '../../../org-membership.js';
-import { activeWorkspace } from './people.js';
+import { activeWorkspace, resolveHumanSpace } from './people.js';
 import { personVisibleSql, withoutHiddenEmails } from '../../../people-visibility.js';
 import { GUEST_ORG_MEMORY_ERROR } from '../../../guest-org-memory.js';
 import { isGuestRole } from '../../../people-visibility-sql.js';
@@ -23,7 +24,6 @@ import {
   requireScope,
   userCanSeeSpace,
   cleanSnippet,
-  resolveVisibleSpace,
   type HumanToolDescriptor,
 } from '../shared.js';
 import { personalRetryKey } from '../schema-helpers.js';
@@ -221,7 +221,8 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
     .select({ id: users.id, name: users.name, email: users.email, role: orgMembers.role, is_agent: users.is_agent })
     .from(orgMembers)
     .innerJoin(users, eq(users.id, orgMembers.user_id))
-    .where(and(eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.is_active, true), activeHumanMemberSql(ctx), personVisibleSql(viewer, users.id)))
+    .where(and(eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.is_active, true), activeHumanMemberSql(ctx),
+      visibleLiveMemberForOrg(orgMembers.org_id), personVisibleSql(viewer, users.id)))
     .limit(100), (row) => row.id);
   const activeProjects = await db
     .select({ id: projects.id, name: projects.name, prefix: projects.prefix })
@@ -618,7 +619,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
   return withActiveReplay('wiki_upsert', args, ctx, async () => {
     let spaceId: string | null = null;
     if (args.space_id || args.space_name) {
-      const spaceResult = await resolveVisibleSpace(ctx, args);
+      const spaceResult = await resolveHumanSpace(ctx, args);
       if (spaceResult.error) return spaceResult.error;
       if (!spaceResult.space) return errorResult('wiki_upsert: space scope requires space_id or space_name');
       spaceId = spaceResult.space.id;
