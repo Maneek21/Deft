@@ -41,5 +41,6 @@ test('every approve surface keeps its failed approvals after the refresh', () =>
     // still name the message it was asked in.
     assert.match(source, /decide\(sourceId, action, 'approve', refreshApprovals\)/, path);
     assert.match(source, /retainedFailures\((msgId|id)\)/, path);
+    assert.match(source, /keepIn=\{sourceId\}/, `${path}: what is kept stays with the request`);
   }
 });

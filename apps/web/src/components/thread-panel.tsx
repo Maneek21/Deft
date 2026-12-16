@@ -52,8 +52,9 @@ import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { CALL_ROOM } from '@/lib/bottom-dock';
 import { useAgentStates, useAgentUserIds } from '@/hooks/use-agent-states';
-import { placeActions, placementKey, type PlacedAction } from '@/lib/approval-place';
+import { isAgentEmployeeAction, placeActions, placementKey, type PlacedAction } from '@/lib/approval-place';
 import { useSteadyReading } from '@/hooks/use-steady-reading';
+import { useHeldPlacement } from '@/hooks/use-held-placement';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { MESSAGE_TEXT } from './message-text';
 import { AnchoredOverlay, useOverlayDismiss } from './overlay-primitives';
@@ -316,8 +317,6 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     return sender.isAgent && !sender.isDefty;
   });
   const agentStates = useAgentStates(connectedAgentShown);
-  // Which user each agent is, so a card asked in this thread sits under the agent's own reply (170, piece 32).
-  const agentUserIds = useAgentUserIds(connectedAgentShown);
   // An open picture belongs to its thread: another thread never shows it.
   const [lightbox, setLightbox] = useState<{ threadId: string; src: string } | null>(null);
   const lightboxSrc = lightbox?.threadId === messageId ? lightbox.src : null;
@@ -733,15 +732,25 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   };
   // A reply's cards, receipts and kept failures sit under the proposing agent's own later reply in this thread once
   // there is one (lib/approval-place.ts); the parent keeps its own. A decision still names the message asked in.
-  const placedReplyActions = useMemo(() => placeActions({
+  // Which user each agent is, so a card asked in this thread sits under the agent's own reply (170, piece 32); read as
+  // soon as the room has an agent's action, so the first live answer does not show the card above it first.
+  const roomHasAgentActions = Object.values(pendingByMessage ?? {}).some((list) => list.some(isAgentEmployeeAction))
+    || replies.some((reply) => roomActions(undefined, receiptsFor(reply.id), retainedFailures(reply.id)).some(isAgentEmployeeAction));
+  const agentUserIds = useAgentUserIds(connectedAgentShown || roomHasAgentActions);
+  const placedNextReplyActions = useMemo(() => placeActions({
     messages: replies.map((reply) => ({ ...reply, parent_id: messageId })),
     actionsFor: (id) => roomActions(pendingByMessage?.[id], receiptsFor(id), retainedFailures(id)),
     agentUserIds,
+    // The parent draws its own, also when a reply names one of them.
+    shownElsewhere: new Set([messageId]),
   }), [replies, messageId, agentUserIds, pendingByMessage, receiptsFor, retainedFailures]);
+  // A card the person is using stays where it is until they put it down (hooks/use-held-placement.ts).
+  const shownReplyIds = useMemo(() => new Set(replies.map((reply) => reply.id)), [replies]);
+  const { placed: placedReplyActions, reportInUse } = useHeldPlacement(placedNextReplyActions, listRef, shownReplyIds);
   // A card that moves to the agent's reply leaves what the person is reading where it was.
   useSteadyReading(listRef, listEnd, placementKey(placedReplyActions), '[data-thread-reply]', 'data-thread-reply');
   const renderPendingActions = (msgId: string, isParent: boolean) => {
-    const placed: PlacedAction<AgentAction>[] = isParent
+    const placed: readonly PlacedAction<AgentAction>[] = isParent
       ? roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId)).map((action) => ({ sourceId: msgId, action }))
       : placedReplyActions.get(msgId) ?? [];
     if (placed.length === 0) return null;
@@ -757,6 +766,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
               onApprove={() => decide(sourceId, action, 'approve', refreshApprovals)}
               onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
               keepIn={sourceId}
+              onInUse={(inUse) => reportInUse(action.id, inUse)}
             />
           </Fragment>
         ))}

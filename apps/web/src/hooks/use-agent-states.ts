@@ -16,9 +16,9 @@ type AgentRow = AgentStateFacts & { id?: unknown; user_id: string };
  * guest, the agents they share a space with). Nothing is read until `wanted`
  * (a connected agent is on the screen), and one read serves every caller.
  */
-function useAgentRows(wanted: boolean): AgentRow[] | undefined {
+function useAgentRows(wanted: boolean): { rows: AgentRow[] | undefined; failed: boolean } {
   const { sessionCacheScope } = useAuth();
-  const { data } = useSWR(
+  const { data, error } = useSWR(
     wanted && sessionCacheScope ? ['agent-states', sessionCacheScope] : null,
     async () => {
       const response = await api.get('/api/agent-employees');
@@ -27,7 +27,7 @@ function useAgentRows(wanted: boolean): AgentRow[] | undefined {
     },
     { refreshInterval: REFRESH_MS, dedupingInterval: 10_000, shouldRetryOnError: false },
   );
-  return Array.isArray(data) ? data : undefined;
+  return { rows: Array.isArray(data) ? data : undefined, failed: error !== undefined };
 }
 
 /**
@@ -35,23 +35,24 @@ function useAgentRows(wanted: boolean): AgentRow[] | undefined {
  * first read fails, nothing is said rather than something guessed.
  */
 export function useAgentStates(wanted: boolean): AgentStates {
-  const data = useAgentRows(wanted);
+  // The badges keep what the last good read said, as before.
+  const data = useAgentRows(wanted).rows;
   return useMemo(() => (data ? agentStatesByUser(data) : NONE), [data]);
 }
 
 /**
  * Each visible agent's user id, by agent employee id, from the same read; null
- * until it has loaded, and when it failed, so nothing is placed by a guess
- * (lib/approval-place.ts).
+ * until it has loaded, and while the last read failed (also a refresh after a
+ * good read), so nothing is placed by a guess (lib/approval-place.ts).
  */
 export function useAgentUserIds(wanted: boolean): ReadonlyMap<string, string> | null {
-  const data = useAgentRows(wanted);
+  const { rows: data, failed } = useAgentRows(wanted);
   return useMemo(() => {
-    if (!data) return null;
+    if (!data || failed) return null;
     const map = new Map<string, string>();
     for (const row of data) {
       if (typeof row.id === 'string' && row.id && typeof row.user_id === 'string' && row.user_id) map.set(row.id, row.user_id);
     }
     return map;
-  }, [data]);
+  }, [data, failed]);
 }

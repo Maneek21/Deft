@@ -87,8 +87,9 @@ import { personName } from '@/lib/person-name';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { useAgentStates, useAgentUserIds } from '@/hooks/use-agent-states';
-import { placeActions, placementKey } from '@/lib/approval-place';
+import { isAgentEmployeeAction, isDrawnChatMessage, placeActions, placementKey } from '@/lib/approval-place';
 import { useSteadyReading } from '@/hooks/use-steady-reading';
+import { useHeldPlacement } from '@/hooks/use-held-placement';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { REMINDER_CHOICES, reminderTime, type ReminderChoice } from '@/lib/message-reminders';
 import { parseReminderTime } from './slash-command-autocomplete';
@@ -544,8 +545,6 @@ export function SpaceChat({
     return sender.isAgent && !sender.isDefty;
   });
   const agentStates = useAgentStates(connectedAgentShown);
-  // Which user each agent is, from the same read, so its approval card can sit under its own message (170, piece 32).
-  const agentUserIds = useAgentUserIds(connectedAgentShown);
   const messageEventScopeRef = useRef(new ChatMessageEventScope());
   useLayoutEffect(() => messageEventScopeRef.current.commit(spaceId, sessionCacheScope), [spaceId, sessionCacheScope]);
   const [typingUsers, setTypingUsers] = useState<Map<string, string>>(new Map());
@@ -662,6 +661,11 @@ export function SpaceChat({
   // What waits under a message, then the receipts of what is finished.
   const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
   const actionsUnder = (msgId: string) => roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId));
+  // Which user each agent is, from the same read, so its approval card can sit under its own message (170, piece 32).
+  // Read as soon as the room has an agent's action, so the first live answer does not show the card above it first.
+  const roomHasAgentActions = Object.values(pendingByMessage ?? {}).some((list) => list.some(isAgentEmployeeAction))
+    || messages.some((message) => actionsUnder(message.id).some(isAgentEmployeeAction));
+  const agentUserIds = useAgentUserIds(connectedAgentShown || roomHasAgentActions);
   const refreshApprovals = () => {
     // Fresh lists: a read already out (a poll) may be from before the decision (lib/room-approvals-read.ts).
     if (receiptsKey) { markRoomApprovalsStale(receiptsKey); swrMutate(receiptsKey); }
@@ -671,12 +675,15 @@ export function SpaceChat({
   };
   // Each card, receipt and kept failure under the proposing agent's own message once it has one, else under the
   // request it was asked in (lib/approval-place.ts). A decision still names the request.
-  const placedActions = useMemo(
+  const placedNext = useMemo(
     () => placeActions({ messages, actionsFor: actionsUnder, agentUserIds }),
     // actionsUnder reads these three.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [messages, agentUserIds, pendingByMessage, receiptsFor, retainedFailures],
   );
+  // A card the person is using stays where it is until they put it down (hooks/use-held-placement.ts).
+  const shownMessageIds = useMemo(() => new Set(messages.map((message) => message.id)), [messages]);
+  const { placed: placedActions, reportInUse } = useHeldPlacement(placedNext, scrollContainerRef, shownMessageIds);
   // A card that moves to the agent's message leaves what the person is reading where it was.
   useSteadyReading(scrollContainerRef, listEnd, placementKey(placedActions), '[data-message-id]', 'data-message-id');
   const pendingActionsLoaded = pendingByMessage !== undefined
@@ -1793,10 +1800,7 @@ export function SpaceChat({
           )}
           </div>
           {messages
-            .filter((m) => {
-              const meta = ((m as any).metadata ?? {}) as Record<string, unknown>;
-              return meta.kind !== 'tool_result' && meta.hidden !== true;
-            })
+            .filter((m) => isDrawnChatMessage(m as { metadata?: unknown }))
             .map((msg, i, visibleMessages) => {
             const prev = i > 0 ? visibleMessages[i - 1] : null;
             const grouped = prev ? shouldGroup(prev, msg) : false;
@@ -2223,6 +2227,7 @@ export function SpaceChat({
                                   onApprove={() => decide(sourceId, action, 'approve', refreshApprovals)}
                                   onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
                                   keepIn={sourceId}
+                                  onInUse={(inUse) => reportInUse(action.id, inUse)}
                                 />
                               </Fragment>
                             ))}
@@ -2392,6 +2397,7 @@ export function SpaceChat({
                                   onApprove={() => decide(sourceId, action, 'approve', refreshApprovals)}
                                   onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
                                   keepIn={sourceId}
+                                  onInUse={(inUse) => reportInUse(action.id, inUse)}
                                 />
                               </Fragment>
                             ))}

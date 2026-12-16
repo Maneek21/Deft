@@ -144,3 +144,60 @@ test('times unknown: list order decides "after"', () => {
   const earlier = [msg('reply', 'u-scout', 0, { created_at: null }), msg('ask', 'u-nadia', 0, { created_at: null })];
   assert.equal(place(earlier, { ask: [act('card', 'e-scout', 1)] }).where.card, 'ask');
 });
+
+// ---- Round 2 (council 1) ----
+
+test('A. a silent first card: Scout raises A without a word, then answers the second request in words: A stays under its request, B goes under B\'s answer', () => {
+  const messages = [msg('ask1', 'u-nadia', 0), msg('ask2', 'u-nadia', 3), msg('reply2', 'u-scout', 4)];
+  // card A half a minute after its request; card B with Scout's words.
+  const placed = placeActions({ messages, actionsFor: (id) => ({ ask1: [{ ...act('cardA', 'e-scout', 0), created_at: new Date(Date.parse(at(0)) + 30_000).toISOString() }], ask2: [act('cardB', 'e-scout', 4)] } as Record<string, AgentAction[]>)[id], agentUserIds: AGENTS });
+  const where = Object.fromEntries([...placed].flatMap(([anchor, list]) => list.map((entry) => [entry.action.id, anchor])));
+  assert.deepEqual(where, { cardA: 'ask1', cardB: 'reply2' });
+});
+
+test('A. dismissing the first of two answered cards (no kept row): the second stays under its own answer', () => {
+  const messages = [msg('askA', 'u-nadia', 0), msg('askB', 'u-nadia', 1), msg('replyA', 'u-scout', 2), msg('replyB', 'u-scout', 3)];
+  const both = place(messages, { askA: [act('a', 'e-scout', 2)], askB: [act('b', 'e-scout', 3)] }).where;
+  assert.deepEqual(both, { a: 'replyA', b: 'replyB' });
+  assert.deepEqual(place(messages, { askB: [act('b', 'e-scout', 3)] }).where, { b: 'replyB' }, 'A gone: B does not move to A\'s answer');
+});
+
+test('B. a message that names another action is never taken by a request, also when that action is not on this screen', () => {
+  const file = msg('fileB', 'u-prism', 4, { metadata: { is_agent_reply: true, subtype: 'agent_document', agent_action_id: 'sendB', source_message_id: 'askB' } });
+  const messages = [msg('askA', 'u-nadia', 0), msg('askB', 'u-nadia', 2), file];
+  // B was approved first; its file came before its receipt was read, so only A is on screen.
+  assert.deepEqual(place(messages, { askA: [act('sendA', 'e-prism', 3)] }).where, { sendA: 'askA' });
+  // Both orders of the two reads.
+  assert.deepEqual(place(messages, { askA: [act('sendA', 'e-prism', 3)], askB: [act('sendB', 'e-prism', 3)] }).where, { sendA: 'askA', sendB: 'fileB' });
+});
+
+test('C. a request\'s actions share the message that names one of them; a later request keeps its own answer', () => {
+  const file = msg('file', 'u-prism', 2, { metadata: { is_agent_reply: true, subtype: 'agent_document', agent_action_id: 'send', source_message_id: 'ask' } });
+  const messages = [msg('ask', 'u-nadia', 0), file, msg('ask2', 'u-nadia', 3), msg('reply2', 'u-prism', 4)];
+  const { where } = place(messages, { ask: [act('send', 'e-prism', 1), act('task', 'e-prism', 1)], ask2: [act('task2', 'e-prism', 4)] });
+  assert.deepEqual(where, { send: 'file', task: 'file', task2: 'reply2' });
+});
+
+test('E. the request is outside the loaded page, its file inside: the receipt shows under the file, named by the request', () => {
+  const file = msg('file', 'u-prism', 60, { metadata: { is_agent_reply: true, subtype: 'agent_document', agent_action_id: 'send', source_message_id: 'old-ask' } });
+  const receipt = { ...act('send', 'e-prism', 59), status: 'executed', approval_status: 'approved' };
+  const lists: Record<string, AgentAction[]> = { 'old-ask': [receipt] };
+  const placed = placeActions({ messages: [file, msg('later', 'u-nadia', 61)], actionsFor: (id) => lists[id], agentUserIds: AGENTS });
+  assert.deepEqual(placed.get('file')?.map((entry) => [entry.action.id, entry.sourceId]), [['send', 'old-ask']]);
+  // Not in the room's lists: nothing, as before. Another agent's file naming it: nothing.
+  assert.equal(placeActions({ messages: [file], actionsFor: () => undefined, agentUserIds: AGENTS }).size, 0);
+  const forged = msg('forged', 'u-scout', 60, { metadata: { agent_action_id: 'send', source_message_id: 'old-ask' } });
+  assert.equal(placeActions({ messages: [forged], actionsFor: (id) => lists[id], agentUserIds: AGENTS }).size, 0);
+  // A thread's parent draws its own: not again under the reply.
+  assert.equal(placeActions({ messages: [file], actionsFor: (id) => lists[id], agentUserIds: AGENTS, shownElsewhere: new Set(['old-ask']) }).size, 0);
+  // Once the older page is loaded, it is drawn once, under the file.
+  const all = placeActions({ messages: [msg('old-ask', 'u-nadia', 58), file], actionsFor: (id) => lists[id], agentUserIds: AGENTS });
+  assert.deepEqual([...all].map(([anchor, list]) => [anchor, list.map((entry) => entry.action.id)]), [['file', ['send']]]);
+});
+
+test('G1. rows chat does not draw (tool results, hidden) never hold a card', () => {
+  for (const metadata of [{ kind: 'tool_result' }, { hidden: true }]) {
+    const messages = [msg('ask', 'u-nadia', 0), msg('unseen', 'u-scout', 1, { metadata })];
+    assert.equal(place(messages, { ask: [act('card', 'e-scout', 1)] }).where.card, 'ask', JSON.stringify(metadata));
+  }
+});

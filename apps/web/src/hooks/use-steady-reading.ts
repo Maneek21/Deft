@@ -52,27 +52,24 @@ function holdIn(scroller: HTMLElement, before: ReadingPlace, rowSelector: string
  * stays where it is: the row at the top of the list is put back in its place. Not while the list keeps to its end
  * (hooks/use-keep-at-end.ts), which does its own keeping. Browsers that anchor scrolling themselves leave nothing to
  * put back.
+ *
+ * The place is measured when the person scrolls (at once, so a move in the same frame compares with it), on opening
+ * and after each move: never on an ordinary render, so typing, presence and hover cost no layout read.
  */
 export function useSteadyReading(list: RefObject<HTMLElement | null>, keeper: { readonly staying: boolean }, changeKey: string,
   rowSelector: string, idAttribute: string) {
   const place = useRef<ReadingPlace | null>(null);
-  // Declared before the note below, so it compares with the place read before this change.
   useBrowserLayoutEffect(() => {
     const scroller = list.current;
     const before = place.current;
     if (scroller && before && !keeper.staying) holdIn(scroller, before, rowSelector, idAttribute);
+    place.current = noteIn(scroller, rowSelector, idAttribute);
   }, [changeKey, list, keeper, rowSelector, idAttribute]);
-  // After every change on screen, where the person is reading now.
-  useBrowserLayoutEffect(() => { place.current = noteIn(list.current, rowSelector, idAttribute); });
   useEffect(() => {
     const scroller = list.current;
     if (!scroller) return;
-    let frame = 0;
-    const onScroll = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => { place.current = noteIn(scroller, rowSelector, idAttribute); });
-    };
+    const onScroll = () => { place.current = noteIn(scroller, rowSelector, idAttribute); };
     scroller.addEventListener('scroll', onScroll, { passive: true });
-    return () => { scroller.removeEventListener('scroll', onScroll); cancelAnimationFrame(frame); };
+    return () => scroller.removeEventListener('scroll', onScroll);
   }, [list, rowSelector, idAttribute]);
 }

@@ -7,7 +7,7 @@
  */
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
-import { agent, at, bundle, file, human, mount, pause, row, until, type Mounted } from './settled-note-mount';
+import { agent, at, bundle, calls, file, human, mount, pause, row, until, type Mounted } from './settled-note-mount';
 
 const SCOUT = { id: 'e-scout', user_id: 'u-scout', name: 'Scout', is_active: true, unhealthy: false };
 const PRISM = { id: 'e-prism', user_id: 'u-prism', name: 'Prism', is_active: true, unhealthy: false };
@@ -31,7 +31,10 @@ import { createRoot } from 'react-dom/client';
 import { chatContext } from 'settled-session';
 import { AuthContext, useAuth } from '@/lib/auth-context';
 import { ChatContext } from '@/lib/chat-context';
+import { setActiveSessionCacheScope } from '@/lib/session-cache';
 import { SpaceChat } from ${file('src/components/space-chat.tsx')};
+// Signed in, as the app is: what is decided here is kept for this session (lib/approval-decision.ts).
+setActiveSessionCacheScope('mounted-session');
 const { spaceId, spaceName, spaceType } = globalThis.__settled;
 const spaces = [{ id: spaceId, name: spaceName, type: spaceType, description: null, topic: null, is_default: false }];
 globalThis.__settled.root = createRoot(document.getElementById('root'));
@@ -45,7 +48,9 @@ import { createRoot } from 'react-dom/client';
 import { chatContext } from 'settled-session';
 import { AuthContext, useAuth } from '@/lib/auth-context';
 import { ChatContext } from '@/lib/chat-context';
+import { setActiveSessionCacheScope } from '@/lib/session-cache';
 import ChatPage from ${file('src/app/(app)/chat/page.tsx')};
+setActiveSessionCacheScope('mounted-session');
 const spaces = [{ id: 'c1', name: 'beacon-2-launch', type: 'channel', description: null, topic: null, is_default: false }];
 function Harness() {
   const [threadMessage, setThreadMessage] = useState(null);
@@ -64,10 +69,13 @@ before(async () => { [roomCode, pageCode] = await Promise.all([bundle(ROOM_ENTRY
 const opened: Mounted[] = [];
 after(async () => { for (const mounted of opened) await mounted.close(); });
 
-type Room = { history: object[]; pending: object[]; receipts?: object[]; agents: object[] | 'fail'; members?: object[] };
+type Answer = (method: string, bare: string) => unknown;
+type Room = { history: object[]; pending: object[]; receipts?: object[]; agents: object[] | 'fail'; members?: object[]; answer?: Answer };
 
 function openRoom(room: Room, space = { spaceId: 'c1', spaceName: 'beacon-2-launch', spaceType: 'channel' }, windowProps: Record<string, unknown> = {}) {
-  const mounted = mount(roomCode, `http://127.0.0.1/chat?space=${space.spaceId}`, space, (_method, bare) => {
+  const mounted = mount(roomCode, `http://127.0.0.1/chat?space=${space.spaceId}`, space, (method, bare) => {
+    const own = room.answer?.(method, bare);
+    if (own !== undefined) return own;
     if (bare === `/api/messages/${space.spaceId}`) return { body: { messages: room.history, next_cursor: null } };
     if (bare === '/api/agent/actions/pending-by-space') return { body: room.pending };
     if (bare === '/api/agent/actions/settled-by-space') return { body: room.receipts ?? [] };
@@ -112,6 +120,8 @@ const CARD_ = { card: 'act-scout' };
 test('a channel: the reply arrives over the socket after the card, and the card moves under it: request, note, reply, card', async () => {
   const mounted = openRoom({ history: [ask(null), scoutNote(null)], pending: [CARD], agents: [SCOUT] });
   await until(mounted, () => marker(mounted, 'act-scout') !== null && textAt(mounted, SENT_TO_SCOUT) !== null, 'the card and the note');
+  // The room has Scout's action: the agent list is read now, before any word from Scout (round 2, G3).
+  await until(mounted, () => calls(mounted, '/api/agent-employees') > 0, 'the agent list read before the reply');
   assert.equal(anchorOf(mounted, 'act-scout'), 'ask', 'no agent message yet: under the request, as before');
   assertOrder(mounted, [ASK_, CARD_, NOTE_], 'before the reply');
 
@@ -211,11 +221,14 @@ const pairFile = (pair: Pair) => ({
     { is_agent_reply: true, subtype: 'agent_document', agent_action_id: `${pair.key}-send`, source_message_id: `${pair.key}-ask` }),
   file_ids: [`${pair.key}-f`], files: [{ id: `${pair.key}-f`, url: `/api/files/${pair.key}-f`, name: 'Beacon-week-2.md', type: 'text/markdown', size: 1200 }],
 });
+const receiptOf = (executedAt: string) => ({ approved_by_name: 'Nadia', ran_without_approval: false, executed_at: executedAt, undone_at: null,
+  undone_by_name: null, can_undo: false, undo_until: null, handed_to_name: null });
 const pairSend = (pair: Pair, finished: boolean) => ({
   id: `${pair.key}-send`, message_id: `${pair.key}-ask`, action: 'document_send', agent_employee_id: 'e-prism', employee_name: 'Prism', proposer: 'employee',
   params: { filename: 'Beacon-week-2.md', target: { user_id: 'u-priya' } }, created_at: when(pair, 1), approval_tier: 'full',
+  // As settled-by-space lists a finished one: approved, run, with its receipt (and no `status`).
   ...(finished
-    ? { status: 'executed', approval_status: 'approved', executed_at: when(pair, 2) }
+    ? { approval_status: 'approved', executed_at: when(pair, 2), receipt: receiptOf(when(pair, 2)) }
     : { status: 'pending', approval_status: 'pending' }),
   review_level: 'card', connected_tool: false, content_withheld: false, content_redacted: false, target: null,
 });
@@ -253,5 +266,256 @@ test('week 2, reloaded with all three sends approved and sent: each receipt sits
     assert.ok(askNode.compareDocumentPosition(noteRow) & 4 && noteRow.compareDocumentPosition(fileNode) & 4
       && fileNode.compareDocumentPosition(marker(mounted, `${pair.key}-send`)!) & 4, `${pair.key}: request, note, file, receipt`);
   }
+  assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
+});
+
+// ---- Round 2 (council 1): a card in use does not move; real decisions on moved cards; a request outside the page ----
+
+type Thread = { replies: object[]; pending: object[]; receipts: object[]; answer?: Answer };
+const THREAD_ROOT = { ...row('c1', 'root', 'u-priya', 'Priya Shah', 'human', 20, 'Pricing follow-ups for launch.'), reply_count: 3 };
+
+/** The chat page with the thread under `root` open; its lists are read from `thread` each time, so a test can change them. */
+function openThread(thread: Thread) {
+  const mounted = mount(pageCode, 'http://127.0.0.1/chat?space=c1&thread=root', {}, (method, bare) => {
+    const own = thread.answer?.(method, bare);
+    if (own !== undefined) return own;
+    if (bare === '/api/messages/c1') return { body: { messages: [THREAD_ROOT], next_cursor: null } };
+    if (bare === '/api/messages/root/thread') return { body: { parent: THREAD_ROOT, replies: thread.replies } };
+    if (bare === '/api/agent/actions/pending-by-space') return { body: thread.pending };
+    if (bare === '/api/agent/actions/settled-by-space') return { body: thread.receipts };
+    if (bare === '/api/agent-employees') return { body: [SCOUT] };
+    if (bare === '/api/spaces/c1/members' || bare === '/api/members') return { body: [human('u-priya', 'Priya Shah'), agent('u-scout', 'Scout')] };
+    if (bare === '/api/spaces/c1') return { body: { id: 'c1', name: 'beacon-2-launch', type: 'channel' } };
+    return undefined;
+  });
+  opened.push(mounted);
+  return mounted;
+}
+
+type Where = 'chat' | 'thread';
+/** A room (chat) or thread with the request, its note and Scout's waiting card; Scout has not answered yet unless `answered`. */
+function openPlace(where: Where, lists: { pending: object[]; receipts: object[]; answer?: Answer }, answered = false) {
+  const parent = where === 'chat' ? null : 'root';
+  const history = [ask(parent), scoutNote(parent), ...(answered ? [reply(parent)] : [])];
+  if (where === 'chat') {
+    const room: Room = { history, pending: lists.pending, receipts: lists.receipts, agents: [SCOUT] };
+    room.answer = (method, bare) => (bare === '/api/agent/actions/pending-by-space' ? { body: lists.pending }
+      : bare === '/api/agent/actions/settled-by-space' ? { body: lists.receipts } : lists.answer?.(method, bare));
+    return openRoom(room);
+  }
+  return openThread({ replies: history, get pending() { return lists.pending; }, get receipts() { return lists.receipts; }, answer: lists.answer } as Thread);
+}
+const replyRow = (where: Where) => reply(where === 'chat' ? null : 'root');
+
+/** The card (or receipt, or kept failure) drawn right after its marker. */
+const cardOf = (mounted: Mounted, id: string) => marker(mounted, id)?.nextElementSibling ?? null;
+type Button = { textContent: string | null; disabled: boolean; isConnected: boolean; click(): void; focus(): void; blur(): void; getAttribute(name: string): string | null };
+const primary = (mounted: Mounted, id: string): Button | null => (cardOf(mounted, id)?.querySelector('button.deft-btn-primary') as Button | null) ?? null;
+const named = (mounted: Mounted, id: string, name: RegExp) =>
+  ([...(cardOf(mounted, id)?.querySelectorAll('button') ?? [])] as Button[]).find((button) => name.test(button.textContent ?? '')) ?? null;
+/** The card's marker comes after Scout's reply in the page (its place, in chat and in the thread panel). */
+const underReply = (mounted: Mounted, id = 'act-scout') => {
+  const text = textAt(mounted, REPLY_TEXT);
+  const card = marker(mounted, id);
+  return Boolean(text && card && text.compareDocumentPosition(card) & 4);
+};
+/** The person moves on to another control (a lost focus would go back to a receipt just pressed: ActionLine). */
+function focusElsewhere(mounted: Mounted) {
+  let other = mounted.document.getElementById('elsewhere');
+  if (!other) {
+    other = mounted.document.createElement('button');
+    other.id = 'elsewhere';
+    other.textContent = 'Elsewhere';
+    mounted.document.body.appendChild(other);
+  }
+  other.focus();
+}
+const enabledApprove = (mounted: Mounted, id: string) => {
+  const button = primary(mounted, id);
+  return Boolean(button && !button.disabled && !/^Review/.test(button.textContent ?? ''));
+};
+/** The approve and reject calls sent, as plain strings (the page's own array is from another realm). */
+type Call = { method: string; path: string };
+const apiCalls = (mounted: Mounted): Call[] => Array.from((mounted.window.__deftApiCalls ?? []) as Call[]);
+const decisions = (mounted: Mounted): string[] => apiCalls(mounted)
+  .filter((call) => call.method === 'POST' && /\/api\/agent\/actions\/.+\/(approve|reject)$/.test(call.path))
+  .map((call) => String(call.path));
+const DONE_CARD = { ...CARD, approval_status: 'approved', executed_at: at(31), result: { task_id: 't-1' }, receipt: receiptOf(at(31)) };
+const APPROVED = { body: { success: true, status: 'approved', result: { task_id: 't-1' } } };
+
+for (const where of ['chat', 'thread'] as const) {
+  test(`D. ${where}: Approve has focus when Scout's reply arrives: the card waits, focus stays on Approve; it moves once focus leaves`, async () => {
+    const mounted = openPlace(where, { pending: [CARD], receipts: [] });
+    await until(mounted, () => primary(mounted, 'act-scout') !== null, 'the card and its button');
+    const button = primary(mounted, 'act-scout')!;
+    button.focus();
+    assert.equal(mounted.document.activeElement, button);
+    mounted.window.__deftDeliver('message:new', replyRow(where));
+    await until(mounted, () => textAt(mounted, REPLY_TEXT) !== null, 'the reply');
+    await pause(500);
+    assert.equal(underReply(mounted), false, 'in use: not moved');
+    assert.equal(mounted.document.activeElement, button, 'focus stays on the same Approve');
+    assert.ok(button.isConnected, 'the same button, not a new card');
+    button.blur();
+    await until(mounted, () => underReply(mounted), 'moved under the reply once focus left');
+    assertOneCard(mounted, 'act-scout');
+    assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
+  });
+
+  test(`D. ${where}: details open when Scout's reply arrives: they stay open; the card moves once they are closed`, async () => {
+    const mounted = openPlace(where, { pending: [CARD], receipts: [] });
+    await until(mounted, () => named(mounted, 'act-scout', /^Details$/) !== null, 'the card');
+    named(mounted, 'act-scout', /^Details$/)!.click();
+    await until(mounted, () => named(mounted, 'act-scout', /^Details$/)?.getAttribute('aria-expanded') === 'true', 'details open');
+    mounted.window.__deftDeliver('message:new', replyRow(where));
+    await until(mounted, () => textAt(mounted, REPLY_TEXT) !== null, 'the reply');
+    await pause(500);
+    assert.equal(underReply(mounted), false, 'in use: not moved');
+    assert.equal(named(mounted, 'act-scout', /^Details$/)?.getAttribute('aria-expanded'), 'true', 'details still open');
+    named(mounted, 'act-scout', /^Details$/)!.click();
+    focusElsewhere(mounted);
+    await until(mounted, () => underReply(mounted), 'moved once the details closed');
+    assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
+  });
+
+  test(`D. ${where}: Approve pressed, the decision still out, when Scout's reply arrives: no Approve comes back, and the receipt ends under the reply`, async () => {
+    let answerNow: (value: unknown) => void = () => {};
+    const lists: { pending: object[]; receipts: object[]; answer?: Answer } = { pending: [CARD], receipts: [] };
+    lists.answer = (method, bare) => (method === 'POST' && bare === '/api/agent/actions/act-scout/approve'
+      ? new Promise((resolve) => { answerNow = resolve; }) : undefined);
+    const mounted = openPlace(where, lists);
+    await until(mounted, () => enabledApprove(mounted, 'act-scout'), 'the card, ready');
+    primary(mounted, 'act-scout')!.click();
+    await until(mounted, () => decisions(mounted).length === 1, 'the approval sent');
+    mounted.window.__deftDeliver('message:new', replyRow(where));
+    await until(mounted, () => textAt(mounted, REPLY_TEXT) !== null, 'the reply');
+    await pause(500);
+    assert.equal(underReply(mounted), false, 'a decision out: not moved');
+    assert.equal(enabledApprove(mounted, 'act-scout'), false, 'no enabled Approve while it is out');
+    // The server answers, and its lists now say it is done.
+    lists.pending = [];
+    lists.receipts = [DONE_CARD];
+    answerNow(APPROVED);
+    // Focus goes to the receipt in its place (the card is still in use while focus is in it).
+    await until(mounted, () => cardOf(mounted, 'act-scout')?.getAttribute('role') === 'status', 'the receipt');
+    assert.equal(enabledApprove(mounted, 'act-scout'), false, 'no enabled Approve came back');
+    focusElsewhere(mounted);
+    await until(mounted, () => underReply(mounted) && cardOf(mounted, 'act-scout')?.getAttribute('role') === 'status', 'the receipt under the reply');
+    assert.equal(enabledApprove(mounted, 'act-scout'), false, 'no enabled Approve again');
+    assertOneCard(mounted, 'act-scout');
+    assert.deepEqual(decisions(mounted), ['/api/agent/actions/act-scout/approve']);
+    assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
+  });
+
+  for (const decision of ['approve', 'reject'] as const) {
+    test(`F. ${where}: ${decision === 'approve' ? 'Approve' : 'Dismiss'} pressed on a card under Scout's reply: the decision is for the request's action, and the card stays drawn once`, async () => {
+      const lists: { pending: object[]; receipts: object[]; answer?: Answer } = { pending: [CARD], receipts: [] };
+      lists.answer = (method, bare) => {
+        if (method !== 'POST' || !bare.startsWith('/api/agent/actions/')) return undefined;
+        lists.pending = [];
+        if (decision === 'approve') lists.receipts = [DONE_CARD];
+        return decision === 'approve' ? APPROVED : { body: { success: true, status: 'rejected' } };
+      };
+      const mounted = openPlace(where, lists, true);
+      await until(mounted, () => underReply(mounted) && enabledApprove(mounted, 'act-scout'), 'the card under the reply');
+      (decision === 'approve' ? primary(mounted, 'act-scout') : named(mounted, 'act-scout', /^Dismiss$/))!.click();
+      await until(mounted, () => decisions(mounted).length === 1, 'the decision sent');
+      assert.deepEqual(decisions(mounted), [`/api/agent/actions/act-scout/${decision}`]);
+      focusElsewhere(mounted);
+      await pause(600);
+      assert.equal(enabledApprove(mounted, 'act-scout'), false, 'nothing to approve again');
+      if (decision === 'approve') {
+        await until(mounted, () => cardOf(mounted, 'act-scout')?.getAttribute('role') === 'status', 'the receipt');
+        assert.ok(underReply(mounted), 'the receipt under the reply');
+        assertOneCard(mounted, 'act-scout');
+      } else {
+        assert.ok(mounted.document.querySelectorAll('[data-approval-place="act-scout"]').length <= 1, 'never drawn twice');
+      }
+      assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
+    });
+  }
+}
+
+test('F. a kept failure on a card under Scout\'s thread reply stays there, named by the request, after the lists are read again', async () => {
+  const lists: { pending: object[]; receipts: object[]; answer?: Answer } = { pending: [CARD], receipts: [] };
+  const failed = { ...CARD, approval_status: 'approved', error: 'The launch project is archived.', decided_by_viewer: true };
+  lists.answer = (method, bare) => {
+    // The card reads the action again after a failure.
+    if (method === 'GET' && bare === '/api/agent/actions/act-scout') return { body: failed };
+    if (method !== 'POST' || bare !== '/api/agent/actions/act-scout/approve') return undefined;
+    lists.pending = [];
+    return { body: { status: 'failed', message: 'approved, but it did not complete', error: 'The launch project is archived.' } };
+  };
+  const mounted = openPlace('thread', lists, true);
+  await until(mounted, () => underReply(mounted) && enabledApprove(mounted, 'act-scout'), 'the card under the reply');
+  const pendingReads = () => apiCalls(mounted)
+    .filter((call) => String(call.path).startsWith('/api/agent/actions/pending-by-space')).length;
+  const before = pendingReads();
+  primary(mounted, 'act-scout')!.click();
+  await until(mounted, () => textAt(mounted, 'The launch project is archived.') !== null, 'the failure shown');
+  focusElsewhere(mounted);
+  await until(mounted, () => pendingReads() > before, 'the lists read again');
+  await pause(600);
+  assert.ok(textAt(mounted, 'The launch project is archived.'), 'still shown after the lists dropped it');
+  assert.ok(underReply(mounted), 'under the reply');
+  assertOneCard(mounted, 'act-scout');
+  assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
+});
+
+/** Approve the card for `id`, through a review or confirm step if the card asks for one. */
+async function approveCard(mounted: Mounted, id: string) {
+  for (let step = 0; step < 8; step += 1) {
+    const dialog = mounted.document.querySelector('[role="alertdialog"], [role="dialog"]');
+    if (dialog) { ([...dialog.querySelectorAll('button')] as Button[]).pop()?.click(); return; }
+    const button = primary(mounted, id);
+    if (!button || button.disabled) { await pause(150); continue; }
+    const review = /^Review/.test(button.textContent ?? '');
+    button.click();
+    await pause(review ? 700 : 200);
+    if (!review && decisions(mounted).length > 0) return;
+  }
+  assert.fail(`could not approve ${id}: ${cardOf(mounted, id)?.textContent}`);
+}
+
+test('F. week 2 live: the 4:15 PM send is approved, its file arrives: the receipt shows under the file and nothing waits; after a reload the same', async () => {
+  const [p1, p2, p3] = PAIRS as [Pair, Pair, Pair];
+  const room: Room = {
+    history: [pairAsk(p1), pairNote(p1), pairFile(p1), pairAsk(p2), pairNote(p2), pairFile(p2), pairAsk(p3), pairNote(p3)],
+    pending: [pairSend(p3, false)], receipts: [pairSend(p2, true), pairSend(p1, true)], agents: [PRISM], members: PRISM_MEMBERS,
+  };
+  room.answer = (method, bare) => {
+    if (bare === '/api/agent/actions/pending-by-space') return { body: room.pending };
+    if (bare === '/api/agent/actions/settled-by-space') return { body: room.receipts };
+    if (method !== 'POST' || bare !== '/api/agent/actions/p3-send/approve') return undefined;
+    room.pending = [];
+    room.receipts = [pairSend(p3, true), ...room.receipts!];
+    return { body: { success: true, status: 'approved', result: { message_id: 'p3-file' } } };
+  };
+  const mounted = openRoom(room, PRISM_SPACE);
+  await until(mounted, () => marker(mounted, 'p3-send') !== null && anchorOf(mounted, 'p2-send') === 'p2-file', 'the waiting card and the receipts');
+  await approveCard(mounted, 'p3-send');
+  await until(mounted, () => decisions(mounted).includes('/api/agent/actions/p3-send/approve'), 'approved');
+  mounted.window.__deftDeliver('message:new', pairFile(p3));
+  focusElsewhere(mounted);
+  const shown = (m: Mounted) => PAIRS.every((pair) => anchorOf(m, `${pair.key}-send`) === `${pair.key}-file` && cardOf(m, `${pair.key}-send`)?.getAttribute('role') === 'status');
+  await until(mounted, () => shown(mounted), `each receipt under its own file: ${PAIRS.map((pair) => anchorOf(mounted, `${pair.key}-send`)).join()}`);
+  assert.equal(enabledApprove(mounted, 'p3-send'), false, 'nothing waits');
+  assert.equal(mounted.document.querySelectorAll('[data-approval-place="p3-send"]').length, 1);
+  assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
+
+  const reloaded = openRoom({ history: PAIRS.flatMap((pair) => [pairAsk(pair), pairNote(pair), pairFile(pair)]), pending: [],
+    receipts: room.receipts!, agents: [PRISM], members: PRISM_MEMBERS }, PRISM_SPACE);
+  await until(reloaded, () => shown(reloaded), 'after a reload, each receipt under its own file');
+  assert.equal(enabledApprove(reloaded, 'p3-send'), false);
+  assert.equal(reloaded.problems.length, 0, reloaded.problems.join('\n'));
+});
+
+test('E. a reload where the request is older than the loaded page and its file is in it: the receipt shows under the file', async () => {
+  const p3 = PAIRS[2]!;
+  const mounted = openRoom({ history: [pairFile(p3), dmRow('later', 'u-priya', 'Nadia', 'human', when(p3, 5), 'Thanks, got it.', null)],
+    pending: [], receipts: [pairSend(p3, true)], agents: [PRISM], members: PRISM_MEMBERS }, PRISM_SPACE);
+  await until(mounted, () => anchorOf(mounted, 'p3-send') === 'p3-file' && cardOf(mounted, 'p3-send')?.getAttribute('role') === 'status', 'the receipt under the file');
+  assert.equal(marker(mounted, 'p3-send')!.getAttribute('data-approval-source'), 'p3-ask', 'named by its request');
+  assert.equal(mounted.document.querySelectorAll('[data-approval-place="p3-send"]').length, 1);
   assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
 });

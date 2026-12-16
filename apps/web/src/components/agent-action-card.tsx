@@ -320,6 +320,7 @@ export function AgentActionCard({
   onReject,
   variant = 'review',
   keepIn,
+  onInUse,
 }: {
   action: AgentAction;
   onApprove: () => AgentActionMutationResult | Promise<AgentActionMutationResult>;
@@ -327,6 +328,8 @@ export function AgentActionCard({
   variant?: AgentActionCardVariant;
   /** Where this card is shown (an Inbox lane, a message id), when what is decided on it stays there after its list is read again. */
   keepIn?: string;
+  /** Told when the person starts and stops using the card (a decision out, a review, confirm step or details open). */
+  onInUse?: (inUse: boolean) => void;
 }) {
   // M9 fix round 2 (I1): once the review route refuses this viewer an edit's review (403, 404), the card shows the
   // neutral "Document edit" in place of the private summary, in both variants, as the server shows anyone but the asker.
@@ -477,6 +480,13 @@ export function AgentActionCard({
     <p role="status" className="text-[12px]" style={{ color: 'var(--muted)' }}>Waiting for review</p>
   ) : null;
   const isBusy = resolvedStatus === 'approving' || resolvedStatus === 'rejecting' || resolvedStatus === 'executing';
+  // In use: a decision out, or made here and not yet in the server's list; a review or confirm step open on a waiting
+  // card; details open. A chat that moves cards holds this one where it is until then (hooks/use-held-placement.ts).
+  const inUse = localStatus !== null || showDetails || showReceipt || showAppRunInspector
+    || (serverStatus === 'pending' && (confirming || openedFor === action.id));
+  const reportInUse = useEffectEvent((value: boolean) => onInUse?.(value));
+  useEffect(() => { reportInUse(inUse); }, [inUse]);
+  useEffect(() => () => reportInUse(false), []);
   const hasReceipt = action.has_receipt === true;
   const isAppRunAction = action.action === 'app_run_invoke' || action.source === 'app_run';
   const appRunReference = isAppRunAction
