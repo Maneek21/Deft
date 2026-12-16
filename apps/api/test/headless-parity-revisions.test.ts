@@ -7,10 +7,11 @@ import { db } from '../src/lib/db.js';
 import { humanMessagePost, humanSendMessage } from '../src/lib/mcp-tools/human/domains/chat.js';
 import { humanNoteCreate } from '../src/lib/mcp-tools/human/domains/docs.js';
 import { documentCreateReplay } from '../src/lib/mcp-tools/documents.js';
-import { humanFetch } from '../src/lib/mcp-tools/human/domains/search.js';
-import { humanMemoryList, humanWikiUpsert } from '../src/lib/mcp-tools/human/domains/knowledge.js';
+import { humanAttentionDigest } from '../src/lib/mcp-tools/human/domains/triage.js';
+import { humanSearch, humanFetch } from '../src/lib/mcp-tools/human/domains/search.js';
+import { memoryWriteAdapter, humanMemoryWrite, humanMemoryList, humanWikiUpsert } from '../src/lib/mcp-tools/human/domains/knowledge.js';
 import { humanCalendarEventCreate, humanCalendarEventCancel, humanCalendarEventUpdate } from '../src/lib/mcp-tools/human/domains/calendar.js';
-import { humanTaskUpdate, humanTaskTransition, boundedAssignedTaskPage, humanProjectArchive, humanProjectGet, humanProjectUpdate, humanProjectCreate, humanTaskSavedViewCreate, humanTaskBulkUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
+import { humanTaskSavedViewGet, humanTaskSavedViewList, humanTaskUpdate, humanTaskTransition, boundedAssignedTaskPage, humanProjectArchive, humanProjectGet, humanProjectUpdate, humanProjectCreate, humanTaskSavedViewCreate, humanTaskBulkUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
 import { textResult } from '../src/lib/mcp-tools/types.js';
 
 const ctx = { org_id: 'org', user_id: 'writer', role: 'member' as const, scopes: ['write:messages', 'write:workspace'] };
@@ -299,4 +300,86 @@ test('lead edit distinguishes a deleted project from a concurrent lead change', 
     assert.equal(response.isError, true);
     assert.match(response.content[0]!.text, exists ? /CONFLICT/ : /Project not found/);
   }
+});
+
+test('inactive retries fail across domains while active guest retries remain private', async t => {
+  let active = false;
+  const answer = textResult({id: 'target', operation: 'created', created: true, event: {id: 'target'},
+    project: {id: 'target'}, saved_view: {id: 'target'}, title: 'Private'});
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
+    if (q.text.includes('client_id')) return {rows: [[{result: answer}]]};
+    if (q.text.includes('from "users" left join "org_members"')) return {rows: [[active ? 'guest' : null, 'human', false]]};
+    if (q.text.includes('from "org_members"') && q.text.includes('"is_active"') && active) return {rows: [['member', 'guest']]};
+    return {rows: []};
+  });
+  const writer = {...ctx, scopes: ['write:wiki','write:calendar','write:tasks','write:workspace']};
+  const key = {idempotency_key: 'retry'};
+  const calls = [
+    () => humanWikiUpsert({...key, title: 'Page', content: 'Text'}, writer),
+    () => humanCalendarEventCreate(key, writer),
+    () => humanCalendarEventUpdate({...key, event_id: 'target'}, writer),
+    () => humanCalendarEventCancel({...key, event_id: 'target'}, writer),
+    () => humanTaskUpdate({...key, task_id: 'target'}, writer),
+    () => humanProjectCreate(key, writer),
+    () => humanTaskSavedViewCreate(key, writer),
+  ];
+  for (const call of calls) {
+    active = false;
+    const inactive = await call();
+    assert.equal(inactive.isError, true);
+    assert.doesNotMatch(inactive.content[0]!.text, /target|Private|already_completed/);
+    active = true;
+    const guest = await call();
+    assert.equal(guest.isError, false);
+    assert.equal(JSON.parse(guest.content[0]!.text).status, 'already_completed');
+    assert.doesNotMatch(guest.content[0]!.text, /target|Private/);
+  }
+});
+
+test('saved view reads and unread messages guard membership in their data queries', async t => {
+  const statements: string[] = [];
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
+    if (q.text.includes('saved_views') || q.text.includes('sm.last_read_at')) statements.push(q.text);
+    return {rows: []};
+  });
+  const viewer = {...ctx, scopes: ['read:tasks']};
+  await humanTaskSavedViewGet({saved_view_id: 'view'}, viewer);
+  await humanTaskSavedViewList({}, viewer);
+  await humanAttentionDigest({include_recent: false}, {...ctx, scopes: ['read:messages']});
+  assert.equal(statements.length, 3);
+  for (const statement of statements) assert.match(statement, /live_reader\.is_active = true/);
+});
+
+test('stale owner claims cannot query App records after a guest downgrade or deactivation', async t => {
+  const queries: string[] = [];
+  let active = true;
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
+    queries.push(q.text);
+    return {rows: active && q.text.includes('from "org_members"') ? [['member', 'guest']] : []};
+  });
+  for (active of [true, false]) {
+    queries.length = 0;
+    const result = await humanSearch({query: 'Example'}, {...ctx, role: 'owner', scopes: ['read:modules']});
+    assert.deepEqual(JSON.parse(result.content[0]!.text), []);
+    assert.equal(queries.length, 1);
+    assert.match(queries[0]!, /from "org_members"/);
+    assert.doesNotMatch(queries[0]!, /module_records/);
+    queries.length = 0;
+    const fetched = await humanFetch({id: 'module_record:example'}, {...ctx, role: 'owner', scopes: ['read:modules']});
+    assert.equal(fetched.isError, true);
+    assert.equal(queries.length, 1);
+    assert.match(queries[0]!, /from "org_members"/);
+    assert.doesNotMatch(queries[0]!, /module_records/);
+  }
+});
+
+test('write-only memory returns only an outcome for both direct writes and adapter projection', async t => {
+  const writer = {...ctx, scopes: ['write:wiki']};
+  const input = {title: 'Private', body: 'Text'};
+  t.mock.method(pg.Pool.prototype, 'query', async () => ({rows: [['private-slug', new Date()]]}));
+  const direct = await humanMemoryWrite(input, writer);
+  assert.deepEqual(JSON.parse(direct.content[0]!.text), {created: true});
+  const adapter = memoryWriteAdapter(writer, input, async () => true);
+  const projection = await adapter.project(db as unknown as Parameters<typeof adapter.project>[0], 'id');
+  assert.deepEqual(projection, {created: true});
 });

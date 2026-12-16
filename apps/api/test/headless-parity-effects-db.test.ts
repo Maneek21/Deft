@@ -16,7 +16,7 @@ import { closeDb, db } from '../src/lib/db.js';
 import { runMcpWrite } from '../src/lib/mcp-receipts.js';
 import { calendarCreateAdapter, humanCalendarEventUpdate, humanCalendarEventCancel, humanCalendarEventCreate } from '../src/lib/mcp-tools/human/domains/calendar.js';
 import { memoryWriteAdapter, humanMemoryList, humanMemoryWrite, humanWikiUpsert } from '../src/lib/mcp-tools/human/domains/knowledge.js';
-import { assignedTaskPage, humanCommentOnTask, humanTaskGet, taskBodyPage, humanTaskUpdate, humanTaskTransition, humanProjectGet, humanProjectCreate, humanProjectUpdate, humanProjectArchive, humanTaskSavedViewCreate, humanTaskBulkUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
+import { assignedTaskPage, humanCommentOnTask, humanTaskGet, taskBodyPage, humanTaskUpdate, humanTaskTransition, humanProjectGet, humanProjectCreate, humanProjectUpdate, humanProjectArchive, humanTaskSavedViewGet, humanTaskSavedViewList, humanTaskSavedViewCreate, humanTaskBulkUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
 import { withIdempotency } from '../src/lib/mcp-tools/human/idempotency.js';
 import { textResult } from '../src/lib/mcp-tools/types.js';
 import { humanMessagePost, humanSendMessage } from '../src/lib/mcp-tools/human/domains/chat.js';
@@ -58,7 +58,7 @@ test('native writes and receipts agree, retries read current permissions and nev
       scope: { ...identity, operation: 'memory_write' }, compatibility: 'new' });
     assert.equal((await humanMemoryWrite(payload, ctx)).isError, false);
     const first = await memory();
-    assert.ok(first.value);
+    assert.ok(first.value && 'slug' in first.value);
     assert.equal((await memory()).replayed, true);
     const pages = await db.select({ title: wikiPages.title, content: wikiPages.content, scope: wikiPages.scope,
       summary: wikiPages.summary, metadata: wikiPages.metadata }).from(wikiPages).where(eq(wikiPages.org_id, orgId));
@@ -126,7 +126,12 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.deepEqual(edited?.metadata, { ...(twins[0]!.metadata as object), location: 'New room', end: '2026-01-01T12:00:00.000Z' });
     const writeOnly = {...ctx, scopes: ['write:calendar']};
     const createLimited = () => humanCalendarEventCreate({...meeting, title: 'Separate', idempotency_key: 'only-create'}, writeOnly);
-    const separate = JSON.parse((await createLimited()).content[0]!.text).event.id;
+    const initialCalendar = await createLimited();
+    assert.equal(initialCalendar.isError, false);
+    const firstCalendar = JSON.parse(initialCalendar.content[0]!.text);
+    const separate = firstCalendar.event.id;
+    assert.equal(typeof separate, 'string');
+    assert.deepEqual(firstCalendar, {created: true, event: {id: separate}});
     assert.deepEqual(JSON.parse((await createLimited()).content[0]!.text), {created: true, event: {id: separate}});
     const separateWhere = and(eq(events.org_id, orgId), eq(events.id, separate));
     const updateLimited = () => humanCalendarEventUpdate({event_id: separate, location: 'Changed', idempotency_key: 'only-edit'}, writeOnly);
@@ -257,6 +262,7 @@ test('native writes and receipts agree, retries read current permissions and nev
     const joinedPage = JSON.parse(joined.content[0]!.text);
     assert.equal((await humanFetch({id: 'wiki:' + joinedPage.slug}, ctx)).isError, true);
     const inactiveWiki = await humanWikiUpsert({title: 'Joined', content: 'Text', idempotency_key: 'joined'}, ctx);
+    assert.equal(inactiveWiki.isError, true);
     assert.ok(!JSON.stringify(inactiveWiki).includes(joinedPage.id));
     assert.doesNotMatch(inactiveWiki.content[0]!.text, /Joined|slug|url/);
     const writer = {...ctx, scopes: [...ctx.scopes, 'write:tasks', 'write:workspace']};
@@ -335,6 +341,23 @@ test('native writes and receipts agree, retries read current permissions and nev
     const view = () => humanTaskSavedViewCreate({name: 'View', config: {}, idempotency_key: 'view'}, writer);
     const bulk = () => humanTaskBulkUpdate({task_ids: [child], updates: {priority: 'p1'}, idempotency_key: 'bulk'}, writer);
     for (const call of [updateProject, archiveProject, view, bulk]) assert.equal((await call()).isError, false);
+    const viewId = JSON.parse((await view()).content[0]!.text).saved_view.id;
+    await db.update(orgMembers).set({is_active: false}).where(membership);
+    assert.equal((await humanTaskSavedViewGet({saved_view_id: viewId}, writer)).isError, true);
+    assert.deepEqual(JSON.parse((await humanTaskSavedViewList({}, writer)).content[0]!.text), []);
+    const unread = await humanAttentionDigest({include_recent: false}, {...ctx, scopes: ['read:messages']});
+    assert.deepEqual(JSON.parse(unread.content[0]!.text).unread_messages, []);
+    for (const retry of [createProject, updateProject, archiveProject, view, bulk, createLimited,
+      () => humanTaskTransition(transition, taskOnly)]) {
+      const inactive = await retry();
+      assert.equal(inactive.isError, true);
+      assert.doesNotMatch(inactive.content[0]!.text, /already_completed|Original|Changed|config/);
+    }
+    await db.update(orgMembers).set({is_active: true, role: 'guest'}).where(membership);
+    const guestRetry = await createProject();
+    assert.equal(JSON.parse(guestRetry.content[0]!.text).status, 'already_completed');
+    assert.ok(!guestRetry.content[0]!.text.includes(project.id));
+    await db.update(orgMembers).set({role: 'owner'}).where(membership);
     const editedProject = JSON.parse((await createProject()).content[0]!.text);
     assert.equal(editedProject.project.name, 'Changed');
     assert.equal(editedProject.url, '/tasks?project=' + project.id);
