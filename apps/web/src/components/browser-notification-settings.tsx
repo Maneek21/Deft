@@ -201,7 +201,7 @@ export function BrowserNotificationSettings() {
           </div>
         </div>
         {preferences.enabled && currentDeviceId && permission === 'granted' ? (
-          <span data-enabled-badge className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium leading-none max-[720px]:h-11 pointer-coarse:h-11" style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' }}>
+          <span data-enabled-badge className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium leading-none" style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' }}>
             <Check size={13} /> Enabled
           </span>
         ) : (

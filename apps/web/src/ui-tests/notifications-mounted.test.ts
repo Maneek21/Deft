@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { takes44 } from '../../test/mounted/tap-area';
 
 // Notifications (170) in a browser: one press does one thing by mouse, touch and keyboard, how many rows a phone shows,
 // the way back from a task, and the bell. The real page, panel and hooks; the API is answered here. Links change the
@@ -182,7 +183,7 @@ const opened = (page: any): Promise<string[]> => page.evaluate(() => (window as 
 const focusedRow = (page: any): Promise<string | undefined> => page.evaluate(() => (document.activeElement?.closest('[data-notification]') as HTMLElement | null)?.dataset.notification);
 
 for (const [width, height, least] of [[390, 844, 5], [360, 800, 4]] as const) {
-  test(`${width}x${height}: at least ${least} rows start on the first screen, and every target is 44 px with none overlapping`, async (t) => {
+  test(`${width}x${height}: at least ${least} rows start on the first screen, and every target takes 44 px with none overlapping`, async (t) => {
     const { page, server } = await open(t, { width, height, touch: true });
     await row(page, 'n1').waitFor();
     const tops: number[] = await page.locator('[data-notification]').evaluateAll((all: HTMLElement[]) => all.map((el) => el.getBoundingClientRect().top));
@@ -191,7 +192,18 @@ for (const [width, height, least] of [[390, 844, 5], [360, 800, 4]] as const) {
     const boxes: Array<{ name: string; x: number; y: number; w: number; h: number }> = await page.locator('[data-notification="n2"] :is(a, button), [data-notification="n3"] :is(a, button), [role="tab"], [aria-label="What the buttons do"]')
       .evaluateAll((all: HTMLElement[]) => all.map((el) => { const b = el.getBoundingClientRect(); return { name: el.innerText.slice(0, 20), x: b.x, y: b.y, w: b.width, h: b.height }; }));
     assert.ok(boxes.length >= 12, `${boxes.length} targets`);
-    for (const box of boxes) assert.ok(box.h >= 43.5 && box.w >= 43.5, JSON.stringify(box));
+    // The tabs are pills (170): 32 px to the eye, 44 by 44 to a finger. Everything else is 44 px in its own box.
+    const tabs = await page.getByRole('tab').all();
+    assert.ok(tabs.length >= 2, `${tabs.length} tabs`);
+    for (const tab of tabs) {
+      assert.equal(Math.round((await tab.boundingBox()).height), 32);
+      assert.ok(await takes44(tab), `the tab "${await tab.innerText()}" takes a tap over 44 by 44`);
+    }
+    const others = await page.locator('[data-notification="n2"] :is(a, button), [data-notification="n3"] :is(a, button), [aria-label="What the buttons do"]').all();
+    for (const other of others) {
+      const box = await other.boundingBox();
+      assert.ok(box.height >= 43.5 && box.width >= 43.5, JSON.stringify(box));
+    }
     for (const [i, a] of boxes.entries()) for (const b of boxes.slice(i + 1)) {
       const apart = a.x + a.w <= b.x + 0.5 || b.x + b.w <= a.x + 0.5 || a.y + a.h <= b.y + 0.5 || b.y + b.h <= a.y + 0.5;
       assert.ok(apart, `${a.name} and ${b.name} overlap`);

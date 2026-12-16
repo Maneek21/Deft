@@ -42,7 +42,7 @@ function Choice({ name, value, chosen, onChoose, fit = '', children }: {
   return (
     <label className="group relative inline-flex cursor-pointer">
       <input type="radio" className="peer sr-only" name={name} value={value} checked={chosen} onChange={onChoose} />
-      <span className={`${fit} flex min-h-11 items-center gap-2 rounded-full border border-[var(--input-border)] bg-[var(--surface-container)] px-4 text-[13px] font-medium group-hover:bg-[var(--bg-hover)] group-active:bg-[var(--bg-active)] forced-colors:peer-checked:border-[Highlight] forced-colors:peer-checked:underline peer-checked:border-2 peer-checked:border-[var(--primary-container)] peer-checked:bg-[var(--accent-subtle)] peer-checked:px-[15px] peer-checked:font-semibold peer-checked:text-[var(--accent)] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--primary-container)]`}>
+      <span className={`${fit} deft-slim flex min-h-11 items-center gap-2 rounded-full border border-[var(--input-border)] bg-[var(--surface-container)] px-4 text-[13px] font-medium group-hover:bg-[var(--bg-hover)] group-active:bg-[var(--bg-active)] forced-colors:peer-checked:border-[Highlight] forced-colors:peer-checked:underline peer-checked:border-2 peer-checked:border-[var(--primary-container)] peer-checked:bg-[var(--accent-subtle)] peer-checked:px-[15px] peer-checked:font-semibold peer-checked:text-[var(--accent)] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--primary-container)]`}>
         {children}
       </span>
     </label>

@@ -11,7 +11,7 @@
 // button of the screen.
 
 export const JUMP_TO_LATEST_CLASS = [
-  'deft-btn deft-btn-sm',
+  'deft-btn deft-btn-sm deft-slim',
   'sticky bottom-[calc(var(--call-room,0px)+16px)] z-10 flex w-fit ml-auto right-4 left-auto translate-x-0',
   'md:ml-0 md:left-1/2 md:-translate-x-1/2 md:right-auto',
   'rounded-full px-3 text-[0.75rem] font-medium',

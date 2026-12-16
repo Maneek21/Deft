@@ -135,7 +135,7 @@ export function AgentMessageBlocks({
             })}
             {citationSources.length > 5 && (
               <button type="button" onClick={() => setShowAllCitations(value => !value)} aria-expanded={showAllCitations}
-                className="deft-btn deft-btn-ghost deft-btn-sm">
+                className="deft-btn deft-btn-ghost deft-btn-sm deft-slim">
                 {showAllCitations ? 'Show fewer sources' : `+${citationSources.length - 5} more`}
               </button>
             )}

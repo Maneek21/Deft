@@ -573,7 +573,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
   // A phone: the view, then every filter, in one row that scrolls sideways.
   if (isMobile) {
     return (
-      <div className="no-scrollbar flex flex-shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--ghost-border)] px-4 pb-2.5 pt-1">
+      <div className="no-scrollbar flex flex-shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--ghost-border)] px-4 pb-2.5 pt-1 max-[721px]:pt-1.5 pointer-coarse:pt-1.5">
         {viewMenu}
         {filterMenus}
         {viewsMenu}
