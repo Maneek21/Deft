@@ -123,9 +123,9 @@ const createTask = (title: string) => (async (input: any) => ({
 
 // (a) Question-shaped writes still compile and become cards.
 for (const [index, content] of [
-  '@Defty Can you create a task for the rollback?',
-  "@Defty What's left on the launch? Create a task for it.",
   '@Defty Could you check the log and create a task for the rollback?',
+  "@Defty What's left? Then update status on the launch task.",
+  '@Defty When the PR merges, close MKT-18 and post a note in #ops.',
 ].entries()) {
   test(`a question-shaped write still compiles and shows a card: ${content}`, { skip: !url }, async (t) => {
     if (!ready) { t.skip(unavailable); return; }
@@ -154,7 +154,7 @@ for (const content of [`@Defty ${EXACT}`, ...SEPARATOR_VARIANTS]) {
 for (const content of [
   '@Defty When is the close date for the MKT-18 task?',
   '@Defty Did anyone mark MKT-18 done on the status page?',
-  '@Defty Who moved MKT-18 to in review, and when?',
+  '@Defty Who moved MKT-18 to in review on the board, and when did the status change?',
   '@Defty Why did someone update MKT-18?',
   '@Defty What was the canary share in the rollout page?',
   '@Defty Where is the post about the release in the channel?',
@@ -287,6 +287,19 @@ for (const noWrite of NO_WRITE_TEXTS) {
     assert.ok(old.metadata.defty_pending_resolved_at, 'the old draft is closed');
   });
 }
+
+test('B: a read question with "share in the page" on an open draft gets no channel question and no new draft', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const draft = await openDraft();
+  const question = 'What was the canary share in the rollout page?';
+  const { reply, old } = await answerDraft(draft, question, {
+    runQuery: (async (input: any) => { assert.equal(input.content, question); return result(ANSWER); }) as any,
+    compileDraft: (async () => ({ actions: [], clarification: NO_WRITE_TEXTS[1], summary: NO_WRITE_TEXTS[1], metrics })) as any,
+  });
+  assert.equal(reply.content, ANSWER);
+  assert.equal(reply.metadata.defty_pending, undefined);
+  assert.ok(old.metadata.defty_pending_resolved_at);
+});
 
 // Condition 4: short answers stay on the base path and continue the draft.
 for (const answer of ['#ops', 'tomorrow at 9', 'the Marketing project']) {

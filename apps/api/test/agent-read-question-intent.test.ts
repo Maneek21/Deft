@@ -115,6 +115,15 @@ test('dots, full-width punctuation, dashes and line breaks', () => {
   assert.equal(isReadQuestion('Is there a status update on the wiki page？'), true);
   assert.equal(isReadQuestion('What was the canary share？ Post it in #ops.'), false);
   assert.equal(isReadQuestion("What's left—create a task for it"), false);
+  for (const read of [
+    'Are there any open items in v1.5 on the launch page?',
+    'Did release.md record the canary share on the page?',
+    'Any status update on v2.1 in the launch page?',
+    'What does `share.update()` do on the page?',
+    'What was the canary share in field_log.record? Cite the page.',
+    'Does the status page show the canary share？',
+    'Is v1.2 live on the page? Open questions on the page?',
+  ]) assert.equal(isReadQuestion(read), true, read);
   assert.equal(isReadQuestion("What's left on the launch\nCreate a task for the rollback"), false);
 });
 
