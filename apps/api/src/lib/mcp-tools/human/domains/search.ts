@@ -160,7 +160,7 @@ export async function humanFetch(args: { id?: string }, ctx: HumanToolContext): 
         eq(wikiPages.org_id, ctx.org_id),
         eq(wikiPages.slug, rawId),
         eq(wikiPages.is_deleted, false),
-        visibleWikiPageCondition(ctx.user_id, ctx.org_id),
+        activeHumanMemberSql(ctx), visibleWikiPageCondition(ctx.user_id, ctx.org_id),
       ))
       .limit(1);
     return row ? textResult(row) : errorResult('fetch: wiki page not found');

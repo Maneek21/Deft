@@ -81,6 +81,11 @@ async function insertCalendarEvent(tx: DbTransaction, ctx: HumanToolContext, inp
   return allDay;
 }
 
+function eventWriteResult(ctx: HumanToolContext, operation: 'created' | 'updated', event: typeof events.$inferSelect) {
+  if (requireScope(ctx, 'read:calendar')) return textResult({ [operation]: true, event: { id: event.id } });
+  return textResult({ [operation]: true, event, url: `/calendar?event=${event.id}` });
+}
+
 function eventReceipt(ctx: HumanToolContext, operation: 'created' | 'updated') {
   const reference = (answer: ToolResult) => {
     try {
@@ -97,7 +102,7 @@ function eventReceipt(ctx: HumanToolContext, operation: 'created' | 'updated') {
       const { event: { id } } = JSON.parse(ref.content[0]!.text) as {event: {id: string}};
       const [event] = await db.select().from(events).where(and(ownedNativeEvent(ctx, id), liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id)));
       if (!event) return errorResult('Event not found or not visible');
-      return requireScope(ctx, 'read:calendar') ? ref : textResult({ [operation]: true, event, url: `/calendar?event=${id}` });
+      return eventWriteResult(ctx, operation, event);
     },
   };
 }
@@ -138,7 +143,7 @@ export async function humanCalendarEventCreate(args: Record<string, unknown>, ct
         description: typeof args.description === 'string' ? args.description : undefined,
         location: typeof args.location === 'string' ? args.location : undefined, all_day: args.all_day === true,
       }));
-      return textResult({ created: true, event: created, url: `/calendar?event=${created.id}` });
+      return eventWriteResult(ctx, 'created', created);
     } catch (error) {
       if (error instanceof McpWriteError) return errorResult(error.message);
       throw error;
@@ -192,7 +197,7 @@ export async function humanCalendarEventUpdate(args: Record<string, unknown>, ct
     updates.metadata = metadata;
     const [updated] = await tx.update(events).set(updates).where(target).returning();
     if (!updated) return missing();
-    return textResult({ updated: true, event: updated, url: `/calendar?event=${updated.id}` });
+    return eventWriteResult(ctx, 'updated', updated);
   }), eventReceipt(ctx, 'updated'));
 }
 
@@ -212,7 +217,7 @@ export async function humanCalendarEventCancel(args: Record<string, unknown>, ct
     await tx.delete(meetingBriefs).where(and(eq(meetingBriefs.org_id, ctx.org_id), eq(meetingBriefs.event_id, id)));
     const [deleted] = await tx.delete(events).where(target).returning({id: events.id, title: events.title});
     if (!deleted) throw new McpWriteError('INVALID_EFFECT_RESULT');
-    return textResult({ cancelled: true, event: deleted });
+    return requireScope(ctx, 'read:calendar') ? textResult({ cancelled: true }) : textResult({ cancelled: true, event: deleted });
   }), { storedAs: () => textResult({ cancelled: true }), replay: async () => {
     replayed = true;
     return textResult({ cancelled: true });

@@ -72,7 +72,9 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
 function messageReference(result: ToolResult) {
   try {
     const payload = JSON.parse(result.content[0]!.text);
-    if (typeof payload?.id === 'string') return textResult({ id: payload.id });
+    if (typeof payload?.id === 'string') return textResult({
+      id: payload.id, ...(typeof payload.space_id === 'string' ? { space_id: payload.space_id } : {}),
+    });
   } catch { /* Unrecognized stored result. */ }
   return errorResult('Message not found');
 }
@@ -95,10 +97,17 @@ async function currentMessageWriteResult(result: ToolResult, ctx: HumanToolConte
     const [visible] = await db.select({ id: messages.id }).from(messages).where(condition).limit(1);
     return visible ? textResult({ id: visible.id }) : errorResult('Message not found');
   }
-  const [message] = await db.select().from(messages).where(condition).limit(1);
-  if (!message) return errorResult('Message not found');
+  const [current] = await db.select({message: messages, name: spaces.name, type: spaces.type}).from(messages)
+    .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, messages.org_id)))
+    .where(condition).limit(1);
+  if (!current) return errorResult('Message not found');
+  const {message} = current;
   const [projected] = await projectMessagesForViewer({ id: ctx.user_id, org_id: ctx.org_id, role: ctx.role }, [message]);
-  return textResult({ ...payload, ...projected });
+  return textResult({
+    ...payload, ...projected, space_name: current.name,
+    target_kind: message.parent_id ? 'thread' : current.type === 'dm' ? 'dm' : 'space',
+    url: `/chat?space=${encodeURIComponent(message.space_id)}&message=${encodeURIComponent(message.id)}`,
+  });
 }
 
 export async function humanMessagePost(args: { space_id?: string; content?: string; parent_id?: string; idempotency_key?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -150,7 +159,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
       actorUserId: ctx.user_id,
       content,
     });
-    return textResult({ id: row!.id });
+    return textResult({ id: row!.id, space_id: row!.space_id });
   }, { storedAs: messageReference, replay: async stored => messageReference(stored) });
   return currentMessageWriteResult(result, ctx);
 }
@@ -261,6 +270,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
 
     return textResult({
       id: row!.id,
+      space_id: row!.space_id,
       target_kind: targetKind,
       target_user_id: targetUser?.id ?? null,
       target_user_name: targetUser?.name ?? null,

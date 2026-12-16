@@ -1,3 +1,4 @@
+import { activeHumanMemberSql } from './tasks.js';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, or, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../../../db.js';
@@ -309,7 +310,7 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
           .where(and(
             eq(wikiPages.org_id, ctx.org_id),
             eq(wikiPages.is_deleted, false),
-            visibleWikiPageCondition(ctx.user_id, ctx.org_id),
+            activeHumanMemberSql(ctx), visibleWikiPageCondition(ctx.user_id, ctx.org_id),
             or(
               eq(wikiPages.scope, 'org'),
               and(eq(wikiPages.scope, 'user'), eq(wikiPages.user_id, ctx.user_id)),
@@ -467,7 +468,7 @@ export async function humanMemoryList(args: { type?: string; limit?: number }, c
   const scopeError = requireScope(ctx, 'read:wiki');
   if (scopeError) return scopeError;
   const limit = Math.min(Math.max(1, args.limit ?? 25), 100);
-  const conditions = [eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(ctx.user_id, ctx.org_id)];
+  const conditions = [eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.is_deleted, false), activeHumanMemberSql(ctx), visibleWikiPageCondition(ctx.user_id, ctx.org_id)];
   if (args.type) conditions.push(eq(wikiPages.type, args.type as any));
   const rows = await db
     .select({ slug: wikiPages.slug, title: wikiPages.title, summary: wikiPages.summary, type: wikiPages.type, updated_at: wikiPages.updated_at })
@@ -506,7 +507,7 @@ export function memoryWriteAdapter(ctx: HumanToolContext, input: MemoryInput, cr
     async project(tx: DbTransaction, id: string) {
       const [page] = await tx.select({ slug: wikiPages.slug, created_at: wikiPages.created_at })
         .from(wikiPages).where(and(eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.id, id),
-          eq(wikiPages.is_deleted, false), visibleWikiPageCondition(ctx.user_id, ctx.org_id)));
+          eq(wikiPages.is_deleted, false), activeHumanMemberSql(ctx), visibleWikiPageCondition(ctx.user_id, ctx.org_id)));
       return page;
     },
   };
@@ -544,14 +545,19 @@ function replayWikiPage(ctx: HumanToolContext) {
     return errorResult('Wiki page not found');
   };
   return {
-    storedAs: reference,
+    storedAs(result: ToolResult) {
+      const ref = reference(result);
+      if (ref.isError) return ref;
+      const { slug } = JSON.parse(result.content[0]!.text);
+      return typeof slug === 'string' ? textResult({ ...JSON.parse(ref.content[0]!.text), slug }) : ref;
+    },
     async replay(result: ToolResult) {
       const ref = reference(result);
       if (ref.isError) return ref;
       const { id, operation } = JSON.parse(ref.content[0]!.text) as {id: string; operation: string};
       const [page] = await db.select({ id: wikiPages.id, title: wikiPages.title, slug: wikiPages.slug, version: wikiPages.version })
         .from(wikiPages).where(and(eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.id, id), eq(wikiPages.is_deleted, false),
-          visibleWikiPageCondition(ctx.user_id, ctx.org_id)));
+          activeHumanMemberSql(ctx), visibleWikiPageCondition(ctx.user_id, ctx.org_id)));
       if (!page) return errorResult('Wiki page not found');
       return hasScope(ctx, 'read:wiki') ? textResult({ operation, ...page, url: `/knowledge?slug=${encodeURIComponent(page.slug)}` }) : ref;
     },
@@ -577,6 +583,11 @@ type HumanWikiUpsertArgs = {
 export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:wiki');
   if (scopeError) return scopeError;
+  const sourceMessageId = args.source_message_id?.trim() || null;
+  if (sourceMessageId) {
+    const sourceScopeError = requireScope(ctx, 'read:messages');
+    if (sourceScopeError) return sourceScopeError;
+  }
   const title = args.title?.trim();
   const content = (args.content ?? args.body ?? '').trim();
   if (!title) return errorResult('wiki_upsert requires title');
@@ -598,8 +609,8 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
       spaceId = spaceResult.space.id;
     }
 
-    if (args.source_message_id?.trim()) {
-      const sourceError = await verifyReadableSourceMessage(ctx, args.source_message_id.trim());
+    if (sourceMessageId) {
+      const sourceError = await verifyReadableSourceMessage(ctx, sourceMessageId);
       if (sourceError) return sourceError;
     }
     return db.transaction(async tx => {
@@ -614,7 +625,6 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
         if (!readable.rows.length) return errorResult('space not found or not visible to user');
       }
       let sourceMessage: { id: string; space_id: string; user_id: string; content: string } | null = null;
-      const sourceMessageId = args.source_message_id?.trim() || null;
       if (sourceMessageId) {
         const [row] = await tx
           .select({ id: messages.id, space_id: messages.space_id, user_id: messages.user_id, content: messages.content })
