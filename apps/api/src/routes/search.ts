@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { eq, and, ilike, desc, or, gte, lte, isNotNull, sql } from 'drizzle-orm';
+import { eq, and, ilike, desc, or, gte, lte, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { tasks, projects, spaces, users, messages, orgMembers, tags, spaceMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
@@ -12,7 +12,7 @@ import { messageSearchMatch } from '../lib/message-search-match.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { liveProjectSql } from '../lib/my-tasks.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
-import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
+import { fullWorkspaceViewSql, personVisibleSql, visibleEmailSql, type PeopleViewer } from '../lib/people-visibility-sql.js';
 import { unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { humanModuleActor } from '../lib/module-service.js';
 import { searchAuthorizedModuleResourcesWithDiagnostics as searchModuleRecords } from '../lib/resource-search-service.js';
@@ -145,6 +145,61 @@ export function searchRouteDocumentsQuery(i: { orgId: string; userId: string; q:
     .limit(i.limit ?? 8);
 }
 
+/**
+ * The people group of GET /api/search: active members only (a removed member
+ * is not listed). A guest finds only the people who share a space with them,
+ * by name only, and sees no email address but their own
+ * (lib/people-visibility.ts).
+ *
+ * One statement. The caller's view is read live inside it
+ * (fullWorkspaceViewSql: their active org_members role here, or the agent
+ * fallback with no membership), once, in a WITH query; never from the
+ * session or token, and never kept between requests. It is the same rule as
+ * `peopleViewer`, without a separate lookup first.
+ *
+ * The statement is the old full-view select and the old guest select, each
+ * exactly as before with its own LIMIT 5, joined by UNION ALL. Each is gated
+ * by the live view (true for one, false for the other, never null), so only
+ * one of them reads rows. A gate that reads no table is a one-time check, so
+ * PostgreSQL plans each select as it planned it before and the five people
+ * come back in the same order.
+ */
+export function searchPeopleGroupStatement(i: { orgId: string; userId: string; q: string }): SQL {
+  const pattern = `%${escapeSearchLike(i.q)}%`;
+  const fullView = sql`(SELECT full_view FROM search_people_viewer)`;
+  // The two views. Which one applies comes only from the live gate above.
+  const fullViewer: PeopleViewer = { orgId: i.orgId, userId: i.userId, guest: false };
+  const guestViewer: PeopleViewer = { orgId: i.orgId, userId: i.userId, guest: true };
+  const select = (viewer: PeopleViewer, gate: SQL) => db.select({
+    id: users.id, name: users.name,
+    email: sql<string | null>`${visibleEmailSql(viewer, users.id, users.email)}`.as('email'),
+    avatar_url: users.avatar_url,
+  })
+    .from(users)
+    .innerJoin(orgMembers, eq(users.id, orgMembers.user_id))
+    .where(and(
+      eq(orgMembers.org_id, i.orgId),
+      eq(orgMembers.is_active, true),
+      visibleLiveMemberForOrg(orgMembers.org_id),
+      personVisibleSql(viewer, users.id),
+      viewer.guest ? ilike(users.name, pattern) : or(ilike(users.name, pattern), ilike(users.email, pattern)),
+      gate,
+    ))
+    .limit(5);
+  return sql`WITH search_people_viewer AS (SELECT ${fullWorkspaceViewSql(i.userId, sql`${i.orgId}`)} AS full_view)
+    (${select(fullViewer, sql`${fullView}`)}) UNION ALL (${select(guestViewer, sql`NOT ${fullView}`)})`;
+}
+
+type SearchPerson = { id: string; name: string; email: string | null; avatar_url: string | null };
+
+/** The people group of GET /api/search (searchPeopleGroupStatement), as rows. */
+export async function searchPeopleGroup(i: { orgId: string; userId: string; q: string }): Promise<SearchPerson[]> {
+  const result = await db.execute(searchPeopleGroupStatement(i));
+  return ((result as unknown as { rows?: SearchPerson[] }).rows ?? []).map((row) => ({
+    id: row.id, name: row.name, email: row.email, avatar_url: row.avatar_url,
+  }));
+}
+
 function messageFilters(c: { req: { query: (name: string) => string | undefined } }): MessageSearchFilters {
   return {
     authorId: c.req.query('author_id') || undefined,
@@ -266,24 +321,8 @@ searchRoutes.get('/', async (c) => {
       .orderBy(desc(tasks.updated_at))
       .limit(5);
 
-    // Search people: active members only (a removed member is not listed).
-    // A guest finds only the people who share a space with them, by name
-    // only, and sees no email address (lib/people-visibility.ts).
-    const viewer = await peopleViewer(user.org_id, user.id);
-    const peopleRows = await db.select({
-      id: users.id, name: users.name, email: users.email, avatar_url: users.avatar_url,
-    })
-      .from(users)
-      .innerJoin(orgMembers, eq(users.id, orgMembers.user_id))
-      .where(and(
-        eq(orgMembers.org_id, user.org_id),
-        eq(orgMembers.is_active, true),
-        visibleLiveMemberForOrg(orgMembers.org_id),
-        personVisibleSql(viewer, users.id),
-        viewer.guest ? ilike(users.name, pattern) : or(ilike(users.name, pattern), ilike(users.email, pattern)),
-      ))
-      .limit(5);
-    const peopleResults = peopleRows.map((person) => ({ ...person, email: emailFor(viewer, person.id, person.email) }));
+    // Search people (searchPeopleGroup).
+    const peopleResults = await searchPeopleGroup({ orgId: user.org_id, userId: user.id, q });
 
     // Search messages (with optional filters: author_id, space_id, date_from, date_to): the first page;
     // GET /api/search/messages?cursor=messages_next_cursor lists the rest.
