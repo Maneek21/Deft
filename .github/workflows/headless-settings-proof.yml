@@ -1,0 +1,73 @@
+name: Personal connection pictures
+
+on:
+  pull_request:
+    branches: [measure/170-ready-27-29]
+    paths:
+      - 'apps/web/src/app/(app)/settings/mcp-access/**'
+      - 'apps/web/src/ui-tests/headless-truth-settings-mounted.test.tsx'
+      - '.github/workflows/headless-settings-proof.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  settings:
+    if: github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'headless/truth' || github.head_ref == 'headless/consent')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - revision: before
+            sha: ${{ github.event.pull_request.base.sha }}
+          - revision: after
+            sha: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - name: Use the same test on both revisions
+        if: matrix.revision == 'before'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: picture-test
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /apps/web/src/ui-tests/headless-truth-settings-mounted.test.tsx
+      - if: matrix.revision == 'before'
+        run: |
+          test_file=apps/web/src/ui-tests/headless-truth-settings-mounted.test.tsx
+          cp "picture-test/$test_file" "$test_file"
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Capture fictional first-time setup
+        env:
+          SETTINGS_REVISION: ${{ matrix.revision }}
+          SETTINGS_PICTURES: ${{ runner.temp }}/settings
+          REVISION_SHA: ${{ matrix.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$REVISION_SHA"
+          pnpm --filter @deft/web exec tsx --test src/ui-tests/headless-truth-settings-mounted.test.tsx
+          test "$(find "$SETTINGS_PICTURES" -maxdepth 1 -name '*.png' | wc -l)" -eq 24
+      - uses: actions/upload-artifact@v7
+        id: pictures
+        with:
+          name: settings-${{ matrix.revision }}-${{ matrix.sha }}
+          path: ${{ runner.temp }}/settings/*.png
+          if-no-files-found: error
+          retention-days: 14
+      - name: Link pictures to the revision
+        env:
+          URL: ${{ steps.pictures.outputs.artifact-url }}
+          REVISION_SHA: ${{ matrix.sha }}
+        run: echo "[Settings pictures for $REVISION_SHA]($URL)" >> "$GITHUB_STEP_SUMMARY"

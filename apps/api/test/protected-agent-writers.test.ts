@@ -118,9 +118,9 @@ test('every write route on agents, agent keys and agent webhooks is in the owner
   assert.deepEqual([...covered].filter((r) => !registered.includes(r)), [], 'table entries for routes that no longer exist');
 });
 
-test('every agent-management MCP tool is in the owner-only table', () => {
-  const text = fs.readFileSync(path.join(src, 'lib/mcp-tools/human.ts'), 'utf8');
-  const tools = [...new Set([...text.matchAll(/^\s+(agent_employee_[a-z_]+): human[A-Za-z]+,/gm)].map((m) => m[1]!))]
+test('every agent-management MCP tool is in the owner-only table', async () => {
+  const { HUMAN_TOOLS } = await import('../src/lib/mcp-tools/human.js');
+  const tools = Object.keys(HUMAN_TOOLS).filter(name => name.startsWith('agent_employee_'))
     .filter((name) => !/_(get|list)$/.test(name));
   assert.ok(tools.length > 0, 'found the MCP tool registry');
   const covered = PROTECTED_AGENT_ROUTES.map((r) => r.route);
