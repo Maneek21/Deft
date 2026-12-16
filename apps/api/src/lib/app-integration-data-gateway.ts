@@ -13,15 +13,15 @@ export type AppIntegrationInvocation=Readonly<{caller:AppIntegrationSourceCaller
 export interface AppIntegrationDataGatewayPorts<Tx>{
  /** Concrete principal/policy authority must bind actual token version, private
   * DM or enabled capture policy revision; no caller is accepted from Runtime. */
- account(caller:AppIntegrationSourceCaller,target:AppIntegrationAccountScope,purpose:AppIntegrationSourcePurpose,tx?:Tx):Promise<AppIntegrationCurrentAccount>;
+ account(caller:AppIntegrationSourceCaller,target:AppIntegrationAccountScope,purpose:AppIntegrationSourcePurpose,tx?:Tx,phase?:'journal'):Promise<AppIntegrationCurrentAccount>;
  journal:{begin(row:AppIntegrationInvocation):Promise<boolean>;read(id:string):Promise<AppIntegrationInvocation|null>;
   finish(id:string,state:'completed'|'indeterminate',original:AppIntegrationInvocation,deadline:number):Promise<boolean|void>};
  /** Optional credential-only entry check; never replaces current account authority or final authenticate. */
  preauthenticate?(scope:AppDataRuntimeRequest['scope'],authorization:string|undefined):Promise<void>;
  reviewTransport?(account:AppIntegrationCurrentAccount):Promise<string>;
  authenticate(scope:AppDataRuntimeRequest['scope'],authorization:string|undefined,pin?:string):Promise<void>;
- transport(account:AppIntegrationCurrentAccount,request:AppDataRuntimeRequest,signal:AbortSignal,
-  boundary?:{pin:string;check():Promise<void>;sending():void}):Promise<{result?:{request_id:string;operation:string;input_digest:string;outcome:string}}>;clock?:()=>number;
+ transport(account:AppIntegrationCurrentAccount|((tx:Tx)=>Promise<AppIntegrationCurrentAccount>),request:AppDataRuntimeRequest,signal:AbortSignal,
+  boundary?:{verify(account:AppIntegrationCurrentAccount,pin:string):void;check(locked?:AppIntegrationInvocation|null):Promise<void>;sending():void}):Promise<{result?:{request_id:string;operation:string;input_digest:string;outcome:string}}>;clock?:()=>number;
 }
 const denied=()=>new Error('APP_INTEGRATION_DATA_ACCESS_DENIED');
 const stale=()=>new AppError('Integration admission changed','APP_STALE',409);
@@ -60,8 +60,8 @@ export function createAppIntegrationDataGateway<Tx>(ports:AppIntegrationDataGate
  const proofJournal:typeof ports.journal & {
   withProof?<T>(id:string,work:(tx:Tx,locked:AppIntegrationInvocation|null,review:(account:AppIntegrationCurrentAccount)=>Promise<string>)=>Promise<T>):Promise<T>;
  }=ports.journal;
- async function dataAccount(caller:AppIntegrationSourceCaller,target:AppIntegrationAccountScope,purpose:AppIntegrationSourcePurpose){
-  const account=structuredClone(await ports.account(caller,target,purpose));
+ async function dataAccount(caller:AppIntegrationSourceCaller,target:AppIntegrationAccountScope,purpose:AppIntegrationSourcePurpose,tx?:Tx){
+  const account=structuredClone(await ports.account(caller,target,purpose,tx,tx?'journal':undefined));
   checkTime(account.expires_at);
   return validateAccount(account,caller,target);
  }
@@ -78,6 +78,9 @@ export function createAppIntegrationDataGateway<Tx>(ports:AppIntegrationDataGate
  // identity used by projections and tools remain independent of transport.
  async function admission(account:AppIntegrationCurrentAccount,row:Omit<AppIntegrationInvocation,'identity'|'state'>){
   const pin=ports.reviewTransport?await ports.reviewTransport(account):account.transport_digest;
+  return commitment(account,row,pin);
+ }
+ function commitment(account:AppIntegrationCurrentAccount,row:Omit<AppIntegrationInvocation,'identity'|'state'>,pin:string|undefined){
   if(ports.reviewTransport&&!pin)throw stale();
   checkTime(Math.min(account.expires_at,row.authority_expires_at,Date.parse(row.context.expires_at)));
   return {pin,identity:pin?digest({principal:account.identity,pin,caller:JSON.parse(JSON.stringify(row.caller)),target:row.target,purpose:row.purpose,
@@ -86,9 +89,12 @@ export function createAppIntegrationDataGateway<Tx>(ports:AppIntegrationDataGate
  async function same(row:AppIntegrationInvocation){
   const account=await dataAccount(row.caller,row.target,row.purpose);
   const {identity,pin}=await admission(account,row);
+  match(row,account,identity);
+  return {account,pin};
+ }
+ function match(row:AppIntegrationInvocation,account:AppIntegrationCurrentAccount,identity:string){
   if(identity!==row.identity||!isDeepStrictEqual(account.scope,row.context.scope)||!isDeepStrictEqual(account.connection,row.context.connection)
    ||!isDeepStrictEqual(account.authority,row.context.authority))throw ports.reviewTransport?stale():denied();
-  return {account,pin};
  }
  return Object.freeze({currentAccount,
   async current(caller:AppIntegrationSourceCaller,target:AppIntegrationAccountScope,purpose:AppIntegrationSourcePurpose){
@@ -127,13 +133,22 @@ export function createAppIntegrationDataGateway<Tx>(ports:AppIntegrationDataGate
    let sent=false,deadline=Math.min(row.authority_expires_at,Date.parse(parsed.expires_at));
    const live=()=>{checkTime(deadline);controller.signal.throwIfAborted();};
    try{
-    const {account,pin}=await same(row);
-    deadline=Math.min(deadline,account.expires_at);
+    // Resolve once, after the journal wait. The selected runtime's proof
+    // must open the original mint commitment before serialization.
+    const resolve=async(tx:Tx)=>{
+     const account=await dataAccount(row.caller,row.target,row.purpose,tx);
+     deadline=Math.min(deadline,account.expires_at);
+     live();
+     return {...account,expires_at:deadline};
+    };
+    const account=ports.reviewTransport?resolve:(await same(row)).account;
+    if(typeof account!=='function')deadline=Math.min(deadline,account.expires_at);
     live();
     // Legacy transports have no send hook. Treat entry as a possible send.
     sent=!ports.reviewTransport;
-    const reply=await ports.transport({...account,expires_at:deadline},parsed,controller.signal,{
-     pin:pin??'',check:async(locked?:AppIntegrationInvocation|null)=>{
+    const reply=await ports.transport(typeof account==='function'?account:{...account,expires_at:deadline},parsed,controller.signal,{
+     verify:(current,pin)=>match(row,current,commitment(current,row,pin).identity),
+     check:async(locked?:AppIntegrationInvocation|null)=>{
       if(locked===undefined)await retained(id,row);
       else if(!isDeepStrictEqual(locked,row))throw stale();
       live();
@@ -167,7 +182,7 @@ export function createAppIntegrationDataGateway<Tx>(ports:AppIntegrationDataGate
    if(proofJournal.withProof)live=await proofJournal.withProof(input.request_id,async(tx,locked,review)=>{
     if(!isDeepStrictEqual(locked,row))throw stale();
     checkTime(Math.min(Date.parse(input.expires_at),account.expires_at,row.authority_expires_at));
-    const current=structuredClone(await ports.account(row.caller,row.target,row.purpose,tx));
+    const current=structuredClone(await ports.account(row.caller,row.target,row.purpose,tx,'journal'));
     if(current.identity!==account.identity||!isDeepStrictEqual(current.scope,input.scope)
      ||!isDeepStrictEqual(current.connection,input.connection)||!isDeepStrictEqual(current.authority,input.authority)
      ||await review(current)!==pin)throw stale();

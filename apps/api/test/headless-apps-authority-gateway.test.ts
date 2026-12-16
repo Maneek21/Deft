@@ -61,8 +61,8 @@ test('transport revalidates aliases and deployment after a request memo was prim
  for(const replacement of [{...root,endpoint:'https://different.example.test/v1/connections'},{...root,runtime_auth_token:'d'.repeat(43)}]){
   await write([replacement]);
   const pin=await ports.reviewTransport!({scope,profile,transport_digest:connectionTransportEntryDigest(replacement)} as never);
-  const invoke=(entry:typeof root,expires_at=Date.now()+20000)=>ports.transport({scope,profile,expires_at,transport_digest:connectionTransportEntryDigest(entry)} as never,
-    {expires_at:new Date(Date.now()+20000).toISOString()} as never,new AbortController().signal,{pin,check:async()=>{},sending:()=>{}});
+  const invoke=(entry:typeof root,expires_at=Date.now()+20000)=>ports.transport(async()=>({scope,profile,expires_at,transport_digest:connectionTransportEntryDigest(entry)} as never),
+    {expires_at:new Date(Date.now()+20000).toISOString()} as never,new AbortController().signal,{verify:(_,actual)=>assert.equal(actual,pin),check:async()=>{},sending:()=>{}});
   const count=send.mock.callCount();
   await assert.rejects(invoke(root),{status:409,code:'APP_STALE'});
   await assert.rejects(invoke(replacement,Date.now()),{status:409,code:'APP_STALE'});
@@ -80,7 +80,9 @@ test('transport revalidates aliases and deployment after a request memo was prim
    cached.dataRuntime(scope as never,profile);
    const before=reads;
    if(fault==='revocation')revoked=true;else await write([]);
-   await assert.rejects(ports.transport({scope,profile,transport_digest:connectionTransportEntryDigest(root),expires_at:now+10000} as never,{expires_at:new Date(now+10000).toISOString()} as never,new AbortController().signal),
+   await assert.rejects(ports.transport(async()=>({scope,profile,transport_digest:connectionTransportEntryDigest(root),expires_at:now+10000} as never),
+     {expires_at:new Date(now+10000).toISOString()} as never,new AbortController().signal,
+     {check:async()=>{},verify:()=>assert.fail('revoked selection'),sending:()=>assert.fail('revoked send')}),
      {code:'APP_CONNECTION_PROFILE_UNAVAILABLE',status:503},fault);
    assert.equal(reads,before+1);
   });

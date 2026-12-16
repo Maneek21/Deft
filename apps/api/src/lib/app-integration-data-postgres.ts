@@ -347,7 +347,7 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
    throw error;
   }
  }
- async function reviewAccount(caller:AppIntegrationSourceCaller,target:AppIntegrationAccountScope,purpose:AppIntegrationSourcePurpose,tx?:AppRunTransaction,tool?:{operation:AppIntegrationToolOperation;action?:{action_key:string;action_binding_id:string}},batch?:CatalogGroup,observation?:{started:number;before:Awaited<ReturnType<typeof catalogFence>>}){
+ async function reviewAccount(caller:AppIntegrationSourceCaller,target:AppIntegrationAccountScope,purpose:AppIntegrationSourcePurpose,tx?:AppRunTransaction,tool?:{operation:AppIntegrationToolOperation;action?:{action_key:string;action_binding_id:string}},batch?:CatalogGroup,observation?:{started:number;before:Awaited<ReturnType<typeof catalogFence>>},phase?:'journal'){
   const started=batch?.started??observation?.started??Date.now();
   const parsed=tool?scalarTargetSchema.safeParse(target):undefined;
   if(parsed&&!parsed.success)throw changed();
@@ -370,7 +370,7 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
   // guard. A web session is required only for actual human browser callers.
   const access=actor.access_expires_at??Date.now()+30000;
   function sessionPrincipal(){
-   let principalIdentity='',principalExpiry=access;
+   let principalIdentity='',principalExpiry=access,lockedPersonal=false;
    const guard=Object.assign(async(transaction:AppRunTransaction)=>{
     if(actor.kind==='capture_policy'||actor.kind==='notification_policy'){
      // Policy/job locks come after App/member/account locks below. Membership
@@ -380,7 +380,15 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
      if(!member?.is_active||member.role==='guest'||human?.kind!=='human')throw appDataDenied();return;
     }
     if(!Number.isFinite(actor.access_expires_at)||actor.kind==='personal_mcp'&&!actor.authorization_version)throw appDataDenied();
+    // Only this candidate's read-only journal proof owns these two SHARE
+    // locks. User kind is unlocked and time advances during every wait.
+    if(lockedPersonal&&transaction===tx){
+     const [human]=await toolCommand(transaction).select({kind:users.kind}).from(users).where(eq(users.id,owner.user_id));
+     if(human?.kind!=='human'||!(principalExpiry>Date.now()))throw new AppIntegrationToolDenied();
+     return;
+    }
     const result=await currentAppIntegrationToolPrincipal(transaction,actor as AppIntegrationToolCaller,tool?started:undefined);
+    lockedPersonal=phase==='journal'&&!tool&&actor.kind==='personal_mcp'&&transaction===tx;
     if(tool&&principalIdentity&&result.identity!==principalIdentity)throw changed();
     principalIdentity=result.identity;principalExpiry=Math.min(principalExpiry,result.expires_at);
    },{current_web_session_expires_at:()=>new Date(principalExpiry)});
@@ -506,7 +514,10 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
   // The immutable invocation cannot become terminal while we resolve the
   // current principal and successor. Release the lock before external I/O.
   async withProof<T>(id:string,work:(tx:AppRunTransaction,locked:AppIntegrationInvocation|null,review:(account:DataAccount)=>Promise<string>)=>Promise<T>):Promise<T>{
-   return db.transaction(async tx=>work(tx,await this.read(id,tx),current=>reviewTransport(current,tx)));
+   // A waiting SELECT can see an unchanged invocation while other rows
+   // change. Each later authority statement needs its own fresh snapshot.
+   return db.transaction(async tx=>work(tx,await this.read(id,tx),current=>reviewTransport(current,tx)),
+    {isolationLevel:'read committed'});
   },
   async finish(id:string,state:'completed'|'indeterminate',original:AppIntegrationInvocation,deadline:number){
    const context=JSON.stringify({caller:original.caller,target:original.target,authority:original.context});
@@ -527,7 +538,8 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
   }
  };
  const staleTransport=()=>new AppError('Integration transport changed','APP_STALE',409);
- const gateway=createAppIntegrationDataGateway({account,journal,
+ const gateway=createAppIntegrationDataGateway<AppRunTransaction>({journal,
+  account:(caller,target,purpose,tx,phase)=>account(caller,target,purpose,tx,undefined,undefined,undefined,phase),
   async preauthenticate(scope,authorization){await (await import('./app-connection-session-registry.js')).preauthenticateAppConnectionTransport(scope,authorization);},
   reviewTransport,
   async authenticate(scope,authorization,pin){
@@ -535,18 +547,24 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
    registry.authenticate(scope,authorization);
    if(!pin||appDataDigest(registry.dataTransportIdentity(scope))!==pin)throw staleTransport();
   },
-  async transport(reviewed,request,signal,boundary?:{pin:string;check(locked:AppIntegrationInvocation|null):Promise<void>;sending():void}){
-   const deadline=Math.min(reviewed.expires_at,Date.parse(request.expires_at));
+  async transport(resolve,request,signal,boundary){
+   // A materialized account cannot establish authority after a journal wait.
+   if(typeof resolve!=='function'||!boundary)throw staleTransport();
+   let deadline=Date.parse(request.expires_at);
    const checkTime=()=>{if(!Number.isFinite(deadline)||!(deadline>Date.now()))throw staleTransport();signal.throwIfAborted();};
    checkTime();
    const runtime=await journal.withProof(request.request_id,async(tx,locked)=>{
-    if(boundary)await boundary.check(locked);
+    await boundary.check(locked);
+    checkTime();
+    const reviewed=await resolve(tx);
+    deadline=Math.min(deadline,reviewed.expires_at);
     checkTime();
     const registry=await withRegistryGeneration(()=>getAppConnectionSessionRegistry(tx));
     checkTime();
     const profile=reviewed.profile as Parameters<typeof registry.dataRuntime>[1];
     const proof=registry.dataTransportIdentity(reviewed.scope,profile);
-    if(!boundary||proof.digest!==reviewed.transport_digest||appDataDigest(proof)!==boundary.pin)throw staleTransport();
+    if(proof.digest!==reviewed.transport_digest)throw staleTransport();
+    boundary.verify(reviewed,appDataDigest(proof));
     return registry.dataRuntime(reviewed.scope,profile,()=>{checkTime();boundary.sending();});
    });
    checkTime();

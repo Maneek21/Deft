@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import {registerHooks} from 'node:module';
 import {PgDialect} from 'drizzle-orm/pg-core';
+import {drizzle} from 'drizzle-orm/node-postgres';
+import type {PgTransactionConfig} from 'drizzle-orm/pg-core';
 import type {SQL} from 'drizzle-orm';
 import {AppConnectionSessionRegistry,connectionProfileDigest,connectionTransportEntryDigest} from '../src/lib/app-connection-session-registry.js';
 import {createAppIntegrationDataGateway,type AppIntegrationDataGatewayPorts,type AppIntegrationInvocation} from '../src/lib/app-integration-data-gateway.js';
@@ -20,6 +22,8 @@ test('integration data admission through serialized transport and conditional jo
  const root={...direct,runtime_registration_id:randomUUID()};
  let successor=false,revoked=false,locks=0,lockedAccounts=0,lockedRegistries=0;
  const lockedTransactions=new Set<unknown>();
+ const isolation:unknown[]=[];
+ let revokedPermission='',registryLoads=0;
  let delayRead:(()=>Promise<void>)|undefined;
  const start=Date.now(),expires=start+60000;
  let now=start;
@@ -36,7 +40,8 @@ test('integration data admission through serialized transport and conditional jo
  let entry:typeof direct|undefined=direct,fault='',identity='principal',reads=0;
  type Row={request_id:string;context:{authority:AppIntegrationInvocation['context']};state:string;revision:number;authority_identity:string;expires_at:Date};
  const rows=new Map<string,Row>(),dialect=new PgDialect(),sends:string[]=[];
- const db={async transaction<T>(work:(tx:unknown)=>Promise<T>){
+ const db={async transaction<T>(work:(tx:unknown)=>Promise<T>,config?:unknown){
+  isolation.push(config);
   const tx={execute:async(query:SQL)=>{
    assert.match(dialect.sqlToQuery(query).sql,/FOR SHARE/);
    lockedTransactions.add(tx);
@@ -56,6 +61,7 @@ test('integration data admission through serialized transport and conditional jo
   if(sql.startsWith('SELECT')){
    if(delayRead){const wait=delayRead;delayRead=undefined;const snapshot=structuredClone(row);await wait();return {rows:[snapshot]};}
    if(++reads===2){
+    if(fault==='token'||fault==='grant')revokedPermission=fault;
     if(fault==='successor')revoked=true;
     if(fault==='wait')now+=5000;
     if(fault==='closed')row.state='completed';
@@ -99,12 +105,15 @@ test('integration data admission through serialized transport and conditional jo
     data:{},tombstone:false,membership_generation:1,checkpoint_generation:1}});
  };
  const registry=async(tx?:unknown)=>{
+  registryLoads++;
   if(tx){assert.ok(lockedTransactions.has(tx));lockedRegistries++;}
   if(fault==='outage')throw new AppError('Unavailable','APP_CONNECTION_PROFILE_UNAVAILABLE',503);
   return new AppConnectionSessionRegistry({schema_version:'deft.app_connection_http_registrations.v1',entries:successor?[root]:entry?[entry]:[],hosted_templates:[template]},fetcher,successor&&!revoked?[direct]:[],true);
  };
  const bind=(ports:AppIntegrationDataGatewayPorts<unknown>)=>createAppIntegrationDataGateway({...ports,account:async(_caller,_target,_purpose,tx)=>{
   if(tx){assert.ok(lockedTransactions.has(tx));lockedAccounts++;}
+  if(revokedPermission==='token')throw new AppError('Token revoked','APP_ACCESS_DENIED',403);
+  if(revokedPermission==='grant')identity='new independent grant revision';
   if(fault==='deny')throw new AppError('Denied','APP_ACCESS_DENIED',403);
   return {scope,profile,connection,authority,identity,expires_at:expires,resource_binding_id:scope.resource_binding_id,resource_key:'records',
    transport_digest:connectionTransportEntryDigest(entry??direct)};
@@ -123,7 +132,7 @@ test('integration data admission through serialized transport and conditional jo
  const {createPostgresAppIntegrationDataGateway}=await import('../src/lib/app-integration-data-postgres.js');
  const gateway=createPostgresAppIntegrationDataGateway({policyAuthority:async()=>{throw Error('unexpected policy');}});
  const mint=()=>gateway.mint(caller,target,'read','resource_read_metadata',{...ref,store_key:'records'});
- const reset=()=>{entry=direct;fault='';identity='principal';now=start;reads=0;sends.length=0;successor=revoked=false;locks=lockedAccounts=lockedRegistries=0;};
+ const reset=()=>{entry=direct;fault=revokedPermission='';identity='principal';now=start;reads=0;sends.length=isolation.length=registryLoads=0;successor=revoked=false;locks=lockedAccounts=lockedRegistries=0;};
  const uncertain={status:503,details:{outcome:'indeterminate',retryable:false}};
  for(const [name,next] of Object.entries({hosted:undefined,endpoint:{...direct,endpoint:'https://other.example.test/v1/connections'},credential:replacement})){
   await t.test(name+' cannot inherit direct admission',async()=>{
@@ -193,7 +202,30 @@ test('integration data admission through serialized transport and conditional jo
  await t.test('journal stays locked through final live proof on the same transaction',async()=>{
   reset();const request=await mint();
   assert.equal((await gateway.dispatch(request)).result?.outcome,'completed');
-  assert.equal(locks,2);assert.equal(lockedAccounts,1);assert.equal(lockedRegistries,2);
+  assert.equal(locks,2);assert.equal(lockedAccounts,2);assert.equal(lockedRegistries,2);
+ });
+ await t.test('send and callback override session defaults inside BEGIN',async()=>{
+  reset();await gateway.dispatch(await mint());
+  assert.deepEqual(isolation,[{isolationLevel:'read committed'},{isolationLevel:'read committed'}]);
+  const commands:string[]=[];
+  const recording=drizzle({client:{query:async({text}:{text:string})=>{
+   commands.push(text);return {rows:[],rowCount:0};
+  }} as never});
+  for(const config of isolation)await recording.transaction(async()=>{},config as PgTransactionConfig);
+  assert.deepEqual(commands,['begin isolation level read committed','commit','begin isolation level read committed','commit']);
+ });
+ for(const reason of ['token','grant']){
+  await t.test(reason+' change while the unchanged invocation waits prevents fetch',async()=>{
+   reset();const request=await mint();fault=reason;
+   await assert.rejects(gateway.dispatch(request),{code:reason==='token'?'APP_ACCESS_DENIED':'APP_STALE'});
+   assert.equal(sends.length,0);assert.equal(lockedAccounts,1);
+   assert.equal(rows.get(request.request_id)!.state,'indeterminate');
+  });
+ }
+ await t.test('the locked send selection also verifies the mint commitment',async()=>{
+  reset();const request=await mint();fault='network';registryLoads=0;
+  await assert.rejects(gateway.dispatch(request),uncertain);
+  assert.equal(sends.length,1);assert.equal(registryLoads,1);assert.equal(lockedRegistries,1);
  });
  await t.test('folding a pre-send snapshot across callback misses unchanged-file successor revocation',async()=>{
   reset();successor=true;
