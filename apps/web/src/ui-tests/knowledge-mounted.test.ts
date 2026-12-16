@@ -125,10 +125,10 @@ const box = async (locator: any) => (await locator.boundingBox())!;
 for (const width of [390, 360]) test(`${width} px: search has its own line, the two filters share the next, and about five rows show`, async (t) => {
   const { page, errors } = await open(t, '/knowledge?view=pages', { width, height: 844, touch: true });
   await page.getByText('Support hours').waitFor();
-  const heading = await box(page.getByRole('heading', { name: 'Knowledge Wiki' }));
+  const heading = await box(page.getByRole('heading', { name: 'Knowledge', exact: true }));
   const add = await box(page.getByRole('button', { name: 'New', exact: true }));
   assert.ok(add.y < heading.y + heading.height && add.y + add.height > heading.y, 'New shares the title line');
-  const search = await box(page.getByRole('textbox', { name: 'Search wiki' }));
+  const search = await box(page.getByRole('textbox', { name: 'Search Knowledge', exact: true }));
   const type = await box(page.getByRole('button', { name: /^Type:/ }));
   const scope = await box(page.getByRole('button', { name: /^Scope:/ }));
   assert.ok(search.y + search.height <= type.y + 1, 'the filters are under the search');
@@ -149,9 +149,9 @@ for (const width of [390, 360]) test(`${width} px: search has its own line, the 
   assert.ok(sure.x + sure.width <= width - 16, 'the confidence is not cut off');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no sideways scroll');
   // What stands above the list goes with it.
-  const before = await box(page.getByRole('heading', { name: 'Knowledge Wiki' }));
+  const before = await box(page.getByRole('heading', { name: 'Knowledge', exact: true }));
   await page.locator('[data-wiki-row]').last().scrollIntoViewIfNeeded();
-  const after = await box(page.getByRole('heading', { name: 'Knowledge Wiki' }));
+  const after = await box(page.getByRole('heading', { name: 'Knowledge', exact: true }));
   assert.ok(after.y < before.y - 100, 'the title scrolled away');
   assert.deepEqual(errors, []);
 });
@@ -159,7 +159,7 @@ for (const width of [390, 360]) test(`${width} px: search has its own line, the 
 test('390 x 844: the graph, its totals and its legend all fit, nothing lies over the drawing, labels and lines can be read', async (t) => {
   const { page, errors } = await open(t, '/knowledge?view=graph', { width: 390, height: 844, touch: true });
   await page.locator('svg text').first().waitFor();
-  assert.equal(await page.getByRole('textbox', { name: 'Search wiki' }).count(), 0, 'the page filters are for the Pages tab');
+  assert.equal(await page.getByRole('textbox', { name: 'Search Knowledge', exact: true }).count(), 0, 'the page filters are for the Pages tab');
   const totals = await box(page.getByText(/3 pages · 2 connections/));
   const legend = await box(page.locator('[data-graph-legend]'));
   const drawing = await box(page.locator('[data-graph-drawing]'));
@@ -515,7 +515,7 @@ test('a screen reader gets the facts of a row one by one, in the list and in Doc
   const doctor = await open(t, '/knowledge?view=doctor', { answers: (_m, url) => (url.pathname === '/api/wiki/doctor' ? { body: DOCTOR } : undefined) });
   await doctor.page.getByRole('button', { name: 'How we ship procedure / org / 30%', exact: true }).waitFor();
   const ink: string[] = await doctor.page.locator('[data-doctor-total]').evaluateAll((found: Element[]) => found.map((el) => getComputedStyle(el).color));
-  const plain: string = await doctor.page.getByRole('heading', { name: 'Knowledge Wiki' }).evaluate((el: Element) => getComputedStyle(el).color);
+  const plain: string = await doctor.page.getByRole('heading', { name: 'Knowledge', exact: true }).evaluate((el: Element) => getComputedStyle(el).color);
   assert.notEqual(ink[0], plain, 'one page to look at is marked');
   assert.deepEqual(ink.slice(1), [plain, plain, plain], 'nothing to look at is not');
   assert.deepEqual(doctor.errors, []);
@@ -584,7 +584,7 @@ test('Ask about a channel needs a channel that is in the loaded list', async (t)
 test('the list stands in line with the search, "Saved manually" is on the quiet line, and a phone has a line under the title', async (t) => {
   const wide = await open(t, '/knowledge?view=pages');
   await wide.page.getByText('Support hours').waitFor();
-  const search = await box(wide.page.getByRole('textbox', { name: 'Search wiki' }));
+  const search = await box(wide.page.getByRole('textbox', { name: 'Search Knowledge', exact: true }));
   const ask = await box(wide.page.getByRole('textbox', { name: 'Ask what the workspace knows' }).locator('xpath=ancestor::*[contains(@class,"deft-soft-card")][1]'));
   const list = await box(wide.page.locator('[data-wiki-row]').first().locator('xpath=ancestor::*[contains(@class,"deft-soft-card")][1]'));
   assert.ok(Math.abs(ask.x - search.x) < 0.5 && Math.abs(list.x - search.x) < 0.5, `search ${search.x}, Ask ${ask.x}, list ${list.x}`);
@@ -622,6 +622,27 @@ test('a new page form on a phone has a line above its buttons', async (t) => {
   assert.equal(line, '1px');
   assert.ok(width >= dialog - 1, 'from side to side');
 });
+
+for (const width of [320, 360]) {
+  test(`${width} px: the two scopes of a new page wrap inside the form, and each can be pressed`, async (t) => {
+    const { page } = await open(t, '/knowledge', { width, height: 800, touch: true });
+    await page.getByRole('button', { name: 'New', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    const scope = dialog.getByRole('group', { name: 'Scope' });
+    await scope.waitFor();
+    const fits = await scope.evaluate((group: Element) => {
+      const room = group.closest('[role="dialog"]')!.getBoundingClientRect();
+      return [...group.querySelectorAll('button')].map((button) => {
+        const at = button.getBoundingClientRect();
+        return { name: button.textContent!.trim(), inside: at.left >= room.left - 1 && at.right <= room.right + 1, height: Math.round(at.height) };
+      });
+    });
+    // The form offers the scopes a page can be written in from it (company memory and personal; not a channel's), by the shared names.
+    assert.deepEqual(fits.map((one: { name: string }) => one.name), ['Company memory', 'Personal']);
+    for (const one of fits) assert.equal(one.inside, true, `${one.name} is inside the form at ${width} px`);
+    assert.equal(await dialog.evaluate((el: Element) => el.scrollWidth <= el.clientWidth), true, 'the form does not scroll sideways');
+  });
+}
 
 test('another skill starts anew: "not found" does not stay, and a late answer is dropped', async (t) => {
   const slow = gate();
@@ -838,7 +859,7 @@ test('Knowledge opens on the map; a page pressed there opens beside it, and Back
   const node = page.getByRole('button', { name: BEACON });
   await node.waitFor();
   assert.equal(await page.getByRole('tab', { name: 'Graph' }).getAttribute('aria-selected'), 'true');
-  assert.equal(await page.getByRole('textbox', { name: 'Search wiki' }).count(), 0);
+  assert.equal(await page.getByRole('textbox', { name: 'Search Knowledge' }).count(), 0);
   await node.click();
   const panel = page.locator('aside[data-map-panel]');
   await panel.getByRole('heading', { level: 2, name: 'Beacon architecture' }).waitFor();
@@ -1006,7 +1027,7 @@ test('links: ?view=graph&slug= opens the page beside the map, ?slug= the whole p
   assert.equal(overList.calls.filter((c) => c === 'GET /api/wiki').length, 0, 'the list under a whole page is not fetched');
 
   const list = await open(t, '/knowledge?type=decision', { width: 1440, height: 900 });
-  await list.page.getByRole('textbox', { name: 'Search wiki' }).waitFor();
+  await list.page.getByRole('textbox', { name: 'Search Knowledge' }).waitFor();
   assert.equal(await list.page.getByRole('tab', { name: 'Pages' }).getAttribute('aria-selected'), 'true');
   assert.equal(list.calls.filter((c) => c === 'GET /api/wiki/graph').length, 0, 'the hidden map is not fetched');
   assert.deepEqual([...beside.errors, ...whole.errors, ...overList.errors, ...list.errors], []);
@@ -1268,7 +1289,7 @@ for (const [width, height] of [[1280, 800], [360, 800]] as const) test(`${width}
 test('Ask\'s channel on the Pages tab does not write the map\'s scope into the address', async (t) => {
   const asked: string[] = [];
   const { page, errors } = await open(t, '/knowledge?view=pages', { width: 1440, height: 900, answers: channelsNoted(asked) });
-  await page.getByRole('textbox', { name: 'Search wiki' }).waitFor();
+  await page.getByRole('textbox', { name: 'Search Knowledge' }).waitFor();
   await page.getByRole('combobox', { name: 'Ask from' }).selectOption('channel');
   await page.waitForFunction(() => document.querySelectorAll('select[aria-label="Channel to ask about"] option').length === 2);
   await page.getByRole('combobox', { name: 'Channel to ask about' }).selectOption('s2');

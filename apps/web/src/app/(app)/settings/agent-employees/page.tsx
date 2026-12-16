@@ -228,7 +228,7 @@ export default function AgentEmployeesPage() {
       <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">
-            Agent Employees
+            Agent employees
           </h1>
           <p className="mt-1 max-w-[620px] text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
             See who is working, who needs review, and which runtimes still need setup.
@@ -237,12 +237,12 @@ export default function AgentEmployeesPage() {
         {isSelfHosted ? (
           <Link href="/settings/agent-employees/create" className="deft-btn deft-btn-primary self-start">
             <ExternalLink size={13} />
-            Connect External Agent
+            Connect external agent
           </Link>
         ) : (
           <Link href="/settings/agent-employees/create" className="deft-btn deft-btn-primary self-start">
             <Plus size={13} />
-            Create Agent
+            Create agent
           </Link>
         )}
       </div>

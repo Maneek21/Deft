@@ -7,11 +7,14 @@ export const WIKI_TYPE_FILTERS: ReadonlyArray<{ value: string; label: string }> 
   ...WIKI_TYPES.map((type) => ({ value: type, label: WIKI_TYPE_VISUALS[type].plural })),
 ];
 
+/** What each scope is called wherever Knowledge shows it: the filter, the create form and the Ask menu. */
+export const WIKI_SCOPE_NAMES = { org: 'Company memory', space: 'Channel context', user: 'Personal' } as const;
+
 export const WIKI_SCOPE_FILTERS: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'all', label: 'All scopes' },
-  { value: 'org', label: 'Org' },
-  { value: 'space', label: 'Space' },
-  { value: 'user', label: 'Personal' },
+  { value: 'org', label: WIKI_SCOPE_NAMES.org },
+  { value: 'space', label: WIKI_SCOPE_NAMES.space },
+  { value: 'user', label: WIKI_SCOPE_NAMES.user },
 ];
 
 export function WikiFilters({ search, onSearch, type, onType, scope, onScope }: {
@@ -24,8 +27,8 @@ export function WikiFilters({ search, onSearch, type, onType, scope, onScope }: 
       <input
         value={search}
         onChange={(event) => onSearch(event.target.value)}
-        placeholder="Search wiki..."
-        aria-label="Search wiki"
+        placeholder="Search Knowledge"
+        aria-label="Search Knowledge"
         title="Search returns results across all types — clear the search to refine by type."
         className="deft-input !w-auto flex-1 basis-40 md:max-w-72"
       />

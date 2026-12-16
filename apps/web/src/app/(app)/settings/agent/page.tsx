@@ -399,7 +399,7 @@ export default function AgentSettingsPage() {
     <div className="mx-auto w-full max-w-[900px] p-4 sm:p-6">
       <div className="mb-6">
         <h1 className="deft-page-title">
-          Agent governance
+          Policies & audit
         </h1>
         <p className="text-[12px] mt-1 max-w-[640px]" style={{ color: 'var(--muted)' }}>
           Set Defty's workspace trust level, check each agent employee's own trust level, and review approvals, receipts, and agent health from one place.

@@ -25,7 +25,7 @@ import { AppBottomSheet, AppDialog } from '@/components/overlay-primitives';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { Callout } from '@/components/controls/callout';
 import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
-import { WikiFilters } from '@/components/wiki-filters';
+import { WIKI_SCOPE_NAMES, WikiFilters } from '@/components/wiki-filters';
 import {
   ConfidenceMark, DecisionState, MemoryRouteBadge, WikiTypeTag, WikiTypeTile,
   WIKI_TYPES, WIKI_TYPE_VISUALS, refusalWords, wikiTypeVisual, type MemoryRoutablePage,
@@ -222,7 +222,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
 
   return (
     <AppDialog
-      title="Create Wiki Page"
+      title="Create page"
       width={520}
       onClose={() => { if (!dirty) onClose(); }}
       headerActions={
@@ -264,10 +264,10 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
         {/* Scope */}
         <div>
           <span className="deft-label mb-1 block">Scope</span>
-          <div className="flex gap-1.5" role="group" aria-label="Scope">
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Scope">
             {scopes.map(s => (
-              <button key={s} type="button" aria-pressed={scope === s} data-active={scope === s} data-scope={s} onClick={() => setScope(s)} className="deft-pill capitalize">
-                {s}
+              <button key={s} type="button" aria-pressed={scope === s} data-active={scope === s} data-scope={s} onClick={() => setScope(s)} className="deft-pill">
+                {WIKI_SCOPE_NAMES[s as keyof typeof WIKI_SCOPE_NAMES] ?? s}
               </button>
             ))}
           </div>
@@ -469,7 +469,7 @@ export default function KnowledgePage() {
       if (requestId !== pagesRequestIdRef.current) return;
 
       if (!res.ok) {
-        let message = 'Could not load wiki pages.';
+        let message = 'Could not load Knowledge pages.';
         try {
           const data = await res.json();
           message = data.error || message;
@@ -490,7 +490,7 @@ export default function KnowledgePage() {
     } catch (err) {
       if (controller.signal.aborted) return;
       if (requestId === pagesRequestIdRef.current) {
-        setPagesError(err instanceof Error ? err.message : 'Could not load wiki pages.');
+        setPagesError(err instanceof Error ? err.message : 'Could not load Knowledge pages.');
       }
     } finally {
       if (requestId === pagesRequestIdRef.current) {
@@ -750,11 +750,11 @@ export default function KnowledgePage() {
           if (activeSlug.current === savedSlug) setDetailReloadToken((n) => n + 1);
         }
       } else {
-        const words = await refusalWords(res, 'Wiki could not be saved. Your edit is still open.');
+        const words = await refusalWords(res, 'Page could not be saved. Your edit is still open.');
         if (activeSlug.current === savedSlug) setSaveError(words);
       }
     } catch {
-      if (activeSlug.current === savedSlug) setSaveError('Wiki could not be saved. Your edit is still open.');
+      if (activeSlug.current === savedSlug) setSaveError('Page could not be saved. Your edit is still open.');
     } finally {
       setSaving(false);
     }
@@ -1351,7 +1351,7 @@ export default function KnowledgePage() {
   return (
     <div className="flex flex-col h-full overflow-y-auto md:overflow-hidden">
       <PageHeader
-        title="Knowledge Wiki"
+        title="Knowledge"
         note={<>What your workspace knows<span className="max-md:hidden">: decisions, facts and how things are done</span>.</>}
         actions={
           <>
@@ -1593,12 +1593,12 @@ export default function KnowledgePage() {
 
               {/* Confidence distribution */}
               <div className="deft-soft-card p-3">
-                <h3 className="deft-section-title mb-2" style={{ color: 'var(--on-surface)' }}>Confidence Distribution</h3>
+                <h3 className="deft-section-title mb-2" style={{ color: 'var(--on-surface)' }}>Confidence distribution</h3>
                 <div className="flex gap-3">
                   {[
-                    { band: 'high', label: 'High (80%+)', pair: 'done' },
-                    { band: 'medium', label: 'Medium (50-80%)', pair: 'review' },
-                    { band: 'low', label: 'Low (<50%)', pair: 'blocked' },
+                    { band: 'high', label: 'High (80% and up)', pair: 'done' },
+                    { band: 'medium', label: 'Medium (50–79%)', pair: 'review' },
+                    { band: 'low', label: 'Low (under 50%)', pair: 'blocked' },
                   ].map(b => (
                     <div key={b.band} className="flex-1 rounded-[var(--radius-md)] p-2 text-center" style={{ background: `var(--status-${b.pair}-bg)`, color: `var(--status-${b.pair}-fg)` }}>
                       <div className="deft-num text-[16px] font-semibold">{stats.by_confidence?.[b.band] || 0}</div>
@@ -1885,8 +1885,8 @@ export default function KnowledgePage() {
           <div className="py-12 text-center">
             <BookOpen size={24} className="mx-auto mb-2" style={{ color: 'var(--outline)' }} aria-hidden="true" />
             <p className="text-[14px]" style={{ color: 'var(--on-surface)' }}>
-              {debouncedSearchQuery && filter === 'all' && scopeFilter === 'all' ? `No wiki pages match "${debouncedSearchQuery}"`
-                : filtered ? 'No pages match these filters' : 'No wiki pages yet'}
+              {debouncedSearchQuery && filter === 'all' && scopeFilter === 'all' ? `No pages match "${debouncedSearchQuery}"`
+                : filtered ? 'No pages match these filters' : 'No pages yet'}
             </p>
             <p className="mt-1 text-[12px]" style={{ color: 'var(--outline)' }}>
               {debouncedSearchQuery

@@ -152,7 +152,7 @@ async function mountedChat() {
     await page.goto('https://chat-levels-blind.example.test/');
     await page.addScriptTag({ content: js });
     await page.getByRole('heading', { name: 'cedar-room', exact: true }).waitFor();
-    await page.getByRole('combobox', { name: /^Channel alerts: / }).waitFor();
+    await page.getByRole('combobox', { name: /^Space alerts: / }).waitFor();
     await page.waitForFunction(() => document.querySelector('select')?.value === 'mentions');
     return { browser, page, errors };
   } catch (error) { await browser.close(); throw error; }
@@ -184,7 +184,7 @@ for (const command of ['/mute', '/unmute'] as const) {
       assert.equal(await page.evaluate(() => (window as any).__fixture.requests.length), 1, `the ${command} write never reached the server`);
       const level = await shown(page);
       assert.equal(level, 'mentions', `the picker must go back to the confirmed Mentions only, not keep the unsaved "${level}"`);
-      assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Mentions only');
+      assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Space alerts: Mentions only');
     } finally { await browser.close(); }
   });
 }

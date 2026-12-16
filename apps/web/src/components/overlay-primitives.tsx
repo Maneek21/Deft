@@ -588,6 +588,7 @@ export function AnchoredOverlay({
 }) {
   const mounted = useMounted();
   const panelRef = useRef<HTMLDivElement>(null);
+  const sideRef = useRef<'up' | 'down' | null>(null);
   const [style, setStyle] = useState<CSSProperties | null>(null);
 
   const updatePosition = useCallback(() => {
@@ -597,8 +598,11 @@ export function AnchoredOverlay({
       const viewport = { top: visual?.offsetTop ?? 0, left: visual?.offsetLeft ?? 0,
         bottom: (visual?.offsetTop ?? 0) + (visual?.height ?? window.innerHeight),
         right: (visual?.offsetLeft ?? 0) + (visual?.width ?? window.innerWidth) };
+      const content = panelRef.current?.scrollHeight ?? 0;
       const anchor = anchorRef.current.getBoundingClientRect();
-      const measured = placeChatMenu(anchor, viewportRef.current.getBoundingClientRect(), viewport, width, panelRef.current?.scrollHeight ?? 0);
+      const { up, ...measured } = placeChatMenu(anchor, viewportRef.current.getBoundingClientRect(), viewport, width, content, sideRef.current ?? undefined);
+      // The side it is on stays when its content grows or shrinks, while that side has room (the first measure has no content yet).
+      if (content > 0) sideRef.current = up ? 'up' : 'down';
       // It grows from its button's corner (motion 170): upwards when above the button, and from the side it lines up with.
       setStyle({ position: 'fixed', ...measured, overscrollBehavior: 'contain', '--motion-origin': chatMenuOrigin(anchor, measured), ...(insideModal(anchorRef.current) ? { zIndex: NESTED_OVERLAY_Z } : {}) } as CSSProperties);
       return;
@@ -623,6 +627,7 @@ export function AnchoredOverlay({
 
   useEffect(() => {
     if (!open) return;
+    sideRef.current = null;
     updatePosition();
     const frame = viewportRef ? window.requestAnimationFrame(updatePosition) : null;
     if (viewportRef) {
@@ -641,6 +646,19 @@ export function AnchoredOverlay({
       window.removeEventListener('scroll', updatePosition, true);
     };
   }, [open, updatePosition, viewportRef, mounted]);
+
+  // A menu whose content grows or shrinks (a row that opens its choices) is placed again for its new height. The panel
+  // exists only once it has a place, so this attaches then (the first time it opens too), not in the effect above.
+  const placed = style !== null;
+  useEffect(() => {
+    const panel = panelRef.current;
+    // The chat menus (placed inside the conversation) are the ones that place again for their content.
+    if (!open || !placed || !panel || !viewportRef || typeof ResizeObserver === 'undefined') return;
+    const watched = new ResizeObserver(updatePosition);
+    watched.observe(panel);
+    Array.from(panel.children).forEach((child) => watched.observe(child));
+    return () => watched.disconnect();
+  }, [open, placed, updatePosition, viewportRef]);
 
   useEffect(() => { if (panelRef.current) openedBy.set(panelRef.current, () => anchorRef.current); });
 

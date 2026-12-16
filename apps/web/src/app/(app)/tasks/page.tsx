@@ -1041,7 +1041,7 @@ export default function TasksPage() {
           icon={<CheckSquare size={20} strokeWidth={1.5} aria-hidden="true" />}
           title={user?.role === 'guest' ? 'No projects shared with you yet' : 'Create a project to start tracking work'}
           description={user?.role === 'guest'
-            ? "Guests can't create projects; ask a member to share a project's room or a task with you."
+            ? "Guests can't create projects; ask a member to add you to a project's space or share a task with you."
             : 'Projects organize your tasks into manageable workstreams.'}
           action={user?.role === 'guest' ? undefined : { label: 'Create project', onClick: () => setCreateProjectOpen(true) }}
         />

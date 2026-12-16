@@ -21,7 +21,11 @@ let js = '';
 let css = '';
 before(async () => {
   const result = await build({
-    stdin: { contents: "import './test/mounted/defty-chat-harness';", resolveDir: web, loader: 'tsx' }, bundle: true, write: false, platform: 'browser',
+    stdin: { contents: `import './test/mounted/defty-chat-harness';
+import { createRoot } from 'react-dom/client';
+import { Toasts } from './src/components/toast';
+// The layout draws the notice column; the chat page alone does not.
+if (typeof window !== 'undefined') { const column = document.createElement('div'); document.body.appendChild(column); createRoot(column).render(<Toasts />); }`, resolveDir: web, loader: 'tsx' }, bundle: true, write: false, platform: 'browser',
     format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.css': 'empty' }, define: { 'process.env.NODE_ENV': '"test"' },
     banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
     alias: {
@@ -39,7 +43,7 @@ before(async () => {
 after(() => browser?.close());
 
 /** Lee's three messages in a row, then Rahul's. `room` is the width the page has beside the sidebar. */
-async function open({ width = 1440, room = width, phone = false, thread = false }: { width?: number; room?: number; phone?: boolean; thread?: boolean } = {}) {
+async function open({ width = 1440, room = width, phone = false, thread = false, fileOn = '' }: { width?: number; room?: number; phone?: boolean; thread?: boolean; fileOn?: string } = {}) {
   const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width, height: 844 }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
   // tsx wraps named functions in this helper, also the ones sent to the page.
   await context.addInitScript('globalThis.__name = (value) => value;');
@@ -49,12 +53,13 @@ async function open({ width = 1440, room = width, phone = false, thread = false 
   page.on('pageerror', (error: Error) => errors.push(error.message));
   await page.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css: `${css}\n#root{width:${room}px}` }) }));
   await page.goto(`http://127.0.0.1/chat?space=s1${thread ? '&thread=m1' : ''}`);
-  await page.evaluate(() => {
+  await page.evaluate((fileOn: string) => {
     const said = ['Morning', 'Ok', `${'The crates are at the north door now and the plan is here: '.slice(0, 44)}<a href="https://deft.test/plan">the plan for Friday</a>`, 'Thanks'];
     const all = said.map((content, index) => ({
       id: `m${index + 1}`, space_id: 's1', content: `<p>${content}</p>`, user_id: index < 3 ? 'u-lee' : 'u-rahul', user_name: index < 3 ? 'Lee Moreau' : 'Rahul Mehta', user_kind: 'human',
       user_avatar: null, is_deleted: false, is_pinned: false, edited_at: index === 3 ? '2026-10-22T10:01:00.000Z' : null, created_at: new Date(Date.UTC(2026, 9, 22, 10, 0, index)).toISOString(),
-      reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [],
+      reactions: [], reply_count: 0, latest_reply_at: null, file_ids: fileOn === `m${index + 1}` ? ['f1'] : [],
+      ...(fileOn === `m${index + 1}` ? { files: [{ id: 'f1', name: 'plan.pdf', type: 'application/pdf', size: 2048, url: '/api/files/f1' }] } : {}),
     }));
     const pin = (id: string) => ({ id: `p-${id}`, message_id: id, content: `Pinned ${id}`, author_name: 'Lee Moreau', created_at: all[0]!.created_at, pinned_at: all[0]!.created_at });
     (window as any).__pinned = ['m1'];
@@ -70,7 +75,7 @@ async function open({ width = 1440, room = width, phone = false, thread = false 
       if (unpinned) { (window as any).__pinned = pins.filter((id) => id !== unpinned); return { body: { success: true } }; }
       return undefined;
     };
-  });
+  }, fileOn);
   await page.addScriptTag({ content: js });
   await page.locator('[data-message-id="m4"]').getByText('Thanks').waitFor();
   return { page, errors, close: () => context.close() };
@@ -237,7 +242,7 @@ for (const panel of ['Thread', 'Knowledge'] as const) {
       try {
         if (panel === 'Knowledge') {
           if (width === 390) {
-            await page.getByRole('button', { name: 'More channel actions' }).click();
+            await page.getByRole('button', { name: 'More space actions' }).click();
             await page.getByRole('menuitem', { name: 'Open knowledge panel' }).click();
           } else await page.getByRole('button', { name: 'Open knowledge panel' }).click();
         }
@@ -265,7 +270,7 @@ for (const panel of ['Thread', 'Knowledge'] as const) {
 /** Opens Knowledge from the header (on a phone from its menu), or the thread that the address names. */
 async function panelOpen(page: any, panel: 'Thread' | 'Knowledge') {
   if (panel === 'Knowledge' && page.viewportSize().width < 768) {
-    await page.getByRole('button', { name: 'More channel actions' }).click();
+    await page.getByRole('button', { name: 'More space actions' }).click();
     await page.getByRole('menuitem', { name: 'Open knowledge panel' }).click();
   } else if (panel === 'Knowledge') await page.getByRole('button', { name: 'Open knowledge panel' }).click();
   await page.getByText(panel, { exact: true }).last().waitFor();
@@ -415,6 +420,148 @@ test('on a touch tablet the tools of a message lie over the name and the words, 
       return !button.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2));
     }).map((button) => button.title));
     assert.deepEqual(covered, []);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+/** Lets a test see and answer one more route of the page's fake server, on top of the ones `open` set up. */
+async function answer(page: any, rules: Array<{ method: string; url: string; reply: unknown }>) {
+  await page.evaluate((added: Array<{ method: string; url: string; reply: unknown }>) => {
+    const w = window as any;
+    const before = w.__deftApiOverride;
+    w.__calls = [];
+    w.__deftApiOverride = (method: string, url: string, full: string) => {
+      w.__calls.push(`${method} ${url}`);
+      const rule = added.find((r) => r.method === method && r.url === url);
+      if (rule) return rule.reply;
+      return before?.(method, url, full);
+    };
+  }, rules);
+}
+
+test('the emoji picker of a message stays open while the pointer crosses to it; a pick or Escape closes it and the tools go', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await answer(page, [{ method: 'POST', url: '/api/messages/m3/reactions', reply: { body: {} } }]);
+    const row = page.locator('[data-message-id="m3"]');
+    const react = row.getByRole('button', { name: 'React', exact: true });
+    const picker = page.getByRole('dialog', { name: 'Emoji' });
+    await row.hover();
+    await react.click();
+    await picker.waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Search emoji');
+    // From the real button, across the gap, onto the picker: the row's tools are still there at every step.
+    const [from, to] = await Promise.all([react.boundingBox(), picker.boundingBox()]);
+    const start = { x: from.x + from.width / 2, y: from.y + from.height / 2 };
+    const end = { x: to.x + to.width / 2, y: to.y + 30 };
+    for (let step = 1; step <= 12; step++) {
+      await page.mouse.move(start.x + ((end.x - start.x) * step) / 12, start.y + ((end.y - start.y) * step) / 12);
+      assert.equal(await picker.count(), 1, `the picker is there at step ${step}`);
+    }
+    assert.equal(await react.count(), 1, 'the button that opened it is still there');
+    assert.equal(await react.getAttribute('aria-expanded'), 'true');
+    // Escape closes it, and the focus goes back to the button.
+    await page.keyboard.press('Escape');
+    await picker.waitFor({ state: 'detached' });
+    await page.waitForFunction(() => (document.activeElement as HTMLElement | null)?.getAttribute('title') === 'React');
+
+    // Pick one: the reaction is sent, the picker goes, and so do the tools once the pointer is away.
+    await row.hover();
+    await react.click();
+    await picker.waitFor();
+    await picker.getByRole('button', { name: '😀', exact: true }).click().catch(async () => { await picker.locator('button:not([aria-label])').first().click(); });
+    await picker.waitFor({ state: 'detached' });
+    assert.equal((await page.evaluate(() => (window as any).__calls as string[])).filter((call: string) => call === 'POST /api/messages/m3/reactions').length, 1);
+    await page.mouse.move(5, 5);
+    await row.getByRole('toolbar', { name: 'Message actions' }).waitFor({ state: 'detached' });
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+for (const [size, height] of [['a tall window', 844], ['a short window', 430]] as const) {
+  test(`Remind me in ${size}: the times stay on the screen, the first can be seen, and the result is told, also when the request does not arrive`, async () => {
+    const { page, errors, close } = await open();
+    try {
+      await page.setViewportSize({ width: 1440, height });
+      const row = page.locator('[data-message-id="m4"]');
+      await row.hover();
+      await row.getByRole('button', { name: 'More message actions' }).click();
+      const menu = page.getByRole('menu', { name: 'More message actions' });
+      await menu.waitFor();
+      await page.waitForTimeout(250);
+      const [more, shut] = await Promise.all([row.getByRole('button', { name: 'More message actions' }).boundingBox(), menu.boundingBox()]);
+      const openedBelow = shut.y >= more.y + more.height - 1;
+      await menu.getByRole('menuitem', { name: 'Remind me' }).click();
+      const first = menu.getByRole('menuitem', { name: 'In 20 minutes' });
+      await first.waitFor();
+      await page.waitForTimeout(250);
+      const [m, f] = await Promise.all([menu.boundingBox(), first.boundingBox()]);
+      assert.ok(m.y >= 0 && m.y + m.height <= height, `the menu is on the screen: ${JSON.stringify(m)}`);
+      assert.ok(f.y >= m.y - 1 && f.y + f.height <= m.y + m.height + 1, `and the first time is inside it: ${JSON.stringify({ m, f })}`);
+      // The side it opened on is the side it stays on: it does not jump over the button when it grows.
+      assert.equal(m.y >= more.y + more.height - 1, openedBelow, `still ${openedBelow ? 'below' : 'above'} the button: ${JSON.stringify({ more, shut, m })}`);
+
+      // A refusal says why; a request that never arrives says so too; a success confirms.
+      await answer(page, [{ method: 'POST', url: '/api/reminders', reply: 'network-error' }]);
+      await first.click();
+      await page.getByText("Couldn't set the reminder. Try again.").waitFor();
+      await row.hover();
+      await row.getByRole('button', { name: 'More message actions' }).click();
+      await page.getByRole('menu', { name: 'More message actions' }).getByRole('menuitem', { name: 'Remind me' }).click();
+      await answer(page, [{ method: 'POST', url: '/api/reminders', reply: { body: { id: 'r1' } } }]);
+      await page.getByRole('menu', { name: 'More message actions' }).getByRole('menuitem', { name: 'In 1 hour' }).click();
+      await page.getByText('Reminder set: in 1 hour').waitFor();
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+}
+
+for (const [phone, width] of [[false, 1440], [true, 390]] as const) {
+  test(`${phone ? 'the phone sheet' : 'the menu'} of a message names Save to Knowledge for words alone, and for words with a file`, async () => {
+    for (const [fileOn, label] of [['', 'Save to Knowledge'], ['m4', 'Save message text to Knowledge']] as const) {
+      const { page, errors, close } = await open({ width, phone, fileOn });
+      try {
+        const row = page.locator('[data-message-id="m4"]');
+        if (phone) {
+          await row.getByRole('button', { name: 'Open message actions' }).click();
+          await page.getByRole('dialog').getByText(label, { exact: true }).waitFor();
+        } else {
+          await row.hover();
+          await row.getByRole('button', { name: 'More message actions' }).click();
+          await page.getByRole('menu', { name: 'More message actions' }).getByRole('menuitem', { name: label, exact: true }).waitFor();
+        }
+        assert.deepEqual(errors, []);
+      } finally { await close(); }
+    }
+  });
+}
+
+test('More opened below a message, then the window gets shorter: the menu is not squeezed to nothing, and an action can be reached', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await page.setViewportSize({ width: 1440, height: 560 });
+    const row = page.locator('[data-message-id="m2"]');
+    await row.hover();
+    const more = row.getByRole('button', { name: 'More message actions' });
+    await more.click();
+    const menu = page.getByRole('menu', { name: 'More message actions' });
+    await menu.waitFor();
+    await page.waitForTimeout(250);
+    // Shorter and shorter: the room under the button goes first.
+    for (const height of [440, 360]) {
+      await page.setViewportSize({ width: 1440, height });
+      await page.waitForTimeout(300);
+      const [m, b] = await Promise.all([menu.boundingBox(), more.boundingBox()]);
+      assert.ok(m.height >= 60, `${height}px: the menu keeps a height of its own (${Math.round(m.height)})`);
+      assert.ok(m.y >= 0 && m.y + m.height <= height, `${height}px: and is inside the window: ${JSON.stringify({ m, b })}`);
+      const reachable = await menu.getByRole('menuitem').evaluateAll((items: Element[], limit: number) => items.some((item) => {
+        const at = item.getBoundingClientRect();
+        const menuAt = item.closest('[role="menu"]')!.getBoundingClientRect();
+        return at.top >= menuAt.top - 1 && at.bottom <= menuAt.bottom + 1 && at.top >= 0 && at.bottom <= limit;
+      }), height);
+      assert.equal(reachable, true, `${height}px: at least one action is fully on the screen`);
+      assert.equal(await menu.evaluate((el: Element) => el.contains(document.activeElement)), true, `${height}px: the focus is still inside the menu`);
+    }
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });

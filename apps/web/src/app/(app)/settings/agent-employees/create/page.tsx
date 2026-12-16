@@ -271,7 +271,7 @@ export default function CreateAgentEmployeePage() {
         className="deft-btn deft-btn-ghost deft-btn-sm mb-4"
       >
         <ArrowLeft size={13} />
-        Back to Agent Employees
+        Back to Agent employees
       </button>
 
       <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere] mb-2">

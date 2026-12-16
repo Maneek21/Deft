@@ -47,3 +47,29 @@ export const EMOJI_KEYWORDS: Record<string, string> = {
   '💬': 'speech chat message', '📊': 'chart graph data', '📈': 'trend up growth', '🐛': 'bug insect',
   '🤖': 'robot bot ai', '🍅': 'tomato food farm', '🌱': 'seedling growth plant', '🌿': 'plant leaf nature',
 };
+
+/** The categories a person can open, with Frequent filled from what they used. */
+export function emojiCategories(frequent: string[]): Record<string, { emoji: string[]; icon: string }> {
+  return { ...EMOJI_DATA, Frequent: { icon: EMOJI_DATA.Frequent!.icon, emoji: frequent } };
+}
+
+/** The category the picker opens on: the first one that has something to show (Frequent is empty on first use). */
+export function firstFilledCategory(categories: Record<string, { emoji: string[] }>): string {
+  const names = Object.keys(categories);
+  return names.find((name) => categories[name]!.emoji.length > 0) ?? names[0] ?? '';
+}
+
+/** Emoji matching a search, each symbol once even when it sits in two categories. */
+export function searchEmoji(query: string, categories: Record<string, { emoji: string[] }> = EMOJI_DATA, limit = 50): string[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const found = new Set<string>();
+  for (const category of Object.values(categories)) {
+    for (const emoji of category.emoji) {
+      if (found.size >= limit) return [...found];
+      if (found.has(emoji)) continue;
+      if (emoji.includes(q) || (EMOJI_KEYWORDS[emoji] ?? '').includes(q)) found.add(emoji);
+    }
+  }
+  return [...found];
+}

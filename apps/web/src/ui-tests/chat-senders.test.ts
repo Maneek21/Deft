@@ -50,7 +50,7 @@ const SPACES = [
 ];
 
 const ENTRY = `
-import { createElement } from 'react';
+import { createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api } from '@/lib/api';
 import { AuthContext, useAuth } from '@/lib/auth-context';
@@ -69,13 +69,17 @@ api.getAccessToken = () => token;
 localStorage.setItem('deft-access-token', token);
 const presence = new Map(messages.map((m) => [m.user_id, 'online']));
 const context = { spaces: [{ id: 's1', name: 'launch', type: 'public', description: null, topic: null, is_default: false }], activeSpaceId: 's1',
-  setActiveSpaceId() {}, syncActiveSpaceIdFromUrl() {}, presence, threadMessage: null, setThreadMessage(opened) { if (opened) globalThis.__senders.opened = opened; }, unreadCounts: new Map(),
-  mentionCounts: new Map(), markSpaceRead() {}, refreshSpaces() {}, orgMembers: members, openDmWith: async () => false, huddleBusy: false,
+  setActiveSpaceId() {}, syncActiveSpaceIdFromUrl() {}, presence, threadMessage: null, setThreadMessage(opened) { if (opened) globalThis.__senders.opened = opened; }, unreadCounts: new Map(globalThis.__senders.unread ?? []),
+  mentionCounts: new Map(), markSpaceRead() {}, refreshSpaces() {}, orgMembers: members, openDmWith: async (id) => { (globalThis.__senders.dms ??= []).push(id); return false; }, huddleBusy: false,
   huddleError: null, clearHuddleError() {}, activeHuddles: new Map() };
 const surface = globalThis.__senders.surface === 'thread'
   ? createElement(ThreadPanel, { parentMessage: messages[0], spaceId: 's1', spaceName: 'launch', isDm: false, broadcasts: false, onClose() {} })
   : globalThis.__senders.surface === 'side menu'
-  ? createElement(Sidebar, { spaces, activeSpaceId: 's1', onSelectSpace() {}, presence, mobileOpen: false, setMobileOpen() {} })
+  ? createElement(function Drawer() {
+      // The phone's menu: open or shut as the page keeps it, and every change written down.
+      const [open, setOpen] = useState(Boolean(globalThis.__senders.mobileOpen));
+      return createElement(Sidebar, { spaces, activeSpaceId: 's1', onSelectSpace() {}, presence, mobileOpen: open, setMobileOpen(next) { (globalThis.__senders.drawer ??= []).push(next); setOpen(next); } });
+    })
   : globalThis.__senders.surface === 'members'
   ? createElement(SpaceMembersPanel, { spaceId: 's1', spaceName: 'launch', spaceType: 'public', onClose() {} })
   : globalThis.__senders.surface === 'preview'
@@ -124,10 +128,12 @@ before(async () => {
 const open: Array<() => Promise<void>> = [];
 after(async () => { for (const close of open) await close(); });
 
-async function show(surface: 'channel' | 'thread' | 'side menu' | 'members' | 'names' | 'preview') {
+async function show(surface: 'channel' | 'thread' | 'side menu' | 'members' | 'names' | 'preview', extra: { unread?: Array<[string, number]>; employees?: object[]; mobileOpen?: boolean } = {}) {
   const window = new Window({ url: 'http://127.0.0.1/chat?space=s1', settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
   window.document.body.innerHTML = '<div id="root"></div>';
-  window.__senders = { surface, messages: MESSAGES, members: MEMBERS, spaces: SPACES };
+  // The phone's menu closes by itself in a window wide enough for the menu beside the page.
+  if (extra.mobileOpen) window.happyDOM.setViewport({ width: 360, height: 780 });
+  window.__senders = { surface, messages: MESSAGES, members: MEMBERS, spaces: SPACES, unread: extra.unread, mobileOpen: extra.mobileOpen };
   window.__deftApiOverride = (_method: string, bare: string) => {
     if (bare === '/api/messages/s1') return { body: { messages: MESSAGES, next_cursor: null } };
     if (bare === '/api/spaces/s1') return { body: { id: 's1', name: 'launch', type: 'public' } };
@@ -139,7 +145,7 @@ async function show(surface: 'channel' | 'thread' | 'side menu' | 'members' | 'n
       return { body: { id: sender.user_id, name: sender.user_name, kind: sender.user_kind, email: '', avatar_url: null, role: 'member', last_seen_at: null } };
     }
     if (bare === '/api/members' || bare === '/api/spaces/s1/members') return { body: MEMBERS };
-    if (bare === '/api/agent-employees') return { body: EMPLOYEES };
+    if (bare === '/api/agent-employees') return { body: extra.employees ?? EMPLOYEES };
     return undefined;
   };
   const problems: string[] = [];
@@ -301,13 +307,19 @@ test('a side menu row, a message row and a member row each say a name once', asy
 
   const sideMenu = await show('side menu');
   const direct = (id: string) => sideMenu.querySelector(`a[href="/chat?space=${id}"]`);
-  for (const [id, ...names] of [['d-nadia', 'Nadia'], ['d-defty', 'Defty'], ['d-forge', 'Forge'], ['d-group', 'Nadia', 'Forge']]) {
+  for (const [id, ...names] of [['d-nadia', 'Nadia'], ['d-defty', 'Defty'], ['d-group', 'Nadia', 'Forge']]) {
     assert.ok(direct(id!).querySelector('[data-avatar]'), `${id} has an avatar`);
     once(direct(id!), ...names);
   }
-  const agent = [...sideMenu.querySelectorAll('button')].find((button: any) => button.querySelector('[data-avatar="agent"]') && button.textContent.includes('Forge'));
+  // An agent employee is listed once, in the Agent employees list (Q08), not again under Direct messages. It is the
+  // same kind of link as a direct message, so it opens in a new tab and closes the phone's menu.
+  const links = [...sideMenu.querySelectorAll('a[href="/chat?space=d-forge"]')];
+  assert.equal(links.length, 1, 'the agent has one row');
+  const agent = links[0] as any;
+  assert.ok(agent.querySelector('[data-avatar="agent"]'), 'it has the agent avatar');
+  assert.match(agent.parentElement.firstElementChild.textContent, /Agent employees/, 'under Agent employees, not Direct messages');
   once(agent, 'Forge');
-  assert.ok((agent as any).title, 'the row still tells how the agent is connected');
+  assert.ok(agent.title, 'the row still tells how the agent is connected');
 
   const channel = await show('channel');
   for (const { id, user_name } of MESSAGES) once(row(channel, id), user_name);
@@ -319,5 +331,44 @@ test('a side menu row, a message row and a member row each say a name once', asy
     while (!element.querySelector('[data-avatar]')) element = element.parentElement;
     once(element, name);
   }
-  assert.equal(said.length, 5 + MESSAGES.length + MEMBERS.length);
+  assert.equal(said.length, 4 + MESSAGES.length + MEMBERS.length);
+});
+
+test('an agent employee row: the chat is an ordinary link with its counts named; with no chat yet it is a button that opens one', async () => {
+  // Forge has a chat with 3 new messages and 2 plans waiting; Flint has no chat yet (it is not in the direct messages).
+  const sideMenu = await show('side menu', {
+    unread: [['d-forge', 3]],
+    employees: EMPLOYEES.map((employee) => (employee.name === 'Forge' ? { ...employee, pending_action_count: 2 } : employee)),
+  });
+  const forge = sideMenu.querySelector('a[href="/chat?space=d-forge"]') as any;
+  assert.ok(forge, 'the chat that exists is a link');
+  assert.equal(forge.querySelector('[title="3 unread messages"]')?.textContent.trim(), '3', 'the unread count says what it counts');
+  assert.equal(forge.querySelector('[title="2 awaiting approval"]')?.textContent.trim(), '2', 'the approvals count says what it counts');
+  assert.ok(![...forge.querySelectorAll('span')].some((span: any) => span.textContent.trim() === 'Agent'), 'new messages take the place of the Agent tag');
+  assert.equal(forge.querySelector('[title$="awaiting approval"]') !== forge.querySelector('[title$="unread messages"]'), true, 'the two counts are two marks');
+  // A title on a span is not part of a link's name: the words are in the row for a screen reader too.
+  const readers = [...forge.querySelectorAll('.sr-only')].map((one: any) => one.textContent.trim());
+  assert.deepEqual(readers, ['unread messages', 'awaiting approval']);
+
+  const rows = [...sideMenu.querySelectorAll('button')].filter((button: any) => button.textContent.includes('Flint'));
+  assert.equal(rows.length, 1, 'no chat yet: one button');
+  assert.equal(sideMenu.querySelector('a[href*="u-over"]'), null);
+  const closedBefore = (sideMenu.defaultView.__senders.drawer ?? []).length;
+  (rows[0] as any).click();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  // The test's openDmWith fails: the phone's menu and its scrim lie over the notice column, so it closes first and the error can be read.
+  assert.deepEqual([...sideMenu.defaultView.__senders.drawer].slice(closedBefore), [false], 'the menu closes, also when the chat could not be opened');
+  assert.deepEqual([...sideMenu.defaultView.__senders.dms], ['u-over'], 'pressing it opens the chat with that agent');
+});
+
+test('on a phone, a first chat with an agent that cannot be opened (360 px) leaves the menu: no menu and no dimmed ground over the notice', async () => {
+  const sideMenu = await show('side menu', { mobileOpen: true });
+  assert.ok(sideMenu.querySelector('.deft-scrim'), 'the dimmed ground is there while the menu is open');
+  assert.ok(sideMenu.querySelector('[role="dialog"][aria-label="Navigation"]'), 'and the menu is a dialog');
+  const flint = [...sideMenu.querySelectorAll('button')].find((button: any) => button.textContent.includes('Flint')) as any;
+  flint.click();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  // The test's chat cannot be opened; the failure is told in the notice column, which these two would cover (z 80 over 70).
+  assert.equal(sideMenu.querySelector('.deft-scrim'), null, 'the dimmed ground is gone');
+  assert.equal(sideMenu.querySelector('[role="dialog"][aria-label="Navigation"]'), null, 'and so is the open menu');
 });

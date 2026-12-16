@@ -112,7 +112,7 @@ test('a 560px desktop pane keeps every control inside one 48px row with long nam
               `control ${i} must be whole horizontally: ${JSON.stringify(box)}`);
             assert.ok(box.y >= bounds!.y - 0.5 && box.y + box.height <= bounds!.y + bounds!.height + 0.5, `control ${i} stays on the 48px row`);
           }
-          assert.equal(await page.getByRole('button', { name: 'More channel actions' }).isVisible(), false);
+          assert.equal(await page.getByRole('button', { name: 'More space actions' }).isVisible(), false);
           assert.deepEqual(errors, []);
         } finally { await context.close(); }
       });

@@ -69,10 +69,10 @@ test('where a memory sits is a neutral tag with the same words as before', () =>
 
 test('one filter row holds the search, every kind and every scope', () => {
   assert.deepEqual(WIKI_TYPE_FILTERS.map((f) => f.value), ['all', ...TYPES]);
-  assert.deepEqual(WIKI_SCOPE_FILTERS.map((f) => [f.value, f.label]), [['all', 'All scopes'], ['org', 'Org'], ['space', 'Space'], ['user', 'Personal']]);
+  assert.deepEqual(WIKI_SCOPE_FILTERS.map((f) => [f.value, f.label]), [['all', 'All scopes'], ['org', 'Company memory'], ['space', 'Channel context'], ['user', 'Personal']]);
   const html = renderToStaticMarkup(createElement(WikiFilters, { search: '', onSearch: () => {}, type: 'all', onType: () => {}, scope: 'user', onScope: () => {} }));
-  assert.match(html, /placeholder="Search wiki\.\.\."/);
-  assert.match(html, /aria-label="Search wiki"/);
+  assert.match(html, /placeholder="Search Knowledge"/);
+  assert.match(html, /aria-label="Search Knowledge"/);
   assert.match(html, /aria-label="Type: All types"/);
   assert.match(html, /aria-label="Scope: Personal"/);
   assert.equal((html.match(/aria-haspopup="menu"/g) ?? []).length, 2);

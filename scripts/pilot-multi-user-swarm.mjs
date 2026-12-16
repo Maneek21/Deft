@@ -182,8 +182,8 @@ async function checkTasks(page, persona, result) {
 }
 
 async function checkKnowledge(page, persona, result) {
-  await page.goto(`${WEB_URL}/knowledge`, { waitUntil: 'domcontentloaded' });
-  const search = page.getByPlaceholder('Search wiki...');
+  await page.goto(`${WEB_URL}/knowledge?view=pages`, { waitUntil: 'domcontentloaded' });
+  const search = page.getByPlaceholder('Search Knowledge');
   await search.fill(persona.knowledgeQuery);
   await page.getByText(persona.knowledgeQuery, { exact: false }).first().waitFor({ state: 'visible', timeout: 12_000 });
   result.evidence.knowledge = `search "${persona.knowledgeQuery}" returned visible wiki context`;
