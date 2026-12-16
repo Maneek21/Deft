@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {TEST_POSTGRES_IMAGE,testDatabaseIsolation,waitForNoDatabaseClients} from './email-preview-test-databases.mjs';
 
-const id='a'.repeat(64),runId='1234',attempt='2';
+const id='a'.repeat(64),runId='1234',attempt='2',disposableId='c'.repeat(64);
 function fixture(overrides={}){
  const commands=[];
  let template=false,automation=false,time=0;
@@ -29,13 +29,15 @@ function fixture(overrides={}){
   if(sql.includes('app_run_secret_payloads'))return String(overrides.retained??0);
   if(sql.includes('SELECT version,checksum,kind'))return overrides.corruptTemplate&&database.startsWith('deft_preview_template_')?'wrong ledger':'001|abcd|baseline\n131|def|migration';
   if(sql.startsWith('SELECT pg_database_size'))return'1024';
+  if(sql.includes('pg_db_role_setting'))return overrides.markRead??'1';
+  if(sql.startsWith('ALTER DATABASE'))return'';
   if(sql.startsWith('CREATE DATABASE deft_preview_template_'))template=true;
   else if(sql.startsWith('CREATE DATABASE gate_g_'))automation=true;
   else assert.ok(sql==='DROP DATABASE deft_test'||sql==='CREATE DATABASE deft_test TEMPLATE deft_preview_template_1234_2 OWNER postgres',sql);
   return'';
  };
  return {commands,pauses,instance:testDatabaseIsolation({docker,mainContainer:id,
-  predecessorContainer:`email-mailbox-predecessor-${runId}-${attempt}`,runId,attempt,
+  predecessorContainer:`email-mailbox-predecessor-${runId}-${attempt}`,runId,attempt,disposableId:overrides.disposableId??disposableId,
   now:()=>time,pause:ms=>{pauses.push(ms);time+=ms;overrides.onPause?.(main);}})};
 }
 const destructive=commands=>commands.filter(({args})=>/^(?:DROP|CREATE) DATABASE/.test(args.at(-1)));
@@ -89,6 +91,33 @@ for(const [name,overrides] of [
  const {instance,commands}=fixture(overrides);assert.throws(()=>instance.createTemplate());assert.equal(destructive(commands).length,0);
 });
 
+test('deft_test is marked disposable after its identity check, on creation and after every restore',()=>{
+ const {instance,commands}=fixture();instance.createTemplate();
+ instance.restoreMain('one.test.ts','before');instance.restoreMain('one.test.ts','after');
+ const sql=commands.map(({args})=>args.at(-1)??'');
+ const mark=`ALTER DATABASE deft_test SET deft.disposable_id='${disposableId}'`;
+ const marks=sql.flatMap((value,index)=>value===mark?[index]:[]);
+ assert.equal(marks.length,3);
+ assert.ok(sql.every(value=>!value.startsWith('ALTER DATABASE')||value===mark),'only deft_test is ever marked');
+ for(const index of marks){
+  assert.ok(commands[index].args.includes(id),'only in the checked service container');
+  assert.equal(commands[index-1].args.at(-1),'SELECT current_database(),current_user,inet_server_port(),host(inet_server_addr())');
+  assert.equal(commands[index-1].args[commands[index-1].args.indexOf('-d')+1],'deft_test');
+  assert.match(sql[index+1],/pg_db_role_setting[\s\S]*deft\.disposable_id=c{64}/);
+ }
+});
+test('refuses a missing or malformed disposable mark before any command',()=>{
+ for(const value of ['','C'.repeat(64),'c'.repeat(63),"c'; DROP DATABASE deft_test; --"]){
+  let calls=0;
+  assert.throws(()=>testDatabaseIsolation({docker:()=>{calls++;return'';},mainContainer:id,
+   predecessorContainer:`email-mailbox-predecessor-${runId}-${attempt}`,runId,attempt,disposableId:value}));
+  assert.equal(calls,0);
+ }
+});
+test('a mark that does not read back stops the run',()=>{
+ const {instance}=fixture({markRead:'0'});
+ assert.throws(()=>instance.createTemplate(),/mark must read back/);
+});
 test('a corrupted template prevents subsequent DROP',()=>{
  const overrides={},state=fixture(overrides);state.instance.createTemplate();
  overrides.corruptTemplate=true;assert.throws(()=>state.instance.restoreMain('one.test.ts','before'));
