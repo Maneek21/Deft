@@ -5,6 +5,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import * as schema from '@deft/db/schema';
 import { closeDb, db, type DbTransaction } from '../src/lib/db.js';
+import { runUnkeyedTaskCreate } from '../src/lib/mcp-tools/human/idempotency.js';
 import { prepareHumanTaskBundle } from '../src/lib/task-bundle.js';
 import { bulkUpdateHumanTasks } from '../src/lib/task-bulk-update.js';
 import { setupDrivesFixture } from './fixtures/drives-fixture.js';
@@ -48,6 +49,12 @@ test('guest project authority survives only while its chosen witness is protecte
     activity: await db.select({id:taskActivity.id}).from(taskActivity).where(eq(taskActivity.org_id, orgId)),
   });
   const before = await snapshot();
+  const guest = {org_id:orgId, user_id:people.guest, role:'guest' as const, scopes:['write:tasks']};
+  const refused = {failure:{
+    isError:true,
+    content:[{type:'text',text:'ATTEMPT_NOT_APPLIED: This attempt made no change. Retry with the same input and reuse the key if supplied.'}],
+    structuredContent:{code:'ATTEMPT_NOT_APPLIED',retryable:true},
+  }};
 
   // Use the holder itself as observer. Wait for the other backend to block,
   // then always drain it after the holder ends, even on a failed assertion.
@@ -56,29 +63,31 @@ test('guest project authority survives only while its chosen witness is protecte
     waiter: (tx: DbTransaction) => Promise<unknown>,
     resume: (tx: DbTransaction) => Promise<unknown>,
     expected: RegExp,
+    guestOwnsTransaction = false,
   ) {
     let waiterPid: number | undefined;
     let pending: Promise<PromiseSettledResult<unknown>[]> | undefined;
     try {
-      await other.transaction(async tx => {
+      const holder = async (tx: DbTransaction) => {
         await hold(tx);
-        pending = Promise.allSettled([db.transaction(async waiting => {
+        const waitForHolder = async (waiting: DbTransaction) => {
           const pid = await waiting.execute<{pid:number}>(sql`SELECT pg_backend_pid() AS pid`);
           waiterPid = pid.rows[0]!.pid;
           return waiter(waiting);
-        })]);
+        };
+        pending = Promise.allSettled([guestOwnsTransaction ? other.transaction(waitForHolder) : db.transaction(waitForHolder)]);
         const deadline = performance.now() + 5000;
         while (performance.now() < deadline) {
           if (waiterPid !== undefined) {
-            const blocked = await client.query(
-              'SELECT 1 WHERE pg_backend_pid() = ANY(pg_blocking_pids($1::int))', [waiterPid],
-            );
+            const blocked = await tx.execute(sql`SELECT 1 WHERE pg_backend_pid() = ANY(pg_blocking_pids(${waiterPid}::int))`);
             if (blocked.rowCount) return resume(tx);
           }
           await new Promise(resolve => setTimeout(resolve, 10));
         }
         assert.fail('Second connection did not reach the lock barrier');
-      });
+      };
+      if (guestOwnsTransaction) assert.deepEqual(await runUnkeyedTaskCreate(guest,holder),refused);
+      else await other.transaction(holder);
     } finally {
       if (pending) {
         const [result] = await pending;
@@ -90,14 +99,14 @@ test('guest project authority survives only while its chosen witness is protecte
 
   // Guest has the project, bulk has the sole named task and waits for the
   // project. NOWAIT must release the project without waiting for bulk.
-  await assert.rejects(contend(lockProject, bulk, save, /Roll back probe/), {code:'INTENT_BUSY'});
+  await contend(lockProject, bulk, save, /Roll back probe/, true);
   assert.deepEqual(await snapshot(), before);
 
   // Reverse acquisition. Hold the first bulk row lock, reject guest creation,
   // then finish real bulk processing and roll it back.
   await assert.rejects(other.transaction(async tx => {
     await tx.select({id:tasks.id}).from(tasks).where(target).for('update');
-    await assert.rejects(db.transaction(save), {code:'INTENT_BUSY'});
+    assert.deepEqual(await runUnkeyedTaskCreate(guest,save),refused);
     return bulk(tx);
   }), error => error === rollback);
   assert.deepEqual(await snapshot(), before);
@@ -122,7 +131,7 @@ test('guest project authority survives only while its chosen witness is protecte
     eq(taskAssignees.task_id, id), eq(taskAssignees.user_id, people.guest)));
   await assert.rejects(other.transaction(async tx => {
     await remove(tx);
-    await assert.rejects(db.transaction(save), {code:'INTENT_BUSY'});
+    assert.deepEqual(await runUnkeyedTaskCreate(guest,save),refused);
     throw rollback;
   }), error => error === rollback);
   await contend(lockProject, save, remove, /project not found/);

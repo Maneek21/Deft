@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import pg from 'pg';
-import { getTableColumns } from 'drizzle-orm';
+import { DrizzleQueryError, getTableColumns } from 'drizzle-orm';
 import { tasks } from '@deft/db/schema';
 import { db, type DbTransaction } from '../src/lib/db.js';
 import * as bundles from '../src/lib/task-bundle.js';
@@ -182,10 +182,17 @@ test('witness contention refuses before numbering without disclosing a target', 
   const {state, tx} = fixture(t);
   state.role = 'guest';
   const save = await bundles.prepareHumanTaskBundle(input);
-  state.lockError = '55P03';
-  await assert.rejects(save(tx), {code: 'INTENT_BUSY', message: 'Another request is in progress. Retry shortly with the same key and input.'});
-  state.lockError = '40001';
-  await assert.rejects(save(tx), error => error instanceof Error && error.name !== 'McpWriteError');
+  // A lookalike SQLSTATE outside the transaction owner proves no rollback.
+  for (const code of ['55P03', '40001']) {
+    state.lockError = code;
+    await assert.rejects(save(tx), error => {
+      assert.ok(error instanceof DrizzleQueryError);
+      assert.ok(error.cause instanceof Error && !(error.cause instanceof pg.DatabaseError));
+      assert.deepEqual(error.cause, Object.assign(new Error('private target'), {code}));
+      return true;
+    });
+    assert.ok(!state.statements.some(sql => sql.includes('UPDATE projects')));
+  }
   assert.deepEqual(state.writes, []);
 });
 
@@ -216,5 +223,5 @@ test('transactional guest bulk assignment protects both membership keys', async 
   const {state, tx} = fixture(t);
   state.role = 'guest';
   await bulk.bulkUpdateHumanTasks(tx, {task_ids:['a','b'], updates:{assignee_id:'person'}}, actor);
-  assert.match(state.statements.find(query => query.includes('from "users"'))!, /FOR KEY SHARE OF viewer_membership, shared_person/);
+  assert.match(state.statements.find(query => query.includes('from "users"'))!, /ORDER BY shared_space.id LIMIT 1 FOR SHARE OF viewer_membership, shared_space, shared_person/);
 });

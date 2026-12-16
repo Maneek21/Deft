@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { after, test } from 'node:test';
 import { and, eq } from 'drizzle-orm';
 import {
-  mcpTokens, messages, nativeCreateRequests, notifications, projects, projectSpaces, taskActivity, tasks,
+  oauthAuditEvents, mcpTokens, messages, nativeCreateRequests, notifications, projects, projectSpaces, taskActivity, tasks,
 } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
@@ -24,6 +24,7 @@ test('human task effects roll back with receipts and serialize equal and conflic
   const { orgId, people, spaces } = fixture;
   t.after(async () => {
     try {
+      await db.delete(oauthAuditEvents).where(eq(oauthAuditEvents.org_id,orgId));
       await db.delete(nativeCreateRequests).where(eq(nativeCreateRequests.org_id, orgId));
       await db.delete(taskActivity).where(eq(taskActivity.org_id, orgId));
       await db.delete(tasks).where(eq(tasks.org_id, orgId));
@@ -104,6 +105,30 @@ test('human task effects roll back with receipts and serialize equal and conflic
       } finally { await fixture.client.query('ROLLBACK'); }
       throw new Error('Rollback linked task');
     }), /Rollback linked task/);
+    // The bundle above permits read-marker updates. Bulk deliberately
+    // holds SHARE on the room and both memberships, even for marker writes.
+    const rollbackBulk = new Error('Rollback bulk witness');
+    await assert.rejects(db.transaction(async tx => {
+      const id = randomUUID();
+      await tx.insert(tasks).values({id,org_id:orgId,project_id:projectId,created_by:people.guest,
+        title:'Bulk witness',number:101});
+      const change = await bulkUpdateHumanTasks(tx,{task_ids:[id],updates:{assignee_id:people.member}},
+        {orgId,userId:people.guest});
+      assert.equal(change.summary.updated,1);
+      for (const userId of [people.guest,people.member]) {
+        for (const statement of [
+          'DELETE FROM space_members WHERE space_id = $1 AND user_id = $2',
+          'UPDATE space_members SET last_read_at = now() WHERE space_id = $1 AND user_id = $2',
+        ]) {
+          await fixture.client.query('BEGIN');
+          try {
+            await fixture.client.query("SET LOCAL lock_timeout = '500ms'");
+            await assert.rejects(fixture.client.query(statement,[spaces.team,userId]),{code:'55P03'});
+          } finally { await fixture.client.query('ROLLBACK'); }
+        }
+      }
+      throw rollbackBulk;
+    }), error => error === rollbackBulk);
   } finally {
     await db.delete(projectSpaces).where(and(eq(projectSpaces.project_id, projectId), eq(projectSpaces.space_id, spaces.team)));
   }
@@ -153,18 +178,39 @@ test('human task effects roll back with receipts and serialize equal and conflic
   const ids = rows.map(row => row.id);
   const batch = {task_ids:ids, updates:{priority:'p3'}, idempotency_key:'priorities'};
   await db.update(tasks).set({priority:'p3'}).where(and(eq(tasks.org_id,orgId),eq(tasks.id,parent.id)));
-  const partial = await isolated.humanTaskBulkUpdate(batch,ctx);
+  let deliveries = 0;
+  async function bulk(input:typeof batch) {
+    let finish: (() => Promise<void>) | undefined;
+    const answer = await humanTaskBulkUpdate(input,{...ctx,requestStartedAtMs:performance.now(),
+      afterResponse(callback) { assert.equal(finish,undefined); finish = callback; }});
+    if (finish) { await finish(); deliveries++; }
+    return answer;
+  }
+  const partial = await bulk(batch);
   assert.equal(partial.isError, false, partial.content[0]?.text);
   const summary = JSON.parse(partial.content[0]!.text);
   assert.equal(summary.updated, 2);
   assert.ok(!summary.updated_ids.includes(parent.id));
   const unchanged = {...batch, idempotency_key:'noop'};
-  const noop = await isolated.humanTaskBulkUpdate(unchanged,ctx);
+  const noop = await bulk(unchanged);
   assert.deepEqual(noop, textResult({success:true,requested:3,updated:0,updated_ids:[],fields:[]}));
   await db.update(tasks).set({priority:'p1'}).where(eq(tasks.org_id, orgId));
-  assert.deepEqual(await humanTaskBulkUpdate(batch,ctx), partial);
-  assert.deepEqual(await humanTaskBulkUpdate(unchanged,ctx), noop);
-  assert.match((await humanTaskBulkUpdate({...batch, task_ids:ids.slice().reverse()},ctx)).content[0]!.text,
+  assert.deepEqual(await bulk(batch), partial);
+  assert.deepEqual(await bulk(unchanged), noop);
+  assert.equal(deliveries,2);
+  const proofs = await db.select().from(oauthAuditEvents).where(and(eq(oauthAuditEvents.org_id,orgId),
+    eq(oauthAuditEvents.user_id,people.member),eq(oauthAuditEvents.client_id,'personal-token:' + issued.tokenId),
+    eq(oauthAuditEvents.event,'mcp_idempotency_result')));
+  assert.deepEqual(proofs.map(row => row.metadata.idempotency_key).sort(),['noop','priorities']);
+  for (const {metadata} of proofs) {
+    const result = JSON.parse(JSON.stringify(metadata.result));
+    const block = result.content[0];
+    assert.match(block._meta.receiptMac,/^[a-f0-9]{64}$/);
+    assert.match(block._meta.bulkRequest,/^v3:[a-f0-9]{64}$/);
+    assert.equal(block._meta.writeOnly,true);
+    assert.equal(block.text,(metadata.idempotency_key === 'noop' ? noop : partial).content[0]!.text);
+  }
+  assert.match((await bulk({...batch, task_ids:ids.slice().reverse()})).content[0]!.text,
     /IDEMPOTENCY_CONFLICT/);
   assert.equal((await snapshot()).activity, 5);
   const assign = {task_ids: ids, updates: {assignee_id: people.member2}};
@@ -183,7 +229,7 @@ test('human task effects roll back with receipts and serialize equal and conflic
   assert.equal(await db.transaction(tx => visibleHumanBulkTargets(tx, ids, actor)), false);
   await assert.rejects(db.transaction(tx => bulkUpdateHumanTasks(tx, assign, actor)), /not found/);
   for (const input of [batch, unchanged]) {
-    assert.match((await humanTaskBulkUpdate(input,ctx)).content[0]!.text, /NOT_FOUND/);
+    assert.match((await bulk(input)).content[0]!.text, /NOT_FOUND/);
   }
   const hidden = await create(parent.title);
   assert.match(hidden.content[0]!.text, /NOT_FOUND/);
