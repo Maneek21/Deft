@@ -11,12 +11,15 @@
  * gone, hash changed, entry expired) drops the entry and runs the full path.
  *
  * Rules:
- * - Keys are sha256(bearer). The bearer itself is never stored.
+ * - Keys are HMAC-SHA256 digests under a random process-local secret.
+ *   Neither the secret nor the cache is persisted. Bearers are never stored.
  * - An entry is written only after a successful compare. Failures, unknown
  *   bearers and OAuth tokens are never recorded.
  * - Nothing here logs, throws or reports a bearer, key or hash.
  */
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+
+const cacheSecret = randomBytes(32);
 
 /** Which table the matched row lives in. Entries of one kind never satisfy the other. */
 export type VerifiedBearerKind = 'mcp_token' | 'agent_employee';
@@ -69,7 +72,7 @@ const realTimers: VerifiedBearerCacheTimers = {
 };
 
 export function verifiedBearerKey(bearer: string): string {
-  return createHash('sha256').update(bearer, 'utf8').digest('hex');
+  return createHmac('sha256', cacheSecret).update(bearer, 'utf8').digest('hex');
 }
 
 /** Constant-time equality of two stored hash strings, with a length check first. */
