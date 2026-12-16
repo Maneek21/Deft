@@ -5,10 +5,10 @@ import { docFavorites, docFolders, docFolderLinks, documents, documentShares, dr
 import { mcpTokens, users } from '@deft/db/schema';
 import type { DbTransaction } from '../../../db.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
-import { createNoteDocumentInTx, documentIdForNoteRef, noteContentJson, noteToolError,
+import { documentIdForNoteRef, noteContentJson, noteToolError,
   readNoteDocument, searchNoteDocuments, type JSONContent } from '../../../legacy-notes.js';
 import { createDocumentInTx, DocumentRefusal, lockDocumentActorInTx, updateDocumentInTx } from '../../../documents.js';
-import { documentFolderLinksQuery, visibleDocumentCondition, visibleDriveCondition } from '../../../document-access.js';
+import { documentFolderLinksQuery, driveRoleQuery, folderLinkRoleFor, roleAtLeast, visibleDocumentCondition, visibleDriveCondition, type DocRole } from '../../../document-access.js';
 import { emitDocumentUpdated } from '../../../document-access-events.js';
 import { toolImages, linkToolImagesInTx } from '../../../note-tool-images.js';
 import { buildInitialSpreadsheetFromToolParams } from '../../../sheet-agent-tools.js';
@@ -96,43 +96,62 @@ function reviewPlacement(): never {
 async function privatePlacement(tx: DbTransaction, ctx: HumanToolContext, placement: Placement) {
   const { org_id: orgId, user_id: userId } = ctx;
   const { drive_id, folder_id, parent_document_id: parentId } = placement;
+  const missing = () => new DocumentRefusal(404, 'NOT_FOUND', parentId ? 'Document not found' : 'Drive not found');
+  const wrongParent = () => new DocumentRefusal(400, 'PARENT_NOT_IN_DRIVE', 'A sub-page lives in its parent page\u2019s drive');
+  const wrongFolder = () => new DocumentRefusal(400, 'FOLDER_NOT_IN_DRIVE', 'That folder isn\u2019t in this drive');
   const parent = async () => {
-    const [row] = await tx.select({ drive_id: documents.drive_id }).from(documents)
+    const [row] = await tx.select({ drive_id: documents.drive_id, kind: documents.kind }).from(documents)
       .where(and(eq(documents.id, parentId!), visibleDocumentCondition(userId, orgId))).limit(1);
-    return row?.drive_id ?? reviewPlacement();
+    if (!row) throw missing();
+    return row;
   };
-  const selected = drive_id ?? (parentId ? await parent() : undefined);
+  // Web resolves the visible parent before looking up an explicit drive.
+  const selected = parentId ? (await parent()).drive_id : drive_id;
+  if (parentId && drive_id && drive_id !== selected) throw wrongParent();
   const lockDrive = async () => {
     const [row] = await tx.select({ id: drives.id, kind: drives.kind, owner_user_id: drives.owner_user_id }).from(drives)
       .where(and(eq(drives.org_id, orgId), eq(drives.is_deleted, false), isNull(drives.frozen_at),
-        selected ? and(eq(drives.id, selected), visibleDriveCondition(userId, orgId))
+        // A chat folder can confer edit without a role on its drive.
+        selected ? and(eq(drives.id, selected), folder_id ? undefined : visibleDriveCondition(userId, orgId))
           : and(eq(drives.kind, 'personal'), eq(drives.owner_user_id, userId)))).for('update');
     return row;
   };
   let drive = await lockDrive();
-  if (!drive && !selected && !folder_id) {
-    // No My drive yet. Its provisioner locks the account FOR SHARE.
-    // Serialize first use without waiting on a competing lock upgrade,
-    // then check again before allowing the normal private setup.
+  if (!drive && !selected) {
+    if (folder_id) throw wrongFolder();
+    // Only first use needs exclusion against Web provisioning (account
+    // FOR SHARE). Never wait on an upgrade or conflict with FK KEY SHARE.
     const [account] = await tx.select({ id: users.id }).from(users)
-      .where(and(eq(users.id, userId), eq(users.kind, 'human'))).for('update', { skipLocked: true });
-    if (!account) reviewPlacement();
+      .where(and(eq(users.id, userId), eq(users.kind, 'human'))).for('no key update', { skipLocked: true });
+    if (!account) throw new DocumentRefusal(503, 'BUSY', 'Documents are busy right now. Try again in a moment.');
     drive = await lockDrive();
     if (!drive) return;
   }
-  if (!drive || (drive.kind !== 'private' && !(drive.kind === 'personal' && drive.owner_user_id === userId))) reviewPlacement();
-  const [other] = await tx.select({ id: driveMembers.id }).from(driveMembers).where(and(
-    eq(driveMembers.org_id, orgId), eq(driveMembers.drive_id, drive.id),
-    or(ne(driveMembers.principal_type, 'user'), ne(driveMembers.principal_id, userId)),
-  )).limit(1);
-  if (other) reviewPlacement();
+  if (!drive) throw missing();
+  // Use a fresh snapshot after any lock wait. Keep the Web role check
+  // and the audience check together without treating a hidden drive as shared.
+  const access = await tx.execute(sql`SELECT (${driveRoleQuery(userId, orgId, drive.id)}) AS role,
+    EXISTS (SELECT 1 FROM ${driveMembers} WHERE org_id = ${orgId} AND drive_id = ${drive.id}
+      AND (principal_type <> 'user' OR principal_id <> ${userId})) AS shared`);
+  const grant = access.rows[0] as { role: DocRole | null; shared: boolean } | undefined;
+  if (!roleAtLeast(grant?.role ?? null, 'edit')) {
+    const linked = folder_id && await folderLinkRoleFor(userId, orgId, folder_id, tx);
+    if (linked && folder_id) {
+      const [folder] = await tx.select({ id: docFolders.id }).from(docFolders).where(and(
+        eq(docFolders.org_id, orgId), eq(docFolders.id, folder_id), eq(docFolders.drive_id, drive.id),
+        eq(docFolders.is_deleted, false))).limit(1);
+      if (folder) {
+        if (!roleAtLeast(linked, 'edit')) throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'You need edit access to this folder');
+        reviewPlacement();
+      }
+    }
+    if (!grant?.role) throw missing();
+    throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'You need edit access to this drive');
+  }
   if (parentId) {
-    if (await parent() !== drive.id) reviewPlacement();
-    const [share] = await tx.select({ id: documentShares.id }).from(documentShares).where(and(
-      eq(documentShares.org_id, orgId), eq(documentShares.document_id, parentId),
-      or(ne(documentShares.principal_type, 'user'), ne(documentShares.principal_id, userId)),
-    )).limit(1);
-    if (share || (await tx.execute(documentFolderLinksQuery(orgId, parentId))).rows.length) reviewPlacement();
+    const current = await parent();
+    if (current.drive_id !== drive.id) throw wrongParent();
+    if (current.kind === 'spreadsheet') throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Sub-pages cannot be created under a spreadsheet');
   }
   if (folder_id) {
     // A link on any ancestor grants the chat access, regardless of
@@ -143,12 +162,22 @@ async function privatePlacement(tx: DbTransaction, ctx: HumanToolContext, placem
       UNION
       SELECT f.id, f.parent_folder_id FROM ${docFolders} f JOIN path p ON p.parent = f.id
       WHERE f.org_id = ${orgId} AND f.drive_id = ${drive.id} AND NOT f.is_deleted
-    ) SELECT bool_or(path.parent IS NULL) AND count(link.id) = 0 AS private_path
+    ) SELECT count(path.id) > 0 AS present, bool_or(path.parent IS NULL) AND count(link.id) = 0 AS private_path
       FROM path LEFT JOIN ${docFolderLinks} link ON link.folder_id = path.id
         AND link.drive_id = ${drive.id} AND link.org_id = ${orgId}`);
-    if ((tree.rows[0] as { private_path?: boolean } | undefined)?.private_path !== true) reviewPlacement();
+    const path = tree.rows[0] as { present: boolean; private_path: boolean } | undefined;
+    if (!path?.present) throw wrongFolder();
+    if (path.private_path !== true) reviewPlacement();
   }
-  return selected;
+  if (grant?.shared !== false || (drive.kind !== 'private' && !(drive.kind === 'personal' && drive.owner_user_id === userId))) reviewPlacement();
+  if (parentId) {
+    const [share] = await tx.select({ id: documentShares.id }).from(documentShares).where(and(
+      eq(documentShares.org_id, orgId), eq(documentShares.document_id, parentId),
+      or(ne(documentShares.principal_type, 'user'), ne(documentShares.principal_id, userId)),
+    )).limit(1);
+    if (share || (await tx.execute(documentFolderLinksQuery(orgId, parentId))).rows.length) reviewPlacement();
+  }
+  return drive.id;
 }
 
 async function createInTx(tx: DbTransaction, ctx: HumanToolContext, args: Record<string, unknown>,
@@ -168,16 +197,21 @@ async function createInTx(tx: DbTransaction, ctx: HumanToolContext, args: Record
   if (args.kind === 'spreadsheet' && parentDocumentId) {
     throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Spreadsheets cannot be nested as sub-pages');
   }
+  if (args.kind === 'spreadsheet' && markdown.trim()) invalid('Spreadsheets do not accept markdown; use columns and initial_rows instead');
   await lockActor();
   const driveId = await privatePlacement(tx, ctx, parsed.data);
   const input = { orgId, userId, title, driveId, folderId, parentDocumentId };
   if (args.kind === 'spreadsheet') {
-    if (markdown.trim()) invalid('Spreadsheets do not accept markdown; use columns and initial_rows instead');
     const built = buildInitialSpreadsheetFromToolParams(args);
     if (!built.ok) throw new DocumentRefusal(400, built.code, built.error);
     return createDocumentInTx(tx, { ...input, kind: 'spreadsheet', sheet: built.snapshot });
   }
   const json = parseContent(() => (markdown.trim() ? markdownToJson(markdown) : structuredClone(EMPTY_DOCUMENT)) as JSONContent);
+  return createTextInTx(tx, input, json);
+}
+
+async function createTextInTx(tx: DbTransaction, input: Parameters<typeof createDocumentInTx>[1], json: JSONContent) {
+  const { orgId, userId } = input;
   const images = await toolImages(tx, { orgId, uploaderId: userId, documentId: null, json });
   const created = await createDocumentInTx(tx, { ...input, json: images.json });
   await linkToolImagesInTx(tx, { orgId, uploaderId: userId, documentId: created.document.id, fileIds: images.link });
@@ -244,12 +278,12 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
           await updateDocumentInTx(tx, { orgId, userId, documentId: id, patch: { title, icon } });
           finish = () => emitDocumentUpdated(orgId, [id]);
         } else {
-          // A personal pin requires view, not edit. Lock the drive before
-          // checking access again so a move or lost share cannot race it.
+          // A personal pin requires view, not edit. Share writers hold the drive
+          // FOR SHARE. Exclude them until the pin commits and recheck after waiting.
           const [drive] = await tx.select({ id: drives.id }).from(drives)
             .innerJoin(documents, and(eq(documents.drive_id, drives.id), eq(documents.org_id, drives.org_id)))
             .where(and(eq(drives.org_id, orgId), eq(documents.id, id), visibleDocumentCondition(userId, orgId)))
-            .for('share', { of: drives });
+            .for('update', { of: drives });
           const [current] = drive ? await tx.select({ id: documents.id }).from(documents).where(and(
             eq(documents.id, id), eq(documents.drive_id, drive.id), visibleDocumentCondition(userId, orgId),
           )).limit(1) : [];
@@ -272,11 +306,13 @@ export function documentTransaction(tool: DocumentWrite, args: Record<string, un
         throw new DocumentRefusal(409, 'PREVIEW_REQUIRED', 'Create a private note and review sharing in Deft.');
       }
       await lockActor(tx);
-      await privatePlacement(tx, ctx, {});
-      const created = await createNoteDocumentInTx(tx, {
-        orgId, userId, visibility, spaceId: null, title: title || 'Untitled',
-        json: parseContent(() => noteContentJson(content ?? '')), icon: icon ?? null,
-      });
+      const driveId = await privatePlacement(tx, ctx, {});
+      // Private legacy notes use the same image and document writers, with
+      // the verified destination bound instead of resolving My drive again.
+      const created = await createTextInTx(tx, { orgId, userId, driveId, title: title || 'Untitled' },
+        parseContent(() => noteContentJson(content ?? '')));
+      if (icon) await tx.update(documents).set({ icon }).where(and(
+        eq(documents.org_id, orgId), eq(documents.id, created.document.id)));
       if (args.is_pinned === true) await setFavorite(tx, ctx, created.document.id, true);
       finish = created.finish;
       return created.document.id;

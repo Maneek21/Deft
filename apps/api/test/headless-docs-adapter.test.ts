@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { HumanToolContext } from '../src/lib/mcp-tools/human/shared.js';
 import { documents, documentSpreadsheets, driveMembers, drives, documentShares } from '@deft/db/documents';
-import { orgMembers } from '@deft/db/schema';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
+import { mcpTokens, users, orgMembers } from '@deft/db/schema';
 import { db, type DbTransaction } from '../src/lib/db.js';
 import { docsTools, documentTransaction } from '../src/lib/mcp-tools/human/domains/docs.js';
 import { mcpIntent } from '../src/lib/mcp-intent.js';
@@ -139,7 +141,7 @@ test('creation exercises the real drive guard, document and sheet writers in ord
     const trace: string[] = [];
     let role = 'view';
     const tx = {
-      execute: async () => { trace.push('lock/role'); return { rows: [{ role }] }; },
+      execute: async () => { trace.push('lock/role'); return { rows: [{ role, shared: false }] }; },
       select: () => {
         let current: unknown;
         const query = {
@@ -386,42 +388,166 @@ test('malformed placement never falls back to the default drive', async () => {
   }
 });
 
-test('a shared drive, parent grant, linked folder or moved parent stops creation before setup', async () => {
-  for (const scenario of ['open', 'extra member', 'default', 'parent', 'moved', 'folder', 'note']) {
+function placementFixture(scenario: string) {
+  const trace: string[] = [];
+  const dialect = new PgDialect();
+  const writes: Record<string, unknown>[] = [];
+  const statements: string[] = [];
+  const tx = {
+    execute: async (statement: SQL) => {
+      const sql = dialect.sqlToQuery(statement).sql;
+      statements.push(sql);
+      if (sql.includes('AS can_hold')) return { rows: [{ can_hold: true }] };
+      if (sql.includes('INSERT INTO drive_members')) trace.push('owner');
+      if (sql.includes('private_path')) {
+        trace.push('path');
+        return { rows: [{ present: !scenario.includes('invalid'), private_path: scenario !== 'folder' }] };
+      }
+      if (sql.includes('access_folder_link.id AS link_id')) {
+        trace.push('parent links');
+        return { rows: scenario === 'linked parent' ? [{ link_id: 'link', space_id: 'team' }] : [] };
+      }
+      if (sql.includes('AS shared')) {
+        trace.push('audience');
+        return { rows: [{ role: scenario === 'hidden drive' || scenario === 'linked only' ? null : scenario === 'read only' ? 'view' : 'edit',
+          shared: ['default', 'extra member', 'note'].includes(scenario) }] };
+      }
+      return { rows: [{ role: 'edit' }] };
+    },
+    select: () => {
+      let table: unknown;
+      const read = (lock?: string, config?: { skipLocked?: boolean }) => {
+        statements.push(lock ?? 'select');
+        if (table === orgMembers) return member;
+        if (table === mcpTokens) return credential;
+        if (table === users) {
+          assert.equal(lock, 'no key update');
+          assert.equal(config?.skipLocked, true);
+          trace.push('account');
+          return scenario === 'busy' ? [] : [{ id: 'user' }];
+        }
+        if (table === drives) {
+          trace.push('drive');
+          if (scenario === 'first' && !trace.includes('setup')) return [];
+          if (['busy', 'missing default', 'missing drive'].includes(scenario)) return [];
+          return [{ id: 'drive', owner_user_id: 'user', kind: scenario.includes('open') ? 'open' : 'personal' }];
+        }
+        if (table === driveMembers) return ['default', 'extra member', 'note'].includes(scenario) ? [{ id: 'other' }] : [];
+        if (table === documents) {
+          trace.push('parent');
+          if (scenario === 'hidden parent') return [];
+          return [{ id: 'parent', title: 'private', last: 0, drive_id: scenario === 'wrong' || (scenario === 'moved' && trace.includes('drive')) ? 'other' : 'drive',
+            kind: scenario === 'sheet parent' ? 'spreadsheet' : 'document' }];
+        }
+        if (table === documentShares) return scenario === 'parent' ? [{ id: 'share' }] : [];
+        return [{ id: 'folder' }];
+      };
+      const query = { from: (value: unknown) => { table = value; return query; }, where: () => query,
+        limit: () => query, for: read, then: (resolve: (rows: unknown[]) => unknown) => resolve(read()) };
+      return query;
+    },
+    insert: (table: unknown) => ({ values: (input: Record<string, unknown>) => {
+      statements.push('insert');
+      if (table === drives) {
+        assert.equal(scenario, 'first');
+        assert.equal(input.owner_user_id, 'user');
+        assert.equal(input.kind, 'personal');
+        return { onConflictDoNothing: () => { trace.push('setup'); } };
+      }
+      assert.equal(table, documents);
+      writes.push(input);
+      return { returning: () => [{ id: 'new', ...input }] };
+    } }),
+  } as unknown as DbTransaction;
+  return { tx, trace, writes, statements };
+}
+
+test('shared destinations stop before conversion and sheet setup, including inherited links', async () => {
+  for (const scenario of ['open', 'extra member', 'default', 'parent', 'linked parent', 'folder', 'note', 'linked only']) {
     for (const kind of ['document', 'spreadsheet']) {
-      if (kind === 'spreadsheet' && ['parent', 'moved', 'note'].includes(scenario)) continue;
-      const trace: string[] = [];
-      const tx = {
-        execute: async () => ({ rows: [{ role: 'edit' }] }),
-        select: () => {
-          let table: unknown;
-          const read = () => {
-            if (table === orgMembers) return [{ role: 'member' }];
-            if (table === drives) { trace.push('drive'); return [{ id: 'drive', owner_user_id: 'user',
-              kind: scenario === 'open' ? 'open' : 'personal' }]; }
-            if (table === driveMembers) { trace.push('members'); return ['default', 'extra member', 'note'].includes(scenario) ? [{ id: 'other' }] : []; }
-            if (table === documents) {
-              trace.push('parent');
-              return [{ id: 'parent', drive_id: scenario === 'moved' && trace.includes('drive') ? 'other' : 'drive', kind: 'document' }];
-            }
-            if (table === documentShares) return [{ id: 'share' }];
-            throw new Error('unexpected preparation');
-          };
-          const query = { from: (value: unknown) => { table = value; return query; }, where: () => query,
-            limit: () => query, for: read, then: (resolve: (rows: unknown[]) => unknown) => resolve(read()) };
-          return query;
-        },
-      } as unknown as DbTransaction;
-      const args = { title: 'new', kind, confirmed: true, plan_token: 'untrusted',
+      if (kind === 'spreadsheet' && (scenario.includes('parent') || scenario === 'note')) continue;
+      const { tx, trace, writes } = placementFixture(scenario);
+      const input = { title: 'new', kind, confirmed: true, plan_token: 'untrusted',
         ...(scenario === 'default' || scenario === 'note' ? {} : { drive_id: 'drive' }),
-        ...(['parent', 'moved'].includes(scenario) ? { parent_document_id: 'parent' } : {}),
-        ...(scenario === 'folder' ? { folder_id: 'folder' } : {}),
+        ...(scenario.includes('parent') ? { parent_document_id: 'parent' } : {}),
+        ...(['folder', 'linked only'].includes(scenario) ? { folder_id: 'folder' } : {}),
         ...(kind === 'document' ? { markdown: '<img src="file:private">' } : { columns: 123 }) };
-      const adapter = documentTransaction(scenario === 'note' ? 'note_create' : 'document_create', args, ctx);
-      await assert.rejects(adapter.effect(tx), { code: 'PREVIEW_REQUIRED' }, scenario);
+      await assert.rejects(documentTransaction(scenario === 'note' ? 'note_create' : 'document_create', input, ctx).effect(tx),
+        { code: 'PREVIEW_REQUIRED', status: 409 }, scenario);
       assert.ok(trace.includes('drive'));
+      if (scenario === 'folder') assert.ok(trace.includes('path'));
+      if (scenario === 'linked parent') assert.ok(trace.includes('parent links'));
+      assert.deepEqual(writes, []);
     }
   }
+});
+
+const placements = [
+  ['read only', { drive_id: 'drive' }, 403, 'FORBIDDEN_ROLE', 'You need edit access to this drive'],
+  ['missing drive', { drive_id: 'missing' }, 404, 'NOT_FOUND', 'Drive not found'],
+  ['hidden drive', { drive_id: 'secret' }, 404, 'NOT_FOUND', 'Drive not found'],
+  ['hidden parent', { drive_id: 'open', parent_document_id: 'secret' }, 404, 'NOT_FOUND', 'Document not found'],
+  ['wrong', { drive_id: 'drive', parent_document_id: 'parent' }, 400, 'PARENT_NOT_IN_DRIVE'],
+  ['moved', { parent_document_id: 'parent' }, 400, 'PARENT_NOT_IN_DRIVE'],
+  ['invalid open', { drive_id: 'open', folder_id: 'missing' }, 400, 'FOLDER_NOT_IN_DRIVE'],
+  ['missing default', { folder_id: 'missing' }, 400, 'FOLDER_NOT_IN_DRIVE'],
+  ['sheet parent', { parent_document_id: 'parent' }, 400, 'WRONG_DOCUMENT_KIND'],
+  ['busy', {}, 503, 'BUSY'],
+] as const;
+
+for (const [scenario, target, status, code, message] of placements) {
+  test('placement refusal and serialized response for ' + scenario, async t => {
+    const { tx, trace, writes } = placementFixture(scenario);
+    const input = { ...target, title: 'new' };
+    await assert.rejects(documentTransaction('document_create', input, ctx).effect(tx), { code, status, ...(message ? { message } : {}) });
+    if (scenario === 'moved') assert.equal(trace.filter(x => x === 'parent').length, 2);
+    t.mock.method(db, 'transaction', async (work: (reader: DbTransaction) => Promise<unknown>) => work(placementFixture(scenario).tx));
+    const answer = await call('document_create', input);
+    assert.ok(answer.isError);
+    const body = JSON.parse(answer.content[0]!.text);
+    assert.equal(body.code, code);
+    if (message) assert.equal(body.error, message);
+    assert.doesNotMatch(answer.content[0]!.text, /secret/);
+    assert.deepEqual(writes, []);
+  });
+}
+
+test('private default, plain folder and parent bind the verified drive to the writer', async () => {
+  for (const target of [{}, { folder_id: 'folder' }, { parent_document_id: 'parent' }]) {
+    const { tx, trace, writes } = placementFixture('private');
+    assert.equal(await documentTransaction('document_create', { title: 'new', ...target }, ctx).effect(tx), 'new');
+    assert.equal(writes[0]?.drive_id, 'drive');
+    if ('folder_id' in target) assert.ok(trace.includes('path'));
+    if ('parent_document_id' in target) assert.ok(trace.includes('parent links'));
+    assert.equal(trace.filter(x => x === 'drive').length, 2);
+  }
+});
+
+test('first use provisions the personal drive once and subsequent notes reuse the locked destination', async t => {
+  for (const tool of ['document_create', 'note_create'] as const) {
+    const { tx, trace, writes, statements } = placementFixture('first');
+    const adapter = documentTransaction(tool, { title: 'private' }, ctx);
+    assert.ok(await adapter.authorizeUnkeyed(tx));
+    assert.equal(await adapter.effect(tx), 'new');
+    assert.deepEqual(trace, ['drive', 'account', 'drive', 'drive', 'setup', 'drive', 'owner', 'drive', 'parent']);
+    assert.equal(writes[0]?.drive_id, 'drive');
+    await adapter.project(tx, 'new');
+    assert.equal(statements.length, 20);
+    const existing = placementFixture('private');
+    const again = documentTransaction(tool, { title: 'again' }, ctx);
+    assert.ok(await again.authorizeUnkeyed(existing.tx));
+    assert.equal(await again.effect(existing.tx), 'new');
+    assert.deepEqual(existing.trace, ['drive', 'audience', 'drive', 'parent']);
+    assert.equal(existing.writes[0]?.drive_id, 'drive');
+    await again.project(existing.tx, 'new');
+    assert.equal(existing.statements.length, 11);
+    t.diagnostic(tool + ' first use / existing My drive through projection: ' + statements.length + ' / ' + existing.statements.length);
+  }
+});
+
+test('nonempty spreadsheet markdown fails before placement locks', async () => {
+  await assert.rejects(documentTransaction('document_create', { title: 'new', kind: 'spreadsheet', markdown: 'x' }, ctx)
+    .effect({} as DbTransaction), { code: 'VALIDATION_ERROR' });
 });
 
 test('a pin effect locks the actor before drive visibility when no unkeyed guard ran', async () => {
@@ -433,8 +559,10 @@ test('a pin effect locks the actor before drive visibility when no unkeyed guard
       const query = {
         from: (value: unknown) => { table = value; return query; }, where: () => query, innerJoin: () => query,
         limit: () => query, then: (resolve: (rows: unknown[]) => unknown) => resolve([]),
-        for: () => {
+        for: (lock: string, config?: { of: unknown }) => {
           if (table === orgMembers) { trace.push('membership'); return member; }
+          assert.equal(lock, 'update');
+          assert.equal(config?.of, drives);
           trace.push('drive');
           return [];
         },

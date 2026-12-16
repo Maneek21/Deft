@@ -6,10 +6,11 @@ const source = readFileSync(new URL('../src/lib/mcp-tools/human/domains/docs.ts'
 const tools = readFileSync(new URL('../src/lib/mcp-tools/documents.ts', import.meta.url), 'utf8');
 
 test('person creates use the transaction-owned document, spreadsheet, placement and image writers', () => {
-  for (const part of ['createDocumentInTx(tx,', 'createNoteDocumentInTx(tx,', 'linkToolImagesInTx(tx,',
+  for (const part of ['createDocumentInTx(tx,', 'createTextInTx(tx,', 'linkToolImagesInTx(tx,',
     'buildInitialSpreadsheetFromToolParams(', 'visibleDocumentCondition(', 'visibleDocumentKindCondition()']) {
     assert.ok(source.includes(part), part);
   }
+  assert.match(source, /createTextInTx\(tx, \{ orgId, userId, driveId,/);
   assert.ok(!source.includes('createDocumentFromParams('));
   assert.ok(!source.includes("compatibility: 'new'"));
 });
@@ -30,7 +31,7 @@ test('review is required before preparing a shared note and catalog copy disclos
   const create = source.slice(source.indexOf('const visibility = parsed.data.visibility'), source.indexOf('project: authority.guard'));
   const refusal = create.indexOf("'PREVIEW_REQUIRED'");
   assert.ok(refusal > 0);
-  for (const call of ['createNoteDocumentInTx(', 'noteContentJson(', 'setFavorite(']) {
+  for (const call of ['createTextInTx(', 'noteContentJson(', 'setFavorite(']) {
     assert.ok(create.indexOf(call) > refusal, call);
   }
   assert.match(source, /org and space require review in Deft/);
