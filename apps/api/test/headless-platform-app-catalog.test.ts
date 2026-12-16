@@ -9,7 +9,7 @@ function fixture(i:number) {
     account_input_key:'account',data_operations:['record_read'],input_pins:[],visibility:'delegated_tools' }];
   return { id:'g'+i,revision:1,installation_id:String(i),account_ref:'a',resource_binding_id:'r',
     store_key:'records',operations:['read'],active_version_id:'v',active_grant_snapshot_id:'s',
-    sessions:[['session'+i,1,'a','r','connected']],binding_revision:1,availability:1,
+    sessions:[['session'+i,1,'a','r','connected']],evidence_present:true,binding_revision:1,availability:1,
     membership_revision:1,role:'member',tools,approved:tools };
 }
 
@@ -26,23 +26,23 @@ test('live account and installation changes on both catalogs, including during a
   };
   const gateway = {
     async toolAccounts(actor:unknown,targets:{installation_id:string}[]) {
-      const results=await Promise.all(targets.map(target=>this.toolAccount(actor,target).catch(error=>{
-        if(fault==='timeout')throw error;
-        return undefined;
-      })));
+      const results=await Promise.all(targets.map(target=>this.toolAccount(actor,target)));
       if(fault==='revoke') rows[0]!.sessions[0]![1]=2;
       if(fault==='short') results.pop();
+      if(fault==='sparse')delete results[0];
+      if(fault==='competing')rows[0]!.binding_revision++;
       return reverse?results.reverse():results;
     },
-    async toolAccount(_actor:unknown,target:{ installation_id:string }) {
+    async toolAccount(_actor:unknown,target:{ installation_id:string;account_ref?:string }) {
       checks++;
-      if (deny) throw Error('unavailable');
+      if (deny || (fault==='missing scalar' && target.installation_id==='1')) return undefined;
       if (change) { change=false; rows[0]!.membership_revision++; }
       const id=target.installation_id;
       if(fault==='timeout'&&id==='1')throw Error('connection timeout');
-      const row=rows[Number(id)]!;
-      return { identity:'account-'+id,connection:{account_ref:'a',session_id:'session'+id,session_revision:1},expires_at:fault==='expired'&&id==='1'?Date.now()-1:Date.now()+10000,scope:{org_id:'o',installation_id:id,app_version_id:row.active_version_id,
-        grant_snapshot_id:'s',resource_binding_id:'r'},delegated_grant:missingGrant ? undefined : {id:'g'+id,revision:row.revision} };
+      const n=target.account_ref==='b'?1:Number(id);
+      const row=rows[n]!;
+      return { identity:'account-'+n,connection:{account_ref:row.account_ref,session_id:'session'+n,session_revision:1},expires_at:fault==='expired'&&id==='1'?Date.now()-1:Date.now()+10000,scope:{org_id:'o',installation_id:id,app_version_id:row.active_version_id,
+        grant_snapshot_id:'s',resource_binding_id:'r'},delegated_grant:missingGrant ? undefined : {id:'g'+n,revision:row.revision} };
     },
   };
   Object.assign(globalThis,{platformFixture:{actor,db,gateway}});
@@ -89,7 +89,7 @@ test('live account and installation changes on both catalogs, including during a
   }
   rows=[fixture(0)];
   missingGrant=true;
-  for(const path of ['/','/tools/list']) assert.deepEqual(await list(path),[]);
+  for(const path of ['/','/tools/list']) assert.equal(await list(path),undefined);
   missingGrant=false;
   change=true;
   assert.equal(await list('/'),undefined);
@@ -97,8 +97,10 @@ test('live account and installation changes on both catalogs, including during a
   const caller={...actor,kind:'personal_mcp' as const};
   for(const path of ['/','/tools/list']){
     rows=[fixture(0),fixture(1)];
-    fault='short';
+    rows[1]!.evidence_present=false;
     assert.equal(await list(path),undefined);
+    rows[1]!.evidence_present=true;
+    for(fault of ['short','sparse','competing'])assert.equal(await list(path),undefined);
     fault='';
     reverse=true;
     assert.equal(await list(path),undefined);
@@ -110,6 +112,8 @@ test('live account and installation changes on both catalogs, including during a
     fault='expired';
     assert.equal(await list(path),undefined);
     await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]));
+    fault='missing scalar';
+    await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]));
     fault='timeout';
     assert.equal(await list(path),undefined);
     await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]));
@@ -117,5 +121,10 @@ test('live account and installation changes on both catalogs, including during a
     assert.deepEqual(await list(path),[]);
     assert.equal(await resolveInstalledTool('parcel_catalog_0',caller,[]),undefined);
     await assert.rejects(resolveInstalledTool('parcel_catalog_0',{...caller,user_id:''},[]));
+    rows[1]!.installation_id='0';
+    rows[1]!.account_ref='b';
+    rows[1]!.sessions[0]![2]='b';
+    assert.deepEqual(await list(path),[]);
+    assert.equal(await resolveInstalledTool('parcel_catalog_0',caller,[]),undefined);
   }
 });

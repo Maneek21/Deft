@@ -45,17 +45,20 @@ async function actorFor(caller:InstalledToolCaller):Promise<AppIntegrationToolCa
  return {kind:'defty',org_id:caller.org_id,user_id:caller.user_id,principal_id:caller.user_id,employee_id:caller.employee_id,conversation_id:caller.conversation_id,access_expires_at:Date.now()+300000};
 }
 
-type Target = { installation_id:string; account_ref:string; store_key:string; operation:string };
+type Target = { resource_binding_id?:string; installation_id:string; account_ref:string; store_key:string; operation:string };
 
 // Per request only. Never share a result with another caller or a later list.
 export async function checkAccounts<T extends Target, R>(inputs: T[], check: (input:T) => Promise<R>) {
-  const keys = inputs.map(row => JSON.stringify([row.installation_id,row.account_ref,row.store_key,row.operation]));
+  const keys = inputs.map(row => JSON.stringify([row.installation_id,row.account_ref,row.store_key,row.operation,row.resource_binding_id]));
   const queue = new Map(inputs.map((row,i) => [keys[i]!,row] as const)).entries();
   const results = new Map<string,R>();
   async function worker() {
     for (const [key,row] of queue) {
       try { results.set(key,await check(row)); }
       catch (error) {
+        const authority=await import('./app-integration-tool-authority.js');
+        const PrincipalDenied=Reflect.get(authority,'AppIntegrationToolDenied');
+        if(typeof PrincipalDenied==='function' && error instanceof PrincipalDenied)throw error;
         const data=await import('./app-integration-data-postgres.js');
         const denied='isAppIntegrationAccountDenied' in data && typeof data.isAppIntegrationAccountDenied==='function'
           ? data.isAppIntegrationAccountDenied(error)
@@ -104,8 +107,52 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
       FROM app_connection_sessions c
       WHERE c.org_id=${actor.org_id} AND c.owner_user_id=${actor.user_id}
       GROUP BY c.record->'scope'->>'installation_id'
+    ), owner_apps AS MATERIALIZED (
+      SELECT DISTINCT installation_id FROM app_integration_principal_grants
+      WHERE org_id=${actor.org_id} AND owner_user_id=${actor.user_id}
+        AND principal_kind=${actor.kind} AND principal_id=${actor.principal_id}
+    ), owner_bindings AS MATERIALIZED (
+      SELECT id,xmin::text AS revision,runtime_registration_id,provider_snapshot_id FROM app_resource_bindings
+      WHERE org_id=${actor.org_id} AND owner_user_id=${actor.user_id} AND app_installation_id IN (SELECT installation_id FROM owner_apps)
+    ), registrations AS MATERIALIZED (
+      SELECT id,xmin::text AS revision,operator_user_id,owner_connection_admission_id FROM app_runtime_registrations
+      WHERE org_id=${actor.org_id} AND id IN (SELECT runtime_registration_id FROM owner_bindings)
+    ), revisions AS (
+      SELECT 'binding' AS kind,id::text,revision FROM owner_bindings
+      UNION ALL SELECT 'registration',id::text,revision FROM registrations
+      UNION ALL SELECT 'admission',id::text,xmin::text FROM app_owner_connection_admissions
+        WHERE org_id=${actor.org_id} AND id IN (SELECT owner_connection_admission_id FROM registrations)
+      UNION ALL SELECT 'provider',id::text,xmin::text FROM capability_provider_snapshots
+        WHERE org_id=${actor.org_id} AND id IN (SELECT provider_snapshot_id FROM owner_bindings)
+      UNION ALL SELECT 'operator',user_id::text,xmin::text FROM org_members
+        WHERE org_id=${actor.org_id} AND user_id IN (SELECT operator_user_id FROM registrations)
+      UNION ALL SELECT 'identity',id::text,jsonb_build_array(kind,is_agent)::text FROM users
+        WHERE id IN (SELECT operator_user_id FROM registrations)
+      UNION ALL SELECT 'version',id::text,xmin::text FROM app_versions
+        WHERE org_id=${actor.org_id} AND installation_id IN (SELECT installation_id FROM owner_apps)
+      UNION ALL SELECT 'snapshot',id::text,xmin::text FROM app_grant_snapshots
+        WHERE org_id=${actor.org_id} AND app_installation_id IN (SELECT installation_id FROM owner_apps)
+      UNION ALL SELECT 'runtime',id::text,xmin::text FROM app_runtime_bindings
+        WHERE org_id=${actor.org_id} AND app_installation_id IN (SELECT installation_id FROM owner_apps)
+      UNION ALL SELECT 'grant',id::text,xmin::text FROM app_integration_principal_grants
+        WHERE org_id=${actor.org_id} AND owner_user_id=${actor.user_id}
+          AND principal_kind=${actor.kind} AND principal_id=${actor.principal_id}
+      UNION ALL SELECT 'registry',id::text,xmin::text FROM audit_log WHERE org_id=${actor.org_id}
+        AND action IN ('app.upgrade_continuity.registration','app.upgrade_continuity.authorized','app.upgrade_continuity_trust_changed')
     ), changes AS MATERIALIZED (
       SELECT
+        (SELECT jsonb_agg(jsonb_build_array(kind,id,revision) ORDER BY kind,id) FROM revisions) AS versions,
+        ${actor.kind==='defty'?sql`(
+          SELECT jsonb_agg(jsonb_build_array(e.xmin::text,sp.xmin::text,sm.xmin::text,participant.id,
+              participant.kind,participant.is_agent) ORDER BY participant.id)
+          FROM agent_employees e JOIN spaces sp ON sp.org_id=e.org_id AND sp.id=${actor.conversation_id}
+            AND sp.type='dm' AND NOT sp.is_archived
+          JOIN space_members sm ON sm.space_id=sp.id JOIN users participant ON participant.id=sm.user_id
+          WHERE e.org_id=${actor.org_id} AND e.id=${actor.employee_id} AND e.is_active
+            AND e.slug='defty-system' AND e.runtime_kind='defty_system' AND e.is_byoa=false
+          HAVING count(*)=2 AND bool_or(participant.id=${actor.user_id} AND participant.kind='human')
+            AND bool_or(participant.id=e.user_id AND participant.kind='agent' AND participant.is_agent)
+        )`:sql`true`} AS caller_state,
         (SELECT jsonb_agg(jsonb_build_array(h.session_id,h.xmin::text) ORDER BY h.session_id)
          FROM app_connection_sessions h WHERE h.org_id=${actor.org_id} AND h.owner_user_id=${actor.user_id}) AS carriers,
         (SELECT jsonb_agg(jsonb_build_array(f.session_id,f.revision,f.xmin::text) ORDER BY f.session_id)
@@ -113,13 +160,16 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
         (SELECT jsonb_agg(jsonb_build_array(k.session_id,k.revision,k.xmin::text) ORDER BY k.session_id)
          FROM app_connection_consent_continuations k WHERE k.org_id=${actor.org_id} AND k.owner_user_id=${actor.user_id}) AS continuations
     )
-    SELECT c.sessions, changes.carriers, changes.forms, changes.continuations,
+    SELECT (b.id IS NOT NULL AND r.id IS NOT NULL AND a.id IS NOT NULL AND op.user_id IS NOT NULL
+      AND operator_user.id IS NOT NULL AND p.id IS NOT NULL AND c.sessions IS NOT NULL) AS evidence_present,
+      c.sessions,
+      CASE WHEN row_number() OVER (ORDER BY g.id)=1 THEN to_jsonb(changes) END AS authority_versions,
       i.xmin::text AS installation_revision,g.xmin::text AS grant_revision,m.xmin::text AS member_revision,
       b.xmin::text AS binding_revision,r.xmin::text AS registration_revision,a.xmin::text AS admission_revision,
-      p.xmin::text AS provider_revision,op.xmin::text AS operator_revision, u.kind, operator_user.kind AS operator_kind,
+      p.xmin::text AS provider_revision,op.xmin::text AS operator_revision, u.kind,u.is_agent,operator_user.is_agent AS operator_agent, operator_user.kind AS operator_kind,
       g.org_id, g.owner_user_id, g.principal_id, g.principal_kind, g.id, g.revision, g.installation_id, g.account_ref, g.store_key, g.operations,
       g.resource_binding_id, i.lifecycle_epoch, i.grant_epoch, i.active_version_id, i.active_grant_snapshot_id,
-      m.role, m.app_run_authorization_version AS membership_revision, t.scopes,
+      m.role, m.app_run_authorization_version AS membership_revision, t.scopes,t.app_run_authorization_version,
       v.manifest->'integration_tools' AS tools, s.canonical_snapshot->'integration_tools' AS approved
     FROM app_integration_principal_grants g
     JOIN app_installations i ON i.org_id=g.org_id AND i.id=g.installation_id
@@ -128,22 +178,22 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
       AND s.app_installation_id=i.id AND s.app_version_id=v.id AND s.snapshot_kind='effective'
     JOIN org_members m ON m.org_id=g.org_id AND m.user_id=g.owner_user_id AND m.is_active
     JOIN users u ON u.id=m.user_id AND u.kind='human'
-    JOIN app_resource_bindings b ON b.org_id=g.org_id AND b.owner_user_id=g.owner_user_id
+    LEFT JOIN app_resource_bindings b ON b.org_id=g.org_id AND b.owner_user_id=g.owner_user_id
       AND b.id=g.resource_binding_id AND b.app_installation_id=i.id AND b.state='active'
       AND b.app_version_id=i.active_version_id AND b.grant_snapshot_id=i.active_grant_snapshot_id
       AND (b.consent_lifetime='until_revoked' OR b.consent_expires_at>clock_timestamp())
-    JOIN app_runtime_registrations r ON r.org_id=b.org_id AND r.id=b.runtime_registration_id
-    JOIN app_owner_connection_admissions a ON a.org_id=r.org_id AND a.id=r.owner_connection_admission_id
-    JOIN org_members op ON op.org_id=r.org_id AND op.user_id=r.operator_user_id AND op.is_active
-    JOIN users operator_user ON operator_user.id=op.user_id
-    JOIN capability_provider_snapshots p ON p.org_id=b.org_id AND p.id=b.provider_snapshot_id
-    JOIN custody c ON c.installation_id=g.installation_id
+    LEFT JOIN app_runtime_registrations r ON r.org_id=b.org_id AND r.id=b.runtime_registration_id
+    LEFT JOIN app_owner_connection_admissions a ON a.org_id=r.org_id AND a.id=r.owner_connection_admission_id
+    LEFT JOIN org_members op ON op.org_id=r.org_id AND op.user_id=r.operator_user_id AND op.is_active
+    LEFT JOIN users operator_user ON operator_user.id=op.user_id
+    LEFT JOIN capability_provider_snapshots p ON p.org_id=b.org_id AND p.id=b.provider_snapshot_id
+    LEFT JOIN custody c ON c.installation_id=g.installation_id
     CROSS JOIN changes
     LEFT JOIN mcp_tokens t ON t.org_id=g.org_id AND t.user_id=g.owner_user_id AND t.id=g.principal_id
       AND t.revoked_at IS NULL AND t.principal_kind='human' AND t.agent_employee_id IS NULL
     WHERE g.org_id=${actor.org_id} AND g.owner_user_id=${actor.user_id} AND g.principal_kind=${actor.kind}
       AND g.principal_id=${actor.principal_id} AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()
-      AND m.role<>'guest' AND i.state='active' AND i.active_grant_snapshot_kind='effective' AND (${actor.kind} <> 'personal_mcp' OR t.app_run_authorization_version=${actor.authorization_version ?? null})
+      AND changes.caller_state IS NOT NULL AND m.role<>'guest' AND i.state='active' AND i.active_grant_snapshot_kind='effective' AND (${actor.kind} <> 'personal_mcp' OR t.app_run_authorization_version=${actor.authorization_version ?? null})
     ORDER BY g.id`);
   const {rows} = await current();
   const pending = rows.flatMap(row => {
@@ -152,33 +202,38 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
       .filter(d => (!requested || requested === d.key) && !blocked.has(d.key) && d.visibility === 'delegated_tools'
         && d.store_key === row.store_key && Array.isArray(row.operations) && row.operations.includes(d.operation))
       .map(declaration => ({ installation_id:String(row.installation_id), account_ref:String(row.account_ref),
-        store_key:declaration.store_key, operation:declaration.operation, row, declaration }));
+        resource_binding_id:String(row.resource_binding_id), store_key:declaration.store_key, operation:declaration.operation, row, declaration }));
   });
   if (!pending.length) return [];
+  // An inner join here could erase one half of a name collision.
+  if (pending.some(({row})=>row.evidence_present!==true)) throw unavailable();
   const gateway = getAppIntegrationDataGateway();
   const listing = !requested && actor.kind === 'personal_mcp';
   const accounts = listing
     ? await gateway.toolAccounts(actor,pending.map(({installation_id,account_ref,store_key,operation}) => ({installation_id,account_ref,store_key,operation})))
-    : await checkAccounts(pending, ({installation_id,account_ref,store_key,operation}) =>
-      gateway.toolAccount(actor,{installation_id,account_ref,store_key},operation));
+    : await checkAccounts(pending, async ({installation_id,account_ref,store_key,operation}) => {
+      const account=await gateway.toolAccount(actor,{installation_id,account_ref,store_key},operation);
+      if (!account) throw unavailable();
+      return account;
+    });
   // The previous bulk reader also returned undefined on transient errors.
   // Only the strict listing contract distinguishes a proven negative.
   const strict = !listing || 'isAppIntegrationAccountDenied' in await import('./app-integration-data-postgres.js');
   // Compare the complete live snapshot after all account work, including lock waits.
   // No standalone share lock is assumed to survive its statement.
-  if (accounts.length!==pending.length || !isDeepStrictEqual(rows,(await current()).rows)) throw unavailable();
+  if (!Array.isArray(accounts) || accounts.length!==pending.length || !isDeepStrictEqual(rows,(await current()).rows)) throw unavailable();
   const uncertain = new Set<string>();
   let earliestExpiry=actor.access_expires_at;
   const candidates:Candidate[] = [];
   pending.forEach(({installation_id,account_ref,row,declaration},index) => {
     const account = accounts[index];
     const grant = account?.delegated_grant;
-    if (!(index in accounts)) throw unavailable();
+    if (!Object.hasOwn(accounts,index)) throw unavailable();
     if (account===undefined) {
       if (!strict) uncertain.add(declaration.key);
       return;
     }
-    if (!grant) { uncertain.add(declaration.key); return; }
+    if (!grant) throw unavailable();
     earliestExpiry=Math.min(earliestExpiry,account.expires_at);
     if (typeof account.identity!=='string'||!account.identity) throw unavailable();
     const connection=account.connection;
@@ -196,6 +251,12 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
         && entry[3]===row.resource_binding_id && entry[4]==='connected')) throw unavailable();
     candidates.push({installation_id,account_ref,declaration});
   });
+  // A schema shared by two accounts still has two execution targets.
+  const seen=new Set<string>();
+  for(const {declaration:{key}} of candidates){
+    if(seen.has(key))uncertain.add(key);
+    seen.add(key);
+  }
   const confirmed=candidates.filter(item=>!uncertain.has(item.declaration.key));
   if(!Number.isFinite(earliestExpiry)||earliestExpiry<=Date.now())throw unavailable();
   return confirmed;

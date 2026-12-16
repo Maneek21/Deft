@@ -139,11 +139,6 @@ test('catalog and single account decisions and identities agree for the same liv
     assert.equal(pair[index]?.connection.session_id,scalar.connection.session_id);
   }
   assert.notEqual(pair[0]?.identity,pair[1]?.identity);
-  if(strict){
-    for(state of ['absent','timeout','overflow']){
-      await assert.rejects(gateway.toolAccounts(actor,accounts),/APP_INTEGRATION_CATALOG_UNAVAILABLE/);
-    }
-  }
   const discovery={
     select:()=>({from:()=>({where:async()=>[{id:'p',org_id:'org',user_id:'owner',app_run_authorization_version:1}]})}),
     execute:async()=>({rows:Array.from({length:50},(_,position)=>{
@@ -152,7 +147,7 @@ test('catalog and single account decisions and identities agree for the same liv
         store_key:store.store_key,resource_key:'resource',runtime_requirement_key:'runtime',
         input_schema:{type:'object',additionalProperties:false,properties:{account:{type:'string'}}},
         account_input_key:'account',data_operations:['record_read'],input_pins:[],visibility:'delegated_tools'}));
-      return {tools,approved:tools,installation_id:'app'+i,account_ref:'a',store_key:'store_'+position%10,operations:['read'],
+      return {tools,approved:tools,evidence_present:true,installation_id:'app'+i,account_ref:'a',store_key:'store_'+position%10,operations:['read'],
         active_version_id:'v',active_grant_snapshot_id:'s',resource_binding_id:'binding',id:'app'+i+'ag'+position%10,revision:1,
         sessions:[['00000000-0000-4000-8000-000000000'+i+'00',1,'a','binding','connected']]};
     })}),
@@ -172,4 +167,10 @@ test('catalog and single account decisions and identities agree for the same liv
     assert.equal(reads,state==='uninstalled'?0:5);
     assert.doesNotMatch(wire,/session_revision|resource_binding_id|delegated_grant/);
   }
+  await t.test('strict positional reader is required for integrated acceptance',async()=>{
+    assert.equal(strict,true,'requires the reviewed Apps reader');
+    for(state of ['absent','timeout','overflow']){
+      await assert.rejects(gateway.toolAccounts(actor,accounts),/APP_INTEGRATION_CATALOG_UNAVAILABLE/);
+    }
+  });
 });
