@@ -155,15 +155,21 @@ export function searchRouteDocumentsQuery(i: { orgId: string; userId: string; q:
  * (fullWorkspaceViewSql: their active org_members role here, or the agent
  * fallback with no membership), never from the session or token, and never
  * kept between requests. It is the same rule as `peopleViewer`, without a
- * separate lookup first.
+ * separate lookup first. The lookup runs once, in a WITH query the statement
+ * reads three times (PostgreSQL computes a WITH query used more than once a
+ * single time), and the people are still read through users and org_members
+ * alone, as before.
  */
-export async function searchPeopleGroup(i: { orgId: string; userId: string; q: string }) {
+export function searchPeopleGroupQuery(i: { orgId: string; userId: string; q: string }) {
   const pattern = `%${escapeSearchLike(i.q)}%`;
-  const fullView = fullWorkspaceViewSql(i.userId, sql`${i.orgId}`);
+  const viewerView = db.$with('search_people_viewer').as(db.select({
+    full_view: sql<boolean>`full_view`.as('full_view'),
+  }).from(sql`(SELECT ${fullWorkspaceViewSql(i.userId, sql`${i.orgId}`)} AS full_view) AS search_people_viewer_source`));
+  const fullView = sql`(SELECT full_view FROM search_people_viewer)`;
   // The guest rule (personVisibleSql for a guest viewer), used only when the
   // live check above says the caller has no full view.
   const guestVisible = personVisibleSql({ orgId: i.orgId, userId: i.userId, guest: true }, users.id);
-  return db.select({
+  return db.with(viewerView).select({
     id: users.id, name: users.name,
     email: sql<string | null>`CASE WHEN ${fullView} OR ${users.id} = ${i.userId} THEN ${users.email} END`,
     avatar_url: users.avatar_url,
@@ -178,6 +184,11 @@ export async function searchPeopleGroup(i: { orgId: string; userId: string; q: s
       sql`CASE WHEN ${fullView} THEN ${or(ilike(users.name, pattern), ilike(users.email, pattern))} ELSE ${ilike(users.name, pattern)} END`,
     ))
     .limit(5);
+}
+
+/** The people group of GET /api/search (searchPeopleGroupQuery), as rows. */
+export async function searchPeopleGroup(i: { orgId: string; userId: string; q: string }) {
+  return await searchPeopleGroupQuery(i);
 }
 
 function messageFilters(c: { req: { query: (name: string) => string | undefined } }): MessageSearchFilters {

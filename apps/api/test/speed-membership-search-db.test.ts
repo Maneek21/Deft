@@ -21,7 +21,7 @@ import { db } from '../src/lib/db.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../src/lib/people-visibility.js';
 import { visibleLiveMemberForOrg } from '../src/lib/member-visibility.js';
 import { escapeSearchLike } from '../src/lib/search-like.js';
-import { searchPeopleGroup, searchRoutes } from '../src/routes/search.js';
+import { searchPeopleGroup, searchPeopleGroupQuery, searchRoutes } from '../src/routes/search.js';
 
 const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
 const run = randomUUID().slice(0, 8);
@@ -62,6 +62,13 @@ const people: Array<[string, string, 'human' | 'agent', [string, boolean] | null
   [guestAgent, 'Gail Agent', 'agent', ['guest', true]],
   [listedAgent, 'Lister Agent', 'agent', ['member', true]],
 ];
+// More than five people match "Crowd": the limit cuts the list, so the five
+// returned depend on the plan's order. Six share a room with the guest,
+// three do not.
+const crowdShared = Array.from({ length: 6 }, () => randomUUID());
+const crowdHidden = Array.from({ length: 3 }, () => randomUUID());
+crowdShared.forEach((id, n) => people.push([id, `Crowd Shared ${n}`, 'human', ['member', true]]));
+crowdHidden.forEach((id, n) => people.push([id, `Crowd Hidden ${n}`, 'human', ['member', true]]));
 const emailOf = (id: string) => `s3m-${run}-${id.slice(0, 8)}@test.local`;
 const nameOf = (id: string) => `${people.find(([pid]) => pid === id)![1]} ${run}`;
 
@@ -95,6 +102,7 @@ before(async () => {
   for (const [room, user] of [
     [sharedRoom, guest], [sharedRoom, sharer], [sharedRoom, removed], [sharedRoom, guestAgent], [sharedRoom, listedAgent],
     [sharedRoom, shifter], [sharedRoom, twoOrgGuest],
+    ...crowdShared.map((id) => [sharedRoom, id]),
     [dmRoom, guest], [dmRoom, friend],
     [strangerRoom, stranger], [strangerRoom, owner],
     // In the other workspace the two-workspace guest shares a room with Stella:
@@ -118,9 +126,15 @@ after(async () => {
 
 /** GET /api/search's people group before this change (85688a3d3), verbatim. */
 async function oldPeopleGroup(user: { id: string; org_id: string }, q: string) {
-  const pattern = `%${escapeSearchLike(q)}%`;
   const viewer = await peopleViewer(user.org_id, user.id);
-  const peopleRows = await db.select({
+  const peopleRows = await oldPeopleQuery(viewer, user.org_id, q);
+  return peopleRows.map((person) => ({ ...person, email: emailFor(viewer, person.id, person.email) }));
+}
+/** The old people statement itself, for a viewer already looked up. */
+function oldPeopleQuery(viewer: Awaited<ReturnType<typeof peopleViewer>>, orgId: string, q: string) {
+  const pattern = `%${escapeSearchLike(q)}%`;
+  const user = { org_id: orgId };
+  return db.select({
     id: users.id, name: users.name, email: users.email, avatar_url: users.avatar_url,
   })
     .from(users)
@@ -133,16 +147,19 @@ async function oldPeopleGroup(user: { id: string; org_id: string }, q: string) {
       viewer.guest ? ilike(users.name, pattern) : or(ilike(users.name, pattern), ilike(users.email, pattern)),
     ))
     .limit(5);
-  return peopleRows.map((person) => ({ ...person, email: emailFor(viewer, person.id, person.email) }));
 }
 
 // Statement and returned-row counter on the app's pool (every query the
 // people group sends goes through pool.query; neither side opens a transaction).
+// `beforeStatement`, when set, runs before each counted statement is sent:
+// the tests use it to change a membership between two statements of one request.
 type Tally = { statements: number; rows: number; ms: number };
 const pool = (db as typeof db & { $client: pg.Pool }).$client;
 let tally: Tally | null = null;
+let beforeStatement: ((index: number) => Promise<void>) | null = null;
 const originalQuery = pool.query.bind(pool) as (...args: unknown[]) => Promise<pg.QueryResult>;
 (pool as unknown as { query: (...args: unknown[]) => Promise<pg.QueryResult> }).query = async (...args: unknown[]) => {
+  if (tally && beforeStatement) await beforeStatement(tally.statements);
   const started = performance.now();
   const result = await originalQuery(...args);
   if (tally) {
@@ -179,7 +196,7 @@ async function routePeople(viewer: string, sessionRole: string, q: string) {
 }
 
 /** New against old on the same fixtures: identical people, and exactly one statement and one row fewer. */
-async function pair(viewer: string, q: string, label: string) {
+async function pair(viewer: string, q: string, label: string, cutByLimit = false) {
   const user = { id: viewer, org_id: org };
   const oldRun = await counted(() => oldPeopleGroup(user, q));
   const newRun = await counted(() => searchPeopleGroup({ orgId: org, userId: viewer, q }));
@@ -188,7 +205,8 @@ async function pair(viewer: string, q: string, label: string) {
   // The old lookup returned the caller's row; a session with no user row got none.
   const viewerRows = viewer === ghost ? 0 : 1;
   assert.equal(newRun.tally.rows, oldRun.tally.rows - viewerRows, `${label}: the viewer row is no longer returned`);
-  assert.ok(oldRun.value.length < 5, `${label}: fixture stays under the limit, so order is not cut`);
+  if (cutByLimit) assert.equal(oldRun.value.length, 5, `${label}: more than five match, so the limit cuts the list`);
+  else assert.ok(oldRun.value.length < 5, `${label}: fixture stays under the limit, so order is not cut`);
   return { oldRun, newRun };
 }
 
@@ -287,4 +305,117 @@ test('per-call numbers (informational): statements, returned rows, DB time p50/p
     };
   }
   console.log(`SPEED_S3_SEARCH_PEOPLE ${JSON.stringify(summary)}`);
+});
+
+test('the people statement looks the role up once, not once per use', () => {
+  for (const viewer of [owner, guest, ghost]) {
+    const text = searchPeopleGroupQuery({ orgId: org, userId: viewer, q: 'x' }).toSQL().sql;
+    const count = (needle: string) => text.split(needle).length - 1;
+    assert.equal(count('FROM org_members full_view_member'), 1, 'one membership and role lookup');
+    assert.equal(count('FROM users full_view_user'), 1, 'one agent fallback lookup');
+    assert.equal(count('FROM agent_employees full_view_employee'), 1, 'one agent employee lookup');
+  }
+});
+
+test('more than five matches: old and new return the same five, in the same order', async () => {
+  // Members, an agent with no membership, and owners see all nine; a guest and
+  // an agent made a guest see the six who share their room.
+  for (const viewer of [owner, sharer, stranger, looseAgent, guest, guestAgent]) {
+    const { newRun } = await pair(viewer, 'Crowd', `${viewer.slice(0, 8)} / Crowd`, true);
+    if (viewer === guest || viewer === guestAgent) {
+      assert.ok(newRun.value.every((row) => crowdShared.includes(row.id)), 'a guest sees only people who share a room');
+      assert.ok(newRun.value.every((row) => row.email === null), 'and no email');
+    }
+    await pair(viewer, 'Crowd Hidden', `${viewer.slice(0, 8)} / Crowd Hidden`);
+  }
+});
+
+// The plan's join and scan nodes (InitPlans and SubPlans left out): the same
+// shape reads rows in the same order, so the limit cuts the list the same way.
+type PlanNode = { 'Node Type': string; 'Relation Name'?: string; 'Index Name'?: string; 'Parent Relationship'?: string; Plans?: PlanNode[] };
+async function planShape(query: { toSQL(): { sql: string; params: unknown[] } }): Promise<string[]> {
+  const { sql: text, params } = query.toSQL();
+  const res = await c.query(`EXPLAIN (FORMAT JSON, COSTS OFF) ${text}`, params);
+  const shape: string[] = [];
+  const walk = (node: PlanNode) => {
+    shape.push([node['Node Type'], node['Relation Name'] ?? '', node['Index Name'] ?? ''].join(':'));
+    for (const child of node.Plans ?? []) {
+      if (child['Parent Relationship'] === 'InitPlan' || child['Parent Relationship'] === 'SubPlan') continue;
+      walk(child);
+    }
+  };
+  walk((res.rows[0] as { 'QUERY PLAN': Array<{ Plan: PlanNode }> })['QUERY PLAN'][0]!.Plan);
+  return shape;
+}
+
+test('old and new people statements read rows through the same plan shape', async () => {
+  for (const viewer of [owner, guest, looseAgent]) {
+    for (const q of ['Crowd', nameOf(sharer), emailOf(stranger)]) {
+      const oldShape = await planShape(oldPeopleQuery(await peopleViewer(org, viewer), org, q));
+      const newShape = await planShape(searchPeopleGroupQuery({ orgId: org, userId: viewer, q }));
+      assert.deepEqual(newShape, oldShape, `${viewer.slice(0, 8)} / ${q}: same join and scan order`);
+    }
+  }
+});
+
+test('no widening mid-request: role and list are read by one statement', async () => {
+  const setMembership = (role: string, active: boolean) =>
+    c.query(`UPDATE org_members SET role = $3, is_active = $4 WHERE org_id = $1 AND user_id = $2`, [org, shifter, role, active]);
+  const demoteBefore = (at: number, role: string, active: boolean) => {
+    beforeStatement = async (index) => { if (index === at) await setMembership(role, active); };
+  };
+  try {
+    for (const [role, active] of [['guest', true], ['member', false]] as const) {
+      // Old code: the role was read by statement 0 and the list by statement 1.
+      // A change committed between them still listed with the member view.
+      await setMembership('member', true);
+      demoteBefore(1, role, active);
+      const old = await counted(() => oldPeopleGroup({ id: shifter, org_id: org }, nameOf(stranger)));
+      beforeStatement = null;
+      assert.equal(old.tally.statements, 2);
+      assert.deepEqual(ids(old.value), [stranger], `old (${role}/${active}): the stale view outlived the change`);
+
+      // New: one statement, so there is no point between the role and the list.
+      // A change committed before it is seen; one committed after it has
+      // started is not, and the statement reads one consistent snapshot.
+      await setMembership('member', true);
+      demoteBefore(0, role, active);
+      const fresh = await counted(() => searchPeopleGroup({ orgId: org, userId: shifter, q: nameOf(stranger) }));
+      beforeStatement = null;
+      assert.equal(fresh.tally.statements, 1, 'role and list in one statement');
+      assert.deepEqual(fresh.value, [], `new (${role}/${active}): the change narrows this very statement`);
+
+      // Through the route, with the session still claiming member: a change
+      // before the first statement narrows the people group.
+      await setMembership('member', true);
+      demoteBefore(0, role, active);
+      const people = await routePeople(shifter, 'member', nameOf(stranger));
+      beforeStatement = null;
+      assert.deepEqual(people, [], `route (${role}/${active}): narrowed`);
+    }
+  } finally {
+    beforeStatement = null;
+    await setMembership('member', true);
+  }
+});
+
+test('route-level numbers (informational): statements and rows per GET /api/search', async () => {
+  const summary: Record<string, unknown> = {};
+  for (const [label, viewer] of [['member', sharer], ['guest', guest], ['agent', looseAgent]] as const) {
+    const routeRun = await counted(async () => {
+      const res = await app(viewer, 'member').request(`/api/search?q=${encodeURIComponent('Crowd')}`);
+      assert.equal(res.status, 200);
+      return res.json();
+    });
+    const group = await pair(viewer, 'Crowd', `${label} route`, true);
+    summary[label] = {
+      route_new: { statements: routeRun.tally.statements, rows: routeRun.tally.rows },
+      // The old route ran the same statements except the people group's lookup.
+      route_old_derived: {
+        statements: routeRun.tally.statements + (group.oldRun.tally.statements - group.newRun.tally.statements),
+        rows: routeRun.tally.rows + (group.oldRun.tally.rows - group.newRun.tally.rows),
+      },
+    };
+  }
+  console.log(`SPEED_S3_SEARCH_ROUTE ${JSON.stringify(summary)}`);
 });
