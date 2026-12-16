@@ -32,6 +32,7 @@ let closeDb: (() => Promise<void>) | undefined;
 let sql: typeof import('drizzle-orm').sql;
 let bcrypt: typeof import('bcryptjs').default;
 let tokens: TokenModule;
+let direct: typeof import('./fixtures/headless-auth-gateway.js');
 let verifiedBearerKey: typeof import('../src/lib/verified-bearer-cache.js').verifiedBearerKey;
 let agentEmployeeRoutes: typeof import('../src/routes/agent-employees.js').agentEmployeeRoutes;
 let mcpServerV1Routes: typeof import('../src/routes/mcp-server-v1.js').mcpServerV1Routes;
@@ -109,6 +110,7 @@ function rememberSecretHash(hash: string | null | undefined) {
 // ── query spy: records each SQL text, and can reorder the rows of the
 // first-class prefix read so a test controls the order it returns. ──
 const queryLog: string[] = [];
+let scannedEmployees: string[] = [];
 let prefixRowsFirst: string | null = null;
 const originalClientQuery = pg.Client.prototype.query;
 function rowHas(row: unknown, id: string): boolean {
@@ -116,6 +118,9 @@ function rowHas(row: unknown, id: string): boolean {
 }
 function adjust(text: string, result: unknown) {
   const res = result as { rows?: unknown[] } | undefined;
+  if (res?.rows && /from "agent_employees"/i.test(text) && /"mcp_token_hash"/.test(text) && !/limit|count\(/i.test(text)) {
+    scannedEmployees = res.rows.map(row => Array.isArray(row) ? row[0] : (row as { id: string }).id);
+  }
   if (prefixRowsFirst && res?.rows && /from "mcp_tokens"/i.test(text) && /"token_prefix" = \$1/.test(text)) {
     const first = prefixRowsFirst;
     res.rows = [...res.rows].sort((a, b) => Number(rowHas(b, first)) - Number(rowHas(a, first)));
@@ -151,6 +156,7 @@ before(async () => {
   ({ sql } = await import('drizzle-orm'));
   bcrypt = (await import('bcryptjs')).default;
   tokens = await import('../src/lib/mcp-token.js');
+  direct = await import('./fixtures/headless-auth-gateway.js');
   ({ verifiedBearerKey } = await import('../src/lib/verified-bearer-cache.js'));
   ({ agentEmployeeRoutes } = await import('../src/routes/agent-employees.js'));
   ({ mcpServerV1Routes } = await import('../src/routes/mcp-server-v1.js'));
@@ -245,9 +251,14 @@ async function storedRounds(sqlText: ReturnType<typeof sql>): Promise<number> {
   return bcrypt.getRounds(row.hash);
 }
 
-async function liveEmployeeHashCount(): Promise<number> {
-  const [row] = rowsOf<{ n: number }>(await db.execute(sql`
-    SELECT count(*)::int AS n FROM agent_employees WHERE mcp_token_hash IS NOT NULL AND is_active = true AND is_deleted = false`));
+async function eligibleEmployeeHashCount(): Promise<number> {
+  const { agentEmployees, mcpTokens } = await import('@deft/db/schema');
+  const { and, count, eq, isNotNull, isNull } = await import('drizzle-orm');
+  const [row] = await db.select({ n: count() }).from(agentEmployees).leftJoin(mcpTokens, and(
+    eq(mcpTokens.org_id, agentEmployees.org_id), eq(mcpTokens.agent_employee_id, agentEmployees.id),
+    eq(mcpTokens.token_hash, agentEmployees.mcp_token_hash),
+  )).where(and(isNotNull(agentEmployees.mcp_token_hash), eq(agentEmployees.is_active, true),
+    eq(agentEmployees.is_deleted, false), isNull(mcpTokens.id)));
   return row!.n;
 }
 
@@ -356,10 +367,16 @@ test(`gateway path: ${LEGACY_AGENT_COUNT} legacy employee hashes; a hit reads on
   assert.match(reads[0]!, /limit \$\d+/i);
   assert.equal(tokens.firstClassMcpAuthentication(second), null, 'a legacy hash never gets a first-class record');
 
-  // resolveGatewayToken on its own takes the same one-row read.
+  // The standalone test fixture now has its own cache. Prime it separately.
+  const coldFrom = queryLog.length;
+  const directCold = await direct.resolveGatewayToken(target.raw);
+  assert.equal(gatewayReads(queryLog.slice(coldFrom)).length, 2);
+  assert.equal(directCold.gateway_employees[0]!.employee_id, target.employeeId);
+  const directStart = direct.directComparisons();
   start = counters();
   queriesFrom = queryLog.length;
-  const gateway = await tokens.resolveGatewayToken(target.raw);
+  const gateway = await direct.resolveGatewayToken(target.raw);
+  assert.equal(direct.directComparisons(), directStart);
   assert.equal(since(start).compares, 0);
   reads = gatewayReads(queryLog.slice(queriesFrom));
   assert.equal(reads.length, 1);
@@ -372,6 +389,7 @@ test(`gateway path: ${LEGACY_AGENT_COUNT} legacy employee hashes; a hit reads on
 
 test('gateway path: after the employee hash changes, the old bearer is refused and the new one works', async () => {
   const target = legacy[0]!;
+  await direct.resolveGatewayToken(target.raw);
   await tokens.resolveMcpPrincipal(target.raw); // warm
   assert.equal(await refusal(tokens.resolveMcpPrincipal(target.raw)), 'ok');
 
@@ -383,7 +401,7 @@ test('gateway path: after the employee hash changes, the old bearer is refused a
 
   const start = counters();
   assert.deepEqual(await refusal(tokens.resolveMcpPrincipal(target.raw)), { status: 401, code: 'unauthorized', message: 'Invalid bearer token' });
-  assert.deepEqual(await refusal(tokens.resolveGatewayToken(target.raw)), { status: 401, code: 'unauthorized', message: 'Invalid bearer token' });
+  assert.deepEqual(await refusal(direct.resolveGatewayToken(target.raw)), { status: 401, code: 'unauthorized', message: 'Invalid bearer token' });
   assert.ok(since(start).compares >= 1, 'the stale entry was dropped and the full compare ran');
   const fresh = await tokens.resolveMcpPrincipal(raw2);
   assert.equal((fresh as { gateway_employees: Array<{ employee_id: string }> }).gateway_employees[0]!.employee_id, target.employeeId);
@@ -398,29 +416,35 @@ test('gateway path: a deactivated or deleted legacy employee is refused with the
   assert.deepEqual(await refusal(tokens.resolveMcpPrincipal(target.raw)), { status: 401, code: 'unauthorized', message: 'Invalid bearer token' });
   await db.execute(sql`UPDATE agent_employees SET is_active = true WHERE id = ${target.employeeId}`);
   assert.equal(await refusal(tokens.resolveMcpPrincipal(target.raw)), 'ok');
+  await direct.resolveGatewayToken(target.raw);
   await db.execute(sql`UPDATE agent_employees SET is_deleted = true WHERE id = ${target.employeeId}`);
-  assert.deepEqual(await refusal(tokens.resolveGatewayToken(target.raw)), { status: 401, code: 'unauthorized', message: 'Invalid bearer token' });
+  assert.deepEqual(await refusal(direct.resolveGatewayToken(target.raw)), { status: 401, code: 'unauthorized', message: 'Invalid bearer token' });
   await db.execute(sql`UPDATE agent_employees SET is_deleted = false WHERE id = ${target.employeeId}`);
 });
 
-test('unknown bearer (miss path): never cached, costs one compare per live employee hash', async () => {
+test('unknown bearer (miss path): never cached, costs one compare per eligible employee hash', async () => {
+  const mirrored = await createAgent('Mirrored Scout');
   const unknown = randomBytes(32).toString('base64url');
   rememberSecretBearer(unknown);
   cache().clear();
   for (let i = 0; i < 3; i += 1) {
     // eslint-disable-next-line no-await-in-loop
-    const before = await liveEmployeeHashCount();
+    const before = await eligibleEmployeeHashCount();
+    scannedEmployees = [];
     const start = counters();
     // eslint-disable-next-line no-await-in-loop
     assert.deepEqual(await refusal(tokens.resolveMcpPrincipal(unknown)), { status: 401, code: 'unauthorized', message: 'Invalid bearer token' });
     const cost = since(start);
     // eslint-disable-next-line no-await-in-loop
-    const afterCount = await liveEmployeeHashCount();
+    const afterCount = await eligibleEmployeeHashCount();
     assert.equal(cost.size, 0, 'a refused bearer is never cached');
     assert.equal(cost.hits, 0);
     assert.equal(cost.prefix, 0, 'no first-class row has this prefix');
     assert.ok(cost.gateway >= Math.min(before, afterCount) && cost.gateway <= Math.max(before, afterCount),
-      `one gateway compare per live employee hash (${cost.gateway} vs ${before}..${afterCount})`);
+      `one gateway compare per eligible employee hash (${cost.gateway} vs ${before}..${afterCount})`);
+    assert.equal(cost.gateway, scannedEmployees.length);
+    assert.ok(legacy.every(item => scannedEmployees.includes(item.employeeId)));
+    assert.ok(!scannedEmployees.includes(mirrored.employeeId));
     assert.equal(cost.compares, cost.prefix + cost.gateway);
     if (i === 0) report(`compares per request, unknown bearer (miss path): ${cost.compares} (unchanged by the cache)`);
   }
@@ -752,14 +776,18 @@ test('wrong token with the same 18-character prefix: misses, runs bcrypt and is 
   rememberSecretBearer(impostor);
 
   const sizeBefore = counters().size;
-  const before = await liveEmployeeHashCount();
+  const before = await eligibleEmployeeHashCount();
+  scannedEmployees = [];
   const start = counters();
   assert.deepEqual(await refusal(tokens.resolveMcpPrincipal(impostor)), { status: 401, code: 'unauthorized', message: 'Invalid bearer token' });
   const cost = since(start);
-  const afterCount = await liveEmployeeHashCount();
+  const afterCount = await eligibleEmployeeHashCount();
   assert.equal(cost.prefix, 1, 'the one first-class row with this prefix was compared');
   assert.ok(cost.gateway >= Math.min(before, afterCount) && cost.gateway <= Math.max(before, afterCount),
-    `one gateway compare per live employee hash (${cost.gateway} vs ${before}..${afterCount})`);
+    `one gateway compare per eligible employee hash (${cost.gateway} vs ${before}..${afterCount})`);
+  assert.equal(cost.gateway, scannedEmployees.length);
+  assert.ok(legacy.every(item => scannedEmployees.includes(item.employeeId)));
+  assert.ok(!scannedEmployees.includes(agent.employeeId));
   assert.equal(cost.hits, 0);
   assert.equal(cost.size, sizeBefore, 'nothing was cached for the impostor and the real entry stayed');
   const ping = await app().request('/api/mcp/v1/ping', { method: 'POST', body: '{}', headers: { 'content-type': 'application/json', authorization: `Bearer ${impostor}` } });

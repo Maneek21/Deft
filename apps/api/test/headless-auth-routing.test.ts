@@ -137,7 +137,7 @@ for (const [prefix, tables] of [
       status: 401, code: 'unauthorized', message: 'Invalid bearer token',
     });
     assert.deepEqual(reads, tables);
-    assert.equal(legacyOnly, prefix !== 'legacy-');
+    assert.equal(legacyOnly, true);
   });
 }
 
@@ -148,7 +148,7 @@ test('a warm OAuth lookup reads one joined row and observes a changed membership
     statements.push(text);
     return { rows: [[
       'id', 'grant', 'org', 'user', 'client', ['read:tasks'], mcpResourceUrl(),
-      null, new Date(Date.now() + 60000), new Date(), 'knowledge', active, 'guest', null,
+      null, new Date(Date.now() + 60000), new Date(), 'knowledge', active, 'guest', ...Array(7).fill(null),
     ]] };
   });
   const bearer = 'deft_oat_' + randomBytes(32).toString('base64url');
@@ -172,7 +172,7 @@ test('expired and revoked OAuth credentials stop after the joined read', async (
     return { rows: [[
       'id', 'grant', 'org', 'user', 'client', [], mcpResourceUrl(),
       reads === 1 ? new Date() : null, new Date(reads === 1 ? Date.now() + 60000 : 0),
-      null, 'knowledge', true, 'guest', null,
+      null, 'knowledge', true, 'guest', ...Array(7).fill(null),
     ]] };
   });
   for (const expected of [1, 2]) {

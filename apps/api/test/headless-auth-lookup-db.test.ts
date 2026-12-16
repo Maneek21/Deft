@@ -15,8 +15,10 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
   process.env.DATABASE_URL = databaseUrl;
   const { closeDb, db } = await import('../src/lib/db.js');
   const {
-    issuePersonalMcpToken, issueScopedEmployeeMcpToken, resolveMcpPrincipal, resolveGatewayToken, mcpTokenVerificationCacheForTests: cache,
+    firstClassMcpAuthentication,
+    issuePersonalMcpToken, issueScopedEmployeeMcpToken, resolveMcpPrincipal, mcpTokenVerificationCacheForTests: cache,
   } = await import('../src/lib/mcp-token.js');
+  const { resolveGatewayToken } = await import('./fixtures/headless-auth-gateway.js');
   const { randomToken, resolveOAuthAccessToken, sha256 } = await import('../src/lib/oauth-mcp.js');
   const { mcpResourceUrl } = await import('../src/lib/public-url.js');
   const orgId = randomUUID();
@@ -33,6 +35,7 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
   const grant = eq(oauthGrants.org_id, orgId);
   const member = eq(orgMembers.org_id, orgId);
   t.after(async () => {
+    await db.delete(mcpTokens).where(eq(mcpTokens.org_id, otherOrg));
     await db.delete(agentEmployees).where(eq(agentEmployees.org_id, otherOrg));
     await db.delete(orgs).where(eq(orgs.id, otherOrg));
     await db.delete(oauthAccessTokens).where(byOrg);
@@ -152,27 +155,32 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
   assert.deepEqual(await resolveGatewayToken(legacy), direct);
   assert.equal(reads, 1);
 
-  // A typed credential may acquire a first-class record during comparison.
-  // Even with the same hash it must no longer resolve as a legacy gateway.
-  const promoted = randomToken('deft_mcp');
-  const promotedHash = await bcrypt.hash(promoted, 4);
-  await db.update(agentEmployees).set({ mcp_token_hash: promotedHash }).where(eq(agentEmployees.org_id, orgId));
-  cache.clear();
+  // A first-class record inserted during comparison must decide on retry.
   const compare = bcrypt.compare;
-  const held = t.mock.method(bcrypt, 'compare', async (value: string, hash: string) => {
-    const matched = await compare(value, hash);
-    if (matched && hash === promotedHash) {
-      await db.insert(mcpTokens).values({
-        org_id: orgId, agent_employee_id: employeeId, principal_kind: 'agent', name: 'Scoped',
-        token_hash: promotedHash, token_prefix: promoted.slice(0, 18), scopes: ['read:modules'],
-      });
-    }
-    return matched;
-  });
-  await assert.rejects(resolveMcpPrincipal(promoted), { status: 401 });
-  held.mock.restore();
-  assert.equal(cache.stats().size, 0);
-  assert.deepEqual((await resolveMcpPrincipal(promoted)).scopes, ['read:modules']);
+  for (const [promoted, revoked] of [
+    [randomToken('deft_mcp'), false], [randomBytes(32).toString('base64url'), false],
+    [randomBytes(32).toString('base64url'), true],
+  ] as const) {
+    const promotedHash = await bcrypt.hash(promoted, 4);
+    await db.update(agentEmployees).set({ mcp_token_hash: promotedHash }).where(eq(agentEmployees.org_id, orgId));
+    cache.clear();
+    const held = t.mock.method(bcrypt, 'compare', async (value: string, hash: string) => {
+      const matched = await compare(value, hash);
+      if (matched && hash === promotedHash) {
+        await db.insert(mcpTokens).values({
+          org_id: orgId, agent_employee_id: employeeId, principal_kind: 'agent', name: 'Scoped',
+          token_hash: promotedHash, token_prefix: promoted.slice(0, 18), scopes: ['read:modules'],
+          revoked_at: revoked ? new Date() : null,
+        });
+      }
+      return matched;
+    });
+    await assert.rejects(resolveMcpPrincipal(promoted), { status: 401 });
+    held.mock.restore();
+    assert.equal(cache.stats().size, 0);
+    if (revoked) await assert.rejects(resolveMcpPrincipal(promoted), { status: 401 });
+    else assert.deepEqual((await resolveMcpPrincipal(promoted)).scopes, ['read:modules']);
+  }
   for (const raw of ['deft_' + randomBytes(12).toString('hex'), ...['deft_oat', 'deft_ort', 'deft_oac', 'deft_mcp'].map(p => randomToken(p))]) {
     await db.update(agentEmployees).set({ mcp_token_hash: await bcrypt.hash(raw, 4) }).where(eq(agentEmployees.org_id, orgId));
     cache.clear();
@@ -242,4 +250,32 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
   await assert.rejects(resolveMcpPrincipal(token), { status: 401 });
   const [unused] = await db.select({ used: oauthAccessTokens.last_used_at }).from(oauthAccessTokens).where(byOrg);
   assert.equal(unused?.used, null);
+
+  // Different orgs give separate sides of the full join. A prefix collision
+  // cannot borrow OAuth authority, and an exact employee match still wins.
+  const separate = randomToken('deft_oat');
+  const accessId = randomUUID();
+  await db.insert(oauthAccessTokens).values({
+    ...identity, id: accessId, grant_id: grantId, token_hash: sha256(separate), expires_at: future, resource,
+  });
+  const other = { orgId: otherOrg, employeeId: historicalIds[0]!, bcryptRounds: 4 };
+  await issueScopedEmployeeMcpToken({ ...other, rawToken: separate + 'x' });
+  const oauth = await resolveMcpPrincipal(separate);
+  assert.equal(oauth.kind, 'oauth');
+  assert.equal(oauth.org_id, orgId);
+  assert.equal(oauth.token_id, accessId);
+  assert.deepEqual(oauth.scopes, identity.scopes);
+  const exact = await issueScopedEmployeeMcpToken({ ...other, rawToken: separate });
+  const byAccess = eq(oauthAccessTokens.id, accessId);
+  await db.update(oauthAccessTokens).set({ last_used_at: null }).where(byAccess);
+  const agent = await resolveMcpPrincipal(separate);
+  assert.ok(agent.kind === 'agent' && agent.gateway_employees[0]?.employee_id === other.employeeId);
+  assert.equal(agent.org_id, otherOrg);
+  assert.equal(agent.token_id, exact.tokenId);
+  assert.deepEqual(agent.scopes, exact.scopes);
+  assert.equal(firstClassMcpAuthentication(agent)?.membership_authorization_version, -1);
+  await db.update(mcpTokens).set({ revoked_at: now }).where(eq(mcpTokens.id, exact.tokenId));
+  await assert.rejects(resolveMcpPrincipal(separate), { status: 401 });
+  const [untouched] = await db.select({ used: oauthAccessTokens.last_used_at }).from(oauthAccessTokens).where(byAccess);
+  assert.equal(untouched?.used, null);
 });

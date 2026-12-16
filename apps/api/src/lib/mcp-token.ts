@@ -367,10 +367,6 @@ function gatewayResult(row: GatewayRow): ResolvedGateway {
   };
 }
 
-export async function resolveGatewayToken(bearer: string): Promise<ResolvedGateway> {
-  return lookupGatewayToken(bearer, false);
-}
-
 // bcryptjs shares the Node event loop. Admit cold scans before fetching
 // candidates, with no waiting queue. Each scan compares one hash at a time.
 const MAX_COLD_GATEWAY_SCANS = 2;
@@ -385,7 +381,7 @@ function checkGatewayCapacity(source?: string) {
   }
 }
 
-async function lookupGatewayToken(bearer: string, legacyOnly: boolean, clientSource?: ClientSource): Promise<ResolvedGateway> {
+async function lookupGatewayToken(bearer: string, clientSource?: ClientSource): Promise<ResolvedGateway> {
   if (!bearer || bearer.length < 16) {
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed bearer token');
   }
@@ -394,13 +390,13 @@ async function lookupGatewayToken(bearer: string, legacyOnly: boolean, clientSou
     isNotNull(agentEmployees.mcp_token_hash),
     eq(agentEmployees.is_active, true),
     eq(agentEmployees.is_deleted, false),
-    // A first-class hash mirrored on its employee was already checked by
-    // prefix. Only historical hashes lack a searchable credential record.
-    legacyOnly ? notExists(db.select({ id: mcpTokens.id }).from(mcpTokens).where(and(
+    // Any prefix can become a scoped key during a scan. Exclude mirrored
+    // hashes, including revoked keys, on initial, warm and confirmation reads.
+    notExists(db.select({ id: mcpTokens.id }).from(mcpTokens).where(and(
       eq(mcpTokens.org_id, agentEmployees.org_id),
       eq(mcpTokens.agent_employee_id, agentEmployees.id),
       eq(mcpTokens.token_hash, agentEmployees.mcp_token_hash),
-    ))) : undefined,
+    ))),
   );
   const cacheKey = verifiedBearerKey(bearer);
 
@@ -670,8 +666,7 @@ export async function resolveMcpPrincipal(bearer: string, clientSource?: ClientS
     const resolved = await resolveOAuth(false);
     if ('kind' in resolved) return resolved;
   }
-  const typed = /^deft_(?:oat|ort|oac|mcp)_/.test(bearer);
-  const agent = await lookupGatewayToken(bearer, typed, clientSource);
+  const agent = await lookupGatewayToken(bearer, clientSource);
   return { kind: 'agent', ...agent, scopes: [] };
 }
 
