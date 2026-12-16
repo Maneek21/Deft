@@ -63,9 +63,20 @@ export async function installedToolSchemas(caller:InstalledToolCaller,reserved:I
  return uniqueInstalledTools(await candidatesFor(actor),reserved).map(({declaration})=>({name:declaration.key,description:declaration.description,inputSchema:declaration.input_schema,annotations:{readOnlyHint:!installedToolIsWrite(declaration)}}));
 }
 
-export async function executeInstalledTool(name:string,raw:unknown,caller:InstalledToolCaller){
- const actor=await actorFor(caller),matches=uniqueInstalledTools(await candidatesFor(actor)).filter(row=>row.declaration.key===name);if(matches.length!==1)throw unavailable();
- const {installation_id,declaration}=matches[0]!,input=parseAppIntegrationToolDeclaredInput(declaration,raw);
+export async function resolveInstalledTool(name: string, caller: InstalledToolCaller, reserved: Iterable<string>) {
+ const actor = await actorFor(caller);
+ const match = uniqueInstalledTools(await candidatesFor(actor), reserved).find(row => row.declaration.key === name);
+ if (!match) return undefined;
+ const { installation_id, declaration } = match;
+ return async (raw: unknown) => {
+ const input = parseAppIntegrationToolDeclaredInput(declaration, raw);
  const {executeIntegrationTool}=await import('./app-integration-tool-runtime.js');
  return executeIntegrationTool(actor,{schema_version:'deft.app_integration_tool.v1',installation_id,request_id:installedToolRequestId(actor,declaration,input),tool_key:name,input});
+ };
+}
+
+export async function executeInstalledTool(name:string,raw:unknown,caller:InstalledToolCaller){
+ const execute = await resolveInstalledTool(name, caller, []);
+ if (!execute) throw unavailable();
+ return execute(raw);
 }

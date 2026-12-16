@@ -1,3 +1,8 @@
+import { randomUUID } from 'node:crypto';
+import { ActorLimits, canonicalName, finalHints, permittedRole } from '../lib/headless-platform-policy.js';
+import { PRIVATE_MCP_TOOL_NAMES } from '../lib/app-private-mcp-contract.js';
+import { errorResult, textResult } from '../lib/mcp-tools/types.js';
+import type { McpHumanPrincipal, ResolvedMcpPrincipal } from '../lib/mcp-token.js';
 import { nativeMentionAgentToolScopes } from '../lib/native-mention-agent-contract.js';
 import { isPostMessagesOnly, postingOnlyListedTool } from '../lib/agent-posting-only.js';
 import { postingOnlyTargetRefusal } from '../lib/mcp-tools/writes.js';
@@ -49,9 +54,9 @@ import {
   type ToolHandler,
 } from '../lib/mcp-tools/index.js';
 import type { ToolContext, ToolResult } from '../lib/mcp-tools/types.js';
-import { discoverPersonalInstalledTools, executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
+import { discoverPersonalInstalledTools } from '../lib/mcp-tools/installed-apps.js';
 import {
-  HUMAN_TOOLS,
+  HUMAN_TOOLS, HUMAN_WRITE_TOOLS,
   buildHumanToolSchemas,
   humanToolChallengeScope,
   humanToolHasRequiredScope,
@@ -65,10 +70,6 @@ import {
   isAgentToolDisabled,
 } from '../lib/agent-tool-policy.js';
 import { MODULE_MCP_WRITE_TOOLS } from '../lib/mcp-tools/modules.js';
-import {
-  humanModuleActor,
-  moduleIdempotencyDigest,
-} from '../lib/module-service.js';
 import { getActiveAgentChannelRuntimeCorrelation } from '../lib/agent-channel.js';
 import { McpRequestBodyError, readMcpRequestJson } from '../lib/mcp-request-body.js';
 import { dispatchPrivateMcpTool, isPrivateMcpTool, privateMcpCatalog } from '../lib/app-private-mcp-dispatch.js';
@@ -223,7 +224,12 @@ function agentEmployeeCatalog(
   return sortedCatalog([
     ...tokenBoundAgentCatalog(toolSchemas, resolved).filter((tool) => shown(tool.name, 'native')),
     ...privateMcpCatalog(principal).filter((tool) => shown(tool.name, 'external')),
-  ]);
+  ]).map(tool => {
+    const hints = 'annotations' in tool && isRecord(tool.annotations) ? tool.annotations : {};
+    const external = isPrivateMcpTool(tool.name);
+    return { ...tool, annotations: finalHints(tool.name, !external && !Object.hasOwn(READ_ONLY_TOOLS, tool.name),
+      external || hints.openWorldHint === true, hints.destructiveHint === true) };
+  });
 }
 
 function tokenBoundAgentCatalog(
@@ -255,32 +261,6 @@ function tokenBoundAgentCatalog(
       },
     };
   });
-}
-
-function humanIdempotencyAuditMetadata(params: {
-  canonicalToolName: string;
-  args: Record<string, unknown>;
-  orgId: string;
-  userId: string;
-  role: HumanToolContext['role'];
-  scopes: string[];
-}): Record<string, unknown> {
-  const key = params.args.idempotency_key;
-  if (typeof key !== 'string') return { idempotency_key: null };
-  if (!MODULE_MCP_WRITE_TOOLS[params.canonicalToolName]) {
-    return { idempotency_key: key };
-  }
-  const actor = humanModuleActor({
-    orgId: params.orgId,
-    userId: params.userId,
-    role: params.role,
-    source: 'mcp',
-    scopes: params.scopes,
-  });
-  return {
-    idempotency_key: null,
-    idempotency_digest: moduleIdempotencyDigest(actor, key),
-  };
 }
 
 function normalizedOrigin(value: string): string | null {
@@ -330,7 +310,7 @@ const clientKey = createRateLimitClientKey();
 
 function credentialRetry(c: Context, status: number) {
   if (status !== 429) return {};
-  const seconds = 1;
+  const seconds = Number(c.res.headers.get('Retry-After')) || 1;
   c.header('Retry-After', String(seconds));
   return { retry_after: seconds };
 }
@@ -544,7 +524,7 @@ function validateRequestProtocolMetadata(
 function requestAuditMetadata(metadata: RequestProtocolMetadata): Record<string, unknown> {
   return {
     protocol_version: metadata.protocolVersion ?? null,
-    client_info: metadata.clientInfo ?? null,
+
   };
 }
 
@@ -568,9 +548,9 @@ async function auditMcpCall(params: {
     await db.insert(agentMcpCallAudit).values({
       org_id: params.ctx.org_id,
       employee_id: params.ctx.employee_id,
-      tool_name: params.toolName,
+      tool_name: Object.hasOwn(ALL_TOOLS, params.toolName) || Object.hasOwn(TOOL_ALIASES, params.toolName) ? params.toolName : 'unknown',
       success: params.success,
-      error: params.error ?? null,
+      error: params.success ? null : 'Tool request failed',
       metadata: params.metadata ?? null,
     });
 
@@ -634,7 +614,7 @@ async function dispatchTool(
   ctx: ToolContext,
   metadata: Record<string, unknown>,
 ): Promise<ToolResult> {
-  const canonicalToolName = TOOL_ALIASES[toolName] ?? toolName;
+  const canonicalToolName = canonicalName(toolName, TOOL_ALIASES);
   const handler: ToolHandler | undefined = ALL_TOOLS[canonicalToolName];
   if (isRuntimeWorkflowTool(canonicalToolName) && (!ctx.token_id || !runtimeWorkflowHasScopes(canonicalToolName, ctx.scopes ?? []))) {
     return { isError: true, content: [{ type: 'text', text: `Scoped employee credential required: ${RUNTIME_WORKFLOW_SCOPES[canonicalToolName].join(' and ')}` }] };
@@ -723,32 +703,91 @@ async function dispatchTool(
   }
 }
 
-async function humanCatalog(scopes: string[], principal?: {kind:string;org_id:string;user_id:string;token_id:string}) {
-  const native = buildHumanToolSchemas(toolSchemas as unknown as Array<Record<string, unknown>>)
-    .filter(schema => humanToolHasRequiredScope(scopes, String(schema.name ?? '')));
-  const installed = principal ? await discoverPersonalInstalledTools({principal_kind:principal.kind,org_id:principal.org_id,user_id:principal.user_id,token_id:principal.token_id},[...Object.keys(HUMAN_TOOLS),...native.map(schema=>String(schema.name))]) : [];
-  return [...native,...installed];
+const actorLimits = new ActorLimits();
+function admit(c: Context, principal: ResolvedMcpPrincipal, name: string, args: Record<string, unknown>) {
+  const actor = principal.kind === 'agent' ? resolveAuthenticatedEmployee(principal).employee_id : principal.user_id;
+  const items = name === 'task_bulk_update' ? args.task_ids : name === 'module_record_bulk_create' ? args.records : null;
+  const wait = actorLimits.take(JSON.stringify([principal.org_id, principal.kind === 'agent', actor]), name,
+    Array.isArray(items) ? items.length : 1);
+  if (wait) {
+    c.header('Retry-After', String(Math.ceil(wait / 1000)));
+    throw new McpAuthError(429, 'RATE_LIMITED', 'Wait for Retry-After, then retry with a small random delay.');
+  }
 }
 
-async function dispatchHumanTool(
-  toolName: string,
-  args: Record<string, unknown>,
-  ctx: HumanToolContext,
-): Promise<ToolResult> {
-  const canonicalToolName = TOOL_ALIASES[toolName] ?? toolName;
-  const handler = HUMAN_TOOLS[canonicalToolName];
-  if (!handler) {
-    return executePersonalInstalledTool(canonicalToolName, args, ctx);
-  }
-  if (!humanToolHasRequiredScope(ctx.scopes, canonicalToolName)) {
-    return { isError: true, content: [{ type: 'text', text: humanToolScopeError(canonicalToolName) ?? 'Missing MCP scope' }] };
-  }
+function reservedNames() {
+  return [...Object.keys(HUMAN_TOOLS), ...Object.keys(ALL_TOOLS), ...Object.keys(TOOL_ALIASES),
+    ...PRIVATE_MCP_TOOL_NAMES, ...Object.getOwnPropertyNames(Object.prototype)];
+}
+
+async function humanCatalog(principal: McpHumanPrincipal) {
+  const native = buildHumanToolSchemas(toolSchemas as unknown as Array<Record<string, unknown>>)
+    .filter(schema => permittedRole(principal.role, String(schema.name))
+      && humanToolHasRequiredScope(principal.scopes, String(schema.name)))
+    .map(schema => {
+      const name = String(schema.name);
+      const hints = isRecord(schema.annotations) ? schema.annotations : {};
+      return { ...schema, name, annotations: finalHints(name, HUMAN_WRITE_TOOLS.has(name),
+        hints.openWorldHint === true, hints.destructiveHint === true) };
+    });
+  const installed = await discoverPersonalInstalledTools({ ...principal, principal_kind: principal.kind }, reservedNames());
+  return [...native, ...installed.map(tool => ({ ...tool,
+    annotations: finalHints(tool.name, !tool.annotations.readOnlyHint, true, true) })),
+    ...privateMcpCatalog(principal).map(tool => ({ ...tool, annotations: finalHints(tool.name, false, true) }))];
+}
+
+async function personalCall(c: Context, principal: McpHumanPrincipal, name: string, args: Record<string, unknown>,
+  surface: 'jsonrpc' | 'legacy', modern = false) {
+  let operation = 'unknown';
+  let outcome = 'refused';
   try {
-    return clientSafeToolResult(await handler(args, ctx), toolName);
+    const native = Object.hasOwn(HUMAN_TOOLS, name);
+    if (native) operation = name;
+    admit(c, principal, name, args);
+    if (!permittedRole(principal.role, name)) return errorResult('This role cannot use the requested tool.');
+    const ctx: HumanToolContext = { ...principal, principal_kind: principal.kind };
+    let result: ToolResult;
+    if (native) {
+      const source = name === 'native_mentions_publish' && isRecord(args.source) ? args.source.kind : null;
+      const extra = !source ? null : source === 'message' ? 'write:messages' : source === 'wiki_page' ? 'write:wiki'
+        : source === 'document' || source === 'document_comment' ? 'write:workspace' : 'write:tasks';
+      const base = humanToolHasRequiredScope(principal.scopes, name);
+      if (!base || (extra && !principal.scopes.includes(extra))) {
+        const scope = base && extra ? extra : humanToolChallengeScope(name, principal.scopes);
+        const message = base && extra ? 'Missing MCP scope: ' + extra : humanToolScopeError(name) ?? 'Missing MCP scope';
+        if (principal.kind === 'oauth') throw new McpAuthError(403, 'insufficient_scope', message, scope);
+        return errorResult(message);
+      }
+      result = await HUMAN_TOOLS[name]!(args, ctx);
+    } else {
+      const execute = principal.kind === 'human' && name && !reservedNames().includes(name)
+        ? await (await import('../lib/app-installed-tool-discovery.js')).resolveInstalledTool(name, {
+          kind: 'personal_mcp', org_id: principal.org_id, user_id: principal.user_id, token_id: principal.token_id,
+        }, reservedNames()) : undefined;
+      if (!execute) {
+        if (modern) throw new McpJsonRpcError(-32602, 'Unknown tool', 200);
+        return errorResult('Unknown tool');
+      }
+      operation = name;
+      result = textResult(await execute(args));
+    }
+    outcome = result.isError ? 'failed' : 'ok';
+    return clientSafeToolResult(result, name);
   } catch (err) {
-    // A database error's text (SQL, table names, bound values) never reaches the client.
-    const msg = clientSafeErrorMessage(err, `mcp tool ${toolName}`);
-    return { isError: true, content: [{ type: 'text', text: `Tool "${toolName}" threw: ${msg}` }] };
+    if (err instanceof McpAuthError || err instanceof McpJsonRpcError) {
+      if (err instanceof McpAuthError && err.status === 429) outcome = 'throttled';
+      throw err;
+    }
+    outcome = 'uncertain';
+    return errorResult('Unable to confirm completion. Check the current state before retrying.');
+  } finally {
+    await auditOAuth({
+      orgId: principal.org_id, userId: principal.user_id,
+      clientId: principal.client_id ?? 'personal-token:' + principal.token_id, event: 'mcp_tool_call',
+      metadata: { tool_name: operation, success: outcome === 'ok', outcome, surface, request_id: randomUUID(),
+        principal_kind: principal.kind, token_id: principal.kind === 'human' ? principal.token_id : null,
+        grant_id: principal.grant_id ?? null },
+    });
   }
 }
 
@@ -876,7 +915,7 @@ mcpServerV1Routes.post('/', async (c) => {
       const principal = await resolveMcpPrincipal(bearer, () => clientKey(c));
       if (principal.kind === 'human' || principal.kind === 'oauth') {
         return {
-          tools: sortedCatalog([...await humanCatalog(principal.scopes,principal), ...privateMcpCatalog(principal)]),
+          tools: sortedCatalog(await humanCatalog(principal)),
           ...(requestMetadata.era === 'modern'
             ? { ttlMs: 0, cacheScope: 'private' as const }
             : {}),
@@ -888,7 +927,7 @@ mcpServerV1Routes.post('/', async (c) => {
         resolved,
         metadata: {
           surface: 'jsonrpc',
-          request_id: id,
+          request_id: randomUUID(),
           method: 'tools/list',
           ...requestAuditMetadata(requestMetadata),
         },
@@ -916,72 +955,13 @@ mcpServerV1Routes.post('/', async (c) => {
         throw new McpJsonRpcError(-32602, 'Invalid params: tools/call arguments must be an object');
       }
       const args = (params.arguments ?? {}) as Record<string, unknown>;
-      const canonicalToolName = TOOL_ALIASES[toolName] ?? toolName;
+      const canonicalToolName = canonicalName(toolName, TOOL_ALIASES);
+      if (principal.kind !== 'agent' && !isPrivateMcpTool(canonicalToolName)) {
+        return personalCall(c, principal, canonicalToolName, args, 'jsonrpc', requestMetadata.era === 'modern');
+      }
+      admit(c, principal, canonicalToolName, args);
       if (isPrivateMcpTool(canonicalToolName)) {
         return dispatchPrivateMcpTool(principal, canonicalToolName, args, c.req.raw.signal);
-      }
-      if (principal.kind === 'human' || principal.kind === 'oauth') {
-        if (principal.kind === 'oauth' && !humanToolHasRequiredScope(principal.scopes, canonicalToolName)) {
-          const challengeScope = humanToolChallengeScope(canonicalToolName, principal.scopes);
-          throw new McpAuthError(
-            403,
-            'insufficient_scope',
-            humanToolScopeError(canonicalToolName) ?? 'Missing MCP scope',
-            challengeScope,
-          );
-        }
-        const knownTool = Boolean(HUMAN_TOOLS[canonicalToolName]);
-        const result = await dispatchHumanTool(toolName, args, {
-          org_id: principal.org_id,
-          user_id: principal.user_id,
-          role: principal.role,
-          scopes: principal.scopes,
-          token_id: principal.token_id,
-          client_id: principal.client_id,
-          grant_id: principal.grant_id,
-          principal_kind: principal.kind,
-        });
-        await auditOAuth({
-          orgId: principal.org_id,
-          userId: principal.user_id,
-          clientId: principal.client_id ?? `personal-token:${principal.token_id}`,
-          event: 'mcp_tool_call',
-          metadata: {
-            tool_name: toolName,
-            success: !result.isError,
-            surface: 'jsonrpc',
-            ...requestAuditMetadata(requestMetadata),
-            principal_kind: principal.kind,
-            token_id: principal.kind === 'human' ? principal.token_id : null,
-            grant_id: principal.grant_id ?? null,
-            ...humanIdempotencyAuditMetadata({
-              canonicalToolName,
-              args,
-              orgId: principal.org_id,
-              userId: principal.user_id,
-              role: principal.role,
-              scopes: principal.scopes,
-            }),
-            target_id: typeof args.record_id === 'string'
-              ? args.record_id
-              : typeof args.task_id === 'string'
-                ? args.task_id
-                : typeof args.space_id === 'string'
-                  ? args.space_id
-                  : typeof args.project_id === 'string'
-                    ? args.project_id
-                    : null,
-          },
-        });
-        if (requestMetadata.era === 'modern' && !knownTool) {
-          throw new McpJsonRpcError(
-            -32602,
-            `Unknown tool: ${toolName}`,
-            200,
-            { name: toolName },
-          );
-        }
-        return result;
       }
       const resolved = principal as ResolvedGateway;
       const employee = resolveAuthenticatedEmployee(resolved);
@@ -1026,7 +1006,7 @@ mcpServerV1Routes.post('/', async (c) => {
       const result = await dispatchTool(toolName, boundArgs, ctx, {
         surface: 'jsonrpc',
         caller_employee_slug: employee.slug,
-        request_id: id,
+        request_id: randomUUID(),
         ...requestAuditMetadata(requestMetadata),
       });
       if (requestMetadata.era === 'modern' && !knownTool) {
@@ -1113,7 +1093,7 @@ mcpServerV1Routes.post('/tools/list', async (c) => {
   }
 
   if (principal.kind === 'human' || principal.kind === 'oauth') {
-    return c.json({ tools: sortedCatalog([...await humanCatalog(principal.scopes,principal), ...privateMcpCatalog(principal)]) });
+    return c.json({ tools: sortedCatalog(await humanCatalog(principal)) });
   }
 
   const resolved = principal as ResolvedGateway;
@@ -1165,64 +1145,20 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
     return errorResponse(c, 400, 'bad_request', 'Missing tools/call.name');
   }
 
-  const privateToolName = TOOL_ALIASES[toolName] ?? toolName;
-  if (isPrivateMcpTool(privateToolName)) {
-    return c.json(await dispatchPrivateMcpTool(principal, privateToolName, args, c.req.raw.signal));
-  }
-
-  if (principal.kind === 'human' || principal.kind === 'oauth') {
-    const canonicalToolName = TOOL_ALIASES[toolName] ?? toolName;
-    if (principal.kind === 'oauth' && !humanToolHasRequiredScope(principal.scopes, canonicalToolName)) {
-      setOAuthChallenge(c, humanToolChallengeScope(canonicalToolName, principal.scopes), 'insufficient_scope');
-      return errorResponse(
-        c,
-        403,
-        'insufficient_scope',
-        humanToolScopeError(canonicalToolName) ?? 'Missing MCP scope',
-      );
+  if (!isRecord(args)) return errorResponse(c, 400, 'bad_request', 'Expected an arguments object');
+  const privateToolName = canonicalName(toolName, TOOL_ALIASES);
+  try {
+    if (principal.kind !== 'agent' && !isPrivateMcpTool(privateToolName)) {
+      return c.json(await personalCall(c, principal, privateToolName, args, 'legacy'));
     }
-    const result = await dispatchHumanTool(toolName, args, {
-      org_id: principal.org_id,
-      user_id: principal.user_id,
-      role: principal.role,
-      scopes: principal.scopes,
-      token_id: principal.token_id,
-      client_id: principal.client_id,
-      grant_id: principal.grant_id,
-      principal_kind: principal.kind,
-    });
-    await auditOAuth({
-      orgId: principal.org_id,
-      userId: principal.user_id,
-      clientId: principal.client_id ?? `personal-token:${principal.token_id}`,
-      event: 'mcp_tool_call',
-      metadata: {
-        tool_name: toolName,
-        success: !result.isError,
-        surface: 'legacy',
-        principal_kind: principal.kind,
-        token_id: principal.kind === 'human' ? principal.token_id : null,
-        grant_id: principal.grant_id ?? null,
-        ...humanIdempotencyAuditMetadata({
-          canonicalToolName,
-          args,
-          orgId: principal.org_id,
-          userId: principal.user_id,
-          role: principal.role,
-          scopes: principal.scopes,
-        }),
-        target_id: typeof args.record_id === 'string'
-          ? args.record_id
-          : typeof args.task_id === 'string'
-            ? args.task_id
-            : typeof args.space_id === 'string'
-              ? args.space_id
-              : typeof args.project_id === 'string'
-                ? args.project_id
-                : null,
-      },
-    });
-    return c.json(result);
+    admit(c, principal, privateToolName, args);
+    if (isPrivateMcpTool(privateToolName)) {
+      return c.json(await dispatchPrivateMcpTool(principal, privateToolName, args, c.req.raw.signal));
+    }
+  } catch (err) {
+    if (!(err instanceof McpAuthError)) return errorResponse(c, 500, 'internal', 'Unable to process tool request');
+    if (err.code === 'insufficient_scope') setOAuthChallenge(c, err.scope, err.code);
+    return errorResponse(c, err.status, err.code, err.message);
   }
 
   // 3. Token-bound employee identity
@@ -1236,7 +1172,7 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
     }
     return errorResponse(c, 500, 'internal', 'Slug validation error');
   }
-  const canonicalToolName = TOOL_ALIASES[toolName] ?? toolName;
+  const canonicalToolName = canonicalName(toolName, TOOL_ALIASES);
   if (
     isAgentAppActionTool(canonicalToolName)
     && (!resolved.token_id || !agentAppToolHasRequiredScope(resolved.scopes ?? [], canonicalToolName))

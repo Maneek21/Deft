@@ -43,6 +43,16 @@ export const domains = {
 };
 
 const registered = Object.values(domains).flat().sort((a, b) => a.order - b.order);
+const names = new Set<string>();
+for (const tool of registered) {
+  if (!/^[a-z][a-z0-9_]*$/.test(tool.name) || Object.hasOwn(Object.prototype, tool.name)
+    || names.has(tool.name) || typeof tool.handler !== 'function'
+    || !['read', 'write'].includes(tool.mode)
+    || (!isRuntimeWorkflowTool(tool.name) && (!tool.scope || !tool.scope.length))) {
+    throw new Error('Invalid or duplicate workspace tool: ' + tool.name);
+  }
+  names.add(tool.name);
+}
 export const HUMAN_TOOLS: Record<string, HumanToolHandler> = Object.fromEntries(
   registered.map(tool => [tool.name, tool.handler]),
 );
@@ -71,6 +81,7 @@ export const compatibilityTools = registered
 
 /** Array requirements are alternatives (any one scope is sufficient). */
 export function humanToolHasRequiredScope(scopes: readonly string[], toolName: string): boolean {
+  if (!names.has(toolName)) return false;
   if (isRuntimeWorkflowTool(toolName)) return runtimeWorkflowHasScopes(toolName, scopes);
   const taskScopes = moduleTaskOperationRequiredScopes(toolName);
   if (taskScopes) return taskScopes.every((scope) => scopes.includes(scope));
@@ -81,8 +92,8 @@ export function humanToolHasRequiredScope(scopes: readonly string[], toolName: s
       ? scopes.includes(primary)
       : scopes.includes('read:modules') && scopes.includes(primary);
   }
-  const requirement = HUMAN_TOOL_SCOPES[toolName];
-  if (!requirement) return true;
+  const requirement = Object.hasOwn(HUMAN_TOOL_SCOPES, toolName) ? HUMAN_TOOL_SCOPES[toolName] : undefined;
+  if (!requirement) return false;
   return Array.isArray(requirement)
     ? requirement.some((scope) => scopes.includes(scope))
     : scopes.includes(requirement as string);
@@ -99,7 +110,7 @@ export function humanToolScopeError(toolName: string): string | null {
       ? `Missing MCP scope: ${primary}`
       : `Missing MCP scope: read:modules and ${primary}`;
   }
-  const requirement = HUMAN_TOOL_SCOPES[toolName];
+  const requirement = Object.hasOwn(HUMAN_TOOL_SCOPES, toolName) ? HUMAN_TOOL_SCOPES[toolName] : undefined;
   if (!requirement) return null;
   return Array.isArray(requirement)
     ? `Missing MCP scope: one of ${requirement.join(', ')}`
@@ -119,7 +130,7 @@ export function humanToolChallengeScope(
     const required = operation === 'app_run_get' ? [primary] : ['read:modules', primary];
     return required.find((scope) => !scopes.includes(scope)) ?? required[0];
   }
-  const requirement = HUMAN_TOOL_SCOPES[toolName];
+  const requirement = Object.hasOwn(HUMAN_TOOL_SCOPES, toolName) ? HUMAN_TOOL_SCOPES[toolName] : undefined;
   if (!requirement) return undefined;
   return typeof requirement === 'string' ? requirement : requirement[0];
 }

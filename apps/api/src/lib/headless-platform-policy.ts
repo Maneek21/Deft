@@ -1,0 +1,51 @@
+export function canonicalName(name: string, aliases: Readonly<Record<string, string>>) {
+  if (!/^[a-zA-Z0-9_.-]{1,128}$/.test(name) || Object.hasOwn(Object.prototype, name)) return '';
+  const resolved = Object.hasOwn(aliases, name) ? aliases[name]! : name;
+  return Object.hasOwn(Object.prototype, resolved) ? '' : resolved;
+}
+
+export function permittedRole(role: string, name: string) {
+  return role === 'owner' || role === 'admin'
+    || ((role === 'guest' || role === 'member') && name !== 'agent_employee_update_state');
+}
+
+const destructive = /(?:^|_)(?:delete|overwrite|replace|remove|archive|cancel|transition|update|edit|upsert|approve|reject|revoke|resolve|mark_all|set|save|write|invoke|execute)(?:_|$)/;
+
+export function finalHints(name: string, write: boolean, external = false, destructiveWrite = false) {
+  return {
+    readOnlyHint: !write,
+    destructiveHint: write && (destructiveWrite || destructive.test(name)),
+    idempotentHint: !write,
+    openWorldHint: external || /^(app_|capability_|approval_approve$|events_query$)/.test(name),
+  };
+}
+
+// Single server instance. Admission is synchronous and shared across credentials.
+// A distributed deployment needs shared counters before adding another process.
+export class ActorLimits {
+  private readonly windows = new Map<string, { end: number; calls: number; items: number; status: number }>();
+  private sweep = 0;
+  take(actor: string, name: string, count: number, now = Date.now()) {
+    if (now >= this.sweep) {
+      for (const [key, entry] of this.windows) if (entry.end <= now) this.windows.delete(key);
+      this.sweep = now + 60000;
+    }
+    let entry = this.windows.get(actor);
+    if (!entry || entry.end <= now) {
+      entry = { end: now + 60000, calls: 0, items: 0, status: 0 };
+      this.windows.set(actor, entry);
+    }
+    if (name === 'job_get' || name === 'job_cancel') {
+      if (entry.status >= 10) return entry.end - now;
+      entry.status++;
+      return 0;
+    }
+    const bulk = name.includes('_bulk_') || count > 1;
+    const items = Math.max(1, count);
+    const calls = bulk ? 1 + Math.ceil(items / 25) : 1;
+    if (entry.calls + calls > 120 || entry.items + items > 600) return entry.end - now;
+    entry.calls += calls;
+    entry.items += items;
+    return 0;
+  }
+}
