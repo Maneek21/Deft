@@ -21,7 +21,7 @@ import {
   durableAgentResultInMessageMetadata,
   durableAgentResultWorkerHistory,
 } from '../../lib/agent-tool-history.js';
-import { isReadOnlyAgentRequest } from '../../lib/agent-request-policy.js';
+import { isCitationReadQuestion, isReadOnlyAgentRequest } from '../../lib/agent-request-policy.js';
 import { ensureDeftyMembership, DEFTY_NAME } from '../../lib/ensure-defty-membership.js';
 import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
@@ -115,7 +115,7 @@ export function hasExplicitCreateTaskIntent(content: string): boolean {
 
 export function hasExplicitRegisteredWriteIntent(content: string): boolean {
   const plain = stripMentionSyntax(content);
-  if (isReadOnlyAgentRequest(plain)) return false;
+  if (isReadOnlyAgentRequest(plain) || isCitationReadQuestion(plain)) return false;
   const asksForChange = /\b(?:create|add|make|open|track|write|save|record|capture|post|send|put|share|update|edit|change|set|mark|move|close|reopen|assign|comment|label|link|unlink|remove|promote|convert)\b/i.test(plain);
   const namesWorkspaceObject =
     /\b(?:tasks?|todos?|tickets?|subtasks?|messages?|announcements?|channels?|spaces?|wiki|pages?|knowledge|facts?|decisions?|resources?|notes?|documents?|files?|reports?|spreadsheets?|csv|canvas|reminders?|status|assignees?|priorities|due dates?|labels?|dependencies|thread replies)\b/i.test(plain) ||
