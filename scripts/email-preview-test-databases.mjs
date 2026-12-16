@@ -33,7 +33,7 @@ export function waitForNoDatabaseClients({assertIdentity,count,timeoutMs=5000,
 export function testDatabaseIsolation({docker,mainContainer,predecessorContainer,runId,attempt,disposableId,record=()=>{},
  now=Date.now,pause=ms=>Atomics.wait(waitBuffer,0,0,ms)}){
  assert.match(mainContainer??'',/^[a-f0-9]{64}$/);
- assert.match(disposableId??'',/^[a-f0-9]{64}$/);
+ assert.match(disposableId??'',/^[a-f0-9]{64}$/,'the disposable database id must be 64 lowercase hex characters');
  assert.match(runId??'',/^\d+$/);assert.match(attempt??'',/^\d+$/);
  assert.equal(predecessorContainer,`email-mailbox-predecessor-${runId}-${attempt}`);
  const template=`deft_preview_template_${runId}_${attempt}`;

@@ -5,7 +5,8 @@ import {TEST_POSTGRES_IMAGE,testDatabaseIsolation,waitForNoDatabaseClients} from
 const id='a'.repeat(64),runId='1234',attempt='2',disposableId='c'.repeat(64);
 function fixture(overrides={}){
  const commands=[];
- let template=false,automation=false,time=0;
+ // cloned: deft_test's identity check answers wrongly once the CREATE named by wrongIdentityAfter has run.
+ let template=false,automation=false,cloned=false,time=0;
  const pauses=[];
  const main={Id:id,State:{Running:true},Config:{Image:TEST_POSTGRES_IMAGE,Env:['POSTGRES_USER=postgres','POSTGRES_PASSWORD=postgres','POSTGRES_DB=deft_test'],Labels:{
   'deft.test_fixture':'email-preview-api','deft.test_run':runId,'deft.test_attempt':attempt}},
@@ -22,6 +23,7 @@ function fixture(overrides={}){
   const database=args[args.indexOf('-d')+1],sql=args.at(-1),isMain=args.includes(id);
   if(isMain)assert.deepEqual(args.slice(0,4),['exec','--env','PGPASSWORD=postgres',id]);
   else assert.ok(!args.includes('PGPASSWORD=postgres'));
+  if(sql.startsWith('SELECT current_database')&&database==='deft_test'&&cloned)return'deft_test|postgres|5432|10.0.0.9';
   if(sql.startsWith('SELECT current_database'))return overrides.identity??`${database}|${isMain?'postgres':'gate_g_test'}|${isMain?'5432':'55435'}|127.0.0.1`;
   if(sql.includes('pg_stat_activity'))return String(typeof overrides.clients==='function'?overrides.clients():overrides.clients??0);
   if(sql.includes('pg_database WHERE'))return sql.includes('automation_renewal')?String(overrides.automationExisting??Number(automation)):String(overrides.templateExisting??Number(template));
@@ -31,6 +33,7 @@ function fixture(overrides={}){
   if(sql.startsWith('SELECT pg_database_size'))return'1024';
   if(sql.includes('pg_db_role_setting'))return overrides.markRead??'1';
   if(sql.startsWith('ALTER DATABASE'))return'';
+  if(sql.startsWith('CREATE DATABASE')&&sql.startsWith(overrides.wrongIdentityAfter??'-'))cloned=true;
   if(sql.startsWith('CREATE DATABASE deft_preview_template_'))template=true;
   else if(sql.startsWith('CREATE DATABASE gate_g_'))automation=true;
   else assert.ok(sql==='DROP DATABASE deft_test'||sql==='CREATE DATABASE deft_test TEMPLATE deft_preview_template_1234_2 OWNER postgres',sql);
@@ -110,13 +113,28 @@ test('refuses a missing or malformed disposable mark before any command',()=>{
  for(const value of ['','C'.repeat(64),'c'.repeat(63),"c'; DROP DATABASE deft_test; --"]){
   let calls=0;
   assert.throws(()=>testDatabaseIsolation({docker:()=>{calls++;return'';},mainContainer:id,
-   predecessorContainer:`email-mailbox-predecessor-${runId}-${attempt}`,runId,attempt,disposableId:value}));
+   predecessorContainer:`email-mailbox-predecessor-${runId}-${attempt}`,runId,attempt,disposableId:value}),
+   /the disposable database id must be 64 lowercase hex characters/);
   assert.equal(calls,0);
  }
 });
 test('a mark that does not read back stops the run',()=>{
  const {instance}=fixture({markRead:'0'});
  assert.throws(()=>instance.createTemplate(),/mark must read back/);
+});
+// Only the template's own mark, made before the clone, may exist.
+for(const [when,create,run,marks] of [
+ ['after the template is made','CREATE DATABASE deft_preview_template_',instance=>instance.createTemplate(),0],
+ ['after a clone','CREATE DATABASE deft_test TEMPLATE',instance=>{instance.createTemplate();instance.restoreMain('one.test.ts','before');},1],
+])test(`no mark is issued when deft_test's identity check fails ${when}`,()=>{
+ const {instance,commands}=fixture({wrongIdentityAfter:create});
+ assert.throws(()=>run(instance),{actual:'deft_test|postgres|5432|10.0.0.9'});
+ const sql=commands.map(({args})=>args.at(-1)??'');
+ const created=sql.findLastIndex(value=>value.startsWith(create));
+ assert.ok(created>=0,'the failing CREATE ran');
+ assert.ok(sql.slice(created).some(value=>value.startsWith('SELECT current_database')),'the identity check ran after it');
+ assert.ok(sql.slice(created).every(value=>!value.startsWith('ALTER DATABASE')),'no mark after the failed identity check');
+ assert.equal(sql.filter(value=>value.startsWith('ALTER DATABASE')).length,marks);
 });
 test('a corrupted template prevents subsequent DROP',()=>{
  const overrides={},state=fixture(overrides);state.instance.createTemplate();
