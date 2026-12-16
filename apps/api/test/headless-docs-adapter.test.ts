@@ -1,0 +1,209 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { HumanToolContext } from '../src/lib/mcp-tools/human/shared.js';
+import { documents, documentSpreadsheets } from '@deft/db/documents';
+import { db, type DbTransaction } from '../src/lib/db.js';
+import { docsTools, documentTransaction } from '../src/lib/mcp-tools/human/domains/docs.js';
+import { mcpIntent } from '../src/lib/mcp-intent.js';
+import { writeScope } from '../src/lib/mcp-tools/human/idempotency.js';
+import { env } from '../src/lib/env.js';
+import { createHmac } from 'node:crypto';
+
+const ctx = { org_id: 'org', user_id: 'user', role: 'member' as const, principal_kind: 'human' as const,
+  token_id: 'personal', scopes: ['write:workspace', 'read:workspace'] };
+const args = { title: 'original', idempotency_key: 'create' };
+const call = (name: string, input: Record<string, unknown>, actor: HumanToolContext = ctx) =>
+  docsTools.find(tool => tool.name === name)!.handler(input, actor);
+
+// Every read must go through the supplied transaction. No pool or live DB.
+function fake(t: import('node:test').TestContext, reads: unknown[][], acquired = true) {
+  const queries: string[] = [];
+  const tx = {
+    execute: async () => {
+      queries.push('lock');
+      return { rows: [{ acquired }] };
+    },
+    select: () => {
+      const read = () => { queries.push('read'); return reads.shift() ?? []; };
+      const query = { from: () => query, innerJoin: () => query, where: () => query, for: read,
+        limit: () => ({ for: read, then: (resolve: (rows: unknown[]) => unknown) => resolve(read()) }) };
+      return query;
+    },
+  };
+  t.mock.method(db, 'transaction', async (run: (client: unknown) => Promise<unknown>) => run(tx));
+  t.mock.method(db, 'select', () => { queries.push('pool'); throw new Error('unexpected pool read'); });
+  return queries;
+}
+const member = [{ role: 'member' }];
+const credential = [{ scopes: ctx.scopes }];
+
+test('all person writers require a credential family before touching a target', async t => {
+  const queries = fake(t, []);
+  for (const name of ['document_create', 'note_create', 'note_update', 'note_archive',
+    'document_edit', 'sheet_write_cells', 'document_comment']) {
+    const result = await call(name, { ...args, note_id: 'note', document_id: 'doc', body_markdown: 'body' },
+      { ...ctx, principal_kind: undefined });
+    assert.match(result.content[0]!.text, /FORBIDDEN/, name);
+  }
+  assert.deepEqual(queries, []);
+});
+
+test('an unkeyed create checks live membership and token before calling the creator', async t => {
+  const queries = fake(t, [member, []]);
+  assert.match((await call('document_create', { title: 'new' })).content[0]!.text, /FORBIDDEN/);
+  assert.deepEqual(queries, ['lock', 'lock', 'read', 'read']);
+});
+
+test('unknown legacy completion cannot enter the old writer or return an invented success', async t => {
+  const queries = fake(t, [member, credential, []]);
+  assert.match((await call('document_create', args)).content[0]!.text, /UNKNOWN_COMPLETION/);
+  assert.deepEqual(queries, ['lock', 'read', 'read', 'read']);
+});
+
+test('busy requests still check role before returning lock status', async t => {
+  const queries = fake(t, [[{ role: 'guest' }], member, credential], false);
+  assert.match((await call('document_create', args)).content[0]!.text, /FORBIDDEN/);
+  assert.match((await call('document_create', args)).content[0]!.text, /INTENT_BUSY/);
+  assert.deepEqual(queries, ['lock', 'read', 'lock', 'read', 'read']);
+});
+
+test('create replay reprojects live title, hides revoked targets and checks input before target lookup', async t => {
+  const secret = createHmac('sha256', env.JWT_SECRET).update('workspace-receipts-v1').digest();
+  const receipt = [{ ...mcpIntent(secret, writeScope('document_create', 'create', ctx), { title: 'original' }), resource_id: 'doc' }];
+  const base = [member, credential, receipt];
+  const queries = fake(t, [...base, [{ id: 'doc', kind: 'document', title: 'renamed' }], ...base, [], ...base, ...base]);
+  const visible = await call('document_create', args);
+  assert.deepEqual(JSON.parse(visible.content[0]!.text), { created: true, title: 'renamed', document_id: 'doc', url: '/d/doc' });
+  for (const actor of [ctx, { ...ctx, scopes: ['write:workspace'] }]) {
+    assert.deepEqual(JSON.parse((await call('document_create', args, actor)).content[0]!.text), { created: true });
+  }
+  assert.match((await call('document_create', { ...args, drive_id: 'other' })).content[0]!.text, /IDEMPOTENCY_CONFLICT/);
+  assert.equal(queries.length, 18);
+});
+
+test('OAuth refresh retains the same intent, rotation and actor changes do not', async t => {
+  const actor = { ...ctx, principal_kind: 'oauth' as const, token_id: 'first', client_id: 'client', grant_id: 'grant' };
+  const secret = createHmac('sha256', env.JWT_SECRET).update('workspace-receipts-v1').digest();
+  const intent = (viewer: HumanToolContext) => mcpIntent(secret, writeScope('document_create', 'create', viewer), { title: args.title });
+  const renewed = { ...actor, token_id: 'second' };
+  assert.deepEqual(intent(actor), intent(renewed));
+  for (const change of [{ grant_id: 'new' }, { client_id: 'new' }, { org_id: 'new' }, { user_id: 'new' }, ctx]) {
+    assert.notEqual(intent(actor).id, intent({ ...actor, ...change }).id);
+  }
+  const grant = { scopes: ctx.scopes, grant: ctx.scopes, expires: new Date(Date.now() + 60_000) };
+  fake(t, [member, [grant], [{ ...intent(actor), resource_id: 'sheet' }], [{ kind: 'spreadsheet', title: 'current' }],
+    member, [{ ...grant, grant: ['read:workspace'] }], member, [{ ...grant, expires: new Date(0) }], member, []]);
+  const replay = await call('document_create', args, renewed);
+  assert.equal(JSON.parse(replay.content[0]!.text).kind, 'spreadsheet');
+  for (let i = 0; i < 3; i++) assert.match((await call('document_create', args, renewed)).content[0]!.text, /FORBIDDEN/);
+});
+
+test('required keys are never trimmed or truncated and historical action misses never re-execute', async t => {
+  const queries = fake(t, Array.from({ length: 3 }, () => [member, credential, []]).flat());
+  for (const tool of ['document_edit', 'sheet_write_cells', 'document_comment']) {
+    assert.match((await call(tool, {})).content[0]!.text, /IDEMPOTENCY_KEY_REQUIRED/);
+    for (const key of [' bad', 'a'.repeat(129), '']) {
+      assert.match((await call(tool, { idempotency_key: key })).content[0]!.text, /VALIDATION_ERROR/);
+    }
+    assert.match((await call(tool, args)).content[0]!.text, /UNKNOWN_COMPLETION/);
+  }
+  assert.equal(queries.length, 12);
+});
+
+test('unsupported mixed note edits do not commit a partial title, pin or suggestion', async t => {
+  const queries = fake(t, [member, credential]);
+  const result = await call('note_update', { note_id: 'doc', title: 'other', content: 'other', is_pinned: true });
+  assert.match(result.content[0]!.text, /UNSUPPORTED_IN_CLIENT/);
+  assert.deepEqual(queries, ['lock', 'lock', 'read', 'read']);
+});
+
+test('write-only no-op retries return only updated false', async t => {
+  const secret = createHmac('sha256', env.JWT_SECRET).update('workspace-receipts-v1').digest();
+  const input = { note_id: 'doc' };
+  const receipt = { ...mcpIntent(secret, writeScope('note_update', 'noop', ctx), input), resource_id: 'doc' };
+  const queries = fake(t, [member, credential, [receipt]]);
+  const result = await call('note_update', { ...input, idempotency_key: 'noop' }, { ...ctx, scopes: ['write:workspace'] });
+  assert.deepEqual(JSON.parse(result.content[0]!.text), { updated: false });
+  assert.equal(queries.length, 4);
+});
+
+test('creation exercises the real drive guard, document and sheet writers in order', async t => {
+  const previous = process.env.DEFT_SHEETS_ENABLED;
+  t.after(() => {
+    if (previous === undefined) delete process.env.DEFT_SHEETS_ENABLED;
+    else process.env.DEFT_SHEETS_ENABLED = previous;
+  });
+  for (const kind of ['document', 'spreadsheet']) {
+    const writes: unknown[] = [];
+    const trace: string[] = [];
+    let role = 'view';
+    const tx = {
+      execute: async () => { trace.push('lock/role'); return { rows: [{ role }] }; },
+      select: () => {
+        const query = {
+          from: () => query, where: () => query, limit: () => query,
+          for: (lock: string) => {
+            trace.push(lock);
+            return lock === 'update' ? [{ id: 'drive' }] : [{ role: 'member', scopes: ctx.scopes }];
+          },
+          then: (resolve: (rows: unknown[]) => unknown) => {
+            trace.push('read');
+            resolve([{ last: 1, kind, title: 'created' }]);
+          },
+        };
+        return query;
+      },
+      insert: (table: unknown) => ({
+        values: (values: Record<string, unknown>) => {
+          trace.push('insert');
+          writes.push(table);
+          if (table === documentSpreadsheets) assert.equal(values.document_id, 'doc');
+          else assert.deepEqual([values.org_id, values.created_by, values.kind], ['org', 'user', kind]);
+          return { returning: () => [{ id: 'doc' }] };
+        },
+      }),
+    } as unknown as DbTransaction;
+    const adapter = documentTransaction('document_create', { title: 'created', drive_id: 'drive', kind }, ctx);
+    if (kind === 'spreadsheet') {
+      process.env.DEFT_SHEETS_ENABLED = 'false';
+      await assert.rejects(adapter.effect(tx), { code: 'FEATURE_DISABLED' });
+      assert.deepEqual(trace, []);
+    }
+    process.env.DEFT_SHEETS_ENABLED = 'true';
+    await assert.rejects(adapter.effect(tx), { code: 'FORBIDDEN_ROLE' });
+    assert.deepEqual(writes, []);
+    trace.length = 0;
+    role = 'edit';
+    assert.equal(await adapter.authorizeUnkeyed(tx), true);
+    const id = await adapter.effect(tx);
+    assert.equal(id, 'doc');
+    const projected = JSON.parse((await adapter.project(tx, id)).content[0]!.text);
+    assert.equal(projected.document_id, 'doc');
+    assert.equal(projected.kind ?? 'document', kind);
+    assert.deepEqual(writes, kind === 'document' ? [documents] : [documents, documentSpreadsheets]);
+    assert.equal(trace.length, kind === 'document' ? 12 : 13);
+    t.diagnostic(kind + ' explicit drive, no images, through projection: ' + trace.length + ' statements');
+    writes.length = 0;
+    let transactions = 0;
+    const host = t.mock.method(db, 'transaction', async (run: (client: DbTransaction) => Promise<unknown>) => {
+      transactions++;
+      await run(tx);
+      throw new Error('lost reply');
+    });
+    const lost = await call('document_create', { title: 'created', drive_id: 'drive', kind });
+    assert.match(lost.content[0]!.text, /UNKEYED_COMPLETION_UNKNOWN/);
+    assert.equal(transactions, 1);
+    assert.equal(writes.filter(table => table === documents).length, 1);
+    host.mock.restore();
+  }
+});
+
+test('transaction faults return a fixed error without internal detail', async t => {
+  t.mock.method(db, 'transaction', async () => { throw new Error('fixture private detail'); });
+  for (const input of [args, { title: 'create' }]) {
+    const result = await call('document_create', input);
+    assert.equal(result.isError, true);
+    assert.doesNotMatch(result.content[0]!.text, /fixture private detail/);
+    assert.match(result.content[0]!.text, /UNKNOWN_COMPLETION|Server error/);
+  }
+});
