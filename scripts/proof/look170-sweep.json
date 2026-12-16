@@ -1,0 +1,27 @@
+{
+  "asked_at": "set when you start it",
+  "jobs": [
+    {
+      "name": "k33-pills-sweep",
+      "kind": "sweep",
+      "before": "a8e4faca29bc6487807c3ed517caa2b12c3002f5",
+      "after": "a739fcb58408ddcf1fe9586f98c406a0e6b69cec",
+      "pages": [
+        "all"
+      ],
+      "modes": [
+        "light",
+        "dark"
+      ],
+      "devices": [
+        "phone"
+      ],
+      "accents": [
+        "violet"
+      ],
+      "as": [
+        "owner"
+      ]
+    }
+  ]
+}

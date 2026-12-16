@@ -114,6 +114,8 @@ await step('a Defty answer', async () => {
   const question = newId(); const answer = newId();
   const text = 'Three things are still open before Wednesday:\n\n- **Launch blog post** is in progress with Jonah.\n- **Custom domain with DNS check** waits for the status page.\n- Pricing answers from three beta teams are due tomorrow.\n\nEverything else in the launch brief is done.';
   const meta = {
+    // One edit that went straight in, so the reply offers "Undo edit" above its tool chip.
+    ...(doc ? { document_edits: [{ action_id: newId(), document_id: doc, landing: 'direct' }] } : {}),
     agent_blocks: [
       { type: 'tool_use', id: 'toolu_look_1', name: 'search_tasks', input: { project: 'Beacon 2.0 launch', status: 'open' } },
       { type: 'text', text },
