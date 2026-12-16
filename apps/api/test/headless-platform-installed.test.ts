@@ -19,7 +19,10 @@ test('installed execution keeps the verified target through the last wait on bot
   const mirror={...write,key:'parcel_mirror',mode:'review',action_key:'parcel_action',data_operations:['prepare_record_mirror'],
     input_pins:[{operation:'prepare_record_mirror',outer_key:'record_id',inner_field:'record_id',required:true}]};
   const status={...write,key:'parcel_status',mode:'status',data_operations:[],status_tool_key:mirror.key,status_input_pins:{record_id:'record_id'}};
-  const tools=[tool,catalog,write,source,mirror,status];
+  const review={...mirror,key:'parcel_review',data_operations:['prepare_action'],
+    input_pins:[{operation:'prepare_action',outer_key:'record_id',inner_field:'record_id',required:true}]};
+  const signedStatus={...status,key:'parcel_review_status',status_tool_key:review.key};
+  const tools=[tool,catalog,write,source,mirror,status,review,signedStatus];
   const accounts=['alpha','beta'].map(account_ref=>{
     const id=uuid(),binding=uuid(),session=uuid();
     return {identity:uuid(),expires_at:Date.now()+120000,delegated_grant:{id,revision:1,digest},
@@ -42,6 +45,8 @@ test('installed execution keeps the verified target through the last wait on bot
   const dialect=new PgDialect();
   let locked=false,transactions=0,updates=0,violation=false,listed=0;
   const persisted=new Map<string,any>();
+  let file='active',lookup='',statusReads=0,original:any;
+  const run=uuid(),recordId=uuid();
   let dispatched=false,afterInsert=false;
   let clockJump=false,shareLocks=0;
   const now=Date.now;
@@ -72,6 +77,14 @@ test('installed execution keeps the verified target through the last wait on bot
       if(fault==='visibility')throw Error('visibility unavailable');
       if(clockJump)Date.now=()=>now()+31000;
       const {sql,params}=dialect.sqlToQuery(query);
+      if(lookup&&sql.startsWith('SELECT j.request_id')){
+        statusReads++;
+        assert.ok(params.includes(review.key));
+        assert.ok(params.includes(original.metadata.field_digests.record_id));
+        if(lookup.startsWith('late'))file='changed';
+        const row={request_id:original.metadata.envelope.request_id,accepted_run_id:run,state:'completed',safe_outcome:'approved'};
+        return {rows:lookup.endsWith('many')?[row,{...row,request_id:uuid()}]:[row]};
+      }
       if(sql.includes('SELECT DISTINCT g.account_ref'))return {rows:rows.map(row=>({...row,manifest:{integration_tools:tools}}))};
       if(sql.startsWith('SELECT * FROM app_integration_data_invocations')){
         const saved=persisted.get(params[0] as string);
@@ -167,11 +180,12 @@ test('installed execution keeps the verified target through the last wait on bot
         return result;
       }finally{locked=false;}
     },
-    select:()=>({from:()=>({where:async()=>[{...actor,id:actor.token_id,app_run_authorization_version:1,
-      manifest:{integration_tools:tools},canonical_snapshot:{integration_tools:tools}}]})}),
+    select:()=>({from:()=>({where:()=>Object.assign(Promise.resolve([{...actor,id:actor.token_id,app_run_authorization_version:1,
+      manifest:{integration_tools:tools},canonical_snapshot:{integration_tools:tools}}]),{limit:()=>({for:async()=>[{id:installation}]})})})}),
     insert:()=>({values:(row:any)=>({onConflictDoNothing:async()=>records.push(row)})})};
   const f={actor,db,gateway,stateful:()=>fault.startsWith('stateful'),remember(m:any){metadata=m;},async direct(){
       external();
+      const opened=file;
       if(['successor-only','template-only','wrong-profile'].includes(fault))throw Error('unreviewed');
       const registry=f.registry();
       const digest=registry.transportDigest(),protocol=registry.reviewedProtocol();
@@ -189,8 +203,9 @@ test('installed execution keeps the verified target through the last wait on bot
       }
       if(fault==='completion-revoke'&&dispatched)rows.pop();
       if(fault==='completion-lost'&&dispatched)fault='lost';
-      return {registry,supports:()=>true,verify(){
+      return {registry,supports:()=>opened==='active',verify(){
         external();
+        if(opened!==file)throw Error('changed');
         if(fault==='registry-unavailable'||digest!==registry.transportDigest()||protocol!==registry.reviewedProtocol())throw Error('changed');
       }};
     },begin(m:any){
@@ -214,6 +229,7 @@ test('installed execution keeps the verified target through the last wait on bot
       return fault!=='review';
     },
     read:(_id:string,_tx:unknown,lock:boolean)=>{
+      if(lookup)return original;
       if(fault==='remove-on-lock'&&lock)fault='registry-unavailable';
       if(fault==='retry'||fault==='lost'||fault==='callback-end'&&lock)return {metadata,state:'indeterminate',prepared:null,run_id:null};
       if(fault==='callback-removal')fault='registry-unavailable';
@@ -225,7 +241,7 @@ test('installed execution keeps the verified target through the last wait on bot
       if(fault==='revoke')rows.pop();
       if(fault==='collision')rows.push({...base[0]!,installation_id:uuid()});
       if(fault==='declaration')rows[0]!.tools[0]!.description='changed';
-      return {transportDigest:()=>fault==='replaced'?'new':'original',reviewedProtocol:()=>fault==='protocol-changed'?'v1':'v2',authenticate:()=>{
+      return {transportDigest:()=>fault==='replaced'||file==='changed'?'new':'original',reviewedProtocol:()=>fault==='protocol-changed'?'v1':'v2',authenticate:()=>{
         if(fault==='callback-final')fault='callback-authenticated';
         else if(fault==='callback-authenticated')fault='callback-end';
       },integrationToolRuntime:()=>({request:async(outer:any)=>{
@@ -266,6 +282,45 @@ test('installed execution keeps the verified target through the last wait on bot
   }
   assert.equal(installedJournalOutcome({state:'completed',prepared:null,run_id:null}),'replayed');
   for(const account of accounts)account.expires_at=Date.now()+120000;
+  // A signed review and status pair, independent of MCP mirror refusal.
+  const {toolMetadata}=await import('../src/lib/app-integration-tool-journal.js');
+  const beta=accounts[1]!;
+  const requestId=uuid();
+  original={state:'completed',run_id:run,prepared:null,metadata:toolMetadata({
+    schema_version:'deft.app_integration_tool_runtime.v1',request_id:requestId,scope:beta.scope,connection:beta.connection,
+    authority:beta.authority,tool_key:review.key,tool_operation:'draft',store_key:'records',source_refs:[],
+    input:{account:'beta',record_id:recordId},expires_at:new Date(Date.now()+20000).toISOString(),
+    prepare_expires_at:new Date(Date.now()+60000).toISOString()},review,{
+    caller:{kind:'personal_mcp',org_id:actor.org_id,user_id:actor.user_id,principal_id:actor.token_id,authorization_version:1,access_expires_at:beta.expires_at},
+    target:{installation_id:installation,account_ref:'beta',store_key:'records',resource_binding_id:beta.scope.resource_binding_id},
+    grant:beta.delegated_grant,authority_identity:beta.identity,authority_expires_at:beta.expires_at})};
+  const failures:string[]=[];
+  for(const rpc of [true,false])for(const mode of ['listing','choices','catalog','one','many','late-one','late-many']){
+    for(const phase of ['removed','changed','restored']){
+      file=phase==='restored'?'active':phase;
+      lookup=mode;
+      statusReads=0;
+      const listing=mode==='listing';
+      const params=listing?{}:mode==='choices'?{name:tool.key,arguments:{}}:mode==='catalog'?{name:catalog.key,arguments:{}}:
+        {name:signedStatus.key,arguments:{account:'beta',record_id:recordId}};
+      const response=await mcpServerV1Routes.request(rpc?'/':listing?'/tools/list':'/tools/call',{method:'POST',
+        headers:{authorization:'Bearer fixture','content-type':'application/json'},
+        body:JSON.stringify(rpc?{jsonrpc:'2.0',id:7,method:listing?'tools/list':'tools/call',params}:params)});
+      const body=await response.json() as any;
+      const result=body.result??body;
+      const wire=JSON.stringify(result);
+      const disclosed=listing?result.tools?.some((d:any)=>d.name===signedStatus.key)===true
+        :mode.endsWith('many')?wire.includes('More than one request'):mode.endsWith('one')?wire.includes(run):wire.includes('beta');
+      const allowed=phase==='restored'&&!mode.startsWith('late');
+      const expectedReads=phase==='restored'&&(mode.endsWith('one')||mode.endsWith('many'))?1:0;
+      const ok=disclosed===allowed&&statusReads===expectedReads&&(listing||allowed||!new RegExp('alpha|beta|approved|More than one request|'+requestId+'|'+run).test(wire));
+      const label=[rpc?'rpc':'legacy',mode,phase].join('/');
+      t.diagnostic(JSON.stringify({label,disclosed,statusReads,ok}));
+      if(!ok)failures.push(label);
+    }
+  }
+  assert.deepEqual({effects,begins,failures},{effects:0,begins:0,failures:[]});
+  lookup='';file='active';
   for(const path of ['/','/tools/call']){
     fault='';rows=structuredClone(base);
     // Independent owners for two full matrices exceeding 120 combined calls.

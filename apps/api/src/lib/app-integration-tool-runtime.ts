@@ -162,11 +162,27 @@ export async function executeIntegrationTool(caller:AppIntegrationToolCaller,raw
  if(declaration.mode==='status'){
   if(!declaration.status_tool_key||!declaration.status_input_pins||!Object.keys(declaration.status_input_pins).length)throw denied();
   const filters=Object.entries(declaration.status_input_pins).map(([outer,original])=>{if(input[outer]===undefined)throw denied();return sql`j.context->'field_digests'->>${original}=${integrationDigest(input[outer])}`;});
+  // Status has no new invocation lease. Bind its own live account and
+  // deployment before looking up even the number of matching requests.
+  const deployment=pin?await directDeployment():undefined;
+  let deadline=Math.min(account.expires_at,actor.access_expires_at);
+  async function statusFence(){
+   if(!pin||!deployment)throw denied();
+   const {org_id,installation_id}=account.scope;
+   const digest=deployment.registry.transportDigest(org_id,installation_id,account.profile);
+   if(!deployment.supports(account.scope,digest))throw denied();
+   await pin.recheck(undefined,digest);
+   deployment.verify();
+   signal?.throwIfAborted();
+   if(!Number.isFinite(deadline)||deadline<=Date.now())throw denied();
+  }
+  if(pin)await statusFence();
   const rows=await db.execute(sql`SELECT j.request_id,j.accepted_run_id,r.state,r.safe_outcome FROM app_integration_data_invocations j LEFT JOIN app_runs r ON r.org_id=j.org_id AND r.id=j.accepted_run_id
    WHERE j.org_id=${actor.org_id} AND j.owner_user_id=${actor.user_id} AND j.principal_kind=${actor.kind} AND j.principal_id=${actor.principal_id} AND j.installation_id=${target.installation_id}
    AND j.context->>'kind'='tool' AND j.context->'target'->>'account_ref'=${target.account_ref} AND j.context->'target'->>'store_key'=${target.store_key}
    AND j.context->'envelope'->>'tool_key'=${declaration.status_tool_key} AND ${sql.join(filters,sql` AND `)} ORDER BY j.created_at DESC LIMIT 2`);
   if(rows.rows.length>1){
+   if(pin)await statusFence();
    pin?.report({phase:'status',outcome:'refused',message:'VALIDATION_ERROR: More than one request matches. Use the exact original status selectors. No action was attempted.'});
    throw Error('APP_INTEGRATION_STATUS_AMBIGUOUS');
   }
@@ -175,14 +191,21 @@ export async function executeIntegrationTool(caller:AppIntegrationToolCaller,raw
   if(found){
    const original=await readIntegrationTool(String(found.request_id));
    if(!original)throw denied();
-   await currentOriginalTool(original);
+   const reviewed=await currentOriginalTool(original);
    if(pin){
-    if(!isDeepStrictEqual(original.metadata.target,pin.target)||original.run_id!==found.accepted_run_id)throw denied();
+    const m=original.metadata;
+    if(!isDeepStrictEqual(m.target,pin.target)||original.run_id!==found.accepted_run_id
+      ||m.caller.org_id!==actor.org_id||m.caller.user_id!==actor.user_id||m.caller.kind!==actor.kind
+      ||m.caller.principal_id!==actor.principal_id||m.envelope.request_id!==found.request_id
+      ||reviewed.declaration.mode!=='review'||reviewed.declaration.key!==declaration.status_tool_key
+      ||!isDeepStrictEqual(reviewed.account.scope,account.scope)||!isDeepStrictEqual(reviewed.account.connection,account.connection)
+      ||Object.entries(declaration.status_input_pins).some(([key,field])=>m.field_digests[field]!==integrationDigest(input[key])))throw denied();
+    deadline=Math.min(deadline,m.authority_expires_at,reviewed.account.expires_at);
     const outcome=installedJournalOutcome(original);
     if(outcome!=='replayed')state=outcome;
    }
   }
-  await fence();
+  if(pin)await statusFence();
   pin?.report({phase:'status',outcome:found&&state==='review_required'?'review_required':
     state==='indeterminate'?'indeterminate':'ok'});
   return found?{request_id:found.request_id,run_id:found.accepted_run_id,state,outcome:found.safe_outcome??null}:{state:'not_found'};

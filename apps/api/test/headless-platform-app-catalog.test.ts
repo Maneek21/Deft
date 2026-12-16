@@ -2,6 +2,7 @@ import {appDataDenied} from '../src/lib/app-data-authority.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
+import {DirectDeploymentError} from '../src/lib/headless-platform-deployment.js';
 
 function fixture(i:number) {
   const tools = [{ key:'parcel_catalog_'+i, description:'Read a granted record', operation:'read', mode:'data',
@@ -52,6 +53,7 @@ test('live account and installation changes on both catalogs, including during a
   let deployments=0,unsupported='';
   Object.assign(globalThis,{platformFixture:{actor,db,gateway,directDeployment:async()=>{
     deployments++;
+    if(fault==='invalid'||fault==='temporary')throw new DirectDeploymentError(fault);
     return {verify(){},supports:(scope:any,transport:string)=>scope.installation_id!==unsupported&&transport==='transport'};
   }}});
   const hook = registerHooks({resolve(specifier,ctx,next) {
@@ -66,7 +68,7 @@ test('live account and installation changes on both catalogs, including during a
         ? 'export const getAppIntegrationDataGateway = () => globalThis.platformFixture.gateway;' : '';
     if (!fixture) return next(specifier,ctx);
     const real = new URL(specifier.replace(/\.js$/,'.ts'),ctx.parentURL).href;
-    return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent((route ? 'export * from '+JSON.stringify(real)+';' : '')+fixture)};
+    return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent((route||specifier==='./headless-platform-deployment.js' ? 'export * from '+JSON.stringify(real)+';' : '')+fixture)};
   }});
   t.after(() => { hook.deregister(); Reflect.deleteProperty(globalThis,'platformFixture'); });
   const {mcpServerV1Routes} = await import('../src/routes/mcp-server-v1.js');
@@ -111,6 +113,21 @@ test('live account and installation changes on both catalogs, including during a
   actor.token_id='deployment-token';
   unsupported='0';
   for(const path of ['/','/tools/list'])assert.deepEqual(await list(path),[]);
+  rows=[fixture(0),fixture(1)];
+  for(const path of ['/','/tools/list'])assert.deepEqual(await list(path),['parcel_catalog_1']);
+  for(const path of ['/','/tools/list']){
+    fault='invalid';
+    assert.deepEqual(await list(path),[]);
+    fault='temporary';
+    const res=await mcpServerV1Routes.request(path,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer fixture'},
+      body:JSON.stringify(path==='/'?{jsonrpc:'2.0',id:'retry',method:'tools/list'}:{})});
+    assert.equal(res.status,503);
+    assert.equal(res.headers.get('retry-after'),'1');
+    const body=await res.json() as any;
+    assert.equal(body.error.data?.code??body.error.code,'APP_REGISTRY_UNAVAILABLE');
+    assert.doesNotMatch(JSON.stringify(body),/parcel_catalog|installation_id|account_ref/);
+  }
+  fault='';
   unsupported='';
   for(const patch of [{registration_id:'changed'},{runtime_epoch:2},{reviewed_profile:'changed'},{reviewed_transport:'changed'}]){
     rows=[{...fixture(0),...patch}];

@@ -8,6 +8,8 @@ import type {VerifiedToolExecution,InstalledProgress} from './app-integration-to
 import type {AppIntegrationToolCaller} from './app-integration-tool-authority.js';
 import type {IntegrationToolMetadata} from './app-integration-tool-journal.js';
 import type {AppRunTransaction} from './app-run-repository.js';
+import type {directDeployment} from './headless-platform-deployment.js';
+type Deployment=Awaited<ReturnType<typeof directDeployment>>;
 
 export type InstalledToolCaller={kind:'personal_mcp'|'defty';org_id:string;user_id:string;token_id?:string;employee_id?:string;conversation_id?:string};
 export type InstalledToolSchema={name:string;description:string;inputSchema:Record<string,unknown>;annotations:{readOnlyHint:boolean}};
@@ -317,20 +319,32 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
       return {kind:'verified',account};
     }catch(error){return failed(error);}
   });
-  const deployment=listing&&decisions.some(d=>d?.kind==='verified')
-    ? await (await import('./headless-platform-deployment.js')).directDeployment().catch(()=>null)
-    : undefined;
+  let deployment:Deployment|undefined;
+  let failure:unknown;
+  if(listing&&decisions.some(d=>d?.kind==='verified')){
+    try{deployment=await (await import('./headless-platform-deployment.js')).directDeployment();}
+    catch(error){failure=error||unavailable();}
+  }
   // Compare the complete live snapshot after all account work, including lock waits.
   // No standalone share lock is assumed to survive its statement.
   if (decisions.length!==pending.length || !isDeepStrictEqual(rows,(await current()).rows)) throw unavailable();
-  if(deployment===null)throw new InstalledRegistryUnavailable();
-  try{deployment?.verify();}catch{throw new InstalledRegistryUnavailable();}
+  try{
+    if(failure)throw failure;
+    deployment?.verify();
+  }catch(error){
+    const {DirectDeploymentError}=await import('./headless-platform-deployment.js');
+    if(error instanceof DirectDeploymentError){
+      if(error.kind==='temporary')throw new InstalledRegistryUnavailable();
+      if(error.kind==='invalid')return [];
+    }
+    throw unavailable();
+  }
   const recheck=async(tx?:Pick<AppRunTransaction,'execute'>)=>{
     if(tx)await lockDecisionRows(tx,actor,[...new Set(pending.map(item=>String(item.row.id)))]);
     if(!isDeepStrictEqual(rows,(await current(tx)).rows)||earliestExpiry<=Date.now())throw unavailable();
   };
   let earliestExpiry=actor.access_expires_at;
-  const candidates:(Candidate & {pin:Omit<VerifiedToolExecution,'report'>})[] = [];
+  const candidates:(Candidate & {pin:Omit<VerifiedToolExecution,'report'>;supports:(deployment:Deployment)=>boolean})[] = [];
   const outages:Candidate[]=[];
   const unsupported=new Set<string>();
   pending.forEach(({installation_id,account_ref,row,declaration},index) => {
@@ -366,17 +380,19 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
         && entry[1]===connection.session_revision && entry[2]===account_ref
         && entry[3]===row.resource_binding_id && entry[4]==='connected')) return invalid();
     earliestExpiry=Math.min(earliestExpiry,account.expires_at);
-    if(deployment&&(row.registration_id!==account.scope.runtime_registration_id||row.runtime_epoch!==account.scope.runtime_epoch
-      ||row.reviewed_profile!==account.scope.profile_digest||!deployment.supports(account.scope,row.reviewed_transport)))unsupported.add(declaration.key);
+    const scope=structuredClone(account.scope);
+    const supports=(snapshot:Deployment)=>row.registration_id===scope.runtime_registration_id&&row.runtime_epoch===scope.runtime_epoch
+      &&row.reviewed_profile===scope.profile_digest&&snapshot.supports(scope,row.reviewed_transport);
+    if(deployment&&!supports(deployment))unsupported.add(declaration.key);
     const target={installation_id,account_ref,store_key:declaration.store_key,resource_binding_id:String(row.resource_binding_id)};
     const verify:VerifiedToolExecution['recheck']=async(tx,digest)=>{
       if(digest!==undefined&&(!digest||row.reviewed_transport!==digest||row.reviewed_profile!==account.scope.profile_digest
         ||row.registration_id!==account.scope.runtime_registration_id||row.runtime_epoch!==account.scope.runtime_epoch))throw unavailable();
       await recheck(tx);
     };
-    const pin={target,declaration,recheck:verify,identity:account.identity,scope:structuredClone(account.scope),
+    const pin={target,declaration,recheck:verify,identity:account.identity,scope,
       connection:structuredClone(connection),grant:structuredClone(grant)};
-    candidates.push({installation_id,account_ref,declaration,pin});
+    candidates.push({installation_id,account_ref,declaration,pin,supports});
   });
   const groups=new Map<string,typeof candidates>();
   for(const item of candidates){
@@ -430,6 +446,12 @@ export async function resolveInstalledTool(name: string, caller: InstalledToolCa
  const matches=await candidatesFor(actor,name,reserved);
  if(!matches.length)return undefined;
  const {declaration}=matches[0]!;
+ async function verifyDisclosure(){
+   const deployment=await (await import('./headless-platform-deployment.js')).directDeployment();
+   if(!matches.every(candidate=>candidate.supports(deployment)))throw unavailable();
+   await matches[0]!.pin.recheck();
+   deployment.verify();
+ }
  return async (raw:unknown,report:(event:InstalledProgress & {reference?:string})=>void=()=>{})=>{
    if(actor.kind==='defty'){
      const input=parseAppIntegrationToolDeclaredInput(declaration,raw);
@@ -448,7 +470,7 @@ export async function resolveInstalledTool(name: string, caller: InstalledToolCa
    const selector=key&&raw&&typeof raw==='object'&&Object.hasOwn(raw,key)?Reflect.get(raw,key):undefined;
    const selected=matches.filter(candidate=>candidate.account_ref===selector);
    if(declaration.mode!=='catalog'&&selected.length!==1){
-     await matches[0]!.pin.recheck();
+     await verifyDisclosure();
      const choices=matches.map(row=>row.account_ref).sort();
      const message='VALIDATION_ERROR: Set '+key+' to one of '+JSON.stringify(choices)+'. No action was attempted.';
      report({phase:'validation',outcome:'refused',message});
@@ -469,7 +491,7 @@ export async function resolveInstalledTool(name: string, caller: InstalledToolCa
      throw Error('VALIDATION_ERROR');
    }
    if(declaration.mode==='catalog'){
-     await matches[0]!.pin.recheck();
+     await verifyDisclosure();
      report({phase:'catalog',outcome:'ok'});
      return {accounts:matches.map(({pin:{target:{installation_id,account_ref,store_key}}})=>({installation_id,account_ref,store_key}))};
    }

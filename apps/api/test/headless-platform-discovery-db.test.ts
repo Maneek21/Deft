@@ -97,7 +97,7 @@ test('discovery discards authority changed by another connection during account 
   const revoke=()=>writer.query('UPDATE app_integration_principal_grants SET revoked_at=clock_timestamp(),revision=revision+1 WHERE id=$1',[grant]);
   const restore=()=>writer.query('UPDATE app_integration_principal_grants SET revoked_at=NULL,revision=1 WHERE id=$1',[grant]);
   const writerPid=(await writer.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
-  for(const boundary of ['dispatch','callback','completion'])for(const first of ['revoke','completion']){
+  for(const boundary of ['dispatch','callback','completion'])for(const first of ['revoke','open-revoke','completion']){
     const attempt=makeAttempt();
     // CTAS copies columns without the production ON CONFLICT index.
     await reader.query(`INSERT INTO app_integration_data_invocations(request_id,org_id,owner_user_id,installation_id,
@@ -107,6 +107,11 @@ test('discovery discards authority changed by another connection during account 
     const verify=await assertInstalledContinuation(attempt);
     assert.ok(verify);
     if(first==='revoke')await revoke();
+    if(first==='open-revoke'){
+      await writer.query('BEGIN');
+      await writer.query('SELECT user_id FROM org_members WHERE org_id=$1 AND user_id=$2 FOR SHARE',[org,owner]);
+      assert.equal((await revoke()).rowCount,1);
+    }
     let pending:ReturnType<typeof revoke>|undefined;
     const check:Parameters<typeof store.decideIntegrationTool>[1]=async tx=>{
       assert.deepEqual(await settings(),{pid:initial.pid,lock:'100ms',statement:'750ms'});
@@ -123,7 +128,15 @@ test('discovery discards authority changed by another connection during account 
     const finish=boundary==='completion'
       ? store.finishIntegrationTool(attempt.envelope.request_id,'completed',null,attempt,check)
       : store.decideIntegrationTool(attempt,check);
-    if(first==='revoke')await assert.rejects(finish,/APP_INSTALLED_TOOL_UNAVAILABLE/);
+    if(first==='open-revoke'){
+      try{
+        await assert.rejects(finish,error=>{
+          const cause=error instanceof Error&&error.cause instanceof Error?error.cause:error;
+          return cause instanceof Error&&'code' in cause&&cause.code==='55P03'&&/could not obtain lock/i.test(cause.message);
+        });
+      }finally{await writer.query('ROLLBACK');}
+    }
+    else if(first==='revoke')await assert.rejects(finish,/APP_INSTALLED_TOOL_UNAVAILABLE/);
     else{await finish;assert.equal((await pending)?.rowCount,1);}
     assert.deepEqual(await settings(),initial);
     assert.equal((await store.readIntegrationTool(attempt.envelope.request_id))?.state,

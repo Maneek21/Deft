@@ -4,6 +4,8 @@ import {randomUUID} from 'node:crypto';
 import {directDeployment,directRegistry} from '../src/lib/headless-platform-deployment.js';
 import {chmod,mkdtemp,rename,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
+import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {join} from 'node:path';
 import {AppConnectionSessionRegistry,connectionProfileDigest} from '../src/lib/app-connection-session-registry.js';
 
@@ -20,6 +22,13 @@ test('direct registry file must stay exact, private, bounded and valid UTF-8',as
   await writeFile(path,config,{mode:0o600});
   process.env.DEFT_APP_CONNECTION_HTTP_CONFIG=path;
   const initial=await directDeployment();
+  initial.verify();
+  const busy=t.mock.method(fs,'lstatSync',()=>{throw Object.assign(Error('sensitive path'),{code:'EBUSY'});});
+  try{
+    syncBuiltinESMExports();
+    await assert.rejects(directDeployment(),error=>error instanceof Error&&error.message==='APP_REGISTRY_UNAVAILABLE'
+      &&'kind' in error&&error.kind==='temporary');
+  }finally{busy.mock.restore();syncBuiltinESMExports();}
   initial.verify();
   process.env.DEFT_APP_CONNECTION_HTTP_CONFIG='registry.json';
   assert.throws(initial.verify);
@@ -42,7 +51,8 @@ test('direct registry file must stay exact, private, bounded and valid UTF-8',as
   await assert.rejects(directDeployment());
   process.env.DEFT_APP_CONNECTION_HTTP_CONFIG=path;
   await writeFile(path,Buffer.from([0xff]));
-  await assert.rejects(directDeployment(),/ACCESS_DENIED/);
+  await assert.rejects(directDeployment(),error=>error instanceof Error&&/ACCESS_DENIED/.test(error.message)
+    &&'kind' in error&&error.kind==='invalid');
 });
 
 test('matching hosted fallback cannot replace a direct entry or authorize another epoch',t=>{
@@ -69,4 +79,17 @@ test('matching hosted fallback cannot replace a direct entry or authorize anothe
   assert.throws(()=>directRegistry(removed).protocol(scope,profile));
   assert.throws(()=>active.protocol({...scope,runtime_epoch:2},profile));
   assert.throws(()=>active.protocol(scope,{...profile,operator_user_id:randomUUID()}));
+  const protocol=t.mock.method(active,'protocol',()=> 'v1' as const);
+  assert.equal(active.supports(scope,digest),false,'an incompatible protocol cannot supply the tool');
+  protocol.mock.restore();
+  assert.ok(active.supports(scope,digest));
+  const other={...origin,installation_id:randomUUID(),runtime_registration_id:randomUUID()};
+  const mixed=directRegistry({...removed,entries:[{...origin,...template,profile},{...other,...template,profile}]});
+  const select=mixed.integrationToolRuntime.bind(mixed);
+  t.mock.method(mixed,'integrationToolRuntime',(candidate:typeof scope,p:typeof profile)=>{
+    if(candidate.installation_id===origin.installation_id)throw Error('unsupported protocol');
+    return select(candidate,p);
+  });
+  assert.equal(mixed.supports(scope,digest),false);
+  assert.equal(mixed.supports({...scope,...other},digest),true);
 });

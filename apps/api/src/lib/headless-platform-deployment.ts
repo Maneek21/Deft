@@ -3,7 +3,20 @@ import { open } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { AppConnectionSessionRegistry, AppConnectionSessionRegistryConfigSchema, connectionProfileDigest } from './app-connection-session-registry.js';
 
-const refused=()=>Error('APP_INTEGRATION_TOOL_ACCESS_DENIED');
+export class DirectDeploymentError extends Error {
+  constructor(readonly kind:'invalid'|'temporary'|'changed'){
+    super(kind==='temporary'?'APP_REGISTRY_UNAVAILABLE':'APP_INTEGRATION_TOOL_ACCESS_DENIED');
+  }
+}
+const refused=()=>new DirectDeploymentError('invalid');
+function deploymentError(error:unknown){
+  if(error instanceof DirectDeploymentError)return error;
+  // A missing file, invalid schema, unsafe permissions or unsupported profile
+  // do not establish a temporary infrastructure outage.
+  const transient=error instanceof Error&&'code' in error
+    &&['EBUSY','EMFILE','ENFILE','EAGAIN','EIO','ETIMEDOUT'].includes(String(error.code));
+  return transient?new DirectDeploymentError('temporary'):refused();
+}
 
 // Validate the complete config (including self-hosted restrictions) before
 // excluding templates. Never expand trusted successors for a personal call.
@@ -18,8 +31,17 @@ export function directRegistry(raw:unknown){
       &&e.runtime_registration_id===scope.runtime_registration_id&&e.runtime_epoch===scope.runtime_epoch
       &&e.profile.operator_user_id===scope.operator_user_id&&connectionProfileDigest(e.profile)===scope.profile_digest);
     if(!entry)return false;
-    registry.integrationToolRuntime(scope,entry.profile);
-    return registry.transportDigest(scope.org_id,scope.installation_id,entry.profile)===transport;
+    try{
+      const protocol=registry.protocol(scope,entry.profile);
+      if(!['v1','v2','credential_form.v1'].includes(protocol)
+        ||protocol!==registry.reviewedProtocol(scope.org_id,scope.installation_id,entry.profile))return false;
+      registry.integrationToolRuntime(scope,entry.profile);
+      return registry.transportDigest(scope.org_id,scope.installation_id,entry.profile)===transport;
+    }catch{
+      // Pure selection against an already parsed file. An incompatible
+      // registration cannot suppress an unrelated signed tool.
+      return false;
+    }
   }});
 }
 
@@ -31,13 +53,13 @@ export async function directDeployment(){
     if(!initial.isFile()||initial.size>131072n||process.platform!=='win32'&&(initial.mode&0o077n)!==0n)throw refused();
     const same=(stat:BigIntStats)=>{
       if(!stat.isFile()||stat.dev!==initial.dev||stat.ino!==initial.ino||stat.size!==initial.size
-        ||stat.mode!==initial.mode||stat.ctimeNs!==initial.ctimeNs||stat.mtimeNs!==initial.mtimeNs)throw refused();
+        ||stat.mode!==initial.mode||stat.ctimeNs!==initial.ctimeNs||stat.mtimeNs!==initial.mtimeNs)throw new DirectDeploymentError('changed');
     };
     const verify=()=>{
       try{
-        if(process.env.DEFT_APP_CONNECTION_HTTP_CONFIG!==path)throw refused();
+        if(process.env.DEFT_APP_CONNECTION_HTTP_CONFIG!==path)throw new DirectDeploymentError('changed');
         same(lstatSync(path,{bigint:true}));
-      }catch{throw refused();}
+      }catch(error){throw deploymentError(error);}
     };
     const file=await open(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0)|(constants.O_NONBLOCK??0));
     const bytes=Buffer.alloc(Number(initial.size)+1);
@@ -55,5 +77,5 @@ export async function directDeployment(){
     const registry=directRegistry(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,-1))));
     verify();
     return {registry,verify,supports:registry.supports};
-  }catch{throw refused();}
+  }catch(error){throw deploymentError(error);}
 }
