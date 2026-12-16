@@ -388,15 +388,22 @@ const journeys = {
         await pause(600);
         await sayWhatCame(name, words.length);
       };
-      // Where a target is, whether a toast lies over any part of it, and whether a press at its centre reaches it.
+      // Where a target is, whether a toast (or the "Jump to latest" pill) lies over any part of it, whether a press at its
+      // centre reaches it, and what that press would reach instead.
       const look = (target) => target.evaluate((el) => {
         const b = el.getBoundingClientRect();
         const toasts = [...document.querySelectorAll('[data-notification-toast]')].map((t) => t.getBoundingClientRect()).filter((t) => t.width > 0 && t.height > 0);
+        const pill = [...document.querySelectorAll('button')].find((one) => one !== el && one.textContent.includes('Jump to latest') && one.getBoundingClientRect().height > 0);
+        const p = pill?.getBoundingClientRect();
+        const crosses = (t) => t.left < b.right && t.right > b.left && t.top < b.bottom && t.bottom > b.top;
         const hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+        const named = (one) => !one ? 'nothing' : `${one.tagName.toLowerCase()}${one.closest('[data-notification-toast]') ? ' in a toast' : ''}: ${(one.getAttribute('aria-label') ?? one.textContent ?? '').trim().slice(0, 30)}`;
         return {
           toasts: toasts.length,
-          over: toasts.some((t) => t.left < b.right && t.right > b.left && t.top < b.bottom && t.bottom > b.top),
+          over: toasts.some(crosses),
+          pill_over: Boolean(p && crosses(p)),
           reached: Boolean(hit && (el === hit || el.contains(hit))),
+          hit: named(hit),
           at: [Math.round(b.top), Math.round(b.bottom)], toastsAt: toasts.map((t) => [Math.round(t.top), Math.round(t.bottom)]),
         };
       });
@@ -405,6 +412,7 @@ const journeys = {
         note.checks.push(seen);
         if (!seen.toasts) throw new Error(`${name}: no toast showed, so nothing was tested`);
         if (seen.over || !seen.reached) throw new Error(`${name}: a toast covers it ${JSON.stringify(seen)}`);
+        if (seen.pill_over) throw new Error(`${name}: "Jump to latest" covers it ${JSON.stringify(seen)}`);
       };
       const composer = page.locator('[contenteditable="true"]').last();
       // Every button of the conversation's header (both rows), clear of the toasts, and a real click would reach it.
@@ -437,17 +445,32 @@ const journeys = {
       // finds the button and Playwright's own click check lands on it (a trial click for the two that would answer the
       // card; Details is pressed for real, twice). No notice, "+1 more" or summary card lies over the card or the message box.
       {
-        const card = cards[0];
-        await card.locator('button.deft-btn-primary').first().evaluate((el) => el.scrollIntoView({ block: 'end' }));
+        // The newest card, with the list at its latest message (as the sim case has it), the card brought whole into view.
+        const card = cards[cards.length - 1];
+        await card.evaluate((el) => { const list = el.closest('.overflow-y-auto'); if (list) list.scrollTop = list.scrollHeight; });
         await pause(600);
-        const started = Date.now();
-        await toastsArrive('a burst of four', ['the launch checklist is up.', 'the status page copy is ready.', 'the badges are at the desk.', 'the van leaves at three.'].map((w) => `${w} (burst)`));
-        note.burst_ms = Date.now() - started;
+        await card.evaluate((el) => el.scrollIntoView({ block: 'nearest' }));
+        await pause(600);
         const parts = {
           main: card.locator('button.deft-btn-primary').first(),
           Dismiss: card.getByRole('button', { name: /^(Dismiss|Decline|Reject)$/ }).first(),
           Details: card.getByRole('button', { name: 'Details', exact: true }).first(),
         };
+        // Before the burst: all three buttons inside what the list shows, and no "Jump to latest" over the list's end.
+        const inList = {};
+        for (const [name, button] of Object.entries(parts)) {
+          inList[name] = await button.evaluate((el) => {
+            const b = el.getBoundingClientRect();
+            const list = el.closest('.overflow-y-auto')?.getBoundingClientRect();
+            return Boolean(list && b.top >= list.top - 0.5 && b.bottom <= list.bottom + 0.5 && b.height > 0);
+          });
+        }
+        note.burst_before = inList;
+        const missing = Object.entries(inList).filter(([, inside]) => !inside).map(([name]) => name);
+        if (missing.length) throw new Error(`a burst of four: before it, not all of the card's buttons fit in the list: ${missing.join(', ')} outside`);
+        const started = Date.now();
+        await toastsArrive('a burst of four', ['the launch checklist is up.', 'the status page copy is ready.', 'the badges are at the desk.', 'the van leaves at three.'].map((w) => `${w} (burst)`));
+        note.burst_ms = Date.now() - started;
         for (const [name, button] of Object.entries(parts)) await check(`a burst of four: ${name}`, button);
         await check('a burst of four: the message box', composer);
         const over = await card.evaluate((el) => {
@@ -455,6 +478,7 @@ const journeys = {
           return [...document.querySelectorAll('[data-notification-toasts-top], [data-notification-toast], [aria-label="Notifications"] > button')]
             .map((n) => n.getBoundingClientRect()).filter((n) => n.height > 0 && n.left < c.right && n.right > c.left && n.top < c.bottom && n.bottom > c.top).length;
         });
+        // "Jump to latest" is checked button by button above (check).
         note.checks.push({ name: 'a burst of four: notices over the card', over });
         if (over) throw new Error(`a burst of four: ${over} notice(s) over the approval card`);
         await parts.main.click({ trial: true, timeout: 3000 });
