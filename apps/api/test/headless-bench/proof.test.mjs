@@ -89,6 +89,7 @@ test('host records quick and round three requests and stops immediately on a ful
     const launch=()=>{
       const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough()});
       const send=data=>child.stdout.write('@bench '+JSON.stringify(data)+'\n');
+      if (controlled) send({waiting:true});
       if (controlled) send({cpu:{version:2,quota:12500,period:200000}});
       send({ready:true});
       const probes=['hidden','write','module','privateCatalog','privateRead','other'];
@@ -102,6 +103,7 @@ test('host records quick and round three requests and stops immediately on a ful
           ? {probe,pages:[{statements:1,reads:1}]} : {probe,statements:1,reads:1})});
       }
       child.stdin.on('data',line=>{
+        if (String(line).trim()==='ready') return;
         const {id,op,profile,requests,deadline,prepare,reset}=JSON.parse(line);
         if (!op) return permission(id);
         if (reset) resets++;
@@ -138,7 +140,7 @@ test('host records quick and round three requests and stops immediately on a ful
       return child;
     };
     const run=()=>drive(controlled?[dir,'small','guest','3']:[dir,'quick','member','1'],launch,()=>({
-      calls:calls+setup,reads:calls,hidden:'same',created:created.slice(),total:created.length,counter:created.length}));
+      calls:calls+setup,reads:calls,hidden:'same',created:created.slice(),total:created.length,counter:created.length}),()=>()=>{});
     if(offset) {
       await assert.rejects(run(),/Database evidence mismatch/);
     } else if(timeout) {

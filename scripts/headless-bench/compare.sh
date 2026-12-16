@@ -53,7 +53,7 @@ execute() {
   local command=(docker run --name "$container")
   if [[ "$phase" == round-* ]]; then
     command=(node "$root/scripts/headless-bench/driver.mjs" "$private" "$mode" "$role" "$round"
-      run -i --name "$container")
+      run -i --cidfile "$private/worker-$round.cid" --name "$container")
   fi
   timeout -k 15s "$duration" "${command[@]}" "$@" >/dev/null 2>&1 || status=$?
   cleanup
@@ -68,6 +68,7 @@ execute() {
     esac
   fi
   case "$status" in
+    55) echo "Worker quota check failed" ;;
     58) echo "Route loader failed" ;;
     66) echo "Sample storage failed" ;;
     67) echo "Request timed out" ;;
@@ -151,7 +152,7 @@ for ((round=1; round<=rounds; round++)); do
   for side in "${order[@]}"; do
     select_side
     if ! execute "round-$round" 40m "${runtime[@]}" "${limits[@]}" -v "$private/seed:/seed:ro" \
-        "$image" node --import tsx "$runner" "$mode" "$role" /seed "$round"; then
+        "$image" sh /work/scripts/headless-bench/start.sh "$mode" "$role" /seed "$round"; then
       failed=1
     fi
     diagnose "$round" || failed=1

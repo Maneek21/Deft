@@ -20,3 +20,13 @@ if (mode!=='quick' && round!=='seed') {
   writeFileSync(out+'/cpu-'+round+'.json',JSON.stringify(report));
   if (!valid) process.exitCode=1;
 }
+
+const failure=read('database-'+round+'.json');
+if (failure) {
+  const data=JSON.parse(failure);
+  if (!Array.isArray(data) || data.length!==6 || data.some(n=>!Number.isSafeInteger(n) || n< -1)) {
+    throw Error('Invalid observation diagnostic');
+  }
+  console.log(JSON.stringify(data));
+  writeFileSync(out+'/database-'+round+'.json',JSON.stringify(data));
+}

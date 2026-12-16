@@ -75,3 +75,9 @@ export function verifySeries(entries,rows,probes) {
   }
   if (expected.size) throw Error('Missing database series');
 }
+
+// Phase, completed checkpoints, reported calls/reads and observed calls/reads. Missing counts use -1.
+export function diagnostic(phase,index,reported,actual) {
+  return [phase,index,reported?.statements,reported?.reads,actual?.calls,actual?.reads]
+    .map(n=>Number.isSafeInteger(n) && n>=0?n:-1);
+}

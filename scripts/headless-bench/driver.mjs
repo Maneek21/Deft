@@ -4,7 +4,9 @@ import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
-import { seriesKey,snapshot,verifyDatabase } from './database.mjs';
+import {provision} from './worker-quota.mjs';
+export {workerQuota} from './worker-quota.mjs';
+import { diagnostic,seriesKey,snapshot,verifyDatabase } from './database.mjs';
 export {verifyDatabase};
 
 export async function watchdog(work,ms,stop) {
@@ -58,7 +60,7 @@ export function observeBatch({pages,comparisons},size,elapsed) {
 }
 
 let code=64;
-export async function drive(argv=process.argv.slice(2),launch=spawn,observe=snapshot) {
+export async function drive(argv=process.argv.slice(2),launch=spawn,observe=snapshot,configure=provision) {
   code=64;
   const [dir,mode,role,index,...args]=argv;
   const round=Number(index);
@@ -128,22 +130,42 @@ export async function drive(argv=process.argv.slice(2),launch=spawn,observe=snap
       throw error;
     }
   }
-  let cpu=null;
+  let cpu=null,verifyQuota=()=>{};
   if (mode!=='quick') {
+    code=55;
+    if ((await watchdog(next,60000,stop)).waiting!==true) throw Error('Worker startup');
+    verifyQuota=configure(mode,dir+'/worker-'+round+'.cid');
+    child.stdin.write('ready\n');
     const data=(await watchdog(next,240000,stop)).cpu;
     const {version,quota,period}=data;
     cpu={version,quota,period};
     writeFileSync(dir+'/cpu-'+round+'.json',JSON.stringify(cpu));
-    if (!quota || quota*(mode==='small'?16:4)!==period) throw Error('Quota');
+    if (version!==2 || period!==200000 || quota*(mode==='small'?16:4)!==period) throw Error('Quota');
   }
   if ((await watchdog(next,240000,stop)).ready!==true) throw Error('Missing worker');
-  code=71;
-  let before=observe(ids);
   const reported={statements:0,reads:0},writes=[],database=[];
-  function checkpoint(key,counts=reported) {
+  function databaseFailure(phase,counts,actual,error) {
     code=71;
-    const after=observe(ids);
-    database.push({key,...verifyDatabase(before,after,counts,writes)});
+    writeFileSync(dir+'/database-'+round+'.json',JSON.stringify(diagnostic(phase,database.length,counts,actual)));
+    throw error;
+  }
+  function capture() {
+    try { return observe(ids); }
+    catch (error) { databaseFailure(1,null,null,error); }
+  }
+  let before=capture();
+  function checkpoint(key,counts=reported) {
+    if (key!=='control/finish') {
+      code=55;
+      verifyQuota();
+    }
+    code=71;
+    const after=capture();
+    try { database.push({key,...verifyDatabase(before,after,counts,writes)}); }
+    catch (error) {
+      const actual={calls:after.calls-before.calls,reads:after.reads-before.reads};
+      databaseFailure(2,counts,actual,error);
+    }
     before=after;
     reported.statements=reported.reads=writes.length=0;
     code=65;
@@ -238,8 +260,10 @@ export async function drive(argv=process.argv.slice(2),launch=spawn,observe=snap
       if (p.probe!==names[i] || p.complete) throw Error('Unexpected probe');
       const totals=database.find(d=>d.key==='probe/'+p.probe);
       const pages=p.probe==='privateCatalog'?p.pages:[p];
-      if (totals.calls!==pages.reduce((n,page)=>n+page.statements,0) ||
-          totals.reads!==pages.reduce((n,page)=>n+page.reads,0)) throw Error('Permission database mismatch');
+      const counts={statements:pages.reduce((n,page)=>n+page.statements,0),reads:pages.reduce((n,page)=>n+page.reads,0)};
+      if (totals.calls!==counts.statements || totals.reads!==counts.reads) {
+        databaseFailure(3,counts,totals,Error('Permission database mismatch'));
+      }
       save({...p,round});
     }
     checks=Object.fromEntries(['hiddenTaskDenied','readOnlyWriteDenied','moduleParity','privateRead',
