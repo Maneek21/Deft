@@ -63,7 +63,8 @@ function browserLabel() {
   return 'This browser';
 }
 
-// Every control in this card is one height: the shared button's (.deft-btn: 32px, 44px on touch and narrow screens).
+// Buttons and chips are one height, the shared button's (.deft-btn: 32px, also under a finger). The two time fields and
+// the remove icon keep 44px on touch and narrow screens.
 // The action buttons are the page's own secondary button: Settings, Profile draws "Set DND" the same way.
 // One width for both times: 112px. Under 640px they share their row's width equally, up to that 112px, so on a
 // phone narrower than 390px they shrink together instead of wrapping or pushing the page wider (a width of zero

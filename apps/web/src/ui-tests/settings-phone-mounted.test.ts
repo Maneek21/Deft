@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
-import { takes44 } from '../../test/mounted/tap-area';
+import { takes44, tapFaults } from '../../test/mounted/tap-area';
 
 // Settings on a phone (170), in a browser, with long names: Tool connections, an agent's Developer page, Governance, Tags, Profile
 // and the question before a person is removed (also at the desktop widths, where its card is narrow).
@@ -68,18 +68,20 @@ const PEOPLE = {
     counts: { spaces: 13, hidden_spaces: 2, teams: 1, groups: 0, primary_open_tasks: 4, secondary_task_assignments: 0, led_projects: 0, led_teams: 0, active_mcp_tokens: 0, active_api_keys: 0, active_oauth_grants: 0 },
   },
 };
+const CALENDAR = { '/api/ics/subscriptions': [], '/api/ics/my-feed-url': { feed_url: 'https://deft.example.test/api/ics/feed/abc.ics' } };
 const ME = { '/me': { title: 'Product designer for the status page, the first week and everything a customer sees', show_read_receipts: true } };
 // end fixtures
 
 const ENTRY = `import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
+import Calendar from './src/app/(app)/settings/calendar/page';
 import Connections from './src/app/(app)/settings/integrations/page';
 import Developer from './src/app/(app)/settings/agent-employees/[id]/developer/page';
 import Governance from './src/app/(app)/settings/agent/page';
 import People from './src/app/(app)/settings/members/page';
 import Profile from './src/app/(app)/settings/profile/page';
 import Tags from './src/app/(app)/settings/tags/page';
-const PAGES = { connections: Connections, developer: Developer, governance: Governance, people: People, profile: Profile, tags: Tags };
+const PAGES = { calendar: Calendar, connections: Connections, developer: Developer, governance: Governance, people: People, profile: Profile, tags: Tags };
 createRoot(document.getElementById('root')).render(createElement(PAGES[window.__page]));`;
 
 let css = '';
@@ -173,8 +175,10 @@ for (const width of [320, 360, 390]) {
     assert.ok((await box(testButton)).y >= head.y + head.height - 0.5, 'the actions are under the name');
     await page.getByRole('button', { name: /^Delete Zapier/ }).click();
     for (const label of ['Confirm', 'Cancel']) {
-      const button = await box(page.getByRole('button', { name: label, exact: true }));
-      assert.ok(button.height >= 44, `${label} is ${button.height} px tall`);
+      const found = page.getByRole('button', { name: label, exact: true });
+      const button = await box(found);
+      assert.equal(Math.round(button.height), 32, `${label} is ${button.height} px tall`);
+      assert.ok(await takes44(found), `${label} takes a tap over 44 by 44`);
     }
     assert.deepEqual(await broken(page), []);
     assert.deepEqual(errors, []);
@@ -188,10 +192,12 @@ for (const width of [320, 360, 390]) {
     assert.equal(await page.getByRole('button', { name: /^(Create connection key|Create channel key)$/ }).count(), 2);
     assert.deepEqual(await broken(page), []);
     const button = await box(save);
-    assert.ok(button.height >= 44 && button.height <= 48, `one line, 44 px: ${button.height}`);
+    assert.equal(Math.round(button.height), 32, `one line, slim: ${button.height}`);
     assert.ok(await save.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1), 'not squeezed');
     const sentence = await box(page.getByText('Applies to the current token right away'));
     assert.ok(sentence.y >= button.y + button.height - 0.5, 'the sentence is under the button');
+    // After the places are read: this one scrolls the page.
+    assert.ok(await takes44(save), 'and 44 px to press');
     const covered = await page.evaluate(() => [...document.querySelectorAll('pre')].flatMap((pre) => {
       const copy = pre.parentElement!.querySelector('button[aria-label="Copy"]');
       if (!copy) return [];
@@ -293,6 +299,19 @@ for (const width of [1024, 1280, 1440]) {
     await page.getByRole('button', { name: 'Remove', exact: true }).click();
     await page.getByTestId('offboarding-replacement-select').waitFor();
     assert.deepEqual(await outsideQuestion(page.getByTestId('remove-question')), []);
+    assert.deepEqual(errors, []);
+  });
+}
+
+for (const [width, scheme] of [[390, 'a phone'], [820, 'a touch tablet']] as const) {
+  test(`${width} px, Calendar: on ${scheme} the provider pills show 32 px and no tap on one reaches its neighbour`, async (t) => {
+    const { page, errors } = await open(t, 'calendar', CALENDAR, width);
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    const pills = page.locator('form .grid > .deft-pill');
+    await pills.first().waitFor();
+    assert.ok(await pills.count() >= 4, 'the providers are offered');
+    assert.deepEqual(await pills.evaluateAll((all: HTMLElement[]) => all.map((el) => Math.round(el.getBoundingClientRect().height))), Array(await pills.count()).fill(32));
+    assert.deepEqual(await tapFaults(pills), []);
     assert.deepEqual(errors, []);
   });
 }

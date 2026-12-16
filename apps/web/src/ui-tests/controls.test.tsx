@@ -185,12 +185,15 @@ test('touch: every control takes the 44 px floor', () => {
   const floor = /@media \(pointer: coarse\), \(max-width: 720px\) \{\s*([^{}]*)\{\s*min-height: 44px !important;\s*min-width: 44px !important;\s*\}/.exec(plain);
   assert.ok(floor);
   const held = floor[1]!.split(',').map((s) => s.trim());
-  for (const name of ['deft-btn', 'deft-icon-button', 'deft-menu-item', 'deft-list-row', 'deft-nav-row', 'deft-input']) assert.ok(held.includes(`.${name}`), name);
-  // A pill (170) is not in that box floor: it shows 32 px and its ::after takes the tap over 44.
-  const slim = /\s(\.deft-pill, [^{}]*)\{\s*position: relative;\s*min-height: 32px !important;\s*min-width: 36px !important;\s*\}/.exec(plain);
-  assert.ok(slim, 'the pill rule');
-  const pills = slim[1]!.split(',').map((s) => s.trim());
-  assert.deepEqual(pills, ['.deft-pill', '.deft-tab', 'button.deft-chip', 'a.deft-chip', '.deft-slim'], 'a chip only when it can be pressed');
+  for (const name of ['deft-control', 'deft-icon-button', 'deft-menu-item', 'deft-list-row', 'deft-nav-row', 'deft-input']) assert.ok(held.includes(`.${name}`), name);
+  // What has round ends (170) is not in that box floor: it shows 32 px and its ::after takes the tap over 44. A button
+  // keeps its 44 px width, and one with no side padding, a circle round an icon, keeps its height too.
+  assert.ok(!held.includes('.deft-btn'), 'a button is slim');
+  assert.match(plain, /\.deft-btn \{ min-width: 44px !important; \}/);
+  assert.match(plain, /\.deft-btn:where\(\.p-0, \.px-0, \.\\!p-0, \.\\!px-0\) \{ min-height: 44px !important; \}/);
+  const slim = /\s(\.deft-pill, [^{}]*)\{\s*position: relative;\s*min-height: 32px !important;\s*\}/.exec(plain);
+  assert.ok(slim, 'the slim rule');
+  assert.equal(slim[1]!.trim(), '.deft-pill, .deft-tab, button.deft-chip, a.deft-chip, .deft-slim, .deft-btn:not(.p-0, .px-0, .\\!p-0, .\\!px-0)', 'a chip only when it can be pressed');
   assert.ok(plain.includes(`:is(${slim[1]!.trim()})::after`) && /::after \{\s*content: '';\s*position: absolute;\s*inset: min\(0px, calc\(50% - 22px\)\);/.test(plain), 'the 44 px tap area');
 });
 

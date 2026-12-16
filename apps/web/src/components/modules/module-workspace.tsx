@@ -362,7 +362,7 @@ export function ModuleWorkspace() {
           ) : (
             <div className="space-y-3">
               <details>
-                <summary className="deft-slim inline-flex min-h-9 max-[720px]:min-h-11! pointer-coarse:min-h-11! cursor-pointer items-center rounded-full border border-[var(--ghost-border)] px-3 text-xs font-medium transition-colors hover:bg-[var(--surface-container-high)]" style={{ color: 'var(--on-surface-variant)', background: 'var(--surface-container-low)' }}>
+                <summary className="deft-slim inline-flex min-h-9 cursor-pointer items-center rounded-full border border-[var(--ghost-border)] px-3 text-xs font-medium transition-colors hover:bg-[var(--surface-container-high)]" style={{ color: 'var(--on-surface-variant)', background: 'var(--surface-container-low)' }}>
                   Tools & saved views{activeSavedView ? ` · ${activeSavedView.name}` : ''}
                 </summary>
                 <div className="mt-2 space-y-3 px-1 py-2">

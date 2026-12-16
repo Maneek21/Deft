@@ -4,10 +4,11 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { takes44, tapFaults } from '../../test/mounted/tap-area';
 
 // Slim pills (170): on a phone or tablet a pill shows 32 px high and still takes a tap over 44 by 44 px, from an unseen
-// ::after. Measured in the browser, on the shared components and on the class strings the pages use. Normal buttons,
-// rows and fields keep the 44 px box, and a laptop keeps its sizes.
+// ::after, and so does every other button with round ends. Measured in the browser, on the shared components and on the
+// class strings the pages use. Rows, fields, square choices and round icon buttons keep the 44 px box, and a laptop keeps its sizes.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
@@ -20,8 +21,11 @@ import { History, Smile, SmilePlus } from 'lucide-react';
 import { AgentMessageBlocks } from './src/components/agent-message-blocks';
 import { SegmentedTabs } from './src/components/segmented-tabs';
 import { SpaceChatHeader } from './src/components/space-chat-header';
+import { LabelPicker } from './src/components/label-picker';
+import { TagPicker } from './src/components/tag-picker';
 
-const SOURCES = ['Beacon 2.0 launch brief', 'Launch blog post', 'DNS', 'Pricing answers', 'Status page plan', 'Beta teams list', 'Open questions']
+const LONG = 'WWWWWWWW MMMMMMMM WWWWWWWW MMMMMMMM WWWWWWWW to the end';
+const SOURCES = ['Beacon 2.0 launch brief', 'Launch blog post', LONG, 'DNS', 'Pricing answers', 'Status page plan', 'Beta teams list', 'Open questions']
   .map((title, i) => ({ type: 'page', id: 'p' + i, title, url: '/knowledge?page=p' + i }));
 const count = (name) => () => { window.__taps = { ...window.__taps, [name]: (window.__taps?.[name] || 0) + 1 }; };
 
@@ -87,15 +91,34 @@ function Harness() {
       <button type="button" className="deft-list-row">A list row</button>
       <button type="button" className="deft-nav-row">A nav row</button>
       <button type="button" className="deft-icon-button" aria-label="An icon">*</button>
+      <button type="button" className="deft-btn deft-btn-primary h-9 w-9 rounded-full !p-0" aria-label="Send it">*</button>
       <input className="deft-input" aria-label="A field" />
+    </section>
+    <section aria-label="Labels" style={{ marginTop: 24 }}>
+      <LabelPicker taskId="t1" onLabelsChange={() => {}} appliedLabels={[{ id: 'l1', name: 'UX', color: '#3B82F6' }, { id: 'l2', name: 'Launch', color: '#EC4899' }, { id: 'l3', name: 'QA', color: '#10B981' }]} />
+    </section>
+    <section aria-label="Tags" style={{ marginTop: 24 }}>
+      <TagPicker entityType="task" entityId="t1" onTagsChange={() => {}} appliedTags={[{ id: 'g1', name: 'ops', color: '#F59E0B' }, { id: 'g2', name: 'venue', color: '#6366F1' }]} />
+    </section>
+    <section aria-label="People" style={{ marginTop: 24 }}>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {['Ana', 'Ravi'].map((name) => <span key={name} className="deft-chip" style={{ paddingRight: 2 }}><span className="min-w-0 truncate">{name}</span>
+          <button type="button" aria-label={'Remove ' + name} className="deft-control flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full">x</button></span>)}
+      </div>
+    </section>
+    <section aria-label="Statuses" style={{ marginTop: 24 }}>
+      <div className="flex gap-2">{['Doing', 'Done'].map((name) => <button key={name} type="button" aria-pressed={name === 'Doing'} className="deft-slim rounded-full border px-3">{name}</button>)}</div>
+    </section>
+    <section aria-label="Author gaps" style={{ marginTop: 24 }}>
+      <div className="flex flex-wrap gap-4"><button type="button" className="deft-pill">One</button><button type="button" className="deft-pill">Two</button></div>
     </section>
     <div style={{ height: 600 }} />
   </main>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);`;
 
-/** Every pill on the page: the shared classes and the opt-in one. */
-const PILLS = '.deft-pill, .deft-tab, button.deft-chip, a.deft-chip, .deft-slim';
+/** Every slim control on the page: the shared classes, the opt-in one and the rounded button. */
+const PILLS = '.deft-pill, .deft-tab, button.deft-chip, a.deft-chip, .deft-slim, .deft-btn:not(.p-0, .px-0, .\\!p-0, .\\!px-0)';
 const PHONE = { width: 390, height: 844, touch: true };
 const TABLET = { width: 820, height: 1180, touch: true };
 const LAPTOP = { width: 1440, height: 900, touch: false };
@@ -104,7 +127,7 @@ let css = '';
 let js = '';
 let browser: any;
 before(async () => {
-  css = await appStyles(['src/components/agent-message-blocks.tsx', 'src/components/segmented-tabs.tsx', 'src/components/space-chat-header.tsx', 'src/ui-tests/slim-pills-mounted.test.ts']);
+  css = await appStyles(['src/components/agent-message-blocks.tsx', 'src/components/segmented-tabs.tsx', 'src/components/space-chat-header.tsx', 'src/components/label-picker.tsx', 'src/components/tag-picker.tsx', 'src/components/task-label-chip.tsx', 'src/ui-tests/slim-pills-mounted.test.ts']);
   const result = await build({
     stdin: { resolveDir: web, loader: 'tsx', contents: HARNESS },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
@@ -137,10 +160,8 @@ const measure = (page: any) => page.evaluate((selector: string) => [...document.
     const x = box.left + box.width / 2, y = box.top + box.height / 2;
     const halfWidth = Math.max(box.width, 44) / 2 - 1, halfHeight = Math.max(box.height, 44) / 2 - 1;
     const points = { top: [x, y - halfHeight], bottom: [x, y + halfHeight], left: [x - halfWidth, y], right: [x + halfWidth, y] };
+    // The whole area is asked for: a side that a scrolling row cuts off is a miss.
     const missed = Object.entries(points).filter(([, [px, py]]) => {
-      // A pill at the very edge of a row that scrolls sideways has its side of the area outside the row.
-      const row = el.closest('.overflow-x-auto, .deft-tabs')?.getBoundingClientRect();
-      if (row && (px! < row.left || px! > row.right)) return false;
       const hit = document.elementFromPoint(px!, py!);
       return !(hit && el.contains(hit));
     }).map(([side]) => side);
@@ -203,12 +224,13 @@ for (const [name, size] of [['phone 390x844', PHONE], ['tablet 820x1180', TABLET
     await page.locator('button[aria-expanded="true"]', { hasText: 'Search Tasks' }).waitFor();
   });
 
-  test(`${name}: normal buttons, rows, icon buttons and fields keep their 44 px box`, async (t) => {
+  test(`${name}: rounded buttons are slim; rows, fields, icon buttons and a round icon keep their 44 px box`, async (t) => {
     const { page } = await open(t, size);
     const part = page.getByRole('region', { name: 'Unchanged' });
-    for (const control of [part.getByRole('button', { name: 'Create task' }), part.getByRole('button', { name: 'Mark seen' }), part.getByRole('button', { name: 'A list row' }),
-      part.getByRole('button', { name: 'A nav row' }), part.getByRole('button', { name: 'An icon' }), part.getByRole('textbox', { name: 'A field' }),
-      page.getByRole('region', { name: 'Card' }).getByRole('button', { name: 'Review' })]) assert.equal(await height(control), 44);
+    for (const control of [part.getByRole('button', { name: 'A list row' }), part.getByRole('button', { name: 'A nav row' }), part.getByRole('button', { name: 'An icon' }),
+      part.getByRole('textbox', { name: 'A field' }), part.getByRole('button', { name: 'Send it' })]) assert.equal(await height(control), 44);
+    for (const control of [part.getByRole('button', { name: 'Create task' }), part.getByRole('button', { name: 'Mark seen' }),
+      page.getByRole('region', { name: 'Card' }).getByRole('button', { name: 'Review' })]) assert.equal(await height(control), 32);
   });
 }
 
@@ -279,4 +301,77 @@ test('phone, forced colours and reduced motion: a pill keeps its outline, the ta
   assert.deepEqual([seen.afterBorder, seen.animation, seen.transition], ['0px', 'none', '0s']);
   assert.match(seen.afterFill, /^rgba\(\d+, \d+, \d+, 0\)$/, 'no fill');
   assert.equal(await page.getByRole('tablist', { name: 'Notifications lists' }).evaluate((el: Element) => getComputedStyle(el).backgroundImage), 'none');
+});
+
+test('phone: the ring of the first and last pill of a sideways row is drawn inside the row', async (t) => {
+  const { page, errors } = await open(t, PHONE);
+  const chips = page.getByRole('region', { name: 'Type row' }).getByRole('button');
+  for (const chip of [chips.first(), chips.last()]) {
+    await chip.focus();
+    const over = await chip.evaluate((el: HTMLElement) => {
+      el.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const style = getComputedStyle(el), box = el.getBoundingClientRect(), row = el.closest('.overflow-x-auto')!.getBoundingClientRect();
+      const reach = style.outlineStyle === 'none' ? Number.NaN : parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
+      return { name: el.textContent, left: row.left - (box.left - reach), right: box.right + reach - row.right };
+    });
+    assert.ok(over.left <= 0.5 && over.right <= 0.5, JSON.stringify(over));
+  }
+  assert.deepEqual(errors, []);
+});
+
+for (const [name, size] of [['phone 390x844', PHONE], ['tablet 820x1180', TABLET]] as const) {
+  test(`${name}: a chip that can be removed is 32 px high, and its small remove button takes 44 by 44 without reaching the next`, async (t) => {
+    const { page } = await open(t, size);
+    for (const region of ['Labels', 'Tags', 'People']) {
+      const part = page.getByRole('region', { name: region });
+      const chips = part.locator('.deft-chip:has(> button)');
+      await chips.first().waitFor();
+      assert.deepEqual(await chips.evaluateAll((all: HTMLElement[]) => all.map((el) => Math.round(el.getBoundingClientRect().height))), Array(await chips.count()).fill(32), region);
+      const removes = part.locator('.deft-chip > button');
+      assert.deepEqual(await removes.evaluateAll((all: HTMLElement[]) => all.map((el) => Math.round(el.getBoundingClientRect().width))), Array(await removes.count()).fill(24), region);
+      assert.deepEqual(await tapFaults(part.getByRole('button')), [], region);
+    }
+  });
+
+  test(`${name}: a long source title stays on one line with an ellipsis, keeps its whole name and its tap area`, async (t) => {
+    const { page } = await open(t, size);
+    const link = page.getByRole('region', { name: 'Answer' }).getByRole('link', { name: /^WWWWWWWW MMMMMMMM .* to the end$/ });
+    assert.equal(await height(link), 32);
+    assert.ok(await takes44(link), 'it takes a tap over 44 by 44');
+    if (size === PHONE) assert.ok(await link.locator('span').last().evaluate((el: HTMLElement) => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'), 'cut with an ellipsis');
+  });
+}
+
+test('phone: a wider gap an author gave stays, and the chat header is not made taller', async (t) => {
+  const { page } = await open(t, PHONE);
+  const gaps = (locator: any) => locator.evaluate((el: Element) => [getComputedStyle(el).rowGap, getComputedStyle(el).columnGap]);
+  assert.deepEqual(await gaps(page.getByRole('region', { name: 'Author gaps' }).locator('div')), ['16px', '16px']);
+  const [row, column] = await gaps(page.locator('[data-chat-header]'));
+  assert.ok(row !== '12px' && column !== '8px', `the header keeps its own gaps: ${row} ${column}`);
+});
+
+test('phone, forced colours: a pressed slim button keeps its selected line and underline, with and without the focus on it', async (t) => {
+  const { page } = await open(t, PHONE, { forcedColors: 'active' });
+  const part = page.getByRole('region', { name: 'Statuses' });
+  const pressed = part.getByRole('button', { name: 'Doing' });
+  const drawn = (locator: any) => locator.evaluate((el: Element) => { const s = getComputedStyle(el); return [s.outlineStyle, s.outlineOffset, s.textDecorationLine]; });
+  assert.deepEqual(await drawn(pressed), ['solid', '-2px', 'underline']);
+  assert.notEqual((await drawn(part.getByRole('button', { name: 'Done' })))[2], 'underline');
+  await pressed.focus();
+  const [outline, , line] = await drawn(pressed);
+  assert.equal(line, 'underline', 'the underline stays under the focus ring');
+  assert.notEqual(outline, 'none', 'the focus is drawn');
+});
+
+test('phone: a tap area that a scrolling row cuts off is not counted as there', async (t) => {
+  const { page } = await open(t, PHONE);
+  // A 36 px pill at the very start of a row that scrolls: the 4 px of its tap area left of it are outside the row.
+  await page.evaluate(() => {
+    const row = document.createElement('div');
+    row.className = 'overflow-x-auto';
+    row.style.cssText = 'display:flex;width:200px;margin-left:40px;padding:8px 0';
+    row.innerHTML = '<button type="button" class="deft-pill" style="width:36px;padding:0" aria-label="Cut off">x</button>';
+    document.querySelector('main')!.prepend(row);
+  });
+  assert.equal(await takes44(page.getByRole('button', { name: 'Cut off' })), false);
 });

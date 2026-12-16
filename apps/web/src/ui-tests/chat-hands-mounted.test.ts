@@ -10,6 +10,7 @@ import path from 'node:path';
 import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { tapFaults } from '../../test/mounted/tap-area';
 
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
@@ -43,8 +44,8 @@ if (typeof window !== 'undefined') { const column = document.createElement('div'
 after(() => browser?.close());
 
 /** Lee's three messages in a row, then Rahul's. `room` is the width the page has beside the sidebar. */
-async function open({ width = 1440, room = width, phone = false, thread = false, fileOn = '' }: { width?: number; room?: number; phone?: boolean; thread?: boolean; fileOn?: string } = {}) {
-  const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width, height: 844 }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
+async function open({ width = 1440, room = width, phone = false, thread = false, fileOn = '', answer = false, height = 844 }: { width?: number; room?: number; phone?: boolean; thread?: boolean; fileOn?: string; answer?: boolean; height?: number } = {}) {
+  const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width, height }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
   // tsx wraps named functions in this helper, also the ones sent to the page.
   await context.addInitScript('globalThis.__name = (value) => value;');
   const page = await context.newPage();
@@ -53,13 +54,17 @@ async function open({ width = 1440, room = width, phone = false, thread = false,
   page.on('pageerror', (error: Error) => errors.push(error.message));
   await page.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css: `${css}\n#root{width:${room}px}` }) }));
   await page.goto(`http://127.0.0.1/chat?space=s1${thread ? '&thread=m1' : ''}`);
-  await page.evaluate((fileOn: string) => {
+  await page.evaluate(([fileOn, answer]: [string, boolean]) => {
     const said = ['Morning', 'Ok', `${'The crates are at the north door now and the plan is here: '.slice(0, 44)}<a href="https://deft.test/plan">the plan for Friday</a>`, 'Thanks'];
     const all = said.map((content, index) => ({
       id: `m${index + 1}`, space_id: 's1', content: `<p>${content}</p>`, user_id: index < 3 ? 'u-lee' : 'u-rahul', user_name: index < 3 ? 'Lee Moreau' : 'Rahul Mehta', user_kind: 'human',
       user_avatar: null, is_deleted: false, is_pinned: false, edited_at: index === 3 ? '2026-10-22T10:01:00.000Z' : null, created_at: new Date(Date.UTC(2026, 9, 22, 10, 0, index)).toISOString(),
       reactions: [], reply_count: 0, latest_reply_at: null, file_ids: fileOn === `m${index + 1}` ? ['f1'] : [],
       ...(fileOn === `m${index + 1}` ? { files: [{ id: 'f1', name: 'plan.pdf', type: 'application/pdf', size: 2048, url: '/api/files/f1' }] } : {}),
+      // An agent's answer: its sources, then its reactions, then the link to its thread.
+      ...(answer && index === 1 ? { user_kind: 'agent', reply_count: 2, latest_reply_at: '2026-10-22T10:02:00.000Z',
+        reactions: [{ emoji: '👍', count: 2, users: ['u-lee', 'u-rahul'] }, { emoji: '🎉', count: 1, users: ['u-lee'] }],
+        metadata: { citations: ['Launch brief', 'Pricing answers'].map((title, i) => ({ type: 'page', id: `c${i}`, title, url: `/knowledge?page=c${i}` })) } } : {}),
     }));
     const pin = (id: string) => ({ id: `p-${id}`, message_id: id, content: `Pinned ${id}`, author_name: 'Lee Moreau', created_at: all[0]!.created_at, pinned_at: all[0]!.created_at });
     (window as any).__pinned = ['m1'];
@@ -75,7 +80,7 @@ async function open({ width = 1440, room = width, phone = false, thread = false,
       if (unpinned) { (window as any).__pinned = pins.filter((id) => id !== unpinned); return { body: { success: true } }; }
       return undefined;
     };
-  }, fileOn);
+  }, [fileOn, answer]);
   await page.addScriptTag({ content: js });
   await page.locator('[data-message-id="m4"]').getByText('Thanks').waitFor();
   return { page, errors, close: () => context.close() };
@@ -565,3 +570,28 @@ test('More opened below a message, then the window gets shorter: the menu is not
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });
+
+for (const [screen, width, height] of [['a phone', 390, 844], ['a touch tablet', 820, 1180]] as const) {
+  test(`${width}px: on ${screen} an answer's sources, reactions and thread link keep their taps apart`, async () => {
+    const { page, errors, close } = await open({ width, height, phone: true, answer: true });
+    try {
+      const message = page.locator('[data-message-id="m2"]');
+      await message.getByRole('link', { name: 'Launch brief' }).waitFor();
+      const pills = message.locator('.agent-message-blocks a, button[aria-pressed], button[aria-label="Add reaction"]');
+      assert.ok(await pills.count() >= 5, 'two sources, two reactions and the add button');
+      assert.deepEqual(await tapFaults(pills), []);
+      // The thread's link comes under the reactions: 6 px off them, so a tap on its top edge is its own.
+      const under = await message.getByRole('button', { name: /thread repl/ }).evaluate((link: HTMLElement) => {
+        const at = link.getBoundingClientRect();
+        const above = [...link.closest('[data-message-id]')!.querySelectorAll('button[aria-pressed], button[aria-label="Add reaction"]')].map((el) => el.getBoundingClientRect());
+        return {
+          gap: at.top - Math.max(...above.map((box) => box.bottom)),
+          taken: above.filter((box) => !link.contains(document.elementFromPoint(box.left + box.width / 2, at.top + 1))).length,
+        };
+      });
+      assert.ok(under.gap >= 5.5, `the link stands off the reactions: ${under.gap} px`);
+      assert.equal(under.taken, 0, 'no reaction takes a tap on the link');
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+}

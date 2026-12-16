@@ -436,7 +436,7 @@ for (const found of [true, false]) {
 
 test('touch: every button of the card takes a tap over 44 px, compact and full; its round text buttons show 32 px', async (t) => {
   const { page, card } = await open(t, post(LINES), 'compact', 390);
-  const small = () => card.locator('button, a').evaluateAll((all: HTMLElement[]) => all.filter((el) => !el.matches('.deft-slim'))
+  const small = () => card.locator('button, a').evaluateAll((all: HTMLElement[]) => all.filter((el) => !el.matches('.deft-slim, .deft-btn'))
     .map((el) => ({ name: el.innerText, box: el.getBoundingClientRect() }))
     .filter(({ box }) => box.height < 44 || box.width < 44).map(({ name, box }) => `${name} ${box.width}x${box.height}`));
   const slim = async (name: string) => {
@@ -446,6 +446,8 @@ test('touch: every button of the card takes a tap over 44 px, compact and full; 
   await press(page, 'Review').waitFor();
   assert.deepEqual(await small(), []);
   await slim('Details');
+  await slim('Review');
+  await slim('Dismiss');
   await press(page, 'Review').click();
   await press(page, 'Show less').waitFor();
   assert.deepEqual(await small(), []);

@@ -756,26 +756,35 @@ button.deft-soft-card:disabled { background: var(--surface-container-low); color
 .deft-control-sm { min-height: 32px; min-width: 32px; }
 .deft-control-md { min-height: 36px; min-width: 36px; }
 .deft-control-lg { min-height: 40px; min-width: 40px; }
-/* Accessibility floor must win over utilities and desktop size modifiers. Pills are not in it: they have their own rule
-   below, a slimmer box with the same 44 px tap area. */
+/* Accessibility floor must win over utilities and desktop size modifiers. Whatever has fully round ends and words (a
+   button, a pill, a chip, a tab) is not as tall as the floor: it has its own rule below, a slimmer box with the same
+   44 px tap area. Square-cornered controls, rows and fields, and round icon buttons, stay 44 px to the eye. */
 @media (pointer: coarse), (max-width: 720px) {
-  .deft-btn, .deft-control, .deft-icon-button, .deft-menu-item, .deft-list-row, .deft-nav-row, .deft-input {
+  .deft-control, .deft-icon-button, .deft-menu-item, .deft-list-row, .deft-nav-row, .deft-input {
     min-height: 44px !important;
     min-width: 44px !important;
   }
-  /* A pill shows 32 px high under a finger, and takes a tap over 44 by 44: an unseen ::after reaches past it wherever it
-     is smaller than that. At least 36 px wide, so two narrow ones 8 px apart keep their tap areas clear of each other.
-     .deft-slim gives the same to a round-ended button that is not one of these classes. */
-  .deft-pill, .deft-tab, button.deft-chip, a.deft-chip, .deft-slim {
-    position: relative; /* for the ::after; a utility that places the pill (absolute, sticky) still wins */
+  .deft-btn { min-width: 44px !important; } /* as wide as before, so two side by side never share a tap area */
+  /* A button with no side padding is a circle round an icon: an icon button. */
+  .deft-btn:where(.p-0, .px-0, .\!p-0, .\!px-0) { min-height: 44px !important; }
+  /* Round ends: 32 px high under a finger, and a tap over 44 by 44, from an unseen ::after that reaches past the box
+     wherever it is smaller than that. .deft-slim gives the same to a round-ended button that has none of these classes.
+     This beats a utility such as `min-h-11!`: of two !important rules the earlier cascade layer wins. */
+  .deft-pill, .deft-tab, button.deft-chip, a.deft-chip, .deft-slim, .deft-btn:not(.p-0, .px-0, .\!p-0, .\!px-0) {
+    position: relative; /* for the ::after; a utility that places the control (absolute, sticky) still wins */
     min-height: 32px !important;
-    min-width: 36px !important;
   }
-  :is(.deft-pill, .deft-tab, button.deft-chip, a.deft-chip, .deft-slim)::after {
+  /* At least 36 px wide, so two narrow ones 8 px apart keep their tap areas clear of each other. */
+  .deft-pill, .deft-tab, button.deft-chip, a.deft-chip, .deft-slim:not(.deft-btn, .deft-control) { min-width: 36px !important; }
+  :is(.deft-pill, .deft-tab, button.deft-chip, a.deft-chip, .deft-slim, .deft-btn:not(.p-0, .px-0, .\!p-0, .\!px-0))::after {
     content: '';
     position: absolute;
     inset: min(0px, calc(50% - 22px));
   }
+  /* A button inside a chip (its remove "×"): small to the eye and 44 by 44 to a finger, so the chip stays a pill. */
+  .deft-chip > button { position: relative; flex: none; width: 24px !important; height: 24px !important; min-width: 24px !important; min-height: 24px !important; }
+  .deft-chip > button::after { content: ''; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; translate: -50% -50%; }
+  .deft-chip:has(> button) { height: 32px; }
   /* A row's main link (DOCS-UI verify V20): on touch the whole row (position: relative) is its target. The row's
      other buttons sit above it (position: relative; z-index: 1). On a fine pointer only the link's text is. */
   .deft-row-link::after {
@@ -1021,14 +1030,32 @@ textarea.deft-input { padding-block: 7px; }
 .deft-nav-row:focus-visible { outline-offset: -4px; }
 .deft-input:focus-visible { outline: 2px solid var(--primary-container); outline-offset: 2px; box-shadow: none !important; }
 
-/* ── The room a slim pill needs under a finger (170) ─────────────
-   Its tap area reaches up to 6 px above and below it (the pill rule above), so what is around it gives that room. Unlayered, to win
-   over the rows' utilities. A row of pills that scrolls sideways also takes 6 px above and below, or it cuts them off. */
+/* ── The room a slim control needs under a finger (170) ──────────
+   Its tap area reaches up to 6 px above and below it (the rule above), so what is around it gives that room. Unlayered,
+   to win over the rows' utilities; a gap the author made larger is left as it is. A row of pills that scrolls sideways
+   also takes 6 px above and below, or it cuts them off. */
 @media (pointer: coarse), (max-width: 720px) {
-  /* Rows that wrap: 12 px between lines, so one line's tap areas stop where the next line's begin. */
-  .flex-wrap:has(> :is(.deft-pill, button.deft-chip, a.deft-chip, .deft-slim), > * > :is(.deft-pill, button.deft-chip, a.deft-chip, .deft-slim)) { row-gap: 12px; }
-  /* And 8 px between pills: a narrow one's tap area (4 px past it at most) then stops where its neighbour's begins. */
-  .flex-wrap:has(> :is(.deft-pill, button.deft-chip, a.deft-chip)) { column-gap: 8px; }
+  /* Rows that wrap, and grids: 12 px between lines, so one line's tap areas stop where the next line's begin. The chat
+     header keeps its own gap on a phone, where it must not grow. */
+  .flex-wrap:not(.gap-3, .gap-4, .gap-5, .gap-6, .gap-7, .gap-8, .gap-10, .gap-y-3, .gap-y-4, .gap-y-5, .gap-y-6, .gap-y-8, [data-chat-header]):has(> :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim), > * > :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim), > .deft-chip > button),
+  .grid:not(.gap-3, .gap-4, .gap-5, .gap-6, .gap-7, .gap-8, .gap-10, .gap-y-3, .gap-y-4, .gap-y-5, .gap-y-6, .gap-y-8):has(> :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim), > label > :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim)),
+  .flex-col:not(.gap-3, .gap-4, .gap-5, .gap-6, .gap-7, .gap-8, .gap-10, .gap-y-3, .gap-y-4, .gap-y-5, .gap-y-6, .gap-y-8):has(> :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim) ~ :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim)) { row-gap: 12px; }
+  /* And 8 px side by side for pills and chips, which may be narrower than 44 px: a narrow one's tap area (4 px past it
+     at most) then stops where its neighbour's begins. A button is 44 px wide already and keeps its row's own gap. */
+  .flex-wrap:not(.gap-2, .gap-2\.5, .gap-3, .gap-4, .gap-5, .gap-6, .gap-7, .gap-8, .gap-10, .gap-x-2, .gap-x-2\.5, .gap-x-3, .gap-x-4, .gap-x-5, .gap-x-6, .gap-x-8, [data-chat-header]):has(> :is(.deft-pill, button.deft-chip, a.deft-chip, .deft-slim:not(.deft-btn, .deft-control)), > * > :is(.deft-pill, button.deft-chip, a.deft-chip, .deft-slim:not(.deft-btn, .deft-control))) { column-gap: 8px; }
+  /* A chip's small remove button reaches 10 px past itself: the next control stands that far off. */
+  .flex-wrap:not(.gap-3, .gap-4, .gap-5, .gap-6, .gap-7, .gap-8, .gap-10, .gap-x-3, .gap-x-4, .gap-x-5, .gap-x-6, .gap-x-8):has(> .deft-chip > button) { column-gap: 12px; }
+  /* A reply's last row of pills keeps 6 px under it, which with what follows makes 12 px before the reactions; and what
+     comes right under a row of reactions (the thread's link) stands 6 px off it. */
+  .agent-message-blocks > :last-child:has(.deft-chip, .deft-btn) { padding-bottom: 6px; }
+  .flex-wrap:has(> button.deft-chip) + button { margin-top: 6px; }
+  /* A row that stretches its children would make one as tall as a field or a square button beside it. */
+  :is(.flex, .inline-flex, .grid, .sm\:flex, .md\:flex, .sm\:grid):not([class*="flex-col"], [class*="items-"]) > :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim):not([class*="self-"]) { align-self: center; }
+  /* A row that scrolls sideways cuts a ring off at its ends: theirs is inside the edge. */
+  .overflow-x-auto:not(.deft-tabs) :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim):focus-visible { outline-offset: -2px; }
+  @media (min-width: 721px) {
+    [data-chat-header] { row-gap: 12px; }
+  }
   /* The tabs' track scrolls, so it is 44 px tall to hold its tabs' tap areas whole, and paints itself 40 px tall: the same
      4 px all round as on a laptop. Two round ends and the straight part between them. */
   .deft-tabs {
@@ -1086,6 +1113,7 @@ textarea.deft-input { padding-block: 7px; }
   .deft-tabs { background-image: none; }
   /* :where keeps these weaker than the focus rule below. */
   .deft-pill:where([data-active="true"]),
+  .deft-slim:where([aria-pressed="true"]),
   .deft-chip:where([aria-pressed="true"], [data-selected]:not([data-selected="false"])),
   .deft-tab:where([aria-selected="true"], [aria-current]:not([aria-current="false"])),
   .deft-list-row:where([data-selected]:not([data-selected="false"]), [aria-selected="true"]),
@@ -1096,8 +1124,8 @@ textarea.deft-input { padding-block: 7px; }
   }
   /* An icon has no text to underline: a line under the icon itself. */
   .deft-icon-button:is([aria-pressed="true"], [aria-expanded="true"]) > svg { border-block-end: 2px solid Highlight; }
-  :is(.deft-btn, .deft-icon-button, .deft-pill, .deft-chip, .deft-tab, .deft-menu-item, .deft-list-row, .deft-nav-row, .deft-input):is(:disabled, [aria-disabled="true"]) { color: GrayText; border-color: GrayText; }
-  :is(.deft-btn, .deft-icon-button, .deft-pill, .deft-chip, .deft-tab, .deft-menu-item, .deft-list-row, .deft-nav-row, .deft-input):focus-visible {
+  :is(.deft-btn, .deft-icon-button, .deft-pill, .deft-chip, .deft-tab, .deft-menu-item, .deft-list-row, .deft-nav-row, .deft-input, .deft-slim):is(:disabled, [aria-disabled="true"]) { color: GrayText; border-color: GrayText; }
+  :is(.deft-btn, .deft-icon-button, .deft-pill, .deft-chip, .deft-tab, .deft-menu-item, .deft-list-row, .deft-nav-row, .deft-input, .deft-slim):focus-visible {
     outline: 3px solid CanvasText;
     outline-offset: -3px;
   }

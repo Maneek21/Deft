@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { tapSize } from '../../test/mounted/tap-area';
 
 // The suggestion review panel and the approval card's before and after,
 // mounted in Chromium with M6's review and apply routes mocked (plan Task M9,
@@ -545,7 +546,7 @@ test('mounted I3 (U7 f): at 390 px the requester\'s card shows three changes the
       }
       const accept = await box(tab.getByRole('button', { name: 'Accept all' }));
       const reject = await box(tab.getByRole('button', { name: 'Reject' }));
-      assert.ok(accept.height >= 44 && reject.height >= 44, `${variant}: 44 px buttons (${accept.height}, ${reject.height})`);
+      for (const name of ['Accept all', 'Reject']) assert.ok((await tapSize(tab.getByRole('button', { name }))).height >= 44, `${variant}: ${name} takes 44 px`);
       assert.ok(Math.abs(accept.y - reject.y) < 1 && reject.x > accept.x + accept.width - 1, `${variant}: side by side, Accept first`);
       const link = tab.locator('a[href="/d/doc1?review=sug1"]');
       assert.equal(await link.count(), 1);

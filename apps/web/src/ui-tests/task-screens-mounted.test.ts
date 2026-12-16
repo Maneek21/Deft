@@ -1065,3 +1065,19 @@ test('on a phone the open task keeps the keyboard when another one opens in it',
   await heading(page, 'Fold the cover').waitFor();
   await page.waitForFunction(() => document.querySelector('section[aria-label="Task"]')?.contains(document.activeElement));
 });
+
+test('on a phone the view picker is a slim pill beside Assignee and Priority, and New task is slim too: each takes 44 by 44', async (t) => {
+  const { page, errors } = await open(t, { width: 390 });
+  const picker = page.getByRole('button', { name: /^Task view:/ });
+  await picker.waitFor();
+  for (const [name, button] of [['the view picker', picker], ['Assignee', page.getByRole('button', { name: /^Assignee/ })], ['Priority', page.getByRole('button', { name: /^Priority/ })], ['New task', page.getByRole('button', { name: /New task/ })]] as const) {
+    assert.equal(Math.round((await box(button)).height), 32, name);
+    assert.ok(await takes44(button), `${name} takes a tap over 44 by 44`);
+  }
+  const filtered = await open(t, { width: 390, at: '/tasks?project=p1&view=board&priority=p1' });
+  const clear = filtered.page.getByRole('button', { name: 'Clear all' });
+  await clear.waitFor();
+  assert.equal(Math.round((await box(clear)).height), 32, 'Clear all');
+  assert.ok(await takes44(clear), 'Clear all takes a tap over 44 by 44');
+  assert.deepEqual(errors, []);
+});

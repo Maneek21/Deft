@@ -189,7 +189,7 @@ export function AttentionRow({
       </div>
     </>
   );
-  const box = 'flex min-h-11 min-w-0 items-start gap-3 rounded-[var(--radius-md)] px-1 py-1 md:pointer-fine:min-h-0';
+  const box = 'flex min-h-11 min-w-0 items-start gap-3 rounded-[var(--radius-md)] px-1 py-1 max-[720px]:pb-0 pointer-coarse:pb-0 md:pointer-fine:min-h-0';
 
   // The buttons stand at the right of a wide row, and under its words in a narrow one: on a phone, and in the bell.
   return (
@@ -202,7 +202,7 @@ export function AttentionRow({
           {!retiredSource && actions && <div className="min-w-0 pl-12">{actions}</div>}
         </div>
         {shown.length > 0 && (
-          <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 pl-12 @xl:max-w-72 @xl:shrink-0 @xl:justify-end @xl:pl-0">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 pl-12 @max-xl:max-[720px]:pt-1.5 @max-xl:pointer-coarse:pt-1.5 @xl:max-w-72 @xl:shrink-0 @xl:justify-end @xl:pl-0">
             {shown.map((action) => {
               const ActionIcon = ACTION_ICONS[action];
               return (

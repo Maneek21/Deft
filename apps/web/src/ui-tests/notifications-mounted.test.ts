@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
-import { takes44 } from '../../test/mounted/tap-area';
+import { takes44, tapFaults } from '../../test/mounted/tap-area';
 
 // Notifications (170) in a browser: one press does one thing by mouse, touch and keyboard, how many rows a phone shows,
 // the way back from a task, and the bell. The real page, panel and hooks; the API is answered here. Links change the
@@ -192,7 +192,7 @@ for (const [width, height, least] of [[390, 844, 5], [360, 800, 4]] as const) {
     const boxes: Array<{ name: string; x: number; y: number; w: number; h: number }> = await page.locator('[data-notification="n2"] :is(a, button), [data-notification="n3"] :is(a, button), [role="tab"], [aria-label="What the buttons do"]')
       .evaluateAll((all: HTMLElement[]) => all.map((el) => { const b = el.getBoundingClientRect(); return { name: el.innerText.slice(0, 20), x: b.x, y: b.y, w: b.width, h: b.height }; }));
     assert.ok(boxes.length >= 12, `${boxes.length} targets`);
-    // The tabs are pills (170): 32 px to the eye, 44 by 44 to a finger. Everything else is 44 px in its own box.
+    // The tabs and the rounded buttons are slim (170): 32 px to the eye, 44 by 44 to a finger. The rest is 44 px in its own box.
     const tabs = await page.getByRole('tab').all();
     assert.ok(tabs.length >= 2, `${tabs.length} tabs`);
     for (const tab of tabs) {
@@ -202,9 +202,13 @@ for (const [width, height, least] of [[390, 844, 5], [360, 800, 4]] as const) {
     const others = await page.locator('[data-notification="n2"] :is(a, button), [data-notification="n3"] :is(a, button), [aria-label="What the buttons do"]').all();
     for (const other of others) {
       const box = await other.boundingBox();
-      assert.ok(box.height >= 43.5 && box.width >= 43.5, JSON.stringify(box));
+      const slim = await other.evaluate((el: Element) => el.classList.contains('deft-btn'));
+      assert.ok(box.width >= 43.5 && (slim ? Math.round(box.height) === 32 : box.height >= 43.5), JSON.stringify(box));
+      assert.ok(await takes44(other), `takes a tap over 44 by 44: ${await other.innerText()}`);
     }
-    for (const [i, a] of boxes.entries()) for (const b of boxes.slice(i + 1)) {
+    // What a finger reaches, not what is painted: each box widened to its 44 px tap area.
+    const taps = boxes.map((b) => ({ ...b, x: b.x - Math.max(0, 44 - b.w) / 2, y: b.y - Math.max(0, 44 - b.h) / 2, w: Math.max(b.w, 44), h: Math.max(b.h, 44) }));
+    for (const [i, a] of taps.entries()) for (const b of taps.slice(i + 1)) {
       const apart = a.x + a.w <= b.x + 0.5 || b.x + b.w <= a.x + 0.5 || a.y + a.h <= b.y + 0.5 || b.y + b.h <= a.y + 0.5;
       assert.ok(apart, `${a.name} and ${b.name} overlap`);
     }
@@ -212,6 +216,20 @@ for (const [width, height, least] of [[390, 844, 5], [360, 800, 4]] as const) {
     assert.deepEqual(server.errors, []);
   });
 }
+
+test('390x844: no tap on one button of a row reaches its neighbour, on one line or across two; "Mark seen" is slim with 44 to tap', async (t) => {
+  const { page, server } = await open(t, { width: 390, height: 844, touch: true, unseen: 3, rows: listOf(3, { metadata: { classification_source: 'bounded_ai' }, priority: 'high' }) });
+  const buttons = row(page, 'n2').locator('[data-row-action]');
+  await buttons.first().waitFor();
+  assert.deepEqual(await buttons.evaluateAll((all: HTMLElement[]) => all.map((el) => Math.round(el.getBoundingClientRect().height))), [32, 32, 32, 32, 32]);
+  assert.ok(new Set(await buttons.evaluateAll((all: HTMLElement[]) => all.map((el) => Math.round(el.getBoundingClientRect().top)))).size > 1, 'the five buttons wrap');
+  assert.deepEqual(await tapFaults(buttons), []);
+  assert.deepEqual(await tapFaults(row(page, 'n2').locator('a, [data-row-action]')), [], 'and none lies over the row\'s link');
+  const seen = page.getByRole('button', { name: 'Mark seen' });
+  assert.equal(Math.round((await seen.boundingBox()).height), 32);
+  assert.ok(await takes44(seen), 'Mark seen takes a tap over 44 by 44');
+  assert.deepEqual(server.errors, []);
+});
 
 for (const how of ['mouse', 'touch', 'keyboard'] as const) {
   test(`${how}: each button does its one thing and never opens the row; the row opens its page and does nothing else`, async (t) => {
@@ -761,13 +779,15 @@ test('Reminders: a late check of one brings no other back, and a check that fail
   assert.equal(await row(page, 'r4').count(), 1);
 });
 
-test('a touch tablet: every row is a 44 px target, a short one too, and Mark seen is one', async (t) => {
+test('a touch tablet: every row is a 44 px target, a short one too, and Mark seen is slim with 44 to tap', async (t) => {
   const { page } = await open(t, { width: 768, height: 1024, touch: true, mobile: true, unseen: 3, rows: listOf(3, { body: null }) });
   assert.equal(await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches), true);
   await row(page, 'n1').waitFor();
-  for (const target of [row(page, 'n1').getByRole('link'), button(row(page, 'n1'), 'Clear'), button(page, 'Mark seen')]) {
-    const box = await target.boundingBox();
-    assert.ok(box.height >= 43.5 && box.width >= 43.5, JSON.stringify(box));
+  const link = await row(page, 'n1').getByRole('link').boundingBox();
+  assert.ok(link.height >= 43.5 && link.width >= 43.5, JSON.stringify(link));
+  for (const target of [button(row(page, 'n1'), 'Clear'), button(page, 'Mark seen')]) {
+    assert.equal(Math.round((await target.boundingBox()).height), 32);
+    assert.ok(await takes44(target), await target.innerText());
   }
 });
 

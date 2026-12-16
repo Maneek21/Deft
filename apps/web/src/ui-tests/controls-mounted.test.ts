@@ -215,9 +215,9 @@ test('a filter made with MenuSelect is the pill of the filter row, on and off; a
   assert.equal(await star.evaluate((el: Element) => getComputedStyle(el, '::before').content), 'none');
 });
 
-test('touch: every control is at least 44 px; a pill, a tab and a chip show 32 px and take a tap over 44', async (t) => {
+test('touch: every control is at least 44 px; a button, a pill, a tab and a chip show 32 px and take a tap over 44', async (t) => {
   const { page } = await open(t, { width: 360, touch: true });
-  const PILL = '.deft-pill, .deft-tab, button.deft-chip, a.deft-chip';
+  const PILL = '.deft-pill, .deft-tab, button.deft-chip, a.deft-chip, .deft-btn:not(.p-0, .px-0, .\\!p-0, .\\!px-0)';
   const small = await page.evaluate((pill: string) => [...document.querySelectorAll('button, a, input')].filter((el) => !el.matches(pill)).map((el) => ({ name: el.textContent || el.getAttribute('aria-label') || el.tagName, box: el.getBoundingClientRect() }))
     .filter(({ box }) => box.width < 44 || box.height < 44).map(({ name, box }) => `${name} ${box.width}x${box.height}`), PILL);
   assert.deepEqual(small, []);
