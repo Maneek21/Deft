@@ -1,3 +1,4 @@
+import {AppError} from './app-errors.js';
 import {appConsentDeadline,appConsentExpiryValid} from '@deft/app-kit/core';
 import { and, eq, inArray, sql, asc } from 'drizzle-orm';
 import {
@@ -36,6 +37,8 @@ type BindingLocator = Readonly<{ org_id: string; resource_binding_id: string; cl
   binding_lock?: 'update';
   /** Private read-only point-fact batching; issuance/setup defaults stay unchanged. */
   batch_owner_connection_facts?:true;
+  /** A failed tool lookup cannot establish that another name is unique. */
+  strict_tool_read?:true;
   onConnectionRegistry?: (registry: AppConnectionSessionRegistry) => void;
   prelocked_participant_ids?: readonly string[] }>;
 type SessionLocator = Readonly<{ org_id: string; session_id: string;
@@ -119,6 +122,11 @@ export async function loadConsentContinuationBindingIdentity(tx: AppRunTransacti
   return loadAttachmentSyncBindingAuthority(tx,input,false,true);
 }
 
+function failedBindingRead(input:BindingLocator,error:unknown){
+  if(input.strict_tool_read&&!(error instanceof AppError&&error.code==='APP_ACCESS_DENIED'&&error.status===403))throw error;
+  return null;
+}
+
 async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
   input: BindingLocator, closureLegacyPrePdf: boolean, continuationIdentityOnly=false): Promise<LiveAttachmentSyncBindingAuthority | null> {
   const [locator] = await tx.select({
@@ -157,7 +165,7 @@ async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
   let reviewed: Reviewed;
   try { reviewed = await loadReviewedAttachmentSyncDescriptor(tx, input.org_id,
     locator.installation_id, locator.resource_key); }
-  catch { return null; }
+  catch(error){return failedBindingRead(input,error);}
   // Fetch the rows in the same registration -> binding lock order. PostgreSQL
   // returns the current row after each lock wait; later identity comparisons
   // still reject any changed locator, version, grant, owner or epoch.
@@ -174,7 +182,7 @@ async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
     try { ownerAdmission = await assertOwnerConnectionRegistration(tx, registration, { owner_user_id: locator.owner_user_id,
       resource_key: locator.resource_key, lockedReviewed: reviewed, onConnectionRegistry: input.onConnectionRegistry,
       ...(batchOwnerFacts?{currentBindingRead:{binding:binding!,onFacts:(facts:CurrentOwnerConnectionBindingFacts)=>{currentFacts=facts;}}}:{}) }); }
-    catch { return null; }
+    catch(error){return failedBindingRead(input,error);}
   } else if (owner.role === 'member') return null;
   if (!registration || !binding || registration.state !== 'active' || registration.runtime_epoch < 1
     || registration.contract_version !== 'deft.app_runtime_channel.v3'
@@ -207,7 +215,12 @@ async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
     || appConsentDeadline(binding.consent_expires_at,binding.consent_lifetime??undefined)<=binding.reviewed_at.getTime()
     || binding.consent_lifetime==='until_revoked'&&ownerAdmission?.policy.allow_until_revoked!==true) return null;
   if(!await validAttachmentSyncBindingContent({org_id:input.org_id,operator_user_id:registration.operator_user_id,
-    binding,reviewed,...(ownerAdmission?{owner_connection_admission:ownerAdmission.reference}:{})}))return null;
+    binding,reviewed,...(ownerAdmission?{owner_connection_admission:ownerAdmission.reference}:{})})){
+    // The pure content validator returns false for malformed data and internal
+    // failures alike. Neither is proof that another installation is unique.
+    if(input.strict_tool_read)throw new AppError('Binding proof unavailable','APP_STALE',409);
+    return null;
+  }
   let providerSnapshot:ProviderSnapshot|undefined;
   if(batchOwnerFacts){
     if(!currentFacts||currentFacts.org_id!==input.org_id||currentFacts.owner_user_id!==binding.owner_user_id
@@ -219,7 +232,7 @@ async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
   if (!providerSnapshot) return null;
   try { if (!await validProviderSnapshot(providerSnapshot, registration, binding,
     reviewed.descriptor, closureLegacyPrePdf, reviewed)) return null; }
-  catch { return null; }
+  catch(error){return failedBindingRead(input,error);}
   // The final helper below performs this same participant-kind read after the
   // provider proof. No wait or effect separates these adjacent final predicates.
   const checkedAt = currentTime(input.clock);

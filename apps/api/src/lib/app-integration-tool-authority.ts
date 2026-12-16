@@ -1,3 +1,4 @@
+import {AppError} from './app-errors.js';
 import {isDeepStrictEqual} from 'node:util';
 import type {AppRunTransaction} from './app-run-repository.js';
 import type {AppIntegrationToolOperation} from '../../../../packages/app-kit/src/app-integration-tools.js';
@@ -16,7 +17,10 @@ export interface AppIntegrationToolAuthorityPorts<Tx>{
  account(caller:AppIntegrationToolCaller,target:AppIntegrationToolTarget,operation:AppIntegrationToolOperation,tx?:Tx):Promise<{identity:string;expires_at:number}>;
  clock?:()=>number;
 }
-const denied=()=>new Error('APP_INTEGRATION_TOOL_ACCESS_DENIED');
+export class AppIntegrationToolDenied extends AppError {
+ constructor(){super('APP_INTEGRATION_TOOL_ACCESS_DENIED','APP_ACCESS_DENIED',403);}
+}
+const denied=()=>new AppIntegrationToolDenied();
 /** Concrete Host actor adapter. It checks a real identity, never creates a SID.
  * Token scopes alone are deliberately insufficient; the independent grant is
  * checked by current() below, then current installation/account authority. */
