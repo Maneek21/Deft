@@ -23,7 +23,7 @@ test('discovery discards authority changed by another connection during account 
   for(const table of ['app_installations','app_resource_bindings','app_runtime_registrations','app_owner_connection_admissions',
     'capability_provider_snapshots','org_members','users','mcp_tokens','app_connection_sessions','app_connection_forms',
     'app_connection_consent_continuations','app_integration_principal_grants','app_versions','app_grant_snapshots',
-    'app_runtime_bindings','audit_log','spaces','space_members','agent_employees']){
+    'app_runtime_bindings','audit_log','spaces','space_members','agent_employees','app_integration_data_invocations']){
     await reader.query('CREATE TABLE '+table+' AS SELECT * FROM public.'+table+' WITH NO DATA');
   }
   const org=randomUUID(),owner=randomUUID(),id=randomUUID(),account=randomUUID(),session=randomUUID(),grant=randomUUID();
@@ -40,8 +40,10 @@ test('discovery discards authority changed by another connection during account 
       VALUES ('${org}','${id}','active','effective','${id}','${id}',1,1);
     INSERT INTO app_resource_bindings(org_id,owner_user_id,id,app_installation_id,state,app_version_id,grant_snapshot_id,consent_lifetime,runtime_registration_id,provider_snapshot_id)
       VALUES ('${org}','${owner}','${id}','${id}','active','${id}','${id}','until_revoked','${id}','${id}');
-    INSERT INTO app_runtime_registrations(org_id,id,operator_user_id,owner_connection_admission_id) VALUES ('${org}','${id}','${owner}','${id}');
-    INSERT INTO app_owner_connection_admissions(org_id,id) VALUES ('${org}','${id}');
+    INSERT INTO app_runtime_registrations(org_id,id,operator_user_id,owner_connection_admission_id,state,app_installation_id,app_version_id,grant_snapshot_id,runtime_epoch)
+      VALUES ('${org}','${id}','${owner}','${id}','active','${id}','${id}','${id}',1);
+    INSERT INTO app_owner_connection_admissions(org_id,id,state,app_installation_id,app_version_id,grant_snapshot_id,operator_user_id)
+      VALUES ('${org}','${id}','active','${id}','${id}','${id}','${owner}');
     INSERT INTO capability_provider_snapshots(org_id,id) VALUES ('${org}','${id}');
     INSERT INTO app_integration_principal_grants(org_id,owner_user_id,id,installation_id,resource_binding_id,account_ref,store_key,principal_kind,principal_id,operations,revision,expires_at)
       VALUES ('${org}','${owner}','${grant}','${id}','${id}','${account}','records','personal_mcp','${id}',ARRAY['read'],1,now()+interval '2 minutes');
@@ -55,17 +57,22 @@ test('discovery discards authority changed by another connection during account 
   await reader.query('INSERT INTO app_connection_sessions(org_id,owner_user_id,session_id,revision,record) VALUES ($1,$2,$3,1,$4)',
     [org,owner,session,{scope:{installation_id:id,resource_binding_id:id},account:{account_ref:account},state:'connected'}]);
   let mutation='',checks=0;
+  const digest='sha256:'+'1'.repeat(64);
+  await reader.query('UPDATE app_owner_connection_admissions SET snapshot=$1',[{connection_profile_digest:digest,connection_transport_digest:digest}]);
+  const scope={org_id:org,owner_user_id:owner,installation_id:id,resource_binding_id:id,app_version_id:id,grant_snapshot_id:id,
+    lifecycle_epoch:1,grant_epoch:1,package_digest:digest,grant_snapshot_digest:digest,target_key:'primary',resource_key:'customers',
+    runtime_registration_id:id,operator_user_id:owner,runtime_epoch:1,profile_digest:digest,consent_expires_at:new Date(Date.now()+60000).toISOString()};
   async function review(){
     checks++;
     if(mutation)await writer.query(mutation);
-    return {identity:'fixture',expires_at:Date.now()+60000,delegated_grant:{id:grant,revision:1},
-      connection:{session_id:session,session_revision:1,account_ref:account},
-      scope:{org_id:org,installation_id:id,resource_binding_id:id,app_version_id:id,grant_snapshot_id:id,lifecycle_epoch:1,grant_epoch:1}};
+    return {identity:'fixture',expires_at:Date.now()+60000,delegated_grant:{id:grant,revision:1,digest},
+      connection:{session_id:session,session_revision:1,account_ref:account,runtime_session_ref:'runtime_ref'},scope};
   }
   Object.assign(globalThis,{discoveryRace:{db:drizzle(reader),gateway:{toolAccounts:async()=>[await review()],toolAccount:review}}});
   const hook=registerHooks({resolve(specifier,ctx,next){
-    if(!ctx.parentURL?.endsWith('/app-installed-tool-discovery.ts'))return next(specifier,ctx);
+    if(!ctx.parentURL?.endsWith('/app-installed-tool-discovery.ts')&&!ctx.parentURL?.endsWith('/app-integration-tool-store.ts'))return next(specifier,ctx);
     const stub=specifier==='./db.js'?'export const db=globalThis.discoveryRace.db;':
+      specifier==='./headless-platform-deployment.js'?'export const directDeployment=async()=>({supports:()=>true,verify(){}});':
       specifier==='./app-integration-runtime-gateway.js'?'export const getAppIntegrationDataGateway=()=>globalThis.discoveryRace.gateway;':'';
     return stub?{shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(stub)}:next(specifier,ctx);
   }});
@@ -74,6 +81,55 @@ test('discovery discards authority changed by another connection during account 
   const personal={kind:'personal_mcp' as const,org_id:org,user_id:owner,token_id:id};
   const defty={kind:'defty' as const,org_id:org,user_id:owner,employee_id:id,conversation_id:id};
   assert.equal((await installedToolSchemas(personal)).length,1);
+  const {assertInstalledContinuation}=await import('../src/lib/app-installed-tool-discovery.js');
+  const store=await import('../src/lib/app-integration-tool-store.js');
+  const {toolMetadata}=await import('../src/lib/app-integration-tool-journal.js');
+  const current=await review();
+  const makeAttempt=()=>toolMetadata({schema_version:'deft.app_integration_tool_runtime.v1',request_id:randomUUID(),
+    scope,connection:current.connection,authority:{consent_id:grant,consent_digest:digest,data_policy_digest:digest},
+    tool_key:'parcel_catalog_read',tool_operation:'read',store_key:'records',input:{account},source_refs:[],
+    expires_at:new Date(Date.now()+30000).toISOString()},manifest.integration_tools[0],{
+      caller:{org_id:org,user_id:owner,kind:'personal_mcp',principal_id:id,authorization_version:1,access_expires_at:current.expires_at},
+      target:{installation_id:id,account_ref:account,store_key:'records',resource_binding_id:id},
+      grant:current.delegated_grant,authority_identity:current.identity,authority_expires_at:current.expires_at});
+  const settings=async()=> (await reader.query("SELECT pg_backend_pid() AS pid,current_setting('lock_timeout') AS lock,current_setting('statement_timeout') AS statement")).rows[0];
+  const initial=await settings();
+  const revoke=()=>writer.query('UPDATE app_integration_principal_grants SET revoked_at=clock_timestamp(),revision=revision+1 WHERE id=$1',[grant]);
+  const restore=()=>writer.query('UPDATE app_integration_principal_grants SET revoked_at=NULL,revision=1 WHERE id=$1',[grant]);
+  const writerPid=(await writer.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+  for(const boundary of ['dispatch','callback','completion'])for(const first of ['revoke','completion']){
+    const attempt=makeAttempt();
+    // CTAS copies columns without the production ON CONFLICT index.
+    await reader.query(`INSERT INTO app_integration_data_invocations(request_id,org_id,owner_user_id,installation_id,
+      principal_kind,principal_id,authority_identity,input_digest,context,state,revision,authority_expires_at,expires_at)
+      VALUES($1,$2,$3,$4,'personal_mcp',$4,$5,$6,$7,'inflight',1,now()+interval '1 minute',now()+interval '30 seconds')`,
+      [attempt.envelope.request_id,org,owner,id,attempt.authority_identity,attempt.input_digest,attempt]);
+    const verify=await assertInstalledContinuation(attempt);
+    assert.ok(verify);
+    if(first==='revoke')await revoke();
+    let pending:ReturnType<typeof revoke>|undefined;
+    const check:Parameters<typeof store.decideIntegrationTool>[1]=async tx=>{
+      assert.deepEqual(await settings(),{pid:initial.pid,lock:'100ms',statement:'750ms'});
+      await verify(tx,digest);
+      if(first==='completion'){
+        pending=revoke();
+        for(let i=0;i<100;i++){
+          if((await reader.query('SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) AS blocked',[writerPid])).rows[0].blocked)return;
+          await new Promise(resolve=>setTimeout(resolve,2));
+        }
+        assert.fail('grant revocation must wait for completion');
+      }
+    };
+    const finish=boundary==='completion'
+      ? store.finishIntegrationTool(attempt.envelope.request_id,'completed',null,attempt,check)
+      : store.decideIntegrationTool(attempt,check);
+    if(first==='revoke')await assert.rejects(finish,/APP_INSTALLED_TOOL_UNAVAILABLE/);
+    else{await finish;assert.equal((await pending)?.rowCount,1);}
+    assert.deepEqual(await settings(),initial);
+    assert.equal((await store.readIntegrationTool(attempt.envelope.request_id))?.state,
+      first==='completion'&&boundary==='completion'?'completed':'inflight');
+    await restore();
+  }
   async function race(change:string,actor:typeof personal|typeof defty,scalar=false){
     const before=checks;
     mutation=change;

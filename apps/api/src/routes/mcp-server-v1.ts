@@ -320,7 +320,7 @@ mcpServerV1Routes.use('*', async (c, next) => {
 const clientKey = createRateLimitClientKey();
 
 function credentialRetry(c: Context, status: number) {
-  if (status !== 429) return {};
+  if (status !== 429 && status !== 503) return {};
   const seconds = Number(c.res.headers.get('Retry-After')) || 1;
   c.header('Retry-After', String(seconds));
   return { retry_after: seconds };
@@ -328,7 +328,7 @@ function credentialRetry(c: Context, status: number) {
 
 // Convenience typed JSON responder that also sets the status cleanly — Hono's
 // c.json returns a Response so we short-circuit with it.
-function errorResponse(c: Context, status: 400 | 401 | 403 | 404 | 429 | 500, code: string, message: string) {
+function errorResponse(c: Context, status: 400 | 401 | 403 | 404 | 429 | 500 | 503, code: string, message: string) {
   return c.json({ error: { code, message, ...credentialRetry(c, status) } }, status);
 }
 
@@ -337,7 +337,7 @@ function jsonRpcErrorResponse(
   id: JsonRpcId,
   code: number,
   message: string,
-  status: 200 | 400 | 401 | 403 | 404 | 429 | 500,
+  status: 200 | 400 | 401 | 403 | 404 | 429 | 500 | 503,
   data?: Record<string, unknown>,
 ) {
   const error = data ? { code, message, data } : { code, message };
@@ -939,8 +939,12 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
           kind: 'personal_mcp', org_id: principal.org_id, user_id: principal.user_id, token_id: principal.token_id,
         }, reservedNames()) : undefined;
       } catch(error) {
-        if(error instanceof (await import('../lib/app-installed-tool-discovery.js')).InstalledRegistryUnavailable)
-          return {...errorResult('Installed tools are temporarily unavailable. No action was attempted.'),structuredContent:{code:'APP_REGISTRY_UNAVAILABLE'}};
+        if(error instanceof (await import('../lib/app-installed-tool-discovery.js')).InstalledRegistryUnavailable){
+          c.status(503);
+          c.header('Retry-After','1');
+          return {...errorResult('Installed tools are temporarily unavailable. Retry after one second. No action was attempted.'),
+            structuredContent:{code:'APP_REGISTRY_UNAVAILABLE',retryable:true,retry_after_ms:1000}};
+        }
         return errorResult(error instanceof Error && error.message==='APP_INSTALLED_TOOL_AMBIGUOUS'
           ? 'More than one account supplies this tool. Resolve the conflict before retrying. No action was attempted.'
           : 'Tool access could not be verified. Refresh tools/list. No action was attempted.');
@@ -1200,7 +1204,8 @@ mcpServerV1Routes.post('/', async (c) => {
         );
       }
       if(method==='tools/list'&&err instanceof (await import('../lib/app-installed-tool-discovery.js')).InstalledRegistryUnavailable)
-        return jsonRpcErrorResponse(c,id,-32603,'Installed tools are temporarily unavailable.',500,{code:'APP_REGISTRY_UNAVAILABLE'});
+        return jsonRpcErrorResponse(c,id,-32603,'Installed tools are temporarily unavailable. Retry after one second.',503,
+          {code:'APP_REGISTRY_UNAVAILABLE',status:503,retryable:true,retry_after_ms:1000,...credentialRetry(c,503)});
       if(method==='tools/list')return jsonRpcErrorResponse(c,id,-32603,'Refresh the tool list and try again.',500,{code:'CATALOG_CHANGED'});
       const msg = clientSafeErrorMessage(err, `mcp ${method}`);
       return jsonRpcErrorResponse(c, id, -32603, msg, 500);
@@ -1384,7 +1389,7 @@ mcpServerV1Routes.post('/tools/list', async (c) => {
     if(error instanceof McpAuthError)return errorResponse(c,error.status,error.code,error.message);
     if(error instanceof McpJsonRpcError)return errorResponse(c,400,'bad_request',error.message);
     if(error instanceof (await import('../lib/app-installed-tool-discovery.js')).InstalledRegistryUnavailable)
-      return errorResponse(c,500,'APP_REGISTRY_UNAVAILABLE','Installed tools are temporarily unavailable.');
+      return errorResponse(c,503,'APP_REGISTRY_UNAVAILABLE','Installed tools are temporarily unavailable. Retry after one second.');
     return errorResponse(c,500,'CATALOG_CHANGED','Refresh the tool list and try again.');
   }
 });

@@ -42,7 +42,10 @@ test('installed execution keeps the verified target through the last wait on bot
   const dialect=new PgDialect();
   let locked=false,transactions=0,updates=0,violation=false,listed=0;
   const persisted=new Map<string,any>();
-  let dispatched=false;
+  let dispatched=false,afterInsert=false;
+  let clockJump=false,shareLocks=0;
+  const now=Date.now;
+  t.after(()=>{Date.now=now;});
   const external=()=>{if(locked){violation=true;throw Error('external work in transaction');}};
   const gateway={
     async toolAccount(_:unknown,target:any){
@@ -59,6 +62,7 @@ test('installed execution keeps the verified target through the last wait on bot
         if(fault==='binding')a.scope.resource_binding_id=uuid();
         if(fault==='version')a.scope.app_version_id=uuid();
         if(fault==='identity')a.identity=uuid();
+        if(fault==='dispatch-expired'&&afterInsert||fault==='completion-expired'&&dispatched)a.expires_at=now()-1;
       }
       return a;
     },
@@ -66,6 +70,7 @@ test('installed execution keeps the verified target through the last wait on bot
   };
   const db={execute:async(query:any)=>{
       if(fault==='visibility')throw Error('visibility unavailable');
+      if(clockJump)Date.now=()=>now()+31000;
       const {sql,params}=dialect.sqlToQuery(query);
       if(sql.includes('SELECT DISTINCT g.account_ref'))return {rows:rows.map(row=>({...row,manifest:{integration_tools:tools}}))};
       if(sql.startsWith('SELECT * FROM app_integration_data_invocations')){
@@ -110,6 +115,15 @@ test('installed execution keeps the verified target through the last wait on bot
             return {rows:[]};
           }
           if(!commands.some(s=>s.includes('lock_timeout'))||!commands.some(s=>s.includes('statement_timeout')))violation=true;
+          if(sql.includes('FOR SHARE')){
+            assert.ok(commands.at(-2)?.includes('FOR UPDATE'));
+            assert.match(sql,/FOR SHARE OF .* NOWAIT/);
+            for(const table of ['mcp_tokens','org_members','app_integration_principal_grants','app_installations','app_resource_bindings',
+              'app_runtime_registrations','app_owner_connection_admissions','app_connection_sessions','app_connection_forms',
+              'app_connection_consent_continuations','capability_provider_snapshots'])assert.ok(sql.includes(table),table);
+            shareLocks++;
+            return {rows:rows.map(row=>({id:row.id}))};
+          }
           if(sql.includes('FOR UPDATE')){
             if(!sql.includes('revision=1')||!sql.includes("state='inflight'")||!sql.includes('NOWAIT'))violation=true;
             for(const key of ['org_id','owner_user_id','principal_kind','principal_id','installation_id','authority_identity','input_digest','context=']){
@@ -145,6 +159,7 @@ test('installed execution keeps the verified target through the last wait on bot
           return {rows:structuredClone(rows)};
         }});
         if(fault==='stateful-ack'&&commands.some(s=>s.startsWith('UPDATE')))throw Error('lost commit acknowledgement');
+        if(fault==='stateful-terminal-drift'&&commands.some(s=>s.startsWith('UPDATE')))fault='replaced';
         if(fault==='stateful-delay'&&!dispatched){
           await new Promise(resolve=>setImmediate(resolve));
           fault='registry-unavailable';
@@ -160,6 +175,7 @@ test('installed execution keeps the verified target through the last wait on bot
       if(['successor-only','template-only','wrong-profile'].includes(fault))throw Error('unreviewed');
       const registry=f.registry();
       const digest=registry.transportDigest(),protocol=registry.reviewedProtocol();
+      if(fault==='expire-preflight')clockJump=true;
       if(fault==='reload-revoke'||fault==='reload-terminal'){
         await new Promise(resolve=>setImmediate(resolve));
         if(fault==='reload-revoke')rows.pop();
@@ -173,12 +189,18 @@ test('installed execution keeps the verified target through the last wait on bot
       }
       if(fault==='completion-revoke'&&dispatched)rows.pop();
       if(fault==='completion-lost'&&dispatched)fault='lost';
-      return {registry,verify(){
+      return {registry,supports:()=>true,verify(){
         external();
         if(fault==='registry-unavailable'||digest!==registry.transportDigest()||protocol!==registry.reviewedProtocol())throw Error('changed');
       }};
     },begin(m:any){
       begins++;
+      afterInsert=true;
+      if(fault==='conflict-remove'||fault==='conflict-replace'){
+        assert.equal(metadata.envelope.request_id,m.envelope.request_id);
+        fault=fault==='conflict-remove'?'registry-unavailable':'replaced';
+        return false;
+      }
       if(fault==='retry'){
         assert.equal(metadata.envelope.request_id,m.envelope.request_id);
         return false;
@@ -266,10 +288,17 @@ test('installed execution keeps the verified target through the last wait on bot
         body:JSON.stringify(path==='/'?{jsonrpc:'2.0',id:1,method:'tools/call',params}:params)});
       const body=await response.json() as any;
       assert.equal(records.length,before+1);
-      return {result:body.result??body,record:records.at(-1).metadata};
+      return {result:body.result??body,record:records.at(-1).metadata,status:response.status,retry:response.headers.get('retry-after')};
     };
     fault='';rows=structuredClone(base);
     const start=effects,initial=begins;
+    fault='expire-preflight';
+    try{
+      const expired=await call({account:'beta'});
+      assert.equal(expired.record.outcome,'refused');
+      assert.equal(begins,initial);
+      assert.equal(effects,start);
+    }finally{clockJump=false;Date.now=now;fault='';}
     for(const args of [{},{account:'foreign'}]){
       const {result,record}=await call(args);
       assert.match(result.content[0].text,/alpha.*beta/);
@@ -350,6 +379,12 @@ test('installed execution keeps the verified target through the last wait on bot
     assert.equal(lostDispatch.record.outcome,'indeterminate');
     assert.equal(lostDispatch.result.isError,true);
     assert.equal(lostDispatch.result.structuredContent.request_id,metadata.envelope.request_id);
+    for(fault of ['conflict-remove','conflict-replace']){
+      const blocked=await call(lost,write.key);
+      assert.equal(blocked.record.outcome,'indeterminate');
+      assert.notEqual(blocked.record.phase,'replay');
+      assert.equal(effects,start+1);
+    }
     fault='retry';
     const repeated=await call(lost,write.key);
     assert.equal(repeated.record.outcome,'indeterminate');
@@ -408,9 +443,10 @@ test('installed execution keeps the verified target through the last wait on bot
     await assert.rejects(executeInstalledTool(tool.key,{account:'beta'},caller),/registry unavailable/);
     await assert.rejects(assertInstalledContinuation(metadata),/registry unavailable/);
     assert.equal(effects,start+4);
+    const personalMetadata=metadata;
     const defty={kind:'defty' as const,org_id:actor.org_id,user_id:actor.user_id,employee_id:uuid(),conversation_id:uuid()};
     assert.deepEqual((await installedToolSchemas(defty)).map(t=>t.name),tools.map(t=>t.key).sort());
-    const beforeUnavailable=effects;
+    let beforeUnavailable=effects;
     await assert.rejects(executeInstalledTool(tool.key,{account:'alpha'},defty));
     assert.equal(effects,beforeUnavailable);
     const {discoverInstalledTools}=await import('../src/lib/app-installed-tool-discovery.js');
@@ -425,10 +461,26 @@ test('installed execution keeps the verified target through the last wait on bot
         assert.ok(invoke);
         await assert.rejects(invoke({account:'alpha'}));
         assert.equal(effects,beforeUnavailable);
-        rows.find(row=>row.account_ref==='alpha')!.installation_id=uuid();
+        const sibling=rows.find(row=>row.account_ref==='alpha')!;
+        sibling.installation_id=uuid();
+        if(fault==='ordinary-denial'){
+          assert.deepEqual(await discoverInstalledTools(defty),found);
+          await executeInstalledTool(tool.key,{account:'beta'},defty);
+          assert.equal(metadata.target.installation_id,installation);
+          assert.equal(effects,++beforeUnavailable);
+          continue;
+        }
         assert.deepEqual(await installedToolSchemas(defty),[]);
         await assert.rejects(executeInstalledTool(tool.key,{account:'beta'},defty));
         assert.equal(effects,beforeUnavailable);
+        sibling.evidence_present=false;
+        const invisible=await discoverInstalledTools(defty);
+        rows=rows.filter(row=>row!==sibling);
+        assert.deepEqual(invisible,await discoverInstalledTools(defty));
+        assert.deepEqual(invisible.unavailable,[]);
+        assert.deepEqual(invisible.tools,found.tools);
+        await executeInstalledTool(tool.key,{account:'beta'},defty);
+        assert.equal(effects,++beforeUnavailable);
       }
     }
     fault='typed-registry';
@@ -437,9 +489,16 @@ test('installed execution keeps the verified target through the last wait on bot
     const typed=await mcpServerV1Routes.request(rpc?'/':'/tools/list',{method:'POST',headers:{authorization:'Bearer fixture','content-type':'application/json'},
       body:JSON.stringify(rpc?{jsonrpc:'2.0',id:2,method:'tools/list'}:{})});
     const refusal=await typed.json() as any;
+    assert.equal(typed.status,503);
+    assert.equal(typed.headers.get('retry-after'),'1');
+    assert.match(refusal.error.message,/retry/i);
     assert.equal(refusal.error.data?.code??refusal.error.code,'APP_REGISTRY_UNAVAILABLE');
     assert.doesNotMatch(JSON.stringify(refusal),new RegExp('secret|alpha|'+installation));
-    assert.equal((await call({account:'beta'})).result.structuredContent.code,'APP_REGISTRY_UNAVAILABLE');
+    const outage=await call({account:'beta'});
+    assert.equal(outage.result.structuredContent.code,'APP_REGISTRY_UNAVAILABLE');
+    assert.equal(outage.status,503);
+    assert.equal(outage.retry,'1');
+    assert.equal(outage.result.structuredContent.retry_after_ms,1000);
     rows[0]!.evidence_present=false;
     const hidden=await discoverInstalledTools(defty);
     rows.shift();
@@ -471,6 +530,7 @@ test('installed execution keeps the verified target through the last wait on bot
     await assert.rejects(executeInstalledTool(tool.key,{account:'alpha'},defty),/ACCESS_DENIED/);
     rows=structuredClone(base);
     const store=await import('../src/lib/app-integration-tool-store.js');
+    metadata=personalMetadata;
     fault='store-ack';
     await assert.rejects(store.beginIntegrationTool(metadata),/acknowledgement lost/);
     assert.equal(await store.beginIntegrationTool(metadata),false);
@@ -482,29 +542,39 @@ test('installed execution keeps the verified target through the last wait on bot
     assert.equal(persisted.get(metadata.envelope.request_id).state,'indeterminate');
     await assert.rejects(store.finishIntegrationTool(metadata.envelope.request_id,'completed',null,metadata),/JOURNAL_STALE/);
     assert.equal(updates,previous+2);
-    for(fault of ['completion-revoke','completion-lost']){
+    for(fault of ['completion-revoke','completion-lost','dispatch-expired','completion-expired']){
+      afterInsert=false;
       dispatched=false;
       rows=structuredClone(base);
       const before=effects;
       const response=await call({account:'beta'});
       assert.equal(response.record.outcome,'indeterminate');
-      assert.equal(effects,before+1);
+      assert.equal(effects,before+(fault==='dispatch-expired'?0:1));
     }
-    for(const scenario of ['stateful-ack','stateful-delay','stateful-competing']){
+    assert.ok(shareLocks>0);
+    for(const scenario of ['stateful-ack','stateful-delay','stateful-competing','stateful-terminal-drift']){
       rows=structuredClone(base);
       dispatched=false;
       fault=scenario;
       const before=effects,args={account:'beta',record_id:uuid()};
       const first=await call(args,write.key);
-      assert.equal(first.record.outcome,'indeterminate');
+      assert.equal(first.record.outcome,scenario==='stateful-terminal-drift'?'ok':'indeterminate');
       const id=metadata.envelope.request_id;
       const saved=persisted.get(id);
-      assert.equal(saved.state,scenario==='stateful-ack'?'completed':'indeterminate');
+      const completed=scenario==='stateful-ack'||scenario==='stateful-terminal-drift';
+      assert.equal(saved.state,completed?'completed':'indeterminate');
       assert.equal(saved.revision,2);
+      if(scenario==='stateful-terminal-drift'){
+        assert.equal(fault,'replaced');
+        const withheld=await call(args,write.key);
+        assert.equal(withheld.record.outcome,'refused');
+        assert.equal(saved.state,'completed');
+        assert.equal(effects,before+1);
+      }
       fault='stateful-replay';
       const replay=await call(args,write.key);
       assert.equal(replay.record.phase,'replay');
-      assert.equal(replay.record.outcome,scenario==='stateful-ack'?'replayed':'indeterminate');
+      assert.equal(replay.record.outcome,completed?'replayed':'indeterminate');
       assert.equal(metadata.envelope.request_id,id);
       assert.equal(effects,before+(scenario==='stateful-delay'?0:1));
     }

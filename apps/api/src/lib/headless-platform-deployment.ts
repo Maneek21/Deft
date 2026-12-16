@@ -1,7 +1,7 @@
 import { constants, lstatSync, type BigIntStats } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
-import { AppConnectionSessionRegistry, AppConnectionSessionRegistryConfigSchema } from './app-connection-session-registry.js';
+import { AppConnectionSessionRegistry, AppConnectionSessionRegistryConfigSchema, connectionProfileDigest } from './app-connection-session-registry.js';
 
 const refused=()=>Error('APP_INTEGRATION_TOOL_ACCESS_DENIED');
 
@@ -10,7 +10,17 @@ const refused=()=>Error('APP_INTEGRATION_TOOL_ACCESS_DENIED');
 export function directRegistry(raw:unknown){
   const config=AppConnectionSessionRegistryConfigSchema.parse(raw);
   new AppConnectionSessionRegistry(config);
-  return new AppConnectionSessionRegistry({schema_version:config.schema_version,entries:config.entries});
+  const registry=new AppConnectionSessionRegistry({schema_version:config.schema_version,entries:config.entries});
+  // The batch reader only returns the scope. Match against the validated
+  // direct profile in this single file snapshot, without exposing it.
+  return Object.assign(registry,{supports(scope:Parameters<typeof registry.protocol>[0],transport:unknown){
+    const entry=config.entries.find(e=>e.org_id===scope.org_id&&e.installation_id===scope.installation_id
+      &&e.runtime_registration_id===scope.runtime_registration_id&&e.runtime_epoch===scope.runtime_epoch
+      &&e.profile.operator_user_id===scope.operator_user_id&&connectionProfileDigest(e.profile)===scope.profile_digest);
+    if(!entry)return false;
+    registry.integrationToolRuntime(scope,entry.profile);
+    return registry.transportDigest(scope.org_id,scope.installation_id,entry.profile)===transport;
+  }});
 }
 
 export async function directDeployment(){
@@ -42,8 +52,8 @@ export async function directDeployment(){
       if(offset!==bytes.length-1)throw refused();
       same(await file.stat({bigint:true}));
     }finally{await file.close();}
-    const registry=directRegistry(JSON.parse(bytes.toString('utf8',0,bytes.length-1)));
+    const registry=directRegistry(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,-1))));
     verify();
-    return {registry,verify};
+    return {registry,verify,supports:registry.supports};
   }catch{throw refused();}
 }

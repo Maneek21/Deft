@@ -10,6 +10,7 @@ function fixture(i:number) {
     account_input_key:'account',data_operations:['record_read'],input_pins:[],visibility:'delegated_tools' }];
   return { id:'g'+i,revision:1,installation_id:String(i),account_ref:'a',resource_binding_id:'r',
     store_key:'records',operations:['read'],active_version_id:'v',active_grant_snapshot_id:'s',
+    registration_id:'reg',runtime_epoch:1,reviewed_profile:'profile',reviewed_transport:'transport',
     sessions:[['session'+i,1,'a','r','connected']],evidence_present:true,binding_revision:1,availability:1,
     membership_revision:1,role:'member',tools,approved:tools };
 }
@@ -44,10 +45,15 @@ test('live account and installation changes on both catalogs, including during a
       const n=target.account_ref==='b'?1:Number(id);
       const row=rows[n]!;
       return { identity:'account-'+n,connection:{account_ref:row.account_ref,session_id:'session'+n,session_revision:1},expires_at:fault==='expired'&&id==='1'?Date.now()-1:Date.now()+10000,scope:{org_id:'o',installation_id:id,app_version_id:row.active_version_id,
-        grant_snapshot_id:'s',resource_binding_id:'r'},delegated_grant:missingGrant ? undefined : {id:'g'+n,revision:row.revision} };
+        grant_snapshot_id:'s',resource_binding_id:'r',runtime_registration_id:'reg',runtime_epoch:1,profile_digest:'profile'},
+        delegated_grant:missingGrant ? undefined : {id:'g'+n,revision:row.revision} };
     },
   };
-  Object.assign(globalThis,{platformFixture:{actor,db,gateway}});
+  let deployments=0,unsupported='';
+  Object.assign(globalThis,{platformFixture:{actor,db,gateway,directDeployment:async()=>{
+    deployments++;
+    return {verify(){},supports:(scope:any,transport:string)=>scope.installation_id!==unsupported&&transport==='transport'};
+  }}});
   const hook = registerHooks({resolve(specifier,ctx,next) {
     const route = ctx.parentURL?.endsWith('/routes/mcp-server-v1.ts');
     const discovery = ctx.parentURL?.endsWith('/lib/app-installed-tool-discovery.ts');
@@ -55,6 +61,7 @@ test('live account and installation changes on both catalogs, including during a
       ? 'export const resolveMcpPrincipal = async () => globalThis.platformFixture.actor;'
       : route && specifier==='../lib/db.js' ? 'export const db={insert:()=>({values:()=>({onConflictDoNothing:async()=>{}})})};'
       : discovery && specifier === './db.js' ? 'export const db = globalThis.platformFixture.db;'
+      : discovery && specifier === './headless-platform-deployment.js' ? 'export const directDeployment = globalThis.platformFixture.directDeployment;'
       : discovery && specifier === './app-integration-runtime-gateway.js'
         ? 'export const getAppIntegrationDataGateway = () => globalThis.platformFixture.gateway;' : '';
     if (!fixture) return next(specifier,ctx);
@@ -87,15 +94,30 @@ test('live account and installation changes on both catalogs, including during a
       if (phase === 'changed') for (const row of rows) { row.revision++; row.active_version_id='v2'; }
       deny=phase === 'lost permission';
       if (phase === 'uninstalled') rows=[];
-      checks=reads=0;
+      checks=reads=deployments=0;
       const catalogs=await Promise.all(Array.from({length:concurrency},()=>list(path)));
       for (const names of catalogs) assert.deepEqual(names,deny && size ? undefined : rows.map(row=>row.tools[0]!.key).sort());
       assert.equal(checks,rows.length*concurrency);
       assert.equal(reads,(rows.length ? 3 : 2)*concurrency);
+      if(!deny)assert.equal(deployments,rows.length?concurrency:0);
       t.diagnostic(JSON.stringify({path,size,concurrency,phase,outerReads:reads,liveGatewayCalls:checks}));
     }
   }
   rows=[fixture(0)];
+  // Keep the original quota matrix intact. The extra eligibility checks
+  // belong to an independent personal credential.
+  const previous={user_id:actor.user_id,token_id:actor.token_id};
+  actor.user_id='deployment-owner';
+  actor.token_id='deployment-token';
+  unsupported='0';
+  for(const path of ['/','/tools/list'])assert.deepEqual(await list(path),[]);
+  unsupported='';
+  for(const patch of [{registration_id:'changed'},{runtime_epoch:2},{reviewed_profile:'changed'},{reviewed_transport:'changed'}]){
+    rows=[{...fixture(0),...patch}];
+    for(const path of ['/','/tools/list'])assert.deepEqual(await list(path),[]);
+  }
+  rows=[fixture(0)];
+  Object.assign(actor,previous);
   missingGrant=true;
   for(const path of ['/','/tools/list']) assert.equal(await list(path),undefined);
   missingGrant=false;

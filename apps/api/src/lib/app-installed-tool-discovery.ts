@@ -108,6 +108,53 @@ export function catalogDeclarations(revision: unknown, raw: unknown, approved: u
   return parsed.data;
 }
 
+// The original attempt is already locked. Acquire the exact positive group
+// without waiting on a revoker, then compare a new statement snapshot. A
+// concurrent UPDATE of any of these rows must wait until our COMMIT.
+async function lockDecisionRows(tx:Pick<AppRunTransaction,'execute'>,actor:AppIntegrationToolCaller,ids:string[]){
+  if(actor.kind!=='personal_mcp'||!ids.length)throw unavailable();
+  const locked=await tx.execute(sql`WITH member_lock AS MATERIALIZED (
+      SELECT org_id,user_id FROM org_members WHERE org_id=${actor.org_id} AND user_id=${actor.user_id}
+        AND is_active AND role<>'guest' FOR SHARE NOWAIT
+    ), grant_lock AS MATERIALIZED (
+      SELECT g.* FROM member_lock m JOIN app_integration_principal_grants g
+        ON g.org_id=m.org_id AND g.owner_user_id=m.user_id
+      WHERE g.principal_id=${actor.principal_id} AND g.principal_kind='personal_mcp'
+        AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() AND g.id=ANY(${sql.param(ids)}::uuid[])
+      ORDER BY g.id FOR SHARE OF g NOWAIT
+    )
+    SELECT g.id,
+    ARRAY(SELECT q.session_id FROM app_connection_sessions q
+      WHERE q.org_id=c.org_id AND q.owner_user_id=c.owner_user_id
+        AND (q.record->'scope'->>'resource_binding_id'=b.id OR q.record->'upgrade'->'source'->>'session_id'=c.session_id)
+      ORDER BY q.session_id FOR SHARE NOWAIT) AS custody,
+    ARRAY(SELECT f.session_id FROM app_connection_forms f
+      WHERE f.org_id=c.org_id AND f.owner_user_id=c.owner_user_id
+        AND (f.session_id=c.session_id OR f.record->'source'->>'session_id'=c.session_id) ORDER BY f.session_id FOR SHARE NOWAIT) AS forms,
+    ARRAY(SELECT k.session_id FROM app_connection_consent_continuations k
+      WHERE k.org_id=c.org_id AND k.owner_user_id=c.owner_user_id
+        AND (k.session_id=c.session_id OR k.source_session_id=c.session_id) ORDER BY k.session_id FOR SHARE NOWAIT) AS continuations,
+    ARRAY(SELECT rb.id FROM app_runtime_bindings rb WHERE rb.org_id=g.org_id AND rb.app_installation_id=i.id
+      AND (rb.runtime_registration_id=r.id OR rb.owner_resource_binding_id=b.id) ORDER BY rb.id FOR SHARE NOWAIT) AS runtime
+    FROM grant_lock g
+    JOIN users u ON u.id=g.owner_user_id
+    JOIN mcp_tokens t ON t.org_id=g.org_id AND t.id=g.principal_id AND t.user_id=g.owner_user_id AND t.revoked_at IS NULL
+    JOIN app_installations i ON i.org_id=g.org_id AND i.id=g.installation_id
+    JOIN app_versions v ON v.org_id=i.org_id AND v.id=i.active_version_id
+    JOIN app_grant_snapshots s ON s.org_id=i.org_id AND s.id=i.active_grant_snapshot_id
+    JOIN app_resource_bindings b ON b.org_id=g.org_id AND b.id=g.resource_binding_id AND b.owner_user_id=g.owner_user_id
+    JOIN app_runtime_registrations r ON r.org_id=b.org_id AND r.id=b.runtime_registration_id
+    JOIN app_owner_connection_admissions a ON a.org_id=r.org_id AND a.id=r.owner_connection_admission_id
+    JOIN org_members op ON op.org_id=r.org_id AND op.user_id=r.operator_user_id
+    JOIN users operator_user ON operator_user.id=op.user_id
+    JOIN capability_provider_snapshots p ON p.org_id=b.org_id AND p.id=b.provider_snapshot_id
+    JOIN app_connection_sessions c ON c.org_id=g.org_id AND c.owner_user_id=g.owner_user_id
+      AND c.record->'scope'->>'installation_id'=i.id AND c.record->'scope'->>'resource_binding_id'=b.id
+      AND c.record->'account'->>'account_ref'=g.account_ref AND c.record->>'state'='connected'
+    ORDER BY g.id FOR SHARE OF u,t,i,v,s,b,r,a,op,operator_user,p,c NOWAIT`);
+  if(!isDeepStrictEqual(locked.rows.map(row=>String(row.id)).sort(),ids.sort()))throw unavailable();
+}
+
 async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string, reserved: Iterable<string> = [],notices=new Set<string>()) {
   const [{db},{getAppIntegrationDataGateway}] = await Promise.all([import('./db.js'),import('./app-integration-runtime-gateway.js')]);
   const blocked = new Set(reserved);
@@ -246,7 +293,7 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
   if(actor.kind!=='defty'&&pending.length!==declared.length)throw unavailable();
   if (!pending.length) return [];
   const gateway = getAppIntegrationDataGateway();
-  type Account=Awaited<ReturnType<typeof gateway.toolAccount>>;
+  type Account=Awaited<ReturnType<typeof gateway.toolAccount>>|Awaited<ReturnType<typeof gateway.toolAccounts>>[number];
   type Decision={kind:'verified';account:Account}|{kind:'unavailable'}|{kind:'unknown';error:unknown};
   const failed=(error:unknown):Decision=>infrastructureFailure(error)?{kind:'unavailable'}:{kind:'unknown',error};
   async function batch(){
@@ -270,18 +317,27 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
       return {kind:'verified',account};
     }catch(error){return failed(error);}
   });
+  const deployment=listing&&decisions.some(d=>d?.kind==='verified')
+    ? await (await import('./headless-platform-deployment.js')).directDeployment().catch(()=>null)
+    : undefined;
   // Compare the complete live snapshot after all account work, including lock waits.
   // No standalone share lock is assumed to survive its statement.
   if (decisions.length!==pending.length || !isDeepStrictEqual(rows,(await current()).rows)) throw unavailable();
+  if(deployment===null)throw new InstalledRegistryUnavailable();
+  try{deployment?.verify();}catch{throw new InstalledRegistryUnavailable();}
   const recheck=async(tx?:Pick<AppRunTransaction,'execute'>)=>{
+    if(tx)await lockDecisionRows(tx,actor,[...new Set(pending.map(item=>String(item.row.id)))]);
     if(!isDeepStrictEqual(rows,(await current(tx)).rows)||earliestExpiry<=Date.now())throw unavailable();
   };
   let earliestExpiry=actor.access_expires_at;
   const candidates:(Candidate & {pin:Omit<VerifiedToolExecution,'report'>})[] = [];
+  const outages:Candidate[]=[];
+  const unsupported=new Set<string>();
   pending.forEach(({installation_id,account_ref,row,declaration},index) => {
     const decision=decisions[index];
     if(!decision)throw unavailable();
     if(decision.kind==='unavailable'){
+      outages.push({installation_id,account_ref,declaration});
       notices.add(installation_id);
       if(actor.kind==='personal_mcp'&&!listing)throw new InstalledRegistryUnavailable();
       return;
@@ -310,6 +366,8 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
         && entry[1]===connection.session_revision && entry[2]===account_ref
         && entry[3]===row.resource_binding_id && entry[4]==='connected')) return invalid();
     earliestExpiry=Math.min(earliestExpiry,account.expires_at);
+    if(deployment&&(row.registration_id!==account.scope.runtime_registration_id||row.runtime_epoch!==account.scope.runtime_epoch
+      ||row.reviewed_profile!==account.scope.profile_digest||!deployment.supports(account.scope,row.reviewed_transport)))unsupported.add(declaration.key);
     const target={installation_id,account_ref,store_key:declaration.store_key,resource_binding_id:String(row.resource_binding_id)};
     const verify:VerifiedToolExecution['recheck']=async(tx,digest)=>{
       if(digest!==undefined&&(!digest||row.reviewed_transport!==digest||row.reviewed_profile!==account.scope.profile_digest
@@ -326,9 +384,11 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
     group.push(item);
     groups.set(item.declaration.key,group);
   }
-  const valid=[...groups.values()].filter(group=>actor.kind==='defty'
-    ? sameDeclaration(declared.filter(item=>item.declaration.key===group[0]!.declaration.key))
-    : compatible(group)).flat();
+  const valid=[...groups.values()].filter(group=>{
+    const name=group[0]!.declaration.key;
+    if(actor.kind==='defty')return sameDeclaration([...group,...outages.filter(item=>item.declaration.key===name)]);
+    return !unsupported.has(name)&&compatible(group);
+  }).flat();
   if(requested && valid.length!==candidates.length)throw Error('APP_INSTALLED_TOOL_AMBIGUOUS');
   if(!Number.isFinite(earliestExpiry)||earliestExpiry<=Date.now())throw unavailable();
   // An unattributed omission must never make a personal tool appear unique.

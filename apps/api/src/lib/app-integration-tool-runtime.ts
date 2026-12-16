@@ -204,7 +204,7 @@ export async function executeIntegrationTool(caller:AppIntegrationToolCaller,raw
   await pin.recheck(undefined,preflight.digest);
   preflight.verify();
   signal?.throwIfAborted();
-  if(account.expires_at<=Date.now())throw denied();
+  if(Math.min(account.expires_at,metadata.authority_expires_at,actor.access_expires_at,Date.parse(outer.expires_at))<=Date.now())throw denied();
  }
  // A lost insert acknowledgement can leave a durable inflight row. There is
  // no existing journal state that proves a consumed request was never sent.
@@ -214,8 +214,17 @@ export async function executeIntegrationTool(caller:AppIntegrationToolCaller,raw
    ||original.metadata.caller.kind!==actor.kind||original.metadata.caller.principal_id!==actor.principal_id||original.metadata.input_digest!==metadata.input_digest||original.metadata.envelope.tool_key!==metadata.envelope.tool_key||original.metadata.declaration_digest!==metadata.declaration_digest||!isDeepStrictEqual(original.metadata.target,target))throw denied();
   if(pin&&(!isDeepStrictEqual(original.metadata.grant,pin.grant)||original.metadata.authority_identity!==pin.identity
     ||!isDeepStrictEqual(original.metadata.envelope.connection,pin.connection)||!isDeepStrictEqual(original.metadata.envelope.scope,pin.scope)))throw denied();
-  await currentOriginalTool(original);
-  await fence();
+  const historical=await currentOriginalTool(original);
+  if(pin&&preflight){
+   // The historical envelope may have expired. Only the new verification
+   // lease is live, and it can disclose the old outcome but never resend.
+   const replay=await eligibleDeployment(metadata,historical.account,preflight.registry);
+   await pin.recheck(undefined,replay.digest);
+   replay.verify();
+   signal?.throwIfAborted();
+   if(Math.min(historical.account.expires_at,original.metadata.authority_expires_at,metadata.authority_expires_at,
+     actor.access_expires_at,Date.parse(outer.expires_at))<=Date.now())throw denied();
+  }
   pin?.report({phase:'replay',outcome:installedJournalOutcome(original)});
   return {request_id:request.request_id,state:original.state,run_id:original.run_id,review_required:!!original.prepared&&!original.run_id};
  }
@@ -225,29 +234,32 @@ export async function executeIntegrationTool(caller:AppIntegrationToolCaller,raw
   const original={metadata,state:'inflight' as const,prepared:null,run_id:null,run_input_digest:null,runtime_binding_id:null};
   const fresh=pin?await withAuthorityRegistryScope(()=>currentOriginalTool(original)):await currentOriginalTool(original);
   const registry=pin&&preflight?await finalDeployment(metadata,fresh.account,preflight.registry,pin.recheck):await getAppConnectionSessionRegistry();
-  const endpoint=registry.integrationToolRuntime(account.scope,account.profile);
+  const dispatchAccount=pin?fresh.account:account;
+  const endpoint=registry.integrationToolRuntime(dispatchAccount.scope,dispatchAccount.profile);
   controller.signal.throwIfAborted();
   pin?.report({phase:'dispatch',outcome:'indeterminate'});
   const result=AppIntegrationToolRuntimeResultSchema.parse(await endpoint.request(outer,controller.signal));
   if(result.request_id!==outer.request_id||result.tool_key!==outer.tool_key||result.tool_operation!==outer.tool_operation||result.store_key!==outer.store_key||result.input_digest!==metadata.input_digest)throw denied();
-  controller.signal.throwIfAborted();await currentOriginalTool({metadata,state:'inflight',prepared:null,run_id:null,run_input_digest:null,runtime_binding_id:null});
+  controller.signal.throwIfAborted();
+  const latest=pin?await withAuthorityRegistryScope(()=>currentOriginalTool(original)):await currentOriginalTool(original);
+  const completionDeadline=pin?Math.min(account.expires_at,fresh.account.expires_at,latest.account.expires_at):account.expires_at;
   if(result.outcome!=='completed'){await finishIntegrationTool(outer.request_id,'indeterminate',null,pin?metadata:undefined);return {request_id:outer.request_id,state:'indeterminate'};}
   if(result.data_result?.prepared)verifiedPreparedRecordAction(result.data_result.prepared,action?.action_binding_id,account.store);
   const prepared=declaration.mode==='review'?preparedLocator(result.data_result?.prepared??result.data_result?.prepared_resource):null;
   if(result.data_result&&(result.data_result.request_id!==outer.request_id||!declaration.data_operations.includes(result.data_result.operation as typeof declaration.data_operations[number])))throw denied();
-  if(prepared&&(prepared.snapshot_id!==outer.request_id||prepared.action_key!==declaration.action_key||Date.parse(prepared.expires_at)>account.expires_at))throw denied();
+  if(prepared&&(prepared.snapshot_id!==outer.request_id||prepared.action_key!==declaration.action_key||Date.parse(prepared.expires_at)>completionDeadline))throw denied();
   if(prepared?.kind==='record')for(const [field,value] of [['record_id',prepared.record_id],['expected_revision',prepared.revision]] as const){
    const pin=declaration.input_pins.find(p=>p.operation==='prepare_action'&&p.inner_field===field);
    if(!pin||metadata.field_digests[pin.outer_key]!==integrationDigest(value))throw denied();
   }
   if(pin){
-   const completion=await eligibleDeployment(metadata,account,registry);
+   const completion=await eligibleDeployment(metadata,latest.account,registry);
+   completion.verify();
    await finishIntegrationTool(outer.request_id,'completed',prepared,metadata,async tx=>{
     await pin.recheck(tx,completion.digest);
     controller.signal.throwIfAborted();
-    if(account.expires_at<=Date.now())throw denied();
+    if(completionDeadline<=Date.now())throw denied();
    });
-   completion.verify();
   }else await finishIntegrationTool(outer.request_id,'completed',prepared);
   pin?.report({phase:'dispatch',outcome:prepared?'review_required':'ok'});
   return prepared?{request_id:outer.request_id,state:'completed',review_required:true}:result;

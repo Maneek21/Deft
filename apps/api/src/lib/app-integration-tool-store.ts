@@ -25,8 +25,9 @@ async function boundedTransaction<T>(work:(tx:Executor)=>Promise<T>){
  });
 }
 
-// This transaction owns only SQL. Its last statement compares the full live
-// discovery snapshot while the exact original attempt is held FOR UPDATE.
+// The check locks the member, grants and contributing authority FOR SHARE
+// before comparing a fresh snapshot. Keep those locks and the original
+// attempt through commit. The same order applies to terminal completion.
 export async function decideIntegrationTool(expected:IntegrationToolMetadata,check:DecisionCheck){
  await boundedTransaction(async tx=>{
   if(!await originalAttempt(tx,expected))throw Error('APP_INTEGRATION_TOOL_JOURNAL_STALE');
@@ -78,7 +79,9 @@ export async function finishIntegrationTool(id:string,state:'completed'|'indeter
  return finishAttempt(db,id,state,prepared);
 }
 async function finishAttempt(tx:Executor,id:string,state:'completed'|'indeterminate',prepared:IntegrationPreparedLocator|null,expected?:IntegrationToolMetadata){
- const match=expected?sql`AND revision=1 ${attemptIdentity(expected)}`:sql``;
+ const match=expected?sql`AND revision=1 AND prepared_locator IS NULL AND accepted_run_id IS NULL
+   ${state==='completed'?sql`AND authority_expires_at>clock_timestamp() AND expires_at>clock_timestamp()`:sql``}
+   ${attemptIdentity(expected)}`:sql``;
  const result=await tx.execute(sql`UPDATE app_integration_data_invocations SET state=${state},prepared_locator=${prepared?JSON.stringify(prepared):null}::jsonb,revision=revision+1,updated_at=clock_timestamp() WHERE request_id=${id} AND state='inflight' AND context->>'kind'='tool' ${match} RETURNING request_id`);
  if(result.rows.length!==1)throw Error('APP_INTEGRATION_TOOL_JOURNAL_STALE');
 }
