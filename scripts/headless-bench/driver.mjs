@@ -9,15 +9,20 @@ export {workerQuota} from './worker-quota.mjs';
 import { diagnostic,seriesKey,snapshot,verifyDatabase } from './database.mjs';
 export {verifyDatabase};
 
-export async function watchdog(work,ms,stop) {
+export async function watchdog(work,ms,stop,now=()=>performance.now()) {
+  const start=now();
+  function timeout() {
+    stop();
+    return Object.assign(Error('Timeout'),{code:67});
+  }
   let timer;
   try {
-    return await Promise.race([new Promise((_,reject)=>{
-      timer=setTimeout(()=>{
-        stop();
-        reject(Object.assign(Error('Timeout'),{code:67}));
-      },ms);
+    const result=await Promise.race([new Promise((_,reject)=>{
+      timer=setTimeout(()=>reject(timeout()),ms);
     }),work()]);
+    // Synchronous final payload parsing can finish before a due timer runs.
+    if (now()-start>=ms) throw timeout();
+    return result;
   } finally { clearTimeout(timer); }
 }
 
@@ -60,6 +65,7 @@ export function observeBatch({pages,comparisons},size,elapsed) {
 }
 
 let code=64;
+export {code as exitStatus};
 export async function drive(argv=process.argv.slice(2),launch=spawn,observe=snapshot,configure=provision) {
   code=64;
   const [dir,mode,role,index,...args]=argv;
@@ -155,6 +161,7 @@ export async function drive(argv=process.argv.slice(2),launch=spawn,observe=snap
   }
   let before=capture();
   function checkpoint(key,counts=reported) {
+    const previous=code;
     if (key!=='control/finish') {
       code=55;
       verifyQuota();
@@ -168,7 +175,7 @@ export async function drive(argv=process.argv.slice(2),launch=spawn,observe=snap
     }
     before=after;
     reported.statements=reported.reads=writes.length=0;
-    code=65;
+    code=previous;
   }
   code=65;
   const save = row => {
@@ -269,6 +276,7 @@ export async function drive(argv=process.argv.slice(2),launch=spawn,observe=snap
     checks=Object.fromEntries(['hiddenTaskDenied','readOnlyWriteDenied','moduleParity','privateRead',
       'unrelatedCredentialDenied'].map(key=>[key,reply.checks[key]===true]));
     checkpoint('control/employee',null);
+    code=65;
     await batch(catalog('employee'),'catalog');
   }
   code=69;

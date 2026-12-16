@@ -4,7 +4,7 @@ import { registerHooks } from 'node:module';
 import { quota } from './quota.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { finishBatch, walkCatalogs } from '../../../../scripts/headless-bench/verify.mjs';
+import { finishBatch, validateCatalog, walkCatalogs } from '../../../../scripts/headless-bench/verify.mjs';
 import { Hono } from 'hono';
 
 const [mode, role, dir] = process.argv.slice(2);
@@ -138,8 +138,10 @@ async function run() {
         ? (await walkCatalogs([first],(_,cursor,left)=>measure(app,tokens[profile],{...req,params:{cursor}},left),expires))[0]
         : [first];
       return group;
-    },send,([first],index)=>{
+    },send,(group,index)=>{
       const req=requests[index];
+      const first=group[0];
+      if (req.method==='tools/list' && profile!=='gatewayMiss' && first.status===200) validateCatalog(group);
       if (req.params.name==='task_create') {
         const payload=JSON.parse(JSON.parse(first.wire).result.content[0].text);
         receipts.set(req.params.arguments.title,{id:payload.id,number:payload.number});

@@ -11,8 +11,26 @@ export function workerQuota(mode,id,membership,read,write) {
     throw Error('Worker identity');
   }
   const file='/sys/fs/cgroup'+group+'/cpu.max';
+  const parents=['/sys/fs/cgroup'+group.slice(0,group.lastIndexOf('/'))+'/cpu.max','/sys/fs/cgroup/cpu.max'];
+  function checkParents() {
+    for (const path of parents) {
+      let value;
+      try { value=read(path).trim(); }
+      catch (error) {
+        // The root of a unified hierarchy normally has no cpu.max.
+        if (error.code==='ENOENT' && path==='/sys/fs/cgroup/cpu.max') continue;
+        throw error;
+      }
+      const [quota,period,extra]=value.split(/\s+/);
+      if (extra!==undefined || !Number.isSafeInteger(Number(period)) || Number(period)<=0 ||
+          (quota!=='max' && (!Number.isSafeInteger(Number(quota)) ||
+            Number(quota)*(mode==='small'?16:4)<Number(period)))) throw Error('Restrictive parent CPU limit');
+    }
+  }
+  checkParents();
   if (mode==='small' && read(file).trim()==='14000 200000') write(file,target);
   const verify=()=>{
+    checkParents();
     if (read(file).trim()!==target) throw Error('Worker CPU limit');
   };
   verify();

@@ -22,24 +22,46 @@ export function checkNames(profile, role, actual, sha, trusted = revisions) {
   if (!expected || !isDeepStrictEqual([...actual].sort(), [...expected].sort())) throw Error('Unexpected tool catalog');
 }
 
-export async function catalogPages(next) {
+// While other calls are timed, inspect only the continuation. Most responses
+// have no cursor. An escaped property name also requires parsing the envelope.
+async function collectPages(next) {
   let cursor;
-  const cursors = new Set(), tools = new Set(), pages = [];
+  const cursors=new Set(),pages=[];
   do {
-    const page = await next(cursor);
+    const page=await next(cursor);
     pages.push(page);
-    const result = JSON.parse(page.wire).result;
-    if (!Array.isArray(result?.tools) || !result.tools.length) throw Error('Missing tools');
-    for (const { name } of result.tools) {
-      if (!name || tools.has(name)) throw Error('Duplicate or missing tool');
-      tools.add(name);
+    cursor=page.wire.includes('nextCursor') || page.wire.includes('\\u')
+      ? JSON.parse(page.wire).result?.nextCursor : undefined;
+    if (cursor!==undefined) {
+      if (typeof cursor!=='string' || !cursor || cursors.has(cursor) || pages.length>=128) {
+        throw Error('Invalid catalog cursor');
+      }
+      cursors.add(cursor);
     }
-    cursor = result.nextCursor;
-    if (cursor !== undefined && (typeof cursor !== 'string' || !cursor || cursors.has(cursor) ||
-        pages.length >= 128)) throw Error('Invalid catalog cursor');
-    cursors.add(cursor);
-  } while (cursor !== undefined);
+  } while (cursor!==undefined);
   return pages;
+}
+
+export function validateCatalog(pages) {
+  const names=new Set(),cursors=new Set();
+  if (!pages.length || pages.length>128) throw Error('Invalid catalog length');
+  for (const [i,page] of pages.entries()) {
+    const result=JSON.parse(page.wire).result;
+    if (!Array.isArray(result?.tools) || !result.tools.length) throw Error('Missing tools');
+    for (const {name} of result.tools) {
+      if (!name || names.has(name)) throw Error('Duplicate or missing tool');
+      names.add(name);
+    }
+    const cursor=result.nextCursor;
+    if (i===pages.length-1 ? cursor!==undefined :
+        typeof cursor!=='string' || !cursor || cursors.has(cursor)) throw Error('Invalid catalog cursor');
+    cursors.add(cursor);
+  }
+  return pages;
+}
+
+export async function catalogPages(next) {
+  return validateCatalog(await collectPages(next));
 }
 
 // Keep serialization and write receipt parsing outside concurrent route work.
@@ -56,7 +78,7 @@ export async function finishBatch(id,requests,execute,signal,receipt) {
 export async function walkCatalogs(firstPages, next, expires=Infinity, now=()=>performance.now()) {
   return Promise.all(firstPages.map((first,i) => {
     if (first.timedOut || first.status !== 200) return [first];
-    return catalogPages(cursor => {
+    return collectPages(cursor => {
       if (cursor===undefined) return first;
       const remaining=expires-now();
       if (remaining<=0) throw Object.assign(Error('Timeout'),{code:'BENCH_TIMEOUT'});
@@ -89,10 +111,23 @@ export function validateResult(request, result, ids) {
       data.project_id === ids.project_id && data.task_id === data.id && data.status === 'backlog' &&
       data.assignee_id === null && data.priority === 'p2' && data.identifier === data.task_key &&
       Number.isInteger(data.number) && data.task_key === 'ORD-' + data.number;
-    case 'attention_digest': return data?.workspace?.user?.id === ids.user_id &&
-      data.workspace.org?.id === ids.org_id && data.assigned_tasks?.[0]?.id === ids.task_id &&
-      ['unread_messages','mentions'].every(key => data[key]?.[0]?.id === ids.messages[0] &&
-        data[key][0].user_id === ids.owner && data[key][0].space_id === ids.space_id);
+    case 'attention_digest': {
+      // All seeded tasks share priority and have no due date. Updated time
+      // orders them newest first, just as creation time orders both feeds.
+      const limit=args?.limit;
+      if (!Number.isInteger(limit) || limit<1 || limit>50 ||
+          data?.workspace?.user?.id!==ids.user_id || data.workspace.org?.id!==ids.org_id) return false;
+      const matches=(rows,expected,check)=>Array.isArray(rows) && rows.length===limit &&
+        Array.isArray(expected) && expected.length>=limit &&
+        rows.every((row,i)=>row?.id===expected[i] && check(row,i));
+      return matches(data.assigned_tasks,ids.assigned,(row,i)=>
+        (row.title===undefined || row.title==='Parcel '+i) &&
+        (row.task_key===undefined || row.task_key==='ORD-'+(i+1)) &&
+        (row.project_id===undefined || row.project_id===ids.project_id) &&
+        (row.assignee_id===undefined || row.assignee_id===ids.user_id)) &&
+        ['unread_messages','mentions'].every(key=>matches(data[key],ids.messages,row=>
+          row.user_id===ids.owner && row.space_id===ids.space_id));
+    }
     case 'search': return Array.isArray(data) && data.length === args.limit &&
       ids.messages.every((id,i) => data.some(row => row.type === 'message' && row.id === 'message:' + id &&
         row.snippet?.includes('Parcel update ' + i)));

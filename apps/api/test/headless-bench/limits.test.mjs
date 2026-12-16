@@ -48,8 +48,8 @@ function digest(stamp,spaces=0) {
     setupStatements:0,poolMs:0,lockStatementMs:0,timedOut:false,ms:1};
   const count=s=>2100+s.length+Number(s.includes('01.000Z'));
   const row=analyzeRow({stage:'warmup',kind:'search',profile:'legacy',name:'attention_digest',concurrency:1,
-    request:{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'attention_digest',arguments:{}}},pages:[page]},
-    {user_id:'u',org_id:'org',task_id:'t',messages:['m'],owner:'o',space_id:'s'},count);
+    request:{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'attention_digest',arguments:{limit:1}}},pages:[page]},
+    {user_id:'u',org_id:'org',task_id:'t',assigned:['t'],messages:['m'],owner:'o',space_id:'s'},count);
   assert.ok(row.ok);
   return row;
 }

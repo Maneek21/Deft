@@ -74,13 +74,14 @@ test('write normalization requires a string identifier',()=>{
 });
 
 test('host records quick and round three requests and stops immediately on a full miss timeout',async t=>{
-  const {drive}=await import('../../../../scripts/headless-bench/driver.mjs');
+  const driver=await import('../../../../scripts/headless-bench/driver.mjs');
+  const {drive}=driver;
   const {EventEmitter}=await import('node:events');
   const {PassThrough}=await import('node:stream');
   const {mkdtempSync,readFileSync,writeFileSync,rmSync}=await import('node:fs');
   const {tmpdir}=await import('node:os');
   const {join}=await import('node:path');
-  for(const [timeout,controlled,offset] of [[false,false,true],[true,false],[false,false],[false,true]]) {
+  for(const [timeout,controlled,offset,incomplete,role='guest'] of [[false,false,true],[true,false],[false,false,false,true],[false,false],[false,true],[false,true,false,false,'member']]) {
     const dir=mkdtempSync(join(tmpdir(),'bench-host-'));
     t.after(()=>rmSync(dir,{recursive:true,force:true}));
     writeFileSync(join(dir,'fixture.json'),JSON.stringify({day:1}));
@@ -99,7 +100,7 @@ test('host records quick and round three requests and stops immediately on a ful
           const frame=frames.shift();
           if (frame.edge==='end') calls++;
           send({id,...frame});
-        } else send({id,checks:{},probes:probes.map(probe=>probe==='privateCatalog'
+        } else send({id,checks:{},probes:incomplete?[]:probes.map(probe=>probe==='privateCatalog'
           ? {probe,pages:[{statements:1,reads:1}]} : {probe,statements:1,reads:1})});
       }
       child.stdin.on('data',line=>{
@@ -139,9 +140,12 @@ test('host records quick and round three requests and stops immediately on a ful
       });
       return child;
     };
-    const run=()=>drive(controlled?[dir,'small','guest','3']:[dir,'quick','member','1'],launch,()=>({
+    const run=()=>drive(controlled?[dir,'small',role,'3']:[dir,'quick','member','1'],launch,()=>({
       calls:calls+setup,reads:calls,hidden:'same',created:created.slice(),total:created.length,counter:created.length}),()=>()=>{});
-    if(offset) {
+    if(incomplete) {
+      await assert.rejects(run(),/Incomplete permissions/);
+      assert.equal(driver.exitStatus,68);
+    } else if(offset) {
       await assert.rejects(run(),/Database evidence mismatch/);
     } else if(timeout) {
       await assert.rejects(run(),/Timeout/);
@@ -156,16 +160,19 @@ test('host records quick and round three requests and stops immediately on a ful
           probe:p.probe,statements:v.statements+page.statements,reads:v.reads+page.reads}),{statements:0,reads:0}):p);
         verifySeries(rows.find(r=>r.database).database,samples.map(r=>({...r,...r.pages[0]})),probes);
         assert.ok(samples.filter(r=>r.stage==='warm').every(r=>r.primeMs>0 && r.primeMs<=r.blockElapsedMs));
-        assert.equal(setup,29);
-        assert.equal(resets,35);
-        assert.equal(rows.filter(r=>r.stage==='warm').length,3600);
+        const series=role==='guest'?9:11;
+        assert.equal(setup,(series-2)*4+1);
+        assert.equal(resets,setup+6);
+        assert.equal(samples.filter(r=>r.stage==='blockPrime').length,setup-1);
+        assert.equal(samples.filter(r=>r.stage==='reprime').length,6);
+        assert.equal(rows.filter(r=>r.stage==='warm').length,series*400);
         assert.ok(rows.filter(r=>r.stage==='warm').every(r=>r.blockElapsedMs>0 && r.blockElapsedMs<300000));
         assert.equal(rows.find(r=>r.probe==='write').round,3);
         assert.equal(ops.includes('read'),false);
         assert.equal(ops[ops.indexOf('permissions')-1],'legacy');
       } else assert.equal(rows.filter(r=>r.request).length,22);
       assert.equal(rows.at(-1).complete,true);
-      assert.equal(rows.at(-1).writes,controlled?0:1);
+      assert.equal(rows.at(-1).writes,controlled?(role==='guest'?0:1203):1);
     }
   }
 });
