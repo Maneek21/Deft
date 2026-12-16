@@ -1,16 +1,15 @@
 {
-  "asked_at": "2026-12-16T18:53:41.939Z",
+  "asked_at": "2026-12-16T18:54:11.201Z",
   "jobs": [
     {
-      "name": "k32-place-4",
-      "before": "2bf1d049ee84523535a640b4cdbe65f6809a6273",
+      "name": "k32-film-4",
+      "before": "e9a00e7c84d6bb58f11553dfef4aab5ae37cf436",
       "after": "e9a00e7c84d6bb58f11553dfef4aab5ae37cf436",
       "pages": [
-        "place"
+        "chat"
       ],
       "modes": [
-        "light",
-        "dark"
+        "light"
       ],
       "devices": [
         "laptop",
@@ -22,7 +21,8 @@
       "as": [
         "owner"
       ],
-      "kind": "pictures"
+      "kind": "video",
+      "journey": "approval"
     }
   ]
 }
