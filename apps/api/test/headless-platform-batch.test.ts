@@ -83,6 +83,8 @@ test('catalog and single account decisions and identities agree for the same liv
     const discovery=ctx.parentURL?.endsWith('/app-installed-tool-discovery.ts');
     const stub=ctx.parentURL?.endsWith('/routes/mcp-server-v1.ts')&&specifier==='../lib/mcp-token.js'
       ? 'export const resolveMcpPrincipal=async()=>({kind:"human",role:"member",org_id:"org",user_id:"owner",token_id:"p",scopes:["read:tasks"]});'
+      :ctx.parentURL?.endsWith('/routes/mcp-server-v1.ts')&&specifier==='../lib/db.js'?
+        'export const db={insert:()=>({values:()=>({onConflictDoNothing:async()=>{}})})};'
       :discovery&&specifier==='./db.js'?'export const db=globalThis.accountFixture.discovery;'
       :discovery&&specifier==='./app-integration-runtime-gateway.js'?'export const getAppIntegrationDataGateway=()=>globalThis.accountFixture.gateway;':'';
     if(stub){
@@ -154,19 +156,20 @@ test('catalog and single account decisions and identities agree for the same liv
   };
   Object.assign(fixture,{gateway,discovery});
   const {mcpServerV1Routes}=await import('../src/routes/mcp-server-v1.js');
-  for(state of ['capacity','installed','mixed','uninstalled'])for(const path of ['/','/tools/list']){
+  for(state of ['capacity','installed','mixed','uninstalled'])for(const path of ['/','/tools/list'])await t.test(state+' '+path,async()=>{
     reads=0;
     const response=await mcpServerV1Routes.request(path,{method:'POST',headers:{authorization:'Bearer fixture','content-type':'application/json'},
       body:JSON.stringify(path==='/'?{jsonrpc:'2.0',id:1,method:'tools/list'}:{})});
     const wire=await response.text();
     const json=JSON.parse(wire);
+    assert.ok(Array.isArray((json.result??json).tools),'authorized catalog required even with denied siblings');
     const names=(json.result??json).tools.map((tool:any)=>tool.name).filter((name:string)=>name.startsWith('parcel_catalog_'));
     const expected=Array.from({length:50},(_,i)=>i).filter(i=>state==='capacity'||
       (state!=='uninstalled'&&(state!=='mixed'||i>=10)&&![7,8].includes(i%10)));
     assert.deepEqual(names,expected.map(i=>'parcel_catalog_'+i).sort());
     assert.equal(reads,state==='uninstalled'?0:5);
     assert.doesNotMatch(wire,/session_revision|resource_binding_id|delegated_grant/);
-  }
+  });
   await t.test('strict positional reader is required for integrated acceptance',async()=>{
     assert.equal(strict,true,'requires the reviewed Apps reader');
     for(state of ['absent','timeout','overflow']){

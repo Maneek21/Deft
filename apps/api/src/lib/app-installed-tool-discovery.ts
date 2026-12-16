@@ -1,4 +1,3 @@
-import { AppError } from './app-errors.js';
 import { isDeepStrictEqual } from 'node:util';
 import {createHash,randomUUID} from 'node:crypto';
 import {and,eq,isNull,sql} from 'drizzle-orm';
@@ -13,13 +12,11 @@ const unavailable=()=>Error('APP_INSTALLED_TOOL_UNAVAILABLE');
 const writeOperations=new Set(['record_create','record_save','prepare_action','prepare_resource_action','prepare_record_mirror']);
 export function installedToolIsWrite(declaration:AppIntegrationToolDeclaration){return declaration.data_operations.some(operation=>writeOperations.has(operation));}
 
-/** The name is usable only for one current installation and one signed schema.
- * Multiple account rows inside that installation are selected by the declaration;
- * the existing execution gateway refuses ambiguous or missing account selectors. */
+/** A name must identify exactly one eligible target. */
 export function uniqueInstalledTools(candidates:readonly Candidate[],reserved:Iterable<string>=[]){
  const blocked=new Set(reserved),byName=new Map<string,Candidate[]>();
  for(const candidate of candidates){const name=candidate.declaration.key;if(blocked.has(name))continue;const group=byName.get(name)??[];group.push(candidate);byName.set(name,group);}
- return [...byName.values()].filter(group=>new Set(group.map(row=>row.installation_id)).size===1&&group.every(row=>canonicalAppDataJson(row.declaration)===canonicalAppDataJson(group[0]!.declaration)))
+ return [...byName.values()].filter(group=>group.length===1)
   .map(group=>group[0]!).sort((a,b)=>a.declaration.key.localeCompare(b.declaration.key));
 }
 
@@ -54,17 +51,9 @@ export async function checkAccounts<T extends Target, R>(inputs: T[], check: (in
   const results = new Map<string,R>();
   async function worker() {
     for (const [key,row] of queue) {
-      try { results.set(key,await check(row)); }
-      catch (error) {
-        const authority=await import('./app-integration-tool-authority.js');
-        const PrincipalDenied=Reflect.get(authority,'AppIntegrationToolDenied');
-        if(typeof PrincipalDenied==='function' && error instanceof PrincipalDenied)throw error;
-        const data=await import('./app-integration-data-postgres.js');
-        const denied='isAppIntegrationAccountDenied' in data && typeof data.isAppIntegrationAccountDenied==='function'
-          ? data.isAppIntegrationAccountDenied(error)
-          : error instanceof AppError && error.code==='APP_ACCESS_DENIED' && error.status===403;
-        if(!denied)throw error;
-      }
+      // No pinned error proves a denial specific to this target.
+      // In particular, APP_ACCESS_DENIED also means overflow or caller denial.
+      results.set(key,await check(row));
     }
   }
   await Promise.all([worker(),worker(),worker()]);
@@ -105,7 +94,7 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
         jsonb_agg(jsonb_build_array(c.session_id,c.revision,c.record->'account'->>'account_ref',
           c.record->'scope'->>'resource_binding_id',c.record->>'state',c.xmin::text) ORDER BY c.session_id) AS sessions
       FROM app_connection_sessions c
-      WHERE c.org_id=${actor.org_id} AND c.owner_user_id=${actor.user_id}
+      WHERE c.org_id=${actor.org_id} AND c.owner_user_id=${actor.user_id} AND c.record->>'state'='connected'
       GROUP BY c.record->'scope'->>'installation_id'
     ), owner_apps AS MATERIALIZED (
       SELECT DISTINCT installation_id FROM app_integration_principal_grants
@@ -139,9 +128,23 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
           AND principal_kind=${actor.kind} AND principal_id=${actor.principal_id}
       UNION ALL SELECT 'registry',id::text,xmin::text FROM audit_log WHERE org_id=${actor.org_id}
         AND action IN ('app.upgrade_continuity.registration','app.upgrade_continuity.authorized','app.upgrade_continuity_trust_changed')
+      UNION ALL SELECT 'session',session_id::text,xmin::text FROM app_connection_sessions
+        WHERE org_id=${actor.org_id} AND owner_user_id=${actor.user_id}
+      UNION ALL SELECT 'form',session_id::text,jsonb_build_array(revision,xmin::text)::text FROM app_connection_forms
+        WHERE org_id=${actor.org_id} AND owner_user_id=${actor.user_id}
+      UNION ALL SELECT 'continuation',session_id::text,jsonb_build_array(revision,xmin::text)::text FROM app_connection_consent_continuations
+        WHERE org_id=${actor.org_id} AND owner_user_id=${actor.user_id}
+    ), fingerprints AS (
+      SELECT encode(sha256(convert_to(jsonb_build_array(kind,id,revision)::text,'UTF8')),'hex') AS digest
+      FROM revisions
     ), changes AS MATERIALIZED (
       SELECT
-        (SELECT jsonb_agg(jsonb_build_array(kind,id,revision) ORDER BY kind,id) FROM revisions) AS versions,
+        -- Fixed aggregate state. Include every row, even superseded proof and custody.
+        (SELECT jsonb_build_array(count(*),
+          sum(('x'||substr(digest,1,16))::bit(64)::bigint),
+          sum(('x'||substr(digest,17,16))::bit(64)::bigint),
+          sum(('x'||substr(digest,33,16))::bit(64)::bigint),
+          sum(('x'||substr(digest,49,16))::bit(64)::bigint))::text FROM fingerprints) AS versions,
         ${actor.kind==='defty'?sql`(
           SELECT jsonb_agg(jsonb_build_array(e.xmin::text,sp.xmin::text,sm.xmin::text,participant.id,
               participant.kind,participant.is_agent) ORDER BY participant.id)
@@ -152,15 +155,9 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
             AND e.slug='defty-system' AND e.runtime_kind='defty_system' AND e.is_byoa=false
           HAVING count(*)=2 AND bool_or(participant.id=${actor.user_id} AND participant.kind='human')
             AND bool_or(participant.id=e.user_id AND participant.kind='agent' AND participant.is_agent)
-        )`:sql`true`} AS caller_state,
-        (SELECT jsonb_agg(jsonb_build_array(h.session_id,h.xmin::text) ORDER BY h.session_id)
-         FROM app_connection_sessions h WHERE h.org_id=${actor.org_id} AND h.owner_user_id=${actor.user_id}) AS carriers,
-        (SELECT jsonb_agg(jsonb_build_array(f.session_id,f.revision,f.xmin::text) ORDER BY f.session_id)
-         FROM app_connection_forms f WHERE f.org_id=${actor.org_id} AND f.owner_user_id=${actor.user_id}) AS forms,
-        (SELECT jsonb_agg(jsonb_build_array(k.session_id,k.revision,k.xmin::text) ORDER BY k.session_id)
-         FROM app_connection_consent_continuations k WHERE k.org_id=${actor.org_id} AND k.owner_user_id=${actor.user_id}) AS continuations
+        )`:sql`true`} AS caller_state
     )
-    SELECT (b.id IS NOT NULL AND r.id IS NOT NULL AND a.id IS NOT NULL AND op.user_id IS NOT NULL
+    SELECT (b.id IS NOT NULL AND (b.consent_lifetime='until_revoked' OR b.consent_expires_at>clock_timestamp()) AND r.id IS NOT NULL AND a.id IS NOT NULL AND op.user_id IS NOT NULL
       AND operator_user.id IS NOT NULL AND p.id IS NOT NULL AND c.sessions IS NOT NULL) AS evidence_present,
       c.sessions,
       CASE WHEN row_number() OVER (ORDER BY g.id)=1 THEN to_jsonb(changes) END AS authority_versions,
@@ -181,7 +178,6 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
     LEFT JOIN app_resource_bindings b ON b.org_id=g.org_id AND b.owner_user_id=g.owner_user_id
       AND b.id=g.resource_binding_id AND b.app_installation_id=i.id AND b.state='active'
       AND b.app_version_id=i.active_version_id AND b.grant_snapshot_id=i.active_grant_snapshot_id
-      AND (b.consent_lifetime='until_revoked' OR b.consent_expires_at>clock_timestamp())
     LEFT JOIN app_runtime_registrations r ON r.org_id=b.org_id AND r.id=b.runtime_registration_id
     LEFT JOIN app_owner_connection_admissions a ON a.org_id=r.org_id AND a.id=r.owner_connection_admission_id
     LEFT JOIN org_members op ON op.org_id=r.org_id AND op.user_id=r.operator_user_id AND op.is_active
@@ -192,7 +188,8 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
     LEFT JOIN mcp_tokens t ON t.org_id=g.org_id AND t.user_id=g.owner_user_id AND t.id=g.principal_id
       AND t.revoked_at IS NULL AND t.principal_kind='human' AND t.agent_employee_id IS NULL
     WHERE g.org_id=${actor.org_id} AND g.owner_user_id=${actor.user_id} AND g.principal_kind=${actor.kind}
-      AND g.principal_id=${actor.principal_id} AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()
+      AND g.principal_id=${actor.principal_id} AND g.revoked_at IS NULL AND g.expires_at>statement_timestamp()
+      AND (b.id IS NULL OR b.consent_lifetime='until_revoked' OR b.consent_expires_at IS NULL OR b.consent_expires_at>statement_timestamp())
       AND changes.caller_state IS NOT NULL AND m.role<>'guest' AND i.state='active' AND i.active_grant_snapshot_kind='effective' AND (${actor.kind} <> 'personal_mcp' OR t.app_run_authorization_version=${actor.authorization_version ?? null})
     ORDER BY g.id`);
   const {rows} = await current();
@@ -206,7 +203,12 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
   });
   if (!pending.length) return [];
   // An inner join here could erase one half of a name collision.
-  if (pending.some(({row})=>row.evidence_present!==true)) throw unavailable();
+  for(const {row,account_ref,resource_binding_id} of pending){
+    if(row.evidence_present!==true||!Array.isArray(row.sessions))throw unavailable();
+    const matches=row.sessions.filter(entry=>Array.isArray(entry)&&entry[2]===account_ref
+      && entry[3]===resource_binding_id&&entry[4]==='connected');
+    if(matches.length!==1)throw unavailable();
+  }
   const gateway = getAppIntegrationDataGateway();
   const listing = !requested && actor.kind === 'personal_mcp';
   const accounts = listing
@@ -216,9 +218,6 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
       if (!account) throw unavailable();
       return account;
     });
-  // The previous bulk reader also returned undefined on transient errors.
-  // Only the strict listing contract distinguishes a proven negative.
-  const strict = !listing || 'isAppIntegrationAccountDenied' in await import('./app-integration-data-postgres.js');
   // Compare the complete live snapshot after all account work, including lock waits.
   // No standalone share lock is assumed to survive its statement.
   if (!Array.isArray(accounts) || accounts.length!==pending.length || !isDeepStrictEqual(rows,(await current()).rows)) throw unavailable();
@@ -229,11 +228,8 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
     const account = accounts[index];
     const grant = account?.delegated_grant;
     if (!Object.hasOwn(accounts,index)) throw unavailable();
-    if (account===undefined) {
-      if (!strict) uncertain.add(declaration.key);
-      return;
-    }
-    if (!grant) throw unavailable();
+    // A bare undefined may hide a timeout or caller-wide failure.
+    if (!account || !grant) throw unavailable();
     earliestExpiry=Math.min(earliestExpiry,account.expires_at);
     if (typeof account.identity!=='string'||!account.identity) throw unavailable();
     const connection=account.connection;
@@ -257,6 +253,7 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
     if(seen.has(key))uncertain.add(key);
     seen.add(key);
   }
+  if(requested && uncertain.has(requested))throw Error('APP_INSTALLED_TOOL_AMBIGUOUS');
   const confirmed=candidates.filter(item=>!uncertain.has(item.declaration.key));
   if(!Number.isFinite(earliestExpiry)||earliestExpiry<=Date.now())throw unavailable();
   return confirmed;

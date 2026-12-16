@@ -1,3 +1,4 @@
+import {appDataDenied} from '../src/lib/app-data-authority.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
@@ -35,6 +36,7 @@ test('live account and installation changes on both catalogs, including during a
     },
     async toolAccount(_actor:unknown,target:{ installation_id:string;account_ref?:string }) {
       checks++;
+      if(['principal','overflow','ambiguous','drift'].includes(fault)&&target.installation_id==='1')throw appDataDenied();
       if (deny || (fault==='missing scalar' && target.installation_id==='1')) return undefined;
       if (change) { change=false; rows[0]!.membership_revision++; }
       const id=target.installation_id;
@@ -51,6 +53,7 @@ test('live account and installation changes on both catalogs, including during a
     const discovery = ctx.parentURL?.endsWith('/lib/app-installed-tool-discovery.ts');
     const fixture = route && specifier === '../lib/mcp-token.js'
       ? 'export const resolveMcpPrincipal = async () => globalThis.platformFixture.actor;'
+      : route && specifier==='../lib/db.js' ? 'export const db={insert:()=>({values:()=>({onConflictDoNothing:async()=>{}})})};'
       : discovery && specifier === './db.js' ? 'export const db = globalThis.platformFixture.db;'
       : discovery && specifier === './app-integration-runtime-gateway.js'
         ? 'export const getAppIntegrationDataGateway = () => globalThis.platformFixture.gateway;' : '';
@@ -81,7 +84,7 @@ test('live account and installation changes on both catalogs, including during a
       if (phase === 'uninstalled') rows=[];
       checks=reads=0;
       const catalogs=await Promise.all(Array.from({length:concurrency},()=>list(path)));
-      for (const names of catalogs) assert.deepEqual(names,deny ? [] : rows.map(row=>row.tools[0]!.key).sort());
+      for (const names of catalogs) assert.deepEqual(names,deny && size ? undefined : rows.map(row=>row.tools[0]!.key).sort());
       assert.equal(checks,rows.length*concurrency);
       assert.equal(reads,(rows.length ? 3 : 2)*concurrency);
       t.diagnostic(JSON.stringify({path,size,concurrency,phase,outerReads:reads,liveGatewayCalls:checks}));
@@ -109,9 +112,31 @@ test('live account and installation changes on both catalogs, including during a
     assert.equal(await list(path),undefined);
     rows=[fixture(0),fixture(1)];
     rows[1]!.tools[0]!.key='parcel_catalog_0';
+    for(fault of ['principal','overflow','ambiguous','drift']){
+      assert.equal(await list(path),undefined);
+      await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]));
+    }
+    fault='';
+    const checksBefore=checks;
+    rows[1]!.sessions[0]![2]='unrelated';
+    assert.equal(await list(path),undefined);
+    await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]));
+    assert.equal(checks,checksBefore);
+    rows[1]!.sessions[0]![2]='a';
     fault='expired';
     assert.equal(await list(path),undefined);
     await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]));
+    async function refusal(){
+      const params={name:'parcel_catalog_0',arguments:{}};
+      const res=await mcpServerV1Routes.request(path==='/'?'/':'/tools/call',{method:'POST',
+        headers:{'content-type':'application/json',authorization:'Bearer fixture'},
+        body:JSON.stringify(path==='/'?{jsonrpc:'2.0',id:1,method:'tools/call',params}:params)});
+      const body=await res.json() as any;
+      const result=body.result??body;
+      assert.equal(result.isError,true);
+      assert.match(result.content[0].text,/No action was attempted/);
+    }
+    await refusal();
     fault='missing scalar';
     await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]));
     fault='timeout';
@@ -119,12 +144,13 @@ test('live account and installation changes on both catalogs, including during a
     await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]));
     fault='';
     assert.deepEqual(await list(path),[]);
-    assert.equal(await resolveInstalledTool('parcel_catalog_0',caller,[]),undefined);
+    await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]),/AMBIGUOUS/);
     await assert.rejects(resolveInstalledTool('parcel_catalog_0',{...caller,user_id:''},[]));
+    await refusal();
     rows[1]!.installation_id='0';
     rows[1]!.account_ref='b';
     rows[1]!.sessions[0]![2]='b';
     assert.deepEqual(await list(path),[]);
-    assert.equal(await resolveInstalledTool('parcel_catalog_0',caller,[]),undefined);
+    await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]),/AMBIGUOUS/);
   }
 });

@@ -81,12 +81,22 @@ test('discovery discards authority changed by another connection during account 
     assert.equal(checks,before+1);
     mutation='';
   }
+  await reader.query("UPDATE app_resource_bindings SET consent_lifetime=NULL, consent_expires_at=now()-interval '1 minute'");
+  const beforeExpiry=checks;
+  assert.deepEqual(await installedToolSchemas(personal),[]);
+  assert.equal(checks,beforeExpiry);
+  await reader.query("UPDATE app_resource_bindings SET consent_expires_at=now()+interval '1 minute'");
+  await race("UPDATE app_resource_bindings SET consent_expires_at=now()-interval '1 minute'",personal);
+  await reader.query("UPDATE app_resource_bindings SET consent_lifetime='until_revoked',consent_expires_at=NULL");
   await race(`INSERT INTO app_resource_bindings(org_id,owner_user_id,id,app_installation_id,state)
     VALUES ('${org}','${owner}','${randomUUID()}','${id}','active')`,personal);
   await race("INSERT INTO audit_log(org_id,id,action) VALUES ('"+org+"','"+randomUUID()+"','app.upgrade_continuity_trust_changed')",personal,true);
   await race("UPDATE mcp_tokens SET revoked_at=now()",personal);
   await reader.query("UPDATE app_integration_principal_grants SET principal_kind='defty',principal_id=$1",[owner]);
   assert.equal((await installedToolSchemas(defty)).length,1);
+  await reader.query("UPDATE spaces SET type='agent_conversation'");
+  assert.deepEqual(await installedToolSchemas(defty),[]);
+  await reader.query("UPDATE spaces SET type='dm'");
   for(const change of ["UPDATE agent_employees SET is_active=false","UPDATE spaces SET is_archived=true","DELETE FROM space_members"]){
     await race(change,defty,true);
     if(change.startsWith('UPDATE'))await reader.query('UPDATE agent_employees SET is_active=true; UPDATE spaces SET is_archived=false');
