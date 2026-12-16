@@ -74,6 +74,8 @@ window.__mountTwins = () => show(createElement('div', null, [createElement('span
 
 const SAME_KEY = /two children with the same key/;
 const chips = (tab: any) => tab.locator('[aria-label="Workspace attention"] > *');
+/** The words of each row. A row also carries its avatar and its "Review" button (170). */
+const titles = (tab: any) => tab.locator('[aria-label="Workspace attention"] [data-row-title]').allInnerTexts();
 
 test('the harness sees React report two children with the same key', async (t) => {
   const { tab, reported } = await open(t);
@@ -92,7 +94,7 @@ test('two approvals waiting on one agent for the same action are two chips, and 
   await chips(tab).first().waitFor();
   assert.equal(await chips(tab).count(), 2);
   // The action name reads as words (formatAttentionTitle, release 164), on both chips.
-  assert.deepEqual(await chips(tab).allInnerTexts(), ['Scout needs approval: Save note to wiki', 'Scout needs approval: Save note to wiki']);
+  assert.deepEqual(await titles(tab), ['Scout needs approval: Save note to wiki', 'Scout needs approval: Save note to wiki']);
   assert.equal(await tab.locator('[aria-label="Workspace attention"] > a[href="/inbox?tab=approvals"]').count(), 2, 'both are links to the Inbox');
   assert.deepEqual(reported, []);
 });
@@ -105,7 +107,7 @@ test('two failed actions of one agent with no link are two chips, and React repo
   await tab.evaluate((items: unknown) => (window as any).__mountChips(items), [failure('act-1'), failure('act-2')]);
   await chips(tab).first().waitFor();
   assert.equal(await chips(tab).count(), 2);
-  assert.deepEqual(await chips(tab).allInnerTexts(), ['Scout action failed: Save note to wiki', 'Scout action failed: Save note to wiki']);
+  assert.deepEqual(await titles(tab), ['Scout action failed: Save note to wiki', 'Scout action failed: Save note to wiki']);
   assert.equal(await tab.locator('[aria-label="Workspace attention"] > a').count(), 0, 'neither is a link');
   assert.deepEqual(reported, []);
 });

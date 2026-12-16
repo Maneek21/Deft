@@ -7,19 +7,21 @@
 import useSWR from 'swr';
 import { api } from '@/lib/api';
 
-async function fetchCount(): Promise<number> {
+// Null is a count that did not load. The bell shows none for it, and Home does not call that a day with nothing.
+async function fetchCount(): Promise<number | null> {
   const res = await api.get('/api/attention?lane=needs_you&limit=1');
-  if (!res.ok) return 0;
+  if (!res.ok) return null;
   const body = await res.json() as { counts?: { needs_you?: { unseen?: number } } };
-  return body.counts?.needs_you?.unseen ?? 0;
+  const unseen = body.counts?.needs_you?.unseen;
+  return typeof unseen === 'number' ? unseen : null;
 }
 
 export function useInboxCount() {
-  const { data } = useSWR<number>(
+  const { data, error } = useSWR<number | null>(
     '/api/attention?lane=needs_you&limit=1',
     fetchCount,
-    { refreshInterval: 15_000, revalidateOnFocus: true, fallbackData: 0 },
+    { refreshInterval: 15_000, revalidateOnFocus: true },
   );
   const count = data ?? 0;
-  return { count, hasUnread: count > 0 };
+  return { count, hasUnread: count > 0, known: typeof data === 'number' && !error };
 }

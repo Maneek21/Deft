@@ -84,6 +84,9 @@ export type WidgetDefinition<Config = unknown> = {
   minSize: WidgetSize;
   maxSize?: WidgetSize;
 
+  /** Can be moved and resized, but not removed. */
+  fixed?: boolean;
+
   /** Gate visibility based on context (e.g. manager-only). */
   visibleWhen?: (ctx: WidgetContext) => boolean;
 
