@@ -1,8 +1,7 @@
 {
-  "lane": "measure-attn26-final2",
-  "sha": "3f976d7a9c874cf839ee7098314b4d60f77a4648",
-  "base": "3f976d7a9c874cf839ee7098314b4d60f77a4648",
+  "lane": "SPEED-S2",
+  "sha": "dafe51dfd67a5f82446e9058fb03ddd533d13747",
+  "base": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
   "api": true,
-  "only": "attn",
-  "at": "2026-12-15T19:07:31.487554+00:00"
+  "at": "2026-12-16T13:58:14.991Z"
 }
