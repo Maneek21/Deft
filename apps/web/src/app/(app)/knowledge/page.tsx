@@ -3,7 +3,7 @@ import { NativeMentionTextarea } from '@/components/native-mention-textarea';
 import { NativeMentionMarkdown } from '@/components/native-mention-markdown';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 
-import { useState, useEffect, useLayoutEffect, useCallback, useRef, lazy, Suspense } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, useSyncExternalStore, lazy, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { PageHeader } from '@/components/page-header';
 import { OverflowMenu } from '@/components/overflow-menu';
-import { AppDialog } from '@/components/overlay-primitives';
+import { AppBottomSheet, AppDialog } from '@/components/overlay-primitives';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { Callout } from '@/components/controls/callout';
 import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
@@ -31,6 +31,9 @@ import {
   WIKI_TYPES, WIKI_TYPE_VISUALS, refusalWords, wikiTypeVisual, type MemoryRoutablePage,
 } from '@/components/wiki-marks';
 import { AppIntegrationKnowledgeCitation } from '@/lib/app-experience-knowledge-citation';
+import { GraphNoLines, graphCountWords, linesOf, reasonOf, type GraphEdgeData } from './graph-lines';
+import { graphKeyOf, scopeOfAddress, viewOfAddress, withGraphScope, type GraphScope, type KnowledgeView } from './knowledge-address';
+import { useNativeMentionsCapability } from '@/lib/native-mentions';
 
 const WIKI_SCOPES = ['org', 'space', 'user'] as const;
 
@@ -38,7 +41,6 @@ const WIKI_SCOPES = ['org', 'space', 'user'] as const;
 const TOUCH_LINK = 'max-[720px]:min-h-11 pointer-coarse:min-h-11';
 const TOUCH_SLIDER = 'h-8 max-[720px]:h-11 pointer-coarse:h-11';
 
-type KnowledgeView = 'pages' | 'graph' | 'activity' | 'stats' | 'doctor';
 
 const VIEWS: ReadonlyArray<{ id: KnowledgeView; label: string }> = [
   { id: 'pages', label: 'Pages' },
@@ -47,6 +49,21 @@ const VIEWS: ReadonlyArray<{ id: KnowledgeView; label: string }> = [
   { id: 'stats', label: 'Stats' },
   { id: 'doctor', label: 'Doctor' },
 ];
+
+const PHONE = '(max-width: 767px)';
+
+/** True below 768 px: the page opened from the map is a sheet there, a side panel above. False on the server. */
+function useIsPhone(): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      const query = window.matchMedia(PHONE);
+      query.addEventListener('change', onChange);
+      return () => query.removeEventListener('change', onChange);
+    },
+    () => window.matchMedia(PHONE).matches,
+    () => false,
+  );
+}
 
 function formatActivityDetails(operation: string, details: any): string {
   if (!details) return '';
@@ -316,7 +333,8 @@ export default function KnowledgePage() {
     currentSession: () => exportSessionRef.current,
     state: (busy, error) => { setExporting(busy); setExportError(error); },
   });
-  const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
+  // A page in the address is open from the first render: nothing under it is fetched first.
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(() => searchParams.get('slug'));
   const activeSlug = useRef(selectedSlug);
   useEffect(() => { activeSlug.current = selectedSlug; }, [selectedSlug]);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -345,12 +363,16 @@ export default function KnowledgePage() {
   const historyLoading = !historyCurrent || historySnapshot.status === 'loading';
   const historyError = historyCurrent && historySnapshot.status === 'error';
   const [selectedVersion, setSelectedVersion] = useState<any>(null);
-  const [showGraph, setShowGraph] = useState(false);
-  const [graphData, setGraphData] = useState<{ nodes: any[]; edges: any[]; mode?: string; scope_label?: string; space_id?: string | null } | null>(null);
-  const [graphLoading, setGraphLoading] = useState(false);
-  const [graphMode, setGraphMode] = useState<'org' | 'space'>('org');
-  const [graphSpaceId, setGraphSpaceId] = useState<string>('');
-  const [graphIncludeOrg, setGraphIncludeOrg] = useState(true);
+  // Knowledge opens on the map; the address says otherwise (viewOfAddress).
+  const [showGraph, setShowGraph] = useState(() => viewOfAddress(searchParams) === 'graph');
+  /** `key` says which scope the map was fetched for (graphKeyOf). */
+  const [graphData, setGraphData] = useState<{ key: string; nodes: any[]; edges: GraphEdgeData[]; total?: number; mode?: string; scope_label?: string; space_id?: string | null } | null>(null);
+  // The map starts as loading, never as an empty map before its first answer.
+  const [graphLoading, setGraphLoading] = useState(() => viewOfAddress(searchParams) === 'graph');
+  // The map's scope starts from the address, so a link to a channel's map fetches only that map.
+  const [graphMode, setGraphMode] = useState<'org' | 'space'>(() => scopeOfAddress(searchParams).mode ?? 'org');
+  const [graphSpaceId, setGraphSpaceId] = useState<string>(() => scopeOfAddress(searchParams).spaceId ?? '');
+  const [graphIncludeOrg, setGraphIncludeOrg] = useState(() => scopeOfAddress(searchParams).includeOrg ?? true);
   const [spaces, setSpaces] = useState<SpaceOption[]>([]);
   const [spacesLoading, setSpacesLoading] = useState(false);
   const [spacesFailed, setSpacesFailed] = useState(false);
@@ -359,7 +381,47 @@ export default function KnowledgePage() {
   // An answer or a graph that comes back after a newer request is thrown away.
   const askRequest = useRef(0);
   const graphRequest = useRef(0);
-  const [viewMode, setViewMode] = useState<'pages' | 'activity' | 'stats' | 'doctor'>('pages');
+  const [viewMode, setViewMode] = useState<'pages' | 'activity' | 'stats' | 'doctor'>(() => {
+    const view = viewOfAddress(searchParams);
+    return view === 'graph' ? 'pages' : view;
+  });
+  // A page pressed on the map opens beside it (a sheet on a phone) and the map stays. The address then holds
+  // ?view=graph&slug=…, so Back closes the page and a link opens it the same way. A bare ?slug= opens the whole page.
+  const [inPanel, setInPanel] = useState(() => Boolean(searchParams.get('slug')) && searchParams.get('view') === 'graph');
+  const pushedPanel = useRef(false);
+  const addressSlug = useRef<string | null>(null);
+  const isPhone = useIsPhone();
+  // A page opened from the map stands beside it (a sheet on a phone); any other opens as the whole page.
+  const mapPanel = showGraph && inPanel && selectedSlug !== null;
+  /** A key press opened the page beside the map: the focus moves to it. */
+  const focusPanel = useRef(false);
+  // Only what is on screen is fetched: the map unless a page covers it, the list on the Pages tab.
+  const graphShown = showGraph && !(selectedSlug !== null && !mapPanel);
+  const pagesShown = !showGraph && viewMode === 'pages' && selectedSlug === null;
+  const shown = useRef({ graph: graphShown, pages: pagesShown });
+  shown.current = { graph: graphShown, pages: pagesShown };
+  const graphScope = useRef<GraphScope>({ mode: graphMode, spaceId: graphSpaceId, includeOrg: graphIncludeOrg });
+  graphScope.current = { mode: graphMode, spaceId: graphSpaceId, includeOrg: graphIncludeOrg };
+  /** The map's scope as it is fetched. */
+  const graphKey = graphKeyOf(graphScope.current);
+  /**
+   * The scope chosen while a page the map opened stood beside it. That page's step in the history sits on the map as it
+   * was, so whichever Back closes the page lands there; the address is then set to this scope.
+   */
+  const scopeAfterBack = useRef<GraphScope | null>(null);
+  const mentionsOn = useNativeMentionsCapability();
+  /** Under 1052 px the page lies over the map (as the container query in the markup says). */
+  const [panelOver, setPanelOver] = useState(false);
+  // Watched from whenever the map's box is in the page, however the map came to be shown.
+  const mapObserver = useRef<ResizeObserver | null>(null);
+  const mapArea = useCallback((area: HTMLDivElement | null) => {
+    mapObserver.current?.disconnect();
+    mapObserver.current = null;
+    if (!area || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => setPanelOver(entry!.contentRect.width < 1052));
+    observer.observe(area);
+    mapObserver.current = observer;
+  }, []);
   const [activityLog, setActivityLog] = useState<any[]>([]);
   const [activityLoading, setActivityLoading] = useState(false);
   const [stats, setStats] = useState<any>(null);
@@ -444,38 +506,47 @@ export default function KnowledgePage() {
     }
 
     const viewParam = searchParams.get('view');
-    if (viewParam === 'graph') {
+    const addressView = viewOfAddress(searchParams);
+    if (addressView === 'graph') {
       setShowGraph(true);
       setViewMode('pages');
-    } else if (viewParam === 'activity' || viewParam === 'stats' || viewParam === 'doctor' || viewParam === 'pages') {
+    } else {
       setShowGraph(false);
-      setViewMode(viewParam);
+      setViewMode(addressView);
     }
 
-    const graphModeParam = searchParams.get('graphMode') ?? searchParams.get('graph');
-    const spaceParam = searchParams.get('space_id') ?? searchParams.get('space') ?? searchParams.get('graph_space_id');
-    const includeOrgParam = searchParams.get('include_org') ?? searchParams.get('includeOrg');
-    if (viewParam === 'graph' || graphModeParam || spaceParam) {
-      setShowGraph(true);
-      setViewMode('pages');
-    }
-    if (graphModeParam === 'org' || graphModeParam === 'space') {
-      setGraphMode(graphModeParam);
-    } else if (spaceParam) {
-      setGraphMode('space');
-    }
-    if (spaceParam) {
-      setGraphSpaceId(spaceParam);
-    }
-    if (includeOrgParam !== null) {
-      setGraphIncludeOrg(!['0', 'false', 'no'].includes(includeOrgParam.toLowerCase()));
+    // Back from a page beside the map, after the map's scope was changed: the map stays as chosen, and the address
+    // says so. Otherwise the address sets the scope.
+    const held = scopeAfterBack.current;
+    const landed = held !== null && !searchParams.get('slug');
+    if (landed) scopeAfterBack.current = null;
+    if (held && landed && addressView === 'graph') {
+      router.replace(`/knowledge?${withGraphScope(searchParams, held).toString()}`);
+    } else {
+      const scope = scopeOfAddress(searchParams);
+      if (scope.mode) setGraphMode(scope.mode);
+      if (scope.spaceId) setGraphSpaceId(scope.spaceId);
+      if (scope.includeOrg !== undefined) setGraphIncludeOrg(scope.includeOrg);
     }
 
     const slugParam = searchParams.get('slug');
     if (slugParam) {
       setSelectedSlug(slugParam);
+      setInPanel(viewParam === 'graph');
+    } else if (addressSlug.current) {
+      // Back from a page the address had opened: the view under it shows again, and the page pressed on the map has
+      // the focus again (unless the focus is already somewhere).
+      const was = addressSlug.current;
+      setSelectedSlug(null);
+      setInPanel(false);
+      pushedPanel.current = false;
+      window.setTimeout(() => {
+        if (document.activeElement && document.activeElement !== document.body) return;
+        document.querySelector<SVGGElement>(`[data-graph-node="${CSS.escape(was)}"]`)?.focus();
+      }, 0);
     }
-  }, [searchParams]);
+    addressSlug.current = slugParam;
+  }, [router, searchParams]);
 
   useEffect(() => {
     const handle = window.setTimeout(() => {
@@ -484,13 +555,16 @@ export default function KnowledgePage() {
     return () => window.clearTimeout(handle);
   }, [searchQuery]);
 
-  // Fetch wiki pages list
+  // Fetch wiki pages list, once the Pages tab shows it.
   useEffect(() => {
+    if (!pagesShown) return;
     fetchPages();
     return () => {
       pagesAbortRef.current?.abort();
     };
-  }, [fetchPages]);
+  }, [fetchPages, pagesShown]);
+  /** After a change: the list is fetched again only while it is shown; the Pages tab fetches it when it opens. */
+  const refreshPages = () => { if (shown.current.pages) void fetchPages(); };
 
   useEffect(() => {
     let cancelled = false;
@@ -531,6 +605,76 @@ export default function KnowledgePage() {
       router.replace(qs ? `/knowledge?${qs}` : '/knowledge');
     }
   }, [router, searchParams]);
+
+  /** Opens a page beside the map, and writes it and the map's scope to the address: Back then closes it. */
+  const openFromMap = useCallback((slug: string, how: 'key' | 'pointer' = 'pointer') => {
+    const next = withGraphScope(searchParams, graphScope.current);
+    focusPanel.current = how === 'key';
+    next.set('view', 'graph');
+    next.set('slug', slug);
+    // A page already open beside the map is swapped for this one in the same step; else this is a new step, which
+    // Back undoes. Decided by what is open now, not by the address, which may still be catching up with a Back.
+    const swapping = inPanel && selectedSlug !== null;
+    setInPanel(true);
+    setSelectedSlug(slug);
+    if (swapping) {
+      router.replace(`/knowledge?${next.toString()}`);
+    } else {
+      pushedPanel.current = true;
+      router.push(`/knowledge?${next.toString()}`);
+    }
+  }, [router, searchParams, inPanel, selectedSlug]);
+
+  /** The panel's own Back: as the browser's Back when the map opened it, else the address loses the page. */
+  const closePanel = useCallback(() => {
+    const slug = selectedSlug;
+    setSelectedSlug(null);
+    setInPanel(false);
+    if (pushedPanel.current) {
+      pushedPanel.current = false;
+      router.back();
+    } else {
+      const next = withGraphScope(searchParams, graphScope.current);
+      next.delete('slug');
+      next.set('view', 'graph');
+      router.replace(`/knowledge?${next.toString()}`);
+    }
+    // The page that was pressed has the focus again.
+    if (slug) window.setTimeout(() => document.querySelector<SVGGElement>(`[data-graph-node="${CSS.escape(slug)}"]`)?.focus(), 0);
+  }, [router, searchParams, selectedSlug]);
+
+  /** A linked page opened from a page: beside the map it takes the place in the panel and in the address. */
+  const openPage = (slug: string) => {
+    if (showGraph && inPanel) {
+      const next = new URLSearchParams(searchParams.toString());
+      next.set('slug', slug);
+      router.replace(`/knowledge?${next.toString()}`);
+      // The row pressed goes with the page it was on: the focus starts the new page.
+      focusPanel.current = true;
+    }
+    setSelectedSlug(slug);
+  };
+
+  /**
+   * A change of the map's scope is written to the address, so that Back and a page opened from the map keep it. With a
+   * page the map opened beside it, the step under that page still holds the old scope: either Back lands there and is
+   * set to this scope (scopeAfterBack).
+   */
+  const changeGraphScope = (patch: Partial<GraphScope>) => {
+    const scope = { ...graphScope.current, ...patch };
+    if (patch.mode !== undefined) setGraphMode(patch.mode);
+    if (patch.spaceId !== undefined) setGraphSpaceId(patch.spaceId);
+    if (patch.includeOrg !== undefined) setGraphIncludeOrg(patch.includeOrg);
+    if (mapPanel && pushedPanel.current) scopeAfterBack.current = scope;
+    router.replace(`/knowledge?${withGraphScope(searchParams, scope).toString()}`);
+  };
+
+  // A page opened by a key press: the focus goes to the panel's Back, so the page is the next thing the keyboard reaches.
+  useEffect(() => {
+    if (!mapPanel || isPhone || !focusPanel.current) return;
+    focusPanel.current = false;
+    document.querySelector<HTMLElement>('[data-map-panel] [data-panel-back]')?.focus();
+  }, [mapPanel, isPhone, selectedSlug]);
 
   // Fetch page detail when selected
   useEffect(() => {
@@ -586,7 +730,9 @@ export default function KnowledgePage() {
       if (res.ok) {
         if (activeSlug.current !== savedSlug) return;
         setEditing(false);
-        fetchPages();
+        refreshPages();
+        // A new mention draws a new line.
+        if (shown.current.graph) refreshGraph();
         // The edit is saved. If the page cannot be read again, the load says so and offers Try again.
         try {
           const detailRes = await api.get(`/api/wiki/${encodeURIComponent(detail.slug)}`);
@@ -656,14 +802,11 @@ export default function KnowledgePage() {
     }
   };
 
-  const fetchGraph = useCallback(async (
-    mode: 'org' | 'space' = graphMode,
-    spaceId: string = graphSpaceId,
-    includeOrg: boolean = graphIncludeOrg,
-  ) => {
+  const fetchGraph = useCallback(async (mode: 'org' | 'space', spaceId: string, includeOrg: boolean) => {
     const request = ++graphRequest.current;
+    const key = graphKeyOf({ mode, spaceId, includeOrg });
     if (mode === 'space' && !spaceId) {
-      setGraphData({ nodes: [], edges: [], mode, scope_label: 'Channel', space_id: null });
+      setGraphData({ key, nodes: [], edges: [], mode, scope_label: 'Channel', space_id: null });
       setGraphError(false);
       setGraphLoading(false);
       return;
@@ -682,18 +825,24 @@ export default function KnowledgePage() {
         return;
       }
       const data = await res.json();
-      if (request === graphRequest.current) setGraphData(data);
+      if (request === graphRequest.current) setGraphData({ ...data, key });
     } catch {
       if (request === graphRequest.current) setGraphError(true);
     } finally {
       if (request === graphRequest.current) setGraphLoading(false);
     }
-  }, [graphIncludeOrg, graphMode, graphSpaceId]);
+  }, []);
+  /** The map of the scope chosen now (also after an await). */
+  const refreshGraph = useCallback(() => {
+    const { mode, spaceId, includeOrg } = graphScope.current;
+    void fetchGraph(mode, spaceId, includeOrg);
+  }, [fetchGraph]);
 
+  // One fetch for each scope shown: a channel loading in the background does not fetch the company map again.
   useEffect(() => {
-    if (!showGraph) return;
-    fetchGraph(graphMode, graphSpaceId, graphIncludeOrg);
-  }, [fetchGraph, showGraph, graphMode, graphSpaceId, graphIncludeOrg]);
+    if (!graphShown) return;
+    refreshGraph();
+  }, [refreshGraph, graphShown, graphKey]);
 
   const reverseDecision = async (entry: WikiPage, targetReversed: boolean) => {
     setReversingId(entry.id);
@@ -724,16 +873,21 @@ export default function KnowledgePage() {
 
   const deletePage = async () => {
     if (!detail) return;
+    // A late answer acts only on the page it was for: another page opened meanwhile stays open, with no error.
+    const deletedSlug = detail.slug;
+    const fromMap = mapPanel;
     setDeleting(true);
     setDeleteError(false);
     try {
-      const res = await api.delete(`/api/wiki/${encodeURIComponent(detail.slug)}`);
+      const res = await api.delete(`/api/wiki/${encodeURIComponent(deletedSlug)}`);
       if (res.ok) {
-        handleBackToKnowledge();
-        fetchPages();
-      } else setDeleteError(true);
+        refreshPages();
+        if (shown.current.graph) refreshGraph();
+        if (activeSlug.current !== deletedSlug) return;
+        if (fromMap) closePanel(); else handleBackToKnowledge();
+      } else if (activeSlug.current === deletedSlug) setDeleteError(true);
     } catch {
-      setDeleteError(true);
+      if (activeSlug.current === deletedSlug) setDeleteError(true);
     } finally {
       setDeleting(false);
     }
@@ -795,14 +949,24 @@ export default function KnowledgePage() {
     }
   };
 
-  const openKnowledgeView = (next: KnowledgeView) => {
-    if (next === 'graph') {
+  const openKnowledgeView = (view: KnowledgeView) => {
+    if (view === (showGraph ? 'graph' : viewMode)) return;
+    // A page open beside the map closes with it, in the same render: the whole page never shows in between.
+    setSelectedSlug(null);
+    setInPanel(false);
+    pushedPanel.current = false;
+    if (view === 'graph') {
       setShowGraph(true);
       setViewMode('pages');
-      return;
+    } else {
+      setShowGraph(false);
+      setViewMode(view);
     }
-    setShowGraph(false);
-    setViewMode(next);
+    // Each tab is a step in the history, so Back returns to the one before; a shared link opens the same view.
+    const next = view === 'graph' ? withGraphScope(searchParams, graphScope.current) : new URLSearchParams(searchParams.toString());
+    next.set('view', view);
+    next.delete('slug');
+    router.push(`/knowledge?${next.toString()}`);
   };
 
   // Whichever way a view was opened, a tab or a link, it loads what it shows.
@@ -826,15 +990,55 @@ export default function KnowledgePage() {
     setPage(1);
   };
 
-  // Detail view
-  if (selectedSlug) {
+  /**
+   * The lines of the page open beside the map, with the page at the other end and the reason for each. Only from a map
+   * that loaded for the scope chosen now: while it loads or after it fails, no lines of an older map are offered.
+   */
+  const renderConnections = (slug: string) => {
+    if (!graphData || graphData.key !== graphKey || graphLoading || graphError) return null;
+    const nodes: Array<{ id: string; slug: string; title: string; type: string }> = graphData.nodes;
+    const self = nodes.find(n => n.slug === slug);
+    if (!self) return null;
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const rows = linesOf(graphData.edges, self.id).flatMap(({ edge, other }) => {
+      const page = byId.get(other);
+      return page ? [{ edge, page }] : [];
+    });
     return (
-      <div className="flex flex-col h-full p-4 md:p-6 overflow-hidden">
+      <div data-map-connections>
+        <h3 className="deft-section-title mb-2 flex items-center gap-1.5" style={{ color: 'var(--on-surface)' }}>
+          <Link2 size={14} aria-hidden="true" />
+          On the map ({rows.length})
+        </h3>
+        {rows.length === 0 ? (
+          <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>No lines to other pages on this map yet.</p>
+        ) : (
+          <ul className="deft-soft-card overflow-hidden divide-y divide-[var(--ghost-border)]">
+            {rows.map(({ edge, page }) => (
+              <li key={page.id}>
+                <button type="button" onClick={() => openPage(page.slug)}
+                  className="flex w-full min-h-11 flex-col items-start justify-center gap-0.5 px-3 py-2 text-left hover:bg-[var(--bg-hover)] focus-visible:[outline-offset:-2px]">
+                  <span className="flex min-w-0 items-center gap-2">
+                    <WikiTypeTag type={page.type} />
+                    <span className="min-w-0 text-[13px] font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{page.title}</span>
+                  </span>
+                  <span className="text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>{reasonOf(edge)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    );
+  };
+
+  const renderDetail = (panel: boolean) => (
+      <div className={panel ? 'flex min-h-0 flex-1 flex-col overflow-hidden p-3 md:p-4' : 'flex flex-col h-full p-4 md:p-6 overflow-hidden'}>
         {/* Back button + actions */}
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4 flex-shrink-0">
-          <button type="button" onClick={handleBackToKnowledge} className="deft-btn deft-btn-ghost deft-btn-sm">
+          <button type="button" onClick={panel ? closePanel : handleBackToKnowledge} data-panel-back={panel ? '' : undefined} className="deft-btn deft-btn-ghost deft-btn-sm">
             <ArrowLeft size={14} aria-hidden="true" />
-            Back to Knowledge
+            {panel ? 'Back to map' : 'Back to Knowledge'}
           </button>
           {detail && !editing && (
             <div className="flex items-center gap-2">
@@ -877,11 +1081,11 @@ export default function KnowledgePage() {
         )}
 
         {detailStatus === 'not_found' ? (
-          <WikiDetailStateCard status="not_found" onBack={handleBackToKnowledge} />
+          <WikiDetailStateCard status="not_found" onBack={panel ? closePanel : handleBackToKnowledge} />
         ) : detailStatus === 'error' ? (
           <WikiDetailStateCard
             status="error"
-            onBack={handleBackToKnowledge}
+            onBack={panel ? closePanel : handleBackToKnowledge}
             onRetry={() => setDetailReloadToken((n) => n + 1)}
           />
         ) : detailStatus === 'loading' || !detail ? (
@@ -931,9 +1135,14 @@ export default function KnowledgePage() {
                   </>
                 ) : (
                   <>
-                    <h1 className="deft-doc-title mb-1 text-[var(--on-surface)] [overflow-wrap:anywhere]">
-                      {detail.title}
-                    </h1>
+                    {/* Beside the map the page is part of Knowledge, under its heading: a second-level heading, the same look. */}
+                    {panel ? (
+                      <h2 className="deft-doc-title mb-1 text-[var(--on-surface)] [overflow-wrap:anywhere]">{detail.title}</h2>
+                    ) : (
+                      <h1 className="deft-doc-title mb-1 text-[var(--on-surface)] [overflow-wrap:anywhere]">
+                        {detail.title}
+                      </h1>
+                    )}
                     <div data-wiki-meta className="deft-label deft-num flex flex-wrap items-center gap-x-3 gap-y-1">
                       <span className="inline-flex items-center gap-1.5"><WikiTypeTile type={detail.type} size={18} />{wikiTypeVisual(detail.type).label}</span>
                       <MemoryRouteBadge page={detail} />
@@ -975,6 +1184,9 @@ export default function KnowledgePage() {
                 )}
               </div>
 
+              {/* Beside the map: every line of this page and why it is drawn, a row each, reached without a mouse. */}
+              {!editing && panel && renderConnections(detail.slug)}
+
               {/* Linked Pages */}
               {!editing && <NativeMentionBacklinks kind="wiki_page" id={detail.id} />}
               {!editing && detail.linked_pages.length > 0 && (
@@ -985,7 +1197,7 @@ export default function KnowledgePage() {
                   </h3>
                   <div className="deft-soft-card overflow-hidden divide-y divide-[var(--ghost-border)]">
                     {detail.linked_pages.map(lp => (
-                      <button key={lp.slug} type="button" onClick={() => setSelectedSlug(lp.slug)}
+                      <button key={lp.slug} type="button" onClick={() => openPage(lp.slug)}
                         className={`flex w-full min-h-10 items-center gap-2 px-3 py-2 text-left hover:bg-[var(--bg-hover)] focus-visible:[outline-offset:-2px] ${TOUCH_LINK}`}>
                         <WikiTypeTag type={lp.type} />
                         <span className="min-w-0 text-[13px] font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{lp.title}</span>
@@ -1008,7 +1220,7 @@ export default function KnowledgePage() {
                   </h3>
                   <div className="deft-soft-card overflow-hidden divide-y divide-[var(--ghost-border)]">
                     {detail.backlinks.map(bl => (
-                      <button key={bl.slug} type="button" onClick={() => setSelectedSlug(bl.slug)}
+                      <button key={bl.slug} type="button" onClick={() => openPage(bl.slug)}
                         className={`flex w-full min-h-10 items-center gap-2 px-3 py-2 text-left hover:bg-[var(--bg-hover)] focus-visible:[outline-offset:-2px] ${TOUCH_LINK}`}>
                         <WikiTypeTag type={bl.type} />
                         <span className="min-w-0 text-[13px] font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{bl.title}</span>
@@ -1105,8 +1317,8 @@ export default function KnowledgePage() {
           </div>
         )}
       </div>
-    );
-  }
+  );
+  if (selectedSlug && !mapPanel) return renderDetail(false);
 
   const activeView: KnowledgeView = showGraph ? 'graph' : viewMode;
   const spinner = (label: string) => (
@@ -1182,13 +1394,24 @@ export default function KnowledgePage() {
         className={`flex flex-col px-4 pb-4 md:min-h-0 md:flex-1 md:overflow-hidden md:pb-6 ${showGraph ? 'min-h-[480px] flex-1' : 'shrink-0'}`}>
       {/* Graph View — interactive force-directed graph */}
       {showGraph && (
-        <div data-graph-card className="deft-soft-card flex min-h-0 flex-1 flex-col overflow-hidden">
+        // The map, and a page opened from it beside it. Where the map would be left under 640 px wide, the page lies
+        // over the map instead of squeezing it.
+        <div ref={mapArea} className="@container relative flex min-h-0 flex-1 gap-3"
+          onKeyDown={e => {
+            // Escape closes the page beside the map, unless it is being edited or a choice is waiting.
+            if (e.key !== 'Escape' || e.defaultPrevented || !mapPanel || isPhone) return;
+            if (editing || showDeleteConfirm || saving || deleting) return;
+            e.preventDefault();
+            closePanel();
+          }}>
+        <div data-graph-card inert={mapPanel && !isPhone && panelOver ? true : undefined}
+          className="deft-soft-card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div className="flex flex-shrink-0 flex-wrap items-center gap-2 border-b border-[var(--ghost-border)] px-3 py-2">
             <div className="flex items-center gap-1.5" role="group" aria-label="Graph of">
-              <button type="button" aria-pressed={graphMode === 'org'} data-active={graphMode === 'org'} onClick={() => setGraphMode('org')} className="deft-pill">
+              <button type="button" aria-pressed={graphMode === 'org'} data-active={graphMode === 'org'} onClick={() => changeGraphScope({ mode: 'org' })} className="deft-pill">
                 Company
               </button>
-              <button type="button" aria-pressed={graphMode === 'space'} data-active={graphMode === 'space'} onClick={() => setGraphMode('space')} className="deft-pill">
+              <button type="button" aria-pressed={graphMode === 'space'} data-active={graphMode === 'space'} onClick={() => changeGraphScope({ mode: 'space' })} className="deft-pill">
                 Channel
               </button>
             </div>
@@ -1197,7 +1420,7 @@ export default function KnowledgePage() {
                 <select
                   aria-label="Channel for the graph"
                   value={graphSpaceId}
-                  onChange={e => setGraphSpaceId(e.target.value)}
+                  onChange={e => changeGraphScope({ spaceId: e.target.value })}
                   disabled={spacesLoading || spaces.length === 0}
                   className="deft-input !w-auto max-w-[200px]"
                 >
@@ -1207,7 +1430,7 @@ export default function KnowledgePage() {
                     <option key={space.id} value={space.id}>{space.name}</option>
                   ))}
                 </select>
-                <button type="button" aria-pressed={graphIncludeOrg} data-active={graphIncludeOrg} onClick={() => setGraphIncludeOrg(v => !v)} className="deft-pill">
+                <button type="button" aria-pressed={graphIncludeOrg} data-active={graphIncludeOrg} onClick={() => changeGraphScope({ includeOrg: !graphIncludeOrg })} className="deft-pill">
                   Include company memory
                 </button>
               </>
@@ -1217,7 +1440,7 @@ export default function KnowledgePage() {
             </span>
             {!graphLoading && !graphError && graphData && graphData.nodes.length > 0 && (
               <span className="deft-label deft-num">
-                {graphData.scope_label || (graphMode === 'space' ? 'Channel' : 'Company')} &middot; {graphData.nodes.length} pages &middot; {graphData.edges.length} connections
+                {graphData.scope_label || (graphMode === 'space' ? 'Channel' : 'Company')} &middot; {graphCountWords(graphData.nodes.length, graphData.total, graphData.edges.length)}
               </span>
             )}
             <button type="button" onClick={() => fetchGraph(graphMode, graphSpaceId, graphIncludeOrg)} className="deft-btn deft-btn-ghost deft-btn-sm ml-auto">
@@ -1226,7 +1449,7 @@ export default function KnowledgePage() {
           </div>
           {graphMode === 'space' && spacesFailed ? (
             <div className="p-3">{channelsFailed}</div>
-          ) : graphLoading || (graphMode === 'space' && spacesLoading) ? (
+          ) : graphLoading || (!graphData && !graphError) || (graphMode === 'space' && spacesLoading) ? (
             <div className="flex-1">{spinner('Loading graph')}</div>
           ) : graphError ? (
             <div className="p-3">{loadFailed('The graph could not be loaded.', () => void fetchGraph(graphMode, graphSpaceId, graphIncludeOrg))}</div>
@@ -1236,16 +1459,30 @@ export default function KnowledgePage() {
               : nothing('No graph data', 'Pages that link to each other draw it. Add pages on the Pages tab.')
           ) : (
             <div className="flex min-h-0 flex-1 flex-col">
+              {graphData.edges.length === 0 && <GraphNoLines mentions={mentionsOn} />}
               <Suspense fallback={spinner('Loading graph')}>
                 <KnowledgeGraph
                   nodes={graphData.nodes}
                   edges={graphData.edges}
-                  onNodeClick={(slug) => { setShowGraph(false); setSelectedSlug(slug); }}
+                  onNodeClick={openFromMap}
+                  selectedSlug={mapPanel ? selectedSlug : null}
                 />
               </Suspense>
             </div>
           )}
         </div>
+        {mapPanel && !isPhone && (
+          <aside data-map-panel aria-label="Page beside the map"
+            className="deft-soft-card flex w-[400px] max-w-full shrink-0 flex-col overflow-hidden @max-[1052px]:absolute @max-[1052px]:inset-y-0 @max-[1052px]:right-0 @max-[1052px]:z-10 @max-[1052px]:shadow-lg">
+            {renderDetail(true)}
+          </aside>
+        )}
+        </div>
+      )}
+      {mapPanel && isPhone && (
+        <AppBottomSheet open onClose={closePanel} title={detail?.title ?? 'Page'} titleHidden>
+          <div data-map-panel className="flex max-h-[72vh] min-h-[40vh] min-w-0 flex-col">{renderDetail(true)}</div>
+        </AppBottomSheet>
       )}
 
       {/* Activity View */}
@@ -1526,7 +1763,7 @@ export default function KnowledgePage() {
                       <option key={space.id} value={space.id}>{space.name}</option>
                     ))}
                   </select>
-                  <button type="button" aria-pressed={graphIncludeOrg} data-active={graphIncludeOrg} onClick={() => setGraphIncludeOrg(v => !v)} className="deft-pill">
+                  <button type="button" aria-pressed={graphIncludeOrg} data-active={graphIncludeOrg} onClick={() => setGraphIncludeOrg(!graphIncludeOrg)} className="deft-pill">
                     Include company
                   </button>
                 </>
@@ -1738,7 +1975,8 @@ export default function KnowledgePage() {
 
       {/* Create Modal */}
       {showCreate && (
-        <CreatePageModal onClose={() => setShowCreate(false)} onCreated={fetchPages} />
+        <CreatePageModal onClose={() => setShowCreate(false)}
+          onCreated={() => { refreshPages(); if (shown.current.graph) refreshGraph(); }} />
       )}
       {reversing && (
         <ConfirmDialog

@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, gt, ne, sql, or, ilike, inArray, getTableColumns } from 'drizzle-orm';
+import { eq, and, desc, gt, ne, sql, or, ilike, inArray, getTableColumns, isNull, isNotNull } from 'drizzle-orm';
+import { nativeMentionIdsAmong } from '@deft/shared';
+import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, orgMembers, messages } from '@deft/db/schema';
 import { createNotificationsIfAllowed } from '../lib/notification-policy.js';
@@ -13,6 +15,7 @@ import {
   guardedSpaceIdSql,
   guardedSpaceNameSql,
   loadReadableSpaceIdSet,
+  readableSpaceIdsSubquerySql,
   sanitizeWikiOpsLogDetails,
   visibleMessageCitationPredicateSql,
   visibleWikiCitationCountSql,
@@ -28,6 +31,7 @@ import {getAppIntegrationCaptureRuntime} from '../lib/app-integration-capture-se
 import {resourceSyncWebAuthority} from '../lib/app-resource-sync-web-authority.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestRole } from '../lib/guest-org-memory.js';
 import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
+import { buildWikiGraphEdges, type WikiGraphNodeFacts } from '../lib/wiki-graph-edges.js';
 
 /** Notify current wiki readers (except the actor), using the GET/list rule. */
 async function notifyWikiChange(orgId: string, actorId: string, title: string, body: string, slug: string, pageId: string) {
@@ -303,6 +307,140 @@ wikiRoutes.get('/', async (c) => {
   }
 });
 
+/**
+ * The map's lines between the drawn pages (lib/wiki-graph-edges.ts holds the rules). Each fact is read only for these
+ * pages and only as the viewer may see it, so a source they cannot open gives no line and no name:
+ * - link: stored wiki_links rows with both ends drawn (both pages are already visible). Their `context` is not sent.
+ * - mention: wiki-page mentions in the drawn pages' own text that point at another drawn page.
+ * - same_message: the origin message as guardedOriginMessageIdSql gives it, and only while that message is live (not
+ *   deleted, not purged), in this org and in a channel the viewer can read. A reply joins its thread only when the
+ *   thread's first message is live too, in the same org and channel; a reply whose root is gone gives no line.
+ * - same_source: message citations that pass visibleMessageCitationPredicateSql (the rule behind
+ *   visibleWikiCitationCountSql), of a live message in this org. A cited reply counts only while its thread's first
+ *   message is live too, in the same org and channel (the same rule as same_message). Other kinds of source (email,
+ *   apps, tasks) give no line: they are not checked here.
+ * A channel is named only when guardedSpaceNameSql allows it and it is not a direct message or an agent chat.
+ * Also returns the pages whose origin message passed those checks: the route sends a node's origin_message_id only for
+ * them, so a deleted message's id never reaches the map.
+ */
+async function wikiGraphEdges(
+  userId: string,
+  orgId: string,
+  nodes: Array<{ id: string; origin_message_id: string | null; tags: string[] | null }>,
+) {
+  if (nodes.length === 0) return { edges: [], liveOrigins: new Set<string>() };
+  const nodeIds = nodes.map((n) => n.id);
+  const drawn = new Set(nodeIds);
+  const originIds = [...new Set(nodes.map((n) => n.origin_message_id).filter((id): id is string => Boolean(id)))];
+  const namedPlace = (name: string | null, type: string | null) => (name && type !== 'dm' && type !== 'group_dm' && type !== 'agent_conversation' ? name : null);
+  const threadRoot = alias(messages, 'graph_thread_root');
+  type OriginRow = { id: string; parent_id: string | null; root_id: string | null; place: string | null; place_type: string | null };
+  const loadOrigins = async (): Promise<OriginRow[]> => (originIds.length === 0 ? [] : db.select({
+    id: messages.id,
+    parent_id: messages.parent_id,
+    root_id: threadRoot.id,
+    place: guardedSpaceNameSql(userId, messages.space_id, orgId, spaces.name),
+    place_type: spaces.type,
+  })
+    .from(messages)
+    .leftJoin(threadRoot, and(
+      eq(threadRoot.id, messages.parent_id),
+      eq(threadRoot.org_id, orgId),
+      eq(threadRoot.space_id, messages.space_id),
+      eq(threadRoot.is_deleted, false),
+    ))
+    .leftJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, orgId)))
+    .where(and(
+      eq(messages.org_id, orgId),
+      inArray(messages.id, originIds),
+      eq(messages.is_deleted, false),
+      sql`${messages.space_id} IN (${readableSpaceIdsSubquerySql(userId, orgId)})`,
+    )));
+
+  // A cited message counts only while it is live, in this org, and the citation passes the visibility rule. A cited
+  // reply counts only while its thread's first message is live, in the same org and channel.
+  const citedMessage = and(eq(messages.id, wikiCitations.source_id), eq(messages.org_id, orgId));
+  const citedRoot = alias(messages, 'graph_cited_root');
+  const citedRootLive = and(
+    eq(citedRoot.id, messages.parent_id),
+    eq(citedRoot.org_id, orgId),
+    eq(citedRoot.space_id, messages.space_id),
+    eq(citedRoot.is_deleted, false),
+  );
+  const visibleCitation = and(
+    inArray(wikiCitations.page_id, nodeIds),
+    eq(wikiCitations.source_type, 'message'),
+    or(eq(wikiCitations.org_id, orgId), isNull(wikiCitations.org_id)),
+    eq(messages.is_deleted, false),
+    or(isNull(messages.parent_id), isNotNull(citedRoot.id)),
+    visibleMessageCitationPredicateSql(userId, orgId, wikiCitations.source_id, wikiCitations.source_space_id, messages.id, messages.space_id),
+  );
+  // Only sources two or more drawn pages cite can make a line, so the bound below never spends rows on the rest.
+  const sharedSources = db.select({ id: wikiCitations.source_id })
+    .from(wikiCitations)
+    .innerJoin(messages, citedMessage)
+    .leftJoin(citedRoot, citedRootLive)
+    .where(visibleCitation)
+    .groupBy(wikiCitations.source_id)
+    .having(sql`count(DISTINCT ${wikiCitations.page_id}) >= 2`);
+
+  const [links, texts, origins, citations] = await Promise.all([
+    db.select({ source: wikiLinks.source_page_id, target: wikiLinks.target_page_id })
+      .from(wikiLinks)
+      .where(and(
+        eq(wikiLinks.org_id, orgId),
+        inArray(wikiLinks.source_page_id, nodeIds),
+        inArray(wikiLinks.target_page_id, nodeIds),
+      )),
+    db.select({ id: wikiPages.id, content: wikiPages.content })
+      .from(wikiPages)
+      .where(and(eq(wikiPages.org_id, orgId), inArray(wikiPages.id, nodeIds), ilike(wikiPages.content, '%wiki_page%'))),
+    loadOrigins(),
+    db.selectDistinct({
+      page_id: wikiCitations.page_id,
+      source_id: wikiCitations.source_id,
+      place: guardedSpaceNameSql(userId, messages.space_id, orgId, spaces.name),
+      place_type: spaces.type,
+    })
+      .from(wikiCitations)
+      .innerJoin(messages, citedMessage)
+      .leftJoin(citedRoot, citedRootLive)
+      .leftJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, orgId)))
+      .where(and(visibleCitation, inArray(wikiCitations.source_id, sharedSources)))
+      .orderBy(wikiCitations.source_id, wikiCitations.page_id)
+      .limit(nodeIds.length * 20),
+  ]);
+
+  const mentionsOf = new Map<string, string[]>();
+  for (const row of texts) mentionsOf.set(row.id, nativeMentionIdsAmong(row.content, 'wiki_page', drawn));
+  const originOf = new Map(origins.map((row) => [row.id, row]));
+  const sourcesOf = new Map<string, WikiGraphNodeFacts['sources']>();
+  for (const row of citations) {
+    const source = { key: `message:${row.source_id}`, place: namedPlace(row.place, row.place_type) };
+    const held = sourcesOf.get(row.page_id);
+    if (held) held.push(source); else sourcesOf.set(row.page_id, [source]);
+  }
+
+  const liveOrigins = new Set<string>();
+  const edges = buildWikiGraphEdges({
+    links,
+    nodes: nodes.map((node): WikiGraphNodeFacts => {
+      const row = node.origin_message_id ? originOf.get(node.origin_message_id) : undefined;
+      // No row: the message is deleted, purged, or not readable. A reply whose root is gone joins nothing.
+      const live = Boolean(row && (row.parent_id === null || row.root_id !== null));
+      if (live) liveOrigins.add(node.id);
+      return {
+        id: node.id,
+        tags: node.tags ?? [],
+        mentions: mentionsOf.get(node.id) ?? [],
+        origin: live && row ? { message: row.id, root: row.parent_id ?? row.id, place: namedPlace(row.place, row.place_type) } : null,
+        sources: sourcesOf.get(node.id) ?? [],
+      };
+    }),
+  });
+  return { edges, liveOrigins };
+}
+
 // GET /api/wiki/graph — knowledge graph data (must be before /:slug)
 wikiRoutes.get('/graph', async (c) => {
   try {
@@ -343,7 +481,7 @@ wikiRoutes.get('/graph', async (c) => {
       conditions.push(eq(wikiPages.scope, 'org'));
     }
 
-    const nodes = await db.select({
+    const drawn = await db.select({
       id: wikiPages.id,
       slug: wikiPages.slug,
       title: wikiPages.title,
@@ -360,6 +498,7 @@ wikiRoutes.get('/graph', async (c) => {
       ),
       created_via: wikiPages.created_via,
       confidence: wikiPages.confidence,
+      tags: wikiPages.tags,
       origin_space_name: guardedSpaceNameSql(user.id, wikiPages.origin_space_id, user.org_id, spaces.name),
       citation_count: visibleWikiCitationCountSql(user.id, user.org_id),
     })
@@ -372,22 +511,14 @@ wikiRoutes.get('/graph', async (c) => {
       .orderBy(desc(wikiPages.confidence))
       .limit(limit);
 
-    const nodeIds = nodes.map(n => n.id);
-    let edges: { source: string; target: string; context: string | null }[] = [];
-
-    if (nodeIds.length > 0) {
-      edges = await db.select({
-        source: wikiLinks.source_page_id,
-        target: wikiLinks.target_page_id,
-        context: wikiLinks.context,
-      })
-        .from(wikiLinks)
-        .where(and(
-          eq(wikiLinks.org_id, user.org_id),
-          inArray(wikiLinks.source_page_id, nodeIds),
-          inArray(wikiLinks.target_page_id, nodeIds),
-        ));
-    }
+    // The pages the viewer could see in this scope before the limit ("showing N of M"), read beside the lines.
+    const [[counted], { edges, liveOrigins }] = await Promise.all([
+      db.select({ count: sql<number>`count(*)::int` }).from(wikiPages).where(and(...conditions)),
+      wikiGraphEdges(user.id, user.org_id, drawn),
+    ]);
+    // A node names its origin message only while that message is live and its thread root too (the line rules above);
+    // guardedOriginMessageIdSql alone would still pass a deleted message in a readable channel.
+    const nodes = drawn.map((node) => (liveOrigins.has(node.id) ? node : { ...node, origin_message_id: null }));
 
     return c.json({
       mode,
@@ -396,6 +527,7 @@ wikiRoutes.get('/graph', async (c) => {
       include_org: includeOrg,
       nodes,
       edges,
+      total: Math.max(Number(counted?.count ?? 0), nodes.length),
     });
   } catch (err) {
     console.error('Failed to fetch wiki graph:');

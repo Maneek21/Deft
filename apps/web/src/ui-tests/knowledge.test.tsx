@@ -102,7 +102,8 @@ test('the list has one row of views and keeps New on a phone', () => {
 test("a page's title is in the serif; the titles in lists are not", () => {
   const page = source(KNOWLEDGE);
   assert.match(page, /<h1 className="deft-doc-title[^"]*"/);
-  assert.equal((page.match(/deft-doc-title/g) ?? []).length, 2, 'the title read and the title being edited');
+  assert.match(page, /<h2 className="deft-doc-title[^"]*"/, 'beside the map the same title is a second-level heading');
+  assert.equal((page.match(/deft-doc-title/g) ?? []).length, 3, 'the title read (a page, or a page beside the map) and the title being edited');
   for (const file of [PANEL, SKILLS]) assert.doesNotMatch(source(file), /deft-doc-title|font-display/);
 });
 
