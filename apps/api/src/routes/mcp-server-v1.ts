@@ -62,7 +62,7 @@ import {
 } from '../lib/mcp-tools/index.js';
 import type { ToolContext, ToolResult } from '../lib/mcp-tools/types.js';
 import { discoverPersonalInstalledTools } from '../lib/mcp-tools/installed-apps.js';
-import { captureRequestStart, requestStart } from '../lib/headless-platform-request.js';
+import { captureRequestStart, requestStart, responseHook } from '../lib/headless-platform-request.js';
 import {
   HUMAN_TOOLS, HUMAN_WRITE_TOOLS,
   buildHumanToolSchemas,
@@ -554,11 +554,13 @@ async function persistAttempt(entry:Attempt) {
   else await db.insert(oauthAuditEvents).values(entry.row).onConflictDoNothing({target:oauthAuditEvents.id});
 }
 const recovery = new RecordRecovery(persistAttempt);
+const malformedRecovery = new RecordRecovery(persistAttempt);
 let nextCapacityWarning=0;
 async function recordAttempt(make:(id:string)=>Attempt,bounded=false){
   const entry=make(randomUUID());
   const metadata=entry.row.metadata as Record<string,unknown>;
-  if (!await recovery.write(entry,bounded||metadata.outcome==='throttled') && Date.now()>=nextCapacityWarning) {
+  const queue=bounded?malformedRecovery:recovery;
+  if (!await queue.write(entry,bounded||metadata.outcome==='throttled') && Date.now()>=nextCapacityWarning) {
     nextCapacityWarning=Date.now()+60000;
     console.warn('[mcp-v1] call record recovery capacity exceeded');
   }
@@ -862,9 +864,13 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
   try {
     const native = Object.hasOwn(HUMAN_TOOLS, name);
     if (native) operation = name;
+    let requestStartedAtMs:number;
+    try { requestStartedAtMs=requestStart(c); }
+    catch { return {...errorResult('ATTEMPT_NOT_APPLIED: Missing request timing. No change was made.'),
+      structuredContent:{code:'ATTEMPT_NOT_APPLIED',retryable:true}}; }
     admit(c, principal, name, args);
     if (!permittedRole(principal.role, name)) return errorResult('This role cannot use the requested tool.');
-    const ctx: HumanToolContext = { ...principal, principal_kind: principal.kind, requestStartedAtMs: requestStart(c) };
+    const ctx: HumanToolContext = { ...principal, principal_kind: principal.kind, requestStartedAtMs, afterResponse:responseHook(c) };
     let result: ToolResult;
     if (native) {
       const source = name === 'native_mentions_publish' && isRecord(args.source) ? args.source.kind : null;
@@ -933,11 +939,12 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
         result=textResult(await execute(args,event=>Object.assign(progress,event)));
       } catch {
         if(progress.outcome==='refused')return errorResult(progress.message??'Tool access could not be verified. No action was attempted.');
-        return errorResult('Unable to confirm completion. Check the current state before retrying.');
+        return uncertainResult();
       } finally {
         phase=progress.phase;
         outcome=progress.outcome;
       }
+      if(progress.outcome==='indeterminate')return uncertainResult();
       return clientSafeToolResult(result,name);
     }
     if (native && principal.role==='guest' && !guestReceiptIsSafe(result,wasReplayed(result))) {
@@ -952,7 +959,7 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
       throw err;
     }
     outcome = 'uncertain';
-    return errorResult('Unable to confirm completion. Check the current state before retrying.');
+    return uncertainResult();
   } finally {
     const digest = typeof args.idempotency_key === 'string' && args.idempotency_key.length <= 128
       ? 'sha256:' + createHmac('sha256',env.JWT_SECRET).update(JSON.stringify([
@@ -960,6 +967,11 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
       ])).digest('hex') : null;
     await recordPersonal(principal,operation,surface,outcome,digest,phase);
   }
+}
+
+function uncertainResult():ToolResult {
+  return {...errorResult('UNKNOWN_COMPLETION: Unable to confirm completion. Check the current state before retrying.'),
+    structuredContent:{code:'UNKNOWN_COMPLETION',retryable:false}};
 }
 
 async function recordPersonal(principal:McpHumanPrincipal,operation:string,surface:string,outcome:string,digest:string|null=null,phase?:InstalledProgress['phase'],bounded=false) {
@@ -989,6 +1001,7 @@ async function malformedCall(c:Context,principal:ResolvedMcpPrincipal,surface:st
 // Charge one bounded attempt before expanding an ambiguous credential.
 // A retry uses the original per-employee keys in a single batch.
 type CredentialRefusal={org:string;employees:string[];name:string;surface:string;outcome:string;keys?:string[]};
+const credentialLimits=new ActorLimits();
 const credentialRefusals=new RecordRecovery<CredentialRefusal>(async entry=>{
   const keys=entry.keys??=entry.employees.map(()=>randomUUID());
   const rows=entry.employees.map((employee_id,i)=>({
@@ -1003,6 +1016,15 @@ async function recordRefusal(principal:ResolvedMcpPrincipal,surface:string,name=
   if(principal.gateway_employees.length!==1){
     const employees=principal.gateway_employees;
     if(!employees.length)return;
+    // Bound work before constructing per-employee keys, rows or retained copies.
+    const wait=credentialLimits.take(JSON.stringify([principal.org_id,principal.token_id]),'credential',1);
+    if(wait||employees.length>32||employees.some(row=>typeof row.employee_id!=='string'||Buffer.byteLength(row.employee_id)>128)){
+      if(Date.now()>=nextCapacityWarning){
+        nextCapacityWarning=Date.now()+60000;
+        console.warn('[mcp-v1] credential refusal exceeds recording capacity');
+      }
+      return;
+    }
     const known=name==='tools/list'||isPrivateMcpTool(name)||Object.hasOwn(ALL_TOOLS,name)||Object.hasOwn(TOOL_ALIASES,name);
     if(!await credentialRefusals.write({org:principal.org_id,employees:employees.map(row=>row.employee_id),name:known?name:'unknown',surface,outcome},true)
       &&Date.now()>=nextCapacityWarning){
@@ -1065,6 +1087,16 @@ async function recordedCatalog(c:Context,principal:ResolvedMcpPrincipal,surface:
 // sub-path routes below (`/initialize`, `/tools/list`, etc.) remain for
 // callers that happen to target them directly — they're not MCP-spec
 // but harmless.
+async function recordRejectedEnvelope(c:Context){
+  const bearer=extractBearer(c.req.header('Authorization'));
+  if(!bearer)return;
+  // Reject the body first. Never parse again or use its method/name to attribute work.
+  try{
+    const principal=await resolveMcpPrincipal(bearer,()=>clientKey(c));
+    await recordRefusal(principal,'jsonrpc','unknown','refused',true);
+  }catch{/* Invalid or unavailable credentials cannot establish an actor. */}
+}
+
 mcpServerV1Routes.post('/', async (c) => {
   const contentType = c.req.header('Content-Type') ?? '';
   if (!/^application\/json(?:\s*;|\s*$)/i.test(contentType)) {
@@ -1079,17 +1111,22 @@ mcpServerV1Routes.post('/', async (c) => {
     body = await requestJson<JsonRpcRequestBody>(c);
   } catch (error) {
     const limited = requestBodyLimitResponse(c, error);
+    await recordRejectedEnvelope(c);
     if (limited) return limited;
     return c.json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
   }
 
-  if(!isRecord(body))return jsonRpcErrorResponse(c,null,-32600,'Invalid Request',400);
+  if(!isRecord(body)){
+    await recordRejectedEnvelope(c);
+    return jsonRpcErrorResponse(c,null,-32600,'Invalid Request',400);
+  }
   const id =
     typeof body.id === 'string' || typeof body.id === 'number' || body.id === null
       ? body.id
       : null;
   const method = body.method;
   if (body.jsonrpc !== '2.0' || !method || typeof method !== 'string') {
+    await recordRejectedEnvelope(c);
     return c.json({ jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request: missing method' } }, 400);
   }
 
@@ -1133,7 +1170,7 @@ mcpServerV1Routes.post('/', async (c) => {
           { status: err.status, code: err.code, ...credentialRetry(c, err.status) },
         );
       }
-      if(method==='tools/list')return jsonRpcErrorResponse(c,id,-32603,'Refresh the tool list and try again.',500);
+      if(method==='tools/list')return jsonRpcErrorResponse(c,id,-32603,'Refresh the tool list and try again.',500,{code:'CATALOG_CHANGED'});
       const msg = clientSafeErrorMessage(err, `mcp ${method}`);
       return jsonRpcErrorResponse(c, id, -32603, msg, 500);
     }

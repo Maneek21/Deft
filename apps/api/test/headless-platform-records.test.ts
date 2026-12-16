@@ -2,6 +2,23 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { RecordRecovery } from '../src/lib/headless-platform-records.js';
 
+test('expired poison and permanently busy records release saturated capacity',async()=>{
+  let now=0;
+  const jobs:Array<()=>Promise<void>>=[];
+  let busy=0;
+  const q=new RecordRecovery<string>(async value=>{
+    if(value==='busy'){busy++;await new Promise(()=>{});}
+    throw Error('offline');
+  },job=>jobs.push(job),2,()=>now,5);
+  assert.ok(await q.write('busy'));
+  assert.ok(await q.write('poison'));
+  assert.equal(await q.write('full'),false);
+  now=3600000;
+  await jobs.shift()!();
+  assert.ok(await q.write('new'));
+  assert.equal(busy,1);
+});
+
 test('bounded recovery does not block new calls or require incoming traffic',async()=>{
   const timers:{delay:number;run:()=>Promise<void>}[]=[];
   const saved:string[]=[];

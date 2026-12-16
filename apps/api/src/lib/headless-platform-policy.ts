@@ -18,8 +18,9 @@ export function guestReceiptIsSafe(result:ToolResult, trustedReplay:boolean) {
 export function callOutcome(name:string, result:ToolResult, replayed=false) {
   const text=result.content[0]?.text ?? '';
   if (result.isError) {
+    if(result.structuredContent?.code==='ATTEMPT_NOT_APPLIED'&&result.structuredContent.retryable===true)return 'refused';
     switch (text.split(':',1)[0]) {
-      case 'FORBIDDEN': case 'VALIDATION_ERROR': return 'refused';
+      case 'ATTEMPT_NOT_APPLIED': case 'FORBIDDEN': case 'VALIDATION_ERROR': return 'refused';
       case 'UNKNOWN_COMPLETION': return 'uncertain';
       case 'INTENT_BUSY': return 'pending';
       case 'IDEMPOTENCY_CONFLICT': return 'conflict';

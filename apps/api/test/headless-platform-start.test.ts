@@ -5,6 +5,7 @@ import { performance } from 'node:perf_hooks';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Hono } from 'hono';
+import { EventEmitter } from 'node:events';
 
 test('both transports include work before authentication and ignore spoofed request times', async t => {
   const hook = registerHooks({resolve(specifier,ctx,next) {
@@ -20,17 +21,25 @@ test('both transports include work before authentication and ignore spoofed requ
     return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent('export * from '+JSON.stringify(real)+';'+stub)};
   }});
   t.after(()=>hook.deregister());
-  const { captureRequestStart, timeRequestGate } = await import('../src/lib/headless-platform-request.js');
+  const { captureRequestStart, timeRequestGate, drainResponseWork } = await import('../src/lib/headless-platform-request.js');
   const { installRequestGate } = await import('../src/middleware/request-gate.js');
   const { mcpServerV1Routes } = await import('../src/routes/mcp-server-v1.js');
   const { HUMAN_TOOLS } = await import('../src/lib/mcp-tools/human.js');
   const original = HUMAN_TOOLS.task_get!;
   t.after(()=>{ HUMAN_TOOLS.task_get = original; });
-  let start = -1, checkpoint = -1, handler = -1;
+  let start = -1, checkpoint = -1, handler = -1, deliveries = 0, completed = 0;
   HUMAN_TOOLS.task_get = async (_,ctx) => {
     handler = performance.now();
     start = ctx.requestStartedAtMs ?? -1;
-    return {content:[{type:'text',text:'ok'}]};
+    assert.ok(ctx.afterResponse);
+    ctx.afterResponse(async()=>{
+      deliveries++;
+      await delay(5);
+      completed++;
+      throw Error('private callback failure');
+    });
+    return {isError:true,content:[{type:'text',text:'This attempt made no change. Retry with the same input and reuse the key if supplied.'}],
+      structuredContent:{code:'ATTEMPT_NOT_APPLIED',retryable:true}};
   };
   const source = readFileSync(new URL('../src/index.ts',import.meta.url),'utf8');
   assert.match(source,/const app = new Hono\(\);\s*app\.use\('\*', captureRequestStart\);/);
@@ -50,13 +59,39 @@ test('both transports include work before authentication and ignore spoofed requ
   }});
   timeRequestGate(app);
   for (const path of ['/','/tools/call']) {
-    const params = {name:'task_get',arguments:{requestStartedAtMs:-2}};
+    const params = {name:'task_get',arguments:{requestStartedAtMs:-2,afterResponse:'spoof'}};
+    const outgoing=new EventEmitter();
+    const count=deliveries;
     const before = performance.now();
-    const response = await app.request('/api/mcp/v1'+(path==='/'?'':path),{method:'POST',
+    const pending = app.request('/api/mcp/v1'+(path==='/'?'':path),{method:'POST',
       headers:{authorization:'Bearer fixture','content-type':'application/json','requestStartedAtMs':'-3'},
-      body:JSON.stringify({requestStartedAtMs:-4,...(path==='/'?{jsonrpc:'2.0',id:1,method:'tools/call',params}:params)})});
+      body:JSON.stringify({requestStartedAtMs:-4,...(path==='/'?{jsonrpc:'2.0',id:1,method:'tools/call',params}:params)})},{outgoing});
+    if(path!=='/')outgoing.emit('close');
+    const response=await pending;
+    const wire=await response.text();
+    assert.ok(Buffer.byteLength(wire)<=1500);
+    const body=JSON.parse(wire);
+    assert.deepEqual((body.result??body).structuredContent,{code:'ATTEMPT_NOT_APPLIED',retryable:true});
+    if(path==='/')assert.equal(deliveries,count);
+    outgoing.emit('finish');
+    outgoing.emit('close');
+    await drainResponseWork();
+    assert.equal(deliveries,count+1);
+    assert.equal(completed,count+1);
+    assert.equal(outgoing.listenerCount('close')+outgoing.listenerCount('finish'),0);
     assert.equal(response.status,200);
     assert.ok(start>=before && start<=checkpoint, path);
     assert.ok(handler-start>=55, path);
+    const bare=new Hono();
+    const dispatch=mcpServerV1Routes.routes.find(route=>route.path===path&&route.method==='POST');
+    assert.ok(dispatch);
+    bare.post(path,dispatch.handler);
+    const previous=handler;
+    const refused=await bare.request(path,{method:'POST',
+      headers:{authorization:'Bearer fixture','content-type':'application/json'},
+      body:JSON.stringify(path==='/'?{jsonrpc:'2.0',id:1,method:'tools/call',params}:params)});
+    const rejected=await refused.json() as any;
+    assert.equal((rejected.result??rejected).structuredContent.code,'ATTEMPT_NOT_APPLIED');
+    assert.equal(handler,previous);
   }
 });

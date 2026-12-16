@@ -12,7 +12,12 @@ test('installed execution keeps the verified target through the last wait on bot
     data_operations:['record_read'],input_pins:[{operation:'record_read',outer_key:'record_id',inner_field:'record_id',required:false}],visibility:'delegated_tools'};
   const catalog={...tool,key:'parcel_accounts',mode:'catalog',data_operations:[],input_pins:[],input_schema:{type:'object',additionalProperties:false,properties:{}}};
   Reflect.deleteProperty(catalog,'account_input_key');
-  const tools=[tool,catalog];
+  const write={...tool,key:'parcel_draft',operation:'draft',data_operations:['record_create'],input_pins:[]};
+  const source={...tool,key:'parcel_source',source_input_key:'record_id'};
+  const mirror={...write,key:'parcel_mirror',mode:'review',action_key:'parcel_action',data_operations:['prepare_record_mirror'],
+    input_pins:[{operation:'prepare_record_mirror',outer_key:'record_id',inner_field:'record_id',required:true}]};
+  const status={...write,key:'parcel_status',mode:'status',data_operations:[],status_tool_key:mirror.key,status_input_pins:{record_id:'record_id'}};
+  const tools=[tool,catalog,write,source,mirror,status];
   const accounts=['alpha','beta'].map(account_ref=>{
     const id=uuid(),binding=uuid(),session=uuid();
     return {identity:uuid(),expires_at:Date.now()+120000,delegated_grant:{id,revision:1,digest},
@@ -25,7 +30,7 @@ test('installed execution keeps the verified target through the last wait on bot
   });
   const base=accounts.map(({scope,delegated_grant,connection})=>({
     id:delegated_grant.id,revision:1,installation_id:installation,account_ref:connection.account_ref,
-    resource_binding_id:scope.resource_binding_id,store_key:'records',operations:['read'],active_version_id:version,
+    resource_binding_id:scope.resource_binding_id,store_key:'records',operations:['read','draft'],active_version_id:version,
     active_grant_snapshot_id:snapshot,sessions:[[connection.session_id,1,connection.account_ref,scope.resource_binding_id,'connected']],
     evidence_present:true,tools,approved:tools,
   }));
@@ -52,27 +57,39 @@ test('installed execution keeps the verified target through the last wait on bot
       manifest:{integration_tools:tools},canonical_snapshot:{integration_tools:tools}}]})}),
     insert:()=>({values:(row:any)=>({onConflictDoNothing:async()=>records.push(row)})})};
   const f={actor,db,gateway,begin(m:any){
-      begins++;metadata=m;
+      begins++;
+      if(fault==='retry'){
+        assert.equal(metadata.envelope.request_id,m.envelope.request_id);
+        return false;
+      }
+      metadata=m;
       if(fault==='late-collision')rows.push({...base[0]!,installation_id:uuid()});
       if(fault==='late-revoke')rows.pop();
       if(fault==='registry-after-journal')fault='registry-unavailable';
+      if(fault==='registry-during-lock')fault='remove-on-lock';
       return fault!=='review';
     },
-    read:()=>{
+    read:(_id:string,_tx:unknown,lock:boolean)=>{
+      if(fault==='remove-on-lock'&&lock)fault='registry-unavailable';
+      if(fault==='retry'||fault==='lost'||fault==='callback-end'&&lock)return {metadata,state:'indeterminate',prepared:null,run_id:null};
       if(fault==='callback-removal')fault='registry-unavailable';
-      return {metadata,state:fault==='review'?'completed':'inflight',prepared:{},run_id:null};
+      return {metadata,state:fault==='review'?'completed':'inflight',prepared:fault==='review'?{}:null,run_id:null};
     },
     registry(){
       if(fault==='registry-unavailable')throw Error('registry unavailable');
       if(fault==='revoke')rows.pop();
       if(fault==='collision')rows.push({...base[0]!,installation_id:uuid()});
       if(fault==='declaration')rows[0]!.tools[0]!.description='changed';
-      return {authenticate:()=>{},integrationToolRuntime:()=>({request:async(outer:any)=>{
+      return {authenticate:()=>{
+        if(fault==='callback-final')fault='callback-authenticated';
+        else if(fault==='callback-authenticated')fault='callback-end';
+      },integrationToolRuntime:()=>({request:async(outer:any)=>{
         effects++;
+        if(fault==='lost-reply')throw Error('private connection error');
         assert.equal(outer.connection.account_ref,'beta');
         assert.equal(outer.scope.resource_binding_id,accounts[1]!.scope.resource_binding_id);
         return {schema_version:'deft.app_integration_tool_result.v1',request_id:outer.request_id,tool_key:tool.key,
-          tool_operation:'read',store_key:'records',input_digest:metadata.input_digest,
+          tool_operation:outer.tool_operation,store_key:'records',input_digest:metadata.input_digest,
           outcome:fault==='indeterminate'?'indeterminate':'completed',value:{review_required:true,state:'indeterminate'}};
       }})};
     }};
@@ -116,6 +133,20 @@ test('installed execution keeps the verified target through the last wait on bot
     const invalid=await call({account:'alpha',unknown:true});
     assert.match(invalid.result.content[0].text,/VALIDATION_ERROR/);
     assert.equal(invalid.record.outcome,'refused');
+    const blocked=await call({account:'beta',record_id:uuid()},mirror.key);
+    assert.equal(blocked.result.isError,true);
+    assert.match(blocked.result.content[0].text,/mirror nomination is not available over MCP/i);
+    assert.equal(blocked.record.outcome,'refused');
+    const ambiguous=await call({account:'beta',record_id:uuid()},status.key);
+    assert.equal(ambiguous.result.isError,true);
+    assert.match(ambiguous.result.content[0].text,/exact original status selectors/);
+    assert.equal(ambiguous.record.phase,'status');
+    assert.equal(ambiguous.record.outcome,'refused');
+    for(const [name,args] of [[source.key,{account:'beta'}],[status.key,{account:'beta'}],[tool.key,{account:'beta',record_id:'x'.repeat(524289)}]] as const){
+      const {result,record}=await call(args,name);
+      assert.match(result.content[0].text,/VALIDATION_ERROR/);
+      assert.equal(record.phase,'validation');
+    }
     assert.equal(begins,initial);
     const listing=await call({},catalog.key);
     assert.deepEqual(JSON.parse(listing.result.content[0].text).accounts.map((a:any)=>a.account_ref),['alpha','beta']);
@@ -128,21 +159,50 @@ test('installed execution keeps the verified target through the last wait on bot
       assert.equal(effects,start);
     }
     assert.equal(begins,initial,'preflight drift cannot write the invocation journal');
-    for(fault of ['late-collision','late-revoke','registry-after-journal']){
+    for(fault of ['late-collision','late-revoke','registry-after-journal','registry-during-lock','lost']){
       rows=structuredClone(base);
-      const {result,record}=await call({account:'beta'});
+      const args={account:'beta',record_id:uuid()};
+      const {result,record}=await call(args,write.key);
       assert.equal(result.isError,true);
-      assert.equal(record.outcome,'refused');
+      assert.match(result.content[0].text,/UNKNOWN_COMPLETION/);
+      assert.equal(record.outcome,'indeterminate');
+      rows=structuredClone(base);
+      fault='retry';
+      const replay=await call(args,write.key);
+      assert.equal(replay.record.outcome,'indeterminate');
+      assert.equal(replay.record.phase,'replay');
+      assert.equal(replay.result.isError,true);
+      assert.match(replay.result.content[0].text,/UNKNOWN_COMPLETION/);
       assert.equal(effects,start);
     }
     rows=structuredClone(base);
-    for(fault of ['review','indeterminate','completed']){
-      const {record}=await call({account:'beta'});
-      assert.equal(record.outcome,fault==='review'?'review_required':fault==='completed'?'ok':fault);
+    const lost={account:'beta',record_id:uuid()};
+    fault='lost-reply';
+    const dispatched=await call(lost,write.key);
+    assert.equal(dispatched.record.outcome,'indeterminate');
+    assert.equal(dispatched.result.isError,true);
+    fault='retry';
+    const repeated=await call(lost,write.key);
+    assert.equal(repeated.record.outcome,'indeterminate');
+    assert.equal(repeated.result.isError,true);
+    assert.equal(effects,start+1);
+    const changed={...lost,record_id:uuid()};
+    const originalId=metadata.envelope.request_id;
+    fault='lost';
+    const changedCall=await call(changed,write.key);
+    assert.notEqual(metadata.envelope.request_id,originalId);
+    assert.equal(changedCall.record.outcome,'indeterminate');
+    assert.equal(effects,start+1);
+    for(fault of ['review','lost-reply','indeterminate','completed']){
+      const {record,result}=await call({account:'beta'});
+      assert.equal(record.outcome,fault==='review'?'review_required':fault==='completed'?'ok':'indeterminate');
+      assert.equal(!!result.isError,record.outcome==='indeterminate');
+      if(result.isError)assert.match(result.content[0].text,/UNKNOWN_COMPLETION/);
+      if(fault==='review')assert.equal(JSON.parse(result.content[0].text).review_required,true);
       assert.equal(record.phase,fault==='review'?'replay':'dispatch');
       assert.equal(record.success,fault==='completed');
     }
-    assert.equal(effects,start+2);
+    assert.equal(effects,start+4);
     const {assertInstalledContinuation}=await import('../src/lib/app-installed-tool-discovery.js');
     await assertInstalledContinuation(metadata);
     const {integrationToolAuthority}=await import('../src/lib/app-integration-tool-runtime.js');
@@ -151,6 +211,11 @@ test('installed execution keeps the verified target through the last wait on bot
     const callback={...metadata.envelope,schema_version:'deft.app_integration_tool_authority.v1',input_digest:metadata.input_digest,
       inner:{...inner,store_key:'records',input_digest:integrationDigest(inner)}};
     assert.equal((await integrationToolAuthority(callback,undefined)).allowed,true);
+    fault='callback-end';
+    await assert.rejects(integrationToolAuthority(callback,undefined));
+    fault='callback-final';
+    await assert.rejects(integrationToolAuthority(callback,undefined));
+    assert.equal(fault,'callback-end');
     fault='callback-removal';
     await assert.rejects(integrationToolAuthority(callback,undefined),/registry unavailable/);
     fault='';
@@ -165,6 +230,6 @@ test('installed execution keeps the verified target through the last wait on bot
     await assert.rejects(resolveInstalledTool(tool.key,caller,[]),/registry unavailable/);
     await assert.rejects(executeInstalledTool(tool.key,{account:'beta'},caller),/registry unavailable/);
     await assert.rejects(assertInstalledContinuation(metadata),/registry unavailable/);
-    assert.equal(effects,start+2);
+    assert.equal(effects,start+4);
   }
 });

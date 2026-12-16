@@ -37,6 +37,8 @@ test('guest completion envelopes cannot carry an old projection',()=>{
 test('records separate refusal, pending approval, replay and uncertain writes',()=>{
   const answer=(text:string,isError=false)=>({content:[{type:'text' as const,text}],isError});
   assert.equal(callOutcome('task_create',answer('UNKNOWN_COMPLETION: check first',true)),'uncertain');
+  assert.equal(callOutcome('task_bulk_update',{...answer('This attempt made no change.',true),
+    structuredContent:{code:'ATTEMPT_NOT_APPLIED',retryable:true}}),'refused');
   assert.equal(callOutcome('task_create',answer('FORBIDDEN: private',true)),'refused');
   assert.equal(callOutcome('module_record_bulk_create',answer('{"status":"pending_retry_approval"}')),'pending');
   assert.equal(callOutcome('task_get',answer('{"status":"pending_retry_approval","replayed":true}')),'ok');

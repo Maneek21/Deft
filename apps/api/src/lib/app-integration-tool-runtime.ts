@@ -38,6 +38,12 @@ export async function currentOriginalTool(row:IntegrationToolJournalRow,tx?:AppR
   ||!isDeepStrictEqual(account.authority,m.envelope.authority)||integrationDigest(declaration)!==m.declaration_digest)throw denied();
  return {account,declaration,action};
 }
+async function requireInflight(metadata:IntegrationToolJournalRow['metadata']){
+ const row=await readIntegrationTool(metadata.envelope.request_id,undefined,true,true);
+ if(!row||row.state!=='inflight'||!isDeepStrictEqual(row.metadata,metadata)
+   ||metadata.authority_expires_at<=Date.now()||metadata.caller.access_expires_at<=Date.now()
+   ||Date.parse(metadata.envelope.expires_at)<=Date.now())throw denied();
+}
 export async function integrationToolAuthority(raw:unknown,authorization:string|undefined){
  return withAuthorityRegistryScope(async()=>{const input=AppIntegrationToolRuntimeAuthorityRequestSchema.parse(raw),registry=await getAppConnectionSessionRegistry();registry.authenticate(input.scope,authorization);
  const row=await readIntegrationTool(input.request_id);if(!row||row.state!=='inflight'||Date.parse(row.metadata.envelope.expires_at)<=Date.now())throw denied();
@@ -46,9 +52,11 @@ export async function integrationToolAuthority(raw:unknown,authorization:string|
  if(row.metadata.caller.kind==='personal_mcp'){
   const {assertInstalledContinuation}=await import('./app-installed-tool-discovery.js');
   await withAuthorityRegistryScope(()=>assertInstalledContinuation(row.metadata));
+  await requireInflight(row.metadata);
   const current=await withAuthorityRegistryScope(()=>getAppConnectionSessionRegistry());
   if(row.metadata.authority_expires_at<=Date.now()||Date.parse(row.metadata.envelope.expires_at)<=Date.now())throw denied();
   current.authenticate(input.scope,authorization);
+  await requireInflight(row.metadata);
   return {...input,allowed:true as const};
  }
  registry.authenticate(input.scope,authorization);return {...input,allowed:true as const};});
@@ -72,7 +80,7 @@ async function deftySelection(actor:AppIntegrationToolCaller,request:ReturnType<
 }
 
 export type InstalledProgress={
- phase:'validation'|'authority'|'catalog'|'dispatch'|'replay'|'review'|'status';
+ phase:'validation'|'authority'|'catalog'|'journal'|'dispatch'|'replay'|'review'|'status';
  outcome:'refused'|'ok'|'indeterminate'|'review_required'|'replayed';
  message?:string;
 };
@@ -99,6 +107,10 @@ export async function executeIntegrationTool(caller:AppIntegrationToolCaller,raw
   :await deftySelection(actor,request);
  if('accounts' in selection)return selection;
  const {target,declaration,input}=selection;
+ if(pin&&declaration.data_operations.includes('prepare_record_mirror')){
+  pin.report({phase:'validation',outcome:'refused',message:'Record mirror nomination is not available over MCP yet. No action was attempted.'});
+  throw denied();
+ }
  if(pin&&(!declaration.account_input_key||input[declaration.account_input_key]!==target.account_ref))throw denied();
  const action=await actionBinding(actor,target,declaration),account=await getAppIntegrationDataGateway().toolAccount(actor,target,declaration.operation,undefined,action);
  const signed=await currentToolDeclaration(account.scope,declaration.key);
@@ -135,7 +147,10 @@ export async function executeIntegrationTool(caller:AppIntegrationToolCaller,raw
    WHERE j.org_id=${actor.org_id} AND j.owner_user_id=${actor.user_id} AND j.principal_kind=${actor.kind} AND j.principal_id=${actor.principal_id} AND j.installation_id=${target.installation_id}
    AND j.context->>'kind'='tool' AND j.context->'target'->>'account_ref'=${target.account_ref} AND j.context->'target'->>'store_key'=${target.store_key}
    AND j.context->'envelope'->>'tool_key'=${declaration.status_tool_key} AND ${sql.join(filters,sql` AND `)} ORDER BY j.created_at DESC LIMIT 2`);
-  if(rows.rows.length>1)throw Error('APP_INTEGRATION_STATUS_AMBIGUOUS');
+  if(rows.rows.length>1){
+   pin?.report({phase:'status',outcome:'refused',message:'VALIDATION_ERROR: More than one request matches. Use the exact original status selectors. No action was attempted.'});
+   throw Error('APP_INTEGRATION_STATUS_AMBIGUOUS');
+  }
   const found=rows.rows[0];
   let state=found?.state??'review_required';
   if(found){
@@ -167,6 +182,9 @@ export async function executeIntegrationTool(caller:AppIntegrationToolCaller,raw
  // Preflight before opening the journal. Never carry a transport across journal waits.
  if(pin)(await getAppConnectionSessionRegistry()).integrationToolRuntime(account.scope,account.profile);
  await fence();
+ // A lost insert acknowledgement can leave a durable inflight row. There is
+ // no existing journal state that proves a consumed request was never sent.
+ pin?.report({phase:'journal',outcome:'indeterminate'});
  if(!await beginIntegrationTool(metadata)){
   const original=await readIntegrationTool(request.request_id);if(!original||original.metadata.caller.org_id!==actor.org_id||original.metadata.caller.user_id!==actor.user_id
    ||original.metadata.caller.kind!==actor.kind||original.metadata.caller.principal_id!==actor.principal_id||original.metadata.input_digest!==metadata.input_digest||original.metadata.envelope.tool_key!==metadata.envelope.tool_key||original.metadata.declaration_digest!==metadata.declaration_digest||!isDeepStrictEqual(original.metadata.target,target))throw denied();
@@ -180,15 +198,22 @@ export async function executeIntegrationTool(caller:AppIntegrationToolCaller,raw
  const controller=new AbortController(),abort=()=>controller.abort(signal?.reason),timer=setTimeout(()=>controller.abort(),Math.max(1,Date.parse(outer.expires_at)-Date.now()));signal?.addEventListener('abort',abort,{once:true});
  try{
   signal?.throwIfAborted();await currentOriginalTool({metadata,state:'inflight',prepared:null,run_id:null,run_input_digest:null,runtime_binding_id:null});
-  const registry=pin?await withAuthorityRegistryScope(()=>getAppConnectionSessionRegistry()):await getAppConnectionSessionRegistry();
-  const endpoint=registry.integrationToolRuntime(account.scope,account.profile);
   await fence();
+  if(pin){
+   await requireInflight(metadata);
+   await withAuthorityRegistryScope(()=>currentOriginalTool({metadata,state:'inflight',prepared:null,run_id:null,run_input_digest:null,runtime_binding_id:null}));
+   await fence();
+   await requireInflight(metadata);
+  }
+  const registry=pin?await withAuthorityRegistryScope(()=>getAppConnectionSessionRegistry()):await getAppConnectionSessionRegistry();
+  if(pin)await requireInflight(metadata);
+  const endpoint=registry.integrationToolRuntime(account.scope,account.profile);
   controller.signal.throwIfAborted();
   pin?.report({phase:'dispatch',outcome:'indeterminate'});
   const result=AppIntegrationToolRuntimeResultSchema.parse(await endpoint.request(outer,controller.signal));
   if(result.request_id!==outer.request_id||result.tool_key!==outer.tool_key||result.tool_operation!==outer.tool_operation||result.store_key!==outer.store_key||result.input_digest!==metadata.input_digest)throw denied();
   controller.signal.throwIfAborted();await currentOriginalTool({metadata,state:'inflight',prepared:null,run_id:null,run_input_digest:null,runtime_binding_id:null});
-  if(result.outcome!=='completed'){await finishIntegrationTool(outer.request_id,'indeterminate');return {request_id:outer.request_id,state:'indeterminate'};}
+  if(result.outcome!=='completed'){await finishIntegrationTool(outer.request_id,'indeterminate',null,pin?metadata:undefined);return {request_id:outer.request_id,state:'indeterminate'};}
   if(result.data_result?.prepared)verifiedPreparedRecordAction(result.data_result.prepared,action?.action_binding_id,account.store);
   const prepared=declaration.mode==='review'?preparedLocator(result.data_result?.prepared??result.data_result?.prepared_resource):null;
   if(result.data_result&&(result.data_result.request_id!==outer.request_id||!declaration.data_operations.includes(result.data_result.operation as typeof declaration.data_operations[number])))throw denied();
@@ -198,10 +223,15 @@ export async function executeIntegrationTool(caller:AppIntegrationToolCaller,raw
    if(!pin||metadata.field_digests[pin.outer_key]!==integrationDigest(value))throw denied();
   }
   await fence();
-  await finishIntegrationTool(outer.request_id,'completed',prepared);
+  await finishIntegrationTool(outer.request_id,'completed',prepared,pin?metadata:undefined);
   pin?.report({phase:'dispatch',outcome:prepared?'review_required':'ok'});
   return prepared?{request_id:outer.request_id,state:'completed',review_required:true}:result;
- }catch(error){const row=await readIntegrationTool(outer.request_id);if(row?.state==='inflight')await finishIntegrationTool(outer.request_id,'indeterminate');throw error;}
+ }catch(error){
+  const row=await readIntegrationTool(outer.request_id,undefined,!!pin);
+  if(row?.state==='inflight'&&(!pin||isDeepStrictEqual(row.metadata,metadata)))
+   await finishIntegrationTool(outer.request_id,'indeterminate',null,pin?metadata:undefined);
+  throw error;
+ }
  finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
 }
 /** Resolves the owner's current data authority WITH consent, under the agent's

@@ -40,7 +40,7 @@ test('immutable declarations never supply authority or retain edits across reque
     account_input_key:'account',data_operations:['record_read'],input_pins:[],visibility:'delegated_tools' };
   const [declaration]=catalogDeclarations('single',[tool],[tool]);
   const first={installation_id:'one',account_ref:'a',declaration:declaration!};
-  assert.equal(uniqueInstalledTools([first,{...first,account_ref:'b'}]).length,1);
+  assert.deepEqual(uniqueInstalledTools([first,{...first,account_ref:'b'}]),[{installation_id:first.installation_id,declaration:first.declaration}]);
   assert.deepEqual(uniqueInstalledTools([first,first]),[]);
   for (const count of [0,10,50]) for (const concurrent of [1,4]) {
     const rows = Array.from({ length:count }, (_,i) => ({installation_id:'i'+i,account_ref:'a',store_key:'s',operation:'read'}));

@@ -1,5 +1,5 @@
 type Insert = {state:'busy'|'saved'|'failed'};
-type Retry = {due:number;delay:number;insert?:Insert};
+type Retry = {due:number;delay:number;expires:number;insert?:Insert};
 // Retain sanitized entries only. A lost acknowledgement retries the same primary key.
 // This is bounded in-process recovery. Durable delivery requires a transactional outbox.
 export class RecordRecovery<T> {
@@ -9,6 +9,8 @@ export class RecordRecovery<T> {
   private draining = false;
   private window = 0;
   private throttles = 0;
+  private expired = 0;
+  private warnAt = 0;
 
   constructor(
     private readonly persist: (entry:T)=>Promise<void>,
@@ -51,7 +53,8 @@ export class RecordRecovery<T> {
 
   private enqueue(entry:T,insert?:Insert) {
     if (this.pending.size >= this.capacity) return false;
-    this.pending.set(entry,{due:this.clock()+1000,delay:1000,insert});
+    const now=this.clock();
+    this.pending.set(entry,{due:now+1000,expires:now+15*60000,delay:1000,insert});
     this.arm();
     return true;
   }
@@ -70,6 +73,16 @@ export class RecordRecovery<T> {
       this.draining=true;
       const now=Math.max(due,this.clock());
       try {
+        for(const [entry,state] of this.pending){
+          if(state.expires>now)continue;
+          this.pending.delete(entry);
+          if(state.insert?.state!=='saved')this.expired++;
+        }
+        if(this.expired&&now>=this.warnAt){
+          console.warn('[mcp-v1] expired unresolved call records',this.expired);
+          this.expired=0;
+          this.warnAt=now+60000;
+        }
         const ready=Array.from(this.pending).filter(([,state])=>state.due<=now);
         const fresh=ready.filter(([,s])=>s.delay<60000);
         const isolated=ready.filter(([,s])=>s.delay>=60000);
@@ -80,7 +93,7 @@ export class RecordRecovery<T> {
           this.pending.delete(entry);
           if(insert.state==='saved')return;
           const delay=Math.min(60000,state.delay*2);
-          this.pending.set(entry,{delay,due:this.clock()+delay,insert:insert.state==='busy'?insert:undefined});
+          this.pending.set(entry,{delay,due:Math.min(state.expires,this.clock()+delay),expires:state.expires,insert:insert.state==='busy'?insert:undefined});
         }));
       } finally {this.draining=false;}
       this.arm();

@@ -71,6 +71,7 @@ test('live account and installation changes on both catalogs, including during a
     if (body.error) {
       assert.notEqual(response.status,429);
       assert.equal(body.error.message,'Refresh the tool list and try again.');
+        assert.equal(body.error.data?.code??body.error.code,'CATALOG_CHANGED');
       return undefined;
     }
     const tools=(body.result ?? body).tools as { name:string }[];

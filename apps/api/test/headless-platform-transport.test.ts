@@ -158,8 +158,7 @@ test('private and employee catalogs, admission and refusal records on both trans
     assert.equal(malformed.status,429);
     assert.ok(malformed.headers.has('retry-after'));
   }
-  // Let the record-write window roll over while the caller remains throttled.
-  await new Promise(resolve=>setTimeout(resolve,1050));
+  // Stay in the throttled window. Allow the bounded queue to deliver deferred entries.
   const chunk=new Uint8Array(1024*1024);
   for(const path of ['/','/tools/call','/tools/list']){
     const stream=new ReadableStream({start(controller){
@@ -169,8 +168,8 @@ test('private and employee catalogs, admission and refusal records on both trans
     records.clear();
     const response=await routes.request(path,{method:'POST',headers:{...headers,'content-length':'1'},body:stream,duplex:'half'} as RequestInit);
     assert.equal(response.status,413,path);
-    assert.equal(records.size,path==='/'?0:1);
-    if(path!=='/')assert.equal([...records.values()][0].metadata.outcome,'refused');
+    for(let i=0;i<30&&![...records.values()].some(row=>row.metadata.outcome==='refused');i++)await new Promise(resolve=>setTimeout(resolve,100));
+    assert.equal([...records.values()].filter(row=>row.metadata.outcome==='refused').length,1);
   }
   state.actor.kind='agent';
   state.actor.gateway_employees.push({...state.actor.gateway_employees[0]!,employee_id:'second'});
@@ -187,6 +186,14 @@ test('private and employee catalogs, admission and refusal records on both trans
     assert.equal(records.size,2);
     assert.ok([...records.values()].every(entry=>entry.tool_name===params.name&&entry.metadata.outcome==='refused'));
   }
+  const pair=state.actor.gateway_employees;
+  state.actor.gateway_employees=Array.from({length:33},(_,i)=>({...pair[0]!,employee_id:'employee-'+i}));
+  records.clear();
+  for(const path of ['/','/tools/call']){
+    assert.equal((await request(path,input)).status,403);
+    assert.equal(records.size,0,'an excessive credential never expands into partial records');
+  }
+  state.actor.gateway_employees=pair;
   state.actor.gateway_employees.pop();
   state.actor.kind='oauth';
   state.actor.user_id='recovery';

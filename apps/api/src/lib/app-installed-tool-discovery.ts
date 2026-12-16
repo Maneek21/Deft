@@ -223,7 +223,7 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
   const accounts = listing
     ? await gateway.toolAccounts(actor,pending.map(({installation_id,account_ref,store_key,operation}) => ({installation_id,account_ref,store_key,operation})))
     : await checkAccounts(pending, async ({installation_id,account_ref,store_key,operation,resource_binding_id,declaration}) => {
-      const action=requested && actor.kind==='personal_mcp' && declaration.action_key
+      const action=requested && actor.kind==='personal_mcp' && declaration.action_key && !declaration.data_operations.includes('prepare_record_mirror')
         ? await (await import('./app-integration-tool-runtime.js')).actionBinding(actor,{installation_id,resource_binding_id},declaration)
         : undefined;
       const account=await gateway.toolAccount(actor,{installation_id,account_ref,store_key},operation,undefined,action);
@@ -292,7 +292,9 @@ export async function assertInstalledContinuation(metadata:IntegrationToolMetada
 
 export async function installedToolSchemas(caller:InstalledToolCaller,reserved:Iterable<string>=[]):Promise<InstalledToolSchema[]>{
  const actor=await actorFor(caller);
- return uniqueInstalledTools(await candidatesFor(actor, undefined, reserved),reserved).map(({declaration})=>({name:declaration.key,description:declaration.description,inputSchema:declaration.input_schema,annotations:{readOnlyHint:!installedToolIsWrite(declaration)}}));
+ return uniqueInstalledTools(await candidatesFor(actor, undefined, reserved),reserved)
+   .filter(({declaration})=>actor.kind!=='personal_mcp'||!declaration.data_operations.includes('prepare_record_mirror'))
+   .map(({declaration})=>({name:declaration.key,description:declaration.description,inputSchema:declaration.input_schema,annotations:{readOnlyHint:!installedToolIsWrite(declaration)}}));
 }
 
 export async function resolveInstalledTool(name: string, caller: InstalledToolCaller, reserved: Iterable<string>) {
@@ -318,7 +320,15 @@ export async function resolveInstalledTool(name: string, caller: InstalledToolCa
      throw Error('VALIDATION_ERROR');
    }
    let input;
-   try {input=parseAppIntegrationToolDeclaredInput(declaration,raw);}
+   try {
+     input=parseAppIntegrationToolDeclaredInput(declaration,raw);
+     if(Buffer.byteLength(canonicalAppDataJson(input))>512*1024)throw unavailable();
+     if(declaration.source_input_key){
+       const value=input[declaration.source_input_key],ids=Array.isArray(value)?value:[value];
+       if(!ids.length||ids.length>25||ids.some(id=>typeof id!=='string'||!id.trim())||new Set(ids).size!==ids.length)throw unavailable();
+     }
+     if(declaration.mode==='status'&&!Object.keys(declaration.status_input_pins??{}).every(k=>input[k]!==undefined))throw unavailable();
+   }
    catch {
      report({phase:'validation',outcome:'refused',message:'VALIDATION_ERROR: Check the tool input. No action was attempted.'});
      throw Error('VALIDATION_ERROR');
