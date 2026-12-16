@@ -16,14 +16,24 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
+      gates: ${{ steps.select.outputs.gates }}
+      accepted: ${{ steps.select.outputs.accepted }}
       subject: ${{ steps.select.outputs.subject }}
       owner: ${{ steps.select.outputs.owner }}
       base: ${{ steps.select.outputs.base }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          # Before the first accepted revision only an empty inventory is permitted.
+          ref: ${{ github.head_ref == 'headless/bench' && github.event.pull_request.head.sha || vars.MCP_KR1_ACCEPTED_SHA || 'refs/heads/headless/bench' }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: event-source
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          sparse-checkout: .github/workflows
+      - run: cmp .github/workflows/headless-mcp.yml event-source/.github/workflows/headless-mcp.yml
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
         with:
           version: 11.10.0
@@ -36,21 +46,18 @@ jobs:
           for file in apps/api/test/headless-bench/*.test.mjs; do node --test "$file"; done
       - id: select
         env:
+          ACCEPTED: ${{ vars.MCP_KR1_ACCEPTED_SHA }}
           BRANCH: ${{ github.head_ref || github.ref_name }}
           SUBJECT: ${{ github.event.pull_request.head.sha || github.sha }}
           BASE: ${{ github.event.pull_request.base.sha || '85688a3d3f346ad289042f5b5c48a3d624ae82b7' }}
         run: |
-          if [[ "$BRANCH" =~ ^headless/([a-z0-9-]+)$ ]]; then
-            owner="${BASH_REMATCH[1]}"
-          elif [[ "$BRANCH" =~ ^measure/headless-proof-([a-z0-9-]+)-([0-9a-f]{40})$ ]]; then
-            owner="${BASH_REMATCH[1]}"
-            SUBJECT="${BASH_REMATCH[2]}"
-          else
-            owner=final
+          if [[ -n "$ACCEPTED" ]]; then
+            [[ "$ACCEPTED" =~ ^[0-9a-f]{40}$ ]]
+            [[ "$BRANCH" == headless/bench || "$(git rev-parse HEAD)" == "$ACCEPTED" ]]
           fi
-          echo "owner=$owner" >> "$GITHUB_OUTPUT"
-          echo "subject=$SUBJECT" >> "$GITHUB_OUTPUT"
-          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          echo "accepted=$ACCEPTED" >> "$GITHUB_OUTPUT"
+          echo "gates=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          node scripts/headless-bench/selection.mjs >> "$GITHUB_OUTPUT"
 
   measure:
     needs: calculations
@@ -62,11 +69,14 @@ jobs:
         mode: [quick, small, large]
         role: [member, guest, admin]
     concurrency:
+      # Across overlapping matrices queue every heavy cell. Never cancel other runs.
+      # Superseded runs remain evidence for their recorded revisions only.
       group: mcp-workspace-measurements
       queue: max
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.mode == 'quick' && 20 || 120 }}
+    timeout-minutes: ${{ matrix.mode == 'quick' && 25 || 290 }}
     env:
+      GATES: ${{ needs.calculations.outputs.gates }}
       SUBJECT: ${{ needs.calculations.outputs.subject }}
       OWNER: ${{ needs.calculations.outputs.owner }}
       BASE: ${{ needs.calculations.outputs.base }}
@@ -86,7 +96,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: runner
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ env.GATES }}
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -99,10 +109,10 @@ jobs:
           ref: ${{ env.BASE }}
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: vars.MCP_KR1_ACCEPTED_SHA != ''
+        if: needs.calculations.outputs.accepted != ''
         with:
           path: accepted
-          ref: ${{ vars.MCP_KR1_ACCEPTED_SHA }}
+          ref: ${{ needs.calculations.outputs.accepted }}
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
         with:
@@ -115,7 +125,7 @@ jobs:
           cache-dependency-path: head/pnpm-lock.yaml
       - name: Prepare both revisions
         env:
-          ACCEPTED: ${{ vars.MCP_KR1_ACCEPTED_SHA }}
+          ACCEPTED: ${{ needs.calculations.outputs.accepted }}
         run: |
           if [[ -n "$ACCEPTED" ]]; then
             test "$(git -C accepted rev-parse HEAD)" = "$ACCEPTED"
@@ -123,10 +133,17 @@ jobs:
           else
             echo '[]' > "$RUNNER_TEMP/accepted.json"
           fi
+          test "$(git -C runner rev-parse HEAD)" = "$GATES"
+          if [[ -f head/scripts/headless-bench/kr1.json ]]; then
+            cp head/scripts/headless-bench/kr1.json "$RUNNER_TEMP/candidate.json"
+          else
+            node -e 'if(require(process.env.RUNNER_TEMP+"/accepted.json").length)throw Error("Missing candidate inventory")'
+            echo '[]' > "$RUNNER_TEMP/candidate.json"
+          fi
           for dir in head base; do
             mkdir -p "$dir/apps/api/test/headless-bench" "$dir/scripts/headless-bench"
             cp runner/apps/api/test/headless-bench/*.mjs "$dir/apps/api/test/headless-bench/"
-            cp runner/scripts/headless-bench/{verify.mjs,catalog.json} "$dir/scripts/headless-bench/"
+            cp runner/scripts/headless-bench/{verify.mjs,catalog.json,catalog-revisions.json} "$dir/scripts/headless-bench/"
             (cd "$dir" && pnpm install --frozen-lockfile --ignore-scripts && pnpm --filter @deft/app-kit build)
           done
           (cd head && node scripts/check-app-boundary.mjs)
@@ -151,15 +168,16 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Rerun the entire matrix. A partial retry cannot borrow prior-attempt cells.
   inventory:
-    needs: measure
+    needs: [calculations, measure]
     if: always() && needs.measure.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.calculations.outputs.gates }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
