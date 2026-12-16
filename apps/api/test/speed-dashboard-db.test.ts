@@ -1,0 +1,294 @@
+/**
+ * GET /api/dashboard after its two per-item loops became one statement each and its reads started to overlap: the
+ * same bytes as before (speed-dashboard-before.test.ts, the route as it was) on the same rows, for every kind of
+ * viewer, with far fewer statements and no more rows. Time per call is printed, not asserted.
+ *
+ * Run: pnpm --filter @deft/api test test/speed-dashboard-db.test.ts
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, before, test } from 'node:test';
+import pg from 'pg';
+import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+const { closeDb } = await import('../src/lib/db.js');
+const { dashboardRoutes } = await import('../src/routes/dashboard.js');
+const { dashboardBeforeRoutes } = await import('./speed-dashboard-before.test.js');
+
+const skip = !safeTestDatabaseUrl();
+const run = randomUUID().replace(/-/g, '').slice(0, 8);
+let fx: DrivesFixture;
+
+// What one request asks of the database: every statement of the app's connections, the rows each returns, and the
+// time each takes. The fixture's own connection is left out, and so is the setting a new connection is given.
+const counter = { on: false, statements: 0, rows: 0, ms: 0 };
+const realQuery = pg.Client.prototype.query as (...args: any[]) => any;
+pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
+  const text: string = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
+  if (!counter.on || this === fx?.client || text.startsWith('SET jit')) return realQuery.apply(this, args);
+  const started = performance.now();
+  const done = (result?: { rows?: unknown[] }) => {
+    counter.statements += 1;
+    counter.rows += result?.rows?.length ?? 0;
+    counter.ms += performance.now() - started;
+  };
+  const last = args.length - 1;
+  if (typeof args[last] === 'function') {
+    const callback = args[last];
+    args[last] = (error: unknown, result: { rows?: unknown[] }) => { done(result); callback(error, result); };
+    return realQuery.apply(this, args);
+  }
+  return realQuery.apply(this, args).then(
+    (result: { rows?: unknown[] }) => { done(result); return result; },
+    (error: unknown) => { done(); throw error; },
+  );
+} as never;
+
+const q = (text: string, values: unknown[] = []) => fx.client.query(text, values);
+/** A stored timestamp `seconds` before now, as the app stores them (UTC, no zone). */
+const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString().replace('Z', '');
+const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+
+async function chat(type: 'public' | 'private' | 'dm', members: string[], options: { archived?: boolean } = {}): Promise<string> {
+  const id = randomUUID();
+  await q('INSERT INTO spaces (id, org_id, name, type, is_archived, created_by) VALUES ($1, $2, $3, $4, $5, $6)',
+    [id, fx.orgId, `speed-${run}-${id.slice(0, 8)}`, type, options.archived === true, fx.people.owner]);
+  for (const user of members) await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), id, user]);
+  return id;
+}
+
+async function say(space: string, user: string, content: string, at: string, options: { parent?: string; deleted?: boolean } = {}) {
+  const id = randomUUID();
+  await q('INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id, is_deleted, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+    [id, fx.orgId, space, user, content, options.parent ?? null, options.deleted === true, at]);
+  return id;
+}
+
+let prefixes = 0;
+async function project(name: string, options: { lead?: string; archived?: boolean; deleted?: boolean; space?: string } = {}): Promise<string> {
+  const id = randomUUID();
+  await q('INSERT INTO projects (id, org_id, name, prefix, color, lead_id, is_archived, is_deleted, task_counter) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 50)',
+    [id, fx.orgId, name, `S${run.slice(0, 4)}${prefixes += 1}`.toUpperCase(), prefixes % 2 ? '#3355aa' : null,
+      options.lead ?? null, options.archived === true, options.deleted === true]);
+  if (options.space) await q('INSERT INTO project_spaces (id, project_id, space_id) VALUES ($1, $2, $3)', [randomUUID(), id, options.space]);
+  return id;
+}
+
+let numbers = 0;
+async function task(projectId: string, fields: {
+  status?: string; priority?: string; assignee?: string; due?: string; restricted?: boolean; named?: string[]; deleted?: boolean;
+} = {}): Promise<string> {
+  const id = randomUUID();
+  numbers += 1;
+  await q(`INSERT INTO tasks (id, org_id, project_id, number, title, status, priority, assignee_id, created_by, due_date, is_deleted, metadata)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+  [id, fx.orgId, projectId, numbers, `Task ${numbers}`, fields.status ?? 'todo', fields.priority ?? 'p2', fields.assignee ?? null,
+    fields.named?.[0] ?? fx.people.owner, fields.due ? `${fields.due}T12:00:00` : null, fields.deleted === true,
+    fields.restricted ? JSON.stringify({ visibility: 'restricted' }) : null]);
+  return id;
+}
+
+async function seed() {
+  const { owner, admin, member, member2, guest, agentUser } = fx.people;
+  const team = fx.spaces.team;
+
+  // Chats: every case the unread card tells apart.
+  const withAgent = await chat('dm', [member, agentUser]);
+  const withPerson = await chat('dm', [member, member2]);
+  await say(withAgent, agentUser, '**Done** and filed', ago(50));
+  await say(withPerson, member2, 'a<b & "q" <p>x</p>', ago(40));
+  const sameTime = ago(300);
+  for (let i = 0; i < 3; i += 1) await say(await chat('public', [member, member2, guest]), member2, `Same moment ${i}`, sameTime);
+  const tied = await chat('public', [member, member2]);
+  const tiedAt = ago(200);
+  await say(tied, member2, 'First of two at one time', tiedAt);
+  await say(tied, admin, 'Second of two at one time', tiedAt);
+  const read = await chat('public', [member, member2]);
+  const readAt = `${ago(100).slice(0, 19)}.123456`;
+  await say(read, member2, 'Read already', readAt);
+  await q('UPDATE space_members SET last_read_at = $1 WHERE space_id = $2 AND user_id = $3', [readAt, read, member]);
+  const threadsOnly = await chat('public', [member, member2]);
+  const parent = await say(threadsOnly, member2, 'Old parent', ago(5000));
+  await q('UPDATE space_members SET last_read_at = $1 WHERE space_id = $2', [ago(4000), threadsOnly]);
+  await say(threadsOnly, member2, 'A reply', ago(10), { parent });
+  await say(await chat('public', [member, member2]), member2, 'Removed', ago(20), { deleted: true });
+  await say(await chat('public', [member]), member, 'Mine alone', ago(20));
+  await say(await chat('public', [member, member2], { archived: true }), member2, 'Archived', ago(20));
+  const ownLast = await chat('public', [member, member2]);
+  await say(ownLast, member2, 'Before mine', ago(90));
+  await say(ownLast, member, 'My answer, the last one', ago(30));
+  await say(await chat('public', [member, member2]), member2, `Long ${'word '.repeat(60)}👩‍👩‍👧 end`, ago(60));
+  await say(await chat('public', [member, member2]), member2, '', ago(70));
+  await chat('public', [member]);
+  await say(team, member2, 'To the team', ago(15));
+  // Scale: many more chats, some read.
+  for (let i = 0; i < 24; i += 1) {
+    const room = await chat('public', [member, member2]);
+    for (let j = 0; j < 4; j += 1) await say(room, member2, `Chat ${i} message ${j}`, ago(1000 + i * 10 + j));
+    if (i % 3 === 0) await q('UPDATE space_members SET last_read_at = $1 WHERE space_id = $2 AND user_id = $3', [ago(1), room, member]);
+  }
+
+  // Projects and tasks.
+  const linked = await project('Linked to the team', { space: team });
+  const apart = await project('No chat', { lead: member2 });
+  await project('Empty', { space: team });
+  await project('Led by the guest', { lead: guest });
+  for (const gone of [await project('Archived', { archived: true }), await project('Deleted', { deleted: true })]) {
+    await task(gone, { assignee: member, due: day(0) });
+  }
+  const tasks = [
+    await task(linked, { assignee: member, due: day(0), priority: 'p1' }),
+    await task(linked, { assignee: member, due: day(0), priority: 'p1' }),
+    await task(linked, { assignee: member, due: day(2) }),
+    await task(linked, { assignee: member, due: day(-3), priority: 'p0' }),
+    await task(linked, { assignee: member, status: 'in_progress' }),
+    await task(linked, { assignee: member, status: 'done' }),
+    await task(linked, { assignee: member2, status: 'done' }),
+    await task(linked, { assignee: member2, restricted: true }),
+    await task(linked, { assignee: member2, restricted: true, status: 'done', named: [member] }),
+    await task(linked, { assignee: guest, restricted: true }),
+    await task(linked, { status: 'cancelled' }),
+    await task(linked, { assignee: member, deleted: true }),
+    await task(apart, { assignee: member, due: day(1) }),
+    await task(apart, { assignee: guest }),
+    await task(apart, { assignee: member2, restricted: true }),
+  ];
+  await q('INSERT INTO task_assignees (id, task_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), tasks[7], admin]);
+  await q('INSERT INTO task_assignees (id, task_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), tasks[6], member]);
+  for (let i = 0; i < 24; i += 1) {
+    const many = await project(`Scale ${i}`, i % 2 ? { space: team } : {});
+    for (let j = 0; j < 8; j += 1) {
+      await task(many, { status: j % 3 === 0 ? 'done' : 'todo', assignee: j % 4 === 0 ? member : member2, restricted: j === 7 });
+    }
+  }
+  for (let i = 0; i < 20; i += 1) {
+    await q('INSERT INTO task_activity (id, org_id, task_id, user_id, action, created_at) VALUES ($1, $2, $3, $4, $5, $6)',
+      [randomUUID(), fx.orgId, tasks[i % tasks.length], i % 2 ? agentUser : member2, 'commented', ago(i)]);
+  }
+
+  // The rest of the page.
+  for (let i = 0; i < 3; i += 1) {
+    await q('INSERT INTO notifications (id, org_id, user_id, type, title) VALUES ($1, $2, $3, $4, $5)',
+      [randomUUID(), fx.orgId, member, 'system', `Notice ${i}`]);
+    await q('INSERT INTO wiki_pages (id, org_id, type, title, slug, summary, content) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+      [randomUUID(), fx.orgId, 'decision', `Decision ${i}`, `speed-${run}-${i}`, i ? 'Why' : null, 'Text']);
+  }
+  await q('INSERT INTO standups (id, org_id, date, generated_by, summary, raw_data) VALUES ($1, $2, $3, $4, $5, $6)',
+    [randomUUID(), fx.orgId, ago(0), member, 'All on track', JSON.stringify({ generator: 'test' })]);
+  for (let i = 0; i < 3; i += 1) {
+    await q('INSERT INTO events (id, org_id, source, event_type, title, timestamp, user_id, metadata) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+      [randomUUID(), fx.orgId, 'ics', 'calendar_event', `Meeting ${i}`, `${day(0)}T12:00:00`, member, '{}']);
+  }
+  await q(`INSERT INTO agent_actions (id, org_id, user_id, action, params, approval_tier, approval_status)
+    VALUES ($1, $2, $3, 'create_task', $4, 'quick', 'pending')`,
+  [randomUUID(), fx.orgId, member, JSON.stringify({ title: 'From the agent', project_id: linked })]);
+  await q(`INSERT INTO agent_actions (id, org_id, user_id, action, params, approval_tier, approval_status, executed_at, error)
+    VALUES ($1, $2, $3, 'create_task', $4, 'quick', 'approved', $5, 'It did not work')`,
+  [randomUUID(), fx.orgId, owner, JSON.stringify({ title: 'Failed', project_id: linked }), ago(5)]);
+}
+
+before(async () => {
+  if (skip) return;
+  fx = await setupDrivesFixture('speedhome', {
+    routes: [{ path: '/api/dashboard', app: dashboardRoutes }, { path: '/api/before', app: dashboardBeforeRoutes }],
+  });
+  await seed();
+});
+
+after(async () => {
+  if (skip) return;
+  if (fx) {
+    const orgs = [[fx.orgId, fx.otherOrgId]];
+    for (const table of ['agent_actions', 'events', 'standups', 'wiki_pages', 'task_activity']) {
+      await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, orgs);
+    }
+    await q('DELETE FROM task_assignees WHERE task_id IN (SELECT id FROM tasks WHERE org_id = ANY($1::text[]))', orgs);
+    await q('DELETE FROM project_spaces WHERE project_id IN (SELECT id FROM projects WHERE org_id = ANY($1::text[]))', orgs);
+    for (const table of ['tasks', 'projects', 'messages']) await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, orgs);
+    await fx.teardown();
+  }
+  await closeDb();
+});
+
+/** One request, with what it asked of the database. The one field that is the time of the request is blanked. */
+async function call(userId: string, path: string) {
+  Object.assign(counter, { on: true, statements: 0, rows: 0, ms: 0 });
+  const started = performance.now();
+  const response = await fx.request(userId, 'GET', path);
+  const text = await response.text();
+  const wall = performance.now() - started;
+  counter.on = false;
+  assert.equal(response.status, 200, text);
+  const stamp = /^(\{"greeting":"[^"]+","date":")[^"]+"/;
+  assert.match(text, stamp);
+  return { text: text.replace(stamp, '$1"'), statements: counter.statements, rows: counter.rows, ms: counter.ms, wall };
+}
+
+/** The person's chats, how many of them are unread, as the route counts them: the sizes the old loops ran over. */
+async function chats(userId: string) {
+  const { rows: [found] } = await q(`SELECT count(*)::int AS all, count(*) FILTER (WHERE EXISTS (
+      SELECT 1 FROM messages m WHERE m.space_id = s.id AND m.created_at > COALESCE(sm.last_read_at, 'epoch'::timestamp)
+        AND m.is_deleted = false AND m.user_id != $1 AND m.parent_id IS NULL))::int AS unread
+    FROM space_members sm JOIN spaces s ON s.id = sm.space_id
+    WHERE sm.user_id = $1 AND s.org_id = $2 AND s.is_archived = false`,
+  [userId, userId === fx.people.outsider ? fx.otherOrgId : fx.orgId]);
+  return found as { all: number; unread: number };
+}
+
+test('Home answers the same bytes as before, with one statement for the chats and one for the projects', { skip }, async (t) => {
+  const viewers = ['owner', 'admin', 'member', 'member2', 'guest', 'agentUser', 'outsider'] as const;
+  for (const who of viewers) {
+    for (const zone of ['', '?tz=Pacific/Kiritimati', '?tz=America/Los_Angeles']) {
+      const id = fx.people[who];
+      const was = await call(id, `/api/before${zone}`);
+      const is = await call(id, `/api/dashboard${zone}`);
+      assert.equal(is.text, was.text, `${who}${zone}`);
+
+      const { all, unread } = await chats(id);
+      const projects = JSON.parse(was.text).projects.length as number;
+      const loops = all + unread + 3 * projects;
+      const rest = was.statements - loops;
+      const line = `${who}${zone}: chats ${all}, unread ${unread}, projects ${projects}; `
+        + `statements ${was.statements} -> ${is.statements}, rows ${was.rows} -> ${is.rows}`;
+      t.diagnostic(line);
+      assert.ok(rest > 0, `the counter missed statements: ${line}`);
+      // The old loops were `all + unread + 3 * projects` statements; together they are now three at most.
+      assert.ok(is.statements - rest <= 3, line);
+      assert.ok(is.statements <= was.statements, line);
+      assert.ok(is.rows <= was.rows, line);
+    }
+  }
+});
+
+test('the rows compared are not empty ones', { skip }, async () => {
+  const body = JSON.parse((await call(fx.people.member, '/api/dashboard')).text);
+  for (const key of ['due_today', 'due_this_week', 'overdue', 'in_progress', 'my_work', 'unread_spaces', 'recent_activity',
+    'projects', 'calendar_events', 'agent_activity', 'recent_decisions', 'attention']) {
+    assert.ok(body[key].length > 0, `${key} is empty`);
+  }
+  assert.ok(body.unread_notifications > 0);
+  assert.ok(body.standup);
+  const empty = JSON.parse((await call(fx.people.outsider, '/api/dashboard')).text);
+  assert.deepEqual([empty.unread_spaces, empty.projects, empty.my_work], [[], [], []]);
+});
+
+test('time per call, before and after (printed only)', { skip }, async (t) => {
+  const times = 40;
+  const sides = { before: '/api/before', after: '/api/dashboard' };
+  const seen = { before: [] as Awaited<ReturnType<typeof call>>[], after: [] as Awaited<ReturnType<typeof call>>[] };
+  for (let at = 0; at < times + 3; at += 1) {
+    // Turn about, so neither side always runs first; the first three rounds only warm the connections.
+    for (const side of at % 2 ? ['after', 'before'] as const : ['before', 'after'] as const) {
+      const one = await call(fx.people.member, sides[side]);
+      if (at >= 3) seen[side].push(one);
+    }
+  }
+  const at = (values: number[], share: number) => [...values].sort((a, b) => a - b)[Math.ceil(values.length * share) - 1]!.toFixed(1);
+  for (const side of ['before', 'after'] as const) {
+    const wall = seen[side].map((one) => one.wall);
+    const database = seen[side].map((one) => one.ms);
+    t.diagnostic(`[speed-dashboard] ${side}: ${times} calls, statements ${seen[side][0]!.statements}, rows ${seen[side][0]!.rows}, `
+      + `call p50 ${at(wall, 0.5)} ms p95 ${at(wall, 0.95)} ms, database time per call (statements added up) p50 ${at(database, 0.5)} ms p95 ${at(database, 0.95)} ms`);
+  }
+});
