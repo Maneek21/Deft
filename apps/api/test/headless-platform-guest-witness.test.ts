@@ -75,10 +75,14 @@ test('guest task_create witness refusals require the original rollback acknowled
   t.after(()=>{hook.deregister();Reflect.deleteProperty(globalThis,'witnessDb');});
   const {withIdempotency,runUnkeyedTaskCreate} = await import('../src/lib/mcp-tools/human/idempotency.js');
   let previous: unknown;
+  let codeReads=0;
   async function effect(tx:DbTransaction):Promise<string> {
     await tx.execute(sql`select 1 /* project */`);
     if (mode === 'lost commit' || mode === 'success' || mode === 'project busy') return 'id';
     if (mode === 'effect busy') throw new McpWriteError('INTENT_BUSY');
+    if (mode === 'changing code') throw Object.defineProperty(new McpWriteError('FORBIDDEN'),'code',{
+      get:()=>++codeReads===1?'FORBIDDEN':'INTENT_BUSY',
+    });
     if (mode === 'validation') throw new McpWriteError('VALIDATION_ERROR');
     if (mode === 'reused') throw previous;
     if (mode === 'forged') throw Object.assign(new McpWriteError('FORBIDDEN'), {code:'ATTEMPT_NOT_APPLIED'});
@@ -135,6 +139,10 @@ test('guest task_create witness refusals require the original rollback acknowled
     assert.equal(settled,false);
   } finally { acknowledge(); }
   assert.deepEqual(await pending,neutral);
+  const unkeyedUnknown={failure:{
+    ...textResult('UNKEYED_COMPLETION_UNKNOWN: '+new McpWriteError('UNKEYED_COMPLETION_UNKNOWN').message,true),
+    structuredContent:{code:'UNKEYED_COMPLETION_UNKNOWN'},
+  }};
   for (const scenario of ['current','expired','lost rollback','lost commit','validation','success']) {
     reset(scenario);
     const run=()=>runUnkeyedTaskCreate(ctx,effect);
@@ -150,7 +158,15 @@ test('guest task_create witness refusals require the original rollback acknowled
       assert.deepEqual(result,{failure:neutral});
       assert.deepEqual(calls,['begin',...wait]);
     } else {
-      assert.deepEqual(result,{failure:textResult('UNKEYED_COMPLETION_UNKNOWN: '+new McpWriteError('UNKEYED_COMPLETION_UNKNOWN').message,true)});
+      assert.deepEqual(result,unkeyedUnknown);
     }
   }
+  for (const role of ['guest','member','admin','owner'] as const) {
+    reset('lost commit');
+    assert.deepEqual(await runUnkeyedTaskCreate({...ctx,role},effect),unkeyedUnknown);
+    assert.deepEqual(calls,['begin','select 1 /* project */','commit','rollback']);
+  }
+  reset('changing code');
+  assert.deepEqual(await keyed(),textResult('FORBIDDEN: '+new McpWriteError('FORBIDDEN').message,true));
+  assert.equal(codeReads,1);
 });

@@ -78,7 +78,11 @@ function taskCreateAttempt() {
     },
     refusal(error: unknown, unknownCode: 'UNKNOWN_COMPLETION' | 'UNKEYED_COMPLETION_UNKNOWN'): ToolResult | undefined {
       if (!interrupted) return undefined;
-      if (error !== rollback) return errorResult(unknownCode + ': ' + new McpWriteError(unknownCode).message);
+      if (error !== rollback) {
+        const failure=errorResult(unknownCode + ': ' + new McpWriteError(unknownCode).message);
+        if (unknownCode==='UNKEYED_COMPLETION_UNKNOWN') failure.structuredContent={code:unknownCode};
+        return failure;
+      }
       return {
         ...errorResult('ATTEMPT_NOT_APPLIED: This attempt made no change. Retry with the same input and reuse the key if supplied.'),
         structuredContent: {code:'ATTEMPT_NOT_APPLIED', retryable:true},
@@ -103,8 +107,10 @@ export async function runUnkeyedTaskCreate<T>(ctx: HumanToolContext, save: (tx: 
   } catch (error) {
     const failure = attempt.refusal(error, 'UNKEYED_COMPLETION_UNKNOWN');
     if (failure) return {failure};
-    if (awaitingCommit) return {failure:errorResult('UNKEYED_COMPLETION_UNKNOWN: ' +
-      new McpWriteError('UNKEYED_COMPLETION_UNKNOWN').message)};
+    if (awaitingCommit) return {failure:{
+      ...errorResult('UNKEYED_COMPLETION_UNKNOWN: ' + new McpWriteError('UNKEYED_COMPLETION_UNKNOWN').message),
+      structuredContent:{code:'UNKEYED_COMPLETION_UNKNOWN'},
+    }};
     throw error;
   }
 }
@@ -176,7 +182,8 @@ export async function withIdempotency(
     if(error instanceof McpAuthError)throw error;
     // Commit ambiguity is already classified by runMcpWrite. Never forward
     // exception text or infer validation from a database error.
-    const code=error instanceof McpWriteError && (error.code !== 'INTENT_BUSY' || checkingLock) ? error.code
+    const reported=error instanceof McpWriteError ? error.code : undefined;
+    const code=reported && (reported !== 'INTENT_BUSY' || checkingLock) ? reported
       : !effectStarted && error instanceof ZodError ? 'VALIDATION_ERROR' : 'UNKNOWN_COMPLETION';
     const safe=new McpWriteError(code);
     return errorResult(safe.code + ': ' + safe.message);
