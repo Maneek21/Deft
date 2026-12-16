@@ -10,6 +10,7 @@ import { chromium } from 'playwright';
 import { pick } from './pages.mjs';
 import { BROWSER, camera, controls, pause, scroller } from './camera.mjs';
 import { callArgs, LISTEN, startCall, stopTimers } from './call.mjs';
+import { pulse } from './pulse.mjs';
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > -1 ? process.argv[i + 1] : d; };
 const SIDE = arg('side');
@@ -35,6 +36,12 @@ async function still(page, file) {
   return false;
 }
 
+// The Team cards: this build makes its own team pulse first (pulse.mjs).
+if (pages.some((p) => p.pulse) || process.env.PULSE === 'always') {
+  const made = pulse(SIDE, job);
+  fs.writeFileSync(path.join(OUT, `pulse-${SIDE}.json`), JSON.stringify(made, null, 2));
+  console.log(`pulse ${SIDE}: ${made.ran ? `made; cards ${made.cards.join(', ')}` : `not made: ${made.note}`}`);
+}
 const browser = await chromium.launch({ args: pages.some((p) => p.call || p.microphone) ? [...BROWSER, ...callArgs(path.resolve(arg('private')))] : BROWSER });
 const results = [];
 for (const device of job.devices) {
