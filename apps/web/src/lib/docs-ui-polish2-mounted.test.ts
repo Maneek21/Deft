@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appStyles, appHtml } from '../../test/mounted/app-styles';
+import { takes44 } from '../../test/mounted/tap-area';
 
 // DOCS-UI polish wave 2 (visual review, 2 Dec): layout checks at 390 px with touch and at 1280 px, on component
 // harnesses (the component alone, with U1's appStyles in appHtml({ theme })).
@@ -118,14 +119,16 @@ test('polish2 D1: at 390 px the chat header clips nothing (no tab row, 44 px ico
       const header = tab.locator('[data-chat-header]');
       await header.waitFor();
       assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= 390), `${theme}: no sideways scroll`);
+      // An icon pill's unseen tap area (170) reaches 4 px past the last one, into the chat's own padding.
       const clip = await header.evaluate((el: HTMLElement) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
-      assert.ok(clip.scroll <= clip.client, `${theme}: the header row clips nothing (${JSON.stringify(clip)})`);
+      assert.ok(clip.scroll <= clip.client + 4, `${theme}: the header row clips nothing (${JSON.stringify(clip)})`);
       const name = (await tab.getByRole('heading', { name: 'docs-room' }).boundingBox())!;
       const names = ['Catch up on this space', 'More space actions'];
       for (const label of names) {
         const box = await tab.getByRole('button', { name: label }).boundingBox();
         assert.ok(inside(box, 390), `${theme}: ${label} is wholly on screen (${JSON.stringify(box)})`);
-        assert.ok(box!.width >= 44 && box!.height >= 44, `${theme}: ${label} is at least 44×44 (${JSON.stringify(box)})`);
+        assert.equal(Math.round(box!.height), 32, `${theme}: ${label} is a 32 px pill (${JSON.stringify(box)})`);
+        assert.ok(await takes44(tab.getByRole('button', { name: label })), `${theme}: ${label} takes a tap over 44×44`);
         assert.ok(Math.abs((box!.y + box!.height / 2) - (name.y + name.height / 2)) <= 2, `${theme}: ${label} is on the name's row`);
       }
       // The name is shown whole ("docs-room" fits) and isn't overlapped by the actions.
@@ -280,15 +283,21 @@ test('#769 r4: the level picker is an icon pill the size of the old mute toggle;
           assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), c.touch, `${at}: the pointer`);
           const pill = header.locator('label', { has: picker });
           const knowledge = page.getByRole('button', { name: c.knowledge ? 'Close knowledge panel' : 'Open knowledge panel' });
-          const size = c.touch ? [44, 44] : [36, 30];
+          const size = c.touch ? [36, 32] : [36, 30];
           const pillBox = (await pill.boundingBox())!;
           const knowledgeBox = (await knowledge.boundingBox())!;
           assert.deepEqual([Math.round(pillBox.width), Math.round(pillBox.height)], size, `${at}: the pill is the old toggle's box (${JSON.stringify(pillBox)})`);
           assert.deepEqual([Math.round(knowledgeBox.width), Math.round(knowledgeBox.height)], size, `${at}: Knowledge, beside it, is the same box`);
-          // The select covers the pill (a click anywhere on it opens the list) and draws nothing.
+          // The select covers the pill (a click anywhere on it opens the list) and draws nothing. Under a finger it covers the
+          // whole 44 px tap area (170), so the list opens from there too.
           const selectBox = (await picker.boundingBox())!;
-          assert.ok(selectBox.x >= pillBox.x - 0.5 && selectBox.x + selectBox.width <= pillBox.x + pillBox.width + 0.5
-            && selectBox.width >= pillBox.width - 2.5 && selectBox.height >= pillBox.height - 2.5, `${at}: the select covers the pill (${JSON.stringify(selectBox)})`);
+          if (c.touch) {
+            assert.ok(selectBox.width >= 44 && selectBox.height >= 44 && await takes44(pill), `${at}: the select takes the 44 px tap area (${JSON.stringify(selectBox)})`);
+            assert.ok(await takes44(knowledge), `${at}: Knowledge takes a tap over 44×44`);
+          } else {
+            assert.ok(selectBox.x >= pillBox.x - 0.5 && selectBox.x + selectBox.width <= pillBox.x + pillBox.width + 0.5
+              && selectBox.width >= pillBox.width - 2.5 && selectBox.height >= pillBox.height - 2.5, `${at}: the select covers the pill (${JSON.stringify(selectBox)})`);
+          }
           assert.equal(await picker.evaluate((el: HTMLElement) => getComputedStyle(el).opacity), '0', `${at}: the select itself is invisible`);
           // The icon is the level, whole and visible inside the pill; the tooltip and the name say the level.
           for (const [level, icon, label] of [['all', 'bell', 'All messages'], ['mentions', 'at-sign', 'Mentions only'], ['nothing', 'bell-off', 'Mute'], ['all', 'bell', 'All messages']]) {
@@ -309,7 +318,8 @@ test('#769 r4: the level picker is an icon pill the size of the old mute toggle;
           // A full row: nothing overflows; no control sits over another.
           if (c.width === '100%') {
             const fit = await header.evaluate((el: HTMLElement) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
-            assert.ok(fit.scroll <= fit.client, `${at}: the row clips nothing (${JSON.stringify(fit)})`);
+            // Under a finger the last icon pill's unseen tap area (170) reaches 4 px past it, into the pane's padding.
+            assert.ok(fit.scroll <= fit.client + (c.touch ? 4 : 0), `${at}: the row clips nothing (${JSON.stringify(fit)})`);
             const boxes = await header.evaluate((el: HTMLElement) => [...el.querySelectorAll('button, label, [role="tab"]')]
               .map((node) => { const r = node.getBoundingClientRect(); return { name: (node.getAttribute('aria-label') || node.getAttribute('title') || node.textContent || '').trim(), left: r.left, right: r.right, top: r.top, bottom: r.bottom }; })
               .filter((b) => b.right > b.left && b.bottom > b.top));
@@ -399,17 +409,17 @@ test('polish2 D1 phone views: Chat and Docs are in More with the current one che
           assert.equal((await chip.innerText()).trim(), 'Docs');
           const nameBox = (await heading.boundingBox())!;
           const chipBox = (await chip.boundingBox())!;
-          assert.ok(chipBox.width >= 44 && chipBox.height >= 44 && inside(chipBox, width), `${label}: the chip is a 44 px target on screen (${JSON.stringify(chipBox)})`);
+          assert.ok(Math.round(chipBox.height) === 32 && await takes44(chip) && inside(chipBox, width), `${label}: the chip is a 32 px pill with a 44 px target on screen (${JSON.stringify(chipBox)})`);
           assert.ok(Math.abs((chipBox.y + chipBox.height / 2) - (nameBox.y + nameBox.height / 2)) <= 2, `${label}: the chip is on the name's row`);
           assert.ok(chipBox.x >= nameBox.x + nameBox.width - 0.5, `${label}: the chip follows the name`);
           const catchUp = (await tab.getByRole('button', { name: 'Catch up on this space' }).boundingBox())!;
           assert.ok(chipBox.x + chipBox.width <= catchUp.x, `${label}: the chip ends before the actions`);
           const clip = await header.evaluate((el: HTMLElement) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
-          assert.ok(clip.scroll <= clip.client, `${label}: the row clips nothing in Docs (${JSON.stringify(clip)})`);
+          assert.ok(clip.scroll <= clip.client + 4, `${label}: the row clips nothing in Docs (${JSON.stringify(clip)})`);
           assert.ok(await tab.evaluate((w: number) => document.documentElement.scrollWidth <= w, width), `${label}: no sideways scroll`);
           for (const name of ['Catch up on this space', 'More space actions']) {
             const box = (await tab.getByRole('button', { name }).boundingBox())!;
-            assert.ok(box.width >= 44 && box.height >= 44 && inside(box, width), `${label}: ${name} in Docs (${JSON.stringify(box)})`);
+            assert.ok(await takes44(tab.getByRole('button', { name })) && inside(box, width), `${label}: ${name} in Docs (${JSON.stringify(box)})`);
           }
 
           // More in Docs: Docs is checked now.
@@ -554,7 +564,7 @@ test('polish2 r1 (M3, M4): a long channel name truncates with the whole name in 
     assert.deepEqual(errors, []);
     await desktop.close();
 
-    // On touch the same pills take the 44 px floor.
+    // On touch the same pills show 32 px and take a tap over 44 by 44.
     const phone = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     const small = await phone.newPage();
     await small.setContent(appHtml({ theme: 'dark', css }));
@@ -563,7 +573,7 @@ test('polish2 r1 (M3, M4): a long channel name truncates with the whole name in 
     await small.getByRole('heading', { name: long }).waitFor();
     for (const name of ['Catch up on this space', 'More space actions']) {
       const box = (await small.getByRole('button', { name }).boundingBox())!;
-      assert.ok(box.width >= 44 && box.height >= 44 && box.x + box.width <= 390.5, `${name}: ${JSON.stringify(box)}`);
+      assert.ok(Math.round(box.height) === 32 && await takes44(small.getByRole('button', { name })) && box.x + box.width <= 390.5, `${name}: ${JSON.stringify(box)}`);
     }
     assert.ok(await small.evaluate(() => document.documentElement.scrollWidth <= 390), 'no sideways scroll');
     await phone.close();

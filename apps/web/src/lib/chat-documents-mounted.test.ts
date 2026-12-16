@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { takes44, tapSize } from '../../test/mounted/tap-area';
 
 // Documents in chat (plan Task F13), mounted in Chromium.
 // - With the app's Tailwind utilities, at a phone width (375 px) and a
@@ -915,7 +916,8 @@ test('U14 (e): the Docs tab at 390×844 with touch: rows at least 52 px, the lin
     };
     for (const [name, target] of Object.entries(targets)) {
       const box = await target.boundingBox();
-      assert.ok(box && box.width >= 44 && box.height >= 44, `${name} is at least 44×44: ${JSON.stringify(box)}`);
+      const size = await tapSize(target);
+      assert.ok(box && size.width >= 44 && size.height >= 44, `${name} takes at least 44×44: ${JSON.stringify(box)}`);
       assert.ok(box.x >= 0 && box.x + box.width <= 390, `${name} stays on screen`);
     }
     const width = await tab.evaluate('document.documentElement.scrollWidth') as number;
@@ -994,7 +996,11 @@ test('170 piece 20: the empty Docs tab opens a compact card centred under its me
         for (const button of m.buttons) assert.ok(button.top >= lowest, `${at}: the buttons are on their own row under the controls`);
         if (touch) {
           for (const button of m.buttons) {
-            assert.ok(Math.abs(button.width - m.role.width) < 1 && button.height >= 44, `${at}: full-width buttons at least 44 px tall: ${JSON.stringify(button)}`);
+            // Slim under a finger (170): 32 px to the eye; the taps over 44 are checked below.
+            assert.ok(Math.abs(button.width - m.role.width) < 1 && Math.round(button.height) === 32, `${at}: full-width slim buttons: ${JSON.stringify(button)}`);
+          }
+          for (const name of ['Cancel', /^(Create folder and link|Link drive)$/]) {
+            assert.ok(await takes44(tab.getByTestId('link-drive-form').getByRole('button', { name, exact: true })), `${at}: ${name} takes a tap over 44 by 44`);
           }
         } else {
           const right = Math.max(...m.buttons.map((b: any) => b.right));
@@ -1576,7 +1582,8 @@ test('170 piece 20 r2: on a phone (360 and 390 px) the folder’s drive and role
       assert.ok(meta.y >= name.y + name.height - 1, `${width}: the drive and role sit under the name: ${JSON.stringify({ name, meta })}`);
       assert.ok(Math.abs((unlink.y + unlink.height / 2) - (name.y + name.height / 2)) <= 8, `${width}: Unlink is on the name's line`);
       assert.ok(unlink.x >= name.x + name.width, `${width}: Unlink comes after the name`);
-      assert.ok(unlink.width >= 44 && unlink.height >= 44, `${width}: Unlink is at least 44×44: ${JSON.stringify(unlink)}`);
+      const press = await tapSize(home.getByRole('button', { name: 'Unlink general' }));
+      assert.ok(press.width >= 44 && press.height >= 44, `${width}: Unlink takes at least 44×44: ${JSON.stringify(unlink)}`);
       assert.equal(await home.getByTestId('space-docs-folder-name').evaluate((el: HTMLElement) => el.scrollWidth > el.clientWidth), false, `${width}: the name is not cut`);
       const overflow = await tab.evaluate('document.documentElement.scrollWidth') as number;
       assert.ok(overflow <= width, `${width}: no sideways scroll: ${overflow}`);

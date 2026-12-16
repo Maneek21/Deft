@@ -9,7 +9,7 @@ import { AnchoredOverlay } from '@/components/overlay-primitives';
 import { decorateSpaceChatHtml, formatChatInline, isSafeChatHref } from '@/lib/chat-links';
 import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
+import React, { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
@@ -87,7 +87,11 @@ import { PersonAvatar } from './person-avatar';
 import { personName } from '@/lib/person-name';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
-import { useAgentStates } from '@/hooks/use-agent-states';
+import { useAgentStates, useAgentUserIds } from '@/hooks/use-agent-states';
+import { isAgentEmployeeAction, isDrawnChatMessage, placeActions, placementKey } from '@/lib/approval-place';
+import { useSteadyReading } from '@/hooks/use-steady-reading';
+import { useHeldPlacement } from '@/hooks/use-held-placement';
+import { useCommitPlacedUnder, useReservedReplies } from '@/hooks/use-reserved-replies';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { REMINDER_CHOICES, reminderTime, type ReminderChoice } from '@/lib/message-reminders';
 import { parseReminderTime } from './slash-command-autocomplete';
@@ -538,10 +542,11 @@ export function SpaceChat({
   const [messages, setMessages] = useState<Message[]>([]);
   const deftyUserId = org?.defty_user_id ?? null;
   // Defty has no such state; a connected agent in the list may be paused, stopped or over budget.
-  const agentStates = useAgentStates(messages.some((message) => {
+  const connectedAgentShown = messages.some((message) => {
     const sender = messageSender(message, deftyUserId);
     return sender.isAgent && !sender.isDefty;
-  }));
+  });
+  const agentStates = useAgentStates(connectedAgentShown);
   const messageEventScopeRef = useRef(new ChatMessageEventScope());
   useLayoutEffect(() => messageEventScopeRef.current.commit(spaceId, sessionCacheScope), [spaceId, sessionCacheScope]);
   const [typingUsers, setTypingUsers] = useState<Map<string, string>>(new Map());
@@ -658,6 +663,11 @@ export function SpaceChat({
   // What waits under a message, then the receipts of what is finished.
   const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
   const actionsUnder = (msgId: string) => roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId));
+  // Which user each agent is, from the same read, so its approval card can sit under its own message (170, piece 32).
+  // Read as soon as the room has an agent's action, so the first live answer does not show the card above it first.
+  const roomHasAgentActions = Object.values(pendingByMessage ?? {}).some((list) => list.some(isAgentEmployeeAction))
+    || messages.some((message) => actionsUnder(message.id).some(isAgentEmployeeAction));
+  const agentUserIds = useAgentUserIds(connectedAgentShown || roomHasAgentActions);
   const refreshApprovals = () => {
     // Fresh lists: a read already out (a poll) may be from before the decision (lib/room-approvals-read.ts).
     if (receiptsKey) { markRoomApprovalsStale(receiptsKey); swrMutate(receiptsKey); }
@@ -665,6 +675,29 @@ export function SpaceChat({
     // An approved Knowledge card shows its dot at once (170).
     refreshKnowledgeDots();
   };
+  // Each card, receipt and kept failure under the proposing agent's own message once it has one, else under the
+  // request it was asked in (lib/approval-place.ts). A decision still names the request.
+  // Only rows drawn and not deleted: a held card never stays under a row that is gone.
+  const shownMessageIds = useMemo(() => new Set(messages
+    .filter((message) => !message.is_deleted && isDrawnChatMessage(message as { metadata?: unknown }))
+    .map((message) => message.id)), [messages]);
+  // Every action the lists hold now; a card that has gone keeps only the message it was drawn under (round 4).
+  const listedActionIds = useMemo(() => new Set(messages.flatMap((message) => actionsUnder(message.id).map((action) => action.id))),
+    // actionsUnder reads these three.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, pendingByMessage, receiptsFor, retainedFailures]);
+  const { reserved: reservedMessageIds, commit: commitPlacedUnder } = useReservedReplies(listedActionIds, shownMessageIds);
+  const placedNext = useMemo(
+    () => placeActions({ messages, actionsFor: actionsUnder, agentUserIds, reserved: reservedMessageIds }),
+    // actionsUnder reads these three.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, agentUserIds, pendingByMessage, receiptsFor, retainedFailures, reservedMessageIds],
+  );
+  // A card the person is using stays where it is until they put it down (hooks/use-held-placement.ts).
+  const { placed: placedActions, reportInUse } = useHeldPlacement(placedNext, scrollContainerRef, shownMessageIds);
+  useCommitPlacedUnder(commitPlacedUnder, placedActions, listedActionIds, shownMessageIds);
+  // A card that moves to the agent's message leaves what the person is reading where it was.
+  useSteadyReading(scrollContainerRef, listEnd, placementKey(placedActions), '[data-message-id]', 'data-message-id');
   const pendingActionsLoaded = pendingByMessage !== undefined
     && !pendingActionsLoading
     && !pendingActionsError;
@@ -1782,10 +1815,7 @@ export function SpaceChat({
           )}
           </div>
           {messages
-            .filter((m) => {
-              const meta = ((m as any).metadata ?? {}) as Record<string, unknown>;
-              return meta.kind !== 'tool_result' && meta.hidden !== true;
-            })
+            .filter((m) => isDrawnChatMessage(m as { metadata?: unknown }))
             .map((msg, i, visibleMessages) => {
             const prev = i > 0 ? visibleMessages[i - 1] : null;
             const grouped = prev ? shouldGroup(prev, msg) : false;
@@ -2202,15 +2232,19 @@ export function SpaceChat({
                               disabled={continuationGate.disabled}
                               onContinue={() => { void continueAfterApproval(msg.id); }}
                             />
-                            {actionsUnder(msg.id).map((action) => (
-                              <AgentActionCard
-                                key={action.id}
-                                action={action}
-                                variant="compact"
-                                onApprove={() => decide(msg.id, action, 'approve', refreshApprovals)}
-                                onReject={() => decide(msg.id, action, 'reject', refreshApprovals)}
-                                keepIn={msg.id}
-                              />
+                            {(placedActions.get(msg.id) ?? []).map(({ sourceId, action }) => (
+                              <Fragment key={action.id}>
+                                {/* Where this card, receipt or kept failure sits, and the message it was asked in; never shown. */}
+                                <span hidden data-approval-place={action.id} data-approval-source={sourceId} />
+                                <AgentActionCard
+                                  action={action}
+                                  variant="compact"
+                                  onApprove={() => decide(sourceId, action, 'approve', refreshApprovals)}
+                                  onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
+                                  keepIn={sourceId}
+                                  onInUse={(inUse) => reportInUse(action.id, inUse)}
+                                />
+                              </Fragment>
                             ))}
                             <MessageReactions
                               reactions={msg.reactions}
@@ -2368,15 +2402,19 @@ export function SpaceChat({
                               disabled={continuationGate.disabled}
                               onContinue={() => { void continueAfterApproval(msg.id); }}
                             />
-                            {actionsUnder(msg.id).map((action) => (
-                              <AgentActionCard
-                                key={action.id}
-                                action={action}
-                                variant="compact"
-                                onApprove={() => decide(msg.id, action, 'approve', refreshApprovals)}
-                                onReject={() => decide(msg.id, action, 'reject', refreshApprovals)}
-                                keepIn={msg.id}
-                              />
+                            {(placedActions.get(msg.id) ?? []).map(({ sourceId, action }) => (
+                              <Fragment key={action.id}>
+                                {/* Where this card, receipt or kept failure sits, and the message it was asked in; never shown. */}
+                                <span hidden data-approval-place={action.id} data-approval-source={sourceId} />
+                                <AgentActionCard
+                                  action={action}
+                                  variant="compact"
+                                  onApprove={() => decide(sourceId, action, 'approve', refreshApprovals)}
+                                  onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
+                                  keepIn={sourceId}
+                                  onInUse={(inUse) => reportInUse(action.id, inUse)}
+                                />
+                              </Fragment>
                             ))}
                             <MessageReactions
                               reactions={msg.reactions}

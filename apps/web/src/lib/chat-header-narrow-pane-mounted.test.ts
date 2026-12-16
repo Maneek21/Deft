@@ -67,10 +67,11 @@ test('on a tablet held upright, beside the menu, the name of a channel can be re
         };
       });
       assert.ok(at.name >= 40, `${pins} pins: the name has ${at.name} px`);
-      // The controls are 44 px high under a finger: one row without pins, two with them.
+      // The controls are 32 px pills under a finger (170): one row without pins, two with them.
       if (pins === 0) assert.ok(at.height <= 68, `one row, ${at.height} px high`);
       else assert.ok(at.height > 88 && at.height <= 124, `${pins} pins: two rows, ${at.height} px high`);
-      assert.ok(at.over <= 1 && at.right <= 1, `${pins} pins: nothing runs off the side: ${at.over} px, ${at.right} px`);
+      // An icon pill's unseen tap area reaches 4 px past the last one, into the pane's padding; nothing seen runs off.
+      assert.ok(at.over <= 4 && at.right <= 1, `${pins} pins: nothing runs off the side: ${at.over} px, ${at.right} px`);
       await page.close();
     }
   } finally { await browser.close(); }

@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { takes44 } from '../../test/mounted/tap-area';
 
 // Undo on a receipt (170), pressed in a browser. action-receipt.test.tsx holds its words.
 const web = fileURLToPath(new URL('../..', import.meta.url));
@@ -112,7 +113,11 @@ for (const width of [1440, 390]) {
     const held = new Promise<void>((resolve) => { finish = resolve; });
     const { page, at, errors, undos, undo } = await open(t, { width, answer: async () => { await held; return { status: 200, body: { undone: true } }; } });
     const box = await undo('Chat').boundingBox();
-    if (width === 390) assert.ok(box.height >= 44, `Undo is ${box.height}px high`);
+    if (width === 390) {
+      // A slim button (170): 32 px to the eye, 44 by 44 to a finger.
+      assert.equal(Math.round(box.height), 32, `Undo is ${box.height}px high`);
+      assert.ok(await takes44(undo('Chat')), 'Undo takes a tap over 44 by 44');
+    }
     await undo('Chat').evaluate((button: HTMLElement) => { button.click(); button.click(); });
     await undo('Bell').click();
     assert.equal(await undo('Chat').isDisabled(), true, 'it says it is working');

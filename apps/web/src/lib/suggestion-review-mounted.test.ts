@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { tapSize } from '../../test/mounted/tap-area';
 
 // The suggestion review panel and the approval card's before and after,
 // mounted in Chromium with M6's review and apply routes mocked (plan Task M9,
@@ -545,12 +546,19 @@ test('mounted I3 (U7 f): at 390 px the requester\'s card shows three changes the
       }
       const accept = await box(tab.getByRole('button', { name: 'Accept all' }));
       const reject = await box(tab.getByRole('button', { name: 'Reject' }));
-      assert.ok(accept.height >= 44 && reject.height >= 44, `${variant}: 44 px buttons (${accept.height}, ${reject.height})`);
+      for (const name of ['Accept all', 'Reject']) assert.ok((await tapSize(tab.getByRole('button', { name }))).height >= 44, `${variant}: ${name} takes 44 px`);
       assert.ok(Math.abs(accept.y - reject.y) < 1 && reject.x > accept.x + accept.width - 1, `${variant}: side by side, Accept first`);
       const link = tab.locator('a[href="/d/doc1?review=sug1"]');
       assert.equal(await link.count(), 1);
       const linkBox = await box(link);
       assert.ok(linkBox.height >= 44, `${variant}: the link is 44 px tall`);
+      // The buttons above are slim and take a tap 6 px past themselves: that stops where the link begins.
+      const top = await link.evaluate((el: HTMLElement) => {
+        el.scrollIntoView({ block: 'center' });
+        const r = el.getBoundingClientRect();
+        return [0.15, 0.5, 0.85].every((across) => el.contains(document.elementFromPoint(r.left + r.width * across, r.top + 1)));
+      });
+      assert.ok(top, `${variant}: a tap at the top edge of the link reaches the link`);
       assert.ok(linkBox.y >= accept.y + accept.height - 1, `${variant}: the link sits on its own line`);
       const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(overflow <= 0, `${variant}: nothing past the viewport (overflow ${overflow}px)`);

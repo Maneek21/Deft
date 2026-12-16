@@ -7,6 +7,7 @@ import path from 'node:path';
 import * as Y from 'yjs';
 import { jsonToYDoc, yDocToJson } from '@deft/doc-schema';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { tapSize } from '../../test/mounted/tap-area';
 
 // A suggested edit shown in place in the real, mounted live editor (DOCS-UI
 // U5, plan review P2; U6 adds the page cases). Chromium runs the editor
@@ -961,7 +962,8 @@ test('mounted page (U6 e): on a phone, a bar with "{n} of {m} changes", "List" i
       const boxes = [{ name: 'count', box: await count.boundingBox() }];
       for (const name of ['List', primaryName, 'Close review']) {
         const box = await bar.getByRole('button', { name }).boundingBox();
-        assert.ok(box && box.width >= 44 && box.height >= 44, `${step}: ${name} is at least 44×44 (${JSON.stringify(box)})`);
+        const size = await tapSize(bar.getByRole('button', { name }));
+        assert.ok(box && size.width >= 44 && size.height >= 44, `${step}: ${name} takes at least 44×44 (${JSON.stringify(box)})`);
         boxes.push({ name, box });
       }
       for (const { name, box } of boxes) {
@@ -989,7 +991,8 @@ test('mounted page (U6 e): on a phone, a bar with "{n} of {m} changes", "List" i
       const reject = await sheet.getByRole('button', { name: 'Reject', exact: true }).boundingBox();
       assert.ok(accept && reject, `${step}: ${primaryName} and Reject are in the sheet`);
       for (const [name, box] of [[primaryName, accept], ['Reject', reject]] as const) {
-        assert.ok(box.width >= 44 && box.height >= 44 && box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844,
+        const size = await tapSize(sheet.getByRole('button', { name, exact: true }));
+        assert.ok(size.width >= 44 && size.height >= 44 && box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844,
           `${step}: ${name} is on screen and 44 px (${JSON.stringify(box)})`);
       }
       assert.ok(accept.x + accept.width <= reject.x + 0.5 && Math.abs(accept.y - reject.y) <= 1, `${step}: ${primaryName} comes first, beside Reject`);

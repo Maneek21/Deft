@@ -7,14 +7,14 @@ import { useEffect, useRef, type RefObject } from 'react';
 // right (a block-level `flex w-fit ml-auto`, held 16 px from the edge by
 // sticky `right-4`), so it never covers a card's "Review in document"; from
 // `md` up it is centred (sticky `left-1/2`, then shifted back by half its
-// width). During a call it stands above the call strip. It is a `deft-btn deft-btn-sm`: 30 px on desktop as designed, and
-// the 44 px floor on coarse pointers and phones (final review I5). It is a
+// width). During a call it stands above the call strip. It is a `deft-btn deft-btn-sm`: 30 px on desktop as designed;
+// on coarse pointers and phones 32 px to the eye and 44 px to a finger (170). It is a
 // raised card, not a solid button: the message box's Send is the one solid
 // button of the screen. Where a card's buttons scrolled under it, it stands
-// higher, clear of them (useClearOfButtons).
+// higher, clear of them, its tap area too (useClearOfButtons).
 
 export const JUMP_TO_LATEST_CLASS = [
-  'deft-btn deft-btn-sm',
+  'deft-btn deft-btn-sm deft-slim',
   'sticky bottom-[calc(var(--call-room,0px)+16px)] z-10 flex w-fit ml-auto right-4 left-auto translate-x-0',
   'md:ml-0 md:left-1/2 md:-translate-x-1/2 md:right-auto',
   'rounded-full px-3 text-[0.75rem] font-medium',
@@ -36,6 +36,9 @@ export function JumpToLatestPill({ onClick, besidePanel = false }: { onClick: ()
 const CARD_BUTTONS = 'section[data-approval-card] button, .deft-btn';
 /** The space kept between the pill and a button it stands above. */
 const CLEAR = 8;
+/** Where a slim button takes a tap past its box (globals.css, the same query), and over how much. */
+const UNDER_A_FINGER = '(pointer: coarse), (max-width: 720px)';
+const TAP = 44;
 
 /**
  * Nothing covers a card's buttons (170): where they have scrolled under the pill, it stands higher, just above the
@@ -60,17 +63,22 @@ function useClearOfButtons(pill: RefObject<HTMLButtonElement | null>) {
       const right = r.right;
       const bottom = r.bottom + lift;
       const height = r.height;
+      // What takes a tap, not only what is seen: a slim button reaches past its box, above and below.
+      const finger = typeof window.matchMedia === 'function' && window.matchMedia(UNDER_A_FINGER).matches;
+      const reach = (box: { height: number }) => (finger ? Math.max(0, (TAP - box.height) / 2) : 0);
+      const own = reach(r);
       // The most it can be lifted and still stand whole in the list, 8 px under its top.
-      const most = Math.max(0, Math.floor(bottom - height - list!.getBoundingClientRect().top - CLEAR));
+      const most = Math.max(0, Math.floor(bottom - height - own - list!.getBoundingClientRect().top - CLEAR));
       const buttons = [...list!.querySelectorAll(CARD_BUTTONS)].filter((button) => button !== element)
-        .map((button) => button.getBoundingClientRect()).filter((b) => b.height > 0 && Math.min(b.right, right) - Math.max(b.left, left) > 0.5);
-      const meets = (up: number) => buttons.filter((b) => Math.min(b.bottom, bottom - up) - Math.max(b.top, bottom - up - height) > 0.5);
+        .map((button) => button.getBoundingClientRect()).filter((b) => b.height > 0 && Math.min(b.right, right) - Math.max(b.left, left) > 0.5)
+        .map((b) => ({ top: b.top - reach(b), bottom: b.bottom + reach(b) }));
+      const meets = (up: number) => buttons.filter((b) => Math.min(b.bottom, bottom - up + own) - Math.max(b.top, bottom - up - height - own) > 0.5);
       let up = 0;
       // From the bottom up: each button it would still meet lifts it above that one.
       for (let round = 0; round < 4; round += 1) {
         const met = meets(up);
         if (met.length === 0) break;
-        up = Math.ceil(bottom - Math.min(...met.map((b) => b.top)) + CLEAR);
+        up = Math.ceil(bottom + own - Math.min(...met.map((b) => b.top)) + CLEAR);
       }
       const blocked = up > most && meets(most).length > 0;
       up = blocked ? 0 : Math.min(up, most);

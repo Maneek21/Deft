@@ -1648,7 +1648,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
           </div>
 
           {/* Fields grid */}
-          <div className="grid grid-cols-[104px_minmax(0,1fr)] items-center gap-y-1.5 px-5 pb-4">
+          <div className="grid grid-cols-[104px_minmax(0,1fr)] items-center gap-y-1.5 px-5 pb-4 max-[720px]:gap-y-3 pointer-coarse:gap-y-3">
             <FieldLabel>Status</FieldLabel>
             <TaskFieldMenu
               label="Status"
