@@ -12,7 +12,7 @@
  * Names are looked up when the preview is read, so a rename or a lost access
  * shows at once and nothing is stored.
  */
-import { nativeMentionKey, nativeMentionTextRefs, nativeMentionTokensToText, wholeCharacterEnd, type NativeMentionRef } from '@deft/shared';
+import { NATIVE_MENTION_LIMIT, nativeMentionKey, nativeMentionTextRefs, nativeMentionTokensToText, wholeCharacterEnd, type NativeMentionRef } from '@deft/shared';
 
 export type MentionPreviewReader = { orgId: string; userId: string };
 export type MentionLabelResolver = (reader: MentionPreviewReader, refs: NativeMentionRef[]) =>
@@ -37,8 +37,14 @@ export function notificationBodyShape(isMention: boolean): NamedTextShape {
 
 /** The most references named for one reader in one call; the rest show their kind. */
 export const MENTION_PREVIEW_REF_LIMIT = 200;
-/** The resolver runs one query per reference, side by side: this many at a time. */
+/** A resolver given by the caller is asked this many references at a time. */
 const RESOLVE_BATCH = 25;
+/**
+ * The live resolver reads each kind of reference in one statement, so it is
+ * asked as many as it takes in one call (NATIVE_MENTION_LIMIT): two calls for
+ * MENTION_PREVIEW_REF_LIMIT references.
+ */
+const LIVE_RESOLVE_BATCH = NATIVE_MENTION_LIMIT;
 
 // lib/native-mentions.ts imports lib/attention.ts, which uses this module, so
 // the resolver is loaded on first use and not when this module is.
@@ -67,9 +73,10 @@ async function mentionLabels(
   }
   const labels = new Map<string, string>();
   const refs = [...wanted.values()];
+  const batch = resolve === liveResolver ? LIVE_RESOLVE_BATCH : RESOLVE_BATCH;
   try {
-    for (let at = 0; at < refs.length; at += RESOLVE_BATCH) {
-      const asked = refs.slice(at, at + RESOLVE_BATCH);
+    for (let at = 0; at < refs.length; at += batch) {
+      const asked = refs.slice(at, at + batch);
       const askedKeys = new Set(asked.map(nativeMentionKey));
       for (const shown of await resolve(reader, asked)) {
         const key = nativeMentionKey(shown.ref);

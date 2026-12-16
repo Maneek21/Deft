@@ -24,7 +24,7 @@ import { upsertAttentionItem } from './attention.js';
 import { markDeliveredMentionSeenIfRead } from './chat-mention-seen.js';
 import { storedMessagePreview } from './preview-cut.js';
 import { nativeSourceAccessSql, nativeTaskAccessSql, nativeDeliveryAccessSql } from './native-mention-visibility.js';
-import { canSeePerson, noticeSenderName, peopleViewer, personVisibleSql, visiblePersonIds } from './people-visibility.js';
+import { canSeePerson, isGuestRole, noticeSenderName, peopleViewer, personVisibleSql, visiblePersonIds, type PeopleViewer } from './people-visibility.js';
 
 const canonicalDeftySql = sql`(ae.runtime_kind = ${DEFTY_SYSTEM_RUNTIME_KIND} AND ae.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG} AND ae.is_byoa = false)`;
 
@@ -109,8 +109,14 @@ async function activeActor(ctx: NativeMentionContext, executor: Executor = db) {
   )[0] ?? null;
 }
 
+type ActiveActor = NonNullable<Awaited<ReturnType<typeof activeActor>>>;
+
 async function employeeBoundary(ctx: NativeMentionContext, source: { project_id: string | null; space_id: string | null }, executor: Executor = db): Promise<boolean> {
-  const actor = await activeActor(ctx, executor);
+  return actorAllows(ctx, await activeActor(ctx, executor), source);
+}
+
+/** employeeBoundary's rule for an actor already read (activeActor), with no database access. */
+function actorAllows(ctx: NativeMentionContext, actor: ActiveActor | null, source: { project_id: string | null; space_id: string | null }): boolean {
   if (!actor) return false;
   if (ctx.employeeId && actor.employee_id !== ctx.employeeId) return false;
   if (actor.kind !== 'agent') return !ctx.employeeId;
@@ -579,38 +585,68 @@ export async function handleNativeMentionPublication(data: {
   }
 }
 
+/**
+ * What `ctx` may be told about each of `refs`, in the order given (duplicates
+ * kept). The caller's membership and agent boundary are read once; then one
+ * statement per kind present (people, tasks, documents, wiki pages), run one
+ * after another, so a call holds at most one pooled connection at a time.
+ * Each kind keeps the rule it had when it was looked up one by one: a guest's
+ * people, task and document visibility, the wiki page rule, and an agent's
+ * project and chat boundary. Nothing is kept between calls.
+ */
 export async function resolveNativeMentions(ctx: NativeMentionContext, refs: NativeMentionRef[]): Promise<NativeMentionProjection[]> {
   NativeMentionRefsSchema.parse(refs);
-  if (!(await employeeBoundary(ctx, { project_id: null, space_id: null }))) return refs.map(ref => ({ ref, state: 'unavailable' }));
+  if (refs.length === 0) return [];
+  const actor = await activeActor(ctx);
+  if (!actor || !actorAllows(ctx, actor, { project_id: null, space_id: null })) return refs.map(ref => ({ ref, state: 'unavailable' }));
   // A guest resolves only the people who share a space with them; anyone
-  // else is unavailable, like an unknown id (lib/people-visibility.ts).
-  const viewer = await peopleViewer(ctx.orgId, ctx.userId);
-  return Promise.all(refs.map(async ref => {
-    let row: Record<string, unknown> | undefined;
-    if (ref.resource_type === 'person') {
-      row = rows(await db.execute(sql`SELECT u.name AS label, u.avatar_url, u.kind, u.title AS description
-        FROM users u JOIN org_members om ON om.user_id = u.id
-        LEFT JOIN agent_employees ae ON ae.user_id = u.id AND ae.org_id = om.org_id
-        WHERE om.org_id = ${ctx.orgId} AND om.is_active = true AND u.id = ${ref.resource_id}
-          AND ${personVisibleSql(viewer, sql`u.id`)}
-          AND (u.kind <> 'agent' OR (ae.is_active = true AND (ae.is_deleted = false OR ${canonicalDeftySql}))) LIMIT 1`))[0];
-    } else if (ref.resource_type === 'task') {
-      row = rows(await db.execute(sql`SELECT p.prefix || '-' || t.number || ' · ' || t.title AS label,
-        '/tasks?task=' || t.id AS href, t.project_id
-        FROM tasks t JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
-        WHERE t.org_id = ${ctx.orgId} AND t.id = ${ref.resource_id} AND t.is_deleted = false
-          AND p.is_deleted = false AND ${nativeTaskAccessSql(ctx.userId)} LIMIT 1`))[0];
-      if (row && !(await employeeBoundary(ctx, { project_id: row.project_id as string, space_id: null }))) row = undefined;
-    } else if (ref.resource_type === 'document') {
-      // Only someone who can open the document gets its title (F3); behind the flag, like the rest of S3.
-      if (nativeMentionsEnabled()) {
-        [row] = await db.select({ label: sql<string>`coalesce(nullif(btrim(${documents.title}), ''), 'Untitled')`, href: sql<string>`'/d/' || ${documents.id}` })
-          .from(documents).where(and(eq(documents.id, ref.resource_id), visibleDocumentCondition(ctx.userId, ctx.orgId))).limit(1);
-      }
-    } else {
-      const source = await loadNativeSource(ctx, { kind: 'wiki_page', id: ref.resource_id });
-      if (source) row = { label: source.label, href: source.href };
-    }
+  // else is unavailable, like an unknown id (lib/people-visibility.ts). The
+  // view is peopleViewer's, from the same active membership row the actor was
+  // read from: org_members.role is never null there, so it is the role alone.
+  const viewer: PeopleViewer = { orgId: ctx.orgId, userId: ctx.userId, guest: isGuestRole(actor.role) };
+  const idsOf = (kind: NativeMentionRef['resource_type']) =>
+    [...new Set(refs.filter(ref => ref.resource_type === kind).map(ref => ref.resource_id))];
+  const personIds = idsOf('person'), taskIds = idsOf('task'), documentIds = idsOf('document'), wikiIds = idsOf('wiki_page');
+  const found = new Map<string, Record<string, unknown>>();
+  const keep = (kind: NativeMentionRef['resource_type'], list: Array<Record<string, unknown> & { id: string }>) => {
+    for (const { id, ...row } of list) if (!found.has(`${kind}:${id}`)) found.set(`${kind}:${id}`, row);
+  };
+  if (personIds.length) {
+    keep('person', rows<{ id: string }>(await db.execute(sql`SELECT u.id, u.name AS label, u.avatar_url, u.kind, u.title AS description
+      FROM users u JOIN org_members om ON om.user_id = u.id
+      WHERE om.org_id = ${ctx.orgId} AND om.is_active = true AND u.id = ANY(${sql.param(personIds)}::text[])
+        AND ${personVisibleSql(viewer, sql`u.id`)}
+        AND (u.kind <> 'agent' OR EXISTS (SELECT 1 FROM agent_employees ae
+          WHERE ae.user_id = u.id AND ae.org_id = om.org_id
+            AND ae.is_active = true AND (ae.is_deleted = false OR ${canonicalDeftySql})))`)));
+  }
+  if (taskIds.length) {
+    keep('task', rows<{ id: string; project_id: string }>(await db.execute(sql`SELECT t.id, p.prefix || '-' || t.number || ' · ' || t.title AS label,
+      '/tasks?task=' || t.id AS href, t.project_id
+      FROM tasks t JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
+      WHERE t.org_id = ${ctx.orgId} AND t.id = ANY(${sql.param(taskIds)}::text[]) AND t.is_deleted = false
+        AND p.is_deleted = false AND ${nativeTaskAccessSql(ctx.userId)}`))
+      .filter(row => actorAllows(ctx, actor, { project_id: row.project_id, space_id: null })));
+  }
+  // Only someone who can open the document gets its title (F3); behind the flag, like the rest of S3.
+  if (documentIds.length && nativeMentionsEnabled()) {
+    keep('document', await db.select({ id: documents.id, label: sql<string>`coalesce(nullif(btrim(${documents.title}), ''), 'Untitled')`, href: sql<string>`'/d/' || ${documents.id}` })
+      .from(documents).where(and(inArray(documents.id, documentIds), visibleDocumentCondition(ctx.userId, ctx.orgId))));
+  }
+  if (wikiIds.length) {
+    // loadNativeSource's wiki page, its access rule and the agent boundary, for every page at once. The page is
+    // `mention_wiki`, not `w`: the access rule's own lookup is aliased `w` and must compare its page to this one.
+    keep('wiki_page', rows<{ id: string; label: string; href: string; space_id: string | null }>(await db.execute(sql`SELECT mention_wiki.id,
+        mention_wiki.title AS label, '/knowledge?slug=' || mention_wiki.slug AS href, mention_wiki.space_id
+      FROM wiki_pages mention_wiki
+      WHERE mention_wiki.org_id = ${ctx.orgId} AND mention_wiki.id = ANY(${sql.param(wikiIds)}::text[])
+        AND mention_wiki.is_deleted = false
+        AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`mention_wiki.id`, sql`mention_wiki.org_id`)}`))
+      .filter(row => actorAllows(ctx, actor, { project_id: null, space_id: row.space_id }))
+      .map(({ id, label, href }) => ({ id, label, href })));
+  }
+  return refs.map(ref => {
+    const row = found.get(`${ref.resource_type}:${ref.resource_id}`);
     if (!row) return { ref, state: 'unavailable' as const };
     return {
       ref, state: 'available' as const, label: String(row.label),
@@ -621,7 +657,7 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
       avatar_url: typeof row.avatar_url === 'string' ? row.avatar_url : null,
       description: typeof row.description === 'string' ? row.description : null,
     };
-  }));
+  });
 }
 
 export async function searchNativeMentions(ctx: NativeMentionContext, query: string) {
