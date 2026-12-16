@@ -50,8 +50,8 @@ test('comment activity and wiki history commit with their guarded writes', () =>
   assert.ok(knowledge.includes('tx.insert(wikiOpsLog)'));
 });
 
-test('legacy note retries retain only the documented outcome and original id after access loss', () => {
+test('hidden note retries retain the outcome alone', () => {
   const source = domain('docs');
   assert.ok(!source.includes('if (!id || !note) return noteAnswerReference(stored)'));
-  assert.ok(source.includes('return textResult({ ...outcome, document_id: id })'));
+  assert.ok(!source.includes('return textResult({ ...outcome, document_id: id })'));
 });

@@ -107,7 +107,11 @@ test('a task body page checks the same audience and version on every read', asyn
   assert.equal(statements.length, 1);
   assert.match(statements[0]!, /connected_task/);
   assert.match(statements[0]!, /updated_at =/);
-  assert.match(statements[0]!, /substring/);
+  assert.match(statements[0]!, /substring\(.* FROM \$1::integer FOR \$2::integer\)/);
+  for (const offset of [-1, 0.5, 2147483647, Number.MAX_SAFE_INTEGER]) {
+    await assert.rejects(domain.taskBodyPage(assigned, 'absent', 'title', {offset, version: 'v'}), {code: 'VALIDATION_ERROR'});
+  }
+  assert.equal(statements.length, 1);
 });
 
 test('platform pages bound previews and advance only through returned tasks', async t => {
