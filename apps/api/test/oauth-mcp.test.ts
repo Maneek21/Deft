@@ -1355,7 +1355,7 @@ test('OAuth operational profile can run reversible owner workflows with receipts
   };
 
   const capabilities = await call('workspace_capabilities', {});
-  assert.equal(capabilities.operationally_headless, true);
+  assert.equal(capabilities.operationally_headless, false);
   assert.ok(capabilities.available_tools.includes('note_create'));
   assert.ok(capabilities.available_tools.includes('calendar_event_create'));
   assert.ok(capabilities.ui_only.includes('initial workspace authentication and connector authorization'));

@@ -17,6 +17,7 @@ import {ReviewedRecordMirrorAuthoritySchema,currentRecordMirrorAuthority,current
 import {PostgresRecordMirrorStore,type RecordMirrorAuthorityRow} from './app-record-mirror-store.js';
 import {RecordMirrorReviewTicketSchema,sealRecordMirrorReview,openRecordMirrorReview} from './app-record-mirror-review.js';
 import {currentAppIntegrationToolPrincipal,type AppIntegrationToolCaller} from './app-integration-tool-authority.js';
+import {raiseApprovalAttention} from './speed-inbox-refresh.js';
 const RecordBindingSchema=z.strictObject({record_id:z.string().uuid()});
 const confirmation=z.strictObject({ticket:z.string().min(1).max(100000),expected_authority_digest:z.string().regex(/^sha256:[a-f0-9]{64}$/u)});
 /** Agent-nominated mirror review: the exact record plus the owner's resolved
@@ -139,13 +140,15 @@ export async function nominateRecordMirror(caller:AppIntegrationToolCaller,curre
  if(!policy||!current.consent||current.scope.org_id!==caller.org_id||current.scope.owner_user_id!==caller.user_id)throw appDataDenied();
  const expiry=Date.parse(nomination.expires_at),nowMs=now().getTime();
  if(!Number.isFinite(expiry)||expiry<=nowMs||expiry>nowMs+policy.max_authority_seconds*1000||nomination.max_attempts_per_day>policy.max_attempts_per_day)throw appDataDenied();
- return db.transaction(async tx=>{
+ const landed=await db.transaction(async tx=>{
   await currentAppIntegrationToolPrincipal(tx,caller);
   const action_id=randomUUID();
   const result=await tx.execute(sql`INSERT INTO agent_actions(id,org_id,user_id,source,action,params,approval_tier,approval_status) VALUES(${action_id},${caller.org_id},${caller.user_id},'app_record_mirror','app_record_mirror_nominate',${JSON.stringify({...nomination,account_ref:current.connection.account_ref,installation_id:current.scope.installation_id,policy_digest:appDataDigest(policy)})}::jsonb,'full','pending') RETURNING id`);
   if(!result.rows[0])throw appDataDenied();
   return {schema_version:'deft.app_record_mirror_nomination.v1',action_id,approval_status:'pending' as const,account_ref:current.connection.account_ref,store_key:current.store.key,mirror_key:policy.key,expires_at:nomination.expires_at};
  });
+ await raiseApprovalAttention(caller.org_id,landed.action_id);
+ return landed;
 }
 /** Owner approval of an agent-nominated record mirror, reusing the ordinary
  * human review()/confirm() authority under the approving owner's web session.

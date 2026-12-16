@@ -1,5 +1,5 @@
-import { and, eq, sql } from 'drizzle-orm';
-import { appRuns, attentionEvents, jobQueue } from '@deft/db/schema';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { appRuns, attentionEvents, attentionItems, jobQueue } from '@deft/db/schema';
 import { z } from 'zod';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { safeRunSelection, type AppRunSafeView, type AppRunTransaction } from './app-run-repository.js';
@@ -48,9 +48,39 @@ export const handleAppRunAttention: JobHandler = async job => {
   // Reconciliation is terminal and cannot become an unresolved outcome again.
   // Its existing source-event dedupe also makes delayed delivery idempotent.
   if (reconciled) {
-    const [event] = await db.select({ id: attentionEvents.id }).from(attentionEvents).where(and(
-      eq(attentionEvents.org_id, reconciled.org_id), eq(attentionEvents.source_event_id, `app-run:${reconciled.id}:reconciled`),
-      eq(attentionEvents.event_type, 'source_event'))).limit(1);
+    const event = await findReconciledRunEvent(db, reconciled.org_id, reconciled.id);
     if (!event) await new PostgresAppRunAttentionProjector().projectRunState(reconciled, 'reconciled');
   }
 };
+
+/**
+ * The Run's "reconciled" source event, if anyone got it. The event is written
+ * only with an Inbox item for the same person whose source is this Run
+ * (lib/attention.ts upsertAttentionItem; events go with their item), so the
+ * lookup is bounded by the people holding an item of this Run: the same rows,
+ * and none when nobody got a notice. The people are read first (by the items'
+ * source, attention_item_source_idx), so the events lookup always has them:
+ * an equality lookup on attention_event_source_unique (org_id, user_id,
+ * source_event_id, event_type), not a scan of the workspace's events.
+ */
+export async function findReconciledRunEvent(executor: Pick<typeof db, 'select' | 'selectDistinct'>, orgId: string, runId: string) {
+  const recipients = await reconciledRunRecipients(executor, orgId, runId);
+  if (recipients.length === 0) return undefined;
+  const [event] = await reconciledRunEventQuery(executor, orgId, runId, recipients);
+  return event;
+}
+
+/** The people holding an Inbox item of the Run. */
+export async function reconciledRunRecipients(executor: Pick<typeof db, 'selectDistinct'>, orgId: string, runId: string) {
+  const rows = await executor.selectDistinct({ user_id: attentionItems.user_id }).from(attentionItems).where(and(
+    eq(attentionItems.org_id, orgId), eq(attentionItems.source_type, 'app_run'), eq(attentionItems.source_id, runId)));
+  return rows.map((row) => row.user_id);
+}
+
+/** The Run's reconciled source event among `recipients` (never empty: findReconciledRunEvent returns before). */
+export function reconciledRunEventQuery(executor: Pick<typeof db, 'select'>, orgId: string, runId: string, recipients: string[]) {
+  return executor.select({ id: attentionEvents.id }).from(attentionEvents).where(and(
+    eq(attentionEvents.org_id, orgId), inArray(attentionEvents.user_id, recipients),
+    eq(attentionEvents.source_event_id, `app-run:${runId}:reconciled`),
+    eq(attentionEvents.event_type, 'source_event'))).limit(1);
+}

@@ -57,6 +57,7 @@ import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { MESSAGE_TEXT } from './message-text';
 import { AnchoredOverlay, useOverlayDismiss } from './overlay-primitives';
 import { adoptFetchedThreadParent, applyThreadParentEvent, refreshThreadParent, type ScopedMessageEvent } from '@/lib/thread-parent';
+import { noteEmployeeIds, settledAgentNotes, type NoteRoom, type ThreadNoteIds } from '@/lib/settled-agent-note';
 
 type Reaction = {
   emoji: string;
@@ -275,11 +276,19 @@ type Props = {
   /** The chat's name and whether it is a DM, for the posting prompt under a document card the viewer posts here. */
   spaceName: string;
   isDm: boolean;
+  /**
+   * The conversation's verified one-to-one agent and the agent ids its notes
+   * name (SpaceChat's, lib/settled-agent-note.ts). Not `isDm`, which group DMs
+   * share. Without it every note stays as the server wrote it.
+   */
+  noteRoom?: NoteRoom | null;
+  /** Told the agent ids this thread's notes name, and null when the thread closes, so the conversation weighs them too. */
+  onNoteIds?: (ids: ThreadNoteIds | null) => void;
   broadcasts: boolean;
   onClose: () => void;
 };
 
-export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcasts, onClose }: Props) {
+export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom = null, onNoteIds, broadcasts, onClose }: Props) {
   const messageId = parentMessage.id;
   // The shown parent follows live edits, deletes and reactions, each thread
   // read and each new copy the caller passes; another thread replaces it.
@@ -334,6 +343,27 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   // Q06: read as the channel reads it (hooks/use-room-receipts.ts).
   const { key: pendingBySpaceKey, data: pendingByMessage, error: pendingActionsError } = useRoomPendingApprovals(spaceId, { fallbackData: {} });
   const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
+  // A "Sent to…"/"Queued for…" note asked inside this thread settles as in the conversation: the agent's own later
+  // reply, file or approval request in this thread (lib/settled-agent-note.ts). Every reply here is in this thread.
+  const roomAgent = noteRoom?.spaceId === spaceId ? noteRoom : null;
+  const settledNotes = useMemo(() => settledAgentNotes({
+    messages: replies.map((reply) => ({ ...reply, parent_id: messageId })),
+    agent: roomAgent?.agent ?? null,
+    deftyUserId,
+    actionsFor: (id) => roomActions(pendingByMessage?.[id], receiptsFor(id), retainedFailures(id)),
+    otherNoteEmployeeIds: roomAgent?.noteEmployeeIds ?? [],
+  }), [replies, messageId, roomAgent, deftyUserId, pendingByMessage, receiptsFor, retainedFailures]);
+  // This thread's note agent ids go back to the conversation; a closed thread takes them away again.
+  const threadNoteEmployeeIds = useMemo(() => noteEmployeeIds(replies, deftyUserId), [replies, deftyUserId]);
+  const threadNoteKey = threadNoteEmployeeIds.join(',');
+  const onNoteIdsRef = useRef(onNoteIds);
+  useEffect(() => { onNoteIdsRef.current = onNoteIds; }, [onNoteIds]);
+  useEffect(() => {
+    onNoteIdsRef.current?.({ spaceId, threadId: messageId, noteEmployeeIds: threadNoteEmployeeIds });
+    return () => onNoteIdsRef.current?.(null);
+    // threadNoteKey stands for threadNoteEmployeeIds, which is a new array on every reply.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spaceId, messageId, threadNoteKey]);
 
   const closeThread = useCallback(() => {
     router.replace(spaceId ? `/chat?space=${spaceId}` : '/chat');
@@ -727,6 +757,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
 
   const renderMessage = (msg: Message, isParent = false) => {
     const sender = messageSender(msg, deftyUserId);
+    const settledNote = isParent ? undefined : settledNotes.get(msg.id);
     const legacyContent = parseLegacyFileMarkers(msg.content);
     const displayContent = inlineApprovalDisplayContent(msg, legacyContent.text, pendingByMessage);
     const messageFiles = [...(msg.files ?? []), ...legacyContent.files];
@@ -813,7 +844,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
                 className={MESSAGE_TEXT}
                 style={{ color: 'var(--on-surface)' }}
               >
-                <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} asTyped={sender.kind === 'human'} />
+                {settledNote
+                  // Settled: the agent answered. Its words, muted, in the note's own row.
+                  ? <span data-agent-note="settled" style={{ color: 'var(--outline)' }}>{settledNote}</span>
+                  : <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} asTyped={sender.kind === 'human'} />}
                 {msg.edited_at && (
                   <span className="text-[12px] ml-1.5" style={{ color: 'var(--outline)' }}>
                     (edited)

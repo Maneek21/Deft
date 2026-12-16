@@ -1,3 +1,4 @@
+import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { executeNativeMentionRuntimeTool } from './native-mention-runtime-tools.js';
 import { NATIVE_MENTION_AGENT_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
 import { executeModuleReadOperation, isModuleReadOperation } from './module-read-operations.js';
@@ -1912,6 +1913,7 @@ async function executeToolCallFor(
     }
 
     case 'add_knowledge': {
+      if (isKnowledgePageTooLong(params.content || params.title)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations };
       const spaceName = params.space_name as string;
       const [space] = await db.select({ id: spaces.id })
         .from(spaces)
@@ -2427,6 +2429,8 @@ async function executeToolCallFor(
           return { result: { error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, citations: [] };
         }
 
+        if (isKnowledgePageTooLong(content, existing.content)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations: [] };
+
         const updates: Record<string, any> = {};
         if (title) updates.title = title;
         if (summary) updates.summary = summary;
@@ -2440,6 +2444,12 @@ async function executeToolCallFor(
         const outcome = await db.transaction(async (tx) => {
           const linked = await resolveVisibleWikiSlugs(tx, orgId, writable, relatedSlugs);
           if ('notFoundSlug' in linked) return linked;
+          if (isKnowledgePageTooLong(updates.content)) {
+            // Another save may have made an over-limit page shorter in the meantime.
+            const [current] = await tx.select({ content: wikiPages.content }).from(wikiPages)
+              .where(and(eq(wikiPages.id, existing.id), eq(wikiPages.org_id, orgId))).for('no key update');
+            if (isKnowledgePageTooLong(updates.content, current?.content)) return { tooLong: true as const };
+          }
           if (Object.keys(updates).length > 0) await tx.update(wikiPages).set(updates).where(eq(wikiPages.id, existing.id));
           if (relatedSlugs.length > 0) {
             await tx.delete(wikiLinks).where(eq(wikiLinks.source_page_id, existing.id));
@@ -2451,12 +2461,14 @@ async function executeToolCallFor(
             details: { updated_fields: Object.keys(updates), by_agent: true }, performed_by: reader.subjectUserId });
           return linked;
         });
+        if ('tooLong' in outcome) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations: [] };
         if ('notFoundSlug' in outcome) return notFound(outcome.notFoundSlug);
         return { result: { success: true, slug: existingSlug, action: 'updated' }, citations: [] };
       } else {
         if (!title || !content || !pageType) {
           return { result: { error: 'title, content, and type are required to create a wiki page' }, citations: [] };
         }
+        if (isKnowledgePageTooLong(content)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations: [] };
         if (relatedSlugs.length > 0 && !reader) return notFound(relatedSlugs[0]!);
         const precheck = await resolveVisibleWikiSlugs(db, orgId, writable, relatedSlugs);
         if ('notFoundSlug' in precheck) return notFound(precheck.notFoundSlug);

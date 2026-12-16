@@ -1,8 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
 import { db } from './db.js';
+import { lastUseUpdate } from './headless-auth-last-use.js';
 import { appPublicUrl, mcpResourceUrl, oauthIssuerUrl } from './public-url.js';
 import {
+  mcpTokens,
   oauthAccessTokens,
   oauthAuthorizationCodes,
   oauthAuditEvents,
@@ -10,6 +12,7 @@ import {
   oauthGrants,
   oauthRefreshTokens,
   orgMembers,
+  orgs,
 } from '@deft/db/schema';
 
 export const REMOTE_MCP_READ_SCOPES = [
@@ -21,7 +24,7 @@ export const REMOTE_MCP_READ_SCOPES = [
   'read:modules',
 ] as const;
 
-// What a request with no scope (or no recognised scope) is offered: read
+// What a request with no scope (or only legacy unknown names) is offered: read
 // access only, App records included (read:modules), so an assistant a person
 // connects can read the Apps that person can read. An App's "Defty and agents"
 // setting governs Defty and agent employees, not a person's own assistant.
@@ -87,7 +90,7 @@ export type OAuthAccessPrincipal = {
 
 export class OAuthMcpError extends Error {
   constructor(
-    public readonly status: number,
+    public readonly status: 400 | 401 | 403 | 500,
     public readonly code: string,
     message: string,
   ) {
@@ -104,13 +107,29 @@ export function randomToken(prefix: string): string {
   return `${prefix}_${randomBytes(32).toString('base64url')}`;
 }
 
+// Reserved names are deliberately outside discovery, presets and grant types.
+// Private App context already has a separate personal-token grant.
+const unavailableOAuthScopes = new Set([
+  'write:message-management', 'write:sharing', 'write:files', 'write:spaces',
+  'write:personal', 'write:task-dispatch', 'write:attendees', 'write:bulk',
+  'read:defty-history', 'read:app-private-resources',
+]);
+
+// Registration checks the names supplied, before normalization discards
+// unknown entries. Mixed lists retain their existing registration behavior.
+export function reservedOnlyRequest(scope?: string): string[] {
+  const names = scope?.trim().split(/\s+/) ?? [];
+  return names.every(name => unavailableOAuthScopes.has(name)) ? [...new Set(names)] : [];
+}
+
 export function normalizeScopes(value: string | string[] | undefined | null): string[] {
   const raw = Array.isArray(value) ? value.join(' ') : value ?? '';
   const requested = raw.split(/\s+/).map((s) => s.trim()).filter(Boolean);
   const allowed = new Set(REMOTE_MCP_AUTHORIZATION_SCOPES);
-  const scopes = requested.length > 0
-    ? requested.filter((s) => allowed.has(s as RemoteMcpAuthorizationScope))
-    : [...REMOTE_MCP_DEFAULT_READ_SCOPES];
+  const scopes = requested.filter((s) => allowed.has(s as RemoteMcpAuthorizationScope));
+  if (requested.some(s => unavailableOAuthScopes.has(s)) && !scopes.some(s => s !== 'offline_access')) {
+    return [];
+  }
   return scopes.length > 0 ? Array.from(new Set(scopes)) : [...REMOTE_MCP_DEFAULT_READ_SCOPES];
 }
 
@@ -124,6 +143,9 @@ export function authorizationScopeSelection(
   const clientOmittedScope = registeredScope === null;
   const requestedScopes = normalizeScopes(requestedScope ?? registeredScope);
   const registeredScopes = registeredScope ? normalizeScopes(registeredScope) : null;
+  if (!requestedScopes.length || registeredScopes?.length === 0) {
+    throw new OAuthMcpError(400, 'invalid_scope', 'Choose a supported permission in your app and reconnect.');
+  }
   const scopes = registeredScopes
     ? requestedScopes.filter((scope) => registeredScopes.includes(scope))
     : requestedScopes;
@@ -387,34 +409,90 @@ export async function refreshOAuthAccessToken(params: {
   return issueTokensForGrant(grant.id, grant.org_id, grant.user_id, grant.client_id, resource, grant.scopes, refresh.id);
 }
 
+async function lookupOAuthAccessToken(bearer: string) {
+  // Filter both indexed lookups before joining. A custom key may have the
+  // OAuth prefix in any org. Keep every candidate even without an access
+  // token and keep the access token even without a matching credential.
+  const access = db.select().from(oauthAccessTokens)
+    .where(eq(oauthAccessTokens.token_hash, sha256(bearer))).as('access');
+  const prefix = db.select().from(mcpTokens)
+    .where(eq(mcpTokens.token_prefix, bearer.slice(0, 18))).as('prefix');
+  const rows = await db
+    .select({
+      id: access.id,
+      grant_id: oauthGrants.id,
+      org_id: access.org_id,
+      user_id: access.user_id,
+      client_id: access.client_id,
+      scopes: access.scopes,
+      resource: access.resource,
+      revoked_at: access.revoked_at,
+      expires_at: access.expires_at,
+      last_used_at: access.last_used_at,
+      profile: oauthGrants.connector_profile,
+      active: orgMembers.is_active,
+      role: orgMembers.role,
+      candidate: {
+        id: prefix.id, org_id: prefix.org_id, user_id: prefix.user_id,
+        agent_employee_id: prefix.agent_employee_id, principal_kind: prefix.principal_kind,
+        token_hash: prefix.token_hash, revoked_at: prefix.revoked_at,
+      },
+    })
+    .from(access)
+    .fullJoin(prefix, eq(prefix.org_id, access.org_id))
+    .leftJoin(oauthGrants, and(
+      eq(oauthGrants.id, access.grant_id),
+      eq(oauthGrants.org_id, access.org_id),
+      eq(oauthGrants.user_id, access.user_id),
+      eq(oauthGrants.client_id, access.client_id),
+      isNull(oauthGrants.revoked_at),
+    ))
+    .leftJoin(orgs, eq(orgs.id, access.org_id))
+    .leftJoin(orgMembers, and(
+      eq(orgMembers.org_id, orgs.id),
+      eq(orgMembers.user_id, access.user_id),
+    ));
+  return {
+    access: rows.find(row => row.id !== null),
+    candidates: rows.flatMap(row => row.candidate?.id ? [row.candidate] : []),
+  };
+}
+
 export async function resolveOAuthAccessToken(bearer: string): Promise<OAuthAccessPrincipal> {
-  const [row] = await db
-    .select()
-    .from(oauthAccessTokens)
-    .where(eq(oauthAccessTokens.token_hash, sha256(bearer)))
-    .limit(1);
-  if (!row || row.revoked_at) throw new OAuthMcpError(401, 'unauthorized', 'Invalid OAuth access token');
+  return finishOAuthAccessToken((await lookupOAuthAccessToken(bearer)).access);
+}
+
+export async function resolveUnambiguousOAuthToken(bearer: string) {
+  const { access, candidates } = await lookupOAuthAccessToken(bearer);
+  if (!access || candidates.length) return { candidates, hasOAuth: !!access };
+  return finishOAuthAccessToken(access);
+}
+
+async function finishOAuthAccessToken(
+  row: Awaited<ReturnType<typeof lookupOAuthAccessToken>>['access'],
+): Promise<OAuthAccessPrincipal> {
+  if (!row || row.revoked_at || row.id === null || row.org_id === null || row.user_id === null ||
+      row.client_id === null || !row.scopes || !row.expires_at) {
+    throw new OAuthMcpError(401, 'unauthorized', 'Invalid OAuth access token');
+  }
   if (row.expires_at.getTime() < Date.now()) throw new OAuthMcpError(401, 'unauthorized', 'OAuth access token expired');
   if (row.resource !== mcpResourceUrl()) throw new OAuthMcpError(403, 'forbidden', 'OAuth token audience does not match this MCP server');
-  const [grant] = await db.select().from(oauthGrants).where(eq(oauthGrants.id, row.grant_id)).limit(1);
-  if (!grant || grant.revoked_at) throw new OAuthMcpError(403, 'forbidden', 'OAuth grant revoked');
-  const [member] = await db
-    .select({ role: orgMembers.role, is_active: orgMembers.is_active })
-    .from(orgMembers)
-    .where(and(eq(orgMembers.org_id, row.org_id), eq(orgMembers.user_id, row.user_id)))
-    .limit(1);
-  if (!member?.is_active) throw new OAuthMcpError(403, 'forbidden', 'OAuth token owner is not an active org member');
-  await db.update(oauthAccessTokens).set({ last_used_at: new Date() }).where(eq(oauthAccessTokens.id, row.id));
+  if (row.grant_id === null) throw new OAuthMcpError(403, 'forbidden', 'OAuth grant revoked');
+  if (!row.active || !row.role) throw new OAuthMcpError(403, 'forbidden', 'OAuth token owner is not an active org member');
+  // The joined read determines authorization. The later usage write is
+  // conditional bookkeeping and cannot grant or extend access.
+  const usage = lastUseUpdate(oauthAccessTokens, { id: row.id, org_id: row.org_id, last_used_at: row.last_used_at });
+  if (usage) await db.update(oauthAccessTokens).set(usage.values).where(usage.where);
   return {
     kind: 'oauth',
     token_id: row.id,
     grant_id: row.grant_id,
     org_id: row.org_id,
     user_id: row.user_id,
-    role: member.role as OAuthAccessPrincipal['role'],
+    role: row.role,
     client_id: row.client_id,
     scopes: row.scopes,
-    connector_profile: grant.connector_profile as ConnectorProfile,
+    connector_profile: row.profile as ConnectorProfile,
   };
 }
 
