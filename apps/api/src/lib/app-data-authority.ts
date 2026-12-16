@@ -13,7 +13,7 @@ import {createHash} from 'node:crypto';
 import {AppDataConnectionSchema,AppDataConsentSnapshotSchema,AppDataRuntimeAuthorityRequestSchema,AppDataRuntimeAuthorityResultSchema,
   canonicalAppDataJson,AppResourceActionReleasedInputSchema,
   type AppDataResult} from '@deft/app-kit/core';
-import {appVersions,appGrantSnapshots,webSessions,users,orgMembers,appDataInvocations} from '@deft/db/schema';
+import {appConnectionSessions,appVersions,appGrantSnapshots,webSessions,users,orgMembers,appDataInvocations} from '@deft/db/schema';
 import {db} from './db.js';
 import {AppError} from './app-errors.js';
 import {currentAppConnectionReadAuthority,type CurrentAppConnectionReviewedDeclarations} from './app-connection-session-authority.js';
@@ -21,7 +21,9 @@ import {appDataConnectionActionSelection,appDataRuntimeConnectionActionSelection
 import {readSavedAppDataConnection} from './app-data-connection-read.js';
 import {getAppConnectionSessionRegistry} from './app-connection-session-registry.js';
 import {withAuthorityRegistryScope} from './app-authority-registry-scope.js';
-import {appDataConsentConnections} from './app-data-consent-repair.js';
+import {boundToolRead,toolEvidenceError} from './app-integration-tool-authority.js';
+import {AppConnectionSessionRecordSchema,type AppConnectionSessionRecord} from './app-connection-session-service.js';
+import * as consentRepair from './app-data-consent-repair.js';
 import {PostgresAppDataStore} from './app-data-store.js';
 import type {ExperienceCaller} from './app-experience-service.js';
 import type {WebAuthorityGuard} from './app-resource-sync-web-authority.js';
@@ -39,15 +41,42 @@ export function appDataRetainedGuard(caller:ExperienceCaller):WebAuthorityGuard 
   expiry=Math.min(expiry,session.expires_at.getTime());if(expiry<=Date.now())throw appDataDenied();
  },{current_web_session_expires_at:()=>new Date(expiry)});
 }
+// The general repair reader opens its own transaction. Strict reads need the
+// timeout inside that same boundary, retaining the shared source validator.
+async function strictRepairLineage(current:AppConnectionSessionRecord,expiresAt?:number){
+ return db.transaction(async tx=>{
+  await boundToolRead(tx,expiresAt);
+  const lineage=[current],seen=new Set([current.session_id]);
+  let record=current;
+  while(record.credential_repair){
+   const id:string=record.credential_repair.source.session_id;
+   if(seen.has(id))throw staleEvidence();
+   seen.add(id);
+   const [row]=await tx.select({repairRecord:appConnectionSessions.record}).from(appConnectionSessions)
+    .where(and(eq(appConnectionSessions.org_id,current.scope.org_id),eq(appConnectionSessions.owner_user_id,current.scope.owner_user_id),
+     eq(appConnectionSessions.session_id,id))).for('share');
+   if(!row)throw staleEvidence();
+   const source=AppConnectionSessionRecordSchema.parse(row.repairRecord);
+   consentRepair.assertAppDataConsentRepairSource(current,record,source);
+   lineage.push(source);
+   record=source;
+  }
+  return lineage;
+ }).catch(toolEvidenceError);
+}
 async function currentAppDataBase(caller:Pick<ExperienceCaller,'org_id'|'user_id'|'access_expires_at'>,sessionId:string,guard:WebAuthorityGuard,
- requiredAction?:{action_key:string;action_binding_id:string}|'none',strictToolRead=false){
+ requiredAction?:{action_key:string;action_binding_id:string}|'none',strictToolRead=false,began=Date.now()){
  if(process.env.DEFT_APPS_ENABLED!=='true'||!isAppOwnerConnectionsEnabled())throw appDataDenied();
- const began=Date.now();
+ const access=caller.access_expires_at;
+ if(strictToolRead&&access!==undefined&&access<=began)throw appDataDenied();
  const locator={org_id:caller.org_id,owner_user_id:caller.user_id,session_id:sessionId};
- const session=await measureAppDataPhase('session_read',()=>readSavedAppDataConnection(locator,strictToolRead));if(!session||session.state!=='connected'||!session.runtime_session_ref||!session.account)throw appDataDenied();
- if(!await db.transaction(tx=>appConnectionUpgradeSourceIsAvailable(tx,{org_id:caller.org_id,owner_user_id:caller.user_id,session_id:sessionId,purpose:'saved_read'})))throw strictToolRead?staleEvidence():appDataDenied();
+ const session=await measureAppDataPhase('session_read',()=>readSavedAppDataConnection(locator,strictToolRead,access));if(!session||session.state!=='connected'||!session.runtime_session_ref||!session.account)throw appDataDenied();
+ if(!await db.transaction(async tx=>{
+  if(strictToolRead)await boundToolRead(tx,access);
+  return appConnectionUpgradeSourceIsAvailable(tx,{...locator,purpose:'saved_read'});
+ }))throw strictToolRead?staleEvidence():appDataDenied();
  let reviewedDeclarations:CurrentAppConnectionReviewedDeclarations|undefined;
- const current=await measureAppDataPhase('connection_authority',()=>currentAppConnectionReadAuthority(caller,{installation_id:session.scope.installation_id,target_key:session.scope.target_key},guard,requiredAction,undefined,reviewed=>{reviewedDeclarations=reviewed;},undefined,strictToolRead));
+ const current=await measureAppDataPhase('connection_authority',()=>currentAppConnectionReadAuthority(caller,{installation_id:session.scope.installation_id,target_key:session.scope.target_key},guard,requiredAction,undefined,reviewed=>{reviewedDeclarations=reviewed;},undefined,strictToolRead,began));
  if(!isDeepStrictEqual(current.scope,session.scope)||!isDeepStrictEqual(current.profile,session.profile))throw appDataDenied();
  // The fresh current reader already checked the exact reviewed protocol and transport.
  // Reuse that proof only inside this admission; every later phase calls it again.
@@ -56,12 +85,13 @@ async function currentAppDataBase(caller:Pick<ExperienceCaller,'org_id'|'user_id
  if(declared==='credential_form.v1'){
   try{
    await db.transaction(async tx=>{
+    if(strictToolRead)await boundToolRead(tx,access);
     if(!await validateStoredFormConnection(tx,locator,session))await validateContinuationCarrier(tx,session,true);
    });
   }catch(error){
    // The continuation reader also reports absent or inconsistent required
    // evidence as a denial. This cannot establish a unique tool candidate.
-   if(strictToolRead)throw staleEvidence();
+   if(strictToolRead)toolEvidenceError(error);
    throw error;
   }
  }
@@ -83,10 +113,13 @@ async function currentAppDataBase(caller:Pick<ExperienceCaller,'org_id'|'user_id
  const policy=manifest.owner_connections?.find(item=>item.resource_key===current.scope.resource_key&&item.provider_profile_key===current.profile.key
   &&item.runtime_requirement_key===current.profile.runtime_requirement_key);if(!policy)throw appDataDenied();
  const connection=AppDataConnectionSchema.parse({session_id:sessionId,session_revision:session.revision,runtime_session_ref:session.runtime_session_ref,account_ref:session.account.account_ref});
- const consentConnections=await measureAppDataPhase('consent_connections',()=>appDataConsentConnections(session));
- const deadline=Math.min(current.expires_at,appConsentDeadline(current.scope.consent_expires_at,current.scope.consent_lifetime));
- if(strictToolRead&&deadline<=Date.now())throw deadline>began?staleEvidence():appDataDenied();
- return {locator,session,current,declarations,policy,connection,consentConnections,strictToolRead};
+ const consentConnections=await measureAppDataPhase('consent_connections',()=>strictToolRead&&session.credential_repair?strictRepairLineage(session,access):consentRepair.appDataConsentConnections(session));
+ if(strictToolRead){
+  const now=Date.now(),deadline=Math.min(current.expires_at,appConsentDeadline(current.scope.consent_expires_at,current.scope.consent_lifetime));
+  if(!Number.isFinite(deadline)||!Number.isFinite(began)||!Number.isFinite(now))throw staleEvidence();
+  if(deadline<=now)throw deadline>began?staleEvidence():appDataDenied();
+ }
+ return {locator,session,current,declarations,policy,connection,consentConnections,strictToolRead,access,began};
 }
 type AppDataBase=Awaited<ReturnType<typeof currentAppDataBase>>;
 function resolveAppDataStore(base:AppDataBase,storeKey:string,requireConsent:boolean|'optional',
@@ -103,11 +136,11 @@ function resolveAppDataStore(base:AppDataBase,storeKey:string,requireConsent:boo
   if(rows.length!==valid.length||valid.length>1||valid.length===0&&(requireConsent===true||expectedConsentId!==undefined))throw appDataDenied();consent=valid[0]?{...valid[0],...(AppDataConsentSnapshotSchema.parse(valid[0].snapshot).consent_lifetime?{consent_lifetime:'until_revoked' as const}:{})}:null;
  }
  const expires_at=Math.min(current.expires_at,appConsentDeadline(current.scope.consent_expires_at,current.scope.consent_lifetime),consent?appConsentDeadline(consent.expires_at,consent.consent_lifetime):Infinity);
- if(expires_at<=Date.now())throw base.strictToolRead?staleEvidence():appDataDenied();return {...current,store,connection,consent,consent_connection_ids:consentConnections.map(item=>item.session_id),data_policy_digest:policyDigest,expires_at,
+ if(expires_at<=Date.now())throw base.strictToolRead&&expires_at>base.began?staleEvidence():appDataDenied();return {...current,store,connection,consent,consent_connection_ids:consentConnections.map(item=>item.session_id),data_policy_digest:policyDigest,expires_at,
   consent_max_seconds:policy.max_consent_seconds,allow_until_revoked:policy.allow_until_revoked};
 }
 async function finishAppDataBase(base:AppDataBase,strictToolRead=false){
- const after=await readSavedAppDataConnection(base.locator,strictToolRead);
+ const after=await readSavedAppDataConnection(base.locator,strictToolRead,base.access);
  if(!after||after.state!=='connected'||after.revision!==base.session.revision){
   if(strictToolRead)throw new AppError('Connection changed during review','APP_STALE',409);
   throw appDataDenied();
@@ -117,8 +150,8 @@ async function finishAppDataBase(base:AppDataBase,strictToolRead=false){
 /** Catalog only. One live connection snapshot, independent signed store checks,
  * and the same closing session fence as the single-store reader. */
 export async function currentCatalogStores(caller:Parameters<typeof currentAppDataBase>[0],sessionId:string,
- keys:readonly string[],guard:WebAuthorityGuard){
- const base=await currentAppDataBase(caller,sessionId,guard,'none',true);
+ keys:readonly string[],guard:WebAuthorityGuard,started=Date.now()){
+ const base=await currentAppDataBase(caller,sessionId,guard,'none',true,started);
  const result=new Map<string,ReturnType<typeof resolveAppDataStore>>();
  for(const key of new Set(keys)){
   try{result.set(key,resolveAppDataStore(base,key,false,[]));}
@@ -129,8 +162,8 @@ export async function currentCatalogStores(caller:Parameters<typeof currentAppDa
  return result;
 }
 export async function currentAppDataAuthority(caller:Pick<ExperienceCaller,'org_id'|'user_id'|'access_expires_at'>,sessionId:string,storeKey:string,guard:WebAuthorityGuard,
- requireConsent:boolean|'optional',expectedConsentId?:string,requiredAction?:{action_key:string;action_binding_id:string}|'none',strictToolRead=false){
- return finishCurrentAppDataAuthority(caller,await currentAppDataBase(caller,sessionId,guard,requiredAction,strictToolRead),storeKey,requireConsent,expectedConsentId,strictToolRead);
+ requireConsent:boolean|'optional',expectedConsentId?:string,requiredAction?:{action_key:string;action_binding_id:string}|'none',strictToolRead=false,started=Date.now()){
+ return finishCurrentAppDataAuthority(caller,await currentAppDataBase(caller,sessionId,guard,requiredAction,strictToolRead,started),storeKey,requireConsent,expectedConsentId,strictToolRead);
 }
 async function finishCurrentAppDataAuthority(caller:Pick<ExperienceCaller,'org_id'|'user_id'>,base:AppDataBase,storeKey:string,requireConsent:boolean|'optional',expectedConsentId?:string,strictToolRead=false){
  const rows=requireConsent?await measureAppDataPhase('consent_read',()=>new PostgresAppDataStore(caller).activeConsent(base.consentConnections.map(item=>item.session_id),storeKey)):[];

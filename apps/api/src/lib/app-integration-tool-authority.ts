@@ -1,3 +1,5 @@
+import {sql} from 'drizzle-orm';
+import {ZodError} from 'zod';
 import {AppError} from './app-errors.js';
 import {isDeepStrictEqual} from 'node:util';
 import type {AppRunTransaction} from './app-run-repository.js';
@@ -21,11 +23,26 @@ export class AppIntegrationToolDenied extends AppError {
  constructor(){super('APP_INTEGRATION_TOOL_ACCESS_DENIED','APP_ACCESS_DENIED',403);}
 }
 const stale=()=>new AppError('Tool authority changed','APP_STALE',409);
+/** Apply once inside each existing strict-read transaction. Never change
+ * pooled session defaults or lengthen a shorter server deadline. */
+export async function boundToolRead(tx:AppRunTransaction,expiresAt?:number){
+ const remaining=Math.floor((expiresAt??Date.now()+5000)-Date.now());
+ if(!Number.isFinite(remaining)||remaining<1)throw stale();
+ await tx.execute(sql`SELECT set_config('lock_timeout',
+   LEAST(COALESCE(NULLIF((SELECT setting::int FROM pg_settings WHERE name='lock_timeout'),0),1000),${Math.min(1000,remaining)}::int)::text,true),
+   set_config('statement_timeout',
+   LEAST(COALESCE(NULLIF((SELECT setting::int FROM pg_settings WHERE name='statement_timeout'),0),5000),${Math.min(5000,remaining)}::int)::text,true)`);
+}
+export function toolEvidenceError(error:unknown):never{
+ if(error instanceof ZodError||error instanceof AppError&&error.code==='APP_ACCESS_DENIED'&&error.status===403
+   ||error instanceof Error&&/^APP_CONNECTION_FORM_(JOURNAL_REQUIRED|SPLIT_STATE|GENERATION_INVALID|RECEIPT_INVALID|SOURCE_STALE)$/.test(error.message))throw stale();
+ throw error;
+}
 const denied=()=>new AppIntegrationToolDenied();
 /** Concrete Host actor adapter. It checks a real identity, never creates a SID.
  * Token scopes alone are deliberately insufficient; the independent grant is
  * checked by current() below, then current installation/account authority. */
-export async function currentAppIntegrationToolPrincipal(tx:AppRunTransaction,caller:AppIntegrationToolCaller){
+export async function currentAppIntegrationToolPrincipal(tx:AppRunTransaction,caller:AppIntegrationToolCaller,started?:number){
  const {and,eq,isNull}=await import('drizzle-orm');
  const {orgMembers,users,webSessions,mcpTokens,agentEmployees,spaces,spaceMembers}=await import('@deft/db/schema');
  const {isCanonicalDeftyEmployee}=await import('./defty-identity.js');
@@ -35,7 +52,9 @@ export async function currentAppIntegrationToolPrincipal(tx:AppRunTransaction,ca
  let identity:string,expires_at=caller.access_expires_at;
  if(caller.kind==='human'){
   const [session]=await tx.select().from(webSessions).where(and(eq(webSessions.org_id,caller.org_id),eq(webSessions.user_id,caller.user_id),eq(webSessions.id,caller.principal_id))).for('share');
-  if(!session||session.revoked_at)throw denied();expires_at=Math.min(expires_at,session.expires_at.getTime());identity=JSON.stringify(['web',session.id,session.expires_at.toISOString()]);
+  if(!session||session.revoked_at)throw denied();
+  if(started!==undefined&&!Number.isFinite(session.expires_at.getTime()))throw stale();
+  expires_at=Math.min(expires_at,session.expires_at.getTime());identity=JSON.stringify(['web',session.id,session.expires_at.toISOString()]);
  }else if(caller.kind==='personal_mcp'){
   const [token]=await tx.select().from(mcpTokens).where(and(eq(mcpTokens.org_id,caller.org_id),eq(mcpTokens.user_id,caller.user_id),eq(mcpTokens.id,caller.principal_id),eq(mcpTokens.principal_kind,'human'),isNull(mcpTokens.revoked_at))).for('share');
   if(!token||token.agent_employee_id||token.app_run_authorization_version!==caller.authorization_version)throw denied();
@@ -50,7 +69,9 @@ export async function currentAppIntegrationToolPrincipal(tx:AppRunTransaction,ca
    ||!members.some(row=>row.id===employee.user_id&&row.is_agent&&row.kind==='agent'))throw denied();
   identity=JSON.stringify(['defty',caller.user_id,employee.id,space.id,members.map(row=>[row.id,row.kind]).sort()]);
  }else throw denied();
- if(!Number.isFinite(expires_at)||expires_at<=Date.now())throw denied();return {identity,expires_at};
+ const now=Date.now();
+ if(started!==undefined&&(!Number.isFinite(expires_at)||!Number.isFinite(now)||expires_at>started&&expires_at<=now))throw stale();
+ if(!Number.isFinite(expires_at)||expires_at<=now)throw denied();return {identity,expires_at};
 }
 export function createAppIntegrationToolAuthority<Tx>(ports:AppIntegrationToolAuthorityPorts<Tx>){
  const now=ports.clock??Date.now;

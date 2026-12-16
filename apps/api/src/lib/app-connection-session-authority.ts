@@ -10,6 +10,7 @@ import {currentConnectionBindingLocators} from './app-connection-current-locator
 import { db } from './db.js';
 import { AppError } from './app-errors.js';
 import { loadLiveAttachmentSyncBindingAuthority,loadConsentContinuationBindingIdentity,type LiveAttachmentSyncBindingAuthority } from './app-attachment-sync-authority.js';
+import {boundToolRead} from './app-integration-tool-authority.js';
 import { attachmentFinalAuthorityIsCurrent } from './app-attachment-authority.js';
 import { connectionProfileDigest, getAppConnectionSessionRegistry, type AppConnectionSessionRegistry } from './app-connection-session-registry.js';
 import { AppConnectionSessionRecordSchema, type AppConnectionSessionPorts, type AppConnectionSessionAuthority } from './app-connection-session-service.js';
@@ -40,14 +41,14 @@ export function retainedWebGuard(caller: ExperienceCaller): WebAuthorityGuard {
 
 export type AppConnectionAuthorityOwner=Pick<ExperienceCaller,'org_id'|'user_id'|'access_expires_at'>;
 async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwner,
-  nomination: { installation_id: string; target_key: string }, guard: WebAuthorityGuard, requireTransport:boolean, requestedMode:'v1'|'v2'|'credential_form.v1'|'declared'='v1',requiredAction?:RequiredConnectionAction,suppliedTransaction?:AppRunTransaction,continuationExpiry?:Date|null,continuationLifetime?:AppConsentLifetime,onReviewedDeclarations?:(reviewed:CurrentAppConnectionReviewedDeclarations)=>void,onLiveBinding?:(authority:LiveAttachmentSyncBindingAuthority)=>void,batchOwnerFacts=false,strictToolRead=false) {
+  nomination: { installation_id: string; target_key: string }, guard: WebAuthorityGuard, requireTransport:boolean, requestedMode:'v1'|'v2'|'credential_form.v1'|'declared'='v1',requiredAction?:RequiredConnectionAction,suppliedTransaction?:AppRunTransaction,continuationExpiry?:Date|null,continuationLifetime?:AppConsentLifetime,onReviewedDeclarations?:(reviewed:CurrentAppConnectionReviewedDeclarations)=>void,onLiveBinding?:(authority:LiveAttachmentSyncBindingAuthority)=>void,batchOwnerFacts=false,strictToolRead=false,started=Date.now()) {
   const use=async(tx:AppRunTransaction) => {
     const locators = await currentConnectionBindingLocators(tx,caller,nomination).limit(2);
     if(strictToolRead&&locators.length>1)throw new AppError('Account binding is ambiguous','APP_STALE',409);
     if (locators.length !== 1) throw denied();
     let admissionRegistry: AppConnectionSessionRegistry | undefined;
     const current = await (continuationExpiry!==undefined?loadConsentContinuationBindingIdentity:loadLiveAttachmentSyncBindingAuthority)(tx, { org_id: caller.org_id,
-      resource_binding_id: locators[0]!.id, clock: () => new Date(),...(strictToolRead?{strict_tool_read:true as const}:{}),...(batchOwnerFacts?{batch_owner_connection_facts:true as const}:{}), onConnectionRegistry: registry => { admissionRegistry = registry; } });
+      resource_binding_id: locators[0]!.id, clock: () => new Date(),...(strictToolRead?{strict_tool_read:true as const,strict_tool_read_started_at:started}:{}),...(batchOwnerFacts?{batch_owner_connection_facts:true as const}:{}), onConnectionRegistry: registry => { admissionRegistry = registry; } });
     if (!current || current.binding.owner_user_id !== caller.user_id || current.binding.target_key !== nomination.target_key
       || !current.registration.owner_connection_admission_id || !appConsentExpiryValid(current.binding.consent_expires_at,current.binding.consent_lifetime??undefined)) throw denied();
     const manifest = current.manifest ?? parseAppAuthorityManifest(current.version.manifest, {org_id: caller.org_id, app_version_id: current.version.id});
@@ -124,7 +125,7 @@ async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwne
     }
     }
     if (!await attachmentFinalAuthorityIsCurrent(tx, [caller.user_id, scope.operator_user_id], {
-      guard, strict_tool_read:strictToolRead, expires_at:(continuationExpiry!==undefined?continuationExpiry:current.binding.consent_expires_at)?[(continuationExpiry!==undefined?continuationExpiry:current.binding.consent_expires_at)!]:[] })) throw denied();
+      guard, strict_tool_read:strictToolRead, strict_tool_read_started_at:started, expires_at:(continuationExpiry!==undefined?continuationExpiry:current.binding.consent_expires_at)?[(continuationExpiry!==undefined?continuationExpiry:current.binding.consent_expires_at)!]:[] })) throw denied();
     if(action_consents.length>8)throw denied();
     onReviewedDeclarations?.({scope,manifest,grant_record_stores:(current.grant.canonical_snapshot as Record<string,unknown>).record_stores??[]});
     // Private composite-reader handoff while its supplied transaction still owns
@@ -133,7 +134,10 @@ async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwne
     return { scope, profile, runtime_ready,connection_protocol:mode, ...(mode!=='v1'?{action_consents}:action_consent ? { action_consent } : {}),
       expires_at: Math.min(guard.current_web_session_expires_at().getTime(), caller.access_expires_at ?? 0) };
   };
-  return suppliedTransaction?use(suppliedTransaction):db.transaction(use);
+  return suppliedTransaction?use(suppliedTransaction):db.transaction(async tx=>{
+    if(strictToolRead)await boundToolRead(tx,caller.access_expires_at);
+    return use(tx);
+  });
 }
 
 /** Dedicated fresh owner review: historical expiry is evidence only. Every
@@ -156,9 +160,9 @@ export function currentAppConnectionMetadataAuthority(caller:ExperienceCaller,
  return loadCurrentConnectionAuthority(caller,nomination,guard,false,'declared');
 }
 export async function currentAppConnectionReadAuthority(caller:AppConnectionAuthorityOwner,
- nomination:{installation_id:string;target_key:string},guard:WebAuthorityGuard,requiredAction?:RequiredConnectionAction,suppliedTransaction?:AppRunTransaction,onReviewedDeclarations?:(reviewed:CurrentAppConnectionReviewedDeclarations)=>void,onLiveBinding?:(authority:LiveAttachmentSyncBindingAuthority)=>void,strictToolRead=false):Promise<AppConnectionSessionAuthority & {connection_protocol:'v1'|'v2'|'credential_form.v1'}>{
+ nomination:{installation_id:string;target_key:string},guard:WebAuthorityGuard,requiredAction?:RequiredConnectionAction,suppliedTransaction?:AppRunTransaction,onReviewedDeclarations?:(reviewed:CurrentAppConnectionReviewedDeclarations)=>void,onLiveBinding?:(authority:LiveAttachmentSyncBindingAuthority)=>void,strictToolRead=false,started=Date.now()):Promise<AppConnectionSessionAuthority & {connection_protocol:'v1'|'v2'|'credential_form.v1'}>{
  if(onLiveBinding&&!suppliedTransaction)throw denied();
- const {runtime_ready,...authority}=await loadCurrentConnectionAuthority(caller,nomination,guard,true,'declared',requiredAction,suppliedTransaction,undefined,undefined,onReviewedDeclarations,onLiveBinding,requiredAction==='none',strictToolRead);return authority;
+ const {runtime_ready,...authority}=await loadCurrentConnectionAuthority(caller,nomination,guard,true,'declared',requiredAction,suppliedTransaction,undefined,undefined,onReviewedDeclarations,onLiveBinding,requiredAction==='none',strictToolRead,started);return authority;
 }
 
 export async function currentAppConnectionSessionV2Authority(caller:ExperienceCaller,

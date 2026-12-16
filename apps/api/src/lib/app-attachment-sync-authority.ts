@@ -39,6 +39,7 @@ type BindingLocator = Readonly<{ org_id: string; resource_binding_id: string; cl
   batch_owner_connection_facts?:true;
   /** A failed tool lookup cannot establish that another name is unique. */
   strict_tool_read?:true;
+  strict_tool_read_started_at?:number;
   onConnectionRegistry?: (registry: AppConnectionSessionRegistry) => void;
   prelocked_participant_ids?: readonly string[] }>;
 type SessionLocator = Readonly<{ org_id: string; session_id: string;
@@ -137,6 +138,7 @@ function failedBindingRead(input:BindingLocator,error:unknown){
 
 async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
   input: BindingLocator, closureLegacyPrePdf: boolean, continuationIdentityOnly=false): Promise<LiveAttachmentSyncBindingAuthority | null> {
+  const started=input.strict_tool_read_started_at??Date.now();
   const [locator] = await tx.select({
     owner_user_id: appResourceBindings.owner_user_id,
     registration_id: appResourceBindings.runtime_registration_id,
@@ -183,6 +185,9 @@ async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
   const [binding] = await tx.select().from(appResourceBindings).where(and(
     eq(appResourceBindings.org_id, input.org_id), eq(appResourceBindings.id, input.resource_binding_id)))
     .limit(1).for(input.binding_lock === 'update' ? 'update' : 'share');
+  if(input.strict_tool_read&&!continuationIdentityOnly&&binding
+    &&!appConsentExpiryValid(binding.consent_expires_at,binding.consent_lifetime??undefined))
+    throw new AppError('Invalid consent deadline','APP_STALE',409);
   const batchOwnerFacts=input.batch_owner_connection_facts===true&&!continuationIdentityOnly&&!!registration?.owner_connection_admission_id&&!!binding;
   if(!continuationIdentityOnly&&!batchOwnerFacts){
     const pending=await tx.execute(sql`SELECT session_id FROM app_connection_consent_continuations WHERE org_id=${input.org_id} AND resource_binding_id=${input.resource_binding_id} AND record->'activation_started'='true'::jsonb AND record->>'state'<>'connected' LIMIT 1`);
@@ -240,15 +245,20 @@ async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
     eq(capabilityProviderSnapshots.org_id, input.org_id),eq(capabilityProviderSnapshots.id, binding.provider_snapshot_id))).limit(1);
   if (!providerSnapshot) return null;
   try { if (!await validProviderSnapshot(providerSnapshot, registration, binding,
-    reviewed.descriptor, closureLegacyPrePdf, reviewed)) return null; }
+    reviewed.descriptor, closureLegacyPrePdf, reviewed)) {
+      if(input.strict_tool_read)throw new AppError('Provider proof unavailable','APP_STALE',409);
+      return null;
+    } }
   catch(error){return failedBindingRead(input,error);}
   // The final helper below performs this same participant-kind read after the
   // provider proof. No wait or effect separates these adjacent final predicates.
   const checkedAt = currentTime(input.clock);
-  if(input.strict_tool_read&&checkedAt&&binding.consent_expires_at&&binding.consent_expires_at<=checkedAt)
+  if(input.strict_tool_read&&!continuationIdentityOnly&&(!checkedAt||!Number.isFinite(started)
+    ||binding.consent_expires_at&&(!Number.isFinite(binding.consent_expires_at.getTime())
+      ||binding.consent_expires_at.getTime()>started&&binding.consent_expires_at<=checkedAt)))
     throw new AppError('Binding expired during review','APP_STALE',409);
   if (!checkedAt || !continuationIdentityOnly && appConsentDeadline(binding.consent_expires_at,binding.consent_lifetime??undefined)<=checkedAt.getTime()
-    || !await attachmentFinalAuthorityIsCurrent(tx, [binding.owner_user_id, registration.operator_user_id], { clock: input.clock, strict_tool_read:input.strict_tool_read, expires_at: continuationIdentityOnly||binding.consent_lifetime==='until_revoked' ? [] : [binding.consent_expires_at!] })) return null;
+    || !await attachmentFinalAuthorityIsCurrent(tx, [binding.owner_user_id, registration.operator_user_id], { clock: input.clock, strict_tool_read:input.strict_tool_read, strict_tool_read_started_at:started, expires_at: continuationIdentityOnly||binding.consent_lifetime==='until_revoked' ? [] : [binding.consent_expires_at!] })) return null;
   return Object.freeze({ ...reviewed, registration, binding, provider_snapshot: providerSnapshot,
     owner_connection_admission: ownerAdmission,
     connection_profile_required: ownerAdmission?.snapshot.connection_profile !== undefined,

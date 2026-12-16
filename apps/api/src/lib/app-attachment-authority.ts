@@ -52,20 +52,22 @@ export function buildAttachmentAppReviewedAuthority(manifest: DeftAppManifestV7,
     host_policy: { encrypted_custody: true, current_parent_required: true, provider_url_fetch: false,
       irrecoverable_host_purge: true, owner_only: true, stage_ceiling_seconds: 3600 } };
 }
-export type AttachmentManagementOptions = Readonly<{ strict_tool_read?:boolean; guard?: WebAuthorityGuard;
+export type AttachmentManagementOptions = Readonly<{ strict_tool_read?:boolean; strict_tool_read_started_at?:number; guard?: WebAuthorityGuard;
   clock?: () => Date; expires_at?: readonly Date[]; signal?: AbortSignal; composition?: boolean }>;
 
 /** IDs come from the complete participant rows already locked/revalidated.
  * SID executes last; no new membership or user locks follow App/custody locks. */
 export async function attachmentFinalAuthorityIsCurrent(tx: AppRunTransaction,
   participants: readonly string[], options: AttachmentManagementOptions = {}): Promise<boolean> {
+  const started=options.strict_tool_read_started_at??Date.now();
   await options.guard?.(tx);
   const ids = [...new Set(participants)];
   const humans = await tx.select({ id: users.id, kind: users.kind, is_agent: users.is_agent }).from(users).where(inArray(users.id, ids));
   const now = (options.clock ?? (() => new Date()))();
   const webDeadline = options.guard?.current_web_session_expires_at();
-  if(options.strict_tool_read&&(!Number.isFinite(now.getTime())||(webDeadline&&!(webDeadline>now))
-    ||options.expires_at?.some(deadline=>!(deadline>now)))){
+  const changed=(deadline:Date)=>!Number.isFinite(deadline.getTime())||deadline.getTime()>started&&deadline<=now;
+  if(options.strict_tool_read&&(!Number.isFinite(started)||!Number.isFinite(now.getTime())
+    ||(webDeadline&&changed(webDeadline))||options.expires_at?.some(changed))){
     throw new AppError('Tool authority expired during review','APP_STALE',409);
   }
   return Number.isFinite(now.getTime()) && ids.every(id => humans.some(row => row.id === id && row.kind === 'human' && row.is_agent === false))

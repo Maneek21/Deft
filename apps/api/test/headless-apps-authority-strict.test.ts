@@ -37,6 +37,22 @@ test('strict binding reads reject ambiguous locators and propagate descriptor lo
     process.env[key]='true';
     t.after(()=>{if(prior===undefined)delete process.env[key];else process.env[key]=prior;});
   }
+  const {AppError}=await import('../src/lib/app-errors.js');
+  const {appHttpFailure}=await import('../src/routes/app-http-errors.js');
+  const {Hono}=await import('hono');
+  for(const [code,status] of [['APP_STALE',409],['APP_ACCESS_DENIED',403]] as const){
+    const app=new Hono();
+    app.get('/'+code,c=>appHttpFailure(c,new AppError('Unavailable',code,status),'App action','app-actions'));
+    const response=await app.request('/'+code);
+    assert.equal(response.status,status);
+    assert.deepEqual(await response.json(),{error:'Unavailable',code});
+    assert.equal(response.headers.get('Retry-After'),null);
+  }
+  const {toolEvidenceError}=await import('../src/lib/app-integration-tool-authority.js');
+  for(const code of ['55P03','57014','ECONNRESET']){
+    const operational=Object.assign(new Error('unavailable'),{code});
+    assert.throws(()=>toolEvidenceError(operational),error=>error===operational);
+  }
   const {attachmentFinalAuthorityIsCurrent}=await import('../src/lib/app-attachment-authority.js');
   const {currentAppConnectionReadAuthority}=await import('../src/lib/app-connection-session-authority.js');
   const {loadLiveAttachmentSyncBindingAuthority}=await import('../src/lib/app-attachment-sync-authority.js');
@@ -51,7 +67,12 @@ test('strict binding reads reject ambiguous locators and propagate descriptor lo
   await assert.rejects(loadLiveAttachmentSyncBindingAuthority(tx,{org_id:'org',resource_binding_id:'binding',clock:()=>new Date(),strict_tool_read:true}),
     error=>error===failure);
   rows.push([{id:'owner',kind:'human',is_agent:false}]);
-  await assert.rejects(attachmentFinalAuthorityIsCurrent(tx,['owner'],{
-    strict_tool_read:true,clock:()=>new Date(200),expires_at:[new Date(100)],
-  }),stale);
+  const check=(start:number,end:number)=>attachmentFinalAuthorityIsCurrent(tx,['owner'],{
+    strict_tool_read:true,strict_tool_read_started_at:start,clock:()=>new Date(200),expires_at:[new Date(end)],
+  });
+  assert.equal(await check(100,100),false);
+  for(const end of [101,200,NaN]){
+    rows.push([{id:'owner',kind:'human',is_agent:false}]);
+    await assert.rejects(check(100,end),stale);
+  }
 });
