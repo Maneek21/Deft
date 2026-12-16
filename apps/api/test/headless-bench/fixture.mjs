@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import * as schema from '@deft/db/schema';
+import { documents, drives, driveMembers } from '@deft/db/documents';
 import { db } from '../../src/lib/db.ts';
 import * as oauth from '../../src/lib/oauth-mcp.ts';
 import { issueEmployeeToken, issuePersonalMcpToken } from '../../src/lib/mcp-token.ts';
@@ -81,7 +82,18 @@ export async function seed(role) {
   await insertRows(schema.taskActivity, size.history, i => ({ id: randomUUID(), org_id, user_id,
     task_id: ids[i % ids.length], action: 'status_changed', field: 'status', old_value: 'backlog', new_value: 'todo' }));
   await installApps(org_id, owner, size.apps);
-  return { org_id, user_id, project_id, task_id: ids[0], space_id };
+  const drive_id = randomUUID(), document_id = randomUUID();
+  if (role !== 'guest') {
+    await db.insert(drives).values({ id: drive_id, org_id, name: 'My drive', kind: 'personal',
+      owner_user_id: user_id, created_by: user_id });
+    await db.insert(driveMembers).values({ id: randomUUID(), org_id, drive_id, principal_type: 'user',
+      principal_id: user_id, role: 'full' });
+    await db.insert(documents).values({ id: document_id, org_id, drive_id, title: 'Parcel 42',
+      created_by: user_id, content_text: 'Shipping checklist', content_json: { type: 'doc', content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Shipping checklist' }] },
+      ] } });
+  }
+  return { org_id, user_id, project_id, task_id: ids[0], space_id, document_id };
 }
 
 export async function credentials({ org_id, user_id }) {

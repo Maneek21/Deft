@@ -1,0 +1,104 @@
+name: MCP response checks
+
+on:
+  pull_request:
+    branches: ['measure/170-ready-27-29']
+    types: [opened, reopened, synchronize, labeled]
+  push:
+    branches: ['measure/headless-*']
+
+permissions:
+  contents: read
+
+jobs:
+  calculations:
+    if: github.event_name == 'push' || (startsWith(github.head_ref, 'headless/') && (github.event.action != 'labeled' || github.event.label.name == 'mcp-performance'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      modes: ${{ steps.select.outputs.modes }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: node --test apps/api/test/headless-bench/gates.test.mjs
+      - run: node --test apps/api/test/headless-bench/report.test.mjs
+      - id: select
+        env:
+          FULL: ${{ github.event_name == 'push' || github.head_ref == 'headless/bench' || contains(github.event.pull_request.labels.*.name, 'mcp-performance') }}
+        run: |
+          if [[ "$FULL" == true ]]; then
+            echo 'modes=["quick","small","large"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'modes=["quick"]' >> "$GITHUB_OUTPUT"
+          fi
+
+  measure:
+    needs: calculations
+    name: MCP ${{ matrix.mode }} / ${{ matrix.role }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        role: [member, guest, admin]
+        mode: ${{ fromJSON(needs.calculations.outputs.modes) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.mode == 'quick' && 15 || 60 }}
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: bench_seed_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: head
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: base
+          ref: 85688a3d3f346ad289042f5b5c48a3d624ae82b7
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.10.0
+          package_json_file: head/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: head/pnpm-lock.yaml
+      - name: Prepare both revisions
+        run: |
+          cp -R head/apps/api/test/headless-bench base/apps/api/test/
+          for dir in head base; do
+            (cd "$dir" && pnpm install --frozen-lockfile && pnpm --filter @deft/app-kit build)
+          done
+          (cd head && node scripts/check-app-boundary.mjs)
+          npm install --prefix "$RUNNER_TEMP/encoding" --ignore-scripts --no-fund js-tiktoken@1.0.21
+      - name: Check requests against cloned workspaces
+        working-directory: head
+        env:
+          NODE_ENV: test
+          JWT_SECRET: disposable-mcp-test-signing-value
+          JWT_REFRESH_SECRET: disposable-mcp-test-refresh-value
+        run: bash scripts/headless-bench/compare.sh ${{ matrix.role }} ${{ matrix.mode }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mcp-${{ matrix.mode }}-${{ matrix.role }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/results/
+          if-no-files-found: error
+          retention-days: 14

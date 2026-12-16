@@ -27,7 +27,8 @@ test('a complete small check requires all profiles, page sizes and verified writ
     ...['legacy', 'read', 'group', 'personal', 'employee'].map(profile => ({ ...row, stage: 'catalog', profile, name: 'tools/list' })),
     ...[1, 20, 50].map(limit => ({ ...row, name: 'list_my_tasks', stage: 'growth',
       request: { params: { arguments: { limit } } }, returned: limit })),
-    ...['tools/list', 'task_get', 'list_my_tasks', 'search', 'task_create'].map(name => ({ ...row, name, stage: 'warmup' })),
+    ...['tools/list', 'task_get', 'list_my_tasks', 'search', 'task_create', 'attention_digest', 'document_get']
+      .map(name => ({ ...row, name, stage: 'warmup' })),
   ];
   const check = writes => summarize(info, rows, { complete: true, writes }).failures;
   assert.deepEqual(check(1), []);

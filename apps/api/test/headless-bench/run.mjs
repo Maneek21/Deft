@@ -51,8 +51,10 @@ async function run() {
   const write = { name: 'task_create', kind: 'write', args: () => ({
     project_id: ids.project_id, title: 'Shipment ' + ++serial, idempotency_key: 'shipment-' + serial,
   }) };
-  const critical = [catalog(), point, list(20), search];
-  if (role !== 'guest') critical.push(write);
+  const digest = { name: 'attention_digest', kind: 'search', args: () => ({ limit: 5 }) };
+  const document = { name: 'document_get', kind: 'document', args: () => ({ document_id: ids.document_id }) };
+  const critical = [catalog(), point, list(20), search, digest];
+  if (role !== 'guest') critical.push(document, write);
   async function sample(tool, stage, concurrency = 1, round = 0) {
     const { name, kind, profile = 'legacy' } = tool;
     const request = { jsonrpc: '2.0', id: 1, method: tool.args ? 'tools/call' : 'tools/list',

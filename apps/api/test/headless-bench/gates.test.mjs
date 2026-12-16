@@ -54,7 +54,9 @@ test('catalog checks schema, names, per-profile budgets and pagination', () => {
   assert.equal(measure(catalog, 'legacy').ok, true);
   assert.ok(measure(catalog, 'read', () => 7001).failures.includes('tokens'));
   assert.ok(measure(rpc({ tools: [{ ...tool, description: '界'.repeat(9000) }] }), 'starter', () => 1).failures.includes('bytes'));
-  for (const tools of [[], [{}], [tool, tool], [{ ...tool, inputSchema: {} }]]) {
+  for (const tools of [[], [{}], [tool, tool], [{ ...tool, inputSchema: {} }],
+    [{ ...tool, inputSchema: { type: 'object', required: ['missing'] } }],
+    [{ ...tool, outputSchema: { type: 'string' } }]]) {
     assert.equal(measure(rpc({ tools }), 'legacy').ok, false);
   }
   assert.equal(measure(rpc({ tools: [tool], nextCursor: 'more' }), 'legacy').ok, false);

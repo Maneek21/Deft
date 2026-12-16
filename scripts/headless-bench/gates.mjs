@@ -43,6 +43,14 @@ export function evaluate(runs, kind, quota, base) {
   return { stats, failures };
 }
 
+function objectSchema(value) {
+  if (value?.type !== 'object') return false;
+  const { properties = {}, required = [] } = value;
+  return properties !== null && typeof properties === 'object' && !Array.isArray(properties) &&
+    Array.isArray(required) && new Set(required).size === required.length &&
+    required.every(key => typeof key === 'string' && Object.hasOwn(properties, key));
+}
+
 export function inspect(wire, status, kind, count) {
   let rpc;
   try { rpc = JSON.parse(wire); } catch { rpc = null; }
@@ -51,7 +59,8 @@ export function inspect(wire, status, kind, count) {
   const tools = result?.tools;
   const valid = catalog
     ? Array.isArray(tools) && tools.length > 0 && !result.nextCursor &&
-      tools.every(t => typeof t?.name === 'string' && t.name && t.inputSchema?.type === 'object') &&
+      tools.every(t => typeof t?.name === 'string' && t.name && objectSchema(t.inputSchema) &&
+        (t.outputSchema === undefined || objectSchema(t.outputSchema))) &&
       new Set(tools.map(t => t.name)).size === tools.length
     : Array.isArray(result?.content) && result.content.length > 0 &&
       result.content.every(c => c?.type === 'text' && typeof c.text === 'string' && c.text.length);
