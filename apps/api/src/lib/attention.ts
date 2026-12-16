@@ -1285,6 +1285,17 @@ export async function syncApprovalToAttention(
   const effects: Array<() => Promise<void>> = [];
   const items = await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`approval-attention:${action.org_id}:${action.id}`}, 0))`);
+    // Rows are locked in the order removing a member takes them: account, action, attention. Each item and event
+    // insert key-shares its owner's account (foreign key), the strongest lock this transaction takes on it, so it is
+    // taken here: asked for after the action, it would deadlock with a removal that holds the account.
+    await tx.select({ id: users.id }).from(users).where(inArray(users.id, userIds)).orderBy(users.id).for('key share');
+    // A decision (approve, reject, expiry) takes the action row first and closes its items after that commits.
+    // Holding the row shared until this commit means either the closing sees these items, or this sees the decision.
+    const [pending] = await tx.select({ id: agentActions.id }).from(agentActions)
+      .where(and(eq(agentActions.id, action.id), eq(agentActions.org_id, action.org_id),
+        eq(agentActions.approval_status, 'pending'), ne(agentActions.approval_tier, 'auto')))
+      .for('share');
+    if (!pending) return [];
     const written: Array<typeof attentionItems.$inferSelect | null> = [];
     for (const [index, draft] of drafts.entries()) {
       const found = raised[index];

@@ -441,9 +441,19 @@ test('what a raise costs the write path', async (t) => {
   try {
     const first = await measure();
     const again = await measure();
-    for (const one of first.statements) assert.equal(one.filter((text) => text.includes('pg_advisory_xact_lock')).length, 1);
+    // A writing raise locks in this order: the action's guard, its reviewers' accounts, the action row, then writes.
+    for (const one of first.statements) {
+      const at = [/pg_advisory_xact_lock/, /from "users".* for key share/i, /from "agent_actions".* for share/i, /insert into "attention_items"/i]
+        .map((pattern) => {
+          assert.ok(one.some((text) => pattern.test(text)), `sends ${pattern}`);
+          return one.findIndex((text) => pattern.test(text));
+        });
+      assert.deepEqual(at, [...at].sort((a, b) => a - b));
+      assert.equal(one.filter((text) => /for key share/i.test(text)).length, 1, 'one account lock statement per write');
+      assert.equal(one.filter((text) => /for share/i.test(text)).length, 1, 'one action lock statement per write');
+    }
     for (const one of again.statements) {
-      assert.equal(one.some((text) => /pg_advisory_xact_lock|^begin/i.test(text)), false, 'nothing to write: no transaction');
+      assert.equal(one.some((text) => /pg_advisory_xact_lock|^begin|for (key )?share/i.test(text)), false, 'nothing to write: no transaction, no lock');
     }
     t.diagnostic(`first raise: ${first.statements[0]!.length} statements, ms p50 ${first.p50}, p95 ${first.p95}`);
     t.diagnostic(`nothing to write: ${again.statements[0]!.length} statements, ms p50 ${again.p50}, p95 ${again.p95}`);
@@ -504,4 +514,178 @@ test('nothing is raised for a save that did not commit', async (t) => {
   assert.equal(await count(), before);
   const [left] = (await q('SELECT count(*)::int AS n FROM work_intents WHERE source_message_id=$1', [messageId])).rows;
   assert.equal(left.n, 0, 'the capture rolled back whole');
+});
+
+/**
+ * Holds the app's next statement that matches `pattern` and names `id`, before it is sent, until released: the
+ * statements before it have run, in an open transaction if there is one.
+ */
+function holdStatement(pattern: RegExp, id: string, others: pg.Client[] = []) {
+  const proto = pg.Client.prototype as unknown as { query: (...args: unknown[]) => unknown };
+  const original = proto.query;
+  let release!: () => void;
+  let reached!: () => void;
+  const until = new Promise<void>((resolve) => { release = resolve; });
+  const arrived = new Promise<void>((resolve) => { reached = resolve; });
+  let held = false;
+  proto.query = function (this: pg.Client, ...args: unknown[]) {
+    const config = typeof args[0] === 'string' ? { text: args[0], values: args[1] } : args[0] as { text?: string; values?: unknown };
+    const values = JSON.stringify(config.values ?? args[1] ?? []);
+    if (held || this === client || others.includes(this) || !pattern.test(config.text ?? '') || !values.includes(id)) {
+      return original.apply(this, args);
+    }
+    held = true;
+    reached();
+    return until.then(() => original.apply(this, args));
+  };
+  return { arrived, release, restore: () => { release(); proto.query = original; } };
+}
+
+/** `arrived`, failing instead of hanging if `work` ends without sending the awaited statement. */
+const reach = (arrived: Promise<void>, work: Promise<unknown>) => Promise.race([
+  arrived, work.then(() => { throw new Error('finished without sending the held statement'); }),
+]);
+
+/** Another connection finds the row already locked, in a way that conflicts with `strength`. */
+async function assertRowHeld(probe: pg.Client, table: 'agent_actions' | 'users', id: string, strength: 'NO KEY UPDATE' | 'UPDATE') {
+  await assert.rejects(probe.query(`SELECT id FROM ${table} WHERE id=$1 FOR ${strength} NOWAIT`, [id]), { code: '55P03' });
+}
+
+/** The requester rejects through the route the card uses. */
+async function reject(actionId: string): Promise<void> {
+  const { agentRoutes } = await import('../src/routes/agent.js');
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user', { id: people.requester, org_id: orgId, email: `${people.requester}@example.test`, role: 'member' } as never);
+    await next();
+  });
+  app.route('/api/agent', agentRoutes);
+  const response = await app.request(`/api/agent/actions/${actionId}/reject`, { method: 'POST' });
+  assert.equal(response.status, 200, await response.clone().text());
+}
+
+const status = async (actionId: string): Promise<string> => (await q(
+  'SELECT approval_status FROM agent_actions WHERE id=$1', [actionId],
+)).rows[0].approval_status;
+
+const openItems = async (actionId: string) => (await raised(actionId)).items.filter((item) => item.state !== 'resolved');
+
+const deliveries = async (actionId: string): Promise<number> => (await q(
+  `SELECT count(*)::int AS n FROM attention_deliveries d JOIN attention_items i ON i.id = d.attention_item_id
+   WHERE i.source_type='agent_action' AND i.source_id=$1`, [actionId],
+)).rows[0].n;
+
+const raisers: Array<[string, (actionId: string) => Promise<unknown>]> = [
+  ['a raise at save', async (actionId) => (await import('../src/lib/speed-inbox-refresh.js')).raiseApprovalAttention(orgId, actionId)],
+  ['a Needs-you read', async () => (await import('../src/lib/attention.js'))
+    .ensureAttentionBackfillForUser({ orgId, userId: people.requester, role: 'member' })],
+];
+
+for (const [name, raiseIt] of raisers) {
+  test(`a rejection that wins leaves nothing behind: ${name}`, async (t) => {
+    if (unavailable) return t.skip(unavailable);
+    const actionId = await savedAction(`Rejected first, ${name}`);
+    // The raise has seen the action pending with no event, and is about to write.
+    const hold = holdStatement(/pg_advisory_xact_lock/, actionId);
+    try {
+      const raising = raiseIt(actionId);
+      await reach(hold.arrived, raising);
+      await reject(actionId);
+      assert.equal(await status(actionId), 'rejected');
+      hold.release();
+      await raising;
+    } finally {
+      hold.restore();
+    }
+    assert.deepEqual((await raised(actionId)).items, [], 'no item');
+    assert.deepEqual(await sourceEvents(actionId), [], 'no event');
+    assert.equal(await deliveries(actionId), 0, 'no delivery');
+  });
+
+  test(`a rejection that arrives while the raise writes waits, then closes the item: ${name}`, async (t) => {
+    if (unavailable) return t.skip(unavailable);
+    const actionId = await savedAction(`Raised first, ${name}`);
+    const probe = new pg.Client({ connectionString: url });
+    await probe.connect();
+    const hold = holdStatement(/insert into "attention_items"/i, actionId, [probe]);
+    try {
+      const raising = raiseIt(actionId);
+      await reach(hold.arrived, raising);
+      // Shared, not key-shared: the decision's update of the row has to wait.
+      await assertRowHeld(probe, 'agent_actions', actionId, 'NO KEY UPDATE');
+      const rejecting = reject(actionId);
+      hold.release();
+      await Promise.all([raising, rejecting]);
+    } finally {
+      hold.restore();
+      await probe.end();
+    }
+    assert.equal(await status(actionId), 'rejected');
+    assert.ok((await raised(actionId)).items.length > 0);
+    assert.deepEqual(await openItems(actionId), [], 'no rejected action keeps an open item');
+  });
+}
+
+/** What removing a member does to their pending action once their account row is held (closeLostRoomActionsInTx). */
+async function cancelAsRemovalDoes(removal: pg.Client, actionId: string): Promise<void> {
+  await removal.query('SELECT id FROM agent_actions WHERE id=$1 FOR UPDATE', [actionId]);
+  await removal.query("UPDATE agent_actions SET approval_status='expired' WHERE id=$1 AND approval_status='pending'", [actionId]);
+  await removal.query('COMMIT');
+}
+const lockAccount = 'SELECT id FROM users WHERE id=$1 FOR UPDATE';
+
+test('a member removal that wins cancels the action and the raise writes nothing', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const actionId = await savedAction('Removal first');
+  const removal = new pg.Client({ connectionString: url });
+  await removal.connect();
+  // The raise has seen the action pending; the removal then holds the account before the raise asks for it.
+  const hold = holdStatement(/from "users".* for key share/i, people.requester, [removal]);
+  try {
+    const { raiseApprovalAttention } = await import('../src/lib/speed-inbox-refresh.js');
+    const raising = raiseApprovalAttention(orgId, actionId);
+    await reach(hold.arrived, raising);
+    await removal.query('BEGIN');
+    await removal.query(lockAccount, [people.requester]);
+    hold.release();
+    await cancelAsRemovalDoes(removal, actionId);
+    await raising;
+  } finally {
+    hold.restore();
+    await removal.end();
+  }
+  assert.equal(await status(actionId), 'expired');
+  assert.deepEqual((await raised(actionId)).items, []);
+  assert.deepEqual(await sourceEvents(actionId), []);
+  assert.equal(await deliveries(actionId), 0);
+});
+
+test('a member removal that arrives while the raise writes waits for it; neither deadlocks', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const actionId = await savedAction('Removal second');
+  const removal = new pg.Client({ connectionString: url });
+  const probe = new pg.Client({ connectionString: url });
+  await removal.connect();
+  await probe.connect();
+  const hold = holdStatement(/insert into "attention_items"/i, actionId, [removal, probe]);
+  try {
+    const { raiseApprovalAttention } = await import('../src/lib/speed-inbox-refresh.js');
+    const raising = raiseApprovalAttention(orgId, actionId);
+    await reach(hold.arrived, raising);
+    await assertRowHeld(probe, 'users', people.requester, 'UPDATE');
+    await removal.query('BEGIN');
+    const cancelled = removal.query(lockAccount, [people.requester]).then(() => cancelAsRemovalDoes(removal, actionId));
+    hold.release();
+    await Promise.all([raising, cancelled]);
+  } finally {
+    hold.restore();
+    await removal.end();
+    await probe.end();
+  }
+  assert.equal(await status(actionId), 'expired');
+  // The raise won, so its item is there; closing it is the removal's own step after its commit, as for a decision.
+  assert.equal((await raised(actionId)).items.length, 1);
+  const { resolveAttentionBySource } = await import('../src/lib/attention.js');
+  await resolveAttentionBySource({ orgId, sourceType: 'agent_action', sourceId: actionId, resolution: 'expired' });
+  assert.deepEqual(await openItems(actionId), []);
 });
