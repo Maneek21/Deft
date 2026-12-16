@@ -2239,7 +2239,12 @@ test('a member (a rich answer, five App records in two Apps): same bytes, fewer 
   });
   const body = JSON.parse(live[0]!.text);
   assert.equal(body.modules.length, 5, 'the five records of the two Apps that are on');
-  assert.ok(body.wiki.length > 0 && body.decisions.length > 0 && body.privateNotes.length > 0);
+  // The route asks retrieveContext for five knowledge rows in all, ranked
+  // across wiki, notes and decisions, so one group can be empty here. The
+  // three groups are each compared on their own in the retrieveContext test.
+  const knowledge = { wiki: body.wiki.length, decisions: body.decisions.length, privateNotes: body.privateNotes.length };
+  assert.equal(knowledge.wiki + knowledge.decisions + knowledge.privateNotes, 5,
+    `five knowledge rows, the route's limit (${JSON.stringify(knowledge)})`);
   assert.ok(live[0]!.statements < before[0]!.statements, 'the records are resolved with fewer statements');
 });
 
@@ -2312,6 +2317,13 @@ test('retrieveContext: the same answer for every viewer, room and agent, and no 
   // The member's own captured mail is read in their search, but never in an answer for a shared room.
   const own = await contextPair('member, no room', { query: WORD, org_id: fx.orgId, user_id: member, types: all, limit: 20 }, false);
   assert.ok(own.results.some((row) => row.title.includes(MARKER) && row.title.includes('mail')), 'their own mail page');
+  // The search route's three knowledge groups, with room for every match.
+  const knowledge = await contextPair('member, knowledge groups', {
+    query: WORD, org_id: fx.orgId, user_id: member, types: ['wiki', 'notes', 'decisions'], limit: 20,
+  }, false);
+  for (const kind of ['wiki_page', 'decision', 'document']) {
+    assert.ok(knowledge.results.some((row) => row.source_type === kind), `the member's answer has a ${kind}`);
+  }
   await contextPair('member, shared room', { query: WORD, org_id: fx.orgId, user_id: member, conversation_id: fx.spaces.team, types: all, limit: 20 }, true);
   await contextPair('member, shared room as space', { query: WORD, org_id: fx.orgId, user_id: member, space_id: fx.spaces.team, types: all, limit: 20 }, true);
   await contextPair('member2, their back room', { query: WORD, org_id: fx.orgId, user_id: member2, space_id: fx.spaces.other, types: all, limit: 20 }, false);
