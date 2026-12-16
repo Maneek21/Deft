@@ -135,6 +135,7 @@ function lockedTargetAccess(viewer: PeopleViewer) {
 }
 
 async function checkBulkTargets(tx: DbTransaction, unique: string[], viewer: PeopleViewer) {
+  if (!unique.length || unique.length > 50 || new Set(unique).size !== unique.length) return false;
   const rows = await tx.select({ id: tasks.id }).from(tasks).innerJoin(projects, eq(tasks.project_id, projects.id))
     .where(and(liveTargets(viewer, unique), lockedTargetAccess(viewer))).orderBy(tasks.id).for('share');
   return rows.length === unique.length;
@@ -148,8 +149,8 @@ export async function lockHumanBulkActor(tx: DbTransaction, actor: HumanActor) {
   return {
     guest: viewer.guest,
     visible: (ids: string[]) => checkBulkTargets(tx, ids, viewer),
-    bulkUpdateHumanTasks: (input: BulkTaskUpdateInput) =>
-      applyBulkUpdate(input, viewer, tx, undefined, viewer),
+    bulkUpdateHumanTasks: (input: BulkTaskUpdateInput, beforeWrite?: () => Promise<void>) =>
+      applyBulkUpdate(input, viewer, tx, undefined, viewer, beforeWrite),
   };
 }
 
@@ -208,7 +209,8 @@ export async function writeHumanBulkActivity(
 }
 
 async function applyBulkUpdate(input: BulkTaskUpdateInput, actor: BulkTaskActor, transaction?: DbTransaction,
-  indexActivity?: (rows: Array<typeof taskActivity.$inferInsert>) => void, lockedViewer?: PeopleViewer) {
+  indexActivity?: (rows: Array<typeof taskActivity.$inferInsert>) => void, lockedViewer?: PeopleViewer,
+  beforeWrite?: () => Promise<void>) {
   const executor = transaction ?? db;
   const parsed = bulkTaskUpdateSchema.safeParse(input);
   if (!parsed.success) {
@@ -240,7 +242,8 @@ async function applyBulkUpdate(input: BulkTaskUpdateInput, actor: BulkTaskActor,
     ? query.orderBy(tasks.id).for('update', {of: tasks})
     : query);
   if (targetTasks.length !== taskIds.length) {
-    throw new BulkTaskUpdateError('One or more tasks were not found or are not accessible', 'TASK_NOT_FOUND', 404);
+    throw new BulkTaskUpdateError(transaction ? 'Choose accessible tasks in a live project.'
+      : 'One or more tasks were not found or are not accessible', 'TASK_NOT_FOUND', 404);
   }
 
   let nextAssigneeId: string | null | undefined;
@@ -251,7 +254,8 @@ async function applyBulkUpdate(input: BulkTaskUpdateInput, actor: BulkTaskActor,
     } else nextAssigneeId = (await resolveAssignableAssigneeId(updates.assignee_id, actor.orgId, { visibleTo: actor.userId }))?.id;
     if (nextAssigneeId === undefined) {
       throw new BulkTaskUpdateError(
-        'Assignee must be an active user or healthy agent in this organization',
+        transaction ? 'Choose an active workspace member or an active, healthy, nondeleted agent.'
+          : 'Assignee must be an active user or healthy agent in this organization',
         'INVALID_ASSIGNEE',
       );
     }
@@ -343,7 +347,8 @@ async function applyBulkUpdate(input: BulkTaskUpdateInput, actor: BulkTaskActor,
 
   const updatedIds = [...changedIds];
   if (transaction && (!viewer || !await checkBulkTargets(transaction, taskIds, viewer))) {
-    throw new BulkTaskUpdateError('One or more tasks were not found or are not accessible', 'TASK_NOT_FOUND', 404);
+    throw new BulkTaskUpdateError(transaction ? 'Choose accessible tasks in a live project.'
+      : 'One or more tasks were not found or are not accessible', 'TASK_NOT_FOUND', 404);
   }
   if (!updatedIds.length) return {
     summary: { success: true, requested: taskIds.length, updated: 0, updated_ids: [], fields: [] },
@@ -380,7 +385,10 @@ async function applyBulkUpdate(input: BulkTaskUpdateInput, actor: BulkTaskActor,
     indexActivity?.(activityRows);
     if (activityRows.length) await tx.insert(taskActivity).values(activityRows);
   };
-  if (transaction) await write(transaction);
+  if (transaction) {
+    await beforeWrite?.();
+    await write(transaction);
+  }
   else await db.transaction(write);
 
   const assignedIds = targetTasks
@@ -425,5 +433,5 @@ async function applyBulkUpdate(input: BulkTaskUpdateInput, actor: BulkTaskActor,
     updated_ids: updatedIds,
     fields: [...new Set(activityRows.map((row) => row.field).filter(Boolean))],
   };
-  return { summary, afterCommit };
+  return { summary, afterCommit, needsAttention: !!notification };
 }
