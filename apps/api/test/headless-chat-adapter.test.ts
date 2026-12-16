@@ -33,7 +33,7 @@ test('person resolution cannot change room type or reveal preauthorization waits
   });
   t.mock.method(pg.Pool.prototype,'query',async(q:{text:string}) => {
     const s = q.text.trim();
-    if (s.includes('join "mcp_tokens"')) return {rows:[[ctx.scopes]]};
+    if (s.includes('join "mcp_tokens"')) return active && phase === 'credential' ? interrupted() : {rows:[[ctx.scopes]]};
     if (!active) {
       if (s.includes('from "users"')) return {rows:[['member','human',false]]};
       if (s.startsWith('SELECT users.id')) return {rows:[{id:'peer',name:'Peer',email:null}]};
@@ -45,18 +45,19 @@ test('person resolution cannot change room type or reveal preauthorization waits
       if (s.includes('from "spaces"')) return {rows:[['private']]};
       return {rows:[]};
     }
-    if (s.includes('set_config')) { assertTimeoutSetup(s); return {rows:[]}; }
+    if (s.includes('set_config')) { assertTimeoutSetup(s); return phase === 'setup' ? interrupted() : {rows:[]}; }
     if (s.includes('pg_advisory_xact_lock')) return phase === 'pair' ? interrupted() : {rows:[]};
     if (s.includes('from "users"') && (phase === 'identity' || delivery)) return interrupted();
-    if (s.startsWith('SELECT me.name')) return {rows:[{sender_name:'A',recipient_name:'B'}]};
+    if (s.startsWith('SELECT me.name')) return phase === 'authorized' ? interrupted() : {rows:[{sender_name:'A',recipient_name:'B'}]};
     if (s.startsWith('SELECT s.id')) return {rows:[{id:'room'}]};
     return {rows:[]};
   });
-  for (phase of ['pair','identity','delivery','drift']) {
+  for (phase of ['setup','credential','pair','identity','delivery','drift','authorized']) {
     delivery = false;
     const result = await humanSendMessage({user_id:'peer',content:'Hello'},ctx);
-    assert.match(result.content[0]!.text,/FORBIDDEN/,phase);
-    assert.doesNotMatch(result.content[0]!.text,/contention|setup|rollback|peer|busy|retry/i);
+    assert.match(result.content[0]!.text,phase === 'drift' ? /FORBIDDEN/ :
+      phase === 'authorized' ? /CONFLICT: .*contention/ : /CANCELLED: .*No message was posted/,phase);
+    if (phase !== 'authorized') assert.doesNotMatch(result.content[0]!.text,/contention|setup|rollback|peer|busy|retry/i);
     assert.equal(delivery,phase === 'delivery' || phase === 'drift');
   }
 });
@@ -84,19 +85,22 @@ test('mention statement traces separate explicit identity from incidental candid
     if (!active) {
       if (s.includes('app_private_defty_seals') && s.includes('from "spaces"')) return answer('room',[[false,'private',false,'author',null,false]]);
       if (s.includes('app_private_defty_seals')) return answer('seal');
-      if (s.includes('from "user_groups"')) return answer('expand',[['b']]);
+      if (s.includes('from "user_groups"')) return answer('expand',kind === 'removed' ? [['a'],['b']] : [['b']]);
       if (s.includes('from "agent_employees"') && s.includes('join "users"')) return answer('normalize-agents');
       if (s.includes('from "org_members"')) return answer('normalize-humans');
       if (s.includes('from "users"')) return answer('defty-id',kind === 'defty' ? [['a']] : []);
       if (s.includes('from "orgs"')) return s.includes('ai_config')
         ? answer('provider',[[{ollama_url:'http://localhost:11434'}]]) : answer('org-name',[['Chat']]);
-      if (s.includes('from "spaces"')) return answer(trace.includes('wake-type')?'dispatch-type':'wake-type',[['private']]);
+      if (s.includes('from "spaces"')) return answer('dispatch-type',[['private']]);
       if (s.includes('from "space_members"')) return answer('roster',[['a'],['b']]);
       if (s.includes('from "agent_employees"')) return answer('employees',prepared ? [['eb','b']] : []);
     }
     if (s.includes('set_config')) { assertTimeoutSetup(s); return answer('T1'); }
-    const people = [...(kind === 'employee' || kind === 'mixed' || kind === 'defty' ? ['a'] : []),...(prepared ? ['b'] : [])];
+    if (s.includes('from "orgs"')) return answer('provider-name',[[{ollama_url:'http://localhost:11434'},'Chat']]);
+    const people = [...(kind === 'employee' || kind === 'mixed' ? ['a'] : []),...(prepared ? ['b'] : [])];
     if (s.includes('from "users"')) {
+      assert.ok(values.includes('defty_system'));
+      assert.match(s,/runtime_kind" <>/);
       assert.match(s,/order by "users"."id" for share/i);
       return answer('users',people.map(id => [id]));
     }
@@ -111,7 +115,12 @@ test('mention statement traces separate explicit identity from incidental candid
     }
     if (s.includes('from "space_members"')) return answer('audience',people.map(id => [id]));
     if (s.includes('from "spaces"') && s.includes('for update')) return answer('lock-room',[['room','private']]);
-    if (s.includes('from "spaces"')) return answer('verify',[['room',[]]]);
+    if (s.includes('from "spaces"')) {
+      if (kind === 'defty') assert.match(s,/FROM users .*FOR SHARE NOWAIT/is);
+      if (kind === 'group') assert.match(s,/FOR SHARE OF g, gm FOR SHARE OF om NOWAIT/i);
+      const current = kind === 'restored' ? ['a','b'] : trace.includes('expand') ? ['b'] : [];
+      return answer('verify',[['room',[],current,['defty','removed','restored'].includes(kind) ? 'a' : null]]);
+    }
     if (s.startsWith('insert into "messages"')) return answer('insert',[['posted']]);
     if (s.startsWith('INSERT INTO job_queue')) {
       const payload = values.find((v):v is string => typeof v === 'string' && v.includes('"employeeId"'));
@@ -122,19 +131,21 @@ test('mention statement traces separate explicit identity from incidental candid
     if (s.includes('from "messages"')) return answer('project',[['posted']]);
     assert.fail('Unclassified statement '+s.slice(0,80));
   });
-  const totals = {human:[12],guest:[12],defty:[16],employee:[16],mixed:[22,23],'mixed-human':[18,22],group:[17,22]};
+  const totals = {human:[9],guest:[9],defty:[11],employee:[13],mixed:[19,20],'mixed-human':[15,19],group:[14,19],
+    removed:[14,19],restored:[16,21]};
   for (const scenario of Object.keys(totals) as Array<keyof typeof totals>) {
     kind = scenario;
     for (prepared of (totals[scenario].length === 2 ? [false,true] : [false])) {
       trace.length = jobs.length = 0;
-      const content = (kind.startsWith('mixed') || kind === 'group' ? '@crew ' : '') +
-        (kind === 'group' ? 'hello' : kind === 'defty' ? '<@a|Defty>' : '<@a|Alice>');
+      const groupOnly = ['group','removed','restored'].includes(kind);
+      const content = (kind.startsWith('mixed') || groupOnly ? '@crew ' : '') +
+        (groupOnly ? 'hello' : kind === 'defty' ? '<@a|Defty>' : '<@a|Alice>');
       const result = await humanSendMessage({space_id:'room',content},kind === 'guest' ? {...ctx,role:'guest'} : ctx);
       assert.equal(result.isError,false,result.content[0]!.text);
       console.log('TRACE',kind,prepared?'prepared':'empty',trace.length,trace.join(' '));
-      assert.deepEqual(jobs,[...(kind === 'employee' || kind === 'mixed' ? ['ea'] : kind === 'defty' ? ['defty'] : []),
+      assert.deepEqual(jobs,[...(kind === 'employee' || kind === 'mixed' ? ['ea'] : ['defty','restored'].includes(kind) ? ['defty'] : []),
         ...(prepared ? ['eb'] : [])]);
-      assert.equal(trace.includes('employees'),kind.startsWith('mixed') || kind === 'group');
+      assert.equal(trace.includes('employees'),kind.startsWith('mixed') || groupOnly);
       assert.equal(trace.length,totals[scenario][Number(prepared)]);
       assert.equal(trace.filter(s => s === 'T1').length,1);
     }
@@ -194,9 +205,9 @@ test('group-only and overlapping mentions wake each eligible private employee on
         assert.match(s,/disabled_tools/);
         assert.match(s,/runtime_kind/);
         assert.ok(values.includes('a'));
-        return {rows:[['room',['ea']]]};
+        return {rows:[['room',['ea'],[],null]]};
       }
-      return {rows:[['room',[]]]};
+      return {rows:[['room',[],scale ? roster().map(([,id]) => id) : ['a','b'],null]]};
     }
     if (s.startsWith('insert into "messages"') || s.includes('from "messages"')) return {rows:[['posted']]};
     if (s.startsWith('SELECT om.role')) return {rows:[]};
@@ -219,7 +230,7 @@ test('group-only and overlapping mentions wake each eligible private employee on
     assert.equal(result.isError,false);
     assert.deepEqual(queued.splice(0),roster().map(([id]) => id));
     console.log('private group recipients',scale,'statements',statements);
-    assert.equal(statements,21+scale);
+    assert.equal(statements,18+scale);
   }
   scale = 0;
   empty = true;
@@ -242,7 +253,7 @@ function fixture(t: TestContext, tool: string, viewer = ctx, request: Record<str
   const {idempotency_key, ...payload} = request;
   const intent = mcpIntent(secret, writeScope(tool, idempotency_key, viewer), payload);
   const state = {busy:false, revoked:false, hidden:false, statements:[] as string[], projections:0, params:[] as unknown[],
-    lockError:'',expired:false,expiredAtAuthorization:false,roomType:'user_id' in request ? 'dm' : 'public'};
+    setupFailure:false,lockError:'',expired:false,expiredAtAuthorization:false,roomType:'user_id' in request ? 'dm' : 'public'};
   let inside = false;
   t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => {
     assert.equal(inside, false);
@@ -255,6 +266,7 @@ function fixture(t: TestContext, tool: string, viewer = ctx, request: Record<str
     assert.ok(inside);
     if (sql.includes("set_config('lock_timeout'")) {
       assertTimeoutSetup(sql);
+      if (state.setupFailure) throw Object.assign(new Error('interrupted'),{code:'57014'});
       return {rows:[]};
     }
     if (sql.includes('clock_timestamp()')) {
@@ -287,6 +299,23 @@ function fixture(t: TestContext, tool: string, viewer = ctx, request: Record<str
 }
 
 for (const [tool, call] of operations) {
+  test(tool + ' stops at failed receipt setup or at unknown compatibility after authorized lookup',async t => {
+    const state = fixture(t,tool);
+    state.setupFailure = true;
+    assert.match((await call(args,ctx)).content[0]!.text,/UNKNOWN_COMPLETION/);
+    assert.equal(state.statements.length,1);
+    assertTimeoutSetup(state.statements[0]!);
+    state.statements.length = 0;
+    state.setupFailure = false;
+    assert.match((await call({...args,idempotency_key:'missing'},ctx)).content[0]!.text,/UNKNOWN_COMPLETION/);
+    assert.equal(state.statements.length,5);
+    assertTimeoutSetup(state.statements[0]!);
+    assert.match(state.statements[1]!,/pg_try_advisory_xact_lock/);
+    assert.match(state.statements[2]!,/from "org_members"/);
+    assert.match(state.statements[3]!,/from "mcp_tokens"/);
+    assert.match(state.statements[4]!,/from "native_create_requests"/);
+  });
+
   test(tool + ' withholds replay on projection contention and rechecks the thread', async t => {
     const request = {...args,parent_id:'anchor'};
     const state = fixture(t,tool,ctx,request);
@@ -347,6 +376,7 @@ for (const [tool, call] of operations) {
     }
     console.log(tool, 'write-only replay statements', state.statements.length);
     assert.equal(state.statements.length,7);
+    assertTimeoutSetup(state.statements[0]!);
     state.hidden = true;
     const hidden = await call(args, ctx);
     assert.equal(hidden.isError, true);
@@ -368,6 +398,7 @@ for (const [tool, call] of operations) {
       assert.match((await call(args, {...ctx,...change})).content[0]!.text, /UNKNOWN_COMPLETION/);
     }
     assert.equal(state.projections, 0);
+    assertTimeoutSetup(state.statements[0]!);
     assert.ok(state.statements.every(s => !/^(insert|update|delete)|oauth_audit_events/i.test(s)));
   });
 
@@ -386,6 +417,7 @@ test('only an access refresh on the same grant retains the receipt', async t => 
   assert.equal(wasReplayed(result), true);
   const setup = state.statements.filter(s => s.includes('set_config'));
   assert.equal(setup.length,1);
+  assert.equal(setup[0],state.statements[0]);
   assert.doesNotMatch(setup[0]!,/oauth|clock_timestamp/);
   assert.equal(state.statements.filter(s => s.includes('clock_timestamp()')).length,2);
   console.log('OAuth replay statements',state.statements.length);
@@ -548,7 +580,7 @@ for (const [name, call] of operations) {
     let active = false, revoked = false, left = false, loseAck = false, changed = false, sealed = false;
     const statements: string[] = [];
     const committed: string[] = [];
-    let next: string | undefined, lockError = '';
+    let next: string | undefined, lockError = '', interrupt = '';
     t.mock.method(db,'transaction',async (fn: (tx:typeof db) => Promise<unknown>) => {
       assert.equal(active,false);
       active = true;
@@ -563,6 +595,7 @@ for (const [name, call] of operations) {
     t.mock.method(pg.Pool.prototype,'query',async (q:{text:string}) => {
       const sql = q.text.trim();
       statements.push(sql);
+      if (active && interrupt && sql.includes(interrupt)) throw Object.assign(new Error('blocked'),{code:'55P03'});
       if (sql.includes("set_config('lock_timeout'")) return {rows:[]};
       if (sql.includes('from "users"') && sql.includes('for share')) return {rows:[['author']]};
       if (sql.includes('join "oauth_access_tokens"')) {
@@ -586,7 +619,7 @@ for (const [name, call] of operations) {
       if (active && sql.includes('from "spaces"') && sql.includes('for update')) return {rows:[['room',changed ? 'private' : 'public']]};
       if (active && sql.includes('from "spaces"') && sql.includes('for share')) {
         if (lockError) throw Object.assign(new Error('interrupted'),{code:lockError});
-        return {rows:left || (sealed && sql.includes('app_private_defty_seals')) ? [] : [['room',[]]]};
+        return {rows:left || (sealed && sql.includes('app_private_defty_seals')) ? [] : [['room',[],[],null]]};
       }
       if (active && sql.startsWith('insert into "messages"')) {
         next = 'message-' + (committed.length+1);
@@ -600,7 +633,17 @@ for (const [name, call] of operations) {
     const first = await send();
     assert.deepEqual(JSON.parse(first.content[0]!.text),{id:'message-1'});
     console.log(name,'plain unkeyed statements',statements.length);
-    assert.equal(statements.length,10);
+    assert.equal(statements.length,8);
+    const setup = statements.filter(s => s.includes('set_config'));
+    assert.equal(setup.length,1);
+    assertTimeoutSetup(setup[0]!);
+    assert.equal(statements.indexOf(setup[0]!),2);
+    for (interrupt of ['set_config','join "mcp_tokens"']) {
+      const failed = await send();
+      assert.match(failed.content[0]!.text,/CANCELLED: .*No message was posted/);
+      assert.ok(statements.at(-1)!.includes(interrupt));
+    }
+    interrupt = '';
     const lock = statements.findIndex(s => s.includes('for update'));
     assert.ok(lock >= 0);
     assert.ok(statements.slice(lock+1).some(s => s.includes('app_private_defty_seals') && s.includes('for share')));

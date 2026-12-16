@@ -20,7 +20,7 @@ import {
   enqueueDeftyWake,
   finishDeftyWake,
   normalizeChatMentions,
-  planDeftyWake,
+  planLockedMcpWake,
   resolveMentionedUserIds,
   type DeftyWakeOutcome,
 } from '../../../defty-wake.js';
@@ -59,8 +59,10 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
   // Both directions share one lock. The lookup must be a separate statement
   // so READ COMMITTED sees a conversation committed while this call waited.
   const pairKey = JSON.stringify(['human-dm', ctx.org_id, ...[ctx.user_id, otherUserId].sort()]);
+  let authorized = false;
   return db.transaction(async tx => {
     await authorizeFresh(tx,ctx,otherUserId,pairKey);
+    authorized = true;
     const {rows: [pair]} = await tx.execute<{sender_name: string | null; recipient_name: string | null}>(sql`
       SELECT me.name AS sender_name, other_person.name AS recipient_name
       FROM org_members sender JOIN org_members recipient ON recipient.org_id = sender.org_id
@@ -95,6 +97,11 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
     if (!space) throw new Error('Could not create conversation');
     await tx.insert(spaceMembers).values([ctx.user_id, otherUserId].map(user_id => ({space_id: space.id, user_id})));
     return space;
+  }).catch(error => {
+    if (error instanceof McpWriteError) return errorResult(error.code + ': ' + error.message);
+    const interrupted = interruptedWrite(error,authorized && ctx.principal_kind === 'human',true);
+    if (interrupted) return interrupted;
+    throw error;
   });
 }
 
@@ -201,7 +208,7 @@ async function lockRoom(tx: DbTransaction, ctx: HumanToolContext, target: {space
 }
 
 async function lockDelivery(tx: DbTransaction, ctx: HumanToolContext, spaceId: string, parentId: string | null,
-  roomType: RoomType, recipient?: string, threadId?: string) {
+  roomType: RoomType, explicit:string[], handles:string[], recipient?: string, threadId?: string) {
   const room = await lockRoom(tx, ctx, {spaceId});
   if (!room || room.type !== roomType || directRoom(room.type) !== !!recipient) return undefined;
   // A direct wake belongs to the locked peer. Preparation may have seen a
@@ -211,7 +218,20 @@ async function lockDelivery(tx: DbTransaction, ctx: HumanToolContext, spaceId: s
       AND is_active AND NOT is_deleted AND runtime_kind <> 'defty_system'
       AND ${employeeNotPostingOnlyCondition()} ORDER BY id FOR SHARE NOWAIT
   )` : sql<string[]>`ARRAY[]::text[]`;
-  const [visible] = await tx.select({id:spaces.id,wakes}).from(spaces)
+  // The room lock may have waited past group changes. Lock each live
+  // expansion once for both Defty and BYOA, including thread-follow inputs.
+  const groupIds = handles.length ? sql<string[]>`ARRAY(
+    SELECT gm.user_id FROM user_groups g JOIN user_group_members gm ON gm.group_id = g.id
+    JOIN org_members om ON om.org_id = g.org_id AND om.user_id = gm.user_id AND om.is_active
+    WHERE g.org_id = ${ctx.org_id} AND g.handle IN (${sql.join(handles.map(h => sql`${h}`),sql`, `)})
+    ORDER BY g.id,gm.user_id FOR SHARE OF g, gm FOR SHARE OF om NOWAIT
+  )` : sql<string[]>`ARRAY[]::text[]`;
+  const addressed = recipient ? [...explicit,recipient] : explicit;
+  const systemId = handles.length || addressed.length ? sql<string | null>`(
+    SELECT id FROM users WHERE email = ${DEFTY_EMAIL}
+    ${handles.length ? sql`` : sql`AND id IN (${sql.join(addressed.map(id => sql`${id}`),sql`, `)})`}
+    FOR SHARE NOWAIT)` : sql<null>`NULL`;
+  const [visible] = await tx.select({id:spaces.id,wakes,groupIds,systemId}).from(spaces)
     .where(and(eq(spaces.org_id,ctx.org_id),eq(spaces.id,spaceId),eq(spaces.is_archived,false),
       sql`NOT ${sealedRoom}`, joined(ctx.user_id),
       recipient ? lockedPeer(ctx,recipient) : sql`${spaces.type} NOT IN ('dm','agent_conversation')`,
@@ -261,15 +281,12 @@ async function currentConnection(ctx: HumanToolContext, tx?: DbTransaction) {
 // Keep the pair and sorted account locks ahead of membership locks. A wait
 // that fails before live authorization must reveal nothing about the target.
 async function authorizeFresh(tx:DbTransaction,ctx:HumanToolContext,peer?:string,pairKey?:string) {
-  try {
+  if (pairKey) {
     await boundWait(tx);
-    if (pairKey) await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${pairKey}, 0))`);
-    if (peer) await lockPeople(tx,ctx.org_id,[ctx.user_id,peer]);
-    if (!await currentConnection(ctx,tx)) throw new McpWriteError('FORBIDDEN');
-  } catch (error) {
-    if (interruptedWrite(error)) throw new McpWriteError('FORBIDDEN');
-    throw error;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${pairKey}, 0))`);
   }
+  if (peer) await lockPeople(tx,ctx.org_id,[ctx.user_id,peer]);
+  if (!await currentConnection(ctx,tx)) throw new McpWriteError('FORBIDDEN');
 }
 
 async function checkExpiry(tx:DbTransaction,ctx:HumanToolContext) {
@@ -334,35 +351,22 @@ async function projectDelivery(tx: DbTransaction, ctx: HumanToolContext, tool: C
 }
 
 async function prepareDelivery(ctx: HumanToolContext, spaceId: string, parentId: string | null, content: string, room: CheckedRoom) {
-  const input = {orgId: ctx.org_id, userId: ctx.user_id, spaceId, content, parentId,
-    mentionedUserIds: await resolveMentionedUserIds(content, ctx.org_id)};
-  const wake = await planDeftyWake(input);
   const direct = directRoom(room.type);
   const explicit = parseMentions(content).userIds;
+  const input = {orgId: ctx.org_id, userId: ctx.user_id, spaceId, content, parentId,
+    mentionedUserIds: direct ? explicit : await resolveMentionedUserIds(content, ctx.org_id)};
   const addressed = new Set(explicit);
   // Only incidental recipients need a preparation snapshot. Explicit IDs
   // are already bound by the message and require live checks under lock.
   const employees = !direct && input.mentionedUserIds.some(id => !addressed.has(id)) ? await resolveAgentEmployeeMessageTargets({
     orgId: ctx.org_id, actorUserId: ctx.user_id, spaceId, content, mentionedUserIds: input.mentionedUserIds,
   }) : {employeeIds: [], isDirect: direct};
-  return {input, wake, employees, room, direct, explicit};
+  const handles = [...new Set(Array.from(content.matchAll(/(^|[\s(>])@([a-z0-9][a-z0-9-]*[a-z0-9]|[a-z0-9])\b/g),
+    match => match[2]!).filter(handle => !BROADCAST_HANDLES.includes(handle)))];
+  return {input, employees, room, direct, explicit, handles};
 }
 
 type PreparedDelivery = Awaited<ReturnType<typeof prepareDelivery>>;
-
-// Match the group syntax used by resolveMentionedUserIds. A direct mention
-// remains valid independently of membership in a mentioned group.
-function currentMention(content: string, explicit: string[]) {
-  const handles = [...new Set(Array.from(content.matchAll(/(^|[\s(>])@([a-z0-9][a-z0-9-]*[a-z0-9]|[a-z0-9])\b/g),
-    match => match[2]!).filter(handle => !BROADCAST_HANDLES.includes(handle)))];
-  const direct = inArray(agentEmployees.user_id,explicit);
-  if (!handles.length) return direct;
-  return sql`(${direct} OR EXISTS (
-    SELECT 1 FROM user_groups g JOIN user_group_members gm ON gm.group_id = g.id
-    WHERE g.org_id = ${agentEmployees.org_id} AND gm.user_id = ${agentEmployees.user_id}
-      AND g.handle IN (${sql.join(handles.map(handle => sql`${handle}`),sql`, `)})
-    ORDER BY g.id,gm.user_id FOR SHARE OF g, gm))`;
-}
 
 // Wait for account/employee changes before taking the room. In particular
 // an ordinary last-use update must not cause us to silently lose a wake.
@@ -372,7 +376,7 @@ async function lockEmployees(tx: DbTransaction, {input,employees,direct,explicit
   // Explicit IDs survive a transient absence. A group-only recipient must
   // have been selected during preparation and still match the group now.
   if (!employees.employeeIds.length && !explicit.length) return [];
-  const candidates = and(eq(agentEmployees.org_id,input.orgId),
+  const candidates = and(eq(agentEmployees.org_id,input.orgId),ne(agentEmployees.runtime_kind,'defty_system'),
     or(inArray(agentEmployees.user_id,explicit),and(inArray(agentEmployees.id,employees.employeeIds),
       inArray(agentEmployees.user_id,input.mentionedUserIds))));
   // Serialize with authorizeAgentManagement and lockMembership, which
@@ -388,9 +392,8 @@ async function lockEmployees(tx: DbTransaction, {input,employees,direct,explicit
   if (!active.length) return [];
   return tx.select({id:agentEmployees.id,user:agentEmployees.user_id}).from(agentEmployees)
     .where(and(candidates,inArray(agentEmployees.user_id,active.map(row => row.user)),
-      currentMention(input.content,explicit),
       eq(agentEmployees.is_active,true),eq(agentEmployees.is_deleted,false),
-      ne(agentEmployees.runtime_kind,'defty_system'),employeeNotPostingOnlyCondition()))
+      employeeNotPostingOnlyCondition()))
     .orderBy(agentEmployees.id).for('share', {of:agentEmployees});
 }
 
@@ -418,7 +421,6 @@ function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Des
     compatibility: async () => ({status: 'unknown' as const}),
     async authorize(tx:DbTransaction) {
       if (!prepared) {
-        await boundWait(tx);
         await checkExpiry(tx,ctx);
         return !requireScope(ctx,'write:messages');
       }
@@ -427,13 +429,16 @@ function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Des
     },
     async effect(tx: DbTransaction) {
       if (!prepared) throw new McpWriteError('UNKNOWN_COMPLETION');
-      const {input, wake, room} = prepared;
-      const {spaceId, content, parentId} = input;
+      const {room,explicit,handles} = prepared;
+      const {spaceId, content, parentId} = prepared.input;
       const candidates = await lockEmployees(tx,prepared);
-      const visible = await lockDelivery(tx,ctx,spaceId,parentId,room.type,room.peer ?? undefined,target.threadId);
+      const visible = await lockDelivery(tx,ctx,spaceId,parentId,room.type,explicit,handles,room.peer ?? undefined,target.threadId);
       if (!visible) throw new McpWriteError('FORBIDDEN');
+      const mentioned = new Set([...explicit,...visible.groupIds]);
+      const input = {...prepared.input,mentionedUserIds:[...mentioned]};
+      const wake = await planLockedMcpWake(tx,input,room.type,room.peer,visible.systemId);
       const employees = prepared.direct ? {employeeIds:visible.wakes,isDirect:true}
-        : await employeeAudience(tx,prepared,candidates);
+        : await employeeAudience(tx,prepared,candidates.filter(row => row.user && mentioned.has(row.user)));
       await checkExpiry(tx,ctx);
       const [row] = await tx.insert(messages).values({
         org_id: ctx.org_id, space_id: spaceId, user_id: ctx.user_id, content, parent_id: parentId,
@@ -459,11 +464,17 @@ function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Des
   };
 }
 
-function interruptedWrite(error: unknown, setup = false) {
+function interruptedWrite(error: unknown, authorized:boolean, setup = false) {
   if (!(error instanceof Error) || error instanceof McpWriteError) return;
   const detail = setup ? 'Conversation setup stopped before posting.' : 'The message transaction rolled back.';
   for (const cause of [error,error.cause]) {
     if (!(cause instanceof Error) || !('code' in cause)) continue;
+    // Before credential proof (or after a possible OAuth expiry), neither
+    // disclose the contended target nor misreport a revocation. Never issue
+    // a second query on the failed transaction.
+    if (!authorized && ['57014','55P03','40P01','40001'].includes(String(cause.code))) {
+      return errorResult('CANCELLED: The request was interrupted. No message was posted.');
+    }
     if (cause.code === '57014') return errorResult('CANCELLED: The database operation was cancelled. ' + detail);
     if (cause.code === '55P03' || cause.code === '40P01' || cause.code === '40001') {
       return errorResult('CONFLICT: Database contention interrupted the request. ' + detail);
@@ -475,13 +486,18 @@ async function deliver(ctx: HumanToolContext, tool: ChatOperation, target: Desti
   parentId: string | null, content: string, room: CheckedRoom) {
   const prepared = await prepareDelivery(ctx, target.spaceId, parentId, content, room);
   const adapter = deliveryAdapter(ctx, tool, target, prepared);
-  let result;
+  let result, authorized = false;
   try {
-    result = await runMcpWrite<ToolResult>({unkeyed: true, authorize: adapter.authorize,
+    result = await runMcpWrite<ToolResult>({
+      unkeyed: true, chatOperation:tool,
+      authorize:async tx => {
+        authorized = await adapter.authorize(tx);
+        return authorized;
+      },
       effect: adapter.effect, project: adapter.project});
   } catch (error) {
     if (error instanceof NativeMentionLimitError) return errorResult('VALIDATION_ERROR: ' + error.message);
-    const interrupted = interruptedWrite(error);
+    const interrupted = interruptedWrite(error,authorized && ctx.principal_kind === 'human');
     if (interrupted) return interrupted;
     if (!(error instanceof McpWriteError)) throw error;
     // The call recorder recognizes UNKNOWN_COMPLETION. Keep the stronger
@@ -631,12 +647,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       targetUser = memberResult.user;
       if (!targetUser) return errorResult('send_message requires a space, thread, or person target');
       const peer = targetUser.id;
-      const lookup = (create:boolean) => findOrCreateHumanDmSpace(ctx,peer,create).catch(error => {
-        if (error instanceof McpWriteError) return errorResult(error.code + ': ' + error.message);
-        const interrupted = interruptedWrite(error,true);
-        if (interrupted) return interrupted;
-        throw error;
-      });
+      const lookup = (create:boolean) => findOrCreateHumanDmSpace(ctx,peer,create);
       let dm = await lookup(false);
       if (dm && 'needsCreation' in dm) {
         normalized = await normalizeChatMentions(ctx.org_id,rawContent);

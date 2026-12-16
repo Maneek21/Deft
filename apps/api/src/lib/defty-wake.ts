@@ -16,7 +16,8 @@ import { agentEmployees, messages, orgMembers, orgs, spaceMembers, spaces, userG
 import { db } from './db.js';
 import { DEFTY_EMAIL, ensureDeftyMembership } from './ensure-defty-membership.js';
 import { BROADCAST_HANDLES, parseMentions } from './mentions.js';
-import { resolveReasonProvider, type ResolvedReasonProvider } from './org-ai-config.js';
+import { decodeOrgAIConfig, resolveReasonProvider, resolveReasonProviderFromConfig,
+  type OrgAIConfigStored, type ResolvedReasonProvider } from './org-ai-config.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
 import { loadThreadFollowContext, shouldFollowThread } from './defty-thread-follow.js';
 import { isPrivateDeftySpace } from './app-private-defty-message-guard.js';
@@ -171,7 +172,7 @@ async function resolveExplicitDeftyWake(params: {
   }
   // Backwards-compat fallback: legacy `<@agent|Deft>` and freeform `@defty`/`@deft`/`@agent` still trigger Defty;
   // an email address at such a name does not.
-  if (/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b|<@agent\|Defty?>/iu.test(params.content)) return true;
+  if (legacyDeftyMention(params.content)) return true;
   const [spaceRow] = await db.select({ type: spaces.type })
     .from(spaces).where(and(eq(spaces.id, params.spaceId), eq(spaces.org_id, params.orgId))).limit(1);
   if (spaceRow && (spaceRow.type === 'dm' || spaceRow.type === 'agent_conversation')) {
@@ -246,6 +247,29 @@ export async function planDeftyWake(input: DeftyWakeInput): Promise<DeftyWakePla
 }
 
 type WakeTransaction = CoreDatabaseTransaction;
+
+function legacyDeftyMention(content:string) {
+  return /(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b|<@agent\|Defty?>/iu.test(content);
+}
+
+// MCP has already locked the room, ruled out a seal and verified the exact
+// direct peer. Use the same snapshot for group recipients and thread follow.
+export async function planLockedMcpWake(tx: WakeTransaction, input: DeftyWakeInput,
+  roomType:string, peer:string | null, systemId:string | null): Promise<DeftyWakePlan> {
+  const explicit = legacyDeftyMention(input.content) || (!!systemId &&
+    (input.mentionedUserIds.includes(systemId) || (peer === systemId && peer !== input.userId)));
+  const followSpaceType = !explicit && input.parentId && ['public','private','group_dm'].includes(roomType)
+    ? roomType : null;
+  if (!explicit && !followSpaceType) {
+    return {explicit, followSpaceType, providerReason:null, providerReady:false, orgName:'Unknown'};
+  }
+  // Readiness and the unavailable reply need only the route and its key.
+  // Never acquire a second pool connection or invoke a provider here.
+  const [org] = await tx.select({config:orgs.ai_config,name:orgs.name}).from(orgs).where(eq(orgs.id,input.orgId));
+  const providerReason = resolveReasonProviderFromConfig(decodeOrgAIConfig((org?.config ?? {}) as OrgAIConfigStored));
+  const providerReady = Boolean(providerReason.apiKey) || providerReason.provider === 'ollama';
+  return {explicit,followSpaceType,providerReason,providerReady,orgName:org?.name ?? 'Unknown'};
+}
 
 /** What step 2 decided; step 3 needs it for the no-provider reply. */
 export type DeftyWakeOutcome = {
