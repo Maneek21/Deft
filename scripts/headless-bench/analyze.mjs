@@ -1,10 +1,12 @@
-import { createReadStream, existsSync, writeFileSync, readFileSync } from 'node:fs';
+import { createReadStream, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { createRequire } from 'node:module';
-import { inspect } from './gates.mjs';
+import { createHash } from 'node:crypto';
+import { analyzeRow } from './analysis.mjs';
 import { project, summarize } from './report.mjs';
+import { metricRows } from './pair.mjs';
 
-const [dir, output, sha, baseline] = process.argv.slice(2);
+const [dir, output, sha, role, mode] = process.argv.slice(2);
 const { getEncoding } = createRequire(process.env.RUNNER_TEMP + '/encoding/index.js')('js-tiktoken');
 const encoder = getEncoding('o200k_base');
 const cache = new Map();
@@ -15,51 +17,33 @@ function count(text) {
   }
   return cache.get(text);
 }
-
+const ids = JSON.parse(readFileSync(dir + '/fixture.json', 'utf8'));
+const schema = createHash('sha256').update(readFileSync(dir + '/schema')).update(JSON.stringify(ids)).digest('hex');
+const rows = [], examples = new Map();
 let info, end;
-const rows = [];
-const examples = new Map();
-const input = createInterface({ input: createReadStream(dir + '/samples.ndjson'), crlfDelay: Infinity });
-for await (const line of input) {
-  const sample = JSON.parse(line);
+for await (const line of createInterface({ input: createReadStream(dir + '/samples.ndjson'), crlfDelay: Infinity })) {
+  let sample;
+  try { sample = JSON.parse(line); } catch { throw Error('Incomplete sample record'); }
+  if (end) throw Error('Unexpected sample after completion');
   if (!info) {
-    info = { ...sample, sha, tokenizer: 'js-tiktoken@1.0.21/o200k_base' };
+    if (sample.role !== role || ids.role !== role || sample.mode !== mode) throw Error('Wrong fixture');
+    info = { ...sample, sha, tokenizer:'js-tiktoken@1.0.21/o200k_base' };
     continue;
   }
-  if (sample.complete) {
-    end = sample;
-    continue;
-  }
-  const { wire, request, ...row } = sample;
-  Object.assign(row, inspect(wire, row.status, row.kind, count));
-  const args = { ...request.params.arguments };
-  delete args.idempotency_key;
-  row.request = request.method === 'tools/list' ? request : { ...request, params: { name: row.name, arguments: args } };
-  if (row.ok && row.name !== 'tools/list') {
-    const result = JSON.parse(wire).result;
-    let data;
-    try { data = JSON.parse(result.content[0].text); } catch { data = result.structuredContent; }
-    const items = data?.data?.items ?? data?.data ?? data;
-    if (Array.isArray(items)) row.returned = items.length;
-    if ((row.name === 'task_get' && !wire.includes(args.task_id)) ||
-        (row.name === 'task_create' && !wire.includes(args.title)) ||
-        (row.name === 'document_get' && !wire.includes('Shipping checklist')) ||
-        (['search', 'attention_digest'].includes(row.name) && !wire.includes('Parcel')) ||
-        (row.name === 'list_my_tasks' && !row.returned)) {
-      row.ok = false;
-      row.failures.push('fixture result');
-    }
-  }
-  const key = [row.name, row.profile, row.stage, args.limit, row.ok].join('/');
-  if (!examples.has(key)) examples.set(key, { ...row, response: project(wire) });
+  if (sample.complete) { end = sample; continue; }
+  const row = analyzeRow(sample, ids, count);
+  const key = [row.name, row.profile, row.stage, row.request.params.arguments?.limit, row.ok].join('/');
+  if (!examples.has(key)) examples.set(key, { ...row, responses:sample.pages.map(p => project(p.wire)) });
   rows.push(row);
 }
-
-const prior = baseline && (existsSync(baseline + '/samples.json')
-  ? JSON.parse(readFileSync(baseline + '/samples.json', 'utf8')) : []);
-const report = summarize(info, rows, end, prior);
-writeFileSync(output + '/samples.json', JSON.stringify(rows));
-writeFileSync(output + '/rpc.json', JSON.stringify([...examples.values()], null, 2));
-writeFileSync(output + '/summary.json', JSON.stringify(report, null, 2));
-console.log(info.role, info.mode, sha, report.samples, 'samples', report.failures);
-if (report.failures.length) process.exitCode = 1;
+const report = summarize(info, rows, end);
+const fixture = [role, mode, info.size.apps + 'apps'].join('/');
+const invalid = report.invalid;
+const metrics = metricRows(fixture, rows, report.timing);
+const save = (file, data) => writeFileSync(output + '/' + file + '.json', JSON.stringify(data));
+save('samples',rows);
+save('rpc',[...examples.values()]);
+save('summary',report);
+save('proof',{ fixture, schema, sha, metrics, invalid });
+console.log(role, mode, sha, report.samples, 'samples', report.failures);
+if (invalid.length) process.exitCode = 1;

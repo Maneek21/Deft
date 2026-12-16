@@ -34,29 +34,38 @@ export function summarize(info, rows, end, baseline) {
   const tools = ['tools/list', 'task_get', 'list_my_tasks', 'search', 'attention_digest'];
   if (info.role !== 'guest') tools.push('document_get', 'task_create');
   const full = info.mode !== 'quick';
-  const expected = 9 + tools.length * (full ? 1201 : 1);
+  const required = ['hiddenTaskDenied','readOnlyWriteDenied','moduleParity'];
+  if (!full) required.push('privateRead','unrelatedCredentialDenied');
+  if (required.some(key => end?.checks?.[key] !== true)) failures.add('unverified permissions');
+  if (rows.filter(row => row.stage === 'cold' && row.name === 'tools/list' && row.profile === 'legacy').length !== 1) failures.add('missing cold request');
+  const expected = (full ? 9 : 11) + tools.length * (full ? 1203 : 1);
   if (!end?.complete || rows.length !== expected) failures.add('incomplete');
-  const writes = info.role === 'guest' ? 0 : full ? 1201 : 1;
+  const writes = info.role === 'guest' ? 0 : full ? 1203 : 1;
   if (end?.writes !== writes) failures.add('unverified writes');
   for (const row of rows) {
     for (const f of row.failures) failures.add(row.name + '/' + f);
     if (row.timedOut) failures.add('timeout');
     if (!row.statements || !row.reads) failures.add('missing database measurements');
-    if (!['personal', 'employee'].includes(row.profile) && row.stage !== 'cold' && row.oauthReads !== 1) failures.add('OAuth query count');
+    const oauth = ['read','group','legacy'].includes(row.profile);
+    if (row.reads > row.statements || (!row.oauthReads && oauth) ||
+        row.name === 'task_get' && !row.taskReads) failures.add('incomplete query accounting');
+    if (oauth && row.stage !== 'cold' && row.oauthReads !== 1) failures.add('OAuth query count');
     if (row.name === 'task_get' && (row.taskReads < 1 || row.taskReads > 2)) failures.add('point query count');
   }
   const catalogs = rows.filter(row => row.stage === 'catalog');
-  for (const profile of ['legacy', 'read', 'group', 'personal', 'employee']) {
+  for (const profile of ['legacy', 'read', 'group', 'personal', 'employee', ...(full ? [] : ['unrelated','contributed'])]) {
     if (!catalogs.some(row => row.profile === profile)) failures.add('missing catalog ' + profile);
   }
   const pages = rows.filter(row => row.stage === 'growth');
-  if (growth(pages.map(row => row.reads)) || pages.some((row, i) =>
+  if (growth(pages.map(row => row.reads)) || growth(pages.map(row => row.statements)) || pages.some((row, i) =>
     row.returned !== [1, 20, 50][i] || row.returned !== row.request.params.arguments.limit)) {
     failures.add('list query count or cardinality');
   }
   const timing = [];
   for (const name of tools) {
-    if (!rows.some(row => row.stage === 'warmup' && row.name === name)) failures.add('missing ' + name);
+    for (const round of full ? [1,2,3] : [1]) {
+      if (rows.filter(row => row.stage === 'warmup' && row.name === name && row.round === round).length !== 1) failures.add('missing ' + name);
+    }
     if (!full) continue;
     for (const concurrency of [1, 4]) {
       const series = samples => [1, 2, 3].map(round => samples.filter(row => row.name === name &&
@@ -67,5 +76,19 @@ export function summarize(info, rows, end, baseline) {
       for (const failure of result.failures) failures.add(name + '/' + concurrency + '/' + failure);
     }
   }
-  return { ...info, writes: end?.writes, samples: rows.length, catalogs, timing, failures: [...failures] };
+  const invalid = [];
+  for (const f of failures) {
+    if (f === 'OAuth query count' || f === 'point query count' || /\/(bytes|tokens|p50|p95)$/.test(f)) continue;
+    invalid.push(f);
+  }
+  const errors = rows.filter(r => !r.ok).length;
+  const timeouts = rows.filter(r => r.timedOut).length;
+  if (errors || timeouts) invalid.push('request failures');
+  const totals = {};
+  for (const field of ['rows','statements','poolMs','lockStatementMs','authWrites']) {
+    totals[field] = rows.reduce((sum,r) => sum + (r[field] ?? 0), 0);
+  }
+  totals.serverTimingValues = rows.reduce((n,r) => n + (r.serverTimingMs?.length ?? 0), 0);
+  return { ...info, writes: end?.writes, samples: rows.length, catalogs, timing, failures: [...failures],
+    invalid, errors, timeouts, totals, cold: rows.find(r => r.stage === 'cold'), checks:end?.checks };
 }

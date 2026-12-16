@@ -37,7 +37,8 @@ export function evaluate(runs, kind, quota, base) {
     if (median > limit) failures.push(name);
     if (base) {
       const prior = times(base);
-      if (values.filter((v, i) => v > prior[i] * 1.1).length >= 2) failures.push('regression-' + name);
+      if (median > quantile(prior, 50) * 1.1 ||
+          values.filter((v, i) => v > prior[i] * 1.1).length >= 2) failures.push('regression-' + name);
     }
   }
   return { stats, failures };
@@ -51,14 +52,14 @@ function objectSchema(value) {
     required.every(key => typeof key === 'string' && Object.hasOwn(properties, key));
 }
 
-export function inspect(wire, status, kind, count) {
+export function inspect(wire, status, kind, count, paged = false) {
   let rpc;
   try { rpc = JSON.parse(wire); } catch { rpc = null; }
   const result = rpc?.result;
   const catalog = catalogs[kind];
   const tools = result?.tools;
   const valid = catalog
-    ? Array.isArray(tools) && tools.length > 0 && !result.nextCursor &&
+    ? Array.isArray(tools) && tools.length > 0 && (paged || !result.nextCursor) &&
       tools.every(t => typeof t?.name === 'string' && t.name && objectSchema(t.inputSchema) &&
         (t.outputSchema === undefined || objectSchema(t.outputSchema))) &&
       new Set(tools.map(t => t.name)).size === tools.length

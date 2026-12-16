@@ -1,0 +1,18 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { inventory } from '../../../../scripts/headless-bench/inventory.mjs';
+
+test('a freeze proposal needs nine valid profiles from one pair of commits', () => {
+  const samples = ['member/0','guest/10','admin/50'].flatMap(item =>
+    ['quick','small','large'].map(mode => {
+      const [role,apps] = item.split('/');
+      const fixture = [role,mode,apps+'apps'].join('/');
+      return { fixture, base:'a'.repeat(40),head:'b'.repeat(40),schema:'c'.repeat(64),run:'1',
+        candidates:[{ key:fixture+'/legacy/tools/list/catalog/1/1/0/0/tokens', value:21000,limit:18000,owner:'platform' }] };
+    }));
+  assert.equal(inventory(samples).length,9);
+  for (const override of [{head:'other'}, {run:'2'}, {fixture:samples[2].fixture}, {candidates:[{key:'other'}]}]) {
+    assert.throws(() => inventory([{...samples[0], ...override},...samples.slice(1)]));
+  }
+  assert.throws(() => inventory(samples.slice(1)));
+});

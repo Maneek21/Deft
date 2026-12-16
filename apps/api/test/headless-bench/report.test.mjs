@@ -21,7 +21,7 @@ test('missing observations fail even with a completion marker', () => {
 
 test('a complete small check requires all profiles, page sizes and verified writes', () => {
   const info = { role: 'member', mode: 'quick' };
-  const row = { ok: true, failures: [], statements: 4, reads: 3, taskReads: 2, oauthReads: 1, profile: 'legacy' };
+  const row = { ok: true, failures: [], statements: 4, reads: 3, taskReads: 2, oauthReads: 1, profile: 'legacy', round:1, concurrency:1 };
   const rows = [
     { ...row, stage: 'cold', name: 'tools/list' },
     ...['legacy', 'read', 'group', 'personal', 'employee'].map(profile => ({ ...row, stage: 'catalog', profile, name: 'tools/list' })),
@@ -29,9 +29,15 @@ test('a complete small check requires all profiles, page sizes and verified writ
       request: { params: { arguments: { limit } } }, returned: limit })),
     ...['tools/list', 'task_get', 'list_my_tasks', 'search', 'task_create', 'attention_digest', 'document_get']
       .map(name => ({ ...row, name, stage: 'warmup' })),
+    ...['unrelated','contributed'].map(profile => ({ ...row, stage:'catalog', profile, name:'tools/list' })),
   ];
-  const check = writes => summarize(info, rows, { complete: true, writes }).failures;
+  const checks = { hiddenTaskDenied:true, readOnlyWriteDenied:true, moduleParity:true, privateRead:true, unrelatedCredentialDenied:true };
+  const check = writes => summarize(info, rows, { complete: true, writes, checks }).failures;
   assert.deepEqual(check(1), []);
+  assert.ok(summarize(info, rows, { complete:true, writes:1 }).invalid.length);
+  rows[0].stage = 'catalog';
+  assert.ok(check(1).length);
+  rows[0].stage = 'cold';
   assert.ok(check(0).length);
   rows[8].returned = 0;
   assert.ok(check(1).length);

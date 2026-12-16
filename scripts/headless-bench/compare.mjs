@@ -1,0 +1,24 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { compare } from './pair.mjs';
+const [out, prior, owner, expectedBase, expectedHead, role, mode] = process.argv.slice(2);
+const read = path => JSON.parse(readFileSync(path,'utf8'));
+const base = read(out + '/base/proof.json');
+const head = read(out + '/head/proof.json');
+const accepted = read(prior);
+const entries = read(new URL('kr1.json', import.meta.url));
+const report = compare(base,head,accepted,entries,owner);
+const fixture = role + '/' + mode + '/' + ({member:0,guest:10,admin:50})[role] + 'apps';
+const matched = base.sha === expectedBase && head.sha === expectedHead && base.fixture === fixture && head.fixture === fixture;
+if (!matched) report.failures.push('Revision or fixture mismatch');
+if (accepted.some(row => !/^(member\/(quick|small|large)\/0|guest\/(quick|small|large)\/10|admin\/(quick|small|large)\/50)apps\//.test(row.key))) {
+  report.failures.push('Missing matrix coverage');
+}
+const provenance = { base:base.sha, head:head.sha, owner, fixture, schema:base.schema, run:process.env.GITHUB_RUN_ID };
+writeFileSync(out + '/comparison.json', JSON.stringify({ ...provenance, ...report }));
+// A measured inventory is evidence only. Acceptance requires a separate pinned revision.
+if (matched && !base.invalid.length && !head.invalid.length && base.schema === head.schema) {
+  writeFileSync(out + '/inventory.json', JSON.stringify({ ...provenance, candidates:report.historical }));
+}
+console.log('Absolute misses',report.absolute.length,'changes',report.deltas.length,'failures',report.failures.length);
+console.log(report.failures.slice(0,12));
+if (report.failures.length) process.exitCode = 1;
