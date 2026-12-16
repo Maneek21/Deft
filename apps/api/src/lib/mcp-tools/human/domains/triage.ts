@@ -1,12 +1,14 @@
+import { currentRoomNameSql, activeHumanMemberSql, visibleTaskRead, withActiveReplay } from './tasks.js';
 import { and, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
+import { getActiveOrgMembership } from '../../../org-membership.js';
 import { messageAuthorForAgentsSql } from '../../../message-author-for-agents.js';
 import { documentTextParamsForViewer } from '../../../document-draft-params.js';
 import { nativeNotificationAccessSql } from '../../../native-mention-visibility.js';
 import { withoutUnverifiableReplyText } from '../../../reply-notification-text.js';
 import { withoutHiddenRequesters } from '../../../access-request-notice-people.js';
 import { withMentionNames } from '../../../mention-preview-text.js';
-import { agentActions, attentionItems, notifications, orgMembers, orgs, users } from '@deft/db/schema';
+import { agentActions, attentionItems, notifications, orgMembers, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { enrichOAuthAuditActions } from '../../../oauth-audit-receipts.js';
 import { calendarDayInZone, resolveViewerTimezone } from '../../../task-dates.js';
@@ -38,10 +40,10 @@ import {
   requireAnyScope,
   parseOptionalDate,
   cleanSnippet,
-  resolveVisibleSpace,
   type HumanToolDescriptor,
 } from '../shared.js';
 import { withIdempotency } from '../idempotency.js';
+import { activeWorkspace, resolveHumanSpace } from './people.js';
 import { humanMessagesRecent } from './chat.js';
 import { read, write, id, limit, iso } from '../schema-helpers.js';
 
@@ -61,9 +63,6 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
   const limit = Math.min(Math.max(1, args.limit ?? 20), 50);
   const since = parseOptionalDate(args.since, 'since');
   if (since && 'content' in since) return since;
-  const spaceResult = await resolveVisibleSpace(ctx, args);
-  if (spaceResult.error) return spaceResult.error;
-
   const digest: Record<string, unknown> = {
     generated_at: new Date().toISOString(),
     scopes_used: ctx.scopes.filter((scope) => ['read:workspace', 'read:messages', 'read:tasks', 'read:calendar'].includes(scope)),
@@ -77,10 +76,23 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
     recommended_next_actions: [],
   };
 
-  if (hasScope(ctx, 'read:workspace')) {
-    const [org] = await db.select({ id: orgs.id, name: orgs.name }).from(orgs).where(eq(orgs.id, ctx.org_id)).limit(1);
-    const [me] = await db.select({ id: users.id, name: users.name, email: users.email }).from(users).where(eq(users.id, ctx.user_id)).limit(1);
-    digest.workspace = { org, user: me };
+  const filtered = args.space_id !== undefined || args.space_name !== undefined;
+  const roomScopeError = filtered ? requireScope(ctx, 'read:messages') : null;
+  if (roomScopeError) {
+    // Keep revoked callers' empty digest without resolving a room or returning candidates.
+    return await getActiveOrgMembership(ctx.org_id, ctx.user_id) ? roomScopeError : textResult(digest);
+  }
+  const workspace = hasScope(ctx, 'read:workspace') ? await activeWorkspace(ctx) : undefined;
+  if (hasScope(ctx, 'read:workspace') && !workspace) return textResult(digest);
+  const me = workspace?.user ?? (hasScope(ctx, 'read:messages')
+    ? (await db.select({ name: users.name }).from(users)
+      .where(and(eq(users.id, ctx.user_id), activeHumanMemberSql(ctx))).limit(1))[0] : undefined);
+  if (!me && hasScope(ctx, 'read:messages')) return textResult(digest);
+  const spaceResult = await resolveHumanSpace(ctx, args);
+  if (spaceResult.error) return spaceResult.error;
+
+  if (workspace) {
+    digest.workspace = { org: workspace.org, user: workspace.user };
 
     // The approvals the user reviews now, by the web's gate (as approval_list).
     const reviewer = await approvalReviewerSql(ctx, 'read');
@@ -92,7 +104,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       approval_tier: agentActions.approval_tier,
       approval_status: agentActions.approval_status,
       created_at: agentActions.created_at,
-      content_visible: actionContentVisibleSql(ctx.role, { userId: ctx.user_id, orgId: ctx.org_id }),
+      content_visible: actionContentVisibleSql(workspace.role, { userId: ctx.user_id, orgId: ctx.org_id }),
     }).from(agentActions).where(and(
       eq(agentActions.org_id, ctx.org_id),
       eq(agentActions.approval_status, 'pending'),
@@ -112,7 +124,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       SELECT
         m.id,
         m.space_id,
-        s.name AS space_name,
+        ${currentRoomNameSql(ctx)} AS space_name,
         s.type AS space_type,
         m.user_id,
         ${messageAuthorForAgentsSql('m', 'u')} AS user_name,
@@ -125,6 +137,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       JOIN messages m ON m.space_id = s.id AND m.org_id = ${ctx.org_id}
       JOIN users u ON u.id = m.user_id
       WHERE sm.user_id = ${ctx.user_id}
+        AND ${activeHumanMemberSql(ctx)}
         AND s.is_archived = false
         AND m.is_deleted = false
         AND m.user_id != ${ctx.user_id}
@@ -141,13 +154,12 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
     }));
     digest.unread_messages = unread;
 
-    const [me] = await db.select({ name: users.name }).from(users).where(eq(users.id, ctx.user_id)).limit(1);
     const mentionPattern = me?.name ? `%${me.name.toLowerCase()}%` : `%${ctx.user_id.toLowerCase()}%`;
     const mentionsRows = await db.execute(sql`
       SELECT
         m.id,
         m.space_id,
-        s.name AS space_name,
+        ${currentRoomNameSql(ctx)} AS space_name,
         m.user_id,
         ${messageAuthorForAgentsSql('m', 'u')} AS user_name,
         m.content,
@@ -159,7 +171,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       WHERE m.org_id = ${ctx.org_id}
         AND m.is_deleted = false
         AND s.is_archived = false
-        AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
+        AND ${activeHumanMemberSql(ctx)} AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
         AND m.user_id != ${ctx.user_id}
         AND (m.content ILIKE ${`%${ctx.user_id}%`} OR lower(m.content) LIKE ${mentionPattern})
         AND (${spaceResult.space ? sql`m.space_id = ${spaceResult.space.id}` : sql`true`})
@@ -195,8 +207,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
         (p.prefix || '-' || t.number) AS task_key
       FROM tasks t
       JOIN projects p ON p.id = t.project_id AND p.org_id = ${ctx.org_id}
-      WHERE t.org_id = ${ctx.org_id}
-        AND t.is_deleted = false
+      WHERE ${visibleTaskRead(ctx)}
         AND t.assignee_id = ${ctx.user_id}
         AND t.status NOT IN ('done', 'cancelled')
       ORDER BY
@@ -252,6 +263,7 @@ export async function humanActivityQuery(args: { limit?: number; tool_name?: str
     FROM oauth_audit_events
     WHERE org_id = ${ctx.org_id}
       AND user_id = ${ctx.user_id}
+      AND ${activeHumanMemberSql(ctx)}
       AND event IN ('mcp_tool_call', 'mcp_idempotency_result', 'token_issued', 'grant_revoked', 'token_revoked')
       AND (${toolName ? sql`metadata->>'tool_name' = ${toolName}` : sql`true`})
       AND (${since ? sql`created_at >= ${since}` : sql`true`})
@@ -300,12 +312,14 @@ export async function humanAttentionList(args: { lane?: string; state?: string; 
   if (!lane) return errorResult('lane must be needs_you, updates, or all');
   if (!states) return errorResult('state must be open, all, or a valid attention lifecycle state');
 
-  await ensureAttentionBackfillForUser({ orgId: ctx.org_id, userId: ctx.user_id, role: ctx.role });
+  const member = await getActiveOrgMembership(ctx.org_id, ctx.user_id);
+  if (!member) return textResult({ items: [], counts: {} });
+  await ensureAttentionBackfillForUser({ orgId: ctx.org_id, userId: ctx.user_id, role: member.role });
   // The list and the counts each read their items' source types on their own
   // snapshot, so their visibility condition plans only those types' rules
   // (lib/attention.ts, readAttentionWithSourceTypes).
   const listWhere = and(
-    eq(attentionItems.org_id, ctx.org_id),
+    activeHumanMemberSql(ctx), eq(attentionItems.org_id, ctx.org_id),
     eq(attentionItems.user_id, ctx.user_id),
     lane === 'all' ? sql`true` : eq(attentionItems.lane, lane),
     inArray(attentionItems.state, states),
@@ -317,7 +331,7 @@ export async function humanAttentionList(args: { lane?: string; state?: string; 
     .orderBy(desc(attentionItems.last_event_at))
     .limit(Math.min(Math.max(1, args.limit ?? 50), 100)));
   const openWhere = and(
-    eq(attentionItems.org_id, ctx.org_id),
+    activeHumanMemberSql(ctx), eq(attentionItems.org_id, ctx.org_id),
     eq(attentionItems.user_id, ctx.user_id),
     inArray(attentionItems.state, MCP_OPEN_ATTENTION_STATES),
   );
@@ -343,7 +357,7 @@ export async function humanAttentionGet(args: { attention_id?: string }, ctx: Hu
   if (scopeError) return scopeError;
   if (!args.attention_id) return errorResult('attention_id is required');
   const itemWhere = and(
-    eq(attentionItems.id, args.attention_id),
+    activeHumanMemberSql(ctx), eq(attentionItems.id, args.attention_id),
     eq(attentionItems.org_id, ctx.org_id),
     eq(attentionItems.user_id, ctx.user_id),
   );
@@ -378,7 +392,7 @@ async function transitionHumanAttention(
   }
   const itemId = args.attention_id;
   const itemWhere = and(
-    eq(attentionItems.id, itemId),
+    activeHumanMemberSql(ctx), eq(attentionItems.id, itemId),
     eq(attentionItems.org_id, ctx.org_id),
     eq(attentionItems.user_id, ctx.user_id),
   );
@@ -394,7 +408,7 @@ async function transitionHumanAttention(
   if (!await visible()) return errorResult('Attention item not found');
   // A stored result answers only a call for the same item, and the item is
   // checked again before anything is returned.
-  const result = await withIdempotency(`attention_${action}`, args, ctx, async () => {
+  const result = await withActiveReplay(`attention_${action}`, args, ctx, async () => {
     const row = await transitionAttentionItem({
       orgId: ctx.org_id,
       userId: ctx.user_id,
@@ -403,12 +417,14 @@ async function transitionHumanAttention(
       snoozedUntil: until,
       resolution: action !== 'resolve' ? action : typeof args.resolution === 'string' ? args.resolution.slice(0, 120) : 'dismissed',
       actorUserId: ctx.user_id,
+      viewerId: ctx.user_id,
     });
     return row ? textResult({ updated: true }) : errorResult('Attention item not found');
   }, { bind: itemId });
   if (result.isError) return result;
   // Dedupe may reuse this id for a newer reply. Never replay a prior item's body.
   const current = await visible();
+  if (current && !hasScope(ctx, 'read:workspace')) return textResult({ updated: true });
   return current ? textResult({ updated: true, item: (await projectAttentionItemsForReader([current]))[0] }) : errorResult('Attention item not found');
 }
 
@@ -428,7 +444,7 @@ export async function humanInboxList(args: { unread_only?: boolean; type?: strin
   const scopeError = requireScope(ctx, 'read:workspace');
   if (scopeError) return scopeError;
   const rows = await db.select().from(notifications).where(and(
-    eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
+    eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id), activeHumanMemberSql(ctx),
     nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
     args.unread_only === false ? sql`true` : eq(notifications.is_read, false),
     args.type ? eq(notifications.type, args.type as any) : sql`true`,
@@ -439,7 +455,7 @@ export async function humanInboxList(args: { unread_only?: boolean; type?: strin
 export async function humanInboxGet(args: { notification_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace'); if (scopeError) return scopeError;
   if (!args.notification_id) return errorResult('notification_id is required');
-  const [row] = await db.select().from(notifications).where(and(eq(notifications.id, args.notification_id), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
+  const [row] = await db.select().from(notifications).where(and(eq(notifications.id, args.notification_id), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id), activeHumanMemberSql(ctx),
     nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))).limit(1);
   return row ? textResult(withoutUnverifiableReplyText((await withMentionNames(await withoutHiddenRequesters([row])))[0]!)) : errorResult('Notification not found');
 }
@@ -447,26 +463,36 @@ export async function humanInboxGet(args: { notification_id?: string }, ctx: Hum
 export async function humanInboxMarkRead(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
   if (typeof args.notification_id !== 'string') return errorResult('notification_id is required');
-  const result = await withIdempotency('inbox_mark_read', args, ctx, async () => {
-    const [row] = await db.update(notifications).set({ is_read: true }).where(and(eq(notifications.id, args.notification_id as string), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
+  const result = await withActiveReplay('inbox_mark_read', args, ctx, async () => {
+    const [row] = await db.update(notifications).set({ is_read: true }).where(and(eq(notifications.id, args.notification_id as string), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id), activeHumanMemberSql(ctx),
       nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))).returning();
     return row ? textResult({ marked_read: true }) : errorResult('Notification not found');
   }, { bind: args.notification_id });
   if (result.isError) return result;
   // A replay records the write outcome, never authority to read an old snapshot.
   const [row] = await db.select().from(notifications).where(and(
-    eq(notifications.id, args.notification_id), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
+    eq(notifications.id, args.notification_id), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id), activeHumanMemberSql(ctx),
     nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
   )).limit(1);
+  if (row && !hasScope(ctx, 'read:workspace')) return textResult({ marked_read: true });
   return row ? textResult({ marked_read: true, notification: withoutUnverifiableReplyText((await withMentionNames(await withoutHiddenRequesters([row])))[0]!) }) : errorResult('Notification not found');
 }
 
 export async function humanInboxMarkAllRead(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
-  return withIdempotency('inbox_mark_all_read', args, ctx, async () => {
-    const rows = await db.update(notifications).set({ is_read: true }).where(and(eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id), eq(notifications.is_read, false),
-      nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))).returning({ id: notifications.id });
-    return textResult({ marked_read: rows.length });
+  return withActiveReplay('inbox_mark_all_read', args, ctx, async () => {
+    const {rows: [result]} = await db.execute<{marked_read: number}>(sql`
+      WITH actor AS (
+        SELECT user_id FROM org_members WHERE org_id = ${ctx.org_id} AND user_id = ${ctx.user_id} AND is_active FOR SHARE
+      ), marked AS (
+        UPDATE notifications SET is_read = true, updated_at = now()
+        WHERE org_id = ${ctx.org_id} AND user_id IN (SELECT user_id FROM actor) AND NOT is_read
+          AND ${nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`)}
+        RETURNING 1
+      )
+      SELECT (SELECT count(*)::int FROM marked) AS marked_read FROM actor
+    `);
+    return result ? textResult(result) : errorResult('Workspace membership required');
   });
 }
 

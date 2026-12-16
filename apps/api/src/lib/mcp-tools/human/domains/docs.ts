@@ -25,7 +25,7 @@ import {
 import { createDocumentFromParams } from '../../../agent-document-write-tools.js';
 import { getActiveOrgMembership } from '../../../org-membership.js';
 import { type HumanToolContext, requireScope, userIsSpaceMember, isRecordValue, type HumanToolDescriptor } from '../shared.js';
-import { withIdempotency } from '../idempotency.js';
+import { withActiveReplay } from './tasks.js';
 import { read, write, id, limit } from '../schema-helpers.js';
 
 /** The document a note tool's answer names, or null (rule C4, M7). */
@@ -80,14 +80,19 @@ function noteAnswerReference(result: ToolResult): ToolResult {
 /**
  * A note tool's replay (rule C4, M7): the note read again, as the caller may
  * open it now (readNoteDocument, the one access check); a caller who can't
- * gets the outcome and the document's id only. Whatever an older stored
+ * gets only the outcome. Whatever an older stored
  * answer held is never served.
  */
 function noteAnswerReplay(ctx: HumanToolContext): (stored: ToolResult) => Promise<ToolResult> {
   return async (stored) => {
     const id = noteAnswerDocumentId(stored);
-    const note = id ? await readNoteDocument(ctx.org_id, ctx.user_id, id) : null;
-    if (!id || !note) return noteAnswerReference(stored);
+    const note = id && !requireScope(ctx, 'read:workspace') ? await readNoteDocument(ctx.org_id, ctx.user_id, id) : null;
+    if (!id) return errorResult('Note not found or not visible');
+    if (!note) {
+      const prior = noteAnswerOutcome(stored);
+      const outcome = Object.fromEntries(Object.entries(prior).filter(([, value]) => typeof value === 'boolean'));
+      return textResult(outcome);
+    }
     return textResult({ ...noteAnswerOutcome(stored), document_id: id, url: note.url, note: { ...note, document_id: note.id } });
   };
 }
@@ -145,11 +150,24 @@ async function validateNoteOrgVisibility(ctx: HumanToolContext, visibility: stri
   return null;
 }
 
+// Keep a reference for future authorized retries before narrowing the first answer.
+async function writeDocumentAnswer(tool: 'note_create' | 'note_update' | 'note_archive' | 'document_create', args: Record<string, unknown>, ctx: HumanToolContext, execute: () => Promise<ToolResult>) {
+  const storedAs = tool === 'document_create' ? documentCreateReference : noteAnswerReference;
+  const replay = tool === 'document_create' ? documentCreateReplay(ctx) : noteAnswerReplay(ctx);
+  let first = false;
+  const answer = await withActiveReplay(tool, args, ctx, () => {
+    first = true;
+    return execute();
+  }, { storedAs, replay });
+  if (!first || answer.isError || !requireScope(ctx, 'read:workspace')) return answer;
+  return replay(answer);
+}
+
 export async function humanNoteCreate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace');
   if (scopeError) return scopeError;
   if (args.title !== undefined && typeof args.title !== 'string') return errorResult('title must be a string');
-  return withIdempotency('note_create', args, ctx, async () => {
+  return writeDocumentAnswer('note_create', args, ctx, async () => {
     const visibility = validNoteVisibility(args.visibility) ? args.visibility : 'private';
     const spaceId = typeof args.visibility_space_id === 'string' ? args.visibility_space_id : null;
     const orgError = await validateNoteOrgVisibility(ctx, visibility);
@@ -177,10 +195,10 @@ export async function humanNoteCreate(args: Record<string, unknown>, ctx: HumanT
       throw error;
     }
     if (args.is_pinned === true) await setNoteFavorite(ctx, documentId, true);
-    const note = await readNoteDocument(ctx.org_id, ctx.user_id, documentId);
+    const note = requireScope(ctx, 'read:workspace') ? null : await readNoteDocument(ctx.org_id, ctx.user_id, documentId);
     return textResult({ created: true, note: note ? { ...note, document_id: documentId } : { id: documentId, document_id: documentId },
       document_id: documentId, url: `/d/${documentId}` });
-  }, { storedAs: noteAnswerReference, replay: noteAnswerReplay(ctx) });
+  });
 }
 
 export async function humanNoteUpdate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
@@ -188,7 +206,7 @@ export async function humanNoteUpdate(args: Record<string, unknown>, ctx: HumanT
   if (scopeError) return scopeError;
   if (args.title !== undefined && typeof args.title !== 'string') return errorResult('title must be a string');
   if (typeof args.note_id !== 'string') return errorResult('note_id is required');
-  return withIdempotency('note_update', args, ctx, async () => {
+  return writeDocumentAnswer('note_update', args, ctx, async () => {
     if (args.visibility !== undefined || args.visibility_space_id !== undefined) {
       return errorResult('Notes are documents now: change who can open one by sharing it, not with visibility');
     }
@@ -231,19 +249,20 @@ export async function humanNoteUpdate(args: Record<string, unknown>, ctx: HumanT
       throw error;
     }
     if (typeof args.is_pinned === 'boolean') await setNoteFavorite(ctx, documentId, args.is_pinned);
-    const updated = await readNoteDocument(ctx.org_id, ctx.user_id, documentId);
     // A content change left as a suggestion changed nothing yet: `updated` says whether the note changed now.
     const changedNow = landing === null || landing.landing === 'direct' || changes.some((field) => field !== 'content');
+    if (requireScope(ctx, 'read:workspace')) return textResult({ updated: changedNow, ...(landing ?? {}), document_id: documentId });
+    const updated = await readNoteDocument(ctx.org_id, ctx.user_id, documentId);
     return updated ? textResult({ updated: changedNow, ...(landing ?? {}), note: { ...updated, document_id: updated.id }, url: updated.url })
       : errorResult('Note not found or not visible');
-  }, { storedAs: noteAnswerReference, replay: noteAnswerReplay(ctx) });
+  });
 }
 
 export async function humanNoteArchive(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace');
   if (scopeError) return scopeError;
   if (typeof args.note_id !== 'string') return errorResult('note_id is required');
-  return withIdempotency('note_archive', args, ctx, async () => {
+  return writeDocumentAnswer('note_archive', args, ctx, async () => {
     const documentId = await documentIdForNoteRef(ctx.org_id, args.note_id as string);
     const current = await readNoteDocument(ctx.org_id, ctx.user_id, documentId);
     if (!current) return errorResult('Note not found or not visible');
@@ -254,7 +273,7 @@ export async function humanNoteArchive(args: Record<string, unknown>, ctx: Human
       throw error;
     }
     return textResult({ archived: true, note: { id: documentId, document_id: documentId, title: current.title } });
-  }, { storedAs: noteAnswerReference, replay: noteAnswerReplay(ctx) });
+  });
 }
 
 /** The opening of a deprecated note tool's description (M8): "Deprecated: use <new>. ". */
@@ -286,8 +305,8 @@ export const docsTools: HumanToolDescriptor[] = [
   {
     name: 'document_create', order: 70, mode: 'write', modeOrder: 18,
     scope: DOCUMENT_TOOL_SCOPES.document_create, scopeOrder: 49,
-    handler: (args: Record<string, unknown>, ctx: HumanToolContext) => withIdempotency('document_create', args, ctx,
-      () => humanDocumentCreate(args, ctx), { storedAs: documentCreateReference, replay: documentCreateReplay(ctx) }),
+    handler: (args: Record<string, unknown>, ctx: HumanToolContext) => writeDocumentAnswer('document_create', args, ctx,
+      () => humanDocumentCreate(args, ctx)),
   },
   {
     name: 'document_edit', order: 71, mode: 'write', modeOrder: 19,
