@@ -41,8 +41,7 @@ export const domains = {
   jobs: jobsTools,
   resources: resourcesTools,
   files: filesTools,
-  admin: adminTools,
-  workspace: [{
+  admin: [...adminTools, {
     name:'tool_describe', order:106, mode:'read', modeOrder:65, scope:'read:workspace', scopeOrder:101,
     schemaOrder:100, schema:() => describeSchema,
     handler:async (args,ctx) => {
@@ -52,7 +51,7 @@ export const domains = {
       return describeTools(args, schemas.flatMap(schema => {
         const name = String(schema.name);
         if (!permittedRole(ctx.role,name) || !humanToolHasRequiredScope(ctx.scopes,name)) return [];
-        const group = Object.entries(domains).find(([,tools]) => tools.some(tool => tool.name === name))?.[0] ?? 'workspace';
+        const group = Object.entries(domains).find(([,tools]) => tools.some(tool => tool.name === name))?.[0] ?? 'admin';
         return [{name,group,description:String(schema.description)}];
       }));
     },
