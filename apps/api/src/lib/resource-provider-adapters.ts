@@ -19,6 +19,7 @@ import { db } from './db.js';
 import {
   getModuleInstallation,
   getModuleRecord,
+  getModuleRecords,
   listModuleRecordReferences,
 } from './module-service.js';
 import { isModuleError, type ModuleError } from './module-errors.js';
@@ -35,9 +36,16 @@ import { visibleTaskCondition } from './task-visibility.js';
 
 type ModuleOwner = Readonly<{
   getRecord: typeof getModuleRecord;
+  /** getRecord for several records at once (resolveMany); without it, resolveMany asks getRecord for each. */
+  getRecords?: typeof getModuleRecords;
   getInstallation: typeof getModuleInstallation;
   listReferences: typeof listModuleRecordReferences;
 }>;
+
+/** One answer of resolveMany: the projection resolve() returns for that ref, or the error it throws. */
+export type ModuleResolveOutcome =
+  | Readonly<{ ok: true; projection: ResourceSafeProjectionV1 }>
+  | Readonly<{ ok: false; error: unknown }>;
 
 type TaskProjectionRow = Readonly<{
   id: string;
@@ -61,6 +69,7 @@ type TaskOwner = Readonly<{
 
 const defaultModuleOwner: ModuleOwner = {
   getRecord: getModuleRecord,
+  getRecords: getModuleRecords,
   getInstallation: getModuleInstallation,
   listReferences: listModuleRecordReferences,
 };
@@ -225,6 +234,143 @@ export class ModuleResourceProviderAdapter implements ResourceProviderAdapter<
       throw error;
     }
   }
+
+  /**
+   * resolve() for several refs of one context: one outcome per ref, in order,
+   * each the projection resolve() returns for it or the error it throws, from
+   * the same checks in the same order. Only the owner's reads are shared: the
+   * records are read together (getRecords), the installation once per module
+   * and the references once per installation and record type, for the refs
+   * still standing at that step. A ref that fails a step is not asked about in
+   * the later ones, as resolve() stops there. Nothing is kept after the call.
+   */
+  async resolveMany(
+    context: ResourceResolveInput<ModuleActor, ModuleResourceRefV1>['context'],
+    refs: readonly ModuleResourceRefV1[],
+  ): Promise<ModuleResolveOutcome[]> {
+    const outcomes: Array<ModuleResolveOutcome | undefined> = refs.map(() => undefined);
+    const fail = (index: number, error: unknown) => {
+      outcomes[index] = { ok: false, error: ownerError(error) };
+    };
+    try {
+      assertActorOrganization(context.actor, context.org_id);
+    } catch (error) {
+      return refs.map(() => ({ ok: false, error: ownerError(error) }));
+    }
+
+    // Step 1: each ref's record (getRecord), and that it is the record the ref names.
+    const records: Array<ModuleRecord | undefined> = refs.map(() => undefined);
+    let lookups: Awaited<ReturnType<typeof getModuleRecords>> | null = null;
+    if (this.owner.getRecords) {
+      try {
+        lookups = await this.owner.getRecords(context.actor, refs.map((ref) => ref.resource_id));
+      } catch (error) {
+        // A failed shared read is what each resolve() would have thrown.
+        return refs.map(() => ({ ok: false, error: ownerError(error) }));
+      }
+    }
+    for (const [index, ref] of refs.entries()) {
+      try {
+        let record: ModuleRecord;
+        if (lookups) {
+          const lookup = lookups[index]!;
+          if (!lookup.ok) throw lookup.error;
+          record = lookup.record;
+        } else {
+          record = await this.owner.getRecord(context.actor, ref.resource_id);
+        }
+        if (
+          record.installation_id !== ref.provider.provider_instance_id
+          || record.collection_key !== ref.resource_type
+        ) {
+          throw new ResourceAuthorizationError('Resource not found', 'RESOURCE_NOT_FOUND', 404);
+        }
+        records[index] = record;
+      } catch (error) {
+        fail(index, error);
+      }
+    }
+
+    // Step 2: the record's installation (getInstallation), once per module, and that it is the ref's.
+    type Installation = Awaited<ReturnType<typeof getModuleInstallation>>;
+    const installations = new Map<string, Settled<Installation>>();
+    const installationOf: Array<Installation | undefined> = refs.map(() => undefined);
+    for (const [index, ref] of refs.entries()) {
+      const record = records[index];
+      if (!record) continue;
+      try {
+        let settled = installations.get(record.module_id);
+        if (!settled) {
+          settled = await settle(() => this.owner.getInstallation(context.actor, { moduleId: record.module_id }));
+          installations.set(record.module_id, settled);
+        }
+        if (!settled.ok) throw settled.error;
+        const installation = settled.value;
+        if (installation.id !== ref.provider.provider_instance_id) {
+          throw new ResourceAuthorizationError('Resource not found', 'RESOURCE_NOT_FOUND', 404);
+        }
+        installationOf[index] = installation;
+      } catch (error) {
+        fail(index, error);
+      }
+    }
+
+    // Step 3: the references (listReferences), once per installation and record type, for the refs still standing.
+    const groups = new Map<string, { slug: string; resourceType: string; ids: string[] }>();
+    for (const [index, ref] of refs.entries()) {
+      const installation = installationOf[index];
+      if (!installation) continue;
+      const key = `${installation.slug}\u0000${ref.resource_type}`;
+      const group = groups.get(key) ?? { slug: installation.slug, resourceType: ref.resource_type, ids: [] };
+      if (!group.ids.includes(ref.resource_id)) group.ids.push(ref.resource_id);
+      groups.set(key, group);
+    }
+    const references = new Map<string, Settled<ModuleRecordReference[]>>();
+    for (const [key, group] of groups) {
+      references.set(key, await settle(async () => {
+        const found: ModuleRecordReference[] = [];
+        // listReferences answers at most 100 ids at a time.
+        for (let start = 0; start < group.ids.length; start += 100) {
+          found.push(...await this.owner.listReferences(context.actor, group.slug, group.resourceType, group.ids.slice(start, start + 100)));
+        }
+        return found;
+      }));
+    }
+    for (const [index, ref] of refs.entries()) {
+      const installation = installationOf[index];
+      const record = records[index];
+      if (!installation || !record) continue;
+      try {
+        const listed = references.get(`${installation.slug}\u0000${ref.resource_type}`)!;
+        if (!listed.ok) throw listed.error;
+        const reference = listed.value.find((candidate) => candidate.id === ref.resource_id);
+        if (!reference) {
+          throw new ResourceAuthorizationError('Resource not found', 'RESOURCE_NOT_FOUND', 404);
+        }
+        outcomes[index] = { ok: true, projection: moduleProjection(ref, record, reference, installation.slug) };
+      } catch (error) {
+        fail(index, error);
+      }
+    }
+    return outcomes.map((outcome) => outcome!);
+  }
+}
+
+type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+async function settle<T>(work: () => Promise<T>): Promise<Settled<T>> {
+  try {
+    return { ok: true, value: await work() };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+/** The error resolve() throws for an error from the module owner. */
+function ownerError(error: unknown): unknown {
+  if (error instanceof ResourceAuthorizationError) return error;
+  if (isModuleError(error)) return moduleError(error);
+  return error;
 }
 
 async function taskActorBoundary(

@@ -9,7 +9,7 @@
  * Tasks 1.3–1.5 will swap the existing call sites over to this gateway.
  */
 
-import { eq, and, or, sql, inArray, ilike, isNotNull } from 'drizzle-orm';
+import { eq, and, or, sql, inArray, ilike, isNotNull, type SQL } from 'drizzle-orm';
 import { db } from './db.js';
 import { latestPersonalMemoryIds } from './personal-memory.js';
 import { wikiPages, agentMemory, tasks, spaceMembers, spaces, projects, agentEmployees, orgMembers } from '@deft/db/schema';
@@ -72,7 +72,28 @@ export interface RetrieveContextParams {
    * ranking (useful for testing or when vector search is not desired).
    */
   hybrid?: boolean;
+  /**
+   * The query embedding already asked for by startContextEmbedding with this
+   * same query and workspace. Used instead of asking the provider again; a
+   * handle made for another query or workspace is ignored.
+   */
+  embedding?: ContextEmbedding | null;
+  /**
+   * Runs each branch's database reads. GET /api/search passes one that bounds
+   * how many of its reads run at once; without it every branch runs at once.
+   */
+  run_read?: ContextReadRunner;
 }
+
+/** A query embedding asked for once, before retrieveContext is called. */
+export interface ContextEmbedding {
+  readonly query: string;
+  readonly org_id: string;
+  readonly vector: Promise<number[] | null>;
+}
+
+/** Runs one branch's database reads, perhaps later (GET /api/search bounds them). */
+export type ContextReadRunner = <T>(read: () => Promise<T>) => Promise<T>;
 
 /** Additive detailed retrieval result for callers that need to distinguish a
  * safe empty result from an unavailable Module branch. */
@@ -211,6 +232,62 @@ async function generateQueryEmbedding(query: string, org_id: string): Promise<nu
   return embedQuiet(query.slice(0, 32_000), org_id);
 }
 
+const DEFAULT_TYPES: NonNullable<RetrieveContextParams['types']> = ['wiki', 'memory', 'notes', 'decisions', 'tasks', 'modules'];
+
+/** Whether `query` is long enough for retrieveContext to search at all (the
+ * aggressively stripped form has at least two characters). */
+export function contextQuerySearches(query: string): boolean {
+  return cleanQuery(query).forIlike.length >= 2;
+}
+
+/** The text retrieveContext embeds for these params, or null when it asks for
+ * no embedding: a query too short to search, hybrid off, or no branch that
+ * ranks by vector. The one gate both retrieveContext and startContextEmbedding use. */
+function contextEmbeddingText(query: string, types: NonNullable<RetrieveContextParams['types']>, hybrid: boolean): string | null {
+  const { forFTS, forIlike } = cleanQuery(query);
+  if (forIlike.length < 2) return null;
+  const needsEmbedding = hybrid && (types.includes('wiki') || types.includes('decisions') || types.includes('tasks'));
+  return needsEmbedding ? forFTS : null;
+}
+
+/**
+ * Asks for the query embedding retrieveContext will need, now, so that the
+ * provider's round trip can overlap other reads. Returns null when
+ * retrieveContext would ask for none. Pass the handle as `embedding` to
+ * retrieveContext with the same query and workspace: it is used instead of a
+ * second request. The same text goes to the provider as retrieveContext sends
+ * itself. A handle never used (the request failed first) is simply dropped:
+ * its failure is never reported as unhandled. Nothing is kept between requests.
+ */
+export function startContextEmbedding(params: Pick<RetrieveContextParams, 'query' | 'org_id' | 'types' | 'hybrid'>): ContextEmbedding | null {
+  const text = contextEmbeddingText(params.query, params.types ?? DEFAULT_TYPES, params.hybrid ?? true);
+  if (text === null) return null;
+  const vector = generateQueryEmbedding(text, params.org_id);
+  // Marks a failure as handled; whoever awaits `vector` still sees it.
+  vector.catch(() => undefined);
+  return { query: params.query, org_id: params.org_id, vector };
+}
+
+/**
+ * The audience every retrieved wiki or decision page must pass
+ * (retrievedWikiAudienceCondition), evaluated in the same statement that
+ * finds the page: each wiki and decision read selects it as `permitted`, and
+ * the ids of pages that pass are collected here. A page that fails it is
+ * still counted where the branches count rows (whether the text fallback
+ * runs, which ids it skips, whether decision recall runs), exactly as before,
+ * and is removed when the branches are merged, where a separate statement
+ * removed it before. Nothing of it leaves retrieveContext.
+ */
+type AudienceCheck = { readonly condition: SQL; readonly permitted: Set<string> };
+
+function audienceColumn(audience: AudienceCheck) {
+  return sql<boolean>`coalesce((${audience.condition}), false)`;
+}
+
+function notePermitted(audience: AudienceCheck, rows: ReadonlyArray<{ id: string; permitted: boolean | null }>): void {
+  for (const row of rows) if (row.permitted === true) audience.permitted.add(row.id);
+}
+
 /**
  * Build the hybrid score SELECT expression when a query embedding is available.
  * Formula: (0.4 * ts_rank + 0.6 * cosine_similarity) * confidence
@@ -242,7 +319,9 @@ async function runWikiQuery(
   limit: number,
   scoreExpr: ReturnType<typeof hybridScoreExpr> | ReturnType<typeof ftsScoreExpr>,
   orderExpr: ReturnType<typeof hybridScoreExpr> | ReturnType<typeof ftsScoreExpr>,
+  audience: AudienceCheck,
 ) {
+  const permitted = audienceColumn(audience);
   const retrievalScope = wikiRetrievalScopeCondition(org_id, space_id, include_org, readers);
   const guardedSpaceId = user_id ? guardedSpaceIdSql(user_id, wikiPages.space_id, org_id) : wikiPages.space_id;
   const guardedOriginSpaceId = user_id ? guardedSpaceIdSql(user_id, wikiPages.origin_space_id, org_id) : wikiPages.origin_space_id;
@@ -277,6 +356,7 @@ async function runWikiQuery(
           matched_space_id: wikiMatchedSpaceIdExpr(org_id, space_id),
           agent_employee_id: wikiPages.agent_employee_id,
           rawScore: scoreExpr,
+          permitted,
         })
         .from(wikiPages)
         .where(
@@ -312,6 +392,7 @@ async function runWikiQuery(
           matched_space_id: wikiMatchedSpaceIdExpr(org_id, space_id),
           agent_employee_id: wikiPages.agent_employee_id,
           rawScore: scoreExpr,
+          permitted,
         })
         .from(wikiPages)
         .where(
@@ -327,6 +408,8 @@ async function runWikiQuery(
         .orderBy(sql`${orderExpr} DESC`)
         .limit(3),
     ]);
+    notePermitted(audience, tier1Rows);
+    notePermitted(audience, tier2Rows);
     return { tier1Rows, tier2Rows, singleRows: null };
   }
 
@@ -349,6 +432,7 @@ async function runWikiQuery(
       matched_space_id: wikiMatchedSpaceIdExpr(org_id, space_id),
       agent_employee_id: wikiPages.agent_employee_id,
       rawScore: scoreExpr,
+      permitted,
     })
     .from(wikiPages)
     .where(
@@ -363,6 +447,7 @@ async function runWikiQuery(
     )
     .orderBy(sql`${orderExpr} DESC`)
     .limit(limit);
+  notePermitted(audience, singleRows);
   return { tier1Rows: null, tier2Rows: null, singleRows };
 }
 
@@ -384,6 +469,7 @@ type WikiRow = {
   matched_space_id: string | null;
   agent_employee_id: string | null;
   rawScore: number;
+  permitted: boolean;
 };
 
 function mapWikiRows(
@@ -485,6 +571,7 @@ async function fetchWiki(
   limit: number,
   queryEmbedding: number[] | null,
   hybrid: boolean,
+  audience: AudienceCheck,
 ): Promise<ContextResult[]> {
   // Determine whether to use hybrid scoring.
   const useHybrid = hybrid && queryEmbedding !== null;
@@ -495,7 +582,7 @@ async function fetchWiki(
 
   try {
     const { tier1Rows, tier2Rows, singleRows } = await runWikiQuery(
-      org_id, user_id, forFTS, agent_employee_id, space_id, include_org, readers, limit, scoreExpr, orderExpr,
+      org_id, user_id, forFTS, agent_employee_id, space_id, include_org, readers, limit, scoreExpr, orderExpr, audience,
     );
     const mapped = mapWikiRows(tier1Rows, tier2Rows, singleRows);
     if (mapped.length >= limit) {
@@ -512,6 +599,7 @@ async function fetchWiki(
         readers,
         limit - mapped.length,
       new Set(mapped.map((r) => r.source_id)),
+      audience,
     );
     return [...mapped, ...fallback];
   } catch (err) {
@@ -524,7 +612,7 @@ async function fetchWiki(
       try {
         const ftsSE = ftsScoreExpr(forFTS);
         const { tier1Rows: t1, tier2Rows: t2, singleRows: sr } = await runWikiQuery(
-          org_id, user_id, forFTS, agent_employee_id, space_id, include_org, readers, limit, ftsSE, ftsSE,
+          org_id, user_id, forFTS, agent_employee_id, space_id, include_org, readers, limit, ftsSE, ftsSE, audience,
         );
         const mapped = mapWikiRows(t1, t2, sr);
         if (mapped.length >= limit) {
@@ -541,6 +629,7 @@ async function fetchWiki(
           readers,
           limit - mapped.length,
           new Set(mapped.map((r) => r.source_id)),
+          audience,
         );
         return [...mapped, ...fallback];
       } catch (ftsErr) {
@@ -564,7 +653,8 @@ async function fetchWikiIlike(
   include_org: boolean,
   readers: DeftyAudience | undefined,
   limit: number,
-  excludeIds = new Set<string>(),
+  excludeIds: Set<string>,
+  audience: AudienceCheck,
 ): Promise<ContextResult[]> {
   if (limit <= 0) return [];
 
@@ -614,6 +704,7 @@ async function fetchWikiIlike(
     updated_at: wikiPages.updated_at,
     matched_space_id: wikiMatchedSpaceIdExpr(org_id, space_id),
     agent_employee_id: wikiPages.agent_employee_id,
+    permitted: audienceColumn(audience),
   };
   const retrievalScope = wikiRetrievalScopeCondition(org_id, space_id, include_org, readers);
 
@@ -643,6 +734,7 @@ async function fetchWikiIlike(
       .limit(limit);
     rows.push(...singleRows);
   }
+  notePermitted(audience, rows);
 
   const out: ContextResult[] = [];
   for (const row of rows) {
@@ -694,6 +786,7 @@ async function fetchDecisions(
   limit: number,
   queryEmbedding: number[] | null,
   hybrid: boolean,
+  audience: AudienceCheck,
 ): Promise<ContextResult[]> {
   const useHybrid = hybrid && queryEmbedding !== null;
   const vectorLiteral = useHybrid ? `[${queryEmbedding!.join(',')}]` : '';
@@ -711,6 +804,7 @@ async function fetchDecisions(
         scope: wikiPages.scope,
         confidence: wikiPages.confidence,
         rawScore: scoreExpr,
+        permitted: audienceColumn(audience),
       })
       .from(wikiPages)
       .where(
@@ -726,8 +820,9 @@ async function fetchDecisions(
       .orderBy(sql`${scoreExpr} DESC`)
       .limit(resultLimit);
 
-  const mapRows = (rows: Array<{ id: string; title: string; slug: string; summary: string | null; content: string; scope: string | null; confidence: number; rawScore: number }>) =>
-    rows.map((row) => ({
+  const mapRows = (rows: Array<{ id: string; title: string; slug: string; summary: string | null; content: string; scope: string | null; confidence: number; rawScore: number; permitted: boolean }>) => {
+    notePermitted(audience, rows);
+    return rows.map((row) => ({
       source_type: 'decision' as ContextSource,
       source_id: row.id,
       title: row.title,
@@ -741,6 +836,7 @@ async function fetchDecisions(
         type: 'decision',
       },
     }));
+  };
 
   // Keep normal FTS eligibility/ranking first. Natural questions can contain
   // instruction words absent from the document; only empty results use recall.
@@ -1200,59 +1296,73 @@ export async function retrieveContextWithDiagnostics(
     return { results: [], diagnostics: [] };
   }
 
-  // 3. Generate query embedding once — reused by wiki and decisions branches.
-  //    Returns null when OPENAI_API_KEY is unset or the API call fails, which
-  //    causes both branches to fall back to FTS-only ranking transparently.
-  const needsEmbedding =
-    hybrid && (types.includes('wiki') || types.includes('decisions') || types.includes('tasks'));
-  const queryEmbedding = needsEmbedding
-    ? await generateQueryEmbedding(forFTS, org_id)
-    : null;
+  // 3. The query embedding, asked for once and reused by the wiki, decisions
+  //    and tasks branches: the one startContextEmbedding already asked for
+  //    with this query, else asked for now. Null when OPENAI_API_KEY is unset
+  //    or the API call fails, which makes those branches fall back to
+  //    FTS-only ranking transparently.
+  const embeddingText = contextEmbeddingText(query, types, hybrid);
+  const given = params.embedding;
+  const queryEmbedding: Promise<number[] | null> = embeddingText === null
+    ? Promise.resolve(null)
+    : given && given.query === query && given.org_id === org_id
+      ? given.vector
+      : generateQueryEmbedding(embeddingText, org_id);
 
-  // 4. Run all requested branches concurrently; each returns its own array.
-  const [wikiRows, decisionRows, memRows, noteRows, taskRows, moduleOutcome] = await Promise.all([
+  const read: ContextReadRunner = params.run_read ?? ((work) => work());
+  // Final current-audience check: covers FTS, semantic and literal fallback
+  // paths together, including callers that only provide a conversation id.
+  // Read with each wiki and decision row (AudienceCheck), applied at the merge.
+  const audience: AudienceCheck = {
+    condition: retrievedWikiAudienceCondition(org_id, user_id, space_id ?? conversation_id, agent_employee_id) ?? sql`true`,
+    permitted: new Set<string>(),
+  };
+
+  // 4. The branches that do not rank by vector start now, while the
+  //    embedding is on its way; each returns its own array.
+  const memoryBranch = types.includes('memory')
+    ? read(() => fetchMemory(org_id, user_id, conversation_id, forIlike, words, limit))
+    : Promise.resolve([]);
+
+  // 5. Notes branch, which reads documents (F15): with user_id, the
+  //    documents that user can open; without, none.
+  const notesBranch = types.includes('notes')
+    ? read(() => fetchNotes(org_id, user_id, forIlike, words, limit))
+    : Promise.resolve([]);
+
+  const moduleBranch = types.includes('modules')
+    ? read(() => fetchModuleContext(org_id, user_id, agent_employee_id, forFTS, limit))
+    : Promise.resolve<{ results: ContextResult[]; diagnostic?: ModuleReadDiagnostic }>({ results: [] });
+
+  // 6. The wiki, decisions and tasks branches rank by the embedding, so they
+  //    start once it is in.
+  const rankedBranches = queryEmbedding.then((vector) => Promise.all([
     types.includes('wiki')
-      ? fetchWiki(org_id, user_id, forFTS, forIlike, words, agent_employee_id, space_id, include_org, readers, limit, queryEmbedding, hybrid)
+      ? read(() => fetchWiki(org_id, user_id, forFTS, forIlike, words, agent_employee_id, space_id, include_org, readers, limit, vector, hybrid, audience))
       : Promise.resolve([]),
 
-    // 5. Decisions branch: queries wikiPages WHERE type='decision'. Forward-
-    //    compatible path — Task 2.3 migrates the legacy decisions table here.
+    // Decisions branch: queries wikiPages WHERE type='decision'. Forward-
+    // compatible path — Task 2.3 migrates the legacy decisions table here.
     types.includes('decisions')
-      ? fetchDecisions(org_id, user_id, forFTS, space_id, include_org, limit, queryEmbedding, hybrid)
+      ? read(() => fetchDecisions(org_id, user_id, forFTS, space_id, include_org, limit, vector, hybrid, audience))
       : Promise.resolve([]),
 
-    types.includes('memory')
-      ? fetchMemory(org_id, user_id, conversation_id, forIlike, words, limit)
-      : Promise.resolve([]),
-
-    // 6. Notes branch, which reads documents (F15): with user_id, the
-    //    documents that user can open; without, none.
-    types.includes('notes')
-      ? fetchNotes(org_id, user_id, forIlike, words, limit)
-      : Promise.resolve([]),
-
-    // 7. Tasks branch (Task 3.8): hybrid FTS + pgvector over title + description,
-    //    filtered by org_id + is_deleted. Backing store is tasks.search_vector
-    //    (generated tsvector) + tasks.embedding (pgvector).
+    // Tasks branch (Task 3.8): hybrid FTS + pgvector over title + description,
+    // filtered by org_id + is_deleted. Backing store is tasks.search_vector
+    // (generated tsvector) + tasks.embedding (pgvector).
     types.includes('tasks')
-      ? fetchTasks(org_id, user_id, forFTS, limit, queryEmbedding, hybrid)
+      ? read(() => fetchTasks(org_id, user_id, forFTS, limit, vector, hybrid))
       : Promise.resolve([]),
+  ]));
 
-    types.includes('modules')
-      ? fetchModuleContext(org_id, user_id, agent_employee_id, forFTS, limit)
-      : Promise.resolve<{ results: ContextResult[]; diagnostic?: ModuleReadDiagnostic }>({ results: [] }),
+  const [[wikiRows, decisionRows, taskRows], memRows, noteRows, moduleOutcome] = await Promise.all([
+    rankedBranches, memoryBranch, notesBranch, moduleBranch,
   ]);
 
-  // 8. Merge, sort by score DESC, return top `limit`.
-  // Final current-audience check covers FTS, semantic and literal fallback
-  // paths together, including callers that only provide a conversation id.
+  // 7. Merge, sort by score DESC, return top `limit`. Wiki and decision rows
+  //    that failed the audience check are removed here.
   const candidates = [...wikiRows, ...decisionRows];
-  const permitted = candidates.length ? await db.select({ id: wikiPages.id }).from(wikiPages)
-    .where(and(eq(wikiPages.org_id, org_id), eq(wikiPages.is_deleted, false),
-      inArray(wikiPages.id, candidates.map(row => row.source_id)),
-      retrievedWikiAudienceCondition(org_id, user_id, space_id ?? conversation_id, agent_employee_id))) : [];
-  const allowedIds = new Set(permitted.map(row => row.id));
-  const results = [...candidates.filter(row => allowedIds.has(row.source_id)), ...memRows, ...noteRows, ...taskRows, ...moduleOutcome.results];
+  const results = [...candidates.filter(row => audience.permitted.has(row.source_id)), ...memRows, ...noteRows, ...taskRows, ...moduleOutcome.results];
   results.sort((a, b) => b.score - a.score);
   return {
     results: results.slice(0, limit),
