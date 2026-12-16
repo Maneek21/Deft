@@ -17,6 +17,7 @@ import { installApp } from './app.mjs';
 import { papers } from './papers.mjs';
 import { talk } from './talk.mjs';
 import { sim1 } from './sim1.mjs';
+import { settled, wantsSettled } from './settled.mjs';
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = arg('base');
@@ -100,6 +101,9 @@ const paper = await papers({ base: BASE, nadia, as: (k) => others[k], state, sco
 const chat = await talk({ base: BASE, nadia, as: (k) => others[k], state, sql, lit, step, newId });
 // ---- screen fixes, batch 1: an agent at its daily limit that never connected, and a DM with the connected one ----
 const sim = await sim1({ nadia, state, scout, tool, sql, lit, step, people });
+// ---- delivery notes to agents, settled by the agent's answer or still waiting (170, piece 31) ----
+// Only for a job that photographs a "settled" page, so every other job's company stays as it was.
+const notes = wantsSettled(process.env.JOB ? JSON.parse(process.env.JOB) : null) ? await settled({ base: BASE, nadia, sql, lit, step }) : {};
 
 // ---- Defty ----
 await step('a Defty answer', async () => {
@@ -154,7 +158,7 @@ const vars = {
   wiki: one('SELECT slug FROM wiki_pages WHERE is_deleted = false ORDER BY slug LIMIT 1;') ?? one('SELECT slug FROM wiki_pages ORDER BY slug LIMIT 1;'),
   contact: Object.values(state.ids.contacts)[0]?.contactId,
   approval: one(`SELECT id FROM agent_actions WHERE approval_status = 'pending' AND params::text LIKE '%which day this week can you confirm%' ORDER BY created_at DESC LIMIT 1;`),
-  ...long, ...app, ...paper, ...chat,
+  ...long, ...app, ...paper, ...chat, ...notes,
 };
 // {me} and {myName}: each person's own, next to what they already have of their own.
 for (const [k, v] of Object.entries(sim)) vars[k] = v && typeof v === 'object' && vars[k] && typeof vars[k] === 'object' ? { ...vars[k], ...v } : v;
