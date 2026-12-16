@@ -188,12 +188,98 @@ test('project and view retries restore current details while unmarked bulk resul
       assert.deepEqual(JSON.parse(limited.content[0]!.text), {created: true, [key]: {id: 'item'}});
     }
   }
+  // The bulk handler owns checkout even when BEGIN fails. Keep the pool
+  // double used by the other tools and forward only domain SQL to it.
+  const pool = db.$client;
+  const original = Object.getOwnPropertyDescriptor(pool, 'connect');
+  const checkouts: string[][] = [];
+  let failBegin = false;
+  t.after(() => {
+    if (original) Object.defineProperty(pool, 'connect', original);
+    else assert.ok(Reflect.deleteProperty(pool, 'connect'));
+    assert.deepEqual(Object.getOwnPropertyDescriptor(pool, 'connect'), original);
+    for (const trace of checkouts) {
+      assert.equal(trace.filter(step => step === 'release' || step === 'destroy').length, 1, trace.join(', '));
+    }
+  });
+  Object.defineProperty(pool, 'connect', {configurable: true, value: async () => {
+    const trace: string[] = [];
+    checkouts.push(trace);
+    let phase: 'new' | 'active' | 'failed' | 'ended' | 'released' = 'new';
+    let sessionTimeout = false;
+    let lockTimeout = false;
+    let armed = false;
+    function requireOrder(valid: boolean) {
+      if (!valid) trace.push('invalid transaction order');
+      assert.ok(valid, trace.join(', '));
+    }
+    return {
+      release(destroy = false) {
+        trace.push(destroy ? 'destroy' : 'release');
+        requireOrder(destroy ? phase === 'failed' : phase === 'ended' && !sessionTimeout);
+        phase = 'released';
+      },
+      async query(q: string | {text: string}, params: unknown[] = []) {
+        if (typeof q !== 'string') {
+          requireOrder(phase === 'active' && lockTimeout && armed);
+          armed = false;
+          const step = q.text.includes('pg_advisory_xact_lock') ? 'lock'
+            : q.text.includes('from "org_members"') ? 'member'
+            : q.text.includes('from "oauth_audit_events"') ? 'receipt' : 'unexpected';
+          trace.push(step);
+          requireOrder(step !== 'unexpected');
+          return pool.query(q, params);
+        }
+        // Recognize the pinned R19 session controls only while present.
+        // Their removal under T1 is independent of these replay assertions.
+        if (/^SET statement_timeout = [1-9]\d*$/.test(q)) {
+          requireOrder(phase === 'new');
+          sessionTimeout = true;
+        } else if (q === 'BEGIN ISOLATION LEVEL READ COMMITTED') {
+          requireOrder(phase === 'new');
+          if (failBegin) {
+            phase = 'failed';
+            trace.push('BEGIN failed');
+            throw new Error('Injected BEGIN failure');
+          }
+          trace.push('BEGIN');
+          phase = 'active';
+        } else if (/^SET LOCAL lock_timeout = [1-9]\d*$/.test(q)) {
+          requireOrder(phase === 'active');
+          lockTimeout = true;
+        } else if (/^SET LOCAL statement_timeout = [1-9]\d*$/.test(q)) {
+          requireOrder(phase === 'active');
+          armed = true;
+        } else if (q === 'COMMIT' || q === 'ROLLBACK') {
+          requireOrder(phase === 'active' && (q === 'ROLLBACK' || armed));
+          trace.push(q);
+          phase = 'ended';
+        } else if (q === 'RESET statement_timeout') {
+          requireOrder(phase === 'ended' && sessionTimeout);
+          sessionTimeout = false;
+        } else {
+          trace.push('unexpected control');
+          assert.fail('Unexpected bulk control statement');
+        }
+        return {command: q.split(' ')[0], rows: []};
+      },
+    };
+  }});
   const input = {task_ids: ['task', 'unchanged'], updates: {priority: 'p1'}, idempotency_key: 'bulk'};
   answer = textResult({...bulk, fields: ['priority', 'Private'], content: 'Old'});
   const unknown = errorResult('Check the original receipt before trying again.');
   assert.deepEqual(await humanTaskBulkUpdate(input, viewer), unknown);
   answer = textResult({success: true, updated_ids: ['task']});
   assert.deepEqual(await humanTaskBulkUpdate(input, viewer), unknown);
+  failBegin = true;
+  assert.deepEqual(await humanTaskBulkUpdate(input, viewer), {
+    ...errorResult('This attempt made no change. Retry with the same input and reuse the key if supplied.'),
+    structuredContent: {code: 'ATTEMPT_NOT_APPLIED', retryable: true},
+  });
+  // Inspect outside the handler too: it deliberately catches driver failures.
+  const replay = ['BEGIN', 'member', 'lock', 'member', 'receipt', 'COMMIT', 'release'];
+  assert.deepEqual(checkouts, [replay, replay, ['BEGIN failed', 'destroy']]);
+  t.diagnostic('3 checkouts: 2 committed and released, 1 failed BEGIN destroyed before domain work');
 });
 
 test('wiki and project reads require a current workspace member', async t => {
