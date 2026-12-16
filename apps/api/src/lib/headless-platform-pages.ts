@@ -7,7 +7,8 @@ import type { HumanToolContext } from './mcp-tools/human/shared.js';
 const week = 7 * 86400000;
 function bindingData(actor: ResolvedMcpPrincipal, binding: unknown) {
   const identity = actor.kind === 'agent'
-    ? [actor.token_id, actor.gateway_employees[0]?.employee_id]
+    ? [actor.token_id === undefined ? 'legacy-employee' : 'scoped-employee',
+      actor.token_id ?? actor.gateway_employees[0]?.employee_id,actor.gateway_employees[0]?.employee_id]
     : actor.kind === 'oauth' ? [actor.client_id,actor.grant_id] : [actor.token_id];
   if (!identity.every(Boolean) || (actor.kind === 'agent' && actor.gateway_employees.length !== 1)) {
     throw Error('Missing connection');
@@ -88,7 +89,8 @@ export async function taskPage(actor: McpHumanPrincipal, raw: Record<string, unk
   const ctx = { ...actor, principal_kind: actor.kind };
   const {cursor, ...input} = raw;
   const reply = (items: Record<string, unknown>[], next: string | null, coverage?: string) => ({
-    items, page: { has_more: !!next, next_cursor: next, truncated: items.some(row => row.title_truncated === true),
+    items, page: { has_more: !!next, next_cursor: next, truncated: items.some(row => row.title_truncated === true || row.description_truncated === true)
+      || ('task_id' in input && next !== null),
       ...(coverage ? { coverage } : {}) },
   });
   if ('task_id' in input) {

@@ -34,7 +34,7 @@ export function permittedRole(role: string, name: string) {
     || ((role === 'guest' || role === 'member') && name !== 'agent_employee_update_state');
 }
 
-const destructive = /(?:^|_)(?:delete|overwrite|replace|remove|archive|cancel|transition|update|edit|upsert|approve|reject|revoke|resolve|mark_all|set|save|write|invoke|execute)(?:_|$)/;
+const destructive = /(?:^|_)(?:delete|unlink|overwrite|replace|remove|archive|cancel|transition|update|edit|upsert|approve|reject|revoke|resolve|mark_all|set|save|write|invoke|execute)(?:_|$)/;
 
 export function finalHints(name: string, write: boolean, external = false, destructiveWrite = false) {
   return {

@@ -1,0 +1,139 @@
+import {Readable} from 'node:stream';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { REMOTE_MCP_DEFAULT_READ_SCOPES } from '../src/lib/oauth-mcp.js';
+
+test('private and employee catalogs, admission and refusal records on both transports',async t=>{
+  const records=new Map<string,any>();
+  const state={
+    actor:{kind:'human',role:'owner',org_id:'org',user_id:'owner',token_id:'stable',
+      scopes:[...REMOTE_MCP_DEFAULT_READ_SCOPES,'read:app-private-resources'] as string[],
+      gateway_employees:[{employee_id:'helper',slug:'helper',disabled_tools:[] as string[],unhealthy:false,trust_level:'standard'}]},
+    failures:0,privateCalls:0,
+    save(entry:any){
+      if(state.failures-->0)throw Error('offline');
+      records.set(entry.id,entry);
+    },
+  };
+  Object.assign(globalThis,{transportFixture:state});
+  const hooks=registerHooks({resolve(specifier,ctx,next){
+    const route=ctx.parentURL?.endsWith('/routes/mcp-server-v1.ts');
+    const dispatch=ctx.parentURL?.endsWith('/lib/app-private-mcp-dispatch.ts');
+    const body=route&&specifier==='../lib/db.js'?`export const db={execute:async()=>({rows:[]}),
+      insert:()=>({values:entry=>({onConflictDoNothing:async()=>f.save(entry)})})};`:
+      (route||dispatch)&&specifier.endsWith('/mcp-token.js')?`
+        export const resolveMcpPrincipal=async()=>f.actor;
+        export const firstClassMcpAuthentication=p=>p.kind==='oauth'?null:p;
+        export const createPrivateMcpInvocation=()=>({});`:
+      ctx.parentURL?.endsWith('/mcp-tools/installed-apps.ts')&&specifier==='../app-installed-tool-discovery.js'?
+        'export const installedToolSchemas=async()=>[];':
+      dispatch&&specifier==='./app-private-mcp-authority.js'?'export const privateMcpEnabled=()=>true;':
+      dispatch&&specifier==='./app-run-runtime.js'?'export const getAppRunRuntime=async()=>({keys:{}});':
+      dispatch&&specifier==='./app-private-mcp-service.js'?`export class AppPrivateMcpService {
+        async read(){f.privateCalls++;return {content:[{type:'text',text:'approved'}]};}
+      }`:'';
+    if(!body)return next(specifier,ctx);
+    const real=new URL(specifier.replace(/\.js$/,'.ts'),ctx.parentURL).href;
+    return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent('export * from '+JSON.stringify(real)+';const f=globalThis.transportFixture;'+body)};
+  }});
+  t.after(()=>{hooks.deregister();Reflect.deleteProperty(globalThis,'transportFixture');});
+  const {mcpServerV1Routes:routes}=await import('../src/routes/mcp-server-v1.js');
+  const headers={authorization:'Bearer fixture','content-type':'application/json'};
+  const request=(path:string,params:unknown,method='tools/call')=>routes.request(path,{method:'POST',headers,
+    body:JSON.stringify(path==='/'?{jsonrpc:'2.0',id:1,method,params}:params)});
+  const inventory=JSON.parse(readFileSync(new URL('../../../scripts/headless-bench/catalog.json',import.meta.url),'utf8'));
+  const priv=['app_private_resource_cite','app_private_resource_read','app_private_resource_search'];
+  const name='app_private_resource_read';
+  const input={name,arguments:{schema_version:'deft.app_private_mcp_read.v1',grant_id:'11111111-1111-4111-8111-111111111111'}};
+  for(const type of [true,false]){
+    const stream=Readable.toWeb(Readable.from([]));
+    const req=new Request('http://localhost/tools/list',{method:'POST',headers:type?headers:{authorization:headers.authorization},
+      body:stream,duplex:'half'} as RequestInit);
+    assert.equal((await routes.fetch(req)).status,200);
+  }
+  for(const rpc of [true,false]){
+    const call=rpc?'/':'/tools/call',list=rpc?'/':'/tools/list';
+    const names=async()=>{
+      const all:string[]=[];
+      let cursor:string|undefined;
+      do{
+        const res=await request(list,{cursor},'tools/list');
+        const json=await res.json() as any;
+        const page=json.result??json;
+        all.push(...page.tools.map((tool:any)=>tool.name));
+        cursor=page.nextCursor;
+      }while(cursor);
+      return all;
+    };
+    const expected=[...inventory.read,...priv].sort();
+    const actual=await names();
+    t.diagnostic(JSON.stringify({rpc,expected:expected.length,actual:actual.length,extra:actual.filter(x=>!expected.includes(x)),missing:expected.filter(x=>!actual.includes(x))}));
+    assert.deepEqual(actual,[...expected,'tool_describe'].sort());
+    records.clear();
+    assert.match(await (await request(call,input)).text(),/approved/);
+    assert.equal(records.size,0,'private service owns its final record');
+    state.actor.role='guest';
+    state.actor.scopes=['read:workspace','read:messages','read:tasks'];
+    const guest=inventory.read.filter((tool:string)=>!/^(module_|calendar_|events_|memory_|wiki_)/.test(tool));
+    for(const kind of ['human','oauth']){
+      state.actor.kind=kind;
+      const guestNames=await names();
+      assert.deepEqual(guestNames,[...guest,'tool_describe'].sort());
+      assert.ok(!guestNames.includes(name));
+    }
+    state.actor.role='owner';
+    state.actor.scopes=[...REMOTE_MCP_DEFAULT_READ_SCOPES,'read:app-private-resources'];
+    state.actor.kind='agent';
+    assert.ok((await names()).includes(name));
+    records.clear();
+    assert.match(await (await request(call,input)).text(),/approved/);
+    assert.equal(records.size,0);
+    state.actor.gateway_employees[0]!.disabled_tools=[name];
+    assert.ok(!(await names()).includes(name));
+    records.clear();
+    assert.match(await (await request(call,input)).text(),/disabled/);
+    assert.equal(records.size,1);
+    state.actor.gateway_employees[0]!.disabled_tools=[];
+    state.actor.kind='human';
+    records.clear();
+    for(const invalid of [{},{name,arguments:null},{name,arguments:[]},{name,arguments:{bad:'private-data'}}]){
+      const before=records.size;
+      await request(call,invalid);
+      assert.equal(records.size,before+1);
+    }
+    assert.ok(!JSON.stringify([...records.values()]).includes('private-data'));
+    state.actor.kind='oauth';
+    state.actor.scopes=['read:workspace'];
+    assert.ok(!(await names()).includes(name));
+    const response=await request(call,{name:'search',arguments:{query:'pear'}});
+    const body=await response.json() as any;
+    assert.equal((body.result??body).content[0].text,'[]');
+    state.actor.kind='human';
+    state.actor.scopes=[...REMOTE_MCP_DEFAULT_READ_SCOPES,'read:app-private-resources'];
+  }
+  assert.equal(state.privateCalls,4);
+  for(const type of [true,false])for(const body of [undefined,new Uint8Array(0),new TextEncoder().encode('{')]){
+    const res=await routes.request('/tools/list',{method:'POST',headers:type?headers:{authorization:headers.authorization},body});
+    assert.equal(res.status,body?.length?400:200);
+  }
+  state.actor.kind='oauth';
+  state.actor.scopes=['read:tasks'];
+  state.actor.user_id='budget';
+  for(let i=0;i<120;i++)assert.equal((await request(i%2?'/':'/tools/list',{},'tools/list')).status,200);
+  for(const path of ['/','/tools/list']){
+    const res=await request(path,{},'tools/list');
+    assert.equal(res.status,429);
+    assert.ok(res.headers.get('retry-after'));
+  }
+  records.clear();
+  assert.equal((await request('/',input)).status,429);
+  assert.equal([...records.values()][0]?.metadata.outcome,'throttled');
+  state.actor.user_id='recovery';
+  records.clear();
+  state.failures=2;
+  await request('/tools/call',{name:'task_get',arguments:{}});
+  await request('/tools/call',{name:'task_get',arguments:{}});
+  assert.equal(records.size,2);
+});

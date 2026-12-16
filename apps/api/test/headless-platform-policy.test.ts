@@ -9,7 +9,7 @@ test('aliases and final hints cannot inherit authority', () => {
   for (const key of ['constructor', 'toString', '__proto__']) assert.equal(canonicalName(key, {}), '');
   assert.equal(canonicalName('old', { old: 'new' }), 'new');
   for (const [name, write, destructive] of [
-    ['task_get', false, false], ['send_message', true, false], ['project_archive', true, true],
+    ['module_record_task_unlink',true,true], ['task_get', false, false], ['send_message', true, false], ['project_archive', true, true],
     ['approval_approve', true, true], ['document_edit', true, true], ['inbox_mark_all_read', true, true],
   ] as const) {
     const hints = finalHints(name, write);
@@ -148,6 +148,13 @@ test('same authority matrix on legacy and JSON-RPC calls', async t => {
     } while (cursor);
     assert.ok(names.has('send_message'));
   }
+  for(const path of ['/','/tools/list']){
+    const params={_meta:{'deft/static':true}};
+    const response=await mcpServerV1Routes.request(path,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer fixture'},
+      body:JSON.stringify(path==='/'?{jsonrpc:'2.0',id:1,method:'tools/list',params}:params)});
+    const body=await response.json() as any;
+    assert.ok(body.error && !body.tools && !body.result);
+  }
   Object.assign(actor,{token_id:undefined,scopes:[],gateway_employees:[{employee_id:'employee',slug:'helper',disabled_tools:[]}]});
   const legacy=await catalog('/','legacy');
   assert.ok(legacy.bytes<=65536&&!legacy.nextCursor);
@@ -170,6 +177,10 @@ test('same authority matrix on legacy and JSON-RPC calls', async t => {
   assert.doesNotMatch(answer,/delete from|params:|bad/i);
   assert.equal(records.pop().metadata.outcome,'refused');
   for (const path of ['/','/tools/list']) {
+    const group=await catalog(path,'group:tasks');
+    assert.ok(group.bytes<=49152 && !group.nextCursor);
+    assert.ok(group.tools.some((tool:any)=>tool.name==='task_create'));
+    assert.ok(group.tools.every((tool:any)=>!['send_message','calendar_list'].includes(tool.name)));
     const reads = new Set<string>();
     let cursor:string|undefined;
     do {
