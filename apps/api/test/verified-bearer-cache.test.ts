@@ -4,6 +4,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { tsImport } from 'tsx/esm/api';
 import {
   VERIFIED_BEARER_CACHE_MAX_ENTRIES,
   VERIFIED_BEARER_CACHE_SWEEP_MS,
@@ -42,10 +44,19 @@ test('defaults: a cap of 1,000 entries and a TTL of at most five minutes', () =>
   assert.ok(VERIFIED_BEARER_CACHE_TTL_MS > 0 && VERIFIED_BEARER_CACHE_TTL_MS <= 5 * 60 * 1000);
 });
 
-test('the key is sha256 of the bearer, never the bearer itself', () => {
-  const key = verifiedBearerKey('a-bearer-that-is-long-enough');
-  assert.match(key, /^[0-9a-f]{64}$/);
-  assert.ok(!key.includes('a-bearer'));
+test('cache keys are stable within one instance and independent across fresh instances', async () => {
+  const bearer = randomBytes(32).toString('base64url');
+  const key = verifiedBearerKey(bearer);
+  assert.ok(/^[0-9a-f]{64}$/.test(key));
+  assert.ok(!key.includes(bearer));
+  assert.ok(key === verifiedBearerKey(bearer));
+  assert.ok(key !== verifiedBearerKey(bearer + 'x'));
+  // tsImport loads the same module in a fresh namespace, keeping all values in memory.
+  const fresh: typeof import('../src/lib/verified-bearer-cache.js') =
+    await tsImport('../src/lib/verified-bearer-cache.js', import.meta.url);
+  const other = fresh.verifiedBearerKey(bearer);
+  assert.ok(other === fresh.verifiedBearerKey(bearer));
+  assert.ok(key !== other, 'fresh instances must derive independent cache keys');
 });
 
 test('a hit needs the same kind, the same row and a byte-identical stored hash', () => {

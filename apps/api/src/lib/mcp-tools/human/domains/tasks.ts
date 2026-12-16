@@ -1,0 +1,1033 @@
+import { and, desc, eq, sql } from 'drizzle-orm';
+import { db } from '../../../db.js';
+import { projectNameSchema } from '../../../input-text.js';
+import { enqueueNativeMentionPublication } from '../../../native-mentions.js';
+import { orgMembers, projects, taskActivity, taskComments, tasks, savedViews } from '@deft/db/schema';
+import { taskAliasColumns, visibleTaskSql } from '../../../task-visibility.js';
+import { projectAliasColumns, visibleProjectSql } from '../../../project-visibility.js';
+import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../../../saved-view-visibility.js';
+import { withoutHiddenParent, withoutHiddenParents } from '../../../task-parent-projection.js';
+import { errorResult, textResult, type ToolResult } from '../../types.js';
+import { createTaskBundle, type TaskBundleSubtaskInput } from '../../../task-bundle.js';
+import { bulkUpdateTasks, BulkTaskUpdateError, bulkTaskUpdateSchema } from '../../../task-bulk-update.js';
+import { isTaskStatus, taskPriorityError, type TaskStatus } from '../../../task-priority.js';
+import { queryCompactTasks, type CompactTaskQuery } from '../../../task-compact-query.js';
+import { readableSpaceSql } from '../../../space-membership.js';
+import { resolveProjectTargetFromRows } from '../../../resolve-project-target.js';
+import { dispatchAgentEmployeeTask, publishTaskChannelEventForAssignee } from '../../../dispatch-agent-task.js';
+import { emailFor, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
+import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
+import { projectLifecycleRefusal, projectLifecycleWriteCondition } from '../../../project-lifecycle.js';
+import {
+  type HumanToolContext,
+  requireScope,
+  userCanSeeTask,
+  userCanSeeProject,
+  taskReference,
+  parseOptionalDate,
+  resolveActiveMember,
+  resolveProjectForHumanTask,
+  verifyReadableSourceMessage,
+  type HumanToolDescriptor,
+} from '../shared.js';
+import { withIdempotency } from '../idempotency.js';
+import { personalRetryKey, read, write, id, limit } from '../schema-helpers.js';
+
+function validTaskStatus(value: unknown): value is TaskStatus {
+  return isTaskStatus(value);
+}
+
+export async function humanListMyTasks(args: { status?: string; include_completed?: boolean; filter?: { status?: string; project_id?: string }; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'read:tasks');
+  if (scopeError) return scopeError;
+  const status = args.status ?? args.filter?.status;
+  const conditions = [
+    eq(tasks.org_id, ctx.org_id),
+    eq(tasks.is_deleted, false),
+    eq(tasks.assignee_id, ctx.user_id),
+  ];
+  if (status) {
+    conditions.push(eq(tasks.status, status as any));
+  } else if (!args.include_completed) {
+    conditions.push(sql`${tasks.status} NOT IN ('done', 'cancelled')` as any);
+  }
+  if (args.filter?.project_id) conditions.push(eq(tasks.project_id, args.filter.project_id));
+  const rows = await db
+    .select()
+    .from(tasks)
+    .where(and(...conditions))
+    .orderBy(desc(tasks.updated_at))
+    .limit(Math.min(Math.max(1, args.limit ?? 20), 50));
+  // A parent hidden from a guest is not named, not even by id (task-parent-projection.ts).
+  return textResult(await withoutHiddenParents(rows, ctx.org_id, ctx.user_id));
+}
+
+export async function humanTaskGet(args: { task_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'read:tasks');
+  if (scopeError) return scopeError;
+  if (!args.task_id) return errorResult('task_get requires task_id');
+  if (!(await userCanSeeTask(ctx, args.task_id))) return errorResult('task_get: task not found');
+  const taskRows = await db.execute(sql`
+    SELECT
+      t.*,
+      p.name AS project_name,
+      p.prefix AS project_prefix,
+      (p.prefix || '-' || t.number) AS task_key,
+      assignee.name AS assignee_name,
+      assignee.email AS assignee_email,
+      creator.name AS created_by_name,
+      creator.email AS created_by_email
+    FROM tasks t
+    JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
+    LEFT JOIN users assignee ON assignee.id = t.assignee_id
+    LEFT JOIN users creator ON creator.id = t.created_by
+    WHERE t.org_id = ${ctx.org_id}
+      AND t.id = ${args.task_id}
+      AND t.is_deleted = false
+    LIMIT 1
+  `);
+  const task = ((taskRows as any).rows ?? [])[0];
+  if (!task) return errorResult('task_get: task not found');
+  const comments = await db.execute(sql`
+    SELECT c.id, c.user_id, u.name AS user_name, u.email AS user_email, c.content, c.created_at
+    FROM task_comments c
+    LEFT JOIN users u ON u.id = c.user_id
+    WHERE c.org_id = ${ctx.org_id}
+      AND c.task_id = ${args.task_id}
+    ORDER BY c.created_at DESC
+    LIMIT 10
+  `);
+  const activity = await db.execute(sql`
+    SELECT a.id, a.user_id, u.name AS user_name, u.email AS user_email, a.action, a.field, a.old_value, a.new_value, a.created_at
+    FROM task_activity a
+    LEFT JOIN users u ON u.id = a.user_id
+    WHERE a.org_id = ${ctx.org_id}
+      AND a.task_id = ${args.task_id}
+    ORDER BY a.created_at DESC
+    LIMIT 10
+  `);
+  // A guest sees no email address but their own (lib/people-visibility.ts).
+  const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
+  const withUserEmail = (row: Record<string, unknown>) => ({
+    ...row,
+    user_email: emailFor(viewer, row.user_id as string | null, (row.user_email as string | null) ?? null),
+  });
+  // A parent hidden from a guest is not named, not even by id (lib/task-visibility.ts).
+  const parentHidden = viewer.guest && typeof task.parent_task_id === 'string'
+    && !(await userCanSeeTask(ctx, task.parent_task_id));
+  return textResult({
+    task: {
+      ...task,
+      ...(parentHidden ? { parent_task_id: null } : {}),
+      assignee_email: emailFor(viewer, task.assignee_id, task.assignee_email ?? null),
+      created_by_email: emailFor(viewer, task.created_by, task.created_by_email ?? null),
+    },
+    recent_comments: (((comments as any).rows ?? []) as Array<Record<string, unknown>>).reverse().map(withUserEmail),
+    recent_activity: (((activity as any).rows ?? []) as Array<Record<string, unknown>>).reverse().map(withUserEmail),
+  });
+}
+
+export async function humanTaskQuery(args: CompactTaskQuery & { filter?: { status?: string; assignee_id?: string; project_id?: string } }, ctx: HumanToolContext): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'read:tasks');
+  if (scopeError) return scopeError;
+  const legacy = args.filter ?? {};
+  try {
+    const rows = await queryCompactTasks({
+      ...args,
+      project_id: args.project_id ?? legacy.project_id,
+      statuses: args.statuses ?? (legacy.status ? [legacy.status] : undefined),
+      assignee_ids: args.assignee_ids ?? (legacy.assignee_id ? [legacy.assignee_id] : undefined),
+    }, { orgId: ctx.org_id, userId: ctx.user_id });
+    return textResult(rows);
+  } catch (err) {
+    return errorResult(`task_query failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+export async function humanTaskSavedViewGet(args: { saved_view_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'read:tasks');
+  if (scopeError) return scopeError;
+  if (!args.saved_view_id) return errorResult('task_saved_view_get requires saved_view_id');
+  const [view] = await db.select().from(savedViews).where(and(
+    eq(savedViews.id, args.saved_view_id),
+    visibleSavedViewSql(ctx.user_id, ctx.org_id),
+  )).limit(1);
+  if (!view) return errorResult('task_saved_view_get: saved view not found');
+  return textResult({
+    id: view.id,
+    name: view.name,
+    project_id: view.project_id,
+    is_shared: view.is_shared,
+    query_config: view.config,
+    read_only: true,
+  });
+}
+
+export async function humanTaskBulkUpdate(
+  args: { task_ids?: string[]; updates?: Record<string, unknown>; idempotency_key?: string },
+  ctx: HumanToolContext,
+): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'write:tasks');
+  if (scopeError) return scopeError;
+  const parsed = bulkTaskUpdateSchema.safeParse({ task_ids: args.task_ids, updates: args.updates });
+  if (!parsed.success) return errorResult(parsed.error.issues[0]?.message ?? 'Invalid bulk task update');
+  return withIdempotency('task_bulk_update', args, ctx, async () => {
+    try {
+      return textResult(await bulkUpdateTasks(parsed.data, { orgId: ctx.org_id, userId: ctx.user_id }));
+    } catch (err) {
+      if (err instanceof BulkTaskUpdateError) return errorResult(`${err.code}: ${err.message}`);
+      throw err;
+    }
+  });
+}
+
+export async function humanProjectList(args: { query?: string; include_archived?: boolean; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'read:workspace');
+  if (scopeError) return scopeError;
+  const query = (args.query ?? '').trim().toLowerCase();
+  const limit = Math.min(Math.max(1, args.limit ?? 50), 100);
+  const rows = await db.execute(sql`
+    SELECT p.id, p.name, p.prefix, p.lead_id, lead.name AS lead_name, p.is_archived, p.created_at, p.updated_at,
+           count(t.id) FILTER (WHERE t.is_deleted = false AND t.status NOT IN ('done', 'cancelled'))::int AS open_tasks
+    FROM projects p
+    LEFT JOIN users lead ON lead.id = p.lead_id
+    LEFT JOIN tasks t ON t.project_id = p.id AND t.org_id = p.org_id
+      AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'))}
+    WHERE p.org_id = ${ctx.org_id}
+      AND p.is_deleted = false
+      AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}
+      AND (${args.include_archived ? sql`true` : sql`p.is_archived = false`})
+      AND (${query ? sql`lower(p.name) LIKE ${`%${query}%`} OR lower(p.prefix) LIKE ${`%${query}%`}` : sql`true`})
+    GROUP BY p.id, p.name, p.prefix, p.lead_id, lead.name, p.is_archived, p.created_at, p.updated_at
+    ORDER BY p.updated_at DESC
+    LIMIT ${limit}
+  `);
+  return textResult((rows as any).rows ?? []);
+}
+
+export async function humanResolveProject(args: { query?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'read:workspace');
+  if (scopeError) return scopeError;
+  const query = args.query?.trim();
+  if (!query) return errorResult('resolve_project requires query');
+  const lookupQuery = query.includes('-') ? (query.split('-')[0] ?? query) : query;
+  const rows = await db.execute(sql`
+    SELECT p.id, p.name, p.prefix, p.lead_id, lead.name AS lead_name, p.is_archived, p.updated_at
+    FROM projects p
+    LEFT JOIN users lead ON lead.id = p.lead_id
+    WHERE p.org_id = ${ctx.org_id}
+      AND p.is_deleted = false
+      AND p.is_archived = false
+      AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}
+    ORDER BY p.updated_at DESC
+    LIMIT 200
+  `);
+  const projectsRows = (((rows as any).rows ?? []) as Array<Record<string, unknown>>)
+    .map((project) => ({ ...project, is_deleted: false })) as Array<{
+      id: string;
+      name: string;
+      prefix: string | null;
+      is_archived: boolean;
+      is_deleted: boolean;
+      [key: string]: unknown;
+    }>;
+  const resolution = resolveProjectTargetFromRows(projectsRows, { projectName: lookupQuery });
+  const limit = Math.min(Math.max(1, args.limit ?? 5), 20);
+  const candidates = resolution.candidates.slice(0, limit);
+  return textResult({
+    query,
+    status: resolution.status === 'missing' ? 'not_found' : resolution.status,
+    selected: resolution.status === 'resolved' ? resolution.project : null,
+    candidates,
+    needs_confirmation: resolution.status !== 'resolved',
+    confidence: candidates[0]?.confidence ?? 0,
+  });
+}
+
+export async function humanProjectGet(args: { project_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'read:workspace');
+  if (scopeError) return scopeError;
+  if (!args.project_id) return errorResult('project_get requires project_id');
+  if (!(await userCanSeeProject(ctx, args.project_id))) return errorResult('project_get: project not found');
+  const rows = await db.execute(sql`
+    SELECT p.id, p.name, p.prefix, p.description, p.lead_id, lead.name AS lead_name, p.is_archived, p.created_at, p.updated_at,
+           count(t.id) FILTER (WHERE t.is_deleted = false)::int AS total_tasks,
+           count(t.id) FILTER (WHERE t.is_deleted = false AND t.status NOT IN ('done', 'cancelled'))::int AS open_tasks,
+           count(t.id) FILTER (WHERE t.is_deleted = false AND t.status = 'done')::int AS done_tasks
+    FROM projects p
+    LEFT JOIN users lead ON lead.id = p.lead_id
+    LEFT JOIN tasks t ON t.project_id = p.id AND t.org_id = p.org_id
+      AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'))}
+    WHERE p.org_id = ${ctx.org_id}
+      AND p.id = ${args.project_id}
+      AND p.is_deleted = false
+      AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}
+    GROUP BY p.id, p.name, p.prefix, p.description, p.lead_id, lead.name, p.is_archived, p.created_at, p.updated_at
+    LIMIT 1
+  `);
+  const project = ((rows as any).rows ?? [])[0];
+  if (!project) return errorResult('project_get: project not found');
+  const linkedSpaces = await db.execute(sql`
+    SELECT s.id, s.name, s.type
+    FROM project_spaces ps
+    JOIN spaces s ON s.id = ps.space_id AND s.org_id = ${ctx.org_id}
+    LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = ${ctx.user_id}
+    WHERE ps.project_id = ${args.project_id}
+      AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
+      AND s.is_archived = false
+    ORDER BY s.name ASC
+  `);
+  return textResult({ project, linked_spaces: (linkedSpaces as any).rows ?? [] });
+}
+
+type HumanTaskCreateArgs = {
+  title?: string;
+  description?: string;
+  project_id?: string;
+  project_name?: string;
+  project_identifier?: string;
+  assignee_id?: string;
+  assignee_name?: string;
+  assignee_email?: string;
+  priority?: string;
+  due_date?: string;
+  start_date?: string;
+  estimation?: string;
+  source_message_id?: string;
+  subtasks?: TaskBundleSubtaskInput[];
+  idempotency_key?: string;
+};
+
+export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolContext): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'write:tasks');
+  if (scopeError) return scopeError;
+  const title = args.title?.trim();
+  if (!title) return errorResult('task_create requires title');
+  const priorityError = taskPriorityError(args.priority);
+  if (priorityError) return errorResult(`task_create: ${priorityError}`);
+  return withIdempotency('task_create', args, ctx, async () => {
+    const projectResult = await resolveProjectForHumanTask(ctx, args);
+    if (projectResult.error) return projectResult.error;
+    const project = projectResult.project;
+    if (!project) return errorResult('task_create: no project available');
+
+    const assigneeResult = await resolveActiveMember(ctx, {
+      user_id: args.assignee_id,
+      email: args.assignee_email,
+      name: args.assignee_name,
+      label: 'task_create assignee',
+    });
+    if (assigneeResult.error) return assigneeResult.error;
+
+    const dueDate = parseOptionalDate(args.due_date, 'due_date');
+    if (dueDate && 'content' in dueDate) return dueDate;
+    const startDate = parseOptionalDate(args.start_date, 'start_date');
+    if (startDate && 'content' in startDate) return startDate;
+
+    const sourceMessageId = args.source_message_id?.trim() || null;
+    if (sourceMessageId) {
+      const messageError = await verifyReadableSourceMessage(ctx, sourceMessageId);
+      if (messageError) return messageError;
+    }
+
+    let bundle;
+    try {
+      bundle = await createTaskBundle({
+        orgId: ctx.org_id,
+        projectId: project.id,
+        projectPrefix: project.prefix ?? 'TASK',
+        projectName: project.name,
+        createdBy: ctx.user_id,
+        title,
+        description: args.description,
+        priority: args.priority ?? 'p2',
+        assigneeId: assigneeResult.user?.id ?? null,
+        dueDate: dueDate as Date | null,
+        startDate: startDate as Date | null,
+        estimation: typeof args.estimation === 'string' && args.estimation.trim() ? args.estimation.trim() : null,
+        sourceMessageId,
+        subtasks: Array.isArray(args.subtasks) ? args.subtasks : null,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return errorResult(msg);
+    }
+    const task = bundle.parent;
+    for (const assignedTask of bundle.allTasks) {
+      if (!assignedTask.assignee_id) continue;
+      await dispatchAgentEmployeeTask({
+        taskId: assignedTask.id,
+        orgId: ctx.org_id,
+        assigneeUserId: assignedTask.assignee_id,
+        assignedBy: ctx.user_id,
+      });
+    }
+    return textResult({
+      ...task,
+      task_key: taskReference(project.prefix, task.number ?? null),
+      project_name: project.name,
+      assignee_name: assigneeResult.user?.name ?? null,
+      assignee_email: assigneeResult.user?.email ?? null,
+      subtasks: bundle.subtasks,
+    });
+  });
+}
+
+export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<string, unknown>; idempotency_key?: string }, ctx: HumanToolContext): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'write:tasks');
+  if (scopeError) return scopeError;
+  if (!args.task_id) return errorResult('task_update requires task_id');
+  const taskId = args.task_id;
+  return withIdempotency('task_update', args, ctx, async () => {
+    const patch = args.patch ?? {};
+    const updates: Record<string, unknown> = {};
+    if (typeof patch.title === 'string') updates.title = patch.title;
+    if (typeof patch.description === 'string') updates.description = patch.description;
+    if (patch.status !== undefined) {
+      if (!validTaskStatus(patch.status)) return errorResult('task_update requires valid status: backlog, todo, in_progress, in_review, done, or cancelled');
+      updates.status = patch.status;
+    }
+    if (patch.priority !== undefined) {
+      const priorityError = taskPriorityError(patch.priority);
+      if (priorityError) return errorResult(`task_update: ${priorityError}`);
+      if (patch.priority !== null) updates.priority = patch.priority;
+    }
+    if (typeof patch.assignee_id === 'string' || patch.assignee_id === null) {
+      updates.assignee_id = typeof patch.assignee_id === 'string' ? patch.assignee_id.trim() : null;
+    }
+    if (Object.keys(updates).length === 0) return errorResult('task_update requires at least one supported patch field');
+    if (!(await userCanSeeTask(ctx, taskId))) return errorResult('task_update: task not found');
+    const [existingTask] = await db.select().from(tasks).where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false))).limit(1);
+    if (!existingTask) return errorResult('task_update: task not found');
+    // Re-sending the current assignee is no change: it is neither checked
+    // again nor written (a concurrent reassignment is not overwritten).
+    if (updates.assignee_id !== undefined && updates.assignee_id === existingTask.assignee_id) delete updates.assignee_id;
+    // A guest may assign only people who share a space with them; anyone else
+    // reads like a non-member (lib/people-visibility.ts).
+    if (typeof updates.assignee_id === 'string') {
+      const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
+      const [member] = await db
+        .select({ id: orgMembers.id })
+        .from(orgMembers)
+        .where(and(eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.user_id, updates.assignee_id), eq(orgMembers.is_active, true),
+          personVisibleSql(viewer, orgMembers.user_id)))
+        .limit(1);
+      if (!member) return errorResult('task_update: assignee is not an active org member');
+    }
+    // Nothing left to change (only the current assignee was re-sent): write
+    // nothing, so updated_at never moves and no concurrent edit is undone.
+    if (Object.keys(updates).length === 0) return textResult(await withoutHiddenParent(existingTask, ctx.org_id, ctx.user_id));
+    const [task] = await db.update(tasks).set(updates).where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false))).returning();
+    if (!task) return errorResult('task_update: task not found');
+    const activityEntries: Array<{ action: string; field: string; old_value: string | null; new_value: string | null }> = [];
+    if (typeof updates.status === 'string' && updates.status !== existingTask.status) {
+      activityEntries.push({ action: 'status_changed', field: 'status', old_value: existingTask.status, new_value: updates.status });
+    }
+    if (typeof updates.priority === 'string' && updates.priority !== existingTask.priority) {
+      activityEntries.push({ action: 'priority_changed', field: 'priority', old_value: existingTask.priority, new_value: updates.priority });
+    }
+    if ('assignee_id' in updates && updates.assignee_id !== existingTask.assignee_id) {
+      activityEntries.push({ action: 'assigned', field: 'assignee_id', old_value: existingTask.assignee_id ?? null, new_value: (updates.assignee_id as string | null) ?? null });
+    }
+    if (typeof updates.title === 'string' && updates.title !== existingTask.title) {
+      activityEntries.push({ action: 'title_changed', field: 'title', old_value: existingTask.title, new_value: updates.title });
+    }
+    if (typeof updates.description === 'string' && updates.description !== (existingTask.description ?? null)) {
+      activityEntries.push({ action: 'description_changed', field: 'description', old_value: existingTask.description ?? null, new_value: updates.description });
+    }
+    if (activityEntries.length === 0) {
+      await db.insert(taskActivity).values({ org_id: ctx.org_id, task_id: task.id, user_id: ctx.user_id, action: 'updated' });
+    } else {
+      await db.insert(taskActivity).values(activityEntries.map((entry) => ({
+        org_id: ctx.org_id,
+        task_id: task.id,
+        user_id: ctx.user_id,
+        action: entry.action,
+        field: entry.field,
+        old_value: entry.old_value,
+        new_value: entry.new_value,
+      })));
+    }
+    const assigneeChanged = 'assignee_id' in updates && updates.assignee_id !== existingTask.assignee_id;
+    if (assigneeChanged && task.assignee_id) {
+      await dispatchAgentEmployeeTask({
+        taskId: task.id,
+        orgId: ctx.org_id,
+        assigneeUserId: task.assignee_id,
+        assignedBy: ctx.user_id,
+      });
+    }
+    if (!assigneeChanged && typeof updates.status === 'string' && updates.status !== existingTask.status) {
+      await publishTaskChannelEventForAssignee({
+        orgId: ctx.org_id,
+        task,
+        actorUserId: ctx.user_id,
+        kind: 'task.status_changed',
+        idempotencyKey: `mcp:${task.id}:${existingTask.status}:${updates.status}`,
+        payload: { old_status: existingTask.status, new_status: updates.status },
+      });
+    }
+    return textResult(await withoutHiddenParent(task, ctx.org_id, ctx.user_id));
+  });
+}
+
+export async function humanTaskTransition(args: { task_id?: string; status?: string; reason?: string; idempotency_key?: string }, ctx: HumanToolContext): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'write:tasks');
+  if (scopeError) return scopeError;
+  if (!args.task_id) return errorResult('task_transition requires task_id');
+  if (!validTaskStatus(args.status)) return errorResult('task_transition requires valid status: backlog, todo, in_progress, in_review, done, or cancelled');
+  const taskId = args.task_id;
+  const status = args.status;
+  return withIdempotency('task_transition', args, ctx, async () => {
+    if (!(await userCanSeeTask(ctx, taskId))) return errorResult('task_transition: task not found');
+    const [existingTask] = await db
+      .select()
+      .from(tasks)
+      .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
+      .limit(1);
+    if (!existingTask) return errorResult('task_transition: task not found');
+    if (existingTask.status === status) {
+      return textResult({ ...(await withoutHiddenParent(existingTask, ctx.org_id, ctx.user_id)), unchanged: true, task_key: null });
+    }
+    const [task] = await db
+      .update(tasks)
+      .set({ status })
+      .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
+      .returning();
+    if (!task) return errorResult('task_transition: task not found');
+    const [project] = await db.select({ prefix: projects.prefix }).from(projects).where(eq(projects.id, task.project_id)).limit(1);
+    await db.insert(taskActivity).values({
+      org_id: ctx.org_id,
+      task_id: task.id,
+      user_id: ctx.user_id,
+      action: 'status_changed',
+      field: 'status',
+      old_value: existingTask.status,
+      new_value: status,
+    });
+    await publishTaskChannelEventForAssignee({
+      orgId: ctx.org_id,
+      task,
+      actorUserId: ctx.user_id,
+      kind: 'task.status_changed',
+      idempotencyKey: `mcp:${task.id}:${existingTask.status}:${status}`,
+      projectPrefix: project?.prefix ?? null,
+      payload: {
+        old_status: existingTask.status,
+        new_status: status,
+        reason: args.reason ?? null,
+      },
+    });
+    return textResult({
+      ...(await withoutHiddenParent(task, ctx.org_id, ctx.user_id)),
+      task_key: taskReference(project?.prefix ?? null, task.number),
+      transition: {
+        from: existingTask.status,
+        to: status,
+        reason: args.reason ?? null,
+      },
+    });
+  });
+}
+
+export async function humanCommentOnTask(args: { task_id?: string; content?: string; idempotency_key?: string }, ctx: HumanToolContext): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'write:tasks');
+  if (scopeError) return scopeError;
+  if (!args.task_id) return errorResult('comment_on_task requires task_id');
+  const taskId = args.task_id;
+  const content = args.content?.trim();
+  if (!content) return errorResult('comment_on_task requires content');
+  return withIdempotency('comment_on_task', args, ctx, async () => {
+    if (!(await userCanSeeTask(ctx, taskId))) return errorResult('comment_on_task: task not found');
+    const [task] = await db.select().from(tasks)
+      .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
+      .limit(1);
+    if (!task) return errorResult('comment_on_task: task not found');
+    const comment = await db.transaction(async tx => {
+      const [inserted] = await tx.insert(taskComments).values({
+        org_id: ctx.org_id, task_id: taskId, user_id: ctx.user_id, content,
+      }).returning();
+      await enqueueNativeMentionPublication(tx, { orgId: ctx.org_id, userId: ctx.user_id },
+        { kind: 'task_comment', id: inserted!.id }, content);
+      return inserted;
+    });
+    await db.insert(taskActivity).values({ org_id: ctx.org_id, task_id: taskId, user_id: ctx.user_id, action: 'commented' });
+    await publishTaskChannelEventForAssignee({
+      orgId: ctx.org_id,
+      task,
+      actorUserId: ctx.user_id,
+      kind: 'task.commented',
+      idempotencyKey: `comment:${comment!.id}`,
+      payload: {
+        comment_id: comment!.id,
+        commenter_id: ctx.user_id,
+        content,
+      },
+    });
+    return textResult(comment);
+  });
+}
+
+type ProjectProgressArgs = {
+  project_id?: string;
+  project_identifier?: string;
+  project_name?: string;
+};
+
+export async function humanProjectProgress(args: ProjectProgressArgs, ctx: HumanToolContext): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'read:tasks');
+  if (scopeError) return scopeError;
+  const projectId = args.project_id?.trim();
+  const projectIdentifier = args.project_identifier?.trim();
+  const projectName = args.project_name?.trim();
+  const identifier = projectIdentifier ? projectIdentifier.toLowerCase() : '';
+  const prefixIdentifier = identifier.includes('-') ? identifier.split('-')[0] : identifier;
+  const hasSpecificProject = Boolean(projectId || projectIdentifier || projectName);
+  const projectWhere = projectId
+    ? sql`p.id = ${projectId}`
+    : projectIdentifier
+      ? sql`(lower(p.prefix) = ${prefixIdentifier} OR lower(p.name) = ${identifier} OR p.id = ${projectIdentifier})`
+      : projectName
+        ? sql`lower(p.name) = ${projectName.toLowerCase()}`
+        : sql`true`;
+  const rows = await db.execute(sql`
+    SELECT
+      p.id,
+      p.name,
+      p.prefix,
+      p.updated_at,
+      t.status,
+      count(t.id)::int AS count,
+      count(t.id) FILTER (WHERE t.status = 'done' AND t.updated_at >= now() - interval '7 days')::int AS done_last_7_days
+    FROM projects p
+    LEFT JOIN tasks t ON t.project_id = p.id
+      AND t.org_id = p.org_id
+      AND t.is_deleted = false
+      AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'))}
+    WHERE p.org_id = ${ctx.org_id}
+      AND p.is_deleted = false
+      AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}
+      AND ${projectWhere}
+    GROUP BY p.id, p.name, p.prefix, p.updated_at, t.status
+    ORDER BY p.updated_at DESC
+    LIMIT ${hasSpecificProject ? 20 : 200}
+  `);
+  const summaries = new Map<string, {
+    project: { id: string; name: string; prefix: string | null };
+    status_counts: Record<string, number>;
+    total_tasks: number;
+    open_tasks: number;
+    done_tasks: number;
+    cancelled_tasks: number;
+    completion_rate: number;
+    recent_velocity: { done_last_7_days: number };
+  }>();
+
+  for (const row of ((rows as any).rows ?? []) as Array<Record<string, unknown>>) {
+    const id = String(row.id);
+    const summary = summaries.get(id) ?? {
+      project: { id, name: String(row.name), prefix: row.prefix == null ? null : String(row.prefix) },
+      status_counts: {},
+      total_tasks: 0,
+      open_tasks: 0,
+      done_tasks: 0,
+      cancelled_tasks: 0,
+      completion_rate: 0,
+      recent_velocity: { done_last_7_days: 0 },
+    };
+    const status = row.status == null ? null : String(row.status);
+    const count = Number(row.count ?? 0);
+    if (status && count > 0) {
+      summary.status_counts[status] = count;
+      summary.total_tasks += count;
+      if (status === 'done') summary.done_tasks += count;
+      else if (status === 'cancelled') summary.cancelled_tasks += count;
+      else summary.open_tasks += count;
+    }
+    summary.recent_velocity.done_last_7_days += Number(row.done_last_7_days ?? 0);
+    summaries.set(id, summary);
+  }
+
+  const result = Array.from(summaries.values()).map((summary) => ({
+    ...summary,
+    completion_rate: summary.total_tasks > 0 ? Number((summary.done_tasks / summary.total_tasks).toFixed(2)) : 0,
+  }));
+
+  if (hasSpecificProject) {
+    if (!result[0]) return errorResult('project_progress: project not found');
+    return textResult(result[0]);
+  }
+
+  return textResult({ projects: result });
+}
+
+export async function humanProjectCreate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
+  return withIdempotency('project_create', args, ctx, async () => {
+    const name = typeof args.name === 'string' ? args.name.trim() : '';
+    const prefix = typeof args.prefix === 'string' ? args.prefix.trim().toUpperCase() : '';
+    if (!name || !/^[A-Z0-9]{2,6}$/.test(prefix)) return errorResult('name and a unique 2-6 character alphanumeric prefix are required');
+    // As on POST /api/projects: a guest cannot create a project, with or
+    // without a lead. A new one is connected to nothing they can see
+    // (lib/project-visibility.ts), and the prefix check would tell them which
+    // prefixes other projects use.
+    if ((await peopleViewer(ctx.org_id, ctx.user_id)).guest) {
+      return textResult({ error: "project_create: Guests can't create projects; ask a member", code: 'FORBIDDEN' }, true);
+    }
+    const leadResult = await resolveActiveMember(ctx, { user_id: args.lead_id, label: 'project_create lead' });
+    if (leadResult.error) return leadResult.error;
+    const [duplicate] = await db.select({ id: projects.id }).from(projects).where(and(eq(projects.org_id, ctx.org_id), eq(projects.prefix, prefix))).limit(1);
+    if (duplicate) return errorResult(`Project prefix ${prefix} is already in use`);
+    const [created] = await db.insert(projects).values({ org_id: ctx.org_id, name, prefix, description: typeof args.description === 'string' ? args.description : null, color: typeof args.color === 'string' ? args.color : null, icon: typeof args.icon === 'string' ? args.icon : null, lead_id: leadResult.user?.id ?? null }).returning();
+    return textResult({ created: true, project: created, url: `/tasks?project=${created!.id}` });
+  });
+}
+
+/** A project row as the caller may see it: a guest is not shown the task counter, which counts hidden tasks too (task-visibility.ts). */
+async function projectForViewer<T extends { task_counter: number }>(ctx: HumanToolContext, project: T): Promise<T | (Omit<T, 'task_counter'> & { task_counter: null })> {
+  return (await peopleViewer(ctx.org_id, ctx.user_id)).guest ? { ...project, task_counter: null } : project;
+}
+
+export async function humanProjectUpdate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
+  if (typeof args.project_id !== 'string') return errorResult('project_id is required');
+  if (args.name !== undefined && !projectNameSchema.safeParse(args.name).success) return errorResult('name must be a non-empty string');
+  return withIdempotency('project_update', args, ctx, async () => {
+    if (!(await userCanSeeProject(ctx, args.project_id as string))) return errorResult('Project not found');
+    const updates: Record<string, unknown> = {};
+    for (const field of ['name', 'description', 'color', 'icon'] as const) if (args[field] !== undefined) updates[field] = args[field];
+    // A project's lead reads all of its tasks, so a guest, who sees only the
+    // tasks of their projects (task-visibility.ts), cannot change who leads one.
+    if (args.lead_id !== undefined && (await peopleViewer(ctx.org_id, ctx.user_id)).guest) {
+      return textResult({ error: 'project_update: a guest cannot change a project lead', code: 'FORBIDDEN' }, true);
+    }
+    // Only an owner, an admin or the current lead may change who leads a
+    // project (lib/project-lead.ts), as on PATCH /api/projects/:id: checked
+    // before the new lead is looked up, and applied only while the lead is
+    // still the one it was checked against. An unchanged lead is not written.
+    let expectedLead: string | null | undefined;
+    if (args.lead_id !== undefined) {
+      const [current] = await db.select({ lead_id: projects.lead_id }).from(projects)
+        .where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id))).limit(1);
+      // A member id (trimmed) or null; a blank id means no lead, as the
+      // member lookup reads it.
+      if (args.lead_id !== null && typeof args.lead_id !== 'string') return errorResult('project_update: lead_id must be a member id or null');
+      const requested = typeof args.lead_id === 'string' && args.lead_id.trim() ? args.lead_id.trim() : null;
+      if (current && requested !== current.lead_id) {
+        const refusal = await projectLeadChangeRefusal(ctx.org_id, ctx.user_id, current.lead_id);
+        if (refusal) return textResult({ error: `project_update: ${refusal.error}`, code: refusal.code }, true);
+        expectedLead = current.lead_id;
+        if (requested === null) updates.lead_id = null;
+        else {
+          const leadResult = await resolveActiveMember(ctx, { user_id: requested, label: 'project_update lead' });
+          if (leadResult.error) return leadResult.error;
+          updates.lead_id = leadResult.user?.id ?? null;
+        }
+      }
+    }
+    if (Object.keys(updates).length === 0) {
+      if (args.lead_id !== undefined) {
+        const [unchanged] = await db.select().from(projects).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id))).limit(1);
+        if (unchanged) return textResult({ updated: false, project: await projectForViewer(ctx, unchanged), url: `/tasks?project=${unchanged.id}` });
+      }
+      return errorResult('At least one editable project field is required');
+    }
+    const [updated] = await db.update(projects).set(updates).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id),
+      expectedLead !== undefined ? leadChangeWriteCondition(ctx.org_id, ctx.user_id, expectedLead) : undefined)).returning();
+    if (!updated) {
+      const refusal = expectedLead !== undefined ? await projectLeadChangeRefusal(ctx.org_id, ctx.user_id, expectedLead) : null;
+      if (refusal) return textResult({ error: `project_update: ${refusal.error}`, code: refusal.code }, true);
+      return textResult({ error: 'project_update: the project lead changed meanwhile; read the project and try again', code: 'CONFLICT' }, true);
+    }
+    return textResult({ updated: true, project: await projectForViewer(ctx, updated!), url: `/tasks?project=${updated!.id}` });
+  });
+}
+
+export async function humanProjectArchive(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
+  if (typeof args.project_id !== 'string') return errorResult('project_id is required');
+  return withIdempotency('project_archive', args, ctx, async () => {
+    // Owner, admin or current lead only, never a guest, as REST (lib/project-lifecycle.ts), in the write itself.
+    const [updated] = await db.update(projects).set({ is_archived: args.archived !== false }).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id), projectLifecycleWriteCondition(ctx.org_id, ctx.user_id))).returning();
+    if (!updated) {
+      const [visible] = await db.select({ lead_id: projects.lead_id }).from(projects).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id))).limit(1);
+      const refusal = visible ? await projectLifecycleRefusal(ctx.org_id, ctx.user_id, visible.lead_id) : null;
+      if (refusal) return textResult({ error: `project_archive: ${refusal.error}`, code: refusal.code }, true);
+    }
+    return updated ? textResult({ archived: updated.is_archived, project: await projectForViewer(ctx, updated), url: `/tasks?project=${updated.id}` }) : errorResult('Project not found');
+  });
+}
+
+export async function humanTaskSavedViewList(args: { project_id?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'read:tasks'); if (scopeError) return scopeError;
+  const rows = await db.select().from(savedViews).where(and(visibleSavedViewSql(ctx.user_id, ctx.org_id), args.project_id ? eq(savedViews.project_id, args.project_id) : sql`true`)).orderBy(desc(savedViews.updated_at)).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
+  return textResult(rows);
+}
+
+export async function humanTaskSavedViewCreate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
+  const scopeError = requireScope(ctx, 'write:tasks'); if (scopeError) return scopeError;
+  return withIdempotency('task_saved_view_create', args, ctx, async () => {
+    if (typeof args.name !== 'string' || !args.name.trim() || !args.config || typeof args.config !== 'object') return errorResult('name and config are required');
+    // As REST: only an active owner or admin (from org_members) may share, and the
+    // project and config may name only live projects the caller can see (lib/saved-view-visibility.ts).
+    const canShare = args.is_shared === true && await canShareSavedViews(ctx.org_id, ctx.user_id);
+    const writeError = await savedViewWriteError(ctx.user_id, ctx.org_id, { project_id: args.project_id, config: args.config, is_shared: args.is_shared }, canShare);
+    if (writeError) return errorResult(writeError.error);
+    const [created] = await db.insert(savedViews).values({ org_id: ctx.org_id, user_id: ctx.user_id, project_id: typeof args.project_id === 'string' ? args.project_id : null, name: args.name.trim(), config: args.config, is_shared: args.is_shared === true }).returning();
+    return textResult({ created: true, saved_view: created });
+  });
+}
+
+export const tasksTools: HumanToolDescriptor[] = [
+  {
+    name: 'list_my_tasks', order: 32, mode: 'read', modeOrder: 19,
+    scope: 'read:tasks', scopeOrder: 15,
+    handler: humanListMyTasks,
+    schemaOrder: 39,
+    schema: () => ({
+      name: 'list_my_tasks',
+      title: 'List My Deft Tasks',
+      description: 'List tasks assigned to the connected human user. Human personal-MCP read: scoped to the token owner and requires read:tasks.',
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          status: { type: 'string', description: 'Optional task status filter, such as todo, in_progress, in_review, done, or cancelled.' },
+          include_completed: { type: 'boolean', description: 'Include done and cancelled tasks. Defaults to false.' },
+          filter: {
+            type: 'object',
+            properties: {
+              status: { type: 'string' },
+              project_id: { type: 'string' },
+            },
+            additionalProperties: false,
+          },
+          limit: { type: 'number', minimum: 1, maximum: 50 },
+        },
+      },
+    }),
+  },
+  {
+    name: 'task_get', order: 33, mode: 'read', modeOrder: 20,
+    scope: 'read:tasks', scopeOrder: 16,
+    handler: humanTaskGet,
+    schemaOrder: 40,
+    schema: () => ({
+      name: 'task_get',
+      title: 'Get Deft Task',
+      description: 'Fetch one visible task by id, including project key, assignee, recent comments, and recent activity. Human personal-MCP read: requires read:tasks.',
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: { task_id: { type: 'string' } },
+        required: ['task_id'],
+      },
+    }),
+  },
+  {
+    name: 'task_query', order: 35, mode: 'read', modeOrder: 21,
+    scope: 'read:tasks', scopeOrder: 17,
+    handler: humanTaskQuery,
+  },
+  {
+    name: 'task_saved_view_get', order: 36, mode: 'read', modeOrder: 22,
+    scope: 'read:tasks', scopeOrder: 18,
+    handler: humanTaskSavedViewGet,
+    schemaOrder: 51,
+    schema: () => ({
+      name: 'task_saved_view_get',
+      title: 'Get Deft Task Saved View',
+      description: 'Read one personal or shared saved task view as query configuration. Saved layouts are read-only through MCP. Human personal-MCP read: requires read:tasks.',
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: { saved_view_id: { type: 'string' } },
+        required: ['saved_view_id'],
+      },
+    }),
+  },
+  {
+    name: 'project_list', order: 37, mode: 'read', modeOrder: 23,
+    scope: 'read:workspace', scopeOrder: 19,
+    handler: humanProjectList,
+    schemaOrder: 41,
+    schema: () => ({
+      name: 'project_list',
+      title: 'List Deft Projects',
+      description: 'List active projects in the connected user workspace. Human personal-MCP read: requires read:workspace.',
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+          include_archived: { type: 'boolean' },
+          limit: { type: 'number', minimum: 1, maximum: 100 },
+        },
+      },
+    }),
+  },
+  {
+    name: 'resolve_project', order: 38, mode: 'read', modeOrder: 24,
+    scope: 'read:workspace', scopeOrder: 20,
+    handler: humanResolveProject,
+    schemaOrder: 42,
+    schema: () => ({
+      name: 'resolve_project',
+      title: 'Resolve Deft Project',
+      description: 'Resolve a human project name, prefix, or task key fragment to a Deft project id before creating tasks. Returns resolved/ambiguous/not_found plus candidates and confidence. Use this when a user says a project name in natural language. Human personal-MCP read: requires read:workspace.',
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Project name, prefix, or task key fragment such as Marketing Launch, MKT, or MKT-18.' },
+          limit: { type: 'integer', minimum: 1, maximum: 20 },
+        },
+        required: ['query'],
+      },
+    }),
+  },
+  {
+    name: 'project_get', order: 39, mode: 'read', modeOrder: 25,
+    scope: 'read:workspace', scopeOrder: 21,
+    handler: humanProjectGet,
+    schemaOrder: 43,
+    schema: () => ({
+      name: 'project_get',
+      title: 'Get Deft Project',
+      description: 'Fetch one project by id, including task counts and linked visible spaces. Human personal-MCP read: requires read:workspace.',
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: { project_id: { type: 'string' } },
+        required: ['project_id'],
+      },
+    }),
+  },
+  {
+    name: 'task_create', order: 43, mode: 'write', modeOrder: 11,
+    scope: 'write:tasks', scopeOrder: 35,
+    handler: humanTaskCreate,
+  },
+  {
+    name: 'task_update', order: 44, mode: 'write', modeOrder: 12,
+    scope: 'write:tasks', scopeOrder: 36,
+    handler: humanTaskUpdate,
+  },
+  {
+    name: 'task_bulk_update', order: 45, mode: 'write', modeOrder: 13,
+    scope: 'write:tasks', scopeOrder: 37,
+    handler: humanTaskBulkUpdate,
+    schemaOrder: 52,
+    schema: () => ({
+      name: 'task_bulk_update',
+      title: 'Bulk Update Deft Tasks',
+      description: 'Update up to 50 visible tasks atomically with the same canonical fields used by the task table. Reuse idempotency_key only for the same intent. Human personal-MCP write: requires write:tasks.',
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          task_ids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 50 },
+          updates: {
+            type: 'object',
+            properties: {
+              status: { type: 'string', enum: ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'cancelled'] },
+              priority: { type: 'string', enum: ['p0', 'p1', 'p2', 'p3'] },
+              assignee_id: { type: ['string', 'null'] },
+              due_date: { type: ['string', 'null'] },
+              start_date: { type: ['string', 'null'] },
+              estimation: { type: ['string', 'null'] },
+              add_label_ids: { type: 'array', items: { type: 'string' }, maxItems: 50 },
+              remove_label_ids: { type: 'array', items: { type: 'string' }, maxItems: 50 },
+            },
+            additionalProperties: false,
+          },
+          idempotency_key: { type: 'string', description: personalRetryKey },
+        },
+        required: ['task_ids', 'updates'],
+      },
+    }),
+  },
+  {
+    name: 'task_transition', order: 46, mode: 'write', modeOrder: 14,
+    scope: 'write:tasks', scopeOrder: 38,
+    handler: humanTaskTransition,
+    schemaOrder: 53,
+    schema: () => ({
+      name: 'task_transition',
+      title: 'Transition Deft Task',
+      description: 'Change one visible task status as the connected human user. Prefer this over task_update for status-only changes. Reuse idempotency_key only for the same intent. Human personal-MCP write: requires write:tasks.',
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          task_id: { type: 'string' },
+          status: { type: 'string', enum: ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'cancelled'] },
+          reason: { type: 'string' },
+          idempotency_key: { type: 'string', description: personalRetryKey },
+        },
+        required: ['task_id', 'status'],
+      },
+    }),
+  },
+  {
+    name: 'comment_on_task', order: 47, mode: 'write', modeOrder: 15,
+    scope: 'write:tasks', scopeOrder: 39,
+    handler: humanCommentOnTask,
+    schemaOrder: 54,
+    schema: () => ({
+      name: 'comment_on_task',
+      title: 'Comment On Deft Task',
+      description: 'Add a comment to a visible task as the connected human user. Reuse idempotency_key only for the same intent. Human personal-MCP write: requires write:tasks.',
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          task_id: { type: 'string' },
+          content: { type: 'string' },
+          idempotency_key: { type: 'string', description: personalRetryKey },
+        },
+        required: ['task_id', 'content'],
+      },
+    }),
+  },
+  {
+    name: 'project_progress', order: 57, mode: 'read', modeOrder: 38,
+    scope: 'read:tasks', scopeOrder: 28,
+    handler: humanProjectProgress,
+  },
+  {
+    name: 'project_create', order: 98, mode: 'write', modeOrder: 35,
+    scope: 'write:workspace', scopeOrder: 75,
+    handler: humanProjectCreate,
+    schemaOrder: 27,
+    schema: () => write('project_create', 'Create Deft Project', 'Create a project with fixed Deft workflow defaults.', { name: { type: 'string' }, prefix: { type: 'string', minLength: 2, maxLength: 6 }, description: { type: 'string' }, color: { type: 'string' }, icon: { type: 'string' }, lead_id: id('Optional member user id') }, ['name', 'prefix']),
+  },
+  {
+    name: 'project_update', order: 99, mode: 'write', modeOrder: 36,
+    scope: 'write:workspace', scopeOrder: 76,
+    handler: humanProjectUpdate,
+    schemaOrder: 28,
+    schema: () => write('project_update', 'Update Deft Project', 'Update editable fields on an active project. Prefixes remain immutable.', { project_id: id('Project id'), name: { type: 'string' }, description: { type: ['string', 'null'] }, color: { type: ['string', 'null'] }, icon: { type: ['string', 'null'] }, lead_id: { type: ['string', 'null'] } }, ['project_id']),
+  },
+  {
+    name: 'project_archive', order: 100, mode: 'write', modeOrder: 37,
+    scope: 'write:workspace', scopeOrder: 77,
+    handler: humanProjectArchive,
+    schemaOrder: 29,
+    schema: () => write('project_archive', 'Archive Or Restore Deft Project', 'Archive or unarchive a project without deleting its task history.', { project_id: id('Project id'), archived: { type: 'boolean', description: 'Defaults to true.' } }, ['project_id']),
+  },
+  {
+    name: 'task_saved_view_list', order: 101, mode: 'read', modeOrder: 59,
+    scope: 'read:tasks', scopeOrder: 78,
+    handler: humanTaskSavedViewList,
+    schemaOrder: 30,
+    schema: () => read('task_saved_view_list', 'List Deft Task Saved Views', 'List personal and shared task views available to the connected user.', { project_id: id('Optional project id'), limit: limit() }),
+  },
+  {
+    name: 'task_saved_view_create', order: 102, mode: 'write', modeOrder: 38,
+    scope: 'write:tasks', scopeOrder: 79,
+    handler: humanTaskSavedViewCreate,
+    schemaOrder: 31,
+    schema: () => write('task_saved_view_create', 'Create Deft Task Saved View', 'Save task filters, sorting, grouping, and columns as a personal view. Admins may share it.', { name: { type: 'string' }, project_id: id('Optional project id'), config: { type: 'object', additionalProperties: true }, is_shared: { type: 'boolean' } }, ['name', 'config']),
+  },
+];

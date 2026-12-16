@@ -8,7 +8,7 @@ import { useAuth } from '@/lib/auth-context';
 import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
 import { Checkbox } from '@/components/controls/checkbox';
 import { OAUTH_REDIRECT_REFUSED, oauthRedirectTarget } from '@/lib/oauth-redirect-target';
-import { accessPreset, accessSummary, isActionScope, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
+import { accessPreset, accessSummary, appAccess, guestAppLabel, isActionScope, narrowerChoices, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
 
 type Preview = {
   issuer: string;
@@ -26,22 +26,22 @@ type Preview = {
 };
 
 const SCOPE_LABELS: Record<string, string> = {
-  'read:workspace': 'Workspace map, people, projects, receipts, and activity',
-  'read:wiki': 'Company, channel, and personal knowledge',
+  'read:workspace': 'Read Drive documents you can open, including your private Drive documents, plus people, projects, receipts, inbox and activity. Read visible calendar event details, including descriptions and links, even without read:calendar.',
+  'read:wiki': 'Read accessible wiki pages, including company, channel and personal memory',
   'read:tasks': 'Tasks, comments, progress, and workload',
   'read:messages': 'Visible spaces, threads, unread work, and search',
   'read:calendar': 'Native and subscribed calendar context',
-  'read:modules': 'All enabled workspace Apps and their records (read only)',
-  'read:apps': 'Installed App identities, reviewed grants, bindings, and health',
-  'invoke:apps': 'Discover, prepare, and invoke reviewed App actions as you',
-  'read:app-runs': 'Inspect authorized App Run status, safe previews, and retained results',
-  'write:tasks': 'Create, update, transition, and comment on tasks',
+  'read:modules': 'Read App records you can access',
+  'read:apps': 'List and inspect App actions. Inspecting actions for specific records also needs read:modules.',
+  'invoke:apps': 'Run record actions with read:modules, propose batches for review with App action discovery or cancel unsent work in your batches with App run access.',
+  'read:app-runs': 'Read authorized App runs, results and your own batch status.',
+  'write:tasks': 'Create, update and comment on tasks, including bulk updates',
   'write:messages': 'Post messages into spaces and DMs you can access',
-  'write:wiki': 'Create and update wiki knowledge',
+  'write:wiki': 'Create and update wiki pages and save workspace memory. Guests cannot save workspace memory.',
   'write:calendar': 'Create, update, and cancel native calendar events',
-  'write:modules': 'Create, update, and archive records in apps that are on',
-  'write:workspace': 'Manage notes, inbox, approvals, projects, and agent operations',
-  offline_access: 'Keep this connector signed in by allowing secure refresh-token rotation',
+  'write:modules': 'Create, update and archive App records. Bulk creation needs approval in Deft.',
+  'write:workspace': 'Create, edit and trash Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents.',
+  offline_access: 'Include offline_access in the permissions sent to the app. Clearing this box does not prevent renewal.',
 };
 
 export default function OAuthAuthorizePage() {
@@ -161,13 +161,17 @@ function OAuthAuthorizeContent() {
   const canWriteCalendar = selectedScopes.includes('write:calendar');
   const canWriteModules = selectedScopes.includes('write:modules');
   const canWriteWorkspace = selectedScopes.includes('write:workspace');
-  const canInvokeApps = selectedScopes.includes('invoke:apps');
+  const guest = user?.role === 'guest';
+  const apps = appAccess(selectedScopes, guest, availableScopes);
+  const scopeLabel = (scope: string) => (guest ? guestAppLabel(scope) : undefined) ?? SCOPE_LABELS[scope] ?? scope;
   // A permission the page has no words for is listed by its name.
   const otherActions = selectedScopes.filter((scope) => isActionScope(scope) && !(scope in SCOPE_LABELS));
   const hasResourceScope = selectedScopes.some((scope) => scope !== 'offline_access');
-  const hasWriteAccess = selectedScopes.some(isActionScope);
-  const accessLabel = hasWriteAccess ? 'Workspace helper access' : hasResourceScope ? 'Knowledge access' : 'No access chosen';
+  const hasWriteAccess = apps.effective.some(isActionScope);
+  const inactiveOnly = hasResourceScope && !apps.effective.some(scope => scope !== 'offline_access');
+  const accessLabel = inactiveOnly && guest ? 'Unavailable for guests' : hasWriteAccess || inactiveOnly ? 'Workspace helper access' : hasResourceScope ? 'Knowledge access' : 'No access chosen';
   const preset = accessPreset(selectedScopes, availableScopes);
+  const choices = narrowerChoices(selectedScopes);
 
   return (
     <AuthScreen width="xl" align="top">
@@ -181,10 +185,13 @@ function OAuthAuthorizeContent() {
         {preview && (
           <div className="flex flex-col gap-2">
             <span className="deft-chip self-start">
-              <ShieldCheck size={14} /> {accessLabel}
+              <ShieldCheck size={14} /> {inactiveOnly && !guest && 'Requested '}{accessLabel}
             </span>
             <p className="text-[14px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
-              {accessSummary(selectedScopes, user?.email ?? 'your Deft user')}
+              {inactiveOnly
+                ? guest ? 'These selections provide no access for your current role.' : 'The selected App permissions cannot be used on their own.'
+                : accessSummary(apps.effective, user?.email ?? 'your Deft user')}
+              {' '}Ask for updates each time. Guests cannot create projects or use App records. Only owners and admins can pause agents.
             </p>
           </div>
         )}
@@ -220,8 +227,20 @@ function OAuthAuthorizeContent() {
               </div>
               {preview.scope_selection_mode === 'deft-choice' && (
                 <div className="mt-4 rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-3 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
-                  <strong className="text-[var(--on-surface)]">{preview.client.client_name} did not specify OAuth permissions.</strong>{' '}
-                  Deft started this connection in read-only mode. You can explicitly add write access below, but the AI app may still limit write actions based on its plan, workspace controls, or connection mode.
+                  <strong className="text-[var(--on-surface)]">{preview.client.client_name} lets you choose permissions here.</strong>{' '}
+                  When the app requests no permissions, Deft starts read-only. Your plan and workspace rules still apply.
+                </div>
+              )}
+              {choices.length > 0 && (
+                <div className="mt-4">
+                  <p className="text-sm">Keep only the checked permissions for one area</p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {choices.map(({ area, scopes }) => (
+                      <button key={area} type="button" className="deft-pill min-h-11" onClick={() => setSelectedScopes(scopes)}>
+                        {area}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
@@ -229,7 +248,7 @@ function OAuthAuthorizeContent() {
                   <div className="deft-label">Read</div>
                   <div className="mt-2 space-y-2">
                     {groups.read.map((scope) => (
-                      <ScopeBox key={scope} title={scope} body={SCOPE_LABELS[scope] ?? scope} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
+                      <ScopeBox key={scope} title={scope} body={scopeLabel(scope)} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
                     ))}
                   </div>
                 </div>
@@ -238,7 +257,7 @@ function OAuthAuthorizeContent() {
                   {groups.actions.length > 0 ? (
                     <div className="mt-2 space-y-2">
                       {groups.actions.map((scope) => (
-                        <ScopeBox key={scope} title={scope} body={SCOPE_LABELS[scope] ?? scope} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
+                        <ScopeBox key={scope} title={scope} body={scopeLabel(scope)} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
                       ))}
                     </div>
                   ) : (
@@ -248,9 +267,16 @@ function OAuthAuthorizeContent() {
               </div>
               {groups.session.map((scope) => (
                 <div key={scope} className="mt-4">
-                  <ScopeBox title="Stay connected" body={SCOPE_LABELS[scope]!} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
+                  <ScopeBox title="Offline access request" body={SCOPE_LABELS[scope]!} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
                 </div>
               ))}
+              <p className="mt-3 text-sm">The app can renew this connection even without offline_access. Revoke it in Personal AI connections to stop access.</p>
+              {apps.warning && (
+                <p role="status" className="mt-3 text-sm">
+                  {apps.warning}
+                </p>
+              )}
+              {apps.reads.map(detail => <p key={detail} className="mt-3 text-sm">{detail}</p>)}
             </section>
 
             <section className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-4">
@@ -264,7 +290,7 @@ function OAuthAuthorizeContent() {
                       <>
                         <Can>Create tasks in projects you can access</Can>
                         <Can>Comment on visible tasks</Can>
-                        <Can>Update visible task fields, including status</Can>
+                        <Can>Change visible task fields and status, including bulk updates</Can>
                       </>
                     ) : (
                       <Cannot>Create or update tasks</Cannot>
@@ -275,7 +301,7 @@ function OAuthAuthorizeContent() {
                       <Cannot>Post chat messages</Cannot>
                     )}
                     {canWriteWiki ? (
-                      <Can>Create and update wiki knowledge pages</Can>
+                      <Can>Create and update wiki pages within your role. Guests cannot save workspace memory.</Can>
                     ) : (
                       <Cannot>Edit wiki pages</Cannot>
                     )}
@@ -283,18 +309,19 @@ function OAuthAuthorizeContent() {
                       <Can>Manage your native Deft calendar events</Can>
                     )}
                     {canWriteModules ? (
-                      <Can>Create, update, and archive records in apps that are on</Can>
+                      user?.role === 'guest' ? (
+                        <Cannot>Use App records as a guest</Cannot>
+                      ) : (
+                        <Can>Create, update and archive App records. Bulk record creation needs approval in Deft.</Can>
+                      )
                     ) : (
                       <Cannot>Edit app records</Cannot>
                     )}
                     {canWriteWorkspace && (
-                      <Can>Manage notes, inbox, approvals, projects, and agent operations</Can>
+                      <Can>Create, edit and trash Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents within your role.</Can>
                     )}
-                    {canInvokeApps ? (
-                      <Can>Run reviewed App actions as you</Can>
-                    ) : (
-                      <Cannot>Run App actions</Cannot>
-                    )}
+                    {apps.writes.map(detail => <Can key={detail}>{detail}</Can>)}
+                    {!apps.canInvoke && <Cannot>Run App actions on records</Cannot>}
                     {otherActions.map((scope) => <Can key={scope}>{scope}</Can>)}
                   </>
                 ) : (
@@ -303,7 +330,7 @@ function OAuthAuthorizeContent() {
                     <Cannot>Post messages</Cannot>
                     <Cannot>Edit wiki pages</Cannot>
                     <Cannot>Edit app records</Cannot>
-                    <Cannot>Run App actions</Cannot>
+                    <Cannot>Run App actions on records</Cannot>
                     <Cannot>Access private spaces you are not part of</Cannot>
                   </>
                 )}

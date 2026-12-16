@@ -1,9 +1,10 @@
 'use client';
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Bot, Check, ChevronDown, Code2, Copy, Globe2, KeyRound, Plug, Wrench } from 'lucide-react';
 import { api } from '@/lib/api';
+import { appAccess, guestAppLabel, narrowerChoices } from '@/lib/oauth-access-preset';
 import { useSetPageContext } from '@/components/app-header-context';
 import { SettingsSteps } from '@/components/settings-steps';
 import styles from './page.module.css';
@@ -29,9 +30,9 @@ const WRITE_SCOPES = [
 ];
 const COLLABORATE_SCOPES = [...READ_SCOPES, 'write:tasks', 'write:messages', 'write:wiki', 'write:modules'];
 const ALL_SCOPES = [...READ_SCOPES, ...WRITE_SCOPES];
-const APP_SCOPES = ['read:apps', 'invoke:apps', 'read:app-runs', 'read:app-private-resources'];
+const APP_SCOPES = ['read:apps', 'invoke:apps', 'read:app-runs'];
 const APP_WORK_SCOPES = ['read:modules', 'write:modules', 'read:tasks', 'write:tasks', ...APP_SCOPES];
-const AVAILABLE_SCOPES = [...ALL_SCOPES, ...APP_SCOPES];
+const AVAILABLE_SCOPES = [...ALL_SCOPES, ...APP_SCOPES, 'read:app-private-resources'];
 
 type ClientId = 'codex' | 'claude-code' | 'claude-desktop' | 'remote-web' | 'headless' | 'custom' | 'agent-employee';
 type AccessPreset = 'read' | 'work' | 'apps' | 'operate' | 'custom';
@@ -52,7 +53,7 @@ const CLIENT_OPTIONS: ClientOption[] = [
     name: 'Codex',
     fit: 'Recommended token setup',
     detail:
-      'Best for owner-operator workflows: triage messages, read tasks, write wiki, post updates, and leave receipts.',
+      'Review messages and tasks. With write access, update wiki pages and post replies as yourself.',
     setupKind: 'token',
     defaultPreset: 'work',
     tokenName: 'Codex',
@@ -61,7 +62,7 @@ const CLIENT_OPTIONS: ClientOption[] = [
     id: 'claude-code',
     name: 'Claude Code',
     fit: 'Token setup',
-    detail: 'Use the Claude Code CLI with Deft as a remote HTTP MCP server and a bearer header.',
+    detail: 'Connect Claude Code over HTTP with a personal token. Choose only the permissions you need.',
     setupKind: 'token',
     defaultPreset: 'work',
     tokenName: 'Claude Code',
@@ -71,7 +72,7 @@ const CLIENT_OPTIONS: ClientOption[] = [
     name: 'Claude / Claude Desktop',
     fit: 'Remote OAuth connector',
     detail:
-      'Add Deft from Claude settings, not inside a chat. Claude connects from Anthropic cloud and authenticates through OAuth.',
+      'Add Deft in Claude settings if your account allows custom connectors. Review the permissions in Deft when you connect.',
     setupKind: 'oauth',
     defaultPreset: 'read',
     tokenName: 'Claude connector',
@@ -81,7 +82,7 @@ const CLIENT_OPTIONS: ClientOption[] = [
     name: 'ChatGPT / hosted AI apps',
     fit: 'Plan-dependent access',
     detail:
-      'ChatGPT Pro currently supports read/fetch. Full read/write MCP requires an eligible Business or Enterprise/Edu workspace using Developer Mode.',
+      'Check whether your account and workspace allow custom apps and write actions. Some accounts can only search and read.',
     setupKind: 'oauth',
     defaultPreset: 'read',
     tokenName: 'Remote AI app',
@@ -89,9 +90,9 @@ const CLIENT_OPTIONS: ClientOption[] = [
   {
     id: 'headless',
     name: 'Headless / automation',
-    fit: 'Full workspace operation',
+    fit: 'Workspace actions',
     detail:
-      'For scripts and AI clients that operate notes, inbox, approvals, projects, calendar, and agent state without opening Deft.',
+      'For scripts that check your inbox, manage projects or update calendar events. Some actions still need Deft.',
     setupKind: 'token',
     defaultPreset: 'operate',
     tokenName: 'Headless operator',
@@ -120,31 +121,31 @@ const PRESETS: Array<{ id: AccessPreset; title: string; detail: string; scopes: 
   {
     id: 'read',
     title: 'Read and answer',
-    detail: 'Can answer questions using visible workspace, task, chat, calendar, wiki, and app context.',
+    detail: 'Read Drive documents you can open, including your private documents, and answer questions about your workspace, tasks, chats, calendar, wiki, personal memory and App records.',
     scopes: READ_SCOPES,
   },
   {
     id: 'work',
     title: 'Collaborate in work',
-    detail: 'Can create and update tasks and app records, post messages, and maintain wiki knowledge as you.',
+    detail: 'Read the same data as Read and answer, including private Drive documents and personal memory. Create and update tasks and App records, post messages and edit the wiki as you. Bulk record creation needs approval in Deft.',
     scopes: COLLABORATE_SCOPES,
   },
   {
     id: 'apps',
     title: 'Work with installed Apps',
-    detail: 'Discover Apps such as CRM, manage records and linked tasks, run configured actions through their approval policies, and read execution results.',
+    detail: 'Read, create, comment on and update accessible tasks, including bulk updates and unlinked tasks. Manage App records, run configured actions under App approval policies and read results. Bulk record creation needs approval in Deft. For private App context, choose permissions individually and review access for this token separately.',
     scopes: APP_WORK_SCOPES,
   },
   {
     id: 'operate',
     title: 'Operate the workspace',
-    detail: 'Adds calendar writes plus notes, inbox, approvals, projects, and agent operations for headless use.',
+    detail: 'Read private Drive documents and personal memory. Create and update tasks and App records, post messages and edit the wiki as you. Create, trash and edit Drive documents. Edits may become suggestions. Manage calendar events, inbox, approvals, projects and agents. Bulk record creation needs approval in Deft.',
     scopes: ALL_SCOPES,
   },
   {
     id: 'custom',
     title: 'Choose individually',
-    detail: 'Turn each read and write permission on or off yourself.',
+    detail: 'Switching to this option from the menu keeps only the selected standard read permissions. Choosing an area keeps its checked permissions, including writes. Changing apps resets your choices.',
     scopes: READ_SCOPES,
   },
 ];
@@ -160,7 +161,7 @@ const CONTEXT_PACKET_CARDS = [
   },
   {
     title: 'Personal memory',
-    detail: 'Private notes and memories scoped to the connected human user.',
+    detail: 'Your personal wiki memory uses read:wiki. Private notes are Drive documents and use read:workspace.',
   },
 ];
 
@@ -372,44 +373,58 @@ function RecentActionList({ actions }: { actions?: OAuthAuditAction[] }) {
   );
 }
 
-function permissionLabel(scope: string) {
+const pendingDetails: Record<Exclude<AccessPreset, 'custom'>, string> = {
+  read: 'Requested access to read Drive documents you can open, including private documents, as well as your tasks, chats, calendar, wiki and personal memory. App records require a verified non-guest role.',
+  work: 'Requested access to read private Drive documents and personal memory, update tasks, post messages and edit the wiki. App records require a verified non-guest role.',
+  apps: 'Requested access to tasks and installed Apps. App records and actions depend on your workspace role.',
+  operate: 'Requested access to read private Drive documents and personal memory, update tasks, post messages, edit the wiki and manage calendar events and inbox. The request includes permission to create, trash and edit Drive documents. Edits may become suggestions. App records, approvals, projects and agents depend on your workspace role.',
+};
+
+function permissionLabel(scope: string, guest: boolean | null) {
+  if (guest === null && guestAppLabel(scope)) return 'App access depends on your verified workspace role.';
+  const restriction = guest && guestAppLabel(scope);
+  if (restriction) return restriction;
   const labels: Record<string, string> = {
-    'read:workspace': 'View workspace context, people and projects',
-    'read:wiki': 'Read accessible knowledge and memory',
+    'read:workspace': 'Read Drive documents you can open, including your private Drive documents, plus people, inbox, projects, activity and visible calendar event details, including descriptions and links',
+    'read:wiki': 'Read accessible wiki pages, including company, channel and personal memory',
     'read:tasks': 'Read tasks, comments and progress',
     'read:messages': 'Read accessible conversations and unread messages',
     'read:calendar': 'Read your calendar context',
     'read:modules': 'Read accessible app records',
-    'write:tasks': 'Create and update tasks and comments',
+    'write:tasks': 'Create, update and comment on tasks, including bulk updates',
     'write:messages': 'Post messages in conversations you can access',
-    'write:wiki': 'Create and update accessible knowledge',
+    'write:wiki': 'Create and update wiki pages and save workspace memory. Guests cannot save workspace memory.',
     'write:calendar': 'Create, update and cancel your Deft events',
-    'write:modules': 'Create, update and archive app records',
-    'write:workspace': 'Manage your notes, inbox, approvals, projects and agent operations',
-    'read:apps': 'View installed apps, permissions and health',
-    'invoke:apps': 'Prepare and invoke reviewed app actions',
-    'read:app-runs': 'Read authorized app run status and results',
-    'read:app-private-resources': 'Use separately reviewed private App context grants for this exact credential',
+    'write:modules': 'Create, update and archive App records. Bulk record creation needs approval in Deft.',
+    'write:workspace': 'Create, trash and edit Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents.',
+    'read:apps': 'List and inspect App actions. Inspecting actions for specific records also needs read:modules.',
+    'invoke:apps': 'Run record actions with read:modules, propose batches for review with read:apps or cancel unsent work in your batches with read:app-runs.',
+    'read:app-runs': 'Read authorized App runs, results and your own batch status.',
+    'offline_access': 'Offline access request. The app can renew this connection even without this permission.',
+    'read:app-private-resources': 'Read private App context only after separate approval for this token and source. Unavailable to guests.',
   };
   return labels[scope] ?? scope;
 }
 
-function accessSummary(scopes: string[]) {
-  if (!scopes.length) return 'No permissions granted.';
-  if (scopes.every((scope) => scope.startsWith('read:'))) return 'Read-only access within its granted permissions.';
-  if (scopes.some((scope) => scope.startsWith('write:') || scope.startsWith('invoke:')))
-    return 'Can read or make changes within its granted permissions.';
-  return 'Access is defined by the permissions below.';
+function accessSummary(selected: string[], guest: boolean | null, existing = false) {
+  if (guest === null) return 'Verify your workspace role to see available actions.';
+  const { effective, reads, writes, warning } = appAccess(selected, guest, existing ? 'existing' : 'confirmation');
+  const scopes = effective.filter(scope => scope !== 'offline_access');
+  if (!scopes.length) return warning || 'No permissions granted.';
+  const summary = scopes.every(scope => scope.startsWith('read:'))
+    ? 'Read-only access within its granted permissions.'
+    : 'Can make changes within its granted permissions.';
+  return [summary, ...reads, ...writes, warning].filter(Boolean).join(' ');
 }
 
-function PermissionDetails({ scopes }: { scopes: string[] }) {
+function PermissionDetails({ scopes, guest }: { scopes: string[]; guest: boolean | null }) {
   return (
     <details className="mt-3 text-sm">
       <summary className="cursor-pointer font-medium">View {scopes.length} permissions</summary>
       <ul className="mt-3 space-y-3">
         {scopes.map((scope) => (
           <li key={scope}>
-            <span className="block">{permissionLabel(scope)}</span>
+            <span className="block">{permissionLabel(scope, guest)}</span>
             <code className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
               {scope}
             </code>
@@ -445,7 +460,9 @@ function CopyControl({
 }
 
 export default function McpAccessPage() {
+  const permissionId = useId();
   useSetPageContext(<span className="text-sm font-semibold">Personal AI connections</span>, []);
+  const [guest, setGuest] = useState<boolean | null>(null);
   const [tokens, setTokens] = useState<McpToken[]>([]);
   const [remote, setRemote] = useState<RemoteReadiness | null>(null);
   const [grants, setGrants] = useState<OAuthGrant[]>([]);
@@ -511,6 +528,7 @@ export default function McpAccessPage() {
   const load = useCallback(async () => {
     const request = ++loadRequest.current;
     setLoading(true);
+    setGuest(null);
     const resources = [
       ['Personal tokens', '/api/mcp-access/tokens'],
       ['Connector settings', '/api/oauth/readiness'],
@@ -526,7 +544,9 @@ export default function McpAccessPage() {
     );
     if (request !== loadRequest.current) return;
     const [tokenResult, readinessResult, grantResult, historyResult] = results;
-    if (tokenResult.status === 'fulfilled') {
+    if (tokenResult.status === 'fulfilled' && tokenResult.value) {
+      const flag = tokenResult.value.is_guest;
+      setGuest(typeof flag === 'boolean' ? flag : null);
       setTokens(tokenResult.value.tokens ?? []);
       setEndpoint(tokenResult.value.mcp_endpoint_url ?? '');
     }
@@ -552,7 +572,7 @@ export default function McpAccessPage() {
     setAccessPreset(client.defaultPreset);
     setTokenName(client.tokenName);
     setNewToken(null);
-    if (client.defaultPreset === 'custom') setCustomScopes(READ_SCOPES);
+    setCustomScopes(READ_SCOPES);
   }
 
   function toggleCustomScope(scope: string) {
@@ -573,7 +593,7 @@ export default function McpAccessPage() {
   }
 
   async function createToken() {
-    if (busy || newToken || !selectedScopes.length) return;
+    if (busy || newToken || guest === null || !selectedScopes.length) return;
     setBusy(true);
     setError(null);
     try {
@@ -675,14 +695,14 @@ export default function McpAccessPage() {
     ? [
         'In Claude, open Settings or Customize -> Connectors. Do not paste MCP JSON or tokens into a chat.',
         'Add a custom connector and use the Connector URL below.',
-        'Click Connect in Claude. On the Deft approval screen, choose the exact read and write permissions before allowing access.',
+        'Click Connect in Claude. Check the read permissions in Deft and select only the write permissions you need. If Claude requests read-only access, reconnect with a request for write access.',
         'Enable the connector for the chat where Claude should use Deft tools.',
       ]
     : [
         'In ChatGPT web, enable developer mode for an eligible account, then open Settings -> Apps -> Create.',
         'Use the Connector URL below and choose OAuth authentication. Deft publishes the discovery metadata automatically.',
-        'Click Scan Tools and complete the Deft authorization screen. Deft starts scope-less connections read-only; add write permissions only when your ChatGPT plan supports full MCP.',
-        "Create the draft app, enable it in a new chat, and confirm a read. On Business or Enterprise/Edu, test a write action and approve ChatGPT's confirmation prompt.",
+        'Click Scan Tools and review permissions in Deft. If the app specifies no permissions, Deft starts read-only. Choose write permissions only if your account supports actions.',
+        "Enable the draft app in a new chat and test a read. If you allowed writes, review any confirmation before making a change.",
       ];
   const claudeConnectorFields = [
     {
@@ -730,12 +750,14 @@ export default function McpAccessPage() {
   );
   const inventoryFailures = loadFailures.filter((name) => name === 'Personal tokens' || name === 'App authorizations');
   const selectedPreset = PRESETS.find((preset) => preset.id === accessPreset)!;
+  const choices = narrowerChoices(selectedScopes);
+  const apps = guest === null ? null : appAccess(selectedScopes, guest);
   const verificationConnection = tokenSetupClient
     ? issuedConnection
     : grants.find((grant) => grant.id === selectedGrantId);
   const verificationUnavailable = loadFailures.includes(tokenSetupClient ? 'Personal tokens' : 'App authorizations');
-  const promptScopes = verificationConnection?.scopes ?? selectedScopes;
-  const prompt = promptScopes.includes('read:modules') && promptScopes.includes('read:apps') && promptScopes.includes('read:tasks')
+  const promptScopes = verificationConnection?.scopes ?? (tokenSetupClient ? selectedScopes : []);
+  const prompt = guest === false && promptScopes.includes('read:modules') && promptScopes.includes('read:apps') && promptScopes.includes('read:tasks')
     ? READ_TEST_PROMPTS[4]
     : promptScopes.includes('read:messages')
     ? READ_TEST_PROMPTS[0]
@@ -743,7 +765,11 @@ export default function McpAccessPage() {
       ? READ_TEST_PROMPTS[1]
       : promptScopes.includes('read:wiki')
         ? READ_TEST_PROMPTS[2]
-        : READ_TEST_PROMPTS[3];
+        : promptScopes.includes('read:workspace')
+          ? READ_TEST_PROMPTS[3]
+          : promptScopes.includes('read:calendar')
+            ? 'List my calendar events for today.'
+            : 'List the Deft tools available to this connection without making changes.';
   const border = { borderColor: 'var(--ghost-border)' };
   const muted = { color: 'var(--text-secondary)' };
 
@@ -759,14 +785,22 @@ export default function McpAccessPage() {
     setSetupOpen(false);
   }
 
-  function finishSetup() {
-    closeSetup();
-    setSetupStarted(false);
-    setSetupStep(0);
+  function resetSetup() {
+    setCustomScopes(READ_SCOPES);
+    setAccessPreset(selectedClientOption.defaultPreset);
+    setTokenName(selectedClientOption.tokenName);
     setNewToken(null);
     setIssuedTokenId(null);
     setTokenSaved(false);
     setSelectedGrantId('');
+    setError(null);
+    moveStep(0);
+  }
+
+  function finishSetup() {
+    closeSetup();
+    setSetupStarted(false);
+    resetSetup();
   }
 
   return (
@@ -800,7 +834,10 @@ export default function McpAccessPage() {
                     Your connections
                   </h2>
                   <p className="mt-1 text-sm" style={muted}>
-                    These apps act as you and can only access work you can see.
+                    These apps act as you. Ask for updates each time. A read-only connection cannot make changes.
+                    To request write access, reconnect with the permissions you need if your account allows it.
+                    Document edits may become suggestions. Use Deft for chat corrections, uploads, meeting invitations
+                    and room membership, or to change who can open an existing document.
                   </p>
                 </div>
                 <button
@@ -862,7 +899,7 @@ export default function McpAccessPage() {
                       ? 'Try a different name or clear your search.'
                       : inventoryFailures.length
                         ? 'Refresh to try loading your connections again.'
-                        : 'Bring your workspace into Codex, Claude or another supported client.'}
+                        : 'Ask for updates each time. With read:workspace, the app can read your private Drive documents. With read:wiki, it can read your personal memory.'}
                   </p>
                   {connectionQuery.trim() && (
                     <button type="button" onClick={() => setConnectionQuery('')} className="mt-3 text-sm underline">
@@ -896,9 +933,10 @@ export default function McpAccessPage() {
                         <div>
                           <h3 className="text-sm font-semibold">Access</h3>
                           <p className="mt-1 text-sm" style={muted}>
-                            {accessSummary(connection.scopes)}
+                            {accessSummary(connection.scopes, guest, true)}
+                            {connection.kind !== 'token' && ' The app can renew this connection even without offline_access. Revoke it here to stop access.'}
                           </p>
-                          <PermissionDetails scopes={connection.scopes} />
+                          <PermissionDetails guest={guest} scopes={connection.scopes} />
                         </div>
                         <div>
                           <h3 className="text-sm font-semibold">Recent activity</h3>
@@ -1026,7 +1064,7 @@ export default function McpAccessPage() {
                         <p className="mt-3 text-xs" style={muted}>
                           {connection.label} · Last used {formatDate(connection.last_used_at)}
                         </p>
-                        <PermissionDetails scopes={connection.scopes} />
+                        <PermissionDetails guest={guest} scopes={connection.scopes} />
                         <RecentActionList actions={connection.recent_actions} />
                       </details>
                     ))
@@ -1065,13 +1103,19 @@ export default function McpAccessPage() {
             </h2>
             <p className="mb-7 mt-2 text-sm leading-6" style={muted}>
               {setupStep === 0
-                ? 'Choose an app to see its setup instructions.'
+                ? 'Choose an app. Ask for updates each time. Deft does not push updates to the app.'
                 : setupStep === 1
-                  ? 'Choose the access this app needs. Every action is recorded under your name.'
+                  ? 'Choose the access this app needs. Reconnect to change permissions and refresh the tool list in your app.'
                   : setupStep === 2
                     ? 'Complete the setup in your app, then come back to check its activity.'
                     : 'Run a request from your app and check whether Deft receives it.'}
             </p>
+            {setupStep < 2 && (
+              <div className="mb-5 space-y-2 text-sm leading-6" style={muted}>
+                <p><code>read:workspace</code> includes your private Drive documents, notes and visible calendar event details, even without read:calendar. <code>read:wiki</code> includes your personal memory.</p>
+                <p>Guests cannot create projects or use App records. Only owners and admins can pause agents.</p>
+              </div>
+            )}
             {error && (
               <p
                 role="alert"
@@ -1106,7 +1150,7 @@ export default function McpAccessPage() {
                       <span className="block text-sm font-semibold">{client.name}</span>
                       <span className="mt-1 block text-xs leading-5" style={muted}>
                         {client.setupKind === 'oauth'
-                          ? 'Connect through your app’s settings using Deft authorization.'
+                          ? client.detail
                           : client.setupKind === 'agent'
                             ? 'A shared worker with its own workspace access.'
                             : client.setupKind === 'advanced'
@@ -1122,6 +1166,16 @@ export default function McpAccessPage() {
               </div>
             )}
 
+            {tokenSetupClient && !newToken && guest === null && (setupStep === 1 || setupStep === 2) && (
+              <div role="status" className="mb-4 text-sm">
+                {loading ? 'Checking your workspace role.' : (
+                  <>
+                    We could not verify your workspace role. Your choices are saved on this page.{' '}
+                    <button type="button" className="underline" onClick={() => void load()}>Retry role check</button>
+                  </>
+                )}
+              </div>
+            )}
             {setupStep === 1 &&
               (tokenSetupClient ? (
                 <fieldset disabled={busy || !!newToken} className="min-w-0 space-y-5">
@@ -1129,7 +1183,10 @@ export default function McpAccessPage() {
                     Access level
                     <select
                       value={accessPreset}
-                      onChange={(event) => setAccessPreset(event.target.value as AccessPreset)}
+                      onChange={(event) => {
+                        if (event.target.value === 'custom') setCustomScopes(selectedScopes.filter(scope => READ_SCOPES.includes(scope)));
+                        setAccessPreset(event.target.value as AccessPreset);
+                      }}
                       className="deft-input mt-2"
                     >
                       {PRESETS.map((preset) => (
@@ -1143,23 +1200,53 @@ export default function McpAccessPage() {
                   <div className="rounded-lg p-4" style={{ background: 'var(--surface-container-low)' }}>
                     <h3 className="text-sm font-semibold">{selectedPreset.title}</h3>
                     <p className="mt-2 text-sm leading-6" style={muted}>
-                      {selectedPreset.detail}
+                      {guest === null && selectedPreset.id !== 'custom'
+                        ? pendingDetails[selectedPreset.id]
+                        : guest && selectedPreset.id !== 'custom'
+                          ? selectedPreset.id === 'apps'
+                            ? 'Read, create, comment on and update accessible tasks, including bulk updates and unlinked tasks.'
+                            : 'Review the permissions below for the data and actions available to guests.'
+                          : selectedPreset.detail}
                     </p>
                     <p className="mt-2 text-sm leading-6" style={muted}>
-                      This does not give the app access to other people’s private work or bypass workspace permissions.
+                      Your workspace role and the permissions on each item still apply.
                     </p>
+                    {apps?.warning && <p role="status" className="mt-2 text-sm">{apps.warning}</p>}
+                    {apps && [...apps.reads, ...apps.writes].map(detail => (
+                      <p key={detail} className="mt-2 text-sm">{detail}</p>
+                    ))}
                   </div>
+                  {choices.length > 0 && (
+                    <div>
+                      <p className="text-sm">Keep only the selected permissions for one area</p>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {choices.map(({ area, scopes }) => (
+                          <button key={area} type="button" className="deft-pill min-h-11" onClick={() => {
+                            setCustomScopes(scopes);
+                            setAccessPreset('custom');
+                          }}>
+                            {area}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   {accessPreset === 'custom' ? (
                     <div className="divide-y" style={border}>
                       {AVAILABLE_SCOPES.map((scope) => (
                         <label key={scope} className="flex cursor-pointer items-start gap-3 py-3 text-sm leading-5">
                           <input
                             type="checkbox"
+                            aria-labelledby={`${permissionId}-label-${scope}`}
+                            aria-describedby={`${permissionId}-scope-${scope}`}
                             checked={customScopes.includes(scope)}
                             onChange={() => toggleCustomScope(scope)}
                             className="mt-1 shrink-0"
                           />
-                          <span>{permissionLabel(scope)}</span>
+                          <span>
+                            <span id={`${permissionId}-label-${scope}`}>{permissionLabel(scope, guest)}</span>
+                            <code id={`${permissionId}-scope-${scope}`} className="block text-xs">{scope}</code>
+                          </span>
                         </label>
                       ))}
                       {selectedScopes.length === 0 && (
@@ -1169,7 +1256,7 @@ export default function McpAccessPage() {
                       )}
                     </div>
                   ) : (
-                    <PermissionDetails scopes={selectedScopes} />
+                    <PermissionDetails guest={guest} scopes={selectedScopes} />
                   )}
                 </fieldset>
               ) : (
@@ -1182,7 +1269,7 @@ export default function McpAccessPage() {
                   <p>
                     {selectedClientOption.setupKind === 'agent'
                       ? 'Your personal token will not be used to represent a shared employee.'
-                      : 'You can inspect and revoke the resulting connection from Your connections.'}
+                      : 'The app can renew this connection even without offline_access. Revoke it from Your connections to stop access.'}
                   </p>
                 </div>
               ))}
@@ -1206,12 +1293,12 @@ export default function McpAccessPage() {
                     />
                   </label>
                   <p className="text-xs" style={muted}>
-                    {accessSummary(selectedScopes)} Go back to review the permissions.
+                    {accessSummary(selectedScopes, guest)} Go back to review the permissions.
                   </p>
                   {!newToken && (
                     <button
                       type="submit"
-                      disabled={busy || !selectedScopes.length}
+                      disabled={busy || guest === null || !selectedScopes.length}
                       className="deft-btn deft-btn-primary"
                     >
                       {busy ? 'Generating…' : 'Generate token'}
@@ -1459,7 +1546,7 @@ export default function McpAccessPage() {
                   type="button"
                   disabled={
                     busy ||
-                    (setupStep === 1 && tokenSetupClient && !selectedScopes.length) ||
+                    (setupStep === 1 && tokenSetupClient && (!selectedScopes.length || (guest === null && !newToken))) ||
                     (setupStep === 2 && tokenSetupClient && (!newToken || !tokenSaved)) ||
                     (setupStep === 2 && selectedClientOption.setupKind === 'oauth' && (!remote || !remote.https_ready))
                   }
@@ -1472,13 +1559,7 @@ export default function McpAccessPage() {
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      setNewToken(null);
-                      setIssuedTokenId(null);
-                      setTokenSaved(false);
-                      setSelectedGrantId('');
-                      moveStep(0);
-                    }}
+                    onClick={resetSetup}
                     className="deft-btn deft-btn-secondary"
                   >
                     Connect another app
@@ -1528,7 +1609,7 @@ export default function McpAccessPage() {
                   {value && <CopyControl label={label!} value={value} copied={copied} onCopy={copy} />}
                 </div>
               ))}
-              <PermissionDetails scopes={remote?.scopes ?? AVAILABLE_SCOPES} />
+              {remote?.scopes && <PermissionDetails guest={guest} scopes={remote.scopes} />}
               <details className="text-sm">
                 <summary className="cursor-pointer font-medium">Memory context</summary>
                 <dl className="mt-3 space-y-3">
