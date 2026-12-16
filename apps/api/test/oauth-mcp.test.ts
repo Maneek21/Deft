@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import pg from 'pg';
-import { Hono } from 'hono';
-import dotenv from 'dotenv';
+import type { Client } from 'pg';
+import type { Hono as TestApp } from 'hono';
+import { processTestDatabaseUrl } from './fixtures/safe-test-database-target.js';
 
-dotenv.config({ path: resolve(process.cwd(), '.env'), quiet: true });
-dotenv.config({ path: resolve(process.cwd(), '..', '..', '.env'), quiet: true });
+const required = 'OAuth MCP test requires a matching disposable test database';
+const intended = processTestDatabaseUrl();
+assert.ok(intended, required);
+assert.ok(!intended.includes('CHANGE_ME'), required);
 
 const oldEnv = {
   DEFT_PUBLIC_URL: process.env.DEFT_PUBLIC_URL,
@@ -16,13 +17,18 @@ const oldEnv = {
   API_PORT: process.env.API_PORT,
 };
 
-delete process.env.DEFT_PUBLIC_URL;
+process.env.DEFT_PUBLIC_URL = '';
 process.env.API_PORT = '3301';
 process.env.NEXT_PUBLIC_API_URL = 'http://localhost:3301';
 process.env.NEXT_PUBLIC_APP_URL = 'http://localhost:3012';
 
-const DATABASE_URL =
-  process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/deft';
+// Runtime configuration captures the issuer URLs above when the shared guard loads.
+const { safeTestDatabaseUrl } = await import('./fixtures/safe-test-database.js');
+const connectionString = safeTestDatabaseUrl();
+assert.equal(connectionString, intended, required);
+const { default: pg } = await import('pg');
+const { Hono } = await import('hono');
+const fixtureClientIds = new Set<string>();
 
 const TEST_ID = randomUUID();
 const ORG_ID = `oauth-mcp-org-${TEST_ID}`;
@@ -60,12 +66,12 @@ const NOTIFICATION_ID = `oauth-mcp-notification-${TEST_ID}`;
 const APPROVAL_ID = `oauth-mcp-approval-${TEST_ID}`;
 const ATTENTION_ID = `oauth-mcp-attention-${TEST_ID}`;
 
-let testApp: Hono;
+let testApp: TestApp;
 let sheetId = '';
 let helpers: typeof import('../src/lib/oauth-mcp.js');
 
-async function withClient<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-  const client = new pg.Client({ connectionString: DATABASE_URL });
+async function withClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
+  const client = new pg.Client({ connectionString });
   await client.connect();
   try {
     return await fn(client);
@@ -85,7 +91,10 @@ async function cleanup() {
     await client.query(`DELETE FROM oauth_grants WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM oauth_authorization_codes WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM oauth_audit_events WHERE user_id = $1 OR org_id = $2`, [USER_ID, ORG_ID]);
-    await client.query(`DELETE FROM oauth_clients WHERE client_name LIKE 'OAuth MCP Test%'`);
+    if (fixtureClientIds.size) {
+      await client.query('DELETE FROM oauth_clients WHERE client_id = ANY($1::text[])', [[...fixtureClientIds]]);
+      fixtureClientIds.clear();
+    }
     await client.query(`DELETE FROM events WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM attention_items WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM notifications WHERE org_id = $1`, [ORG_ID]);
@@ -402,11 +411,17 @@ after(async () => {
 async function jsonPost(path: string, body: unknown, bearer?: string) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (bearer) headers.Authorization = `Bearer ${bearer}`;
-  return testApp.request(path, {
+  const response = await testApp.request(path, {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
   });
+  if (path === '/oauth/register' && response.status === 201) {
+    const { client_id } = await response.clone().json() as { client_id: string };
+    assert.ok(typeof client_id === 'string' && client_id.length > 0);
+    fixtureClientIds.add(client_id);
+  }
+  return response;
 }
 
 async function registerClient() {
@@ -1360,8 +1375,6 @@ test('OAuth operational profile can run reversible owner workflows with receipts
   assert.ok(capabilities.available_tools.includes('calendar_event_create'));
   assert.ok(capabilities.ui_only.includes('initial workspace authentication and connector authorization'));
 
-  const { safeTestDatabaseUrl } = await import('./fixtures/safe-test-database.js');
-  assert.equal(safeTestDatabaseUrl(), DATABASE_URL, 'OAuth note fixtures require a disposable database');
   const { createNoteDocument, noteContentJson, readNoteDocument, documentJsonNow } = await import('../src/lib/legacy-notes.js');
   const { updateDocument, softDeleteDocument } = await import('../src/lib/documents.js');
   const { humanNoteCreate } = await import('../src/lib/mcp-tools/human/domains/docs.js');
