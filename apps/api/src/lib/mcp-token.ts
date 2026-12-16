@@ -14,6 +14,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { eq, and, isNotNull, isNull, sql } from 'drizzle-orm';
 import { db } from './db.js';
+import { lastUseUpdate } from './headless-auth-last-use.js';
 import { agentEmployees, mcpTokens, orgMembers } from '@deft/db/schema';
 import type { TrustLevel } from './mcp-tools/types.js';
 import { OAuthMcpError, resolveOAuthAccessToken } from './oauth-mcp.js';
@@ -427,11 +428,26 @@ type FirstClassTokenRow = {
   authorization_version: number;
   scopes: string[] | null;
   revoked_at: Date | null;
+  last_used_at: Date | null;
 };
 
 export async function resolveMcpPrincipal(bearer: string): Promise<ResolvedMcpPrincipal> {
   if (!bearer || bearer.length < 16) {
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed bearer token');
+  }
+
+  if (bearer.startsWith('deft_oat_')) {
+    try {
+      const { connector_profile: _profile, ...principal } = await resolveOAuthAccessToken(bearer);
+      return principal;
+    } catch (err) {
+      if (!(err instanceof OAuthMcpError)) throw err;
+      if (err.code === 'unauthorized') throw new McpAuthError(401, 'unauthorized', 'Invalid bearer token');
+      throw new McpAuthError(err.status, err.code, err.message);
+    }
+  }
+  if (bearer.startsWith('deft_ort_') || bearer.startsWith('deft_oac_')) {
+    throw new McpAuthError(401, 'unauthorized', 'Invalid bearer token');
   }
 
   const tokenCandidates = await db
@@ -445,6 +461,7 @@ export async function resolveMcpPrincipal(bearer: string): Promise<ResolvedMcpPr
         authorization_version: mcpTokens.app_run_authorization_version,
         scopes: mcpTokens.scopes,
         revoked_at: mcpTokens.revoked_at,
+        last_used_at: mcpTokens.last_used_at,
       })
       .from(mcpTokens)
       .where(eq(mcpTokens.token_prefix, bearer.slice(0, 18)));
@@ -490,7 +507,8 @@ export async function resolveMcpPrincipal(bearer: string): Promise<ResolvedMcpPr
         if (!member?.is_active) {
           throw new McpAuthError(403, 'forbidden', 'MCP token owner is not an active org member');
         }
-        await db.update(mcpTokens).set({ last_used_at: new Date() }).where(eq(mcpTokens.id, row.id));
+        const usage = lastUseUpdate(mcpTokens, row);
+        if (usage) await db.update(mcpTokens).set(usage.values).where(usage.where);
         const human: McpHumanPrincipal = {
           kind: 'human',
           token_id: row.id,
@@ -528,7 +546,8 @@ export async function resolveMcpPrincipal(bearer: string): Promise<ResolvedMcpPr
         }
         const [membership] = await db.select({ authorization_version: orgMembers.app_run_authorization_version })
           .from(orgMembers).where(and(eq(orgMembers.org_id, row.org_id), eq(orgMembers.user_id, employee.user_id))).limit(1);
-        await db.update(mcpTokens).set({ last_used_at: new Date() }).where(eq(mcpTokens.id, row.id));
+        const usage = lastUseUpdate(mcpTokens, row);
+        if (usage) await db.update(mcpTokens).set(usage.values).where(usage.where);
         const agent: McpAgentPrincipal = {
           kind: 'agent',
           token_id: row.id,
@@ -568,22 +587,10 @@ export async function resolveMcpPrincipal(bearer: string): Promise<ResolvedMcpPr
     return principal;
   }
 
-  try {
-    const oauth = await resolveOAuthAccessToken(bearer);
-    return {
-      kind: 'oauth',
-      token_id: oauth.token_id,
-      grant_id: oauth.grant_id,
-      org_id: oauth.org_id,
-      user_id: oauth.user_id,
-      role: oauth.role,
-      scopes: oauth.scopes,
-      client_id: oauth.client_id,
-    };
-  } catch (err) {
-    if (err instanceof OAuthMcpError && err.code !== 'unauthorized') {
-      throw new McpAuthError(err.status, err.code, err.message);
-    }
+  // Employee keys include both unprefixed values and historical deft_ keys.
+  // Only the personal namespace rules out a legacy employee match here.
+  if (bearer.startsWith('deft_mcp_')) {
+    throw new McpAuthError(401, 'unauthorized', 'Invalid bearer token');
   }
 
   const agent = await resolveGatewayToken(bearer);

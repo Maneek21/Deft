@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
 import { db } from './db.js';
+import { lastUseUpdate } from './headless-auth-last-use.js';
 import { appPublicUrl, mcpResourceUrl, oauthIssuerUrl } from './public-url.js';
 import {
   oauthAccessTokens,
@@ -10,6 +11,7 @@ import {
   oauthGrants,
   oauthRefreshTokens,
   orgMembers,
+  orgs,
 } from '@deft/db/schema';
 
 export const REMOTE_MCP_READ_SCOPES = [
@@ -388,33 +390,56 @@ export async function refreshOAuthAccessToken(params: {
 }
 
 export async function resolveOAuthAccessToken(bearer: string): Promise<OAuthAccessPrincipal> {
+  // Keep the token even when related rows are missing so the original
+  // token, expiry, audience, grant and membership errors retain precedence.
   const [row] = await db
-    .select()
+    .select({
+      id: oauthAccessTokens.id,
+      grant_id: oauthAccessTokens.grant_id,
+      org_id: oauthAccessTokens.org_id,
+      user_id: oauthAccessTokens.user_id,
+      client_id: oauthAccessTokens.client_id,
+      scopes: oauthAccessTokens.scopes,
+      resource: oauthAccessTokens.resource,
+      revoked_at: oauthAccessTokens.revoked_at,
+      expires_at: oauthAccessTokens.expires_at,
+      last_used_at: oauthAccessTokens.last_used_at,
+      profile: oauthGrants.connector_profile,
+      active: orgMembers.is_active,
+      role: orgMembers.role,
+    })
     .from(oauthAccessTokens)
+    .leftJoin(oauthGrants, and(
+      eq(oauthGrants.id, oauthAccessTokens.grant_id),
+      eq(oauthGrants.org_id, oauthAccessTokens.org_id),
+      eq(oauthGrants.user_id, oauthAccessTokens.user_id),
+      eq(oauthGrants.client_id, oauthAccessTokens.client_id),
+      isNull(oauthGrants.revoked_at),
+    ))
+    .leftJoin(orgs, eq(orgs.id, oauthAccessTokens.org_id))
+    .leftJoin(orgMembers, and(
+      eq(orgMembers.org_id, orgs.id),
+      eq(orgMembers.user_id, oauthAccessTokens.user_id),
+    ))
     .where(eq(oauthAccessTokens.token_hash, sha256(bearer)))
     .limit(1);
   if (!row || row.revoked_at) throw new OAuthMcpError(401, 'unauthorized', 'Invalid OAuth access token');
   if (row.expires_at.getTime() < Date.now()) throw new OAuthMcpError(401, 'unauthorized', 'OAuth access token expired');
   if (row.resource !== mcpResourceUrl()) throw new OAuthMcpError(403, 'forbidden', 'OAuth token audience does not match this MCP server');
-  const [grant] = await db.select().from(oauthGrants).where(eq(oauthGrants.id, row.grant_id)).limit(1);
-  if (!grant || grant.revoked_at) throw new OAuthMcpError(403, 'forbidden', 'OAuth grant revoked');
-  const [member] = await db
-    .select({ role: orgMembers.role, is_active: orgMembers.is_active })
-    .from(orgMembers)
-    .where(and(eq(orgMembers.org_id, row.org_id), eq(orgMembers.user_id, row.user_id)))
-    .limit(1);
-  if (!member?.is_active) throw new OAuthMcpError(403, 'forbidden', 'OAuth token owner is not an active org member');
-  await db.update(oauthAccessTokens).set({ last_used_at: new Date() }).where(eq(oauthAccessTokens.id, row.id));
+  if (row.profile === null) throw new OAuthMcpError(403, 'forbidden', 'OAuth grant revoked');
+  if (!row.active || !row.role) throw new OAuthMcpError(403, 'forbidden', 'OAuth token owner is not an active org member');
+  const usage = lastUseUpdate(oauthAccessTokens, row);
+  if (usage) await db.update(oauthAccessTokens).set(usage.values).where(usage.where);
   return {
     kind: 'oauth',
     token_id: row.id,
     grant_id: row.grant_id,
     org_id: row.org_id,
     user_id: row.user_id,
-    role: member.role as OAuthAccessPrincipal['role'],
+    role: row.role,
     client_id: row.client_id,
     scopes: row.scopes,
-    connector_profile: grant.connector_profile as ConnectorProfile,
+    connector_profile: row.profile as ConnectorProfile,
   };
 }
 
