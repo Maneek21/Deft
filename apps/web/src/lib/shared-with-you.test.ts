@@ -62,8 +62,8 @@ test('a person share reads "<name> shared <title> with you", "Can comment", Open
   assert.match(words, /Open/);
   assert.match(html, /lucide-file-text/);
   assert.doesNotMatch(html, /lucide-bell/);
-  assert.match(html, /^<a [^>]*href="\/d\/doc-1"/);
-  assert.ok(words.indexOf('Can comment') < words.indexOf('Open'), 'Open sits in the footer, under the body');
+  assert.match(html, /<a [^>]*href="\/d\/doc-1"[^>]*>(?:(?!<\/a>).)*>Open</, 'Open is part of the row link');
+  assert.ok(words.indexOf('Can comment') < words.indexOf('Open'), 'Open comes after the body');
   assert.doesNotMatch(words, /Document shared with you/);
 });
 

@@ -1,10 +1,41 @@
+/** Where else a waiting approval is listed. Added to a reply that already points at its card. */
+export const APPROVAL_ALSO_LISTED_COPY = 'It is also mirrored in Notifications under Needs you.';
+/** What Defty writes under a reply that has an approval card. */
+export const APPROVAL_CARD_COPY = `Use the approval card below this message to approve or dismiss it. ${APPROVAL_ALSO_LISTED_COPY}`;
+
+/**
+ * Every wording Defty has written about its approval card, matched exactly and removed once the approval is settled.
+ * Replies already stored keep their old words, so a wording that changes stays in this list. The longer ones come first.
+ */
+export const APPROVAL_CARD_COPIES: readonly string[] = [
+  APPROVAL_CARD_COPY,
+  'Use the approval card below this message to approve or dismiss it. It is also mirrored in Inbox under Needs you.',
+  APPROVAL_ALSO_LISTED_COPY,
+  'It is also mirrored in Inbox under Needs you.',
+];
+
+// Where Defty says an approval waits: the words of today's instructions (agent-runner.ts), and those of replies written
+// from the older ones.
+const LISTED_IN = String.raw`(?:Inbox|Notifications),?\s+(?:under|in)\s+(?:the\s+)?["']?(?:Approvals|Needs you)["']?(?:\s+(?:tab|list))?`;
+const SENT_AWAY = new RegExp(String.raw`(?:Please\s+)?(?:check|open|go to)\s+(?:your\s+)?${LISTED_IN}\s+to\s+approve\s+or\s+reject[^.\n]*(?:\.|$)`, 'gi');
+const ALSO_THERE = new RegExp(String.raw`(?<=^|[.!?]\s+|\n)(?:You can also (?:manage|find|see) (?:this|it)|(?:It|This) is also listed) in (?:your\s+)?${LISTED_IN}\.?`, 'gi');
+/** The old name inside any other sentence. */
+const OLD_NAME = /\bInbox,?\s+(?:under|in)\s+(?:the\s+)?["']?Approvals["']?(?:\s+tab)?/gi;
+
+/** Defty's own words about where an approval waits give way to one wording: its card is under the message. */
+export function normalizeApprovalSurfaceCopy(text: string): string {
+  const normalized = text.replace(SENT_AWAY, APPROVAL_CARD_COPY).replace(ALSO_THERE, APPROVAL_ALSO_LISTED_COPY)
+    .replace(OLD_NAME, 'Notifications, under Needs you');
+  const mentionsInlineCard = /\b(?:approval card|approve\/reject (?:button|card)|approve or dismiss|below this message|here to finalize)\b/i.test(normalized);
+  return mentionsInlineCard ? normalized : `${normalized.trim()}\n\n${APPROVAL_CARD_COPY}`;
+}
+
 /** Reconcile presentation only; execution status must come from persisted actions. */
 export function reconcileApprovalReplyText(proposal: string, outcome: string): string {
   // Generated prose varies. Remove sentences that describe an approval
   // dependency, keeping the surrounding task details and grounding intact.
   // The caller preserves the original proposal in message metadata for audit.
-  const facts = proposal
-    .replace(/Use the approval card below this message to approve or dismiss it\. It is also mirrored in Inbox under Needs you\./gu, '')
+  const facts = APPROVAL_CARD_COPIES.reduce((text, copy) => text.replaceAll(copy, ''), proposal)
     .split(/(?<=[.!?])(?=\s)|(?=\n)/u)
     .filter((sentence) => {
       // Standing authorization rules remain true after this proposal resolves.
