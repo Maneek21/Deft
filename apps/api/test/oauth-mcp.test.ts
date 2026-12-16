@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import pg from 'pg';
-import { Hono } from 'hono';
-import dotenv from 'dotenv';
+import type { Client } from 'pg';
+import type { Hono as TestApp } from 'hono';
+import { processTestDatabaseUrl } from './fixtures/safe-test-database-target.js';
 
-dotenv.config({ path: resolve(process.cwd(), '.env'), quiet: true });
-dotenv.config({ path: resolve(process.cwd(), '..', '..', '.env'), quiet: true });
+const required = 'OAuth MCP test requires a matching disposable test database';
+const intended = processTestDatabaseUrl();
+assert.ok(intended, required);
+assert.ok(!intended.includes('CHANGE_ME'), required);
 
 const oldEnv = {
   DEFT_PUBLIC_URL: process.env.DEFT_PUBLIC_URL,
@@ -16,13 +17,18 @@ const oldEnv = {
   API_PORT: process.env.API_PORT,
 };
 
-delete process.env.DEFT_PUBLIC_URL;
+process.env.DEFT_PUBLIC_URL = '';
 process.env.API_PORT = '3301';
 process.env.NEXT_PUBLIC_API_URL = 'http://localhost:3301';
 process.env.NEXT_PUBLIC_APP_URL = 'http://localhost:3012';
 
-const DATABASE_URL =
-  process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/deft';
+// Runtime configuration captures the issuer URLs above when the shared guard loads.
+const { safeTestDatabaseUrl } = await import('./fixtures/safe-test-database.js');
+const connectionString = safeTestDatabaseUrl();
+assert.equal(connectionString, intended, required);
+const { default: pg } = await import('pg');
+const { Hono } = await import('hono');
+const fixtureClientIds = new Set<string>();
 
 const TEST_ID = randomUUID();
 const ORG_ID = `oauth-mcp-org-${TEST_ID}`;
@@ -60,12 +66,12 @@ const NOTIFICATION_ID = `oauth-mcp-notification-${TEST_ID}`;
 const APPROVAL_ID = `oauth-mcp-approval-${TEST_ID}`;
 const ATTENTION_ID = `oauth-mcp-attention-${TEST_ID}`;
 
-let testApp: Hono;
+let testApp: TestApp;
 let sheetId = '';
 let helpers: typeof import('../src/lib/oauth-mcp.js');
 
-async function withClient<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-  const client = new pg.Client({ connectionString: DATABASE_URL });
+async function withClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
+  const client = new pg.Client({ connectionString });
   await client.connect();
   try {
     return await fn(client);
@@ -85,7 +91,10 @@ async function cleanup() {
     await client.query(`DELETE FROM oauth_grants WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM oauth_authorization_codes WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM oauth_audit_events WHERE user_id = $1 OR org_id = $2`, [USER_ID, ORG_ID]);
-    await client.query(`DELETE FROM oauth_clients WHERE client_name LIKE 'OAuth MCP Test%'`);
+    if (fixtureClientIds.size) {
+      await client.query('DELETE FROM oauth_clients WHERE client_id = ANY($1::text[])', [[...fixtureClientIds]]);
+      fixtureClientIds.clear();
+    }
     await client.query(`DELETE FROM events WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM attention_items WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM notifications WHERE org_id = $1`, [ORG_ID]);
@@ -402,11 +411,17 @@ after(async () => {
 async function jsonPost(path: string, body: unknown, bearer?: string) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (bearer) headers.Authorization = `Bearer ${bearer}`;
-  return testApp.request(path, {
+  const response = await testApp.request(path, {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
   });
+  if (path === '/oauth/register' && response.status === 201) {
+    const { client_id } = await response.clone().json() as { client_id: string };
+    assert.ok(typeof client_id === 'string' && client_id.length > 0);
+    fixtureClientIds.add(client_id);
+  }
+  return response;
 }
 
 async function registerClient() {
@@ -1360,25 +1375,184 @@ test('OAuth operational profile can run reversible owner workflows with receipts
   assert.ok(capabilities.available_tools.includes('calendar_event_create'));
   assert.ok(capabilities.ui_only.includes('initial workspace authentication and connector authorization'));
 
+  const { createNoteDocument, noteContentJson, readNoteDocument, documentJsonNow } = await import('../src/lib/legacy-notes.js');
+  const { updateDocument, softDeleteDocument } = await import('../src/lib/documents.js');
+  const { humanNoteCreate } = await import('../src/lib/mcp-tools/human/domains/docs.js');
+  const { wasReplayed, writeScope } = await import('../src/lib/mcp-tools/human/idempotency.js');
+  const { documentCreateReplay } = await import('../src/lib/mcp-tools/documents.js');
+  const { textResult } = await import('../src/lib/mcp-tools/types.js');
+  const unknown = { code: 'UNKNOWN_COMPLETION', error: 'Check the original receipt before trying again.' };
+  const actor = { orgId: ORG_ID, userId: USER_ID };
+  const state = async (receiptsOnly = false) => withClient(async db => {
+    const tables = ['native_create_requests'];
+    if (!receiptsOnly) tables.push('notes', 'documents', 'document_versions', 'document_shares', 'document_block_authors',
+      'drives', 'drive_members', 'doc_folders', 'doc_favorites', 'document_suggestions', 'document_comments',
+      'agent_actions', 'action_receipts', 'job_queue', 'notifications', 'attention_items');
+    const rows = tables.map(table => `SELECT '${table}' AS source, to_jsonb(t) AS data FROM ${table} t WHERE org_id = $1`);
+    rows.push("SELECT 'legacy', to_jsonb(t) FROM oauth_audit_events t WHERE org_id = $1 AND event = 'mcp_idempotency_result'");
+    return (await db.query(rows.join(' UNION ALL ') + ' ORDER BY source, data', [ORG_ID])).rows;
+  });
+
+  // Historical references, unverified legacy answers and verified native proof are distinct fixtures.
+  const checkHistory = async () => {
+    const { createHmac } = await import('node:crypto');
+    const { env } = await import('../src/lib/env.js');
+    const { mcpIntent } = await import('../src/lib/mcp-intent.js');
+    const historyClient = await registerClient();
+    const historyToken = await issueOAuthToken(historyClient.client_id, token.scope.split(' '));
+    const principal = await helpers.resolveOAuthAccessToken(historyToken.access_token);
+    const ctx = { ...principal, principal_kind: principal.kind };
+    assert.equal(ctx.user_id, USER_ID);
+    assert.equal(ctx.org_id, ORG_ID);
+    assert.equal(ctx.client_id, historyClient.client_id);
+    const input = { title: 'Historical note', content: '<p>Private original</p>', visibility: 'private' as const };
+    const { id } = await createNoteDocument({ ...actor, title: input.title, visibility: input.visibility, json: noteContentJson(input.content) });
+    const target = { ...actor, documentId: id };
+    const proofKey = `note-proof-${TEST_ID}`;
+    const legacyKey = `note-legacy-${TEST_ID}`;
+    const legacyId = randomUUID();
+    const secret = createHmac('sha256', env.JWT_SECRET).update('workspace-receipts-v1').digest();
+    const intent = mcpIntent(secret, writeScope('note_create', proofKey, ctx), input);
+    const poison = textResult({ created: true, document_id: id, title: 'Poisoned title', content: 'Poisoned body', url: '/d/wrong' });
+    const replay = (key: string) => humanNoteCreate({ ...input, idempotency_key: key }, ctx);
+    try {
+      await withClient(async db => {
+        await db.query(`INSERT INTO oauth_audit_events (id, org_id, user_id, client_id, event, metadata)
+          VALUES ($1,$2,$3,$4,'mcp_idempotency_result',$5::jsonb)`,
+        [legacyId, ORG_ID, USER_ID, ctx.client_id, JSON.stringify({ tool_name: 'note_create', idempotency_key: legacyKey, result: poison })]);
+        const { rows } = await db.query(`INSERT INTO native_create_requests (id,org_id,user_id,operation,request_hash,resource_id)
+          VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`, [intent.id, ORG_ID, USER_ID, intent.operation, intent.request_hash, id]);
+        assert.equal(rows[0].resource_id, id);
+        assert.doesNotMatch(JSON.stringify(rows), /Historical note|Private original|Poisoned/);
+      });
+      const title = 'Current private title';
+      await updateDocument({ ...target, patch: { title } });
+      const before = await state();
+      const legacy = await replay(legacyKey);
+      assert.deepEqual(legacy, textResult(unknown, true));
+      assert.equal(wasReplayed(legacy), false);
+      assert.deepEqual(await state(), before);
+      const url = '/d/' + id;
+      const project = documentCreateReplay(ctx);
+      assert.deepEqual(await project(poison), textResult({ created: true, document_id: id, url, title }));
+      assert.equal(await readNoteDocument(ORG_ID, OTHER_USER_ID, id), null);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const verified = await replay(proofKey);
+        assert.equal(wasReplayed(verified), true);
+        assert.deepEqual(verified, textResult({ created: true, document_id: id, url,
+          note: { id, document_id: id, url, content_omitted: true, read_tool: 'document_get', title } }));
+        assert.deepEqual(await state(), before);
+      }
+      await softDeleteDocument(target);
+      assert.deepEqual(await project(poison), textResult({ created: true }));
+      const hidden = await state();
+      const redacted = await replay(proofKey);
+      assert.equal(wasReplayed(redacted), true);
+      assert.deepEqual(redacted, textResult({ created: true }));
+      assert.deepEqual(await state(), hidden);
+      assert.equal(await helpers.revokeGrant(ctx.grant_id, ORG_ID, USER_ID), true);
+      const revoked = await replay(proofKey);
+      assert.deepEqual(revoked, textResult({ code: 'FORBIDDEN', error: 'This connection cannot perform the requested action.' }, true));
+      assert.equal(wasReplayed(revoked), false);
+      assert.deepEqual(await state(), hidden);
+    } finally {
+      await withClient(async db => {
+        await db.query('DELETE FROM native_create_requests WHERE org_id=$1 AND id=$2', [ORG_ID, intent.id]);
+        await db.query('DELETE FROM oauth_audit_events WHERE org_id=$1 AND id=$2', [ORG_ID, legacyId]);
+      });
+    }
+  };
+  await checkHistory();
+
+  const noteAudit = (name: string) => withClient(async db => (await db.query(
+    `SELECT id, metadata FROM oauth_audit_events WHERE org_id=$1 AND user_id=$2 AND client_id=$3
+      AND event='mcp_tool_call' AND metadata->>'tool_name'=$4`, [ORG_ID, USER_ID, client.client_id, name])).rows);
+  const refuse = async (name: 'note_update' | 'note_archive', args: Record<string, unknown>, expected: typeof unknown) => {
+    const before = await state();
+    const prior = new Set((await noteAudit(name)).map(row => row.id));
+    const res = await jsonPost('/api/mcp/v1', {
+      jsonrpc: '2.0', id: requestId++, method: 'tools/call', params: { name, arguments: args },
+    }, token.access_token);
+    assert.equal(res.status, 200);
+    const body = await res.json() as { result: unknown };
+    assert.deepEqual(body.result, textResult(expected, true));
+    const recorded = (await noteAudit(name)).filter(row => !prior.has(row.id));
+    assert.equal(recorded.length, 1);
+    assert.equal(recorded[0].metadata.success, false);
+    assert.notEqual(recorded[0].metadata.outcome, 'replayed');
+    assert.deepEqual(await state(), before);
+  };
+
   const noteArgs = { title: 'MCP weekly operator note', content: '<p>One operating record</p>', visibility: 'private' };
+  const receipts = await state(true);
   const firstNote = await call('note_create', noteArgs);
-  const replayedNote = await call('note_create', noteArgs);
-  assert.equal(replayedNote.note.id, firstNote.note.id, 'fallback dedupe replays an identical create intent');
-  // Notes are documents since F15: the link is the document's.
-  assert.match(firstNote.url, /^\/d\//);
-  // M8 fix round 1 (I4): note_update's content goes through document_edit's landing rules. The workspace is
-  // Conservative by default, where it would wait as a suggestion; on Standard, with nobody else in the note, the
-  // owner's default setting puts it straight in.
+  const secondNote = await call('note_create', noteArgs);
+  assert.notEqual(secondNote.note.id, firstNote.note.id);
+  assert.deepEqual(await state(true), receipts);
+  for (const created of [firstNote, secondNote]) {
+    const id = created.note.id;
+    assert.equal(typeof id, 'string');
+    assert.equal(created.created, true);
+    assert.equal(created.document_id, id);
+    assert.equal(created.url, '/d/' + id);
+    assert.equal(created.note.content_omitted, true);
+    assert.ok(!JSON.stringify(created).includes('One operating record'));
+    const live = await readNoteDocument(ORG_ID, USER_ID, id);
+    assert.ok(live);
+    assert.equal(live.title, noteArgs.title);
+    assert.equal(live.content.trim(), 'One operating record');
+    assert.equal(live.drive_kind, 'personal');
+    assert.equal(await readNoteDocument(ORG_ID, OTHER_USER_ID, id), null);
+    const { rows } = await withClient(db => db.query(
+      `SELECT d.created_by, dr.owner_user_id FROM documents d JOIN drives dr ON dr.id=d.drive_id AND dr.org_id=d.org_id
+        WHERE d.org_id=$1 AND d.id=$2 AND NOT d.is_deleted AND NOT dr.is_deleted
+        AND NOT EXISTS (SELECT 1 FROM document_shares s WHERE s.org_id=d.org_id AND s.document_id=d.id)`, [ORG_ID, id]));
+    assert.deepEqual(rows, [{ created_by: USER_ID, owner_user_id: USER_ID }]);
+  }
+
+  const note_id = firstNote.note.id;
+  const update = { note_id, content: '<p>Updated operating record</p>' };
   await withClient((client) => client.query(`UPDATE orgs SET trust_level = 'standard' WHERE id = $1`, [ORG_ID]));
-  let updatedNote: any;
   try {
-    updatedNote = await call('note_update', { note_id: firstNote.note.id, content: '<p>Updated operating record</p>', idempotency_key: `note-update-${TEST_ID}` });
+    await refuse('note_update', { ...update, idempotency_key: `note-update-${TEST_ID}` }, unknown);
+    await refuse('note_update', update, { code: 'UNSUPPORTED_IN_CLIENT', error: 'Open the document in Deft to make this change.' });
+
+    // The collaboration writer independently applies the same replacement under Standard trust.
+    const { mcpDocumentEditRequestKey, personEditPath, runMcpDocumentEditCall } = await import('../src/lib/agent-document-write-tools.js');
+    const { executeAction, executeActionDirect } = await import('../src/lib/agent-actions.js');
+    const { jsonToText } = await import('@deft/doc-schema');
+    const json = await documentJsonNow(ORG_ID, note_id, null);
+    const block = json.content?.[0]?.attrs?.id;
+    assert.ok(block);
+    const input = { document_id: note_id, summary: 'Update operating record',
+      ops: [{ op: 'replace', block_id: block, markdown: jsonToText(noteContentJson(update.content)).trim() }] };
+    const key = mcpDocumentEditRequestKey(ORG_ID, ['person', USER_ID, client.client_id, `writer-${TEST_ID}`], input);
+    assert.ok(key);
+    const edited = await runMcpDocumentEditCall({
+      orgId: ORG_ID, askerId: USER_ID, input, askerMessageText: null, key, path: personEditPath(),
+      executeDirect: executeActionDirect, executeExisting: executeAction,
+    });
+    assert.equal(edited.failed, false);
+    assert.equal(edited.executed?.success, true);
+    assert.equal(edited.reply.landing, 'direct');
+    const changed = await call('note_get', { note_id });
+    assert.equal(changed.content.trim(), 'Updated operating record');
+    const versions = await withClient(db => db.query(
+      "SELECT action_id FROM document_versions WHERE org_id=$1 AND document_id=$2 AND kind='agent'", [ORG_ID, note_id]));
+    assert.deepEqual(versions.rows, [{ action_id: edited.executed?.actionId }]);
   } finally {
     await withClient((client) => client.query(`UPDATE orgs SET trust_level = 'conservative' WHERE id = $1`, [ORG_ID]));
+    await withClient(db => db.query('DELETE FROM document_block_authors WHERE org_id=$1 AND document_id=$2', [ORG_ID, note_id]));
   }
-  assert.equal(updatedNote.updated, true);
-  assert.equal(updatedNote.landing, 'direct');
-  assert.match(updatedNote.note.content, /Updated operating record/);
+
+  await refuse('note_archive', { note_id, idempotency_key: `note-archive-${TEST_ID}` }, unknown);
+  await refuse('note_archive', { note_id }, { code: 'PREVIEW_REQUIRED', error: 'Review and move this document to trash in Deft.' });
+  const archived = await softDeleteDocument({ ...actor, documentId: note_id });
+  assert.deepEqual(archived.deletedIds, [note_id]);
+  const trash = await withClient(db => db.query('SELECT is_deleted FROM documents WHERE org_id=$1 AND id=$2', [ORG_ID, note_id]));
+  assert.deepEqual(trash.rows, [{ is_deleted: true }]);
+  assert.equal(await readNoteDocument(ORG_ID, USER_ID, note_id), null);
+  assert.equal((await readNoteDocument(ORG_ID, USER_ID, secondNote.note.id))?.content.trim(), 'One operating record');
 
   const start = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000);
   const end = new Date(start.getTime() + 45 * 60 * 1000);
@@ -1408,9 +1582,6 @@ test('OAuth operational profile can run reversible owner workflows with receipts
   assert.equal(paused.employee.is_active, false);
   const resumed = await call('agent_employee_update_state', { employee_id: ATTRIBUTED_AGENT_EMPLOYEE_ID, state: 'active', idempotency_key: `agent-resume-${TEST_ID}` });
   assert.equal(resumed.employee.is_active, true);
-
-  const archivedNote = await call('note_archive', { note_id: firstNote.note.id, idempotency_key: `note-archive-${TEST_ID}` });
-  assert.equal(archivedNote.archived, true);
 });
 
 test('OAuth refresh tokens rotate and reject replay', async () => {

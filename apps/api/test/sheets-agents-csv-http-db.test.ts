@@ -27,6 +27,9 @@ import {
   type SheetSnapshotV1,
 } from '@deft/sheet-schema';
 import { closeDb } from '../src/lib/db.js';
+import { executeAction, executeActionDirect } from '../src/lib/agent-actions.js';
+import { createDocumentFromParams, mcpSheetEditRequestKey, personEditPath, runMcpSheetEditCall } from '../src/lib/agent-document-write-tools.js';
+import { commentAsPerson } from '../src/lib/document-comments.js';
 import { holdDocumentToolResponse } from '../src/lib/document-audience.js';
 import { writeDocument } from '../src/lib/document-writer.js';
 import { HUMAN_TOOLS, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
@@ -245,44 +248,106 @@ test('CSV import/export enforces CWE-1236 neutralization, literal escaping, impo
   });
 });
 
-test('MCP & Defty spreadsheet tools: document_create, sheet_read_range (truncation + shared-chat withholding + WRONG_DOCUMENT_KIND), and document_comment A1 anchoring', async (t) => {
+async function seedSheet(params: Record<string, unknown>) {
+  const created = await createDocumentFromParams({ orgId: fx!.orgId, creatorId: fx!.people.member, params });
+  assert.ok(created.ok, JSON.stringify(created));
+  return created.documentId;
+}
+
+async function assertUnavailable(name: 'sheet_write_cells' | 'document_comment', args: Record<string, unknown>, ctx: HumanToolContext) {
+  const snapshot = async () => {
+    const { rows } = await fx!.client.query(`SELECT d.revision, s.computed_revision, s.snapshot_json, s.ydoc_state
+      FROM document_spreadsheets s JOIN documents d ON d.org_id = s.org_id AND d.id = s.document_id
+      WHERE s.org_id = $1 AND s.document_id = $2`, [ctx.org_id, args.document_id]);
+    assert.equal(rows.length, 1);
+    assert.ok(rows[0].snapshot_json.cells);
+    const effects = await Promise.all(['document_versions', 'document_suggestions', 'document_comments',
+      'agent_actions', 'action_receipts', 'native_create_requests', 'job_queue', 'notifications'].map(async table =>
+      (await fx!.client.query('SELECT count(*) FROM ' + table + ' WHERE org_id = $1', [ctx.org_id])).rows));
+    return { sheet: rows[0], effects };
+  };
+  const before = await snapshot();
+  const result = await callHuman(name, args, ctx);
+  assert.equal(result.isError, true);
+  assert.deepEqual(result.content, { code: 'TOOL_UNAVAILABLE', error: 'This tool is not available yet.' });
+  assert.deepEqual(await snapshot(), before, 'cells, revision, effects and receipts unchanged before independent setup');
+}
+
+// Web undo/review requires an actual committed action from the independent sheet writer.
+async function domainSheetEdit(input: Record<string, unknown>, ctx: HumanToolContext) {
+  const key = mcpSheetEditRequestKey(ctx.org_id, ['fixture', ctx.user_id, String(input.idempotency_key)], input);
+  assert.ok(key);
+  const outcome = await runMcpSheetEditCall({
+    orgId: ctx.org_id, askerId: ctx.user_id, input, askerMessageText: null, key, path: personEditPath(),
+    executeDirect: executeActionDirect, executeExisting: executeAction,
+  });
+  assert.equal(outcome.failed, false, JSON.stringify(outcome.reply));
+  return outcome.reply;
+}
+
+function budgetSheet() {
+  return {
+    title: 'Budget Plan',
+    kind: 'spreadsheet',
+    drive_id: fx!.workspaceDriveId,
+    columns: [
+      { name: 'Category', type: 'text' },
+      { name: 'Q1', type: 'currency', format: { currency: 'USD', decimals: 0 } },
+      { name: 'Q2', type: 'currency', format: { currency: 'USD', decimals: 0 } },
+      { name: 'Total', type: 'currency', format: { currency: 'USD', decimals: 0 } },
+    ],
+    initial_rows: [
+      ['Infra', 1000, 1200, '=B1+C1'],
+      ['People', 5000, 5200, '=B2+C2'],
+    ],
+  };
+}
+
+async function sheetCreator() {
+  const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
+  const ctx = humanCtx(fx!.people.member);
+  const { tokenId } = await issuePersonalMcpToken({
+    orgId: ctx.org_id, userId: ctx.user_id, createdBy: ctx.user_id, name: 'Sheet fixture', scopes: ctx.scopes,
+  });
+  return { ...ctx, token_id: tokenId };
+}
+
+async function assertCreateHeld(input: Record<string, unknown>, ctx?: HumanToolContext) {
+  const actor = ctx ?? await sheetCreator();
+  const counts = () => Promise.all(['documents', 'document_spreadsheets', 'document_versions', 'document_shares',
+    'agent_actions', 'job_queue', 'notifications', 'native_create_requests'].map(async table =>
+    (await fx!.client.query('SELECT count(*) FROM ' + table + ' WHERE org_id = $1', [actor.org_id])).rows));
+  const before = await counts();
+  const result = await callHuman('document_create', input, actor);
+  assert.equal(result.isError, true);
+  assert.equal(result.content.code, 'UNKNOWN_COMPLETION');
+  assert.deepEqual(await counts(), before);
+}
+
+test('MCP spreadsheet creation holds keyed attempts and permits private unkeyed creation', async (t) => {
   if (!fx) return t.skip(SKIP);
-
   await withSheetsFlag('true', async () => {
-    const memberCtx = humanCtx(fx!.people.member, 'member');
-    const createKey = `p5-create-${run}`;
+    const memberCtx = await sheetCreator();
+    const idempotency_key = `p5-create-${run}`;
+    const input = { ...budgetSheet(), idempotency_key };
+    await assertCreateHeld(input, memberCtx);
+    await assertCreateHeld(input, memberCtx);
+    await assertCreateHeld({ title: input.title, kind: input.kind, drive_id: input.drive_id, idempotency_key }, memberCtx);
 
-    // 1. Create a spreadsheet via MCP document_create with columns + initial_rows (including a formula)
-    const created = await callHuman('document_create', {
-      title: 'Budget Plan',
-      kind: 'spreadsheet',
-      drive_id: fx!.workspaceDriveId,
-      columns: [
-        { name: 'Category', type: 'text' },
-        { name: 'Q1', type: 'currency', format: { currency: 'USD', decimals: 0 } },
-        { name: 'Q2', type: 'currency', format: { currency: 'USD', decimals: 0 } },
-        { name: 'Total', type: 'currency', format: { currency: 'USD', decimals: 0 } },
-      ],
-      initial_rows: [
-        ['Infra', 1000, 1200, '=B1+C1'],
-        ['People', 5000, 5200, '=B2+C2'],
-      ],
-      idempotency_key: createKey,
-    }, memberCtx);
+    const { drive_id: _workspace, ...privateInput } = budgetSheet();
+    const created = await callHuman('document_create', privateInput, memberCtx);
     assert.equal(created.isError, false, created.text);
     assert.equal(created.content.created, true);
     assert.equal(created.content.kind, 'spreadsheet');
-    const sheetId = created.content.document_id as string;
+    assert.ok(created.content.document_id);
+  });
+});
 
-    // Idempotent replay succeeds without WrongDocumentKindError
-    const replayed = await callHuman('document_create', {
-      title: 'Budget Plan',
-      kind: 'spreadsheet',
-      drive_id: fx!.workspaceDriveId,
-      idempotency_key: createKey,
-    }, memberCtx);
-    assert.equal(replayed.isError, false, replayed.text);
-    assert.equal(replayed.content.document_id, sheetId);
+test('sheet reads, Defty withholding and independently posted range comments', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    const memberCtx = humanCtx(fx!.people.member);
+    const sheetId = await seedSheet(budgetSheet());
 
     // 2. sheet_read_range returns evaluated formula + A1 formula + formatted display
     const readRes = await callHuman('sheet_read_range', { document_id: sheetId, range: 'A1:D2' }, memberCtx);
@@ -294,15 +359,15 @@ test('MCP & Defty spreadsheet tools: document_create, sheet_read_range (truncati
     assert.equal(readRes.content.rows[0].cells.D.display, '$2,200');
 
     // 3. 2,000-cell truncation cap when reading a wide/deep range (e.g. 500 rows × 10 cols = 5,000 cells -> capped at 200 rows)
-    const bigSheet = await callHuman('document_create', {
+    const bigSheetIdInput = {
       title: 'Large Sheet',
       kind: 'spreadsheet',
       drive_id: fx!.workspaceDriveId,
       initial_rows: Array.from({ length: 300 }, (_, i) => [i + 1, i * 2, i * 3, i * 4, i * 5, i * 6, i * 7, i * 8, i * 9, i * 10]),
-      idempotency_key: `p5-big-${run}`,
-    }, memberCtx);
-    assert.equal(bigSheet.isError, false, bigSheet.text);
-    const bigRead = await callHuman('sheet_read_range', { document_id: bigSheet.content.document_id, range: 'A1:J300' }, memberCtx);
+    };
+    await assertCreateHeld({ ...bigSheetIdInput, idempotency_key: `p5-big-${run}` });
+    const bigSheetId = await seedSheet(bigSheetIdInput);
+    const bigRead = await callHuman('sheet_read_range', { document_id: bigSheetId, range: 'A1:J300' }, memberCtx);
     assert.equal(bigRead.isError, false, bigRead.text);
     assert.equal(bigRead.content.truncated, true);
     assert.equal(bigRead.content.rows.length, 200); // 200 * 10 = 2,000 cells
@@ -318,14 +383,13 @@ test('MCP & Defty spreadsheet tools: document_create, sheet_read_range (truncati
     assert.equal(sheetReadOnDoc.content.code, 'WRONG_DOCUMENT_KIND');
 
     // 5. Shared-chat audience withholding for read_sheet_range: private My Drive sheet withheld in team chat
-    const privateSheet = await callHuman('document_create', {
+    const privateSheetIdInput = {
       title: 'Secret Compensation',
       kind: 'spreadsheet',
       initial_rows: [['CEO', 999999]],
-      idempotency_key: `p5-priv-${run}`,
-    }, memberCtx);
-    assert.equal(privateSheet.isError, false, privateSheet.text);
-    const privateSheetId = privateSheet.content.document_id as string;
+    };
+    await assertCreateHeld({ ...privateSheetIdInput, idempotency_key: `p5-priv-${run}` });
+    const privateSheetId = await seedSheet(privateSheetIdInput);
 
     const rawAgentRead = await readSheetRangeForAgent(fx!.orgId, fx!.people.member, { document_id: privateSheetId, range: 'A1:B1' });
     const held = await holdDocumentToolResponse({
@@ -340,13 +404,14 @@ test('MCP & Defty spreadsheet tools: document_create, sheet_read_range (truncati
     assert.equal(held.citations.length, 0);
 
     // 6. document_comment with A1 range on spreadsheet derives server-side SheetCommentAnchor
-    const commentRes = await callHuman('document_comment', {
+    const rangeComment = {
       document_id: sheetId,
       range: 'B1:D2',
       body_markdown: 'Double-check Q2 assumptions',
       idempotency_key: `p5-cmt-${run}`,
-    }, memberCtx);
-    assert.equal(commentRes.isError, false, commentRes.text);
+    };
+    await assertUnavailable('document_comment', rangeComment, memberCtx);
+    await commentAsPerson(memberCtx.user_id, memberCtx.org_id, rangeComment, randomUUID());
 
     const listCommentsRes = await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheetId}/comments`);
     assert.equal(listCommentsRes.status, 200);
@@ -367,7 +432,7 @@ test('sheet_write_cells Direct mode + one-click Undo: clean revert, ColumnMeta c
     await setEditMode(fx!.people.member, 'direct');
     const memberCtx = humanCtx(fx!.people.member, 'member');
 
-    const created = await callHuman('document_create', {
+    const sheetIdInput = {
       title: 'Direct Edit Sheet',
       kind: 'spreadsheet',
       drive_id: fx!.workspaceDriveId,
@@ -380,14 +445,13 @@ test('sheet_write_cells Direct mode + one-click Undo: clean revert, ColumnMeta c
         ['Beta', 20],
         ['Gamma', 30],
       ],
-      idempotency_key: `p5-dir-create-${run}`,
-    }, memberCtx);
-    assert.equal(created.isError, false, created.text);
-    const sheetId = created.content.document_id as string;
+    };
+    await assertCreateHeld({ ...sheetIdInput, idempotency_key: `p5-dir-create-${run}` });
+    const sheetId = await seedSheet(sheetIdInput);
 
     // 1. Direct edit: update cell B1, add a column C, add a row, delete row index 2 (Gamma)
     const canaryValue = 998877661;
-    const edit1 = await callHuman('sheet_write_cells', {
+    const edit1Input = {
       document_id: sheetId,
       summary: 'Adjust Alpha and add Notes column',
       ops: [
@@ -396,10 +460,11 @@ test('sheet_write_cells Direct mode + one-click Undo: clean revert, ColumnMeta c
         { op: 'delete_rows', row_indices: [2] },
       ],
       idempotency_key: `p5-dir-edit1-${run}`,
-    }, memberCtx);
-    assert.equal(edit1.isError, false, edit1.text);
-    assert.equal(edit1.content.landing, 'direct');
-    const actionId1 = edit1.content.undo?.action_id as string;
+    };
+    await assertUnavailable('sheet_write_cells', edit1Input, memberCtx);
+    const edit1 = await domainSheetEdit(edit1Input, memberCtx);
+    assert.equal(edit1.landing, 'direct');
+    const actionId1 = (edit1.undo as { action_id: string }).action_id;
     assert.ok(actionId1, 'direct edit returns undo.action_id');
 
     // Verify agent_actions row uses action='edit_document' and keeps ZERO cell values in params
@@ -435,14 +500,16 @@ test('sheet_write_cells Direct mode + one-click Undo: clean revert, ColumnMeta c
 
     // 3. Agent-added column ColumnMeta conflict test:
     //    Agent inserts a column "Priority"; human renames it to "Urgency"; Undo MUST preserve the column & report conflict!
-    const edit2 = await callHuman('sheet_write_cells', {
+    const edit2Input = {
       document_id: sheetId,
       summary: 'Add Priority column',
       ops: [{ op: 'insert_cols', columns: [{ name: 'Priority', type: 'text' }] }],
       idempotency_key: `p5-dir-edit2-${run}`,
-    }, memberCtx);
-    assert.equal(edit2.isError, false, edit2.text);
-    const actionId2 = edit2.content.undo?.action_id as string;
+    };
+    await assertUnavailable('sheet_write_cells', edit2Input, memberCtx);
+    const edit2 = await domainSheetEdit(edit2Input, memberCtx);
+    assert.equal(edit2.landing, 'direct');
+    const actionId2 = (edit2.undo as { action_id: string }).action_id;
 
     const beforeRename = await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheetId}/sheet`)).json() as {
       sheet: { snapshot: SheetSnapshotV1 };
@@ -490,7 +557,7 @@ test('sheet_write_cells Suggest mode: live conflicts, partial apply with depende
     await setEditMode(fx!.people.member, 'suggest');
     const memberCtx = humanCtx(fx!.people.member, 'member');
 
-    const created = await callHuman('document_create', {
+    const sheetIdInput = {
       title: 'Suggest Mode Sheet',
       kind: 'spreadsheet',
       drive_id: fx!.workspaceDriveId,
@@ -502,13 +569,12 @@ test('sheet_write_cells Suggest mode: live conflicts, partial apply with depende
         ['Design', 8],
         ['Build', 16],
       ],
-      idempotency_key: `p5-sug-create-${run}`,
-    }, memberCtx);
-    assert.equal(created.isError, false, created.text);
-    const sheetId = created.content.document_id as string;
+    };
+    await assertCreateHeld({ ...sheetIdInput, idempotency_key: `p5-sug-create-${run}` });
+    const sheetId = await seedSheet(sheetIdInput);
 
     // 1. Propose suggestion: update B1 (8 -> 12), insert 1 row at index 2, set cells in the newly added row (A3='Test', B3=6)
-    const sug1 = await callHuman('sheet_write_cells', {
+    const sug1Input = {
       document_id: sheetId,
       summary: 'Update Design hours and add Test row',
       mode: 'suggest',
@@ -518,9 +584,10 @@ test('sheet_write_cells Suggest mode: live conflicts, partial apply with depende
         { op: 'set_cells', cells: [{ cell: 'A3', raw: 'Test' }, { cell: 'B3', raw: 6 }] },
       ],
       idempotency_key: `p5-sug-1-${run}`,
-    }, memberCtx);
-    assert.equal(sug1.isError, false, sug1.text);
-    assert.equal(sug1.content.landing, 'suggest');
+    };
+    await assertUnavailable('sheet_write_cells', sug1Input, memberCtx);
+    const sug1 = await domainSheetEdit(sug1Input, memberCtx);
+    assert.equal(sug1.landing, 'suggest');
 
     // List suggestions and fetch full review
     const listRes = await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheetId}/suggestions`);
@@ -600,15 +667,16 @@ test('sheet_write_cells Suggest mode: live conflicts, partial apply with depende
 
     await setEditMode(fx!.people.guest, 'suggest');
     const guestCtx = humanCtx(fx!.people.guest, 'guest');
-    const guestSug = await callHuman('sheet_write_cells', {
+    const guestSugInput = {
       document_id: sheetId,
       summary: 'Guest proposed edit',
       mode: 'suggest',
       ops: [{ op: 'set_cells', cells: [{ cell: 'A1', raw: 'Guest Proposal' }] }],
       idempotency_key: `p5-guest-sug-${run}`,
-    }, guestCtx);
-    assert.equal(guestSug.isError, false, guestSug.text);
-    assert.equal(guestSug.content.landing, 'suggest');
+    };
+    await assertUnavailable('sheet_write_cells', guestSugInput, guestCtx);
+    const guestSug = await domainSheetEdit(guestSugInput, guestCtx);
+    assert.equal(guestSug.landing, 'suggest');
 
     // Member replaces HISTORICAL_SECRET_G2 with LIVE_CURRENT_VALUE
     await writeDocument({
@@ -644,14 +712,16 @@ test('sheet_write_cells Suggest mode: live conflicts, partial apply with depende
 
     // Also verify G2 column-name redaction: propose deleting column B ("Hours"), rename B -> "Effort_Live",
     // and assert guest review shows "Effort_Live" and NEVER historical "Hours"
-    const guestColSug = await callHuman('sheet_write_cells', {
+    const guestColSugInput = {
       document_id: sheetId,
       summary: 'Guest column delete proposal',
       mode: 'suggest',
       ops: [{ op: 'delete_cols', cols: ['B'] }],
       idempotency_key: `p5-guest-col-sug-${run}`,
-    }, guestCtx);
-    assert.equal(guestColSug.isError, false, guestColSug.text);
+    };
+    await assertUnavailable('sheet_write_cells', guestColSugInput, guestCtx);
+    const guestColSug = await domainSheetEdit(guestColSugInput, guestCtx);
+    assert.equal(guestColSug.landing, 'suggest');
 
     await writeDocument({
       documentId: sheetId,

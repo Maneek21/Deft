@@ -108,7 +108,7 @@ export const TRASH_DAYS = 30;
 
 /** A refusal for the caller: the routes answer `{ error: message, code }` with `status`. */
 export class DocumentRefusal extends Error {
-  constructor(readonly status: 400 | 403 | 404 | 409 | 413, readonly code: string, message: string) { super(message); }
+  constructor(readonly status: 400 | 403 | 404 | 409 | 413 | 503, readonly code: string, message: string) { super(message); }
 }
 
 const notFound = (what: 'Document' | 'Drive' | 'Folder' = 'Document') => new DocumentRefusal(404, 'NOT_FOUND', `${what} not found`);
@@ -196,13 +196,46 @@ async function requireDocumentRole(tx: Tx, actor: DriveActor, documentId: string
  * (routes/upload.ts).
  */
 export async function lockDocumentForEditInTx(tx: Tx, actor: DriveActor, documentId: string): Promise<DocumentRow> {
+  return (await lockDocumentForWriteInTx(tx, actor, documentId, 'edit')).document;
+}
+
+/** Use the same actor, drive and document locks for a new comment. */
+export async function lockDocumentForCommentInTx(tx: Tx, actor: DriveActor, documentId: string): Promise<DocumentRow> {
+  return (await lockDocumentForWriteInTx(tx, actor, documentId, 'comment')).document;
+}
+
+// Only the same transaction and actor can reuse the locks taken before
+// credential verification. Always evaluate target permissions after waits.
+const lockedActors = new WeakMap<Tx, DriveActor>();
+
+export async function lockDocumentActorInTx(tx: Tx, actor: DriveActor) {
+  const role = await lockActorInTx(tx, actor);
+  if (role) lockedActors.set(tx, { ...actor });
+  return role;
+}
+
+async function ensureActorLock(tx: Tx, actor: DriveActor) {
+  const held = lockedActors.get(tx);
+  if (held?.id !== actor.id || held.org_id !== actor.org_id) await lockActorInTx(tx, actor);
+}
+
+export async function lockDocumentForWriteInTx(tx: Tx, actor: DriveActor, documentId: string, role: 'comment' | 'edit') {
   const driveId = await liveDriveOf(tx, actor.org_id, documentId);
   if (!driveId) throw notFound();
-  await lockActorInTx(tx, actor);
-  await driveAccess(tx, actor, driveId, true);
-  const document = await lockedDocument(tx, actor.org_id, documentId, driveId);
-  await requireDocumentRole(tx, actor, document.id, 'edit');
-  return document;
+  await ensureActorLock(tx, actor);
+  const access = await driveAccess(tx, actor, driveId, true);
+  if (!access) throw notFound();
+  const document = await lockedDocument(tx, actor.org_id, documentId, driveId).catch(async error => {
+    // A move can remove access. Only callers who still have the required
+    // role may learn that the document moved while they were waiting.
+    if (error instanceof DocumentRefusal && error.code === 'CONFLICT') {
+      await requireDocumentRole(tx, actor, documentId, role);
+    }
+    throw error;
+  });
+  if (document.kind === 'spreadsheet' && !sheetsEnabled()) throw notFound();
+  const granted = await requireDocumentRole(tx, actor, document.id, role);
+  return { document, drive: access.drive, role: granted };
 }
 
 /**
@@ -415,7 +448,7 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
   const parentDriveId = parentId ? await liveDriveOf(tx, orgId, parentId) : null;
   if (parentId && !parentDriveId) throw notFound();
   if (parentDriveId && input.driveId && input.driveId !== parentDriveId) throw parentNotInDrive();
-  await lockActorInTx(tx, actor);
+  await ensureActorLock(tx, actor);
   const driveId = input.driveId ?? parentDriveId ?? (await myDriveInTx(tx, orgId, userId));
   await lockDriveForCreateInTx(tx, actor, driveId, folderId, parentId ? notFound() : notFound('Drive'));
   if (parentId) {
@@ -574,6 +607,26 @@ async function copySharesInTx(tx: Tx, orgId: string, parentId: string, documentI
 // ---------------------------------------------------------------------------
 // Changing, moving, deleting and restoring
 
+export async function updateDocumentInTx(tx: Tx, input: { orgId: string; userId: string; documentId: string; patch: DocumentPatch }) {
+  const { orgId, userId, patch } = input;
+  let document = await lockDocumentForEditInTx(tx, actorOf(orgId, userId), input.documentId);
+  if (document.kind === 'spreadsheet' && patch.isTemplate === true) {
+    throw wrongKind('Spreadsheets cannot be saved as document templates');
+  }
+  const set: Partial<typeof documents.$inferInsert> = {};
+  if (patch.title !== undefined) set.title = patch.title;
+  if (patch.icon !== undefined) set.icon = patch.icon;
+  if (patch.isTemplate !== undefined) set.is_template = patch.isTemplate;
+  const changed = Object.keys(set).length > 0;
+  if (changed) {
+    const now = new Date();
+    const [updated] = await tx.update(documents).set({ ...set, last_edited_by: userId, last_edited_at: now, updated_at: now })
+      .where(and(eq(documents.org_id, orgId), eq(documents.id, document.id), eq(documents.is_deleted, false))).returning();
+    document = updated!;
+  }
+  return { document, changed };
+}
+
 export type DocumentPatch = { title?: string; icon?: string | null; isTemplate?: boolean };
 
 /**
@@ -585,23 +638,9 @@ export type DocumentPatch = { title?: string; icon?: string | null; isTemplate?:
 export async function updateDocument(input: { orgId: string; userId: string; documentId: string; patch: DocumentPatch }): Promise<{
   document: DocumentRow; view: ViewerDocument;
 }> {
-  const { orgId, userId, patch } = input;
+  const { orgId, userId } = input;
   const outcome = await db.transaction(async (tx) => {
-    let document = await lockDocumentForEditInTx(tx, actorOf(orgId, userId), input.documentId);
-    if (document.kind === 'spreadsheet' && patch.isTemplate === true) {
-      throw wrongKind('Spreadsheets cannot be saved as document templates');
-    }
-    const set: Partial<typeof documents.$inferInsert> = {};
-    if (patch.title !== undefined) set.title = patch.title;
-    if (patch.icon !== undefined) set.icon = patch.icon;
-    if (patch.isTemplate !== undefined) set.is_template = patch.isTemplate;
-    const changed = Object.keys(set).length > 0;
-    if (changed) {
-      const now = new Date();
-      const [updated] = await tx.update(documents).set({ ...set, last_edited_by: userId, last_edited_at: now, updated_at: now })
-        .where(eq(documents.id, document.id)).returning();
-      document = updated!;
-    }
+    const { document, changed } = await updateDocumentInTx(tx, input);
     return { document, view: await viewerDocumentInTx(tx, userId, orgId, document.id), changed };
   });
   if (outcome.changed) await emitDocumentUpdated(orgId, [outcome.document.id]);
@@ -676,28 +715,47 @@ export async function moveDocument(input: { orgId: string; userId: string; docum
  * the caller's answer.
  */
 export async function softDeleteDocument(input: { orgId: string; userId: string; documentId: string }): Promise<{ deletedIds: string[]; visibleIds: string[] }> {
+  const { deletedIds, visibleIds, finish } = await db.transaction(tx => softDeleteDocumentInTx(tx, input));
+  await finish();
+  return { deletedIds, visibleIds };
+}
+
+/** Delete and cancel affected suggestions in the caller's transaction.
+ * Run finish once after the outermost commit, never on replay or rollback. */
+export async function softDeleteDocumentInTx(tx: Tx, input: { orgId: string; userId: string; documentId: string }) {
   const { orgId, userId } = input;
-  const outcome = await db.transaction(async (tx) => {
-    const document = await lockDocumentForEditInTx(tx, actorOf(orgId, userId), input.documentId);
-    const ids = await subtreeIds(tx, orgId, document.id, true);
-    const visible = await tx.select({ id: documents.id }).from(documents)
-      .where(and(inArray(documents.id, ids), visibleDocumentCondition(userId, orgId)));
-    const deleted = await tx.execute(sql`WITH delete_stamp AS MATERIALIZED (
-        SELECT ${deleteStampSql(orgId, await subtreeIds(tx, orgId, document.id, false))} AS at
-      )
-      UPDATE documents SET is_deleted = true, deleted_by = ${userId},
-        deleted_at = (SELECT at FROM delete_stamp), updated_at = (SELECT at FROM delete_stamp)
-      WHERE documents.org_id = ${orgId} AND documents.id = ANY(${sql.param(ids)}::text[]) AND documents.is_deleted = false
-      RETURNING documents.id`);
-    const deletedIds = (deleted.rows as Array<{ id: string }>).map((row) => row.id).sort();
-    const loss = await accessLossInTx(tx, { orgId, driveId: document.drive_id, documentIds: deletedIds });
-    const visibleIds = visible.map((row) => row.id).filter((id) => deletedIds.includes(id)).sort();
-    return { driveId: document.drive_id, deletedIds, visibleIds, loss };
-  });
-  // No document:updated: nobody can view a deleted document (header).
-  await finishLoss(outcome.loss);
-  emitDocumentEvent({ type: 'deleted', orgId, documentIds: outcome.deletedIds, fromDriveId: outcome.driveId, actorId: userId });
-  return { deletedIds: outcome.deletedIds, visibleIds: outcome.visibleIds };
+  const document = await lockDocumentForEditInTx(tx, actorOf(orgId, userId), input.documentId);
+  // Earlier tombstones still contribute to the monotonic deletion stamp.
+  // Only paths with no tombstone are eligible for this deletion.
+  const tree = await tx.execute(sql`WITH RECURSIVE subtree AS (
+    SELECT ${document.id}::text AS id, true AS live
+    UNION
+    SELECT child.id, subtree.live AND NOT child.is_deleted
+      FROM documents child JOIN subtree ON child.parent_document_id = subtree.id
+      WHERE child.org_id = ${orgId}
+  ) SELECT id, live FROM subtree ORDER BY id`);
+  const rows = tree.rows as Array<{ id: string; live: boolean }>;
+  const ids = rows.filter(row => row.live).map(row => row.id);
+  const visible = await tx.select({ id: documents.id }).from(documents)
+    .where(and(inArray(documents.id, ids), visibleDocumentCondition(userId, orgId)));
+  const deleted = await tx.execute(sql`WITH delete_stamp AS MATERIALIZED (
+      SELECT ${deleteStampSql(orgId, rows.map(row => row.id))} AS at
+    )
+    UPDATE documents SET is_deleted = true, deleted_by = ${userId},
+      deleted_at = (SELECT at FROM delete_stamp), updated_at = (SELECT at FROM delete_stamp)
+    WHERE documents.org_id = ${orgId} AND documents.id = ANY(${sql.param(ids)}::text[]) AND documents.is_deleted = false
+    RETURNING documents.id`);
+  const deletedIds = (deleted.rows as Array<{ id: string }>).map((row) => row.id).sort();
+  const loss = await accessLossInTx(tx, { orgId, driveId: document.drive_id, documentIds: deletedIds });
+  const removed = new Set(deletedIds);
+  const visibleIds = visible.map((row) => row.id).filter((id) => removed.has(id)).sort();
+  return {
+    deletedIds, visibleIds,
+    finish: async () => {
+      await finishLoss(loss);
+      emitDocumentEvent({ type: 'deleted', orgId, documentIds: deletedIds, fromDriveId: document.drive_id, actorId: userId });
+    },
+  };
 }
 
 /**

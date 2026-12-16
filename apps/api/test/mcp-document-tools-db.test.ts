@@ -4,8 +4,8 @@
  * document_create and document_edit (spec 5.7; plan Task M8 with the 25 Nov
  * consult's changes; the M8 dispatch's rulings 1-5).
  *
- * - A person's document_edit lands by their own setting: the call is their
- *   own instruction (no phrase needed), and their mode can only lower it.
+ * - Public personal writes are unavailable. Exercise landing and contention
+ *   directly on the underlying writer, independently of MCP admission.
  * - An employee uses its own grants, never an open drive's default role. Its
  *   document_edit needs a work item (a pending mention or task assignment);
  *   the asker is the work item's requester, the asker's words its source
@@ -42,6 +42,9 @@ const { db, closeDb } = await import('../src/lib/db.js');
 const { shouldConsumeAgentDailyActionBudget } = await import('../src/lib/agent-tool-policy.js');
 /** The module itself, for test seams (RED runs against older code). */
 const writeTools = await import('../src/lib/agent-document-write-tools.js') as Record<string, any>;
+const { executeAction, executeActionDirect } = await import('../src/lib/agent-actions.js');
+const { mcpDocumentEditRequestKey, personEditPath, runMcpDocumentEditCall } = await import('../src/lib/agent-document-write-tools.js');
+const { wasReplayed } = await import('../src/lib/mcp-tools/human/idempotency.js');
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -184,7 +187,7 @@ async function agentVersions(documentId: string): Promise<any[]> {
 
 const replaceB = (doc: { id: string; b: string }, body: string, extra: Record<string, unknown> = {}) => ({
   document_id: doc.id, ops: [{ op: 'replace', block_id: doc.b, markdown: body }], summary: 'Tighten the second paragraph',
-  // A person's edit needs one (fix round 1, I5); an employee's ignores it.
+  // Independent writer tests use this key to exercise claim ownership.
   idempotency_key: `m8-${randomUUID()}`, ...extra,
 });
 
@@ -198,15 +201,101 @@ async function privateDrive(members: Array<[string, 'view' | 'comment' | 'edit' 
 // ---------------------------------------------------------------------------
 // The brief's tests
 
-test('a person\'s MCP document_edit lands by their own setting', { skip }, async () => {
+const unavailable = { code: 'TOOL_UNAVAILABLE', error: 'This tool is not available yet.' };
+
+async function effectCounts() {
+  const tables = ['agent_actions', 'document_suggestions', 'document_comments', 'native_create_requests',
+    'job_queue', 'notifications', 'attention_items', 'action_receipts'];
+  return Promise.all(tables.map(async table =>
+    (await fx.client.query('SELECT count(*) FROM ' + table + ' WHERE org_id = $1', [fx.orgId])).rows));
+}
+
+for (const [name, input] of [
+  ['document_edit', { ops: [{ op: 'append', markdown: 'No change' }], summary: 'Append' }],
+  ['sheet_write_cells', { ops: [{ op: 'set_cells', cells: [{ cell: 'A1', raw: 42 }] }], summary: 'Set' }],
+  ['document_comment', { body_markdown: 'No notice' }],
+] as const) {
+  test(name + ' refuses scoped personal calls before effects, receipts and delivery', { skip }, async () => {
+    const doc = await twoBlocks(fx.workspaceDriveId, token(name), 'Unchanged');
+    const snapshot = () => Promise.all([blocks(doc.id), agentVersions(doc.id), effectCounts()]);
+    const before = await snapshot();
+    const args = { ...input, document_id: doc.id };
+    const keyed = { ...args, idempotency_key: 'repeat' };
+    const actor = personCtx(fx.people.member);
+    for (const ctx of [actor, { ...actor, principal_kind: 'oauth' as const, client_id: 'client', grant_id: 'grant' }]) {
+      const calls = [args, keyed, keyed, { ...keyed, mode: 'suggest' }, { ...keyed, mode: 'direct' }];
+      await Promise.all(calls.map(async payload => {
+        const result = await HUMAN_TOOLS[name]!(payload, ctx);
+        assert.deepEqual(result, { isError: true, content: [{ type: 'text', text: JSON.stringify(unavailable) }] });
+        assert.equal(wasReplayed(result), false);
+      }));
+    }
+    assert.deepEqual(await snapshot(), before);
+  });
+
+  test(name + ' retains personal scope and identity denials', { skip }, async () => {
+    const actor = personCtx(fx.people.member);
+    const before = await effectCounts();
+    for (const [ctx, code] of [
+      [{ ...actor, scopes: ['read:workspace'] }, 'SCOPE_MISSING'],
+      [{ ...actor, token_id: undefined }, 'FORBIDDEN'],
+      [{ ...actor, principal_kind: 'oauth' as const, client_id: 'client' }, 'FORBIDDEN'],
+    ] as const) {
+      const result = await HUMAN_TOOLS[name]!(input, { ...ctx, scopes: [...ctx.scopes] });
+      assert.equal(result.isError, true);
+      assert.equal(JSON.parse(result.content[0]!.text).code, code);
+      assert.equal(wasReplayed(result), false);
+    }
+    assert.deepEqual(await effectCounts(), before);
+  });
+}
+
+// Snapshot the public attempt separately, before installing writer hooks or taking claim locks.
+async function assertPublicEditHeld(input: Record<string, unknown>, ctx: ReturnType<typeof personCtx>, attempts = 1) {
+  const id = input.document_id;
+  assert.equal(typeof id, 'string');
+  const snapshot = () => Promise.all([
+    fx.client.query('SELECT revision, content_text FROM documents WHERE org_id = ANY($1::text[]) AND id = $2',
+      [[fx.orgId, fx.otherOrgId], id]).then(result => result.rows),
+    editActions(String(id)), suggestionsOf(String(id)), agentVersions(String(id)), effectCounts(),
+    fx.client.query('SELECT * FROM native_create_requests WHERE org_id = $1 ORDER BY id', [ctx.org_id])
+      .then(result => result.rows),
+  ]);
+  const before = await snapshot();
+  await Promise.all(Array.from({ length: attempts }, async () => {
+    const result = await HUMAN_TOOLS.document_edit!(input, ctx);
+    assert.deepEqual(result, { isError: true, content: [{ type: 'text', text: JSON.stringify(unavailable) }] });
+    assert.equal(wasReplayed(result), false);
+  }));
+  assert.deepEqual(await snapshot(), before);
+}
+
+// Exercise the actual edit engine and its ownership hooks independently of public tool availability.
+async function domainEdit(input: Record<string, unknown>, ctx = personCtx(fx.people.member)): Promise<Answer> {
+  const key = mcpDocumentEditRequestKey(ctx.org_id,
+    ['person', ctx.user_id, `personal-token:${ctx.token_id}`, String(input.idempotency_key)], input);
+  assert.ok(key);
+  const outcome = await runMcpDocumentEditCall({
+    orgId: ctx.org_id, askerId: ctx.user_id, input, askerMessageText: null, key, path: personEditPath(),
+    executeDirect: executeActionDirect, executeExisting: executeAction,
+  });
+  const actionId = outcome.pending?.existingActionId;
+  const content = actionId ? { ...outcome.reply, action_id: actionId } : outcome.reply;
+  return { isError: !!outcome.failed, content, text: JSON.stringify(content) };
+}
+
+test('the edit engine respects personal settings independently of public MCP', { skip }, async () => {
   const { member } = fx.people;
+  const ctx = personCtx(member);
   await setTrust('standard');
 
   // "Apply straight in": no phrase needed, the call is their own instruction.
   await setMode(member, 'direct');
   const direct = await twoBlocks(fx.workspaceDriveId, token('pdirect'), 'Person direct');
   const body = `Beta ${token('pdbody')}`;
-  const applied = await person('document_edit', replaceB(direct, body));
+  const appliedInput = replaceB(direct, body);
+  await assertPublicEditHeld(appliedInput, ctx);
+  const applied = await domainEdit(appliedInput, ctx);
   assert.equal(applied.isError, false, applied.text);
   assert.equal(applied.content.landing, 'direct');
   assert.equal(applied.content.reason, 'mode_direct');
@@ -224,7 +313,9 @@ test('a person\'s MCP document_edit lands by their own setting', { skip }, async
   // "Always suggest first": a suggestion only they review, nothing written.
   await setMode(member, 'suggest');
   const suggested = await twoBlocks(fx.workspaceDriveId, token('psuggest'), 'Person suggest');
-  const queued = await person('document_edit', replaceB(suggested, `Beta ${token('psbody')}`));
+  const queuedInput = replaceB(suggested, `Beta ${token('psbody')}`);
+  await assertPublicEditHeld(queuedInput, ctx);
+  const queued = await domainEdit(queuedInput, ctx);
   assert.equal(queued.isError, false, queued.text);
   assert.equal(queued.content.landing, 'suggest');
   assert.equal(queued.content.reason, 'mode_suggest');
@@ -245,31 +336,42 @@ test('a person\'s MCP document_edit lands by their own setting', { skip }, async
 
   // Their mode "direct" never goes above their setting; "suggest" lowers it.
   const raised = await twoBlocks(fx.workspaceDriveId, token('praise'), 'Person raise');
-  const notRaised = await person('document_edit', replaceB(raised, 'Beta raised', { mode: 'direct' }));
+  const notRaisedInput = replaceB(raised, 'Beta raised', { mode: 'direct' });
+  await assertPublicEditHeld(notRaisedInput, ctx);
+  const notRaised = await domainEdit(notRaisedInput, ctx);
   assert.equal(notRaised.content.landing, 'suggest', notRaised.text);
   assert.equal(notRaised.content.reason, 'mode_suggest');
   await setMode(member, 'direct');
   const lowered = await twoBlocks(fx.workspaceDriveId, token('plower'), 'Person lower');
-  const lower = await person('document_edit', replaceB(lowered, 'Beta lowered', { mode: 'suggest' }));
+  const lowerInput = replaceB(lowered, 'Beta lowered', { mode: 'suggest' });
+  await assertPublicEditHeld(lowerInput, ctx);
+  const lower = await domainEdit(lowerInput, ctx);
   assert.equal(lower.content.landing, 'suggest', lower.text);
   assert.equal(lower.content.reason, 'request_suggest');
 
   // Conservative and a suggestions-only drive still apply.
   await setTrust('conservative');
   const conservative = await twoBlocks(fx.workspaceDriveId, token('pcons'), 'Person conservative');
-  const cons = await person('document_edit', replaceB(conservative, 'Beta conservative'));
+  const consInput = replaceB(conservative, 'Beta conservative');
+  await assertPublicEditHeld(consInput, ctx);
+  const cons = await domainEdit(consInput, ctx);
   assert.equal(cons.content.reason, 'conservative_trust', cons.text);
   await setTrust('standard');
   const onlySuggest = await privateDrive([[member, 'full']]);
   await fx.client.query('UPDATE drives SET agent_suggest_only = true WHERE id = $1', [onlySuggest]);
   const suggestOnly = await twoBlocks(onlySuggest, token('pso'), 'Person suggest-only');
-  const so = await person('document_edit', replaceB(suggestOnly, 'Beta suggest-only'));
+  const soInput = replaceB(suggestOnly, 'Beta suggest-only');
+  await assertPublicEditHeld(soInput, ctx);
+  const so = await domainEdit(soInput, ctx);
   assert.equal(so.content.reason, 'drive_suggest_only', so.text);
 
   // A person who can only comment is refused.
   const commentDrive = await privateDrive([[fx.people.member2, 'comment']]);
   const commentOnly = await twoBlocks(commentDrive, token('pcomment'), 'Comment only');
-  const refused = await person('document_edit', replaceB(commentOnly, 'Beta'), personCtx(fx.people.member2));
+  const commenter = personCtx(fx.people.member2);
+  const refusedInput = replaceB(commentOnly, 'Beta');
+  await assertPublicEditHeld(refusedInput, commenter);
+  const refused = await domainEdit(refusedInput, commenter);
   assert.equal(refused.isError, true);
   assert.equal(refused.content.reason, 'asker_cannot_edit', refused.text);
   assert.equal(refused.content.error, 'You can only comment on this document');
@@ -549,12 +651,14 @@ test('ruling 4: a retry decides a claim refused before again (C1), and a claim b
   const args = replaceB(doc, `Beta ${token('c1body')}`, { idempotency_key: key });
   const ctx = personCtx(member2);
   // C1: refused while they can only comment; given edit, the same request decides again and writes, under the same claim.
-  const first = await person('document_edit', args, ctx);
+  await assertPublicEditHeld(args, ctx);
+  const first = await domainEdit(args, ctx);
   assert.equal(first.content.reason, 'asker_cannot_edit', first.text);
   const [claim] = await editActions(doc.id);
   assert.ok(claim.executed_at && claim.error, 'the claim was settled with the refusal');
   await fx.addDriveMember(driveId, { user: member2 }, 'edit');
-  const retried = await person('document_edit', args, ctx);
+  await assertPublicEditHeld(args, ctx);
+  const retried = await domainEdit(args, ctx);
   assert.equal(retried.isError, false, retried.text);
   assert.equal(retried.content.landing, 'direct');
   const after = await editActions(doc.id);
@@ -563,16 +667,19 @@ test('ruling 4: a retry decides a claim refused before again (C1), and a claim b
   assert.deepEqual(retried.content.undo, { action_id: claim.id });
   assert.equal((await blocks(doc.id))[1]![1], `Beta ${token('c1body')}`);
   // A retry once applied answers it again; it writes nothing more.
-  const again = await person('document_edit', args, ctx);
+  await assertPublicEditHeld(args, ctx);
+  const again = await domainEdit(args, ctx);
   assert.equal(again.content.reason, 'already_applied', again.text);
   assert.equal((await agentVersions(doc.id)).length, 1);
 
   // C2: a refused claim (a block that isn't there), its row held by a write in flight: the retry doesn't wait.
   const busyKey = `m8-c2-${run}`;
   const missing = { document_id: doc.id, ops: [{ op: 'replace', block_id: 'no-such-block', markdown: 'x' }], summary: 'Fix', idempotency_key: busyKey };
-  const refused = await person('document_edit', missing, ctx);
+  await assertPublicEditHeld(missing, ctx);
+  const refused = await domainEdit(missing, ctx);
   assert.equal(refused.content.code, 'BLOCK_NOT_FOUND', refused.text);
   const busyClaim = (await editActions(doc.id)).find((row) => row.id !== claim.id)!;
+  await assertPublicEditHeld(missing, ctx);
   const holder = new pg.Client({ connectionString: url! });
   await holder.connect();
   try {
@@ -580,7 +687,7 @@ test('ruling 4: a retry decides a claim refused before again (C1), and a claim b
     await holder.query('SELECT id FROM agent_actions WHERE id = $1 FOR UPDATE', [busyClaim.id]);
     const started = Date.now();
     const busy = await Promise.race([
-      person('document_edit', missing, ctx),
+      domainEdit(missing, ctx),
       new Promise<Answer>((resolve) => setTimeout(() => resolve({ isError: true, content: { code: 'WAITED' }, text: 'waited' }), 5_000)),
     ]);
     assert.equal(busy.content.code, 'EDIT_TAKEN_OVER', busy.text);
@@ -590,7 +697,8 @@ test('ruling 4: a retry decides a claim refused before again (C1), and a claim b
     await holder.end();
   }
   // Released: the retry takes the refused claim over and decides again (still refused, the same claim).
-  const decidedAgain = await person('document_edit', missing, ctx);
+  await assertPublicEditHeld(missing, ctx);
+  const decidedAgain = await domainEdit(missing, ctx);
   assert.equal(decidedAgain.content.code, 'BLOCK_NOT_FOUND', decidedAgain.text);
   assert.equal((await editActions(doc.id)).length, 2, 'no new action');
 });
@@ -609,8 +717,14 @@ test('ruling 5: reads need read:workspace and writes write:workspace; legacy emp
   const readOnly = personCtx(fx.people.member, ['read:workspace']);
   assert.equal((await person('document_get', { document_id: doc.id }, readOnly)).isError, false);
   const noWrite = await person('document_edit', replaceB(doc, 'Beta'), readOnly);
-  assert.equal(noWrite.text, 'Missing MCP scope: write:workspace');
-  assert.equal((await person('document_create', { title: 'x' }, readOnly)).text, 'Missing MCP scope: write:workspace');
+  assert.equal(noWrite.isError, true);
+  assert.equal(noWrite.content.code, 'SCOPE_MISSING');
+  assert.match(noWrite.content.error, /Missing MCP scope: write:workspace/);
+  for (const actor of [readOnly, await noteWriter(['read:workspace'])]) {
+    await assertOptionalRefusal('document_create', { title: 'x' }, actor, {
+      code: 'SCOPE_MISSING', error: 'Missing MCP scope: write:workspace. Reconnect with this scope.',
+    });
+  }
   assert.equal((await person('document_get', { document_id: doc.id }, personCtx(fx.people.member, []))).text, 'Missing MCP scope: read:workspace');
   const employeeReadOnly = employeeCtx({ scopes: ['read:modules', 'read:workspace'] });
   assert.equal((await employee('document_get', { document_id: doc.id }, employeeReadOnly)).isError, false);
@@ -623,22 +737,91 @@ test('ruling 5: reads need read:workspace and writes write:workspace; legacy emp
 // ---------------------------------------------------------------------------
 // The rest of the surface
 
-test('document_create: a person\'s document now, retry-safe; an employee\'s as a governed write', { skip }, async () => {
+const unknownCompletion = { code: 'UNKNOWN_COMPLETION', error: 'Check the original receipt before trying again.' };
+const invalidCredential = { code: 'FORBIDDEN', error: 'This connection cannot perform the requested action.' };
+const reviewSharing = { code: 'PREVIEW_REQUIRED', error: 'Create a private note and review sharing in Deft.' };
+
+function errorEnvelope(payload: { code: string; error: string }) {
+  return { isError: true, content: [{ type: 'text', text: JSON.stringify(payload) }] };
+}
+
+async function optionalWriteState() {
+  const rows = async (query: string) => (await fx.client.query(query, [fx.orgId])).rows;
+  return Promise.all([
+    effectCounts(),
+    rows('SELECT id, title, icon, revision, content_text, is_deleted, drive_id, folder_id FROM documents WHERE org_id = $1 ORDER BY id'),
+    rows('SELECT id FROM drives WHERE org_id = $1 ORDER BY id'),
+    rows('SELECT id FROM doc_folders WHERE org_id = $1 ORDER BY id'),
+    rows('SELECT * FROM document_shares WHERE org_id = $1 ORDER BY id'),
+    rows('SELECT id FROM document_versions WHERE org_id = $1 ORDER BY id'),
+    rows('SELECT * FROM native_create_requests WHERE org_id = $1 ORDER BY id'),
+    rows("SELECT id, metadata FROM oauth_audit_events WHERE org_id = $1 AND event = 'mcp_idempotency_result' ORDER BY id"),
+  ]);
+}
+
+async function assertOptionalRefusal(
+  tool: 'document_create' | 'note_update' | 'note_archive' | 'note_create',
+  args: Record<string, unknown>, ctx: ReturnType<typeof personCtx>, expected: { code: string; error: string },
+) {
+  const before = await optionalWriteState();
+  const result = await HUMAN_TOOLS[tool]!(args, ctx);
+  assert.deepEqual(result, errorEnvelope(expected), tool);
+  assert.equal(wasReplayed(result), false);
+  assert.deepEqual(await optionalWriteState(), before, tool);
+}
+
+test('document_create holds unknown keys, creates privately without a key and reprojects verified receipts', { skip }, async () => {
   const { member } = fx.people;
   const title = `Created ${token('create')}`;
   const key = `m8-create-${run}`;
-  const made = await person('document_create', { title, markdown: '# Heading\n\nBody', idempotency_key: key });
+  const ctx = await noteWriter();
+  const input = { title, markdown: '# Heading\n\nBody' };
+  const keyed = { ...input, idempotency_key: key };
+  await assertOptionalRefusal('document_create', keyed, personCtx(member), invalidCredential);
+  await assertOptionalRefusal('document_create', keyed, ctx, unknownCompletion);
+  await assertOptionalRefusal('document_create', keyed, ctx, unknownCompletion);
+
+  const result = await HUMAN_TOOLS.document_create!(input, ctx);
+  assert.equal(wasReplayed(result), false);
+  const made = await answer(Promise.resolve(result));
   assert.equal(made.isError, false, made.text);
   assert.equal(made.content.created, true);
   assert.equal(made.content.title, title);
   const { rows: [created] } = await fx.client.query('SELECT created_by, title FROM documents WHERE id = $1', [made.content.document_id]);
   assert.deepEqual([created.created_by, created.title], [member, title]);
-  const replay = await person('document_create', { title, markdown: '# Heading\n\nBody', idempotency_key: key });
-  assert.equal(replay.content.document_id, made.content.document_id, 'the retry answers the same document');
+  const read = await person('document_get', { document_id: made.content.document_id }, ctx);
+  assert.equal(read.isError, false);
+  assert.match(read.content.markdown, /Heading[\s\S]*Body/);
   const { rows: stored } = await fx.client.query(`SELECT metadata FROM oauth_audit_events WHERE org_id = $1 AND event = 'mcp_idempotency_result'
     AND metadata->>'tool_name' = 'document_create'`, [fx.orgId]);
-  assert.equal(stored.length, 1);
-  assert.ok(!text(stored[0].metadata).includes(title), 'the stored answer keeps no title');
+  assert.deepEqual(stored, [], 'no historical success or title stored');
+
+  // Verified replay has its own fixture key. Neither held attempt supplied proof.
+  const { createHmac } = await import('node:crypto');
+  const { env } = await import('../src/lib/env.js');
+  const { mcpIntent } = await import('../src/lib/mcp-intent.js');
+  const { writeScope } = await import('../src/lib/mcp-tools/human/idempotency.js');
+  const { nativeCreateRequests } = await import('@deft/db/schema');
+  const proofKey = key + '-verified';
+  const secret = createHmac('sha256', env.JWT_SECRET).update('workspace-receipts-v1').digest();
+  const intent = mcpIntent(secret, writeScope('document_create', proofKey, ctx), input);
+  await db.insert(nativeCreateRequests).values({ ...intent, resource_id: made.content.document_id });
+  try {
+    const before = await optionalWriteState();
+    const replay = await HUMAN_TOOLS.document_create!({ ...input, idempotency_key: proofKey }, ctx);
+    assert.equal(wasReplayed(replay), true);
+    assert.deepEqual(replay, result, 'same authorized document and title');
+    assert.deepEqual(await optionalWriteState(), before);
+    const receipt = await fx.client.query('SELECT * FROM native_create_requests WHERE org_id = $1 AND id = $2', [fx.orgId, intent.id]);
+    assert.equal(receipt.rows.length, 1);
+    assert.equal(receipt.rows[0].resource_id, made.content.document_id);
+    assert.ok(!text(receipt.rows[0]).includes(title), 'the stored answer keeps no title');
+  } finally {
+    await fx.client.query('DELETE FROM native_create_requests WHERE org_id = $1 AND id = $2', [fx.orgId, intent.id]);
+  }
+});
+
+test('employee document_create remains a governed write', { skip }, async () => {
 
   // An employee: Standard creates it as its own user, in its own My drive; Conservative waits for approval.
   await setEmployeeTrust('standard');
@@ -655,7 +838,7 @@ test('document_create: a person\'s document now, retry-safe; an employee\'s as a
 test('the old note tools are deprecated aliases; a person\'s schemas carry no work item; the writer checks an employee and its asker', { skip }, async () => {
   const schemas = buildHumanToolSchemas(toolSchemas as unknown as Array<Record<string, unknown>>);
   const byName = new Map(schemas.map((schema) => [String(schema.name), schema as any]));
-  for (const [old, replacement] of [['note_list', 'document_search'], ['note_get', 'document_get'], ['note_create', 'document_create'], ['note_update', 'document_edit']]) {
+  for (const [old, replacement] of [['note_list', 'document_search'], ['note_get', 'document_get'], ['note_create', 'document_create'], ['note_update', 'the Deft app']]) {
     assert.ok(String(byName.get(old!)?.description).startsWith(`Deprecated: use ${replacement}`), old);
   }
   assert.equal(byName.get('document_edit')?.inputSchema?.properties?.work_item_id, undefined);
@@ -703,7 +886,7 @@ mcpApp.route('/api/mcp/v1', mcpServerV1Routes);
 let rpcId = 0;
 
 /** One tools/call through /api/mcp/v1 with `bearer` (token auth and the real dispatch). */
-async function rpc(bearer: string, name: string, args: Record<string, unknown>): Promise<{ status: number; isError: boolean; text: string }> {
+async function rpc(bearer: string, name: string, args: Record<string, unknown>): Promise<{ status: number; isError: boolean; text: string; result: unknown }> {
   const res = await mcpApp.request('/api/mcp/v1', {
     method: 'POST',
     headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
@@ -711,7 +894,7 @@ async function rpc(bearer: string, name: string, args: Record<string, unknown>):
   });
   const body = await res.json() as any;
   const out = Array.isArray(body?.result?.content) ? body.result.content.map((item: any) => item.text).join('\n') : JSON.stringify(body);
-  return { status: res.status, isError: body?.result?.isError === true || Boolean(body?.error), text: out };
+  return { status: res.status, isError: body?.result?.isError === true || Boolean(body?.error), text: out, result: body?.result };
 }
 
 function deferred<T = void>() {
@@ -1078,14 +1261,17 @@ test('fix round 1 (I3): a refusal found inside the write is recorded as one, and
   const driveId = await privateDrive([[member2, 'edit']]);
   const doc = await twoBlocks(driveId, token('i3doc'), 'Write-time refusal');
   const args = replaceB(doc, `Beta ${token('i3body')}`, { idempotency_key: `m8-i3-${run}` });
+  const ctx = personCtx(member2);
+  await assertPublicEditHeld(args, ctx);
   t.after(() => writeTools._setBeforeDirectEditWriteHookForTest(null));
   // Decided direct; before the write, member2 drops to comment: the writer refuses, decided again: a refusal.
   writeTools._setBeforeDirectEditWriteHookForTest(async () => {
     writeTools._setBeforeDirectEditWriteHookForTest(null);
     await fx.addDriveMember(driveId, { user: member2 }, 'comment');
   });
-  const refused = await person('document_edit', args, personCtx(member2));
+  const refused = await domainEdit(args, ctx);
   writeTools._setBeforeDirectEditWriteHookForTest(null);
+  await assertPublicEditHeld(args, ctx);
   assert.equal(refused.isError, true, refused.text);
   assert.equal(refused.content.landing, 'refuse', refused.text);
   assert.equal(refused.content.reason, 'asker_cannot_edit');
@@ -1094,31 +1280,40 @@ test('fix round 1 (I3): a refusal found inside the write is recorded as one, and
   assert.deepEqual(await blocks(doc.id), [[doc.a, 'Alpha intro'], [doc.b, 'Beta body']]);
   // Access back: the same request decides again and lands, under the same claim.
   await fx.addDriveMember(driveId, { user: member2 }, 'edit');
-  const retried = await person('document_edit', args, personCtx(member2));
+  await assertPublicEditHeld(args, ctx);
+  const retried = await domainEdit(args, ctx);
   assert.equal(retried.content.landing, 'direct', retried.text);
   assert.deepEqual(retried.content.undo, { action_id: claim.id });
   assert.equal((await editActions(doc.id)).length, 1);
   assert.equal((await blocks(doc.id))[1]![1], `Beta ${token('i3body')}`);
 });
 
-test('fix round 1 (I4): the deprecated note_update changes content through document_edit: on a suggest-only drive, a suggestion', { skip }, async () => {
+test('I4: note content is held while the independent writer respects the suggest-only drive', { skip }, async () => {
   const { member } = fx.people;
   await setTrust('standard');
   await setMode(member, 'direct');
   const driveId = await privateDrive([[member, 'full']]);
   await fx.client.query('UPDATE drives SET agent_suggest_only = true WHERE id = $1', [driveId]);
   const doc = await twoBlocks(driveId, token('i4doc'), 'Suggest-only note');
-  const updated = await person('note_update', { note_id: doc.id, content: '<p>Rewritten by note_update</p>', idempotency_key: `m8-i4-${run}` });
+  const content = '<p>Rewritten by note_update</p>';
+  const key = `m8-i4-${run}`;
+  const ctx = await noteWriter();
+  await assertOptionalRefusal('note_update', { note_id: doc.id, content, idempotency_key: key }, personCtx(member), invalidCredential);
+  await assertContentHeld(ctx, doc.id, content, key);
+  await assertContentHeld(ctx, doc.id, content);
+  assert.deepEqual(await suggestionsOf(doc.id), []);
+
+  const updated = await domainEdit(replaceB(doc, 'Rewritten by note_update'), ctx);
   assert.equal(updated.isError, false, updated.text);
   assert.equal(updated.content.landing, 'suggest');
   assert.equal(updated.content.reason, 'drive_suggest_only');
-  assert.equal(updated.content.updated, false, 'nothing changed yet');
+  assert.equal((await agentVersions(doc.id)).length, 0, 'nothing changed yet');
   const [suggestion] = await suggestionsOf(doc.id);
   assert.equal(suggestion?.asker_user_id, member, 'a suggestion they review');
   assert.deepEqual(await blocks(doc.id), [[doc.a, 'Alpha intro'], [doc.b, 'Beta body']]);
 });
 
-test('fix round 1 (I5): a person\'s document_edit needs an idempotency_key; an employee\'s retry is the same request', { skip }, async () => {
+test('I5: keyless personal edit is unavailable and an employee retry is the same request', { skip }, async () => {
   const { member } = fx.people;
   await setTrust('standard');
   await setMode(member, 'direct');
@@ -1126,7 +1321,7 @@ test('fix round 1 (I5): a person\'s document_edit needs an idempotency_key; an e
   const { idempotency_key: _dropped, ...unkeyed } = replaceB(doc, 'Beta unkeyed');
   const refused = await person('document_edit', unkeyed);
   assert.equal(refused.isError, true);
-  assert.equal(refused.content.code, 'IDEMPOTENCY_KEY_REQUIRED', refused.text);
+  assert.deepEqual(refused.content, unavailable);
   assert.ok(!/select|insert|agent_actions/i.test(refused.text), 'no SQL');
   assert.deepEqual(await editActions(doc.id), [], 'nothing claimed or written');
   const schema = buildHumanToolSchemas(toolSchemas as unknown as Array<Record<string, unknown>>).find((row) => row.name === 'document_edit') as any;
@@ -1221,8 +1416,11 @@ test('fix round 1 (T4): another workspace\'s document is not found, as a missing
   assert.equal(foreignEdit.isError, true);
   assert.deepEqual(foreignEdit.content, missingEdit.content, 'the same not-found');
   assert.ok(!foreignEdit.text.includes(secret));
-  const personEdit = await person('document_edit', { document_id: foreign, ops: [{ op: 'replace', block_id: 'fx-b', markdown: 'Changed' }], summary: 'Fix', idempotency_key: `m8-t4-${run}` });
-  assert.equal(personEdit.content.code, 'DOCUMENT_NOT_FOUND', personEdit.text);
+  const ctx = personCtx(fx.people.member);
+  for (const document_id of [foreign, missing]) {
+    await assertPublicEditHeld({ document_id, ops: [{ op: 'replace', block_id: 'fx-b', markdown: 'Changed' }],
+      summary: 'Fix', idempotency_key: `m8-t4-${run}` }, ctx);
+  }
   const { rows: [after] } = await fx.client.query('SELECT revision, content_text FROM documents WHERE id = $1', [foreign]);
   assert.equal(after.revision, revision);
   assert.ok(String(after.content_text).includes('Beta body') && !String(after.content_text).includes('Changed'));
@@ -1260,13 +1458,14 @@ test('fix round 1 (T7): C2 under contention: a call behind a write in flight ans
     const doc = await twoBlocks(fx.workspaceDriveId, token(`t7${scenario}`), `Contended ${scenario}`);
     const appended = `Gamma ${token(`t7${scenario}body`)}`;
     const args = { document_id: doc.id, ops: [{ op: 'append', markdown: appended }], summary: 'Close it', idempotency_key: `m8-t7-${scenario}-${run}` };
+    await assertPublicEditHeld(args, ctx, 2);
     // The first call to reach the write stops there, holding its claim row and the document.
     const reached = deferred();
     const release = deferred();
     // Fix round 3 (R3): every call started here, settled in the teardown whatever failed.
     const started: Array<Promise<Answer>> = [];
     const call = () => {
-      const answered = person('document_edit', args, ctx);
+      const answered = domainEdit(args, ctx);
       started.push(answered);
       return answered;
     };
@@ -1344,19 +1543,36 @@ test('fix round 1 (T8, #633): a database failure in a person\'s or an employee\'
   const doc = await twoBlocks(fx.workspaceDriveId, token('t8doc'), 'Faulty');
   await fx.share(doc.id, { user: fx.people.agentUser }, 'edit');
   const ask = await mention(member, 'Please tighten it, just do it');
-  const outcomes = [
-    await rpc(personToken.raw, 'document_create', { title: faultTitle, idempotency_key: `m8-t8c-${run}` }),
-    await rpc(personToken.raw, 'document_edit', replaceB(doc, 'Beta')),
-    await rpc(employeeToken.raw, 'document_edit', replaceB(doc, 'Beta', { work_item_id: ask.workItemId })),
-  ];
+  const before = await optionalWriteState();
+  const personalEdit = await rpc(personToken.raw, 'document_edit', replaceB(doc, 'Beta'));
+  assert.equal(personalEdit.isError, true);
+  assert.deepEqual(JSON.parse(personalEdit.text), unavailable);
+  assert.deepEqual(await optionalWriteState(), before);
+  const keyed = await rpc(personToken.raw, 'document_create', { title: faultTitle, idempotency_key: `m8-t8c-${run}` });
+  assert.equal(keyed.status, 200);
+  assert.deepEqual(keyed.result, errorEnvelope(unknownCompletion));
+  assert.deepEqual(await optionalWriteState(), before);
+
+  // Only the unkeyed attempt reaches the failing documents constraint.
+  const fault = await rpc(personToken.raw, 'document_create', { title: faultTitle });
+  assert.equal(fault.status, 200);
+  assert.deepEqual(fault.result, errorEnvelope({
+    code: 'UNKNOWN_COMPLETION', error: 'Server error processing the document. Check the current state before retrying.',
+  }));
+  assert.deepEqual(await optionalWriteState(), before);
+  const employeeFault = await rpc(employeeToken.raw, 'document_edit', replaceB(doc, 'Beta', { work_item_id: ask.workItemId }));
   await drop();
-  for (const outcome of outcomes) {
+  assert.match(employeeFault.text, /server error/i, employeeFault.text);
+  assert.match(fault.text, /server error/i, fault.text);
+  for (const outcome of [keyed, fault, employeeFault]) {
     assert.equal(outcome.isError, true, outcome.text);
-    assert.match(outcome.text, /server error/i, outcome.text);
     for (const leak of [documentsFault, actionsFault, 'violates', 'constraint', 'agent_actions', '"documents"', 'insert into', 'params:', faultTitle, fx.orgId]) {
       assert.ok(!outcome.text.toLowerCase().includes(leak.toLowerCase()), `no ${leak} in ${outcome.text}`);
     }
   }
+  const recovered = await rpc(personToken.raw, 'document_create', { title: faultTitle });
+  assert.equal(recovered.isError, false, recovered.text);
+  assert.equal(JSON.parse(recovered.text).created, true);
 });
 
 test('fix round 1 (T9): a task assignment\'s assigner and a bound mention\'s author are the asker; a cancelled assignment authorizes nothing', { skip }, async () => {
@@ -1423,7 +1639,7 @@ test('fix round 1 (T10): every old note tool is a deprecated adapter onto its do
     note_list: ['Deprecated: use document_search. ', '[deprecated] note_list: use document_search'],
     note_get: ['Deprecated: use document_get. ', '[deprecated] note_get: use document_get'],
     note_create: ['Deprecated: use document_create. ', '[deprecated] note_create: use document_create'],
-    note_update: ['Deprecated: use document_edit. ', '[deprecated] note_update: use document_edit'],
+    note_update: ['Deprecated: use the Deft app. ', '[deprecated] note_update: use the Deft app'],
     note_archive: ['Deprecated: use the Deft app (move the document to the trash). ', '[deprecated] note_archive: move the document to the trash in the Deft app'],
   };
   for (const [name, [description]] of Object.entries(expected)) assert.ok(String(schemas.get(name)?.description).startsWith(description), name);
@@ -1431,25 +1647,48 @@ test('fix round 1 (T10): every old note tool is a deprecated adapter onto its do
   const warned = (line: string) => warn.mock.calls.some((call) => call.arguments.length === 1 && call.arguments[0] === line);
   try {
     const word = token('aliasword');
-    const created = await person('note_create', { title: `Alias ${word}`, content: `<p>Hello from the alias ${word}</p>` });
+    const ctx = await noteWriter();
+    const input = { title: `Alias ${word}`, content: `<p>Hello from the alias ${word}</p>` };
+    await assertOptionalRefusal('note_create', input, personCtx(member), invalidCredential);
+    const created = await person('note_create', input, ctx);
     assert.equal(created.isError, false, created.text);
     const noteId = created.content.note.id as string;
     const { rows: [placed] } = await fx.client.query('SELECT dr.kind, dr.owner_user_id, d.created_by FROM documents d JOIN drives dr ON dr.id = d.drive_id WHERE d.id = $1', [noteId]);
     assert.deepEqual([placed.kind, placed.owner_user_id, placed.created_by], ['personal', member, member], 'document_create\'s My drive');
-    const got = await person('note_get', { note_id: noteId });
+    const got = await person('note_get', { note_id: noteId }, ctx);
     assert.match(got.content.content, /Hello from the alias/);
     assert.ok(!String(got.content.content).includes('<!-- block:'), 'no block markers');
-    const listed = await person('note_list', { query: word });
+    const listed = await person('note_list', { query: word }, ctx);
     assert.ok(listed.content.some((row: any) => row.id === noteId), listed.text);
-    const updated = await person('note_update', { note_id: noteId, content: '<p>Changed through document_edit</p>', idempotency_key: `m8-t10-${run}` });
+    const content = '<p>Changed through document_edit</p>';
+    const key = `m8-t10-${run}`;
+    await assertOptionalRefusal('note_update', { note_id: noteId, content, idempotency_key: key }, personCtx(member), invalidCredential);
+    await assertContentHeld(ctx, noteId, content, key);
+    await assertContentHeld(ctx, noteId, content);
+    assert.equal((await agentVersions(noteId)).length, 0);
+    const archive = { note_id: noteId };
+    await assertOptionalRefusal('note_archive', archive, personCtx(member), invalidCredential);
+    await assertOptionalRefusal('note_archive', archive, ctx, {
+      code: 'PREVIEW_REQUIRED', error: 'Review and move this document to trash in Deft.',
+    });
+    const deleted = async () => (await fx.client.query(
+      'SELECT is_deleted FROM documents WHERE org_id = $1 AND id = $2', [fx.orgId, noteId])).rows[0].is_deleted;
+    assert.equal(await deleted(), false);
+
+    // The writer still lands directly. Read Markdown through the alias, then trash through Web.
+    const blockId = (await blocks(noteId))[0]?.[0];
+    assert.ok(blockId);
+    const updated = await domainEdit(replaceB({ id: noteId, b: blockId }, 'Changed through document_edit'), ctx);
+    assert.equal(updated.isError, false, updated.text);
     assert.equal(updated.content.landing, 'direct', updated.text);
-    assert.equal(updated.content.updated, true);
-    assert.match(updated.content.note.content, /Changed through document\\?_edit/, 'the content as Markdown (which escapes the underscore)');
+    const changed = await person('note_get', { note_id: noteId }, ctx);
+    assert.equal(changed.isError, false, changed.text);
+    assert.match(changed.content.content, /Changed through document\\?_edit/, 'the content as Markdown (which escapes the underscore)');
     assert.equal((await agentVersions(noteId)).length, 1, 'an edit through the edit engine, with its version');
-    const archived = await person('note_archive', { note_id: noteId });
-    assert.equal(archived.content.archived, true, archived.text);
-    const { rows: [trashed] } = await fx.client.query('SELECT is_deleted FROM documents WHERE id = $1', [noteId]);
-    assert.equal(trashed.is_deleted, true, 'in the trash');
+    const trash = await fx.request(member, 'DELETE', `/api/documents/${noteId}`);
+    assert.equal(trash.status, 200, await trash.clone().text());
+    assert.deepEqual((await trash.json() as { deleted_ids: string[] }).deleted_ids, [noteId]);
+    assert.equal(await deleted(), true, 'in the trash');
     for (const [name, [, line]] of Object.entries(expected)) assert.ok(warned(line), `${name} logs "${line}"`);
   } finally {
     warn.mock.restore();
@@ -1461,25 +1700,44 @@ test('fix round 1 (T10): every old note tool is a deprecated adapter onto its do
 
 const agentDocumentTools = await import('../src/lib/agent-document-tools.js') as Record<string, any>;
 
-test('fix round 2 (I4 a): a workspace or chat note_create goes through document_create\'s create, with its placement', { skip }, async () => {
+test('I4 a: shared notes require review while the placement writer enforces grants and membership', { skip }, async () => {
   const { member } = fx.people;
-  // A workspace note: the Shared notes drive, in the author's folder, shared with them to edit; titled by document_create's rule.
-  const org = await person('note_create', { title: '   ', content: `<p>Org ${token('i4aorg')}</p>`, visibility: 'org', icon: '📝' });
-  assert.equal(org.isError, false, org.text);
-  const orgId = org.content.note.id as string;
+  const { createNoteDocument, noteContentJson } = await import('../src/lib/legacy-notes.js');
+  const ctx = await noteWriter();
+  const orgInput = { title: '   ', content: `<p>Org ${token('i4aorg')}</p>`, visibility: 'org' as const, icon: '📝' };
+  const chatInput = { title: `Chat ${token('i4achat')}`, content: '<p>For the team</p>', visibility: 'space' as const, visibility_space_id: fx.spaces.team };
+  const outside = { title: `Outside ${token('i4aout')}`, visibility: 'space' as const, visibility_space_id: fx.spaces.other };
+  for (const input of [orgInput, chatInput, outside]) {
+    await assertOptionalRefusal('note_create', input, personCtx(member), invalidCredential);
+    await assertOptionalRefusal('note_create', input, ctx, reviewSharing);
+  }
+
+  const personal = await person('note_create', { ...orgInput, visibility: 'private' }, ctx);
+  assert.equal(personal.isError, false, personal.text);
+  assert.equal(personal.content.note.title, 'Untitled');
+  const { id: orgId } = await createNoteDocument({
+    orgId: fx.orgId, userId: member, title: personal.content.note.title, icon: orgInput.icon,
+    visibility: orgInput.visibility, json: noteContentJson(orgInput.content),
+  });
   const { rows: [orgDoc] } = await fx.client.query(`SELECT d.title, d.icon, d.created_by, dr.system_key FROM documents d JOIN drives dr ON dr.id = d.drive_id
     WHERE d.id = $1`, [orgId]);
   assert.deepEqual([orgDoc.title, orgDoc.icon, orgDoc.created_by, orgDoc.system_key], ['Untitled', '📝', member, 'shared_notes']);
   const { rows: orgShares } = await fx.client.query(`SELECT principal_type, principal_id, role FROM document_shares WHERE document_id = $1`, [orgId]);
   assert.deepEqual(orgShares.map((row) => [row.principal_type, row.principal_id, row.role]), [['user', member, 'edit']]);
   // A chat note: shared with that chat to view.
-  const chat = await person('note_create', { title: `Chat ${token('i4achat')}`, content: '<p>For the team</p>', visibility: 'space', visibility_space_id: fx.spaces.team });
-  assert.equal(chat.isError, false, chat.text);
-  const { rows: chatShares } = await fx.client.query(`SELECT principal_type, principal_id, role FROM document_shares WHERE document_id = $1`, [chat.content.note.id]);
+  const chat = await createNoteDocument({
+    orgId: fx.orgId, userId: member, title: chatInput.title, json: noteContentJson(chatInput.content),
+    visibility: chatInput.visibility, spaceId: chatInput.visibility_space_id,
+  });
+  const { rows: chatShares } = await fx.client.query(`SELECT principal_type, principal_id, role FROM document_shares WHERE document_id = $1`, [chat.id]);
   assert.deepEqual(chatShares.map((row) => [row.principal_type, row.principal_id, row.role]), [['space', fx.spaces.team, 'view']]);
   // A chat the person isn't in: refused, nothing made.
-  const outside = await person('note_create', { title: `Outside ${token('i4aout')}`, visibility: 'space', visibility_space_id: fx.spaces.other });
-  assert.equal(outside.isError, true, outside.text);
+  const before = await optionalWriteState();
+  await assert.rejects(createNoteDocument({
+    orgId: fx.orgId, userId: member, title: outside.title, json: noteContentJson(''),
+    visibility: outside.visibility, spaceId: outside.visibility_space_id,
+  }), { code: 'NOT_FOUND', message: 'Space not found' });
+  assert.deepEqual(await optionalWriteState(), before);
   const { rows: made } = await fx.client.query(`SELECT id FROM documents WHERE org_id = $1 AND title = $2`, [fx.orgId, `Outside ${token('i4aout')}`]);
   assert.deepEqual(made, []);
   // No public schema gained a placement argument.
@@ -1510,13 +1768,52 @@ test('fix round 2 (I4 b): note_list with no query lists, through document_search
   assert.equal(noWords.content.code, 'QUERY_REQUIRED', noWords.text);
 });
 
-test('fix round 2 (N3): a retried note_update answers its landing again: direct with its undo, a suggestion with its action', { skip }, async () => {
+async function noteWriter(scopes?: string[]) {
+  const ctx = personCtx(fx.people.member, scopes);
+  const { tokenId } = await issuePersonalMcpToken({
+    orgId: ctx.org_id, userId: ctx.user_id, createdBy: ctx.user_id, name: 'Note fixture', scopes: ctx.scopes,
+  });
+  return { ...ctx, token_id: tokenId };
+}
+
+async function assertContentHeld(ctx: ReturnType<typeof personCtx>, note_id: string, content: string, key?: string) {
+  const state = () => Promise.all([revisionOf(note_id), blocks(note_id), agentVersions(note_id),
+    editActions(note_id), suggestionsOf(note_id), effectCounts()]);
+  const before = await state();
+  const args = { note_id, content, ...(key ? { idempotency_key: key } : {}) };
+  await assertOptionalRefusal('note_update', args, ctx, key ? unknownCompletion : {
+    code: 'UNSUPPORTED_IN_CLIENT', error: 'Open the document in Deft to make this change.',
+  });
+  assert.deepEqual(await state(), before);
+}
+
+test('N3: keyed note content stays unknown and unkeyed content is unsupported on both drives', { skip }, async () => {
+  const ctx = await noteWriter();
+  await setTrust('standard');
+  await setMode(ctx.user_id, 'direct');
+  const driveId = await privateDrive([[ctx.user_id, 'full']]);
+  await fx.client.query('UPDATE drives SET agent_suggest_only = true WHERE id = $1', [driveId]);
+  for (const [drive, label, body, key] of [
+    [fx.workspaceDriveId, 'direct', `<p>Direct ${token('n3dbody')}</p>`, `m8-n3d-${run}`],
+    [driveId, 'suggest', `<p>Suggested ${token('n3sbody')}</p>`, `m8-n3s-${run}`],
+  ] as const) {
+    const doc = await twoBlocks(drive, token('n3' + label), 'Held ' + label);
+    await assertContentHeld(ctx, doc.id, body, key);
+    await assertContentHeld(ctx, doc.id, body, key);
+    await assertContentHeld(ctx, doc.id, body);
+    const stored = await fx.client.query(`SELECT 1 FROM oauth_audit_events WHERE org_id = $1
+      AND event = 'mcp_idempotency_result' AND metadata->>'idempotency_key' = $2`, [fx.orgId, key]);
+    assert.deepEqual(stored.rows, []);
+  }
+});
+
+test('N3 writer control: direct retry retains undo and suggestion retry retains the action', { skip }, async () => {
   const { member } = fx.people;
   await setTrust('standard');
   await setMode(member, 'direct');
   const direct = await twoBlocks(fx.workspaceDriveId, token('n3direct'), 'Replayed direct');
-  const directArgs = { note_id: direct.id, content: `<p>Direct ${token('n3dbody')}</p>`, idempotency_key: `m8-n3d-${run}` };
-  const first = await person('note_update', directArgs);
+  const directArgs = replaceB(direct, `Direct ${token('n3dbody')}`);
+  const first = await domainEdit(directArgs);
   assert.equal(first.content.landing, 'direct', first.text);
   // Fix round 3 (R4): the first answer checked against the edit action it made, before the replay is compared to it.
   const [written] = await editActions(direct.id);
@@ -1524,25 +1821,28 @@ test('fix round 2 (N3): a retried note_update answers its landing again: direct 
   assert.deepEqual(first.content.undo, { action_id: written.id }, 'the undo names the persisted edit action');
   assert.equal(written.result.landing, 'direct');
   assert.equal(written.result.version_id, (await agentVersions(direct.id))[0]?.id, 'the action holds the version written');
-  const again = await person('note_update', directArgs);
-  for (const key of ['updated', 'landing', 'reason', 'undo'] as const) assert.deepEqual(again.content[key], first.content[key], `direct ${key}`);
+  const again = await domainEdit(directArgs);
+  assert.equal(again.content.reason, 'already_applied');
+  assert.equal(again.content.landing, first.content.landing);
+  assert.deepEqual(again.content.undo, first.content.undo);
   assert.equal((await editActions(direct.id)).length, 1, 'one edit action');
   assert.equal((await agentVersions(direct.id)).length, 1, 'written once');
 
   const driveId = await privateDrive([[member, 'full']]);
   await fx.client.query('UPDATE drives SET agent_suggest_only = true WHERE id = $1', [driveId]);
   const suggested = await twoBlocks(driveId, token('n3suggest'), 'Replayed suggestion');
-  const suggestArgs = { note_id: suggested.id, content: `<p>Suggested ${token('n3sbody')}</p>`, idempotency_key: `m8-n3s-${run}` };
-  const queued = await person('note_update', suggestArgs);
+  const suggestArgs = replaceB(suggested, `Suggested ${token('n3sbody')}`);
+  const queued = await domainEdit(suggestArgs);
   assert.equal(queued.content.landing, 'suggest', queued.text);
   assert.ok(queued.content.action_id, 'the suggestion\'s action');
-  const replayed = await person('note_update', suggestArgs);
-  for (const key of ['updated', 'landing', 'reason', 'action_id'] as const) assert.deepEqual(replayed.content[key], queued.content[key], `suggest ${key}`);
+  const replayed = await domainEdit(suggestArgs);
+  assert.equal(replayed.content.reason, 'already_suggested');
+  assert.equal(replayed.content.landing, queued.content.landing);
+  assert.equal(replayed.content.action_id, queued.content.action_id);
   assert.equal((await suggestionsOf(suggested.id)).length, 1, 'one suggestion');
-  // What is kept for the replay is status and ids only.
-  const { rows: [stored] } = await fx.client.query(`SELECT metadata FROM oauth_audit_events WHERE org_id = $1 AND event = 'mcp_idempotency_result'
-    AND metadata->>'idempotency_key' = $2`, [fx.orgId, suggestArgs.idempotency_key]);
-  assert.ok(!text(stored.metadata).includes(token('n3sbody')), 'no content kept');
+  const actions = await editActions(suggested.id);
+  assert.equal(actions.length, 1);
+  assert.ok(!text(actions[0].params).includes(token('n3sbody')), 'no content in action parameters');
 });
 
 // ---------------------------------------------------------------------------
@@ -1585,6 +1885,7 @@ test('fix round 3 (R2, case 1): a call paused before its ownership check, its cl
   const doc = await twoBlocks(fx.workspaceDriveId, token('r2c1'), 'Displaced before its check');
   const appended = `Gamma ${token('r2c1body')}`;
   const args = { document_id: doc.id, ops: [{ op: 'append', markdown: appended }], summary: 'Close it', idempotency_key: `m8-r2c1-${run}` };
+  await assertPublicEditHeld(args, ctx, 2);
   const aPaused = deferred();
   const resumeA = deferred();
   const bInWrite = deferred();
@@ -1609,12 +1910,12 @@ test('fix round 3 (R2, case 1): a call paused before its ownership check, its cl
         await releaseB.promise;
       }
     });
-    const a = person('document_edit', args, ctx);
+    const a = domainEdit(args, ctx);
     started.push(a);
     const aEarly = await within(Promise.race([aPaused.promise.then(() => null), a]), 'A reaches its write path');
     assert.equal(aEarly, null, `A answered before its write path: ${aEarly?.text}`);
     const [claimed] = await editActions(doc.id);
-    const b = person('document_edit', args, ctx);
+    const b = domainEdit(args, ctx);
     started.push(b);
     let bSettled = false;
     b.then(() => { bSettled = true; }, () => { bSettled = true; });
@@ -1655,6 +1956,7 @@ test('fix round 3 (R2, case 2): a call paused after its ownership check, its cla
   const doc = await twoBlocks(fx.workspaceDriveId, token('r2c2'), 'Displaced after its check');
   const appended = `Gamma ${token('r2c2body')}`;
   const args = { document_id: doc.id, ops: [{ op: 'append', markdown: appended }], summary: 'Close it', idempotency_key: `m8-r2c2-${run}` };
+  await assertPublicEditHeld(args, ctx, 2);
   const aChecked = deferred();
   const resumeA = deferred();
   const bInWrite = deferred();
@@ -1685,12 +1987,12 @@ test('fix round 3 (R2, case 2): a call paused after its ownership check, its cla
         await releaseB.promise;
       }
     });
-    const a = person('document_edit', args, ctx);
+    const a = domainEdit(args, ctx);
     started.push(a);
     const aEarly = await within(Promise.race([aChecked.promise.then(() => null), a]), 'A passes its early ownership check');
     assert.equal(aEarly, null, `A answered before its write: ${aEarly?.text}`);
     const [claimed] = await editActions(doc.id);
-    const b = person('document_edit', args, ctx);
+    const b = domainEdit(args, ctx);
     started.push(b);
     const bEarly = await within(Promise.race([bInWrite.promise.then(() => null), b]), 'B takes the claim over and reaches its write');
     assert.equal(bEarly, null, `B answered before its write: ${bEarly?.text}`);
@@ -1914,28 +2216,50 @@ test('consult O-F1: the asker\'s "just do it" counts only from a message less th
   assert.equal((await blocks(queued.doc.id))[1]![1], queued.body);
 });
 
-test('consult O-F2: note_update without a key is one request per starting state: A, B, then A again writes; an exact retry replays; content it has already changes nothing', { skip }, async () => {
+test('O-F2: unkeyed note content stays unsupported across changes, repeats and suggestions', { skip }, async () => {
   const { member } = fx.people;
   await setTrust('standard');
   await setMode(member, 'direct');
   const note = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: `O-F2 ${run}`, json: { type: 'doc', content: [paragraph(`${token('of2')}-a`, 'Start')] } });
   const contentA = `<p>Alpha ${token('of2a')}</p>`;
   const contentB = `<p>Bravo ${token('of2b')}</p>`;
-  const update = (noteId: string, content: string) => person('note_update', { note_id: noteId, content });
+  const ctx = await noteWriter();
+  for (const content of [contentA, contentB, contentA, contentA, '<p>Start</p>']) {
+    await assertContentHeld(ctx, note, content);
+  }
+  const driveId = await privateDrive([[member, 'full']]);
+  await fx.client.query('UPDATE drives SET agent_suggest_only = true WHERE id = $1', [driveId]);
+  const suggested = await fx.insertDocument({ driveId, title: `O-F2 suggest ${run}`, json: { type: 'doc', content: [paragraph(`${token('of2s')}-a`, 'Start')] } });
+  await assertContentHeld(ctx, suggested, contentA);
+  await assertContentHeld(ctx, suggested, contentA);
+});
+
+test('O-F2 writer control: A/B/A writes three versions, unchanged content and repeated suggestions are stable', { skip }, async () => {
+  const { liveDocumentState, editLeavesContent } = await import('../src/lib/agent-document-write-tools.js');
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const note = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: `O-F2 ${run}`, json: { type: 'doc', content: [paragraph(`${token('of2')}-a`, 'Start')] } });
+  const contentA = `Alpha ${token('of2a')}`;
+  const contentB = `Bravo ${token('of2b')}`;
+  const inputFor = async (id: string, body: string) => {
+    const state = await liveDocumentState(fx.orgId, id);
+    assert.ok(state && state.blockIds[0]);
+    const input = replaceB({ id, b: state.blockIds[0] }, body, { idempotency_key: state.contentHash });
+    return { input, unchanged: editLeavesContent(state.json, input) };
+  };
   const bodies = async (documentId: string) => (await blocks(documentId)).map(([, body]) => body);
   for (const [step, content] of [['A', contentA], ['B', contentB], ['A again', contentA]] as const) {
-    const answered = await update(note, content);
+    const { input, unchanged } = await inputFor(note, content);
+    assert.equal(unchanged, false);
+    const answered = await domainEdit(input);
     assert.equal(answered.isError, false, `${step}: ${answered.text}`);
-    assert.equal(answered.content.updated, true, `${step}: ${answered.text}`);
     assert.equal(answered.content.landing, 'direct', `${step}: ${answered.text}`);
   }
   assert.equal((await agentVersions(note)).length, 3, 'the third call wrote');
   assert.deepEqual(await bodies(note), [`Alpha ${token('of2a')}`], 'the note reads A');
-  // Content it already has: updated, nothing written.
   const revision = await revisionOf(note);
-  const same = await update(note, contentA);
-  assert.equal(same.isError, false, same.text);
-  assert.equal(same.content.updated, true, same.text);
+  assert.equal((await inputFor(note, contentA)).unchanged, true);
   assert.equal((await agentVersions(note)).length, 3, 'no new version');
   assert.equal(await revisionOf(note), revision, 'nothing stored');
 
@@ -1943,10 +2267,10 @@ test('consult O-F2: note_update without a key is one request per starting state:
   const driveId = await privateDrive([[member, 'full']]);
   await fx.client.query('UPDATE drives SET agent_suggest_only = true WHERE id = $1', [driveId]);
   const suggested = await fx.insertDocument({ driveId, title: `O-F2 suggest ${run}`, json: { type: 'doc', content: [paragraph(`${token('of2s')}-a`, 'Start')] } });
-  const queued = await update(suggested, contentA);
+  const queued = await domainEdit((await inputFor(suggested, contentA)).input);
   assert.equal(queued.content.landing, 'suggest', queued.text);
   assert.ok(queued.content.action_id, queued.text);
-  const replayed = await update(suggested, contentA);
+  const replayed = await domainEdit((await inputFor(suggested, contentA)).input);
   assert.equal(replayed.content.landing, 'suggest', replayed.text);
   assert.equal(replayed.content.action_id, queued.content.action_id, 'the same request');
   assert.equal((await suggestionsOf(suggested)).length, 1, 'one suggestion');

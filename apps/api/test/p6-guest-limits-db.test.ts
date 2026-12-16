@@ -5,12 +5,12 @@
  *   type fallback), while private rooms, DMs, and group DMs keep working.
  * - 010 Notes: guests cannot make a workspace-wide note via REST, human MCP
  *   note_create/note_update, or Defty create_note (proposal + execution).
- *   Private and member-space notes keep working; non-guests keep org notes.
+ *   Private writes stay available. Shared placements require review in MCP.
  *   Since the Docs stack (165) a note is a document: every REST note write
  *   answers 410 NOTES_MOVED for everyone, MCP note_update refuses any change
  *   of visibility (a document is shared, not re-scoped), and a workspace-wide
  *   note is a document in the Shared notes drive. 164's guest check still
- *   guards the two places that can make one: MCP note_create and Defty's
+ *   guards MCP note_create and Defty's
  *   create_note. The checks below count documents as well as notes rows.
  * - 019 Emoji: POST from a guest returns 403; DELETE is allowed for the
  *   creator, an owner, or an admin (using live DB role, never JWT claim).
@@ -27,6 +27,9 @@ import { spaceRoutes } from '../src/routes/spaces.js';
 import { dailyNoteRoutes } from '../src/routes/daily-notes.js';
 import { emojiRoutes } from '../src/routes/emoji.js';
 import { humanNoteCreate, humanNoteUpdate, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
+import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
+import { wasReplayed } from '../src/lib/mcp-tools/human/idempotency.js';
+import { createNoteDocument, noteContentJson } from '../src/lib/legacy-notes.js';
 import { authorizeNativeActionTarget } from '../src/lib/agent-action-visibility.js';
 import { executeActionDirect } from '../src/lib/agent-actions.js';
 import { resolvePendingActionTargets } from '../src/workers/handlers/agent-reply.js';
@@ -189,6 +192,7 @@ after(async () => {
     for (const filename of uploadedEmojiFiles) {
       await rm(join(EMOJI_DIR, filename), { force: true }).catch(() => undefined);
     }
+    await client.query('DELETE FROM mcp_tokens WHERE org_id = $1', [ORG_ID]);
     await client.query(`DELETE FROM custom_emoji WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM action_receipts WHERE action_id IN (SELECT id FROM agent_actions WHERE org_id = $1)`, [ORG_ID]);
     await client.query(`DELETE FROM agent_actions WHERE org_id = $1`, [ORG_ID]);
@@ -334,87 +338,121 @@ test('010 Notes REST: every note write answers 410 NOTES_MOVED, for a guest and 
 });
 
 
-test('010 Notes MCP: guest cannot make an org note via note_create, and note_update changes no note\'s visibility; private/space and member org creates keep working', async () => {
+const forbidden = { code: 'FORBIDDEN', error: 'This connection cannot perform the requested action.' };
+
+async function noteState() {
+  const tables = ['notes', 'documents', 'document_versions', 'document_shares', 'drives', 'drive_members',
+    'doc_folders', 'doc_favorites', 'document_suggestions', 'document_comments', 'agent_actions', 'action_receipts',
+    'job_queue', 'notifications', 'attention_items', 'native_create_requests', 'oauth_audit_events'];
+  const selects = tables.map(table =>
+    `SELECT '${table}' AS source, to_jsonb(t) AS data FROM ${table} t WHERE org_id = $1`);
+  return (await client.query(selects.join(' UNION ALL ') + ' ORDER BY source, data', [ORG_ID])).rows;
+}
+
+async function refusedNote(
+  call: typeof humanNoteCreate, input: Record<string, unknown>, actor: HumanToolContext, expected: typeof forbidden,
+) {
+  const before = await noteState();
+  const result = await call(input, actor);
+  assert.deepEqual(result, { isError: true, content: [{ type: 'text', text: JSON.stringify(expected) }] });
+  assert.equal(wasReplayed(result), false);
+  assert.deepEqual(await noteState(), before);
+}
+
+async function noteWriter(userId: string): Promise<HumanToolContext> {
+  const actor = mcpCtx(userId);
+  const { tokenId } = await issuePersonalMcpToken({
+    orgId: ORG_ID, userId, createdBy: userId, scopes: actor.scopes, name: 'P6 note fixture',
+  });
+  return { ...actor, principal_kind: 'human', token_id: tokenId };
+}
+
+test('010 Notes MCP: live guest limits, private writes, visibility refusals and reviewed shared placement', async () => {
   const guests = [GUEST_ID, DEMOTED_GUEST_ID];
   const sharedBefore = await countSharedDocumentsBy(guests);
+  const guest = await noteWriter(GUEST_ID);
+  const demoted = await noteWriter(DEMOTED_GUEST_ID);
+  const member = await noteWriter(MEMBER_ID);
+  const preview = { code: 'PREVIEW_REQUIRED', error: 'Create a private note and review sharing in Deft.' };
+  const visibility = { code: 'VALIDATION_ERROR', error: 'Notes are documents now. Use sharing in Deft to change who can open one.' };
 
-  // Guest MCP note_create with visibility: 'org' -> error
-  const guestCreateOrg = await humanNoteCreate(
-    { title: 'MCP guest org', content: 'blocked', visibility: 'org' },
-    mcpCtx(GUEST_ID),
-  );
-  assert.equal(guestCreateOrg.isError, true, 'MCP note_create must reject visibility:org for guests');
-  assert.match(guestCreateOrg.content[0]!.text, /Guests cannot set note visibility to org/);
+  const guestOrg = { title: 'MCP guest org', content: 'blocked', visibility: 'org' };
+  await refusedNote(humanNoteCreate, guestOrg, mcpCtx(GUEST_ID), forbidden);
+  await refusedNote(humanNoteCreate, guestOrg, guest, forbidden);
 
-  // Stale role claim in ctx -> still rejected via live DB check
-  const staleCreateOrg = await humanNoteCreate(
-    { title: 'MCP stale guest org', content: 'blocked', visibility: 'org' },
-    mcpCtx(DEMOTED_GUEST_ID, 'member'),
-  );
-  assert.equal(staleCreateOrg.isError, true, 'MCP note_create must check live DB role');
+  const staleOrg = { title: 'MCP stale guest org', content: 'blocked', visibility: 'org' };
+  await refusedNote(humanNoteCreate, staleOrg, mcpCtx(DEMOTED_GUEST_ID, 'member'), forbidden);
+  const stale = { ...demoted, role: 'member' as const };
+  await refusedNote(humanNoteCreate, staleOrg, stale, forbidden);
+  await refusedNote(humanNoteCreate, staleOrg, demoted, forbidden);
+  // A stale role also fails on a request that succeeds after refreshing the role with the same token.
+  const refreshed = { title: 'MCP refreshed guest private', visibility: 'private' };
+  await refusedNote(humanNoteCreate, refreshed, stale, forbidden);
+  const refreshedNote = await humanNoteCreate(refreshed, demoted);
+  assert.notEqual(refreshedNote.isError, true);
+  assert.equal(wasReplayed(refreshedNote), false);
   assert.equal(await countSharedDocumentsBy(guests), sharedBefore, 'no workspace-wide document was made for a guest');
 
-  // Guest MCP note_create private -> ok (a document in the guest's own My drive)
-  const guestCreatePriv = await humanNoteCreate(
-    { title: 'MCP guest private', content: 'allowed', visibility: 'private' },
-    mcpCtx(GUEST_ID),
-  );
+  const guestPrivate = { title: 'MCP guest private', content: 'allowed', visibility: 'private' };
+  await refusedNote(humanNoteCreate, guestPrivate, mcpCtx(GUEST_ID), forbidden);
+  const guestCreatePriv = await humanNoteCreate(guestPrivate, guest);
   assert.notEqual(guestCreatePriv.isError, true);
-  const createdPayload = JSON.parse(guestCreatePriv.content[0]!.text) as { note: { id: string } };
-  const guestNoteId = createdPayload.note.id;
+  assert.equal(wasReplayed(guestCreatePriv), false);
+  const guestNoteId = JSON.parse(guestCreatePriv.content[0]!.text).note.id;
+  const document = async (id: string) => (await client.query(
+    'SELECT title, created_by FROM documents WHERE org_id = $1 AND id = $2', [ORG_ID, id])).rows[0];
+  assert.deepEqual(await document(guestNoteId), { title: guestPrivate.title, created_by: GUEST_ID });
   assert.equal(await countSharedDocumentsBy(guests), sharedBefore, 'a private note is not a shared document');
 
-  // Guest MCP note_create for a room the guest is in -> ok
-  const guestCreateSpace = await humanNoteCreate(
-    { title: 'MCP guest space', content: 'allowed', visibility: 'space', visibility_space_id: SHARED_SPACE_ID },
-    mcpCtx(GUEST_ID),
-  );
-  assert.notEqual(guestCreateSpace.isError, true);
+  const room = { title: 'MCP guest space', content: 'allowed', visibility: 'space' as const, visibility_space_id: SHARED_SPACE_ID };
+  await refusedNote(humanNoteCreate, room, mcpCtx(GUEST_ID), forbidden);
+  await refusedNote(humanNoteCreate, room, guest, preview);
+  const shares = async (id: string) => (await client.query(
+    'SELECT principal_type, principal_id, role FROM document_shares WHERE org_id = $1 AND document_id = $2', [ORG_ID, id])).rows;
+  const place = (spaceId: string) => createNoteDocument({
+    orgId: ORG_ID, userId: GUEST_ID, title: room.title, json: noteContentJson(room.content), visibility: room.visibility, spaceId,
+  });
+  const before = await noteState();
+  await assert.rejects(place(PRIVATE_ONLY_SPACE_ID), { code: 'NOT_FOUND', message: 'Space not found' });
+  assert.deepEqual(await noteState(), before);
+  const chat = await place(room.visibility_space_id);
+  assert.deepEqual(await shares(chat.id), [{ principal_type: 'space', principal_id: SHARED_SPACE_ID, role: 'view' }]);
 
-  // Guest MCP note_update setting visibility: 'org' -> error
-  const guestUpdateOrg = await humanNoteUpdate(
-    { note_id: guestNoteId, visibility: 'org' },
-    mcpCtx(GUEST_ID),
-  );
-  assert.equal(guestUpdateOrg.isError, true, 'MCP note_update must reject visibility:org for guests');
+  const toOrg = { note_id: guestNoteId, visibility: 'org' };
+  await refusedNote(humanNoteUpdate, toOrg, mcpCtx(GUEST_ID), forbidden);
+  await refusedNote(humanNoteUpdate, toOrg, guest, visibility);
   assert.equal(await countSharedDocumentsBy(guests), sharedBefore, 'the guest note did not move to a shared drive');
+  const toRoom = { note_id: guestNoteId, visibility: 'space', visibility_space_id: SHARED_SPACE_ID };
+  await refusedNote(humanNoteUpdate, toRoom, mcpCtx(GUEST_ID), forbidden);
+  await refusedNote(humanNoteUpdate, toRoom, guest, visibility);
 
-  // 164 let note_update move a note to a room. On the Docs stack note_update changes no visibility, for anyone:
-  // who can open a document is changed by sharing it.
-  const guestUpdateSpace = await humanNoteUpdate(
-    { note_id: guestNoteId, visibility: 'space', visibility_space_id: SHARED_SPACE_ID },
-    mcpCtx(GUEST_ID),
-  );
-  assert.equal(guestUpdateSpace.isError, true);
-  assert.match(guestUpdateSpace.content[0]!.text, /by sharing it, not with visibility/);
-
-  // The guest can still change the note itself.
-  const guestRename = await humanNoteUpdate({ note_id: guestNoteId, title: 'MCP guest private renamed' }, mcpCtx(GUEST_ID));
+  const rename = { note_id: guestNoteId, title: 'MCP guest private renamed' };
+  await refusedNote(humanNoteUpdate, rename, mcpCtx(GUEST_ID), forbidden);
+  const guestRename = await humanNoteUpdate(rename, guest);
   assert.notEqual(guestRename.isError, true);
+  assert.equal(wasReplayed(guestRename), false);
+  assert.equal((await document(guestNoteId)).title, rename.title);
 
-  // Member MCP note_create visibility: 'org' -> ok, a document in the Shared notes drive
   const memberSharedBefore = await countSharedDocumentsBy([MEMBER_ID]);
-  const memberCreateOrg = await humanNoteCreate(
-    { title: 'MCP member org', content: 'ok', visibility: 'org' },
-    mcpCtx(MEMBER_ID),
-  );
-  assert.notEqual(memberCreateOrg.isError, true);
+  const org = { title: 'MCP member org', content: 'ok', visibility: 'org' as const };
+  await refusedNote(humanNoteCreate, org, mcpCtx(MEMBER_ID), forbidden);
+  await refusedNote(humanNoteCreate, org, member, preview);
+  const shared = await createNoteDocument({
+    orgId: ORG_ID, userId: MEMBER_ID, title: org.title, json: noteContentJson(org.content), visibility: org.visibility,
+  });
+  assert.deepEqual(await shares(shared.id), [{ principal_type: 'user', principal_id: MEMBER_ID, role: 'edit' }]);
   assert.equal(await countSharedDocumentsBy([MEMBER_ID]), memberSharedBefore + 1, 'the member org note is a shared document');
 
-  const memberCreatePriv = await humanNoteCreate(
-    { title: 'MCP member priv', content: 'ok', visibility: 'private' },
-    mcpCtx(MEMBER_ID),
-  );
+  const memberPrivate = { title: 'MCP member priv', content: 'ok', visibility: 'private' };
+  await refusedNote(humanNoteCreate, memberPrivate, mcpCtx(MEMBER_ID), forbidden);
+  const memberCreatePriv = await humanNoteCreate(memberPrivate, member);
   assert.notEqual(memberCreatePriv.isError, true);
-  const memberNoteId = (JSON.parse(memberCreatePriv.content[0]!.text) as { note: { id: string } }).note.id;
-
-  // The same rule for a member: note_update changes no visibility.
-  const memberUpdateOrg = await humanNoteUpdate(
-    { note_id: memberNoteId, visibility: 'org' },
-    mcpCtx(MEMBER_ID),
-  );
-  assert.equal(memberUpdateOrg.isError, true);
-  assert.match(memberUpdateOrg.content[0]!.text, /by sharing it, not with visibility/);
+  assert.equal(wasReplayed(memberCreatePriv), false);
+  const memberNoteId = JSON.parse(memberCreatePriv.content[0]!.text).note.id;
+  assert.deepEqual(await document(memberNoteId), { title: memberPrivate.title, created_by: MEMBER_ID });
+  const memberVisibility = { note_id: memberNoteId, visibility: 'org' };
+  await refusedNote(humanNoteUpdate, memberVisibility, mcpCtx(MEMBER_ID), forbidden);
+  await refusedNote(humanNoteUpdate, memberVisibility, member, visibility);
 });
 
 
