@@ -166,6 +166,93 @@ async function fixture(client: pg.Client) {
   };
 }
 
+test('personal create, update and archive replay only their original mutation under current access', async () => {
+  assert.ok(databaseUrl, 'Personal mutation persistence requires a disposable test database');
+  const client = new pg.Client({connectionString:databaseUrl});
+  await client.connect();
+  const f = await fixture(client).catch(async error => { await client.end(); throw error; });
+  try {
+    const {orgId, ownerId, owner, moduleSlug, suffix} = f;
+    const {raw} = await issuePersonalMcpToken({orgId,userId:ownerId,createdBy:ownerId,
+      name:'Personal record repeat',scopes:['write:modules']});
+    const {module_id,collection_key,expected_manifest_digest} = f.input('repeat',[]);
+    const snapshot = async () => ({
+      rows:(await client.query(
+        'SELECT id, installation_id, revision, archived_at, data, updated_at FROM module_records WHERE org_id=$1 ORDER BY id',
+        [orgId])).rows,
+      receipts:(await client.query(
+        "SELECT * FROM module_mutation_receipts WHERE org_id=$1 AND actor_type='human' AND actor_id=$2 ORDER BY result_revision",
+        [orgId,ownerId])).rows,
+      history:(await client.query(
+        "SELECT id, action, entity_id FROM audit_log WHERE org_id=$1 AND actor_type='human' AND actor_id=$2 AND entity_type='module_record' ORDER BY id",
+        [orgId,ownerId])).rows,
+    });
+    assert.deepEqual(await snapshot(),{rows:[],receipts:[],history:[]});
+    async function repeat(operation:'create'|'update'|'archive', input:Record<string,unknown>,
+      changed:Record<string,unknown>, revision:number) {
+      const name = 'module_record_' + operation;
+      const call = (args:Record<string,unknown>) => f.personalCall(raw,name,args);
+      const first = await call(input);
+      assert.equal(first.status,200);
+      assert.equal(first.body.isError,false,first.body.content[0]?.text);
+      const result = payload(first.body);
+      assert.equal(result.replayed,false);
+      assert.equal(result.revision,revision);
+      assert.equal(result.archived,operation === 'archive');
+      assert.equal(result.manifest_digest,expected_manifest_digest);
+      assert.equal(result.module_id,module_id);
+      assert.equal(result.collection_key,collection_key);
+      assert.deepEqual(result.changed_fields,operation === 'archive' ? [] : ['serial']);
+      const saved = await snapshot();
+      assert.deepEqual([saved.rows.length,saved.receipts.length,saved.history.length],[1,revision,revision]);
+      const row = saved.rows[0];
+      assert.equal(row.id,result.record_id);
+      assert.equal(row.installation_id,result.installation_id);
+      assert.equal(row.revision,revision);
+      assert.equal(row.archived_at !== null,result.archived);
+      assert.equal(row.data.serial,(revision === 1 ? 'FIRST-' : 'SECOND-') + suffix);
+      const receipt = saved.receipts.at(-1);
+      assert.equal(receipt.operation,operation);
+      assert.equal(receipt.record_id,row.id);
+      assert.equal(receipt.installation_id,row.installation_id);
+      assert.equal(receipt.result_revision,revision);
+      assert.equal(receipt.result_archived,result.archived);
+      assert.deepEqual(receipt.changed_fields,result.changed_fields);
+      assert.equal(saved.history.filter(item => item.action === 'module_record.' + operation &&
+        item.entity_id === result.resource_id).length,1);
+      const second = await call(input);
+      assert.equal(second.status,200);
+      assert.equal(second.body.isError,false,second.body.content[0]?.text);
+      assert.equal(payload(second.body).replayed,true);
+      assert.deepEqual(payload(second.body),{...result,replayed:true});
+      assert.deepEqual(await snapshot(),saved);
+      const conflict = await call({...input,...changed});
+      assert.equal(conflict.body.isError,true);
+      assert.equal(payload(conflict.body).code,'MODULE_IDEMPOTENCY_CONFLICT');
+      assert.deepEqual(await snapshot(),saved);
+      return result;
+    }
+    const created = await repeat('create',{module_id,collection_key,expected_manifest_digest,
+      data:{serial:'FIRST-' + suffix},idempotency_key:'create-' + suffix},{data:{serial:'different'}},1);
+    const target = {record_id:created.record_id,expected_manifest_digest};
+    const updated = await repeat('update',{...target,expected_revision:created.revision,
+      patch:{serial:'SECOND-' + suffix},idempotency_key:'update-' + suffix},{patch:{serial:'different'}},2);
+    assert.equal(updated.resource_id,created.resource_id);
+    const archive = {...target,expected_revision:updated.revision,idempotency_key:'archive-' + suffix};
+    const archived = await repeat('archive',archive,{expected_revision:created.revision},3);
+    assert.equal(archived.resource_id,created.resource_id);
+    const beforeLoss = await snapshot();
+    await updateModuleInstallation(owner,moduleSlug,{enabled:false});
+    const denied = await f.personalCall(raw,'module_record_archive',archive);
+    assert.equal(denied.body.isError,true);
+    assert.ok(!JSON.stringify(denied.body).includes(archived.resource_id));
+    assert.doesNotMatch(JSON.stringify(denied.body),/changed_fields|SECOND-|replayed/);
+    assert.deepEqual(await snapshot(),beforeLoss);
+  } finally {
+    try { await f.cleanup(); } finally { await client.end(); }
+  }
+});
+
 for (const role of ['owner', 'member'] as const) {
   test(`a bulk create a ${role} proposed by MCP and approved on the web makes the records in an app with agent access off`, { skip: !canRun }, async () => {
     const client = new pg.Client({ connectionString: databaseUrl });

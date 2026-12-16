@@ -18,6 +18,7 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const databaseUrl = safeTestDatabaseUrl();
 const canRun = Boolean(databaseUrl);
+if (process.env.DEFT_API_TEST_SHARD && !canRun) throw new Error('Personal repeat checks require a disposable test database');
 after(closeDb);
 
 function payload(result: ToolResult): any {
@@ -128,6 +129,23 @@ test('equipment bulk create is reviewed, idempotent, and executes under its prop
     const missingHumanScope = await personalCall(missingScopeToken, humanInput);
     assert.equal(missingHumanScope.body.isError, true);
     assert.match(missingHumanScope.body.content[0]?.text ?? '', /write:modules/);
+    const personalEffects = async () => ({
+      actions:(await client.query(
+        "SELECT id, approval_status FROM agent_actions WHERE org_id=$1 AND user_id=$2 AND source='mcp' AND agent_employee_id IS NULL ORDER BY id",
+        [orgId,ownerId])).rows,
+      decisions:(await client.query(
+        "SELECT id, action_id, decision FROM action_receipts WHERE org_id=$1 AND proposer='user' AND proposer_id=$2 ORDER BY id",
+        [orgId,ownerId])).rows,
+      records:(await client.query(
+        'SELECT id, revision, data FROM module_records WHERE org_id=$1 ORDER BY id',[orgId])).rows,
+      receipts:(await client.query(
+        "SELECT id, record_id, result_revision FROM module_mutation_receipts WHERE org_id=$1 AND actor_type='human' AND actor_id=$2 ORDER BY id",
+        [orgId,ownerId])).rows,
+      history:(await client.query(
+        "SELECT id, entity_id FROM audit_log WHERE org_id=$1 AND actor_id=$2 AND action='module_record.create' ORDER BY id",
+        [orgId,ownerId])).rows,
+    });
+    assert.deepEqual(await personalEffects(),{actions:[],decisions:[],records:[],receipts:[],history:[]});
     const humanProposal = await personalCall(token, humanInput);
     assert.equal(humanProposal.status, 200);
     assert.equal(humanProposal.body.isError, false, humanProposal.body.content[0]?.text);
@@ -151,8 +169,13 @@ test('equipment bulk create is reviewed, idempotent, and executes under its prop
       pendingActions.actions.find((action) => action.id === humanPending.action_id)?.proposer,
       'user',
     );
+    const pendingEffects = await personalEffects();
+    assert.deepEqual(pendingEffects,{actions:[{id:humanPending.action_id,approval_status:'pending'}],
+      decisions:[],records:[],receipts:[],history:[]});
     const humanReplay = payload((await personalCall(token, humanInput)).body);
     assert.equal(humanReplay.action_id, humanPending.action_id);
+    assert.deepEqual(humanReplay,humanPending);
+    assert.deepEqual(await personalEffects(),pendingEffects);
     const changedHuman = await personalCall(token, { ...humanInput, rows: [{ data: { serial: `CONFLICT-${suffix}` } }] });
     assert.equal(changedHuman.body.isError, true);
     const stored = await client.query('SELECT user_id, agent_employee_id, params FROM agent_actions WHERE id = $1', [humanPending.action_id]);
@@ -177,9 +200,25 @@ test('equipment bulk create is reviewed, idempotent, and executes under its prop
     assert.equal(receipt.rows[0].proposer_id, ownerId);
     assert.equal(await verifyReceipt(receipt.rows[0]), true);
     assert.doesNotMatch(JSON.stringify(receipt.rows[0].action_params_json), /HUMAN-|client_id|rows/i);
+    const approvedEffects = await personalEffects();
+    assert.deepEqual(approvedEffects.actions,[{id:humanPending.action_id,approval_status:'approved'}]);
+    assert.equal(approvedEffects.decisions.length,1);
+    assert.equal(approvedEffects.decisions[0].action_id,humanPending.action_id);
+    assert.equal(approvedEffects.decisions[0].decision,'approved');
+    assert.equal(approvedEffects.records.length,1);
+    assert.equal(approvedEffects.receipts.length,1);
+    assert.equal(approvedEffects.history.length,1);
+    assert.equal(approvedEffects.receipts[0].record_id,approvedEffects.records[0].id);
+    assert.equal(approvedEffects.receipts[0].result_revision,approvedEffects.records[0].revision);
     const completedReplay = await personalCall(token, humanInput);
     assert.equal(completedReplay.body.isError, false, completedReplay.body.content[0]?.text);
     assert.equal(payload(completedReplay.body).status, 'completed');
+
+    assert.deepEqual(await personalEffects(),approvedEffects);
+    const completedAgain = await personalCall(token,humanInput);
+    assert.equal(completedAgain.status,200);
+    assert.deepEqual(completedAgain,completedReplay);
+    assert.deepEqual(await personalEffects(),approvedEffects);
 
     const rejectedInput = { ...input, idempotency_key: `rejected-${suffix}`, rows: [{ data: { serial: `REJECT-${suffix}` } }] };
     const rejectedProposal = payload((await personalCall(token, rejectedInput)).body);
