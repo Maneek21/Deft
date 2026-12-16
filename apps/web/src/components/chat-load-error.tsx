@@ -13,16 +13,16 @@ export function ChatLoadError({
   return (
     <div
       role="alert"
-      className="mx-2 my-3 flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-[13px]"
-      style={{ background: 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--border)' }}
+      className="mx-2 my-3 flex items-center justify-between gap-3 rounded-[var(--radius-md)] px-3 py-2 text-[13px]"
+      style={{ background: 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--ghost-border)' }}
     >
       <span>{message}</span>
       <button
         type="button"
         onClick={onRetry}
         disabled={retrying}
-        className="flex-shrink-0 rounded-md px-2.5 py-1 text-[12px] font-semibold disabled:opacity-60"
-        style={{ background: 'var(--accent-fill)', color: '#fff' }}
+        aria-busy={retrying}
+        className="deft-btn deft-btn-sm deft-btn-secondary"
       >
         {retrying ? 'Retrying…' : 'Retry'}
       </button>

@@ -28,7 +28,7 @@ const PAGE_HTML = `<!doctype html><html><head><meta charset="utf-8"><style>${LAY
 let bundled;
 function bundle() {
   bundled ??= build({
-    stdin: { contents: `import ${JSON.stringify(path.join(web, 'test/mounted/defty-chat-harness.tsx'))};`, resolveDir: web, loader: 'ts' },
+    stdin: { contents: ['defty-chat-harness', 'toasts'].map((file) => `import ${JSON.stringify(path.join(web, `test/mounted/${file}.tsx`))};`).join(''), resolveDir: web, loader: 'ts' },
     bundle: true, write: false, platform: 'browser', format: 'iife', logLevel: 'silent',
     define: { 'process.env.NODE_ENV': '"test"' },
     banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
@@ -174,7 +174,7 @@ for (const width of [1280, 390]) {
       await page.evaluate(() => window.__deftFail());
       await page.getByText('Your edit to the earlier message was not saved.', { exact: true }).waitFor();
       assert.equal((await edit.innerText()).trim(), 'Launch is Friday');
-      assert.equal(await page.getByRole('alert').count(), 0);
+      assert.equal(await row(page, 't1').getByRole('alert').count(), 0);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });

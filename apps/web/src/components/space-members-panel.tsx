@@ -13,6 +13,9 @@ import { AgentStateNote } from './agent-state-note';
 import { PersonAvatar } from './person-avatar';
 import { useAgentStates } from '@/hooks/use-agent-states';
 import { CreateDmModal } from './create-dm-modal';
+import { ChatLoadError } from './chat-load-error';
+import ConfirmDialog from './confirm-dialog';
+import { AppDialog } from './overlay-primitives';
 
 type Member = {
   id: string;
@@ -88,30 +91,23 @@ function renderPickerRow(
   return (
     <button
       key={member.id}
+      type="button"
       data-testid={`space-member-candidate-${member.id}`}
       aria-label={`Add ${member.name}${isAgent ? ' agent' : ''}`}
       onClick={() => onAdd(member)}
-      className="flex items-center gap-3 w-full px-2 py-2 rounded-md transition-colors"
-      onMouseEnter={(e) => {
-        (e.currentTarget as HTMLElement).style.background = 'var(--hover-tint)';
-      }}
-      onMouseLeave={(e) => {
-        (e.currentTarget as HTMLElement).style.background = 'transparent';
-      }}
+      className="deft-list-row flex w-full items-center gap-3 text-left"
     >
       <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} isDefty={member.id === deftyUserId} size={28} />
-      <div className="flex-1 min-w-0 text-left">
-        <div className="flex items-center gap-1.5">
-          <p className="text-[13px] font-medium truncate" style={{ color: 'var(--foreground)' }}>
-            {member.name}
-          </p>
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-1.5">
+          <span className="truncate font-medium">{member.name}</span>
           {isAgent && member.kind !== 'system' && <AIBadge />}
-        </div>
-        <p className="text-[11px] truncate" style={{ color: 'var(--muted)' }}>
+        </span>
+        <span className="block truncate text-[12px] leading-4" style={{ color: 'var(--outline)' }}>
           {member.email || (isAgent ? 'Agent employee' : '')}
-        </p>
-      </div>
-      <Plus size={14} style={{ color: 'var(--accent)' }} />
+        </span>
+      </span>
+      <Plus size={16} strokeWidth={1.5} aria-hidden="true" className="flex-shrink-0" style={{ color: 'var(--on-surface-variant)' }} />
     </button>
   );
 }
@@ -129,6 +125,9 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
   const [showAddSection, setShowAddSection] = useState(false);
   const [showNewGroupDm, setShowNewGroupDm] = useState(false);
   const [loading, setLoading] = useState(true);
+  // What has never loaded says so; a list already on screen stays when a later read fails.
+  const [membersLoaded, setMembersLoaded] = useState(false);
+  const [peopleLoaded, setPeopleLoaded] = useState(false);
   const [addingMemberId, setAddingMemberId] = useState<string | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
@@ -137,7 +136,10 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
   const [leaving, setLeaving] = useState(false);
   const mountedRef = useRef(true);
   const router = useRouter();
-  const { refreshSpaces } = useChatContext();
+  const { refreshSpaces, spaces } = useChatContext();
+  // Only who made the channel or group message can remove someone; the server refuses everybody else.
+  const canRemove = (spaces ?? []).some((space) => space.id === spaceId && space.can_remove_members);
+  const [removing, setRemoving] = useState<Member | null>(null);
 
   const isDmLike = spaceType === 'dm' || spaceType === 'group_dm';
   const membersChanged = useRef(onMembersChanged);
@@ -153,22 +155,23 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
     async function load() {
       const showCount = beginMemberCountRead?.();
       const [membersRes, allRes, agentRes] = await Promise.all([
-        api.get(`/api/spaces/${spaceId}/members`),
-        api.get('/api/members'),
-        api.get('/api/agent-employees?expand=stats'),
+        api.get(`/api/spaces/${spaceId}/members`).catch(() => null),
+        api.get('/api/members').catch(() => null),
+        api.get('/api/agent-employees?expand=stats').catch(() => null),
       ]);
       const [nextMembers, nextAll, nextAgents] = await Promise.all([
-        membersRes.ok ? membersRes.json() : null,
-        allRes.ok ? allRes.json() : null,
-        agentRes.ok ? agentRes.json() : null,
+        membersRes?.ok ? membersRes.json() : null,
+        allRes?.ok ? allRes.json() : null,
+        agentRes?.ok ? agentRes.json() : null,
       ]);
       // A newer load (or a closed panel) wins over this one.
       if (!current) return;
       if (Array.isArray(nextMembers)) {
         setMembers(nextMembers);
+        setMembersLoaded(true);
         showCount?.(nextMembers.length);
       }
-      if (nextAll) setAllMembers(nextAll);
+      if (nextAll) { setAllMembers(nextAll); setPeopleLoaded(true); }
       if (nextAgents) setAgentEmployees(nextAgents);
       setLoading(false);
     }
@@ -204,14 +207,6 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
       if (mountedRef.current) setLeaving(false);
     }
   };
-
-  useEffect(() => {
-    function handleEscape(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
-    }
-    document.addEventListener('keydown', handleEscape);
-    return () => document.removeEventListener('keydown', handleEscape);
-  }, [onClose]);
 
   const nonMembers = allMembers.filter(m => !members.some(mem => mem.id === m.id));
   const query = search.trim().toLowerCase();
@@ -306,359 +301,223 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
     }
   };
 
-  return (
-    <div
-      className="fixed inset-0 z-[9999] flex items-center justify-center"
-      style={{ background: 'rgba(0, 0, 0, 0.5)' }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        className="w-[calc(100vw-2rem)] max-w-[420px] max-h-[90vh] rounded-xl flex flex-col overflow-hidden"
-        style={{
-          background: 'var(--card-bg, #ffffff)',
-          border: '1px solid var(--border)',
-          boxShadow: 'var(--shadow-lg)',
-        }}
-      >
-        {/* Header */}
-        <div
-          className="px-5 py-4 flex items-center justify-between flex-shrink-0"
-          style={{ borderBottom: '1px solid var(--border)' }}
-        >
-          <div>
-            <h3
-              className="text-[15px] font-semibold"
-              style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-            >
-              Members
-            </h3>
-            <p className="text-[12px] mt-0.5" style={{ color: 'var(--muted)' }}>
-              #{spaceName} &middot; {members.length} {members.length === 1 ? 'member' : 'members'}
-            </p>
-          </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-md"
-            style={{ color: 'var(--muted)' }}
-          >
-            <X size={16} strokeWidth={1.5} />
-          </button>
-        </div>
+  const closeDisclosure = () => setAgentDisclosure(null);
 
-        {/* Content */}
-        <div className="flex-1 overflow-y-auto">
-          {loading ? (
-            <div className="flex items-center justify-center py-12">
-              <div className="flex gap-1.5">
-                <div className="skeleton w-1.5 h-1.5 rounded-full" />
-                <div className="skeleton w-1.5 h-1.5 rounded-full" style={{ animationDelay: '0.2s' }} />
-                <div className="skeleton w-1.5 h-1.5 rounded-full" style={{ animationDelay: '0.4s' }} />
+  return (
+    <>
+    <AppDialog
+      onClose={onClose}
+      title="Members"
+      description={[isDmLike ? null : `#${spaceName}`, membersLoaded ? `${members.length} ${members.length === 1 ? 'member' : 'members'}` : null].filter(Boolean).join(' · ') || undefined}
+      headerActions={(
+        <button type="button" onClick={onClose} aria-label="Close" className="deft-icon-button">
+          <X size={16} strokeWidth={1.5} />
+        </button>
+      )}
+    >
+      {loading ? (
+        <p className="py-12 text-center text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>
+      ) : !membersLoaded ? (
+        <ChatLoadError message="Could not load the members." onRetry={() => { setLoading(true); setReloadKey((k) => k + 1); }} />
+      ) : (
+        <div className="space-y-3">
+          <div>
+            {members.map((member) => {
+              const isCurrentUser = member.id === user?.id;
+              return (
+                <div key={member.id} className="flex items-center gap-3 py-1.5" style={{ color: 'var(--on-surface)' }}>
+                  <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} isDefty={member.id === deftyUserId} size={32} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <p className="truncate text-[14px] font-medium leading-5">
+                        {member.name}{isCurrentUser ? ' (you)' : ''}
+                      </p>
+                      {member.kind === 'agent' && <AIBadge />}
+                      {member.kind === 'agent' && <AgentStateNote state={agentStates.get(member.id)} />}
+                    </div>
+                    <p className="truncate text-[12px] leading-4" style={{ color: 'var(--outline)' }}>
+                      {member.status_emoji ? `${member.status_emoji} ${member.status_text || ''}` : member.email}
+                    </p>
+                  </div>
+                  {canRemove && !isCurrentUser && (
+                    <button
+                      type="button"
+                      onClick={() => setRemoving(member)}
+                      aria-label={`Remove ${member.name}`}
+                      title="Remove member"
+                      className="deft-icon-button flex-shrink-0"
+                    >
+                      <UserMinus size={14} strokeWidth={1.5} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {removeError && <p role="alert" className="text-[13px]" style={{ color: 'var(--danger)' }}>{removeError}</p>}
+
+          {/* Add member section — DMs spawn a fresh group DM (chat semantics);
+              channels mutate in place. */}
+          {isDmLike ? (
+            <button
+              type="button"
+              onClick={() => setShowNewGroupDm(true)}
+              className="deft-btn deft-btn-secondary max-w-full"
+              title="Adding people to a DM creates a new group conversation. The original stays as-is."
+            >
+              <Users size={14} strokeWidth={1.5} />
+              <span className="min-w-0 truncate">Start a new group DM with these people</span>
+            </button>
+          ) : !showAddSection ? (
+            <button type="button" onClick={() => setShowAddSection(true)} className="deft-btn deft-btn-secondary">
+              <Plus size={14} strokeWidth={1.5} />
+              Add members
+            </button>
+          ) : (
+            <div className="rounded-[var(--radius-lg)] border p-3" style={{ background: 'var(--surface-container-low)', borderColor: 'var(--ghost-border)' }}>
+              <div className="relative">
+                <Search size={14} strokeWidth={1.5} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--outline)' }} />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search by name or email…"
+                  aria-label="Search by name or email"
+                  className="deft-input"
+                  style={{ paddingLeft: 34 }}
+                  autoFocus
+                />
+              </div>
+              {!pendingAgent && addError && (
+                <p role="alert" className="mt-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-[13px]" style={{ color: 'var(--danger)', background: 'var(--danger-subtle)' }}>
+                  {addError}
+                </p>
+              )}
+              <div className="-mx-1 mt-2 max-h-[280px] overflow-y-auto">
+                {!peopleLoaded ? (
+                  <ChatLoadError message="Could not load the people here." onRetry={() => setReloadKey((k) => k + 1)} />
+                ) : filtered.length === 0 ? (
+                  <p className="py-3 text-center text-[13px]" style={{ color: 'var(--outline)' }}>
+                    {nonMembers.length === 0 ? 'All org members are in this space' : 'No matches found'}
+                  </p>
+                ) : ([['People', filteredHumans, false], ['Agents', filteredAgents, true]] as const).map(([label, group, isAgent]) => group.length > 0 && (
+                  <div key={label} role="group" aria-label={label}>
+                    <p className="deft-label px-3 pb-1 pt-2">{label}</p>
+                    {group.map((m) => renderPickerRow(m, isAgent, requestAddMember, deftyUserId))}
+                  </div>
+                ))}
               </div>
             </div>
-          ) : (
-            <>
-              {/* Member list */}
-              <div className="px-2 py-2">
-                {members.map((member) => {
-                  const isCurrentUser = member.id === user?.id;
-                  return (
-                    <div
-                      key={member.id}
-                      className="flex items-center gap-3 px-3 py-2 rounded-lg"
-                      style={{ color: 'var(--foreground)' }}
-                    >
-                      <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} isDefty={member.id === deftyUserId} size={32} />
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <p className="text-[13px] font-medium truncate" style={{ fontFamily: 'var(--font-body)' }}>
-                            {member.name}{isCurrentUser ? ' (you)' : ''}
-                          </p>
-                          {member.kind === 'agent' && <AIBadge />}
-                          {member.kind === 'agent' && <AgentStateNote state={agentStates.get(member.id)} />}
-                        </div>
-                        <p className="text-[11px] truncate" style={{ color: 'var(--muted)' }}>
-                          {member.status_emoji ? `${member.status_emoji} ${member.status_text || ''}` : member.email}
-                        </p>
-                      </div>
-                      {!isCurrentUser && (
-                        <button
-                          onClick={() => removeMember(member.id)}
-                          className="p-1.5 rounded-md opacity-0 group-hover:opacity-100 transition-opacity"
-                          style={{ color: 'var(--muted)' }}
-                          title="Remove member"
-                          onMouseEnter={(e) => {
-                            (e.currentTarget as HTMLElement).style.background = 'var(--hover-tint)';
-                            (e.currentTarget as HTMLElement).style.opacity = '1';
-                          }}
-                          onMouseLeave={(e) => {
-                            (e.currentTarget as HTMLElement).style.background = 'transparent';
-                            (e.currentTarget as HTMLElement).style.opacity = '0';
-                          }}
-                        >
-                          <UserMinus size={14} strokeWidth={1.5} />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+          )}
 
-              {removeError && (
-                <p role="alert" className="px-5 pb-2 text-[12px]" style={{ color: 'var(--danger)' }}>{removeError}</p>
-              )}
-
-              {/* Add member section — DMs spawn a fresh group DM (chat semantics);
-                  channels mutate in place. */}
-              <div className="px-3 pb-3">
-                {isDmLike ? (
-                  <button
-                    onClick={() => setShowNewGroupDm(true)}
-                    className="flex items-center gap-2 w-full px-3 py-2 rounded-lg text-[13px] font-medium transition-colors"
-                    style={{ color: 'var(--accent)' }}
-                    onMouseEnter={(e) => {
-                      (e.currentTarget as HTMLElement).style.background = 'var(--hover-tint)';
-                    }}
-                    onMouseLeave={(e) => {
-                      (e.currentTarget as HTMLElement).style.background = 'transparent';
-                    }}
-                    title="Adding people to a DM creates a new group conversation. The original stays as-is."
-                  >
-                    <Users size={14} strokeWidth={2} />
-                    Start a new group DM with these people
-                  </button>
-                ) : !showAddSection ? (
-                  <button
-                    onClick={() => setShowAddSection(true)}
-                    className="flex items-center gap-2 w-full px-3 py-2 rounded-lg text-[13px] font-medium transition-colors"
-                    style={{ color: 'var(--accent)' }}
-                    onMouseEnter={(e) => {
-                      (e.currentTarget as HTMLElement).style.background = 'var(--hover-tint)';
-                    }}
-                    onMouseLeave={(e) => {
-                      (e.currentTarget as HTMLElement).style.background = 'transparent';
-                    }}
-                  >
-                    <Plus size={14} strokeWidth={2} />
-                    Add members
-                  </button>
-                ) : (
-                  <div
-                    className="rounded-lg p-3"
-                    style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
-                  >
-                    <div className="flex items-center gap-2 mb-2">
-                      <Search size={14} style={{ color: 'var(--muted)' }} />
-                      <input
-                        type="text"
-                        value={search}
-                        onChange={(e) => setSearch(e.target.value)}
-                        placeholder="Search by name or email..."
-                        className="flex-1 text-[13px] bg-transparent outline-none"
-                        style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                        autoFocus
-                      />
-                    </div>
-                    {!pendingAgent && addError && (
-                      <div
-                        role="alert"
-                        className="mb-2 px-2 py-1.5 rounded text-[12px]"
-                        style={{ color: 'var(--danger)', background: 'rgba(180, 35, 24, 0.08)' }}
-                      >
-                        {addError}
-                      </div>
-                    )}
-                    <div className="max-h-[280px] overflow-y-auto">
-                      {filtered.length === 0 ? (
-                        <p className="text-[12px] py-2 text-center" style={{ color: 'var(--muted)' }}>
-                          {nonMembers.length === 0 ? 'All org members are in this space' : 'No matches found'}
-                        </p>
-                      ) : (
-                        <>
-                          {filteredHumans.length > 0 && (
-                            <div className="mb-2">
-                              <div
-                                className="text-[10px] font-semibold uppercase tracking-wider mb-1 px-2"
-                                style={{ color: 'var(--muted)' }}
-                              >
-                                People
-                              </div>
-                              {filteredHumans.map((m) => renderPickerRow(m, false, requestAddMember, deftyUserId))}
-                            </div>
-                          )}
-                          {filteredAgents.length > 0 && (
-                            <div>
-                              <div
-                                className="text-[10px] font-semibold uppercase tracking-wider mb-1 px-2"
-                                style={{ color: 'var(--muted)' }}
-                              >
-                                Agents
-                              </div>
-                              {filteredAgents.map((m) => renderPickerRow(m, true, requestAddMember, deftyUserId))}
-                            </div>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-              {(spaceType === 'public' || spaceType === 'private') && (
-                <div className="px-3 pb-3" style={{ borderTop: '1px solid var(--border)' }}>
-                  {leaveError && (
-                    <p role="alert" className="mt-2 text-[12px]" style={{ color: 'var(--danger)' }}>{leaveError}</p>
-                  )}
-                  <button
-                    onClick={leaveSpace}
-                    disabled={leaving}
-                    className="mt-2 flex items-center gap-2 w-full px-3 py-2 rounded-lg text-[13px] font-medium disabled:opacity-50"
-                    style={{ color: 'var(--danger)' }}
-                  >
-                    <LogOut size={14} strokeWidth={2} />
-                    {leaving ? 'Leaving...' : 'Leave space'}
-                  </button>
-                </div>
-              )}
-            </>
+          {(spaceType === 'public' || spaceType === 'private') && (
+            <div className="border-t pt-3" style={{ borderColor: 'var(--ghost-border)' }}>
+              {leaveError && <p role="alert" className="mb-2 text-[13px]" style={{ color: 'var(--danger)' }}>{leaveError}</p>}
+              <button type="button" onClick={leaveSpace} disabled={leaving} aria-busy={leaving} className="deft-btn deft-btn-ghost" style={{ color: 'var(--danger)' }}>
+                <LogOut size={14} strokeWidth={1.5} />
+                {leaving ? 'Leaving…' : 'Leave space'}
+              </button>
+            </div>
           )}
         </div>
-      </div>
-      {showNewGroupDm && (
-        <CreateDmModal
-          onClose={() => setShowNewGroupDm(false)}
-          initialSelected={members
-            .filter((m) => m.id !== user?.id)
-            .map((m) => ({
-              id: m.id,
-              name: m.name,
-              avatar_url: m.avatar_url,
-              kind: m.kind,
-            }))}
-        />
       )}
-      {pendingAgent && (
-        <div
-          data-testid="agent-space-add-disclosure"
-          className="fixed inset-0 z-[10000] flex items-center justify-center px-4"
-          style={{ background: 'rgba(0, 0, 0, 0.45)' }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setAgentDisclosure(null);
-          }}
-        >
-          <div
-            className="w-full max-w-[440px] rounded-xl overflow-hidden"
-            style={{
-              background: 'var(--card-bg, #ffffff)',
-              border: '1px solid var(--border)',
-              boxShadow: 'var(--shadow-lg)',
-            }}
-          >
-            <div className="px-5 py-4" style={{ borderBottom: '1px solid var(--border)' }}>
-              <div className="flex items-start gap-3">
-                <PersonAvatar name={pendingAgent.name} avatarUrl={pendingAgent.avatar_url} kind={pendingAgent.kind} isDefty={pendingAgent.id === deftyUserId} size={36} />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <h3
-                      className="text-[15px] font-semibold truncate"
-                      style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-                    >
-                      Add {pendingAgent.name} to #{spaceName}
-                    </h3>
-                    {pendingAgent.kind !== 'system' && <AIBadge />}
-                  </div>
-                  <p className="text-[12px] mt-1" style={{ color: 'var(--muted)' }}>
-                    This gives the agent workspace access inside this space.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="px-5 py-4 space-y-3">
-              <div
-                className="rounded-lg p-3"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
-              >
-                <div className="flex items-center gap-2 mb-2">
-                  <ShieldCheck size={14} strokeWidth={1.8} style={{ color: 'var(--accent)' }} />
-                  <p className="text-[12px] font-semibold" style={{ color: 'var(--foreground)' }}>
-                    Access granted
-                  </p>
-                </div>
-                <ul className="space-y-1.5 text-[12px]" style={{ color: 'var(--muted)' }}>
-                  <li>Can read unread and ambient messages in #{spaceName} through fetch_unread.</li>
-                  <li>Can use Deft wiki and platform context available to this org.</li>
-                  <li>{trustDescription(pendingAgentMeta?.trust_level)}</li>
-                </ul>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 text-[12px]">
-                <div className="rounded-lg p-3" style={{ background: 'var(--surface)' }}>
-                  <p className="mb-1" style={{ color: 'var(--muted)' }}>Runtime</p>
-                  <p className="font-medium truncate" style={{ color: 'var(--foreground)' }}>
-                    {titleCase(pendingAgentMeta?.runtime_kind)}
-                  </p>
-                </div>
-                <div className="rounded-lg p-3" style={{ background: 'var(--surface)' }}>
-                  <p className="mb-1" style={{ color: 'var(--muted)' }}>Trust</p>
-                  <p className="font-medium truncate" style={{ color: 'var(--foreground)' }}>
-                    {titleCase(pendingAgentMeta?.trust_level)}
-                  </p>
-                </div>
-                <div className="rounded-lg p-3" style={{ background: 'var(--surface)' }}>
-                  <p className="mb-1" style={{ color: 'var(--muted)' }}>Status</p>
-                  <p className="font-medium truncate" style={{ color: pendingAgentMeta?.unhealthy ? '#b42318' : 'var(--foreground)' }}>
-                    {pendingAgentStatus}
-                  </p>
-                </div>
-                <div className="rounded-lg p-3" style={{ background: 'var(--surface)' }}>
-                  <p className="mb-1" style={{ color: 'var(--muted)' }}>Certification</p>
-                  <p className="font-medium truncate" style={{ color: 'var(--foreground)' }}>
-                    {titleCase(pendingAgentMeta?.certification_status)}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 text-[12px]" style={{ color: 'var(--muted)' }}>
-                <Activity size={14} strokeWidth={1.8} />
-                <span className="truncate">
-                  Last MCP call {relativeTime(pendingAgentMeta?.last_mcp_call_at)} / heartbeat {relativeTime(pendingAgentMeta?.last_heartbeat_at)}
-                </span>
-              </div>
-            </div>
-
+    </AppDialog>
+    {showNewGroupDm && (
+      <CreateDmModal
+        onClose={() => setShowNewGroupDm(false)}
+        initialSelected={members
+          .filter((m) => m.id !== user?.id)
+          .map((m) => ({
+            id: m.id,
+            name: m.name,
+            avatar_url: m.avatar_url,
+            kind: m.kind,
+          }))}
+      />
+    )}
+    {removing && (
+      <ConfirmDialog
+        title={`Remove ${removing.name}`}
+        message={isDmLike
+          ? `${removing.name} will no longer be in this group message or see what is written in it.`
+          : `${removing.name} will no longer be a member of #${spaceName}. You can add them again later.`}
+        confirmLabel="Remove"
+        danger
+        onConfirm={() => { void removeMember(removing.id); setRemoving(null); }}
+        onCancel={() => setRemoving(null)}
+      />
+    )}
+    {pendingAgent && (
+      <AppDialog
+        onClose={closeDisclosure}
+        title={`Add ${pendingAgent.name} to #${spaceName}`}
+        description="This gives the agent workspace access inside this space."
+        width={440}
+        footer={(
+          <div className="space-y-3">
             {agentDisclosure?.error && addingMemberId !== pendingAgent.id && (
-              <p role="alert" className="px-5 pb-3 text-[12px]" style={{ color: 'var(--danger)' }}>
-                {agentDisclosure.error}
-              </p>
+              <p role="alert" className="text-[13px]" style={{ color: 'var(--danger)' }}>{agentDisclosure.error}</p>
             )}
-            <div
-              className="px-5 py-4 flex items-center justify-end gap-2"
-              style={{ borderTop: '1px solid var(--border)' }}
-            >
-              <button
-                type="button"
-                onClick={() => setAgentDisclosure(null)}
-                disabled={addingMemberId === pendingAgent.id}
-                className="px-3 py-2 rounded-lg text-[13px] font-medium"
-                style={{ color: 'var(--foreground)', background: 'var(--surface)' }}
-              >
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" onClick={closeDisclosure} disabled={addingMemberId === pendingAgent.id} className="deft-btn deft-btn-secondary">
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={() => addMember(pendingAgent.id)}
                 disabled={addingMemberId === pendingAgent.id}
+                aria-busy={addingMemberId === pendingAgent.id}
                 data-testid="confirm-add-agent-to-space"
-                className="px-3 py-2 rounded-lg text-[13px] font-medium text-white"
-                style={{ background: 'var(--accent-fill)', opacity: addingMemberId === pendingAgent.id ? 0.7 : 1 }}
+                className="deft-btn deft-btn-primary"
               >
-                {addingMemberId === pendingAgent.id ? 'Adding...' : 'Add agent'}
+                {addingMemberId === pendingAgent.id ? 'Adding…' : 'Add agent'}
               </button>
             </div>
           </div>
+        )}
+      >
+        <div data-testid="agent-space-add-disclosure" className="space-y-3 text-[13px] leading-[18px]">
+          <div className="flex items-center gap-3">
+            <PersonAvatar name={pendingAgent.name} avatarUrl={pendingAgent.avatar_url} kind={pendingAgent.kind} isDefty={pendingAgent.id === deftyUserId} size={36} />
+            <span className="min-w-0 truncate text-[14px] font-semibold" style={{ color: 'var(--on-surface)' }}>{pendingAgent.name}</span>
+            {pendingAgent.kind !== 'system' && <AIBadge />}
+          </div>
+          <div className="rounded-[var(--radius-lg)] border p-3" style={{ background: 'var(--surface-container-low)', borderColor: 'var(--ghost-border)' }}>
+            <div className="mb-2 flex items-center gap-2">
+              <ShieldCheck size={16} strokeWidth={1.5} aria-hidden="true" style={{ color: 'var(--on-surface-variant)' }} />
+              <p className="font-semibold" style={{ color: 'var(--on-surface)' }}>Access granted</p>
+            </div>
+            <ul className="space-y-1.5" style={{ color: 'var(--on-surface-variant)' }}>
+              <li>Can read unread and ambient messages in #{spaceName} through fetch_unread.</li>
+              <li>Can use Deft wiki and platform context available to this org.</li>
+              <li>{trustDescription(pendingAgentMeta?.trust_level)}</li>
+            </ul>
+          </div>
+
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-2">
+            {([
+              ['Runtime', titleCase(pendingAgentMeta?.runtime_kind)],
+              ['Trust', titleCase(pendingAgentMeta?.trust_level)],
+              ['Status', pendingAgentStatus],
+              ['Certification', titleCase(pendingAgentMeta?.certification_status)],
+            ] as const).map(([label, value]) => (
+              <div key={label} className="min-w-0">
+                <dt className="deft-label">{label}</dt>
+                <dd className="truncate font-medium" style={{ color: label === 'Status' && pendingAgentMeta?.unhealthy ? 'var(--status-blocked-fg)' : 'var(--on-surface)' }}>{value}</dd>
+              </div>
+            ))}
+          </dl>
+
+          <p className="flex items-center gap-2" style={{ color: 'var(--outline)' }}>
+            <Activity size={14} strokeWidth={1.5} aria-hidden="true" className="flex-shrink-0" />
+            <span className="min-w-0 truncate">
+              Last MCP call {relativeTime(pendingAgentMeta?.last_mcp_call_at)} / heartbeat {relativeTime(pendingAgentMeta?.last_heartbeat_at)}
+            </span>
+          </p>
         </div>
-      )}
-    </div>
+      </AppDialog>
+    )}
+    </>
   );
 }

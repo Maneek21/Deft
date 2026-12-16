@@ -23,8 +23,8 @@ const TWO_CHANNEL_HARNESS = [
   "import { ChatContext } from '@/lib/chat-context';",
   "import { setActiveSessionCacheScope } from '@/lib/session-cache';",
   'const SPACES = [',
-  "  { id: 's1', name: 'launch', type: 'channel', description: null, topic: null, is_default: true },",
-  "  { id: 's2', name: 'design', type: 'channel', description: null, topic: null, is_default: false },",
+  "  { id: 's1', name: 'launch', type: 'channel', description: null, topic: null, is_default: true, can_rename: true, can_remove_members: true },",
+  "  { id: 's2', name: 'design', type: 'channel', description: null, topic: null, is_default: false, can_rename: true, can_remove_members: true },",
   '];',
   'function Harness() {',
   '  const [threadMessage, setThreadMessage] = useState(null);',
@@ -193,8 +193,10 @@ async function openChat(browser: any, before = '') {
     await tab.getByRole('heading', { name: 'Members', exact: true }).waitFor();
     await panel().getByText('Rahul Mehta', { exact: true }).waitFor();
   };
-  const removeRahul = () => tab.locator('div', { has: tab.getByText('Rahul Mehta', { exact: true }) })
-    .filter({ has: tab.getByTitle('Remove member') }).last().getByTitle('Remove member').click();
+  const removeRahul = async () => {
+    await tab.getByRole('button', { name: 'Remove Rahul Mehta', exact: true }).click();
+    await tab.getByRole('button', { name: 'Remove', exact: true }).click();
+  };
   const panel = () => tab.locator('div.fixed', { has: tab.getByRole('heading', { name: 'Members', exact: true }) }).last();
   return { tab, errors, pill, shows, stays, reads, pinReads, waitHeld, release, deliver, goTo, headerTexts, openPanel, removeRahul, panel };
 }

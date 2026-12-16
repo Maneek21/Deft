@@ -20,7 +20,7 @@ test('a failed clip offers a next step even when an older error contains a file 
       useRef: current => ({ current }), useCallback: fn => fn, useEffect: () => {},
     },
     'lucide-react': { AlertTriangle: () => null },
-    '@/lib/api': {}, '@/lib/time': {},
+    '@/lib/api': {}, './chat-load-error': {},
   };
   const card = {};
   new Function('exports', 'require', outputText)(card, name => modules[name]);

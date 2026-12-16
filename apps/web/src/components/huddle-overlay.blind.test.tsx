@@ -32,7 +32,7 @@ const people = (count: number) => Array.from({ length: count }, (_, i) => ({
 }));
 function render(overrides: Partial<Props> = {}) {
   const props: Props = {
-    huddleId: 'synthetic-call', spaceId: 'synthetic-room', spaceName: 'Practice Room',
+    huddleId: 'synthetic-call', spaceId: 'synthetic-room', place: '#Practice Room',
     orgMembers: [], participants: people(3), muted: false, duration: 125, expanded: false,
     speakingMap: new Map(), connection: 'connected', selfUserId: 'self', cameraOn: false,
     localVideo: null, remoteVideos: new Map(), onToggleMute() {}, onToggleExpanded() {},

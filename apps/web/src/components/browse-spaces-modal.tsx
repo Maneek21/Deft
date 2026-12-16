@@ -87,16 +87,13 @@ export function BrowseSpacesModal({ onClose, onOpenSpace }: Props) {
       width={480}
       initialFocusRef={searchRef}
       headerActions={(
-        <button type="button" onClick={onClose} className="p-1 rounded-md" style={{ color: 'var(--muted)' }} aria-label="Close">
+        <button type="button" onClick={onClose} aria-label="Close" className="deft-icon-button">
           <X size={16} strokeWidth={1.5} />
         </button>
       )}
     >
-      <div
-        className="flex items-center gap-2 px-3 py-2 rounded-lg"
-        style={{ background: 'var(--input-bg)', border: '1px solid var(--input-border)' }}
-      >
-        <Search size={14} strokeWidth={1.5} style={{ color: 'var(--muted)' }} />
+      <div className="relative">
+        <Search size={14} strokeWidth={1.5} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--outline)' }} />
         <input
           ref={searchRef}
           type="text"
@@ -105,25 +102,25 @@ export function BrowseSpacesModal({ onClose, onOpenSpace }: Props) {
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search public spaces"
           aria-label="Search public spaces"
-          className="flex-1 bg-transparent text-[13px] outline-none"
-          style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
+          className="deft-input"
+          style={{ paddingLeft: 34 }}
         />
       </div>
-      {error && <p role="alert" className="mt-2 text-[12px]" style={{ color: 'var(--danger)' }}>{error}</p>}
+      {error && <p role="alert" className="mt-2 text-[13px]" style={{ color: 'var(--danger)' }}>{error}</p>}
       <div className="mt-2">
         {loading && spaces.length === 0 ? (
-          <p className="py-6 text-center text-[13px]" style={{ color: 'var(--muted)' }}>Loading...</p>
-        ) : spaces.length === 0 ? (
-          <p className="py-6 text-center text-[13px]" style={{ color: 'var(--muted)' }}>
+          <p className="py-6 text-center text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>
+        ) : spaces.length === 0 ? !error && (
+          <p className="py-6 text-center text-[13px]" style={{ color: 'var(--outline)' }}>
             {query.trim() ? 'No public spaces match your search.' : 'No public spaces yet.'}
           </p>
         ) : (
           spaces.map((space) => (
-            <div key={space.id} className="flex items-center gap-3 py-2.5">
-              <Hash size={14} strokeWidth={1.5} className="flex-shrink-0" style={{ color: 'var(--muted)' }} />
+            <div key={space.id} className="flex items-center gap-2 py-2">
+              <Hash size={16} strokeWidth={1.5} aria-hidden="true" className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
               <div className="flex-1 min-w-0">
-                <p className="text-[13px] font-medium truncate" style={{ color: 'var(--foreground)' }}>{space.name}</p>
-                <p className="text-[12px] truncate" style={{ color: 'var(--muted)' }}>
+                <p className="truncate text-[14px] font-medium leading-5" style={{ color: 'var(--on-surface)' }} title={space.name}>{space.name}</p>
+                <p className="truncate text-[12px] leading-4" style={{ color: 'var(--outline)' }}>
                   {space.member_count} {space.member_count === 1 ? 'member' : 'members'}
                   {space.topic || space.description ? ` · ${space.topic || space.description}` : ''}
                 </p>
@@ -133,8 +130,7 @@ export function BrowseSpacesModal({ onClose, onOpenSpace }: Props) {
                   type="button"
                   onClick={() => open(space.id)}
                   aria-label={`Open ${space.name}`}
-                  className="px-3 py-1.5 rounded-lg text-[12px] font-medium"
-                  style={{ background: 'var(--surface)', color: 'var(--foreground-secondary)' }}
+                  className="deft-btn deft-btn-sm deft-btn-secondary"
                 >
                   Open
                 </button>
@@ -144,8 +140,7 @@ export function BrowseSpacesModal({ onClose, onOpenSpace }: Props) {
                   type="button"
                   onClick={() => view(space.id)}
                   aria-label={`View ${space.name} without joining`}
-                  className="px-3 py-1.5 rounded-lg text-[12px] font-medium"
-                  style={{ background: 'var(--surface)', color: 'var(--foreground-secondary)' }}
+                  className="deft-btn deft-btn-sm deft-btn-ghost"
                 >
                   View
                 </button>
@@ -154,10 +149,10 @@ export function BrowseSpacesModal({ onClose, onOpenSpace }: Props) {
                   onClick={() => join(space)}
                   disabled={joiningId !== null}
                   aria-label={`Join ${space.name}`}
-                  className="px-3 py-1.5 rounded-lg text-[12px] font-medium text-white disabled:opacity-50"
-                  style={{ background: 'var(--accent-fill)' }}
+                  aria-busy={joiningId === space.id}
+                  className="deft-btn deft-btn-sm deft-btn-secondary"
                 >
-                  {joiningId === space.id ? 'Joining...' : 'Join'}
+                  {joiningId === space.id ? 'Joining…' : 'Join'}
                 </button>
                 </>
               )}

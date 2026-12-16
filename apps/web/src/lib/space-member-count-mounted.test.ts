@@ -49,6 +49,7 @@ html, body, #root { height: 100%; margin: 0; }
 
 // The server's members of #launch (s1), changed by the panel's add and remove as the API would.
 const MEMBERS_API = `(() => {
+  window.__createdSpace = true;
   const person = (id, name) => ({ id, name, email: id + '@example.test', avatar_url: null, kind: 'human', role: 'member' });
   const everyone = [person('u-priya', 'Priya Shah'), person('u-rahul', 'Rahul Mehta'), person('u-sam', 'Sam Okafor'), person('u-lee', 'Lee Moreau')];
   window.__inSpace = ['u-priya', 'u-rahul'];
@@ -111,6 +112,7 @@ test('the header member count follows adds, removals and joins', async () => {
     // Removing Rahul.
     await tab.locator('div', { has: tab.getByText('Rahul Mehta', { exact: true }) })
       .filter({ has: tab.getByTitle('Remove member') }).last().getByTitle('Remove member').click();
+    await tab.getByRole('button', { name: 'Remove', exact: true }).click();
     await shows(2, 'after removing Rahul');
     await tab.keyboard.press('Escape');
     await tab.getByRole('button', { name: 'Add members' }).waitFor({ state: 'detached' });
@@ -168,6 +170,7 @@ test('an older count never replaces a newer one, and a failed read does not thro
     await tab.getByText('Rahul Mehta', { exact: true }).waitFor();
     await tab.locator('div', { has: tab.getByText('Rahul Mehta', { exact: true }) })
       .filter({ has: tab.getByTitle('Remove member') }).last().getByTitle('Remove member').click();
+    await tab.getByRole('button', { name: 'Remove', exact: true }).click();
     await shows(2, 'after removing Rahul');
     // The held answer from before the removal arrives last: it must not put back 3.
     await tab.evaluate('window.__releaseRead()');

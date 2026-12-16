@@ -3,9 +3,11 @@
 import { useEffect, useRef } from 'react';
 import { Mic, MicOff, PhoneOff, ChevronUp, ChevronDown, Video, VideoOff } from 'lucide-react';
 import { useChatContext } from '@/lib/chat-context';
+import { chatPlace } from '@/lib/chat-place';
 import {
   callStatusText,
   HUDDLE_CANT_CONNECT_HELP,
+  huddlePlace,
   videoAllowed,
   videoLimitMessage,
   type CallConnection,
@@ -43,11 +45,12 @@ type OverlayProps = {
   onToggleCamera: () => void;
 };
 
-type ViewProps = OverlayProps & { spaceName: string; orgMembers: HuddleMember[] };
+/** `place` is written as it is said: "#launch" for a channel, the other people for a message between people. */
+type ViewProps = OverlayProps & { place: string; orgMembers: HuddleMember[] };
 
 /** What every view needs to draw the call: status, camera and video, already worked out once. */
 type CallView = {
-  spaceName: string;
+  place: string;
   participants: Participant[];
   orgMembers: HuddleMember[];
   speakingMap: Map<string, boolean>;
@@ -68,11 +71,14 @@ type CallView = {
 export function HuddleOverlay(props: OverlayProps) {
   const { spaces, orgMembers } = useChatContext();
   const space = spaces.find(s => s.id === props.spaceId);
-  return <HuddleOverlayView {...props} spaceName={space?.name || 'Huddle'} orgMembers={orgMembers} />;
+  const chat = space && chatPlace(space, props.selfUserId ? { id: props.selfUserId } : null, orgMembers);
+  // The invitation's own words; it leaves a direct message unnamed, where who it is with says it.
+  const place = space && chat ? huddlePlace({ space_id: space.id, space_name: chat.label }, spaces) ?? chat.said : 'Huddle';
+  return <HuddleOverlayView {...props} place={place} orgMembers={orgMembers} />;
 }
 
 export function HuddleOverlayView({
-  spaceName, orgMembers, participants: roster, muted, duration, expanded, speakingMap, connection, selfUserId,
+  place, orgMembers, participants: roster, muted, duration, expanded, speakingMap, connection, selfUserId,
   cameraOn, localVideo, remoteVideos, onToggleMute, onToggleExpanded, onLeave, onToggleCamera,
 }: ViewProps) {
   // The server lists each person once; a stale or out-of-order roster still gets one tile (and one React key) each.
@@ -82,7 +88,7 @@ export function HuddleOverlayView({
     return remoteVideos.get(userId) ?? null;
   };
   const call: CallView = {
-    spaceName, participants, orgMembers, speakingMap, muted, duration, connection, selfUserId, cameraOn,
+    place, participants, orgMembers, speakingMap, muted, duration, connection, selfUserId, cameraOn,
     // Turning the camera off is always allowed; turning it on is for calls of up to four.
     cameraBlockedReason: !cameraOn && !videoAllowed(participants.length) ? videoLimitMessage(participants.length) : null,
     videoFor,
@@ -118,14 +124,14 @@ export function HuddleOverlayView({
             data-huddle-view="sheet-phone"
             className="md:hidden fixed left-0 right-0 bottom-0 z-[61] rounded-t-2xl flex flex-col motion-safe:animate-[huddleSlideUp_200ms_cubic-bezier(0.16,1,0.3,1)]"
             style={{
-              background: 'var(--surface-container-highest, #1e1e2e)',
+              background: 'var(--surface-container)',
               maxHeight: call.anyVideo ? '90dvh' : '75dvh',
               paddingBottom: 'max(env(safe-area-inset-bottom), 8px)',
-              boxShadow: '0 -16px 48px rgba(0,0,0,0.5)',
+              boxShadow: 'var(--shadow-dialog)',
             }}
             role="dialog"
             aria-modal="true"
-            aria-label={`Huddle in #${spaceName}`}
+            aria-label={`Huddle in ${place}`}
           >
             <ExpandedSheetMobile call={call} onMinimize={onToggleExpanded} />
           </div>
@@ -139,7 +145,7 @@ export function HuddleOverlayView({
           data-huddle-view="panel-laptop"
           className="hidden md:block fixed right-4 z-[60] overflow-y-auto rounded-xl"
           // --call-room is the strip's height with 8px on either side.
-          style={{ bottom: `calc(${CALL_BOTTOM} + var(--call-room, 64px) - 8px)`, maxHeight: `calc(100dvh - ${CALL_BOTTOM} - var(--call-room, 64px) - 8px)`, boxShadow: '0 16px 48px rgba(0,0,0,0.4)' }}
+          style={{ bottom: `calc(${CALL_BOTTOM} + var(--call-room, 64px) - 8px)`, maxHeight: `calc(100dvh - ${CALL_BOTTOM} - var(--call-room, 64px) - 8px)`, boxShadow: 'var(--shadow-pop)' }}
         >
           <ExpandedPanelDesktop call={call} onMinimize={onToggleExpanded} />
         </div>
@@ -186,10 +192,10 @@ export function HuddleOverlayView({
 // ═══ Call status: the dot and the line under the room name ═══
 
 const STATUS_COLOR: Record<CallConnection, string> = {
-  alone: '#22c55e',
-  connected: '#22c55e',
-  connecting: '#f59e0b',
-  failed: '#ef4444',
+  alone: 'var(--status-green)',
+  connected: 'var(--status-green)',
+  connecting: 'var(--status-amber)',
+  failed: 'var(--status-red)',
 };
 
 function StatusDot({ connection, size }: { connection: CallConnection; size: 8 | 10 }) {
@@ -212,7 +218,7 @@ function StatusLine({ call, className }: { call: CallView; className: string }) 
       role="status"
       aria-live="polite"
       className={`${className} tabular-nums`}
-      style={{ color: failed ? '#ef4444' : 'var(--text-tertiary, #888)', fontWeight: failed ? 600 : undefined }}
+      style={{ color: failed ? 'var(--danger)' : 'var(--outline)', fontWeight: failed ? 600 : undefined }}
     >
       {callStatusText(call.connection, call.duration, call.participants.length)}
     </div>
@@ -222,7 +228,7 @@ function StatusLine({ call, className }: { call: CallView; className: string }) 
 function CantConnectHelp({ call }: { call: CallView }) {
   if (call.connection !== 'failed') return null;
   return (
-    <p className="px-4 py-2 text-[12px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+    <p className="px-4 py-2 text-[12px] leading-snug" style={{ color: 'var(--on-surface-variant)' }}>
       {HUDDLE_CANT_CONNECT_HELP}
     </p>
   );
@@ -271,8 +277,8 @@ function VideoGrid({ call, aspect }: { call: CallView; aspect: 'portrait' | 'lan
             aria-label={label}
             className={`relative overflow-hidden rounded-lg ${aspect === 'portrait' ? 'aspect-[3/4]' : 'aspect-video'}`}
             style={{
-              background: 'var(--surface-container-low, #111)',
-              boxShadow: speaking ? 'inset 0 0 0 3px #22c55e' : undefined,
+              background: 'var(--surface-container-low)',
+              boxShadow: speaking ? 'inset 0 0 0 3px var(--status-green)' : undefined,
             }}
           >
             {stream ? (
@@ -288,8 +294,8 @@ function VideoGrid({ call, aspect }: { call: CallView; aspect: 'portrait' | 'lan
                 {isSelf ? 'You' : name.split(' ')[0]}
               </span>
               {p.muted && (
-                <span className="flex items-center justify-center w-5 h-5 rounded-full flex-shrink-0" style={{ background: '#ef4444' }}>
-                  <MicOff size={11} color="white" />
+                <span className="flex items-center justify-center w-5 h-5 rounded-full flex-shrink-0" style={{ background: 'var(--danger-fill)' }}>
+                  <MicOff size={11} color="var(--on-primary-container)" />
                 </span>
               )}
             </div>
@@ -314,23 +320,23 @@ function CompactBarMobile({ call, onToggleExpanded }: { call: CallView; onToggle
     <div
       className="flex items-center gap-2 pl-3 pr-2 py-2 rounded-xl"
       style={{
-        background: 'var(--surface-container-highest, #1e1e2e)',
-        border: '1px solid var(--border-default)',
-        boxShadow: '0 4px 24px rgba(0,0,0,0.35)',
+        background: 'var(--surface-container)',
+        border: '1px solid var(--ghost-border)',
+        boxShadow: 'var(--shadow-pop)',
       }}
     >
       {/* Tappable info area — expands the sheet */}
       <button
         type="button"
         onClick={onToggleExpanded}
-        aria-label={`Open huddle in ${call.spaceName}`}
+        aria-label={`Open huddle in ${call.place.replace(/^#/, '')}`}
         className="flex items-center gap-2 flex-1 min-w-0 min-h-[44px] text-left"
       >
         <StatusDot connection={call.connection} size={10} />
 
         <div className="flex-1 min-w-0">
-          <div className="text-[13px] font-semibold truncate" style={{ color: 'var(--text-primary, #e0e0e0)' }}>
-            #{call.spaceName}
+          <div className="text-[13px] font-semibold truncate" style={{ color: 'var(--on-surface)' }}>
+            {call.place}
           </div>
           <StatusLine call={call} className="text-[11px]" />
         </div>
@@ -353,7 +359,7 @@ function CompactBarMobile({ call, onToggleExpanded }: { call: CallView; onToggle
           })}
           {participants.length > 3 && (
             <div className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-medium border-2"
-              style={{ background: 'var(--surface-container-low)', color: 'var(--text-tertiary)', borderColor: 'var(--surface-container-highest, #1e1e2e)' }}>
+              style={{ background: 'var(--surface-container-low)', color: 'var(--outline)', borderColor: 'var(--surface-container)' }}>
               +{participants.length - 3}
             </div>
           )}
@@ -366,7 +372,7 @@ function CompactBarMobile({ call, onToggleExpanded }: { call: CallView; onToggle
         onClick={call.onToggleMute}
         aria-label={muted ? 'Unmute' : 'Mute'}
         className="flex items-center justify-center min-w-[44px] min-h-[44px] rounded-full flex-shrink-0 transition-colors"
-        style={{ background: muted ? '#ef4444' : 'var(--surface-container-low)', color: muted ? 'white' : 'var(--text-primary)' }}
+        style={{ background: muted ? 'var(--danger-subtle)' : 'var(--surface-container-high)', color: muted ? 'var(--danger)' : 'var(--on-surface)' }}
       >
         {muted ? <MicOff size={18} /> : <Mic size={18} />}
       </button>
@@ -377,7 +383,7 @@ function CompactBarMobile({ call, onToggleExpanded }: { call: CallView; onToggle
         onClick={call.onLeave}
         aria-label="Leave huddle"
         className="flex items-center justify-center min-w-[44px] min-h-[44px] rounded-full flex-shrink-0 transition-opacity hover:opacity-90"
-        style={{ background: '#ef4444', color: 'white' }}
+        style={{ background: 'var(--danger-fill)', color: 'var(--on-primary-container)' }}
       >
         <PhoneOff size={18} />
       </button>
@@ -401,8 +407,8 @@ function ExpandedSheetMobile({ call, onMinimize }: { call: CallView; onMinimize:
         <div className="flex items-center gap-2 min-w-0">
           <StatusDot connection={call.connection} size={10} />
           <div className="min-w-0">
-            <div className="text-[15px] font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-              #{call.spaceName}
+            <div className="text-[14px] font-semibold truncate" style={{ color: 'var(--on-surface)' }}>
+              {call.place}
             </div>
             <StatusLine call={call} className="text-[12px]" />
           </div>
@@ -412,7 +418,7 @@ function ExpandedSheetMobile({ call, onMinimize }: { call: CallView; onMinimize:
           onClick={onMinimize}
           aria-label="Minimize huddle"
           className="flex items-center justify-center min-w-[44px] min-h-[44px] rounded-md flex-shrink-0"
-          style={{ color: 'var(--text-tertiary)' }}
+          style={{ color: 'var(--outline)' }}
         >
           <ChevronDown size={20} />
         </button>
@@ -438,14 +444,14 @@ function ExpandedSheetMobile({ call, onMinimize }: { call: CallView; onMinimize:
                   <ParticipantDot name={name} avatarUrl={member?.avatar_url} muted={p.muted} speaking={speaking} size={72} fontSize={24} />
                   {p.muted && (
                     <div className="absolute bottom-0 right-0 w-6 h-6 rounded-full flex items-center justify-center border-2"
-                      style={{ background: '#ef4444', borderColor: 'var(--surface-container-highest, #1e1e2e)' }}>
-                      <MicOff size={12} color="white" />
+                      style={{ background: 'var(--danger-fill)', borderColor: 'var(--surface-container)' }}>
+                      <MicOff size={12} color="var(--on-primary-container)" />
                     </div>
                   )}
                 </div>
                 {/* The avatar says the whole name, muted and speaking. */}
                 <span aria-hidden className="text-[12px] truncate max-w-full text-center font-medium"
-                  style={{ color: speaking ? '#22c55e' : 'var(--text-primary)' }}>
+                  style={{ color: speaking ? 'var(--status-done-fg)' : 'var(--on-surface)' }}>
                   {name.split(' ')[0]}
                 </span>
               </div>
@@ -455,21 +461,21 @@ function ExpandedSheetMobile({ call, onMinimize }: { call: CallView; onMinimize:
       )}
 
       {call.cameraBlockedReason && (
-        <p className="px-4 pb-1 text-[11px] text-center flex-shrink-0" style={{ color: 'var(--text-tertiary)' }}>
+        <p className="px-4 pb-1 text-[11px] text-center flex-shrink-0" style={{ color: 'var(--outline)' }}>
           {call.cameraBlockedReason}
         </p>
       )}
 
       {/* Bottom controls bar — labeled 64px tiles + prominent red Leave */}
       <div className="flex items-center justify-around px-2 py-3 flex-shrink-0"
-        style={{ borderTop: '1px solid var(--border-default)' }}>
+        style={{ borderTop: '1px solid var(--ghost-border)' }}>
         <ControlTile
           icon={muted ? <MicOff size={20} /> : <Mic size={20} />}
           label={muted ? 'Unmute' : 'Mute'}
           onClick={call.onToggleMute}
           active={muted}
-          activeBg="#ef4444"
-          activeColor="white"
+          activeBg="var(--danger-subtle)"
+          activeColor="var(--danger)"
         />
         <ControlTile
           icon={cameraOn ? <Video size={20} /> : <VideoOff size={20} />}
@@ -479,8 +485,8 @@ function ExpandedSheetMobile({ call, onMinimize }: { call: CallView; onMinimize:
           title={call.cameraBlockedReason ?? undefined}
           onClick={call.onToggleCamera}
           active={cameraOn}
-          activeBg="#22c55e"
-          activeColor="white"
+          activeBg="var(--status-done-bg)"
+          activeColor="var(--status-done-fg)"
           disabled={call.cameraBlockedReason !== null}
         />
         <ControlTile
@@ -488,8 +494,8 @@ function ExpandedSheetMobile({ call, onMinimize }: { call: CallView; onMinimize:
           label="Leave"
           ariaLabel="Leave huddle"
           onClick={call.onLeave}
-          activeBg="#ef4444"
-          activeColor="white"
+          activeBg="var(--danger-fill)"
+          activeColor="var(--on-primary-container)"
           alwaysActive
         />
       </div>
@@ -530,12 +536,12 @@ function ControlTile({
         className="flex items-center justify-center w-11 h-11 rounded-full"
         style={{
           background: isActive ? 'transparent' : 'var(--surface-container-low)',
-          color: isActive ? activeColor : 'var(--text-primary)',
+          color: isActive ? activeColor : 'var(--on-surface)',
         }}
       >
         {icon}
       </div>
-      <span className="text-[11px] font-medium" style={{ color: isActive ? activeColor : 'var(--text-secondary)' }}>
+      <span className="text-[11px] font-medium" style={{ color: isActive ? activeColor : 'var(--on-surface-variant)' }}>
         {label}
       </span>
     </button>
@@ -553,11 +559,11 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
   return (
     <div
       // As wide as the notice column, so the time and "5 people" fit; wider on touch, where its buttons are 44px.
-      className="flex w-[360px] items-center gap-2 px-3 py-2 rounded-xl cursor-pointer select-none pointer-coarse:w-[440px]"
+      className="flex w-[360px] items-center gap-1.5 px-3 py-2 rounded-xl cursor-pointer select-none pointer-coarse:w-[440px]"
       style={{
-        background: 'var(--surface-container-highest, #1e1e2e)',
-        border: '1px solid var(--border-default)',
-        boxShadow: '0 8px 32px rgba(0,0,0,0.3)',
+        background: 'var(--surface-container)',
+        border: '1px solid var(--ghost-border)',
+        boxShadow: 'var(--shadow-pop)',
       }}
       onClick={(e) => {
         if ((e.target as HTMLElement).closest('button')) return;
@@ -567,8 +573,8 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
       <StatusDot connection={call.connection} size={8} />
 
       <div className="flex-1 min-w-0">
-        <div className="text-[11px] font-semibold truncate" style={{ color: 'var(--text-primary, #e0e0e0)' }}>
-          #{call.spaceName}
+        <div className="text-[13px] font-semibold truncate" style={{ color: 'var(--on-surface)' }}>
+          {call.place}
         </div>
         <StatusLine call={call} className="text-[11px] truncate" />
       </div>
@@ -590,44 +596,44 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
         })}
         {participants.length > 3 && (
           <div className="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-medium border-2"
-            style={{ background: 'var(--surface-container-low)', color: 'var(--text-tertiary)', borderColor: 'var(--surface-container-highest, #1e1e2e)' }}>
+            style={{ background: 'var(--surface-container-low)', color: 'var(--outline)', borderColor: 'var(--surface-container)' }}>
             +{participants.length - 3}
           </div>
         )}
       </div>
 
       <button type="button" onClick={call.onToggleMute}
-        className="deft-control flex items-center justify-center p-1.5 rounded-full transition-colors flex-shrink-0"
-        style={{ background: muted ? '#ef4444' : 'var(--surface-container-low)', color: muted ? 'white' : 'var(--text-primary)' }}
+        className="deft-control flex h-7 w-7 items-center justify-center rounded-full transition-colors flex-shrink-0"
+        style={{ background: muted ? 'var(--danger-subtle)' : 'var(--surface-container-high)', color: muted ? 'var(--danger)' : 'var(--on-surface)' }}
         aria-label={muted ? 'Unmute huddle microphone' : 'Mute huddle microphone'}
         title={muted ? 'Unmute' : 'Mute'}>
-        {muted ? <MicOff size={13} /> : <Mic size={13} />}
+        {muted ? <MicOff size={15} /> : <Mic size={15} />}
       </button>
 
       <button type="button" onClick={call.onToggleCamera}
-        className="deft-control flex items-center justify-center p-1.5 rounded-full transition-colors flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
-        style={{ background: cameraOn ? '#22c55e' : 'var(--surface-container-low)', color: cameraOn ? 'white' : 'var(--text-primary)' }}
+        className="deft-control flex h-7 w-7 items-center justify-center rounded-full transition-colors flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+        style={{ background: cameraOn ? 'var(--status-done-bg)' : 'var(--surface-container-high)', color: cameraOn ? 'var(--status-done-fg)' : 'var(--on-surface)' }}
         aria-label={cameraLabel(cameraOn)}
         aria-pressed={cameraOn}
         disabled={call.cameraBlockedReason !== null}
         title={call.cameraBlockedReason ?? cameraLabel(cameraOn)}>
-        {cameraOn ? <Video size={13} /> : <VideoOff size={13} />}
+        {cameraOn ? <Video size={15} /> : <VideoOff size={15} />}
       </button>
 
       <button type="button" onClick={onToggleExpanded}
-        className="deft-control flex items-center justify-center p-1 rounded-full flex-shrink-0"
-        style={{ color: 'var(--text-tertiary)' }}
+        className="deft-icon-button min-h-7 min-w-7 flex-shrink-0"
+        style={{ color: 'var(--outline)' }}
         aria-label={expanded ? 'Minimize huddle' : 'Expand huddle'}
         title={expanded ? 'Minimize' : 'Expand'}>
-        {expanded ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+        {expanded ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
       </button>
 
       <button type="button" onClick={call.onLeave}
-        className="deft-control flex items-center justify-center p-1.5 rounded-full flex-shrink-0 transition-opacity hover:opacity-90"
-        style={{ background: '#ef4444', color: 'white' }}
+        className="deft-control flex h-7 w-7 items-center justify-center rounded-full flex-shrink-0 transition-opacity hover:opacity-90"
+        style={{ background: 'var(--danger-fill)', color: 'var(--on-primary-container)' }}
         aria-label="Leave huddle"
         title="Leave huddle">
-        <PhoneOff size={13} />
+        <PhoneOff size={15} />
       </button>
     </div>
   );
@@ -641,28 +647,28 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
     <div
       className="rounded-xl overflow-hidden motion-safe:animate-[huddleSlideUp_150ms_ease-out]"
       style={{
-        background: 'var(--surface-container-highest, #1e1e2e)',
-        border: '1px solid var(--border-default)',
-        width: call.anyVideo ? 400 : 320,
+        background: 'var(--surface-container)',
+        border: '1px solid var(--ghost-border)',
+        width: call.anyVideo ? 400 : 360,
       }}
     >
       <div className="flex items-center justify-between px-4 py-3"
-        style={{ borderBottom: '1px solid var(--border-default)' }}>
+        style={{ borderBottom: '1px solid var(--ghost-border)' }}>
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <StatusDot connection={call.connection} size={8} />
-            <span className="text-[13px] font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-              #{call.spaceName}
+            <span className="text-[13px] font-semibold truncate" style={{ color: 'var(--on-surface)' }}>
+              {call.place}
             </span>
-            <span className="text-[11px] px-1.5 py-0.5 rounded" style={{ background: 'rgba(34,197,94,0.15)', color: '#22c55e' }}>
+            <span className="text-[11px] px-1.5 py-0.5 rounded" style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' }}>
               Huddle
             </span>
           </div>
           <StatusLine call={call} className="text-[11px] mt-0.5 ml-4" />
         </div>
-        <button type="button" onClick={onMinimize} className="p-1.5 rounded-md hover:opacity-70"
+        <button type="button" onClick={onMinimize} className="deft-icon-button"
           aria-label="Minimize huddle"
-          style={{ color: 'var(--text-tertiary)' }} title="Minimize">
+          style={{ color: 'var(--outline)' }} title="Minimize">
           <ChevronDown size={16} />
         </button>
       </div>
@@ -686,13 +692,13 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
                   <ParticipantDot name={name} avatarUrl={member?.avatar_url} muted={p.muted} speaking={speaking} size={48} fontSize={16} />
                   {p.muted && (
                     <div className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full flex items-center justify-center"
-                      style={{ background: '#ef4444' }}>
-                      <MicOff size={9} color="white" />
+                      style={{ background: 'var(--danger-fill)' }}>
+                      <MicOff size={9} color="var(--on-primary-container)" />
                     </div>
                   )}
                 </div>
                 <span aria-hidden className="text-[11px] truncate max-w-[72px] text-center"
-                  style={{ color: speaking ? '#22c55e' : 'var(--text-secondary)' }}>
+                  style={{ color: speaking ? 'var(--status-done-fg)' : 'var(--on-surface-variant)' }}>
                   {name.split(' ')[0]}
                 </span>
               </div>
@@ -702,16 +708,16 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
       )}
 
       {call.cameraBlockedReason && (
-        <p className="px-4 pb-2 text-[11px] text-center" style={{ color: 'var(--text-tertiary)' }}>
+        <p className="px-4 pb-2 text-[11px] text-center" style={{ color: 'var(--outline)' }}>
           {call.cameraBlockedReason}
         </p>
       )}
 
       <div className="flex items-center justify-center gap-3 px-4 py-3"
-        style={{ borderTop: '1px solid var(--border-default)' }}>
+        style={{ borderTop: '1px solid var(--ghost-border)' }}>
         <button type="button" onClick={call.onToggleMute}
           className="p-2.5 rounded-full transition-colors"
-          style={{ background: muted ? '#ef4444' : 'var(--surface-container-low)', color: muted ? 'white' : 'var(--text-primary)' }}
+          style={{ background: muted ? 'var(--danger-subtle)' : 'var(--surface-container-high)', color: muted ? 'var(--danger)' : 'var(--on-surface)' }}
           aria-label={muted ? 'Unmute huddle microphone' : 'Mute huddle microphone'}
           title={muted ? 'Unmute' : 'Mute'}>
           {muted ? <MicOff size={18} /> : <Mic size={18} />}
@@ -719,7 +725,7 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
 
         <button type="button" onClick={call.onToggleCamera}
           className="p-2.5 rounded-full transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-          style={{ background: cameraOn ? '#22c55e' : 'var(--surface-container-low)', color: cameraOn ? 'white' : 'var(--text-primary)' }}
+          style={{ background: cameraOn ? 'var(--status-done-bg)' : 'var(--surface-container-high)', color: cameraOn ? 'var(--status-done-fg)' : 'var(--on-surface)' }}
           aria-label={cameraLabel(cameraOn)}
           aria-pressed={cameraOn}
           disabled={call.cameraBlockedReason !== null}
@@ -729,7 +735,7 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
 
         <button type="button" onClick={call.onLeave}
           className="p-2.5 rounded-full transition-colors hover:opacity-90"
-          style={{ background: '#ef4444', color: 'white' }}
+          style={{ background: 'var(--danger-fill)', color: 'var(--on-primary-container)' }}
           aria-label="Leave huddle"
           title="Leave huddle">
           <PhoneOff size={18} />
@@ -761,8 +767,8 @@ function ParticipantDot({
       fontSize={fontSize}
       className="border-2 transition-shadow"
       style={{
-        borderColor: 'var(--surface-container-highest, #1e1e2e)',
-        boxShadow: speaking ? '0 0 0 3px #22c55e' : 'none',
+        borderColor: 'var(--surface-container)',
+        boxShadow: speaking ? '0 0 0 3px var(--status-green)' : 'none',
         opacity: muted ? 0.6 : 1,
         transitionDuration: '200ms',
       }}

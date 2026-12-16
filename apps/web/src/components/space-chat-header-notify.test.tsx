@@ -12,7 +12,7 @@ import { SpaceChatHeader, type NotifyLevel } from './space-chat-header';
 
 const header = (level: NotifyLevel, isDm = false) => renderToStaticMarkup(
   <SpaceChatHeader isDm={isDm} name={isDm ? 'Mia Chen' : 'ops'} activeTab="chat" onTab={() => {}}
-    pinCount={0} memberCount={3} onMembers={() => {}}
+    pinCount={0} pinsOpen={false} onTogglePins={() => {}} memberCount={3} onMembers={() => {}}
     notifyLevel={level} onNotifyLevel={() => {}}
     recapLoading={false} onCatchUp={() => {}} showKnowledge={false} onToggleKnowledge={() => {}} />,
 );

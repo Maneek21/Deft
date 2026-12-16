@@ -68,15 +68,27 @@ test('thread reply Send owns its centre and sends at desktop and mobile sizes', 
           await page.addStyleTag({content: css});
           await page.addScriptTag({content: js});
           const editor = page.locator('.deft-editor');
+          const sendName = width < 768 ? 'Send message' : 'Send message from composer toolbar';
+          const send = page.getByRole('button', {name: sendName, exact: true});
+          // Grey while there is nothing to send, the highlight as soon as there is, also for text kept from before.
+          await editor.waitFor();
+          await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<i id="highlight" style="background:var(--accent-fill)"></i>'));
+          const filled = (yes) => page.waitForFunction(([name, want]) => {
+            const button = document.querySelector('button[aria-label="' + name + '"]');
+            const same = getComputedStyle(button).backgroundColor === getComputedStyle(document.getElementById('highlight')).backgroundColor;
+            return same === want && button.disabled === !want;
+          }, [sendName, yes]);
+          await filled(false);
           await editor.fill('Reply from the Send centre');
-          const send = page.getByRole('button', {name: width < 768 ? 'Send message' : 'Send message from composer toolbar', exact: true});
+          await filled(true);
           if (width >= 768) {
             // All desktop actions remain reachable even below today's 400px panel width.
             for (const panelWidth of [400, 320, 240]) {
               await page.locator('.w-\\[400px\\]').evaluate((panel, size) => { panel.style.width = `${size}px`; }, panelWidth);
               const blocked = await send.evaluate(button => {
                 const toolbar = button.parentElement.parentElement;
-                return [...toolbar.querySelectorAll('button')].filter(control => {
+                // The phone's own buttons are in the row too, not shown.
+                return [...toolbar.querySelectorAll('button')].filter(control => control.getClientRects().length > 0).filter(control => {
                   const r = control.getBoundingClientRect();
                   return document.elementsFromPoint(r.x + r.width / 2, r.y + r.height / 2)[0]?.closest('button') !== control;
                 }).map(control => control.title || control.getAttribute('aria-label'));
@@ -91,6 +103,12 @@ test('thread reply Send owns its centre and sends at desktop and mobile sizes', 
             return {x, y, ownsCentre: document.elementsFromPoint(x, y)[0]?.closest('button') === button};
           });
           assert.equal(centre.ownsCentre, true, 'Send centre must hit Send, not Emoji');
+          // The text is on top and its tools are in a row under it, at every width; Send is a round button.
+          const shape = await send.evaluate(button => {
+            const text = document.querySelector('.deft-editor').getBoundingClientRect(), box = button.getBoundingClientRect();
+            return {under: box.top >= text.bottom, width: box.width, height: box.height, right: box.right <= window.innerWidth};
+          });
+          assert.deepEqual(shape, {under: true, width: width < 768 ? 44 : 32, height: width < 768 ? 44 : 32, right: true});
           // Raw coordinates prevent Playwright from retrying a different click point.
           await page.mouse.click(centre.x, centre.y);
           await page.waitForFunction(() => window.threadSent.length === 1).catch(async error => {

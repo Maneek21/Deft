@@ -13,6 +13,8 @@ import { AIBadge } from './ai-badge';
 import { ThreadMessageContent } from './thread-panel';
 import { ProtectedDownload } from './protected-file';
 import { ClipCard } from './clip-card';
+import { MESSAGE_TEXT } from './message-text';
+import { ChatLoadError } from './chat-load-error';
 
 type PreviewSpace = { id: string; name: string; type: string; topic?: string | null; description?: string | null; is_archived?: boolean };
 
@@ -41,13 +43,13 @@ type Props = {
 const EMPTY = 'Select a space to start chatting';
 
 function PreviewMessageBody({ message }: { message: PreviewMessage }) {
-  if (message.is_deleted) return <p className="text-[13px] italic">This message was deleted</p>;
+  if (message.is_deleted) return <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>;
   const clip = message.content.match(/^\[\[clip:([^:]+):([^\]]+)\]\]/);
   return (
-    <div className="text-[13px] whitespace-pre-wrap break-words">
+    <div className={MESSAGE_TEXT}>
       {clip
         ? <ClipCard clipId={clip[1]!} clipStatus={clip[2]!} clipUserName={message.user_name} />
-        : <ThreadMessageContent content={message.content} metadata={message.metadata} />}
+        : <ThreadMessageContent content={message.content} metadata={message.metadata} asTyped={messageSender(message, null).kind === 'human'} />}
       {(message.files ?? []).map((file) => (
         <ProtectedDownload key={file.id} file={file} className="block text-[12px] underline">{file.name}</ProtectedDownload>
       ))}
@@ -84,16 +86,16 @@ function PreviewThread({ parentId, highlightMessageId, onClose }: { parentId: st
     return () => { active = false; };
   }, [parentId, attempt]);
   return (
-    <section aria-label="Thread" className="ml-3 my-2 border-l pl-3">
-      <button type="button" onClick={onClose} className="text-[12px] underline">Close thread</button>
-      {error ? <p role="alert">Could not load replies. <button type="button" onClick={() => setAttempt((value) => value + 1)}>Retry</button></p>
-        : replies === null ? <p role="status">Loading replies…</p>
+    <section aria-label="Thread" className="my-2 rounded-[var(--radius-md)] px-3 py-2" style={{ background: 'var(--surface-container-low)' }}>
+      <button type="button" onClick={onClose} className="deft-btn deft-btn-ghost deft-btn-sm">Close thread</button>
+      {error ? <ChatLoadError message="Could not load replies." onRetry={() => setAttempt((value) => value + 1)} />
+        : replies === null ? <p role="status" className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading replies…</p>
           : replies.filter(displayedMessage).map((reply) => (
             <div key={reply.id} ref={reply.id === highlightMessageId ? target : undefined}
               data-highlighted={reply.id === highlightMessageId || undefined}
-              className={`py-2 ${reply.id === highlightMessageId ? 'ring-1 ring-current rounded' : ''}`}>
-              <p className="text-[12px] font-semibold">
-                {reply.user_name} {messageSender(reply, deftyUserId).isAgent && <AIBadge />} <span className="font-normal">{formatMessageTime(reply.created_at)}</span>
+              className={`py-2 ${reply.id === highlightMessageId ? 'rounded-[var(--radius-sm)] ring-1 ring-current' : ''}`}>
+              <p className="text-[14px] font-semibold">
+                {reply.user_name} {messageSender(reply, deftyUserId).isAgent && <AIBadge />} <span className="deft-num text-[12px] font-normal" style={{ color: 'var(--outline)' }}>{formatMessageTime(reply.created_at)}</span>
               </p>
               <PreviewMessageBody message={reply} />
             </div>
@@ -208,7 +210,7 @@ export function PublicSpacePreview({ spaceId, ready, highlightMessageId, initial
 
   if (state !== 'ready' || !space) {
     return (
-      <div className="flex items-center justify-center h-full" role="status" style={{ color: 'var(--muted)' }}>
+      <div className="flex h-full items-center justify-center px-4 text-center text-[14px]" role="status" style={{ color: 'var(--on-surface-variant)' }}>
         {state === 'loading' ? 'Loading…' : EMPTY}
       </div>
     );
@@ -216,11 +218,11 @@ export function PublicSpacePreview({ spaceId, ready, highlightMessageId, initial
 
   return (
     <div className="flex flex-col h-full" data-testid="public-space-preview">
-      <header className="flex items-center gap-2 px-4 py-3 flex-shrink-0" style={{ borderBottom: '1px solid var(--border)' }}>
-        <Hash size={16} strokeWidth={1.5} style={{ color: 'var(--muted)' }} />
+      <header className="flex items-center gap-2 px-4 py-3 flex-shrink-0" style={{ borderBottom: '1px solid var(--ghost-border)' }}>
+        <Hash size={18} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
         <div className="min-w-0">
-          <h1 className="text-[14px] font-semibold truncate" style={{ color: 'var(--foreground)' }}>{space.name}</h1>
-          <p className="text-[12px] truncate" style={{ color: 'var(--muted)' }}>
+          <h1 className="deft-place-title truncate">{space.name}</h1>
+          <p className="text-[12px] truncate" style={{ color: 'var(--outline)' }}>
             Public space · you have not joined{space.topic || space.description ? ` · ${space.topic || space.description}` : ''}
           </p>
         </div>
@@ -230,14 +232,13 @@ export function PublicSpacePreview({ spaceId, ready, highlightMessageId, initial
         {olderCursor && (
           <div className="flex justify-center pb-3">
             <button type="button" onClick={loadOlder} disabled={loadingOlder}
-              className="px-3 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
-              style={{ background: 'var(--surface)', color: 'var(--foreground-secondary)' }}>
+              className="deft-btn deft-btn-secondary deft-btn-sm">
               {loadingOlder ? 'Loading…' : 'Show older messages'}
             </button>
           </div>
         )}
         {messages.length === 0 && (
-          <p className="py-6 text-center text-[13px]" style={{ color: 'var(--muted)' }}>No messages yet.</p>
+          <p className="py-6 text-center text-[13px]" style={{ color: 'var(--outline)' }}>No messages yet.</p>
         )}
         {messages.filter(displayedMessage).map((message, index, displayed) => {
           const sender = messageSender(message, deftyUserId);
@@ -246,19 +247,19 @@ export function PublicSpacePreview({ spaceId, ready, highlightMessageId, initial
           return (
             <div key={message.id} ref={message.id === (threadId ?? highlightMessageId) ? target : undefined}>
               {newDay && (
-                <p className="py-2 text-center text-[11px] font-medium" style={{ color: 'var(--muted)' }}>{formatDayLabel(message.created_at)}</p>
+                <p className="py-2 text-center text-[12px] font-semibold" style={{ color: 'var(--outline)' }}>{formatDayLabel(message.created_at)}</p>
               )}
               <div className="flex gap-3 py-1.5">
                 <PersonAvatar name={message.user_name} avatarUrl={message.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={32} />
                 <div className="flex-1 min-w-0">
-                  <p className="text-[13px]">
-                    <span className="font-semibold" style={{ color: 'var(--foreground)' }}>{message.user_name}</span>
+                  <p className="text-[14px]">
+                    <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{message.user_name}</span>
                     {sender.isAgent && <AIBadge className="ml-2" />}
-                    <span className="ml-2 text-[11px]" style={{ color: 'var(--muted)' }}>{formatMessageTime(message.created_at)}</span>
+                    <span className="deft-num ml-2 text-[12px]" style={{ color: 'var(--outline)' }}>{formatMessageTime(message.created_at)}</span>
                   </p>
                   <PreviewMessageBody message={message} />
                   {(message.reply_count ?? 0) > 0 && (
-                    <button type="button" onClick={() => setThreadId(message.id)} className="text-[12px] underline" style={{ color: 'var(--muted)' }}>
+                    <button type="button" onClick={() => setThreadId(message.id)} className="deft-btn deft-btn-ghost deft-btn-sm -ml-2">
                       {message.reply_count} {message.reply_count === 1 ? 'reply' : 'replies'}
                     </button>
                   )}
@@ -271,16 +272,15 @@ export function PublicSpacePreview({ spaceId, ready, highlightMessageId, initial
         <div ref={bottom} />
       </div>
 
-      <footer className="flex items-center gap-3 px-4 py-3 flex-shrink-0" style={{ borderTop: '1px solid var(--border)' }}>
+      <footer className="flex items-center gap-3 px-4 py-3 flex-shrink-0" style={{ borderTop: '1px solid var(--ghost-border)' }}>
         <div className="flex-1 min-w-0">
-          <p className="text-[13px]" style={{ color: 'var(--foreground)' }}>You are reading this space without having joined it.</p>
-          <p className="text-[12px]" style={{ color: error ? 'var(--danger)' : 'var(--muted)' }} role={error ? 'alert' : undefined}>
+          <p className="text-[13px]" style={{ color: 'var(--on-surface)' }}>You are reading this space without having joined it.</p>
+          <p className="text-[12px]" style={{ color: error ? 'var(--danger)' : 'var(--outline)' }} role={error ? 'alert' : undefined}>
             {error ?? 'Join to post, reply and react.'}
           </p>
         </div>
         <button type="button" onClick={join} disabled={joining} aria-label={`Join ${space.name}`}
-          className="px-4 py-2 rounded-lg text-[13px] font-medium text-white disabled:opacity-50"
-          style={{ background: 'var(--accent-fill)' }}>
+          className="deft-btn deft-btn-primary">
           {joining ? 'Joining…' : 'Join'}
         </button>
       </footer>
