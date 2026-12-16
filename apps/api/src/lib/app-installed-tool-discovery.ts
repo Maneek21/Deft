@@ -157,7 +157,8 @@ async function lockDecisionRows(tx:Pick<AppRunTransaction,'execute'>,actor:AppIn
   if(!isDeepStrictEqual(locked.rows.map(row=>String(row.id)).sort(),ids.sort()))throw unavailable();
 }
 
-async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string, reserved: Iterable<string> = [],notices=new Set<string>()) {
+type RegisterDisclosure = (check:()=>Promise<void>)=>void;
+async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string, reserved: Iterable<string> = [],notices=new Set<string>(),register?:RegisterDisclosure) {
   const [{db},{getAppIntegrationDataGateway}] = await Promise.all([import('./db.js'),import('./app-integration-runtime-gateway.js')]);
   const blocked = new Set(reserved);
   // Read installation, exact effective snapshot, membership and grant together.
@@ -407,6 +408,14 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
   }).flat();
   if(requested && valid.length!==candidates.length)throw Error('APP_INSTALLED_TOOL_AMBIGUOUS');
   if(!Number.isFinite(earliestExpiry)||earliestExpiry<=Date.now())throw unavailable();
+  if(listing && valid.length && !notices.size && deployment){
+    const snapshot=deployment;
+    register?.(async()=>{
+      await recheck();
+      snapshot.verify();
+      if(earliestExpiry<=Date.now())throw unavailable();
+    });
+  }
   // An unattributed omission must never make a personal tool appear unique.
   return listing&&notices.size?[]:valid;
 }
@@ -426,22 +435,22 @@ export async function assertInstalledContinuation(metadata:IntegrationToolMetada
  return match.pin.recheck;
 }
 
-export async function discoverInstalledTools(caller:InstalledToolCaller,reserved:Iterable<string>=[]){
+export async function discoverInstalledTools(caller:InstalledToolCaller,reserved:Iterable<string>=[],register?:RegisterDisclosure){
  const actor=await actorFor(caller);
  const notices=new Set<string>(),blocked=new Set(reserved);
- const tools=uniqueInstalledTools(await candidatesFor(actor, undefined, blocked,notices),blocked,caller.kind)
+ const tools=uniqueInstalledTools(await candidatesFor(actor, undefined, blocked,notices,register),blocked,caller.kind)
    .filter(({declaration})=>actor.kind!=='personal_mcp'||!declaration.data_operations.includes('prepare_record_mirror'))
    .map(({declaration})=>({name:declaration.key,description:declaration.description,inputSchema:declaration.input_schema,annotations:{readOnlyHint:!installedToolIsWrite(declaration)}}));
  return {tools,unavailable:[...notices].sort().map((installation):Availability=>({installation,reason:'registry_unavailable'}))};
 }
 
-export async function installedToolSchemas(caller:InstalledToolCaller,reserved:Iterable<string>=[]):Promise<InstalledToolSchema[]>{
- const result=await discoverInstalledTools(caller,reserved);
+export async function installedToolSchemas(caller:InstalledToolCaller,reserved:Iterable<string>=[],register?:RegisterDisclosure):Promise<InstalledToolSchema[]>{
+ const result=await discoverInstalledTools(caller,reserved,register);
  if(caller.kind==='personal_mcp'&&result.unavailable.length)throw new InstalledRegistryUnavailable();
  return result.tools;
 }
 
-export async function resolveInstalledTool(name: string, caller: InstalledToolCaller, reserved: Iterable<string>) {
+export async function resolveInstalledTool(name: string, caller: InstalledToolCaller, reserved: Iterable<string>, registerDisclosure?:RegisterDisclosure) {
  const actor = await actorFor(caller);
  const matches=await candidatesFor(actor,name,reserved);
  if(!matches.length)return undefined;
@@ -449,8 +458,12 @@ export async function resolveInstalledTool(name: string, caller: InstalledToolCa
  async function verifyDisclosure(){
    const deployment=await (await import('./headless-platform-deployment.js')).directDeployment();
    if(!matches.every(candidate=>candidate.supports(deployment)))throw unavailable();
-   await matches[0]!.pin.recheck();
-   deployment.verify();
+   const check=async()=>{
+     await matches[0]!.pin.recheck();
+     deployment.verify();
+   };
+   await check();
+   registerDisclosure?.(check);
  }
  return async (raw:unknown,report:(event:InstalledProgress & {reference?:string})=>void=()=>{})=>{
    if(actor.kind==='defty'){
@@ -463,6 +476,7 @@ export async function resolveInstalledTool(name: string, caller: InstalledToolCa
        request_id:installedToolRequestId(actor,declaration,input),tool_key:name,input});
    }
    if(declaration.data_operations.includes('prepare_record_mirror')){
+     await verifyDisclosure();
      report({phase:'validation',outcome:'refused',message:'Record mirror nomination is not available over MCP yet. No action was attempted.'});
      throw unavailable();
    }
@@ -487,6 +501,7 @@ export async function resolveInstalledTool(name: string, caller: InstalledToolCa
      if(declaration.mode==='status'&&!Object.keys(declaration.status_input_pins??{}).every(k=>input[k]!==undefined))throw unavailable();
    }
    catch {
+     await verifyDisclosure();
      report({phase:'validation',outcome:'refused',message:'VALIDATION_ERROR: Check the tool input. No action was attempted.'});
      throw Error('VALIDATION_ERROR');
    }
@@ -498,10 +513,10 @@ export async function resolveInstalledTool(name: string, caller: InstalledToolCa
    const candidate=selected[0]!;
    const {executeIntegrationTool}=await import('./app-integration-tool-runtime.js');
    const request_id=installedToolRequestId(actor,declaration,input);
+   const execution={...candidate.pin,registerDisclosure,report:(event:InstalledProgress)=>report(event.phase==='dispatch'||event.phase==='replay'
+       ? {...event,reference:request_id}:event)};
    return executeIntegrationTool(actor,{schema_version:'deft.app_integration_tool.v1',installation_id:candidate.installation_id,
-     request_id,tool_key:name,input},undefined,
-     {...candidate.pin,report:event=>report(event.phase==='dispatch'||event.phase==='replay'
-       ? {...event,reference:request_id}:event)});
+     request_id,tool_key:name,input},undefined,execution);
  };
 }
 

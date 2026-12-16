@@ -47,6 +47,8 @@ test('installed execution keeps the verified target through the last wait on bot
   const persisted=new Map<string,any>();
   let file='active',lookup='',statusReads=0,original:any,replaceOnSnapshot=false;
   const run=uuid(),recordId=uuid();
+  const secondId=uuid(),secondRun=uuid();
+  let drift='',controller=new AbortController();
   let dispatched=false,afterInsert=false;
   let clockJump=false,shareLocks=0;
   const now=Date.now;
@@ -88,7 +90,7 @@ test('installed execution keeps the verified target through the last wait on bot
         if(lookup.startsWith('late'))file='changed';
         if(lookup==='late-empty')return {rows:[]};
         const row={request_id:original.metadata.envelope.request_id,accepted_run_id:run,state:'completed',safe_outcome:'approved'};
-        return {rows:lookup.endsWith('many')?[row,{...row,request_id:uuid()}]:[row]};
+        return {rows:lookup.endsWith('many')?[row,{...row,request_id:secondId,accepted_run_id:secondRun}]:[row]};
       }
       if(sql.includes('SELECT DISTINCT g.account_ref'))return {rows:rows.map(row=>({...row,manifest:{integration_tools:tools}}))};
       if(sql.startsWith('SELECT * FROM app_integration_data_invocations')){
@@ -187,7 +189,16 @@ test('installed execution keeps the verified target through the last wait on bot
     },
     select:()=>({from:()=>({where:()=>Object.assign(Promise.resolve([{...actor,id:actor.token_id,app_run_authorization_version:1,
       manifest:{integration_tools:tools},canonical_snapshot:{integration_tools:tools}}]),{limit:()=>({for:async()=>[{id:installation}]})})})}),
-    insert:()=>({values:(row:any)=>({onConflictDoNothing:async()=>records.push(row)})})};
+    insert:()=>({values:(row:any)=>({onConflictDoNothing:async()=>{
+      if(drift){
+        await new Promise(resolve=>setImmediate(resolve));
+        if(drift==='grant')rows[1]!.revision++;
+        if(drift==='changed'||drift==='removed')file=drift;
+        if(drift==='abort')controller.abort();
+        if(drift==='expiry')Date.now=()=>now()+130000;
+      }
+      return records.push(row);
+    }})})};
   const f={actor,db,gateway,stateful:()=>fault.startsWith('stateful'),remember(m:any){metadata=m;},async direct(){
       external();
       const opened=file;
@@ -235,6 +246,10 @@ test('installed execution keeps the verified target through the last wait on bot
       return fault!=='review';
     },
     read:(_id:string,_tx:unknown,lock:boolean)=>{
+      if(lookup==='both-stale-many'||lookup==='first-stale-many'&&_id!==secondId||lookup==='second-stale-many'&&_id===secondId)
+        return {...original,metadata:{...original.metadata,authority_expires_at:now()-1}};
+      if(lookup&&_id===secondId)return {...original,run_id:secondRun,metadata:{...original.metadata,
+        envelope:{...original.metadata.envelope,request_id:secondId}}};
       if(lookup==='wrong-input')return {...original,metadata:{...original.metadata,field_digests:{record_id:digest}}};
       if(lookup==='wrong-owner')return {...original,metadata:{...original.metadata,caller:{...original.metadata.caller,principal_id:uuid()}}};
       if(lookup==='wrong-run')return {...original,run_id:uuid()};
@@ -346,7 +361,47 @@ test('installed execution keeps the verified target through the last wait on bot
     assert.equal(effects,0);
     assert.equal(begins,0);
   }
-  lookup='';file='active';
+  const leaks:string[]=[];
+  for(const rpc of [true,false]){
+    actor.user_id=uuid();
+    for(const account of accounts)account.scope.owner_user_id=actor.user_id;
+    original.metadata.caller.user_id=actor.user_id;
+    original.metadata.envelope.scope.owner_user_id=actor.user_id;
+    for(const mode of ['listing','choices','catalog','one','many','invalid','malformed','mirror','first-stale-many','second-stale-many','both-stale-many']){
+      const cases=mode.includes('stale')?['active']:['grant','removed','changed','abort','expiry',
+        ...(['invalid','malformed','mirror','choices'].includes(mode)?['pre-removed','pre-changed']:[])];
+      for(const change of cases){
+        lookup=mode;
+        controller=new AbortController();
+        rows=structuredClone(base);
+        file=change.startsWith('pre-')?change.slice(4):'active';
+        drift=change;
+        const listing=mode==='listing';
+        const params=listing?{}:mode==='choices'?{name:tool.key,arguments:{}}:mode==='catalog'?{name:catalog.key,arguments:{}}:
+          mode==='invalid'?{name:tool.key,arguments:{account:'foreign',unknown:true}}:
+          mode==='malformed'?{name:tool.key,arguments:{account:'beta',unknown:true}}:
+          mode==='mirror'?{name:mirror.key,arguments:{account:'beta',record_id:recordId}}:
+          {name:signedStatus.key,arguments:{account:'beta',record_id:recordId}};
+        const before=records.length;
+        const response=await mcpServerV1Routes.request(rpc?'/':listing?'/tools/list':'/tools/call',{method:'POST',
+          signal:controller.signal,headers:{authorization:'Bearer fixture','content-type':'application/json'},
+          body:JSON.stringify(rpc?{jsonrpc:'2.0',id:9,method:listing?'tools/list':'tools/call',params}:params)});
+        Date.now=now;
+        const body=await response.json() as any;
+        const result=body.result??body;
+        const audit=records.at(-1).metadata;
+        assert.equal(records.length,before+1);
+        assert.doesNotMatch(JSON.stringify(audit),new RegExp('alpha|beta|foreign|'+recordId+'|'+run+'|'+secondId));
+        const ok=listing?response.status===500&&!JSON.stringify(result).includes(tool.key):
+          JSON.stringify(result)===JSON.stringify({content:[{type:'text',text:'Tool access could not be verified. No action was attempted.'}],isError:true});
+        const label=[rpc?'rpc':'legacy',mode,change].join('/');
+        t.diagnostic(JSON.stringify({label,ok,outcome:audit.outcome}));
+        if(!ok||mode.includes('stale')&&audit.outcome!=='refused')leaks.push(label);
+      }
+    }
+  }
+  assert.deepEqual({leaks,effects,begins},{leaks:[],effects:0,begins:0});
+  drift='';lookup='';file='active';
   for(const path of ['/','/tools/call']){
     fault='';rows=structuredClone(base);
     // Independent owners for two full matrices exceeding 120 combined calls.
@@ -396,7 +451,11 @@ test('installed execution keeps the verified target through the last wait on bot
     assert.equal(blocked.result.isError,true);
     assert.match(blocked.result.content[0].text,/mirror nomination is not available over MCP/i);
     assert.equal(blocked.record.outcome,'refused');
-    const ambiguous=await call({account:'beta',record_id:uuid()},status.key);
+    original.metadata.caller.user_id=actor.user_id;
+    original.metadata.envelope.scope.owner_user_id=actor.user_id;
+    lookup='many';
+    const ambiguous=await call({account:'beta',record_id:recordId},signedStatus.key);
+    lookup='';
     assert.equal(ambiguous.result.isError,true);
     assert.match(ambiguous.result.content[0].text,/exact original status selectors/);
     assert.equal(ambiguous.record.phase,'status');

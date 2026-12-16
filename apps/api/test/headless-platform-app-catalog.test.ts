@@ -100,7 +100,10 @@ test('live account and installation changes on both catalogs, including during a
       const catalogs=await Promise.all(Array.from({length:concurrency},()=>list(path)));
       for (const names of catalogs) assert.deepEqual(names,deny && size ? undefined : rows.map(row=>row.tools[0]!.key).sort());
       assert.equal(checks,rows.length*concurrency);
-      assert.equal(reads,(rows.length ? 3 : 2)*concurrency);
+      // Keep the original fill count and charge one additional snapshot
+      // after recording only when an installed catalog can be disclosed.
+      const disclosureReads=rows.length&&!deny?concurrency:0;
+      assert.equal(reads,(rows.length ? 3 : 2)*concurrency+disclosureReads);
       if(!deny)assert.equal(deployments,rows.length?concurrency:0);
       t.diagnostic(JSON.stringify({path,size,concurrency,phase,outerReads:reads,liveGatewayCalls:checks}));
     }

@@ -181,14 +181,15 @@ export async function executeIntegrationTool(caller:AppIntegrationToolCaller,raw
    WHERE j.org_id=${actor.org_id} AND j.owner_user_id=${actor.user_id} AND j.principal_kind=${actor.kind} AND j.principal_id=${actor.principal_id} AND j.installation_id=${target.installation_id}
    AND j.context->>'kind'='tool' AND j.context->'target'->>'account_ref'=${target.account_ref} AND j.context->'target'->>'store_key'=${target.store_key}
    AND j.context->'envelope'->>'tool_key'=${declaration.status_tool_key} AND ${sql.join(filters,sql` AND `)} ORDER BY j.created_at DESC LIMIT 2`);
-  if(rows.rows.length>1){
-   if(pin)await statusFence();
-   pin?.report({phase:'status',outcome:'refused',message:'VALIDATION_ERROR: More than one request matches. Use the exact original status selectors. No action was attempted.'});
-   throw Error('APP_INTEGRATION_STATUS_AMBIGUOUS');
-  }
+  if(!pin&&rows.rows.length>1)throw Error('APP_INTEGRATION_STATUS_AMBIGUOUS');
   const found=rows.rows[0];
   let state=found?.state??'review_required';
-  if(found){
+  if(pin){
+   pin.report({phase:'status',outcome:'refused'});
+   if(new Set(rows.rows.map(row=>row.request_id)).size!==rows.rows.length)throw denied();
+  }
+  // Even the fact that there are two matches requires both original grants.
+  for(const found of rows.rows){
    const original=await readIntegrationTool(String(found.request_id));
    if(!original)throw denied();
    const reviewed=await currentOriginalTool(original);
@@ -205,7 +206,15 @@ export async function executeIntegrationTool(caller:AppIntegrationToolCaller,raw
     if(outcome!=='replayed')state=outcome;
    }
   }
-  if(pin)await statusFence();
+  if(pin){
+   await statusFence();
+   const disclosure:VerifiedToolExecution & {registerDisclosure?:(check:()=>Promise<void>)=>void}=pin;
+   disclosure.registerDisclosure?.(statusFence);
+   if(rows.rows.length>1){
+    pin.report({phase:'status',outcome:'refused',message:'VALIDATION_ERROR: More than one request matches. Use the exact original status selectors. No action was attempted.'});
+    throw Error('APP_INTEGRATION_STATUS_AMBIGUOUS');
+   }
+  }
   pin?.report({phase:'status',outcome:found&&state==='review_required'?'review_required':
     state==='indeterminate'?'indeterminate':'ok'});
   return found?{request_id:found.request_id,run_id:found.accepted_run_id,state,outcome:found.safe_outcome??null}:{state:'not_found'};

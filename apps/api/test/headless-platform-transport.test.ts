@@ -33,7 +33,8 @@ test('private and employee catalogs, admission and refusal records on both trans
         export const resolveMcpPrincipal=async()=>f.actor;
         export const firstClassMcpAuthentication=p=>p.kind==='oauth'?null:p;
         export const createPrivateMcpInvocation=()=>({});`:
-      ctx.parentURL?.endsWith('/mcp-tools/installed-apps.ts')&&specifier==='../app-installed-tool-discovery.js'?
+      (ctx.parentURL?.endsWith('/mcp-tools/installed-apps.ts')&&specifier==='../app-installed-tool-discovery.js'
+        ||route&&specifier==='../lib/app-installed-tool-discovery.js')?
         'export const installedToolSchemas=async()=>[];':
       dispatch&&specifier==='./app-private-mcp-authority.js'?'export const privateMcpEnabled=()=>true;':
       dispatch&&specifier==='./app-run-runtime.js'?'export const getAppRunRuntime=async()=>({keys:{}});':

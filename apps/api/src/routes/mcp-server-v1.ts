@@ -766,7 +766,7 @@ function reservedNames() {
 const taskAdapter = 'boundedAssignedTaskPage' in taskDomain && 'taskBodyPage' in taskDomain
   ? taskDomain as unknown as TaskAdapter : undefined;
 
-async function humanCatalog(principal: McpHumanPrincipal) {
+async function humanCatalog(principal: McpHumanPrincipal, register:(check:()=>Promise<void>)=>void) {
   if (!permittedRole(principal.role, '')) return [];
   const native = buildHumanToolSchemas(toolSchemas as unknown as Array<Record<string, unknown>>)
     .filter(schema => permittedRole(principal.role, String(schema.name))
@@ -785,7 +785,8 @@ async function humanCatalog(principal: McpHumanPrincipal) {
       return { ...compact, name, annotations: finalHints(name, HUMAN_WRITE_TOOLS.has(name),
         hints.openWorldHint === true, hints.destructiveHint === true) };
     });
-  const installed = await discoverPersonalInstalledTools({ ...principal, principal_kind: principal.kind }, reservedNames());
+  const installed = await discoverPersonalInstalledTools({ ...principal, principal_kind: principal.kind }, reservedNames(),
+    async (caller,names)=>(await import('../lib/app-installed-tool-discovery.js')).installedToolSchemas(caller,names,register));
   return [...native, ...installed.map(tool => ({ ...tool,
     annotations: finalHints(tool.name, !tool.annotations.readOnlyHint, true, true) })),
     ...privateMcpCatalog(principal).map(tool => ({ ...tool, annotations: finalHints(tool.name, false, true) }))];
@@ -874,6 +875,7 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
   surface: 'jsonrpc' | 'legacy', modern = false) {
   let operation = 'unknown';
   let phase:InstalledProgress['phase']|undefined;
+  let disclosure:(()=>Promise<void>)|undefined;
   let outcome = 'refused';
   try {
     const native = Object.hasOwn(HUMAN_TOOLS, name);
@@ -937,7 +939,7 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
         execute = principal.kind === 'human' && name && !reservedNames().includes(name)
         ? await (await import('../lib/app-installed-tool-discovery.js')).resolveInstalledTool(name, {
           kind: 'personal_mcp', org_id: principal.org_id, user_id: principal.user_id, token_id: principal.token_id,
-        }, reservedNames()) : undefined;
+        }, reservedNames(), check=>{disclosure=check;}) : undefined;
       } catch(error) {
         if(error instanceof (await import('../lib/app-installed-tool-discovery.js')).InstalledRegistryUnavailable){
           c.status(503);
@@ -986,6 +988,15 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
         'call-record-v1',principal.org_id,principal.user_id,principal.kind,principal.client_id,principal.grant_id ?? principal.token_id,operation,args.idempotency_key,
       ])).digest('hex') : null;
     await recordPersonal(principal,operation,surface,outcome,digest,phase);
+    if(disclosure){
+      try {
+        c.req.raw.signal.throwIfAborted();
+        await disclosure();
+        c.req.raw.signal.throwIfAborted();
+      } catch {
+        return errorResult('Tool access could not be verified. No action was attempted.');
+      }
+    }
   }
 }
 
@@ -1080,11 +1091,12 @@ async function privateCall(c:Context, principal:ResolvedMcpPrincipal, name:typeo
 async function recordedCatalog(c:Context,principal:ResolvedMcpPrincipal,surface:string,params:unknown,
   metadata:Record<string,unknown>={}){
   let outcome='refused';
+  let disclosure:(()=>Promise<void>)|undefined;
   try {
     admit(c,principal,'tools/list',{});
     if(params!==undefined&&!isRecord(params))throw new McpJsonRpcError(-32602,'Invalid catalog request.');
     const tools=principal.kind==='agent'?agentEmployeeCatalog(principal,principal)
-      :sortedCatalog(await humanCatalog(principal));
+      :sortedCatalog(await humanCatalog(principal,check=>{disclosure=check;}));
     const page=presentCatalog(principal,tools,params);
     outcome='ok';
     return page;
@@ -1095,6 +1107,11 @@ async function recordedCatalog(c:Context,principal:ResolvedMcpPrincipal,surface:
     if(principal.kind==='agent'&&principal.gateway_employees.length!==1)await recordRefusal(principal,surface,'tools/list',outcome);
     else if(principal.kind==='agent')await auditMcpDiscovery({resolved:principal,outcome,metadata:{...metadata,surface,method:'tools/list'}});
     else await recordPersonal(principal,'tools/list',surface,outcome);
+    if(outcome==='ok'&&disclosure){
+      c.req.raw.signal.throwIfAborted();
+      await disclosure();
+      c.req.raw.signal.throwIfAborted();
+    }
   }
 }
 
