@@ -371,6 +371,15 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
   const access=actor.access_expires_at??Date.now()+30000;
   function sessionPrincipal(){
    let principalIdentity='',principalExpiry=access,lockedPersonal=false;
+   // Capture the nomination before the first await. Multiple locators cannot
+   // identify a unique session here, so keep the full principal path for them.
+   const row=phase==='journal'&&!tool&&actor.kind==='personal_mcp'&&matches.length===1?matches[0]!.session:undefined;
+   const record=row?.record as {session_id:string;revision:number;runtime_session_ref?:string;scope:unknown;account?:{account_ref:string}}|undefined;
+   const pin=row&&record?.runtime_session_ref&&row.session_id===record.session_id?{
+    session:row.session_id,revision:record.revision,runtime:record.runtime_session_ref,
+    scope:structuredClone(record.scope),account:record.account?.account_ref
+   }:undefined;
+   let retain=!!pin;
    const guard=Object.assign(async(transaction:AppRunTransaction)=>{
     if(actor.kind==='capture_policy'||actor.kind==='notification_policy'){
      // Policy/job locks come after App/member/account locks below. Membership
@@ -388,11 +397,21 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
      return;
     }
     const result=await currentAppIntegrationToolPrincipal(transaction,actor as AppIntegrationToolCaller,tool?started:undefined);
-    lockedPersonal=phase==='journal'&&!tool&&actor.kind==='personal_mcp'&&transaction===tx;
+    lockedPersonal=retain&&transaction===tx;
     if(tool&&principalIdentity&&result.identity!==principalIdentity)throw changed();
     principalIdentity=result.identity;principalExpiry=Math.min(principalExpiry,result.expires_at);
    },{current_web_session_expires_at:()=>new Date(principalExpiry)});
-   return {guard,get identity(){return principalIdentity;},get expiry(){return principalExpiry;}};
+   function liveGuard(stored:Locator['session'],review:Awaited<ReturnType<typeof currentAppDataAuthority>>){
+    // The joint participant check reports only a boolean. Keep the independent
+    // caller check so runtime callbacks retain the principal-specific refusal.
+    if(!pin||stored!==row||stored.session_id!==pin.session||review.connection.session_id!==pin.session
+     ||review.connection.session_revision!==pin.revision||review.connection.runtime_session_ref!==pin.runtime
+     ||review.connection.account_ref!==pin.account
+     ||review.scope.org_id!==owner.org_id||review.scope.owner_user_id!==owner.user_id
+     ||!isDeepStrictEqual(review.scope,pin.scope))retain=lockedPersonal=false;
+    return guard;
+   }
+   return {guard,liveGuard,get identity(){return principalIdentity;},get expiry(){return principalExpiry;}};
   }
   // Retained continuation sources can share the same account/App/grant while
   // carrying an obsolete consent scope. Count only independently current
@@ -440,7 +459,7 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
   if(tx){
    if(tool&&access<=Date.now())throw changed();
    let live:LiveAttachmentSyncBindingAuthority|undefined;
-   const locked=await currentAppConnectionReadAuthority({...owner,access_expires_at:access},{installation_id:reviewed.scope.installation_id,target_key:reviewed.scope.target_key},guard,tool?.action??'none',tx,undefined,value=>{live=value;},!!tool,started);
+   const locked=await currentAppConnectionReadAuthority({...owner,access_expires_at:access},{installation_id:reviewed.scope.installation_id,target_key:reviewed.scope.target_key},principal.liveGuard(stored,reviewed),tool?.action??'none',tx,undefined,value=>{live=value;},!!tool,started);
    if(!isDeepStrictEqual(locked.scope,reviewed.scope)||!isDeepStrictEqual(locked.action_consents??[],reviewed.action_consents??[])
     ||!await appConnectionUpgradeSourceIsAvailable(tx,{org_id:owner.org_id,owner_user_id:owner.user_id,session_id:stored.session_id,purpose:'saved_read'}))throw tool?changed():appDataDenied();
    // This private handoff is the exact current reader result under this same
