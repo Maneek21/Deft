@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from './db.js';
 import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js';
 import { tasks, taskActivity, projects, taskRelationships, messages, orgMembers, users, agentEmployees, spaces, spaceMembers, projectSpaces, taskAssignees } from '@deft/db/schema';
+import { McpWriteError } from './mcp-intent.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { isGuestRole, type PeopleViewer } from './people-visibility-sql.js';
 import { readableSpaceSql } from './space-visibility.js';
@@ -196,7 +197,8 @@ export async function humanTaskAssigneesVisible(tx: DbTransaction, viewer: Peopl
       JOIN ${spaceMembers} shared_person ON shared_person.space_id = viewer_membership.space_id
       WHERE viewer_membership.user_id = ${viewer.userId} AND shared_space.org_id = ${viewer.orgId}
         AND shared_person.user_id = ${users.id}
-      ORDER BY shared_space.id LIMIT 1 FOR SHARE OF viewer_membership, shared_space, shared_person
+      ORDER BY shared_space.id LIMIT 1 FOR SHARE OF shared_space
+      FOR KEY SHARE OF viewer_membership, shared_person
     ))` : undefined,
     sql`((${users.kind} <> 'agent' AND EXISTS (SELECT 1 FROM ${orgMembers}
       WHERE ${orgMembers.user_id} = ${users.id} AND ${orgMembers.org_id} = ${viewer.orgId}
@@ -226,23 +228,39 @@ export class HumanTaskBundleRefusal extends Error {
   }
 }
 
-// The project row already protects the lead. Hold one other qualifying path
-// through commit so revocation cannot race the first task naming this guest.
+// Project and space rows protect the lead and tenant. The unique (space_id,
+// user_id) key protects membership without blocking read-marker updates.
+// Bulk can already hold a task while waiting for this project. Choose one
+// candidate without locks, then lock its current row before its co-assignment.
+// Neither step may wait. A lost witness fails closed before numbering.
 function lockedGuestProjectAccess(userId: string, orgId: string) {
-  return sql`(${projects.lead_id} = ${userId} OR EXISTS (
+  return sql`(COALESCE(${projects.lead_id} = ${userId}, false) OR EXISTS (
     SELECT 1 FROM ${projectSpaces} link
     JOIN ${spaceMembers} membership ON membership.space_id = link.space_id
     JOIN ${spaces} room ON room.id = link.space_id
     WHERE link.project_id = ${projects.id} AND membership.user_id = ${userId} AND room.org_id = ${orgId}
-    ORDER BY link.space_id LIMIT 1 FOR SHARE OF link, membership, room
+    ORDER BY link.space_id LIMIT 1 FOR SHARE OF link, room FOR KEY SHARE OF membership
   ) OR EXISTS (
-    SELECT 1 FROM ${tasks} named_task
-    WHERE named_task.project_id = ${projects.id} AND named_task.org_id = ${orgId} AND NOT named_task.is_deleted
-      AND (named_task.assignee_id = ${userId} OR named_task.created_by = ${userId}
-        OR coalesce(named_task.metadata->'visible_user_ids', '[]'::jsonb) ? ${userId}
-        OR EXISTS (SELECT 1 FROM ${taskAssignees} co_assignee
-          WHERE co_assignee.task_id = named_task.id AND co_assignee.user_id = ${userId} FOR SHARE))
-    ORDER BY named_task.id LIMIT 1 FOR SHARE OF named_task
+    WITH chosen AS MATERIALIZED (
+      SELECT candidate.id FROM ${tasks} candidate
+      WHERE candidate.project_id = ${projects.id} AND candidate.org_id = ${orgId} AND NOT candidate.is_deleted
+        AND (candidate.assignee_id = ${userId} OR candidate.created_by = ${userId}
+          OR coalesce(candidate.metadata->'visible_user_ids', '[]'::jsonb) ? ${userId}
+          OR EXISTS (SELECT 1 FROM ${taskAssignees} assignment
+            WHERE assignment.task_id = candidate.id AND assignment.user_id = ${userId}))
+      ORDER BY candidate.id LIMIT 1
+    ), locked_task AS MATERIALIZED (
+      SELECT named_task.id, named_task.assignee_id, named_task.created_by, named_task.metadata
+      FROM ${tasks} named_task JOIN chosen ON chosen.id = named_task.id
+      WHERE named_task.project_id = ${projects.id} AND named_task.org_id = ${orgId} AND NOT named_task.is_deleted
+      FOR SHARE OF named_task NOWAIT
+    )
+    SELECT 1 FROM locked_task
+    WHERE locked_task.assignee_id = ${userId} OR locked_task.created_by = ${userId}
+      OR coalesce(locked_task.metadata->'visible_user_ids', '[]'::jsonb) ? ${userId}
+      OR EXISTS (SELECT 1 FROM ${taskAssignees} co_assignee
+        WHERE co_assignee.task_id = locked_task.id AND co_assignee.user_id = ${userId}
+        FOR SHARE OF co_assignee NOWAIT)
   ))`;
 }
 
@@ -271,7 +289,7 @@ export async function prepareHumanTaskBundle(input: HumanBundle, options: {exact
           eq(messages.is_deleted, false), readableSpaceSql(params.createdBy, messages.space_id, messages.org_id),
           sql`(EXISTS (SELECT 1 FROM ${spaceMembers}
             WHERE ${spaceMembers.space_id} = ${messages.space_id}
-              AND ${spaceMembers.user_id} = ${params.createdBy} FOR SHARE)
+              AND ${spaceMembers.user_id} = ${params.createdBy} FOR KEY SHARE)
             OR (${!viewer.guest} AND ${spaces.type} = 'public' AND NOT ${spaces.is_archived}))`,
         )).for('share');
       if (!source) throw new HumanTaskBundleRefusal('Source message not found or not visible');
@@ -280,9 +298,20 @@ export async function prepareHumanTaskBundle(input: HumanBundle, options: {exact
     if (viewer.guest) {
       // Recheck after waiting for the project lock, before the new task itself
       // could make the project visible to its creator.
-      const [visible] = await tx.select({ id: projects.id }).from(projects).where(and(
-        eq(projects.org_id, params.orgId), eq(projects.id, params.projectId), lockedGuestProjectAccess(params.createdBy, params.orgId)));
-      if (!visible) throw new HumanTaskBundleRefusal('task_create: project not found');
+      try {
+        const [visible] = await tx.select({ id: projects.id }).from(projects).where(and(
+          eq(projects.org_id, params.orgId), eq(projects.id, params.projectId),
+          lockedGuestProjectAccess(params.createdBy, params.orgId)));
+        if (!visible) throw new HumanTaskBundleRefusal('task_create: project not found');
+      } catch (error) {
+        // Let the transaction owner roll back. Never turn a failed statement
+        // into an authorization result or include driver details in the reply.
+        const source = error instanceof Error ? error.cause ?? error : error;
+        if (source && typeof source === 'object' && 'code' in source && source.code === '55P03') {
+          throw new McpWriteError('INTENT_BUSY');
+        }
+        throw error;
+      }
     }
     return {...summarizeCreatedTaskBundle(await writeBundle(tx, params, title, subtasks), project.prefix), projectName:project.name};
   };

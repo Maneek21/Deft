@@ -84,6 +84,7 @@ test('human task effects roll back with receipts and serialize equal and conflic
       await linked(tx);
       for (const [statement, values] of [
         ['DELETE FROM project_spaces WHERE project_id = $1 AND space_id = $2', [projectId, spaces.team]],
+        ['DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [spaces.team, people.guest]],
         ['DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [spaces.team, people.member]],
       ] as const) {
         await fixture.client.query('BEGIN');
@@ -92,6 +93,15 @@ test('human task effects roll back with receipts and serialize equal and conflic
           await assert.rejects(fixture.client.query(statement, [...values]), {code: '55P03'});
         } finally { await fixture.client.query('ROLLBACK'); }
       }
+      await fixture.client.query('BEGIN');
+      try {
+        await fixture.client.query("SET LOCAL lock_timeout = '500ms'");
+        const markers = await fixture.client.query(
+          'UPDATE space_members SET last_read_at = now() WHERE space_id = $1 AND user_id IN ($2, $3)',
+          [spaces.team, people.guest, people.member],
+        );
+        assert.equal(markers.rowCount, 2);
+      } finally { await fixture.client.query('ROLLBACK'); }
       throw new Error('Rollback linked task');
     }), /Rollback linked task/);
   } finally {

@@ -13,7 +13,7 @@ const ctx = {org_id: 'org', user_id: 'actor', role: 'member' as const, scopes: [
 const create = {title: 'Plant', project_id: 'garden', idempotency_key: 'retry'};
 const batch = {task_ids: ['a','b'], updates: {priority: 'p3'}, idempotency_key: 'batch'};
 function fixture(t: TestContext) {
-  const state = {active: true, project:true, scopes: [...ctx.scopes], visible: ['a','b'], receipts: new Map<string,unknown[]>(),
+  const state = {active: true, busyWitness:false, project:true, scopes: [...ctx.scopes], visible: ['a','b'], receipts: new Map<string,unknown[]>(),
     writes: 0, activities: 0, statements: 0, role: 'member', unchanged: false, tx: false, lost: false,
     fields: [] as unknown[][]};
   t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => {
@@ -46,6 +46,9 @@ function fixture(t: TestContext) {
     }
     if (sql.startsWith('select') && sql.includes('from "org_members"') && !sql.includes('from "tasks"')) {
       return {rows: [[state.role]]};
+    }
+    if (state.busyWitness && sql.includes('FOR SHARE OF named_task NOWAIT')) {
+      throw Object.assign(new Error('private witness'), {code:'55P03'});
     }
     if (sql.startsWith('select') && sql.includes('from "projects"')) return {rows: state.project ? [['garden','GRD','Garden']] : []};
     if (sql.startsWith('UPDATE projects')) return {rows: [{task_counter: 1}]};
@@ -229,3 +232,24 @@ for (const size of [1,20,50]) {
     t.diagnostic(JSON.stringify({size,initial,replay:state.statements-initial}));
   });
 }
+
+test('guest witness contention leaves the key available for one successful retry', async t => {
+  const state = fixture(t);
+  state.role = 'guest';
+  state.busyWitness = true;
+  const guest = {...ctx, role:'guest' as const};
+  const writer = isolated();
+  const busy = await writer.humanTaskCreate(create, guest);
+  assert.equal(busy.isError, true);
+  assert.match(busy.content[0]!.text, /^INTENT_BUSY:/);
+  assert.doesNotMatch(JSON.stringify(busy), /private witness|garden|named_task|55P03/);
+  assert.deepEqual([state.receipts.size, state.writes, state.activities], [0,0,0]);
+  state.busyWitness = false;
+  const prior = state.statements;
+  const fresh = await writer.humanTaskCreate(create, guest);
+  assert.equal(fresh.isError, false);
+  assert.equal(state.statements - prior, 12);
+  const replay = await writer.humanTaskCreate(create, guest);
+  assert.ok(wasReplayed(replay));
+  assert.deepEqual([state.receipts.size, state.writes, state.activities], [1,1,1]);
+});

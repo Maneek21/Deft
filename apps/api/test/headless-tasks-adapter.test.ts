@@ -11,7 +11,7 @@ const actor = { orgId: 'org', userId: 'actor' };
 const input = { orgId: 'org', createdBy: 'actor', projectId: 'project', projectPrefix: 'OLD', title: 'Parent' };
 
 function fixture(t: TestContext, legacy = false) {
-  const state = { role: 'member', active: true, project: true, source: true, assignee: true,
+  const state = { role: 'member', lockError: '', people: ['person'], active: true, project: true, source: true, assignee: true,
     hideOnRecheck: false, visible: ['a', 'b'], writes: [] as string[], statements: [] as string[] };
   const transaction = t.mock.method(db, 'transaction', (fn: (tx: typeof db) => Promise<unknown>) => {
     if (!legacy) assert.fail('Unexpected nested transaction');
@@ -39,14 +39,18 @@ function fixture(t: TestContext, legacy = false) {
         assert.match(sql, /for share/);
         return {rows: state.source ? [['source']] : []};
       }
-      if (sql.includes('from "users"')) return {rows: state.assignee ? [['person']] : []};
+      if (sql.includes('from "users"')) return {rows: state.assignee ? state.people.map(id => [id]) : []};
       if (sql.includes('from "projects"')) {
         if (legacy) return {rows: [['project', 'NOW', 'Garden']]};
-        if (sql.includes('for no key update')) {
+        if (sql.startsWith('select "id", "prefix", "name"')) {
+          assert.match(sql, /for no key update/);
           assert.match(sql, /"is_deleted"/);
           assert.match(sql, /connected_link/);
-        } else if (state.hideOnRecheck) return {rows: []};
-        return {rows: state.project ? [['project', 'NOW']] : []};
+          return {rows: state.project ? [['project', 'NOW', 'Garden']] : []};
+        }
+        if (state.lockError) throw Object.assign(new Error('private target'), {code: state.lockError});
+        if (state.hideOnRecheck) return {rows: []};
+        return {rows: state.project ? [['project']] : []};
       }
       if (sql.includes('from "org_members"')) {
         assert.match(sql, /for share/);
@@ -151,11 +155,15 @@ test('guest creation protects the shared room and the live project path before n
   const save = await bundles.prepareHumanTaskBundle({...input, assigneeId:'person'});
   await save(tx);
   const people = state.statements.find(query => query.includes('from "users"'));
-  assert.match(people ?? '', /FOR SHARE OF viewer_membership, shared_space, shared_person/);
-  const project = state.statements.find(query => query.includes('FOR SHARE OF link, membership, room'));
+  assert.match(people ?? '', /FOR SHARE OF shared_space\s+FOR KEY SHARE OF viewer_membership, shared_person/);
+  const project = state.statements.find(query => query.includes('FOR SHARE OF link, room'));
   assert.ok(project);
-  assert.match(project, /FOR SHARE OF named_task/);
-  assert.match(project, /co_assignee.*FOR SHARE/s);
+  assert.match(project, /FOR KEY SHARE OF membership/);
+  assert.match(project, /COALESCE\("projects"\."lead_id" = \$\d+, false\)/);
+  assert.match(project, /ORDER BY candidate\.id LIMIT 1\s*\), locked_task AS MATERIALIZED/);
+  assert.match(project, /FOR SHARE OF named_task NOWAIT[\s\S]*FROM locked_task[\s\S]*co_assignee\.task_id = locked_task\.id[\s\S]*FOR SHARE OF co_assignee NOWAIT/);
+  assert.doesNotMatch(project.split('ORDER BY candidate.id')[0]!, /FOR SHARE OF co_assignee/);
+  assert.equal(state.statements.filter(query => query.includes('for no key update')).length, 1);
   assert.doesNotMatch(project, /task_watchers/);
   assert.ok(state.statements.indexOf(project) < state.statements.findIndex(query => query.startsWith('UPDATE projects')));
   assert.equal(state.statements.length, 7);
@@ -168,4 +176,45 @@ test('losing guest project access while waiting refuses creation before any writ
   const save = await bundles.prepareHumanTaskBundle(input);
   await assert.rejects(save(tx), /project not found/);
   assert.deepEqual(state.writes, []);
+});
+
+test('witness contention refuses before numbering without disclosing a target', async t => {
+  const {state, tx} = fixture(t);
+  state.role = 'guest';
+  const save = await bundles.prepareHumanTaskBundle(input);
+  state.lockError = '55P03';
+  await assert.rejects(save(tx), {code: 'INTENT_BUSY', message: 'Another request is in progress. Retry shortly with the same key and input.'});
+  state.lockError = '40001';
+  await assert.rejects(save(tx), error => error instanceof Error && error.name !== 'McpWriteError');
+  assert.deepEqual(state.writes, []);
+});
+
+test('guest source and self assignment share a single batch with child assignees', async t => {
+  const {state, tx} = fixture(t);
+  state.role = 'guest';
+  state.people = ['actor', 'person'];
+  const save = await bundles.prepareHumanTaskBundle({...input, sourceMessageId:'source', assigneeId:'actor',
+    subtasks:[{title:'Child', assignee_id:'person'}, {title:'Next', assignee_id:'actor'}]}, {exactAssigneeIds:true});
+  const result = await save(tx);
+  assert.equal(result.projectName, 'Garden');
+  assert.equal(result.allTasks.length, 3);
+  const reads = state.statements.filter(query => query.includes('from "users"'));
+  assert.equal(reads.length, 1);
+  assert.match(reads[0]!, /"users"\."id" = \$\d+ OR EXISTS/);
+  assert.match(state.statements.find(query => query.includes('from "messages"'))!, /FOR KEY SHARE/);
+  assert.equal(state.statements.length, 10);
+});
+
+test('member assignment needs no shared room proof', async t => {
+  const {state, tx} = fixture(t);
+  await (await bundles.prepareHumanTaskBundle({...input, assigneeId:'person'}))(tx);
+  assert.equal(state.statements.length, 6);
+  assert.doesNotMatch(state.statements.join(' '), /viewer_membership/);
+});
+
+test('transactional guest bulk assignment protects both membership keys', async t => {
+  const {state, tx} = fixture(t);
+  state.role = 'guest';
+  await bulk.bulkUpdateHumanTasks(tx, {task_ids:['a','b'], updates:{assignee_id:'person'}}, actor);
+  assert.match(state.statements.find(query => query.includes('from "users"'))!, /FOR KEY SHARE OF viewer_membership, shared_person/);
 });
