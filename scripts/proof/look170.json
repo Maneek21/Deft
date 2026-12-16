@@ -1,12 +1,12 @@
 {
-  "asked_at": "2026-12-16T13:44:50.402Z",
+  "asked_at": "2026-12-16T15:40:33.879Z",
   "jobs": [
     {
-      "name": "k33-pills-2",
+      "name": "k33-stacks-3",
       "before": "a8e4faca29bc6487807c3ed517caa2b12c3002f5",
-      "after": "f167cf1897ff835b967c4bb4d6218131468c104f",
+      "after": "a739fcb58408ddcf1fe9586f98c406a0e6b69cec",
       "pages": [
-        "pills"
+        "stacks"
       ],
       "modes": [
         "light",
@@ -14,8 +14,7 @@
       ],
       "devices": [
         "phone",
-        "tablet",
-        "laptop"
+        "tablet"
       ],
       "accents": [
         "violet"
