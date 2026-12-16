@@ -2,20 +2,31 @@
 // freshness check. `src/scripts/build-import-worker.ts` writes the bundle and
 // its manifest; `document-import-worker-runner.ts` loads the bundle only after
 // `verifyImportWorkerBundle` has matched every hash in the manifest.
+//
+// The check is there to catch a bundle that no longer matches its sources by
+// accident (sources edited or swapped after the build). The bundle and the
+// manifest are made in the same image build step, from the same sources.
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile, realpath } from 'node:fs/promises';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const IMPORT_WORKER_BUNDLE_FILE = 'document-import-worker.mjs';
 export const IMPORT_WORKER_MANIFEST_FILE = 'manifest.json';
-export const IMPORT_WORKER_MANIFEST_FORMAT = 'deft.import_worker_bundle.v1';
+export const IMPORT_WORKER_MANIFEST_FORMAT = 'deft.import_worker_bundle.v2';
+/** The worker's own source; a manifest that does not list it is invalid. */
+export const IMPORT_WORKER_ENTRY_INPUT = 'apps/api/src/lib/document-import-worker.ts';
 
 export type ImportWorkerManifest = {
   format: typeof IMPORT_WORKER_MANIFEST_FORMAT;
   bundle: typeof IMPORT_WORKER_BUNDLE_FILE;
   bundleSha256: string;
-  /** Every source file bundled in, as a path relative to the repository root, with its sha256. */
+  /**
+   * What decides the bundle, as canonical paths relative to the repository
+   * root, each with its sha256: every module bundled in, the nearest
+   * `package.json` files of those modules, the `tsconfig` files esbuild read,
+   * `pnpm-lock.yaml` and the build script itself.
+   */
   inputs: Record<string, string>;
 };
 
@@ -36,13 +47,34 @@ function isManifest(value: unknown): value is ImportWorkerManifest {
 }
 
 /**
+ * A manifest input path must be canonical and relative: forward slashes only,
+ * no drive letter or other `:`, no leading `/`, and no empty, `.` or `..`
+ * segment. Anything else is refused before it is resolved.
+ */
+export function isCanonicalInputPath(path: string): boolean {
+  if (path.length === 0 || path.includes('\\') || path.includes(':') || path.includes('\0') || path.startsWith('/')) return false;
+  return path.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
+}
+
+/** True if `target` is strictly inside `root` (both already real paths). */
+function isInside(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+const asDirectoryUrl = (url: URL): URL => (url.href.endsWith('/') ? url : new URL(`${url.href}/`));
+
+/**
  * Checks the bundle in `bundleDirUrl` against its manifest: the bundle's own
- * hash and the hash of every source file it was built from, read from
- * `repoRootUrl` now. Any difference means the sources changed after the build.
+ * hash and the hash of every input it was built from, read from `repoRootUrl`
+ * now. Any difference means the inputs changed after the build. Every input
+ * must resolve, through any symlink or junction, to a file inside the real
+ * repository root; it is not read otherwise.
  */
 export async function verifyImportWorkerBundle(bundleDirUrl: URL, repoRootUrl: URL): Promise<ImportWorkerBundleCheck> {
-  const manifestUrl = new URL(IMPORT_WORKER_MANIFEST_FILE, bundleDirUrl);
-  const bundleUrl = new URL(IMPORT_WORKER_BUNDLE_FILE, bundleDirUrl);
+  const dirUrl = asDirectoryUrl(bundleDirUrl);
+  const manifestUrl = new URL(IMPORT_WORKER_MANIFEST_FILE, dirUrl);
+  const bundleUrl = new URL(IMPORT_WORKER_BUNDLE_FILE, dirUrl);
   let manifest: unknown;
   try {
     manifest = JSON.parse(await readFile(manifestUrl, 'utf8'));
@@ -54,6 +86,15 @@ export async function verifyImportWorkerBundle(bundleDirUrl: URL, repoRootUrl: U
   }
   if (!isManifest(manifest)) return { ok: false, reason: 'invalid', detail: 'manifest has the wrong shape' };
 
+  const inputs = Object.entries(manifest.inputs);
+  if (inputs.length === 0) return { ok: false, reason: 'invalid', detail: 'manifest lists no inputs' };
+  if (!Object.hasOwn(manifest.inputs, IMPORT_WORKER_ENTRY_INPUT)) {
+    return { ok: false, reason: 'invalid', detail: 'manifest does not list the worker entry' };
+  }
+  if (!inputs.every(([path]) => isCanonicalInputPath(path))) {
+    return { ok: false, reason: 'invalid', detail: 'manifest lists a path that is not canonical' };
+  }
+
   let bundleBytes: Buffer;
   try {
     bundleBytes = await readFile(bundleUrl);
@@ -62,18 +103,27 @@ export async function verifyImportWorkerBundle(bundleDirUrl: URL, repoRootUrl: U
   }
   if (sha256Hex(bundleBytes) !== manifest.bundleSha256) return { ok: false, reason: 'stale', detail: 'bundle hash differs' };
 
-  const repoRoot = fileURLToPath(repoRootUrl);
-  const inputs = Object.entries(manifest.inputs);
-  if (inputs.length === 0) return { ok: false, reason: 'invalid', detail: 'manifest lists no inputs' };
+  let realRoot: string;
+  try {
+    realRoot = await realpath(fileURLToPath(asDirectoryUrl(repoRootUrl)));
+  } catch {
+    return { ok: false, reason: 'invalid', detail: 'repository root unreadable' };
+  }
   for (const [path, hash] of inputs) {
-    if (path.startsWith('/') || path.split('/').includes('..')) return { ok: false, reason: 'invalid', detail: 'input path escapes the repository' };
+    let realInput: string;
+    try {
+      realInput = await realpath(join(realRoot, path));
+    } catch {
+      return { ok: false, reason: 'stale', detail: 'an input is missing' };
+    }
+    if (!isInside(realRoot, realInput)) return { ok: false, reason: 'invalid', detail: 'an input resolves outside the repository' };
     let bytes: Buffer;
     try {
-      bytes = await readFile(join(repoRoot, path));
+      bytes = await readFile(realInput);
     } catch {
-      return { ok: false, reason: 'stale', detail: `input missing: ${path}` };
+      return { ok: false, reason: 'stale', detail: 'an input is unreadable' };
     }
-    if (sha256Hex(bytes) !== hash) return { ok: false, reason: 'stale', detail: `input changed: ${path}` };
+    if (sha256Hex(bytes) !== hash) return { ok: false, reason: 'stale', detail: 'an input changed' };
   }
   return { ok: true, bundleUrl, inputCount: inputs.length };
 }

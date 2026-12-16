@@ -4,12 +4,19 @@
 // wall-clock `terminate()` timeout so hostile or huge inputs can never OOM-kill
 // or stall the main API + Hocuspocus event loop (Opus B1, Sol #1).
 //
-// Every import gets a fresh Worker. Its entry is the prebuilt plain-JS bundle
+// Every import gets a fresh Worker. In production (NODE_ENV=production, or
+// DEFT_IMPORT_WORKER_ENTRY=prebuilt) its entry is the prebuilt plain-JS bundle
 // (`dist/import-worker/`, made at image build by
 // `src/scripts/build-import-worker.ts`) when that bundle's manifest matches
-// the sources on disk; the bundle loads with no loader hooks, which removes
-// most of the fixed CPU cost of an import. Otherwise the entry is the `.ts`
+// what is on disk; the bundle loads with no loader hooks, which removes most of
+// the fixed CPU cost of an import. Otherwise (development, tests, a missing or
+// stale bundle, or DEFT_IMPORT_WORKER_ENTRY=source) the entry is the `.ts`
 // source run under the parent's loader flags (tsx), as before.
+//
+// The entry is chosen once per process. The API server starts that choice
+// when it starts (`startImportWorkerEntryCheck`), so no import request pays for
+// the manifest check; an import that arrives first waits for it, and a cancel
+// ends that wait at once.
 import { Worker } from 'node:worker_threads';
 import type { WorkerImportPlan, WorkerImportRequest, WorkerResponse } from './document-import-worker.js';
 import { verifyImportWorkerBundle } from './import-worker-bundle.js';
@@ -76,48 +83,104 @@ export async function prebuiltImportWorkerEntry(
   return check.ok ? { kind: 'prebuilt', url: check.bundleUrl, execArgv: [] } : null;
 }
 
+type EntryChoiceSettings = {
+  bundleDirUrl: URL;
+  repoRootUrl: URL;
+  verify: typeof verifyImportWorkerBundle;
+};
+const DEFAULT_CHOICE_SETTINGS: EntryChoiceSettings = {
+  bundleDirUrl: PREBUILT_WORKER_DIR_URL,
+  repoRootUrl: REPO_ROOT_URL,
+  verify: verifyImportWorkerBundle,
+};
+let choiceSettings = DEFAULT_CHOICE_SETTINGS;
 let resolvedEntry: ImportWorkerEntry | null = null;
 let resolvingEntry: Promise<ImportWorkerEntry> | null = null;
 
-async function chooseImportWorkerEntry(): Promise<ImportWorkerEntry> {
+// Each path below logs exactly one fixed-string line naming the entry every
+// import of this process will use (the API logs no dynamic console arguments).
+async function chooseImportWorkerEntry(settings: EntryChoiceSettings): Promise<ImportWorkerEntry> {
+  const requested = process.env.DEFT_IMPORT_WORKER_ENTRY;
   // Escape hatch: run every import from the source entry, as before the bundle.
-  if (process.env.DEFT_IMPORT_WORKER_ENTRY === 'source') {
-    console.warn('[document-import] DEFT_IMPORT_WORKER_ENTRY=source: imports use the slower source worker entry');
+  if (requested === 'source') {
+    console.warn('[document-import] import worker entry: source (DEFT_IMPORT_WORKER_ENTRY=source)');
     return sourceImportWorkerEntry();
   }
-  const check = await verifyImportWorkerBundle(PREBUILT_WORKER_DIR_URL, REPO_ROOT_URL).catch(() => ({
+  // Development and tests load the worker from source, so an edit to it takes
+  // effect on the next import, as it always has.
+  if (requested !== 'prebuilt' && process.env.NODE_ENV !== 'production') {
+    console.info('[document-import] import worker entry: source (not production; set DEFT_IMPORT_WORKER_ENTRY=prebuilt to use the bundle)');
+    return sourceImportWorkerEntry();
+  }
+  const check = await settings.verify(settings.bundleDirUrl, settings.repoRootUrl).catch(() => ({
     ok: false as const,
     reason: 'invalid' as const,
     detail: 'check failed',
   }));
   if (check.ok) {
-    if (process.env.NODE_ENV === 'production') {
-      console.info('[document-import] using the prebuilt import worker entry (manifest verified against its sources)');
-    }
+    console.info('[document-import] import worker entry: prebuilt (manifest verified against its sources)');
     return { kind: 'prebuilt', url: check.bundleUrl, execArgv: [] };
   }
-  // A missing bundle is normal in development and tests. In production it
-  // means the image was built without it; a stale bundle means sources
-  // changed after the build. Either way imports keep working, with the same
-  // isolation, from the source entry: say so loudly, once per process.
-  if (check.reason === 'stale') {
-    console.error('[document-import] prebuilt import worker entry is stale (its sources changed after the build); every import falls back to the slower source entry. Rebuild with src/scripts/build-import-worker.ts.');
-  } else if (check.reason === 'invalid') {
-    console.error('[document-import] prebuilt import worker manifest is invalid; every import falls back to the slower source entry. Rebuild with src/scripts/build-import-worker.ts.');
-  } else if (process.env.NODE_ENV === 'production') {
-    console.error('[document-import] prebuilt import worker entry is missing from this build; every import falls back to the slower source entry. Rebuild with src/scripts/build-import-worker.ts.');
+  // Imports keep working, with the same isolation, from the source entry:
+  // say so loudly, once per process.
+  if (check.reason === 'missing') {
+    console.error('[document-import] import worker entry: source, because the prebuilt entry is missing from this build; imports are slower. Rebuild with src/scripts/build-import-worker.ts.');
+  } else if (check.reason === 'stale') {
+    console.error('[document-import] import worker entry: source, because the prebuilt entry is stale (its inputs changed after the build); imports are slower. Rebuild with src/scripts/build-import-worker.ts.');
+  } else {
+    console.error('[document-import] import worker entry: source, because the prebuilt entry manifest is invalid; imports are slower. Rebuild with src/scripts/build-import-worker.ts.');
   }
   return sourceImportWorkerEntry();
 }
 
-/** Chosen once per process: the verified prebuilt entry, else the source entry. */
+/** Chosen once per process: in production the verified prebuilt entry, else the source entry. */
 export function resolveImportWorkerEntry(): Promise<ImportWorkerEntry> {
   if (resolvedEntry) return Promise.resolve(resolvedEntry);
-  resolvingEntry ??= chooseImportWorkerEntry().then((entry) => {
+  resolvingEntry ??= chooseImportWorkerEntry(choiceSettings).then((entry) => {
     resolvedEntry = entry;
     return entry;
   });
   return resolvingEntry;
+}
+
+/** Starts the entry choice without waiting for it. The API server calls this when it starts. */
+export function startImportWorkerEntryCheck(): void {
+  void resolveImportWorkerEntry();
+}
+
+/** The entry this process uses, or null while it is still being chosen. */
+export function activeImportWorkerEntry(): ImportWorkerEntry | null {
+  return resolvedEntry;
+}
+
+/** Tests only: forget the chosen entry, and optionally check another bundle directory or with another check. */
+export function resetImportWorkerEntryForTests(settings: Partial<EntryChoiceSettings> = {}): void {
+  choiceSettings = { ...DEFAULT_CHOICE_SETTINGS, ...settings };
+  resolvedEntry = null;
+  resolvingEntry = null;
+}
+
+const abortedError = () => new ImportWorkerError(408, 'IMPORT_ABORTED', 'The import was cancelled');
+
+/** The chosen entry; while it is still being chosen, a cancel ends the wait at once. */
+function entryForImport(signal: AbortSignal | undefined): Promise<ImportWorkerEntry> {
+  if (resolvedEntry) return Promise.resolve(resolvedEntry);
+  const pending = resolveImportWorkerEntry();
+  if (!signal) return pending;
+  return new Promise<ImportWorkerEntry>((resolve, reject) => {
+    const onAbort = () => reject(abortedError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    pending.then(
+      (entry) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(entry);
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 export async function runImportWorker(
@@ -126,12 +189,12 @@ export async function runImportWorker(
 ): Promise<WorkerImportPlan> {
   const timeoutMs = opts.timeoutMs ?? (req.formatHint === 'notion_zip' || req.filename.toLowerCase().endsWith('.zip') ? 60_000 : 30_000);
   if (opts.signal?.aborted) {
-    throw new ImportWorkerError(408, 'IMPORT_ABORTED', 'The import was cancelled');
+    throw abortedError();
   }
-  const entry = opts.entry ?? resolvedEntry ?? await resolveImportWorkerEntry();
-  // The first import of a process may have waited for the entry check above.
+  const entry = opts.entry ?? await entryForImport(opts.signal);
+  // A cancel that landed just as the entry was chosen.
   if (opts.signal?.aborted) {
-    throw new ImportWorkerError(408, 'IMPORT_ABORTED', 'The import was cancelled');
+    throw abortedError();
   }
 
   return new Promise<WorkerImportPlan>((resolve, reject) => {
