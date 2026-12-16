@@ -504,7 +504,7 @@ test('reply leases by job: a lease read at connect is cancelled by its release',
   const client = fakeClient(world);
   const { waker, polls, clock } = harness(world, { clients: [client] });
   waker.start(); await flush(); polls.length = 0;
-  assert.equal(waker.pendingLeases(), 1);
+  assert.equal(waker.pendingAdvisory(), 1, 'a read\'s lease row is an advisory check');
   client.notifyRaw('agent-jobs:0@reply-1');
   await clock.advance(2_000);
   assert.equal(deadlinePollTimes(polls, 'agent-jobs').length, 0);
@@ -1073,7 +1073,8 @@ test('holder hints: a hint is a lease end when the holder\'s own notice was miss
   const { waker, polls, clock } = harness(world, { clients: [client] });
   waker.start(); await flush(); polls.length = 0;
   client.notifyRaw(`agent-jobs:${world.inMs(1_000)}~H`); // only the waiter's view of H
-  assert.equal(waker.pendingLeases(), 1, 'kept as H\'s lease end');
+  assert.equal(waker.pendingLeases(), 0, 'not a lease end: only the holder sets one');
+  assert.equal(waker.pendingAdvisory(), 1, 'an advisory check at its view of H\'s end');
   await clock.advance(1_100);
   assert.deepEqual(polls.map((poll) => poll.reason), ['deadline'], 'polled when it ends');
   polls.length = 0;
@@ -1194,6 +1195,235 @@ test('dispatcher stop: a poll that settles after stop logs nothing, arms nothing
   settle.shift()!.resolve(false);
   await flush();
   assert.deepEqual(logs, [], 'no recovery line: no streak survived stop');
+});
+
+/** Frozen copy of the payload parser of the previous release (657878eed), for mixed versions. */
+function parseQueueWakePayloadV657878e(payload: string | undefined): { queue: string; dueMs: number; leaseId?: string } | null {
+  if (!payload) return null;
+  const at = payload.lastIndexOf(':');
+  if (at <= 0) return null;
+  const match = /^(\d{1,15})(?:@([A-Za-z0-9-]{1,64}))?$/.exec(payload.slice(at + 1));
+  if (!match) return null;
+  const notice: { queue: string; dueMs: number; leaseId?: string } = { queue: payload.slice(0, at), dueMs: Number(match[1]) };
+  if (match[2] !== undefined) notice.leaseId = match[2];
+  return notice;
+}
+
+const NEW_ONLY_PAYLOADS = ['agent-jobs:1700000000123!', 'agent-jobs:1700000000123~5d3c-11ef', 'agent-jobs:0!@5d3c-11ef'];
+const SHARED_PAYLOADS = ['agent-jobs:1700000000123', 'scheduled-jobs:1700000000123@5d3c-11ef', 'agent-jobs:0@5d3c-11ef',
+  'queue-reliability:abc:1500'];
+
+test('mixed versions: the previous worker ignores every new notice shape (no throw), so its 10 s fallback claims those jobs', () => {
+  for (const payload of NEW_ONLY_PAYLOADS) assert.equal(parseQueueWakePayloadV657878e(payload), null, payload);
+});
+
+test('mixed versions: this worker reads every notice the previous writers send exactly as the previous worker did', () => {
+  for (const payload of SHARED_PAYLOADS) assert.deepEqual(parseQueueWakePayload(payload), parseQueueWakePayloadV657878e(payload), payload);
+});
+
+test('payload size: the largest notice for the real queues and job ids is far under the 8000-byte NOTIFY limit; the writer guards the rest', () => {
+  const queues = readFileSync(new URL('../src/lib/queues.ts', import.meta.url), 'utf8');
+  const block = queues.slice(queues.indexOf('export const QUEUE_NAMES'), queues.indexOf('} as const;'));
+  const names = [...block.matchAll(/:\s*'([^']+)'/g)].map((m) => m[1]!);
+  assert.deepEqual(names.sort(), ['agent-jobs', 'scheduled-jobs']);
+  const id = 'a'.repeat(64); // the longest id a notice carries (longer ids are sent without one)
+  const shapes = names.flatMap((queue) => [`${queue}:${'9'.repeat(15)}!`, `${queue}:${'9'.repeat(15)}@${id}`,
+    `${queue}:${'9'.repeat(15)}~${id}`, `${queue}:0!@${id}`]);
+  const largest = Math.max(...shapes.map((shape) => Buffer.byteLength(shape, 'utf8')));
+  console.log(`[speed-queue-wake] largest notice payload: ${largest} bytes (limit 7999)`);
+  assert.equal(largest, 'scheduled-jobs'.length + 1 + 15 + 1 + 64);
+  assert.ok(largest < 200);
+  for (const shape of shapes) assert.ok(parseQueueWakePayload(shape), shape);
+  assert.equal(parseQueueWakePayload(`agent-jobs:12@${'a'.repeat(65)}`), null, 'a longer id is never sent with the id');
+  const helpers = readFileSync(new URL('../src/lib/queue-wake-sql.ts', import.meta.url), 'utf8');
+  assert.match(helpers, /octet_length\(\$\{payload\}\) < 8000/, 'an oversized payload is not sent (the fallback claims the job)');
+  assert.match(helpers, /\^\[A-Za-z0-9-\]\{1,64\}\$/, 'an id the worker cannot read is not sent as one');
+});
+
+test('payloads: a release that saw a waiting reply carries the wake itself (0!@id)', async () => {
+  assert.deepEqual(parseQueueWakePayload('agent-jobs:0!@H'), { queue: 'agent-jobs', dueMs: 0, dueNow: true, leaseId: 'H' });
+  const world = makeWorld();
+  const client = fakeClient(world);
+  const { waker, polls } = harness(world, { clients: [client] });
+  waker.start(); await flush(); polls.length = 0;
+  client.notifyRaw(`agent-jobs:${world.inMs(30_000)}@H`);
+  client.notifyRaw('agent-jobs:0!@H');
+  assert.deepEqual(polls.map((poll) => [poll.queue, poll.reason]), [['agent-jobs', 'notify']], 'one poll, not two');
+  assert.equal(waker.pendingLeases(), 0);
+  await waker.stop();
+});
+
+test('reclaim at a shorter lease: a stale hint of the old attempt never moves the new attempt\'s end later', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  const { waker, polls, clock } = harness(world, { clients: [client] });
+  waker.start(); await flush(); polls.length = 0;
+  client.notifyRaw(`agent-jobs:${world.inMs(30_000)}@A`); // attempt 1, 30 s
+  client.notifyRaw('agent-jobs:0@A'); // deferred / released
+  client.notifyRaw(`agent-jobs:${world.inMs(5_000)}@A`); // attempt 2 of the same job, shorter
+  client.notifyRaw(`agent-jobs:${world.inMs(30_000)}~A`); // a waiter that read attempt 1 commits late
+  await clock.advance(5_100);
+  assert.deepEqual(deadlinePollTimes(polls, 'agent-jobs'), [5_050], 'woken at the new attempt\'s end');
+  await waker.stop();
+});
+
+test('reclaim at a shorter lease: a read that ran across it never moves the new attempt\'s end later', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  const { waker, polls, clock } = harness(world, { clients: [client], resyncMs: 1_000 });
+  waker.start(); await flush(); polls.length = 0;
+  const a = { queue: 'agent-jobs', kind: 'lease' as const, id: 'A', due: world.inMs(30_000) };
+  world.table.push(a);
+  client.notifyRaw(`agent-jobs:${a.due}@A`);
+  client.hold = true;
+  await clock.advance(1_000); // the resync read is sent: A ends at 30 s
+  client.notifyRaw('agent-jobs:0@A');
+  a.due = world.inMs(4_000); // reclaimed: ends at 5 s
+  client.notifyRaw(`agent-jobs:${a.due}@A`);
+  client.hold = false;
+  client.held.shift()!();
+  await flush();
+  await clock.advance(4_100);
+  assert.deepEqual(deadlinePollTimes(polls, 'agent-jobs'), [5_050], 'woken at the new attempt\'s end');
+  await waker.stop();
+});
+
+test('an earlier advisory check (a read\'s old view) never loses the holder\'s later end', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  world.table.push({ queue: 'agent-jobs', kind: 'lease', id: 'H', due: world.inMs(1_000) });
+  const { waker, polls, clock } = harness(world, { clients: [client] });
+  waker.start(); await flush(); polls.length = 0; // the connect read saw H ending at 1 s
+  client.notifyRaw(`agent-jobs:${world.inMs(3_000)}@H`); // its renewal
+  await clock.advance(3_100);
+  assert.deepEqual(deadlinePollTimes(polls, 'agent-jobs'), [1_050, 3_050], 'the advisory check, then the true end');
+  await waker.stop();
+});
+
+test('horizon: run times cut while a read was in flight are not forgotten when that read returns', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  const { waker, polls, clock } = harness(world, { clients: [client], resyncMs: 3_000, maxDeadlinesPerQueue: 2 });
+  waker.start(); await flush(); polls.length = 0;
+  client.hold = true;
+  await clock.advance(3_000); // a resync read is sent: its snapshot is empty
+  const due = [world.inMs(1_000), world.inMs(2_000), world.inMs(3_000)];
+  for (const at of due) {
+    world.table.push({ queue: 'agent-jobs', kind: 'run', due: at });
+    client.notifyAt('agent-jobs', at); // three committed while it runs; the third is cut
+  }
+  assert.equal(waker.horizon('agent-jobs'), 5_050);
+  client.hold = false;
+  client.held.shift()!();
+  await flush();
+  assert.equal(waker.horizon('agent-jobs'), 5_050, 'the cut is kept');
+  await clock.advance(3_100);
+  assert.deepEqual([...new Set(deadlinePollTimes(polls, 'agent-jobs'))], [4_050, 5_050, 6_050],
+    'every run time polls, the third after its refill');
+  await clock.advance(4_000);
+  assert.ok(pollsOf(polls, 'agent-jobs', 'fallback') >= 1, 'and the fallback polls whatever the moments say');
+  await waker.stop();
+});
+
+test('bounded: notices before the first read are bounded; past the bound a second read covers them', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  client.hold = true;
+  const { waker, polls, clock } = harness(world, { clients: [client], maxDeadlinesPerQueue: 2 });
+  waker.start();
+  await flush();
+  for (let i = 1; i <= 6; i += 1) {
+    const at = world.inMs(i * 1_000);
+    world.table.push({ queue: 'agent-jobs', kind: 'run', due: at });
+    client.notifyAt('agent-jobs', at);
+  }
+  client.hold = false;
+  client.held.shift()!();
+  await flush();
+  assert.equal(client.reads, 2, 'past the bound, the notices are dropped and the queues read again');
+  polls.length = 0;
+  await clock.advance(6_100);
+  assert.deepEqual([...new Set(deadlinePollTimes(polls, 'agent-jobs'))], [1_050, 2_050, 3_050, 4_050, 5_050, 6_050], 'none lost');
+  await waker.stop();
+});
+
+test('bounded: a tiny cap loses no job and no fallback; reads, leases and waiting marks stay bounded', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  for (let i = 0; i < 6; i += 1) world.table.push({ queue: 'agent-jobs', kind: 'lease', id: `R${i}`, due: world.inMs(2_000 + i * 100) });
+  const { waker, polls, clock } = harness(world, { clients: [client], maxDeadlinesPerQueue: 1 });
+  waker.start(); await flush(); polls.length = 0;
+  assert.ok(waker.pendingDeadlines('agent-jobs').length <= 1, 'a read of many leases is bounded');
+  for (let i = 0; i < 6; i += 1) client.notifyRaw(`agent-jobs:${world.inMs(5_000 + i * 100)}@H${i}`);
+  assert.ok(waker.pendingLeases() <= 2, 'lease ends bounded');
+  for (let i = 0; i < 6; i += 1) client.notifyRaw(`agent-jobs:${world.inMs(5_000 + i * 100)}~H${i}`);
+  for (let i = 0; i < 6; i += 1) client.notifyRaw(`agent-jobs:0@H${i}`);
+  assert.ok(pollsOf(polls, 'agent-jobs', 'notify') <= 6);
+  await clock.advance(10_000);
+  assert.ok(pollsOf(polls, 'agent-jobs', 'fallback') >= 1, 'every waiter is checked within the 10 s fallback');
+  assert.ok(waker.pendingLeases() <= 2);
+  await waker.stop();
+});
+
+test('shorter renewal: a stale hint or read of the longer end never moves the renewed end later', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  const { waker, polls, clock } = harness(world, { clients: [client], resyncMs: 1_000 });
+  waker.start(); await flush(); polls.length = 0;
+  const h = { queue: 'agent-jobs', kind: 'lease' as const, id: 'H', due: world.inMs(30_000) };
+  world.table.push(h);
+  client.notifyRaw(`agent-jobs:${h.due}@H`); // claimed for 30 s
+  client.hold = true;
+  await clock.advance(1_000); // a resync read is sent: H ends at 30 s
+  h.due = world.inMs(4_000);
+  client.notifyRaw(`agent-jobs:${h.due}@H`); // renewed shorter: ends at 5 s
+  client.notifyRaw(`agent-jobs:${world.inMs(29_000)}~H`); // a waiter that read the 30 s end commits late
+  client.hold = false;
+  client.held.shift()!();
+  await flush();
+  await clock.advance(4_100);
+  assert.deepEqual(deadlinePollTimes(polls, 'agent-jobs'), [5_050], 'woken at the renewed end');
+  await waker.stop();
+});
+
+test('horizon moving forward: a stale far read never moves a nearer cut later, nor loses a dropped run time', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  const { waker, polls, clock } = harness(world, { clients: [client], resyncMs: 3_000, maxDeadlinesPerQueue: 2 });
+  waker.start(); await flush(); polls.length = 0;
+  for (const ms of [20_000, 20_100, 20_200]) world.table.push({ queue: 'agent-jobs', kind: 'run', due: world.inMs(ms) });
+  client.hold = true;
+  await clock.advance(3_000); // the resync read is sent: full, far and clustered (H_far at 20 100)
+  const near = [world.inMs(500), world.inMs(1_000), world.inMs(1_500)];
+  for (const at of near) {
+    world.table.push({ queue: 'agent-jobs', kind: 'run', due: at });
+    client.notifyAt('agent-jobs', at); // nearer, while it runs: the third is cut, H_near at 4 050
+  }
+  assert.equal(waker.horizon('agent-jobs'), 4_050);
+  await clock.advance(600); // the first fires: the list has room again
+  assert.deepEqual(deadlinePollTimes(polls, 'agent-jobs'), [3_550]);
+  client.hold = false;
+  client.held.shift()!(); // the stale read returns with H_far
+  await flush();
+  assert.equal(waker.horizon('agent-jobs'), 4_050, 'H_near is not moved later');
+  await clock.advance(1_100);
+  assert.deepEqual([...new Set(deadlinePollTimes(polls, 'agent-jobs'))], [3_550, 4_050, 4_550],
+    'the dropped run time is read again at H_near and polled');
+  await waker.stop();
+});
+
+test('an expired holder lease on arrival polls at once, and a later stale view of it adds nothing', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world);
+  const { waker, polls, clock } = harness(world, { clients: [client] });
+  waker.start(); await flush(); polls.length = 0;
+  client.notifyRaw(`agent-jobs:${world.inMs(-10)}@H`);
+  assert.deepEqual(polls.map((poll) => poll.reason), ['notify'], 'expired on arrival: claim now');
+  client.notifyRaw(`agent-jobs:${world.inMs(-20)}~H`);
+  await clock.advance(1_000);
+  assert.equal(polls.length, 1);
+  assert.equal(waker.pendingLeases() + waker.pendingAdvisory(), 0);
+  await waker.stop();
 });
 
 test('poll failure then recovery: the retry claims a job that became due during the gap, with no notice and no fallback', async () => {

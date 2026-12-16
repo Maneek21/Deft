@@ -20,10 +20,22 @@ import { QUEUE_WAKE_CHANNEL } from './queue-wake.js';
  * waiter's view of a holder's lease is a hint (`~<id>`).
  */
 export function queueWakeNotify(queue: SQL, at: SQL, leaseId?: SQL, marker: '@' | '~' = '@'): SQL {
+  // A job id the worker cannot read (longer than 64 characters, or other
+  // characters) is sent without it: a plain moment, an advisory check.
   const tail = leaseId
-    ? sql` || ${sql.raw(`'${marker}'`)} || ${leaseId}`
+    ? sql` || CASE WHEN ${leaseId} ~ '^[A-Za-z0-9-]{1,64}$' THEN ${sql.raw(`'${marker}'`)} || ${leaseId} ELSE '' END`
     : sql` || CASE WHEN (${at})::timestamptz <= now() THEN '!' ELSE '' END`;
-  return sql`(pg_notify(${QUEUE_WAKE_CHANNEL}, ${queue} || ':' || ceil(extract(epoch FROM (${at})::timestamptz) * 1000)::bigint::text${tail}) IS NOT NULL)`;
+  return queueWakeSend(sql`${queue} || ':' || ceil(extract(epoch FROM (${at})::timestamptz) * 1000)::bigint::text${tail}`);
+}
+
+/**
+ * `pg_notify` of a payload, as a boolean that is always true. NOTIFY refuses
+ * a payload of 8000 bytes or more (an error would undo the writer's
+ * transaction): such a notice is not sent, and the worker's fallback poll
+ * claims the job. The real queues' largest payload is under 100 bytes.
+ */
+function queueWakeSend(payload: SQL): SQL {
+  return sql`(CASE WHEN octet_length(${payload}) < 8000 THEN pg_notify(${QUEUE_WAKE_CHANNEL}, ${payload}) IS NOT NULL ELSE true END)`;
 }
 
 /**
@@ -65,21 +77,26 @@ export function queueWakeReplyLease(row: SQL): SQL {
 
 /**
  * For a reply that stops running (completed, retried, deferred; `row`: id,
- * queue, name, org_id, data): release its lease end (`<queue>:0@<id>`), and
- * when a reply of the same space is due and waiting, wake the worker now: the
- * space is free. Inside the settling statement: no extra statement. Nothing
- * for any other job.
+ * queue, name, org_id, data): one notice that releases its lease end
+ * (`<queue>:0@<id>`) and, when a reply of the same space is due and waiting
+ * in the statement's snapshot, also says so (`<queue>:0!@<id>`: poll now,
+ * the space is free), so the worker polls once, not twice. Inside the
+ * settling statement: no extra statement. A waiter that commits after this
+ * statement's snapshot is woken by the worker (its hint marked this holder)
+ * or, at the latest, by the fallback poll. Nothing for any other job.
  */
 export function queueWakeReplyRelease(row: SQL): SQL {
-  return sql`CASE WHEN ${row}.name = 'agent-reply' THEN
-    (pg_notify(${QUEUE_WAKE_CHANNEL}, ${row}.queue || ':0@' || ${row}.id) IS NOT NULL)
-    AND coalesce((SELECT ${queueWakeNotify(sql`${row}.queue`, sql`now()`)}
-      WHERE EXISTS (
+  const waiting = sql`EXISTS (
         SELECT 1 FROM job_queue waiting
         WHERE waiting.status = 'pending' AND waiting.queue = ${row}.queue AND waiting.name = 'agent-reply'
           AND waiting.id <> ${row}.id AND waiting.run_at <= now()
           AND waiting.org_id = ${row}.org_id AND waiting.data->>'spaceId' = ${row}.data->>'spaceId'
-      )), true)
+      )`;
+  return sql`CASE WHEN ${row}.name = 'agent-reply' THEN
+    CASE WHEN ${row}.id ~ '^[A-Za-z0-9-]{1,64}$'
+      THEN ${queueWakeSend(sql`${row}.queue || ':0' || CASE WHEN ${waiting} THEN '!' ELSE '' END || '@' || ${row}.id`)}
+      ELSE coalesce((SELECT ${queueWakeNotify(sql`${row}.queue`, sql`now()`)} WHERE ${waiting}), true)
+    END
   END`;
 }
 

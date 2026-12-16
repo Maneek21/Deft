@@ -39,8 +39,8 @@ export const QUEUE_WAKE_DISCONNECTED_POLL_MS = 1_000;
 /**
  * The database clock, plus per queue the next pending run times (at most
  * `$2`, kind 'run') and the lease expiries of running replies that hold a
- * space a pending reply waits for (kind 'lease', with the reply's job id, so
- * a later renewal or release notice replaces it). Always one row at least,
+ * space a pending reply waits for (at most `$2`, kind 'lease', with the
+ * reply's job id: a snapshot, read as an advisory check only). Always one row at least,
  * for the clock. Moments are epoch ms, the column read as the claim query's
  * `run_at <= now()` reads it. Served by the (status, queue, run_at) index.
  */
@@ -59,15 +59,19 @@ LEFT JOIN LATERAL (
       LIMIT $2
     ) runs
     UNION ALL
-    SELECT ceil(extract(epoch FROM holder.lock_expires_at::timestamptz) * 1000)::bigint, 'lease', holder.id
-    FROM job_queue holder
-    WHERE holder.status = 'running' AND holder.queue = q.queue AND holder.name = 'agent-reply'
-      AND holder.lock_expires_at > clock_timestamp()
-      AND EXISTS (
-        SELECT 1 FROM job_queue waiting
-        WHERE waiting.status = 'pending' AND waiting.queue = holder.queue AND waiting.name = 'agent-reply'
-          AND waiting.org_id = holder.org_id AND waiting.data->>'spaceId' = holder.data->>'spaceId'
-      )
+    SELECT leases.due_ms, 'lease', leases.lease_id FROM (
+      SELECT ceil(extract(epoch FROM holder.lock_expires_at::timestamptz) * 1000)::bigint AS due_ms, holder.id AS lease_id
+      FROM job_queue holder
+      WHERE holder.status = 'running' AND holder.queue = q.queue AND holder.name = 'agent-reply'
+        AND holder.lock_expires_at > clock_timestamp()
+        AND EXISTS (
+          SELECT 1 FROM job_queue waiting
+          WHERE waiting.status = 'pending' AND waiting.queue = holder.queue AND waiting.name = 'agent-reply'
+            AND waiting.org_id = holder.org_id AND waiting.data->>'spaceId' = holder.data->>'spaceId'
+        )
+      ORDER BY holder.lock_expires_at
+      LIMIT $2
+    ) leases
   ) d
 ) u ON true`;
 
@@ -220,14 +224,28 @@ export class QueueWaker {
   private offsetMs: number | null = null;
   /** Notices that arrived before this connection's first read. */
   private early: QueueWakeNotice[] = [];
-  /** Per running reply (job id): its queue, lease end (timer clock) and
-   * whether a reply is known to wait for it. The holder's own notices
-   * replace the end, a release removes it (and polls if a reply waits);
-   * waiters' hints and reads only ever extend it. It polls if it passes. */
-  private readonly leases = new Map<string, { queue: string; local: number; waiters: boolean }>();
-  /** Replies released on this connection (oldest first, bounded): a later
-   * hint or read for one of them is stale and is ignored. */
+  /** Per running reply (job id): its queue and lease end (timer clock), set
+   * ONLY by the holder's own claim or renewal notices (commit order: the
+   * latest is the truth, shorter or longer) and removed by its release. A
+   * hint or a read never changes it: they only add advisory checks (plain
+   * moments), so the true end stays armed whatever they say. */
+  private readonly leases = new Map<string, { queue: string; local: number }>();
+  /** Advisory checks per holder (job id), from hints and reads: polls at
+   * `next`, then again at `last` if later. Never a lease end: they only add
+   * checks, and the holder's release removes them. Bounded (overflow becomes
+   * a plain moment). */
+  private readonly advisory = new Map<string, { queue: string; next: number; last: number }>();
+  /** Holders a reply is known to wait for (hints, reads; bounded, oldest
+   * dropped): their release polls at once. Losing one costs only speed. */
+  private readonly waitedOn = new Set<string>();
+  /** Replies released on this connection (bounded): a later hint or read of
+   * one adds no advisory check (it could only be a wasted poll). */
   private readonly released = new Set<string>();
+  /** Notices dropped because the early buffer was full: read again. */
+  private earlyOverflow = false;
+  /** Counts horizon cuts; a read keeps a cut made after it was sent. */
+  private cuts = 0;
+  private readonly cutAt = new Map<string, number>();
   /** Per queue: armed moments (timer clock, rounded up, sorted, unique). */
   private readonly deadlines = new Map<string, number[]>();
   /** Per queue: moments after this were cut; a read runs when it passes. */
@@ -254,6 +272,11 @@ export class QueueWaker {
   /** Armed moments for a queue, in timer-clock ms (test seam). */
   pendingDeadlines(queue: string): number[] {
     return [...(this.deadlines.get(queue) ?? [])];
+  }
+
+  /** Advisory checks held by holder (test seam). */
+  pendingAdvisory(): number {
+    return this.advisory.size;
   }
 
   /** Reply lease ends held by job (test seam). */
@@ -301,8 +324,12 @@ export class QueueWaker {
   private resetMoments(): void {
     this.deadlines.clear();
     this.leases.clear();
+    this.advisory.clear();
+    this.waitedOn.clear();
     this.released.clear();
     this.horizons.clear();
+    this.cutAt.clear();
+    this.earlyOverflow = false;
     this.offsetMs = null;
     this.early = [];
   }
@@ -363,17 +390,22 @@ export class QueueWaker {
     try {
       await client.query(`LISTEN ${QUEUE_WAKE_CHANNEL}`);
       if (this.client !== client) return;
+      const sentAt = this.cuts;
       const upcoming = await client.query(QUEUE_WAKE_UPCOMING_SQL, [[...this.queues], this.maxDeadlines]);
       if (this.client !== client) return;
-      this.applyRead(upcoming.rows, [...this.queues]);
+      this.applyRead(upcoming.rows, [...this.queues], sentAt);
     } catch (error) {
       this.lost(client, error instanceof Error ? error : new Error('queue wake listener failed'));
       return;
     }
     this.reader = { client, pending: new Set(), pollAfter: new Set(), running: false };
     const early = this.early;
+    const overflow = this.earlyOverflow;
     this.early = [];
+    this.earlyOverflow = false;
     for (const notice of early) this.onNotice(notice);
+    // Some were dropped: what they named is committed, so a read finds it.
+    if (overflow) this.requestRead([...this.queues], true);
     this.current = 'listening';
     this.backoffMs = this.reconnectMinMs;
     this.armFallback();
@@ -424,7 +456,8 @@ export class QueueWaker {
     if (this.offsetMs === null) {
       // Before this connection's first read: the read that follows sees the
       // row anyway; keep the notice so its moment is armed with the offset.
-      this.early.push(wake);
+      if (this.early.length < this.maxDeadlines * this.queues.size) this.early.push(wake);
+      else this.earlyOverflow = true;
       return;
     }
     this.onNotice(wake);
@@ -432,8 +465,10 @@ export class QueueWaker {
 
   private onNotice(notice: QueueWakeNotice): void {
     if (notice.leaseId === undefined) this.onMoment(notice.queue, notice.dueMs, notice.dueNow === true);
-    else if (notice.hint) this.onHint(notice.queue, notice.leaseId, notice.dueMs);
-    else this.onLease(notice.queue, notice.leaseId, notice.dueMs);
+    else if (notice.hint) {
+      this.onAdvisoryLease(notice.queue, notice.leaseId, notice.dueMs);
+      this.armDeadlineTimer();
+    } else this.onLease(notice.queue, notice.leaseId, notice.dueMs, notice.dueNow === true);
   }
 
   private passed(dueMs: number): boolean {
@@ -441,58 +476,54 @@ export class QueueWaker {
   }
 
   /** The holder's own lease end (claim or renewal: replaces any earlier one
-   * for that job), or its release (0). Notices arrive in commit order, and a
-   * holder's own notices are only sent by its current attempt (its token
-   * guards every settle and renewal), so the latest is the truth. A passed
-   * lease end polls at once; a release polls when a reply waits for it. */
-  private onLease(queue: string, leaseId: string, dueMs: number): void {
-    const existing = this.leases.get(leaseId);
+   * for that job, shorter or longer), or its release (0). Notices arrive in
+   * commit order and only the current attempt sends them (its token guards
+   * every settle and renewal), so the latest is the truth. A passed end
+   * polls at once; a release polls when it carries a wake (it saw a reply
+   * waiting) or a reply is known to wait for this holder. */
+  private onLease(queue: string, leaseId: string, dueMs: number, dueNow: boolean): void {
     this.leases.delete(leaseId);
     if (dueMs === 0) {
-      this.forgetLater(leaseId);
-      // A reply that waits for this one may have committed after the
-      // settling statement's snapshot (so the statement did not wake it):
-      // its space is free now.
-      if (existing?.waiters) this.options.poll(queue, 'notify');
+      this.advisory.delete(leaseId);
+      this.remember(this.released, leaseId);
+      const waited = this.waitedOn.delete(leaseId);
+      if (dueNow || waited) this.options.poll(queue, 'notify');
     } else {
       this.released.delete(leaseId); // a new attempt of the same job
       if (this.passed(dueMs)) this.options.poll(queue, 'notify');
-      else this.setLease(leaseId, queue, this.toLocal(dueMs), existing?.waiters ?? false);
+      else if (this.leases.size < this.maxDeadlines * this.queues.size) this.leases.set(leaseId, { queue, local: this.toLocal(dueMs) });
+      else this.addDeadline(queue, this.toLocal(dueMs)); // never lost: an advisory check at the end
     }
     this.armDeadlineTimer();
   }
 
-  /** A waiting reply's view of a holder's lease end: a reply waits for it.
-   * It may be older than a renewal or release already seen (the waiter read
-   * it before they committed): it never shortens a known end, never revives
-   * a released holder, and a passed view needs nothing (the waiter's own
-   * notice polls). With no known end (the holder's notice was missed), it is
-   * the holder's lease end. */
-  private onHint(queue: string, leaseId: string, dueMs: number): void {
+  /** A waiting reply's view of a holder's lease end (a hint) or a read's
+   * lease row: a snapshot, maybe older or newer than the holder's latest.
+   * It marks that a reply waits, and adds an advisory check at that moment
+   * unless the holder's own end is known (that end is the truth) or the
+   * holder was released. It never changes a lease end. */
+  private onAdvisoryLease(queue: string, leaseId: string, dueMs: number): void {
     if (this.released.has(leaseId)) return;
-    const existing = this.leases.get(leaseId);
+    this.remember(this.waitedOn, leaseId);
+    if (this.leases.has(leaseId) || this.passed(dueMs)) return;
+    const local = this.toLocal(dueMs);
+    const existing = this.advisory.get(leaseId);
     if (existing) {
-      existing.waiters = true;
-      const local = this.toLocal(dueMs);
-      if (local > existing.local) existing.local = local;
-    } else if (!this.passed(dueMs)) {
-      this.setLease(leaseId, queue, this.toLocal(dueMs), true);
+      existing.next = Math.min(existing.next, local);
+      existing.last = Math.max(existing.last, local);
+    } else if (this.advisory.size < this.maxDeadlines * this.queues.size) {
+      this.advisory.set(leaseId, { queue, next: local, last: local });
+    } else {
+      this.addDeadline(queue, local);
     }
-    this.armDeadlineTimer();
   }
 
-  private setLease(leaseId: string, queue: string, local: number, waiters: boolean): void {
-    if (this.leases.size < this.maxDeadlines * this.queues.size) this.leases.set(leaseId, { queue, local, waiters });
-    else this.addDeadline(queue, local); // never lost, only no longer cancellable
-  }
-
-  /** Remember a released reply, so a stale hint or read cannot revive it. */
-  private forgetLater(leaseId: string): void {
-    this.released.delete(leaseId);
-    this.released.add(leaseId);
-    if (this.released.size > this.maxDeadlines * this.queues.size) {
-      const oldest = this.released.values().next().value;
-      if (oldest !== undefined) this.released.delete(oldest);
+  private remember(set: Set<string>, id: string): void {
+    set.delete(id);
+    set.add(id);
+    if (set.size > this.maxDeadlines * this.queues.size) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) set.delete(oldest);
     }
   }
 
@@ -515,29 +546,21 @@ export class QueueWaker {
     return Math.ceil(raw / this.resolutionMs) * this.resolutionMs;
   }
 
-  private applyRead(rows: Array<Record<string, unknown>>, queues: string[]): void {
+  /** `sentAt`: the cut count when the read was sent; a cut made after it
+   * (by notices that arrived while it ran) is kept. */
+  private applyRead(rows: Array<Record<string, unknown>>, queues: string[], sentAt: number): void {
     const receivedAt = this.timers.now();
     const dbNow = Number(rows[0]?.db_now_ms);
     if (Number.isFinite(dbNow)) this.offsetMs = dbNow - receivedAt;
     const runs = new Map<string, number[]>();
     const leases = new Map<string, number[]>();
+    const leaseRows: Array<{ queue: string; leaseId: string; dueMs: number }> = [];
     for (const row of rows) {
       const queue = typeof row.queue === 'string' ? row.queue : null;
       const dueMs = Number(row.due_ms);
       if (!queue || !this.queues.has(queue) || !Number.isFinite(dueMs)) continue;
       if (row.kind === 'lease' && typeof row.lease_id === 'string') {
-        // A snapshot: a renewal or release that arrived while the read ran
-        // is newer. Only extend a known end; never revive a release. A
-        // lease row means a reply waits for it.
-        if (this.released.has(row.lease_id)) continue;
-        const local = this.toLocal(dueMs);
-        const existing = this.leases.get(row.lease_id);
-        if (existing) {
-          existing.waiters = true;
-          if (local > existing.local) existing.local = local;
-        } else {
-          this.leases.set(row.lease_id, { queue, local, waiters: true });
-        }
+        leaseRows.push({ queue, leaseId: row.lease_id, dueMs });
         continue;
       }
       const into = row.kind === 'lease' ? leases : runs;
@@ -549,10 +572,16 @@ export class QueueWaker {
       const queueRuns = runs.get(queue) ?? [];
       // A full read was cut by its LIMIT: what lies past its last run time is
       // read again when that moment passes.
-      if (queueRuns.length >= this.maxDeadlines) this.horizons.set(queue, Math.max(...queueRuns));
-      else this.horizons.delete(queue);
+      // A cut made while it ran (notices it did not see) stays: the lower
+      // horizon wins, so nothing past either is left unread.
+      const read = queueRuns.length >= this.maxDeadlines ? Math.max(...queueRuns) : undefined;
+      const kept = (this.cutAt.get(queue) ?? -1) >= sentAt ? this.horizons.get(queue) : undefined;
+      const horizon = read === undefined ? kept : kept === undefined ? read : Math.min(read, kept);
+      if (horizon === undefined) this.horizons.delete(queue);
+      else this.horizons.set(queue, horizon);
       for (const local of [...queueRuns, ...(leases.get(queue) ?? [])]) this.addDeadline(queue, local);
     }
+    for (const lease of leaseRows) this.onAdvisoryLease(lease.queue, lease.leaseId, lease.dueMs);
     this.armDeadlineTimer();
   }
 
@@ -567,6 +596,7 @@ export class QueueWaker {
     if (list.length > this.maxDeadlines) {
       list.pop();
       this.horizons.set(queue, list[list.length - 1]!);
+      this.cutAt.set(queue, ++this.cuts);
     }
     this.deadlines.set(queue, list);
   }
@@ -575,6 +605,7 @@ export class QueueWaker {
     let earliest = Number.POSITIVE_INFINITY;
     for (const list of this.deadlines.values()) if (list.length > 0 && list[0]! < earliest) earliest = list[0]!;
     for (const lease of this.leases.values()) if (lease.local < earliest) earliest = lease.local;
+    for (const check of this.advisory.values()) if (check.next < earliest) earliest = check.next;
     if (earliest === this.deadlineTimerAt && this.deadlineTimer !== null) return;
     if (this.deadlineTimer !== null) this.timers.clearTimeout(this.deadlineTimer);
     this.deadlineTimer = null;
@@ -592,13 +623,21 @@ export class QueueWaker {
     if (this.current === 'stopped') return;
     const now = this.timers.now();
     const polled = new Set<string>();
+    const poll = (queue: string) => {
+      if (polled.has(queue)) return;
+      polled.add(queue);
+      this.options.poll(queue, 'deadline');
+    };
     for (const [leaseId, lease] of this.leases) {
       if (lease.local > now) continue;
       this.leases.delete(leaseId);
-      if (!polled.has(lease.queue)) {
-        polled.add(lease.queue);
-        this.options.poll(lease.queue, 'deadline');
-      }
+      poll(lease.queue);
+    }
+    for (const [leaseId, check] of this.advisory) {
+      if (check.next > now) continue;
+      poll(check.queue);
+      if (check.last > now) check.next = check.last;
+      else this.advisory.delete(leaseId);
     }
     for (const [queue, list] of this.deadlines) {
       let due = 0;
@@ -659,8 +698,9 @@ export class QueueWaker {
 
   private async read(client: QueueWakeListenClient, queues: string[]): Promise<void> {
     try {
+      const sentAt = this.cuts;
       const upcoming = await client.query(QUEUE_WAKE_UPCOMING_SQL, [queues, this.maxDeadlines]);
-      if (this.client === client) this.applyRead(upcoming.rows, queues);
+      if (this.client === client) this.applyRead(upcoming.rows, queues, sentAt);
     } catch (error) {
       this.lost(client, error instanceof Error ? error : new Error('queue wake read failed'));
     }
