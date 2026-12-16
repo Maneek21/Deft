@@ -4,71 +4,96 @@ export function isReadOnlyAgentRequest(content: string): boolean {
     || /\b(?:do not|don't|never)\s+(?:create|modify|change|update|propose)(?:\s*(?:,|or|and)\s*(?:create|modify|change|update|propose))*\s+(?:any\s+)?(?:records|tasks|actions|changes|anything)\b/i.test(content);
 }
 
-// A read question is not a write request. Change words often appear as
-// nouns in questions ("the canary share", "track record", "status change",
-// "close date", "open items"); only a clause that asks for a change counts.
+// Read questions and command clauses. The gate that skips the write compiler
+// is narrow: a message must ask a question AND hold no command clause anywhere.
+// Anything mixed or unsure compiles, and the compiler safety net in the reply
+// handler (hasCommandClause again) decides whether the runner answers.
+
 const CHANGE_VERB = String.raw`(?:create|add|make|open|track|write|save|record|capture|post|send|put|share|update|edit|change|set|mark|move|close|reopen|assign|comment|label|link|unlink|remove|promote|convert|draft|queue|schedule|remind|delete|archive|rename|publish|pin|notify|invite)`;
-const FILLER = String.raw`(?:(?:also|just|quickly|now|then|kindly|go\s+ahead\s+and)\s+)*`;
-// The verb is a noun when the next word makes it one: "close date", "open items".
-const NOT_A_NOUN = String.raw`(?!\s+(?:dates?|items?|records?|rates?|ratios?|status|states?|times?|counts?|history|prices?|values?|logs?)\b)`;
-/** "can you / could you / would you / will you / please" (or an offer: "should I", "want me to", "let's") + a change verb. */
-const ASKED_CHANGE = new RegExp(String.raw`\b(?:(?:can|could|would|will)\s+you|please|(?:should|shall|can|may)\s+(?:i|we)|(?:want|like|need)\s+(?:me|us)\s+to|let's|let\s+us)\s+${FILLER}${CHANGE_VERB}\b`, 'i');
-/** A clause that starts with a change verb: "… ? Then post it in #ops", "what's left; create a task for it". */
-const COMMAND_CLAUSE = new RegExp(String.raw`^(?:(?:and|then|also|so|now|next|afterwards|after\s+that)[\s,]+)*(?:please\s+)?${FILLER}${CHANGE_VERB}\b${NOT_A_NOUN}`, 'i');
-const THEN_COMMAND = new RegExp(String.raw`(?:,|\band\b)\s*then\s+(?:please\s+)?${CHANGE_VERB}\b`, 'i');
+const FILLER = String.raw`(?:(?:also|just|quickly|now|then|kindly|please|go\s+ahead\s+and|go\s+and|go)\s+)*`;
+// Real noun pairs only ("the close date", "open items", "track record"), never "update status" or "set status".
+const NOUN_PAIR = String.raw`(?!(?<=\bclose)\s+(?:dates?|times?)\b)(?!(?<=\bopen)\s+(?:items?|questions?|issues?|requests?|tasks?|tickets?|work|prs?|positions?)\b)(?!(?<=\btrack)\s+records?\b)(?!(?<=\bshare)\s+(?:prices?|counts?|of)\b)(?!(?<=\brecord)\s+(?:counts?|highs?|lows?|levels?)\b)(?!(?<=\bchange)\s+(?:logs?|history|requests?)\b)(?!(?<=\bset)\s+of\b)(?!(?<=\bpost)\s+counts?\b)`;
+const VERB = String.raw`${CHANGE_VERB}\b${NOUN_PAIR}`;
+/** Words that put the next change verb in command position inside a clause. */
+const REQUEST_LEAD = String.raw`(?:please|(?:can|could|would|will|might)\s+(?:you|we|i|someone|anyone|somebody)|(?:should|shall|may)\s+(?:i|we)|(?:want|like|need)\s+(?:me|us|you)\s+to|'d\s+like\s+you\s+to|(?:we|you)\s+(?:should|must|need\s+to|have\s+to)|is\s+it\s+possible\s+to|why\s+(?:don't|dont|not)(?:\s+(?:you|we))?|how\s+about(?:\s+(?:you|we|i))?|let's|let\s+us)`;
+const HELP = String.raw`(?:help\s+(?:(?:me|us)\s+)?(?:to\s+)?)?`;
+const REQUESTED_CHANGE = new RegExp(String.raw`\b${REQUEST_LEAD}\s+(?:please\s+)?${HELP}${FILLER}${VERB}`, 'i');
+/** Connectors a command clause may start with: "then", "if so", "okay", "go", a name and comma are split off first. */
+const CONNECTOR = String.raw`(?:and|then|also|so|now|next|afterwards|after\s+that|if\s+so|if\s+not|otherwise|ok|okay|go|defty|deft)`;
+const COMMAND_START = new RegExp(String.raw`^(?:${CONNECTOR}\s+)*${FILLER}${VERB}`, 'i');
+/** Clause breaks: sentence ends ("." only before a space or the end), newlines, dashes, commas, and/then/but. */
+const CLAUSE_BREAK = /\.(?=\s|$)|[?!;\n,]|\s*[—–]\s*|\s-\s|\b(?:and|then|but)\b/i;
+const SENTENCE = /[^\n?!;]+?(?:\.(?=\s|$)|[?!;]|\n|$)/g;
 const QUESTION_LEAD = /^(?:what|which|who|whose|whom|when|where|why|how(?!\s+about\b)|according\s+to)\b/i;
 // Auxiliary leads also start commands ("Have Sam update the page"), so they need a "?".
 const AUXILIARY_LEAD = /^(?:is|are|was|were|did|does|do|has|have)\b/i;
-const GREETING = /^(?:(?:hey|hi|hello|ok|okay|so|quick question|defty|deft)\b[\s,:!.-]*)+/i;
+const GREETING = /^(?:(?:hey|hi|hello|ok|okay|so|quick question|defty|deft)\b[\s,:;!.-]*)+/i;
+// Quoted text and inline code are evidence, not commands.
+const QUOTED = /"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|`[^`\n]*`|(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])/gu;
 
-/**
- * A question with no clause that asks for a change. "According to the log, what
- * was the canary share? Cite the source page." is a read; "Can you create a task
- * for it?" and "What's left? Then create a task for it" are not.
- */
-export function isReadQuestion(content: string): boolean {
-  const plain = content.replace(/\s+/g, ' ').trim().replace(GREETING, '');
-  if (!plain) return false;
-  const sentences = (plain.match(/[^.;!?\n]+[.;!?]*/g) ?? []).map((sentence) => sentence.trim()).filter(Boolean);
-  const firstAsks = sentences[0]?.endsWith('?') ?? false;
-  const asks = QUESTION_LEAD.test(plain)
-    || (AUXILIARY_LEAD.test(plain) && firstAsks)
-    || sentences.every((sentence) => sentence.endsWith('?'));
-  if (!asks) return false;
-  const clauses = sentences.flatMap((sentence) => sentence.split(/\s[—–-]\s/)).map((clause) => clause.trim());
-  return !ASKED_CHANGE.test(plain)
-    && !THEN_COMMAND.test(plain)
-    && !clauses.some((clause) => COMMAND_CLAUSE.test(clause));
+/** Message text ready for the clause rules: full-width punctuation, quotes masked, mention separators gone. */
+function prepare(content: string): string {
+  return content
+    .replace(/？/g, '?').replace(/。/g, '. ').replace(/；/g, ';').replace(/！/g, '!')
+    .replace(QUOTED, ' QUOTED ')
+    .replace(/[^\S\n]+/g, ' ')
+    // A leading "@Defty," or "@Defty:" leaves its separator behind once the mention is stripped.
+    .replace(/^[\s,:;.!—–-]+/, '')
+    .replace(GREETING, '')
+    .trim();
 }
 
-// The write compiler's "nothing to write" outcome, as opposed to a real target
-// question ("Which task do you mean …?", "Which channel …?").
-const NO_WRITE_TEXT = [
-  /\bwhat\s+write\s+(?:actions?|changes?)\b/i,
-  /\bwhat\s+(?:actions?|changes?)\b[^.?!]{0,60}\bif\s+any\b/i,
-  /\bno\s+(?:write\s+)?(?:actions?|changes?|writes?)\b[^.?!]{0,30}\b(?:needed|required|necessary)\b/i,
-  /\b(?:does\s+not|doesn't|do\s+not|don't)\s+(?:need|require)\s+(?:any\s+)?(?:write|writes|changes?|actions?)\b/i,
-  /\bread[- ]only\s+(?:question|request|lookup)\b/i,
-  /\bnothing\s+to\s+(?:write|change|update|queue)\b/i,
-];
+function sentencesOf(text: string): string[] {
+  return (text.match(SENTENCE) ?? []).map((sentence) => sentence.trim()).filter(Boolean);
+}
+
+/** The message asks a question: a question word or "according to" first, an auxiliary first with "?", or only "?" sentences. */
+export function asksQuestion(content: string): boolean {
+  const text = prepare(content);
+  if (!text) return false;
+  const sentences = sentencesOf(text);
+  return QUESTION_LEAD.test(text)
+    || (AUXILIARY_LEAD.test(text) && (sentences[0]?.endsWith('?') ?? false))
+    || (!/^how\s+about\b/i.test(text) && sentences.length > 0 && sentences.every((sentence) => sentence.endsWith('?')));
+}
 
 /**
- * The write compiler drafted nothing and asked no real target question: its
- * text ("No write action is needed…", "Could you clarify what write action, if
- * any, you want…") is never a reply. Defty answers on the normal path instead.
+ * A change verb in command position anywhere outside quotes and code: at the
+ * start of a clause (after a sentence end, newline, dash, comma, and/then, or
+ * a leading "@Defty,"), or after a request word ("please", "could you",
+ * "can someone", "I need you to", "is it possible to", "how about"). "Could you
+ * check the log and create a task" is a command; "Could you check the log?" is not.
  */
-export function isNoWriteCompilerOutcome(draft: {
+export function hasCommandClause(content: string): boolean {
+  const text = prepare(content);
+  if (!text) return false;
+  if (REQUESTED_CHANGE.test(text)) return true;
+  return text.split(CLAUSE_BREAK).some((clause) => COMMAND_START.test((clause ?? '').trim()));
+}
+
+/** A question with no command clause anywhere. Only this skips the write compiler. */
+export function isReadQuestion(content: string): boolean {
+  return asksQuestion(content) && !hasCommandClause(content);
+}
+
+type CompilerDraftShape = {
   actions?: readonly unknown[];
   pendingActions?: readonly unknown[];
   clarification?: string;
   summary?: string;
-} | null | undefined): boolean {
-  if (!draft || (draft.actions?.length ?? 0) > 0 || (draft.pendingActions?.length ?? 0) > 0) return false;
-  const text = [draft.clarification, draft.summary].filter(Boolean).join(' ');
-  return Boolean(text) && NO_WRITE_TEXT.some((pattern) => pattern.test(text));
+  warnings?: readonly string[];
+  metrics?: { model?: string };
+};
+
+/** The compiler drafted no candidate action at all: none ready, none waiting on a missing detail. */
+export function isZeroCandidateDraft(draft: CompilerDraftShape | null | undefined): boolean {
+  return Boolean(draft)
+    && (draft!.actions?.length ?? 0) === 0
+    && (draft!.pendingActions?.length ?? 0) === 0
+    && !draft!.metrics?.model?.startsWith('deterministic:');
 }
 
-/** The draft without its no-write text, so that text never becomes the reply. */
-export function withoutNoWriteCompilerText<T extends Parameters<typeof isNoWriteCompilerOutcome>[0]>(draft: T): T {
-  return draft && isNoWriteCompilerOutcome(draft) ? { ...draft, clarification: undefined, summary: undefined } as T : draft;
+/** The draft with none of the compiler's own text (clarification, summary, warnings), for a turn the runner answers. */
+export function withoutCompilerText<T extends CompilerDraftShape | null | undefined>(draft: T): T {
+  return draft ? { ...draft, clarification: undefined, summary: undefined, warnings: undefined } as T : draft;
 }

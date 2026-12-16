@@ -2,10 +2,18 @@
 
 export const EXACT_PATTERN = 'According to Beacon field log QM13, what was the canary share? Cite the source page.';
 
+/** The same question after a mention that leaves its separator behind once stripped. */
+export const SEPARATOR_VARIANTS = [
+  `@Defty, ${EXACT_PATTERN}`,
+  `@Defty: ${EXACT_PATTERN}`,
+  "@Defty: what's the status of the task for Sam? Cite the source.",
+];
+
 // Read questions that use change words as nouns next to a workspace object.
 export const READ_QUESTIONS = [
   EXACT_PATTERN,
   '<@u_owner> According to Beacon field log QM13, what was the canary share? Cite the source page.',
+  ...SEPARATOR_VARIANTS,
   "What's the status of the record update on the page?",
   'What was the canary share in the rollout page?',
   'Which page records the track record for the launch?',
@@ -30,8 +38,21 @@ export const READ_QUESTIONS = [
   'How did the share of open tasks move this sprint?',
   'Who owns the task for the launch, and what is its status?',
   "What's the status of the task for Sam?",
+  'When is the close date for the MKT-18 task?',
+  'Did anyone mark MKT-18 done on the status page?',
+  'Who moved MKT-18 to in review on the board, and when did the status change?',
+  'Why did someone update MKT-18?',
+  'Did v2.1 change the canary share on the status page?',
+  'What does the message "Please update the status page" mean?',
+  'Is there a status update on the wiki page？',
+  "What does 'please create a task for QA' mean on this page?",
+  'What does `task.update()` do on the status page?',
+  'Could you check the log for the canary share on the status page?',
+  'Can you find the open items on the launch page?',
+  'Could you summarize the status page?',
 ];
 
+/** Write requests: none is a read question, and each reaches the write path. */
 export const WRITE_REQUESTS = [
   'share the launch page in #general',
   'record a decision that we ship on Friday',
@@ -48,4 +69,38 @@ export const WRITE_REQUESTS = [
   'Do you want me to add a note to the launch page?',
   "Let's update the launch page with the new date.",
   'Have Sam update the status page.',
+  // Round 2: council and Neon phrasings.
+  'Could you check the log and create a task for the rollback?',
+  "What's left? Then update status on the launch task.",
+  'When the PR merges, close MKT-18 and post a note in #ops.',
+  'Set status on the task to done?',
+  'Would you check the log and post a message to #ops?',
+  'According to the meeting notes, update the launch page with the new date.',
+  'Where it says Q3 on the launch page, change it to Q4.',
+  'Is MKT-18 done? If so, close it.',
+  'Did Sam post the notes in #ops? If not, post them there.',
+  'Could we create a task for the rollback script?',
+  'Could you help me create a task for the rollback?',
+  'Is it possible to create a task for the rollback?',
+  "Why don't you create a task for the rollback?",
+  'Can someone share the launch page in #general?',
+  "What's the status of MKT-18? I need you to set it to done.",
+  "What's left on the launch page? Okay, create a task for it.",
+  'Who owns the launch page? Go update it with the new date.',
+  "What's left? Defty, create a task for it.",
+  "Could you create a task called 'Check QA'?",
+  'Could you summarize this and post it in #ops?',
+  'Can you find the overdue tasks and mark them done?',
+  'Can you check MKT-18 and close it?',
+  "What's left and create a task for it?",
+  'How about you post this to #ops?',
+  'How about we create a task for Sam?',
+  "What's left? I want you to create a task for it.",
+  'What is MKT-18? Update status to done.',
+  'Which task is overdue? Set status to blocked.',
+  'Update status of MKT-18 to done?',
+  "What's left? Remove items from the backlog.",
+  "What's left on the launch\nCreate a task for the rollback",
+  "What's left—create a task for it",
+  'What was the canary share？ Post it in #ops.',
 ];

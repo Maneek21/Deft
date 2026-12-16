@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { before, after } from 'node:test';
 import pg from 'pg';
+import { normalizeCompiledToolCalls } from '../src/lib/agent-action-proposals.js';
 import { closeDb } from '../src/lib/db.js';
 import { handleAgentReply } from '../src/workers/handlers/agent-reply.js';
+import { SEPARATOR_VARIANTS } from './fixtures/read-question-corpus.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
-// A read question gets the normal answer, never the write compiler's
-// "no write needed / what write action?" text. Stubbed runner and compiler.
+// A read question gets the runner's answer, never the write compiler's text.
+// Writes, including question-shaped ones, still compile. Stubbed runner and
+// compiler; `writeIntent` forces the compile path where a test needs it.
 
 const url = safeTestDatabaseUrl();
 const orgId = randomUUID(), ownerId = randomUUID(), peerId = randomUUID();
@@ -18,10 +21,12 @@ const suffix = randomUUID();
 const metrics = { model: 'stub', tokens_in: 0, tokens_out: 0, duration_ms: 0 };
 const result = (text: string, pendingActions: any[] = []) => ({ text, pendingActions, executedActions: [], citations: [], assistantBlocks: [], model: 'stub', tokensIn: 0, tokensOut: 0 });
 const ANSWER = 'The canary share was 5 percent, per the rollout page.';
+const EXACT = 'According to Beacon field log QM13, what was the canary share? Cite the source page.';
 const NO_WRITE_TEXTS = [
   'Could you clarify what write action, if any, you want me to take?',
   'No write action is needed for this read-only question.',
 ];
+const NO_WRITE = /write action/i;
 
 before(async () => {
   if (!url) return;
@@ -67,93 +72,237 @@ async function message(spaceId: string, content: string, time: Date, parentId: s
 function job(spaceId: string, messageId: string, content: string, parentId?: string) {
   return { id: randomUUID(), name: 'agent-reply', attempts: 1, data: { orgId, spaceId, messageId, parentId, userId: ownerId, orgName: 'Read questions', content } };
 }
-async function latestReply(spaceId: string) {
-  return (await client!.query('SELECT content, metadata FROM messages WHERE space_id=$1 AND user_id NOT IN ($2,$3) ORDER BY created_at DESC LIMIT 1', [spaceId, ownerId, peerId])).rows[0];
+async function replies(spaceId: string) {
+  return (await client!.query('SELECT id, content, metadata, created_at FROM messages WHERE space_id=$1 AND user_id NOT IN ($2,$3) ORDER BY created_at DESC', [spaceId, ownerId, peerId])).rows;
 }
+async function latestReply(spaceId: string) {
+  return (await replies(spaceId))[0];
+}
+async function proposals(title: string) {
+  return (await client!.query('SELECT approval_status FROM agent_actions WHERE org_id=$1 AND action=\'create_task\' AND params->>\'title\'=$2', [orgId, title])).rows;
+}
+const failCompile = (async () => { throw new Error('a gate-read question never reaches the write compiler'); }) as any;
 
-test('the exact read question is answered on the normal path and never compiled as a write', { skip: !url }, async (t) => {
-  if (!ready) { t.skip(unavailable); return; }
+/** One turn on a fresh room; returns the reply and how often the compiler ran. */
+async function turn(content: string, deps: { runQuery?: any; compileDraft?: any; writeIntent?: (content: string) => boolean }) {
   const spaceId = await space();
-  const content = '@Defty According to Beacon field log QM13, what was the canary share? Cite the source page.';
   const triggerId = await message(spaceId, content, new Date());
   let compileCalls = 0;
+  const compileDraft = deps.compileDraft ?? failCompile;
   await handleAgentReply(job(spaceId, triggerId, content), {
-    runQuery: (async () => result(ANSWER)) as any,
-    compileDraft: (async () => { compileCalls += 1; return { actions: [], clarification: NO_WRITE_TEXTS[0], metrics }; }) as any,
+    runQuery: deps.runQuery ?? (async () => result(ANSWER)),
+    compileDraft: (async (input: any) => { compileCalls += 1; return compileDraft(input); }) as any,
+    ...(deps.writeIntent ? { writeIntent: deps.writeIntent } : {}),
   } as any);
-  const reply = await latestReply(spaceId);
-  assert.equal(reply.content, ANSWER);
-  assert.equal(compileCalls, 0);
-  assert.equal(reply.metadata.defty_pending, undefined);
-});
-
-for (const noWrite of NO_WRITE_TEXTS) {
-  test(`safety net: a write-path compile that finds no write keeps the runner answer (${noWrite.slice(0, 24)}…)`, { skip: !url }, async (t) => {
-    if (!ready) { t.skip(unavailable); return; }
-    const spaceId = await space();
-    // Still write intent by wording, so the recovery compiler runs.
-    const content = '@Defty Link this decision to the launch notes.';
-    const triggerId = await message(spaceId, content, new Date());
-    let compileCalls = 0;
-    await handleAgentReply(job(spaceId, triggerId, content), {
-      runQuery: (async () => result(ANSWER)) as any,
-      compileDraft: (async () => { compileCalls += 1; return { actions: [], clarification: noWrite, summary: noWrite, metrics }; }) as any,
-    } as any);
-    const reply = await latestReply(spaceId);
-    assert.equal(compileCalls, 1);
-    assert.equal(reply.content, ANSWER);
-    assert.equal(reply.metadata.defty_pending, undefined, 'a no-write outcome leaves no pending draft');
-  });
+  return { spaceId, reply: await latestReply(spaceId), compileCalls };
 }
 
-test('safety net: an answer to a pending draft that compiles to no write runs the normal reasoning path', { skip: !url }, async (t) => {
-  if (!ready) { t.skip(unavailable); return; }
+/** Opens a pending "Which project?" draft in a fresh room. */
+async function openDraft() {
   const spaceId = await space();
-  const now = Date.now();
   const content = '@Defty make a task for the rollback script';
-  const requestId = await message(spaceId, content, new Date(now - 5000));
+  const requestId = await message(spaceId, content, new Date(Date.now() - 5000));
   await handleAgentReply(job(spaceId, requestId, content), {
     runQuery: (async () => result('Which project?', [{ action: 'create_task', params: { title: 'Write rollback script' }, approval_tier: 'quick' }])) as any,
   });
-  const question = await latestReply(spaceId);
-  assert.ok(question.metadata.defty_pending, 'the first turn leaves a pending draft');
-  const asked = (await client!.query('SELECT created_at FROM messages WHERE space_id=$1 AND user_id NOT IN ($2,$3) ORDER BY created_at DESC LIMIT 1', [spaceId, ownerId, peerId])).rows[0];
-  const followUp = 'According to Beacon field log QM13, what was the canary share? Cite the source page.';
-  const answerId = await message(spaceId, followUp, new Date(new Date(asked.created_at).getTime() + 1000), requestId);
-  let runnerCalls = 0;
-  await handleAgentReply(job(spaceId, answerId, followUp, requestId), {
-    runQuery: (async () => { runnerCalls += 1; return result(ANSWER); }) as any,
-    compileDraft: (async (input: any) => {
-      assert.ok(input.pendingDraft, 'the pending draft is compiled first');
-      return { actions: [], clarification: NO_WRITE_TEXTS[1], summary: NO_WRITE_TEXTS[1], metrics };
-    }) as any,
-  } as any);
-  const reply = await latestReply(spaceId);
-  assert.equal(runnerCalls, 1, 'the normal reasoning path ran');
+  const asked = await latestReply(spaceId);
+  assert.ok(asked.metadata.defty_pending, 'the first turn leaves a pending draft');
+  return { spaceId, requestId, asked };
+}
+async function answerDraft(draft: Awaited<ReturnType<typeof openDraft>>, answer: string, deps: { runQuery: any; compileDraft: any }) {
+  const answerId = await message(draft.spaceId, answer, new Date(new Date(draft.asked.created_at).getTime() + 1000), draft.requestId);
+  await handleAgentReply(job(draft.spaceId, answerId, answer, draft.requestId), deps);
+  const all = await replies(draft.spaceId);
+  const old = all.find((row) => row.id === draft.asked.id);
+  return { reply: all[0], old };
+}
+
+const createTask = (title: string) => (async (input: any) => ({
+  ...normalizeCompiledToolCalls([{ name: 'create_task', input: { title, project_name: 'Alpha' } }], input), metrics,
+})) as any;
+
+// (a) Question-shaped writes still compile and become cards.
+for (const [index, content] of [
+  '@Defty Can you create a task for the rollback?',
+  "@Defty What's left on the launch? Create a task for it.",
+  '@Defty Could you check the log and create a task for the rollback?',
+].entries()) {
+  test(`a question-shaped write still compiles and shows a card: ${content}`, { skip: !url }, async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const title = `Question write ${index}`;
+    const { reply, compileCalls } = await turn(content, { runQuery: async () => result('Let me draft that.'), compileDraft: createTask(title) });
+    assert.equal(compileCalls, 1);
+    assert.equal((await proposals(title)).length, 1, 'the card exists');
+    assert.ok(reply.metadata.pending_actions?.length, 'the reply carries the card');
+  });
+}
+
+// The exact question and (b) its "@Defty," / "@Defty:" variants: the runner answers.
+for (const content of [`@Defty ${EXACT}`, ...SEPARATOR_VARIANTS]) {
+  test(`a read question is answered without the write compiler: ${content}`, { skip: !url }, async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const { reply, compileCalls } = await turn(content, {});
+    assert.equal(compileCalls, 0);
+    assert.equal(reply.content, ANSWER);
+    assert.equal(reply.metadata.defty_pending, undefined);
+    assert.equal(reply.metadata.pending_actions, undefined);
+  });
+}
+
+// (c) and (d): read questions full of change words get no card, no
+// destination question and no pending draft (no deterministic fallback either).
+for (const content of [
+  '@Defty When is the close date for the MKT-18 task?',
+  '@Defty Did anyone mark MKT-18 done on the status page?',
+  '@Defty Who moved MKT-18 to in review, and when?',
+  '@Defty Why did someone update MKT-18?',
+  '@Defty What was the canary share in the rollout page?',
+  '@Defty Where is the post about the release in the channel?',
+  '@Defty Did the post in #ops mention the close date?',
+]) {
+  test(`a read question with change words gets the plain answer: ${content}`, { skip: !url }, async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const { reply, compileCalls } = await turn(content, {});
+    assert.equal(compileCalls, 0);
+    assert.equal(reply.content, ANSWER, 'no destination or write question replaces the answer');
+    assert.equal(reply.metadata.pending_actions, undefined, 'no fallback card');
+    assert.equal(reply.metadata.defty_pending, undefined);
+  });
+}
+
+// (e) D, post-run recovery compile: the compile path is forced and the stub
+// compiler returns zero candidates with each no-write text.
+for (const noWrite of NO_WRITE_TEXTS) {
+  test(`D: the exact question compiled to no candidate keeps the runner answer (${noWrite.slice(0, 28)}…)`, { skip: !url }, async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const { reply, compileCalls } = await turn(`@Defty ${EXACT}`, {
+      writeIntent: () => true,
+      compileDraft: async () => ({ actions: [], clarification: noWrite, summary: noWrite, metrics }),
+    });
+    assert.equal(compileCalls, 1, 'the forced compile path ran');
+    assert.equal(reply.content, ANSWER);
+    assert.doesNotMatch(reply.content, NO_WRITE);
+    assert.equal(reply.metadata.defty_pending, undefined);
+    assert.equal(reply.metadata.pending_actions, undefined);
+  });
+}
+
+test('D: zero candidates with warnings sends neither the warnings nor a pending draft', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const { reply, compileCalls } = await turn(`@Defty ${EXACT}`, {
+    writeIntent: () => true,
+    compileDraft: async () => ({ actions: [], warnings: ['Which channel did you mean: #ops or #ops-alerts?'], metrics }),
+  });
+  assert.equal(compileCalls, 1);
   assert.equal(reply.content, ANSWER);
-  assert.doesNotMatch(reply.content, /write action/i);
+  assert.equal(reply.metadata.proposal_preparation_warnings, undefined);
+  assert.equal(reply.metadata.defty_pending, undefined);
 });
 
-test('a real target clarification from the pending draft is still the reply', { skip: !url }, async (t) => {
+test('D: an auxiliary-led question without "?" compiles, and zero candidates keep the answer', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  // Write intent by wording and not a question to the gate, so it compiles.
+  const { reply, compileCalls } = await turn('@Defty Did anyone update MKT-18 on the status page', {
+    compileDraft: async () => ({ actions: [], clarification: NO_WRITE_TEXTS[0], metrics }),
+  });
+  assert.equal(compileCalls, 1);
+  assert.equal(reply.content, ANSWER);
+  assert.equal(reply.metadata.defty_pending, undefined);
+});
+
+test('D: the second compile site (after the run) keeps the runner answer too', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  // No write intent, so no recovery compile; the runner's approval wording
+  // sends the turn to the later compile site instead.
+  const text = 'The canary share was 5 percent; nothing is queued for approval.';
+  const { reply, compileCalls } = await turn('@Defty Tell me the canary share from the QM13 log.', {
+    runQuery: async () => result(text),
+    compileDraft: async () => ({ actions: [], clarification: NO_WRITE_TEXTS[0], summary: NO_WRITE_TEXTS[1], metrics }),
+  });
+  assert.equal(compileCalls, 1);
+  assert.equal(reply.content, text);
+  assert.equal(reply.metadata.defty_pending, undefined);
+});
+
+// Condition 5: the runner sees the whole message, so a missed command can
+// still become a proposal on a runner turn.
+for (const [label, writeIntent] of [['gate-read turn', undefined], ['forced compile path', () => true]] as const) {
+  test(`a pending action from the runner on a ${label} shows its card`, { skip: !url }, async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const title = `Runner card ${label}`;
+    const { reply, compileCalls } = await turn(`@Defty ${EXACT}`, {
+      ...(writeIntent ? { writeIntent } : {}),
+      runQuery: async () => result('I drafted a task for review.', [{ action: 'create_task', params: { title, project_name: 'Alpha' }, approval_tier: 'quick' }]),
+    });
+    assert.equal(compileCalls, 0, 'a runner proposal needs no recovery compile');
+    assert.equal((await proposals(title)).length, 1);
+    assert.ok(reply.metadata.pending_actions?.length);
+  });
+}
+
+test('a real write gets its target question and keeps its pending draft', { skip: !url }, async (t) => {
   if (!ready) { t.skip(unavailable); return; }
   const spaceId = await space();
-  const now = Date.now();
-  // Write intent by wording (a #channel), so the compiler runs; it asks which channel.
   const content = '@Defty post the launch summary to #ops';
-  const requestId = await message(spaceId, content, new Date(now - 5000));
+  const requestId = await message(spaceId, content, new Date(Date.now() - 5000));
+  const clarification = 'Which channel did you mean: #ops or #ops-alerts?';
   await handleAgentReply(job(spaceId, requestId, content), {
     runQuery: (async () => result('Which channel?')) as any,
-    compileDraft: (async () => ({ actions: [], clarification: 'Which channel did you mean: #ops or #ops-alerts?', metrics })) as any,
+    compileDraft: (async () => ({ actions: [], clarification, metrics })) as any,
   } as any);
   const first = await latestReply(spaceId);
-  assert.equal(first.content, 'Which channel did you mean: #ops or #ops-alerts?');
-  assert.ok(first.metadata.defty_pending, 'a real target question keeps its pending draft');
-  const asked = (await client!.query('SELECT created_at FROM messages WHERE space_id=$1 AND user_id NOT IN ($2,$3) ORDER BY created_at DESC LIMIT 1', [spaceId, ownerId, peerId])).rows[0];
-  const answerId = await message(spaceId, 'the ops one', new Date(new Date(asked.created_at).getTime() + 1000), requestId);
+  assert.equal(first.content, clarification, 'a command clause keeps the zero-candidate clarification');
+  assert.ok(first.metadata.defty_pending);
+  const answerId = await message(spaceId, 'the ops one', new Date(new Date(first.created_at).getTime() + 1000), requestId);
   await handleAgentReply(job(spaceId, answerId, 'the ops one', requestId), {
     runQuery: (async () => { throw new Error('a target clarification answers without the runner'); }) as any,
-    compileDraft: (async () => ({ actions: [], clarification: 'Which channel did you mean: #ops or #ops-alerts?', metrics })) as any,
+    compileDraft: (async () => ({ actions: [], clarification, metrics })) as any,
   } as any);
-  const second = await latestReply(spaceId);
-  assert.equal(second.content, 'Which channel did you mean: #ops or #ops-alerts?');
+  assert.equal((await latestReply(spaceId)).content, clarification);
 });
+
+// (e)/(f) B: a read question answering a pending draft that compiles to no
+// candidate. The runner answers the question itself, the old draft is closed
+// and nothing new is saved.
+for (const noWrite of NO_WRITE_TEXTS) {
+  test(`B: a read question on an open draft is answered as itself (${noWrite.slice(0, 28)}…)`, { skip: !url }, async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const draft = await openDraft();
+    let runnerInput: any;
+    let compileCalls = 0;
+    const { reply, old } = await answerDraft(draft, EXACT, {
+      runQuery: (async (input: any) => { runnerInput = input; return result(ANSWER); }) as any,
+      compileDraft: (async (input: any) => {
+        compileCalls += 1;
+        assert.ok(input.pendingDraft, 'the open draft is compiled first');
+        return { actions: [], clarification: noWrite, summary: noWrite, metrics };
+      }) as any,
+    });
+    assert.equal(compileCalls, 1);
+    assert.equal(runnerInput.content, EXACT, 'the runner gets the current question alone');
+    assert.doesNotMatch(runnerInput.content, /Clarification answer/);
+    assert.ok(!runnerInput.untrustedContextSections.some((section: string) => /Continue the original draft/.test(section)));
+    assert.equal(reply.content, ANSWER);
+    assert.equal(reply.metadata.defty_pending, undefined, 'no successor draft');
+    assert.ok(old.metadata.defty_pending_resolved_at, 'the old draft is closed');
+  });
+}
+
+// Condition 4: short answers stay on the base path and continue the draft.
+for (const answer of ['#ops', 'tomorrow at 9', 'the Marketing project']) {
+  test(`B: the short answer "${answer}" continues the open draft`, { skip: !url }, async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const draft = await openDraft();
+    const clarification = 'Which project should hold the task: Alpha or Beta?';
+    const { reply } = await answerDraft(draft, answer, {
+      runQuery: (async () => { throw new Error('a draft answer compiles without the runner'); }) as any,
+      compileDraft: (async (input: any) => {
+        assert.equal(input.pendingDraft.answer, answer);
+        return { actions: [], clarification, metrics };
+      }) as any,
+    });
+    assert.equal(reply.content, clarification, 'the zero-candidate clarification is still sent');
+    assert.ok(reply.metadata.defty_pending, 'the draft continues');
+    assert.equal(reply.metadata.defty_pending.request_text, 'make a task for the rollback script');
+  });
+}
