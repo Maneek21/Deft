@@ -1,7 +1,7 @@
 {
-  "lane": "SPEED-S1",
-  "sha": "662bd6dbb66abf1ce89a93e8d7b1d628eba0381c",
+  "lane": "SPEED-S3-BASE",
+  "sha": "a7f5d92ff9621f8b7b112bba6e9103c00672fa14",
   "base": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
   "api": true,
-  "at": "2026-12-16T15:51:31.803Z"
+  "at": "2026-12-16T16:22:31.190Z"
 }
