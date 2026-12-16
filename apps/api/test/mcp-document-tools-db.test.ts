@@ -284,9 +284,9 @@ async function domainEdit(input: Record<string, unknown>, ctx = personCtx(fx.peo
   return { isError: !!outcome.failed, content, text: JSON.stringify(content) };
 }
 
-  const ctx = personCtx(member);
 test('the edit engine respects personal settings independently of public MCP', { skip }, async () => {
   const { member } = fx.people;
+  const ctx = personCtx(member);
   await setTrust('standard');
 
   // "Apply straight in": no phrase needed, the call is their own instruction.
@@ -765,7 +765,7 @@ test('document_create: a person\'s document now, retry-safe; an employee\'s as a
 test('the old note tools are deprecated aliases; a person\'s schemas carry no work item; the writer checks an employee and its asker', { skip }, async () => {
   const schemas = buildHumanToolSchemas(toolSchemas as unknown as Array<Record<string, unknown>>);
   const byName = new Map(schemas.map((schema) => [String(schema.name), schema as any]));
-  for (const [old, replacement] of [['note_list', 'document_search'], ['note_get', 'document_get'], ['note_create', 'document_create'], ['note_update', 'document_edit']]) {
+  for (const [old, replacement] of [['note_list', 'document_search'], ['note_get', 'document_get'], ['note_create', 'document_create'], ['note_update', 'the Deft app']]) {
     assert.ok(String(byName.get(old!)?.description).startsWith(`Deprecated: use ${replacement}`), old);
   }
   assert.equal(byName.get('document_edit')?.inputSchema?.properties?.work_item_id, undefined);
@@ -1543,7 +1543,7 @@ test('fix round 1 (T10): every old note tool is a deprecated adapter onto its do
     note_list: ['Deprecated: use document_search. ', '[deprecated] note_list: use document_search'],
     note_get: ['Deprecated: use document_get. ', '[deprecated] note_get: use document_get'],
     note_create: ['Deprecated: use document_create. ', '[deprecated] note_create: use document_create'],
-    note_update: ['Deprecated: use document_edit. ', '[deprecated] note_update: use document_edit'],
+    note_update: ['Deprecated: use the Deft app. ', '[deprecated] note_update: use the Deft app'],
     note_archive: ['Deprecated: use the Deft app (move the document to the trash). ', '[deprecated] note_archive: move the document to the trash in the Deft app'],
   };
   for (const [name, [description]] of Object.entries(expected)) assert.ok(String(schemas.get(name)?.description).startsWith(description), name);
