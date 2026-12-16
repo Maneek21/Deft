@@ -398,8 +398,11 @@ if (childPhase) {
     };
     process.env.DATABASE_URL = databaseUrl;
     const fixture = await import('./fixtures/app-run-test-keyrings.js');
-    keyrings = await fixture.appRunKeyringsCoveringSharedDatabase(ownKeyrings, 'rollout-transition');
-    await (await import('../src/lib/db.js')).closeDb();
+    try {
+      keyrings = await fixture.appRunKeyringsCoveringSharedDatabase(ownKeyrings, 'rollout-transition');
+    } finally {
+      await (await import('../src/lib/db.js')).closeDb();
+    }
     const client = new pg.Client({ connectionString: databaseUrl });
     await client.connect();
     try {
