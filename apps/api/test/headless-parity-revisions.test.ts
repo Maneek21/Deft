@@ -165,7 +165,8 @@ test('visible project, view and bulk retries restore current details and safe co
   const viewer = {...ctx, scopes: ['read:workspace', 'write:workspace', 'read:tasks', 'write:tasks']};
   const bulk = {success: true, requested: 2, updated: 1, updated_ids: ['task'], fields: ['priority']};
   let answer = textResult({});
-  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}, values: unknown[]) => {
+    if (q.text.includes('from "tasks"')) return {rows: ['task', 'unchanged'].filter(id => values.includes(id)).map(id => [id])};
     if (q.text.includes('client_id')) return {rows: [[{result: answer}]]};
     if (q.text.includes('from "users" left join "org_members"')) return {rows: [['member', 'human', false]]};
     const columns = q.text.split(' from ')[0]!.split(', ');

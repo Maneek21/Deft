@@ -376,15 +376,25 @@ function bulkSummary(value: unknown) {
     fields: fields?.filter(field => bulkFields.has(field))};
 }
 
-function bulkReplay(ctx: HumanToolContext, input: BulkTaskUpdateInput) {
-  const ids = [...new Set(input.task_ids)];
+async function allBulkTasksVisible(ctx: HumanToolContext, ids: string[]) {
+  const rows = await db.select({id: tasks.id}).from(tasks)
+    .where(and(inArray(tasks.id, ids), liveTaskAndProject(ctx), visibleTaskSql(ctx.user_id)));
+  return rows.length === ids.length;
+}
+
+function bulkReplay(ctx: HumanToolContext, input: BulkTaskUpdateInput, ids: string[]) {
   const writeOnly = !ctx.scopes.includes('read:tasks');
-  // The parsed schema fixes the field order. Keep the comparison inside replay:
-  // filtering the key lookup by input would run a changed request a second time.
-  const fingerprint = createHash('sha256').update(JSON.stringify([
-    'task_bulk_update', ctx.org_id, ctx.user_id, ctx.grant_id ?? ctx.token_id, input,
+  // Parsed fields have stable order. Arrays retain order and duplicates for
+  // comparison, even though visibility is checked once per distinct task.
+  const digest = (credential: unknown) => createHash('sha256').update(JSON.stringify([
+    'task_bulk_update', ctx.org_id, ctx.user_id, credential, input,
   ])).digest('hex');
+  const kind = ctx.principal_kind ?? (ctx.grant_id ? 'oauth' : 'human');
+  const credential = kind === 'oauth' && ctx.grant_id ? ['grant', ctx.grant_id] : ['token', ctx.token_id];
+  const fingerprint = 'v2:' + digest([kind, ctx.client_id, credential]);
+  let conflict: ToolResult | undefined;
   return {
+    get conflict() { return conflict; },
     storedAs(answer: ToolResult) {
       // The legacy reader retains text blocks only. Metadata stays off the
       // summary used by Settings and is never copied into the public answer.
@@ -397,26 +407,20 @@ function bulkReplay(ctx: HumanToolContext, input: BulkTaskUpdateInput) {
       const meta = z.object({_meta: z.object({bulkRequest: z.string(), writeOnly: z.boolean()}).optional()}).safeParse(block);
       if (!meta.success) return errorResult('Tasks not found');
       const proof = meta.data._meta;
-      if (proof && proof.bulkRequest !== fingerprint) return errorResult(new McpWriteError('IDEMPOTENCY_CONFLICT').message);
+      const verified = proof?.bulkRequest === fingerprint;
+      // Earlier hashes can disprove a match but cannot establish the client
+      // and credential family needed to restore a write-only summary.
+      if (proof && !verified && proof.bulkRequest !== digest(ctx.grant_id ?? ctx.token_id)) {
+        conflict = errorResult(new McpWriteError('IDEMPOTENCY_CONFLICT').message);
+        return conflict;
+      }
       let summary;
       try { summary = bulkSummary(JSON.parse(block.text)); }
       catch { return errorResult('Tasks not found'); }
       const updated = summary.updated_ids;
       if (new Set(updated).size !== updated.length || updated.some(id => !ids.includes(id))) return errorResult('Tasks not found');
-      const [member] = await db.select({id: orgMembers.id}).from(orgMembers).where(and(
-        eq(orgMembers.user_id, ctx.user_id), eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.is_active, true)));
-      if (!member) return errorResult('Tasks not found');
-      // New receipts cover unchanged targets too, including a complete no-op.
-      // Older references prove only the changed IDs and carry no scope history.
-      const targets = proof ? ids : updated;
-      if (targets.length) {
-        const rows = await db.select({id: tasks.id}).from(tasks)
-          .innerJoin(projects, and(eq(projects.id, tasks.project_id), eq(projects.org_id, tasks.org_id)))
-          .where(and(eq(tasks.org_id, ctx.org_id), inArray(tasks.id, targets), eq(tasks.is_deleted, false),
-            activeHumanMemberSql(ctx), visibleTaskSql(ctx.user_id), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id)));
-        if (rows.length !== targets.length) return errorResult('Tasks not found');
-      }
-      return textResult(writeOnly && !proof?.writeOnly ? {success: true, updated_ids: updated} : summary);
+      if (!await allBulkTasksVisible(ctx, ids)) return errorResult('Tasks not found');
+      return textResult(writeOnly && !(verified && proof?.writeOnly) ? {success: true, updated_ids: updated} : summary);
     },
   };
 }
@@ -435,18 +439,21 @@ export async function humanTaskBulkUpdate(
   if (scopeError) return scopeError;
   const parsed = bulkTaskUpdateSchema.safeParse({ task_ids: args.task_ids, updates: args.updates });
   if (!parsed.success) return errorResult(parsed.error.issues[0]?.message ?? 'Invalid bulk task update');
-  return withActiveReplay('task_bulk_update', args, ctx, async () => {
+  const ids = [...new Set(parsed.data.task_ids)];
+  const retry = bulkReplay(ctx, parsed.data, ids);
+  const result = await withActiveReplay('task_bulk_update', args, ctx, async () => {
     try {
       // The shared bulk writer checks individual tasks but omits project deletion.
-      const ids = [...new Set(parsed.data.task_ids)];
-      const visible = await db.select({id: tasks.id}).from(tasks).where(and(inArray(tasks.id, ids), liveTaskAndProject(ctx), visibleTaskSql(ctx.user_id)));
-      if (visible.length !== ids.length) return errorResult('TASK_NOT_FOUND: One or more tasks were not found or are not accessible');
+      if (!await allBulkTasksVisible(ctx, ids)) return errorResult('TASK_NOT_FOUND: One or more tasks were not found or are not accessible');
       return textResult(bulkSummary(await bulkUpdateTasks(parsed.data, { orgId: ctx.org_id, userId: ctx.user_id })));
     } catch (err) {
       if (err instanceof BulkTaskUpdateError) return errorResult(`${err.code}: ${err.message}`);
       throw err;
     }
-  }, bulkReplay(ctx, parsed.data));
+  }, retry);
+  // Guest redaction replaces even a safe conflict. Restore only that local
+  // error after the wrapper has had a chance to refuse inactive membership.
+  return result.isError ? result : retry.conflict ?? result;
 }
 
 export async function humanProjectList(args: { query?: string; include_archived?: boolean; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
