@@ -2,6 +2,14 @@ import pg from 'pg';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 const active = new AsyncLocalStorage();
+const auth = new AsyncLocalStorage();
+
+export function authenticate(resolve) {
+  const stats = active.getStore();
+  if (!stats) return resolve();
+  stats.authCalls++;
+  return auth.run(stats, resolve);
+}
 
 // Observe both callback and promise calls without retaining query text or parameters.
 export function observe(prototype, method, onStart) {
@@ -18,9 +26,10 @@ export function observe(prototype, method, onStart) {
     try {
       if (typeof args.at(-1) === 'function') {
         const callback = args.pop();
+        const resume = AsyncLocalStorage.snapshot();
         args.push(function (...values) {
           complete(values[1]);
-          return active.run(context, () => callback.apply(this, values));
+          return resume(() => callback.apply(this, values));
         });
         return original.apply(this, args);
       }
@@ -39,32 +48,32 @@ observe(pg.Pool.prototype, 'connect', stats => {
   const start = performance.now();
   return () => { stats.poolMs += performance.now() - start; };
 });
-observe(pg.Client.prototype, 'query', (stats, query) => {
+observe(pg.Client.prototype, 'query', (_, query) => observeQuery(query));
+
+export function observeQuery(query) {
+  const stats = active.getStore();
   const sql = typeof query === 'string' ? query : query?.text ?? '';
   const start = performance.now();
+  if (/^\s*SET jit = off\s*;?\s*$/i.test(sql)) {
+    stats.setupStatements++;
+    return () => {};
+  }
+  const authenticating = auth.getStore() === stats;
   stats.statements++;
   if (/^\s*(select|with)\b/i.test(sql)) {
     stats.reads++;
-    if (!stats.domain && /\b(mcp_tokens|oauth_access_tokens|oauth_grants|org_members|agent_employees)\b/i.test(sql)) {
-      stats.oauthReads++;
-      if (/\borg_members\b/i.test(sql)) stats.domain = true;
-    } else {
-      stats.domain = true;
-      stats.taskReads++;
-    }
-  } else if (/update\s+"?(oauth_access_tokens|mcp_tokens)"?/i.test(sql)) {
-    stats.authWrites++;
-    stats.domain = true;
-  }
+    if (authenticating) stats.oauthReads++;
+    else stats.taskReads++;
+  } else if (authenticating && /^\s*(update|insert|delete)\b/i.test(sql)) stats.authWrites++;
   const locking = /pg_advisory|for (no key )?update/i.test(sql);
   return result => {
     stats.rows += result?.rowCount ?? 0;
     if (locking) stats.lockStatementMs += performance.now() - start;
   };
-});
+}
 
 export function measure(app, token, request, deadline = 15000) {
-  const stats = { poolMs: 0, lockStatementMs: 0, statements: 0, rows: 0, reads: 0, oauthReads: 0, taskReads: 0, authWrites: 0 };
+  const stats = { setupStatements:0, authCalls:0, poolMs: 0, lockStatementMs: 0, statements: 0, rows: 0, reads: 0, oauthReads: 0, taskReads: 0, authWrites: 0 };
   const req = new Request('http://localhost/api/mcp/v1', {
     method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
     body: JSON.stringify(request),

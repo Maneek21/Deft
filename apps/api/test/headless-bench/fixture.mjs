@@ -1,4 +1,6 @@
-import { createHash } from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import { grantGroups } from './quota.mjs';
+import { createHash, randomBytes } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import * as schema from '@deft/db/schema';
 import { documents, drives, driveMembers } from '@deft/db/documents';
@@ -15,9 +17,9 @@ function randomUUID() {
 }
 
 export const profiles = {
-  member: { apps: 0, tasks: 50, messages: 50, history: 0 },
-  guest: { apps: 10, tasks: 2000, messages: 10000, history: 100000 },
-  admin: { apps: 50, tasks: 2000, messages: 10000, history: 100000 },
+  member: { apps: 0, gateways: 2, tasks: 50, messages: 50, history: 0 },
+  guest: { apps: 10, gateways: 10, tasks: 2000, messages: 10000, history: 100000 },
+  admin: { apps: 50, gateways: 50, tasks: 2000, messages: 10000, history: 100000 },
 };
 
 // Local packages with real version and grant snapshots. No external runtime connects.
@@ -98,14 +100,14 @@ export async function seed(role) {
   await insertRows(schema.taskActivity, size.history, i => ({ id: randomUUID(), org_id, user_id,
     created_at: new Date(day - i * 1000),
     task_id: ids[i % ids.length], action: 'status_changed', field: 'status', old_value: 'backlog', new_value: 'todo' }));
-  await installApps(org_id, owner, size.apps);
+  await installApps(org_id, owner, size.apps - grantGroups(size.apps).length);
   const drive_id = randomUUID(), document_id = randomUUID();
   if (role !== 'guest') {
     await db.insert(drives).values({ id: drive_id, org_id, name: 'My drive', kind: 'personal',
       owner_user_id: user_id, created_by: user_id });
     await db.insert(driveMembers).values({ id: randomUUID(), org_id, drive_id, principal_type: 'user',
       principal_id: user_id, role: 'full' });
-    await db.insert(documents).values({ id: document_id, org_id, drive_id, title: 'Parcel 42',
+    await db.insert(documents).values({ id: document_id, org_id, drive_id, title: 'Parcel 42', ...dates(0),
       created_by: user_id, content_text: 'Shipping checklist', content_json: { type: 'doc', content: [
         { type: 'paragraph', attrs:{ id:'shipping-checklist' }, content: [{ type: 'text', text: 'Shipping checklist' }] },
       ] } });
@@ -116,7 +118,7 @@ export async function seed(role) {
   const allowed = new Set(visible.map(t => t.id));
   if (allowed.has(hidden) || !ids.every(id => allowed.has(id))) throw Error('Web task visibility mismatch');
   return { org_id, user_id, project_id, task_id: ids[0], space_id, document_id, drive_id,
-    assigned: ids.slice(0, 50), hidden, messages: messages.slice(0, 5), owner, role, day };
+    assigned: ids.slice(0, 50), hidden, messages: messages.slice(0, 5), owner, role, day, firstWrite:size.tasks+2 };
 }
 
 export async function credentials({ org_id, user_id, role }, round) {
@@ -131,21 +133,35 @@ export async function credentials({ org_id, user_id, role }, round) {
   }
   const guest = ['read:workspace','read:messages','read:tasks'];
   const broad = role === 'guest' ? guest : [...oauth.REMOTE_MCP_SCOPES];
-  return {
+  const tokens = {
     legacy: await issue(broad),
     read: await issue(role === 'guest' ? guest : [...oauth.REMOTE_MCP_DEFAULT_READ_SCOPES]),
     group: await issue(['read:tasks', 'write:tasks']),
     personal: (await issuePersonalMcpToken({ orgId: org_id, userId: user_id, createdBy: user_id,
       name: 'Shipping', scopes: broad })).raw,
   };
+  Object.defineProperty(tokens,'moduleViewer',{value:role === 'guest' ?
+    await issue([...guest,'read:modules']) : tokens.legacy});
+  return tokens;
 }
 
-export async function employee({ org_id, user_id }) {
+export async function employee({ org_id }, slug='courier', hash=null) {
   const id = randomUUID(), agent = randomUUID();
   await db.insert(schema.users).values({ id: agent, kind: 'agent', name: 'Courier', email: agent + '@example.test' });
   await db.insert(schema.orgMembers).values({ org_id, user_id: agent, role: 'member', is_active: true });
   await db.insert(schema.agentEmployees).values({ id, org_id, user_id: agent, name: 'Courier',
-    slug: 'courier', role: 'custom', system_prompt: 'Test', trust_level: 'standard',
+    slug, mcp_token_hash:hash, role: 'custom', system_prompt: 'Test', trust_level: 'standard',
     is_byoa: true, is_active: true, created_by: user_id });
-  return issueEmployeeToken(org_id, id);
+  if (!hash) return issueEmployeeToken(org_id, id);
+}
+
+// Historical rows have no corresponding first-class token. Prepare hashes outside the quota.
+export async function historical(ids) {
+  const tokens = {};
+  for (let i=0; i<profiles[ids.role].gateways; i++) {
+    const raw = i === 1 ? oauth.randomToken('deft_oat') : randomBytes(32).toString('base64url');
+    await employee(ids,'historical-'+i,await bcrypt.hash(raw,10));
+    if (i < 2) tokens[i ? 'gatewayOAuth' : 'gateway'] = raw;
+  }
+  return tokens;
 }

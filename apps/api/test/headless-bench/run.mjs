@@ -1,3 +1,5 @@
+import { registerHooks } from 'node:module';
+import { quota } from './quota.mjs';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { catalogPages } from '../../../../scripts/headless-bench/verify.mjs';
@@ -25,26 +27,54 @@ Object.assign(env, {
 });
 globalThis.fetch = async () => { throw Error('No outgoing requests'); };
 
+// Wrap only the route's principal resolver. Keep the original implementation and DB.
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === '../lib/mcp-token.js' && context.parentURL &&
+        new URL(context.parentURL).pathname.endsWith('/routes/mcp-server-v1.ts')) {
+      return { url:new URL('./auth-boundary.mjs',import.meta.url).href, shortCircuit:true };
+    }
+    return next(specifier,context);
+  },
+});
+
 let phase = 'startup';
 async function run() {
-  const { profiles, seed, credentials, employee } = await import('./fixture.mjs');
+  const privateFile = dir + '/local.json';
+  const registry = dir + '/registry.json';
+  const local = mode === 'seed' ? null : JSON.parse(readFileSync(privateFile,'utf8'));
+  if (local) {
+    env.DEFT_APP_RUN_KEYRINGS = local.keyrings;
+    if (local.count) env.DEFT_APP_CONNECTION_HTTP_CONFIG = registry;
+  }
+  const { profiles, seed, credentials, employee, historical } = await import('./fixture.mjs');
   const { closeDb } = await import('../../src/lib/db.ts');
   const fixture = dir + '/fixture.json';
   if (mode === 'seed') {
     phase = 'fixtures';
-    writeFileSync(fixture, JSON.stringify(await seed(role)));
+    const ids = await seed(role);
+    writeFileSync(fixture, JSON.stringify(ids));
+    phase = 'contributions';
+    const { contributions } = await import('./contributions.mjs');
+    const count = profiles[role].apps;
+    const tokens = await contributions(ids,count,registry);
+    phase = 'gateway-fixtures';
+    const gateways = await historical(ids);
+    // Private disposable runner storage only. Never included in results.
+    writeFileSync(privateFile,JSON.stringify({count,tokens,gateways,keyrings:env.DEFT_APP_RUN_KEYRINGS}),{mode:0o600});
     return closeDb();
   }
   let cpu = null;
   if (mode !== 'quick') {
     phase = 'quota';
-    const [quota, period] = readFileSync('/sys/fs/cgroup/cpu.max', 'utf8').trim().split(' ').map(Number);
-    cpu = { quota, period };
-    if (quota / period !== (mode === 'small' ? 0.0625 : 0.25)) throw Error('CPU quota');
+    cpu = quota(mode);
+    writeFileSync(dir + '/cpu.json',JSON.stringify(cpu));
+    if (!cpu.valid) throw Error('CPU quota');
   }
+  phase = 'fixture-read';
   const ids = JSON.parse(readFileSync(fixture, 'utf8'));
   phase = 'credentials';
-  const tokens = await credentials(ids, round);
+  const tokens = Object.assign(await credentials(ids, round),local.tokens);
   const { measure } = await import('./observe.mjs');
   const { mcpServerV1Routes } = await import('../../src/routes/mcp-server-v1.ts');
   const app = new Hono().route('/api/mcp/v1', mcpServerV1Routes);
@@ -55,17 +85,19 @@ async function run() {
   let serial = startSerial;
   const receipts = new Map();
   const catalog = (profile = 'legacy') => ({ name: 'tools/list', profile,
-    kind: ['personal', 'employee','unrelated','contributed'].includes(profile) ? 'legacy' : profile });
+    kind: profile === 'unrelated' ? 'read' : ['personal','employee','contributed','gateway','gatewayOAuth'].includes(profile) ? 'legacy' : profile });
   const point = { name: 'task_get', kind: 'point', args: () => ({ task_id: ids.task_id }) };
   const list = limit => ({ name: 'list_my_tasks', kind: 'list', args: () => ({ limit }) });
   const search = { name: 'search', kind: 'search', args: () => ({ query: 'Parcel update', limit: 5 }) };
   const write = { name: 'task_create', kind: 'write', args: () => ({
     project_id: ids.project_id, title: 'Shipment ' + ++serial, idempotency_key: 'shipment-' + serial,
   }) };
-  const digest = { name: 'attention_digest', kind: 'search', args: () => ({ limit: 5 }) };
+  const digest = { name: 'attention_digest', kind: 'search', args: () => ({ limit: 5, since:new Date(ids.day-86400000).toISOString() }) };
   const document = { name: 'document_get', kind: 'document', args: () => ({ document_id: ids.document_id }) };
   const critical = [catalog(), point, list(20), search, digest];
   if (role !== 'guest') critical.push(document, write);
+
+  if (mode !== 'quick') critical.push(catalog('unrelated'),catalog('contributed'));
 
   async function batch(tool, stage, concurrency = 1) {
     const { name, kind, profile = 'legacy' } = tool;
@@ -102,6 +134,13 @@ async function run() {
   if (round === 1) {
     await batch(catalog(), 'cold');
     for (const profile of Object.keys(tokens)) await batch(catalog(profile),'catalog');
+    for (const [profile,token] of Object.entries(local.gateways)) {
+      tokens[profile] = token;
+      phase = profile;
+      await batch(catalog(profile),'lookupCold');
+      await batch(catalog(profile),'lookupWarm');
+    }
+    phase = 'growth';
     for (const n of [1,20,50]) await batch(list(n),'growth');
   }
   for (const tool of critical) {
@@ -117,16 +156,9 @@ async function run() {
   if (last) {
     phase = 'access';
     const { verifyAccess, verifyPrivate } = await import('./access.mjs');
-    checks = await verifyAccess(app,ids,tokens);
-    if (mode === 'quick') {
-      phase = 'contributions';
-      const { contributions } = await import('./contributions.mjs');
-      Object.assign(tokens, await contributions(ids, profiles[role].apps, dir + '/registry.json'));
-      await batch(catalog('unrelated'),'catalog');
-      await batch(catalog('contributed'),'catalog');
-      phase = 'private';
-      Object.assign(checks, await verifyPrivate(app));
-    }
+    checks = await verifyAccess(app,ids,tokens,save);
+    phase = 'private';
+    Object.assign(checks, await verifyPrivate(app,save));
     phase = 'employee';
     tokens.employee = await employee(ids);
     await batch(catalog('employee'),'catalog');
@@ -138,7 +170,8 @@ async function run() {
   const rows = await db.select().from(tasks)
     .where(and(eq(tasks.org_id, ids.org_id),like(tasks.title,'Shipment %')));
   const writes = role === 'guest' ? 0 : serial;
-  if (rows.length !== writes || new Set(rows.map(row => row.title)).size !== writes ||
+  rows.sort((a,b)=>a.number-b.number);
+  if (rows.some((row,i)=>row.number !== ids.firstWrite+i) || rows.length !== writes || new Set(rows.map(row => row.title)).size !== writes ||
       rows.some(row => row.project_id !== ids.project_id || row.created_by !== ids.user_id || row.is_deleted ||
         row.assignee_id !== null || row.status !== 'backlog' || row.priority !== 'p2') ||
       ![...receipts].every(([title,{id,number}]) => id && rows.some(row =>

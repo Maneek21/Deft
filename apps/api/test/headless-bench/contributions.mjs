@@ -1,3 +1,4 @@
+import { grantGroups } from './quota.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
@@ -59,25 +60,25 @@ export async function contributions(ids, count, path) {
       authorization_url:'https://provider.example/authorize' } : { state:'connected', account });
   };
   try {
-    // One manifest can carry at most 32 declarations.
-    for (let offset=0; offset<count; offset+=25) {
+    const grants = new Set();
+    for (const [offset,group] of grantGroups(count).entries()) {
       const { manifest } = JSON.parse((await runtimeSecurityPackage()).json);
       manifest.id = 'community.example.parcels.a' + offset;
-      manifest.record_stores = [{ schema_version:'deft.app_record_store.v1', key:'records', resource_key:'inbox',
-        runtime_requirement_key:'sync_provider', max_record_bytes:1024, max_files:0, max_file_bytes:1024, max_total_file_bytes:1024 }];
+      manifest.record_stores = group.map(({store}) => ({ schema_version:'deft.app_record_store.v1', key:store, resource_key:'inbox',
+        runtime_requirement_key:'sync_provider', max_record_bytes:1024, max_files:0, max_file_bytes:1024, max_total_file_bytes:1024 }));
       manifest.owner_connections = [{ key:'account', resource_key:'inbox', action_keys:['send_message'],
         max_consent_seconds:86400*90, allow_until_revoked:true, provider_profile_key:'test_provider',
         runtime_requirement_key:'sync_provider' }];
-      manifest.integration_tools = Array.from({length:Math.min(25,count-offset)}, (_,i) => ({
-        key:'parcel_catalog_' + (offset+i), description:'List available parcel accounts.', operation:'read',
-        mode:'catalog', store_key:'records', resource_key:'inbox', runtime_requirement_key:'sync_provider',
+      manifest.integration_tools = group.map(({name,store}) => ({
+        key:name, description:'List available parcel accounts.', operation:'read',
+        mode:'catalog', store_key:store, resource_key:'inbox', runtime_requirement_key:'sync_provider',
         input_schema:{type:'object', properties:{}, additionalProperties:false},
         data_operations:[], input_pins:[], visibility:'delegated_tools',
       }));
       const artifact = await prepareDeftExperienceArtifact('experiences/main.json', {
         schema_version:'deft.experience_bundle.v3', worker_source:'self.onmessage=()=>{};', entry_view:'main',
         resource_keys:['inbox'], action_keys:['archive_message','reply_message','send_message'],
-        state_keys:['drafts','requests'], record_store_keys:['records'] });
+        state_keys:['drafts','requests'], record_store_keys:group.map(g=>g.store) });
       manifest.experiences = [{ key:'main', label:'Shipping', artifact_path:artifact.path, artifact_digest:artifact.digest,
         bridge_version:'deft.experience_bridge.v1', renderer_version:'deft.trusted_renderer.v1' }];
       const pkg = await buildDeftAppPackage({ manifest, artifacts:[artifact] });
@@ -112,17 +113,22 @@ export async function contributions(ids, count, path) {
         expected_grant_epoch:state.grant_epoch });
       const context = await call('app-owner-connections/' + installation_id + '/context');
       const resource = context.policies[0].admission.resource_request;
-      const { binding } = await accept('resources',{ ...resource, consent_expires_at:new Date(Date.now()+3600000).toISOString() });
+      const { binding } = await accept('resources',{ ...resource, consent_expires_at:new Date(Date.now()+8*3600000).toISOString() });
       entry.runtime_registration_id = binding.registration_id;
       await publish();
       await accept('actions',{ ...admission,owner_resource_binding_id:binding.binding_id,action_key:'send_message' });
       const begin = await call('app-connection-sessions/v2/begin',{ installation_id,target_key:resource.target_key });
       await call('app-connection-sessions/v2/callback',{ session_id:begin.session_id,state:begin.callback_state,
         outcome:'authorized',code:'synthetic-code' });
-      await writeIntegrationToolGrant(caller,{ installation_id,resource_binding_id:binding.binding_id,
-        account_ref:account.account_ref,store_key:'records',principal_kind:'personal_mcp',principal_id:recipient.tokenId,
-        operations:['read'],expected_revision:0,expires_at:new Date(Date.now()+600000).toISOString() });
+      for (const {store} of group) {
+        const grant = await writeIntegrationToolGrant(caller,{ installation_id,resource_binding_id:binding.binding_id,
+        account_ref:account.account_ref,store_key:store,principal_kind:'personal_mcp',principal_id:recipient.tokenId,
+        operations:['read'],expected_revision:0,expires_at:new Date(Date.now()+7*3600000).toISOString() });
+        assert.ok(grant.id);
+        grants.add(grant.id);
+      }
     }
+    assert.equal(grants.size,count);
     return { contributed:recipient.raw, unrelated:other.raw };
   } finally {
     globalThis.fetch = original;

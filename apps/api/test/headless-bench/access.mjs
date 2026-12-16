@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { Hono } from 'hono';
-import { and, eq } from 'drizzle-orm';
-import { appResourceProjections } from '@deft/db/schema';
+import { and, eq, count } from 'drizzle-orm';
+import { appResourceProjections, projects, tasks } from '@deft/db/schema';
 import { db } from '../../src/lib/db.ts';
 import { getAppRunRuntime, shutdownAppRunRuntime } from '../../src/lib/app-run-runtime.ts';
 import { createWebSession } from '../../src/lib/web-sessions.ts';
@@ -11,12 +11,13 @@ import { createReviewedResourceSyncFixture } from '../fixtures/resource-sync-v5.
 import { humanModuleActor, installModuleFromManifest, updateModuleInstallation,
   createModuleRecord, getModuleRecord } from '../../src/lib/module-service.ts';
 import { REMOTE_MCP_DEFAULT_READ_SCOPES } from '../../src/lib/oauth-mcp.ts';
-import { checkNames } from '../../../../scripts/headless-bench/verify.mjs';
+import { catalogPages, checkNames, denial, privateRead } from '../../../../scripts/headless-bench/verify.mjs';
 
 async function post(app, path, token, body) {
   const response = await app.request('http://localhost' + path, { method:'POST',
     headers:{ authorization:'Bearer ' + token, 'content-type':'application/json' }, body:JSON.stringify(body) });
-  return { status:response.status, body:await response.json() };
+  const wire = await response.text();
+  return { status:response.status, wire, body:JSON.parse(wire) };
 }
 async function call(app, token, name, args) {
   const reply = await post(app, '/api/mcp/v1', token, { jsonrpc:'2.0', id:1, method:'tools/call',
@@ -25,11 +26,25 @@ async function call(app, token, name, args) {
   return reply;
 }
 
-export async function verifyAccess(app, ids, tokens) {
+function record(save, name, {wire,status}, kind='denied') {
+  save({probe:name,wire,status,kind});
+}
+
+export async function verifyAccess(app, ids, tokens, save) {
+  const effects = async () => ({
+    tasks:await db.select({total:count()}).from(tasks).where(eq(tasks.org_id,ids.org_id)),
+    counter:await db.select({number:projects.task_counter}).from(projects)
+      .where(and(eq(projects.org_id,ids.org_id),eq(projects.id,ids.project_id))),
+    hidden:await db.select().from(tasks).where(and(eq(tasks.org_id,ids.org_id),eq(tasks.id,ids.hidden))),
+  });
+  const before = await effects();
   const hidden = await call(app, tokens.legacy, 'task_get', { task_id:ids.hidden });
-  assert.ok(hidden.body.result?.isError && !JSON.stringify(hidden.body).includes('Restricted shipment'));
+  denial(hidden.status,hidden.body,'task_get: task not found');
+  record(save,'hidden',hidden);
   const denied = await call(app, tokens.read, 'task_create', { title:'Shipment forbidden', project_id:ids.project_id });
-  assert.equal(denied.status, 403);
+  denial(denied.status,denied.body,'write:tasks');
+  record(save,'write',denied);
+  assert.deepEqual(await effects(),before);
   const owner = humanModuleActor({ orgId:ids.org_id, userId:ids.owner, role:'owner', source:'rest' });
   const viewer = humanModuleActor({ orgId:ids.org_id, userId:ids.user_id, role:ids.role, source:'rest' });
   const installation = await installModuleFromManifest(owner, {
@@ -43,20 +58,23 @@ export async function verifyAccess(app, ids, tokens) {
   const { record } = await createModuleRecord(owner, { module_id:installation.module_id, collection_key:'vendors',
     data:{ name:'Sample vendor' }, relations:{}, expected_manifest_digest:installation.manifest_digest,
     idempotency_key:'vendor-one' });
-  const fetch = await call(app, tokens.legacy, 'fetch', { id:record.resource_id });
+  const fetch = await call(app, tokens.moduleViewer, 'fetch', { id:record.resource_id });
   if (ids.role === 'guest') {
-    await assert.rejects(getModuleRecord(viewer, record.id), e => e.status === 404 || e.code === 'MODULE_NOT_FOUND');
-    assert.ok(fetch.body.result?.isError || fetch.status === 403);
+    await assert.rejects(getModuleRecord(viewer, record.id), e => e.status === 404 && e.code === 'MODULE_NOT_FOUND');
+    denial(fetch.status,fetch.body,JSON.stringify({error:'App not found',code:'MODULE_NOT_FOUND'}));
+    assert.ok(!fetch.wire.includes('Sample vendor'));
+    record(save,'module',fetch);
   } else {
     const web = await getModuleRecord(viewer, record.id);
     const result = JSON.parse(fetch.body.result.content[0].text);
     assert.equal(result.resource_id, record.resource_id);
     assert.deepEqual(result.data, web.data);
+    record(save,'module',fetch,'point');
   }
   return { hiddenTaskDenied:true, readOnlyWriteDenied:true, moduleParity:true };
 }
 
-export async function verifyPrivate(app) {
+export async function verifyPrivate(app,save) {
   const runtime = await getAppRunRuntime();
   const owned = await createReviewedResourceSyncFixture({ keys:runtime.keys, clock:() => new Date(), descriptor:{
     schema_version:'deft.app_sync_descriptor.v1', key:'inbox', runtime_requirement_key:'provider',
@@ -83,8 +101,10 @@ export async function verifyPrivate(app) {
   const issue = () => issuePersonalMcpToken({ orgId:org_id, userId:owner_user_id, createdBy:owner_user_id, name:'Shipping',
     scopes:[...REMOTE_MCP_DEFAULT_READ_SCOPES,'read:app-private-resources'] });
   const personal = await issue();
-  const catalog = await post(app, '/api/mcp/v1', personal.raw, { jsonrpc:'2.0', id:1, method:'tools/list', params:{} });
-  checkNames('private','owner',catalog.body.result.tools.map(t => t.name));
+  const catalog = await catalogPages(cursor=>post(app,'/api/mcp/v1',personal.raw,
+    {jsonrpc:'2.0',id:1,method:'tools/list',params:{cursor}}));
+  checkNames('private','owner',catalog.flatMap(page=>page.body.result.tools.map(t=>t.name)),process.env.SOURCE_SHA);
+  for (const page of catalog) record(save,'privateCatalog',page,'legacy');
   const review = await post(routes, '/api/app-private-mcp/reviews', session.accessToken, {
     schema_version:'deft.app_private_mcp_review.v1',
     ref:{ schema_version:'deft.resource_ref.v2', provider:{ kind:'app_runtime', provider_instance_id:owned.registration_id },
@@ -97,10 +117,12 @@ export async function verifyPrivate(app) {
   assert.equal(grant.status,201);
   const read = token => call(app, token, 'app_private_resource_read', {
     schema_version:'deft.app_private_mcp_read.v1', grant_id:grant.body.grant_id });
-  const value = JSON.parse((await read(personal.raw)).body.result.content[0].text);
-  assert.deepEqual(value.data, { body:'Parcel 42' });
-  assert.ok(!JSON.stringify(value).includes('Excluded label'));
-  assert.ok((await read((await issue()).raw)).body.result.isError);
+  const allowed = await read(personal.raw);
+  record(save,'privateRead',allowed,'point');
+  privateRead(allowed.body,grant.body.grant_id);
+  const other = await read((await issue()).raw);
+  denial(other.status,other.body,'Private App context is unavailable for this credential.');
+  record(save,'other',other);
   await shutdownAppRunRuntime();
   return { privateRead:true, unrelatedCredentialDenied:true };
 }
