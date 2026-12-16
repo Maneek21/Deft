@@ -307,12 +307,23 @@ test('an MCP note tool\'s replay never serves stored content: it reads the note 
   await fx.client.query('DELETE FROM document_shares WHERE document_id = $1', [doc]);
   const lost = await humanNoteUpdate(args, ctx);
   assert.ok(!text(lost).includes(phrase) && !text(lost).includes(token('mcptitle')), text(lost));
-  assert.ok(text(lost).includes(doc));
+  const hiddenOutcome = (answer: typeof lost) => {
+    assert.equal(answer.isError, false);
+    assert.deepEqual(JSON.parse(answer.content[0]!.text), { updated: true });
+    assert.ok(!text(answer).includes(doc) && !text(answer).includes(title) && !text(answer).includes(phrase));
+    assert.doesNotMatch(text(answer), /action_id|document_id|url|\/d\/|undo/);
+  };
+  hiddenOutcome(lost);
   // A row stored before this rule (it kept the note) is not served either.
   await fx.client.query(`UPDATE oauth_audit_events SET metadata = jsonb_set(metadata, '{result}', $2::jsonb) WHERE id = $1`, [row.id,
-    JSON.stringify(first)]);
+    JSON.stringify({ ...first, content: [{ type: 'text', text: JSON.stringify({
+      ...JSON.parse(first.content[0]!.text), document_id: doc, url: `/d/${doc}`,
+      action_id: 'prior-action', undo: { action_id: 'prior-action' },
+    }) }] })]);
   const legacy = await humanNoteUpdate(args, ctx);
   assert.ok(!text(legacy).includes(phrase) && !text(legacy).includes(token('mcptitle')), text(legacy));
+
+  hiddenOutcome(legacy);
 
   // note_create: stored as references; its replay still finds the same note.
   const createPhrase = token('create');
