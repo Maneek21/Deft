@@ -19,7 +19,7 @@ test('a cold typed miss compares its prefix candidate and each historical hash o
       assert.match(text, /not exists.*"token_hash" = "agent_employees"."mcp_token_hash"/i);
       return { rows: history.slice(0, count) };
     }
-    return { rows: [['key', 'org', null, 'employee', 'agent', mirrored, 1, [], null, null]] };
+    return { rows: [['key', 'org', null, 'employee', 'agent', mirrored, null]] };
   });
   for (count of [0, 1, 5]) {
     cache.clear();
@@ -118,7 +118,7 @@ for (const change of ['rotation', 'deactivation', 'removal', 'permissions'] as c
 
 // Exercise Drizzle's actual query generation without opening a connection.
 for (const [prefix, tables] of [
-  ['deft_oat_', ['oauth_access_tokens', 'mcp_tokens', 'agent_employees']],
+  ['deft_oat_', ['oauth_access_tokens', 'agent_employees']],
   ['deft_mcp_', ['mcp_tokens', 'agent_employees']],
   ['deft_ort_', ['mcp_tokens', 'agent_employees']],
   ['deft_oac_', ['mcp_tokens', 'agent_employees']],
@@ -161,7 +161,7 @@ test('a warm OAuth lookup reads one joined row and observes a changed membership
   assert.equal(statements.length, 2);
   for (const statement of statements) {
     assert.match(statement, /left join "oauth_grants".*left join "orgs".*left join "org_members"/i);
-    assert.match(statement, /left join "mcp_tokens".*"token_prefix"/i);
+    assert.match(statement, /full join .*from "mcp_tokens".*"token_prefix"/i);
   }
 });
 
@@ -190,17 +190,16 @@ for (const prefix of ['deft_oat_', 'deft_ort_', 'deft_oac_', 'deft_mcp_']) {
     let revoked: Date | null = null;
     let gatewayReads = 0;
     t.mock.method(pg.Pool.prototype, 'query', async ({ text }: { text: string }) => {
+      const candidate = ['employee-key', 'org', null, 'employee', 'agent', hash, revoked];
       if (text.includes('from "oauth_access_tokens"')) return { rows: [[
         'id', 'grant', 'org', 'user', 'client', [], mcpResourceUrl(),
-        null, new Date(Date.now() + 60000), null, 'knowledge', true, 'guest', 'employee-key',
+        null, new Date(Date.now() + 60000), null, 'knowledge', true, 'guest', ...candidate,
       ]] };
-      if (text.includes('from "mcp_tokens"')) return { rows: [[
+      if (text.includes('left join "agent_employees"')) return { rows: [[
         'employee-key', 'org', null, 'employee', 'agent', hash, 1, [], revoked, new Date(),
+        'employee', 'helper', 'standard', [], false, null, 'user', 1, 1,
       ]] };
-      if (text.includes('from "org_members"')) return { rows: [[1]] };
-      if (text.includes('from "agent_employees"') && !text.includes('mcp_token_hash')) {
-        return { rows: [['employee', 'helper', 'standard', [], false, null, 'user', 1]] };
-      }
+      if (text.startsWith('select') && !text.includes('from "agent_employees"')) return { rows: [candidate] };
       gatewayReads++;
       return { rows: [] };
     });

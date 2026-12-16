@@ -391,68 +391,78 @@ export async function refreshOAuthAccessToken(params: {
 }
 
 async function lookupOAuthAccessToken(bearer: string) {
-  // Keep the token even when related rows are missing so the original
-  // token, expiry, audience, grant and membership errors retain precedence.
-  const [row] = await db
+  // Filter both indexed lookups before joining. A custom key may have the
+  // OAuth prefix in any org. Keep every candidate even without an access
+  // token and keep the access token even without a matching credential.
+  const access = db.select().from(oauthAccessTokens)
+    .where(eq(oauthAccessTokens.token_hash, sha256(bearer))).as('access');
+  const prefix = db.select().from(mcpTokens)
+    .where(eq(mcpTokens.token_prefix, bearer.slice(0, 18))).as('prefix');
+  const rows = await db
     .select({
-      id: oauthAccessTokens.id,
+      id: access.id,
       grant_id: oauthGrants.id,
-      org_id: oauthAccessTokens.org_id,
-      user_id: oauthAccessTokens.user_id,
-      client_id: oauthAccessTokens.client_id,
-      scopes: oauthAccessTokens.scopes,
-      resource: oauthAccessTokens.resource,
-      revoked_at: oauthAccessTokens.revoked_at,
-      expires_at: oauthAccessTokens.expires_at,
-      last_used_at: oauthAccessTokens.last_used_at,
+      org_id: access.org_id,
+      user_id: access.user_id,
+      client_id: access.client_id,
+      scopes: access.scopes,
+      resource: access.resource,
+      revoked_at: access.revoked_at,
+      expires_at: access.expires_at,
+      last_used_at: access.last_used_at,
       profile: oauthGrants.connector_profile,
       active: orgMembers.is_active,
       role: orgMembers.role,
-      prefixCandidate: mcpTokens.id,
+      candidate: {
+        id: prefix.id, org_id: prefix.org_id, user_id: prefix.user_id,
+        agent_employee_id: prefix.agent_employee_id, principal_kind: prefix.principal_kind,
+        token_hash: prefix.token_hash, revoked_at: prefix.revoked_at,
+      },
     })
-    .from(oauthAccessTokens)
+    .from(access)
+    .fullJoin(prefix, eq(prefix.org_id, access.org_id))
     .leftJoin(oauthGrants, and(
-      eq(oauthGrants.id, oauthAccessTokens.grant_id),
-      eq(oauthGrants.org_id, oauthAccessTokens.org_id),
-      eq(oauthGrants.user_id, oauthAccessTokens.user_id),
-      eq(oauthGrants.client_id, oauthAccessTokens.client_id),
+      eq(oauthGrants.id, access.grant_id),
+      eq(oauthGrants.org_id, access.org_id),
+      eq(oauthGrants.user_id, access.user_id),
+      eq(oauthGrants.client_id, access.client_id),
       isNull(oauthGrants.revoked_at),
     ))
-    .leftJoin(orgs, eq(orgs.id, oauthAccessTokens.org_id))
+    .leftJoin(orgs, eq(orgs.id, access.org_id))
     .leftJoin(orgMembers, and(
       eq(orgMembers.org_id, orgs.id),
-      eq(orgMembers.user_id, oauthAccessTokens.user_id),
-    ))
-    // A custom employee key can share the OAuth namespace. Only presence
-    // matters here. The normal ordered prefix lookup decides any collision.
-    .leftJoin(mcpTokens, eq(mcpTokens.token_prefix, bearer.slice(0, 18)))
-    .where(eq(oauthAccessTokens.token_hash, sha256(bearer)))
-    .limit(1);
-  return row;
+      eq(orgMembers.user_id, access.user_id),
+    ));
+  return {
+    access: rows.find(row => row.id !== null),
+    candidates: rows.flatMap(row => row.candidate?.id ? [row.candidate] : []),
+  };
 }
 
 export async function resolveOAuthAccessToken(bearer: string): Promise<OAuthAccessPrincipal> {
-  return finishOAuthAccessToken(await lookupOAuthAccessToken(bearer));
+  return finishOAuthAccessToken((await lookupOAuthAccessToken(bearer)).access);
 }
 
-export async function resolveUnambiguousOAuthToken(
-  bearer: string,
-): Promise<OAuthAccessPrincipal | 'prefix-match' | null> {
-  const row = await lookupOAuthAccessToken(bearer);
-  if (!row) return null;
-  if (row.prefixCandidate !== null) return 'prefix-match';
-  return finishOAuthAccessToken(row);
+export async function resolveUnambiguousOAuthToken(bearer: string) {
+  const { access, candidates } = await lookupOAuthAccessToken(bearer);
+  if (!access || candidates.length) return { candidates, hasOAuth: !!access };
+  return finishOAuthAccessToken(access);
 }
 
 async function finishOAuthAccessToken(
-  row: Awaited<ReturnType<typeof lookupOAuthAccessToken>>,
+  row: Awaited<ReturnType<typeof lookupOAuthAccessToken>>['access'],
 ): Promise<OAuthAccessPrincipal> {
-  if (!row || row.revoked_at) throw new OAuthMcpError(401, 'unauthorized', 'Invalid OAuth access token');
+  if (!row || row.revoked_at || row.id === null || row.org_id === null || row.user_id === null ||
+      row.client_id === null || !row.scopes || !row.expires_at) {
+    throw new OAuthMcpError(401, 'unauthorized', 'Invalid OAuth access token');
+  }
   if (row.expires_at.getTime() < Date.now()) throw new OAuthMcpError(401, 'unauthorized', 'OAuth access token expired');
   if (row.resource !== mcpResourceUrl()) throw new OAuthMcpError(403, 'forbidden', 'OAuth token audience does not match this MCP server');
   if (row.grant_id === null) throw new OAuthMcpError(403, 'forbidden', 'OAuth grant revoked');
   if (!row.active || !row.role) throw new OAuthMcpError(403, 'forbidden', 'OAuth token owner is not an active org member');
-  const usage = lastUseUpdate(oauthAccessTokens, row);
+  // The joined read determines authorization. The later usage write is
+  // conditional bookkeeping and cannot grant or extend access.
+  const usage = lastUseUpdate(oauthAccessTokens, { id: row.id, org_id: row.org_id, last_used_at: row.last_used_at });
   if (usage) await db.update(oauthAccessTokens).set(usage.values).where(usage.where);
   return {
     kind: 'oauth',

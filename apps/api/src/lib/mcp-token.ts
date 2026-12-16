@@ -379,6 +379,12 @@ const sourceKey = randomBytes(32);
 const activeSources = new Set<string>();
 type ClientSource = () => Promise<string>;
 
+function checkGatewayCapacity(source?: string) {
+  if (coldGatewayScans >= MAX_COLD_GATEWAY_SCANS || (source && activeSources.has(source))) {
+    throw new McpAuthError(429, 'rate_limited', 'MCP connection checks are busy. Try again shortly.');
+  }
+}
+
 async function lookupGatewayToken(bearer: string, legacyOnly: boolean, clientSource?: ClientSource): Promise<ResolvedGateway> {
   if (!bearer || bearer.length < 16) {
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed bearer token');
@@ -421,12 +427,11 @@ async function lookupGatewayToken(bearer: string, legacyOnly: boolean, clientSou
 
   // Resolve the trusted address only on the cold path. Keep a process-keyed
   // digest only while the scan runs. Direct callers have no HTTP peer.
+  if (clientSource) checkGatewayCapacity();
   const source = clientSource
     ? createHmac('sha256', sourceKey).update(await clientSource()).digest('hex')
     : undefined;
-  if (coldGatewayScans >= MAX_COLD_GATEWAY_SCANS || (source && activeSources.has(source))) {
-    throw new McpAuthError(429, 'rate_limited', 'MCP connection checks are busy. Try again shortly.');
-  }
+  checkGatewayCapacity(source);
   if (source) activeSources.add(source);
   coldGatewayScans++;
   try {
@@ -461,28 +466,40 @@ async function lookupGatewayToken(bearer: string, legacyOnly: boolean, clientSou
   }
 }
 
-type FirstClassTokenRow = {
-  id: string;
-  org_id: string;
-  user_id: string | null;
-  agent_employee_id: string | null;
-  principal_kind: string;
-  token_hash: string;
-  authorization_version: number;
-  scopes: string[] | null;
-  revoked_at: Date | null;
-  last_used_at: Date | null;
+const credentialColumns = {
+  id: mcpTokens.id,
+  org_id: mcpTokens.org_id,
+  user_id: mcpTokens.user_id,
+  agent_employee_id: mcpTokens.agent_employee_id,
+  principal_kind: mcpTokens.principal_kind,
+  token_hash: mcpTokens.token_hash,
+  authorization_version: mcpTokens.app_run_authorization_version,
+  scopes: mcpTokens.scopes,
+  revoked_at: mcpTokens.revoked_at,
+  last_used_at: mcpTokens.last_used_at,
 };
+
+type CredentialIdentity = Pick<typeof mcpTokens.$inferSelect,
+  'id' | 'org_id' | 'user_id' | 'agent_employee_id' | 'principal_kind' | 'token_hash' | 'revoked_at'>;
+
+function confirmCredential(matched: CredentialIdentity, current: CredentialIdentity | undefined) {
+  if (!current || current.revoked_at || current.id !== matched.id || current.org_id !== matched.org_id ||
+      current.token_hash !== matched.token_hash ||
+      current.principal_kind !== matched.principal_kind || current.user_id !== matched.user_id ||
+      current.agent_employee_id !== matched.agent_employee_id) {
+    throw new McpAuthError(401, 'unauthorized', 'Invalid bearer token');
+  }
+}
 
 export async function resolveMcpPrincipal(bearer: string, clientSource?: ClientSource): Promise<ResolvedMcpPrincipal> {
   if (!bearer || bearer.length < 16) {
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed bearer token');
   }
 
-  async function resolveOAuth(checkPrefix: boolean): Promise<McpHumanPrincipal | 'prefix-match' | null> {
+  async function resolveOAuth(checkPrefix: boolean): Promise<McpHumanPrincipal | { candidates: CredentialIdentity[]; hasOAuth: boolean }> {
     try {
       const oauth = checkPrefix ? await resolveUnambiguousOAuthToken(bearer) : await resolveOAuthAccessToken(bearer);
-      if (!oauth || oauth === 'prefix-match') return oauth;
+      if ('candidates' in oauth) return oauth;
       return {
         kind: 'oauth',
         token_id: oauth.token_id,
@@ -500,9 +517,9 @@ export async function resolveMcpPrincipal(bearer: string, clientSource?: ClientS
     }
   }
   const oauth = bearer.startsWith('deft_oat_') ? await resolveOAuth(true) : null;
-  if (oauth && oauth !== 'prefix-match') return oauth;
+  if (oauth && 'kind' in oauth) return oauth;
 
-  const tokenCandidates = await db
+  const tokenCandidates: CredentialIdentity[] = oauth?.candidates ?? await db
       .select({
         id: mcpTokens.id,
         org_id: mcpTokens.org_id,
@@ -510,10 +527,7 @@ export async function resolveMcpPrincipal(bearer: string, clientSource?: ClientS
         agent_employee_id: mcpTokens.agent_employee_id,
         principal_kind: mcpTokens.principal_kind,
         token_hash: mcpTokens.token_hash,
-        authorization_version: mcpTokens.app_run_authorization_version,
-        scopes: mcpTokens.scopes,
         revoked_at: mcpTokens.revoked_at,
-        last_used_at: mcpTokens.last_used_at,
       })
       .from(mcpTokens)
       .where(eq(mcpTokens.token_prefix, bearer.slice(0, 18)));
@@ -538,47 +552,56 @@ export async function resolveMcpPrincipal(bearer: string, clientSource?: ClientS
   if (prefixCompares > 0) verifiedBearers.recordMiss();
   // The cached row was gone, changed, or not the row that matched first.
   if (cachedTokenId && !(found && !found.compared)) verifiedBearers.forget(cacheKey, 'mcp_token');
-  const matched: FirstClassTokenRow | undefined = found?.row;
+  const matched = found?.row;
   const comparedNow = found?.compared ?? false;
   if (matched) {
     // Everything after the match is the same whether the match came from this
     // request's compare or from a verified cache hit: the same fresh reads,
     // the same filters, the same principal or the same error.
-    const row = matched;
+    const exactCredential = and(
+      eq(mcpTokens.id, matched.id),
+      eq(mcpTokens.org_id, matched.org_id),
+      eq(mcpTokens.token_prefix, bearer.slice(0, 18)),
+    );
     let principal: ResolvedMcpPrincipal;
     try {
       // A revoked first-class employee credential must never be resurrected by
       // the compatibility hash copied to agent_employees.
-      if (row.revoked_at) throw new McpAuthError(401, 'unauthorized', 'Invalid bearer token');
-      if (row.principal_kind === 'human' && row.user_id) {
+      if (matched.revoked_at) throw new McpAuthError(401, 'unauthorized', 'Invalid bearer token');
+      if (matched.principal_kind === 'human' && matched.user_id) {
         const [member] = await db
-          .select({ role: orgMembers.role, is_active: orgMembers.is_active, authorization_version: orgMembers.app_run_authorization_version })
-          .from(orgMembers)
-          .where(and(eq(orgMembers.org_id, row.org_id), eq(orgMembers.user_id, row.user_id)))
+          .select({ credential: credentialColumns, role: orgMembers.role, is_active: orgMembers.is_active,
+            authorization_version: orgMembers.app_run_authorization_version })
+          .from(mcpTokens)
+          .leftJoin(orgMembers, and(eq(orgMembers.org_id, mcpTokens.org_id), eq(orgMembers.user_id, mcpTokens.user_id)))
+          .where(exactCredential)
           .limit(1);
-        if (!member?.is_active) {
+        confirmCredential(matched, member?.credential);
+        if (!member?.is_active || !member.role || member.authorization_version === null) {
           throw new McpAuthError(403, 'forbidden', 'MCP token owner is not an active org member');
         }
+        const row = member.credential;
         const usage = lastUseUpdate(mcpTokens, row);
         if (usage) await db.update(mcpTokens).set(usage.values).where(usage.where);
         const human: McpHumanPrincipal = {
           kind: 'human',
           token_id: row.id,
           org_id: row.org_id,
-          user_id: row.user_id,
+          user_id: matched.user_id,
           role: member.role as McpHumanPrincipal['role'],
           scopes: row.scopes ?? [],
         };
         firstClassAuthentications.set(human, Object.freeze({
-          token_id: row.id, org_id: row.org_id, principal_kind: 'human', user_id: row.user_id,
+          token_id: row.id, org_id: row.org_id, principal_kind: 'human', user_id: matched.user_id,
           employee_id: null, token_authorization_version: row.authorization_version,
           token_hash_digest: createHash('sha256').update(row.token_hash).digest('hex'),
           scopes: Object.freeze([...(row.scopes ?? [])].sort()), employee_authorization_version: null,
           membership_authorization_version: member.authorization_version,
         }));
         principal = human;
-      } else if (row.principal_kind === 'agent' && row.agent_employee_id) {
+      } else if (matched.principal_kind === 'agent' && matched.agent_employee_id) {
         const [employee] = await db.select({
+          credential: credentialColumns,
           id: agentEmployees.id,
           slug: agentEmployees.slug,
           trust_level: agentEmployees.trust_level,
@@ -587,17 +610,20 @@ export async function resolveMcpPrincipal(bearer: string, clientSource?: ClientS
           unhealthy_reason: agentEmployees.unhealthy_reason,
           user_id: agentEmployees.user_id,
           authorization_version: agentEmployees.app_run_authorization_version,
-        }).from(agentEmployees).where(and(
-          eq(agentEmployees.org_id, row.org_id),
-          eq(agentEmployees.id, row.agent_employee_id),
+          membership_version: orgMembers.app_run_authorization_version,
+        }).from(mcpTokens).leftJoin(agentEmployees, and(
+          eq(agentEmployees.org_id, mcpTokens.org_id),
+          eq(agentEmployees.id, mcpTokens.agent_employee_id),
           eq(agentEmployees.is_active, true),
           eq(agentEmployees.is_deleted, false),
-        )).limit(1);
-        if (!employee) {
+        )).leftJoin(orgMembers, and(
+          eq(orgMembers.org_id, mcpTokens.org_id), eq(orgMembers.user_id, agentEmployees.user_id),
+        )).where(exactCredential).limit(1);
+        confirmCredential(matched, employee?.credential);
+        if (!employee?.id || !employee.user_id || employee.slug === null || employee.unhealthy === null) {
           throw new McpAuthError(403, 'forbidden', 'Agent employee is inactive or unavailable');
         }
-        const [membership] = await db.select({ authorization_version: orgMembers.app_run_authorization_version })
-          .from(orgMembers).where(and(eq(orgMembers.org_id, row.org_id), eq(orgMembers.user_id, employee.user_id))).limit(1);
+        const row = employee.credential;
         const usage = lastUseUpdate(mcpTokens, row);
         if (usage) await db.update(mcpTokens).set(usage.values).where(usage.where);
         const agent: McpAgentPrincipal = {
@@ -619,7 +645,7 @@ export async function resolveMcpPrincipal(bearer: string, clientSource?: ClientS
           employee_id: employee.id, token_authorization_version: row.authorization_version,
           token_hash_digest: createHash('sha256').update(row.token_hash).digest('hex'),
           scopes: Object.freeze([...(row.scopes ?? [])].sort()), employee_authorization_version: employee.authorization_version,
-          membership_authorization_version: membership?.authorization_version ?? -1,
+          membership_authorization_version: employee.membership_version ?? -1,
         }));
         principal = agent;
       } else {
@@ -635,14 +661,14 @@ export async function resolveMcpPrincipal(bearer: string, clientSource?: ClientS
     }
     // Written only after this request's successful compare and a successful
     // authentication; never for a failure or a refused credential.
-    if (comparedNow) verifiedBearers.remember(cacheKey, 'mcp_token', row.id, row.token_hash);
+    if (comparedNow) verifiedBearers.remember(cacheKey, 'mcp_token', matched.id, matched.token_hash);
     return principal;
   }
 
-  if (oauth === 'prefix-match') {
+  if (oauth?.hasOAuth) {
     // Re-read after a potentially slow bcrypt comparison.
     const resolved = await resolveOAuth(false);
-    if (resolved && resolved !== 'prefix-match') return resolved;
+    if ('kind' in resolved) return resolved;
   }
   const typed = /^deft_(?:oat|ort|oac|mcp)_/.test(bearer);
   const agent = await lookupGatewayToken(bearer, typed, clientSource);

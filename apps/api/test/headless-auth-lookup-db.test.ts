@@ -15,7 +15,7 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
   process.env.DATABASE_URL = databaseUrl;
   const { closeDb, db } = await import('../src/lib/db.js');
   const {
-    issuePersonalMcpToken, issueScopedEmployeeMcpToken, resolveMcpPrincipal, mcpTokenVerificationCacheForTests: cache,
+    issuePersonalMcpToken, issueScopedEmployeeMcpToken, resolveMcpPrincipal, resolveGatewayToken, mcpTokenVerificationCacheForTests: cache,
   } = await import('../src/lib/mcp-token.js');
   const { randomToken, resolveOAuthAccessToken, sha256 } = await import('../src/lib/oauth-mcp.js');
   const { mcpResourceUrl } = await import('../src/lib/public-url.js');
@@ -144,6 +144,13 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
   reads = 0;
   assert.deepEqual(await resolveMcpPrincipal(legacy), gateway);
   assert.equal(reads, 2, 'prefix and one warm employee lookup');
+  cache.clear();
+  reads = 0;
+  const direct = await resolveGatewayToken(legacy);
+  assert.equal(reads, 2, 'direct cold scan and live confirmation');
+  reads = 0;
+  assert.deepEqual(await resolveGatewayToken(legacy), direct);
+  assert.equal(reads, 1);
 
   // A typed credential may acquire a first-class record during comparison.
   // Even with the same hash it must no longer resolve as a legacy gateway.
@@ -169,8 +176,13 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
   for (const raw of ['deft_' + randomBytes(12).toString('hex'), ...['deft_oat', 'deft_ort', 'deft_oac', 'deft_mcp'].map(p => randomToken(p))]) {
     await db.update(agentEmployees).set({ mcp_token_hash: await bcrypt.hash(raw, 4) }).where(eq(agentEmployees.org_id, orgId));
     cache.clear();
+    reads = 0;
     const historical = await resolveMcpPrincipal(raw);
     assert.ok(historical.kind === 'agent' && historical.gateway_employees[0]?.employee_id === employeeId && !historical.token_id);
+    assert.equal(reads, 3);
+    reads = 0;
+    assert.deepEqual(await resolveMcpPrincipal(raw), historical);
+    assert.equal(reads, 2);
   }
   await db.insert(orgs).values({ id: otherOrg, name: 'Other connections', slug: otherOrg });
   for (const id of historicalIds) {
@@ -199,13 +211,23 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
     assert.equal(cache.stats().bcrypt_compares, warm.bcrypt_compares);
   }
   const employee = await issueScopedEmployeeMcpToken({ orgId, employeeId, bcryptRounds: 4 });
-  for (const [issued, kind, expectedReads] of [[personal, 'human', 2], [employee, 'agent', 3]] as const) {
-    writes = 0;
+  for (const [issued, kind, expectedReads] of [[personal, 'human', 2], [employee, 'agent', 2]] as const) {
+    reads = writes = 0;
     assert.equal((await resolveMcpPrincipal(issued.raw)).kind, kind);
-    assert.equal(writes, 1);
+    assert.deepEqual([reads, writes], [expectedReads, 1]);
     reads = writes = 0;
     assert.equal((await resolveMcpPrincipal(issued.raw)).token_id, issued.tokenId);
     assert.deepEqual([reads, writes], [expectedReads, 0]);
+    cache.clear();
+    const changed = t.mock.method(bcrypt, 'compare', async (value: string, hash: string) => {
+      const matched = await compare(value, hash);
+      if (matched) {
+        await db.update(mcpTokens).set({ scopes: ['read:wiki'] }).where(eq(mcpTokens.id, issued.tokenId));
+      }
+      return matched;
+    });
+    assert.deepEqual((await resolveMcpPrincipal(issued.raw)).scopes, ['read:wiki']);
+    changed.mock.restore();
     await db.update(mcpTokens).set({ revoked_at: now }).where(eq(mcpTokens.id, issued.tokenId));
     await assert.rejects(resolveMcpPrincipal(issued.raw), { status: 401 });
   }
