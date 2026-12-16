@@ -55,7 +55,9 @@ export function summarize(info, rows, end, baseline) {
     if (lookups.length !== 2*rounds || lookups.some((row,i)=>row.name !== 'tools/list' || row.round!==Math.floor(i/2)+1 ||
         row.stage !== ['lookupCold','lookupWarm'][i%2])) failures.add('missing gateway lookup');
   }
-  const expected = (full ? 41 : 15) + pairs.length * (full ? 1203 : 1);
+  if (full && rows.filter(row=>row.stage==='permissionPrime' && row.round===3 &&
+      row.profile==='legacy' && row.name==='tools/list').length!==1) failures.add('missing permission setup');
+  const expected = (full ? 42+12*(pairs.length-2) : 15) + pairs.length * (full ? 1203 : 1);
   if (!end?.complete || rows.length !== expected) failures.add('incomplete');
   const writes = info.role === 'guest' ? 0 : full ? 1203 : 1;
   if (end?.writes !== writes) failures.add('unverified writes');
@@ -67,7 +69,7 @@ export function summarize(info, rows, end, baseline) {
     const historical = ['gateway','gatewayOAuth'].includes(row.profile);
     if (row.reads > row.statements || (!row.oauthReads && (oauth || historical)) ||
         row.name === 'task_get' && !row.taskReads) failures.add('incomplete query accounting');
-    if (oauth && !['cold','lookupCold'].includes(row.stage) && (row.maxAuthReads ?? row.oauthReads) !== 1) failures.add('OAuth query count');
+    if (oauth && !['cold','lookupCold','permissionCold','blockPrime','permissionPrime'].includes(row.stage) && (row.maxAuthReads ?? row.oauthReads) !== 1) failures.add('OAuth query count');
     if (row.name === 'task_get' && (row.taskReads < 1 || row.taskReads > 2)) failures.add('point query count');
   }
   const catalogs = rows.filter(row => row.stage === 'catalog');
@@ -82,6 +84,11 @@ export function summarize(info, rows, end, baseline) {
   const timing = [];
   for (const [name,profile] of pairs) {
     for (const round of full ? [1,2,3] : [1]) {
+      if (full && !['gateway','gatewayOAuth'].includes(profile)) {
+        const setup=rows.filter(row=>row.stage==='blockPrime' && row.round===round &&
+          row.profile===profile && row.series===name && row.name==='tools/list');
+        if (setup.length!==4 || setup.some((row,i)=>row.block!==i+1)) failures.add('missing credential setup');
+      }
       if (rows.filter(row => row.stage === 'warmup' && row.name === name && row.profile === profile && row.round === round).length !== 1) failures.add('missing ' + name);
     }
     if (!full) continue;
@@ -89,6 +96,10 @@ export function summarize(info, rows, end, baseline) {
       const series = samples => [1, 2, 3].map(round => samples.filter(row => row.name === name && row.profile === profile &&
         row.stage === 'warm' && row.concurrency === concurrency && row.round === round));
       const runs = series(rows);
+      for (const run of runs) if (run.some((row,i)=>row.block!==(concurrency===1?1:3)+Math.floor(i/100) ||
+          !Number.isFinite(row.blockElapsedMs) || row.blockElapsedMs<=0 || row.blockElapsedMs>=300000)) {
+        failures.add('invalid credential window');
+      }
       const result = evaluate(runs, runs[0][0]?.kind, info.mode, baseline && series(baseline));
       const routeRuns=runs.map(run=>run.map(row=>({...row,ms:row.routeMs})));
       const route=evaluate(routeRuns,runs[0][0]?.kind,info.mode);

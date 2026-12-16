@@ -53,7 +53,7 @@ async function run() {
     env.DEFT_APP_RUN_KEYRINGS = local.keyrings;
     if (local.count) env.DEFT_APP_CONNECTION_HTTP_CONFIG = registry;
   }
-  const { profiles, seed, credentials, employee, historical } = await import('./fixture.mjs');
+  const { profiles, seed, credentials, prepareBlock, employee, historical } = await import('./fixture.mjs');
   const { closeDb } = await import('../../src/lib/db.ts');
   const fixture = dir + '/fixture.json';
   if (mode === 'seed') {
@@ -92,7 +92,7 @@ async function run() {
   const commands = createInterface({input:process.stdin,crlfDelay:Infinity});
   await send({ready:true});
   for await (const line of commands) {
-    const {id,op,profile,requests,reset,deadline} = JSON.parse(line);
+    const {id,op,profile,requests,reset,prepare,deadline} = JSON.parse(line);
     if (op==='finish') {
       phase='effects';
       await verifyEffects(ids,receipts,role==='guest'?0:mode==='quick'?1:401*round);
@@ -113,12 +113,14 @@ async function run() {
       continue;
     }
     phase='requests';
+    const expires=performance.now()+deadline;
     if (reset) cache.clear();
+    if (prepare) await prepareBlock(ids.org_id,tokens,profile);
     const before = cache.stats();
     await Promise.all(requests.map(async(req,index)=>{
       const first=await measure(app,tokens[profile],req,deadline);
       const group=req.method==='tools/list' && profile!=='gatewayMiss'
-        ? (await walkCatalogs([first],(_,cursor)=>measure(app,tokens[profile],{...req,params:{cursor}})))[0]
+        ? (await walkCatalogs([first],(_,cursor,left)=>measure(app,tokens[profile],{...req,params:{cursor}},left),expires))[0]
         : [first];
       await send({id,index,group});
       if (req.params.name==='task_create') {

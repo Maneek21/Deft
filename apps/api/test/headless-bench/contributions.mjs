@@ -129,7 +129,8 @@ export async function contributions(ids, count, path) {
       }
     }
     assert.equal(grants.size,count);
-    return { contributed:recipient.raw, unrelated:other.raw };
+    return { contributed:recipient.raw, unrelated:other.raw,
+      fixtureIds:{contributed:recipient.tokenId,unrelated:other.tokenId} };
   } finally {
     globalThis.fetch = original;
   }

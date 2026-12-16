@@ -29,6 +29,11 @@ export function analyzeRow(sample, ids, count, sha) {
     request: catalog ? { jsonrpc:'2.0',id:1,method:'tools/list',params:{} } :
       { jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args} },
     pages:[], serverTimingMs:[], bytes:0, tokens:0 };
+  if (stage==='warm' || stage==='blockPrime') {
+    row.block=sample.block;
+    row.blockElapsedMs=sample.blockElapsedMs;
+    if (stage==='blockPrime') row.series=sample.series;
+  }
   const tools = [], extensions = [], names = [], cursors = new Set();
   const fail = reason => { row.ok = false; row.failures.push(reason); };
   if (request.id !== 1 || request.jsonrpc !== '2.0' || request.method !== row.request.method ||
@@ -116,7 +121,7 @@ export function probe({probe:name,wire,status,kind},count) {
 
 
 // The raw cap applies before replacing verified fixture identifiers for comparisons.
-export function permissionRow(sample,count,sha,role) {
+export function permissionRow(sample,count,sha,role,mode) {
   const {probe:name,wire,status,kind} = sample;
   if (name === 'privateCatalog') {
     const row = analyzeRow({stage:'permissionCold',profile:'private',kind:'legacy',name:'tools/list',
@@ -126,7 +131,8 @@ export function permissionRow(sample,count,sha,role) {
   }
   const profile = {hidden:'legacy',write:'read',module:role==='guest'?'moduleViewer':'legacy',
     privateRead:'private',other:'privateOther',gatewayMiss:'gatewayMiss'}[name];
-  const cold = ['moduleViewer','privateOther','gatewayMiss'].includes(profile);
+  const cold = (name==='write' && ['small','large'].includes(mode) && sample.round===3) ||
+    ['moduleViewer','privateOther','gatewayMiss'].includes(profile);
   const row = {...probe(sample,count),probe:name,stage:cold?'permissionCold':'permission',profile,concurrency:1};
   for (const key of ['oauthReads','reads','statements','authWrites','taskReads']) {
     row[key] = sample[key];

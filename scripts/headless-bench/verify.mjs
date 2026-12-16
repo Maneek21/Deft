@@ -42,10 +42,15 @@ export async function catalogPages(next) {
   return pages;
 }
 
-export async function walkCatalogs(firstPages, next) {
+export async function walkCatalogs(firstPages, next, expires=Infinity, now=()=>performance.now()) {
   return Promise.all(firstPages.map((first,i) => {
     if (first.timedOut || first.status !== 200) return [first];
-    return catalogPages(cursor => cursor === undefined ? first : next(i,cursor));
+    return catalogPages(cursor => {
+      if (cursor===undefined) return first;
+      const remaining=expires-now();
+      if (remaining<=0) throw Object.assign(Error('Timeout'),{code:'BENCH_TIMEOUT'});
+      return next(i,cursor,remaining);
+    });
   }));
 }
 

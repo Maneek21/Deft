@@ -73,25 +73,31 @@ test('write normalization requires a string identifier',()=>{
   assert.throws(()=>verify.comparable('task_create',{content:[{text:JSON.stringify({id})}]},1));
 });
 
-test('quick host records every request and stops immediately on a full miss timeout',async t=>{
+test('host records quick and round three requests and stops immediately on a full miss timeout',async t=>{
   const {drive}=await import('../../../../scripts/headless-bench/driver.mjs');
   const {EventEmitter}=await import('node:events');
   const {PassThrough}=await import('node:stream');
   const {mkdtempSync,readFileSync,writeFileSync,rmSync}=await import('node:fs');
   const {tmpdir}=await import('node:os');
   const {join}=await import('node:path');
-  for(const timeout of [true,false]) {
+  for(const [timeout,controlled] of [[true,false],[false,false],[false,true]]) {
     const dir=mkdtempSync(join(tmpdir(),'bench-host-'));
     t.after(()=>rmSync(dir,{recursive:true,force:true}));
     writeFileSync(join(dir,'fixture.json'),JSON.stringify({day:1}));
     const ops=[],created=[];
-    let calls=0;
+    let calls=0,setup=0,resets=0;
     const launch=()=>{
       const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough()});
       const send=data=>child.stdout.write('@bench '+JSON.stringify(data)+'\n');
+      if (controlled) send({cpu:{version:2,quota:12500,period:200000}});
       send({ready:true});
       child.stdin.on('data',line=>{
-        const {id,op,profile,requests,deadline}=JSON.parse(line);
+        const {id,op,profile,requests,deadline,prepare,reset}=JSON.parse(line);
+        if (reset) resets++;
+        if (prepare) {
+          assert.ok(reset && ['legacy','contributed','unrelated'].includes(profile));
+          setup++;
+        }
         ops.push(profile??op);
         if(op==='finish'){
           send({id,complete:true});
@@ -116,17 +122,25 @@ test('quick host records every request and stops immediately on a full miss time
       });
       return child;
     };
-    const run=()=>drive([dir,'quick','member','1'],launch,()=>({
-      calls,reads:calls,hidden:'same',created:created.slice(),total:created.length,counter:created.length}));
+    const run=()=>drive(controlled?[dir,'small','guest','3']:[dir,'quick','member','1'],launch,()=>({
+      calls:calls+setup,reads:calls,hidden:'same',created:created.slice(),total:created.length,counter:created.length}));
     if(timeout) {
       await assert.rejects(run(),/Timeout/);
       assert.equal(ops.at(-1),'gatewayMiss');
     } else {
       await run();
       const rows=readFileSync(join(dir,'samples.ndjson'),'utf8').trim().split('\n').map(JSON.parse);
-      assert.equal(rows.filter(r=>r.request).length,22);
+      if (controlled) {
+        assert.equal(setup,29);
+        assert.equal(resets,35);
+        assert.equal(rows.filter(r=>r.stage==='warm').length,3600);
+        assert.ok(rows.filter(r=>r.stage==='warm').every(r=>r.blockElapsedMs>0 && r.blockElapsedMs<300000));
+        assert.equal(rows.find(r=>r.probe==='write').round,3);
+        assert.equal(ops.includes('read'),false);
+        assert.equal(ops[ops.indexOf('permissions')-1],'legacy');
+      } else assert.equal(rows.filter(r=>r.request).length,22);
       assert.equal(rows.at(-1).complete,true);
-      assert.equal(rows.at(-1).writes,1);
+      assert.equal(rows.at(-1).writes,controlled?0:1);
     }
   }
 });

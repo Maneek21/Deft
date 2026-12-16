@@ -52,14 +52,14 @@ test('valid oversized module and private catalog supply failing inventory while 
 test('a long historical series refreshes outside timing, and a block crossing expiry fails',async()=>{
   let clock=0,primes=0;
   const samples=[];
-  await driver.historicalSeries(async()=>{primes++;clock+=70000},async c=>{
+  await driver.timedSeries(async()=>{primes++;clock+=70000},async c=>{
     clock+=1300;
     samples.push(c);
   },()=>clock);
   assert.equal(primes,4);
   assert.equal(samples.filter(c=>c===1).length,200);
   assert.equal(samples.filter(c=>c===4).length,50);
-  await assert.rejects(driver.historicalSeries(async()=>{},async()=>{clock+=7000},()=>clock),/expiry/);
+  await assert.rejects(driver.timedSeries(async()=>{},async()=>{clock+=7000},()=>clock),/expiry/);
 });
 
 test('a timed sample cannot fall back to the worker clock or hide a route regression',()=>{

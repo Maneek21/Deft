@@ -55,6 +55,7 @@ test('all nine cells require the correct timed catalog profiles and permission r
       rows.push({name,stage,profile,round,concurrency,ok:true,failures:[],ms:1,routeMs:1,reads:2,taskReads:1,
         statements:3,oauthReads:1,kind:'legacy',...extra});
     for (const r of mode==='quick'?[1]:[1,2,3]) for (const p of ['gateway','gatewayOAuth']) for (const stage of ['lookupCold','lookupWarm']) add('tools/list',stage,p,r);
+    if (mode!=='quick') add('tools/list','permissionPrime','legacy',3);
     add('tools/list','cold');
     for (const p of ['legacy','read','group','personal','employee','contributed','unrelated']) add('tools/list','catalog',p);
     for (const limit of [1,20,50]) add('list_my_tasks','growth','legacy',1,1,{returned:limit,request:{params:{arguments:{limit}}}});
@@ -64,8 +65,9 @@ test('all nine cells require the correct timed catalog profiles and permission r
     if (mode!=='quick') pairs.push(['tools/list','contributed'],['tools/list','unrelated'],['tools/list','gateway'],['tools/list','gatewayOAuth']);
     for (const [tool,p] of pairs) for (let r=1;r<=(mode==='quick'?1:3);r++) {
       add(tool,'warmup',p,r);
+      if (mode!=='quick' && !p.startsWith('gateway')) for (let block=1;block<=4;block++) add('tools/list','blockPrime',p,r,1,{block,series:tool});
       if (p.startsWith('gateway')) for (let i=0;i<3;i++) add(tool,'reprime',p,r);
-      if (mode!=='quick') for (const c of [1,4]) for (let i=0;i<200;i++) add(tool,'warm',p,r,c);
+      if (mode!=='quick') for (const c of [1,4]) for (let i=0;i<200;i++) add(tool,'warm',p,r,c,{block:(c===1?1:3)+Math.floor(i/100),blockElapsedMs:i+1});
     }
     const checks = {hiddenTaskDenied:true,readOnlyWriteDenied:true,moduleParity:true,privateRead:true,unrelatedCredentialDenied:true};
     const end = {complete:true,writes:role==='guest'?0:mode==='quick'?1:1203,checks};
@@ -75,6 +77,12 @@ test('all nine cells require the correct timed catalog profiles and permission r
       if (row.concurrency===1 || rows.indexOf(row)%4===0) row.batchComparisons={gateway:0,prefix:0};
     }
     assert.deepEqual(summarize(info,rows,end).failures,[]);
+    if (mode!=='quick') {
+      const sample=rows.find(row=>row.stage==='warm' && row.round===3 && row.profile==='legacy');
+      sample.blockElapsedMs=300001;
+      assert.ok(summarize(info,rows,end).invalid.length);
+      sample.blockElapsedMs=1;
+    }
     delete rows[1].batchComparisons;
     assert.ok(summarize(info,rows,end).invalid.length);
     rows[1].batchComparisons={gateway:0,prefix:0};

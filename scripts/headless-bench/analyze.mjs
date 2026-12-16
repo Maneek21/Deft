@@ -32,7 +32,7 @@ for await (const line of createInterface({ input: createReadStream(dir + '/sampl
   }
   if (sample.database) { database.push(sample); continue; }
   if (sample.complete) { end = sample; continue; }
-  if (sample.probe) { probes.push(permissionRow(sample,count,sha,role)); continue; }
+  if (sample.probe) { probes.push(permissionRow(sample,count,sha,role,mode)); continue; }
   const row = analyzeRow(sample, ids, count, sha);
   const key = [row.name, row.profile, row.stage, row.request.params.arguments?.limit, row.ok].join('/');
   if (!examples.has(key)) examples.set(key, { ...row, responses:sample.pages.map(p => project(p.wire)) });

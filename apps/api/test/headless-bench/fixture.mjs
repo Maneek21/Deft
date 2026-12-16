@@ -145,6 +145,17 @@ export async function credentials({ org_id, user_id, role }, round) {
   return tokens;
 }
 
+// Restore the same synthetic last-use state before each untimed block opener.
+// Keep grants, token lifetime, scopes and the actual authentication path intact.
+export async function prepareBlock(orgId,tokens,profile) {
+  const table=profile==='legacy'?schema.oauthAccessTokens:schema.mcpTokens;
+  const identity=profile==='legacy'
+    ? eq(table.token_hash,oauth.sha256(tokens.legacy))
+    : eq(table.id,tokens.fixtureIds[profile]);
+  const result=await db.update(table).set({last_used_at:null}).where(and(eq(table.org_id,orgId),identity));
+  if (result.rowCount!==1) throw Error('Credential setup');
+}
+
 export async function employee({ org_id, user_id }, slug='courier', hash=null) {
   const id = randomUUID(), agent = randomUUID();
   await db.insert(schema.users).values({ id: agent, kind: 'agent', name: 'Courier', email: agent + '@example.test' });
