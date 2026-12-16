@@ -1,8 +1,8 @@
 /**
  * S1 fix round 1: MCP document_comment for people and agent employees.
  *
- * - A person with comment access comments now, as themselves; a viewer is
- *   refused, and so is a call without an idempotency_key.
+ * - Public personal calls are unavailable. The independent comment writer
+ *   still checks the actor, records attribution and deduplicates delivery.
  * - One request is the caller (a person and their client, or the employee),
  *   its idempotency_key, the document, the block, the quote and the body, as
  *   document_edit's requests are: a retry replays the first call's outcome
@@ -21,6 +21,7 @@ import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixtur
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const { HUMAN_TOOLS } = await import('../src/lib/mcp-tools/human.js');
+const { commentAsPerson, commentRequestKey, CommentRefusal } = await import('../src/lib/document-comments.js');
 const { ALL_TOOLS } = await import('../src/lib/mcp-tools/index.js');
 const { closeDb } = await import('../src/lib/db.js');
 const { agentRoutes } = await import('../src/routes/agent.js');
@@ -120,39 +121,50 @@ async function memberDocument(label: string) {
   return twoBlocks(drive, token(label), `MCP ${label}`);
 }
 
-test('document_comment: a person with comment access comments as themselves; a viewer and a call without a key are refused', { skip }, async () => {
-  const { member, member2, guest } = fx.people;
+async function domainComment(input: Record<string, unknown>, ctx: ReturnType<typeof personCtx>) {
+  const key = commentRequestKey(ctx.org_id, ['person', ctx.user_id, ctx.client_id, String(input.idempotency_key)], input);
+  assert.ok(key);
+  return commentAsPerson(ctx.user_id, ctx.org_id, input, key);
+}
+
+async function assertUnavailable(input: Record<string, unknown>, ctx: ReturnType<typeof personCtx>) {
+  const result = await person(input, ctx);
+  assert.equal(result.isError, true);
+  assert.deepEqual(result.content, { code: 'TOOL_UNAVAILABLE', error: 'This tool is not available yet.' });
+}
+
+test('personal comments are unavailable regardless of key or target access', { skip }, async () => {
+  const { member2, guest } = fx.people;
   const doc = await memberDocument('person');
   await fx.share(doc.id, { user: member2 }, 'comment');
   await fx.share(doc.id, { user: guest }, 'view');
   const body = token('pbody');
 
-  const made = await person({ document_id: doc.id, block_id: doc.a, quote: 'Alpha', body_markdown: `Question ${body}`, idempotency_key: `p-${run}` },
-    personCtx(member2));
-  assert.equal(made.isError, false, made.text);
-  assert.equal(made.content.commented, true);
-  assert.equal(made.content.document_id, doc.id);
+  const input = { document_id: doc.id, block_id: doc.a, quote: 'Alpha', body_markdown: `Question ${body}`, idempotency_key: `p-${run}` };
+  const denied = { document_id: doc.id, body_markdown: 'Nope', idempotency_key: `v-${run}` };
+  await assertUnavailable(input, personCtx(member2));
+  await assertUnavailable(denied, personCtx(guest));
+  await assertUnavailable(denied, personCtx(fx.people.outsider));
+  await assertUnavailable({ document_id: doc.id, body_markdown: 'No key' }, personCtx(member2));
+  assert.deepEqual(await threadsOf(doc.id), []);
+
+  // Retain the real writer's ACL, anchor and attribution checks independently.
+  await assert.rejects(domainComment(denied, personCtx(guest)), { code: 'FORBIDDEN_ROLE' });
+  await assert.rejects(domainComment(denied, personCtx(fx.people.outsider)), CommentRefusal);
+  const made = await domainComment(input, personCtx(member2));
+  assert.equal(made.replayed, false);
+  assert.equal(made.document_id, doc.id);
   const [thread, ...more] = await threadsOf(doc.id);
   assert.equal(more.length, 0);
-  assert.equal(made.content.comment_id, thread.id);
-  assert.equal(made.content.url, `/d/${doc.id}?comment=${thread.id}`);
+  assert.equal(made.id, thread.id);
   assert.deepEqual([thread.author_user_id, thread.agent_user_id, thread.block_id, thread.is_deleted], [member2, null, doc.a, false]);
   assert.deepEqual(thread.anchor, { quote: 'Alpha' });
   assert.ok(thread.body_text.includes(body));
-  assert.ok(!made.text.includes(body), 'the answer holds no comment text');
-
-  const viewer = await person({ document_id: doc.id, body_markdown: 'Nope', idempotency_key: `v-${run}` }, personCtx(guest));
-  assert.equal(viewer.isError, true);
-  assert.equal(viewer.content.code, 'FORBIDDEN_ROLE', viewer.text);
-  const outsider = await person({ document_id: doc.id, body_markdown: 'Nope', idempotency_key: `o-${run}` }, personCtx(fx.people.outsider));
-  assert.equal(outsider.isError, true);
-  const keyless = await person({ document_id: doc.id, body_markdown: 'No key' }, personCtx(member2));
-  assert.equal(keyless.isError, true);
-  assert.equal(keyless.content.code, 'IDEMPOTENCY_KEY_REQUIRED', keyless.text);
-  assert.equal((await threadsOf(doc.id)).length, 1, 'nothing more is stored');
+  assert.ok(!JSON.stringify(made).includes(body), 'the writer returns references only');
+  assert.equal((await threadsOf(doc.id)).length, 1);
 });
 
-test('document_comment: a person\'s retry with the same key replays the same comment, by references, with no second thread or notification', { skip }, async () => {
+test('the public comment never replays and the independent writer deduplicates by client', { skip }, async () => {
   const { member2 } = fx.people;
   const doc = await memberDocument('retry');
   await fx.share(doc.id, { user: member2 }, 'comment');
@@ -160,29 +172,35 @@ test('document_comment: a person\'s retry with the same key replays the same com
   // The member is mentioned, so the first call tells someone.
   const args = { document_id: doc.id, block_id: doc.b, body_markdown: `Retry ${body} [[deft:person:${fx.people.member}]]`, idempotency_key: `r-${run}` };
 
-  const first = await person(args, personCtx(member2));
-  assert.equal(first.isError, false, first.text);
-  const commentId = first.content.comment_id;
+  const raced = { ...args, idempotency_key: `race-${run}` };
+  const other = personCtx(member2, `s1-other-client-${run}`);
+  await assertUnavailable(args, personCtx(member2));
+  await assertUnavailable(args, personCtx(member2));
+  await Promise.all([assertUnavailable(raced, personCtx(member2)), assertUnavailable(raced, personCtx(member2))]);
+  await assertUnavailable(args, other);
+  assert.deepEqual(await threadsOf(doc.id), []);
+
+  const first = await domainComment(args, personCtx(member2));
+  assert.equal(first.replayed, false);
+  const commentId = first.id;
   const notices = await noticeCount(commentId);
   assert.equal(notices, 1, 'the mentioned member is told once');
-  const again = await person(args, personCtx(member2));
-  assert.equal(again.isError, false, again.text);
-  assert.equal(again.content.comment_id, commentId, 'the same comment');
-  assert.equal(again.content.replayed, true);
-  assert.ok(!again.text.includes(body), 'the replay holds no comment text');
+  const again = await domainComment(args, personCtx(member2));
+  assert.equal(again.id, commentId);
+  assert.equal(again.replayed, true);
+  assert.ok(!JSON.stringify(again).includes(body), 'the replay holds no comment text');
   assert.equal((await threadsOf(doc.id)).length, 1, 'no second thread');
   assert.equal(await noticeCount(commentId), notices, 'no second notification');
 
   // Two calls at once with a new key: one thread, both answers name it.
-  const raced = { ...args, idempotency_key: `race-${run}` };
-  const [x, y] = await Promise.all([person(raced, personCtx(member2)), person(raced, personCtx(member2))]);
-  assert.equal(x.isError || y.isError, false, `${x.text} ${y.text}`);
-  assert.equal(x.content.comment_id, y.content.comment_id);
+  const [x, y] = await Promise.all([domainComment(raced, personCtx(member2)), domainComment(raced, personCtx(member2))]);
+  assert.notEqual(x.replayed, y.replayed);
+  assert.equal(x.id, y.id);
   assert.equal((await threadsOf(doc.id)).length, 2, 'one more thread for the raced request');
 
   // The key is the caller's: another client, or another person, with the same key is its own request.
-  const otherClient = await person(args, personCtx(member2, `s1-other-client-${run}`));
-  assert.notEqual(otherClient.content.comment_id, commentId);
+  const otherClient = await domainComment(args, other);
+  assert.notEqual(otherClient.id, commentId);
   assert.equal((await threadsOf(doc.id)).length, 3);
 });
 
@@ -279,16 +297,19 @@ async function runCommentNoticeJobs(commentId: string, times = 1): Promise<numbe
   return rows.length;
 }
 
-test('owner review (a): a person\'s MCP retry with the same key makes no second comment, job or notice, however often the job runs', { skip }, async () => {
+test('owner review (a): independent comment retries make one job and notice, however often the job runs', { skip }, async () => {
   const { member2 } = fx.people;
   const doc = await memberDocument('durable-retry');
   await fx.share(doc.id, { user: member2 }, 'comment');
   const args = { document_id: doc.id, body_markdown: `Durable ${token('drbody')} [[deft:person:${fx.people.member}]]`, idempotency_key: `dr-${run}` };
-  const first = await person(args, personCtx(member2));
-  assert.equal(first.isError, false, first.text);
-  const commentId = first.content.comment_id;
-  const again = await person(args, personCtx(member2));
-  assert.equal(again.content.replayed, true);
+  await assertUnavailable(args, personCtx(member2));
+  await assertUnavailable(args, personCtx(member2));
+  assert.deepEqual(await threadsOf(doc.id), []);
+  const first = await domainComment(args, personCtx(member2));
+  assert.equal(first.replayed, false);
+  const commentId = first.id;
+  const again = await domainComment(args, personCtx(member2));
+  assert.equal(again.replayed, true);
   assert.equal(await runCommentNoticeJobs(commentId, 2), 1, 'one notice job for the comment, not one per call');
   assert.equal((await threadsOf(doc.id)).length, 1, 'one thread');
   assert.equal(await noticeCount(commentId), 1, 'the mentioned member is told once');

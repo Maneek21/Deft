@@ -4,8 +4,8 @@
  * document_create and document_edit (spec 5.7; plan Task M8 with the 25 Nov
  * consult's changes; the M8 dispatch's rulings 1-5).
  *
- * - A person's document_edit lands by their own setting: the call is their
- *   own instruction (no phrase needed), and their mode can only lower it.
+ * - Public personal writes are unavailable. Exercise landing and contention
+ *   directly on the underlying writer, independently of MCP admission.
  * - An employee uses its own grants, never an open drive's default role. Its
  *   document_edit needs a work item (a pending mention or task assignment);
  *   the asker is the work item's requester, the asker's words its source
@@ -42,6 +42,9 @@ const { db, closeDb } = await import('../src/lib/db.js');
 const { shouldConsumeAgentDailyActionBudget } = await import('../src/lib/agent-tool-policy.js');
 /** The module itself, for test seams (RED runs against older code). */
 const writeTools = await import('../src/lib/agent-document-write-tools.js') as Record<string, any>;
+const { executeAction, executeActionDirect } = await import('../src/lib/agent-actions.js');
+const { mcpDocumentEditRequestKey, personEditPath, runMcpDocumentEditCall } = await import('../src/lib/agent-document-write-tools.js');
+const { wasReplayed } = await import('../src/lib/mcp-tools/human/idempotency.js');
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -184,7 +187,7 @@ async function agentVersions(documentId: string): Promise<any[]> {
 
 const replaceB = (doc: { id: string; b: string }, body: string, extra: Record<string, unknown> = {}) => ({
   document_id: doc.id, ops: [{ op: 'replace', block_id: doc.b, markdown: body }], summary: 'Tighten the second paragraph',
-  // A person's edit needs one (fix round 1, I5); an employee's ignores it.
+  // Independent writer tests use this key to exercise claim ownership.
   idempotency_key: `m8-${randomUUID()}`, ...extra,
 });
 
@@ -198,7 +201,70 @@ async function privateDrive(members: Array<[string, 'view' | 'comment' | 'edit' 
 // ---------------------------------------------------------------------------
 // The brief's tests
 
-test('a person\'s MCP document_edit lands by their own setting', { skip }, async () => {
+const unavailable = { code: 'TOOL_UNAVAILABLE', error: 'This tool is not available yet.' };
+
+async function effectCounts() {
+  const tables = ['agent_actions', 'document_suggestions', 'document_comments', 'native_create_requests',
+    'job_queue', 'notifications', 'attention_items', 'action_receipts'];
+  return Promise.all(tables.map(async table =>
+    (await fx.client.query('SELECT count(*) FROM ' + table + ' WHERE org_id = $1', [fx.orgId])).rows));
+}
+
+for (const [name, input] of [
+  ['document_edit', { ops: [{ op: 'append', markdown: 'No change' }], summary: 'Append' }],
+  ['sheet_write_cells', { ops: [{ op: 'set_cells', cells: [{ cell: 'A1', raw: 42 }] }], summary: 'Set' }],
+  ['document_comment', { body_markdown: 'No notice' }],
+] as const) {
+  test(name + ' refuses scoped personal calls before effects, receipts and delivery', { skip }, async () => {
+    const doc = await twoBlocks(fx.workspaceDriveId, token(name), 'Unchanged');
+    const snapshot = () => Promise.all([blocks(doc.id), agentVersions(doc.id), effectCounts()]);
+    const before = await snapshot();
+    const args = { ...input, document_id: doc.id };
+    const keyed = { ...args, idempotency_key: 'repeat' };
+    const actor = personCtx(fx.people.member);
+    for (const ctx of [actor, { ...actor, principal_kind: 'oauth' as const, client_id: 'client', grant_id: 'grant' }]) {
+      const calls = [args, keyed, keyed, { ...keyed, mode: 'suggest' }, { ...keyed, mode: 'direct' }];
+      await Promise.all(calls.map(async payload => {
+        const result = await HUMAN_TOOLS[name]!(payload, ctx);
+        assert.deepEqual(result, { isError: true, content: [{ type: 'text', text: JSON.stringify(unavailable) }] });
+        assert.equal(wasReplayed(result), false);
+      }));
+    }
+    assert.deepEqual(await snapshot(), before);
+  });
+
+  test(name + ' retains personal scope and identity denials', { skip }, async () => {
+    const actor = personCtx(fx.people.member);
+    const before = await effectCounts();
+    for (const [ctx, code] of [
+      [{ ...actor, scopes: ['read:workspace'] }, 'SCOPE_MISSING'],
+      [{ ...actor, token_id: undefined }, 'FORBIDDEN'],
+      [{ ...actor, principal_kind: 'oauth' as const, client_id: 'client' }, 'FORBIDDEN'],
+    ] as const) {
+      const result = await HUMAN_TOOLS[name]!(input, { ...ctx, scopes: [...ctx.scopes] });
+      assert.equal(result.isError, true);
+      assert.equal(JSON.parse(result.content[0]!.text).code, code);
+      assert.equal(wasReplayed(result), false);
+    }
+    assert.deepEqual(await effectCounts(), before);
+  });
+}
+
+// Exercise the actual edit engine and its ownership hooks independently of public tool availability.
+async function domainEdit(input: Record<string, unknown>, ctx = personCtx(fx.people.member)): Promise<Answer> {
+  const key = mcpDocumentEditRequestKey(ctx.org_id,
+    ['person', ctx.user_id, `personal-token:${ctx.token_id}`, String(input.idempotency_key)], input);
+  assert.ok(key);
+  const outcome = await runMcpDocumentEditCall({
+    orgId: ctx.org_id, askerId: ctx.user_id, input, askerMessageText: null, key, path: personEditPath(),
+    executeDirect: executeActionDirect, executeExisting: executeAction,
+  });
+  const actionId = outcome.pending?.existingActionId;
+  const content = actionId ? { ...outcome.reply, action_id: actionId } : outcome.reply;
+  return { isError: !!outcome.failed, content, text: JSON.stringify(content) };
+}
+
+test('the edit engine respects personal settings independently of public MCP', { skip }, async () => {
   const { member } = fx.people;
   await setTrust('standard');
 
@@ -206,7 +272,7 @@ test('a person\'s MCP document_edit lands by their own setting', { skip }, async
   await setMode(member, 'direct');
   const direct = await twoBlocks(fx.workspaceDriveId, token('pdirect'), 'Person direct');
   const body = `Beta ${token('pdbody')}`;
-  const applied = await person('document_edit', replaceB(direct, body));
+  const applied = await domainEdit(replaceB(direct, body));
   assert.equal(applied.isError, false, applied.text);
   assert.equal(applied.content.landing, 'direct');
   assert.equal(applied.content.reason, 'mode_direct');
@@ -224,7 +290,7 @@ test('a person\'s MCP document_edit lands by their own setting', { skip }, async
   // "Always suggest first": a suggestion only they review, nothing written.
   await setMode(member, 'suggest');
   const suggested = await twoBlocks(fx.workspaceDriveId, token('psuggest'), 'Person suggest');
-  const queued = await person('document_edit', replaceB(suggested, `Beta ${token('psbody')}`));
+  const queued = await domainEdit(replaceB(suggested, `Beta ${token('psbody')}`));
   assert.equal(queued.isError, false, queued.text);
   assert.equal(queued.content.landing, 'suggest');
   assert.equal(queued.content.reason, 'mode_suggest');
@@ -245,31 +311,31 @@ test('a person\'s MCP document_edit lands by their own setting', { skip }, async
 
   // Their mode "direct" never goes above their setting; "suggest" lowers it.
   const raised = await twoBlocks(fx.workspaceDriveId, token('praise'), 'Person raise');
-  const notRaised = await person('document_edit', replaceB(raised, 'Beta raised', { mode: 'direct' }));
+  const notRaised = await domainEdit(replaceB(raised, 'Beta raised', { mode: 'direct' }));
   assert.equal(notRaised.content.landing, 'suggest', notRaised.text);
   assert.equal(notRaised.content.reason, 'mode_suggest');
   await setMode(member, 'direct');
   const lowered = await twoBlocks(fx.workspaceDriveId, token('plower'), 'Person lower');
-  const lower = await person('document_edit', replaceB(lowered, 'Beta lowered', { mode: 'suggest' }));
+  const lower = await domainEdit(replaceB(lowered, 'Beta lowered', { mode: 'suggest' }));
   assert.equal(lower.content.landing, 'suggest', lower.text);
   assert.equal(lower.content.reason, 'request_suggest');
 
   // Conservative and a suggestions-only drive still apply.
   await setTrust('conservative');
   const conservative = await twoBlocks(fx.workspaceDriveId, token('pcons'), 'Person conservative');
-  const cons = await person('document_edit', replaceB(conservative, 'Beta conservative'));
+  const cons = await domainEdit(replaceB(conservative, 'Beta conservative'));
   assert.equal(cons.content.reason, 'conservative_trust', cons.text);
   await setTrust('standard');
   const onlySuggest = await privateDrive([[member, 'full']]);
   await fx.client.query('UPDATE drives SET agent_suggest_only = true WHERE id = $1', [onlySuggest]);
   const suggestOnly = await twoBlocks(onlySuggest, token('pso'), 'Person suggest-only');
-  const so = await person('document_edit', replaceB(suggestOnly, 'Beta suggest-only'));
+  const so = await domainEdit(replaceB(suggestOnly, 'Beta suggest-only'));
   assert.equal(so.content.reason, 'drive_suggest_only', so.text);
 
   // A person who can only comment is refused.
   const commentDrive = await privateDrive([[fx.people.member2, 'comment']]);
   const commentOnly = await twoBlocks(commentDrive, token('pcomment'), 'Comment only');
-  const refused = await person('document_edit', replaceB(commentOnly, 'Beta'), personCtx(fx.people.member2));
+  const refused = await domainEdit(replaceB(commentOnly, 'Beta'), personCtx(fx.people.member2));
   assert.equal(refused.isError, true);
   assert.equal(refused.content.reason, 'asker_cannot_edit', refused.text);
   assert.equal(refused.content.error, 'You can only comment on this document');
@@ -549,12 +615,12 @@ test('ruling 4: a retry decides a claim refused before again (C1), and a claim b
   const args = replaceB(doc, `Beta ${token('c1body')}`, { idempotency_key: key });
   const ctx = personCtx(member2);
   // C1: refused while they can only comment; given edit, the same request decides again and writes, under the same claim.
-  const first = await person('document_edit', args, ctx);
+  const first = await domainEdit(args, ctx);
   assert.equal(first.content.reason, 'asker_cannot_edit', first.text);
   const [claim] = await editActions(doc.id);
   assert.ok(claim.executed_at && claim.error, 'the claim was settled with the refusal');
   await fx.addDriveMember(driveId, { user: member2 }, 'edit');
-  const retried = await person('document_edit', args, ctx);
+  const retried = await domainEdit(args, ctx);
   assert.equal(retried.isError, false, retried.text);
   assert.equal(retried.content.landing, 'direct');
   const after = await editActions(doc.id);
@@ -563,14 +629,14 @@ test('ruling 4: a retry decides a claim refused before again (C1), and a claim b
   assert.deepEqual(retried.content.undo, { action_id: claim.id });
   assert.equal((await blocks(doc.id))[1]![1], `Beta ${token('c1body')}`);
   // A retry once applied answers it again; it writes nothing more.
-  const again = await person('document_edit', args, ctx);
+  const again = await domainEdit(args, ctx);
   assert.equal(again.content.reason, 'already_applied', again.text);
   assert.equal((await agentVersions(doc.id)).length, 1);
 
   // C2: a refused claim (a block that isn't there), its row held by a write in flight: the retry doesn't wait.
   const busyKey = `m8-c2-${run}`;
   const missing = { document_id: doc.id, ops: [{ op: 'replace', block_id: 'no-such-block', markdown: 'x' }], summary: 'Fix', idempotency_key: busyKey };
-  const refused = await person('document_edit', missing, ctx);
+  const refused = await domainEdit(missing, ctx);
   assert.equal(refused.content.code, 'BLOCK_NOT_FOUND', refused.text);
   const busyClaim = (await editActions(doc.id)).find((row) => row.id !== claim.id)!;
   const holder = new pg.Client({ connectionString: url! });
@@ -580,7 +646,7 @@ test('ruling 4: a retry decides a claim refused before again (C1), and a claim b
     await holder.query('SELECT id FROM agent_actions WHERE id = $1 FOR UPDATE', [busyClaim.id]);
     const started = Date.now();
     const busy = await Promise.race([
-      person('document_edit', missing, ctx),
+      domainEdit(missing, ctx),
       new Promise<Answer>((resolve) => setTimeout(() => resolve({ isError: true, content: { code: 'WAITED' }, text: 'waited' }), 5_000)),
     ]);
     assert.equal(busy.content.code, 'EDIT_TAKEN_OVER', busy.text);
@@ -590,7 +656,7 @@ test('ruling 4: a retry decides a claim refused before again (C1), and a claim b
     await holder.end();
   }
   // Released: the retry takes the refused claim over and decides again (still refused, the same claim).
-  const decidedAgain = await person('document_edit', missing, ctx);
+  const decidedAgain = await domainEdit(missing, ctx);
   assert.equal(decidedAgain.content.code, 'BLOCK_NOT_FOUND', decidedAgain.text);
   assert.equal((await editActions(doc.id)).length, 2, 'no new action');
 });
@@ -609,7 +675,9 @@ test('ruling 5: reads need read:workspace and writes write:workspace; legacy emp
   const readOnly = personCtx(fx.people.member, ['read:workspace']);
   assert.equal((await person('document_get', { document_id: doc.id }, readOnly)).isError, false);
   const noWrite = await person('document_edit', replaceB(doc, 'Beta'), readOnly);
-  assert.equal(noWrite.text, 'Missing MCP scope: write:workspace');
+  assert.equal(noWrite.isError, true);
+  assert.equal(noWrite.content.code, 'SCOPE_MISSING');
+  assert.match(noWrite.content.error, /Missing MCP scope: write:workspace/);
   assert.equal((await person('document_create', { title: 'x' }, readOnly)).text, 'Missing MCP scope: write:workspace');
   assert.equal((await person('document_get', { document_id: doc.id }, personCtx(fx.people.member, []))).text, 'Missing MCP scope: read:workspace');
   const employeeReadOnly = employeeCtx({ scopes: ['read:modules', 'read:workspace'] });
@@ -1084,7 +1152,7 @@ test('fix round 1 (I3): a refusal found inside the write is recorded as one, and
     writeTools._setBeforeDirectEditWriteHookForTest(null);
     await fx.addDriveMember(driveId, { user: member2 }, 'comment');
   });
-  const refused = await person('document_edit', args, personCtx(member2));
+  const refused = await domainEdit(args, personCtx(member2));
   writeTools._setBeforeDirectEditWriteHookForTest(null);
   assert.equal(refused.isError, true, refused.text);
   assert.equal(refused.content.landing, 'refuse', refused.text);
@@ -1094,7 +1162,7 @@ test('fix round 1 (I3): a refusal found inside the write is recorded as one, and
   assert.deepEqual(await blocks(doc.id), [[doc.a, 'Alpha intro'], [doc.b, 'Beta body']]);
   // Access back: the same request decides again and lands, under the same claim.
   await fx.addDriveMember(driveId, { user: member2 }, 'edit');
-  const retried = await person('document_edit', args, personCtx(member2));
+  const retried = await domainEdit(args, personCtx(member2));
   assert.equal(retried.content.landing, 'direct', retried.text);
   assert.deepEqual(retried.content.undo, { action_id: claim.id });
   assert.equal((await editActions(doc.id)).length, 1);
@@ -1118,7 +1186,7 @@ test('fix round 1 (I4): the deprecated note_update changes content through docum
   assert.deepEqual(await blocks(doc.id), [[doc.a, 'Alpha intro'], [doc.b, 'Beta body']]);
 });
 
-test('fix round 1 (I5): a person\'s document_edit needs an idempotency_key; an employee\'s retry is the same request', { skip }, async () => {
+test('I5: keyless personal edit is unavailable and an employee retry is the same request', { skip }, async () => {
   const { member } = fx.people;
   await setTrust('standard');
   await setMode(member, 'direct');
@@ -1126,7 +1194,7 @@ test('fix round 1 (I5): a person\'s document_edit needs an idempotency_key; an e
   const { idempotency_key: _dropped, ...unkeyed } = replaceB(doc, 'Beta unkeyed');
   const refused = await person('document_edit', unkeyed);
   assert.equal(refused.isError, true);
-  assert.equal(refused.content.code, 'IDEMPOTENCY_KEY_REQUIRED', refused.text);
+  assert.deepEqual(refused.content, unavailable);
   assert.ok(!/select|insert|agent_actions/i.test(refused.text), 'no SQL');
   assert.deepEqual(await editActions(doc.id), [], 'nothing claimed or written');
   const schema = buildHumanToolSchemas(toolSchemas as unknown as Array<Record<string, unknown>>).find((row) => row.name === 'document_edit') as any;
@@ -1222,7 +1290,8 @@ test('fix round 1 (T4): another workspace\'s document is not found, as a missing
   assert.deepEqual(foreignEdit.content, missingEdit.content, 'the same not-found');
   assert.ok(!foreignEdit.text.includes(secret));
   const personEdit = await person('document_edit', { document_id: foreign, ops: [{ op: 'replace', block_id: 'fx-b', markdown: 'Changed' }], summary: 'Fix', idempotency_key: `m8-t4-${run}` });
-  assert.equal(personEdit.content.code, 'DOCUMENT_NOT_FOUND', personEdit.text);
+  assert.equal(personEdit.isError, true);
+  assert.deepEqual(personEdit.content, unavailable);
   const { rows: [after] } = await fx.client.query('SELECT revision, content_text FROM documents WHERE id = $1', [foreign]);
   assert.equal(after.revision, revision);
   assert.ok(String(after.content_text).includes('Beta body') && !String(after.content_text).includes('Changed'));
@@ -1266,7 +1335,7 @@ test('fix round 1 (T7): C2 under contention: a call behind a write in flight ans
     // Fix round 3 (R3): every call started here, settled in the teardown whatever failed.
     const started: Array<Promise<Answer>> = [];
     const call = () => {
-      const answered = person('document_edit', args, ctx);
+      const answered = domainEdit(args, ctx);
       started.push(answered);
       return answered;
     };
@@ -1344,9 +1413,11 @@ test('fix round 1 (T8, #633): a database failure in a person\'s or an employee\'
   const doc = await twoBlocks(fx.workspaceDriveId, token('t8doc'), 'Faulty');
   await fx.share(doc.id, { user: fx.people.agentUser }, 'edit');
   const ask = await mention(member, 'Please tighten it, just do it');
+  const personalEdit = await rpc(personToken.raw, 'document_edit', replaceB(doc, 'Beta'));
+  assert.equal(personalEdit.isError, true);
+  assert.deepEqual(JSON.parse(personalEdit.text), unavailable);
   const outcomes = [
     await rpc(personToken.raw, 'document_create', { title: faultTitle, idempotency_key: `m8-t8c-${run}` }),
-    await rpc(personToken.raw, 'document_edit', replaceB(doc, 'Beta')),
     await rpc(employeeToken.raw, 'document_edit', replaceB(doc, 'Beta', { work_item_id: ask.workItemId })),
   ];
   await drop();
@@ -1609,12 +1680,12 @@ test('fix round 3 (R2, case 1): a call paused before its ownership check, its cl
         await releaseB.promise;
       }
     });
-    const a = person('document_edit', args, ctx);
+    const a = domainEdit(args, ctx);
     started.push(a);
     const aEarly = await within(Promise.race([aPaused.promise.then(() => null), a]), 'A reaches its write path');
     assert.equal(aEarly, null, `A answered before its write path: ${aEarly?.text}`);
     const [claimed] = await editActions(doc.id);
-    const b = person('document_edit', args, ctx);
+    const b = domainEdit(args, ctx);
     started.push(b);
     let bSettled = false;
     b.then(() => { bSettled = true; }, () => { bSettled = true; });
@@ -1685,12 +1756,12 @@ test('fix round 3 (R2, case 2): a call paused after its ownership check, its cla
         await releaseB.promise;
       }
     });
-    const a = person('document_edit', args, ctx);
+    const a = domainEdit(args, ctx);
     started.push(a);
     const aEarly = await within(Promise.race([aChecked.promise.then(() => null), a]), 'A passes its early ownership check');
     assert.equal(aEarly, null, `A answered before its write: ${aEarly?.text}`);
     const [claimed] = await editActions(doc.id);
-    const b = person('document_edit', args, ctx);
+    const b = domainEdit(args, ctx);
     started.push(b);
     const bEarly = await within(Promise.race([bInWrite.promise.then(() => null), b]), 'B takes the claim over and reaches its write');
     assert.equal(bEarly, null, `B answered before its write: ${bEarly?.text}`);
