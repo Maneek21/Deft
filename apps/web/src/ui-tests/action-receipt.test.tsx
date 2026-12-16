@@ -115,7 +115,8 @@ test('a room puts each receipt under its message, oldest first, with what the se
     // cannot answer for it (lib/room-approvals-read.ts, 170 retest).
     const refresh = source.slice(source.indexOf('const refreshApprovals = () => {'), source.indexOf('const refreshApprovals = () => {') + 400);
     assert.match(refresh, /if \(receiptsKey\) \{ markRoomApprovalsStale\(receiptsKey\); swrMutate\(receiptsKey\); \}/, path);
-    assert.match(source, /decide\(msg(Id|\.id), action, '(approve|reject)', refreshApprovals\)/, `${path}: a decision runs it`);
+    // The card may sit under the agent's later message (lib/approval-place.ts); the decision names the message asked in.
+    assert.match(source, /decide\(sourceId, action, '(approve|reject)', refreshApprovals\)/, `${path}: a decision runs it`);
   }
 });
 
