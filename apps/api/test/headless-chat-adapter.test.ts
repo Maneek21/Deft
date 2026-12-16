@@ -33,14 +33,14 @@ test('group-only and overlapping mentions wake each eligible private employee on
       if (scale && s.includes('from "user_groups"')) return {rows:roster().map(([,id]) => [id])};
       if (scale && s.includes('from "space_members"') && !s.includes('join "spaces"')) return {rows:roster().map(([,id]) => [id])};
       if (scale && s.includes('from "agent_employees"') && !s.includes('join "users"')) return {rows:roster()};
-      if (s.includes('from "spaces"') && s.includes('app_private_defty_seals')) return {rows:[[false,'private',false,'author']]};
+      if (s.includes('from "spaces"') && s.includes('app_private_defty_seals')) return {rows:[[false,'private',false,'author',null]]};
       if (s.includes('from "space_members"')) return {rows:s.includes('join "spaces"') ? [[false,'private',false]] : [['a'],['b']]};
       if (s.includes('from "spaces"')) return {rows:[['private']]};
       if (s.includes('from "user_groups"')) return {rows:[['a'],['b'],['outsider']]};
       if (s.includes('from "agent_employees"') && !s.includes('join "users"')) return {rows:[['ea','a'],['eb','b'],['ex','outsider']]};
       return {rows:[]};
     }
-    if (s.includes('from "org_members"')) return {rows:scale ? roster().map(([,id])=>[id]) : [['a'],['b']]};
+    if (s.includes('from "users"') || s.includes('from "org_members"')) return {rows:scale ? roster().map(([,id])=>[id]) : [['a'],['b']]};
     if (s.includes('from "agent_employees"')) {
       assert.ok(s.includes('for share'));
       if (scale) return {rows:roster().filter(([id]) => values.includes(id))};
@@ -48,7 +48,7 @@ test('group-only and overlapping mentions wake each eligible private employee on
       return {rows:[['ea','a'],['eb','b']]};
     }
     if (s.includes('from "space_members"')) {
-      assert.match(s,/for key share.*skip locked/i);
+      assert.match(s,/for key share.*nowait/i);
       return {rows:scale ? roster().map(([,id])=>[id]) : [['a']]};
     }
     if (s.includes('from "spaces"') && s.includes('for update')) return {rows:[['room','private']]};
@@ -83,7 +83,7 @@ function fixture(t: TestContext, tool: string, viewer = ctx, request: Record<str
   const {idempotency_key, ...payload} = request;
   const intent = mcpIntent(secret, writeScope(tool, idempotency_key, viewer), payload);
   const state = {busy:false, revoked:false, hidden:false, statements:[] as string[], projections:0, params:[] as unknown[],
-    lockError:'',roomType:'user_id' in request ? 'dm' : 'public'};
+    lockError:'',expired:false,roomType:'user_id' in request ? 'dm' : 'public'};
   let inside = false;
   t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => {
     assert.equal(inside, false);
@@ -94,6 +94,8 @@ function fixture(t: TestContext, tool: string, viewer = ctx, request: Record<str
     const sql = q.text.trim();
     state.statements.push(sql);
     assert.ok(inside);
+    if (sql.includes('join "oauth_access_tokens"')) return {rows:[[viewer.scopes,viewer.scopes,new Date(Date.now()+(state.expired ? -60000 : 60000))]]};
+    if (sql.includes('from "users"') || sql.includes('from "agent_employees"')) return {rows:[['peer']]};
     if (sql.includes('for update') && sql.includes('from "spaces"')) return {rows:[['room',state.roomType]]};
     if (sql.includes('pg_try_advisory_xact_lock')) return {rows:[{acquired:!state.busy}]};
     if (sql.includes('from "org_members"')) return {rows:[[viewer.role]]};
@@ -134,8 +136,13 @@ for (const [tool, call] of operations) {
     assert.match(projection,/anchor\.parent_id|WITH RECURSIVE/i);
     assert.match(projection,/FOR KEY SHARE/i);
     assert.match(projection,/for share of "messages" nowait/i);
-    state.roomType = 'dm';
-    assert.equal((await call(request,ctx)).isError,true,'room-only receipts cannot attest to the original DM peer');
+    for (const type of ['dm','agent_conversation']) {
+      state.roomType = type;
+      assert.match((await call(request,ctx)).content[0]!.text,/UNKNOWN_COMPLETION/);
+      state.hidden = true;
+      assert.doesNotMatch((await call(request,ctx)).content[0]!.text,/UNKNOWN_COMPLETION|posted/);
+      state.hidden = false;
+    }
   });
 
   test(tool + ' rejects a reply whose root was deleted before Defty setup', async t => {
@@ -144,7 +151,7 @@ for (const [tool, call] of operations) {
       const s = q.text.trim();
       seen.push(s);
       if (s.includes('join "mcp_tokens"')) return {rows:[[ctx.scopes]]};
-      if (s.includes('from "spaces"')) return {rows:[[false,'private',false,'author']]};
+      if (s.includes('from "spaces"')) return {rows:[[false,'private',false,'author',null]]};
       if (s.includes('WITH RECURSIVE')) return {rows:s.includes('is_deleted') ? [] : [{id:'gone'}]};
       if (s.includes('from "messages"')) return {rows:[['anchor','room']]};
       return {rows:[]};
@@ -212,6 +219,17 @@ test('only an access refresh on the same grant retains the receipt', async t => 
   assert.equal(state.projections, 1);
 });
 
+test('an OAuth credential expiring during a room wait cannot disclose a receipt',async t => {
+  const oauth: HumanToolContext = {...ctx,principal_kind:'oauth',client_id:'client',grant_id:'grant'};
+  const state = fixture(t,'send_message',oauth);
+  state.expired = true;
+  const result = await humanSendMessage(args,oauth);
+  assert.match(result.content[0]!.text,/FORBIDDEN/);
+  assert.doesNotMatch(result.content[0]!.text,/posted/);
+  assert.ok(state.statements.findLastIndex(s => s.includes('join "oauth_access_tokens"')) >
+    state.statements.findIndex(s => s.includes('for update')));
+});
+
 test('send rejects contradictory or malformed destinations before setup',async t => {
   const seen:string[] = [];
   t.mock.method(pg.Pool.prototype,'query',async(q:{text:string}) => {
@@ -221,6 +239,8 @@ test('send rejects contradictory or malformed destinations before setup',async t
     return {rows:[]};
   });
   for (const fields of [{target:'bad'}, {target:{name:1}}, {target:{email:1}}, {space_name:42}, {person_name:[]},
+    {space_id:'room',target:{space_name:'other'}},{user_id:'peer',email:'other@example.invalid'},
+    {user_id:'peer',target:{name:'Other'}},{email:'other@example.invalid',person_name:'Peer'},
     {space_id:'room',target:{space_id:'other'}},{space_id:'room',user_id:'peer'}, {thread_id:'a',parent_id:'b'}]) {
     const result = await humanSendMessage({...fields,content:'@defty help'} as Parameters<typeof humanSendMessage>[0],ctx);
     assert.match(result.content[0]!.text,/VALIDATION_ERROR/);
@@ -238,6 +258,12 @@ test('person retries use the original payload hash and a trimmed nested recipien
   assert.equal(wasReplayed(replay),true);
   assert.ok(state.params.includes('peer'));
   assert.ok(state.statements.at(-2)?.includes('for update'));
+  const order = ['from "users"','from "org_members"','from "agent_employees"','for update'];
+  let previous = -1;
+  for (const fragment of order) {
+    previous = state.statements.findIndex((s,i) => i > previous && s.includes(fragment));
+    assert.ok(previous >= 0,fragment);
+  }
   assert.match((await humanSendMessage({...request,user_id:'peer'},ctx)).content[0]!.text,/IDEMPOTENCY_CONFLICT/);
 });
 
@@ -311,7 +337,7 @@ for (const [name, call] of operations) {
       }
       if (!active) {
         if (sql.includes('from "space_members"')) return {rows:[[false,'public',false]]};
-        if (sql.includes('from "spaces"') && sql.includes('app_private_defty_seals')) return {rows:[[false,'public',false,'author']]};
+        if (sql.includes('from "spaces"') && sql.includes('app_private_defty_seals')) return {rows:[[false,'public',false,'author',null]]};
         if (sql.includes('from "spaces"')) return {rows:[['public']]};
         if (sql.includes('app_private_defty_seals') || sql.includes('from "agent_employees"')) return {rows:[]};
       }
