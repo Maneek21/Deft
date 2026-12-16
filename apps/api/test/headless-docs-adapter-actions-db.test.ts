@@ -8,7 +8,10 @@ import { env } from '../src/lib/env.js';
 import { mcpIntent } from '../src/lib/mcp-intent.js';
 import { test } from 'node:test';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
-import { setupDrivesFixture } from './fixtures/drives-fixture.js';
+import { documentRoutes } from '../src/routes/documents.js';
+import { uploadRoutes } from '../src/routes/upload.js';
+import { localFileStore } from '../src/lib/file-store.js';
+import { buildDrivesTestApp, setupDrivesFixture } from './fixtures/drives-fixture.js';
 import { startCollabTestServer } from './fixtures/collab-client.js';
 import { closeDb, db } from '../src/lib/db.js';
 import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
@@ -22,7 +25,7 @@ import { setAgentEditMode } from '../src/lib/document-edit-landing.js';
 import { restoreDocument, softDeleteDocument } from '../src/lib/documents.js';
 import { onDocumentEvent } from '../src/lib/document-events.js';
 
-test('threads and proposals commit with receipts while archive requires review', { skip: !safeTestDatabaseUrl() }, async () => {
+test('threads and proposals commit with receipts while archive requires review', { skip: !safeTestDatabaseUrl() }, async t => {
   const fx = await setupDrivesFixture('docactions');
   const server = await startCollabTestServer(fx);
   const { orgId, client, workspaceDriveId: driveId, people: { member } } = fx;
@@ -109,8 +112,8 @@ test('threads and proposals commit with receipts while archive requires review',
         [orgId, member]), { code: '55P03' });
     } finally {
       await client.query('ROLLBACK');
-      assert.equal(await waiting, 'FORBIDDEN_ROLE');
     }
+    assert.equal(await waiting, 'FORBIDDEN_ROLE');
     await fx.share(privateDoc, { user: member }, 'edit');
     await client.query('BEGIN');
     await client.query('SELECT id FROM drives WHERE org_id=$1 AND id=$2 FOR UPDATE', [orgId, privateDrive]);
@@ -122,8 +125,49 @@ test('threads and proposals commit with receipts while archive requires review',
     } catch (error) {
       await client.query('ROLLBACK');
       throw error;
-    } finally {
-      assert.equal(await pending, 'FORBIDDEN_ROLE');
+    }
+    assert.equal(await pending, 'FORBIDDEN_ROLE');
+
+    const web = buildDrivesTestApp([{ path: '/api/documents', app: documentRoutes }, { path: '/api/upload', app: uploadRoutes }]);
+    const headers = { 'x-drives-test-user': JSON.stringify({ id: member, org_id: orgId, role: 'member' }) };
+    const staged: string[] = [];
+    const removed: string[] = [];
+    t.mock.method(localFileStore, 'put', async (key: string) => { staged.push(key); });
+    t.mock.method(localFileStore, 'delete', async (key: string) => { removed.push(key); });
+    const counts = async (tables: string[]) => Promise.all(tables.map(async name =>
+      (await client.query('SELECT count(*) FROM ' + name + ' WHERE org_id=$1', [orgId])).rows[0].count));
+    for (const upload of [false, true]) {
+      for (const [role, status, code] of [[null, 404, 'NOT_FOUND'], ['view', 403, 'FORBIDDEN_ROLE'], ['edit', 409, 'CONFLICT']] as const) {
+        const destination = await fx.insertDrive({ kind: 'private' });
+        if (role) await fx.addDriveMember(destination, { user: member }, role);
+        const moving = await fx.insertDocument({ driveId, title: 'unchanged' });
+        const tables = ['files', 'document_attachments', 'document_versions'];
+        const before = await counts(tables);
+        const puts = staged.length;
+        const form = new FormData();
+        form.append('file', new Blob(['fixture'], { type: 'text/plain' }), 'fixture.txt');
+        await client.query('BEGIN');
+        await client.query('SELECT id FROM drives WHERE org_id=$1 AND id=$2 FOR UPDATE', [orgId, driveId]);
+        const request = upload
+          ? web.request('/api/upload?document_id=' + moving, { method: 'POST', headers, body: form })
+          : web.request('/api/documents/' + moving, { method: 'PATCH', headers: { ...headers, 'content-type': 'application/json' },
+            body: JSON.stringify({ title: 'stale rename' }) });
+        try {
+          await blockedByFixture();
+          await client.query('UPDATE documents SET drive_id=$3 WHERE org_id=$1 AND id=$2', [orgId, moving, destination]);
+          await client.query('COMMIT');
+        } catch (error) {
+          await client.query('ROLLBACK');
+          throw error;
+        }
+        const response = await request;
+        assert.equal(response.status, status);
+        assert.equal((await response.json() as { code: string }).code, code);
+        assert.equal((await client.query('SELECT title FROM documents WHERE org_id=$1 AND id=$2', [orgId, moving])).rows[0].title, 'unchanged');
+        assert.deepEqual(await counts(tables), before);
+        assert.equal(staged.length, puts + Number(upload));
+        assert.deepEqual(removed, staged);
+      }
     }
     await assert.rejects(run('document_comment', { ...comment, block_id: 'missing' }), { code: 'BLOCK_NOT_FOUND' });
     await assert.rejects(run('document_comment', comment, 'one', true), /before receipt/);
@@ -155,7 +199,8 @@ test('threads and proposals commit with receipts while archive requires review',
     const previousFlag = process.env.DEFT_SHEETS_ENABLED;
     try {
       process.env.DEFT_SHEETS_ENABLED = 'true';
-      const created = await handler('document_create')({ title: 'sheet', kind: 'spreadsheet', drive_id: driveId }, ctx);
+      const sheetDrive = await fx.insertDrive({ kind: 'personal', ownerUserId: member });
+      const created = await handler('document_create')({ title: 'sheet', kind: 'spreadsheet', drive_id: sheetDrive }, ctx);
       const sheetId = JSON.parse(created.content[0]!.text).document_id;
       assert.ok(sheetId);
       const cells = { ...comment, document_id: sheetId, range: 'A1:B2' };
@@ -183,6 +228,30 @@ test('threads and proposals commit with receipts while archive requires review',
         assert.ok((await run(tool, input, 'one', false, false, actor)).replayed);
       }
       assert.match((await handler('note_archive')(archive, actor)).content[0]!.text, /PREVIEW_REQUIRED/);
+      for (const [tool, input, target] of [
+        ['document_comment', cells, sheetDrive], ['sheet_write_cells', sheetEdit, sheetDrive],
+        ['document_edit', { ...edit, document_id: child }, driveId],
+      ] as const) {
+        const tables = ['document_comments', 'document_suggestions', 'agent_actions', 'job_queue',
+          'attention_items', 'notifications', 'native_create_requests'];
+        const before = await counts(tables);
+        const expires = new Date(Date.now() + 2500);
+        await client.query('UPDATE oauth_access_tokens SET expires_at=$3 WHERE org_id=$1 AND id=$2', [orgId, actor.token_id, expires]);
+        await client.query('BEGIN');
+        await client.query('SELECT id FROM drives WHERE org_id=$1 AND id=$2 FOR UPDATE', [orgId, target]);
+        const expired = run(tool, input, 'expiry', false, false, actor).catch(error => error.code);
+        try {
+          await blockedByFixture();
+          assert.ok(Date.now() < expires.getTime(), 'target wait must start with a live access token');
+          await new Promise(resolve => setTimeout(resolve, expires.getTime() - Date.now() + 50));
+        } finally {
+          await client.query('ROLLBACK');
+        }
+        assert.equal(await expired, 'FORBIDDEN');
+        assert.deepEqual(await counts(tables), before);
+        await client.query('UPDATE oauth_access_tokens SET expires_at=$3 WHERE org_id=$1 AND id=$2',
+          [orgId, actor.token_id, new Date(Date.now() + 60_000)]);
+      }
       assert.ok(await oauth.revokeGrant(grantId, orgId, member));
       for (const [tool, input] of [['document_comment', cells], ['sheet_write_cells', sheetEdit],
         ['document_edit', { ...edit, document_id: child }]] as const) {
