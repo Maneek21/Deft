@@ -7,11 +7,11 @@ test('a freeze proposal needs nine valid profiles from one pair of commits', () 
     ['quick','small','large'].map(mode => {
       const [role,apps] = item.split('/');
       const fixture = [role,mode,apps+'apps'].join('/');
-      return { fixture, base:'a'.repeat(40),head:'b'.repeat(40),schema:'c'.repeat(64),run:'1',
+      return { fixture, base:'a'.repeat(40),head:'b'.repeat(40),schema:'c'.repeat(64),run:'1',attempt:'1',gates:'d'.repeat(40),owner:'bench',
         candidates:[{ key:fixture+'/legacy/tools/list/catalog/1/1/0/0/tokens', value:21000,limit:18000,owner:'platform' }] };
     }));
   assert.equal(inventory(samples).length,9);
-  for (const override of [{head:'other'}, {run:'2'}, {fixture:samples[2].fixture}, {candidates:[{key:'other'}]}]) {
+  for (const override of [{head:'other'}, {run:'2'}, {attempt:'2'}, {gates:'e'.repeat(40)}, {owner:'final'}, {fixture:samples[2].fixture}, {candidates:[{key:'other'}]}]) {
     assert.throws(() => inventory([{...samples[0], ...override},...samples.slice(1)]));
   }
   assert.throws(() => inventory(samples.slice(1)));

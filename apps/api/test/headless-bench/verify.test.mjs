@@ -50,3 +50,12 @@ test('observer preserves callbacks, synchronous overloads and rejection, flags g
   assert.equal(finishes, 3);
   assert.equal((await measure({ fetch: () => new Promise(() => {}) }, 'test', {}, 2)).timedOut, true);
 });
+
+test('guest task samples omit hidden parents, their titles and other members’ addresses',()=>{
+  const ids={role:'guest',task_id:'a',assigned:['a'],owner:'owner',project_id:'p',user_id:'u',hidden:'private-id'};
+  const request={params:{name:'task_get',arguments:{task_id:'a'}}};
+  const task={id:'a',title:'Parcel 0',assignee_id:'u',project_id:'p'};
+  const check=extra=>validateResult(request,{content:[{type:'text',text:JSON.stringify({task,...extra})}]},ids);
+  assert.ok(check({}));
+  for (const field of ['private-id','Restricted shipment','owner@example.test']) assert.ok(!check({comments:[{field}]}));
+});

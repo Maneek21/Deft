@@ -2,18 +2,23 @@ import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 
 const names = JSON.parse(readFileSync(new URL('catalog.json', import.meta.url)));
+const revisions = JSON.parse(readFileSync(new URL('catalog-revisions.json', import.meta.url)));
 const personalOnly = ['app_private_resource_read','app_private_resource_search','app_private_resource_cite'];
 const guest = names.read.filter(name => !/^(module_|calendar_|events_|memory_|wiki_)/.test(name));
 
-export function checkNames(profile, role, actual) {
+export function checkNames(profile, role, actual, sha, trusted = revisions) {
   let expected = names[profile === 'personal' ? 'legacy' : profile];
   if (role === 'guest' && ['personal','legacy','read'].includes(profile)) expected = guest;
+  if (['gateway','gatewayOAuth'].includes(profile)) expected = [...names.employee,
+    'native_mentions_search','native_mentions_resolve','mention_attention_list','mention_attention_acknowledge'];
   if (profile === 'private') expected = [...names.read, ...personalOnly];
   // These two samples use the same owner in the specified density fixture.
   if (profile === 'unrelated') expected = names.read;
   if (profile === 'contributed') expected = [...names.read, ...Array.from({
     length: { member:0, guest:10, admin:50 }[role],
   }, (_,i) => 'parcel_catalog_' + i)];
+  // Catalog changes need a reviewed expectation in the pinned runner, keyed by source SHA.
+  expected = trusted[sha]?.[role]?.[profile] ?? expected;
   if (!expected || !isDeepStrictEqual([...actual].sort(), [...expected].sort())) throw Error('Unexpected tool catalog');
 }
 
@@ -42,7 +47,9 @@ export function validateResult(request, result, ids) {
   let value;
   try { value = JSON.parse(result.content[0].text); } catch { return false; }
   if (!value || (result.structuredContent && !isDeepStrictEqual(result.structuredContent, value))) return false;
-  if (value.status === 'failed' || value.error || (ids.hidden && JSON.stringify(value).includes(ids.hidden))) return false;
+  const wire = JSON.stringify(result);
+  if (value.status === 'failed' || value.error || (ids.hidden && wire.includes(ids.hidden)) ||
+      wire.includes('Restricted shipment') || (ids.role === 'guest' && wire.includes(ids.owner + '@example.test'))) return false;
   const { name, arguments: args } = request.params;
   const data = value.status === 'ok' ? value.data : value;
   const task = (row, i) => row?.id === ids.assigned[i] && row.title === 'Parcel ' + i &&
@@ -68,4 +75,45 @@ export function validateResult(request, result, ids) {
         row.snippet?.includes('Parcel update ' + i)));
     default: return false;
   }
+}
+
+export function denial(status,body,text) {
+  const expected = text === 'write:tasks' ? { jsonrpc:'2.0',id:1,error:{
+    code:-32002,message:'Missing MCP scope: write:tasks',data:{status:403,code:'insufficient_scope'} } } :
+    { jsonrpc:'2.0',id:1,result:{isError:true,content:[{type:'text',text}]} };
+  if (status !== (expected.error ? 403 : 200) || !isDeepStrictEqual(body,expected)) throw Error('Unexpected denial');
+}
+
+// Only after checking returned fields against requests and stored effects. Preserve every other field.
+export function comparable(name,result,number) {
+  if (!['task_create','attention_digest'].includes(name)) return result;
+  const copy = structuredClone(result);
+  function normalize(value) {
+    const data = value.status === 'ok' ? value.data : value;
+    const date = name === 'attention_digest' ? 'generated_at' : 'created_at';
+    if (Object.hasOwn(data,date)) {
+      if (typeof data[date] !== 'string' || new Date(data[date]).toISOString() !== data[date]) throw Error('Unexpected timestamp');
+      data[date] = '2026-12-16T00:00:00.000Z';
+    }
+    if (name === 'task_create') {
+      if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(data.id) || !Number.isInteger(number)) throw Error('Unexpected write');
+      data.id = data.task_id = '19511a83-34b7-495b-84eb-ad77b902b33a';
+      data.number = number;
+      data.identifier = data.task_key = 'ORD-' + number;
+    }
+    return value;
+  }
+  copy.content[0].text = JSON.stringify(normalize(JSON.parse(copy.content[0].text)));
+  if (copy.structuredContent) normalize(copy.structuredContent);
+  return copy;
+}
+
+export function privateRead(body,grantId) {
+  const text = body.result?.content?.[0]?.text;
+  const value = JSON.parse(text);
+  const expected = {schema_version:'deft.app_private_mcp_record.v1',grant_id:grantId,
+    label:'Private App record',freshness:'unknown',expires_at:new Date(value.expires_at).toISOString(),
+    data:{body:'Parcel 42'}};
+  if (!isDeepStrictEqual(value,expected) || !isDeepStrictEqual(body,
+    {jsonrpc:'2.0',id:1,result:{content:[{type:'text',text}]}})) throw Error('Unexpected private record');
 }

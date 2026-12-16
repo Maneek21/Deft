@@ -4,7 +4,7 @@ import { analyzeRow } from '../../../../scripts/headless-bench/analysis.mjs';
 import { readFileSync } from 'node:fs';
 const { group } = JSON.parse(readFileSync(new URL('../../../../scripts/headless-bench/catalog.json',import.meta.url)));
 const page = (names, nextCursor) => ({ status:200, ms:1, statements:2, reads:1, rows:1,
-  poolMs:0, lockStatementMs:0, oauthReads:1, authWrites:1, taskReads:0, timedOut:false, serverTimingMs:[],
+  authCalls:1, setupStatements:0, poolMs:0, lockStatementMs:0, oauthReads:1, authWrites:1, taskReads:0, timedOut:false, serverTimingMs:[],
   wire: JSON.stringify({ jsonrpc:'2.0',id:1,result:{tools:names.map(name=>({name,inputSchema:{type:'object'}})),nextCursor} }) });
 const sample = { stage:'catalog', kind:'group', name:'tools/list', profile:'group',
   request:{ method:'tools/list', id:1,jsonrpc:'2.0',params:{} } };
@@ -14,7 +14,10 @@ test('checks every page, totals, missing names, timeout and private cursor remov
   const row = check(pages);
   assert.equal(row.bytes, pages.reduce((n,p)=>n+Buffer.byteLength(p.wire),0));
   assert.equal(row.tokens,13000);
-  assert.ok(row.failures.includes('tokens'));
+  assert.ok(!row.failures.includes('tokens'));
+  assert.equal(row.logicalBytes,check([page(group)]).logicalBytes);
+  assert.ok(analyzeRow({...sample,pages},{role:'admin'},()=>12001).failures.includes('tokens'));
+  assert.equal(check([{...page(group),authCalls:0}]).ok,false);
   assert.equal(row.statements,4);
   assert.equal(row.toolCount,group.length);
   assert.ok(!JSON.stringify(row).includes('opaque'));

@@ -23,6 +23,7 @@ test('a complete small check requires all profiles, page sizes and verified writ
   const info = { role: 'member', mode: 'quick' };
   const row = { ok: true, failures: [], statements: 4, reads: 3, taskReads: 2, oauthReads: 1, profile: 'legacy', round:1, concurrency:1 };
   const rows = [
+    ...['gateway','gatewayOAuth'].flatMap(profile=>['lookupCold','lookupWarm'].map(stage=>({...row,profile,stage,name:'tools/list'}))),
     { ...row, stage: 'cold', name: 'tools/list' },
     ...['legacy', 'read', 'group', 'personal', 'employee'].map(profile => ({ ...row, stage: 'catalog', profile, name: 'tools/list' })),
     ...[1, 20, 50].map(limit => ({ ...row, name: 'list_my_tasks', stage: 'growth',
@@ -35,13 +36,43 @@ test('a complete small check requires all profiles, page sizes and verified writ
   const check = writes => summarize(info, rows, { complete: true, writes, checks }).failures;
   assert.deepEqual(check(1), []);
   assert.ok(summarize(info, rows, { complete:true, writes:1 }).invalid.length);
-  rows[0].stage = 'catalog';
+  rows[4].stage = 'catalog';
   assert.ok(check(1).length);
-  rows[0].stage = 'cold';
+  rows[4].stage = 'cold';
   assert.ok(check(0).length);
-  rows[8].returned = 0;
+  rows[12].returned = 0;
   assert.ok(check(1).length);
-  rows[8].returned = 50;
-  rows[8].reads = 51;
+  rows[12].returned = 50;
+  rows[12].reads = 51;
   assert.ok(check(1).length);
+});
+
+test('all nine cells require the correct timed catalog profiles and permission receipts', () => {
+  for (const mode of ['quick','small','large']) for (const role of ['member','guest','admin']) {
+    const info = {mode,role};
+    const rows = [];
+    const add = (name,stage,profile='legacy',round=1,concurrency=1,extra={}) =>
+      rows.push({name,stage,profile,round,concurrency,ok:true,failures:[],ms:1,reads:2,taskReads:1,
+        statements:3,oauthReads:1,kind:'legacy',...extra});
+    for (const p of ['gateway','gatewayOAuth']) for (const stage of ['lookupCold','lookupWarm']) add('tools/list',stage,p);
+    add('tools/list','cold');
+    for (const p of ['legacy','read','group','personal','employee','contributed','unrelated']) add('tools/list','catalog',p);
+    for (const limit of [1,20,50]) add('list_my_tasks','growth','legacy',1,1,{returned:limit,request:{params:{arguments:{limit}}}});
+    const tools = ['tools/list','task_get','list_my_tasks','attention_digest','search'];
+    if (role!=='guest') tools.push('document_get','task_create');
+    const pairs = tools.map(t=>[t,'legacy']);
+    if (mode!=='quick') pairs.push(['tools/list','contributed'],['tools/list','unrelated']);
+    for (const [tool,p] of pairs) for (let r=1;r<=(mode==='quick'?1:3);r++) {
+      add(tool,'warmup',p,r);
+      if (mode!=='quick') for (const c of [1,4]) for (let i=0;i<200;i++) add(tool,'warm',p,r,c);
+    }
+    const checks = {hiddenTaskDenied:true,readOnlyWriteDenied:true,moduleParity:true,privateRead:true,unrelatedCredentialDenied:true};
+    const end = {complete:true,writes:role==='guest'?0:mode==='quick'?1:1203,checks};
+    assert.deepEqual(summarize(info,rows,end).invalid,[]);
+    rows[1].stage = 'lookupCold';
+    assert.ok(summarize(info,rows,end).invalid.length);
+    rows[1].stage = 'lookupWarm';
+    rows.at(-1).profile='wrong';
+    assert.ok(summarize(info,rows,end).invalid.length);
+  }
 });
