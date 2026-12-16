@@ -1537,11 +1537,24 @@ jobs:
             pnpm --version
           '
       - name: Import a document inside the image through the prebuilt worker entry
-        # Fails if the image lacks a fresh prebuilt entry or the import differs.
+        # Fails unless the API server chose the prebuilt entry at start (its
+        # one log line), and a fresh process, choosing without being forced,
+        # gets the prebuilt entry and imports a document through it.
         run: |
+          set -euo pipefail
+          line='[document-import] import worker entry: prebuilt (manifest verified against its sources)'
+          for attempt in $(seq 1 30); do
+            docker logs deft-browser-app 2>&1 | grep -qF "$line" && break
+            if [ "$attempt" = 30 ]; then
+              echo 'the API did not log that it chose the prebuilt import worker entry'
+              docker logs deft-browser-app 2>&1 | grep -F '[document-import] import worker entry' || true
+              exit 1
+            fi
+            sleep 2
+          done
+          docker logs deft-browser-app 2>&1 | grep -F '[document-import] import worker entry'
           docker exec -u node deft-browser-app sh -c \
             'cd /app/apps/api && node --import tsx src/scripts/import-worker-smoke.ts'
-          docker exec deft-browser-app sh -c 'test -s /app/apps/api/dist/import-worker/document-import-worker.mjs && test -s /app/apps/api/dist/import-worker/manifest.json'
       - name: Measure document import worker cost in the image (prints numbers only)
         # Splits the CPU of one import into thread start, loader hooks, module
         # graph load and the import itself. Prints medians and ranges; it never

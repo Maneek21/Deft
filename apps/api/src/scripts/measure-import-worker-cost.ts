@@ -12,14 +12,19 @@
 //   b  the same with `--import tsx`: tsx hook setup
 //   c  a Worker that only loads the import module graph, no import
 //   d  a full import of each sample through runImportWorker
+//   check  the prebuilt bundle's manifest check on its own (once per process
+//          in the API, at server start), and check + one small import
 // Parts c and d run once per worker entry: the `.ts` source under tsx, and the
 // prebuilt bundle (if `dist/import-worker/` holds a fresh one) with no hooks.
 // The import work itself is (d) - (c). Each part also gives the main thread's
 // own CPU (`process.threadCpuUsage()`, when this Node has it); the rest is the
 // worker side (the Worker and any loader-hook thread), which is what the
 // runner's terminate timeout has to cover. `x16` projects CPU onto a process
-// that gets 6.25% of one core. This prints numbers only and never fails on
-// them: timing varies with the machine.
+// that gets 6.25% of one core: a worker-runner estimate that leaves out the
+// upload and saving the result. The "first run" column is the coldest run in
+// this process; `import-worker-smoke.ts` gives the cold total of a fresh
+// process. This prints numbers only and never fails on them: timing varies
+// with the machine.
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,11 +36,15 @@ import {
   sourceImportWorkerEntry,
   type ImportWorkerEntry,
 } from '../lib/document-import-worker-runner.js';
+import { verifyImportWorkerBundle } from '../lib/import-worker-bundle.js';
 import { importWorkerSamples } from './import-worker-samples.js';
 
 const TAG = '[import-worker-cost]';
 const SETTLE_MS = 250;
 const RESOURCE_LIMITS = { maxOldGenerationSizeMb: 200, maxYoungGenerationSizeMb: 32 };
+// The runner's own defaults (document-import-worker-runner.ts).
+const BUNDLE_DIR_URL = new URL('../../dist/import-worker/', import.meta.url);
+const REPO_ROOT_URL = new URL('../../../../', import.meta.url);
 
 type Sample = { cpuMs: number; mainCpuMs: number | null; wallMs: number };
 type CpuUsage = { user: number; system: number };
@@ -128,29 +137,47 @@ async function main(): Promise<void> {
       await part(`c load graph (${label(entry)})`, runs, () => workerUntilExit(entry.url, entry.execArgv));
     }
 
+    const importOnce = async (sample: ReturnType<typeof importWorkerSamples>[number], inputPath: string, entry: ImportWorkerEntry) => {
+      const runTemp = await mkdtemp(join(dir, 'run-'));
+      try {
+        await runImportWorker({
+          tempDir: runTemp,
+          inputPath,
+          filename: sample.filename,
+          formatHint: sample.formatHint,
+          compressedBytes: sample.bytes.length,
+        }, { entry });
+      } finally {
+        await rm(runTemp, { recursive: true, force: true });
+      }
+    };
+
     for (const sample of importWorkerSamples()) {
       const inputPath = join(dir, sample.filename);
       await writeFile(inputPath, sample.bytes);
       for (const entry of entries) {
-        await part(`d import ${sample.name} (${sample.bytes.length} B, ${label(entry)})`, runs, async () => {
-          const runTemp = await mkdtemp(join(dir, 'run-'));
-          try {
-            await runImportWorker({
-              tempDir: runTemp,
-              inputPath,
-              filename: sample.filename,
-              formatHint: sample.formatHint,
-              compressedBytes: sample.bytes.length,
-            }, { entry });
-          } finally {
-            await rm(runTemp, { recursive: true, force: true });
-          }
-        });
+        await part(`d import ${sample.name} (${sample.bytes.length} B, ${label(entry)})`, runs, () => importOnce(sample, inputPath, entry));
       }
     }
 
+    if (prebuilt) {
+      const checkOnce = async () => {
+        const check = await verifyImportWorkerBundle(BUNDLE_DIR_URL, REPO_ROOT_URL);
+        if (!check.ok) throw new Error('the prebuilt entry stopped verifying');
+        return check;
+      };
+      const first = await checkOnce();
+      console.log(`${TAG} manifest inputs=${first.inputCount}`);
+      await part('check manifest (prebuilt entry, once per process)', runs, checkOnce);
+      const small = importWorkerSamples().find((s) => s.name === 'small-md')!;
+      await part('check + import small-md (prebuilt)', runs, async () => {
+        await checkOnce();
+        await importOnce(small, join(dir, small.filename), prebuilt);
+      });
+    }
+
     console.log(`${TAG} table`);
-    console.log('| Part | CPU ms median | CPU ms range | Wall ms median | Wall ms range | First run CPU ms | Main-thread CPU ms | Worker-side CPU ms (range) | x16 s (all) | x16 s (worker side) |');
+    console.log('| Part | CPU ms median | CPU ms range | Wall ms median | Wall ms range | First run CPU ms | Main-thread CPU ms | Worker-side CPU ms (range) | x16 s (all; worker-runner estimate, no upload or saving) | x16 s (worker side) |');
     console.log('|---|---|---|---|---|---|---|---|---|---|');
     for (const row of rows) console.log(row);
   } finally {

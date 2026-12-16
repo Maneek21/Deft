@@ -8,16 +8,18 @@
 // (document ids, which also name `out/doc-<id>.json` and fill `/d/<id>` links,
 // and block ids from `ensureBlockIds`), so two runs can never share them. They
 // must still correspond one to one: each UUID of one run maps to exactly one
-// UUID of the other everywhere it occurs, and a UUID the two runs share (one
-// from the input) must stay the same. Temp directory paths in the plan are
+// UUID of the other everywhere it occurs. A UUID that occurs in the input (in
+// its bytes, or in the files of a zip or Word input) is not generated: it must
+// come out unchanged, with the same case, from both runs. Temp directory paths in the plan are
 // replaced by a placeholder, since each run gets its own. Nothing else is
 // normalised; binary files must match byte for byte.
 import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
-import { copyFile, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { unzipSync } from 'fflate';
 import {
   executeImportWorkerTask as executeFromSource,
   type WorkerImportPlan,
@@ -35,11 +37,18 @@ export type TestPrebuiltWorker = { dir: string; entry: ImportWorkerEntry };
 
 let building: Promise<TestPrebuiltWorker> | null = null;
 
-/** Builds the bundle once per test process, with the build the Docker image uses, into a temp dir. */
+/** A file the test build finds in its output folder and must leave alone. */
+export const UNRELATED_FILE_IN_BUILD_DIR = 'unrelated-file.txt';
+
+/**
+ * Builds the bundle once per test process, with the build the Docker image
+ * uses, into a temp dir that already holds an unrelated file.
+ */
 export function testPrebuiltImportWorker(): Promise<TestPrebuiltWorker> {
   building ??= (async () => {
     const dir = await mkdtemp(join(tmpdir(), 'deft-import-worker-bundle-'));
     process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
+    await writeFile(join(dir, UNRELATED_FILE_IN_BUILD_DIR), 'not the build\'s\n');
     await buildImportWorkerBundle(dir);
     const entry = await prebuiltImportWorkerEntry(pathToFileURL(dir + sep));
     assert.ok(entry, 'the freshly built bundle passes its manifest check');
@@ -100,9 +109,39 @@ async function settle(tempDir: string, run: () => Promise<WorkerImportPlan>): Pr
 
 const UUID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
 
+/** Every UUID in the input, lower-cased: in its bytes and, for a zip or Word file, in the files inside (two levels deep). */
+export async function uuidsInInput(inputPath: string): Promise<Set<string>> {
+  const found = new Set<string>();
+  const scan = (bytes: Uint8Array, depth: number) => {
+    for (const m of Buffer.from(bytes).toString('latin1').matchAll(UUID)) found.add(m[1]!.toLowerCase());
+    if (depth >= 2 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) return;
+    let files: Record<string, Uint8Array>;
+    try {
+      files = unzipSync(bytes);
+    } catch {
+      return;
+    }
+    for (const [name, data] of Object.entries(files)) {
+      for (const m of name.matchAll(UUID)) found.add(m[1]!.toLowerCase());
+      scan(data, depth + 1);
+    }
+  };
+  let bytes: Buffer;
+  try {
+    bytes = await readFile(inputPath);
+  } catch (err) {
+    if ((err as { code?: unknown }).code === 'ENOENT') return found; // no input, so nothing can come from it
+    throw err;
+  }
+  scan(bytes, 0);
+  return found;
+}
+
 class UuidPairing {
   private readonly forward = new Map<string, string>();
   private readonly backward = new Map<string, string>();
+
+  constructor(private readonly fromInput: Set<string>) {}
 
   pair(a: string, b: string, where: string): void {
     const fa = this.forward.get(a);
@@ -117,14 +156,24 @@ class UuidPairing {
     return this.forward.get(a);
   }
 
-  /** Text must be equal outside UUIDs; UUIDs at the same position must correspond. */
+  /**
+   * Text must be equal outside UUIDs. At the same position, a UUID from the
+   * input must be the same string in both; generated UUIDs must correspond.
+   */
   compareText(a: string, b: string, where: string): void {
     const pa = a.split(UUID);
     const pb = b.split(UUID);
     assert.equal(pa.length, pb.length, `${where}: different number of UUIDs`);
     for (let i = 0; i < pa.length; i += 1) {
-      if (i % 2 === 0) assert.equal(pa[i], pb[i], `${where}: text differs`);
-      else this.pair(pa[i]!.toLowerCase(), pb[i]!.toLowerCase(), where);
+      const ua = pa[i]!;
+      const ub = pb[i]!;
+      if (i % 2 === 0) assert.equal(ua, ub, `${where}: text differs`);
+      else if (this.fromInput.has(ua.toLowerCase()) || this.fromInput.has(ub.toLowerCase())) {
+        assert.equal(ub, ua, `${where}: a UUID from the input comes out unchanged`);
+      } else {
+        assert.equal(ub === ub.toLowerCase(), ua === ua.toLowerCase(), `${where}: generated UUIDs have the same case`);
+        this.pair(ua.toLowerCase(), ub.toLowerCase(), where);
+      }
     }
   }
 }
@@ -139,8 +188,12 @@ function planText(plan: WorkerImportPlan, tempDir: string): string {
   });
 }
 
-/** Asserts two outcomes of the same request are identical up to the normalisation described above. */
-export async function assertSameImportOutcome(a: Outcome, b: Outcome, label: string): Promise<void> {
+/**
+ * Asserts two outcomes of the same request are identical up to the
+ * normalisation described above. `inputUuids` is `uuidsInInput` of its input,
+ * read before either run.
+ */
+export async function assertSameImportOutcome(a: Outcome, b: Outcome, label: string, inputUuids: Set<string>): Promise<void> {
   if (!a.ok || !b.ok) {
     assert.deepEqual(
       b.ok ? { ok: true } : { ok: false, ...b.error },
@@ -149,7 +202,7 @@ export async function assertSameImportOutcome(a: Outcome, b: Outcome, label: str
     );
     return;
   }
-  const pairing = new UuidPairing();
+  const pairing = new UuidPairing(inputUuids);
   pairing.compareText(planText(a.plan, a.tempDir), planText(b.plan, b.tempDir), `${label} plan`);
   assert.equal(a.files.length, b.files.length, `${label}: same number of files under out/`);
   const bFiles = new Set(b.files);
@@ -186,9 +239,10 @@ export async function executeImportWorkerTaskWithParity(req: WorkerImportRequest
   const { entry } = await testPrebuiltImportWorker();
   const twin = await twinRequest(req);
   try {
+    const inputUuids = await uuidsInInput(twin.req.inputPath);
     const source = await settle(req.tempDir, () => executeFromSource(req));
     const prebuilt = await settle(twin.req.tempDir, () => runImportWorker(twin.req, { entry }));
-    await assertSameImportOutcome(source, prebuilt, `executeImportWorkerTask(${req.filename})`);
+    await assertSameImportOutcome(source, prebuilt, `executeImportWorkerTask(${req.filename})`, inputUuids);
     return rethrow(source);
   } finally {
     await twin.cleanup();
@@ -206,9 +260,10 @@ export async function runImportWorkerWithParity(
   const { entry } = await testPrebuiltImportWorker();
   const twin = await twinRequest(req);
   try {
+    const inputUuids = await uuidsInInput(twin.req.inputPath);
     const source = await settle(req.tempDir, () => runImportWorker(req, { ...opts, entry: sourceImportWorkerEntry() }));
     const prebuilt = await settle(twin.req.tempDir, () => runImportWorker(twin.req, { ...opts, entry }));
-    await assertSameImportOutcome(source, prebuilt, `runImportWorker(${req.filename})`);
+    await assertSameImportOutcome(source, prebuilt, `runImportWorker(${req.filename})`, inputUuids);
     return rethrow(source);
   } finally {
     await twin.cleanup();
@@ -226,9 +281,10 @@ export async function compareImportWorkerEntries(
   const { entry } = await testPrebuiltImportWorker();
   const twin = await twinRequest(req);
   try {
+    const inputUuids = await uuidsInInput(twin.req.inputPath);
     const source = await settle(req.tempDir, () => runImportWorker(req, { timeoutMs: opts.timeoutMs, signal: opts.makeSignal?.(), entry: sourceImportWorkerEntry() }));
     const prebuilt = await settle(twin.req.tempDir, () => runImportWorker(twin.req, { timeoutMs: opts.timeoutMs, signal: opts.makeSignal?.(), entry }));
-    await assertSameImportOutcome(source, prebuilt, `both entries (${req.filename})`);
+    await assertSameImportOutcome(source, prebuilt, `both entries (${req.filename})`, inputUuids);
     return { source, prebuilt };
   } finally {
     await twin.cleanup();
