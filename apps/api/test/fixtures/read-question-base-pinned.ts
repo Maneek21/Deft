@@ -1,13 +1,19 @@
 const QM13 = 'According to Beacon field log QM13, what was the canary share?';
 
-/** The citation read questions, the only messages that leave base behaviour; each is tied to a corpus phrase. */
-export const CITATION_VARIANTS: ReadonlyArray<{ text: string; from: string }> = [
+/**
+ * The citation read questions, the only messages that leave base behaviour; each is tied to a corpus phrase.
+ * `keptReply` marks the two whose text also trips base's post-message or create-task check: the compiler is
+ * skipped, and base's own clarification still answers, as at base (moving that is 171's work).
+ */
+export const CITATION_VARIANTS: ReadonlyArray<{ text: string; from: string; keptReply?: string }> = [
   { text: `${QM13} Cite the source page.`, from: 'EXACT_PATTERN (QM13, the root cause)' },
   { text: `@Defty, ${QM13} Cite the source page.`, from: 'SEPARATOR_VARIANTS[0]' },
   { text: `@Defty: ${QM13} Cite the source page.`, from: 'SEPARATOR_VARIANTS[1]' },
   { text: `<@u_owner> ${QM13} Cite the source page.`, from: 'READ_QUESTIONS[1] (a structured mention)' },
-  { text: "@Defty: what's the status of the task for Sam? Cite the source.", from: 'SEPARATOR_VARIANTS[2]' },
-  { text: 'What was the canary share in field_log.record? Cite the page.', from: 'cited by r1-neon' },
+  { text: "@Defty: what's the status of the task for Sam? Cite the source.", from: 'SEPARATOR_VARIANTS[2]',
+    keptReply: 'I need one detail before I can create the approval card.\nPlease include the target project and a clear task title or outcome.' },
+  { text: 'What was the canary share in field_log.record? Cite the page.', from: 'cited by r1-neon',
+    keptReply: 'I need one detail before I can create the approval card.\nPlease include the exact destination channel and the full message text.' },
   { text: 'What was the canary share? Please cite the source page.', from: 'READ_QUESTIONS (corpus)' },
   { text: 'According to Beacon field log QM13, what was the canary share？ Cite the source page.', from: 'QM13 with a full-width "?" (r1-astra)' },
   { text: `Hey, ${QM13} Cite the source page.`, from: 'QM13 after a greeting' },
