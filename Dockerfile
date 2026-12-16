@@ -65,7 +65,11 @@ COPY --from=deps /app/packages/sheet-schema/node_modules ./packages/sheet-schema
 COPY --from=deps /app/packages/mcp/node_modules ./packages/mcp/node_modules
 COPY --from=deps /app/packages/shared/node_modules ./packages/shared/node_modules
 COPY . .
+# The document-import worker entry is bundled here, from the sources this
+# stage just copied, so the bundle and the sources in the image always match.
+# The API checks the bundle's manifest against those sources before using it.
 RUN pnpm --filter @deft/app-kit build \
+    && pnpm --filter @deft/api exec node --import tsx src/scripts/build-import-worker.ts \
     && pnpm --filter @deft/web exec tsc --noEmit --incremental false \
     && pnpm --filter @deft/web exec node scripts/pdf-viewer/build.mjs \
     && pnpm --filter @deft/web exec next build --webpack \
