@@ -1,0 +1,56 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {registerHooks} from 'node:module';
+import {randomUUID} from 'node:crypto';
+import type {AppRunTransaction} from '../src/lib/app-run-repository.js';
+
+test('explicit capture requires one live consent through the last participant check',async t=>{
+ const started=Date.now(),end=started+60000,owner=randomUUID(),binding=randomUUID();
+ const action={action_key:'send',action_binding_id:binding};
+ const profile={action_keys:['send']},policy={key:'p',resource_key:'items',provider_profile_key:'p',runtime_requirement_key:'r',action_keys:['send']};
+ const current={binding:{id:'b',target_key:'t',resource_key:'items',owner_user_id:owner,consent_expires_at:new Date(end)},
+  version:{id:'v'},grant:{id:'g'},installation:{id:'i'},registration:{owner_connection_admission_id:'admit',operator_user_id:owner},
+  manifest:{owner_connections:[policy]},descriptor:{runtime_requirement_key:'r'},
+  owner_connection_admission:{policy,snapshot:{connection_profile:profile,connection_profile_digest:'d',connection_transport_digest:'t'}}};
+ let mode='valid',captures=0,now=started;
+ const original=Date.now;
+ Date.now=()=>now;
+ const fixture={current,registry:{profile:()=>profile,transportDigest:()=>'t',reviewedProtocol:()=>'v2',protocol:()=>'v2',assertReady:()=>{}},
+  final(){if(mode==='late')now=started+2000;return true;},
+  capture(){
+   captures++;
+   if(mode==='stale')throw Error('APP_RUN_AUTHORIZATION_STALE');
+   if(mode==='failure')throw Error('operational');
+   return {protocol_version:'7',operator_user_id:mode==='operator'?'other':owner,registration:{runtime_epoch:1},
+    owner_target_consent_expires_at:new Date(mode==='expired'?started:started+1000),authorization_snapshot:{}};
+  }};
+ Object.assign(globalThis,{captureFixture:fixture});
+ const hook=registerHooks({resolve(specifier,context,next){
+  if(!context.parentURL?.endsWith('/app-connection-session-authority.ts'))return next(specifier,context);
+  const body=({
+   './app-connection-current-locators.js':'export const currentConnectionBindingLocators=()=>({limit:()=>[{id:"b"}]});',
+   './app-attachment-sync-authority.js':'export const loadLiveAttachmentSyncBindingAuthority=()=>f.current,loadConsentContinuationBindingIdentity=()=>null;',
+   './app-attachment-authority.js':'export const attachmentFinalAuthorityIsCurrent=f.final;',
+   './app-connection-session-registry.js':'export const connectionProfileDigest=()=>"d",getAppConnectionSessionRegistry=async()=>f.registry;',
+   './app-run-runtime.js':'export const getAppRunRuntime=()=>({liveAuthorization:{captureReviewedRuntimeInTransaction:f.capture}});',
+   './app-grant-service.js':'export const digestAppGrantValue=()=>"sha256:"+"b".repeat(64);',
+  } as Record<string,string>)[specifier];
+  return body?{shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent('const f=globalThis.captureFixture;'+body)}:next(specifier,context);
+ }});
+ t.after(()=>{hook.deregister();Date.now=original;Reflect.deleteProperty(globalThis,'captureFixture');});
+ const {currentAppConnectionReadAuthority}=await import('../src/lib/app-connection-session-authority.js');
+ const tx={select:()=>({from:()=>({where:()=>({limit:()=>Array.from({length:mode==='duplicate'?2:1},()=>({id:binding,action_key:'send'}))})})})} as unknown as AppRunTransaction;
+ const guard=Object.assign(async()=>{},{current_web_session_expires_at:()=>new Date(end)});
+ const read=(requested:typeof action|'none'=action)=>currentAppConnectionReadAuthority({org_id:'o',user_id:owner,access_expires_at:end},
+  {installation_id:'i',target_key:'t'},guard,requested,tx,undefined,undefined,true,started);
+ assert.equal((await read('none')).expires_at,end);
+ assert.equal(captures,0);
+ const allowed=await read();
+ assert.equal(allowed.expires_at,started+1000);
+ assert.equal(allowed.action_consents?.length,1);
+ for(mode of ['stale','operator','duplicate','late'])await assert.rejects(read(),{code:'APP_STALE',status:409},mode);
+ mode='expired';now=started;
+ await assert.rejects(read(),{code:'APP_ACCESS_DENIED',status:403});
+ mode='failure';
+ await assert.rejects(read(),/operational/);
+});

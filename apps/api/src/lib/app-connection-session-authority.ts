@@ -1,5 +1,5 @@
 import {parseAppAuthorityManifest} from './app-authority-manifest.js';
-import {appConsentDeadline,appConsentExpiryValid,type AppConsentLifetime} from '@deft/app-kit/core';
+import {AppConnectionActionConsentSchema,appConsentDeadline,appConsentExpiryValid,type AppConsentLifetime} from '@deft/app-kit/core';
 import {selectAdmittedConnectionPolicy} from './app-connection-admitted-policy.js';
 import { and, eq } from 'drizzle-orm';
 import { isDeepStrictEqual } from 'node:util';
@@ -25,6 +25,7 @@ type RequiredConnectionAction = {action_key:string;action_binding_id:string}|'no
 /** Private same-admission immutable bytes; never a serialized authority or later-phase cache. */
 export type CurrentAppConnectionReviewedDeclarations = Readonly<{scope:AppConnectionSessionScope;
   manifest:ReturnType<typeof parseAppAuthorityManifest>;grant_record_stores:unknown}>;
+const staleAction = () => new AppError('Action consent changed', 'APP_STALE', 409);
 const denied = () => new AppError('Account connection access ended', 'APP_ACCESS_DENIED', 403);
 /** Retained SID is checked only after current member/App/registration/binding
  * locks. It carries no bearer and gives the runtime no human impersonation port. */
@@ -58,7 +59,7 @@ async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwne
     const admission=current.owner_connection_admission;
     if(!admission)throw denied();
     const policy=selectAdmittedConnectionPolicy(manifest.owner_connections??[],admission.policy,{resource_key:current.binding.resource_key,runtime_requirement_key:current.descriptor.runtime_requirement_key});
-    if(!policy)throw denied();
+    if(!policy)throw strictToolRead?new AppError('Connection policy changed','APP_STALE',409):denied();
     // Reuse only this live reader's validated deployment acquisition. This
     // function performs a fresh read again at every later authority boundary.
     const registry = admissionRegistry ?? await getAppConnectionSessionRegistry(tx).catch((error:unknown):never=>{
@@ -88,6 +89,7 @@ async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwne
     catch(error){if(requireTransport||!(error instanceof AppError))throw error;}
     let action_consent: AppConnectionActionConsent | undefined;
     const action_consents: AppConnectionActionConsent[] = [];
+    let actionDeadline = Infinity;
     // Data-only readers still require the enrolled transport and every live
     // connection fence, but do not disclose or authorize action capabilities.
     if(requireTransport&&requiredAction!=='none'){
@@ -96,18 +98,21 @@ async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwne
       eq(appRuntimeBindings.app_version_id, scope.app_version_id), eq(appRuntimeBindings.grant_snapshot_id, scope.grant_snapshot_id),
       eq(appRuntimeBindings.owner_resource_binding_id, scope.resource_binding_id), eq(appRuntimeBindings.reviewed_by_user_id, caller.user_id),
       eq(appRuntimeBindings.state, 'active'))).limit(mode!=='v1'?17:16);
-    if(mode!=='v1'&&bindings.length>16)throw denied();
+    if(mode!=='v1'&&bindings.length>16)throw requiredAction?staleAction():denied();
     const allowed = policy.action_keys.filter(key => profile.action_keys.includes(key));
     // A released resource Run already pins one action. Keep every current
     // connection/admission check and reject ambiguous bindings, but capture
     // only that exact action rather than unrelated Send or mirror actions.
-    if(requiredAction&&(mode==='v1'||!allowed.includes(requiredAction.action_key)
-      ||bindings.filter(binding=>binding.id===requiredAction.action_binding_id&&binding.action_key===requiredAction.action_key).length!==1))throw denied();
+    if(requiredAction){
+      if(mode==='v1'||!allowed.includes(requiredAction.action_key))throw denied();
+      const matches=bindings.filter(binding=>binding.action_key===requiredAction.action_key);
+      if(matches.length!==1||matches[0]!.id!==requiredAction.action_binding_id)throw staleAction();
+    }
     const { getAppRunRuntime } = await import('./app-run-runtime.js');
     const authorizer = bindings.some(binding => allowed.includes(binding.action_key))
       ? (await getAppRunRuntime()).liveAuthorization : null;
     for (const binding of bindings.sort((a, b) => a.action_key.localeCompare(b.action_key))) {
-      if(mode!=='v1'&&allowed.includes(binding.action_key)&&bindings.filter(row=>row.action_key===binding.action_key).length!==1)throw denied();
+      if(mode!=='v1'&&allowed.includes(binding.action_key)&&bindings.filter(row=>row.action_key===binding.action_key).length!==1)throw requiredAction?staleAction():denied();
       if (!allowed.includes(binding.action_key) || bindings.filter(row => row.action_key === binding.action_key).length !== 1) continue;
       if(requiredAction&&(binding.id!==requiredAction.action_binding_id||binding.action_key!==requiredAction.action_key))continue;
       try {
@@ -115,7 +120,15 @@ async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwne
         const reviewed = continuationExpiry!==undefined ? await authorizer!.captureConsentContinuationPurposes(tx,actionInput,continuationExpiry,continuationLifetime)
           : await authorizer!.captureReviewedRuntimeInTransaction(tx,actionInput);
         if (reviewed.protocol_version !== '7' || reviewed.operator_user_id !== scope.operator_user_id
-          || reviewed.owner_target_consent_lifetime!=='until_revoked'&&(!reviewed.owner_target_consent_expires_at || reviewed.owner_target_consent_expires_at <= new Date())) continue;
+          || !appConsentExpiryValid(reviewed.owner_target_consent_expires_at ?? null, reviewed.owner_target_consent_lifetime)) {
+          if (requiredAction) throw staleAction();
+          continue;
+        }
+        const deadline = appConsentDeadline(reviewed.owner_target_consent_expires_at ?? null, reviewed.owner_target_consent_lifetime);
+        if (deadline <= Date.now()) {
+          if (requiredAction) throw deadline <= started ? denied() : staleAction();
+          continue;
+        }
         const consent = { action_binding_id: binding.id, action_key: binding.action_key,
           authority_epoch: reviewed.registration.runtime_epoch, consent_id: binding.id,
           consent_digest: digestAppGrantValue(reviewed.authorization_snapshot),
@@ -125,18 +138,26 @@ async function loadCurrentConnectionAuthority(caller: AppConnectionAuthorityOwne
         action_consents.push(consent);
       } catch (error) {
         if (!(error instanceof Error) || error.message !== 'APP_RUN_AUTHORIZATION_STALE') throw error;
+        if (requiredAction) throw staleAction();
       }
     }
     }
     if (!await attachmentFinalAuthorityIsCurrent(tx, [caller.user_id, scope.operator_user_id], {
       guard, strict_tool_read:strictToolRead, strict_tool_read_started_at:started, expires_at:(continuationExpiry!==undefined?continuationExpiry:current.binding.consent_expires_at)?[(continuationExpiry!==undefined?continuationExpiry:current.binding.consent_expires_at)!]:[] })) throw denied();
+    if (requiredAction && requiredAction !== 'none') {
+      const parsed = AppConnectionActionConsentSchema.safeParse(action_consents[0]);
+      if (action_consents.length !== 1 || !parsed.success || parsed.data.action_binding_id !== requiredAction.action_binding_id
+        || parsed.data.action_key !== requiredAction.action_key || parsed.data.consent_id !== requiredAction.action_binding_id) throw staleAction();
+      actionDeadline = appConsentDeadline(parsed.data.expires_at, parsed.data.consent_lifetime);
+      if (actionDeadline <= Date.now()) throw actionDeadline <= started ? denied() : staleAction();
+    }
     if(action_consents.length>8)throw denied();
     onReviewedDeclarations?.({scope,manifest,grant_record_stores:(current.grant.canonical_snapshot as Record<string,unknown>).record_stores??[]});
     // Private composite-reader handoff while its supplied transaction still owns
     // these exact locks. This is never a later-phase or serialized authority.
     if(suppliedTransaction)onLiveBinding?.(current);
     return { scope, profile, runtime_ready,connection_protocol:mode, ...(mode!=='v1'?{action_consents}:action_consent ? { action_consent } : {}),
-      expires_at: Math.min(guard.current_web_session_expires_at().getTime(), caller.access_expires_at ?? 0) };
+      expires_at: Math.min(actionDeadline, guard.current_web_session_expires_at().getTime(), caller.access_expires_at ?? 0) };
   };
   return suppliedTransaction?use(suppliedTransaction):db.transaction(async tx=>{
     if(strictToolRead)await boundToolRead(tx,caller.access_expires_at,started);

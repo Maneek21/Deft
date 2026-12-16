@@ -5,14 +5,14 @@ import {appConnectionUpgradeSourceIsAvailable} from './app-connection-upgrade-fe
 import {and,eq,sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {isDeepStrictEqual} from 'node:util';
-import {AppDataRuntimeAuthorityRequestSchema,type AppDataRuntimeRequest} from '@deft/app-kit/core';
+import {AppConnectionActionConsentSchema,appConsentDeadline,AppDataRuntimeAuthorityRequestSchema,type AppDataRuntimeRequest} from '@deft/app-kit/core';
 import {appConnectionSessions,orgMembers,users} from '@deft/db/schema';
 import {db} from './db.js';
 import {currentConnectionSessionLocators} from './app-connection-current-locators.js';
 import {AppError} from './app-errors.js';
 import {currentCatalogStores,currentAppDataAuthority,appDataDenied,appDataDigest} from './app-data-authority.js';
 import {APP_INTEGRATION_TOOL_OPERATIONS,type AppIntegrationToolOperation} from '../../../../packages/app-kit/src/app-integration-tools.js';
-import {getAppConnectionSessionRegistry} from './app-connection-session-registry.js';
+import {connectionRegistryFence,getAppConnectionSessionRegistry} from './app-connection-session-registry.js';
 import type {LiveAttachmentSyncBindingAuthority} from './app-attachment-sync-authority.js';
 import {boundToolRead,checkToolReadStart,AppIntegrationToolDenied,currentAppIntegrationToolPrincipal,type AppIntegrationToolCaller} from './app-integration-tool-authority.js';
 import {createAppIntegrationDataGateway,type AppIntegrationInvocation,type AppIntegrationAccountScope} from './app-integration-data-gateway.js';
@@ -27,7 +27,8 @@ export function isAppIntegrationAccountDenied(error:unknown){
  * can only invalidate a fill. They never replace admission or supply rights.
  * Include absent/retained carriers too: a new successor can invalidate a
  * previously unique session without updating that session. */
-async function catalogFence(reader:Pick<AppRunTransaction,'execute'>,actor:AppIntegrationSourceCaller,ids:string[],keys:AppIntegrationAccountScope[]){
+async function catalogFence(reader:Pick<AppRunTransaction,'execute'>,actor:AppIntegrationSourceCaller,ids:string[],keys:AppIntegrationAccountScope[],actionId?:string){
+ const deployment=await connectionRegistryFence();
  const {org_id:org,user_id:owner}=actor;
  const rows=await reader.execute(sql`WITH catalog_bindings AS (
    SELECT id,runtime_registration_id,provider_snapshot_id,xmin::text AS version
@@ -36,16 +37,22 @@ async function catalogFence(reader:Pick<AppRunTransaction,'execute'>,actor:AppIn
   ), installs AS (
    SELECT id,active_version_id,xmin::text AS version FROM app_installations
    WHERE org_id=${org} AND id IN (SELECT jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))
-  ), aliases AS (
+  ), action_binding AS (
+   SELECT id,runtime_registration_id,provider_snapshot_id,xmin::text AS version
+   FROM app_runtime_bindings WHERE org_id=${org} AND id=${actionId??null}
+    AND app_installation_id IN (SELECT id FROM installs)
+  ), eligible_aliases AS (
    -- Match the registry's active-version join before narrowing to this owner.
    -- Multiplicity matters even for an otherwise unrelated registration.
-   SELECT a.id,a.xmin::text AS version,b.id AS binding_id,
+   SELECT a.org_id,a.id,a.xmin::text AS version,b.id AS binding_id,
      CASE WHEN octet_length(a.metadata::text)<=4096 THEN a.metadata END AS metadata
    FROM audit_log a
    JOIN app_resource_bindings b ON b.org_id=a.org_id AND b.runtime_registration_id=a.entity_id
    JOIN app_installations i ON i.org_id=b.org_id AND i.id=b.app_installation_id AND i.active_version_id=b.app_version_id
-   WHERE a.org_id=${org} AND a.actor_type='system' AND a.entity_type='app_runtime_registration'
+   WHERE a.org_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(deployment.orgs)}::jsonb)) AND a.actor_type='system' AND a.entity_type='app_runtime_registration'
      AND a.action='app.upgrade_continuity.registration' LIMIT 257
+  ), aliases AS (
+   SELECT * FROM eligible_aliases WHERE org_id=${org}
   ), proofs AS (
    SELECT p.* FROM aliases a CROSS JOIN LATERAL (
     SELECT id,metadata,xmin::text AS version FROM audit_log
@@ -65,11 +72,18 @@ async function catalogFence(reader:Pick<AppRunTransaction,'execute'>,actor:AppIn
      OR session_id IN (SELECT metadata->>'source_session_id' FROM proofs))
   ), registrations AS (
    SELECT id,operator_user_id,owner_connection_admission_id,xmin::text AS version
-   FROM app_runtime_registrations WHERE org_id=${org} AND id IN (SELECT runtime_registration_id FROM catalog_bindings UNION SELECT metadata->'source_registration'->>'id' FROM proofs)
+   FROM app_runtime_registrations WHERE org_id=${org} AND id IN (SELECT runtime_registration_id FROM catalog_bindings UNION SELECT runtime_registration_id FROM action_binding UNION SELECT metadata->'source_registration'->>'id' FROM proofs)
   ), participants AS (
    SELECT ${owner}::text AS id UNION SELECT operator_user_id FROM registrations UNION SELECT metadata->>'operator_id' FROM proofs
   ), versions AS (
    SELECT 'active_binding' AS kind,id,version FROM catalog_bindings
+   UNION ALL SELECT 'eligibility',count(*)::text,
+    encode(sha256(convert_to(coalesce(jsonb_agg(jsonb_build_array(id,version,binding_id) ORDER BY id,binding_id)::text,'[]'),'UTF8')),'hex')
+    FROM eligible_aliases
+   UNION ALL SELECT 'action_binding',id,version FROM action_binding
+   UNION ALL SELECT 'action_registration',id,version FROM registrations WHERE id IN (SELECT runtime_registration_id FROM action_binding)
+   UNION ALL SELECT 'action_provider',id,xmin::text FROM capability_provider_snapshots
+    WHERE org_id=${org} AND id IN (SELECT provider_snapshot_id FROM action_binding)
    UNION ALL SELECT 'source_binding',id,xmin::text FROM app_resource_bindings
      WHERE org_id=${org} AND id IN (SELECT metadata->'source_binding'->>'id' FROM proofs)
    UNION ALL SELECT 'registration',id,version FROM registrations
@@ -119,6 +133,8 @@ async function catalogFence(reader:Pick<AppRunTransaction,'execute'>,actor:AppIn
      AND action='app.upgrade_continuity_trust_changed'
    UNION ALL SELECT 'installation',id,version FROM installs
   ) SELECT kind,id,version FROM versions ORDER BY kind,id,version`);
+ if(rows.rows.some(row=>row.kind==='eligibility'&&Number(row.id)>256))
+  throw new AppError('Connection registry not verified','APP_CONNECTION_PROFILE_UNAVAILABLE',503);
  const aliases=rows.rows.filter(row=>row.kind==='alias');
  if(aliases.length>256)throw changed();
  if(aliases.length){
@@ -132,7 +148,7 @@ async function catalogFence(reader:Pick<AppRunTransaction,'execute'>,actor:AppIn
    seen.add(key);
   }
  }
- return rows.rows;
+ return [...rows.rows,{kind:'deployment',id:'registry',version:deployment.generation}];
 }
 const callerSchema=z.strictObject({org_id:z.string().min(1),user_id:z.string().min(1),kind:z.enum(['human','defty','personal_mcp','capture_policy','notification_policy']),
  principal_id:z.string().min(1),access_expires_at:z.number().finite().optional(),authorization_version:z.number().int().positive().optional(),
@@ -272,7 +288,7 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
     if(!isDeepStrictEqual(before,await catalogFence(tx,actor,ids,keys)))throw changed();
    });
    const now=Date.now();
-   if(!Number.isFinite(now)||results.some(row=>row&&row.expires_at<=now))throw changed();
+   if(!Number.isFinite(now)||actor.access_expires_at<=now||results.some(row=>row&&row.expires_at<=now))throw changed();
    return results;
   }catch(error){throw catalogFailure(error);}
  }
@@ -285,29 +301,43 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
  async function toolAccount(caller:AppIntegrationToolCaller,target:AppIntegrationAccountScope,operation:AppIntegrationToolOperation,
   tx?:AppRunTransaction,action?:{action_key:string;action_binding_id:string}){
   const tool={operation,...(action?{action}:{})};
-  if(tx)return account(caller,target,'tool_read',tx,tool);
-  const started=Date.now();
-  const actor=callerSchema.safeParse(caller),selection=scalarTargetSchema.safeParse(target);
-  if(!actor.success||!selection.success||!operationSchema.safeParse(operation).success)throw changed();
-  checkToolReadStart(actor.data.access_expires_at,started);
-  const {installation_id,account_ref,store_key}=selection.data;
-  const observe=()=>catalogFence(db,actor.data,[installation_id],[{installation_id,account_ref,store_key}]);
-  const before=await observe();
-  const result=await account(actor.data,selection.data,'tool_read',undefined,tool,undefined,{started,before})
-   .catch((error:unknown)=>{
-    if(error instanceof AppError&&isAppIntegrationAccountDenied(error))return error;
-    throw error;
-   });
-  if(!isDeepStrictEqual(before,await observe()))throw changed();
-  const now=Date.now();
-  if(!Number.isFinite(now)||actor.data.access_expires_at<=now)throw changed();
-  if(result instanceof AppError)throw result;
-  if(result.expires_at<=now||!before.some(r=>r.kind==='connected'&&r.id===result.connection.session_id)
-    ||!before.some(r=>r.kind==='active_binding'&&r.id===result.scope.resource_binding_id))throw changed();
-  return result;
+  try {
+   const started=Date.now();
+   const actor=callerSchema.safeParse(caller),selection=scalarTargetSchema.safeParse(target);
+   if(!actor.success||!selection.success||!operationSchema.safeParse(operation).success)throw changed();
+   if(actor.data.kind!=='personal_mcp'&&actor.data.kind!=='defty')throw appDataDenied();
+   checkToolReadStart(actor.data.access_expires_at,started);
+   if(tx)await boundToolRead(tx,actor.data.access_expires_at,started,true);
+   const {installation_id,account_ref,store_key}=selection.data;
+   const observe=()=>catalogFence(tx??db,actor.data,[installation_id],[{installation_id,account_ref,store_key}],action?.action_binding_id);
+   const before=await observe();
+   const result=await account(actor.data,selection.data,'tool_read',tx,tool,undefined,{started,before})
+    .catch((error:unknown)=>{
+     if(error instanceof AppError&&isAppIntegrationAccountDenied(error))return error;
+     throw error;
+    });
+   if(!isDeepStrictEqual(before,await observe()))throw changed();
+   const now=Date.now();
+   if(!Number.isFinite(now)||actor.data.access_expires_at<=now)throw changed();
+   if(result instanceof AppError)throw result;
+   if(action&&(!before.some(row=>row.kind==='action_binding'&&row.id===action.action_binding_id)
+     ||!before.some(row=>row.kind==='action_registration')||!before.some(row=>row.kind==='action_provider')))throw changed();
+   if(result.expires_at<=now||!before.some(r=>r.kind==='connected'&&r.id===result.connection.session_id)
+     ||!before.some(r=>r.kind==='active_binding'&&r.id===result.scope.resource_binding_id))throw changed();
+   return result;
+  } catch(error) {
+   let cause=error;
+   for(let depth=0;depth<8&&cause instanceof Error;depth++,cause=cause.cause){
+    if('code' in cause&&['55P03','57014','40001','40P01'].includes(String(cause.code))){
+     const failure=new AppError('Tool authority temporarily unavailable','APP_RUNTIME_UNAVAILABLE',503,{retryable:true});
+     throw Object.defineProperty(failure,'cause',{value:error});
+    }
+   }
+   throw error;
+  }
  }
- async function reviewAccount(caller:AppIntegrationSourceCaller,target:AppIntegrationAccountScope,purpose:AppIntegrationSourcePurpose,tx?:AppRunTransaction,tool?:{operation:AppIntegrationToolOperation;action?:{action_key:string;action_binding_id:string}},batch?:CatalogGroup,standalone?:{started:number;before:Awaited<ReturnType<typeof catalogFence>>}){
-  const started=batch?.started??standalone?.started??Date.now();
+ async function reviewAccount(caller:AppIntegrationSourceCaller,target:AppIntegrationAccountScope,purpose:AppIntegrationSourcePurpose,tx?:AppRunTransaction,tool?:{operation:AppIntegrationToolOperation;action?:{action_key:string;action_binding_id:string}},batch?:CatalogGroup,observation?:{started:number;before:Awaited<ReturnType<typeof catalogFence>>}){
+  const started=batch?.started??observation?.started??Date.now();
   const parsed=tool?scalarTargetSchema.safeParse(target):undefined;
   if(parsed&&!parsed.success)throw changed();
   const selection=parsed?.data;
@@ -373,6 +403,18 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
   if(tool&&verified.length>1)throw ambiguous();
   if(verified.length!==1)throw appDataDenied();const {stored,reviewed,principal,shared}=verified[0]!;
   if(selection?.resource_binding_id!==undefined&&selection.resource_binding_id!==reviewed.scope.resource_binding_id)throw changed();
+  let actionDeadline=Infinity;
+  if(tool?.action){
+   const consents=reviewed.action_consents;
+   const parsedConsent=AppConnectionActionConsentSchema.safeParse(consents?.[0]);
+   if(consents?.length!==1||!parsedConsent.success)throw changed();
+   const consent=parsedConsent.data;
+   if(consent.action_key!==tool.action.action_key||consent.action_binding_id!==tool.action.action_binding_id
+    ||consent.consent_id!==tool.action.action_binding_id)throw changed();
+   actionDeadline=appConsentDeadline(consent.expires_at,consent.consent_lifetime);
+   if(actionDeadline<=started)throw appDataDenied();
+   if(actionDeadline<=Date.now())throw changed();
+  }
   const {guard}=principal;
   if(tx){
    let live:LiveAttachmentSyncBindingAuthority|undefined;
@@ -397,13 +439,13 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
    else{
     // NOWAIT bounds row contention without changing the scalar autocommit
     // boundary. The caller-owned execution path keeps its original lock.
-    const result=grants?{rows:grants.get(grantKey(target,reviewed.scope.resource_binding_id))??[]}:await (tx??db).execute(sql`SELECT id, revision, operations, expires_at${standalone?sql`,xmin::text AS version`:sql.empty()} FROM app_integration_principal_grants
+    const result=grants?{rows:grants.get(grantKey(target,reviewed.scope.resource_binding_id))??[]}:await (tx??db).execute(sql`SELECT id, revision, operations, expires_at${observation?sql`,xmin::text AS version`:sql.empty()} FROM app_integration_principal_grants
      WHERE org_id=${owner.org_id} AND owner_user_id=${owner.user_id} AND installation_id=${target.installation_id}
      AND resource_binding_id=${reviewed.scope.resource_binding_id} AND account_ref=${target.account_ref} AND store_key=${target.store_key}
      AND principal_kind=${actor.kind} AND principal_id=${actor.principal_id} AND revoked_at IS NULL
-     ${standalone?sql`ORDER BY id FOR SHARE NOWAIT`:sql`FOR SHARE`}`);
+     ${observation&&!tx?sql`ORDER BY id FOR SHARE NOWAIT`:sql`FOR SHARE`}`);
     const rows=result.rows as {id:string;revision:number;operations:string[];expires_at:Date|string;version?:string}[];
-    if(standalone&&rows.some(row=>!standalone.before.some(r=>r.kind==='grant'&&r.id===row.id&&r.version===row.version)))throw changed();
+    if(observation&&rows.some(row=>!observation.before.some(r=>r.kind==='grant'&&r.id===row.id&&r.version===row.version)))throw changed();
     const operation=tool?.operation??'read';
     if(tool&&rows.length>1)throw ambiguous();
     if(rows.length!==1||!rows[0]!.operations.includes(operation))throw appDataDenied();
@@ -414,7 +456,7 @@ export function createPostgresAppIntegrationDataGateway(options:{policyAuthority
     if(tool)delegated_grant={id:row.id,revision:row.revision,digest:appDataDigest({kind:'independent_integration_tool_grant',id:row.id,revision:row.revision,principal:principalIdentity,
      target:{...target,resource_binding_id:reviewed.scope.resource_binding_id},operation,expires_at:grantExpiry.toISOString()})};
    }
-   const expires_at=Math.min(reviewed.expires_at,permission.expires_at);
+   const expires_at=Math.min(actionDeadline,reviewed.expires_at,permission.expires_at);
    if(!permission.identity||!Number.isFinite(expires_at))throw tool?changed():appDataDenied();
    const now=Date.now();
    if(tool&&!Number.isFinite(now))throw changed();

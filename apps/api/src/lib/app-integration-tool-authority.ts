@@ -28,14 +28,16 @@ export function checkToolReadStart(expiresAt:number|undefined,started:number):as
  if(expiresAt<=started)throw denied();
 }
 /** Clamp once per existing strict transaction, preserving shorter server limits. */
-export async function boundToolRead(tx:AppRunTransaction,expiresAt?:number,started=Date.now()){
+export async function boundToolRead(tx:AppRunTransaction,expiresAt?:number,started=Date.now(),requireFreshSnapshot=false){
  checkToolReadStart(expiresAt,started);
  const remaining=Math.floor(expiresAt-Date.now());
  if(!Number.isFinite(remaining)||remaining<1)throw stale();
- await tx.execute(sql`SELECT set_config('lock_timeout',
+ const result=await tx.execute(sql`SELECT set_config('lock_timeout',
    LEAST(COALESCE(NULLIF((SELECT setting::int FROM pg_settings WHERE name='lock_timeout'),0),1000),${Math.min(1000,remaining)}::int)::text,true),
    set_config('statement_timeout',
-   LEAST(COALESCE(NULLIF((SELECT setting::int FROM pg_settings WHERE name='statement_timeout'),0),5000),${Math.min(5000,remaining)}::int)::text,true)`);
+   LEAST(COALESCE(NULLIF((SELECT setting::int FROM pg_settings WHERE name='statement_timeout'),0),5000),${Math.min(5000,remaining)}::int)::text,true),
+   current_setting('transaction_isolation') AS isolation`);
+ if(requireFreshSnapshot&&result.rows[0]?.isolation!=='read committed')throw stale();
 }
 export function toolEvidenceError(error:unknown):never{
  if(error instanceof ZodError||error instanceof AppError&&error.code==='APP_ACCESS_DENIED'&&error.status===403
