@@ -20,16 +20,27 @@ function tab({ connected = false, token = 'token' as string | null } = {}) {
   const options = new Map<string, Options>();
   const reads: string[] = [];
   const effects: Array<() => void | (() => void)> = [];
-  const listeners = new Map<string, Listener[]>();
   let timers: Array<() => void> = [];
-  const socket = {
-    connected,
-    on(event: string, listener: Listener) { listeners.set(event, [...(listeners.get(event) ?? []), listener]); },
-    off(event: string, listener: Listener) {
-      const all = listeners.get(event) ?? [];
-      const at = all.indexOf(listener);
-      if (at >= 0) all.splice(at, 1);
-    },
+  const makeSocket = (isConnected: boolean) => {
+    const listeners = new Map<string, Listener[]>();
+    return {
+      connected: isConnected,
+      listeners,
+      on(event: string, listener: Listener) { listeners.set(event, [...(listeners.get(event) ?? []), listener]); },
+      off(event: string, listener: Listener) {
+        const all = listeners.get(event) ?? [];
+        const at = all.indexOf(listener);
+        if (at >= 0) all.splice(at, 1);
+      },
+    };
+  };
+  const socket = makeSocket(connected);
+  /** The socket a consumer is given now; `replaceSocket` changes it, as signing in again does. */
+  let given = socket;
+  const deliverTo = (target: typeof socket, event: string) => {
+    if (event === 'disconnect') target.connected = false;
+    if (event === 'connect') target.connected = true;
+    for (const listener of [...(target.listeners.get(event) ?? [])]) listener();
   };
   const modules: Record<string, unknown> = {
     react: { useEffect: (effect: () => void | (() => void)) => { effects.push(effect); } },
@@ -45,7 +56,7 @@ function tab({ connected = false, token = 'token' as string | null } = {}) {
       },
     },
     '@/lib/api': { api: {} },
-    '@/lib/socket': { getSocket: () => socket },
+    '@/lib/socket': { getSocket: () => given },
   };
   const load = (file: string): Record<string, any> => {
     const code = ts.transpileModule(readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'), {
@@ -71,12 +82,15 @@ function tab({ connected = false, token = 'token' as string | null } = {}) {
     socket,
     options,
     reads,
-    /** Renders one more consumer of the count and runs its effect. */
+    /** Renders one more consumer of the count and runs its effect; answers how to unmount that one. */
     mountCount() {
       count.useInboxCount();
       const cleanup = effects.at(-1)!();
       if (cleanup) unmounts.push(cleanup);
+      return () => { unmounts.splice(unmounts.indexOf(cleanup as () => void), 1); (cleanup as () => void)(); };
     },
+    replaceSocket(isConnected = false) { given = makeSocket(isConnected); return given; },
+    deliverTo,
     unmountAll() { unmounts.splice(0).forEach((cleanup) => cleanup()); },
     /** Renders both hooks again and says how often each asks on the clock now. */
     intervals() {
@@ -86,12 +100,8 @@ function tab({ connected = false, token = 'token' as string | null } = {}) {
     },
     refusedPending() { pending.usePendingApprovals(); return every(PENDING_KEY, null); },
     pendingInterval() { pending.usePendingApprovals(); return options.get(PENDING_KEY)!.refreshInterval; },
-    deliver(event: string) {
-      if (event === 'disconnect') socket.connected = false;
-      if (event === 'connect') socket.connected = true;
-      for (const listener of [...(listeners.get(event) ?? [])]) listener();
-    },
-    listening: (event: string) => listeners.get(event)?.length ?? 0,
+    deliver(event: string) { deliverTo(given, event); },
+    listening: (event: string, target: typeof socket = given) => target.listeners.get(event)?.length ?? 0,
     /** Runs every timer that is waiting. */
     tick() { const due = timers; timers = []; due.forEach((run) => run()); },
   };
@@ -196,4 +206,65 @@ test('idle and connected, each key is asked at least 80% less often than before'
     const now = window / interval;
     assert.ok(1 - now / before >= 0.8, `${key}: ${before} reads before, ${now} now`);
   }
+});
+
+const EVENTS = ['presence:init', 'disconnect', 'attention:new', 'attention:updated', 'notification:new'];
+
+test('however many consumers are mounted, each event has one listener, kept until the last one unmounts', () => {
+  const t = tab({ connected: true });
+  const first = t.mountCount();
+  const second = t.mountCount();
+  const third = t.mountCount();
+  for (const event of EVENTS) assert.equal(t.listening(event), 1, event);
+  first();
+  for (const event of EVENTS) assert.equal(t.listening(event), 1, event);
+  t.deliver('attention:new');
+  t.deliver('attention:updated');
+  t.tick();
+  assert.deepEqual(t.reads, [COUNT_KEY], 'the others still hear it, once');
+  t.deliver('disconnect');
+  assert.deepEqual(t.intervals(), { count: 15_000, pending: 15_000 });
+  t.deliver('connect');
+  t.deliver('presence:init');
+  second();
+  assert.deepEqual(t.intervals(), { count: 90_000, pending: 90_000 });
+  third();
+  for (const event of EVENTS) assert.equal(t.listening(event), 0, event);
+  assert.deepEqual(t.intervals(), { count: 15_000, pending: 15_000 });
+  // Mounted again later, and while connected: registered once, and no join signal is waited for.
+  t.mountCount();
+  for (const event of EVENTS) assert.equal(t.listening(event), 1, event);
+  assert.deepEqual(t.intervals(), { count: 90_000, pending: 90_000 });
+});
+
+test('a replaced socket no longer says whether events reach this tab', () => {
+  const t = tab({ connected: true });
+  const unmountOld = t.mountCount();
+  const old = t.socket;
+  t.replaceSocket();
+  t.mountCount();
+  for (const event of EVENTS) assert.equal(t.listening(event), 1, event);
+  assert.deepEqual(t.intervals(), { count: 15_000, pending: 15_000 }, 'the new one has not joined yet');
+  t.deliverTo(old, 'presence:init');
+  assert.deepEqual(t.intervals(), { count: 15_000, pending: 15_000 });
+  t.deliver('connect');
+  t.deliver('presence:init');
+  t.deliverTo(old, 'disconnect');
+  assert.deepEqual(t.intervals(), { count: 90_000, pending: 90_000 });
+  unmountOld();
+  for (const event of EVENTS) assert.equal(t.listening(event, old), 0, event);
+  for (const event of EVENTS) assert.equal(t.listening(event), 1, event);
+  assert.deepEqual(t.intervals(), { count: 90_000, pending: 90_000 });
+});
+
+test('with the new socket’s consumers gone, a replaced socket still says nothing', () => {
+  const t = tab({ connected: true });
+  t.mountCount();
+  const old = t.socket;
+  t.replaceSocket(true);
+  const unmountNew = t.mountCount();
+  unmountNew();
+  assert.deepEqual(t.intervals(), { count: 15_000, pending: 15_000 });
+  t.deliverTo(old, 'presence:init');
+  assert.deepEqual(t.intervals(), { count: 15_000, pending: 15_000 });
 });
