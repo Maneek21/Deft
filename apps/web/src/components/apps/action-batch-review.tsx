@@ -102,12 +102,12 @@ export function ActionBatchReview({ batchId }: { batchId: string }) {
   const displayed = visibleBatchItems(review, batch, now);
   return <main className="mx-auto h-full min-h-0 w-full max-w-4xl min-w-0 overflow-y-auto px-4 py-6 sm:px-8 sm:py-10">
     <p className="text-xs text-muted-foreground">Deft · Action batch</p>
-    <h1 className="mt-2 break-words text-2xl font-semibold">{batch?.batch.title ?? 'Review action batch'}</h1>
+    <h1 className="deft-page-title mt-2 [overflow-wrap:anywhere]">{batch?.batch.title ?? 'Review action batch'}</h1>
     {batch && <p className="mt-2 text-sm text-muted-foreground">{labels && <>{labels.app} · {labels.action} · </>}{batch.items.length} items · {batch.batch.state.replaceAll('_', ' ')}</p>}
     <p className="mt-4 max-w-2xl text-sm">Review the exact saved inputs for every item. One approval authorizes this batch. Text supplied by apps and agents is shown as plain text.</p>
     <div className="mt-5 flex flex-wrap gap-3">
-      {awaiting && <button type="button" className="deft-pill min-h-11 disabled:opacity-50" disabled={busy || uncertain} onClick={() => void requestReview()}>{review ? 'Refresh review' : 'Review saved inputs'}</button>}
-      <button type="button" className="deft-pill min-h-11 disabled:opacity-50" disabled={busy} onClick={() => { setBusy(true); void checkStatus().catch(() => setNotice('Status could not be checked.')).finally(() => setBusy(false)); }}>Check status</button>
+      {awaiting && <button type="button" className="deft-btn deft-btn-secondary" disabled={busy || uncertain} onClick={() => void requestReview()}>{review ? 'Refresh review' : 'Review saved inputs'}</button>}
+      <button type="button" className="deft-btn deft-btn-secondary" disabled={busy} onClick={() => { setBusy(true); void checkStatus().catch(() => setNotice('Status could not be checked.')).finally(() => setBusy(false)); }}>Check status</button>
     </div>
     {notice && <p role="status" className="mt-4 text-sm">{notice}</p>}
     {review && <p role="status" className="mt-4 text-sm">{expired ? 'This review expired. Refresh it and inspect the saved inputs again before approving.' : `Review expires at ${new Date(review.expires_at).toLocaleTimeString()}.`}</p>}
@@ -121,8 +121,8 @@ export function ActionBatchReview({ batchId }: { batchId: string }) {
       </li>)}
     </ol>
     {batch && <div className="mt-6 flex flex-wrap gap-3">
-      {awaiting && <button type="button" className="deft-pill min-h-11 disabled:opacity-50" style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)' }} disabled={busy || uncertain || !review || expired} onClick={() => void decide('approve')}>Approve all {batch.items.length} items</button>}
-      <button type="button" className="deft-pill min-h-11 disabled:opacity-50" disabled={busy || uncertain || batch.batch.state === 'cancelled' || !batch.items.some(item => ['pending', 'pending_approval', 'running', 'waiting_external'].includes(item.state))} onClick={() => void decide('cancel')}>Cancel unsent items</button>
+      {awaiting && <button type="button" className="deft-btn deft-btn-primary" disabled={busy || uncertain || !review || expired} onClick={() => void decide('approve')}>Approve all {batch.items.length} items</button>}
+      <button type="button" className="deft-btn deft-btn-secondary" disabled={busy || uncertain || batch.batch.state === 'cancelled' || !batch.items.some(item => ['pending', 'pending_approval', 'running', 'waiting_external'].includes(item.state))} onClick={() => void decide('cancel')}>Cancel unsent items</button>
     </div>}
     <p className="mt-3 text-xs text-muted-foreground">Cancellation stops unsent items. It cannot recall already dispatched actions.</p>
     {receiptRun && <AppRunInspector runId={receiptRun} onClose={() => setReceiptRun(null)} />}

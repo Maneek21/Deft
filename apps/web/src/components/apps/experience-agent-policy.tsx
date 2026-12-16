@@ -111,7 +111,7 @@ export function ExperienceAgentPolicy({ sessionId, actions, ensureAuthority }: {
               {notice}{row?.state === 'error' && (failed ? <button type="button" className="ml-2 inline-flex min-h-11 min-w-11 items-center justify-center underline underline-offset-4" onClick={() => setReload(value => value + 1)}>Retry</button> : <button type="button" className="ml-2 inline-flex min-h-11 min-w-11 items-center justify-center underline underline-offset-4" onClick={() => void change(key, row.mode)}>Retry</button>)}
             </p>
           </div>
-          <select id={controlId} aria-label={`${label} permission`} className="min-h-11 w-full rounded-xl border border-transparent bg-[var(--surface-container-high)] px-3 text-sm focus-visible:ring-2 focus-visible:ring-[var(--primary)] sm:w-auto"
+          <select id={controlId} aria-label={`${label} permission`} className="deft-input sm:w-auto!"
             value={row?.mode ?? 'deny'} disabled={!row || row.state === 'loading' || row.state === 'saving'}
             onChange={event => void change(key, event.target.value as Mode)}>
             <option value="deny">Do not allow</option>
@@ -120,7 +120,7 @@ export function ExperienceAgentPolicy({ sessionId, actions, ensureAuthority }: {
         </li>;
       })}
     </ul>
-    {needsReload && <button type="button" className="deft-pill min-h-11" onClick={() => setReload(value => value + 1)}>Reload permissions</button>}
+    {needsReload && <button type="button" className="deft-btn deft-btn-secondary" onClick={() => setReload(value => value + 1)}>Reload permissions</button>}
     {failed && <p role="status" className="text-xs" style={{ color: 'var(--text-secondary)' }}>Agent permissions could not be loaded. Reload permissions before changing them.</p>}
   </section>;
 }

@@ -63,7 +63,7 @@ async function assertInvocationFailsClosed(page) {
     'OFFLINE_ACTION_INVOKE_AVAILABLE',
   );
   requireCondition(
-    await dialog.getByRole('link', { name: 'Review approval in Inbox', exact: true }).count() === 0,
+    await dialog.getByRole('link', { name: 'Review approval in Notifications', exact: true }).count() === 0,
     'OFFLINE_APPROVAL_AVAILABLE',
   );
   await page.screenshot({ path: screenshotPath, fullPage: true });

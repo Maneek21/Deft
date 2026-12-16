@@ -12,7 +12,7 @@ import { ExperienceComposePlainEditor } from './experience-compose-controls-edit
 export type ComposeImagePort={insert:(fileId:string,alt:string)=>boolean};
 type HostImages={files:readonly RichtextInlineFile[];extension:AnyExtension;register:(port:ComposeImagePort|null,previous?:ComposeImagePort)=>void};
 type Value = Readonly<{ html: string; plainText: string }>;
-const button = 'rounded-full px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-50';
+const button = 'deft-btn deft-btn-ghost';
 /** Only a reviewed paired scalar contract enables this editor. Clipboard HTML
  * and remote/file drops never enter its document parser. */
 export function ExperienceComposeRichEditor({label,value,onChange,maxCharacters,maxPlainCharacters,disabled=false,presentationOnly=false,preserveWhitespace=false,hostLinks=false,hostImages,validateValue}: {
@@ -49,7 +49,7 @@ export function ExperienceComposeRichEditor({label,value,onChange,maxCharacters,
   const editor=useEditor({immediatelyRender:false,extensions:[StarterKit.configure({blockquote:false,code:false,codeBlock:false,
     heading:false,horizontalRule:false,link:hostLinks?{autolink:false,linkOnPaste:false,openOnClick:false,HTMLAttributes:{target:null,rel:null,class:null,title:null},isAllowedUri:(url:string)=>{try{return canonicalRichtextLink(url)===url;}catch{return false;}}}:false,strike:false,underline:false,trailingNode:false,orderedList:{keepMarks:true}}),...((hostLinks||validateValue)?[boundedDocument,...(hostImages?[hostImages.extension]:[])]:[])],
     content:'',editable:!disabled,
-    editorProps:{attributes:{class:'deft-editor px-1 py-4 text-[0.9375rem] leading-7 outline-none'+(hostLinks?' [&_a]:text-[var(--primary)] [&_a]:underline [&_a]:underline-offset-2 [&_a:focus-visible]:outline [&_a:focus-visible]:outline-2 [&_a:focus-visible]:outline-[var(--primary)] [&_a:focus-visible]:outline-offset-2':''),style:'min-height:clamp(12rem,35dvh,24rem);',role:presentationOnly?'document':'textbox','aria-multiline':presentationOnly?'false':'true','aria-label':label},
+    editorProps:{attributes:{class:'deft-editor px-1 py-4 text-[0.875rem] leading-7 outline-none'+(hostLinks?' [&_a]:text-[var(--primary)] [&_a]:underline [&_a]:underline-offset-2 [&_a:focus-visible]:outline [&_a:focus-visible]:outline-2 [&_a:focus-visible]:outline-[var(--primary)] [&_a:focus-visible]:outline-offset-2':''),style:'min-height:clamp(12rem,35dvh,24rem);',role:presentationOnly?'document':'textbox','aria-multiline':presentationOnly?'false':'true','aria-label':label},
       handlePaste(view,event){event.preventDefault();if(latest.current.disabled)return true;
         const raw=event.clipboardData?.getData('text/plain')??'',text=latest.current.preserveWhitespace?raw.replace(/\r\n?/gu,'\n'):raw,before=view.state.doc;if(latest.current.hostLinks&&text.length>RICH_TEXT_LIMITS.maxPlainCharacters){setHardNotice(rejectedEdit);return true;}if(text)view.dispatch(view.state.tr.insertText(text));
         if(!latest.current.hostLinks||view.state.doc!==before)setNotice('Pasted as text. Apply formatting with the editor controls.');return true;},
@@ -86,13 +86,13 @@ export function ExperienceComposeRichEditor({label,value,onChange,maxCharacters,
   };
   const enableRich=()=>{try{const html=hostLinks?plainTextToRichtextHtml(value.plainText,{maxCharacters}):plainTextToBasicRichtextHtml(value.plainText);parseHtml(html,{maxCharacters});
     onChange({html:html||'<p></p>',plainText:value.plainText});setNotice('');}catch{setNotice('Shorten the message before adding formatting.');}};
-  if(presentationOnly)return <div role="document" aria-label={label} className="min-w-0 whitespace-pre-wrap break-words text-[0.9375rem] leading-7">
+  if(presentationOnly)return <div role="document" aria-label={label} className="min-w-0 whitespace-pre-wrap break-words text-[0.875rem] leading-7">
     {error?<><p role="status" className="text-xs text-[var(--muted)]">Formatting unavailable. Saved text is shown.</p><div>{value.plainText}</div></>:value.html===''?value.plainText:<EditorContent editor={editor}/>}
   </div>;
   if(value.html==='')return <div className="space-y-2">
     <ExperienceComposePlainEditor label={label} value={{format:'plain',text:value.plainText}} maxCharacters={maxPlainCharacters} maxBytes={4*maxPlainCharacters}
       disabled={disabled} onChange={next=>onChange({html:'',plainText:next.text})}/>
-    <button type="button" className={button} style={{minHeight:44}} disabled={disabled} onClick={enableRich}>Add formatting</button>
+    <button type="button" className={button} disabled={disabled} onClick={enableRich}>Add formatting</button>
     {notice&&<p className="text-xs text-[var(--on-surface-variant)]" role="status">{notice}</p>}
   </div>;
   const openLink=()=>{
@@ -122,22 +122,22 @@ export function ExperienceComposeRichEditor({label,value,onChange,maxCharacters,
     {label:'Numbered list',icon:ListOrdered,active:'orderedList',run:()=>editor?.chain().focus().toggleOrderedList().run()}];
   return <div className="min-w-0 space-y-2 pt-4" aria-describedby={`${id}-notice`}>
     <div className="flex flex-wrap items-center justify-between gap-1"><span id={`${id}-label`} className="text-xs text-[var(--on-surface-variant)]">{label}</span>
-      <button type="button" className={button} style={{minHeight:44}} disabled={disabled} onClick={()=>{setHardNotice('');onChange({html:'',plainText:value.plainText});}}>Use plain text</button></div>
-    <div className={`overflow-hidden rounded-lg bg-transparent focus-within:ring-2 focus-within:ring-[var(--primary)] ${error?'border-[var(--error)]':'border-[var(--outline-variant)]'}`}>
+      <button type="button" className={button} disabled={disabled} onClick={()=>{setHardNotice('');onChange({html:'',plainText:value.plainText});}}>Use plain text</button></div>
+    <div className={`overflow-hidden rounded-lg border bg-transparent focus-within:ring-2 focus-within:ring-[var(--primary)] ${error?'border-[var(--error)]':'border-[var(--input-border)]'}`}>
       <div className="flex w-fit max-w-full flex-wrap gap-1 rounded-full bg-[var(--surface-container-low)] p-1" role="toolbar" aria-label={`${label} formatting`}>
-        {commands.map(command=><button key={command.label} type="button" className={`${button} ${editor?.isActive(command.active)?'bg-[var(--surface-container-high)] text-[var(--primary)]':''}`}
-          style={{minHeight:44,minWidth:44}} title={command.label} aria-label={command.label} disabled={disabled||!editor||Boolean(error)} aria-pressed={editor?.isActive(command.active)??false} onClick={command.run}><command.icon size={16} aria-hidden="true" /></button>)}
-        {hostLinks&&<button type="button" className={button} style={{minHeight:44,minWidth:44}} aria-label="Link" title="Link" aria-expanded={Boolean(linkEdit)} aria-controls={`${id}-link`} disabled={disabled||!editor||Boolean(error)} onClick={openLink}><Link2 size={16} aria-hidden="true"/></button>}
+        {commands.map(command=><button key={command.label} type="button" className="deft-icon-button"
+          title={command.label} aria-label={command.label} disabled={disabled||!editor||Boolean(error)} aria-pressed={editor?.isActive(command.active)??false} onClick={command.run}><command.icon size={16} aria-hidden="true" /></button>)}
+        {hostLinks&&<button type="button" className="deft-icon-button" aria-label="Link" title="Link" aria-expanded={Boolean(linkEdit)} aria-controls={`${id}-link`} disabled={disabled||!editor||Boolean(error)} onClick={openLink}><Link2 size={16} aria-hidden="true"/></button>}
       </div>
-      {hostImages&&selectedImage?.type.name==='nativeInlineImage'&&<button type="button" className={button} style={{minHeight:44}} disabled={disabled} onClick={()=>{if(!editor)return;setImageEdit({doc:editor.state.doc,from:editor.state.selection.from,fileId:selectedImage.attrs.fileId});setImageAlt(selectedImage.attrs.alt);}}>Edit image description</button>}
-      {imageEdit&&<div role="dialog" aria-label="Edit image description" className="my-2 space-y-2 rounded-xl bg-[var(--surface-container)] p-3" onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();setImageEdit(null);editor?.commands.focus();}}}><label className="block text-xs">Image description<input aria-label="Image description" value={imageAlt} maxLength={255} disabled={disabled} onChange={event=>setImageAlt(event.target.value)} className="block min-h-10 w-full rounded-lg bg-[var(--surface)] px-2"/></label><button type="button" className={button} disabled={disabled} onClick={()=>changeImage()}>Apply description</button><button type="button" className={button} disabled={disabled} onClick={()=>changeImage(true)}>Remove image from message</button><button type="button" className={button} onClick={()=>{setImageEdit(null);editor?.commands.focus();}}>Cancel</button></div>}
+      {hostImages&&selectedImage?.type.name==='nativeInlineImage'&&<button type="button" className={button} disabled={disabled} onClick={()=>{if(!editor)return;setImageEdit({doc:editor.state.doc,from:editor.state.selection.from,fileId:selectedImage.attrs.fileId});setImageAlt(selectedImage.attrs.alt);}}>Edit image description</button>}
+      {imageEdit&&<div role="dialog" aria-label="Edit image description" className="my-2 space-y-2 rounded-xl bg-[var(--surface-container)] p-3" onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();setImageEdit(null);editor?.commands.focus();}}}><label className="block text-xs">Image description<input aria-label="Image description" value={imageAlt} maxLength={255} disabled={disabled} onChange={event=>setImageAlt(event.target.value)} className="deft-input block"/></label><button type="button" className={button} disabled={disabled} onClick={()=>changeImage()}>Apply description</button><button type="button" className={button} disabled={disabled} onClick={()=>changeImage(true)}>Remove image from message</button><button type="button" className={button} onClick={()=>{setImageEdit(null);editor?.commands.focus();}}>Cancel</button></div>}
       {linkEdit&&<div ref={linkPanel} id={`${id}-link`} role="dialog" aria-label={linkEdit.existing?'Edit link':'Add link'} className="my-2 max-w-full space-y-2 rounded-xl bg-[var(--surface-container)] p-3 text-sm" onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeLink(true);}}}>
         <p className="truncate text-xs text-[var(--on-surface-variant)]">{linkEdit.text}</p>
-        <label className="block space-y-1"><span className="text-xs">Link address</span><input ref={linkInput} value={linkURL} maxLength={4096} disabled={disabled} onChange={event=>setLinkURL(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'&&!event.nativeEvent.isComposing){event.preventDefault();changeLink();}}} className="min-h-10 w-full rounded-lg bg-[var(--surface)] px-2 outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]"/></label>
-        <div className="flex flex-wrap gap-1"><button type="button" className={button} style={{minHeight:44}} disabled={disabled} onClick={()=>changeLink()}>Apply link</button>{linkEdit.existing&&<button type="button" className={button} style={{minHeight:44}} disabled={disabled} onClick={()=>changeLink(true)}>Remove link</button>}<button type="button" className={button} style={{minHeight:44}} onClick={()=>closeLink(true)}>Cancel</button></div>
+        <label className="block space-y-1"><span className="text-xs">Link address</span><input ref={linkInput} value={linkURL} maxLength={4096} disabled={disabled} onChange={event=>setLinkURL(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'&&!event.nativeEvent.isComposing){event.preventDefault();changeLink();}}} className="deft-input"/></label>
+        <div className="flex flex-wrap gap-1"><button type="button" className={button} disabled={disabled} onClick={()=>changeLink()}>Apply link</button>{linkEdit.existing&&<button type="button" className={button} disabled={disabled} onClick={()=>changeLink(true)}>Remove link</button>}<button type="button" className={button} onClick={()=>closeLink(true)}>Cancel</button></div>
       </div>}
       {!error?<EditorContent editor={editor}/>:<div className="p-3"><p className="mb-2 text-xs text-[var(--error)]">{error}</p>
-        <textarea aria-label={`${label} retained formatting`} className="min-h-48 w-full rounded-lg bg-[var(--surface)] text-sm" value={value.html} disabled={disabled}
+        <textarea aria-label={`${label} retained formatting`} className="deft-input min-h-48!" value={value.html} disabled={disabled}
           onChange={event=>{const html=event.target.value;let plainText=value.plainText;try{plainText=parseHtml(html,{maxCharacters}).plainText;}catch{}onChange({html,plainText});}}/></div>}
     </div>
     <p id={`${id}-notice`} role="status" className={`text-xs ${error?'text-[var(--error)]':'text-[var(--on-surface-variant)]'}`}>
