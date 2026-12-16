@@ -9,6 +9,7 @@ import path from 'node:path';
 import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { takes44 } from '../../test/mounted/tap-area';
 
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
@@ -1209,6 +1210,7 @@ for (const shape of [{ width: 390, height: 844 }, { width: 820, height: 1024 }])
       assert.equal(pillNow.reached, true, 'the pill takes a press');
       // Under a finger it shows 32 px and takes 44 by 44, as the other pills do.
       if (touch) assert.equal(Math.round(pillNow.height), 32, `a slim pill under a finger: ${pillNow.height}`);
+      if (touch) assert.ok(await takes44(pill), 'the pill takes a tap over 44 by 44');
       for (const button of buttons) assert.equal(cross(pillNow, button), false, `the pill over ${button.name}: ${JSON.stringify({ pillNow, button })}`);
       await pill.click();
       await atEndOf(f.page, 'The last message');

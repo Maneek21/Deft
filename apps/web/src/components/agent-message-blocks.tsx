@@ -112,7 +112,7 @@ export function AgentMessageBlocks({
 
       {/* Tool-use chips with collapsible input */}
       {toolUses.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 mt-2.5">
+        <div className="flex flex-wrap gap-1.5 mt-2.5 max-[720px]:mt-3 pointer-coarse:mt-3">
           {toolUses.map((b) => (
             <ToolUseChip key={b.id} block={b} />
           ))}

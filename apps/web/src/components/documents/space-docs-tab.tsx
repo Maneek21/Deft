@@ -817,14 +817,14 @@ export function SpaceDocsTab({ sessionScope, spaceId, spaceName, isDm, isPublic 
               <p className="max-w-[420px] text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
                 Post a document in the chat, or share one with {where} from its Share menu.
               </p>
-              {canLink && !linkOpen && trigger('deft-btn deft-btn-secondary mt-1', 'Link a folder or drive')}
+              {canLink && !linkOpen && trigger('deft-btn deft-btn-secondary mt-1 max-[720px]:mt-1.5 pointer-coarse:mt-1.5', 'Link a folder or drive')}
               {card && <div className="mt-2 flex w-full justify-center">{card}</div>}
             </div>
           )}
           {shared.map((doc) => <DocRow key={doc.id} doc={doc} names={names} />)}
           {last?.next_cursor && (
             <button type="button" disabled={loadingMore} onClick={() => { void setSize(size + 1); }}
-              className="deft-btn deft-btn-ghost mt-1 self-start" style={{ color: 'var(--primary)' }}>
+              className="deft-btn deft-btn-ghost mt-1 self-start max-[720px]:mt-1.5 pointer-coarse:mt-1.5" style={{ color: 'var(--primary)' }}>
               {loadingMore ? 'Loading…' : 'Load more'}
             </button>
           )}
