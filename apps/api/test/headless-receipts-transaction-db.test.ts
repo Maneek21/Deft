@@ -1,16 +1,23 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { after, mock, test } from 'node:test';
-import { and, eq } from 'drizzle-orm';
+import pg from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import * as schema from '@deft/db/schema';
+import { mcpIntent } from '../src/lib/mcp-intent.js';
+import { and, eq, sql } from 'drizzle-orm';
 import { nativeCreateRequests, orgs, users } from '@deft/db/schema';
 import { closeDb, db, type DbTransaction } from '../src/lib/db.js';
 import { runMcpWrite } from '../src/lib/mcp-receipts.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
+const url = safeTestDatabaseUrl();
+if (process.env.DEFT_API_TEST_SHARD && !url) throw new Error('Receipt tests require a disposable database');
+
 after(async () => { await closeDb(); });
 
 test('concurrent calls and lost replies share one committed effect and survive a fresh adapter', {
-  skip: !safeTestDatabaseUrl(),
+  skip: !url,
 }, async () => {
   const orgId = randomUUID();
   const userId = randomUUID();
@@ -42,15 +49,21 @@ test('concurrent calls and lost replies share one committed effect and survive a
       },
     });
     allowed = false;
-    await assert.rejects(invoke(), { code: 'NOT_FOUND' });
+    await assert.rejects(invoke(), { code: 'FORBIDDEN' });
     allowed = true;
-    const results = await Promise.all(Array.from({ length: 5 }, () => invoke()));
-    assert.equal(results.filter(r => !r.replayed).length, 1);
+    const results = await Promise.allSettled(Array.from({ length: 5 }, () => invoke()));
+    assert.equal(results.filter(r => r.status === 'fulfilled' && !r.value.replayed).length, 1);
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        assert.equal(result.reason.code, 'INTENT_BUSY');
+        assert.equal((await invoke()).replayed, true);
+      }
+    }
     assert.equal(calls, 1);
     await db.update(orgs).set({ name: 'Current' }).where(eq(orgs.id, orgId));
     assert.deepEqual((await invoke()).value, { name: 'Current' });
     allowed = false;
-    await assert.rejects(invoke(), { code: 'NOT_FOUND' });
+    await assert.rejects(invoke(), { code: 'FORBIDDEN' });
     allowed = true;
     visible = false;
     assert.deepEqual(await invoke(), { replayed: true, value: undefined });
@@ -62,6 +75,16 @@ test('concurrent calls and lost replies share one committed effect and survive a
     assert.equal(rows.length, 1);
     assert.equal(rows[0]?.resource_id, orgId);
     assert.doesNotMatch(JSON.stringify(rows), /private-|Current|Saved/);
+    const actions = {
+      authorize: async () => allowed,
+      effect: async (tx: DbTransaction) => {
+        calls++;
+        await tx.update(orgs).set({ name: 'Changed' }).where(eq(orgs.id, orgId));
+        return orgId;
+      },
+      project: async (_tx: DbTransaction, id: string) => id,
+    };
+    const options = { ...actions, scope, payload, secret, compatibility: 'new' as const };
     const transaction = db.transaction.bind(db);
     const lost = mock.method(db, 'transaction', async (work: (tx: DbTransaction) => Promise<unknown>) => {
       await transaction(work);
@@ -69,11 +92,77 @@ test('concurrent calls and lost replies share one committed effect and survive a
     });
     try {
       await assert.rejects(invoke('rollback'), { code: 'UNKNOWN_COMPLETION' });
+      await assert.rejects(runMcpWrite({ ...actions, unkeyed: true }), {
+        code: 'UNKEYED_COMPLETION_UNKNOWN', message: /manually.*do not retry automatically/i,
+      });
     } finally {
       lost.mock.restore();
     }
-    assert.equal((await invoke('rollback')).replayed, true);
-    assert.equal(calls, 3);
+    assert.equal(calls, 4);
+    const pool = new pg.Pool({ connectionString: url, max: 1 });
+    try {
+      const fresh = drizzle(pool, { schema });
+      assert.deepEqual(await runMcpWrite({
+        ...options, scope: { ...scope, key: 'rollback' }, secret: Uint8Array.from(secret),
+      }, fresh),
+        { replayed: true, value: orgId });
+      const locked = { ...scope, key: 'locked' };
+      const { id } = mcpIntent(secret, locked, payload);
+      await fresh.transaction(async tx => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'native-create:' + id}, 0))`);
+        await assert.rejects(runMcpWrite({ ...options, scope: locked }), { code: 'INTENT_BUSY', message: /same key/i });
+      });
+      assert.equal(calls, 4);
+      assert.equal((await runMcpWrite({ ...options, scope: locked })).replayed, false);
+    } finally {
+      await pool.end();
+    }
+    await assert.rejects(runMcpWrite({ ...options, payload: { ...payload, target: 'changed' } }),
+      { code: 'IDEMPOTENCY_CONFLICT' });
+    for (const mixed of [options, { secret }, { payload }, { compatibility: 'new' }]) {
+      await assert.rejects(runMcpWrite({ ...actions, ...mixed, unkeyed: true }), { code: 'VALIDATION_ERROR' });
+    }
+    assert.equal(calls, 5);
+    const oauth = { family: 'oauth' as const, clientId: 'one', grantId: 'first' };
+    for (const credential of [oauth, { ...oauth, clientId: 'two' }, { ...oauth, grantId: 'second' }]) {
+      const request = { ...options, scope: { ...scope, credential } };
+      assert.equal((await runMcpWrite(request)).replayed, false);
+      assert.equal((await runMcpWrite(request)).replayed, true);
+    }
+    assert.equal(calls, 8);
+    const legacy = { ...scope, key: 'legacy' };
+    const proof = { ...mcpIntent(secret, legacy, payload), resource_id: orgId };
+    await assert.rejects(runMcpWrite({ ...options, scope: legacy, compatibility: async () => ({ status: 'unknown' }) }),
+      { code: 'UNKNOWN_COMPLETION' });
+    assert.equal((await runMcpWrite({ ...options, scope: legacy,
+      compatibility: async () => ({ status: 'found', receipt: proof }) })).replayed, true);
+    assert.equal((await runMcpWrite({ ...options, scope: legacy, compatibility: async () => assert.fail() })).replayed, true);
+    assert.equal(calls, 8);
+    const absent = { ...options, scope: { ...scope, key: 'absent' },
+      compatibility: async () => ({ status: 'absent', serialized: true } as const) };
+    assert.equal((await runMcpWrite(absent)).replayed, false);
+    assert.equal((await runMcpWrite(absent)).replayed, true);
+    assert.equal(calls, 9);
+    for (const name of ['A', 'B', 'A', 'A']) {
+      const result = await runMcpWrite({ ...actions, unkeyed: true, effect: async tx => {
+        calls++;
+        await tx.update(orgs).set({ name }).where(eq(orgs.id, orgId));
+        return orgId;
+      } });
+      assert.equal(result.replayed, false);
+      const [current] = await db.select().from(orgs).where(eq(orgs.id, orgId));
+      assert.equal(current?.name, name);
+    }
+    assert.equal(calls, 13);
+    const receipts = () => db.select().from(nativeCreateRequests).where(eq(nativeCreateRequests.org_id, orgId));
+    assert.equal((await receipts()).length, 8);
+    await assert.rejects(runMcpWrite({ ...options, scope: { ...scope, key: 'invalid' },
+      effect: async tx => { await actions.effect(tx); return 'invalid id'; },
+    }), { code: 'INVALID_EFFECT_RESULT' });
+    assert.equal(calls, 14);
+    assert.equal((await receipts()).length, 8);
+    const [unchanged] = await db.select().from(orgs).where(eq(orgs.id, orgId));
+    assert.equal(unchanged?.name, 'A');
   } finally {
     await db.delete(orgs).where(eq(orgs.id, orgId));
     await db.delete(users).where(eq(users.id, userId));
