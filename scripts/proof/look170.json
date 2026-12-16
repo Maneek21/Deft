@@ -1,8 +1,8 @@
 {
-  "asked_at": "2026-12-16T11:09:25.445Z",
+  "asked_at": "2026-12-16T11:18:59.253Z",
   "jobs": [
     {
-      "name": "sim1-toasts-diag-1",
+      "name": "sim1-toasts-after-6",
       "before": "465bb8fb25bf4f0eac580f4937b53f5754a6db60",
       "after": "465bb8fb25bf4f0eac580f4937b53f5754a6db60",
       "pages": [
@@ -13,7 +13,10 @@
       ],
       "devices": [
         "phone",
-        "w820s"
+        "short",
+        "w820",
+        "w820s",
+        "laptop"
       ],
       "accents": [
         "violet"
