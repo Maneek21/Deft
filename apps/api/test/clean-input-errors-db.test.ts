@@ -8,6 +8,7 @@ import { processTestDatabaseUrl } from './fixtures/safe-test-database-target.js'
 const required = 'Clean input errors test requires a matching disposable test database';
 const intended = processTestDatabaseUrl();
 assert.ok(intended, required);
+assert.ok(!intended.includes('CHANGE_ME'), required);
 const { safeTestDatabaseUrl } = await import('./fixtures/safe-test-database.js');
 const connectionString = safeTestDatabaseUrl();
 assert.equal(connectionString, intended, required);
