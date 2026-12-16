@@ -4366,6 +4366,7 @@ function deprecatedNote(name: keyof typeof DEPRECATED_HUMAN_NOTE_TOOLS): string 
 }
 
 const personalMentionGuidance = 'Search one person, agent, task, wiki page or document at a time. Tasks require read:tasks and wiki pages require read:wiki in addition to read:workspace. Confirm the match, insert the exact returned token unchanged in supported content, then verify the saved mention against the returned ref. A display name alone does not tag anyone.';
+const personalMentionQuery = 'One person or agent name, task key or title, wiki title or document title. Search each target separately. An empty query returns a limited selection.';
 const personalRetryKey = 'Use a new key for each intent. Reuse it only when retrying that same write.';
 const personalDueDateGuidance = 'Use task_bulk_update with task_ids: [task_id] and updates.due_date to set a date or clear it with null.';
 
@@ -4384,7 +4385,7 @@ function operationalHumanSchemas(): Array<Record<string, unknown>> {
   const iso = (description: string) => ({ type: 'string', description });
   return [
     read('workspace_capabilities', 'Inspect Deft MCP Capabilities', 'Check granted permissions, available tools and work that needs Deft. Ask for updates each time.'),
-    read('native_mentions_search', 'Search Native Mentions', personalMentionGuidance, { query: { type: 'string', maxLength: 120 } }),
+    read('native_mentions_search', 'Search Native Mentions', personalMentionGuidance, { query: { type: 'string', maxLength: 120, description: personalMentionQuery } }),
     { name: 'native_mentions_publish', title: 'Publish Native Mentions',
       description: 'Notify newly added people and agents from saved native content. Requires the source write scope and exact SHA-256 content hash. Repeat publication is idempotent.',
       annotations: { readOnlyHint: false, destructiveHint: false },
@@ -4792,7 +4793,13 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
         }
       }
       // Personal tools inherit the employee input shapes, but act as the connected person.
-      if (next.name === 'native_mentions_search') next.description = personalMentionGuidance;
+      if (next.name === 'native_mentions_search') {
+        next.description = personalMentionGuidance;
+        const input = next.inputSchema;
+        if (isRecordValue(input) && isRecordValue(input.properties) && isRecordValue(input.properties.query)) {
+          input.properties.query.description = personalMentionQuery;
+        }
+      }
       if (next.name === 'task_create' || next.name === 'task_update') {
         const action = next.name === 'task_create' ? 'Create a task and optional subtasks.'
           : 'Update a task. Deft rejects a patch containing only patch.due_date or patch.comment or both. With supported changes, it ignores patch.due_date and patch.comment. ' + personalDueDateGuidance

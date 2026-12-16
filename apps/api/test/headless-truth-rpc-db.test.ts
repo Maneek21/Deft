@@ -101,9 +101,12 @@ test('personal tool guidance matches saved work and assignment jobs', { skip: !s
   assert.equal(mixed.title, 'Sort pears');
   assert.equal(mixed.due_date, null);
   await call('task_bulk_update', { task_ids: [second.id], updates: { due_date } });
-  const [saved] = await db.select({ due: tasks.due_date }).from(tasks)
+  const dueState = () => db.select({ due: tasks.due_date }).from(tasks)
     .where(and(eq(tasks.org_id, orgId), eq(tasks.id, second.id)));
+  const [saved] = await dueState();
   assert.equal(saved?.due?.toISOString(), due_date);
+  await call('task_bulk_update', { task_ids: [second.id], updates: { due_date: null } });
+  assert.deepEqual(await dueState(), [{ due: null }]);
 
   const matches = await call('native_mentions_search', { query: 'Lea' });
   const lea = matches.items.find((item: { ref: { resource_id: string } }) => item.ref.resource_id === people.member2);

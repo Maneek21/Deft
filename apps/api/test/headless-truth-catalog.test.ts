@@ -40,6 +40,7 @@ test('personal discovery describes the work that still needs Deft, even for admi
     }
     assert.match(tools.native_mentions_search.description, /exact returned token.*verify.*saved/i);
     assert.match(tools.native_mentions_search.description, /tasks require read:tasks.*wiki pages require read:wiki/i);
+    assert.match(tools.native_mentions_search.inputSchema.properties.query.description, /document title/i);
   }
 });
 
@@ -110,6 +111,7 @@ test('personal assignments and messages distinguish attempts from results', () =
   assert.match(update.description, /ignores.*due_date.*comment.*comment_on_task/i);
   assert.match(update.description, /rejects.*only.*due_date.*comment/i);
   assert.match(update.description, /task_bulk_update.*task_ids.*updates\.due_date/);
+  assert.match(update.description, /clear.*null/i);
   assert.equal(tools.task_bulk_update.inputSchema.properties.task_ids.minItems, 1);
   assert.ok(tools.task_bulk_update.inputSchema.properties.updates.properties.due_date);
   const patch = update.inputSchema.properties.patch.properties;

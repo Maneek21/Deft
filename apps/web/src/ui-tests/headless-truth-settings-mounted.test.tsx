@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
-import { chromium } from 'playwright';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
 const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { build }: typeof import('esbuild') = require('esbuild');
+const { chromium }: typeof import('playwright') = require('playwright');
 const directory = process.env.SETTINGS_PICTURES;
 const before = directory && process.env.SETTINGS_REVISION === 'before';
 const fixtures: Record<string, string> = {
@@ -47,8 +49,13 @@ test('first connection, access choices and hosted connector instructions', async
     }],
   });
   const styles = await appStyles(['src/app/(app)/settings/mcp-access', 'src/components/settings-steps.tsx']);
-  const css = styles + result.outputFiles.find(file => file.path.endsWith('.css'))!.text;
-  const script = result.outputFiles.find(file => file.path.endsWith('.js'))!.text;
+  const { outputFiles } = result;
+  assert.ok(outputFiles, 'Settings bundle must be in memory');
+  const stylesheet = outputFiles.find(file => file.path.endsWith('.css'));
+  const bundle = outputFiles.find(file => file.path.endsWith('.js'));
+  assert.ok(stylesheet && bundle, 'Settings needs both styles and script');
+  const css = styles + stylesheet.text;
+  const script = bundle.text;
   if (directory) await mkdir(directory, { recursive: true });
   const browser = await chromium.launch({ executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE });
   try {
@@ -89,7 +96,9 @@ test('first connection, access choices and hosted connector instructions', async
             assert.ok(await card.isVisible());
             const copy = await card.innerText();
             assert.match(copy, expected);
-            if (preset === 'operate') {
+            if (preset === 'read') {
+              assert.doesNotMatch(copy, /edit|suggest/i);
+            } else {
               for (const capability of [/tasks/i, /post messages/i, /wiki/i, /app records/i, /calendar/i,
                 /inbox/i, /approvals/i, /projects/i, /agents/i]) assert.match(copy, capability);
             }
