@@ -52,6 +52,11 @@ type Props = {
   onClose: () => void;
   /** Reserve this roster's place among the header's reads before loading. */
   beginMemberCountRead?: () => (count: number) => void;
+  /**
+   * Take this roster read's place in the conversation's member-list sequence when it starts, and hand back what it
+   * read (null when it failed), so the newest read decides who the room holds (170, piece 31).
+   */
+  beginMemberListRead?: () => (list: unknown[] | null) => void;
   /** Called after this panel adds or removes someone, so the header can read the count again. */
   onMembersChanged?: () => void;
 };
@@ -112,7 +117,7 @@ function renderPickerRow(
   );
 }
 
-export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, beginMemberCountRead, onMembersChanged }: Props) {
+export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, beginMemberCountRead, beginMemberListRead, onMembersChanged }: Props) {
   const { user, org } = useAuth();
   const deftyUserId = org?.defty_user_id ?? null;
   const [members, setMembers] = useState<Member[]>([]);
@@ -152,8 +157,10 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
 
   useEffect(() => {
     let current = true;
+    let showList: ((list: unknown[] | null) => void) | undefined;
     async function load() {
       const showCount = beginMemberCountRead?.();
+      showList = beginMemberListRead?.();
       const [membersRes, allRes, agentRes] = await Promise.all([
         api.get(`/api/spaces/${spaceId}/members`).catch(() => null),
         api.get('/api/members').catch(() => null),
@@ -164,6 +171,10 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
         allRes?.ok ? allRes.json() : null,
         agentRes?.ok ? agentRes.json() : null,
       ]);
+      // Told once, even when the panel has closed: the sequence, not the panel, decides whether it is still the newest.
+      const tell = showList;
+      showList = undefined;
+      tell?.(Array.isArray(nextMembers) ? nextMembers : null);
       // A newer load (or a closed panel) wins over this one.
       if (!current) return;
       if (Array.isArray(nextMembers)) {
@@ -175,9 +186,12 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
       if (nextAgents) setAgentEmployees(nextAgents);
       setLoading(false);
     }
-    load().catch(() => { if (current) setLoading(false); });
+    load().catch(() => {
+      showList?.(null);
+      if (current) setLoading(false);
+    });
     return () => { current = false; };
-  }, [spaceId, reloadKey, beginMemberCountRead]);
+  }, [spaceId, reloadKey, beginMemberCountRead, beginMemberListRead]);
 
   // Someone joined this space from Browse spaces: refresh the list.
   useEffect(() => {

@@ -43,7 +43,9 @@ export function BottomNotices({ children }: { children?: ReactNode }) {
           position: 'fixed',
           zIndex: 70,
           bottom: COLUMN_BOTTOM,
-          maxHeight: `calc(100dvh - ${COLUMN_BOTTOM} - var(--dock-ceiling, 0px) - ${ROOM.top}px)`,
+          // Up to the keyboard's ceiling, or to the notification cards under an open conversation's header (--notice-top),
+          // whichever is lower.
+          maxHeight: `calc(100dvh - ${COLUMN_BOTTOM} - max(var(--dock-ceiling, 0px), var(--notice-top, 0px)) - ${ROOM.top}px)`,
           overflowX: 'hidden',
           overflowY: 'auto',
           overscrollBehavior: 'contain',

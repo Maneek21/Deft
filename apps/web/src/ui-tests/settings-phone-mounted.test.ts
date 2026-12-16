@@ -183,7 +183,8 @@ for (const width of [320, 360, 390]) {
     const { page, errors } = await open(t, 'developer', DEVELOPER, width);
     const save = page.getByRole('button', { name: 'Save access' });
     await save.waitFor();
-    assert.equal(await page.getByRole('button', { name: 'Regenerate' }).count(), 2);
+    // The agent never connected: both key buttons say what they do for a first connection.
+    assert.equal(await page.getByRole('button', { name: /^(Create connection key|Create channel key)$/ }).count(), 2);
     assert.deepEqual(await broken(page), []);
     const button = await box(save);
     assert.ok(button.height >= 44 && button.height <= 48, `one line, 44 px: ${button.height}`);

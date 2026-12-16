@@ -88,15 +88,17 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t: any, width: number, height: number, { saved = '', down = false, answers = {} as Record<string, unknown>, touch = width < 768, ready = 'No recent actions.' } = {}) {
+async function open(t: any, width: number, height: number, { saved = '', down = false, answers = {} as Record<string, unknown>, touch = width < 768, ready = 'No recent actions.', theme = 'light' as 'light' | 'dark' } = {}) {
   const session = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
   t.after(() => session.close());
+  // Code handed to the page keeps the names esbuild gives its functions.
+  await session.addInitScript('globalThis.__name = (value) => value;');
   const page = await session.newPage();
   page.setDefaultTimeout(8000);
   const errors: string[] = [];
   page.on('pageerror', (error: Error) => errors.push(error.message));
   await page.route('**/*', (route: any) => route.request().url().startsWith(`${ORIGIN}/`)
-    ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }) : route.abort());
+    ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme, css }) }) : route.abort());
   await page.goto(`${ORIGIN}/dashboard`);
   await page.evaluate((data: any) => { (window as any).__deftTestData = data; }, { spaces: SPACES, people: PEOPLE });
   // While this is set the approvals queue answers with an error.
@@ -396,4 +398,234 @@ test('a card that scrolls and holds nothing to focus can be scrolled with the ke
   await page.waitForFunction(() => (document.activeElement?.scrollTop ?? 0) > 0);
   // The calendar scrolls or not, but it has buttons: it needs no stop of its own.
   assert.equal(await page.getByRole('group', { name: 'Calendar' }).count(), 0);
+});
+
+// Screen fixes, batch 1 (170), P1: the "All N in Notifications" link at the foot of Needs you was cut in half by the
+// card's scroll edge at laptop size. At every size the grid gives the card (from its smallest, 4 by 3, up), the link
+// shows whole inside the card, and the rows above it still scroll.
+const NEEDS_MANY = {
+  '/api/dashboard': {
+    ...HOME['/api/dashboard'],
+    overdue: [task(1), task(2), task(3)],
+    attention: [
+      ...[1, 2, 3].map((n) => ({ kind: 'overdue_task', severity: 'critical', title: `Write the notes for week ${n} and send them to everyone on the release list before the Friday call`, href: `/tasks?task=DEF-${n}`, task_id: `task-${n}`, at: null })),
+      ...[1, 2, 3].map((n) => ({ kind: 'recent_decision', severity: 'info', title: `Decision ${n}: ship the notes on Fridays`, href: `/knowledge/d${n}`, wiki_page_id: `d${n}`, at: null })),
+    ],
+  },
+  '/api/attention': { session_scope: 'mounted-session', items: [], counts: { needs_you: { count: 34, unseen: 2 }, updates: { count: 0, unseen: 0 } }, next_cursor: null },
+};
+for (const [width, height] of [[1440, 900], [1280, 800]]) test(`P1, ${width} px: “All N in Notifications” shows whole at every size of Needs you, and the rows still scroll`, async (t) => {
+  for (const [w, h] of [[4, 3], [6, 3], [6, 4], [12, 3], [6, 6]]) {
+    const saved = JSON.stringify({ version: 2, placements: [place('needs-you', 0, 0, w!, h!), place('calendar', 0, h!, 4, 6), place('agent', 4, h!, 4, 4)] });
+    const { page, errors } = await open(t, width!, height!, { saved, answers: NEEDS_MANY });
+    const link = card(page, 'Needs you').getByRole('link', { name: 'All 34 in Notifications' });
+    await link.waitFor();
+    const where = `${w}x${h}`;
+    const seen = async () => link.evaluate((el: Element) => {
+      const scroller = el.closest('.widget-shell')!.querySelector(':scope > div')! as HTMLElement;
+      const a = el.getBoundingClientRect();
+      const s = scroller.getBoundingClientRect();
+      const top = document.elementFromPoint(a.x + a.width / 2, a.y + a.height / 2);
+      return { inside: a.top >= s.top - 0.5 && a.bottom <= s.bottom + 0.5 && a.height > 0, onTop: Boolean(top && el.contains(top)), at: [a.top, a.bottom, s.top, s.bottom] };
+    });
+    const first = await seen();
+    assert.ok(first.inside, `${where}: the link is whole inside the card ${JSON.stringify(first.at)}`);
+    assert.ok(first.onTop, `${where}: nothing lies over the link`);
+    const overflow = await hidden(page, 'Needs you');
+    if (overflow > 1) {
+      // The rows scroll under it, and the link stays whole wherever they are.
+      await body(page, 'Needs you').evaluate((el: Element) => { el.scrollTop = el.scrollHeight; });
+      await page.waitForTimeout(50);
+      assert.ok(await body(page, 'Needs you').evaluate((el: Element) => el.scrollTop) > 0, `${where}: the rows still scroll`);
+      const last = await seen();
+      assert.ok(last.inside && last.onTop, `${where}: still whole at the end of the rows ${JSON.stringify(last.at)}`);
+      await body(page, 'Needs you').evaluate((el: Element) => { el.scrollTop = Math.floor(el.scrollHeight / 3); });
+      await page.waitForTimeout(50);
+      const middle = await seen();
+      assert.ok(middle.inside && middle.onTop, `${where}: and in the middle ${JSON.stringify(middle.at)}`);
+    }
+    // Every row is still reachable: the last decision can be scrolled into view, clear of the footer.
+    const lastDecision = card(page, 'Needs you').getByRole('link', { name: 'Decision 3: ship the notes on Fridays' });
+    await lastDecision.evaluate((el: Element) => el.scrollIntoView({ block: 'nearest' }));
+    await body(page, 'Needs you').evaluate((el: Element) => { el.scrollTop = el.scrollHeight; });
+    const clear = await lastDecision.evaluate((el: Element) => {
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return Boolean(top && el.contains(top));
+    });
+    assert.ok(clear, `${where}: the last row is not left under the footer`);
+    assert.deepEqual(errors, []);
+  }
+});
+
+// Round 3 (L): the footer stood 4 px above the bottom of the card's scrolling body (its padding), on a box only as
+// tall as its line, so a row scrolled under it showed below its link and around it, the two texts reading through
+// each other. Now, at every size of the card, in light and dark, wherever the rows are scrolled to: the link takes a
+// press at its middle, the footer is drawn on an opaque surface with a line above it, and every point of its band,
+// down to the bottom of the body, is the footer's own (no row shows there); the last row still scrolls clear of it.
+// Round 4 (G): above the hairline a row going under the footer fades out: with a row's letters standing across the
+// hairline, the 3 px just above it show them at most at FADE_MOST of their contrast (without the fade, as much as
+// they have elsewhere: the same strip is measured with the fade turned off, to show the letters are there).
+/** The most of a row's letter contrast the 3 px just above the footer's hairline may show. */
+const FADE_MOST = 0.35;
+for (const theme of ['light', 'dark'] as const) test(`L, 1440 px, ${theme}: the Needs you footer hides the rows under it, and fades them out above it, at every size of the card`, async (t) => {
+  let faded = 0;
+  for (const [w, h] of [[4, 3], [6, 3], [6, 4], [12, 3], [6, 6]]) {
+    const saved = JSON.stringify({ version: 2, placements: [place('needs-you', 0, 0, w!, h!), place('calendar', 0, h!, 4, 6), place('agent', 4, h!, 4, 4)] });
+    const { page, errors } = await open(t, 1440, 900, { saved, answers: NEEDS_MANY, theme });
+    const link = card(page, 'Needs you').getByRole('link', { name: 'All 34 in Notifications' });
+    await link.waitFor();
+    const where = `${w}x${h} ${theme}`;
+    const scrolled = await hidden(page, 'Needs you');
+    for (const part of scrolled > 1 ? [0, 1 / 3, 2 / 3, 1] : [0]) {
+      await body(page, 'Needs you').evaluate((el: Element, at: number) => { el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) * at); }, part);
+      await page.waitForTimeout(50);
+      const seen = await link.evaluate((el: Element) => {
+        const foot = el.closest('[data-needs-you-footer]')! as HTMLElement;
+        const scroller = el.closest('.widget-shell')!.querySelector(':scope > div:last-child')! as HTMLElement;
+        const a = el.getBoundingClientRect();
+        const f = foot.getBoundingClientRect();
+        const s = scroller.getBoundingClientRect();
+        const middle = document.elementFromPoint(a.x + a.width / 2, a.y + a.height / 2);
+        const style = getComputedStyle(foot);
+        const alpha = /rgba?\(([^)]+)\)/.exec(style.backgroundColor)?.[1]!.split(',').map(Number)[3] ?? 1;
+        // Every point of the footer's band, from its top down to the bottom of the body: the footer's, or the body's
+        // own empty padding; never a row.
+        const strays: string[] = [];
+        for (let y = f.top + 1; y < s.bottom - 0.5; y += 2) {
+          for (const x of [f.left + 6, f.left + f.width / 4, f.left + f.width / 2, f.left + (f.width * 3) / 4, f.right - 6]) {
+            const hit = document.elementFromPoint(x, y);
+            // The body's own padding (empty card surface, at the very end of the scroll) is no row.
+            if (!hit || !(foot.contains(hit) || hit === scroller)) strays.push(`${Math.round(x)},${Math.round(y)}: ${hit ? (hit.textContent ?? '').trim().slice(0, 24) || hit.tagName : 'nothing'}`);
+          }
+        }
+        return { onTop: Boolean(middle && el.contains(middle)), background: style.backgroundColor, alpha, line: parseFloat(style.borderTopWidth), strays: strays.slice(0, 4), gap: s.bottom - f.bottom };
+      });
+      const at = `${where}, scrolled ${Math.round(part * 100)}%`;
+      assert.ok(seen.onTop, `${at}: a press at the link's middle reaches it`);
+      assert.equal(seen.alpha, 1, `${at}: the footer is opaque (${seen.background})`);
+      assert.ok(seen.line >= 1, `${at}: a line above the footer`);
+      assert.deepEqual(seen.strays, [], `${at}: nothing of the rows shows in the footer's band (${seen.gap}px below it)`);
+    }
+    // G: a row's first line 10 px above the hairline, where its letters cross the 3 px just above it.
+    const under = await body(page, 'Needs you').evaluate((scroller: Element) => {
+      const foot = scroller.querySelector('[data-needs-you-footer]') as HTMLElement;
+      const line = foot.getBoundingClientRect().top;
+      const most = scroller.scrollHeight - scroller.clientHeight;
+      const range = document.createRange();
+      const words = document.createTreeWalker(scroller, NodeFilter.SHOW_TEXT, { acceptNode: (node) => (node.nodeValue!.trim() && !foot.contains(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT) });
+      for (let node = words.nextNode(); node; node = words.nextNode()) {
+        range.selectNodeContents(node);
+        const first = range.getClientRects()[0];
+        if (!first || first.width < 60) continue;
+        const to = scroller.scrollTop + first.top - (line - 10);
+        if (to < 0 || to > most) continue;
+        scroller.scrollTop = to;
+        const r = range.getClientRects()[0]!;
+        const f = foot.getBoundingClientRect();
+        return { line: foot.getBoundingClientRect().top, top: r.top, left: Math.max(r.left, f.left), right: Math.min(r.right, f.right), words: node.nodeValue!.trim().slice(0, 24), ink: getComputedStyle(node.parentElement!).color, surface: getComputedStyle(foot).backgroundColor };
+      }
+      return null;
+    });
+    if (under) {
+      const strip = { x: Math.ceil(under.left), y: Math.round(under.line) - 3, width: Math.floor(under.right - under.left), height: 3 };
+      const contrast = async () => page.evaluate(async ({ png, ink, surface }: { png: string; ink: string; surface: string }) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${png}`;
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const g = canvas.getContext('2d', { willReadFrequently: true })!;
+        // A colour as drawn: the canvas reads any CSS colour.
+        const drawn = (colour: string) => { g.clearRect(0, 0, 1, 1); g.fillStyle = colour; g.fillRect(0, 0, 1, 1); return [...g.getImageData(0, 0, 1, 1).data.slice(0, 3)]; };
+        const S = drawn(surface);
+        const I = drawn(ink);
+        g.clearRect(0, 0, canvas.width, canvas.height);
+        g.drawImage(image, 0, 0);
+        const d = g.getImageData(0, 0, canvas.width, canvas.height).data;
+        const far = (p: number[]) => Math.hypot(p[0]! - S[0]!, p[1]! - S[1]!, p[2]! - S[2]!);
+        let most = 0;
+        for (let i = 0; i < d.length; i += 4) most = Math.max(most, far([d[i]!, d[i + 1]!, d[i + 2]!]));
+        return most / far(I);
+      }, { png: (await page.screenshot({ clip: strip })).toString('base64'), ink: under.ink, surface: under.surface });
+      await page.addStyleTag({ content: '[data-needs-you-footer]::before { display: none !important; }' }).then((tag: any) => tag.evaluate((el: Element) => el.setAttribute('data-no-fade', '')));
+      await page.waitForTimeout(50);
+      const bare = await contrast();
+      await page.evaluate(() => document.querySelector('style[data-no-fade]')!.remove());
+      await page.waitForTimeout(50);
+      const shown = await contrast();
+      console.log(`G ${where}: "${under.words}" line top ${Math.round(under.top - under.line)} px from the hairline; the strip above it at ${shown.toFixed(2)} of the letters' contrast (${bare.toFixed(2)} with no fade)`);
+      assert.ok(bare >= 0.6, `${where}: the letters cross the strip (${bare.toFixed(2)} with no fade)`);
+      assert.ok(shown <= FADE_MOST, `${where}: the strip just above the hairline fades the letters out (${shown.toFixed(2)} of their contrast)`);
+      faded += 1;
+    }
+    const lastDecision = card(page, 'Needs you').getByRole('link', { name: 'Decision 3: ship the notes on Fridays' });
+    await lastDecision.evaluate((el: Element) => el.scrollIntoView({ block: 'nearest' }));
+    await body(page, 'Needs you').evaluate((el: Element) => { el.scrollTop = el.scrollHeight; });
+    await page.waitForTimeout(50);
+    const clear = await lastDecision.evaluate((el: Element) => {
+      const r = el.getBoundingClientRect();
+      const foot = el.closest('.widget-shell')!.querySelector('[data-needs-you-footer]')!.getBoundingClientRect();
+      const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return { pressed: Boolean(top && el.contains(top)), above: r.bottom <= foot.top + 0.5 };
+    });
+    assert.deepEqual(clear, { pressed: true, above: true }, `${where}: the last row scrolls fully clear of the footer`);
+    assert.deepEqual(errors, []);
+  }
+  assert.ok(faded >= 3, `a row was brought under the footer at ${faded} sizes`);
+});
+
+// Round 2 (F7): with both footer links up ("All N in Notifications" and "N more" approvals, each 44 px under a finger,
+// side by side), every row that Tab reaches in a short card shows whole, above the footer, never under it.
+const NEEDS_BOTH = {
+  '/api/dashboard': {
+    ...HOME['/api/dashboard'],
+    overdue: [task(1), task(2)],
+    attention: [
+      { kind: 'agent_approval', severity: 'warning', title: 'Scout needs approval: post_message', href: '/inbox?tab=approvals', action_id: 'p1', at: null },
+      ...[1, 2].map((n) => ({ kind: 'overdue_task', severity: 'critical', title: `Write the notes for week ${n} and send them to everyone on the release list before the Friday call`, href: `/tasks?task=DEF-${n}`, task_id: `task-${n}`, at: null })),
+      ...[1, 2, 3].map((n) => ({ kind: 'recent_decision', severity: 'info', title: `Decision ${n}: ship the notes on Fridays`, href: `/knowledge/d${n}`, wiki_page_id: `d${n}`, at: null })),
+    ],
+  },
+  '/api/agent/actions/pending': ['p1', 'p2', 'p3', 'p4', 'p5'].map((id) => ({ id })),
+  '/api/attention': { session_scope: 'mounted-session', items: [], counts: { needs_you: { count: 34, unseen: 2 }, updates: { count: 0, unseen: 0 } }, next_cursor: null },
+};
+for (const touch of [false, true]) test(`F7, 1280 px${touch ? ' by touch' : ''}: at 4 by 3, every row Tab reaches shows whole above the footer`, async (t) => {
+  const saved = JSON.stringify({ version: 2, placements: [place('needs-you', 0, 0, 4, 3), place('calendar', 0, 3, 4, 6), place('agent', 4, 3, 4, 4)] });
+  const { page, errors } = await open(t, 1280, 800, { saved, answers: NEEDS_BOTH, touch });
+  const needsYou = card(page, 'Needs you');
+  await needsYou.getByRole('link', { name: 'All 34 in Notifications' }).waitFor();
+  await needsYou.getByRole('link', { name: '4 more approvals' }).waitFor();
+  const foot = await needsYou.locator('[data-needs-you-footer]').evaluate((el: Element) => ({
+    height: el.getBoundingClientRect().height, links: [...el.querySelectorAll('a')].map((a) => a.getBoundingClientRect().height),
+  }));
+  assert.equal(foot.links.length, 2, 'both links');
+  if (touch) assert.ok(foot.links.every((h: number) => h >= 44), `both links are 44 px under a finger: ${JSON.stringify(foot)}`);
+  // Side by side, on one line: a short card keeps room for its rows.
+  assert.ok(foot.height < Math.max(...foot.links) * 2, `the links share one line: ${JSON.stringify(foot)}`);
+  // From the card's first row, Tab by Tab, up to the footer.
+  await body(page, 'Needs you').locator('a, button').first().focus();
+  let seen = 0;
+  for (let step = 0; step < 30; step += 1) {
+    const where = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement;
+      const shell = el.closest('.widget-shell');
+      if (!shell) return { done: true };
+      if (el.closest('[data-needs-you-footer]')) return { done: true, footer: true };
+      const scroller = shell.querySelector(':scope > div:last-child')! as HTMLElement;
+      const foot = shell.querySelector('[data-needs-you-footer]')!.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      const s = scroller.getBoundingClientRect();
+      return { done: false, name: (el.textContent ?? '').slice(0, 40), top: r.top, bottom: r.bottom, scrollTop: s.top, footTop: foot.top };
+    });
+    if (where.done) { assert.ok(where.footer, 'Tab goes on from the rows to the footer'); break; }
+    seen += 1;
+    assert.ok(where.bottom! <= where.footTop! + 0.5 && where.top! >= where.scrollTop! - 0.5, `"${where.name}" shows whole above the footer: ${JSON.stringify(where)}`);
+    await page.keyboard.press('Tab');
+    await page.waitForTimeout(80);
+  }
+  assert.ok(seen >= 5, `Tab went through the rows: ${seen}`);
+  assert.ok(await hidden(page, 'Needs you') > 1, 'the card is short: its rows scroll');
+  assert.deepEqual(errors, []);
 });
