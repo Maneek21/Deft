@@ -1,3 +1,4 @@
+import { rejectKey, suppliedKey } from '../unkeyed-policy.js';
 import { currentRoomNameSql, activeHumanMemberSql, visibleTaskRead, withActiveReplay } from './tasks.js';
 import { and, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
@@ -408,6 +409,7 @@ async function transitionHumanAttention(
   if (!await visible()) return errorResult('Attention item not found');
   // A stored result answers only a call for the same item, and the item is
   // checked again before anything is returned.
+  if (suppliedKey(args)) return rejectKey(ctx, true);
   const result = await withActiveReplay(`attention_${action}`, args, ctx, async () => {
     const row = await transitionAttentionItem({
       orgId: ctx.org_id,
@@ -463,6 +465,7 @@ export async function humanInboxGet(args: { notification_id?: string }, ctx: Hum
 export async function humanInboxMarkRead(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
   if (typeof args.notification_id !== 'string') return errorResult('notification_id is required');
+  if (suppliedKey(args)) return rejectKey(ctx, true);
   const result = await withActiveReplay('inbox_mark_read', args, ctx, async () => {
     const [row] = await db.update(notifications).set({ is_read: true }).where(and(eq(notifications.id, args.notification_id as string), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id), activeHumanMemberSql(ctx),
       nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))).returning();
@@ -480,6 +483,7 @@ export async function humanInboxMarkRead(args: Record<string, unknown>, ctx: Hum
 
 export async function humanInboxMarkAllRead(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
+  if (suppliedKey(args)) return rejectKey(ctx, true);
   return withActiveReplay('inbox_mark_all_read', args, ctx, async () => {
     const {rows: [result]} = await db.execute<{marked_read: number}>(sql`
       WITH actor AS (
@@ -619,6 +623,7 @@ async function decideApproval(
     // Results are stored under the web-decision binding only; earlier stored
     // answers for the action are not replayed. An answer that says the
     // decision is still running is never stored, whatever the action's state.
+    if (suppliedKey(args)) return rejectKey(ctx);
     const result = await withIdempotency(toolName, args, ctx, () => decide(actionId), {
       bind: `web-decision:${actionId}`,
       store: async (answer) => !isExecutingAnswer(answer) && await isSettledDecision(ctx.org_id, actionId),

@@ -1,3 +1,4 @@
+import { rejectKey, suppliedKey } from '../unkeyed-policy.js';
 import { visibleLiveMemberForOrg } from '../../../member-visibility.js';
 import { activeHumanMemberSql, readableSourceIds, readableSourceMessageCondition, withActiveReplay } from './tasks.js';
 import { randomUUID } from 'node:crypto';
@@ -532,6 +533,7 @@ export async function humanMemoryWrite(args: { title?: string; body?: string; ty
   if (scopeError) return scopeError;
   // W2-AI-001: memory_write always writes org scope; a guest never does.
   if (isGuestRole(ctx.role)) return errorResult(`memory_write: ${GUEST_ORG_MEMORY_ERROR}`);
+  if (suppliedKey(args)) return rejectKey(ctx);
   if (!args.title?.trim()) return errorResult('memory_write requires title');
   if (!args.body?.trim()) return errorResult('memory_write requires body');
   if (isKnowledgePageTooLong(args.body)) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
@@ -618,6 +620,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
     ? Math.max(0, Math.min(1, args.confidence))
     : 0.85;
 
+  if (suppliedKey(args)) return rejectKey(ctx, true);
   return withActiveReplay('wiki_upsert', args, ctx, async () => {
     let spaceId: string | null = null;
     if ((args.space_id != null && args.space_id !== '') || args.space_name) {

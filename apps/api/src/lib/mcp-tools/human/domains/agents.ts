@@ -1,3 +1,4 @@
+import { rejectKey, suppliedKey } from '../unkeyed-policy.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { accessLossInTx, finishAccessLoss } from '../../../document-access-change.js';
@@ -30,6 +31,7 @@ export async function humanAgentEmployeeUpdateState(args: Record<string, unknown
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
   if (!canManageWorkspace(ctx)) return errorResult('Only workspace owners and admins can pause, resume, or mark an agent healthy');
   if (typeof args.employee_id !== 'string') return errorResult('employee_id is required');
+  if (suppliedKey(args)) return rejectKey(ctx);
   return withIdempotency('agent_employee_update_state', args, ctx, async () => {
     const updates: Record<string, unknown> = {};
     if (args.state === 'paused') updates.is_active = false;

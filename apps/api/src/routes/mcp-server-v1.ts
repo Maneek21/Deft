@@ -907,10 +907,6 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
           typeof args.event_id === 'string' && args.event_id.includes('\0')) {
         return errorResult('Server error processing the event ID. Remove invalid characters. No cancellation was attempted.');
       }
-      if (name === 'memory_write' && args.idempotency_key !== undefined) {
-        outcome = 'uncertain';
-        return uncertainResult('Check existing knowledge. This write has no verified receipt.');
-      }
       if (name === 'list_my_tasks' && ['paged','cursor','task_id','field'].some(key => Object.hasOwn(args,key))) {
         if (!taskAdapter || args.paged !== true) return errorResult('Task paging is unavailable. Use the original task list.');
         const {paged, ...input} = args;

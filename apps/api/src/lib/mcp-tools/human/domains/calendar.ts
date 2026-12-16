@@ -1,3 +1,4 @@
+import { rejectKey, suppliedKey } from '../unkeyed-policy.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../../../db.js';
 import { getActiveOrgMembership } from '../../../org-membership.js';
@@ -132,6 +133,7 @@ export function calendarCreateAdapter(ctx: HumanToolContext, input: CalendarInpu
 export async function humanCalendarEventCreate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:calendar');
   if (scopeError) return scopeError;
+  if (suppliedKey(args)) return rejectKey(ctx, true);
   return withActiveReplay('calendar_event_create', args, ctx, async () => {
     if (typeof args.title !== 'string' || !args.title.trim()) return errorResult('title is required');
     const start = parseRequiredDate(args.start, 'start'); if (!(start instanceof Date)) return start;
@@ -171,6 +173,7 @@ export async function humanCalendarEventUpdate(args: Record<string, unknown>, ct
   const id = args.event_id;
   if (typeof id !== 'string') return errorResult('event_id is required');
   const missing = () => errorResult('Event not found or not editable');
+  if (suppliedKey(args)) return rejectKey(ctx, true);
   return withActiveReplay('calendar_event_update', args, ctx, () => db.transaction(async tx => {
     if (!await lockEventOwner(tx, ctx)) return missing();
     const target = ownedNativeEvent(ctx, id);
@@ -208,6 +211,7 @@ export async function humanCalendarEventCancel(args: Record<string, unknown>, ct
   if (typeof id !== 'string') return errorResult('event_id is required');
   const missing = () => errorResult('Event not found or not deletable');
   let replayed = false;
+  if (suppliedKey(args)) return rejectKey(ctx, true);
   const result = await withCheckedReceipt('calendar_event_cancel', args, ctx, () => db.transaction(async tx => {
     if (!await lockEventOwner(tx, ctx)) return missing();
     const target = ownedNativeEvent(ctx, id);

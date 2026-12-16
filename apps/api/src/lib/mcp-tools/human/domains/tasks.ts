@@ -1,3 +1,4 @@
+import { rejectKey, suppliedKey } from '../unkeyed-policy.js';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import type { PoolClient, QueryConfig } from 'pg';
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -1634,6 +1635,10 @@ async function projectWriteResult(ctx: HumanToolContext, project: typeof project
 
 export async function humanProjectCreate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
+  if (suppliedKey(args)) {
+    if (ctx.role === 'guest') return textResult({ error: "project_create: Guests can't create projects; ask a member", code: 'FORBIDDEN' }, true);
+    return rejectKey(ctx, true);
+  }
   return withActiveReplay('project_create', args, ctx, async () => {
     const name = typeof args.name === 'string' ? args.name.trim() : '';
     const prefix = typeof args.prefix === 'string' ? args.prefix.trim().toUpperCase() : '';
@@ -1663,6 +1668,12 @@ export async function humanProjectUpdate(args: Record<string, unknown>, ctx: Hum
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
   if (typeof args.project_id !== 'string') return errorResult('project_id is required');
   if (args.name !== undefined && !projectNameSchema.safeParse(args.name).success) return errorResult('name must be a non-empty string');
+  if (suppliedKey(args)) {
+    if (ctx.role === 'guest' && args.lead_id !== undefined) {
+      return textResult({ error: 'project_update: a guest cannot change a project lead', code: 'FORBIDDEN' }, true);
+    }
+    return rejectKey(ctx, true);
+  }
   return withActiveReplay('project_update', args, ctx, async () => {
     if (!(await userCanSeeProject(ctx, args.project_id as string))) return errorResult('Project not found');
     const updates: Record<string, unknown> = {};
@@ -1721,6 +1732,15 @@ export async function humanProjectUpdate(args: Record<string, unknown>, ctx: Hum
 export async function humanProjectArchive(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
   if (typeof args.project_id !== 'string') return errorResult('project_id is required');
+  if (suppliedKey(args)) {
+    const denied = await rejectKey(ctx, true);
+    if (!denied.structuredContent || ctx.role === 'owner' || ctx.role === 'admin') return denied;
+    const [visible] = await db.select({ lead_id: projects.lead_id }).from(projects).where(and(
+      eq(projects.id, args.project_id), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id))).limit(1);
+    if (!visible) return errorResult('Project not found');
+    const refusal = await projectLifecycleRefusal(ctx.org_id, ctx.user_id, visible.lead_id);
+    return refusal ? textResult({ error: `project_archive: ${refusal.error}`, code: refusal.code }, true) : denied;
+  }
   return withActiveReplay('project_archive', args, ctx, async () => {
     // Owner, admin or current lead only, never a guest, as REST (lib/project-lifecycle.ts), in the write itself.
     const [updated] = await db.update(projects).set({ is_archived: args.archived !== false }).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id), projectLifecycleWriteCondition(ctx.org_id, ctx.user_id))).returning();

@@ -1,3 +1,4 @@
+import { rejectKey, suppliedKey } from '../unkeyed-policy.js';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { z } from 'zod';
@@ -14,6 +15,7 @@ import {
   type HumanToolContext,
   hasScope,
   requireScope,
+  requireAnyScope,
   resolveVisibleSpace,
   rankResolverCandidates,
   buildResolverResponse,
@@ -416,12 +418,19 @@ export const peopleTools: HumanToolDescriptor[] = [
     name: 'native_mentions_publish', order: 6, mode: 'write', modeOrder: 2,
     scope: ['write:messages', 'write:tasks', 'write:wiki'], scopeOrder: 1,
     handler: async (args, ctx) => {
-      const parsed = z.object({ source: NativeMentionSourceSchema, content_hash: z.string().regex(/^[a-f0-9]{64}$/) }).strict().safeParse(args);
+      const keyed = suppliedKey(args);
+      const input = keyed ? { ...args } : args;
+      if (keyed) delete input.idempotency_key;
+      const parsed = z.object({ source: NativeMentionSourceSchema, content_hash: z.string().regex(/^[a-f0-9]{64}$/) }).strict().safeParse(input);
       if (!parsed.success) return errorResult('Invalid mention publication');
       const source = parsed.data.source;
       const scope = source.kind === 'message' ? 'write:messages' : source.kind === 'wiki_page' ? 'write:wiki'
         : source.kind === 'document' || source.kind === 'document_comment' ? 'write:workspace' : 'write:tasks';
       const scopeError = requireScope(ctx, scope); if (scopeError) return scopeError;
+      if (keyed) {
+        const base = requireAnyScope(ctx, ['write:messages', 'write:tasks', 'write:wiki']);
+        return base ?? rejectKey(ctx);
+      }
       return textResult(await publishNativeMentions({ orgId: ctx.org_id, userId: ctx.user_id }, source, parsed.data.content_hash));
     },
     schemaOrder: 2,

@@ -31,7 +31,7 @@ export function writeScope(operation:string, key:string, ctx:HumanToolContext): 
   throw new McpWriteError('FORBIDDEN');
 }
 
-async function liveCredential(tx:DbTransaction, ctx:HumanToolContext) {
+export async function liveCredential(tx:DbTransaction, ctx:HumanToolContext) {
   if (!ctx.token_id) return false;
   const [member] = await tx.select({ role:orgMembers.role }).from(orgMembers).where(and(
     eq(orgMembers.org_id,ctx.org_id),eq(orgMembers.user_id,ctx.user_id),eq(orgMembers.is_active,true),
