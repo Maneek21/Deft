@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
-import { after, before, test, type TestContext } from 'node:test';
+import { afterEach, beforeEach, test, type TestContext } from 'node:test';
 import pg from 'pg';
 import { setTimeout as delay } from 'node:timers/promises';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   agentEmployees, jobQueue, mcpTokens, messages, nativeCreateRequests, orgMembers, orgs, spaceMembers, spaces, users,
-  appPrivateDeftySeals, userGroupMembers, userGroups,
+  appPrivateDeftySeals, oauthAccessTokens, oauthGrants, userGroupMembers, userGroups,
 } from '@deft/db/schema';
 import { db, type DbTransaction } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
+import { mcpResourceUrl } from '../src/lib/public-url.js';
+import { sha256 } from '../src/lib/oauth-mcp.js';
 import { ensureDeftyEmployee } from '../src/lib/ensure-defty-membership.js';
 import { mcpIntent } from '../src/lib/mcp-intent.js';
 import { issuePersonalMcpToken, resolveMcpPrincipal } from '../src/lib/mcp-token.js';
@@ -21,7 +23,7 @@ const orgId = randomUUID(), userId = randomUUID(), room = randomUUID();
 const employee = randomUUID(), employeeUser = randomUUID();
 const secondEmployee = randomUUID(), secondUser = randomUUID(), group = randomUUID(), dm = randomUUID();
 let ctx: HumanToolContext;
-before(async () => {
+beforeEach(async () => {
   await db.insert(orgs).values({id:orgId, name:'Chat test', slug:'chat-' + orgId});
   await db.insert(users).values({id:userId, name:'Writer', email:userId + '@example.invalid', kind:'human'});
   await db.insert(orgMembers).values({org_id:orgId, user_id:userId, role:'member'});
@@ -54,7 +56,9 @@ before(async () => {
   ctx = {...principal,principal_kind:principal.kind};
 });
 
-after(async () => {
+afterEach(async () => {
+  await db.delete(oauthAccessTokens).where(eq(oauthAccessTokens.org_id,orgId));
+  await db.delete(oauthGrants).where(eq(oauthGrants.org_id,orgId));
   await db.delete(jobQueue).where(eq(jobQueue.org_id, orgId));
   await db.delete(nativeCreateRequests).where(eq(nativeCreateRequests.org_id, orgId));
   await db.delete(messages).where(eq(messages.org_id, orgId));
@@ -159,6 +163,7 @@ test('a private mention wakes only a current employee member and a reply uses th
 });
 
 test('failure before commit leaves no post or employee delivery', async t => {
+  await db.insert(spaceMembers).values({space_id:room,user_id:employeeUser});
   const content = '<@'+employeeUser+'|Robin> '+randomUUID();
   const beforeJobs = await deliveries();
   const transact = db.transaction.bind(db);
@@ -186,7 +191,7 @@ test('failure before commit leaves no post or employee delivery', async t => {
 // Keep the writer open until PostgreSQL confirms that the other session is
 // waiting on its room lock. A delay alone cannot establish this ordering.
 async function behindRoomLock<T>(spaceId: string, change: (tx:DbTransaction) => Promise<void>, send: () => Promise<T>,
-  lockSource: 'room' | 'participant-trigger' | 'actor' = 'room', tenant = orgId) {
+  lockSource: 'room' | 'participant-trigger' | 'actor' = 'room', tenant = orgId, holdUntil = 0) {
   let pending: Promise<{value:T} | {error:unknown}> | undefined;
   let blocked = false;
   let settled = false;
@@ -201,8 +206,13 @@ async function behindRoomLock<T>(spaceId: string, change: (tx:DbTransaction) => 
     while (!settled && Date.now()<deadline) {
       await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
       const wait = await tx.execute(sql`SELECT 1 FROM pg_stat_activity
-        WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`);
-      if (wait.rows.length) { blocked = true; break; }
+        WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid))
+          AND wait_event_type='Lock' AND query ~* '^[[:space:]]*select' AND query ~* '(spaces|org_members|agent_employees|oauth_access_tokens|users)'`);
+      if (wait.rows.length) {
+        blocked = true;
+        if (holdUntil) await delay(Math.max(0,holdUntil-Date.now()+30));
+        break;
+      }
       await delay(20);
     }
   });
@@ -228,16 +238,22 @@ test('production participant and message guards serialize a third member against
   const replay = () => humanSendMessage({...input,idempotency_key:key},ctx);
   assert.equal(JSON.parse((await replay()).content[0]!.text).target_user_id,employeeUser);
   for (const actor of ['user','employee']) {
-    const busy = await childFirst(t,async tx => {
-      if (actor === 'user') await tx.update(users).set({name:'Robin'}).where(eq(users.id,employeeUser));
-      else await tx.update(agentEmployees).set({last_mcp_call_at:new Date()})
-        .where(and(eq(agentEmployees.org_id,orgId),eq(agentEmployees.id,employee)));
-      await tx.update(spaceMembers).set({is_muted:false})
-        .where(and(eq(spaceMembers.space_id,dm),eq(spaceMembers.user_id,employeeUser)));
-    },replay);
-    assert.match(busy.content[0]!.text,/INTENT_BUSY/);
-    assert.ok(!busy.content[0]!.text.includes(employeeUser));
-    assert.ok(wasReplayed(await replay()));
+    for (const call of [replay,() => humanMessagePost({space_id:dm,content:randomUUID()},ctx)]) {
+      const result = await behindRoomLock(dm,async tx => {
+        if (actor === 'user') await tx.update(users).set({name:'Robin'}).where(eq(users.id,employeeUser));
+        else await tx.update(agentEmployees).set({last_mcp_call_at:new Date()})
+          .where(and(eq(agentEmployees.org_id,orgId),eq(agentEmployees.id,employee)));
+      },call,'actor');
+      assert.equal(result.isError,false,result.content[0]!.text);
+      assert.equal(wasReplayed(result),call === replay);
+      const reverse = await childFirst(t,async tx => {
+        if (actor === 'user') await tx.update(users).set({name:'Robin'}).where(eq(users.id,employeeUser));
+        else await tx.update(agentEmployees).set({last_mcp_call_at:new Date()})
+          .where(and(eq(agentEmployees.org_id,orgId),eq(agentEmployees.id,employee)));
+      },call);
+      assert.equal(reverse.isError,false,reverse.content[0]!.text);
+      assert.equal(wasReplayed(reverse),call === replay);
+    }
   }
   for (const call of [() => humanSendMessage({space_id:dm,content:input.content},ctx),
     () => humanMessagePost({space_id:dm,content:input.content},ctx), () => humanSendMessage(input,ctx),replay]) {
@@ -270,6 +286,7 @@ test('the sender must still belong to the room after the lock wait', async () =>
 });
 
 test('group mentions and direct overlap publish only to still-eligible employees', async () => {
+  await db.insert(spaceMembers).values({space_id:room,user_id:employeeUser});
   const send = (content:string) => humanSendMessage({space_id:room,content},ctx);
   const recipients = async (result:Awaited<ReturnType<typeof send>>) => {
     assert.equal(result.isError,false,result.content[0]!.text);
@@ -313,10 +330,10 @@ test('group mentions and direct overlap publish only to still-eligible employees
 });
 
 // Reverse order: pause the real sender immediately after its room lock.
-// A second session takes a child lock and enters the production trigger.
+// A second session waits on an actor lock or enters the production trigger.
 // Resume only when PostgreSQL identifies the sender as the blocker. No
 // query or result is substituted, including commit and rollback.
-async function childFirst<T>(t:TestContext, change:(tx:DbTransaction)=>Promise<void>, send:()=>Promise<T>) {
+async function childFirst<T>(t:TestContext, change:(tx:DbTransaction)=>Promise<void>, send:()=>Promise<T>, expected?:Error) {
   const original = pg.Client.prototype.query;
   let writer: Promise<{error?:unknown}> | undefined;
   let observed = false;
@@ -331,7 +348,8 @@ async function childFirst<T>(t:TestContext, change:(tx:DbTransaction)=>Promise<v
         await this.query('SELECT pg_stat_clear_snapshot()');
         const wait = await this.query(`SELECT 1 FROM pg_stat_activity
           WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid))
-            AND (query ILIKE '%space_members%' OR query ILIKE '%messages%')`);
+            AND (query ILIKE '%space_members%' OR query ILIKE '%messages%'
+              OR query ILIKE '%users%' OR query ILIKE '%agent_employees%')`);
         if (wait.rows.length) { observed = true; break; }
         await delay(15);
       }
@@ -343,22 +361,49 @@ async function childFirst<T>(t:TestContext, change:(tx:DbTransaction)=>Promise<v
   } finally {
     barrier.mock.restore();
     const outcome = await writer;
-    if (outcome?.error) throw outcome.error;
+    if (outcome?.error !== expected) throw outcome?.error ?? new Error('Expected writer rollback');
     assert.ok(observed,'the child writer must be waiting for the delivery room lock');
   }
 }
 
-async function seededReply() {
+async function seededReply(viewer = ctx) {
   const root = randomUUID(), anchor = randomUUID(), reply = randomUUID(), key = randomUUID();
   const input = {space_id:room,parent_id:anchor,content:randomUUID()};
   const intent = mcpIntent(createHmac('sha256',env.JWT_SECRET).update('workspace-receipts-v1').digest(),
-    writeScope('message_post',key,ctx),input);
+    writeScope('message_post',key,viewer),input);
   await db.transaction(async tx => {
     await tx.insert(messages).values([{id:root,parent_id:null},{id:anchor,parent_id:root},{id:reply,parent_id:root}]
       .map(row => ({...row,space_id:room,org_id:orgId,user_id:userId,content:row.id === reply ? input.content : row.id})));
     await tx.insert(nativeCreateRequests).values({...intent,resource_id:reply});
   });
-  return {root,anchor,reply,input,replay:() => humanMessagePost({...input,idempotency_key:key},ctx)};
+  return {root,anchor,reply,input,replay:() => humanMessagePost({...input,idempotency_key:key},viewer)};
+}
+
+for (const mode of ['expiry','grant','token']) {
+  test('OAuth '+mode+' during a wait prevents fresh delivery and replay',async () => {
+    const grant_id = randomUUID(), token_id = randomUUID(), client_id = randomUUID();
+    const identity = {org_id:orgId,user_id:userId,client_id,scopes:['read:messages','write:messages']};
+    const viewer:HumanToolContext = {...ctx,principal_kind:'oauth',client_id,grant_id,token_id};
+    await db.insert(oauthGrants).values({...identity,id:grant_id,app_name:'Chat'});
+    await db.insert(oauthAccessTokens).values({...identity,id:token_id,grant_id,token_hash:sha256(randomUUID()),
+      expires_at:new Date(Date.now()+60000),resource:mcpResourceUrl()});
+    const {replay,reply} = await seededReply(viewer);
+    const content = randomUUID(), queue = await jobs();
+    for (const call of [replay,() => humanMessagePost({space_id:room,content},viewer)]) {
+      const expires = Date.now()+(mode === 'expiry' ? 4000 : 60000);
+      await db.update(oauthAccessTokens).set({revoked_at:null,expires_at:new Date(expires)})
+        .where(eq(oauthAccessTokens.org_id,orgId));
+      await db.update(oauthGrants).set({revoked_at:null}).where(eq(oauthGrants.org_id,orgId));
+      const denied = await behindRoomLock(room,async tx => {
+        if (mode === 'grant') await tx.update(oauthGrants).set({revoked_at:new Date()}).where(eq(oauthGrants.org_id,orgId));
+        if (mode === 'token') await tx.update(oauthAccessTokens).set({revoked_at:new Date()}).where(eq(oauthAccessTokens.org_id,orgId));
+      },call,mode === 'expiry' ? 'room' : 'actor',orgId,mode === 'expiry' ? expires : 0);
+      assert.match(denied.content[0]!.text,/FORBIDDEN/);
+      assert.ok(!denied.content[0]!.text.includes(reply));
+      assert.deepEqual(await rows(content),[]);
+      assert.deepEqual(await jobs(),queue);
+    }
+  });
 }
 
 test('real marker and mute updates coexist with membership checks for send and replay',async t => {
@@ -375,30 +420,62 @@ test('real marker and mute updates coexist with membership checks for send and r
 
 test('a competing edit is busy on replay and rolls back a fresh reply',async t => {
   const {anchor,reply,input,replay} = await seededReply();
-  for (const id of [reply,anchor]) {
+  const all = () => db.select({id:messages.id}).from(messages).where(eq(messages.org_id,orgId)).orderBy(messages.id);
+  const before = await all(), queue = await jobs();
+  for (const [id,call] of [[reply,replay],[anchor,replay],[anchor,() => humanMessagePost(input,ctx)]] as const) {
+    const edited = randomUUID();
     const result = await childFirst(t,async tx => {
-      await tx.update(messages).set({content:randomUUID()}).where(and(eq(messages.org_id,orgId),eq(messages.id,id)));
-    },id === reply ? replay : () => humanMessagePost(input,ctx));
-    assert.match(result.content[0]!.text,id === reply ? /INTENT_BUSY/ : /CONFLICT/);
+      await tx.update(messages).set({content:edited}).where(and(eq(messages.org_id,orgId),eq(messages.id,id)));
+    },call);
+    assert.match(result.content[0]!.text,call === replay ? /INTENT_BUSY/ : /CONFLICT/);
+    assert.deepEqual(await rows(edited),[{id}]);
+    assert.deepEqual(await all(),before);
+    assert.deepEqual(await jobs(),queue);
   }
-  assert.equal((await rows(input.content)).length,1);
+  assert.equal((await rows(input.content)).length,0);
   assert.ok(wasReplayed(await replay()));
 });
 
-test('an incidental employee leaving during publication does not abort the human post',async t => {
+test('unresolved employee deletion refuses publication whether committed or rolled back',async t => {
   const member = {space_id:room,user_id:employeeUser};
   await db.insert(spaceMembers).values(member).onConflictDoNothing();
-  try {
+  const rollback = new Error('rollback fixture');
+  for (const abort of [true,false]) {
+    const content = '@crew '+randomUUID(), queue = await jobs();
     const result = await childFirst(t,async tx => {
       await tx.delete(spaceMembers).where(and(eq(spaceMembers.space_id,room),eq(spaceMembers.user_id,employeeUser)));
-    },() => humanSendMessage({space_id:room,content:'@crew hello'},ctx));
-    assert.equal(result.isError,false,result.content[0]!.text);
-    const id = JSON.parse(result.content[0]!.text).id;
-    assert.equal((await deliveries()).some(row => (row.data as {messageId:string}).messageId === id),false);
-  } finally { await db.insert(spaceMembers).values(member).onConflictDoNothing(); }
+      if (abort) throw rollback;
+    },() => humanSendMessage({space_id:room,content},ctx),abort ? rollback : undefined);
+    assert.match(result.content[0]!.text,/CONFLICT/);
+    assert.deepEqual(await rows(content),[]);
+    assert.deepEqual(await jobs(),queue);
+    assert.equal((await humanSendMessage({space_id:room,content},ctx)).isError,false);
+    const [posted] = await rows(content);
+    assert.equal((await deliveries()).some(row => (row.data as {messageId:string}).messageId === posted!.id),abort);
+  }
 });
 
-test('room and thread sends cannot follow a swapped DM peer',async () => {
+for (const type of ['dm','agent_conversation'] as const) {
+test('direct receipts without peer evidence remain uncertain in '+type,async () => {
+  await db.update(spaces).set({type}).where(and(eq(spaces.org_id,orgId),eq(spaces.id,dm)));
+  const root = randomUUID();
+  await db.insert(messages).values({id:root,org_id:orgId,user_id:userId,space_id:dm,content:root});
+  for (const target of [{space_id:dm},{thread_id:root}]) {
+    const id = randomUUID(), key = randomUUID(), input = {...target,content:randomUUID()};
+    const intent = mcpIntent(createHmac('sha256',env.JWT_SECRET).update('workspace-receipts-v1').digest(),
+      writeScope('send_message',key,ctx),input);
+    await db.insert(messages).values({id,org_id:orgId,user_id:userId,space_id:dm,content:input.content,
+      parent_id:target.thread_id ?? null});
+    await db.insert(nativeCreateRequests).values({...intent,resource_id:id});
+    const result = await humanSendMessage({...input,idempotency_key:key},ctx);
+    assert.match(result.content[0]!.text,/UNKNOWN_COMPLETION/);
+    assert.ok(!result.content[0]!.text.includes(id) && !result.content[0]!.text.includes(input.content));
+    assert.deepEqual(await rows(input.content),[{id}]);
+  }
+});
+
+test('room and thread sends cannot follow a swapped peer in '+type,async () => {
+  await db.update(spaces).set({type}).where(and(eq(spaces.org_id,orgId),eq(spaces.id,dm)));
   const anchor = randomUUID();
   await db.insert(messages).values({id:anchor,space_id:dm,org_id:orgId,user_id:userId,content:anchor});
   for (const call of [humanMessagePost,humanSendMessage]) {
@@ -417,6 +494,29 @@ test('room and thread sends cannot follow a swapped DM peer',async () => {
       }
     }
   }
+});
+
+}
+
+test('ancestry accepts fifty hops and refuses excess, deleted and cyclic links',async () => {
+  const {root,anchor,replay,input} = await seededReply();
+  const ids = Array.from({length:50},() => randomUUID());
+  await db.insert(messages).values(ids.map((id,i) => ({id,org_id:orgId,user_id:userId,space_id:room,
+    content:id,parent_id:ids[i-1] ?? root})));
+  const point = (id:string,parent_id:string) => db.update(messages).set({parent_id})
+    .where(and(eq(messages.org_id,orgId),eq(messages.id,id)));
+  await point(anchor,ids[48]!);
+  assert.ok(wasReplayed(await replay()));
+  await point(anchor,ids[49]!);
+  assert.equal((await replay()).isError,true);
+  await point(anchor,ids[1]!);
+  await point(ids[0]!,anchor);
+  assert.equal((await replay()).isError,true);
+  await point(ids[0]!,root);
+  await db.update(messages).set({is_deleted:true}).where(and(eq(messages.org_id,orgId),eq(messages.id,ids[0]!)));
+  assert.equal((await replay()).isError,true);
+  assert.equal((await humanMessagePost(input,ctx)).isError,true);
+  assert.equal((await rows(input.content)).length,1);
 });
 
 test('a moved anchor never authorizes a reply under its previous root',async () => {
