@@ -229,7 +229,7 @@ function agentEmployeeCatalog(
     ...tokenBoundAgentCatalog(toolSchemas, resolved).filter((tool) => shown(tool.name, 'native')),
     ...privateMcpCatalog(principal).filter((tool) => shown(tool.name, 'external')),
   ]).map(tool => {
-    const hints = 'annotations' in tool && isRecord(tool.annotations) ? tool.annotations : {};
+    const hints: Record<string,unknown> = 'annotations' in tool && isRecord(tool.annotations) ? tool.annotations : {};
     const external = isPrivateMcpTool(tool.name);
     return { ...tool, annotations: finalHints(tool.name, !external && !Object.hasOwn(READ_ONLY_TOOLS, tool.name),
       external || hints.openWorldHint === true, hints.destructiveHint === true) };
@@ -764,7 +764,8 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
     let result: ToolResult;
     if (native) {
       const source = name === 'native_mentions_publish' && isRecord(args.source) ? args.source.kind : null;
-      const extra = !source ? null : source === 'message' ? 'write:messages' : source === 'wiki_page' ? 'write:wiki'
+      const calendarFetch = name === 'fetch' && typeof args.id === 'string' && args.id.trim().startsWith('event:');
+      const extra = calendarFetch ? 'read:calendar' : !source ? null : source === 'message' ? 'write:messages' : source === 'wiki_page' ? 'write:wiki'
         : source === 'document' || source === 'document_comment' ? 'write:workspace' : 'write:tasks';
       const base = humanToolHasRequiredScope(principal.scopes, name);
       if (!base || (extra && !principal.scopes.includes(extra))) {
@@ -772,6 +773,9 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
         const message = base && extra ? 'Missing MCP scope: ' + extra : humanToolScopeError(name) ?? 'Missing MCP scope';
         if (principal.kind === 'oauth') throw new McpAuthError(403, 'insufficient_scope', message, scope);
         return errorResult(message);
+      }
+      if (name === 'memory_write' && args.idempotency_key !== undefined) {
+        return errorResult('UNKNOWN_COMPLETION: Check existing knowledge before retrying. This write has no verified receipt.');
       }
       if (name === 'list_my_tasks' && ['paged','cursor','task_id','field'].some(key => Object.hasOwn(args,key))) {
         if (!taskAdapter || args.paged !== true) return errorResult('Task paging is unavailable. Use the original task list.');
@@ -806,7 +810,9 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
       operation = name;
       result = textResult(await execute(args));
     }
-    outcome = result.isError ? 'failed' : 'ok';
+    const code = result.content[0]?.text.split(':',1)[0];
+    outcome = !result.isError ? 'ok' : code === 'UNKNOWN_COMPLETION' ? 'uncertain'
+      : code === 'INTENT_BUSY' ? 'pending' : code === 'IDEMPOTENCY_CONFLICT' ? 'conflict' : 'failed';
     return clientSafeToolResult(result, name);
   } catch (err) {
     if (err instanceof McpAuthError || err instanceof McpJsonRpcError) {
