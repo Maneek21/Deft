@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { McpWriteError } from '../../../mcp-intent.js';
 import { db } from '../../../db.js';
@@ -9,7 +9,7 @@ import { taskAliasColumns, visibleTaskSql } from '../../../task-visibility.js';
 import { projectAliasColumns, visibleProjectSql } from '../../../project-visibility.js';
 import { canShareSavedViews, savedViewProjectRefs, savedViewWriteError, visibleSavedViewSql } from '../../../saved-view-visibility.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
-import { createTaskBundle, type TaskBundleSubtaskInput } from '../../../task-bundle.js';
+import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../../../task-bundle.js';
 import { bulkUpdateTasks, BulkTaskUpdateError, bulkTaskUpdateSchema } from '../../../task-bulk-update.js';
 import { isTaskStatus, taskPriorityError, type TaskStatus } from '../../../task-priority.js';
 import { queryCompactTasks, type CompactTaskQuery } from '../../../task-compact-query.js';
@@ -22,7 +22,6 @@ import { projectLifecycleRefusal, projectLifecycleWriteCondition } from '../../.
 import {
   type HumanToolContext,
   requireScope,
-  userCanSeeTask,
   userCanSeeProject,
   taskReference,
   parseOptionalDate,
@@ -70,10 +69,12 @@ export function visibleTaskRead(ctx: HumanToolContext) {
 }
 
 /** Task data shared by fetch and detail. Search indexes stay in the database. */
-export const taskDetailColumns = sql`t.id, t.org_id, t.project_id, t.number, t.title, t.description,
+export function taskDetailColumns(ctx: HumanToolContext) {
+  return sql`t.id, t.org_id, t.project_id, t.number, t.title, t.description,
   t.status, t.priority, t.assignee_id, t.created_by, t.due_date, t.start_date, t.estimation,
-  t.is_template, t.recurrence, t.recurrence_source_id, t.sort_order, t.source_message_id,
+  t.is_template, t.recurrence, t.recurrence_source_id, t.sort_order, ${visibleTaskSource(ctx)} AS source_message_id,
   t.is_deleted, t.metadata, t.created_at, t.updated_at`;
+}
 
 export function visibleParentId(ctx: HumanToolContext) {
   return sql`(SELECT parent.id FROM tasks parent
@@ -215,7 +216,7 @@ export async function humanTaskGet(args: { task_id?: string }, ctx: HumanToolCon
   if (!args.task_id) return errorResult('task_get requires task_id');
   // Project the task and both timelines from one snapshot. Limit before aggregating.
   const { rows: [row] } = await db.execute(sql`
-    SELECT ${taskDetailColumns}, ${visibleParentId(ctx)} AS parent_task_id,
+    SELECT ${taskDetailColumns(ctx)}, ${visibleParentId(ctx)} AS parent_task_id,
       p.name AS project_name, p.prefix AS project_prefix, (p.prefix || '-' || t.number) AS task_key,
       assignee.name AS assignee_name, creator.name AS created_by_name,
       CASE WHEN reader.role IN ('member','admin','owner') OR assignee.id = reader.user_id THEN assignee.email END AS assignee_email,
@@ -263,7 +264,9 @@ export async function humanTaskQuery(args: CompactTaskQuery & { filter?: { statu
     }, { orgId: ctx.org_id, userId: ctx.user_id });
     return textResult(rows);
   } catch (err) {
-    return errorResult(`task_query failed: ${err instanceof Error ? err.message : String(err)}`);
+    const reason = err instanceof Error ? err.message : '';
+    return errorResult(['Invalid task status filter', 'Invalid task priority filter', 'Invalid task date filter'].includes(reason)
+      ? `task_query failed: ${reason}` : 'task_query failed: Could not load tasks');
   }
 }
 
@@ -513,9 +516,25 @@ function replayTask(ctx: HumanToolContext, comment = false) {
   };
 }
 
-export function readableSourceMessageCondition(ctx: HumanToolContext, id: string) {
+export function readableSourceMessageCondition(ctx: HumanToolContext, id: string | SQL) {
   return and(eq(messages.id, id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false),
     activeHumanMemberSql(ctx), readableSpaceSql(ctx.user_id, messages.space_id, messages.org_id));
+}
+
+function visibleTaskSource(ctx: HumanToolContext) {
+  if (requireScope(ctx, 'read:messages')) return sql`NULL::text`;
+  return sql`(SELECT ${messages.id} FROM ${messages}
+    WHERE ${readableSourceMessageCondition(ctx, sql`t.source_message_id`)})`;
+}
+
+// Recheck references returned by helpers that read or commit before projection.
+export async function readableSourceIds(ctx: HumanToolContext, candidates: unknown[]) {
+  const ids = [...new Set(candidates.filter((id): id is string => typeof id === 'string' && !!id))];
+  if (!ids.length || requireScope(ctx, 'read:messages')) return new Set<string>();
+  const rows = await db.select({id: messages.id}).from(messages).where(and(
+    inArray(messages.id, ids), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false),
+    activeHumanMemberSql(ctx), readableSpaceSql(ctx.user_id, messages.space_id, messages.org_id)));
+  return new Set(rows.map(row => row.id));
 }
 
 type HumanTaskCreateArgs = {
@@ -549,6 +568,9 @@ export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolC
     if (sourceScopeError) return sourceScopeError;
   }
   return withActiveReplay('task_create', args, ctx, async () => {
+    // A retained room link or lead assignment alone does not establish workspace membership.
+    // For linked tasks the source lookup below already verifies it before the bundle.
+    if (!sourceMessageId && !await getActiveOrgMembership(ctx.org_id, ctx.user_id)) return errorResult('Workspace membership required');
     const projectResult = await resolveProjectForHumanTask(ctx, args);
     if (projectResult.error) return projectResult.error;
     const project = projectResult.project;
@@ -592,8 +614,17 @@ export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolC
         subtasks: Array.isArray(args.subtasks) ? args.subtasks : null,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return errorResult(msg);
+      // Only reproduce messages from the pure input validator. Database errors may contain query parameters.
+      try { validateTaskBundleSubtasks(args.subtasks); }
+      catch (validation) {
+        if (validation instanceof Error) return errorResult(validation.message);
+      }
+      if (err instanceof Error) {
+        if (err.message === 'task_create: project not found') return errorResult('task_create: project not found');
+        if (err.message.startsWith('task_create: ambiguous subtask assignee "')) return errorResult('task_create: ambiguous subtask assignee');
+        if (err.message.startsWith('task_create: subtask assignee "')) return errorResult('task_create: subtask assignee not found');
+      }
+      return errorResult('task_create: Could not create task');
     }
     const task = bundle.parent;
     for (const assignedTask of bundle.allTasks) {
@@ -606,27 +637,32 @@ export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolC
       });
     }
     if (requireScope(ctx, 'read:tasks')) return textResult({id: task.id});
+    const sources = await readableSourceIds(ctx, bundle.allTasks.map(item => item.source_message_id));
+    const projectSource = <T extends {source_message_id: string | null}>(item: T) =>
+      item.source_message_id && !sources.has(item.source_message_id) ? {...item, source_message_id: null} : item;
     return textResult({
-      ...task,
+      ...projectSource(task),
       task_key: taskReference(project.prefix, task.number ?? null),
       project_name: project.name,
       assignee_name: assigneeResult.user?.name ?? null,
       assignee_email: assigneeResult.user?.email ?? null,
-      subtasks: bundle.subtasks,
+      subtasks: bundle.subtasks.map(projectSource),
     });
   }, replayTask(ctx));
 }
 
 async function taskWriteResult(ctx: HumanToolContext, task: typeof tasks.$inferSelect, extra: Record<string, unknown> = {}) {
   if (requireScope(ctx, 'read:tasks')) return textResult({ id: task.id });
-  if (!task.parent_task_id) return textResult({ ...task, ...extra });
-  const { rows: [row] } = await db.execute<{parent_task_id: string | null}>(sql`
-    SELECT ${visibleParentId(ctx)} AS parent_task_id
+  if (!task.parent_task_id && (!task.source_message_id || requireScope(ctx, 'read:messages'))) {
+    return textResult({ ...task, source_message_id: null, ...extra });
+  }
+  const { rows: [row] } = await db.execute<{parent_task_id: string | null; source_message_id: string | null}>(sql`
+    SELECT ${visibleParentId(ctx)} AS parent_task_id, ${visibleTaskSource(ctx)} AS source_message_id
     FROM tasks t JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
     WHERE t.id = ${task.id} AND ${visibleTaskRead(ctx)}
   `);
   if (!row) return textResult({ id: task.id });
-  return textResult({ ...task, parent_task_id: row.parent_task_id, ...extra });
+  return textResult({ ...task, parent_task_id: row.parent_task_id, source_message_id: row.source_message_id, ...extra });
 }
 
 export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<string, unknown>; idempotency_key?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -652,58 +688,62 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
       updates.assignee_id = typeof patch.assignee_id === 'string' ? patch.assignee_id.trim() : null;
     }
     if (Object.keys(updates).length === 0) return errorResult('task_update requires at least one supported patch field');
-    if (!(await userCanSeeTask(ctx, taskId))) return errorResult('task_update: task not found');
-    const [existingTask] = await db.select().from(tasks).where(and(eq(tasks.id, taskId), liveTaskAndProject(ctx), visibleTaskSql(ctx.user_id))).limit(1);
-    if (!existingTask) return errorResult('task_update: task not found');
-    // Re-sending the current assignee is no change: it is neither checked
-    // again nor written (a concurrent reassignment is not overwritten).
-    if (updates.assignee_id !== undefined && updates.assignee_id === existingTask.assignee_id) delete updates.assignee_id;
-    // A guest may assign only people who share a space with them; anyone else
-    // reads like a non-member (lib/people-visibility.ts).
-    if (typeof updates.assignee_id === 'string') {
-      const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
-      const [member] = await db
-        .select({ id: orgMembers.id })
-        .from(orgMembers)
-        .where(and(eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.user_id, updates.assignee_id), eq(orgMembers.is_active, true),
-          personVisibleSql(viewer, orgMembers.user_id)))
-        .limit(1);
-      if (!member) return errorResult('task_update: assignee is not an active org member');
-    }
-    // Nothing left to change (only the current assignee was re-sent): write
-    // nothing, so updated_at never moves and no concurrent edit is undone.
-    if (Object.keys(updates).length === 0) return taskWriteResult(ctx, existingTask);
-    const [task] = await db.update(tasks).set(updates).where(and(eq(tasks.id, taskId), liveTaskAndProject(ctx), visibleTaskSql(ctx.user_id))).returning();
-    if (!task) return errorResult('task_update: task not found');
-    const activityEntries: Array<{ action: string; field: string; old_value: string | null; new_value: string | null }> = [];
-    if (typeof updates.status === 'string' && updates.status !== existingTask.status) {
-      activityEntries.push({ action: 'status_changed', field: 'status', old_value: existingTask.status, new_value: updates.status });
-    }
-    if (typeof updates.priority === 'string' && updates.priority !== existingTask.priority) {
-      activityEntries.push({ action: 'priority_changed', field: 'priority', old_value: existingTask.priority, new_value: updates.priority });
-    }
-    if ('assignee_id' in updates && updates.assignee_id !== existingTask.assignee_id) {
-      activityEntries.push({ action: 'assigned', field: 'assignee_id', old_value: existingTask.assignee_id ?? null, new_value: (updates.assignee_id as string | null) ?? null });
-    }
-    if (typeof updates.title === 'string' && updates.title !== existingTask.title) {
-      activityEntries.push({ action: 'title_changed', field: 'title', old_value: existingTask.title, new_value: updates.title });
-    }
-    if (typeof updates.description === 'string' && updates.description !== (existingTask.description ?? null)) {
-      activityEntries.push({ action: 'description_changed', field: 'description', old_value: existingTask.description ?? null, new_value: updates.description });
-    }
-    if (activityEntries.length === 0) {
-      await db.insert(taskActivity).values({ org_id: ctx.org_id, task_id: task.id, user_id: ctx.user_id, action: 'updated' });
-    } else {
-      await db.insert(taskActivity).values(activityEntries.map((entry) => ({
-        org_id: ctx.org_id,
-        task_id: task.id,
-        user_id: ctx.user_id,
-        action: entry.action,
-        field: entry.field,
-        old_value: entry.old_value,
-        new_value: entry.new_value,
-      })));
-    }
+    const change = await db.transaction(async tx => {
+      const [existingTask] = await tx.select().from(tasks).where(and(eq(tasks.id, taskId), liveTaskAndProject(ctx), visibleTaskSql(ctx.user_id))).limit(1).for('update');
+      if (!existingTask) return errorResult('task_update: task not found');
+      // Re-sending the current assignee is no change: it is neither checked
+      // again nor written (a concurrent reassignment is not overwritten).
+      if (updates.assignee_id !== undefined && updates.assignee_id === existingTask.assignee_id) delete updates.assignee_id;
+      // A guest may assign only people who share a space with them; anyone else
+      // reads like a non-member (lib/people-visibility.ts).
+      if (typeof updates.assignee_id === 'string') {
+        const viewer = await peopleViewer(ctx.org_id, ctx.user_id, tx);
+        const [member] = await tx
+          .select({ id: orgMembers.id })
+          .from(orgMembers)
+          .where(and(eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.user_id, updates.assignee_id), eq(orgMembers.is_active, true),
+            personVisibleSql(viewer, orgMembers.user_id)))
+          .limit(1);
+        if (!member) return errorResult('task_update: assignee is not an active org member');
+      }
+      // Nothing left to change (only the current assignee was re-sent): write
+      // nothing, so updated_at never moves and no concurrent edit is undone.
+      if (Object.keys(updates).length === 0) return {task: existingTask, existingTask};
+      const [task] = await tx.update(tasks).set(updates).where(and(eq(tasks.id, taskId), liveTaskAndProject(ctx), visibleTaskSql(ctx.user_id))).returning();
+      if (!task) return errorResult('task_update: task not found');
+      const activityEntries: Array<{ action: string; field: string; old_value: string | null; new_value: string | null }> = [];
+      if (typeof updates.status === 'string' && updates.status !== existingTask.status) {
+        activityEntries.push({ action: 'status_changed', field: 'status', old_value: existingTask.status, new_value: updates.status });
+      }
+      if (typeof updates.priority === 'string' && updates.priority !== existingTask.priority) {
+        activityEntries.push({ action: 'priority_changed', field: 'priority', old_value: existingTask.priority, new_value: updates.priority });
+      }
+      if ('assignee_id' in updates && updates.assignee_id !== existingTask.assignee_id) {
+        activityEntries.push({ action: 'assigned', field: 'assignee_id', old_value: existingTask.assignee_id ?? null, new_value: (updates.assignee_id as string | null) ?? null });
+      }
+      if (typeof updates.title === 'string' && updates.title !== existingTask.title) {
+        activityEntries.push({ action: 'title_changed', field: 'title', old_value: existingTask.title, new_value: updates.title });
+      }
+      if (typeof updates.description === 'string' && updates.description !== (existingTask.description ?? null)) {
+        activityEntries.push({ action: 'description_changed', field: 'description', old_value: existingTask.description ?? null, new_value: updates.description });
+      }
+      if (activityEntries.length === 0) {
+        await tx.insert(taskActivity).values({ org_id: ctx.org_id, task_id: task.id, user_id: ctx.user_id, action: 'updated' });
+      } else {
+        await tx.insert(taskActivity).values(activityEntries.map((entry) => ({
+          org_id: ctx.org_id,
+          task_id: task.id,
+          user_id: ctx.user_id,
+          action: entry.action,
+          field: entry.field,
+          old_value: entry.old_value,
+          new_value: entry.new_value,
+        })));
+      }
+      return { task, existingTask };
+    });
+    if ('content' in change) return change;
+    const { task, existingTask } = change;
     const assigneeChanged = 'assignee_id' in updates && updates.assignee_id !== existingTask.assignee_id;
     if (assigneeChanged && task.assignee_id) {
       await dispatchAgentEmployeeTask({
@@ -738,32 +778,37 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
   let transitionReceipt: ToolResult | undefined;
   const retry = replayTask(ctx);
   return withActiveReplay('task_transition', args, ctx, async () => {
-    if (!(await userCanSeeTask(ctx, taskId))) return errorResult('task_transition: task not found');
-    const [existingTask] = await db
-      .select()
-      .from(tasks)
-      .where(and(eq(tasks.id, taskId), liveTaskAndProject(ctx), visibleTaskSql(ctx.user_id)))
-      .limit(1);
-    if (!existingTask) return errorResult('task_transition: task not found');
-    if (existingTask.status === status) {
-      return taskWriteResult(ctx, existingTask, { unchanged: true, task_key: null });
-    }
-    const [task] = await db
-      .update(tasks)
-      .set({ status })
-      .where(and(eq(tasks.id, taskId), liveTaskAndProject(ctx), visibleTaskSql(ctx.user_id)))
-      .returning();
-    if (!task) return errorResult('task_transition: task not found');
-    const [project] = await db.select({ prefix: projects.prefix }).from(projects).where(and(eq(projects.id, task.project_id), eq(projects.org_id, ctx.org_id), visibleProjectSql(ctx.user_id))).limit(1);
-    await db.insert(taskActivity).values({
-      org_id: ctx.org_id,
-      task_id: task.id,
-      user_id: ctx.user_id,
-      action: 'status_changed',
-      field: 'status',
-      old_value: existingTask.status,
-      new_value: status,
+    const change = await db.transaction(async tx => {
+      const [existingTask] = await tx
+        .select()
+        .from(tasks)
+        .where(and(eq(tasks.id, taskId), liveTaskAndProject(ctx), visibleTaskSql(ctx.user_id)))
+        .limit(1).for('update');
+      if (!existingTask) return errorResult('task_transition: task not found');
+      if (existingTask.status === status) {
+        return {task: existingTask, existingTask, project: undefined};
+      }
+      const [task] = await tx
+        .update(tasks)
+        .set({ status })
+        .where(and(eq(tasks.id, taskId), liveTaskAndProject(ctx), visibleTaskSql(ctx.user_id)))
+        .returning();
+      if (!task) return errorResult('task_transition: task not found');
+      const [project] = await tx.select({ prefix: projects.prefix }).from(projects).where(and(eq(projects.id, task.project_id), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false), activeHumanMemberSql(ctx), visibleProjectSql(ctx.user_id))).limit(1);
+      await tx.insert(taskActivity).values({
+        org_id: ctx.org_id,
+        task_id: task.id,
+        user_id: ctx.user_id,
+        action: 'status_changed',
+        field: 'status',
+        old_value: existingTask.status,
+        new_value: status,
+      });
+      return { task, existingTask, project };
     });
+    if ('content' in change) return change;
+    const { task, existingTask, project } = change;
+    if (existingTask.status === status) return taskWriteResult(ctx, task, { unchanged: true, task_key: null });
     await publishTaskChannelEventForAssignee({
       orgId: ctx.org_id,
       task,

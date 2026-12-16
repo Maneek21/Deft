@@ -172,7 +172,7 @@ export async function humanFetch(args: { id?: string }, ctx: HumanToolContext): 
     const scopeError = requireScope(ctx, 'read:tasks');
     if (scopeError) return scopeError;
     const { rows: [row] } = await db.execute(sql`
-      SELECT ${taskDetailColumns}, ${visibleParentId(ctx)} AS parent_task_id
+      SELECT ${taskDetailColumns(ctx)}, ${visibleParentId(ctx)} AS parent_task_id
       FROM tasks t JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
       WHERE t.id = ${rawId} AND ${visibleTaskRead(ctx)}
     `);

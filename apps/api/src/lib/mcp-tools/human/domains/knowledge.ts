@@ -1,4 +1,4 @@
-import { activeHumanMemberSql, readableSourceMessageCondition, withActiveReplay } from './tasks.js';
+import { activeHumanMemberSql, readableSourceIds, readableSourceMessageCondition, withActiveReplay } from './tasks.js';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, or, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../../../db.js';
@@ -233,9 +233,9 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
     const [msg] = await db
       .select({ content: messages.content, space_id: messages.space_id })
       .from(messages)
-      .where(and(eq(messages.id, trigger.triggering_message_id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
+      .where(readableSourceMessageCondition(ctx, trigger.triggering_message_id))
       .limit(1);
-    if (msg && (await userCanSeeSpace(ctx, msg.space_id))) {
+    if (msg) {
       queryText = msg.content;
     }
   }
@@ -339,6 +339,10 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
           agent_employee_id: row.agent_employee_id,
         }));
       }
+      const sources = await readableSourceIds(ctx, wikiSnippets.map(item => item.origin_message_id));
+      for (const item of wikiSnippets) {
+        if (!item.origin_message_id || !sources.has(item.origin_message_id)) item.origin_message_id = null;
+      }
     } catch (err) {
       console.warn('[human-mcp] platform_context wiki packet build failed:');
       wikiSnippets = [];
@@ -434,6 +438,7 @@ export async function humanMemoryRecall(
     hybrid: false,
   });
   const scope = args.scope ?? 'all';
+  const sources = await readableSourceIds(ctx, rows.map(row => row.metadata?.origin_message_id));
 
   return textResult(rows
     .filter((row) => row.source_type === 'wiki_page')
@@ -455,7 +460,8 @@ export async function humanMemoryRecall(
         confidence: row.confidence ?? 1.0,
         space_id: row.metadata?.space_id ?? null,
         origin_space_id: row.metadata?.origin_space_id ?? null,
-        origin_message_id: row.metadata?.origin_message_id ?? null,
+        origin_message_id: typeof row.metadata?.origin_message_id === 'string' && sources.has(row.metadata.origin_message_id)
+          ? row.metadata.origin_message_id : null,
         created_via: row.metadata?.created_via ?? null,
         matched_space_id: row.metadata?.matched_space_id ?? null,
       };
