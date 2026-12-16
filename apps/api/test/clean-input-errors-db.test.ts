@@ -12,6 +12,10 @@ import { mcpServerRoutes } from '../src/routes/mcp-server.js';
 import { appNativeRoutes } from '../src/routes/app-native.js';
 import { humanProjectUpdate, humanNoteCreate, humanNoteUpdate, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
 
+import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
+import { wasReplayed } from '../src/lib/mcp-tools/human/idempotency.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
 const client = new pg.Client({ connectionString: process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/deft' });
 const outsider = randomUUID();
 const org = randomUUID(), owner = `clean-owner-${randomUUID()}`, other = randomUUID(), third = randomUUID();
@@ -24,6 +28,7 @@ app.route('/webhooks', agentWebhookRoutes); app.route('/mcp', mcpServerRoutes); 
 const request = (path: string, data: unknown, method = 'POST') => app.request(path, {
   method, headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify(data),
 });
+let writer: HumanToolContext;
 let folder: string, note: string, project: string;
 const task = randomUUID();
 before(async () => {
@@ -41,14 +46,23 @@ before(async () => {
   // Its document id is what humanNoteUpdate and the notes routes take.
   folder = randomUUID();
   await client.query("INSERT INTO note_folders(id,org_id,user_id,name) VALUES($1,$2,$3,'Folder')", [folder, org, owner]);
-  const created = await humanNoteCreate({ title: 'Note' }, ctx);
+  assert.ok(safeTestDatabaseUrl(), 'Note credentials require a disposable test database');
+  const { tokenId } = await issuePersonalMcpToken({
+    orgId: org, userId: owner, createdBy: owner, scopes: ctx.scopes, name: 'Clean input note fixture',
+  });
+  writer = { ...ctx, principal_kind: 'human', token_id: tokenId };
+  await refusedNote(humanNoteCreate, { title: 'Note' }, ctx, forbidden);
+  const created = await humanNoteCreate({ title: 'Note' }, writer);
+  assert.equal(wasReplayed(created), false);
   assert.ok(!created.isError, created.content[0]?.text);
   note = JSON.parse(created.content[0]!.text).document_id;
+  assert.ok(note);
   project = (await (await request('/projects', { name: 'Project', prefix: 'CLN' })).json()).id;
   await client.query("INSERT INTO tasks(id,org_id,project_id,number,title,created_by) VALUES($1,$2,$3,1,'Lookup target',$4)", [task, org, project, owner]);
 });
 after(async () => {
   try {
+    await client.query('DELETE FROM mcp_tokens WHERE org_id=$1', [org]);
     // Remove action FK children before the actions they describe. Failed
     // auto-executed legacy calls create receipts as well as action rows.
     await client.query('DELETE FROM action_receipts WHERE action_id IN (SELECT id FROM agent_actions WHERE org_id=$1)', [org]);
@@ -225,23 +239,57 @@ test('legacy MCP keeps handler-supported project and resolved target aliases', a
   }
 });
 
+const forbidden = { code: 'FORBIDDEN', error: 'This connection cannot perform the requested action.' };
+
+async function noteState() {
+  const tables = ['notes', 'documents', 'document_versions', 'document_shares', 'drives', 'drive_members',
+    'doc_folders', 'doc_favorites', 'document_suggestions', 'document_comments', 'agent_actions', 'action_receipts',
+    'job_queue', 'notifications', 'attention_items', 'native_create_requests', 'oauth_audit_events'];
+  const selects = tables.map(table =>
+    `SELECT '${table}' AS source, to_jsonb(t) AS data FROM ${table} t WHERE org_id = $1`);
+  return (await client.query(selects.join(' UNION ALL ') + ' ORDER BY source, data', [org])).rows;
+}
+
+async function refusedNote(
+  call: typeof humanNoteCreate, input: Record<string, unknown>, actor: HumanToolContext, expected: typeof forbidden,
+) {
+  const before = await noteState();
+  const result = await call(input, actor);
+  assert.deepEqual(result, { isError: true, content: [{ type: 'text', text: JSON.stringify(expected) }] });
+  assert.equal(wasReplayed(result), false);
+  assert.deepEqual(await noteState(), before);
+}
+
 test('W1-MCP-010 rejects invalid project names and note titles without writes', async () => {
   for (const name of ['', true, 42, null]) {
     const before = (await client.query('SELECT name FROM projects WHERE id=$1', [project])).rows;
     assert.equal((await humanProjectUpdate({ project_id: project, name }, ctx)).isError, true);
     assert.deepEqual((await client.query('SELECT name FROM projects WHERE id=$1', [project])).rows, before);
   }
+  const invalid = { code: 'VALIDATION_ERROR', error: 'Check the title, icon, pin, content and visibility.' };
   for (const title of [true, 42, null]) {
     const counts = await snapshot();
-    assert.equal((await humanNoteCreate({ title }, ctx)).isError, true);
-    assert.equal((await humanNoteUpdate({ note_id: note, title }, ctx)).isError, true);
+    await refusedNote(humanNoteCreate, { title }, ctx, forbidden);
+    await refusedNote(humanNoteCreate, { title }, writer, invalid);
+    await refusedNote(humanNoteUpdate, { note_id: note, title }, ctx, forbidden);
+    await refusedNote(humanNoteUpdate, { note_id: note, title }, writer, invalid);
     assert.deepEqual(await snapshot(), counts);
     // The note is a document on this stack (F15): its title lives there.
     assert.equal((await client.query('SELECT title FROM documents WHERE id=$1 AND org_id=$2', [note, org])).rows[0].title, 'Note');
   }
   assert.ok(!(await humanProjectUpdate({ project_id: project, name: 'Renamed' }, ctx)).isError);
-  assert.ok(!(await humanNoteCreate({ title: 'Valid title' }, ctx)).isError);
-  assert.ok(!(await humanNoteUpdate({ note_id: note, title: '' }, ctx)).isError);
+  const valid = { title: 'Valid title' };
+  await refusedNote(humanNoteCreate, valid, ctx, forbidden);
+  const created = await humanNoteCreate(valid, writer);
+  assert.ok(!created.isError);
+  assert.equal(wasReplayed(created), false);
+  assert.equal(JSON.parse(created.content[0]!.text).note.title, valid.title);
+  const empty = { note_id: note, title: '' };
+  await refusedNote(humanNoteUpdate, empty, ctx, forbidden);
+  const updated = await humanNoteUpdate(empty, writer);
+  assert.ok(!updated.isError);
+  assert.equal(wasReplayed(updated), false);
+  assert.equal((await client.query('SELECT title FROM documents WHERE id=$1 AND org_id=$2', [note, org])).rows[0].title, '');
 });
 test('W2-FIX-001 disabled Native Calendar is 404 with the same error code', async () => {
   const original = process.env.DEFT_APP_NATIVE_CALENDAR_ENABLED;
