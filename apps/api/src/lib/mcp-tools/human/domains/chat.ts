@@ -212,7 +212,7 @@ async function lockRoom(tx: DbTransaction, ctx: HumanToolContext, target: {space
 }
 
 async function lockDelivery(tx: DbTransaction, ctx: HumanToolContext, spaceId: string, parentId: string | null,
-  roomType: RoomType, explicit:string[], handles:string[], recipient?: string, threadId?: string) {
+  roomType: RoomType, explicit:string[], handles:string[], tool:ChatOperation, recipient?: string, threadId?: string) {
   const room = await lockRoom(tx, ctx, {spaceId});
   if (!room || room.type !== roomType || directRoom(room.type) !== !!recipient) return undefined;
   // A direct wake belongs to the locked peer. Preparation may have seen a
@@ -233,9 +233,14 @@ async function lockDelivery(tx: DbTransaction, ctx: HumanToolContext, spaceId: s
   const systemId = handles.length || addressed.length ? sql<string | null>`(
     SELECT id FROM users WHERE ${deftyIdentity(handles.length ? undefined : addressed)}
     FOR SHARE NOWAIT)` : sql<null>`NULL`;
-  const [visible] = await tx.select({id:spaces.id,wakes,groupIds,systemId}).from(spaces)
+  // Only a row passing every other delivery predicate can prove sender loss.
+  const post = tool === 'message_post';
+  // Nest the expression so Drizzle keeps the outer spaces.id qualifier in
+  // this single-table projection instead of resolving id on space_members.
+  const [visible] = await tx.select({id:spaces.id,wakes,groupIds,systemId,
+    ...(post ? {senderJoined:sql<boolean>`(${joined(ctx.user_id)})`} : {})}).from(spaces)
     .where(and(eq(spaces.org_id,ctx.org_id),eq(spaces.id,spaceId),eq(spaces.is_archived,false),
-      sql`NOT ${sealedRoom}`, joined(ctx.user_id),
+      sql`NOT ${sealedRoom}`, post ? undefined : joined(ctx.user_id),
       recipient ? lockedPeer(ctx,recipient) : sql`${spaces.type} NOT IN ('dm','agent_conversation')`,
       threadId && parentId ? lockedThread(ctx,threadId,parentId) : undefined))
     .for('share', {of:spaces});
@@ -414,7 +419,8 @@ async function employeeAudience(tx: DbTransaction, prepared: PreparedDelivery,
   return {employeeIds:eligible.map(row => row.id),isDirect:prepared.direct};
 }
 
-function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Destination, prepared?: PreparedDelivery) {
+function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Destination, prepared?: PreparedDelivery,
+  roomAccessLost?: Error) {
   let completed: {outcome: DeftyWakeOutcome; messageId: string} | undefined;
   return {
     // Legacy results were written separately and did not bind the complete
@@ -433,8 +439,12 @@ function deliveryAdapter(ctx: HumanToolContext, tool: ChatOperation, target: Des
       const {room,explicit,handles} = prepared;
       const {spaceId, content, parentId} = prepared.input;
       const candidates = await lockEmployees(tx,prepared);
-      const visible = await lockDelivery(tx,ctx,spaceId,parentId,room.type,explicit,handles,room.peer ?? undefined,target.threadId);
+      const visible = await lockDelivery(tx,ctx,spaceId,parentId,room.type,explicit,handles,tool,room.peer ?? undefined,target.threadId);
       if (!visible) throw new McpWriteError('FORBIDDEN');
+      if (tool === 'message_post' && visible.senderJoined !== true) {
+        if (visible.senderJoined === false && roomAccessLost) throw roomAccessLost;
+        throw new McpWriteError('FORBIDDEN');
+      }
       const mentioned = new Set([...explicit,...visible.groupIds]);
       const input = {...prepared.input,mentionedUserIds:[...mentioned]};
       const decision = deftyWakeDecision(input,{roomType:room.type,peer:room.peer,systemId:visible.systemId});
@@ -487,7 +497,8 @@ function interruptedWrite(error: unknown, authorized:boolean, setup = false) {
 async function deliver(ctx: HumanToolContext, tool: ChatOperation, target: Destination & {spaceId: string},
   parentId: string | null, content: string, room: CheckedRoom) {
   const prepared = await prepareDelivery(ctx, target.spaceId, parentId, content, room);
-  const adapter = deliveryAdapter(ctx, tool, target, prepared);
+  const roomAccessLost = tool === 'message_post' ? new Error() : undefined;
+  const adapter = deliveryAdapter(ctx, tool, target, prepared, roomAccessLost);
   let result, authorized = false;
   try {
     result = await runMcpWrite<ToolResult>({
@@ -498,6 +509,8 @@ async function deliver(ctx: HumanToolContext, tool: ChatOperation, target: Desti
       },
       effect: adapter.effect, project: adapter.project});
   } catch (error) {
+    // Drizzle rethrows the callback error only after rollback succeeds.
+    if (roomAccessLost && error === roomAccessLost) return errorResult('Message destination unavailable');
     if (error instanceof NativeMentionLimitError) return errorResult('VALIDATION_ERROR: ' + error.message);
     const interrupted = interruptedWrite(error,authorized && ctx.principal_kind === 'human');
     if (interrupted) return interrupted;
