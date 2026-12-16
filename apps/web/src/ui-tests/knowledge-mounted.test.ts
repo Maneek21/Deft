@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { takes44 } from '../../test/mounted/tap-area';
 
 // Knowledge and Skills (170) in a browser: what fits on a phone, where the graph's legend and totals stand, the graph
 // by keyboard, and what the screen says when a request is refused. knowledge.test.tsx holds the marks and the words.
@@ -437,7 +438,8 @@ for (const width of [390, 360]) test(`${width} px: Reverse and Re-activate have 
     const button = await box(row.getByRole('button', { name: action, exact: true }));
     const facts = await box(row.locator('[data-wiki-facts]'));
     assert.ok(facts.x + facts.width <= button.x + 0.5, `${action} does not lie on the facts (${facts.x + facts.width} > ${button.x})`);
-    assert.ok(button.width >= 44 && button.height >= 44, 'and is 44 px to press');
+    assert.ok(button.width >= 44 && Math.round(button.height) === 32, `a slim button: ${button.width}x${button.height}`);
+    assert.ok(await takes44(row.getByRole('button', { name: action, exact: true })), 'and is 44 px to press');
     const sure = await box(row.getByText(/% confidence$/));
     assert.ok(sure.x + sure.width <= facts.x + facts.width + 0.5, 'the confidence is whole');
     const chip = await box(row.locator('span:visible', { hasText: new RegExp(`^${state}$`) }).first());

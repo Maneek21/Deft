@@ -589,7 +589,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         <div className="max-w-sm space-y-4 text-center" role="status">
           <h1 className="text-xl font-semibold">Reconnecting to Deft</h1>
           <p className="text-sm text-[var(--on-surface-variant)]">We can’t reach your workspace. We’ll try again automatically when the connection returns.</p>
-          <button type="button" onClick={() => { void fetchMe(); }} className="min-h-11 rounded-full border border-[var(--outline-variant)] px-5 text-sm">Try again</button>
+          <button type="button" onClick={() => { void fetchMe(); }} className="deft-slim min-h-11 rounded-full border border-[var(--outline-variant)] px-5 text-sm">Try again</button>
         </div>
       </main> : children}
       {(quietRetryMs !== null || refreshWaiting) && user && !connectionInterrupted ? (

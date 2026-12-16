@@ -282,7 +282,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   return (
     <AppDialog onClose={onClose} title={shareDialogTitle(title)} titleHint={title.trim() || 'Untitled'} width={520} footer={footer}>
       <div className="flex min-w-0 flex-col gap-4">
-        <div className="flex min-w-0 flex-col gap-1">
+        <div className="flex min-w-0 flex-col gap-1 max-[720px]:gap-3 pointer-coarse:gap-3">
           <div className="flex min-w-0 flex-wrap items-start gap-2">
             <div className="min-w-0 flex-[1_1_240px]">
               <PrincipalPicker scope={scope} selfId={selfId} excludeSelf={true} exclude={taken} picked={picked} onPick={setPicked} />

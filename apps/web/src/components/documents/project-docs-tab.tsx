@@ -68,7 +68,7 @@ function LinkProjectDrive({ sessionScope, projectId, linked, onChanged }: {
     );
   }
   return (
-    <div className="mt-2 flex min-w-0 flex-col gap-2 rounded-lg border p-3" style={{ background: 'var(--surface-container)', borderColor: 'var(--ghost-border)' }} data-testid="link-project-drive-form">
+    <div className="mt-2 flex min-w-0 flex-col gap-2 rounded-lg border p-3 max-[720px]:gap-3 pointer-coarse:gap-3" style={{ background: 'var(--surface-container)', borderColor: 'var(--ghost-border)' }} data-testid="link-project-drive-form">
       <div className="text-[12px] font-medium" style={{ color: 'var(--on-surface)' }}>Link a drive to this project</div>
       <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
         Linking doesn&apos;t share the drive: people see it here only if they can already open it.

@@ -132,6 +132,9 @@ async function loginViaUi(page: Page, email: string) {
   await page.goto(`${WEB_URL}/login`, { waitUntil: 'networkidle' });
   await page.locator('#login-email').waitFor({ state: 'visible', timeout: 15_000 });
   await page.waitForTimeout(750);
+  // Fill only after React hydrates (Providers sets this attribute on mount):
+  // text filled into the server-rendered form before then is not in state.
+  await page.locator('html[data-deft-browser-features]').waitFor({ state: 'attached', timeout: 30_000 });
   await page.locator('#login-email').fill(email);
   await page.locator('#login-password').fill(PASSWORD);
   const loginResponse = page.waitForResponse((response) =>

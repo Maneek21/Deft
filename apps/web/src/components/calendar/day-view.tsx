@@ -93,8 +93,8 @@ export function DayView({
   const moreButton = (count: number, label: string, testId: string) => (
     <button type="button" data-testid={testId}
       aria-label={label} title={label}
-      className="flex items-center rounded-full px-3 py-1 text-[12px] font-semibold hover:brightness-95"
-      style={{ ...allDayRowStyle, minWidth: 44, color: 'var(--on-surface)', background: 'var(--surface-container-high)' }}
+      className="deft-slim flex items-center rounded-full px-3 py-1 text-[12px] font-semibold hover:brightness-95"
+      style={{ minWidth: 44, color: 'var(--on-surface)', background: 'var(--surface-container-high)' }}
       onClick={() => onShowDayList?.(dateKey)}>
       +{count} more
     </button>

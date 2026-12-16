@@ -414,7 +414,7 @@ export function AppDialog({
         onKeyDown={(event) => handleFocusTrap(event, panelRef.current)}
       >
         {(title || headerActions) && (
-          <div className="relative flex-shrink-0 px-5 pt-5">
+          <div className="relative flex-shrink-0 px-5 pt-5 has-[.deft-btn,.deft-pill,.deft-slim]:max-[720px]:pb-1.5 has-[.deft-btn,.deft-pill,.deft-slim]:pointer-coarse:pb-1.5">
             {/* The title wraps beside the buttons, which stay at the top. They go below only when they leave it under 128 px. */}
             <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-1">
             {title && (
@@ -441,7 +441,7 @@ export function AppDialog({
           {children}
         </div>
         {footer && (
-          <div className="flex-shrink-0 px-5 pb-5 pt-1">
+          <div className="flex-shrink-0 px-5 pb-5 pt-1 max-[720px]:pt-1.5 pointer-coarse:pt-1.5">
             {footer}
           </div>
         )}

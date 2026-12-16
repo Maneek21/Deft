@@ -37,7 +37,10 @@ test('every approve surface keeps its failed approvals after the refresh', () =>
   assert.match(panel, /items\.length === 0 && failedApprovals\.length === 0/);
   for (const path of ['../components/space-chat.tsx', '../components/thread-panel.tsx']) {
     const source = readFileSync(new URL(path, import.meta.url), 'utf8');
-    assert.match(source, /decide\(msg(Id|\.id), action, 'approve', refreshApprovals\)/, path);
-    assert.match(source, /retainedFailures\(msg(Id|\.id)\)/, path);
+    // A card can sit under the agent's later message (lib/approval-place.ts): the decision and the kept failure
+    // still name the message it was asked in.
+    assert.match(source, /decide\(sourceId, action, 'approve', refreshApprovals\)/, path);
+    assert.match(source, /retainedFailures\((msgId|id)\)/, path);
+    assert.match(source, /keepIn=\{sourceId\}/, `${path}: what is kept stays with the request`);
   }
 });

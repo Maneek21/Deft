@@ -50,7 +50,7 @@ export function ChangesPanel({ documentId, scope, names, versions }: {
     );
   }
   return (
-    <section aria-label="Show changes" className="flex min-w-0 flex-col gap-2 rounded-lg border p-3" style={{ background: 'var(--surface-container)', borderColor: 'var(--ghost-border)' }}>
+    <section aria-label="Show changes" className="flex min-w-0 flex-col gap-2 rounded-lg border p-3 max-[720px]:gap-3 pointer-coarse:gap-3" style={{ background: 'var(--surface-container)', borderColor: 'var(--ghost-border)' }}>
       <div className="flex min-w-0 items-center justify-between gap-2">
         <h3 className="text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>Show changes</h3>
         <button type="button" onClick={() => { setOpen(false); setShown(false); }} aria-expanded className="deft-btn deft-btn-sm deft-btn-ghost">

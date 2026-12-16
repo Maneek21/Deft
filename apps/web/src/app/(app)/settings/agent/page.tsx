@@ -537,7 +537,7 @@ export default function AgentSettingsPage() {
                     <Link
                       href="/approvals"
                       onClick={(e) => e.stopPropagation()}
-                      className="deft-control deft-control-sm inline-flex flex-shrink-0 items-center justify-center rounded-full px-3 text-[11px] font-medium pointer-events-auto"
+                      className="deft-control deft-control-sm deft-slim inline-flex flex-shrink-0 items-center justify-center rounded-full px-3 text-[11px] font-medium pointer-events-auto"
                       style={{
                         background: 'var(--status-review-bg)',
                         color: 'var(--status-review-fg)',

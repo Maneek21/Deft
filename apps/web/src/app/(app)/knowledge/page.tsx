@@ -1957,7 +1957,7 @@ export default function KnowledgePage() {
                   </button>
                   {/* Decision reverse / re-activate actions, only where this person may write (W2-AI-001) */}
                   {isDecision && canWriteMemoryScope(user?.role, entry.scope) && (
-                    <div className="flex-shrink-0 pr-1 pt-1 md:pr-4 md:pt-3">
+                    <div className="flex-shrink-0 pr-1 pt-1.5 md:pr-4 md:pt-3">
                       <button type="button"
                         onClick={() => setReversing({ entry, title: entry.title, to: !reversed })}
                         disabled={isBeingReversed}

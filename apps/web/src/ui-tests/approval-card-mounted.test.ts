@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { takes44 } from '../../test/mounted/tap-area';
 
 // The approval card (170) in a browser: whether all of it is on screen, what each press does, sizes and focus.
 // approval-card.test.tsx holds its words.
@@ -433,15 +434,24 @@ for (const found of [true, false]) {
   });
 }
 
-test('touch: every button of the card is at least 44 px, compact and full', async (t) => {
+test('touch: every button of the card takes a tap over 44 px, compact and full; its round text buttons show 32 px', async (t) => {
   const { page, card } = await open(t, post(LINES), 'compact', 390);
-  const small = () => card.locator('button, a').evaluateAll((all: HTMLElement[]) => all.map((el) => ({ name: el.innerText, box: el.getBoundingClientRect() }))
+  const small = () => card.locator('button, a').evaluateAll((all: HTMLElement[]) => all.filter((el) => !el.matches('.deft-slim, .deft-btn'))
+    .map((el) => ({ name: el.innerText, box: el.getBoundingClientRect() }))
     .filter(({ box }) => box.height < 44 || box.width < 44).map(({ name, box }) => `${name} ${box.width}x${box.height}`));
+  const slim = async (name: string) => {
+    assert.equal(Math.round((await press(page, name).boundingBox()).height), 32, `${name} shows 32 px`);
+    assert.ok(await takes44(press(page, name)), `${name} takes a tap over 44 by 44`);
+  };
   await press(page, 'Review').waitFor();
   assert.deepEqual(await small(), []);
+  await slim('Details');
+  await slim('Review');
+  await slim('Dismiss');
   await press(page, 'Review').click();
   await press(page, 'Show less').waitFor();
   assert.deepEqual(await small(), []);
+  await slim('Show less');
   await settle(page);
   await press(page, 'Show less').click();
   await press(page, 'Review').waitFor();

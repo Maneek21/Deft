@@ -80,9 +80,12 @@ export async function bundle(entry: string): Promise<string> {
 export type Mounted = { window: any; document: any; problems: string[]; close: () => Promise<void> };
 
 /** A window at `url` with the API answers `answer` gives (undefined: the mounted defaults), running `code`. */
-export function mount(code: string, url: string, globals: Record<string, unknown>, answer: (method: string, bare: string) => unknown): Mounted {
+export function mount(code: string, url: string, globals: Record<string, unknown>, answer: (method: string, bare: string) => unknown,
+  windowProps: Record<string, unknown> = {}): Mounted {
   const window = new Window({ url, settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
   window.document.body.innerHTML = '<div id="root"></div>';
+  // Set before the page's script runs (e.g. `__deftTestUser`, which test/mounted/deft-auth.tsx reads).
+  Object.assign(window, windowProps);
   window.__settled = { ...globals };
   window.__deftApiOverride = (method: string, bare: string) => {
     // The test's own answer first; approvals and agents are empty unless it says otherwise.

@@ -194,7 +194,7 @@ export function TaskModuleRecordLinks({
 
   return (
     <section aria-label="App records">
-      <div className="flex min-h-9 items-center justify-between gap-3">
+      <div className="flex min-h-9 items-center justify-between gap-3 max-[720px]:min-h-11 pointer-coarse:min-h-11">
         <h4 className="deft-label flex items-center gap-1.5"><Boxes size={13} aria-hidden="true" /> App records</h4>
         {canEdit && !adding && (
           <button type="button" onClick={() => { setAdding(true); setError(null); }} className="deft-btn deft-btn-ghost deft-btn-sm">
@@ -271,7 +271,7 @@ export function TaskModuleRecordLinks({
             </div>
           ))}
           {nextOffset !== null && (
-            <button type="button" disabled={loadingMore} aria-busy={loadingMore} onClick={() => void load({ offset: nextOffset, append: true })} className="deft-btn deft-btn-ghost w-full">
+            <button type="button" disabled={loadingMore} aria-busy={loadingMore} onClick={() => void load({ offset: nextOffset, append: true })} className="deft-btn deft-btn-ghost w-full max-[720px]:mt-1.5 pointer-coarse:mt-1.5">
               {loadingMore ? 'Loading more…' : `Load more records · ${links.length} loaded`}
             </button>
           )}

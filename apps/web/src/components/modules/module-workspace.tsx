@@ -362,7 +362,7 @@ export function ModuleWorkspace() {
           ) : (
             <div className="space-y-3">
               <details>
-                <summary className="inline-flex min-h-9 max-[720px]:min-h-11! pointer-coarse:min-h-11! cursor-pointer items-center rounded-full border border-[var(--ghost-border)] px-3 text-xs font-medium transition-colors hover:bg-[var(--surface-container-high)]" style={{ color: 'var(--on-surface-variant)', background: 'var(--surface-container-low)' }}>
+                <summary className="deft-slim inline-flex min-h-9 cursor-pointer items-center rounded-full border border-[var(--ghost-border)] px-3 text-xs font-medium transition-colors hover:bg-[var(--surface-container-high)]" style={{ color: 'var(--on-surface-variant)', background: 'var(--surface-container-low)' }}>
                   Tools & saved views{activeSavedView ? ` · ${activeSavedView.name}` : ''}
                 </summary>
                 <div className="mt-2 space-y-3 px-1 py-2">
@@ -405,7 +405,7 @@ export function ModuleWorkspace() {
                     {quickFilterOptions.map((preset) => <option key={preset.key} value={preset.key}>{preset.name}</option>)}
                   </select>
                 </label>
-                <div className="hidden gap-2 overflow-x-auto pb-1 sm:flex" role="group" aria-label="Quick filters">
+                <div className="hidden gap-2 overflow-x-auto pb-1 sm:flex max-[721px]:py-1.5 pointer-coarse:py-1.5" role="group" aria-label="Quick filters">
                 {quickFilterOptions.map((preset) => <button
                   key={preset.key} type="button" aria-pressed={JSON.stringify(filters) === JSON.stringify(preset.filters)}
                   onClick={() => replaceListContext({ filters: preset.filters })}

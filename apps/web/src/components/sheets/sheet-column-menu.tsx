@@ -204,7 +204,7 @@ export function SheetColumnMenu({
       )}
 
       {/* Sort (view-local for everyone, permanent option for editors) */}
-      <div className="flex flex-col gap-1 border-b pb-2.5" style={{ borderColor: 'var(--outline-variant)' }}>
+      <div className="flex flex-col gap-1 border-b pb-2.5 max-[720px]:gap-3 pointer-coarse:gap-3" style={{ borderColor: 'var(--outline-variant)' }}>
         <span style={{ color: 'var(--on-surface-variant)' }}>Sort (for you)</span>
         <div className="flex gap-1.5">
           <button
@@ -292,7 +292,7 @@ export function SheetColumnMenu({
       </div>
 
       {canEdit && (
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1 max-[720px]:gap-3 pointer-coarse:gap-3">
           <div className="flex gap-1.5">
             <button
               type="button"
