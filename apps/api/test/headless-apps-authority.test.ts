@@ -8,7 +8,7 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
   const actor={kind:'personal_mcp' as const,org_id:'org',user_id:'owner',principal_id:'p',authorization_version:1,access_expires_at:Date.now()+90000};
   const expiry=new Date(actor.access_expires_at);
   let state='installed',reads=0,locatorReads=0,grantReads=0,fences=0;
-  let setup=0;
+  let setup=0,afterGrant=false;
   const order:string[]=[];
   const sessionsRead:string[]=[];
   const started=Date.now();
@@ -18,12 +18,23 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
   const rows=Array.from({length:10},(_,i)=>({store_key:'store_'+i,id:'g'+i,revision:1,
     operations:['read'],resource_binding_id:'binding',expires_at:expiry}));
   const profile={key:'provider',runtime_requirement_key:'runtime'};
-  const scope=(id:string)=>({org_id:'org',installation_id:id,app_version_id:'v',grant_snapshot_id:'s',resource_binding_id:'binding',resource_key:'resource',
+  const scope=(id:string)=>({org_id:state.startsWith('alias ')?uuid(900):'org',installation_id:id,app_version_id:'v',grant_snapshot_id:'s',resource_binding_id:'binding',resource_key:'resource',
     consent_expires_at:expiry,target_key:'key'});
   const seen=new Map<string,number>();
   const installations=new Map<string,string>();
+  const uuid=(i:number)=>'00000000-0000-4000-8000-'+String(i).padStart(12,'0');
+  const digest='sha256:'+'a'.repeat(64);
+  const aliasRows=Array.from({length:257},(_,i)=>({kind:'alias',id:uuid(2000+i),version:JSON.stringify(['1',uuid(i),{
+    schema_version:'deft.app_upgrade_registration.v1',org_id:uuid(900),installation_id:uuid(901),
+    registration_id:uuid(i),binding_id:uuid(i),runtime_epoch:2,source_registration_id:uuid(902),
+    source_runtime_epoch:1,profile_digest:digest,transport_digest:digest,proof_id:uuid(903),
+  }])}));
   const failure=Object.assign(Error('timeout'),{code:'55P03'});
+  type Session=import('../src/lib/app-connection-session-service.js').AppConnectionSessionRecord;
+  let repaired:Session|undefined;
+  const predecessors:Session[]=[];
   const tx={select:(fields?:unknown)=>({from:()=>({where:()=>state.startsWith('repair')&&!!fields&&'repairRecord' in (fields as object)?{for:async()=>{
+    if(repaired)return [{repairRecord:predecessors.shift()}];
     if(state==='repair timeout')throw failure;
     return state==='repair missing'?[]:[{repairRecord:{}}];
   }}:fields?[{kind:'human'}]:{for:async()=>[{
@@ -34,7 +45,10 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
       if(query.queryChunks.some((c:any)=>c.value?.[0]?.includes('WITH catalog_bindings'))){
         if(!fences){
           const rendered=new PgDialect().sqlToQuery(query);
-          assert.match(rendered.sql,/entity_id IN \(SELECT runtime_registration_id FROM catalog_bindings\)/);
+          assert.match(rendered.sql,/LIMIT 257/);
+          assert.match(rendered.sql,/active_version_id=b.app_version_id/);
+          assert.match(rendered.sql,/source_actions/);
+          assert.match(rendered.sql,/LEFT JOIN app_runtime_bindings/);
           assert.match(rendered.sql,/source_session_id IN \(SELECT session_id FROM sources\)/);
           assert.match(rendered.sql,/record->'restore'->'source'->>'session_id'/);
           assert.match(rendered.sql,/jsonb_to_recordset/);
@@ -45,12 +59,19 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
         const sessions=Array.from({length:5},(_,i)=>[0,1].map(n=>({
           kind:'connected',id:'00000000-0000-4000-8000-000000000'+i+'0'+n,version:1,
         }))).flat();
-        return {rows:[{kind:'active_binding',id:'binding',version:state==='revocation'&&order.includes('app1')?2:1},
+        const grants=Array.from({length:5},(_,i)=>['a','b'].flatMap(a=>rows.map(row=>({
+          kind:'grant',id:'app'+i+a+row.id,version:'1',
+        })))).flat();
+        const gate=state.startsWith('alias ')?aliasRows.slice(0,state==='alias overflow'&&afterGrant?257:256):[];
+        if(state==='alias duplicate'&&afterGrant)gate[1]={...gate[1]!,version:gate[0]!.version};
+        if(state==='alias invalid'&&afterGrant)gate[1]={...gate[1]!,version:'[1,2,null]'};
+        return {rows:[...gate,...grants,{kind:'active_binding',id:'binding',version:state==='revocation'&&order.includes('app1')?2:1},
+          ...(!state.startsWith('drift ')||!afterGrant?[]:[{kind:state.slice(6),id:'pin',version:'2'}]),
           ...(state==='absent'?[]:sessions)]};
       }
       if(query.queryChunks.some((c:any)=>c.value?.[0]?.includes("set_config('lock_timeout'"))){setup++;return {rows:[]};}
       if(state==='late grant')clock=started+5000;
-      grantReads++;
+      grantReads++;afterGrant=true;
       const requested=query.queryChunks.find((value:any)=>typeof value==='string'&&value.startsWith('[{'));
       if(requested){
         const keys=JSON.parse(requested);
@@ -59,12 +80,13 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
       const scalar=query.queryChunks.find((value:any)=>typeof value==='string' && value.startsWith('store_'));
       const installation=query.queryChunks.find((value:any)=>typeof value==='string' && value.startsWith('app'));
       const account=query.queryChunks.find((value:any)=>value==='a'||value==='b');
+      if(scalar)assert.match(new PgDialect().sqlToQuery(query).sql,/FOR SHARE NOWAIT/);
       const accounts=state==='accounts'?['a','b']:['a'];
       const ids=installation?[installation]:['app0','app1','app2','app3','app4'];
       if(state==='timeout')throw Object.assign(Error('lock timeout'),{code:'55P03'});
       if(state==='duplicate'&&(!installation||installation==='app1'))ids.push('app1');
       return {rows:accounts.filter(a=>!account||account===a).flatMap(account_ref=>ids.flatMap(installation_id=>rows.filter(row=>(!scalar||row.store_key===scalar)&&state!=='revoked grant')
-        .map(row=>({...row,expires_at:state==='invalid deadline'&&installation_id==='app1'?new Date(NaN):state==='expired grant'?new Date(0):state==='late grant'&&installation_id==='app1'?new Date(started+1000):expiry,id:installation_id+account_ref+row.id,installation_id,account_ref,operations:state==='disabled tool'||(state!=='capacity'&&row.store_key==='store_7')?[]:row.operations}))))};
+        .map(row=>({...row,expires_at:state==='invalid deadline'&&installation_id==='app1'?new Date(NaN):state==='expired grant'?new Date(0):state==='late grant'&&installation_id==='app1'?new Date(started+1000):expiry,id:installation_id+account_ref+row.id,version:'1',installation_id,account_ref,operations:state==='disabled tool'||(state!=='capacity'&&row.store_key==='store_7')?[]:row.operations}))))};
     }},
     locators:(_:unknown,owner:typeof actor,id:string)=>({limit:(n:number)=>{
       assert.equal(n,17);
@@ -75,7 +97,7 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
         then(resolve:Function){
           locatorReads++;
           if(state==='expiry during locator')clock=started+5000;
-          resolve(owner.org_id!=='org'||state==='uninstalled'?[]:ids.flatMap(installation_id=>
+          resolve((owner.org_id!=='org'&&owner.org_id!==uuid(900))||state==='uninstalled'?[]:ids.flatMap(installation_id=>
             Array.from({length:state==='overflow'&&installation_id==='app0'?17:state==='ambiguous'||state==='accounts'||state==='retained'?2:1},(_,i)=>{
               const session_id='00000000-0000-4000-8000-000000000'+installation_id.slice(-1)+String(i).padStart(2,'0');
               installations.set(session_id,installation_id);
@@ -85,6 +107,7 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
       };
     }}),
     session:async({session_id}:{session_id:string})=>{
+      if(repaired)return repaired;
       sessionsRead.push(session_id);
       const count=(seen.get(session_id)??0)+1;
       seen.set(session_id,count);
@@ -100,14 +123,14 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
       if(state==='retained'&&sessionsRead.at(-1)?.endsWith('01'))throw new AppError('obsolete','APP_ACCESS_DENIED',403);
       if(state==='private'||(state==='mixed'&&installation_id==='app0'))throw new AppError('denied','APP_ACCESS_DENIED',403);
       if(state==='fault'&&installation_id==='app1')throw Error('unavailable');
-      const current=scope(installation_id);
+      const current=repaired?.scope??scope(installation_id);
       const stores=rows.filter(r=>state==='capacity'||r.store_key!=='store_8').map(r=>({key:r.store_key,resource_key:'resource',runtime_requirement_key:'runtime'}));
       if(state==='store failure'&&installation_id==='app1'){
         Object.defineProperty(stores[1]!,'key',{get(){throw new AppError('unavailable','APP_RUNTIME_UNAVAILABLE',503);}});
       }
       review({scope:current,grant_record_stores:stores,manifest:{record_stores:stores,
         owner_connections:[{resource_key:'resource',provider_profile_key:'provider',runtime_requirement_key:'runtime'}]}});
-      return {scope:current,profile,connection_protocol:state.startsWith('form')&&installation_id==='app1'?'credential_form.v1':'v2',
+      return {scope:current,profile:repaired?.profile??profile,connection_protocol:state.startsWith('form')&&installation_id==='app1'?'credential_form.v1':'v2',
         expires_at:(state==='late session'||state==='expiry during locator')&&installation_id==='app1'?started+1000:state==='expired session'?0:actor.access_expires_at};
     },
   };
@@ -121,7 +144,7 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
   t.after(()=>{if(old===undefined)delete process.env.DEFT_APPS_ENABLED;else process.env.DEFT_APPS_ENABLED=old;});
   Object.assign(globalThis,{accountFixture:fixture});
   const hook=registerHooks({resolve(specifier,ctx,next){
-    if(ctx.parentURL?.endsWith('/app-data-consent-repair.ts')&&specifier==='./db.js'){
+    if(ctx.parentURL?.includes('/src/lib/')&&specifier==='./db.js'&&!ctx.parentURL.endsWith('/app-installed-tool-discovery.ts')){
       return {shortCircuit:true,url:'data:text/javascript,export const db=globalThis.accountFixture.db;'};
     }
     if(ctx.parentURL?.endsWith('/app-installed-tool-discovery.ts')){
@@ -183,6 +206,34 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
   assert.deepEqual(decisions,[entry(await gateway.toolAccount(actor,target,'read')),undefined]);
   await assert.rejects(gateway.toolAccounts({...actor,kind:'human'},operations),isAppIntegrationAccountDenied);
   const collisions=['app1','app0'].map(installation_id=>({installation_id,account_ref:'a',store_key:'store_1',operation:'read' as const}));
+  const expired={...actor,access_expires_at:0};
+  const missing={...actor,access_expires_at:undefined} as unknown as typeof actor;
+  state='overflow';
+  const preReads=locatorReads;
+  const {operation:read,...first}=collisions[1]!;
+  await assert.rejects(gateway.toolAccount(expired,first,read),{code:'APP_ACCESS_DENIED',status:403});
+  assert.deepEqual(await gateway.toolAccounts(expired,collisions),[undefined,undefined]);
+  await assert.rejects(gateway.toolAccount(missing,first,read),{code:'APP_STALE',status:409});
+  await assert.rejects(gateway.toolAccounts(missing,collisions),/APP_INTEGRATION_CATALOG_UNAVAILABLE/);
+  assert.equal(locatorReads,preReads);
+  for(state of ['drift source_action','drift alias','drift successor','drift active_binding','drift credential','drift grant']){
+    afterGrant=false;
+    await assert.rejects(gateway.toolAccount(actor,target,'read'),{code:'APP_STALE',status:409},state);
+    afterGrant=false;
+    await assert.rejects(gateway.toolAccounts(actor,collisions),/APP_INTEGRATION_CATALOG_UNAVAILABLE/,state);
+  }
+  state='installed';
+  const aliasActor={...actor,org_id:uuid(900)};
+  state='alias valid';
+  assert.ok((await gateway.toolAccount(aliasActor,target,read)).identity);
+  assert.ok((await gateway.toolAccounts(aliasActor,collisions)).every(Boolean));
+  for(state of ['alias overflow','alias duplicate','alias invalid']){
+    afterGrant=false;
+    await assert.rejects(gateway.toolAccount(aliasActor,target,read),{code:'APP_STALE',status:409},state);
+    afterGrant=false;
+    await assert.rejects(gateway.toolAccounts(aliasActor,collisions),/APP_INTEGRATION_CATALOG_UNAVAILABLE/,state);
+  }
+  state='installed';
   const before=entry(await gateway.toolAccount(actor,target,'read'));
   state='retained';
   assert.deepEqual(entry(await gateway.toolAccount(actor,target,'read')),before);
@@ -261,4 +312,45 @@ test('cross-installation catalog preserves scalar identities, scope and sorted a
     assert.equal(setup,size?concurrency*(1+size/10):0);
     console.log({size,concurrency,reads,grantReads,locatorReads,fences,setup});
   }
+  // Feed the real record decoder and shared predecessor validator two
+  // successive repairs. The authoritative policy and store are unchanged.
+  state='repair valid';
+  const {AppConnectionSessionRecordSchema}=await import('../src/lib/app-connection-session-service.js');
+  const at=new Date().toISOString();
+  const root=AppConnectionSessionRecordSchema.parse({
+    session_id:uuid(1001),revision:1,state:'connected',callback_consumed:true,callback_state_hash:'b'.repeat(64),
+    callback_expires_at:expiry.toISOString(),created_at:at,updated_at:at,action_consents:[],
+    runtime_session_ref:'initial',account:{account_ref:'a',label:'Fixture'},
+    scope:{...scope(uuid(1002)),org_id:uuid(900),owner_user_id:uuid(904),operator_user_id:uuid(904),
+      runtime_registration_id:uuid(905),resource_binding_id:uuid(906),app_version_id:uuid(907),grant_snapshot_id:uuid(908),
+      runtime_epoch:1,lifecycle_epoch:1,grant_epoch:1,profile_digest:digest,package_digest:digest,
+      grant_snapshot_digest:digest,consent_expires_at:expiry.toISOString()},
+    profile:{...profile,schema_version:'deft.app_connection_profile.v1',provider_id:'provider',resource_key:'resource',
+      operator_user_id:uuid(904),action_keys:[],authorization_origin:'https://runtime.example.test',credential_custody:'runtime',executable:false},
+  });
+  function repair(source:typeof root,generation:number){
+    const session_id=uuid(1100+generation);
+    return AppConnectionSessionRecordSchema.parse({...root,session_id,runtime_session_ref:'repair'+generation,
+      credential_repair:{schema_version:'deft.app_connection_credential_repair.v1',reservation_closed:true,begin_consumed:true,
+        source:{session_id:source.session_id,session_revision:source.revision,scope:source.scope,runtime_session_ref:source.runtime_session_ref,account_ref:'a'},
+        transport_digest:digest,review_expires_at:expiry.toISOString(),historical_attempts:[],publication_continuity_digest:null,
+        review:{account:root.account,custody_generation:generation,custody_digest:digest,digest,
+          fence:{reservation_id:uuid(1200+generation),repair_session_id:session_id,source_session_id:source.session_id,source_revision:source.revision,
+            account_ref:'a',resource_binding_id:source.scope.resource_binding_id,old_custody_generation:generation,
+            planned_custody_generation:generation+1,identity_digest:digest,fence_digest:digest,historical_attempts:[],publication_continuity_digest:digest}},
+        receipt:{custody_generation:generation+1,receipt_digest:digest}}});
+  }
+  const prior=repair(root,1);
+  repaired=repair(prior,2);
+  const {currentCatalogStores,currentAppDataAuthority}=await import('../src/lib/app-data-authority.js');
+  const owner={...actor,org_id:root.scope.org_id,user_id:root.scope.owner_user_id};
+  const guard=Object.assign(async()=>{},{current_web_session_expires_at:()=>expiry});
+  predecessors.push(prior,root,prior,root);
+  const scalarStore=await currentAppDataAuthority(owner,repaired.session_id,'store_1',guard,false,undefined,'none',true);
+  const listing=await currentCatalogStores(owner,repaired.session_id,['store_1'],guard);
+  assert.deepEqual(listing.get('store_1'),scalarStore);
+  assert.deepEqual(scalarStore.consent_connection_ids,[repaired.session_id,prior.session_id,root.session_id]);
+  assert.equal(predecessors.length,0);
+  predecessors.push(prior,{...root,revision:2});
+  await assert.rejects(currentCatalogStores(owner,repaired.session_id,['store_1'],guard),{code:'APP_STALE',status:409});
 });
