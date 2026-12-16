@@ -8,6 +8,9 @@ import {PgDialect} from 'drizzle-orm/pg-core';
 import pg from 'pg';
 import {formDigest,validateFormCarrierPair} from '../src/lib/app-connection-form-carrier.js';
 
+// CI must independently mark the disposable database before running this file.
+const marker=process.env.DEFT_DISPOSABLE_DATABASE_ID;
+if(process.env.CI!=='true'||!marker||!/^[a-f0-9]{64}$/.test(marker))throw Error('Missing CI disposable database attestation');
 const url=process.env.DEFT_TEST_DATABASE_URL;
 if(!url||!/(?:test|ci|acceptance)/i.test(new URL(url).pathname))throw Error('Requires a disposable test database');
 
@@ -21,13 +24,17 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
   const namespace='catalog_'+randomUUID().replaceAll('-','');
   const pool=new pg.Pool({connectionString:url,max:6,options:'-c search_path='+namespace+' -c lock_timeout=1000 -c statement_timeout=5000'});
   const db=drizzle(pool);
+  let created=false;
+  t.after(async()=>{try{if(created)await pool.query('DROP SCHEMA IF EXISTS '+namespace+' CASCADE');}finally{await pool.end();}});
+  const verified=await pool.query("SELECT current_setting('deft.disposable_id',true) AS id");
+  if(verified.rows[0]?.id!==marker)throw Error('Unverified disposable database');
   const previous=process.env.DEFT_APPS_ENABLED;
   process.env.DEFT_APPS_ENABLED='true';
   t.after(async()=>{
     if(previous===undefined)delete process.env.DEFT_APPS_ENABLED;else process.env.DEFT_APPS_ENABLED=previous;
-    try{await pool.query('DROP SCHEMA IF EXISTS '+namespace+' CASCADE');}finally{await pool.end();}
   });
   await pool.query('CREATE SCHEMA '+namespace);
+  created=true;
   for(const table of ['app_installations','app_resource_bindings','app_runtime_registrations','app_owner_connection_admissions',
     'capability_provider_snapshots','org_members','users','mcp_tokens','app_connection_sessions','app_connection_forms',
     'app_connection_consent_continuations','app_integration_principal_grants','app_versions','app_grant_snapshots','app_runtime_bindings','audit_log']){
@@ -100,8 +107,8 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
     const value=Reflect.get(target,key);
     return typeof value==='function'?value.bind(target):value;
   }});
-  const fixture={db:observedDb,
-    async authority(_:unknown,{installation_id:id}:{installation_id:string},guard:Function,_action:unknown,_tx:unknown,review:Function){
+  const fixture={db:observedDb,org,
+    async authority(_:unknown,{installation_id:id}:{installation_id:string},guard:Function,_action:{action_key:string;action_binding_id:string}|'none',_tx:unknown,review:Function){
       return db.transaction(async tx=>{
         const binding=await tx.execute(sql`SELECT id FROM app_resource_bindings WHERE org_id=${org} AND owner_user_id=${owner} AND id=${id} AND state='active' FOR SHARE`);
         assert.equal(binding.rows.length,1);
@@ -110,7 +117,8 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
         const stores=[{key:'items',resource_key:'resource',runtime_requirement_key:'runtime'}];
         review({scope:scope(id),grant_record_stores:stores,manifest:{record_stores:stores,
           owner_connections:[{resource_key:'resource',provider_profile_key:'provider',runtime_requirement_key:'runtime'}]}});
-        return {scope:scope(id),profile,connection_protocol:id===second?'credential_form.v1':'v2',expires_at:actor.access_expires_at};
+        const action_consents=_action==='none'?[]:[{..._action,authority_epoch:1,consent_id:_action.action_binding_id,consent_digest:digest,expires_at:expiry}];
+        return {scope:scope(id),profile,action_consents,connection_protocol:id===second?'credential_form.v1':'v2',expires_at:actor.access_expires_at};
       });
     },
   };
@@ -121,6 +129,7 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
     }
     if(!ctx.parentURL?.endsWith('/app-integration-data-postgres.ts')&&!ctx.parentURL?.endsWith('/app-data-authority.ts'))return next(specifier,ctx);
     const body=({
+      './app-connection-session-registry.js':'export const connectionRegistryFence=async()=>({orgs:[f.org],generation:"fixture"});export const getAppConnectionSessionRegistry=()=>{throw Error("unexpected deployment read")};',
       './env.js':'export const isAppOwnerConnectionsEnabled=()=>true;',
       './app-connection-session-authority.js':'export const currentAppConnectionReadAuthority=f.authority;',
     } as Record<string,string>)[specifier];
@@ -219,12 +228,21 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
   const {operation:read,...one}=targets[0]!;
   const scalarFirst=()=>gateway.toolAccount(actor,one,read);
   const stale={code:'APP_STALE',status:409};
-  async function drift(change:()=>Promise<void>){
+  async function drift(change:()=>Promise<void>,lookup=scalarFirst,expected:{code:string;status:number}=stale){
     let ran=false;
     afterScalarGrant=async()=>{await change();ran=true;};
-    try{await assert.rejects(scalarFirst(),stale);}finally{afterScalarGrant=undefined;}
+    try{await assert.rejects(lookup(),expected);}finally{afterScalarGrant=undefined;}
     assert.ok(ran);
   }
+  const action={action_binding_id:randomUUID(),action_key:'send'},v1=randomUUID(),provider=randomUUID();
+  await pool.query('INSERT INTO app_runtime_bindings(id,org_id,app_installation_id,app_version_id,runtime_registration_id,provider_snapshot_id) VALUES ($1,$2,$3,$3,$4,$5)',
+    [action.action_binding_id,org,first,v1,provider]);
+  await pool.query('INSERT INTO app_runtime_registrations(id,org_id) VALUES ($1,$2)',[v1,org]);
+  await pool.query('INSERT INTO capability_provider_snapshots(id,org_id) VALUES ($1,$2)',[provider,org]);
+  const readAction=()=>gateway.toolAccount(actor,one,read,undefined,action);
+  assert.ok((await readAction()).identity);
+  await drift(async()=>{await pool.query('UPDATE app_runtime_registrations SET id=id WHERE org_id=$1 AND id=$2',[org,v1]);},readAction);
+  await drift(async()=>{await pool.query('UPDATE capability_provider_snapshots SET id=id WHERE org_id=$1 AND id=$2',[org,provider]);},readAction);
   await drift(addPin);
   await drift(dropPin);
   await addPin();
@@ -245,7 +263,7 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
   const unrelated=(epoch:number)=>({...alias,registration_id:outsideRegistration,installation_id:outside,runtime_epoch:epoch});
   await addAliases(Array.from({length:255},(_,i)=>unrelated(i+1)));
   assert.deepEqual(await list(),forward);
-  await drift(()=>addAliases([unrelated(256)]));
+  await drift(()=>addAliases([unrelated(256)]),scalarFirst,{code:'APP_CONNECTION_PROFILE_UNAVAILABLE',status:503});
   await pool.query("DELETE FROM audit_log WHERE org_id=$1 AND entity_id=$2 AND metadata->>'runtime_epoch' IN ('255','256')",[org,outsideRegistration]);
   onLock=async id=>{if(id===second)await addAliases([unrelated(1)]);};
   await assert.rejects(list(),unavailable);

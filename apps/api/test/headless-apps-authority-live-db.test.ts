@@ -6,8 +6,12 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import pg from 'pg';
+import {sql} from 'drizzle-orm';
 import {PgDialect} from 'drizzle-orm/pg-core';
 
+// CI must independently mark the disposable database before running this file.
+const marker=process.env.DEFT_DISPOSABLE_DATABASE_ID;
+if(process.env.CI!=='true'||!marker||!/^[a-f0-9]{64}$/.test(marker))throw Error('Missing CI disposable database attestation');
 const url=process.env.DEFT_TEST_DATABASE_URL;
 if(!url||url!==process.env.DATABASE_URL||!/(?:test|ci|acceptance)/i.test(new URL(url).pathname)){
   throw Error('Requires a dedicated migrated test database');
@@ -38,6 +42,9 @@ test('live personal catalog with constrained installations and concurrent writer
   const writer=new pg.Client({connectionString:url,statement_timeout:10000});
   await writer.connect();
   t.after(()=>writer.end());
+  const verified=await db.execute(sql`SELECT current_setting('deft.disposable_id',true) AS id`);
+  const writerCheck=await writer.query("SELECT current_setting('deft.disposable_id',true) AS id");
+  if(verified.rows[0]?.id!==marker||writerCheck.rows[0]?.id!==marker)throw Error('Unverified disposable database');
   const {orgs,users,orgMembers}=await import('@deft/db/schema');
   const org=randomUUID(),owner=randomUUID();
   await db.insert(orgs).values({id:org,name:'Catalog',slug:org});
