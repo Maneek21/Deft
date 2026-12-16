@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
-import { afterEach, beforeEach, test, type TestContext } from 'node:test';
+import { afterEach, beforeEach, mock, test, type TestContext } from 'node:test';
 import pg from 'pg';
 import { setTimeout as delay } from 'node:timers/promises';
 import { and, eq, inArray, sql } from 'drizzle-orm';
@@ -19,11 +19,13 @@ import { humanMessagePost, humanSendMessage } from '../src/lib/mcp-tools/human/d
 import { wasReplayed, writeScope } from '../src/lib/mcp-tools/human/idempotency.js';
 import type { HumanToolContext } from '../src/lib/mcp-tools/human/shared.js';
 
-const orgId = randomUUID(), userId = randomUUID(), room = randomUUID();
-const employee = randomUUID(), employeeUser = randomUUID();
-const secondEmployee = randomUUID(), secondUser = randomUUID(), group = randomUUID(), dm = randomUUID();
+let orgId:string, userId:string, room:string, employee:string, employeeUser:string;
+let secondEmployee:string, secondUser:string, group:string, dm:string;
 let ctx: HumanToolContext;
+const extraUsers:string[] = [];
 beforeEach(async () => {
+  [orgId,userId,room,employee,employeeUser,secondEmployee,secondUser,group,dm] =
+    [randomUUID(),randomUUID(),randomUUID(),randomUUID(),randomUUID(),randomUUID(),randomUUID(),randomUUID(),randomUUID()];
   await db.insert(orgs).values({id:orgId, name:'Chat test', slug:'chat-' + orgId});
   await db.insert(users).values({id:userId, name:'Writer', email:userId + '@example.invalid', kind:'human'});
   await db.insert(orgMembers).values({org_id:orgId, user_id:userId, role:'member'});
@@ -62,7 +64,8 @@ afterEach(async () => {
   await db.delete(jobQueue).where(eq(jobQueue.org_id, orgId));
   await db.delete(nativeCreateRequests).where(eq(nativeCreateRequests.org_id, orgId));
   await db.delete(messages).where(eq(messages.org_id, orgId));
-  await db.delete(spaceMembers).where(inArray(spaceMembers.space_id,[room,dm]));
+  await db.delete(spaceMembers).where(inArray(spaceMembers.space_id,
+    db.select({id:spaces.id}).from(spaces).where(eq(spaces.org_id,orgId))));
   await db.delete(userGroupMembers).where(eq(userGroupMembers.group_id,group));
   await db.delete(userGroups).where(eq(userGroups.id,group));
   await db.delete(spaces).where(eq(spaces.org_id, orgId));
@@ -73,6 +76,7 @@ afterEach(async () => {
   await db.delete(users).where(eq(users.id, userId));
   await db.delete(users).where(eq(users.id, employeeUser));
   await db.delete(users).where(eq(users.id, secondUser));
+  for (const id of extraUsers.splice(0)) await db.delete(users).where(eq(users.id,id));
 });
 
 const rows = (content: string) => db.select({id:messages.id}).from(messages)
@@ -191,10 +195,34 @@ test('failure before commit leaves no post or employee delivery', async t => {
 // Keep the writer open until PostgreSQL confirms that the other session is
 // waiting on its room lock. A delay alone cannot establish this ordering.
 async function behindRoomLock<T>(spaceId: string, change: (tx:DbTransaction) => Promise<void>, send: () => Promise<T>,
-  lockSource: 'room' | 'participant-trigger' | 'actor' = 'room', tenant = orgId, holdUntil = 0) {
+  lockSource: 'room' | 'participant-trigger' | 'actor' = 'room', tenant = orgId,
+  options: {expiry?:number;rollback?:boolean;timeout?:boolean} = {}) {
   let pending: Promise<{value:T} | {error:unknown}> | undefined;
   let blocked = false;
   let settled = false;
+  let senderPid:number | undefined, phase = '', crossedExpiry = false;
+  const rollback = new Error('competing writer rolled back');
+  const original = pg.Client.prototype.query;
+  const probe = mock.method(pg.Client.prototype,'query',function(this:pg.Client,...args:unknown[]) {
+    const text = (args[0] as {text?:string})?.text;
+    const response = Reflect.apply(original,this,args);
+    if (!text || !/for (share|update)/i.test(text) || !pending) return response;
+    senderPid = (this as pg.Client & {processID:number}).processID;
+    phase = text;
+    const expiry = options.expiry;
+    if (!expiry || !text.includes('for update of "spaces"')) return response;
+    // Resume the real room statement first. Hold the sender after acquisition,
+    // outside the lock timeout, and prove the clock crossed expiry on this PID.
+    return Promise.resolve(response).then(async result => {
+      const now = async () => Number((await this.query('SELECT extract(epoch FROM clock_timestamp()) * 1000 AS ms')).rows[0].ms);
+      const acquired = await now();
+      assert.ok(blocked && acquired < expiry,'room lock must precede expiry');
+      await delay(Math.ceil(expiry-acquired)+20);
+      crossedExpiry = await now() >= expiry;
+      return result;
+    });
+  });
+  try {
   await db.transaction(async tx => {
     if (lockSource === 'room') {
       await tx.select({id:spaces.id}).from(spaces)
@@ -205,21 +233,26 @@ async function behindRoomLock<T>(spaceId: string, change: (tx:DbTransaction) => 
     const deadline = Date.now()+10000;
     while (!settled && Date.now()<deadline) {
       await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+      if (!senderPid) { await delay(10); continue; }
       const wait = await tx.execute(sql`SELECT 1 FROM pg_stat_activity
-        WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid))
-          AND wait_event_type='Lock' AND query ~* '^[[:space:]]*select' AND query ~* '(spaces|org_members|agent_employees|oauth_access_tokens|users)'`);
+        WHERE pid=${senderPid} AND datname=current_database() AND wait_event_type='Lock'
+          AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`);
       if (wait.rows.length) {
         blocked = true;
-        if (holdUntil) await delay(Math.max(0,holdUntil-Date.now()+30));
+        if (options.expiry) assert.match(phase,/for update of "spaces"/);
+        if (options.timeout) await pending;
+        if (options.rollback) throw rollback;
         break;
       }
       await delay(20);
     }
-  });
+  }).catch(error => { if (error !== rollback) throw error; });
   const result = await pending!;
   if ('error' in result) throw result.error;
+  if (options.expiry) assert.ok(crossedExpiry,'observed expiry after acquiring room');
   assert.ok(blocked,'delivery must wait for the competing writer');
   return result.value;
+  } finally { probe.mock.restore(); }
 }
 
 test('production participant and message guards serialize a third member against send and replay', async t => {
@@ -272,6 +305,77 @@ test('production participant and message guards serialize a third member against
   }
 });
 
+test('guest DM creation requires a shared space and never returns the peer email',async () => {
+  await db.update(orgMembers).set({role:'guest'}).where(and(eq(orgMembers.org_id,orgId),eq(orgMembers.user_id,userId)));
+  const guest:HumanToolContext = {...ctx,role:'guest'};
+  const input = {user_id:secondUser,content:randomUUID()};
+  const peerRooms = () => db.select({id:spaces.id}).from(spaces).innerJoin(spaceMembers,eq(spaceMembers.space_id,spaces.id))
+    .where(and(eq(spaces.org_id,orgId),eq(spaces.type,'dm'),eq(spaceMembers.user_id,secondUser)));
+  assert.equal((await humanSendMessage(input,guest)).isError,true);
+  assert.deepEqual(await peerRooms(),[]);
+  await db.insert(spaceMembers).values({space_id:room,user_id:secondUser});
+  const created = await humanSendMessage(input,guest);
+  assert.equal(created.isError,false,created.content[0]!.text);
+  assert.equal(JSON.parse(created.content[0]!.text).target_user_email,null);
+  assert.equal((await peerRooms()).length,1);
+  assert.equal((await rows(input.content)).length,1);
+});
+
+test('opposite new personal sends share one DM across a profile change',async () => {
+  const peer = randomUUID();
+  await db.insert(users).values({id:peer,name:'Peer',email:peer+'@example.invalid',kind:'human'});
+  try {
+    await db.insert(orgMembers).values({org_id:orgId,user_id:peer,role:'member'});
+    const issued = await issuePersonalMcpToken({orgId,userId:peer,createdBy:peer,name:'Peer',scopes:['read:messages','write:messages']});
+    const principal = await resolveMcpPrincipal(issued.raw);
+    assert.equal(principal.kind,'human');
+    const other:HumanToolContext = {...principal,principal_kind:principal.kind};
+    const content = randomUUID();
+    const result = await behindRoomLock(room,async tx => {
+      await tx.update(users).set({name:'Updated peer'}).where(eq(users.id,peer));
+    },() => Promise.all([humanSendMessage({user_id:peer,content},ctx),
+      humanSendMessage({user_id:userId,content},other)]),'actor');
+    for (const response of result) assert.equal(response.isError,false,response.content[0]!.text);
+    const posted = await db.select({space:messages.space_id,user:messages.user_id}).from(messages)
+      .where(and(eq(messages.org_id,orgId),eq(messages.content,content)));
+    assert.deepEqual(posted.map(row => row.user).sort(),[peer,userId].sort());
+    assert.equal(posted[0]!.space,posted[1]!.space);
+    const rooms = await db.select({id:spaces.id}).from(spaces).innerJoin(spaceMembers,eq(spaceMembers.space_id,spaces.id))
+      .where(and(eq(spaces.org_id,orgId),eq(spaces.type,'dm'),eq(spaceMembers.user_id,peer)));
+    assert.deepEqual(rooms,[{id:posted[0]!.space}]);
+  } finally {
+    // The normal afterEach cleanup removes this user's dependent rows first.
+    extraUsers.push(peer);
+  }
+});
+
+test('a tighter local timeout survives authorization and delivery',async t => {
+  const transact = db.transaction.bind(db);
+  let checked = false;
+  t.mock.method(db,'transaction',(fn:(tx:DbTransaction)=>Promise<unknown>) => transact(async tx => {
+    await tx.execute(sql`SET LOCAL lock_timeout = '250ms'`);
+    const result = await fn(tx);
+    const timeout = await tx.execute<{setting:string}>(sql`SELECT setting FROM pg_settings WHERE name='lock_timeout'`);
+    assert.equal(timeout.rows[0]?.setting,'250');
+    checked = true;
+    return result;
+  }));
+  const result = await humanMessagePost({space_id:room,content:randomUUID()},ctx);
+  assert.equal(result.isError,false);
+  assert.ok(checked);
+});
+
+test('a room lock timeout rolls back fresh sends and withholds retry advice on replay',async () => {
+  const {replay} = await seededReply();
+  const content = randomUUID(), queue = await jobs();
+  for (const call of [replay,() => humanMessagePost({space_id:room,content},ctx)]) {
+    const result = await behindRoomLock(room,async () => {},call,'room',orgId,{timeout:true});
+    assert.match(result.content[0]!.text,call === replay ? /UNKNOWN_COMPLETION/ : /CONFLICT/);
+    assert.deepEqual(await rows(content),[]);
+    assert.deepEqual(await jobs(),queue);
+  }
+});
+
 test('the sender must still belong to the room after the lock wait', async () => {
   const content = randomUUID();
   try {
@@ -304,6 +408,15 @@ test('group mentions and direct overlap publish only to still-eligible employees
       .where(and(eq(agentEmployees.org_id,orgId),eq(agentEmployees.id,secondEmployee)));
   },() => send(content),'actor');
   assert.deepEqual(await recipients(ordinary),[employee,secondEmployee].sort());
+  for (const remove of ['group','employee']) {
+    const result = await behindRoomLock(room,async tx => {
+      if (remove === 'group') await tx.delete(userGroupMembers)
+        .where(and(eq(userGroupMembers.group_id,group),eq(userGroupMembers.user_id,secondUser)));
+      else await tx.update(agentEmployees).set({is_active:false})
+        .where(and(eq(agentEmployees.org_id,orgId),eq(agentEmployees.id,secondEmployee)));
+    },() => send(content),'actor',orgId,{rollback:true});
+    assert.deepEqual(await recipients(result),[employee,secondEmployee].sort());
+  }
   for (const change of ['inactive','posting-only','group-exit','org-inactive','left']) {
     const identity = and(eq(agentEmployees.org_id,orgId),eq(agentEmployees.id,secondEmployee));
     try {
@@ -333,7 +446,8 @@ test('group mentions and direct overlap publish only to still-eligible employees
 // A second session waits on an actor lock or enters the production trigger.
 // Resume only when PostgreSQL identifies the sender as the blocker. No
 // query or result is substituted, including commit and rollback.
-async function childFirst<T>(t:TestContext, change:(tx:DbTransaction)=>Promise<void>, send:()=>Promise<T>, expected?:Error) {
+async function childFirst<T>(t:TestContext, change:(tx:DbTransaction)=>Promise<void>, send:()=>Promise<T>, expected?:Error,
+  expiry?:number) {
   const original = pg.Client.prototype.query;
   let writer: Promise<{error?:unknown}> | undefined;
   let observed = false;
@@ -342,15 +456,30 @@ async function childFirst<T>(t:TestContext, change:(tx:DbTransaction)=>Promise<v
     const statement = (args[0] as {text?:string})?.text;
     if (writer || !statement?.includes('for update of "spaces"')) return response;
     return Promise.resolve(response).then(async result => {
-      writer = db.transaction(change).then(() => ({}),(error:unknown) => ({error}));
+      let writerPid:number | undefined;
+      writer = db.transaction(async tx => {
+        writerPid = (await tx.execute<{pid:number}>(sql`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid;
+        await change(tx);
+      }).then(() => ({}),(error:unknown) => ({error}));
       const deadline = Date.now()+8000;
       while (Date.now()<deadline) {
         await this.query('SELECT pg_stat_clear_snapshot()');
+        if (!writerPid) { await delay(10); continue; }
         const wait = await this.query(`SELECT 1 FROM pg_stat_activity
-          WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid))
+          WHERE pid=$1 AND datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid))
             AND (query ILIKE '%space_members%' OR query ILIKE '%messages%'
-              OR query ILIKE '%users%' OR query ILIKE '%agent_employees%')`);
-        if (wait.rows.length) { observed = true; break; }
+              OR query ILIKE '%users%' OR query ILIKE '%agent_employees%')`,[writerPid]);
+        if (wait.rows.length) {
+          if (expiry) {
+            const now = async () => Number((await this.query('SELECT extract(epoch FROM clock_timestamp()) * 1000 AS ms')).rows[0].ms);
+            const locked = await now();
+            assert.ok(locked < expiry);
+            await delay(Math.ceil(expiry-locked)+20);
+            assert.ok(await now() >= expiry);
+          }
+          observed = true;
+          break;
+        }
         await delay(15);
       }
       return result;
@@ -380,7 +509,7 @@ async function seededReply(viewer = ctx) {
 }
 
 for (const mode of ['expiry','grant','token']) {
-  test('OAuth '+mode+' during a wait prevents fresh delivery and replay',async () => {
+  test('OAuth '+mode+' during a wait prevents fresh delivery and replay',async t => {
     const grant_id = randomUUID(), token_id = randomUUID(), client_id = randomUUID();
     const identity = {org_id:orgId,user_id:userId,client_id,scopes:['read:messages','write:messages']};
     const viewer:HumanToolContext = {...ctx,principal_kind:'oauth',client_id,grant_id,token_id};
@@ -389,15 +518,27 @@ for (const mode of ['expiry','grant','token']) {
       expires_at:new Date(Date.now()+60000),resource:mcpResourceUrl()});
     const {replay,reply} = await seededReply(viewer);
     const content = randomUUID(), queue = await jobs();
+    if (mode === 'expiry') {
+      const [token] = await db.update(oauthAccessTokens)
+        .set({expires_at:sql`clock_timestamp() + interval '6 seconds'`})
+        .where(eq(oauthAccessTokens.org_id,orgId)).returning({expires:oauthAccessTokens.expires_at});
+      const uncertain = await childFirst(t,async tx => {
+        await tx.update(messages).set({content:randomUUID()}).where(and(eq(messages.org_id,orgId),eq(messages.id,reply)));
+      },replay,undefined,token!.expires.getTime());
+      assert.match(uncertain.content[0]!.text,/UNKNOWN_COMPLETION/);
+      assert.doesNotMatch(uncertain.content[0]!.text,/INTENT_BUSY/);
+      assert.ok(!uncertain.content[0]!.text.includes(reply));
+    }
     for (const call of [replay,() => humanMessagePost({space_id:room,content},viewer)]) {
-      const expires = Date.now()+(mode === 'expiry' ? 4000 : 60000);
+      const clock = await db.execute<{ms:string}>(sql`SELECT extract(epoch FROM clock_timestamp()) * 1000 AS ms`);
+      const expires = Math.ceil(Number(clock.rows[0]!.ms))+(mode === 'expiry' ? 6000 : 60000);
       await db.update(oauthAccessTokens).set({revoked_at:null,expires_at:new Date(expires)})
         .where(eq(oauthAccessTokens.org_id,orgId));
       await db.update(oauthGrants).set({revoked_at:null}).where(eq(oauthGrants.org_id,orgId));
       const denied = await behindRoomLock(room,async tx => {
         if (mode === 'grant') await tx.update(oauthGrants).set({revoked_at:new Date()}).where(eq(oauthGrants.org_id,orgId));
         if (mode === 'token') await tx.update(oauthAccessTokens).set({revoked_at:new Date()}).where(eq(oauthAccessTokens.org_id,orgId));
-      },call,mode === 'expiry' ? 'room' : 'actor',orgId,mode === 'expiry' ? expires : 0);
+      },call,mode === 'expiry' ? 'room' : 'actor',orgId,mode === 'expiry' ? {expiry:expires} : {});
       assert.match(denied.content[0]!.text,/FORBIDDEN/);
       assert.ok(!denied.content[0]!.text.includes(reply));
       assert.deepEqual(await rows(content),[]);
@@ -427,7 +568,7 @@ test('a competing edit is busy on replay and rolls back a fresh reply',async t =
     const result = await childFirst(t,async tx => {
       await tx.update(messages).set({content:edited}).where(and(eq(messages.org_id,orgId),eq(messages.id,id)));
     },call);
-    assert.match(result.content[0]!.text,call === replay ? /INTENT_BUSY/ : /CONFLICT/);
+    assert.match(result.content[0]!.text,call === replay ? /UNKNOWN_COMPLETION/ : /CONFLICT/);
     assert.deepEqual(await rows(edited),[{id}]);
     assert.deepEqual(await all(),before);
     assert.deepEqual(await jobs(),queue);
@@ -455,7 +596,79 @@ test('unresolved employee deletion refuses publication whether committed or roll
   }
 });
 
+test('a joined wider agent conversation is withheld without exposing participants',async () => {
+  await db.update(spaces).set({type:'agent_conversation'}).where(and(eq(spaces.org_id,orgId),eq(spaces.id,dm)));
+  await db.insert(spaceMembers).values({space_id:dm,user_id:secondUser});
+  const queue = await jobs();
+  for (const call of [humanSendMessage,humanMessagePost]) {
+    const content = '@defty '+randomUUID();
+    const result = await call({space_id:dm,content},ctx);
+    assert.match(result.content[0]!.text,/Web/);
+    assert.ok(!result.content[0]!.text.includes(secondUser));
+    assert.deepEqual(await rows(content),[]);
+    assert.deepEqual(await jobs(),queue);
+  }
+});
+
 for (const type of ['dm','agent_conversation'] as const) {
+test('a direct membership deletion rollback cannot silently lose a wake in '+type,async t => {
+  await db.update(spaces).set({type}).where(and(eq(spaces.org_id,orgId),eq(spaces.id,dm)));
+  const content = randomUUID(), queue = await jobs(), abort = new Error('rollback');
+  const result = await childFirst(t,async tx => {
+    await tx.delete(spaceMembers).where(and(eq(spaceMembers.space_id,dm),eq(spaceMembers.user_id,employeeUser)));
+    throw abort;
+  },() => humanMessagePost({space_id:dm,content},ctx),abort);
+  assert.match(result.content[0]!.text,/CONFLICT/);
+  assert.deepEqual(await rows(content),[]);
+  assert.deepEqual(await jobs(),queue);
+});
+
+test('direct wake follows restored live eligibility in '+type,async t => {
+  await db.update(spaces).set({type}).where(and(eq(spaces.org_id,orgId),eq(spaces.id,dm)));
+  const identity = and(eq(agentEmployees.org_id,orgId),eq(agentEmployees.id,employee));
+  for (const change of ['left','inactive','posting-only']) {
+    const original = pg.Client.prototype.query;
+    const pooled = pg.Pool.prototype.query;
+    let changed = false, restored = false;
+    const preflight = t.mock.method(pg.Pool.prototype,'query',function(this:pg.Pool,...args:unknown[]) {
+      const text = (args[0] as {text?:string})?.text;
+      const response = Reflect.apply(pooled,this,args);
+      if (!changed && text?.includes('app_private_defty_seals') && text.includes('from "spaces"')) {
+        changed = true;
+        return Promise.resolve(response).then(async result => {
+          if (change === 'left') await db.delete(spaceMembers)
+            .where(and(eq(spaceMembers.space_id,dm),eq(spaceMembers.user_id,employeeUser)));
+          else await db.update(agentEmployees).set(change === 'inactive' ? {is_active:false}
+            : {disabled_tools:['deft:post-messages-only']}).where(identity);
+          return result;
+        });
+      }
+      return response;
+    });
+    const barrier = t.mock.method(pg.Client.prototype,'query',function(this:pg.Client,...args:unknown[]) {
+      const text = (args[0] as {text?:string})?.text;
+      const response = Reflect.apply(original,this,args);
+      if (changed && !restored && text?.includes("set_config('lock_timeout'")) {
+        restored = true;
+        return Promise.resolve(response).then(async result => {
+          if (change === 'left') await db.insert(spaceMembers).values({space_id:dm,user_id:employeeUser});
+          else await db.update(agentEmployees).set({is_active:true,disabled_tools:[]}).where(identity);
+          return result;
+        });
+      }
+      return response;
+    });
+    try {
+      const result = await humanMessagePost({space_id:dm,content:randomUUID()},ctx);
+      assert.ok(changed && restored);
+      assert.equal(result.isError,false,result.content[0]!.text);
+      const id = JSON.parse(result.content[0]!.text).id;
+      const queued = (await deliveries()).filter(row => (row.data as {messageId:string}).messageId === id);
+      assert.deepEqual(queued.map(row => (row.data as {employeeId:string}).employeeId),[employee]);
+    } finally { barrier.mock.restore(); preflight.mock.restore(); }
+  }
+});
+
 test('direct receipts without peer evidence remain uncertain in '+type,async () => {
   await db.update(spaces).set({type}).where(and(eq(spaces.org_id,orgId),eq(spaces.id,dm)));
   const root = randomUUID();
