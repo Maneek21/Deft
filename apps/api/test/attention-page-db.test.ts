@@ -5,10 +5,10 @@
  *   page is full) and in one lane, it holds the rows, order and cursors of the
  *   statement with the rule in its WHERE, for a guest, a member, an admin and
  *   the owner, across every cursor.
- * - Its one kept re-read checks the whole limit+1 set (the page and the
- *   lookahead row), and the cursor names only a row it kept. It resolves only
- *   page rows hydration kept, as before: the lookahead and an approval
- *   hydration dropped are checked, never written.
+ * - Its one kept re-read checks the page rows, and the cursor names only a
+ *   row it kept. It resolves only page rows hydration kept, as before: an
+ *   approval hydration dropped is checked, never written. The lookahead row
+ *   only tells whether there is a next page; it is never written.
  *
  * Run alone against a disposable database:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/attention-page-db.test.ts
@@ -229,7 +229,7 @@ test('the page over both lanes holds the rows, order and cursors of the statemen
   }
 });
 
-test('the page re-checks the page and the lookahead in its one re-read, resolves only page rows, and its cursor names only a row it kept', async (t) => {
+test('the page re-read resolves only page rows hydration kept, never the lookahead row, and its cursor names only a row it kept', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const decode = (cursor: string) => JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as Record<string, unknown>;
   const stored = async (id: string) => (await q('SELECT state, resolution FROM attention_items WHERE id=$1', [id])).rows[0];
@@ -265,7 +265,7 @@ test('the page re-checks the page and the lookahead in its one re-read, resolves
     assert.deepEqual(decode(served.next_cursor!), lose.includes(0)
       ? { retry: 1 }
       : { at: at[0]!.toISOString(), id: a }, `${name}: the cursor`);
-    // The page row A is resolved when it lost access, as at the base; the lookahead B is checked only, never written.
+    // The page row A is resolved when it lost access, as at the base; the lookahead B is not re-read, never written.
     for (const [index, id] of items.entries()) {
       assert.deepEqual({ ...await stored(id) }, index === 0 && lose.includes(0)
         ? { state: 'resolved', resolution: 'source_access_removed' }
