@@ -30,7 +30,7 @@ import { attentionItems } from '@deft/db/schema';
 import { closeDb } from '../src/lib/db.js';
 import { readAttentionWithSourceTypes, visibleAttentionCondition } from '../src/lib/attention.js';
 import {
-  ATTENTION_READ_MEMO_MAX_ENTRIES, attentionReadMemoStats, memoizedAttentionCounts, rememberAttentionCounts, resetAttentionReadMemo,
+  ATTENTION_READ_MEMO_MAX_ENTRIES, attentionReadMemoStats, attentionRuleFingerprint, memoizedAttentionCounts, rememberAttentionCounts, resetAttentionReadMemo,
 } from '../src/lib/attention-read-memo.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -220,6 +220,19 @@ test('the Inbox rule reads no clock: an unchanged database answers it the same a
   assert.deepEqual(rendered.sql.match(
     /\b(now|clock_timestamp|statement_timestamp|transaction_timestamp|timeofday|random)\s*\(|\b(current_timestamp|current_date|current_time|localtimestamp|localtime)\b/gi), null);
   assert.deepEqual(rendered.params.filter((param) => param instanceof Date), []);
+});
+
+test('a setting outside the database that changes the rule (the Spreadsheets switch) changes the fingerprint the memo is kept with', () => {
+  const saved = process.env.DEFT_SHEETS_ENABLED;
+  try {
+    process.env.DEFT_SHEETS_ENABLED = 'true';
+    const on = attentionRuleFingerprint();
+    assert.equal(attentionRuleFingerprint(), on, 'stable while nothing changes');
+    process.env.DEFT_SHEETS_ENABLED = 'false';
+    assert.notEqual(attentionRuleFingerprint(), on);
+  } finally {
+    if (saved === undefined) delete process.env.DEFT_SHEETS_ENABLED; else process.env.DEFT_SHEETS_ENABLED = saved;
+  }
 });
 
 test('the counts equal the previous statement\'s for a guest, a member and an admin, from the memo and at once after any change', async (t) => {

@@ -11,8 +11,8 @@ import {
 } from '@deft/db/schema';
 import { db } from '../lib/db.js';
 import {
+  attentionReadState,
   backfillQuietAt,
-  currentDatabaseSnapshot,
   memoizedAttentionCounts,
   rememberAttentionCounts,
   rememberQuietBackfill,
@@ -166,12 +166,12 @@ attentionRoutes.get('/', async (c) => {
   if (cursorValue && !cursor) return c.json({ error: 'Invalid cursor', code: 'VALIDATION_ERROR' }, 400);
 
   // The back-fill runs unless a whole run already changed nothing on the
-  // database's current snapshot (lib/attention-read-memo.ts): with nothing
-  // committed since, it would find the same nothing.
-  const backfillSnapshot = await currentDatabaseSnapshot();
-  if (!backfillQuietAt(user.org_id, user.id, backfillSnapshot)) {
+  // database's current snapshot, under the same rule (lib/attention-read-memo.ts):
+  // with nothing committed since, it would find the same nothing.
+  const backfillState = await attentionReadState();
+  if (!backfillQuietAt(user.org_id, user.id, backfillState)) {
     await ensureAttentionBackfillForUser({ orgId: user.org_id, userId: user.id, role: user.role });
-    if (await currentDatabaseSnapshot() === backfillSnapshot) rememberQuietBackfill(user.org_id, user.id, backfillSnapshot);
+    if (await attentionReadState() === backfillState) rememberQuietBackfill(user.org_id, user.id, backfillState);
   }
 
   // The page and the counts below each read their items' source types on
@@ -241,16 +241,16 @@ attentionRoutes.get('/', async (c) => {
  * (lib/attention-read-memo.ts); otherwise counted again.
  */
 async function readOpenCounts(orgId: string, userId: string): Promise<AttentionLaneCounts> {
-  const remembered = memoizedAttentionCounts(orgId, userId, await currentDatabaseSnapshot());
+  const remembered = memoizedAttentionCounts(orgId, userId, await attentionReadState());
   if (remembered) return remembered;
   const openWhere = and(
     eq(attentionItems.org_id, orgId),
     eq(attentionItems.user_id, userId),
     inArray(attentionItems.state, OPEN_STATES),
   );
-  const { snapshot, rows } = await readAttentionWithSourceTypes(openWhere, async (tx, sourceTypes) => ({
+  const { state, rows } = await readAttentionWithSourceTypes(openWhere, async (tx, sourceTypes) => ({
     // The snapshot this transaction reads on (REPEATABLE READ: one for every statement in it).
-    snapshot: await currentDatabaseSnapshot(tx),
+    state: await attentionReadState(tx),
     rows: await tx
       .select({
         lane: attentionItems.lane,
@@ -269,7 +269,7 @@ async function readOpenCounts(orgId: string, userId: string): Promise<AttentionL
     needs_you: byLane.needs_you ?? { count: 0, unseen: 0 },
     updates: byLane.updates ?? { count: 0, unseen: 0 },
   };
-  rememberAttentionCounts(orgId, userId, snapshot, counts);
+  rememberAttentionCounts(orgId, userId, state, counts);
   return counts;
 }
 

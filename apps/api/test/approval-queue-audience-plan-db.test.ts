@@ -14,6 +14,7 @@ import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { resetAttentionReadMemo } from '../src/lib/attention-read-memo.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();
@@ -354,6 +355,9 @@ test('PERF-B: a steady Attention poll runs the review check for the backfill onl
   assert.deepEqual(backfill(adminPoll).map((row) => row.text.slice(0, 60)), []);
   // The member still has own pending actions it cannot review (an archived room, a room it is
   // not in): the backfill checks those candidates only, not every pending action of the workspace.
+  // The memo is cleared first so this poll runs the backfill (with nothing committed since the last
+  // one, the route skips it: lib/attention-read-memo.ts).
+  resetAttentionReadMemo();
   const memberPoll = backfill(await statementsOf(() => poll('member')));
   assert.equal(memberPoll.length, 1, 'one backfill statement with the review check');
   /**
