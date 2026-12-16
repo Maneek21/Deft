@@ -143,7 +143,9 @@ test('personal and employee catalogs retain their wire order and capabilities', 
       } else if(context.parentURL?.endsWith('/app-installed-tool-discovery.ts') && specifier==='./db.js'){
         fixture='export const db=globalThis.splitSink.db;';
       } else if (privateTools && specifier === './mcp-token.js') {
-        fixture = 'export const firstClassMcpAuthentication = principal => principal.kind==="oauth" ? null : principal;';
+        const source=new URL('./mcp-token.ts',context.parentURL).href;
+        fixture = 'import {firstClassMcpAuthentication as realStamp} from '+JSON.stringify(source)+
+          ';export const firstClassMcpAuthentication = principal => principal.kind==="human" ? principal : realStamp(principal);';
       } else if (privateTools && specifier === './app-private-mcp-authority.js') {
         fixture = 'export const privateMcpEnabled = () => true;';
       }
@@ -197,21 +199,42 @@ test('personal and employee catalogs retain their wire order and capabilities', 
         assert.ok(typeof cursor==='string' && cursor.length>0 && cursor.length<=2048 && !cursors.has(cursor));
         cursors.add(cursor);
         // Only the random ciphertext changes. Keep all other bytes including whitespace.
+        assert.equal(cursor.length,name==='employee'?72:76);
         const quoted=JSON.stringify(cursor);
         assert.equal(wire.split(quoted).length,2);
         raw=wire.replace(quoted,'"<authenticated>"');
-        const reject=async(value:string,patch:Record<string,unknown>)=>{
+        const reject=async(value:string,patch:Record<string,unknown>,expired=false)=>{
+          const before=records.size;
+          const clock=Date.now;
+          if(expired)Date.now=()=>clock()+7*86400000;
           Object.assign(globalThis,{catalogPrincipal:{...principal,...patch}});
           try{
             const response=await mcpServerV1Routes.request('/',{method:'POST',
               headers:{'content-type':'application/json',authorization:'Bearer fixture'},
               body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list',params:{cursor:value}})});
+            assert.equal(response.status,200);
             const answer=await response.json() as any;
             assert.equal(answer.error?.code,-32602);
+            assert.equal(answer.error.message,'Catalog changed or cursor invalid. Restart tools/list.');
             assert.equal(answer.result,undefined);
-          }finally{Object.assign(globalThis,{catalogPrincipal:principal});}
+            assert.equal(records.size,before+1);
+            assert.equal(([...records.values()].at(-1)!.metadata as any).outcome,'refused');
+          }finally{Date.now=clock;Object.assign(globalThis,{catalogPrincipal:principal});}
         };
         await reject((cursor[0]==='a'?'b':'a')+cursor.slice(1),{});
+        for(const offset of [12,-1]){
+          const bytes=Buffer.from(cursor,'base64url');
+          const i=offset<0?bytes.length+offset:offset;
+          bytes[i]=bytes[i]!^1;
+          await reject(bytes.toString('base64url'),{});
+        }
+        await reject(cursor,{org_id:'other'});
+        if(name==='employee')await reject(cursor,{gateway_employees:[{...principal.gateway_employees[0],employee_id:'other'}]});
+        else {
+          await reject(cursor,{user_id:'other'});
+          await reject(cursor,{client_id:'other'});
+        }
+        await reject(cursor,{},true);
         await reject(cursor,name==='employee'?{token_id:'other'}:{grant_id:'other'});
         await reject(cursor,name==='employee'?{gateway_employees:[{...principal.gateway_employees[0],disabled_tools:['send_message']}]}:{scopes:['read:tasks']});
       }
@@ -236,14 +259,20 @@ test('personal and employee catalogs retain their wire order and capabilities', 
       assert.equal(discoveryReads,1);
       Object.assign(globalThis,{catalogPrincipal:principal});
     }
+    if(name==='member'||name==='guest'){
+      const description=JSON.parse(await rpc('tools/call',{name:'tool_describe',arguments:{query:'agent_employee_update_state'}})).result;
+      assert.deepEqual(description.structuredContent.data.matches,[]);
+      assert.deepEqual(JSON.parse(description.content[0].text),description.structuredContent);
+      assert.equal(description.content[0].type,'text');
+    }
     const capabilities = await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } });
     const workspace = names.includes('workspace_capabilities') && name !== 'employee'
       ? await rpc('tools/call', { name: 'workspace_capabilities', arguments: {} }) : null;
     snapshot[name] = [names.length, pages, ...fingerprint(JSON.stringify(names)), ...fingerprint(list), ...fingerprint(JSON.stringify(JSON.parse(capabilities).result.capabilities)),
       ...(workspace ? fingerprint(workspace) : [])];
   }
-  assert.equal(records.size,7);
-  assert.equal(attempts.length,14);
+  assert.equal(records.size,34);
+  assert.equal(attempts.length,68);
   const kinds:string[]=[];
   for(const [id,entry] of records){
     assert.match(id,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
@@ -252,7 +281,11 @@ test('personal and employee catalogs retain their wire order and capabilities', 
     assert.equal(metadata.request_id,id);
     kinds.push(String(entry.tool_name??metadata.tool_name));
   }
-  assert.deepEqual(kinds.sort(),[...Array(2).fill('tools/list'),...Array(5).fill('workspace_capabilities')]);
+  assert.deepEqual(kinds.sort(),[...Array(2).fill('tool_describe'),...Array(27).fill('tools/list'),...Array(5).fill('workspace_capabilities')]);
+  const entries=[...records.values()];
+  assert.equal(entries.filter(row=>(row.metadata as any).outcome==='refused').length,17);
+  assert.equal(entries.filter(row=>row.tool_name==='tools/list'&&row.success===true).length,2);
+  assert.equal(entries.filter(row=>(row.metadata as any).outcome==='ok').length,17);
   assert.equal(JSON.stringify(toolSchemas), employee);
   const { HUMAN_TOOLS: tools, HUMAN_TOOL_SCOPES, HUMAN_READ_TOOLS, HUMAN_WRITE_TOOLS } = human;
   assert.equal(tools.wiki_search, tools.memory_recall);
