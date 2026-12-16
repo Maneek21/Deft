@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,7 +18,7 @@ test('the benchmark fixtures and runners use literal import specifiers', t => {
 });
 
 test('the container reports which preparation step failed without command output',()=>{
-  const shell = process.platform==='win32' ? 'C:/Program Files/Git/bin/bash.exe' : '/bin/sh';
+  const shell = process.platform==='win32' ? join(execFileSync('git',['--exec-path'],{encoding:'utf8'}).trim(),'../../../bin/bash.exe') : '/bin/sh';
   // Only shell functions run here. Do not install packages or build the product.
   const script = `
     stub() { if [ "$1" = "$FAIL" ]; then echo private-output >&2; return 1; fi; return 0; }

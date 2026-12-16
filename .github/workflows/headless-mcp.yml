@@ -130,6 +130,13 @@ jobs:
           path: accepted
           ref: ${{ needs.calculations.outputs.accepted }}
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: needs.calculations.outputs.accepted != '' && github.event_name == 'push' && startsWith(github.ref_name, 'measure/headless-proof-')
+        with:
+          path: proof-source
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/headless-bench
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22.24.0
@@ -149,8 +156,7 @@ jobs:
           if [[ -f head/scripts/headless-bench/kr1.json ]]; then
             cp head/scripts/headless-bench/kr1.json "$RUNNER_TEMP/candidate.json"
           else
-            node -e 'if(require(process.env.RUNNER_TEMP+"/accepted.json").length)throw Error("Missing candidate inventory")'
-            echo '[]' > "$RUNNER_TEMP/candidate.json"
+            node runner/scripts/headless-bench/candidate.mjs
           fi
           test "$(git -C head rev-parse HEAD)" = "$SUBJECT"
           test "$(git -C base rev-parse HEAD)" = "$BASE"
