@@ -80,6 +80,13 @@ await step('subtasks and a changed description', async () => {
   for (const t of ['Check the colours in dark mode', 'Write the tooltip text']) await nadia.post(`/api/projects/${state.ids.projects.launch}/tasks`, { parent_task_id: id, title: t, status: 'todo', priority: 'p2' });
   await nadia.patch(`/api/tasks/${id}`, { description: '<p>A public page per workspace with a 90-day strip per check. Colours follow the incident severity.</p>' });
 });
+await step('two labels on that task', async () => {
+  const id = state.ids.tasks['Status page: public page with 90-day uptime strip'].id;
+  for (const [name, color] of [['Design', '#8B5CF6'], ['Launch', '#10B981']]) {
+    const label = await nadia.post('/api/tasks/labels', { name, color });
+    await nadia.post(`/api/tasks/${id}/labels`, { label_id: label.id });
+  }
+});
 await step('a mention group, a task rule and a team', async () => {
   const id = (key) => state.sessions[key].userId;
   await nadia.post('/api/groups', { name: 'Launch crew', handle: 'launch-crew', description: 'Everyone working on Beacon 2.0', member_ids: [nadia.userId, id('kai'), id('mei')] });
@@ -118,6 +125,9 @@ await step('a Defty answer', async () => {
   };
   const insert = (id, user, content, metadata, after) => `INSERT INTO messages (id, org_id, space_id, user_id, content, metadata, created_at, updated_at) VALUES (${lit(id)}, ${lit(org)}, ${lit(launch)}, ${lit(user)}, ${lit(content)}, ${metadata ? `${lit(JSON.stringify(metadata))}::jsonb` : 'NULL'}, now() + interval '${after} seconds', now() + interval '${after} seconds');`;
   sql(`BEGIN; ${insert(question, nadia.userId, `<p><@${defty}|Defty> what is still open before Wednesday?</p>`, null, 0)} ${insert(answer, defty, text, meta, 1)} COMMIT;`);
+  // Reactions and one reply, so that under the sources stand reactions and the thread's link.
+  for (const emoji of ['👍', '🎉']) await nadia.post(`/api/messages/${answer}/reactions`, { emoji });
+  await nadia.post(`/api/messages/${launch}`, { content: '<p>On it.</p>', parent_id: answer });
 });
 await new Promise((r) => setTimeout(r, 2500));
 await step('launch channel read', () => nadia.post(`/api/spaces/${launch}/read`));
