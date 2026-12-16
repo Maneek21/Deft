@@ -33,6 +33,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
       - name: Start Postgres with statement statistics
         run: |
           docker run -d --name k34pg -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=k34_seed_test \
