@@ -32,7 +32,7 @@ function record(save, name, {body,...page}, kind='denied') {
   save({probe:name,...page,kind});
 }
 
-export async function verifyAccess(app, ids, tokens, save) {
+export async function verifyAccess(app, ids, tokens, save, around) {
   const effects = async () => ({
     tasks:await db.select({total:count()}).from(tasks).where(eq(tasks.org_id,ids.org_id)),
     counter:await db.select({number:projects.task_counter}).from(projects)
@@ -40,10 +40,10 @@ export async function verifyAccess(app, ids, tokens, save) {
     hidden:await db.select().from(tasks).where(and(eq(tasks.org_id,ids.org_id),eq(tasks.id,ids.hidden))),
   });
   const before = await effects();
-  const hidden = await call(app, tokens.legacy, 'task_get', { task_id:ids.hidden });
+  const hidden = await around('hidden',()=>call(app, tokens.legacy, 'task_get', { task_id:ids.hidden }));
   denial(hidden.status,hidden.body,'task_get: task not found');
   record(save,'hidden',hidden);
-  const denied = await call(app, tokens.read, 'task_create', { title:'Shipment forbidden', project_id:ids.project_id });
+  const denied = await around('write',()=>call(app, tokens.read, 'task_create', { title:'Shipment forbidden', project_id:ids.project_id }));
   denial(denied.status,denied.body,'write:tasks');
   record(save,'write',denied);
   assert.deepEqual(await effects(),before);
@@ -60,7 +60,7 @@ export async function verifyAccess(app, ids, tokens, save) {
   const { record:vendor } = await createModuleRecord(owner, { module_id:installation.module_id, collection_key:'vendors',
     data:{ name:'Sample vendor' }, relations:{}, expected_manifest_digest:installation.manifest_digest,
     idempotency_key:'vendor-one' });
-  const fetch = await call(app, tokens.moduleViewer, 'fetch', { id:vendor.resource_id });
+  const fetch = await around('module',()=>call(app, tokens.moduleViewer, 'fetch', { id:vendor.resource_id }));
   if (ids.role === 'guest') {
     await assert.rejects(getModuleRecord(viewer, vendor.id), e => e.status === 404 && e.code === 'MODULE_NOT_FOUND');
     denial(fetch.status,fetch.body,JSON.stringify({error:'App not found',code:'MODULE_NOT_FOUND'}));
@@ -75,7 +75,7 @@ export async function verifyAccess(app, ids, tokens, save) {
   return { hiddenTaskDenied:true, readOnlyWriteDenied:true, moduleParity:true };
 }
 
-export async function verifyPrivate(app,save) {
+export async function verifyPrivate(app,save,around) {
   const runtime = await getAppRunRuntime();
   const owned = await createReviewedResourceSyncFixture({ keys:runtime.keys, clock:() => new Date(), descriptor:{
     schema_version:'deft.app_sync_descriptor.v1', key:'inbox', runtime_requirement_key:'provider',
@@ -102,8 +102,8 @@ export async function verifyPrivate(app,save) {
   const issue = () => issuePersonalMcpToken({ orgId:org_id, userId:owner_user_id, createdBy:owner_user_id, name:'Shipping',
     scopes:[...REMOTE_MCP_DEFAULT_READ_SCOPES,'read:app-private-resources'] });
   const personal = await issue();
-  const catalog = await catalogPages(cursor=>measure(app,personal.raw,
-    {jsonrpc:'2.0',id:1,method:'tools/list',params:{cursor}}));
+  const catalog = await around('privateCatalog',()=>catalogPages(cursor=>measure(app,personal.raw,
+    {jsonrpc:'2.0',id:1,method:'tools/list',params:{cursor}})));
   checkNames('private','owner',catalog.flatMap(page=>JSON.parse(page.wire).result.tools.map(t=>t.name)),process.env.SOURCE_SHA);
   save({probe:'privateCatalog',pages:catalog});
   const review = await post(routes, '/api/app-private-mcp/reviews', session.accessToken, {
@@ -118,10 +118,11 @@ export async function verifyPrivate(app,save) {
   assert.equal(grant.status,201);
   const read = token => call(app, token, 'app_private_resource_read', {
     schema_version:'deft.app_private_mcp_read.v1', grant_id:grant.body.grant_id });
-  const allowed = await read(personal.raw);
+  const allowed = await around('privateRead',()=>read(personal.raw));
   record(save,'privateRead',{...allowed,grantId:grant.body.grant_id},'point');
   privateRead(allowed.body,grant.body.grant_id);
-  const other = await read((await issue()).raw);
+  const unrelated=await issue();
+  const other = await around('other',()=>read(unrelated.raw));
   denial(other.status,other.body,'Private App context is unavailable for this credential.');
   record(save,'other',other);
   await shutdownAppRunRuntime();

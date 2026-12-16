@@ -12,7 +12,8 @@ export function snapshot(ids) {
     args.push('-v',key+'='+ids[key]);
   }
   const input=String.raw`
-SELECT json_build_object('calls',coalesce(sum(calls),0),
+SELECT json_build_object('evictions',(SELECT dealloc FROM pg_stat_statements_info),
+  'capacity',current_setting('pg_stat_statements.max')::integer,'calls',coalesce(sum(calls),0),
   'reads',coalesce(sum(calls) FILTER (WHERE query ~* '^\s*(select|with)\M'),0))
 FROM pg_stat_statements
 WHERE dbid=(SELECT oid FROM pg_database WHERE datname='bench_${side}_test')
@@ -32,12 +33,14 @@ FROM tasks WHERE org_id=:'org_id';
 COMMIT;`;
   const lines=execFileSync('docker',args,{input,encoding:'utf8',timeout:15000,stdio:['pipe','pipe','ignore']}).trim().split('\n');
   if (lines.length!==2) throw Error('Database observation');
-  return {...JSON.parse(lines[0]),...JSON.parse(lines[1])};
+  const stats=JSON.parse(lines[0]);
+  if (stats.capacity!==10000 || stats.evictions!==0) throw Error('Incomplete database counters');
+  return {...stats,...JSON.parse(lines[1])};
 }
 
 export function verifyDatabase(before,after,reported,writes) {
   const calls=after.calls-before.calls,reads=after.reads-before.reads;
-  if (![calls,reads,before.total,before.counter].every(n=>Number.isSafeInteger(n) && n>=0) ||
+  if (before.evictions!==after.evictions || ![calls,reads,before.total,before.counter].every(n=>Number.isSafeInteger(n) && n>=0) ||
       (reported && (calls!==reported.statements || reads!==reported.reads)) ||
       !before.hidden || before.hidden!==after.hidden || after.total!==before.total+writes.length ||
       after.counter!==before.counter+writes.length ||
@@ -45,4 +48,30 @@ export function verifyDatabase(before,after,reported,writes) {
     throw Error('Database evidence mismatch');
   }
   return {calls,reads,writes:writes.length};
+}
+
+export function seriesKey(row) {
+  if (row.probe) return 'probe/'+row.probe;
+  return [row.profile,row.name,row.stage,row.concurrency,row.series??'',row.block??'',
+    row.request?.params?.arguments?.limit??''].join('/');
+}
+
+// Check independent snapshots against the exact samples in each series.
+// Setup updates are counted separately from the RPC that follows.
+export function verifySeries(entries,rows,probes) {
+  const expected=new Map();
+  for (const row of [...rows,...probes]) {
+    const key=seriesKey(row);
+    const sum=expected.get(key)??{calls:0,reads:0};
+    sum.calls+=row.statements+Number(['blockPrime','permissionPrime'].includes(row.stage));
+    sum.reads+=row.reads;
+    expected.set(key,sum);
+  }
+  for (const {key,calls,reads} of entries) {
+    if (key.startsWith('control/')) continue;
+    const sum=expected.get(key);
+    if (!sum || sum.calls!==calls || sum.reads!==reads) throw Error('Database series mismatch');
+    expected.delete(key);
+  }
+  if (expected.size) throw Error('Missing database series');
 }

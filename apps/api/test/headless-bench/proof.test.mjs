@@ -80,7 +80,7 @@ test('host records quick and round three requests and stops immediately on a ful
   const {mkdtempSync,readFileSync,writeFileSync,rmSync}=await import('node:fs');
   const {tmpdir}=await import('node:os');
   const {join}=await import('node:path');
-  for(const [timeout,controlled] of [[true,false],[false,false],[false,true]]) {
+  for(const [timeout,controlled,offset] of [[false,false,true],[true,false],[false,false],[false,true]]) {
     const dir=mkdtempSync(join(tmpdir(),'bench-host-'));
     t.after(()=>rmSync(dir,{recursive:true,force:true}));
     writeFileSync(join(dir,'fixture.json'),JSON.stringify({day:1}));
@@ -91,8 +91,19 @@ test('host records quick and round three requests and stops immediately on a ful
       const send=data=>child.stdout.write('@bench '+JSON.stringify(data)+'\n');
       if (controlled) send({cpu:{version:2,quota:12500,period:200000}});
       send({ready:true});
+      const probes=['hidden','write','module','privateCatalog','privateRead','other'];
+      const frames=probes.flatMap(probe=>['start','end'].map(edge=>({probe,edge})));
+      function permission(id) {
+        if (frames.length) {
+          const frame=frames.shift();
+          if (frame.edge==='end') calls++;
+          send({id,...frame});
+        } else send({id,checks:{},probes:probes.map(probe=>probe==='privateCatalog'
+          ? {probe,pages:[{statements:1,reads:1}]} : {probe,statements:1,reads:1})});
+      }
       child.stdin.on('data',line=>{
         const {id,op,profile,requests,deadline,prepare,reset}=JSON.parse(line);
+        if (!op) return permission(id);
         if (reset) resets++;
         if (prepare) {
           assert.ok(reset && ['legacy','contributed','unrelated'].includes(profile));
@@ -104,33 +115,45 @@ test('host records quick and round three requests and stops immediately on a ful
           child.stdout.end();
           child.emit('close',0);
         } else if(op==='permissions'){
-          send({id,checks:{},probes:['hidden','write','module','privateCatalog','privateRead','other'].map(probe=>({probe}))});
+          permission(id);
         } else {
           if(profile==='gatewayMiss') assert.equal(deadline,240000);
+          const pages=[];
           for (const [index,request] of requests.entries()) {
             calls++;
+            if (offset && request.params.name==='task_get') calls++;
+            if (offset && profile==='group') calls--;
             let wire='{}';
             if (request.params.name==='task_create') {
               const receipt={id:'task',number:1};
               created.push({...receipt,title:request.params.arguments.title,valid:true});
               wire=JSON.stringify({result:{content:[{text:JSON.stringify(receipt)}]}});
             }
-            send({id,index,group:[{wire,statements:1,reads:1,authCalls:1,ms:0.001,timedOut:timeout && profile==='gatewayMiss'}]});
+            send({id,index});
+            pages.push([{wire,statements:1,reads:1,authCalls:1,ms:0.001,timedOut:timeout && profile==='gatewayMiss'}]);
           }
-          send({id,comparisons:{prefix:0,gateway:0}});
+          send({id,pages,comparisons:{prefix:0,gateway:0}});
         }
       });
       return child;
     };
     const run=()=>drive(controlled?[dir,'small','guest','3']:[dir,'quick','member','1'],launch,()=>({
       calls:calls+setup,reads:calls,hidden:'same',created:created.slice(),total:created.length,counter:created.length}));
-    if(timeout) {
+    if(offset) {
+      await assert.rejects(run(),/Database evidence mismatch/);
+    } else if(timeout) {
       await assert.rejects(run(),/Timeout/);
       assert.equal(ops.at(-1),'gatewayMiss');
     } else {
       await run();
       const rows=readFileSync(join(dir,'samples.ndjson'),'utf8').trim().split('\n').map(JSON.parse);
       if (controlled) {
+        const {verifySeries}=await import('../../../../scripts/headless-bench/database.mjs');
+        const samples=rows.filter(r=>r.request);
+        const probes=rows.filter(r=>r.probe).map(p=>p.pages?p.pages.reduce((v,page)=>({
+          probe:p.probe,statements:v.statements+page.statements,reads:v.reads+page.reads}),{statements:0,reads:0}):p);
+        verifySeries(rows.find(r=>r.database).database,samples.map(r=>({...r,...r.pages[0]})),probes);
+        assert.ok(samples.filter(r=>r.stage==='warm').every(r=>r.primeMs>0 && r.primeMs<=r.blockElapsedMs));
         assert.equal(setup,29);
         assert.equal(resets,35);
         assert.equal(rows.filter(r=>r.stage==='warm').length,3600);

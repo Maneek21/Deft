@@ -42,6 +42,17 @@ export async function catalogPages(next) {
   return pages;
 }
 
+// Keep serialization and write receipt parsing outside concurrent route work.
+export async function finishBatch(id,requests,execute,signal,receipt) {
+  const pages=await Promise.all(requests.map(async(request,index)=>{
+    const group=await execute(request,index);
+    await signal({id,index});
+    return group;
+  }));
+  pages.forEach(receipt);
+  return pages;
+}
+
 export async function walkCatalogs(firstPages, next, expires=Infinity, now=()=>performance.now()) {
   return Promise.all(firstPages.map((first,i) => {
     if (first.timedOut || first.status !== 200) return [first];

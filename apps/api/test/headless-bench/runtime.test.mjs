@@ -37,8 +37,9 @@ test('record hidden, write and module results for every role',async()=>{
       return Response.json({...rpc,result:{content:[{type:'text',text}],isError:name==='task_get'||role==='guest'}});
     };
     const app={fetch,request:(url,init)=>fetch(new Request(url,init))};
-    const saved=[];
-    await verifyAccess(app,{...ids,role},{legacy:'a',read:'b',moduleViewer:'c'},p=>saved.push(p));
+    const saved=[],calls=[];
+    await verifyAccess(app,{...ids,role},{legacy:'a',read:'b',moduleViewer:'c'},p=>saved.push(p),(name,work)=>{calls.push(name);return work()});
+    assert.deepEqual(calls,['hidden','write','module']);
     assert.deepEqual(saved.map(p=>p.probe),['hidden','write','module']);
   }
 });

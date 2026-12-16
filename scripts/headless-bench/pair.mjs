@@ -21,7 +21,7 @@ export function metricRows(fixture, rows, timing) {
       row.series ?? row.request?.params?.arguments?.limit ?? 0].join('/');
     const oauth = ['legacy','group','read'].includes(row.profile);
     const limits = { tokens: row.maxTokens, bytes: row.maxBytes,
-      oauthReads: oauth && !['cold','lookupCold','permissionCold','blockPrime','permissionPrime'].includes(row.stage) ? 1 : null, taskReads: row.name === 'task_get' ? 2 : null };
+      oauthReads: oauth && !['cold','lookupCold','permissionCold'].includes(row.stage) ? 1 : null, taskReads: row.name === 'task_get' ? 2 : null };
     const add = (name, value, limit = null) => {
       const owner = ['oauthReads','authReadsPerRpc'].includes(name) ? 'auth' : row.name === 'tools/list' ? 'platform' :
         row.name === 'document_get' ? 'docs' : row.name === 'attention_digest' ? 'digest' :

@@ -29,8 +29,9 @@ export function analyzeRow(sample, ids, count, sha) {
     request: catalog ? { jsonrpc:'2.0',id:1,method:'tools/list',params:{} } :
       { jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args} },
     pages:[], serverTimingMs:[], bytes:0, tokens:0 };
-  if (stage==='warm' || stage==='blockPrime') {
+  if (stage==='warm' || stage==='blockPrime' || stage==='reprime') {
     row.block=sample.block;
+    row.primeMs=sample.primeMs;
     row.blockElapsedMs=sample.blockElapsedMs;
     if (stage==='blockPrime') row.series=sample.series;
   }

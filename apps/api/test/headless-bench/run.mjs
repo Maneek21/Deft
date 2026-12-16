@@ -4,7 +4,7 @@ import { registerHooks } from 'node:module';
 import { quota } from './quota.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { walkCatalogs } from '../../../../scripts/headless-bench/verify.mjs';
+import { finishBatch, walkCatalogs } from '../../../../scripts/headless-bench/verify.mjs';
 import { Hono } from 'hono';
 
 const [mode, role, dir] = process.argv.slice(2);
@@ -91,7 +91,10 @@ async function run() {
   const receipts = new Map();
   const commands = createInterface({input:process.stdin,crlfDelay:Infinity});
   await send({ready:true});
-  for await (const line of commands) {
+  const input=commands[Symbol.asyncIterator]();
+  for (;;) {
+    const {done,value:line}=await input.next();
+    if (done) break;
     const {id,op,profile,requests,reset,prepare,deadline} = JSON.parse(line);
     if (op==='finish') {
       phase='effects';
@@ -105,9 +108,21 @@ async function run() {
       const { verifyAccess,verifyPrivate } = await import('./access.mjs');
       const probes=[];
       const save=probe=>probes.push(probe);
-      const checks=await verifyAccess(app,ids,tokens,save);
+      // Pause at both edges so setup and web controls cannot enter RPC counts.
+      async function boundary(probe,edge) {
+        await send({id,probe,edge});
+        const ack=JSON.parse((await input.next()).value);
+        if (ack.id!==id || ack.probe!==probe || ack.edge!==edge) throw Error('Permission boundary');
+      }
+      async function around(probe,work) {
+        await boundary(probe,'start');
+        const result=await work();
+        await boundary(probe,'end');
+        return result;
+      }
+      const checks=await verifyAccess(app,ids,tokens,save,around);
       phase='private';
-      Object.assign(checks,await verifyPrivate(app,save));
+      Object.assign(checks,await verifyPrivate(app,save,around));
       tokens.employee=await employee(ids);
       await send({id,probes,checks});
       continue;
@@ -117,19 +132,21 @@ async function run() {
     if (reset) cache.clear();
     if (prepare) await prepareBlock(ids.org_id,tokens,profile);
     const before = cache.stats();
-    await Promise.all(requests.map(async(req,index)=>{
+    const pages=await finishBatch(id,requests,async req=>{
       const first=await measure(app,tokens[profile],req,deadline);
       const group=req.method==='tools/list' && profile!=='gatewayMiss'
         ? (await walkCatalogs([first],(_,cursor,left)=>measure(app,tokens[profile],{...req,params:{cursor}},left),expires))[0]
         : [first];
-      await send({id,index,group});
+      return group;
+    },send,([first],index)=>{
+      const req=requests[index];
       if (req.params.name==='task_create') {
         const payload=JSON.parse(JSON.parse(first.wire).result.content[0].text);
         receipts.set(req.params.arguments.title,{id:payload.id,number:payload.number});
       }
-    }));
+    });
     const after = cache.stats();
-    await send({id,comparisons:{gateway:after.gateway_compares-before.gateway_compares,
+    await send({id,pages,comparisons:{gateway:after.gateway_compares-before.gateway_compares,
       prefix:after.prefix_compares-before.prefix_compares}});
   }
   throw Error('Incomplete session');

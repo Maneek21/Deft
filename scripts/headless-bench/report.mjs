@@ -69,7 +69,7 @@ export function summarize(info, rows, end, baseline) {
     const historical = ['gateway','gatewayOAuth'].includes(row.profile);
     if (row.reads > row.statements || (!row.oauthReads && (oauth || historical)) ||
         row.name === 'task_get' && !row.taskReads) failures.add('incomplete query accounting');
-    if (oauth && !['cold','lookupCold','permissionCold','blockPrime','permissionPrime'].includes(row.stage) && (row.maxAuthReads ?? row.oauthReads) !== 1) failures.add('OAuth query count');
+    if (oauth && !['cold','lookupCold','permissionCold'].includes(row.stage) && (row.maxAuthReads ?? row.oauthReads) !== 1) failures.add('OAuth query count');
     if (row.name === 'task_get' && (row.taskReads < 1 || row.taskReads > 2)) failures.add('point query count');
   }
   const catalogs = rows.filter(row => row.stage === 'catalog');
@@ -97,6 +97,7 @@ export function summarize(info, rows, end, baseline) {
         row.stage === 'warm' && row.concurrency === concurrency && row.round === round));
       const runs = series(rows);
       for (const run of runs) if (run.some((row,i)=>row.block!==(concurrency===1?1:3)+Math.floor(i/100) ||
+          !Number.isFinite(row.primeMs) || row.primeMs<=0 || row.primeMs>row.blockElapsedMs ||
           !Number.isFinite(row.blockElapsedMs) || row.blockElapsedMs<=0 || row.blockElapsedMs>=300000)) {
         failures.add('invalid credential window');
       }

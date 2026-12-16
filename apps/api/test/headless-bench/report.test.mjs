@@ -67,7 +67,7 @@ test('all nine cells require the correct timed catalog profiles and permission r
       add(tool,'warmup',p,r);
       if (mode!=='quick' && !p.startsWith('gateway')) for (let block=1;block<=4;block++) add('tools/list','blockPrime',p,r,1,{block,series:tool});
       if (p.startsWith('gateway')) for (let i=0;i<3;i++) add(tool,'reprime',p,r);
-      if (mode!=='quick') for (const c of [1,4]) for (let i=0;i<200;i++) add(tool,'warm',p,r,c,{block:(c===1?1:3)+Math.floor(i/100),blockElapsedMs:i+1});
+      if (mode!=='quick') for (const c of [1,4]) for (let i=0;i<200;i++) add(tool,'warm',p,r,c,{block:(c===1?1:3)+Math.floor(i/100),blockElapsedMs:i+1,primeMs:0.5});
     }
     const checks = {hiddenTaskDenied:true,readOnlyWriteDenied:true,moduleParity:true,privateRead:true,unrelatedCredentialDenied:true};
     const end = {complete:true,writes:role==='guest'?0:mode==='quick'?1:1203,checks};
@@ -82,6 +82,9 @@ test('all nine cells require the correct timed catalog profiles and permission r
       sample.blockElapsedMs=300001;
       assert.ok(summarize(info,rows,end).invalid.length);
       sample.blockElapsedMs=1;
+      delete sample.primeMs;
+      assert.ok(summarize(info,rows,end).invalid.length);
+      sample.primeMs=0.5;
     }
     delete rows[1].batchComparisons;
     assert.ok(summarize(info,rows,end).invalid.length);

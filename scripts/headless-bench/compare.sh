@@ -91,7 +91,7 @@ start_database() {
   password=$(openssl rand -hex 32)
   databases[$side]=$(POSTGRES_PASSWORD="$password" docker run -d --network none \
     -e POSTGRES_PASSWORD -e "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust" \
-    -e "POSTGRES_DB=bench_${side}_test" "$pgimage" -c shared_preload_libraries=pg_stat_statements)
+    -e "POSTGRES_DB=bench_${side}_test" "$pgimage" -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.max=10000)
   passwords[$side]=$(openssl rand -hex 32)
   select_side
   timeout 90s docker exec "$database" sh -ec 'until pg_isready -q -h 127.0.0.1 -U postgres; do sleep 1; done'
