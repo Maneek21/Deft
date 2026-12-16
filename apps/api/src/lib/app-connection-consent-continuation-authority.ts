@@ -6,7 +6,7 @@ import {AppConnectionConsentContinuationAuthorityRequestSchema,AppConnectionCons
 import {appConnectionSessions,appConnectionConsentContinuations as journals} from '@deft/db/schema';
 import {db} from './db.js';
 import {getAppConnectionSessionRegistry,connectionProfileDigest} from './app-connection-session-registry.js';
-import {retainedWebGuard,currentConsentContinuationAuthority} from './app-connection-session-authority.js';
+import {warmConnectionActionRuntime,retainedWebGuard,currentConsentContinuationAuthority} from './app-connection-session-authority.js';
 import {currentConnectionBindingLocators,currentConsentContinuationSourceLocators} from './app-connection-current-locators.js';
 import {loadConsentContinuationBindingIdentity} from './app-attachment-sync-authority.js';
 import {assertOwnerConnectionRegistration} from './app-owner-connection-authority.js';
@@ -36,6 +36,7 @@ export async function appConnectionConsentContinuationRuntimeAuthority(raw:unkno
   ||!isDeepStrictEqual(appConnectionConsentContinuationPins(input),appConnectionConsentContinuationPins(continuationRequest(r,'status',Date.parse(r.review_expires_at))))
   ||('review' in input&&!isDeepStrictEqual(input.review,r.review)))throw continuationDenied();
  const caller={org_id:q.org_id,user_id:q.owner_user_id,sid:before.web_session_id,access_expires_at:before.access_expires_at.getTime()},guard=retainedWebGuard(caller);
+ await warmConnectionActionRuntime();
  const current=await db.transaction(tx=>assertFreshContinuation(tx,caller,guard,r));
  const deadline=Math.min(Date.parse(input.expires_at),current.expires_at,appConsentDeadline(r.scope.consent_expires_at, r.scope.consent_lifetime),input.operation==='status'?Infinity:Date.parse(r.review_expires_at),input.operation==='status'?Infinity:Math.min(...r.action_consents.map(a=>appConsentDeadline(a.expires_at, a.consent_lifetime))));
  const after=await store.metadata(q);if(!after||after.revision!==before.revision||deadline<=Date.now())throw continuationDenied();
@@ -46,6 +47,7 @@ export async function appConnectionConsentContinuationRuntimeAuthority(raw:unkno
  * sessions nominate identity only and never grant operational authority. */
 export async function appConnectionConsentContinuationContext(caller:ExperienceCaller,installation_id:string,guard:WebAuthorityGuard){
  const bindings=await currentConnectionBindingLocators(db,caller,{installation_id}).limit(33);if(bindings.length>32)throw new AppError('Connection context exceeds bound','APP_PROVIDER_UNAVAILABLE',503);
+ if(bindings.length)await warmConnectionActionRuntime();
  const targets=[];
  for(const target_key of [...new Set(bindings.map(b=>b.target_key))].sort()){
   try{

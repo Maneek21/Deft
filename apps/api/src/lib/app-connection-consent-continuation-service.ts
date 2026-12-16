@@ -12,7 +12,7 @@ import {appConnectionSessions,appResourceBindings} from '@deft/db/schema';
 import {db} from './db.js';
 import {PostgresConsentContinuationStore,ConsentContinuationRecordSchema,continuationDenied,
  assertContinuationSource,lockContinuationTarget,type ConsentContinuationRecord,type ContinuationLocator} from './app-connection-consent-continuation-store.js';
-import {currentConsentContinuationAuthority,currentAppConnectionReadAuthority} from './app-connection-session-authority.js';
+import {warmConnectionActionRuntime,currentConsentContinuationAuthority,currentAppConnectionReadAuthority} from './app-connection-session-authority.js';
 import {loadConsentContinuationBindingIdentity} from './app-attachment-sync-authority.js';
 import {assertOwnerConnectionRegistration} from './app-owner-connection-authority.js';
 import {attachmentSyncConsentReview} from './app-attachment-sync-consent.js';
@@ -71,6 +71,7 @@ export class AppConnectionConsentContinuationService{
  private async row(session_id:string){const row=await this.store.metadata(this.locator(session_id));if(!row)throw continuationDenied();return row;}
  private async retainWebOwner(r:ConsentContinuationRecord){await db.transaction(tx=>assertFreshContinuation(tx,this.caller,this.guard,r));}
  private async retainFreshOwner(r:ConsentContinuationRecord,operation:'prepare'|'activate'|'status'){
+  if(operation!=='status')await warmConnectionActionRuntime();
   return db.transaction(async tx=>{const q=this.locator(r.session_id),row=await this.store.metadata(q,tx,true);if(!row||row.revision!==r.revision)throw continuationDenied();
    const current=await assertFreshContinuation(tx,this.caller,this.guard,r);
    let deadline=Math.min(Date.now()+30000,current.expires_at,appConsentDeadline(r.scope.consent_expires_at, r.scope.consent_lifetime),operation==='status'?Infinity:Date.parse(r.review_expires_at),operation==='status'?Infinity:Math.min(...r.action_consents.map(a=>appConsentDeadline(a.expires_at, a.consent_lifetime))));
@@ -100,6 +101,7 @@ export class AppConnectionConsentContinuationService{
     ||existing.record.scope.target_key!==input.target_key||existing.record.scope.consent_expires_at!==input.consent_expires_at||existing.record.scope.consent_lifetime!==input.consent_lifetime)throw continuationDenied();
     if(existing.record.state==='reviewed'&&Date.parse(existing.record.review_expires_at)>Date.now())return continuationReviewView(await this.retainFreshOwner(existing.record,'prepare'));
     throw new AppError('Inspect the original consent review','APP_STALE',409);}
+  await warmConnectionActionRuntime();
   let r=await db.transaction(async tx=>{
    const collision=await tx.select({session_id:appConnectionSessions.session_id}).from(appConnectionSessions).where(eq(appConnectionSessions.session_id,input.request_id)).limit(1);
    if(collision.length)throw continuationDenied();
@@ -172,6 +174,7 @@ export class AppConnectionConsentContinuationService{
    if(!isDeepStrictEqual(current.scope,r.scope))throw continuationDenied();return continuationSessionView(r);
   }
   if(r.state==='not_connected'){await db.transaction(tx=>this.guard(tx));return continuationSessionView(r);}
+  await warmConnectionActionRuntime();
   if(!r.activation_started&&Date.parse(r.review_expires_at)<=Date.now()){
    r=await db.transaction(async tx=>{const locked=await this.store.metadata(q,tx,true);if(!locked||locked.revision!==r.revision||locked.record.activation_started)throw continuationDenied();
     await assertContinuationClosureIdentity(tx,this.caller,this.guard,r);return this.store.cas(tx,q,r,{...r,state:'not_connected',revision:r.revision+1,updated_at:new Date().toISOString()});});

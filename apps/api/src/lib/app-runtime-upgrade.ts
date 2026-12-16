@@ -276,6 +276,7 @@ async function activateUpgrade(actor: ModuleActor, installationId: string, raw: 
   const { expected_review_digest, accept_host_policy: _accept, ...request } = (mode === 'attachment' ? AttachmentUpgradeActivateSchema : mode === 'native' ? NativeUpgradeActivateSchema : RuntimeUpgradeActivateSchema).parse(raw);
   const effects: ModuleLifecyclePostCommit[] = [];
   const participants = mode === 'attachment' ? await upgradeContinuityParticipants(actor.org_id, installationId, actor.actor_id) : null;
+  if (participants) await (await import('./app-connection-session-authority.js')).warmConnectionActionRuntime();
   const carryPlans: { proof: UpgradeContinuityProof; approval: CapturedUpgradeApproval }[] = [];
   const result = await db.transaction(async tx => {
     if (participants) for (const id of participants) await tx.execute(sql`SELECT id FROM org_members WHERE org_id=${actor.org_id} AND user_id=${id} FOR UPDATE`);

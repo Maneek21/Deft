@@ -80,7 +80,7 @@ test('registry failure and global overflow reach authority consumers',async t=>{
    './app-attachment-sync-consent.js':'export const attachmentSyncConsentReview=()=>({});',
   } as Record<string,string>)[name]??'';
   if(parent==='app-connection-consent-continuation-service.ts'&&name==='./app-connection-session-authority.js')
-   body='export const currentConsentContinuationAuthority=async()=>({...f.source,expires_at:Date.now()+60000}),currentAppConnectionReadAuthority=async()=>f.source,retainedWebGuard=()=>null;';
+   body='export const warmConnectionActionRuntime=async()=>{},currentConsentContinuationAuthority=async()=>({...f.source,expires_at:Date.now()+60000}),currentAppConnectionReadAuthority=async()=>f.source,retainedWebGuard=()=>null;';
   return body?{shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent('const f=globalThis.callerFixture;'+body)}:next(name,ctx);
  }});
  t.after(()=>{hooks.deregister();Reflect.deleteProperty(globalThis,'callerFixture');});
@@ -263,6 +263,10 @@ test('registry failure and global overflow reach authority consumers',async t=>{
   await assert.rejects(activate(),{code:'APP_CONNECTION_PROFILE_UNAVAILABLE',status:503,
    details:{retryable:true,outcome:'not_nominated',reason:'registry_unavailable'}});
  }
+ authorityFault=new SyntaxError('malformed evidence');
+ await assert.rejects(activate(),{status:503,details:{retryable:false,outcome:'not_nominated',reason:'invalid_evidence'}});
+ authorityFault=new AppError('cold','APP_RUNTIME_UNAVAILABLE',503);
+ await assert.rejects(activate(),{code:'APP_RUNTIME_UNAVAILABLE',status:503,details:{retryable:true,outcome:'not_nominated',reason:'runtime_unavailable'}});
  authorityFault=undefined;
  scope.profile_digest=(await import('../src/lib/app-connection-session-registry.js')).connectionProfileDigest(profile as never);
  // Drive the real Drizzle transaction owner against an offline client. A late
@@ -274,7 +278,7 @@ test('registry failure and global overflow reach authority consumers',async t=>{
   assert.match(sql,/registry_alias_limit/);
   return {rows:[]};
  }} as never);
- const published=new Set<string>();
+ const returned:string[][]=[];
  const upgrade=async(fail:boolean)=>{
   const result=await owner.transaction(async transaction=>{
    const earlier=await activate(transaction as unknown as typeof driver);
@@ -285,15 +289,15 @@ test('registry failure and global overflow reach authority consumers',async t=>{
    }
    return earlier;
   });
-  for(const item of result)published.add(item.source.session_id);
+  returned.push(result.map(item=>item.source.session_id));
   return result.map(item=>item.source.session_id);
  };
  await assert.rejects(upgrade(true),{code:'APP_CONNECTION_PROFILE_UNAVAILABLE',status:503});
  assert.deepEqual(control,['begin','rollback']);
- assert.equal(published.size,0);
+ assert.deepEqual(returned,[]);
  assert.deepEqual(await upgrade(false),[source.session_id]);
  assert.deepEqual(await upgrade(false),[source.session_id]);
- assert.equal(published.size,1);
+ assert.deepEqual(returned,[[source.session_id],[source.session_id]]);
  assert.deepEqual(control,['begin','rollback','begin','commit','begin','commit']);
  console.log('transaction controls',control,'continuation checkout delta 0');
 });

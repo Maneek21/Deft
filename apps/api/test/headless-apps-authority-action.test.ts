@@ -31,6 +31,14 @@ test('explicit capture requires one live consent through the last participant ch
  const verified={liveAuthorization:{captureFreshConsentInTransaction:fixture.capture}};
  Object.assign(globalThis,{captureFixture:fixture});
  const hook=registerHooks({resolve(specifier,context,next){
+  if(context.parentURL?.endsWith('/app-upgrade-trust-continuity.ts')){
+   const body=({
+    './app-connection-current-locators.js':'export const currentConsentContinuationSourceLocators=()=>({limit:()=>[{record:{scope:{app_version_id:"v"}}}]});',
+    './app-connection-session-service.js':'export const AppConnectionSessionRecordSchema={parse:v=>v};',
+    './app-connection-upgrade-fence.js':'export const appConnectionUpgradeSourceIsAvailable=async()=>true;',
+   } as Record<string,string>)[specifier];
+   if(body)return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(body)};
+  }
   if(!context.parentURL?.endsWith('/app-connection-session-authority.ts'))return next(specifier,context);
   const body=({
    './app-connection-current-locators.js':'export const currentConnectionBindingLocators=()=>({limit:()=>[{id:"b"}]});',
@@ -65,6 +73,15 @@ test('explicit capture requires one live consent through the last participant ch
  const allowed=await read();
  assert.equal(allowed.expires_at,started+1000);
  assert.equal(allowed.action_consents?.length,1);
+ const {captureUpgradeApprovals}=await import('../src/lib/app-upgrade-trust-continuity.js');
+ const upgradeTx={select:()=>({from:()=>({where:()=>({orderBy:()=>({limit:()=>[current.binding]})})})})};
+ for(const fault of ['transport','profile','operational']){
+  fixture.registry.transportDigest=()=>{if(fault==='operational')throw Error('connection lost');return fault==='transport'?'other':'t';};
+  fixture.registry.profile=()=>fault==='profile'?{action_keys:['other']}:profile;
+  if(fault!=='operational')await assert.rejects(standalone(),{code:'APP_ACCESS_DENIED',status:403});
+  await assert.rejects(captureUpgradeApprovals(upgradeTx as never,'o','i','v',[owner],guard),{status:503,code:'APP_CONNECTION_PROFILE_UNAVAILABLE'},fault);
+ }
+ fixture.registry.transportDigest=()=>'t';fixture.registry.profile=()=>profile;
  mode='removed';
  await assert.rejects(read(),{code:'APP_ACCESS_DENIED',status:403});
  for(mode of ['stale','operator','duplicate','rotated','late'])await assert.rejects(read(),{code:'APP_STALE',status:409},mode);

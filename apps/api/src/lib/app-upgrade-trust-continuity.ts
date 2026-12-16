@@ -103,9 +103,9 @@ export async function captureUpgradeApprovals(tx: UpgradeTx, orgId: string, inst
       owner_user_id: binding.owner_user_id, session_id: source.session_id })) continue;
     try {
       const current = await currentAppConnectionReadAuthority({ org_id: orgId, user_id: binding.owner_user_id, access_expires_at: Date.now() + 300000 },
-        { installation_id: installationId, target_key: binding.target_key }, guard, undefined, tx);
+        { installation_id: installationId, target_key: binding.target_key }, guard, undefined, tx, undefined, undefined, true);
       if (!isDeepStrictEqual(current.scope, source.scope) || !isDeepStrictEqual(current.profile, source.profile)
-        || !isDeepStrictEqual((current.action_consents ?? []).map(a => a.action_key), (source.action_consents ?? []).map(a => a.action_key))) continue;
+        || !isDeepStrictEqual((current.action_consents ?? []).map(a => a.action_key), (source.action_consents ?? []).map(a => a.action_key))) throw new AppError('Upgrade evidence changed','APP_STALE',409);
       const [registration] = await tx.select().from(appRuntimeRegistrations).where(and(eq(appRuntimeRegistrations.org_id, orgId),
         eq(appRuntimeRegistrations.id, binding.runtime_registration_id))).limit(1);
       if (!registration?.owner_connection_admission_id || !participants.includes(registration.operator_user_id)) continue;
@@ -137,6 +137,16 @@ export async function captureUpgradeApprovals(tx: UpgradeTx, orgId: string, inst
     } catch (error) {
       if (error instanceof AppError && ((error.code === 'APP_ACCESS_DENIED' && error.status === 403)
         || (error.code === 'APP_REVIEW_REQUIRED' && error.status === 409))) continue;
+      if (error instanceof z.ZodError || error instanceof SyntaxError) {
+        const malformed = new AppError('Upgrade not nominated. Correct invalid authority evidence before retrying.',
+          'APP_CONNECTION_PROFILE_UNAVAILABLE', 503, { retryable: false, outcome: 'not_nominated', reason: 'invalid_evidence' });
+        throw Object.defineProperty(malformed, 'cause', { value: error });
+      }
+      if (error instanceof AppError && error.code === 'APP_RUNTIME_UNAVAILABLE' && error.status === 503) {
+        const unavailable = new AppError('Upgrade not nominated. Retry the same review when the runtime is available.',
+          'APP_RUNTIME_UNAVAILABLE', 503, { retryable: true, outcome: 'not_nominated', reason: 'runtime_unavailable' });
+        throw Object.defineProperty(unavailable, 'cause', { value: error });
+      }
       // The caller owns the upgrade transaction. Abort before it can publish
       // a partial approval list. No owner or installation identifiers escape.
       const outcome = new AppError('Upgrade not nominated. Retry the same review after registry verification is available.',
