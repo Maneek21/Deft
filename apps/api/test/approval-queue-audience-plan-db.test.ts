@@ -14,7 +14,6 @@ import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
-import { resetAttentionReadMemo } from '../src/lib/attention-read-memo.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();
@@ -348,10 +347,6 @@ test('PERF-B: a steady Attention poll runs the review check for the backfill onl
   if (unavailable) return t.skip(unavailable);
   const poll = (viewer: Person) => json(viewer, '/api/attention', '?lane=needs_you&limit=1');
   for (const viewer of viewers) await poll(viewer);
-  // The memo is cleared so both polls below run the backfill (with nothing committed since the
-  // last one, the route skips it: lib/attention-read-memo.ts), and the admin's empty list below
-  // is the backfill's answer, not a skipped backfill.
-  resetAttentionReadMemo();
   // Nothing to raise or reopen for the admin: no statement runs the review check for the backfill.
   const adminPoll = await statementsOf(() => poll('admin'));
   const backfill = (rows: Statement[]) => rows.filter((row) => row.text.includes(REVIEW_CHECK)

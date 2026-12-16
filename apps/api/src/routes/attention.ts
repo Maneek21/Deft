@@ -10,15 +10,6 @@ import {
   attentionItems,
 } from '@deft/db/schema';
 import { db } from '../lib/db.js';
-import {
-  attentionReadState,
-  attentionRuleKey,
-  backfillQuietAt,
-  memoizedAttentionCounts,
-  rememberAttentionCounts,
-  rememberQuietBackfill,
-  type AttentionLaneCounts,
-} from '../lib/attention-read-memo.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { readReviewGateScope } from '../lib/agent-action-review-gate.js';
 import {
@@ -184,19 +175,7 @@ attentionRoutes.get('/', async (c) => {
   if (!cursor) return c.json({ error: 'Invalid cursor', code: 'VALIDATION_ERROR' }, 400);
   const position = cursor.position;
 
-  // The back-fill runs unless a whole run already changed nothing on the
-  // database's current snapshot, under the same rule (lib/attention-read-memo.ts):
-  // with nothing committed since, it would find the same nothing.
-  // The rule's settings outside the database, sampled once for this request.
-  const ruleKey = attentionRuleKey();
-  const backfillState = await attentionReadState(ruleKey);
-  if (!backfillQuietAt(user.org_id, user.id, backfillState)) {
-    await ensureAttentionBackfillForUser({ orgId: user.org_id, userId: user.id, role: user.role });
-    // Kept only when nothing committed during the run and the settings did not change meanwhile.
-    if (backfillState !== null && await attentionReadState(attentionRuleKey()) === backfillState) {
-      rememberQuietBackfill(user.org_id, user.id, backfillState);
-    }
-  }
+  await ensureAttentionBackfillForUser({ orgId: user.org_id, userId: user.id, role: user.role });
 
   // The page and the counts below each read their items' source types on
   // their own snapshot, so their visibility condition plans only those
@@ -250,7 +229,7 @@ attentionRoutes.get('/', async (c) => {
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit);
   const hydrated = await hydrateApprovals(user, page);
-  const counts = await readOpenCounts(user.org_id, user.id, ruleKey);
+  const counts = await readOpenCounts(user.org_id, user.id);
   const resolve = new Set(hydrated.map((item) => item.id));
   const checked = new Map((await filterVisibleAttentionItems(user.id, rows, { resolve })).map((row) => [row.id, row]));
   // Each shown row carries the body the re-read loaded (M7 fix round 5).
@@ -283,48 +262,30 @@ attentionRoutes.get('/', async (c) => {
   });
 });
 
-/**
- * The open items per lane that `userId` may see now, under the Inbox rule
- * (visibleAttentionCondition), counted on one snapshot. Served from the memo
- * only while the database's snapshot is the one they were counted on
- * (lib/attention-read-memo.ts); otherwise counted again.
- */
-async function readOpenCounts(orgId: string, userId: string, ruleKey: string): Promise<AttentionLaneCounts> {
-  const remembered = memoizedAttentionCounts(orgId, userId, await attentionReadState(ruleKey));
-  if (remembered) return remembered;
+/** The open items per lane that `userId` may see now, under the Inbox rule (visibleAttentionCondition), counted on one snapshot. */
+async function readOpenCounts(orgId: string, userId: string) {
   const openWhere = and(
     eq(attentionItems.org_id, orgId),
     eq(attentionItems.user_id, userId),
     inArray(attentionItems.state, OPEN_STATES),
   );
-  const { state, rows } = await readAttentionWithSourceTypes(openWhere, async (tx, sourceTypes) => {
-    // The condition and the settings it is written under, taken together (nothing awaited between).
-    const condition = visibleAttentionCondition(userId, sourceTypes);
-    const countedKey = attentionRuleKey();
-    return {
-      // The snapshot this transaction reads on (REPEATABLE READ: one for every statement in it).
-      state: await attentionReadState(countedKey, tx),
-      rows: await tx
-        .select({
-          lane: attentionItems.lane,
-          count: sql<number>`count(*)::int`,
-          unseen: sql<number>`count(*) FILTER (WHERE ${attentionItems.state} = 'open_unseen')::int`,
-        })
-        .from(attentionItems)
-        .where(and(openWhere, condition))
-        .groupBy(attentionItems.lane),
-    };
-  });
+  const rows = await readAttentionWithSourceTypes(openWhere, (tx, sourceTypes) => tx
+    .select({
+      lane: attentionItems.lane,
+      count: sql<number>`count(*)::int`,
+      unseen: sql<number>`count(*) FILTER (WHERE ${attentionItems.state} = 'open_unseen')::int`,
+    })
+    .from(attentionItems)
+    .where(and(openWhere, visibleAttentionCondition(userId, sourceTypes)))
+    .groupBy(attentionItems.lane));
   const byLane = Object.fromEntries(rows.map((row) => [row.lane, {
     count: Number(row.count),
     unseen: Number(row.unseen),
   }]));
-  const counts: AttentionLaneCounts = {
+  return {
     needs_you: byLane.needs_you ?? { count: 0, unseen: 0 },
     updates: byLane.updates ?? { count: 0, unseen: 0 },
   };
-  rememberAttentionCounts(orgId, userId, state, counts);
-  return counts;
 }
 
 attentionRoutes.get('/:id', async (c) => {

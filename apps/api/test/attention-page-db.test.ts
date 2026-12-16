@@ -1,31 +1,17 @@
 /**
- * The Inbox list (GET /api/attention) does less work per poll and answers the
- * same (lib/attention-read-memo.ts, routes/attention.ts):
+ * The Inbox list's page (GET /api/attention, routes/attention.ts):
  *
- * - Its open counts per lane equal the counts of the statement it ran before
- *   (visibleAttentionCondition over the open items, on one snapshot), for a
- *   guest, a member and an admin, on every poll: when nothing changed (served
- *   from the memo), and at once after a change to an input of the rule, made
- *   by any writer (here a plain SQL client, outside the app): a guest removed
- *   from a room, a message deleted, a document's sharing narrowed, an item
- *   resolved.
- * - Its back-fill still projects a notice that arrived unprojected on the next
- *   poll, and skips (no notification read at all) when nothing committed since
- *   a back-fill that changed nothing.
- * - Its page over both lanes (the rule run on the rows sorted first) holds the
- *   same rows, order and cursors as the statement with the rule in its WHERE.
- * - The rule reads no clock, so an unchanged database answers it the same.
- * - On a standby (in recovery) the memo holds no state: nothing is served or
- *   kept, and the back-fill always runs.
- * - A notice committed while a back-fill runs, after its unread read, is
- *   projected on the next poll (the run is not remembered as quiet).
- * - The page's one kept re-read checks the whole limit+1 set (the page and
- *   the lookahead row), and the cursor names only a row it kept. It resolves
- *   only page rows hydration kept, as before: the lookahead and an approval
+ * - Over both lanes (the rows sorted first, the rule run on them until the
+ *   page is full) and in one lane, it holds the rows, order and cursors of the
+ *   statement with the rule in its WHERE, for a guest, a member, an admin and
+ *   the owner, across every cursor.
+ * - Its one kept re-read checks the whole limit+1 set (the page and the
+ *   lookahead row), and the cursor names only a row it kept. It resolves only
+ *   page rows hydration kept, as before: the lookahead and an approval
  *   hydration dropped are checked, never written.
  *
  * Run alone against a disposable database:
- *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/attention-read-memo-db.test.ts
+ *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/attention-page-db.test.ts
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -33,14 +19,9 @@ import test, { after, before } from 'node:test';
 import pg from 'pg';
 import { Hono } from 'hono';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
-import { PgDialect } from 'drizzle-orm/pg-core';
 import { attentionItems } from '@deft/db/schema';
-import { closeDb, db } from '../src/lib/db.js';
+import { closeDb } from '../src/lib/db.js';
 import { readAttentionWithSourceTypes, visibleAttentionCondition } from '../src/lib/attention.js';
-import {
-  ATTENTION_READ_MEMO_MAX_ENTRIES, attentionReadMemoStats, attentionReadState, attentionRuleKey, backfillQuietAt, currentDatabaseSnapshot,
-  memoizedAttentionCounts, rememberAttentionCounts, rememberQuietBackfill, resetAttentionReadMemo,
-} from '../src/lib/attention-read-memo.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();
@@ -83,22 +64,6 @@ async function get(userId: string, path = '/api/attention?limit=50') {
   };
 }
 
-/** The counts statement the route ran before the memo (release 170 at 85688a3d3), on its own snapshot. */
-async function previousCounts(userId: string) {
-  const openWhere = and(eq(attentionItems.org_id, orgId), eq(attentionItems.user_id, userId), inArray(attentionItems.state, OPEN));
-  const rows = await readAttentionWithSourceTypes(openWhere, (tx, sourceTypes) => tx
-    .select({
-      lane: attentionItems.lane,
-      count: sql<number>`count(*)::int`,
-      unseen: sql<number>`count(*) FILTER (WHERE ${attentionItems.state} = 'open_unseen')::int`,
-    })
-    .from(attentionItems)
-    .where(and(openWhere, visibleAttentionCondition(userId, sourceTypes)))
-    .groupBy(attentionItems.lane));
-  const byLane = Object.fromEntries(rows.map((row) => [row.lane, { count: Number(row.count), unseen: Number(row.unseen) }]));
-  return { needs_you: byLane.needs_you ?? { count: 0, unseen: 0 }, updates: byLane.updates ?? { count: 0, unseen: 0 } };
-}
-
 /** The page statement the route ran before (the rule in its WHERE), as ids, and its cursor rule. */
 async function previousPage(userId: string, limit: number, states: string[], cursor: { at: Date; id: string } | null, lane?: string) {
   const pageWhere = and(
@@ -116,22 +81,6 @@ async function previousPage(userId: string, limit: number, states: string[], cur
     next: rows.length > limit && last
       ? Buffer.from(JSON.stringify({ at: last.last_event_at.toISOString(), id: last.id })).toString('base64url') : null,
   };
-}
-
-/** Statements the app sends to Postgres while `run` runs (not this file's own client). */
-async function statements(run: () => Promise<unknown>) {
-  const proto = pg.Client.prototype as unknown as { query: (...args: unknown[]) => unknown };
-  const original = proto.query;
-  const seen: string[] = [];
-  proto.query = function (this: unknown, ...args: unknown[]) {
-    if (this !== client) {
-      const first = args[0] as string | { text?: string };
-      seen.push(typeof first === 'string' ? first : first?.text ?? '');
-    }
-    return original.apply(this, args);
-  };
-  try { await run(); } finally { proto.query = original; }
-  return seen;
 }
 
 /**
@@ -192,7 +141,7 @@ before(async () => {
   if (unavailable) return;
   client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000 });
   await client.connect();
-  await q('INSERT INTO orgs(id,name,slug) VALUES($1,$2,$3)', [orgId, 'Read memo', `read-memo-${orgId}`]);
+  await q('INSERT INTO orgs(id,name,slug) VALUES($1,$2,$3)', [orgId, 'Inbox page', `inbox-page-${orgId}`]);
   seeded = true;
   for (const [name, id] of Object.entries(people)) {
     await q("INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,$3,'human',false)", [id, `${id}@example.test`, name]);
@@ -253,194 +202,6 @@ after(async () => {
   }
 });
 
-test('the memo is bounded, least recently used first out, and keyed by workspace and person', () => {
-  resetAttentionReadMemo();
-  const counts = { needs_you: { count: 1, unseen: 1 }, updates: { count: 0, unseen: 0 } };
-  for (let i = 0; i <= ATTENTION_READ_MEMO_MAX_ENTRIES; i += 1) rememberAttentionCounts('org', `person-${i}`, 's', counts);
-  assert.equal(attentionReadMemoStats().entries, ATTENTION_READ_MEMO_MAX_ENTRIES);
-  assert.equal(memoizedAttentionCounts('org', 'person-0', 's'), null, 'the oldest entry went first');
-  assert.deepEqual(memoizedAttentionCounts('org', `person-${ATTENTION_READ_MEMO_MAX_ENTRIES}`, 's'), counts);
-  assert.equal(memoizedAttentionCounts('other-org', `person-${ATTENTION_READ_MEMO_MAX_ENTRIES}`, 's'), null, 'another workspace');
-  assert.equal(memoizedAttentionCounts('org', `person-${ATTENTION_READ_MEMO_MAX_ENTRIES}`, 'another snapshot'), null);
-  resetAttentionReadMemo();
-});
-
-test('a read moves an entry to the back: after filling, touching person-0 and adding one, person-1 went and person-0 stayed', () => {
-  resetAttentionReadMemo();
-  const counts = { needs_you: { count: 1, unseen: 1 }, updates: { count: 0, unseen: 0 } };
-  for (let i = 0; i < ATTENTION_READ_MEMO_MAX_ENTRIES; i += 1) rememberAttentionCounts('org', `person-${i}`, 's', counts);
-  assert.equal(attentionReadMemoStats().entries, ATTENTION_READ_MEMO_MAX_ENTRIES, 'full');
-  assert.deepEqual(memoizedAttentionCounts('org', 'person-0', 's'), counts, 'person-0 read');
-  rememberAttentionCounts('org', `person-${ATTENTION_READ_MEMO_MAX_ENTRIES}`, 's', counts);
-  assert.equal(attentionReadMemoStats().entries, ATTENTION_READ_MEMO_MAX_ENTRIES);
-  assert.equal(memoizedAttentionCounts('org', 'person-1', 's'), null, 'person-1, now the least recently used, went');
-  assert.deepEqual(memoizedAttentionCounts('org', 'person-0', 's'), counts, 'person-0 stayed');
-  resetAttentionReadMemo();
-});
-
-test('the counts kept are a frozen copy: neither the caller nor a reader can change the kept answer', () => {
-  resetAttentionReadMemo();
-  const counts = { needs_you: { count: 2, unseen: 1 }, updates: { count: 3, unseen: 0 } };
-  rememberAttentionCounts('org', 'person', 's', counts);
-  counts.needs_you.count = 99;
-  const served = memoizedAttentionCounts('org', 'person', 's')!;
-  assert.deepEqual(served, { needs_you: { count: 2, unseen: 1 }, updates: { count: 3, unseen: 0 } }, 'the caller\'s later change is not kept');
-  assert.throws(() => { (served.needs_you as { count: number }).count = 5; }, TypeError);
-  assert.throws(() => { (served as { updates: unknown }).updates = { count: 0, unseen: 0 }; }, TypeError);
-  assert.equal(memoizedAttentionCounts('org', 'person', 's')!.needs_you.count, 2);
-  resetAttentionReadMemo();
-});
-
-test('in recovery (a standby) there is no state: nothing is served or kept, and the back-fill always runs', async () => {
-  resetAttentionReadMemo();
-  // The snapshot and the recovery flag come back from one statement.
-  const reporting = (recovery: boolean) => {
-    const sent: string[] = [];
-    const executor = {
-      execute: (async (query: unknown) => {
-        sent.push(new PgDialect().sqlToQuery(query as Parameters<PgDialect['sqlToQuery']>[0]).sql);
-        return { rows: [{ snapshot: '100:105:101,103', recovery }] };
-      }) as unknown as typeof db.execute,
-    };
-    return { executor, sent };
-  };
-  const primary = reporting(false);
-  assert.equal(await attentionReadState('rule', primary.executor), 'rule 100:105:101,103');
-  assert.equal(primary.sent.length, 1);
-  assert.match(primary.sent[0]!, /pg_current_snapshot\(\).*pg_is_in_recovery\(\)/s, 'one statement reads both');
-  const standby = reporting(true);
-  assert.equal(await currentDatabaseSnapshot(standby.executor), null);
-  const state = await attentionReadState('rule', standby.executor);
-  assert.equal(state, null, 'no state in recovery');
-  const counts = { needs_you: { count: 1, unseen: 0 }, updates: { count: 0, unseen: 0 } };
-  rememberAttentionCounts('org', 'person', state, counts);
-  assert.equal(memoizedAttentionCounts('org', 'person', state), null, 'never a hit');
-  rememberQuietBackfill('org', 'person', state);
-  assert.equal(attentionReadMemoStats().entries, 0, 'never stored');
-  assert.equal(backfillQuietAt('org', 'person', state), false, 'the back-fill runs');
-  assert.equal(backfillQuietAt('org', 'person', state), false, 'and runs again');
-  resetAttentionReadMemo();
-});
-
-test('the Inbox rule reads no clock: an unchanged database answers it the same at any time', () => {
-  const rendered = new PgDialect().sqlToQuery(visibleAttentionCondition(people.member, 'all'));
-  assert.ok(rendered.sql.length > 1_000);
-  assert.deepEqual(rendered.sql.match(
-    /\b(now|clock_timestamp|statement_timestamp|transaction_timestamp|timeofday|random)\s*\(|\b(current_timestamp|current_date|current_time|localtimestamp|localtime)\b/gi), null);
-  assert.deepEqual(rendered.params.filter((param) => param instanceof Date), []);
-});
-
-test('a setting outside the database that changes the rule (the Spreadsheets switch) changes the rule key the memo is kept with', () => {
-  const saved = process.env.DEFT_SHEETS_ENABLED;
-  try {
-    process.env.DEFT_SHEETS_ENABLED = 'true';
-    const on = attentionRuleKey();
-    assert.equal(attentionRuleKey(), on, 'stable while nothing changes');
-    process.env.DEFT_SHEETS_ENABLED = 'false';
-    assert.notEqual(attentionRuleKey(), on);
-  } finally {
-    if (saved === undefined) delete process.env.DEFT_SHEETS_ENABLED; else process.env.DEFT_SHEETS_ENABLED = saved;
-  }
-});
-
-test('the counts equal the previous statement\'s for a guest, a member, an admin and the owner, from the memo and at once after any change', async (t) => {
-  if (unavailable) return t.skip(unavailable);
-  resetAttentionReadMemo();
-  const viewers = [people.guest, people.member, people.admin, people.owner];
-  // The counts do not depend on the page. One row a page: each viewer's newest item, which no step
-  // hides, so no poll resolves an item a step hid (re-adding access then brings its count back).
-  /** Every viewer's counts equal the previous statement's; returns them. */
-  const agree = async (step: string) => {
-    const seen: Record<string, unknown> = {};
-    for (const viewer of viewers) {
-      const served = (await get(viewer, '/api/attention?limit=1')).counts;
-      assert.deepEqual(served, await previousCounts(viewer), `${step}: ${roles[viewer]}`);
-      seen[viewer] = served;
-    }
-    return seen;
-  };
-  /**
-   * Polls until every viewer's counts come from the memo, so the change that follows must end a held entry.
-   * Any other transaction that writes (an automatic ANALYZE, say) also ends them, so a few rounds may be needed.
-   */
-  const settle = async (step: string) => {
-    await agree(`${step}, first poll`);
-    for (let round = 1; ; round += 1) {
-      const before = attentionReadMemoStats().countHits;
-      const again = await agree(`${step}, from the memo (round ${round})`);
-      if (attentionReadMemoStats().countHits - before === viewers.length) return again;
-      assert.ok(round < 5, `${step}: every viewer served from the memo within five rounds`);
-    }
-  };
-  const changed = async (step: string, change: () => Promise<unknown>, moved: string) => {
-    const held = await settle(`before: ${step}`);
-    const reads = attentionReadMemoStats().countReads;
-    await change();
-    const now = await agree(`after: ${step}`);
-    assert.ok(attentionReadMemoStats().countReads - reads >= viewers.length, `${step}: counted again`);
-    assert.notDeepEqual(now[moved], held[moved], `${step}: the counts of ${roles[moved]} moved, so the check can fail`);
-  };
-
-  await changed('the guest leaves the private room',
-    () => q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [rooms.priv, people.guest]), people.guest);
-  await changed('the guest is added back to the private room',
-    () => q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), rooms.priv, people.guest]), people.guest);
-  await changed('a message is deleted', () => q('UPDATE messages SET is_deleted=true WHERE id=$1', [messageIn[rooms.priv]]), people.member);
-  await changed('a document is no longer shared with the guest',
-    () => q('DELETE FROM document_shares WHERE document_id=$1 AND principal_id=$2', [docs.guestShared, people.guest]), people.guest);
-  const open = (await q(`SELECT id FROM attention_items WHERE org_id=$1 AND user_id=$2 AND state IN ('open_unseen','open_seen','acknowledged')
-    AND source_type='calendar' LIMIT 1`,
-    [orgId, people.admin])).rows[0]!.id as string;
-  await changed('an item is resolved', async () => {
-    const { attentionRoutes } = await import('../src/routes/attention.js');
-    const app = new Hono();
-    app.use('*', async (c, next) => {
-      (c as unknown as { set: (key: string, value: unknown) => void }).set('user', { id: people.admin, org_id: orgId, role: 'admin' });
-      await next();
-    });
-    app.route('/api/attention', attentionRoutes);
-    const response = await app.request(`/api/attention/${open}/resolve`, { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } });
-    assert.equal(response.status, 200, await response.text());
-  }, people.admin);
-  await agree('at the end');
-});
-
-test('the back-fill projects a notice that arrived unprojected on the next poll, and skips when nothing committed since a quiet run', async (t) => {
-  if (unavailable) return t.skip(unavailable);
-  resetAttentionReadMemo();
-  const notice = async () => {
-    const id = randomUUID();
-    await q(`INSERT INTO notifications(id,org_id,user_id,type,title,body,is_read,metadata)
-      VALUES($1,$2,$3,'system','Notice','arrived',false,'{}'::jsonb)`, [id, orgId, people.member]);
-    return id;
-  };
-  const projected = async (id: string) => (await q(`SELECT count(*)::int AS n FROM attention_events
-    WHERE org_id=$1 AND user_id=$2 AND event_type='source_event' AND source_event_id=$3`, [orgId, people.member, `notification:${id}`])).rows[0]!.n as number;
-  const readsNotices = (sent: string[]) => sent.filter((text) => /from\s+"notifications"/i.test(text)).length;
-
-  const first = await notice();
-  const projecting = await statements(() => get(people.member));
-  assert.equal(await projected(first), 1, 'projected on the poll after it arrived');
-  assert.ok(readsNotices(projecting) > 0);
-  // That poll wrote, so the next one runs the whole back-fill again, which finds nothing and changes nothing.
-  const confirming = await statements(() => get(people.member));
-  assert.ok(readsNotices(confirming) > 0, 'a back-fill after a write runs');
-  // Any other transaction that writes (an automatic ANALYZE, say) means a run; a few rounds may be needed.
-  let quiet: string[] = [];
-  for (let round = 1; ; round += 1) {
-    const skips = attentionReadMemoStats().backfillSkips;
-    quiet = await statements(() => get(people.member));
-    if (attentionReadMemoStats().backfillSkips - skips === 1) break;
-    assert.ok(round < 5, 'nothing committed since a quiet back-fill: skipped within five polls');
-  }
-  assert.equal(readsNotices(quiet), 0, 'no notification read when skipped');
-  assert.ok(quiet.length < confirming.length, `fewer statements when skipped (${quiet.length} < ${confirming.length})`);
-
-  const second = await notice();
-  await get(people.member);
-  assert.equal(await projected(second), 1, 'a notice that arrived after a skip is projected on the next poll');
-});
-
 test('the page over both lanes holds the rows, order and cursors of the statement with the rule in its WHERE', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const walk = async (viewer: string, state: string, states: readonly string[], limit: number, lane?: string) => {
@@ -466,27 +227,6 @@ test('the page over both lanes holds the rows, order and cursors of the statemen
     // One lane: the statement with the rule in its WHERE, in the lane index's order.
     await walk(viewer, 'open', OPEN, 4, 'needs_you');
   }
-});
-
-test('a notice committed while a back-fill runs, after its unread read, is projected on the next poll', async (t) => {
-  if (unavailable) return t.skip(unavailable);
-  const person = await newMember('notified');
-  let notice = '';
-  const projected = async () => (await q(`SELECT count(*)::int AS n FROM attention_events
-    WHERE org_id=$1 AND user_id=$2 AND event_type='source_event' AND source_event_id=$3`, [orgId, person, `notification:${notice}`])).rows[0]!.n as number;
-  await get(person);
-  // The memo is cleared so the next poll runs the back-fill; the notice commits from another
-  // connection right after the back-fill read the unread notices, so that run does not see it.
-  resetAttentionReadMemo();
-  await afterStatement(/from\s+"notifications"/i, async () => {
-    notice = randomUUID();
-    await q(`INSERT INTO notifications(id,org_id,user_id,type,title,body,is_read,metadata)
-      VALUES($1,$2,$3,'system','Notice','arrived',false,'{}'::jsonb)`, [notice, orgId, person]);
-  }, () => get(person));
-  assert.equal(await projected(), 0, 'the run that was under way did not see it');
-  // Something committed during that run, so it is not remembered as quiet: the next poll runs the back-fill.
-  await get(person);
-  assert.equal(await projected(), 1, 'projected on the next poll');
 });
 
 test('the page re-checks the page and the lookahead in its one re-read, resolves only page rows, and its cursor names only a row it kept', async (t) => {

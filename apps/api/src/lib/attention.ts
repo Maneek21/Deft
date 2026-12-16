@@ -181,15 +181,6 @@ export type AttentionReadScope = Readonly<{ types: readonly string[]; approvals:
 export type AttentionSourceScope = 'all' | readonly string[] | AttentionReadScope;
 
 /**
- * The Inbox rule's inputs outside the database (see visibleAttentionCondition):
- * the Spreadsheets switch, as the document access rule reads it
- * (lib/sheets-enabled.ts, through lib/document-access-sql.ts).
- */
-export function attentionRuleSettings() {
-  return { sheets: sheetsEnabled() } as const;
-}
-
-/**
  * Whether `userId` may see an attention item (the Inbox's visibility rule).
  *
  * PostgreSQL plans every branch of the condition whatever the row, and a
@@ -213,12 +204,6 @@ export function attentionRuleSettings() {
  * naming a task). Each copy was planned in full; one copy plans as one. The
  * answers are those of the rule asked in both places
  * (test/fixtures/attention-rule-170-reference.ts holds that rule).
- *
- * Invariant: the rule's only inputs outside the database are the settings in
- * attentionRuleSettings below. It reads no clock, no other setting and no
- * module state. The Inbox list's memo (lib/attention-read-memo.ts) keeps its
- * answers with those settings and the database snapshot, so an input added
- * here that is not a row must be added to attentionRuleSettings too.
  */
 export function visibleAttentionCondition(userId: string, sourceTypes: AttentionSourceScope) {
   const ruled = Object.keys(SOURCE_TYPE_ACCESS) as AttentionSourceType[];
