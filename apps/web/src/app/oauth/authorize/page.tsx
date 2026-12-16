@@ -8,7 +8,7 @@ import { useAuth } from '@/lib/auth-context';
 import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
 import { Checkbox } from '@/components/controls/checkbox';
 import { OAUTH_REDIRECT_REFUSED, oauthRedirectTarget } from '@/lib/oauth-redirect-target';
-import { accessPreset, accessSummary, isActionScope, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
+import { accessPreset, accessSummary, isActionScope, narrowerChoices, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
 
 type Preview = {
   issuer: string;
@@ -26,21 +26,21 @@ type Preview = {
 };
 
 const SCOPE_LABELS: Record<string, string> = {
-  'read:workspace': 'Workspace map, people, projects, receipts, and activity',
-  'read:wiki': 'Company, channel, and personal knowledge',
+  'read:workspace': 'Read Drive documents you can open, including your private Drive documents, plus people, projects, receipts, inbox, activity and calendar search results',
+  'read:wiki': 'Read accessible wiki pages, including company, channel and personal memory',
   'read:tasks': 'Tasks, comments, progress, and workload',
   'read:messages': 'Visible spaces, threads, unread work, and search',
   'read:calendar': 'Native and subscribed calendar context',
-  'read:modules': 'All enabled workspace Apps and their records (read only)',
-  'read:apps': 'Installed App identities, reviewed grants, bindings, and health',
-  'invoke:apps': 'Discover, prepare, and invoke reviewed App actions as you',
+  'read:modules': 'Read App records you can access',
+  'read:apps': 'Inspect available App capabilities and permissions',
+  'invoke:apps': 'Request reviewed App actions where the App and your account allow them',
   'read:app-runs': 'Inspect authorized App Run status, safe previews, and retained results',
   'write:tasks': 'Create, update, transition, and comment on tasks',
   'write:messages': 'Post messages into spaces and DMs you can access',
-  'write:wiki': 'Create and update wiki knowledge',
+  'write:wiki': 'Create and update wiki pages and save workspace memory. Guests cannot save workspace memory.',
   'write:calendar': 'Create, update, and cancel native calendar events',
-  'write:modules': 'Create, update, and archive records in apps that are on',
-  'write:workspace': 'Manage notes, inbox, approvals, projects, and agent operations',
+  'write:modules': 'Create, update and archive App records. Bulk creation needs approval in Deft.',
+  'write:workspace': 'Create, edit and trash Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents.',
   offline_access: 'Keep this connector signed in by allowing secure refresh-token rotation',
 };
 
@@ -168,6 +168,7 @@ function OAuthAuthorizeContent() {
   const hasWriteAccess = selectedScopes.some(isActionScope);
   const accessLabel = hasWriteAccess ? 'Workspace helper access' : hasResourceScope ? 'Knowledge access' : 'No access chosen';
   const preset = accessPreset(selectedScopes, availableScopes);
+  const choices = narrowerChoices(selectedScopes);
 
   return (
     <AuthScreen width="xl" align="top">
@@ -185,6 +186,7 @@ function OAuthAuthorizeContent() {
             </span>
             <p className="text-[14px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
               {accessSummary(selectedScopes, user?.email ?? 'your Deft user')}
+              {' '}Ask for updates each time. Guests cannot create projects or use App records. Only owners and admins can pause agents.
             </p>
           </div>
         )}
@@ -220,8 +222,20 @@ function OAuthAuthorizeContent() {
               </div>
               {preview.scope_selection_mode === 'deft-choice' && (
                 <div className="mt-4 rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-3 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
-                  <strong className="text-[var(--on-surface)]">{preview.client.client_name} did not specify OAuth permissions.</strong>{' '}
-                  Deft started this connection in read-only mode. You can explicitly add write access below, but the AI app may still limit write actions based on its plan, workspace controls, or connection mode.
+                  <strong className="text-[var(--on-surface)]">{preview.client.client_name} lets you choose permissions here.</strong>{' '}
+                  Check the selected permissions before connecting. If a permission is missing, request it in your app and reconnect. Your plan and workspace rules still apply.
+                </div>
+              )}
+              {choices.length > 0 && (
+                <div className="mt-4">
+                  <p className="text-sm">Keep only the checked permissions for one area</p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {choices.map(({ area, scopes }) => (
+                      <button key={area} type="button" className="deft-pill min-h-11" onClick={() => setSelectedScopes(scopes)}>
+                        {area}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
@@ -288,7 +302,7 @@ function OAuthAuthorizeContent() {
                       <Cannot>Edit app records</Cannot>
                     )}
                     {canWriteWorkspace && (
-                      <Can>Manage notes, inbox, approvals, projects, and agent operations</Can>
+                      <Can>Create, edit and trash Drive documents and manage inbox, approvals, projects and agents within your role</Can>
                     )}
                     {canInvokeApps ? (
                       <Can>Run reviewed App actions as you</Can>

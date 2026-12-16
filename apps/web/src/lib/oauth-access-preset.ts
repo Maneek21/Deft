@@ -39,3 +39,25 @@ const sameScopes = (a: readonly string[], b: readonly string[]) => a.length > 0 
 export function accessPreset(selected: readonly string[], available: readonly string[]): { readOnly: boolean; all: boolean } {
   return { readOnly: sameScopes(selected, readOnlyScopes(available)), all: sameScopes(selected, available) };
 }
+
+// A shortcut can remove checked permissions only. Drive, inbox and management
+// share workspace access today, so they cannot be offered as separate grants.
+const accessAreas = {
+  Chat: ['read:messages', 'write:messages'],
+  Tasks: ['read:tasks', 'write:tasks'],
+  Wiki: ['read:wiki', 'write:wiki'],
+  Calendar: ['read:calendar', 'write:calendar'],
+  Apps: ['read:modules', 'write:modules', 'read:apps', 'invoke:apps', 'read:app-runs', 'read:app-private-resources'],
+  Workspace: ['read:workspace', 'write:workspace'],
+};
+
+export function limitAccess(selected: readonly string[], area: keyof typeof accessAreas): string[] {
+  const kept = selected.filter(scope => scope === 'offline_access' || accessAreas[area].includes(scope));
+  return kept.some(scope => scope !== 'offline_access') ? kept : [];
+}
+
+export function narrowerChoices(selected: readonly string[]) {
+  return (Object.keys(accessAreas) as (keyof typeof accessAreas)[])
+    .map(area => ({ area, scopes: limitAccess(selected, area) }))
+    .filter(choice => choice.scopes.length > 0 && choice.scopes.length < selected.length);
+}
