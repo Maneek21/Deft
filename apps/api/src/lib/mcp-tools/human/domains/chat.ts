@@ -1,7 +1,7 @@
 import { isPrivateDeftySpace } from '../../../app-private-defty-message-guard.js';
 import { getActiveOrgMembership } from '../../../org-membership.js';
 import { resolveHumanSpace } from './people.js';
-import { currentRoomNameSql, liveRoomPersonSql, activeHumanMemberSql } from './tasks.js';
+import { currentRoomNameSql, liveRoomPersonSql, activeHumanMemberSql, withCheckedReceipt } from './tasks.js';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../../../db.js';
 import { messageAuthorForAgentsSql } from '../../../message-author-for-agents.js';
@@ -31,7 +31,7 @@ import {
   resolveActiveMember,
   type HumanToolDescriptor,
 } from '../shared.js';
-import { isAlreadyCompletedReceipt, withIdempotency } from '../idempotency.js';
+import { isAlreadyCompletedReceipt } from '../idempotency.js';
 
 // Wake planning reads the committed DM. Lock both people while finding or
 // creating it, then check and lock delivery access again in the message write.
@@ -184,7 +184,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
   if (isMessageTooLong(args.content)) return errorResult(MESSAGE_TOO_LONG_ERROR);
   const rawContent = typeof args.content === 'string' ? args.content.trim() : '';
   if (!rawContent) return errorResult('message_post requires content');
-  const result = await withIdempotency('message_post', args, ctx, async () => {
+  const result = await withCheckedReceipt('message_post', args, ctx, async () => {
     if (!await getActiveOrgMembership(ctx.org_id, ctx.user_id)) return errorResult('Workspace membership required');
     if (!(await userCanSeeSpace(ctx, spaceId))) return errorResult('message_post: space not found or not visible to user');
     const refusal = await roomWriteRefusal(ctx, spaceId, 'message_post: user is not a member of this space');
@@ -255,7 +255,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
   const rawContent = typeof args.content === 'string' ? args.content.trim() : '';
   if (!rawContent) return errorResult('send_message requires content');
 
-  const result = await withIdempotency('send_message', args, ctx, async () => {
+  const result = await withCheckedReceipt('send_message', args, ctx, async () => {
     if (!await getActiveOrgMembership(ctx.org_id, ctx.user_id)) return errorResult('Workspace membership required');
     // Same mention normalisation as the web route, before any write (including
     // creating a DM space), storage and the wake decision.

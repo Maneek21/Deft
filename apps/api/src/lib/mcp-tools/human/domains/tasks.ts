@@ -1,25 +1,25 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { env } from '../../../env.js';
 import { DEFTY_EMAIL } from '../../../defty-identity.js';
-import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { McpWriteError } from '../../../mcp-intent.js';
-import { db } from '../../../db.js';
+import { db, type DbTransaction } from '../../../db.js';
 import { projectNameSchema } from '../../../input-text.js';
 import { enqueueNativeMentionPublication } from '../../../native-mentions.js';
-import { messages, orgMembers, projects, taskActivity, taskComments, tasks, savedViews } from '@deft/db/schema';
+import { mcpTokens, oauthAccessTokens, oauthAuditEvents, oauthGrants, messages, orgMembers, projects, taskActivity, taskComments, tasks, savedViews } from '@deft/db/schema';
 import { taskAliasColumns, visibleTaskSql } from '../../../task-visibility.js';
 import { projectAliasColumns, visibleProjectSql } from '../../../project-visibility.js';
 import { canShareSavedViews, savedViewProjectRefs, savedViewWriteError, visibleSavedViewSql } from '../../../saved-view-visibility.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../../../task-bundle.js';
-import { bulkUpdateTasks, BulkTaskUpdateError, bulkTaskUpdateSchema, type BulkTaskUpdateInput } from '../../../task-bulk-update.js';
+import { bulkUpdateHumanTasks, visibleHumanBulkTargets, BulkTaskUpdateError, bulkTaskUpdateSchema, type BulkTaskUpdateInput } from '../../../task-bulk-update.js';
 import { isTaskStatus, taskPriorityError, type TaskStatus } from '../../../task-priority.js';
 import { queryCompactTasks, type CompactTaskQuery } from '../../../task-compact-query.js';
 import { readableSpaceSql } from '../../../space-membership.js';
 import { resolveProjectTargetFromRows } from '../../../resolve-project-target.js';
 import { dispatchAgentEmployeeTask, publishTaskChannelEventForAssignee } from '../../../dispatch-agent-task.js';
-import { peopleViewer, personVisibleSql } from '../../../people-visibility.js';
+import { isGuestRole, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
 import { projectLifecycleRefusal, projectLifecycleWriteCondition } from '../../../project-lifecycle.js';
 import {
@@ -36,11 +36,28 @@ import { getActiveOrgMembership } from '../../../org-membership.js';
 import { isAlreadyCompletedReceipt, withIdempotency } from '../idempotency.js';
 import { personalRetryKey, read, write, id, limit } from '../schema-helpers.js';
 
+// An undecodable match returns before either callback. Keep membership
+// refusal first without changing legitimate execution or projection errors.
+export const withCheckedReceipt: typeof withIdempotency = async (tool, args, ctx, execute, options) => {
+  let handled = false;
+  const result = await withIdempotency(tool, args, ctx, () => {
+    handled = true;
+    return execute();
+  }, {...options, replay: async stored => {
+    handled = true;
+    return options?.replay ? options.replay(stored) : stored;
+  }});
+  if (!handled && result.isError && !await getActiveOrgMembership(ctx.org_id, ctx.user_id)) {
+    return errorResult('Workspace membership required');
+  }
+  return result;
+};
+
 // The shared guest response can also represent an inactive member. Check that
 // case after replay projection without doing another read on initial writes.
 export const withActiveReplay: typeof withIdempotency = async (tool, args, ctx, execute, options) => {
   let executed = false;
-  const result = await withIdempotency(tool, args, ctx, () => {
+  const result = await withCheckedReceipt(tool, args, ctx, () => {
     executed = true;
     return execute();
   }, options);
@@ -377,10 +394,59 @@ function bulkSummary(value: unknown) {
     fields: fields?.filter(field => bulkFields.has(field))};
 }
 
-async function allBulkTasksVisible(ctx: HumanToolContext, ids: string[]) {
-  const rows = await db.select({id: tasks.id}).from(tasks)
-    .where(and(inArray(tasks.id, ids), liveTaskAndProject(ctx), visibleTaskSql(ctx.user_id)));
-  return rows.length === ids.length;
+type BulkArgs = { task_ids?: string[]; updates?: Record<string, unknown>; idempotency_key?: string };
+
+// The shared implicit lookup signs raw JSON, including unknown update fields.
+// Keep its recursive key ordering and array order for old and new lookups.
+function bulkJson(value: unknown): string {
+  if (!value || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return '[' + value.map(bulkJson).join(',') + ']';
+  const record = value as Record<string, unknown>;
+  return '{' + Object.keys(record).sort().filter(k => k !== 'idempotency_key' && record[k] !== undefined)
+    .map(k => JSON.stringify(k) + ':' + bulkJson(record[k])).join(',') + '}';
+}
+
+function bulkIdentity(args: BulkArgs, ctx: HumanToolContext) {
+  const key = typeof args.idempotency_key === 'string' ? args.idempotency_key.trim() : '';
+  const fallback = key ? null : bulkJson({task_ids:args.task_ids, updates:args.updates});
+  const signature = fallback === null ? null : createHash('sha256').update('task_bulk_update:' + fallback).digest('hex');
+  const client = ctx.client_id ?? 'personal-token:' + (ctx.token_id ?? 'unknown');
+  // The legacy index caps keys. Serialize every alias together, but only the
+  // complete trimmed key can authenticate a replay. Never use the lock as proof.
+  const capped = key.slice(0, 160) || null;
+  return {client, capped, signature, identity: key ? ['explicit', key] : ['fallback', fallback!],
+    lock: JSON.stringify(['task_bulk_update', ctx.org_id, ctx.user_id, client, capped, signature])};
+}
+
+async function bulkAuthority(tx: DbTransaction, ctx: HumanToolContext, lock: boolean) {
+  const member = tx.select({role: orgMembers.role}).from(orgMembers).where(and(
+    eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.user_id, ctx.user_id), eq(orgMembers.is_active, true)));
+  const [row] = await (lock ? member.for('share') : member);
+  if (!row) return errorResult('Workspace membership required');
+  const forbidden = errorResult(new McpWriteError('FORBIDDEN').message);
+  // Transport calls carry a verified principal kind. Direct domain calls
+  // still require an active actor and the supplied scopes.
+  const scopes = ctx.scopes.includes('read:tasks') ? ['write:tasks','read:tasks'] : ['write:tasks'];
+  if (ctx.principal_kind === 'human') {
+    if (!ctx.token_id) return forbidden;
+    const token = tx.select({scopes:mcpTokens.scopes}).from(mcpTokens).where(and(
+      eq(mcpTokens.id,ctx.token_id), eq(mcpTokens.org_id,ctx.org_id), eq(mcpTokens.user_id,ctx.user_id),
+      eq(mcpTokens.principal_kind,'human'), isNull(mcpTokens.revoked_at)));
+    const [current] = await (lock ? token.for('share') : token);
+    if (!current || !scopes.every(scope => current.scopes.includes(scope))) return forbidden;
+  } else if (ctx.principal_kind === 'oauth') {
+    if (!ctx.token_id || !ctx.client_id || !ctx.grant_id) return forbidden;
+    const token = tx.select({scopes:oauthAccessTokens.scopes, grant:oauthGrants.scopes}).from(oauthAccessTokens)
+      .innerJoin(oauthGrants, eq(oauthGrants.id,oauthAccessTokens.grant_id)).where(and(
+        eq(oauthAccessTokens.id,ctx.token_id), eq(oauthAccessTokens.org_id,ctx.org_id),
+        eq(oauthAccessTokens.user_id,ctx.user_id), eq(oauthAccessTokens.client_id,ctx.client_id),
+        eq(oauthGrants.id,ctx.grant_id), eq(oauthGrants.org_id,ctx.org_id), eq(oauthGrants.user_id,ctx.user_id),
+        eq(oauthGrants.client_id,ctx.client_id), isNull(oauthGrants.revoked_at), isNull(oauthAccessTokens.revoked_at),
+        sql`${oauthAccessTokens.expires_at} > clock_timestamp()`));
+    const [current] = await (lock ? token.for('share') : token);
+    if (!current || !scopes.every(scope => current.scopes.includes(scope) && current.grant.includes(scope))) return forbidden;
+  }
+  return {guest:isGuestRole(row.role)};
 }
 
 const bulkProof = z.object({
@@ -389,19 +455,7 @@ const bulkProof = z.object({
   receiptMac: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict();
 
-// Mirror the shared lookup's trim and cap. For implicit retries bind its
-// pre-validation input too, including fields the update schema strips.
-function bulkRetryIdentity(args: Parameters<typeof humanTaskBulkUpdate>[0]) {
-  const key = typeof args.idempotency_key === 'string' ? args.idempotency_key.trim().slice(0, 160) : '';
-  if (key) return ['explicit', key];
-  const fallback = JSON.stringify({task_ids: args.task_ids, updates: args.updates}, (_, value) => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-    return Object.fromEntries(Object.keys(value).sort().filter(k => k !== 'idempotency_key').map(k => [k, value[k]]));
-  });
-  return ['fallback', fallback];
-}
-
-function bulkMac(purpose: 'request.v3' | 'receipt.v4', fields: unknown[]) {
+function bulkMac(purpose: 'request.v3' | 'receipt.v4' | 'receipt.v5', fields: unknown[]) {
   return createHmac('sha256', env.ENCRYPTION_KEY)
     .update(`deft.task_bulk_update.${purpose}\0`)
     .update(JSON.stringify(fields)).digest('hex');
@@ -415,40 +469,45 @@ function bulkReplay(ctx: HumanToolContext, input: BulkTaskUpdateInput, ids: stri
   const credential = kind === 'oauth' && ctx.grant_id ? ['grant', ctx.grant_id] : ['token', ctx.token_id];
   const connection = [kind, ctx.client_id, credential];
   const bulkRequest = 'v3:' + bulkMac('request.v3', [ctx.org_id, ctx.user_id, connection, input]);
-  let refusal: ToolResult | undefined;
-  function refuse(code: 'UNKNOWN_COMPLETION' | 'IDEMPOTENCY_CONFLICT') {
-    refusal = errorResult(new McpWriteError(code).message);
-    return refusal;
-  }
+  const refuse = (code: 'UNKNOWN_COMPLETION' | 'IDEMPOTENCY_CONFLICT') => errorResult(new McpWriteError(code).message);
   return {
-    get refusal() { return refusal; },
     storedAs(answer: ToolResult) {
       // Keep Settings' text unchanged. Authenticate the stored projection
       // separately so a rotated key isn't reported as changed user input.
       const block = answer.content[0]!;
-      const receiptMac = bulkMac('receipt.v4', [identity, bulkRequest, writeOnly, block.text]);
+      const receiptMac = bulkMac('receipt.v5', [identity, bulkRequest, writeOnly, block.text]);
       return {...answer, content: [{...block, _meta: {bulkRequest, writeOnly, receiptMac}}]};
     },
-    async replay(answer: ToolResult) {
+    async replay(tx: DbTransaction, stored: unknown, guest: boolean) {
+      const answer = stored as Partial<ToolResult> | null;
+      if (!Array.isArray(answer?.content) || answer.content.length !== 1 || answer.isError !== false) return refuse('UNKNOWN_COMPLETION');
       const block = answer.content[0];
       // Without the complete proof, an old summary and a stripped receipt
       // are indistinguishable. Neither establishes that this request ran.
-      if (!block || answer.content.length !== 1 || answer.isError ||
+      if (!block || block.type !== 'text' || typeof block.text !== 'string' ||
           !('_meta' in block) || !Object.hasOwn(block, '_meta')) return refuse('UNKNOWN_COMPLETION');
       const meta = block._meta;
       if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return refuse('UNKNOWN_COMPLETION');
       const parsed = bulkProof.safeParse({...meta});
       if (!parsed.success) return refuse('UNKNOWN_COMPLETION');
       const proof = parsed.data;
-      const expected = bulkMac('receipt.v4', [identity, proof.bulkRequest, proof.writeOnly, block.text]);
-      if (!timingSafeEqual(Buffer.from(expected), Buffer.from(proof.receiptMac))) return refuse('UNKNOWN_COMPLETION');
+      const fields = [identity, proof.bulkRequest, proof.writeOnly, block.text];
+      const matches = (version: 'receipt.v4' | 'receipt.v5') =>
+        timingSafeEqual(Buffer.from(bulkMac(version, fields)), Buffer.from(proof.receiptMac));
+      // A v4 explicit key at the cutoff may have lost a suffix. Only a
+      // shorter key or a complete implicit identity can verify an old MAC.
+      const ambiguous = identity[0] === 'explicit' && identity[1]!.length >= 160;
+      if (!matches('receipt.v5') && (ambiguous || !matches('receipt.v4'))) return refuse('UNKNOWN_COMPLETION');
       if (!timingSafeEqual(Buffer.from(bulkRequest), Buffer.from(proof.bulkRequest))) return refuse('IDEMPOTENCY_CONFLICT');
       let summary;
       try { summary = bulkSummary(JSON.parse(block.text)); }
       catch { return errorResult('Tasks not found'); }
       const updated = summary.updated_ids;
       if (new Set(updated).size !== updated.length || updated.some(id => !ids.includes(id))) return errorResult('Tasks not found');
-      if (!await allBulkTasksVisible(ctx, ids)) return errorResult('Tasks not found');
+      const visible = await visibleHumanBulkTargets(tx, ids, {orgId:ctx.org_id,userId:ctx.user_id});
+      if (guest) return textResult({status:'already_completed', replayed:true,
+        message:'This request was already completed. Read the current state with the matching read tool.'});
+      if (!visible) return errorResult('Tasks not found');
       return textResult(writeOnly && !proof.writeOnly ? {success: true, updated_ids: updated} : summary);
     },
   };
@@ -460,29 +519,51 @@ function liveTaskAndProject(ctx: HumanToolContext) {
       AND ${projects.org_id} = ${tasks.org_id} AND ${projects.is_deleted} = false AND ${visibleProjectSql(ctx.user_id)})`);
 }
 
-export async function humanTaskBulkUpdate(
-  args: { task_ids?: string[]; updates?: Record<string, unknown>; idempotency_key?: string },
-  ctx: HumanToolContext,
-): Promise<ToolResult> {
+export async function humanTaskBulkUpdate(args: BulkArgs, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:tasks');
   if (scopeError) return scopeError;
   const parsed = bulkTaskUpdateSchema.safeParse({ task_ids: args.task_ids, updates: args.updates });
   if (!parsed.success) return errorResult(parsed.error.issues[0]?.message ?? 'Invalid bulk task update');
   const ids = [...new Set(parsed.data.task_ids)];
-  const retry = bulkReplay(ctx, parsed.data, ids, bulkRetryIdentity(args));
-  const result = await withActiveReplay('task_bulk_update', args, ctx, async () => {
-    try {
-      // The shared bulk writer checks individual tasks but omits project deletion.
-      if (!await allBulkTasksVisible(ctx, ids)) return errorResult('TASK_NOT_FOUND: One or more tasks were not found or are not accessible');
-      return textResult(bulkSummary(await bulkUpdateTasks(parsed.data, { orgId: ctx.org_id, userId: ctx.user_id })));
-    } catch (err) {
-      if (err instanceof BulkTaskUpdateError) return errorResult(`${err.code}: ${err.message}`);
-      throw err;
-    }
-  }, retry);
-  // Guest redaction replaces even a safe refusal. Restore only that local
-  // error after the wrapper has had a chance to refuse inactive membership.
-  return result.isError ? result : retry.refusal ?? result;
+  const {client, capped, signature, identity, lock} = bulkIdentity(args, ctx);
+  const retry = bulkReplay(ctx, parsed.data, ids, identity);
+  const unknown = errorResult(new McpWriteError('UNKNOWN_COMPLETION').message);
+  let afterCommit: (() => Promise<void>) | undefined;
+  try {
+    const result = await db.transaction(async tx => {
+      const before = await bulkAuthority(tx, ctx, false);
+      if (!('guest' in before)) return before;
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lock}, 0))`);
+      // A separate read-committed statement sees the winner after the wait.
+      const viewer = await bulkAuthority(tx, ctx, true);
+      if (!('guest' in viewer)) return viewer;
+      const [existing] = await tx.select({metadata: oauthAuditEvents.metadata}).from(oauthAuditEvents)
+        .where(and(eq(oauthAuditEvents.org_id,ctx.org_id), eq(oauthAuditEvents.user_id,ctx.user_id),
+          eq(oauthAuditEvents.client_id,client), eq(oauthAuditEvents.event,'mcp_idempotency_result'),
+          sql`${oauthAuditEvents.metadata}->>'tool_name' = 'task_bulk_update'`,
+          capped ? sql`${oauthAuditEvents.metadata}->>'idempotency_key' = ${capped}`
+            : sql`${oauthAuditEvents.metadata}->>'fallback_signature' = ${signature}
+                AND ${oauthAuditEvents.created_at} >= statement_timestamp() - interval '2 minutes'`))
+        .orderBy(desc(oauthAuditEvents.created_at)).limit(1);
+      if (existing) return retry.replay(tx, existing.metadata?.result, viewer.guest);
+
+      const effect = await bulkUpdateHumanTasks(tx,parsed.data,{orgId:ctx.org_id,userId:ctx.user_id});
+      const answer = textResult(bulkSummary(effect.summary));
+      await tx.insert(oauthAuditEvents).values({
+        org_id:ctx.org_id, user_id:ctx.user_id, client_id:client, event:'mcp_idempotency_result',
+        metadata:{tool_name:'task_bulk_update', idempotency_key:capped, fallback_signature:signature,
+          fallback_window_seconds:signature ? 120 : null, grant_id:ctx.grant_id ?? null,
+          principal_kind:ctx.principal_kind ?? 'human', result:retry.storedAs(answer)},
+      });
+      afterCommit = effect.afterCommit;
+      return answer;
+    }, {isolationLevel:'read committed'});
+    await afterCommit?.();
+    return result;
+  } catch (err) {
+    if (!afterCommit && err instanceof BulkTaskUpdateError) return errorResult(`${err.code}: ${err.message}`);
+    return unknown;
+  }
 }
 
 export async function humanProjectList(args: { query?: string; include_archived?: boolean; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
