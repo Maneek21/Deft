@@ -8,13 +8,16 @@ import {
   taskLabels,
   tasks,
 } from '@deft/db/schema';
-import { db } from './db.js';
+import { db, type DbTransaction } from './db.js';
 import { taskPrioritySchema, taskStatusSchema } from './task-priority.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import { resolveAssignableAssigneeId } from './resolve-assignee.js';
 import { isValidTransition } from './task-status-machine.js';
 import { visibleTaskCondition } from './task-visibility.js';
+import { visibleProjectSql } from './project-visibility.js';
+import { humanTaskAssigneesVisible, lockHumanTaskActor } from './task-bundle.js';
+import { syncNotificationToAttention } from './attention.js';
 import { emitToUser, emitOrgTaskEvent } from '../socket.js';
 
 export const bulkTaskUpdateSchema = z.object({
@@ -59,13 +62,48 @@ function parseDate(value: string | null | undefined): Date | null | undefined {
 }
 
 export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTaskActor) {
+  const result = await applyBulkUpdate(input, actor);
+  await result.afterCommit();
+  return result.summary;
+}
+
+type HumanActor = Pick<BulkTaskActor, 'orgId' | 'userId'>;
+
+function liveTargets(actor: HumanActor, ids: string[]) {
+  return and(inArray(tasks.id, ids), eq(tasks.org_id, actor.orgId), eq(tasks.is_deleted, false),
+    eq(projects.org_id, actor.orgId), eq(projects.is_deleted, false),
+    visibleProjectSql(actor.userId), visibleTaskCondition(actor.userId));
+}
+
+/** Check the entire original input, even when the receipt says zero changed. */
+export async function visibleHumanBulkTargets(tx: DbTransaction, ids: string[], actor: HumanActor) {
+  if (!ids.length || ids.length > 50 || !await lockHumanTaskActor(tx, actor.orgId, actor.userId)) return false;
+  return checkBulkTargets(tx, [...new Set(ids)], actor);
+}
+
+async function checkBulkTargets(tx: DbTransaction, unique: string[], actor: HumanActor) {
+  const rows = await tx.select({ id: tasks.id }).from(tasks).innerJoin(projects, eq(tasks.project_id, projects.id))
+    .where(liveTargets(actor, unique)).orderBy(tasks.id).for('share');
+  return rows.length === unique.length;
+}
+
+/** Store grouped notifications in the same transaction. Call afterCommit only
+ * after a successful outer commit and never when replaying a receipt. */
+export async function bulkUpdateHumanTasks(tx: DbTransaction, input: BulkTaskUpdateInput, actor: HumanActor) {
+  return applyBulkUpdate(input, {orgId: actor.orgId, userId: actor.userId}, tx);
+}
+
+async function applyBulkUpdate(input: BulkTaskUpdateInput, actor: BulkTaskActor, transaction?: DbTransaction) {
+  const executor = transaction ?? db;
   const parsed = bulkTaskUpdateSchema.safeParse(input);
   if (!parsed.success) {
     throw new BulkTaskUpdateError(parsed.error.issues[0]?.message ?? 'Invalid bulk update', 'VALIDATION_ERROR');
   }
   const taskIds = [...new Set(parsed.data.task_ids)];
   const updates = parsed.data.updates;
-  const targetTasks = await db.select({
+  const viewer = transaction && await lockHumanTaskActor(transaction, actor.orgId, actor.userId);
+  if (transaction && !viewer) throw new BulkTaskUpdateError('Workspace membership required', 'FORBIDDEN', 403);
+  const query = executor.select({
     id: tasks.id,
     project_id: tasks.project_id,
     status: tasks.status,
@@ -77,12 +115,15 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   })
     .from(tasks)
     .innerJoin(projects, eq(tasks.project_id, projects.id))
-    .where(and(
+    .where(transaction ? liveTargets(actor, taskIds) : and(
       inArray(tasks.id, taskIds),
       eq(tasks.org_id, actor.orgId),
       eq(tasks.is_deleted, false),
       visibleTaskCondition(actor.userId),
     ));
+  const targetTasks = await (transaction
+    ? query.orderBy(tasks.id).for('update', {of: tasks})
+    : query);
   if (targetTasks.length !== taskIds.length) {
     throw new BulkTaskUpdateError('One or more tasks were not found or are not accessible', 'TASK_NOT_FOUND', 404);
   }
@@ -90,7 +131,9 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   let nextAssigneeId: string | null | undefined;
   if (updates.assignee_id !== undefined) {
     if (updates.assignee_id === null || updates.assignee_id === '') nextAssigneeId = null;
-    else nextAssigneeId = (await resolveAssignableAssigneeId(updates.assignee_id, actor.orgId, { visibleTo: actor.userId }))?.id;
+    else if (transaction && viewer) {
+      if (await humanTaskAssigneesVisible(transaction, viewer, [updates.assignee_id])) nextAssigneeId = updates.assignee_id;
+    } else nextAssigneeId = (await resolveAssignableAssigneeId(updates.assignee_id, actor.orgId, { visibleTo: actor.userId }))?.id;
     if (nextAssigneeId === undefined) {
       throw new BulkTaskUpdateError(
         'Assignee must be an active user or healthy agent in this organization',
@@ -125,15 +168,17 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   }
   const requestedLabelIds = [...new Set([...addLabelIds, ...removeLabelIds])];
   if (requestedLabelIds.length) {
-    const validLabels = await db.select({ id: labels.id }).from(labels)
+    const labelQuery = executor.select({ id: labels.id }).from(labels)
       .where(and(eq(labels.org_id, actor.orgId), inArray(labels.id, requestedLabelIds)));
+    const validLabels = await (transaction ? labelQuery.orderBy(labels.id).for('share') : labelQuery);
     if (validLabels.length !== requestedLabelIds.length) {
       throw new BulkTaskUpdateError('One or more labels are invalid', 'INVALID_LABEL');
     }
   }
+  const labelRows = executor.select({ task_id: taskLabels.task_id, label_id: taskLabels.label_id }).from(taskLabels)
+    .where(and(inArray(taskLabels.task_id, taskIds), inArray(taskLabels.label_id, requestedLabelIds)));
   const currentLabelRows = requestedLabelIds.length
-    ? await db.select({ task_id: taskLabels.task_id, label_id: taskLabels.label_id }).from(taskLabels)
-      .where(and(inArray(taskLabels.task_id, taskIds), inArray(taskLabels.label_id, requestedLabelIds)))
+    ? await (transaction ? labelRows.orderBy(taskLabels.task_id, taskLabels.label_id).for('update') : labelRows)
     : [];
   const currentLabelKeys = new Set(currentLabelRows.map((row) => `${row.task_id}:${row.label_id}`));
   const sameDate = (left: Date | null, right: Date | null | undefined) => right === undefined || left?.getTime() === right?.getTime();
@@ -182,7 +227,13 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   }
 
   const updatedIds = [...changedIds];
-  if (!updatedIds.length) return { success: true, requested: taskIds.length, updated: 0, updated_ids: [], fields: [] };
+  if (transaction && !await checkBulkTargets(transaction, taskIds, actor)) {
+    throw new BulkTaskUpdateError('One or more tasks were not found or are not accessible', 'TASK_NOT_FOUND', 404);
+  }
+  if (!updatedIds.length) return {
+    summary: { success: true, requested: taskIds.length, updated: 0, updated_ids: [], fields: [] },
+    afterCommit: async () => {},
+  };
 
   const updateData: Partial<typeof tasks.$inferInsert> = { updated_at: new Date() };
   if (updates.status !== undefined) updateData.status = updates.status;
@@ -192,25 +243,37 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   if (updates.start_date !== undefined) updateData.start_date = nextStartDate ?? null;
   if (updates.estimation !== undefined) updateData.estimation = updates.estimation;
 
-  await db.transaction(async (tx) => {
-    if (canonicalChangedIds.size) await tx.update(tasks).set(updateData).where(inArray(tasks.id, [...canonicalChangedIds]));
-    else await tx.update(tasks).set({ updated_at: new Date() }).where(inArray(tasks.id, updatedIds));
+  const write = async (tx: DbTransaction) => {
+    const ids = canonicalChangedIds.size ? [...canonicalChangedIds] : updatedIds;
+    await tx.update(tasks).set(canonicalChangedIds.size ? updateData : { updated_at: new Date() })
+      .where(and(eq(tasks.org_id, actor.orgId), inArray(tasks.id, ids)));
     if (labelAdds.length) await tx.insert(taskLabels).values(labelAdds).onConflictDoNothing();
-    for (const row of labelRemoves) {
-      await tx.delete(taskLabels).where(and(eq(taskLabels.task_id, row.task_id), eq(taskLabels.label_id, row.label_id)));
+    if (transaction && labelRemoves.length) {
+      // Every requested removal applies to every target. Existing pairs are
+      // locked above, and the task locks serialize new foreign-key references.
+      const removed = await tx.delete(taskLabels).where(and(inArray(taskLabels.task_id, taskIds),
+        inArray(taskLabels.label_id, removeLabelIds))).returning({ id: taskLabels.task_id });
+      if (removed.length !== labelRemoves.length) throw new BulkTaskUpdateError('Labels changed', 'CONFLICT');
+    } else {
+      for (const row of labelRemoves) {
+        await tx.delete(taskLabels).where(and(eq(taskLabels.task_id, row.task_id), eq(taskLabels.label_id, row.label_id)));
+      }
     }
     if (updates.assignee_id !== undefined && nextAssigneeId) {
       await tx.delete(taskAssignees).where(and(inArray(taskAssignees.task_id, updatedIds), eq(taskAssignees.user_id, nextAssigneeId)));
     }
     if (activityRows.length) await tx.insert(taskActivity).values(activityRows);
-  });
+  };
+  if (transaction) await write(transaction);
+  else await db.transaction(write);
 
   const assignedIds = targetTasks
     .filter((task) => updates.assignee_id !== undefined && task.assignee_id !== nextAssigneeId)
     .map((task) => task.id);
+  let notification: Awaited<ReturnType<typeof createNotificationIfAllowed>> = null;
   if (nextAssigneeId && nextAssigneeId !== actor.userId && assignedIds.length >= 3) {
     try {
-      const notification = await createNotificationIfAllowed({
+      notification = await createNotificationIfAllowed({
         org_id: actor.orgId,
         user_id: nextAssigneeId,
         type: 'task_assigned',
@@ -218,19 +281,30 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
         body: null,
         link: '/tasks?mine=1',
         metadata: { task_ids: assignedIds, grouped: true, kind: 'bulk_assign' },
-      }, { channel: 'tasks' });
-      if (notification) emitToUser(notification.org_id, nextAssigneeId, 'notification:new', notification);
+      }, { channel: 'tasks' }, transaction);
     } catch (err) {
+      if (transaction) throw err;
       console.error('Failed to write grouped bulk-assign notification:');
     }
   }
 
-  emitOrgTaskEvent(actor.orgId, 'task:bulk_updated', { task_ids: updatedIds, changed_fields: Object.entries(updates).filter(([, value]) => value !== undefined).map(([field]) => field) });
-  return {
+  let delivered = false;
+  const afterCommit = async () => {
+    if (delivered) return;
+    delivered = true;
+    if (notification) {
+      if (transaction) await syncNotificationToAttention(notification).catch(() => undefined);
+      try { emitToUser(notification.org_id, notification.user_id, 'notification:new', notification); }
+      catch { console.error('Failed to deliver grouped bulk-assign notification'); }
+    }
+    emitOrgTaskEvent(actor.orgId, 'task:bulk_updated', { task_ids: updatedIds, changed_fields: Object.entries(updates).filter(([, value]) => value !== undefined).map(([field]) => field) });
+  };
+  const summary = {
     success: true,
     requested: taskIds.length,
     updated: updatedIds.length,
     updated_ids: updatedIds,
     fields: [...new Set(activityRows.map((row) => row.field).filter(Boolean))],
   };
+  return { summary, afterCommit };
 }
