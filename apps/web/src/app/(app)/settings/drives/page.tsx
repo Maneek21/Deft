@@ -24,14 +24,14 @@ export default function SettingsDrivesPage() {
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-4xl px-4 py-6 md:px-6 md:py-8">
         <div className="mb-6 border-b pb-6" style={{ borderColor: 'var(--border)' }}>
-          <h1 className="text-2xl font-semibold tracking-tight" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
+          <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">
             Drives
           </h1>
           <p className="mt-2 max-w-2xl text-[14px] leading-6" style={{ color: 'var(--foreground-secondary)' }}>
             Private drives that need a manager.
           </p>
         </div>
-        <div className="rounded-xl p-5" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
+        <div className="deft-soft-card p-5">
           {!user ? (
             <div aria-busy="true" aria-label="Loading" className="flex flex-col gap-2" data-settings-drives-loading="">
               {[0, 1, 2].map((i) => <div key={i} className="skeleton h-16 rounded-xl" />)}

@@ -3,8 +3,9 @@
 import { useRef, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
+import { PersonAvatar } from '@/components/person-avatar';
 import { useAuth } from '@/lib/auth-context';
-import { Clock, KeyRound, Loader2, Save, X } from 'lucide-react';
+import { CheckCircle2, Clock, KeyRound, Loader2, Save, X } from 'lucide-react';
 import { SettingsSectionNav } from '@/components/settings-section-nav';
 import { BrowserNotificationSettings } from '@/components/browser-notification-settings';
 import { TwoStepSettings } from '@/components/two-step-settings';
@@ -255,7 +256,7 @@ export default function ProfileSettingsPage() {
       <div className="mx-auto max-w-4xl px-4 py-6 md:px-6 md:py-8">
         <div className="mb-6 flex flex-col gap-2 border-b pb-6 md:flex-row md:items-end md:justify-between" style={{ borderColor: 'var(--border)' }}>
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
+            <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">
               Profile
             </h1>
             <p className="mt-2 max-w-2xl text-[14px] leading-6" style={{ color: 'var(--foreground-secondary)' }}>
@@ -273,18 +274,18 @@ export default function ProfileSettingsPage() {
         <div hidden={section === 'security'}>
         <form onSubmit={handleSave} className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_240px]">
           <section className="min-w-0 space-y-5">
-            <div hidden={section !== 'identity'} className="min-w-0 rounded-xl p-5" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
-              <h2 className="mb-4 text-[15px] font-semibold" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
+            <div hidden={section !== 'identity'} className="deft-soft-card min-w-0 p-5">
+              <h2 className="mb-4 deft-section-title">
                 Work identity
               </h2>
               <div className="grid min-w-0 gap-4 md:grid-cols-2">
                 <label className="space-y-1.5">
                   <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Name</span>
-                  <input value={name} onChange={(e) => setName(e.target.value)} className="w-full rounded-lg px-3 py-2 text-[14px] outline-none" style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }} />
+                  <input value={name} onChange={(e) => setName(e.target.value)} className="deft-input w-full" />
                 </label>
                 <label className="space-y-1.5">
                   <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Title</span>
-                  <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Founder, Head Grower, Ops Lead..." className="w-full rounded-lg px-3 py-2 text-[14px] outline-none" style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }} />
+                  <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Founder, Head Grower, Ops Lead..." className="deft-input w-full" />
                 </label>
                 <div className="min-w-0 space-y-2 md:col-span-2">
                   <div className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Avatar</div>
@@ -300,9 +301,8 @@ export default function ProfileSettingsPage() {
                           title={`Avatar option ${index + 1}`}
                           className="flex h-20 w-20 shrink-0 items-center justify-center rounded-xl p-2 transition hover:scale-[1.02]"
                           style={{
-                            background: selected ? 'color-mix(in srgb, var(--accent) 14%, var(--surface))' : 'var(--surface)',
-                            border: selected ? '1px solid var(--accent)' : '1px solid var(--border)',
-                            boxShadow: selected ? '0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent)' : 'none',
+                            background: selected ? 'var(--bg-active)' : 'var(--surface)',
+                            border: selected ? '1px solid var(--primary-container)' : '1px solid var(--border)',
                           }}
                         >
                           <img src={avatar} alt="" className="h-16 w-16 rounded-full object-cover" />
@@ -321,8 +321,7 @@ export default function ProfileSettingsPage() {
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="rounded-lg px-3 py-2 text-[12px] font-medium"
-                      style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}
+                      className="deft-btn deft-btn-secondary"
                     >
                       Upload image
                     </button>
@@ -330,8 +329,7 @@ export default function ProfileSettingsPage() {
                       <button
                         type="button"
                         onClick={() => setAvatarUrl('')}
-                        className="rounded-lg px-3 py-2 text-[12px] font-medium"
-                        style={{ background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}
+                        className="deft-btn deft-btn-secondary"
                       >
                         Remove avatar
                       </button>
@@ -341,24 +339,24 @@ export default function ProfileSettingsPage() {
                 </div>
                 <label className="space-y-1.5 md:col-span-2">
                   <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Profile summary</span>
-                  <textarea value={profileSummary} onChange={(e) => setProfileSummary(e.target.value)} rows={4} placeholder="What should teammates know before working with you?" className="w-full resize-none rounded-lg px-3 py-2 text-[14px] leading-6 outline-none" style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }} />
+                  <textarea value={profileSummary} onChange={(e) => setProfileSummary(e.target.value)} rows={4} placeholder="What should teammates know before working with you?" className="deft-input w-full resize-none" />
                 </label>
                 <label className="space-y-1.5 md:col-span-2">
                   <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Expertise tags</span>
-                  <input value={expertiseTags} onChange={(e) => setExpertiseTags(e.target.value)} placeholder="pricing, greenhouse ops, buyer calls" className="w-full rounded-lg px-3 py-2 text-[14px] outline-none" style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }} />
+                  <input value={expertiseTags} onChange={(e) => setExpertiseTags(e.target.value)} placeholder="pricing, greenhouse ops, buyer calls" className="deft-input w-full" />
                   <p className="text-[11px]" style={{ color: 'var(--muted)' }}>Comma separated. These are self-declared and separate from inferred expertise.</p>
                 </label>
               </div>
             </div>
 
-            <div hidden={section !== 'preferences'} className="rounded-xl p-5" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
-              <h2 className="mb-4 text-[15px] font-semibold" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
+            <div hidden={section !== 'preferences'} className="deft-soft-card p-5">
+              <h2 className="mb-4 deft-section-title">
                 Availability and preferences
               </h2>
               <div className="grid gap-4 md:grid-cols-2">
                 <label className="space-y-1.5">
                   <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Timezone</span>
-                  <select value={timezone} onChange={(e) => setTimezone(e.target.value)} className="w-full rounded-lg px-3 py-2 text-[14px] outline-none" style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}>
+                  <select value={timezone} onChange={(e) => setTimezone(e.target.value)} className="deft-input w-full">
                     {timezoneOptions.map((tz) => <option key={tz} value={tz}>{tz}</option>)}
                   </select>
                 </label>
@@ -370,11 +368,11 @@ export default function ProfileSettingsPage() {
                 </div>
                 <label className="space-y-1.5">
                   <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Status marker</span>
-                  <input value={statusEmoji} onChange={(e) => setStatusEmoji(e.target.value)} placeholder="Optional short marker" maxLength={8} className="w-full rounded-lg px-3 py-2 text-[14px] outline-none" style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }} />
+                  <input value={statusEmoji} onChange={(e) => setStatusEmoji(e.target.value)} placeholder="Optional short marker" maxLength={8} className="deft-input w-full" />
                 </label>
                 <label className="space-y-1.5">
                   <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Status text</span>
-                  <input value={statusText} onChange={(e) => setStatusText(e.target.value)} placeholder="In field checks until 2pm" className="w-full rounded-lg px-3 py-2 text-[14px] outline-none" style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }} />
+                  <input value={statusText} onChange={(e) => setStatusText(e.target.value)} placeholder="In field checks until 2pm" className="deft-input w-full" />
                 </label>
                 <div className="space-y-3 md:col-span-2">
                   <div>
@@ -405,7 +403,7 @@ export default function ProfileSettingsPage() {
                   </div>
                   <label className="block space-y-1.5">
                     <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Keyword alerts</span>
-                    <input value={notificationKeywords} onChange={(e) => setNotificationKeywords(e.target.value)} placeholder="launch, buyer, blocker, invoice" className="w-full rounded-lg px-3 py-2 text-[14px] outline-none" style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }} />
+                    <input value={notificationKeywords} onChange={(e) => setNotificationKeywords(e.target.value)} placeholder="launch, buyer, blocker, invoice" className="deft-input w-full" />
                     <span className="block text-[11px]" style={{ color: 'var(--muted)' }}>Comma separated. A message in a channel you're in that uses one of these words or phrases alerts you. Muted channels stay silent.</span>
                   </label>
                   <BrowserNotificationSettings />
@@ -424,10 +422,10 @@ export default function ProfileSettingsPage() {
                 </label>
               </div>
               <div className="mt-4 flex flex-wrap gap-2">
-                <button type="button" onClick={handleDnd} className="rounded-lg px-3 py-2 text-[12px] font-medium" style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}>
+                <button type="button" onClick={handleDnd} className="deft-btn deft-btn-secondary">
                   Set DND
                 </button>
-                <button type="button" onClick={handleClearStatus} className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-[12px] font-medium" style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}>
+                <button type="button" onClick={handleClearStatus} className="deft-btn deft-btn-secondary">
                   <X size={13} />
                   Clear status
                 </button>
@@ -435,19 +433,13 @@ export default function ProfileSettingsPage() {
             </div>
           </section>
 
-          <aside className="space-y-5">
-            <div className="rounded-xl p-5" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
-              <h2 className="mb-3 text-[15px] font-semibold" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
+          <aside className="min-w-0 space-y-5">
+            <div className="deft-soft-card p-5">
+              <h2 className="mb-3 deft-section-title">
                 Preview
               </h2>
               <div className="flex items-start gap-3">
-                {avatarUrl ? (
-                  <img src={avatarUrl} alt="" className="h-12 w-12 rounded-full object-cover" />
-                ) : (
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full text-[18px] font-semibold text-white" style={{ background: 'var(--accent-fill)' }}>
-                    {name.charAt(0).toUpperCase() || '?'}
-                  </div>
-                )}
+                <PersonAvatar name={name} avatarUrl={avatarUrl} size={48} />
                 <div className="min-w-0">
                   <div className="truncate text-[14px] font-semibold" style={{ color: 'var(--foreground)' }}>{name || 'Unnamed'}</div>
                   <div className="truncate text-[12px]" style={{ color: 'var(--muted)' }}>{title || 'No title set'}</div>
@@ -463,8 +455,13 @@ export default function ProfileSettingsPage() {
 
           <div className="border-t pt-5 xl:col-span-2" style={{ borderColor: 'var(--border)' }}>
             {error && <div className="mb-3 text-[13px]" style={{ color: 'var(--status-red)' }}>{error}</div>}
-            {saveMessage && <div className="mb-3 text-[13px]" style={{ color: 'var(--status-green)' }}>{saveMessage}</div>}
-            <button type="submit" disabled={saving || !name.trim()} className="inline-flex min-h-10 items-center gap-2 rounded-lg px-4 py-2 text-[13px] font-semibold disabled:opacity-50" style={{ background: 'var(--settings-action)', color: 'white' }}>
+            {saveMessage && (
+              <div role="status" className="mb-3 flex items-center gap-1.5 text-[13px]" style={{ color: 'var(--status-done-fg)' }}>
+                <CheckCircle2 size={14} className="shrink-0" aria-hidden="true" />
+                {saveMessage}
+              </div>
+            )}
+            <button type="submit" disabled={saving || !name.trim()} className="deft-btn deft-btn-primary">
               {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
               Save profile & preferences
             </button>
@@ -472,17 +469,17 @@ export default function ProfileSettingsPage() {
         </form>
         </div>
         <section hidden={section !== 'security'} aria-label="Account security">
-            <div className="rounded-xl p-5" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
-              <h2 className="mb-3 flex items-center gap-2 text-[15px] font-semibold" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
+            <div className="deft-soft-card p-5">
+              <h2 className="mb-3 flex items-center gap-2 deft-section-title">
                 <KeyRound size={16} />
                 Password
               </h2>
               <div className="space-y-3">
-                <input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="Current password" className="w-full rounded-lg px-3 py-2 text-[14px] outline-none" style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }} />
-                <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="New password" className="w-full rounded-lg px-3 py-2 text-[14px] outline-none" style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }} />
+                <input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="Current password" className="deft-input w-full" />
+                <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="New password" className="deft-input w-full" />
                 {passwordError && <div className="text-[12px]" style={{ color: 'var(--status-red)' }}>{passwordError}</div>}
                 {passwordMessage && <div className="text-[12px]" style={{ color: 'var(--status-green)' }}>{passwordMessage}</div>}
-                <button type="button" onClick={handlePasswordChange} disabled={passwordSaving || !currentPassword || newPassword.length < 8} className="inline-flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-[12px] font-medium disabled:opacity-50" style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}>
+                <button type="button" onClick={handlePasswordChange} disabled={passwordSaving || !currentPassword || newPassword.length < 8} className="deft-btn deft-btn-secondary w-full">
                   {passwordSaving && <Loader2 size={13} className="animate-spin" />}
                   Change password
                 </button>
