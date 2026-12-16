@@ -5,12 +5,20 @@ import bcrypt from 'bcryptjs';
 import { eq } from 'drizzle-orm';
 import pg from 'pg';
 import { agentEmployees, mcpTokens, oauthAccessTokens, oauthGrants, orgMembers, orgs, users } from '@deft/db/schema';
-import { closeDb, db } from '../src/lib/db.js';
-import { issuePersonalMcpToken, issueScopedEmployeeMcpToken, resolveMcpPrincipal } from '../src/lib/mcp-token.js';
-import { randomToken, resolveOAuthAccessToken, sha256 } from '../src/lib/oauth-mcp.js';
-import { mcpResourceUrl } from '../src/lib/public-url.js';
+
+const databaseUrl = process.env.DEFT_TEST_DATABASE_URL;
+if (!databaseUrl || !/(?:test|ci|acceptance)/i.test(new URL(databaseUrl).pathname)) {
+  throw new Error('MCP lookup tests require a disposable DEFT_TEST_DATABASE_URL');
+}
 
 test('MCP resolves live credentials and bounds usage writes', async (t) => {
+  process.env.DATABASE_URL = databaseUrl;
+  const { closeDb, db } = await import('../src/lib/db.js');
+  const {
+    issuePersonalMcpToken, issueScopedEmployeeMcpToken, resolveMcpPrincipal, mcpTokenVerificationCacheForTests: cache,
+  } = await import('../src/lib/mcp-token.js');
+  const { randomToken, resolveOAuthAccessToken, sha256 } = await import('../src/lib/oauth-mcp.js');
+  const { mcpResourceUrl } = await import('../src/lib/public-url.js');
   const orgId = randomUUID();
   const userId = randomUUID();
   const employeeId = randomUUID();
@@ -43,8 +51,14 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
   let reads = 0;
   let writes = 0;
   let affected = 0;
+  let revokeBeforeUse = false;
   const query = pg.Pool.prototype.query;
   t.mock.method(pg.Pool.prototype, 'query', async function (this: pg.Pool, ...args: unknown[]) {
+    const statement = (args[0] as { text?: string }).text ?? '';
+    if (revokeBeforeUse && /^update "oauth_access_tokens" set "last_used_at"/i.test(statement)) {
+      revokeBeforeUse = false;
+      await db.update(oauthAccessTokens).set({ revoked_at: new Date() }).where(byOrg);
+    }
     const result = await Reflect.apply(query, this, args) as pg.QueryResult;
     if (result.command === 'SELECT') reads++;
     if (result.command === 'UPDATE') {
@@ -70,6 +84,20 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
   const before = affected;
   await resolveMcpPrincipal(token);
   assert.equal(affected, before + 1);
+  await db.update(oauthAccessTokens).set({ last_used_at: null }).where(byOrg);
+  revokeBeforeUse = true;
+  await resolveMcpPrincipal(token);
+  assert.equal(revokeBeforeUse, false);
+  const [afterRace] = await db.select({ used: oauthAccessTokens.last_used_at }).from(oauthAccessTokens).where(byOrg);
+  assert.equal(afterRace?.used, null);
+
+  async function assertRefusedWithoutFallback() {
+    reads = writes = 0;
+    cache.clear();
+    await assert.rejects(resolveMcpPrincipal(token), { status: 401, code: 'unauthorized', message: 'Invalid bearer token' });
+    assert.deepEqual([reads, writes, cache.stats().bcrypt_compares], [1, 0, 0]);
+  }
+  await assertRefusedWithoutFallback();
 
   const refused = (status: number, message: string) =>
     assert.rejects(resolveOAuthAccessToken(token), { status, message });
@@ -80,6 +108,7 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
   await refused(401, 'Invalid OAuth access token');
   await db.update(oauthAccessTokens).set({ revoked_at: null }).where(byOrg);
   await refused(401, 'OAuth access token expired');
+  await assertRefusedWithoutFallback();
   await db.update(oauthAccessTokens).set({ expires_at: future }).where(byOrg);
   await refused(403, 'OAuth token audience does not match this MCP server');
   await db.update(oauthAccessTokens).set({ resource }).where(byOrg);
@@ -100,6 +129,24 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
   });
   const gateway = await resolveMcpPrincipal(legacy);
   assert.ok(gateway.kind === 'agent' && gateway.gateway_employees[0]?.employee_id === employeeId && !gateway.token_id);
+  for (const raw of ['deft_' + randomBytes(12).toString('hex'), ...['deft_oat', 'deft_ort', 'deft_oac', 'deft_mcp'].map(p => randomToken(p))]) {
+    await db.update(agentEmployees).set({ mcp_token_hash: await bcrypt.hash(raw, 4) }).where(eq(agentEmployees.org_id, orgId));
+    cache.clear();
+    const historical = await resolveMcpPrincipal(raw);
+    assert.ok(historical.kind === 'agent' && historical.gateway_employees[0]?.employee_id === employeeId && !historical.token_id);
+  }
+  for (const prefix of ['deft_oat', 'deft_ort', 'deft_oac', 'deft_mcp']) {
+    const raw = randomToken(prefix);
+    const issued = await issueScopedEmployeeMcpToken({ orgId, employeeId, rawToken: raw, bcryptRounds: 4 });
+    assert.equal((await resolveMcpPrincipal(raw)).token_id, issued.tokenId);
+    cache.clear();
+    await assert.rejects(resolveMcpPrincipal(raw + 'x'), { status: 401 });
+    assert.equal(cache.stats().prefix_compares, 1);
+    assert.equal(cache.stats().gateway_compares, 0);
+    await db.update(mcpTokens).set({ revoked_at: now }).where(eq(mcpTokens.id, issued.tokenId));
+    await assert.rejects(resolveMcpPrincipal(raw), { status: 401 });
+    assert.equal(cache.stats().gateway_compares, 0);
+  }
   const employee = await issueScopedEmployeeMcpToken({ orgId, employeeId, bcryptRounds: 4 });
   for (const [issued, kind, expectedReads] of [[personal, 'human', 2], [employee, 'agent', 3]] as const) {
     writes = 0;
@@ -111,4 +158,15 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
     await db.update(mcpTokens).set({ revoked_at: now }).where(eq(mcpTokens.id, issued.tokenId));
     await assert.rejects(resolveMcpPrincipal(issued.raw), { status: 401 });
   }
+  // A prefix alone cannot select the employee. An exact match, even a
+  // revoked one, must decide before the OAuth credential is used.
+  await issueScopedEmployeeMcpToken({ orgId, employeeId, rawToken: token + 'x', bcryptRounds: 4 });
+  assert.equal((await resolveMcpPrincipal(token)).kind, 'oauth');
+  const overlap = await issueScopedEmployeeMcpToken({ orgId, employeeId, rawToken: token, bcryptRounds: 4 });
+  await db.update(oauthAccessTokens).set({ last_used_at: null }).where(byOrg);
+  assert.equal((await resolveMcpPrincipal(token)).token_id, overlap.tokenId);
+  await db.update(mcpTokens).set({ revoked_at: now }).where(eq(mcpTokens.id, overlap.tokenId));
+  await assert.rejects(resolveMcpPrincipal(token), { status: 401 });
+  const [unused] = await db.select({ used: oauthAccessTokens.last_used_at }).from(oauthAccessTokens).where(byOrg);
+  assert.equal(unused?.used, null);
 });

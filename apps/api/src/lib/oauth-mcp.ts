@@ -4,6 +4,7 @@ import { db } from './db.js';
 import { lastUseUpdate } from './headless-auth-last-use.js';
 import { appPublicUrl, mcpResourceUrl, oauthIssuerUrl } from './public-url.js';
 import {
+  mcpTokens,
   oauthAccessTokens,
   oauthAuthorizationCodes,
   oauthAuditEvents,
@@ -389,7 +390,7 @@ export async function refreshOAuthAccessToken(params: {
   return issueTokensForGrant(grant.id, grant.org_id, grant.user_id, grant.client_id, resource, grant.scopes, refresh.id);
 }
 
-export async function resolveOAuthAccessToken(bearer: string): Promise<OAuthAccessPrincipal> {
+async function lookupOAuthAccessToken(bearer: string) {
   // Keep the token even when related rows are missing so the original
   // token, expiry, audience, grant and membership errors retain precedence.
   const [row] = await db
@@ -407,6 +408,7 @@ export async function resolveOAuthAccessToken(bearer: string): Promise<OAuthAcce
       profile: oauthGrants.connector_profile,
       active: orgMembers.is_active,
       role: orgMembers.role,
+      prefixCandidate: mcpTokens.id,
     })
     .from(oauthAccessTokens)
     .leftJoin(oauthGrants, and(
@@ -421,8 +423,30 @@ export async function resolveOAuthAccessToken(bearer: string): Promise<OAuthAcce
       eq(orgMembers.org_id, orgs.id),
       eq(orgMembers.user_id, oauthAccessTokens.user_id),
     ))
+    // A custom employee key can share the OAuth namespace. Only presence
+    // matters here. The normal ordered prefix lookup decides any collision.
+    .leftJoin(mcpTokens, eq(mcpTokens.token_prefix, bearer.slice(0, 18)))
     .where(eq(oauthAccessTokens.token_hash, sha256(bearer)))
     .limit(1);
+  return row;
+}
+
+export async function resolveOAuthAccessToken(bearer: string): Promise<OAuthAccessPrincipal> {
+  return finishOAuthAccessToken(await lookupOAuthAccessToken(bearer));
+}
+
+export async function resolveUnambiguousOAuthToken(
+  bearer: string,
+): Promise<OAuthAccessPrincipal | 'prefix-match' | null> {
+  const row = await lookupOAuthAccessToken(bearer);
+  if (!row) return null;
+  if (row.prefixCandidate !== null) return 'prefix-match';
+  return finishOAuthAccessToken(row);
+}
+
+async function finishOAuthAccessToken(
+  row: Awaited<ReturnType<typeof lookupOAuthAccessToken>>,
+): Promise<OAuthAccessPrincipal> {
   if (!row || row.revoked_at) throw new OAuthMcpError(401, 'unauthorized', 'Invalid OAuth access token');
   if (row.expires_at.getTime() < Date.now()) throw new OAuthMcpError(401, 'unauthorized', 'OAuth access token expired');
   if (row.resource !== mcpResourceUrl()) throw new OAuthMcpError(403, 'forbidden', 'OAuth token audience does not match this MCP server');

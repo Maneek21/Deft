@@ -12,12 +12,12 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import bcrypt from 'bcryptjs';
-import { eq, and, isNotNull, isNull, sql } from 'drizzle-orm';
+import { eq, and, isNotNull, isNull, notExists, sql } from 'drizzle-orm';
 import { db } from './db.js';
 import { lastUseUpdate } from './headless-auth-last-use.js';
 import { agentEmployees, mcpTokens, orgMembers } from '@deft/db/schema';
 import type { TrustLevel } from './mcp-tools/types.js';
-import { OAuthMcpError, resolveOAuthAccessToken } from './oauth-mcp.js';
+import { OAuthMcpError, resolveOAuthAccessToken, resolveUnambiguousOAuthToken } from './oauth-mcp.js';
 import { VerifiedBearerCache, firstMatchInOrder, verifiedBearerKey } from './verified-bearer-cache.js';
 
 const BCRYPT_ROUNDS = 10;
@@ -368,6 +368,10 @@ function gatewayResult(row: GatewayRow): ResolvedGateway {
 }
 
 export async function resolveGatewayToken(bearer: string): Promise<ResolvedGateway> {
+  return lookupGatewayToken(bearer, false);
+}
+
+async function lookupGatewayToken(bearer: string, legacyOnly: boolean): Promise<ResolvedGateway> {
   if (!bearer || bearer.length < 16) {
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed bearer token');
   }
@@ -376,6 +380,13 @@ export async function resolveGatewayToken(bearer: string): Promise<ResolvedGatew
     isNotNull(agentEmployees.mcp_token_hash),
     eq(agentEmployees.is_active, true),
     eq(agentEmployees.is_deleted, false),
+    // A first-class hash mirrored on its employee was already checked by
+    // prefix. Only historical hashes lack a searchable credential record.
+    legacyOnly ? notExists(db.select({ id: mcpTokens.id }).from(mcpTokens).where(and(
+      eq(mcpTokens.org_id, agentEmployees.org_id),
+      eq(mcpTokens.agent_employee_id, agentEmployees.id),
+      eq(mcpTokens.token_hash, agentEmployees.mcp_token_hash),
+    ))) : undefined,
   );
   const cacheKey = verifiedBearerKey(bearer);
 
@@ -436,9 +447,11 @@ export async function resolveMcpPrincipal(bearer: string): Promise<ResolvedMcpPr
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed bearer token');
   }
 
-  if (bearer.startsWith('deft_oat_')) {
+  async function resolveOAuth(checkPrefix: boolean): Promise<McpHumanPrincipal | 'prefix-match' | null> {
     try {
-      const { connector_profile: _profile, ...principal } = await resolveOAuthAccessToken(bearer);
+      const oauth = checkPrefix ? await resolveUnambiguousOAuthToken(bearer) : await resolveOAuthAccessToken(bearer);
+      if (!oauth || oauth === 'prefix-match') return oauth;
+      const { connector_profile: _profile, ...principal } = oauth;
       return principal;
     } catch (err) {
       if (!(err instanceof OAuthMcpError)) throw err;
@@ -446,9 +459,8 @@ export async function resolveMcpPrincipal(bearer: string): Promise<ResolvedMcpPr
       throw new McpAuthError(err.status, err.code, err.message);
     }
   }
-  if (bearer.startsWith('deft_ort_') || bearer.startsWith('deft_oac_')) {
-    throw new McpAuthError(401, 'unauthorized', 'Invalid bearer token');
-  }
+  const oauth = bearer.startsWith('deft_oat_') ? await resolveOAuth(true) : null;
+  if (oauth && oauth !== 'prefix-match') return oauth;
 
   const tokenCandidates = await db
       .select({
@@ -587,13 +599,13 @@ export async function resolveMcpPrincipal(bearer: string): Promise<ResolvedMcpPr
     return principal;
   }
 
-  // Employee keys include both unprefixed values and historical deft_ keys.
-  // Only the personal namespace rules out a legacy employee match here.
-  if (bearer.startsWith('deft_mcp_')) {
-    throw new McpAuthError(401, 'unauthorized', 'Invalid bearer token');
+  if (oauth === 'prefix-match') {
+    // Re-read after a potentially slow bcrypt comparison.
+    const resolved = await resolveOAuth(false);
+    if (resolved && resolved !== 'prefix-match') return resolved;
   }
-
-  const agent = await resolveGatewayToken(bearer);
+  const typed = /^deft_(?:oat|ort|oac|mcp)_/.test(bearer);
+  const agent = await lookupGatewayToken(bearer, typed);
   return { kind: 'agent', ...agent, scopes: [] };
 }
 
