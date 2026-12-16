@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Bot, Check, ChevronDown, Code2, Copy, Globe2, KeyRound, Plug, Wrench } from 'lucide-react';
 import { api } from '@/lib/api';
@@ -460,6 +460,7 @@ function CopyControl({
 }
 
 export default function McpAccessPage() {
+  const permissionId = useId();
   useSetPageContext(<span className="text-sm font-semibold">Personal AI connections</span>, []);
   const [guest, setGuest] = useState<boolean | null>(null);
   const [tokens, setTokens] = useState<McpToken[]>([]);
@@ -1236,11 +1237,16 @@ export default function McpAccessPage() {
                         <label key={scope} className="flex cursor-pointer items-start gap-3 py-3 text-sm leading-5">
                           <input
                             type="checkbox"
+                            aria-labelledby={`${permissionId}-label-${scope}`}
+                            aria-describedby={`${permissionId}-scope-${scope}`}
                             checked={customScopes.includes(scope)}
                             onChange={() => toggleCustomScope(scope)}
                             className="mt-1 shrink-0"
                           />
-                          <span>{permissionLabel(scope, guest)} <code className="block text-xs">{scope}</code></span>
+                          <span>
+                            <span id={`${permissionId}-label-${scope}`}>{permissionLabel(scope, guest)}</span>
+                            <code id={`${permissionId}-scope-${scope}`} className="block text-xs">{scope}</code>
+                          </span>
                         </label>
                       ))}
                       {selectedScopes.length === 0 && (
