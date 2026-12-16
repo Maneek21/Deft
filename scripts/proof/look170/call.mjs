@@ -1,6 +1,7 @@
 // A real call for the pictures: Kai starts it in his own window and the person in the picture joins, both in this
 // browser with a silent microphone. No call server is needed, because the two windows reach each other directly.
-// A row asks for it with "call": { "incoming": true } or { "join": true, "open": true, "notices": true }.
+// A row asks for it with "call": { "incoming": true } or { "join": true, "open": true, "video": true, "notices": true }
+// ("video": the person's camera on, a made-up picture from the browser's own test camera).
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -57,6 +58,7 @@ export async function startCall({ cam, browser, visit, call, mode, device, datab
       if (await ring.waitFor({ timeout: 4000 }).then(() => true, () => false)) await ring.click();
       else await cam.steps(page, quiet, [{ click: 'Join huddle in*' }], 'owner');
       if (call.open) await cam.steps(page, quiet, [{ click: ['Expand huddle', 'Open huddle in*'] }], 'owner');
+      if (call.video) await cam.steps(page, quiet, [{ click: 'Turn camera on' }], 'owner');
       await shows(page, '0:15');
       if (call.notices) {
         const me = await page.evaluate(() => JSON.parse(atob(localStorage.getItem('deft-access-token').split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))));

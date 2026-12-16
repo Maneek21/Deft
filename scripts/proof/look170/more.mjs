@@ -16,6 +16,7 @@ import { longContent } from './long.mjs';
 import { installApp } from './app.mjs';
 import { papers } from './papers.mjs';
 import { talk } from './talk.mjs';
+import { sim1 } from './sim1.mjs';
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = arg('base');
@@ -97,6 +98,8 @@ const app = await installApp({ nadia, step });
 const others = Object.fromEntries(['kai', 'mei'].map((k) => [k, sharedSession(state, BASE, k, people[k])]));
 const paper = await papers({ base: BASE, nadia, as: (k) => others[k], state, scout, tool, sql, lit, step, drive: long.longDrive });
 const chat = await talk({ base: BASE, nadia, as: (k) => others[k], state, sql, lit, step, newId });
+// ---- screen fixes, batch 1: an agent at its daily limit that never connected, and a DM with the connected one ----
+const sim = await sim1({ nadia, state, scout, tool, sql, lit, step, people });
 
 // ---- Defty ----
 await step('a Defty answer', async () => {
@@ -153,6 +156,8 @@ const vars = {
   approval: one(`SELECT id FROM agent_actions WHERE approval_status = 'pending' AND params::text LIKE '%which day this week can you confirm%' ORDER BY created_at DESC LIMIT 1;`),
   ...long, ...app, ...paper, ...chat,
 };
+// {me} and {myName}: each person's own, next to what they already have of their own.
+for (const [k, v] of Object.entries(sim)) vars[k] = v && typeof v === 'object' && vars[k] && typeof vars[k] === 'object' ? { ...vars[k], ...v } : v;
 state.sessions = { ...state.sessions, nadia: nadia.toJSON(), ...Object.fromEntries(Object.entries(others).map(([k, s]) => [k, s.toJSON()])) };
 delete state.password;
 fs.writeFileSync(file, JSON.stringify(state, null, 2));

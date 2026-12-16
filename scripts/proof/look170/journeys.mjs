@@ -3,6 +3,9 @@
 //   theme     the Appearance page: dark, another highlight, then Chat, then a reload
 //   motion    the micro animations: a switch, a checkbox, tabs, screens, channels, a menu, a dialog, a toast, a new
 //             message, the side menu folding (motion-reduced: the same with reduced motion, where all is instant)
+//   toasts    the DM with the agent and two waiting cards while toasts arrive: Approve and Dismiss, a card's button at the
+//             top of the list, the header's buttons and the message box must each be clear of every toast and take a
+//             real click, on every device the job names (phone, short phone, tablet, laptop): a covered one makes the job red
 // The agent is a script that uses the public MCP calls. What the app does not offer is written down, not hidden.
 // Usage: node look170/journeys.mjs --base <url> --private <dir> --out <dir>   (env JOB)
 import fs from 'node:fs';
@@ -320,6 +323,304 @@ const journeys = {
       note.after_reload = await page.evaluate(() => ({ mode: localStorage.getItem('deft-theme'), dark: document.documentElement.classList.contains('dark') || !document.documentElement.classList.contains('light'), highlight: document.documentElement.dataset.accent ?? null }));
     },
   },
+  // Toasts in an open conversation (screen fixes batch 1, U2): the DM with Scout holds two approval cards; Kai mentions
+  // you in #general, so toasts arrive while the DM is open. First one long toast alone; then, twice each time, with a
+  // card's main button and its Dismiss put at the foot of the messages where the newest card sits, and once with a
+  // card's button at the top of the list. Each such button, the message box and every button in the conversation's
+  // header must be clear of every toast and take a real click (Playwright refuses a click another element would catch).
+  // Where one card stands for all (below 640 px wide or 500 px high) it must say "N new messages"; elsewhere each toast
+  // is its own card. First a burst of four within about 3 s: a card's main button, Dismiss and Details. On every device a covered control, or a click that does not reach it, stops the film and the job
+  // goes red: since round 2 the rule holds at every width (a tablet too), not only on a phone.
+  // Round 4: then a late card: with a burst up (in the corner where the list's end leaves it room), the agent's approval
+  // card arrives at the foot of the messages; its buttons must take a press, with no notice over them.
+  toasts: {
+    path: '/chat?space={agentDm}',
+    async play(page, note) {
+      const dm = cam.vars.agentDm;
+      if (!dm) throw new Error('the seed has no DM with the agent');
+      const oneCard = await page.evaluate(() => matchMedia('(max-width: 639.98px), (max-height: 499.98px)').matches);
+      note.one_card = oneCard;
+      note.strict = true;
+      note.checks = [];
+      await agent.initialize();
+      await tool('fetch_unread', {}).catch(() => {});
+      // Two fresh cards, raised while the DM is open. Every device plays on the same stack, so each run marks its
+      // cards' words: a card is then found by its whole words, never by an earlier run's card that says the same.
+      const run = `run ${Date.now().toString(36).slice(-5)}`;
+      const asks = [
+        { words: 'Please post the beta survey link in the launch channel. Show me first.', content: `Beta survey for the launch teams: five questions, two minutes. Link in the brief (${run}).` },
+        { words: 'Please post the demo time in the launch channel. Show me first.', content: `The launch demo is on Wednesday at 16:00 in the big room and on the call (${run}).` },
+      ];
+      note.run = run;
+      for (const ask of asks) {
+        const asked = await nadia.post(`/api/messages/${dm}`, { content: `<p>${ask.words}</p>` });
+        await tool('fetch_unread', {}).catch(() => {});
+        await tool('request_human_approval', { action: 'send_message', summary: `Post this in the launch channel: ${ask.content.slice(0, 40)}`,
+          params: { source_message_id: (asked.message ?? asked).id, target: { space_id: state.ids.spaces.launch }, content: ask.content } });
+        await pause(1500);
+      }
+      // Each card by the words it would post; if a card does not show them, the two newest cards.
+      let cards = asks.map((ask) => page.locator('section[data-approval-card]').filter({ hasText: `(${run})` }).filter({ hasText: ask.content.slice(0, 30) }).last());
+      try {
+        for (const card of cards) await card.waitFor({ timeout: 12_000 });
+        note.cards_by = 'their words';
+      } catch {
+        const all = page.locator('section[data-approval-card]');
+        await all.nth(1).waitFor({ timeout: 12_000 });
+        const n = await all.count();
+        cards = [all.nth(n - 2), all.last()];
+        note.cards_by = 'order';
+      }
+      await pause(1500);
+      let mention = 0;
+      const titles = () => page.locator('[data-notification-toast] [data-toast-title]').allInnerTexts();
+      // The toasts that showed must be the real ones: one card saying how many where one stands for all, else each.
+      const sayWhatCame = async (name, count) => {
+        const shown = (await titles()).map((t) => t.trim());
+        note.checks.push({ name: `${name}: what shows`, titles: shown });
+        if (oneCard) {
+          const many = /^(\d+) new messages$/.exec(shown[0] ?? '');
+          if (shown.length !== 1 || (count > 1 ? !many || Number(many[1]) < count : !/mentioned you/.test(shown[0]))) throw new Error(`${name}: expected one card for ${count}, saw ${JSON.stringify(shown)}`);
+        } else if (shown.length < Math.min(count, 3)) throw new Error(`${name}: expected ${count} cards, saw ${JSON.stringify(shown)}`);
+      };
+      const toastsArrive = async (name, words = ['can you check the launch checklist before noon?', 'the status page copy is ready for you too.']) => {
+        for (const said of words) {
+          mention += 1;
+          await kai.post(`/api/messages/${state.ids.spaces.general}`, { content: `<p><@${nadia.userId}|Nadia Okafor> ${said} (${mention})</p>` });
+          await pause(400);
+        }
+        await page.locator('[data-notification-toast]').first().waitFor({ state: 'visible', timeout: 10_000 });
+        await pause(600);
+        await sayWhatCame(name, words.length);
+      };
+      // Where a target is, whether a toast (or the "Jump to latest" pill) lies over any part of it, whether a press at its
+      // centre reaches it, and what that press would reach instead.
+      const look = (target) => target.evaluate((el) => {
+        const b = el.getBoundingClientRect();
+        const toasts = [...document.querySelectorAll('[data-notification-toast]')].map((t) => t.getBoundingClientRect()).filter((t) => t.width > 0 && t.height > 0);
+        const pill = [...document.querySelectorAll('button')].find((one) => one !== el && one.textContent.includes('Jump to latest') && one.getBoundingClientRect().height > 0);
+        const p = pill?.getBoundingClientRect();
+        const crosses = (t) => t.left < b.right && t.right > b.left && t.top < b.bottom && t.bottom > b.top;
+        const hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+        const named = (one) => !one ? 'nothing' : `${one.tagName.toLowerCase()}${one.closest('[data-notification-toast]') ? ' in a toast' : ''}: ${(one.getAttribute('aria-label') ?? one.textContent ?? '').trim().slice(0, 30)}`;
+        return {
+          toasts: toasts.length,
+          over: toasts.some(crosses),
+          pill_over: Boolean(p && crosses(p)),
+          reached: Boolean(hit && (el === hit || el.contains(hit))),
+          hit: named(hit),
+          at: [Math.round(b.top), Math.round(b.bottom)], toastsAt: toasts.map((t) => [Math.round(t.top), Math.round(t.bottom)]),
+        };
+      });
+      const check = async (name, target) => {
+        const seen = { name, ...(await look(target)) };
+        note.checks.push(seen);
+        if (!seen.toasts) throw new Error(`${name}: no toast showed, so nothing was tested`);
+        if (seen.over || !seen.reached) throw new Error(`${name}: a toast covers it ${JSON.stringify(seen)}`);
+        if (seen.pill_over) throw new Error(`${name}: "Jump to latest" covers it ${JSON.stringify(seen)}`);
+      };
+      const composer = page.locator('[contenteditable="true"]').last();
+      // Every button of the conversation's header (both rows), clear of the toasts, and a real click would reach it.
+      const headerClear = async (name) => {
+        await page.evaluate(() => {
+          if (document.querySelector('[data-room-header]')) return;
+          const more = [...document.querySelectorAll('button[aria-label]')].find((b) => /^(More space actions|Catch up on this space)$/.test(b.getAttribute('aria-label') ?? ''));
+          more?.closest('.border-b')?.setAttribute('data-journey-header', '');
+        });
+        const buttons = page.locator('[data-room-header] button, [data-journey-header] button').filter({ visible: true });
+        const count = await buttons.count();
+        if (!count) throw new Error(`${name}: no header buttons found`);
+        for (let i = 0; i < count; i += 1) {
+          const one = buttons.nth(i);
+          await check(`${name}: header "${(await one.getAttribute('aria-label')) ?? (await one.innerText()).trim().slice(0, 30)}"`, one);
+          await one.click({ trial: true, timeout: 3000 });
+        }
+      };
+      // The button sits at the foot of the messages, where a new card lands, then the toasts arrive and it is pressed.
+      const pressWithToasts = async (name, button) => {
+        await button.evaluate((el) => el.scrollIntoView({ block: 'end' }));
+        await pause(600);
+        await toastsArrive(name);
+        await check(name, button);
+        await check(`${name}: the message box`, composer);
+        await headerClear(name);
+        const b = await button.boundingBox();
+        if (b) { await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 18 }); await pause(300); }
+        await button.click({ timeout: 4000 });
+        note.checks.at(-2).clicked = true;
+        await pause(1500);
+      };
+      // A burst: four mentions within about 3 s, with card 1 at the foot of the messages. Right after, its main button
+      // (Review, or the button that approves), Dismiss and Details each take a press at their middle: elementFromPoint
+      // finds the button and Playwright's own click check lands on it (a trial click for the two that would answer the
+      // card; Details is pressed for real, twice). No notice, "+1 more" or summary card lies over the card or the message box.
+      {
+        // The newest card, with the list at its latest message (as the sim case has it), the card brought whole into view.
+        const card = cards[cards.length - 1];
+        await card.evaluate((el) => { const list = el.closest('.overflow-y-auto'); if (list) list.scrollTop = list.scrollHeight; });
+        await pause(600);
+        await card.evaluate((el) => el.scrollIntoView({ block: 'nearest' }));
+        await pause(600);
+        const parts = {
+          main: card.locator('button.deft-btn-primary').first(),
+          Dismiss: card.getByRole('button', { name: /^(Dismiss|Decline|Reject)$/ }).first(),
+          Details: card.getByRole('button', { name: 'Details', exact: true }).first(),
+        };
+        // Before the burst: all three buttons inside what the list shows, and no "Jump to latest" over the list's end.
+        const inList = {};
+        for (const [name, button] of Object.entries(parts)) {
+          inList[name] = await button.evaluate((el) => {
+            const b = el.getBoundingClientRect();
+            const list = el.closest('.overflow-y-auto')?.getBoundingClientRect();
+            return Boolean(list && b.top >= list.top - 0.5 && b.bottom <= list.bottom + 0.5 && b.height > 0);
+          });
+        }
+        note.burst_before = inList;
+        const missing = Object.entries(inList).filter(([, inside]) => !inside).map(([name]) => name);
+        if (missing.length) throw new Error(`a burst of four: before it, not all of the card's buttons fit in the list: ${missing.join(', ')} outside`);
+        const started = Date.now();
+        await toastsArrive('a burst of four', ['the launch checklist is up.', 'the status page copy is ready.', 'the badges are at the desk.', 'the van leaves at three.'].map((w) => `${w} (burst)`));
+        note.burst_ms = Date.now() - started;
+        for (const [name, button] of Object.entries(parts)) await check(`a burst of four: ${name}`, button);
+        await check('a burst of four: the message box', composer);
+        const over = await card.evaluate((el) => {
+          const whole = el.getBoundingClientRect();
+          const box = el.closest('.overflow-y-auto')?.getBoundingClientRect() ?? whole;
+          const c = { left: Math.max(whole.left, box.left), right: Math.min(whole.right, box.right), top: Math.max(whole.top, box.top), bottom: Math.min(whole.bottom, box.bottom) };
+          if (c.right <= c.left || c.bottom <= c.top) return 0;
+          return [...document.querySelectorAll('[data-notification-toasts-top], [data-notification-toast], [aria-label="Notifications"] > button')]
+            .map((n) => n.getBoundingClientRect()).filter((n) => n.height > 0 && n.left < c.right && n.right > c.left && n.top < c.bottom && n.bottom > c.top).length;
+        });
+        // "Jump to latest" is checked button by button above (check).
+        note.checks.push({ name: 'a burst of four: notices over the card', over });
+        if (over) throw new Error(`a burst of four: ${over} notice(s) over the approval card`);
+        await parts.main.click({ trial: true, timeout: 3000 });
+        await parts.Dismiss.click({ trial: true, timeout: 3000 });
+        await parts.Details.click({ timeout: 3000 });
+        await pause(500);
+        await parts.Details.click({ timeout: 3000 });
+        await headerClear('a burst of four');
+        await pause(7000);
+      }
+      // Late card (round 4, A): the list ends in short lines, so the burst may stand in the corner (w820s); while it is up,
+      // the agent's approval card arrives at the foot of the messages, under the corner. Within one look (200 ms) the
+      // notices move under the header, once: the card's main button, Dismiss and Details each take a press at their
+      // middle (elementFromPoint), and no notice, "+1 more" or summary card lies over any of them.
+      {
+        const late = { words: 'Van time?', content: `The van leaves the office at 15:00 for the venue (${run}).` };
+        const asked = await nadia.post(`/api/messages/${dm}`, { content: `<p>${late.words}</p>` });
+        await tool('fetch_unread', {}).catch(() => {});
+        for (const short of ['ok', 'thanks']) { await nadia.post(`/api/messages/${dm}`, { content: `<p>${short}</p>` }); await pause(300); }
+        await pause(1200);
+        await composer.evaluate((el) => { const list = [...document.querySelectorAll('.overflow-y-auto')].find((one) => one.querySelector('.deft-call-room')) ?? el.closest('.flex-col')?.querySelector('.overflow-y-auto'); if (list) list.scrollTop = list.scrollHeight; });
+        await pause(600);
+        // Conductor fix (round 4 films): the agent's card shows 10-20 s after the request, longer than a notice stays,
+        // so the card was asked for first, the burst then comes, and one more notice keeps the burst up every 2.5 s
+        // until the card shows (at most 10 more). The burst's place is decided before the card exists, as in the
+        // case the round fixes; what the tool answered and the approval reads are kept so a stop says why.
+        const where = () => page.evaluate(() => ({
+          top: [...document.querySelectorAll('[data-notification-toasts-top] [data-notification-toast]')].filter((n) => n.getBoundingClientRect().height > 0).length,
+          corner: [...document.querySelectorAll('#deft-bottom-notices [data-notification-toast]')].filter((n) => n.getBoundingClientRect().height > 0).length,
+        }));
+        const lateReads = [];
+        const onLateResponse = (r) => { try { const u = new URL(r.url()); if (/\/api\/(agent|inbox|attention|spaces)/.test(u.pathname)) lateReads.push(`${r.status()} ${r.request().method()} ${u.pathname}${u.search.slice(0, 50)}`); } catch {} };
+        page.on('response', onLateResponse);
+        const askedAt = Date.now();
+        note.late_tool = await tool('request_human_approval', { action: 'send_message', summary: `Post this in the launch channel: ${late.content.slice(0, 40)}`,
+          params: { source_message_id: (asked.message ?? asked).id, target: { space_id: state.ids.spaces.launch }, content: late.content } })
+          .then((r) => JSON.stringify(r ?? null).slice(0, 600), (e) => `threw: ${String(e?.message ?? e).slice(0, 400)}`);
+        const card = page.locator('section[data-approval-card]').filter({ hasText: `(${run})` }).filter({ hasText: late.content.slice(0, 30) }).last();
+        await toastsArrive('late card: a burst', ['the crates are packed.', 'the hall is booked.', 'the badges are printed.', 'the run of show is final.'].map((w) => `${w} (late)`));
+        note.late_before = { ...(await where()), card_already: await card.count().then((n) => n > 0) };
+        let shown = note.late_before.card_already;
+        note.late_kept = 0;
+        try {
+          for (let i = 0; i < 10 && !shown; i++) {
+            shown = await card.waitFor({ timeout: 2500 }).then(() => true, () => false);
+            if (!shown) {
+              mention += 1;
+              await kai.post(`/api/messages/${state.ids.spaces.general}`, { content: `<p><@${nadia.userId}|Nadia Okafor> one more while the card comes (${mention})</p>` });
+              note.late_kept += 1;
+            }
+          }
+        } finally {
+          page.off('response', onLateResponse);
+          note.late_reads = lateReads.slice(-40);
+          note.late_card_ms = Date.now() - askedAt;
+        }
+        if (!shown) throw new Error(`late card: the card did not show within ${Math.round((Date.now() - askedAt) / 1000)} s of the request`);
+        await pause(600);
+        note.late_after = await where();
+        // Conductor fix 2 (round 4 films): the card hangs under its request, which has later lines after it, so on a short
+        // or wide screen its buttons can sit outside what the list shows (under the header, or behind the message box).
+        // A person scrolls it into view; the burst is still up. Whether it was in view first is kept.
+        note.late_in_view = await card.evaluate((el) => {
+          const list = el.closest('.overflow-y-auto'); const l = list?.getBoundingClientRect();
+          return [...el.querySelectorAll('button')].filter((b) => b.getBoundingClientRect().height > 0)
+            .every((b) => { const r = b.getBoundingClientRect(); return Boolean(l) && r.top >= l.top && r.bottom <= l.bottom; });
+        });
+        if (!note.late_in_view) { await card.evaluate((el) => el.scrollIntoView({ block: 'end' })); await pause(400); note.late_scrolled = await where(); }
+        const parts = {
+          main: card.locator('button.deft-btn-primary').first(),
+          Dismiss: card.getByRole('button', { name: /^(Dismiss|Decline|Reject)$/ }).first(),
+          Details: card.getByRole('button', { name: 'Details', exact: true }).first(),
+        };
+        for (const [name, button] of Object.entries(parts)) {
+          const seen = await button.evaluate((el) => {
+            const b = el.getBoundingClientRect();
+            const hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+            const notices = [...document.querySelectorAll('[data-notification-toasts-top], [data-notification-toast], [aria-label="Notifications"] > button')]
+              .map((n) => n.getBoundingClientRect()).filter((n) => n.height > 0);
+            const over = notices.filter((n) => n.left < b.right && n.right > b.left && n.top < b.bottom && n.bottom > b.top).length;
+            const named = (one) => !one ? 'nothing' : `${one.tagName.toLowerCase()}${one.closest('[data-notification-toast]') ? ' in a notice' : ''}: ${(one.getAttribute('aria-label') ?? one.textContent ?? '').trim().slice(0, 30)}`;
+            return { at: [Math.round(b.left), Math.round(b.top), Math.round(b.right), Math.round(b.bottom)], hit: named(hit), reached: Boolean(hit && (el === hit || el.contains(hit))), over, notices: [...document.querySelectorAll('[data-notification-toast]')].filter((n) => n.getBoundingClientRect().height > 0).length };
+          });
+          note.checks.push({ name: `late card: ${name}`, ...seen });
+          if (!seen.notices) throw new Error(`late card: ${name}: no notice was up, so nothing was tested`);
+          if (seen.over || !seen.reached) throw new Error(`late card: ${name}: a notice covers it ${JSON.stringify({ ...seen, before: note.late_before, after: note.late_after })}`);
+        }
+        await parts.main.click({ trial: true, timeout: 3000 });
+        await parts.Dismiss.click({ trial: true, timeout: 3000 });
+        await parts.Details.click({ trial: true, timeout: 3000 });
+        await pause(7000);
+      }
+      // One long toast alone: the header's buttons and the message box stay clear of it. Then it goes.
+      await toastsArrive('one long toast', ['the launch checklist has grown: the venue, the badges, the press list, the live stream, the slides, the run of show and the backup plan all need a look from you before the noon review, and the van leaves at three.']);
+      await check('one long toast: the message box', composer);
+      await headerClear('one long toast');
+      await pause(7000);
+      // A card's button at the top of the list, under the header, while two arrive: clear, and reachable.
+      const top = cards[1].getByRole('button', { name: /^(Dismiss|Decline|Reject)$/ }).first();
+      await top.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+      await pause(600);
+      await toastsArrive('a card at the top');
+      await check('a card at the top: its Dismiss', top);
+      await top.click({ trial: true, timeout: 3000 });
+      await headerClear('a card at the top');
+      await pause(7000);
+      // Card 1: its main button (Review first where the card opens in full, then the button that approves).
+      const first = cards[0];
+      let main = first.locator('button.deft-btn-primary').first();
+      const label = (await main.innerText()).trim();
+      note.first_button = label;
+      await pressWithToasts(`card 1: ${label}`, main);
+      if (label === 'Review') {
+        main = first.locator('button.deft-btn-primary').first();
+        if (await main.count()) {
+          const next = (await main.innerText()).trim();
+          note.second_button = next;
+          await pressWithToasts(`card 1: ${next}`, main);
+        }
+      }
+      const sure = page.locator('[role="dialog"], [role="alertdialog"]').locator('button.deft-btn-primary, button.deft-btn-danger').last();
+      if (await sure.count()) { await sure.click({ timeout: 4000 }).catch(() => {}); note.confirmed = true; await pause(1500); }
+      // Card 2: Dismiss (the card's Decline).
+      const decline = cards[1].getByRole('button', { name: /^(Dismiss|Decline|Reject)$/ }).first();
+      await pressWithToasts(`card 2: ${(await decline.innerText()).trim()}`, decline);
+      await pause(2500);
+      note.toasts_at_end = await page.locator('[data-notification-toast]').count();
+    },
+  },
   motion: { path: '/settings/agent-employees', play: motionSteps },
   'motion-reduced': { path: '/settings/agent-employees', reducedMotion: 'reduce', play: motionSteps },
 };
@@ -347,4 +648,6 @@ for (const device of job.devices) {
 await browser.close();
 fs.rmSync(path.join(OUT, '.video'), { recursive: true, force: true });
 fs.writeFileSync(path.join(OUT, 'journey.json'), JSON.stringify(results, null, 2));
+// The toasts check is a test: any device where it stopped fails the job. The other journeys are films, and say so in summary.txt.
+if (job.journey === 'toasts' && results.some((r) => r.failed)) process.exitCode = 1;
 fs.writeFileSync(path.join(OUT, 'summary.txt'), `${[`${job.name}: ${job.journey} on ${job.after.slice(0, 9)}`, ...results.map((r) => `${r.device}: ${r.failed ? `STOPPED: ${r.failed}` : 'played to the end'}; ${JSON.stringify(r.note)}; ${r.errors.length} errors`)].join('\n')}\n`);

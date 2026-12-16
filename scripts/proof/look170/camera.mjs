@@ -7,8 +7,9 @@ import { PEOPLE } from './pages.mjs';
 const phone = (width, height) => ({ viewport: { width, height }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
 export const DEVICES = {
   laptop: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 },
-  phone: phone(390, 844), small: phone(360, 780), w360: phone(360, 780), w768: phone(768, 1024),
+  phone: phone(390, 844), short: phone(390, 480), small: phone(360, 780), w360: phone(360, 780), w768: phone(768, 1024),
   w820: { viewport: { width: 820, height: 1180 }, deviceScaleFactor: 2 }, // a tablet, as the QA pass held it
+  w820s: { viewport: { width: 820, height: 1024 }, deviceScaleFactor: 2 }, // the same tablet width, as the month simulation held it
   w900: { viewport: { width: 900, height: 900 }, deviceScaleFactor: 2 },
   w1280: { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 },
 };
@@ -50,8 +51,9 @@ export const scroller = (page) => page.evaluate(() => {
 //   { "fill": "name@company.com", "with": "..." }
 //   { "press": "ArrowDown" }
 //   { "type": "words, key by key, where the caret is" }
-//   { "attach": "a file name" }          a small made-up file, chosen in the page's own file box
+//   { "attach": "a file name" }          a small made-up file, chosen in the open dialog's file box, else the page's
 //   { "see": "words that must show" }
+//   { "post": "{general}", "text": "<p>...</p>", "as": "admin" }   someone else posts there while the page is open
 // A name ends with * to match the start only. A name may be a list: the two sides, or the two sizes, can call one
 // thing by different names. { "css": "...", "nth": 1 } stands in for a name. "optional": true is for a step only one
 // side needs. It looks in the open dialog or menu first, then in the page, then everywhere.
@@ -84,7 +86,12 @@ async function doStep(page, written, say) {
     if (step.see) await find(page, step.see, BY_TEXT, look);
     else if (step.press) await page.keyboard.press(step.press);
     else if (step.type) await page.keyboard.type(step.type, { delay: 40 });
-    else if (step.attach) await page.locator('input[type="file"]').first().setInputFiles({ name: step.attach, mimeType: 'text/csv', buffer: Buffer.from('Day,Colour\nAmber,#b45309\n'.repeat(40)) });
+    else if (step.attach) {
+      // The open dialog's own file box first: a page can have one of its own as well (Drive's upload).
+      const inDialog = page.locator(`:is(${OVER}) input[type="file"]`);
+      const box = (await inDialog.count()) ? inDialog.last() : page.locator('input[type="file"]').first();
+      await box.setInputFiles({ name: step.attach, mimeType: 'text/csv', buffer: Buffer.from('Day,Colour\nAmber,#b45309\n'.repeat(40)) });
+    }
     else if (step.fill) await (await find(page, step.fill, BY_LABEL, look)).fill(step.with);
     else if (step.hover) await (await find(page, step.hover, any, look)).hover({ timeout: 8000 });
     else if (step.scroll) await (await find(page, step.scroll, BY_TEXT, look)).scrollIntoViewIfNeeded({ timeout: 8000 });
@@ -130,7 +137,7 @@ export function camera({ base, privateDir, clock }) {
           for (const [k, v] of Object.entries(storage)) localStorage.setItem(k, v);
           localStorage.setItem('deft-ios-install-hint-dismissed', '1');
         } catch { /* storage off */ }
-      }, { t: token, m: mode, a: accent, unchosen: Boolean(route.unchosen), storage: route.storage ?? {} });
+      }, { t: token, m: mode, a: accent, unchosen: Boolean(route.unchosen), storage: Object.fromEntries(Object.entries(route.storage ?? {}).map(([k, v]) => [fillIn(k, as), fillIn(v, as)])) });
       if (init) await context.addInitScript(init);
       const page = await context.newPage();
       if (clock) await page.clock.setFixedTime(clock);
@@ -178,7 +185,16 @@ export function camera({ base, privateDir, clock }) {
       return { context, page, quiet };
     } catch (e) { await context.close(); throw e; }
   }
-  const steps = async (page, quiet, list, as) => { for (const step of list ?? []) { await doStep(page, step, (t) => fillIn(t, as)); await pause(300); await quiet(6000); } };
+  // A message from someone else, through the API with their own sign-in: what arrives while the page is open.
+  async function post(step, as) {
+    const who = step.as ?? 'admin';
+    const r = await fetch(new URL(`/api/messages/${fillIn(step.post, as)}`, base), { method: 'POST',
+      headers: { authorization: `Bearer ${tokens[PEOPLE[who]].access}`, 'content-type': 'application/json' }, body: JSON.stringify({ content: fillIn(step.text, as) }) });
+    if (!r.ok) throw new Error(`a message from ${who} was refused (${r.status})`);
+  }
+  const steps = async (page, quiet, list, as) => {
+    for (const step of list ?? []) { if (step.post) await post(step, as); else await doStep(page, step, (t) => fillIn(t, as)); await pause(300); await quiet(6000); }
+  };
   // Makes the window taller until the page no longer scrolls, or `most` is reached.
   async function grow(page, quiet, most) {
     const size = page.viewportSize();

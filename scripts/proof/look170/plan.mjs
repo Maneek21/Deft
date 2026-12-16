@@ -7,7 +7,7 @@ import { names, PEOPLE } from './pages.mjs';
 const read = (f) => JSON.parse(fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8'));
 const { jobs } = read('look170.json');
 const MODES = ['light', 'dark'];
-const DEVICES = ['laptop', 'phone', 'small', 'w360', 'w768', 'w820', 'w900', 'w1280'];
+const DEVICES = ['laptop', 'phone', 'short', 'small', 'w360', 'w768', 'w820', 'w820s', 'w900', 'w1280'];
 const ACCENTS = ['violet', 'moss', 'blue', 'plum', 'teal', 'graphite'];
 const stop = (why) => { console.error(`look170.json: ${why}`); process.exit(1); };
 const only = (list, allowed, what) => {
@@ -27,7 +27,7 @@ const out = jobs.map((j) => {
   if (!/^[a-z0-9-]{1,40}$/.test(j.name ?? '')) stop('a job name is not lower-case letters, digits and dashes');
   const kind = j.kind ?? 'pictures';
   if (!['pictures', 'sweep', 'video'].includes(kind)) stop('a job is pictures, sweep or video');
-  if (kind === 'video' && !['approval', 'theme', 'motion', 'motion-reduced'].includes(j.journey)) stop('a video names the journey approval, theme, motion or motion-reduced');
+  if (kind === 'video' && !['approval', 'theme', 'motion', 'motion-reduced', 'toasts'].includes(j.journey)) stop('a video names the journey approval, theme, motion, motion-reduced or toasts');
   if (![undefined, 'hard'].includes(j.content)) stop('content is hard, or left out');
   return {
     kind, journey: j.journey ?? '', content: j.content ?? '',
