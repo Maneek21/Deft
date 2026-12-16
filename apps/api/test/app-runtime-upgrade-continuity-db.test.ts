@@ -16,8 +16,8 @@ test('trusted upgrade continuity through public Host APIs, PostgreSQL and authen
     DEFT_APP_V5_RUNTIME_ACTIONS_ENABLED: 'true', DEFT_APP_RESOURCE_SYNC_CHANNEL_ENABLED: 'true', DEFT_APP_OWNER_CONNECTIONS_ENABLED: 'true',
     DEFT_APP_EXPERIENCE_RESOURCE_EXPOSURE_ENABLED: 'true', DEFT_PUBLIC_URL: 'https://host.example' });
   const ring = (id: string) => ({ current: id, keys: { [id]: createHash('sha256').update('upgrade-continuity:' + id).digest('base64') } });
-  process.env.DEFT_APP_RUN_KEYRINGS = JSON.stringify({ schema_version: 'deft.app_run_keyring.v1', run_encryption: ring('p2-enc'),
-    receipt_signing: ring('p2-sign'), fingerprint: ring('p2-fp') });
+  process.env.DEFT_APP_RUN_KEYRINGS = await (await import('./fixtures/app-run-test-keyrings.js')).appRunKeyringsCoveringSharedDatabase(JSON.stringify({ schema_version: 'deft.app_run_keyring.v1',
+    run_encryption: ring('p2-enc'), receipt_signing: ring('p2-sign'), fingerprint: ring('p2-fp') }), 'upgrade-continuity');
   const [{ Hono }, { db, closeDb }, s, d, kit, web, { authMiddleware }, { appRoutes }, blob, owner, connectionRoutes, observations,
     runtime, attachments, sessions, continuation, background, actionAuthority, attachmentAuthority] = await Promise.all([
     import('hono'), import('../src/lib/db.js'), import('@deft/db/schema'), import('drizzle-orm'), import('@deft/app-kit'),

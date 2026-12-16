@@ -24,8 +24,8 @@ test('started human Runtime source reads use exact private owner/target/current 
     DEFT_APP_ATTACHMENT_BROKER_ENABLED: 'true', DEFT_APP_RUNTIME_CHANNEL_ENABLED: 'true', DEFT_APP_V5_RUNTIME_ACTIONS_ENABLED: 'true',
     DEFT_APP_RESOURCE_SYNC_CHANNEL_ENABLED: 'true', DEFT_APP_EXPERIENCE_RESOURCE_EXPOSURE_ENABLED: 'true' });
   const ring = (id: string) => ({ current: id, keys: { [id]: createHash('sha256').update(`action-resource-test:${id}`).digest('base64') } });
-  process.env.DEFT_APP_RUN_KEYRINGS = JSON.stringify({ schema_version: 'deft.app_run_keyring.v1',
-    run_encryption: ring('resources-enc'), receipt_signing: ring('resources-sign'), fingerprint: ring('resources-fp') });
+  process.env.DEFT_APP_RUN_KEYRINGS = await (await import('./fixtures/app-run-test-keyrings.js')).appRunKeyringsCoveringSharedDatabase(JSON.stringify({ schema_version: 'deft.app_run_keyring.v1',
+    run_encryption: ring('resources-enc'), receipt_signing: ring('resources-sign'), fingerprint: ring('resources-fp') }), 'action-resource-test');
   const [{ db, closeDb }, s, { and, eq, sql }, web, runtimeModule, attachments, { Hono }, blob, channel, sync, agent, auth] = await Promise.all([
     import('../src/lib/db.js'), import('@deft/db/schema'), import('drizzle-orm'), import('../src/lib/web-sessions.js'),
     import('../src/lib/app-run-runtime.js'), import('../src/lib/app-attachment-runtime.js'), import('hono'),
