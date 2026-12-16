@@ -15,27 +15,46 @@ const FILLER = String.raw`(?:(?:also|just|quickly|now|then|kindly|please|go\s+ah
 // Real noun pairs only ("the close date", "open items", "track record"), never "update status" or "set status".
 const NOUN_PAIR = String.raw`(?!(?<=\bclose)\s+(?:dates?|times?)\b)(?!(?<=\bopen)\s+(?:items?|questions?|issues?|requests?|tasks?|tickets?|work|prs?|positions?)\b)(?!(?<=\btrack)\s+records?\b)(?!(?<=\bshare)\s+(?:prices?|counts?|of)\b)(?!(?<=\brecord)\s+(?:counts?|highs?|lows?|levels?)\b)(?!(?<=\bchange)\s+(?:logs?|history|requests?)\b)(?!(?<=\bset)\s+of\b)(?!(?<=\bpost)\s+counts?\b)`;
 const VERB = String.raw`${CHANGE_VERB}\b${NOUN_PAIR}`;
+// "you could" is a lead, except as reported speech ("Did you say you could close MKT-18?").
+const REPORTED_SPEECH = String.raw`(?<!\b(?:say|said|says|tell|told|mention|mentioned|claim|claimed|promise|promised|hear|heard|write|wrote|report|reported|confirm|confirmed|that)\s+)`;
 /** Words that put the next change verb in command position inside a clause. */
-const REQUEST_LEAD = String.raw`(?:please|(?:can|could|would|will|might)\s+(?:you|we|i|someone|anyone|somebody)|you\s+(?:could|can|would|might)|any\s+chance(?:\s+to)?|(?:should|shall|may)\s+(?:i|we)|(?:want|like|need)\s+(?:me|us|you)\s+to|'d\s+like\s+you\s+to|(?:we|you)\s+(?:should|must|need\s+to|have\s+to)|is\s+it\s+possible\s+to|why\s+(?:don't|dont|not)(?:\s+(?:you|we))?|how\s+about(?:\s+(?:you|we|i))?|let's|let\s+us)`;
+// "Could we…", "Shall I…", "we could…" ask for a change, but not after a question word in the same
+// clause: "Who should I assign MKT-18 to?" and "When should we close MKT-18?" ask for advice.
+const NOT_AFTER_QUESTION_WORD = String.raw`(?<!\b(?:what|which|who|whom|whose|when|where|how)\b[^.!?;\n,]*)`;
+const REQUEST_LEAD = String.raw`(?:please|(?:can|could|would|will|might)\s+(?:you|someone|anyone|somebody)|${NOT_AFTER_QUESTION_WORD}${REPORTED_SPEECH}(?:(?:can|could|would|will|might|should|shall|may)\s+(?:we|i)|we\s+(?:could|can|might))|${REPORTED_SPEECH}you\s+(?:could|can|would|might)|any\s+chance(?:\s+to)?|(?:want|like|need)\s+(?:me|us|you)\s+to|'d\s+like\s+you\s+to|(?:we|you)\s+(?:should|must|need\s+to|have\s+to)|is\s+it\s+possible\s+to|why\s+(?:don't|dont|not)(?:\s+(?:you|we))?|how\s+about(?:\s+(?:you|we|i))?|let's|let\s+us)`;
 const HELP = String.raw`(?:help\s+(?:(?:me|us)\s+)?(?:to\s+)?)?`;
+// "Have Sam update the page", "get the team to close MKT-18", "let Sam post it": a causative command.
+// A subject pronoun is never its object: "Have we set a label…?" asks about the past.
+const CAUSATIVE = String.raw`(?:(?:have|get)\s+(?!(?:you|i|we|they)\b)|let\s+(?!me\b|us\b|you\b))(?:(?!(?:been|being)\b)[\w'-]+\s+){1,3}?(?:to\s+)?`;
 // After an explicit request lead the verb is a command even when a noun reading
 // exists: "Could you open tickets for…" asks for tickets; "Can you list the open tickets?" does not.
-const REQUESTED_CHANGE = new RegExp(String.raw`\b${REQUEST_LEAD}\s+(?:please\s+)?${HELP}${FILLER}${CHANGE_VERB}\b`, 'i');
+// A causative after the lead keeps the noun veto: "Could you get Sam to close MKT-18?" is a
+// command, "Could you get me the close date?" is not.
+const REQUESTED_CHANGE = new RegExp(String.raw`\b${REQUEST_LEAD}\s+(?:please\s+)?${HELP}(?:(?:${CAUSATIVE})${FILLER}${VERB}|${FILLER}${CHANGE_VERB}\b)`, 'i');
 /** Connectors a command clause may start with: "then", "if so", "okay", "go", a name and comma are split off first. */
 const CONNECTOR = String.raw`(?:and|then|also|so|now|next|afterwards|after\s+that|if\s+so|if\s+not|otherwise|ok|okay|go|defty|deft)`;
-// "Have Sam update the page", "get the team to close MKT-18", "let Sam post it": a causative command.
-const CAUSATIVE = String.raw`(?:(?:have|get)\s+(?!you\b)|let\s+(?!me\b|us\b|you\b))(?:(?!(?:been|being)\b)[\w'-]+\s+){1,3}?(?:to\s+)?`;
+// With a "?", "have" before a determiner or a subject pronoun is the perfect auxiliary, not a
+// causative: "Have the owners set the close date…?", "Have the status update emails gone out?".
+const HAVE_QUESTION = /^have\s+(?:the|a|an|any|all|some|our|your|their|my|these|those|both|you|i|we|they)\b/i;
 const COMMAND_START = new RegExp(String.raw`^(?:${CONNECTOR}\s+)*(?:${CAUSATIVE})?${FILLER}${VERB}`, 'i');
 /** Clause breaks inside a sentence: commas, dashes, and/then/but. The separator is kept. */
 const INNER_BREAK = /(,|\s*[—–]\s*|\s-\s|\b(?:and|then|but)\b)/i;
 // In a question about something ("What are the status and label…", "Did Sam review and close…"),
 // a verb right after "and" or a comma is part of a list or of the reported action, not an order to Defty.
-const LISTED_NOUN = new RegExp(String.raw`^${CHANGE_VERB}\b\s*(?:$|(?:of|on|from|at|about|per|by|with|for)\b)`, 'i');
-const REPORTED_SUBJECT = /^(?:did|does|do|has|have|had)\s+(?!you\b)[\w'-]+/i;
-const SENTENCE = /[^\n?!;]+?(?:\.(?=\s|$)|[?!;]|\n|$)/g;
+// Only words that are nouns in such a list; "comment on each one" and "close for now" stay commands.
+const LISTED_NOUN = /^(?:label|link|share|record)\b\s*(?:$|(?:of|on|from|at|about|per|by|with|for|in)\b)/i;
+const REPORTED_SUBJECT = /^(?:(?:did|does|do|has|have|had)\s+(?!you\b)[\w'-]+|(?:did|have|had)\s+you\b)/i;
+// The reported subject governs only a bare verb straight after "and", never one after a
+// comma, a name ("Defty, close…") or "if so".
+const REPORTED_VERB = new RegExp(String.raw`^${CHANGE_VERB}\b`, 'i');
+// "We need a task for the rollback." states a request for a new item, like a command.
+const NEED_STATEMENT = /^(?:i|we)\s+(?:really\s+|also\s+|still\s+)?(?:need|want|would\s+like|'d\s+like)\s+(?:(?:a|an|another|one|some)\s+)?(?:new\s+)?(?:tasks?|tickets?|todos?|reminders?)\b/i;
+const SENTENCE =/[^\n?!;]+?(?:\.(?=\s|$)|[?!;]|\n|$)/g;
 const QUESTION_LEAD = /^(?:what|which|who|whose|whom|when|where|why|how(?!\s+about\b)|according\s+to)\b/i;
 // Auxiliary leads also start commands ("Have Sam update the page"), so they need a "?".
 const AUXILIARY_LEAD = /^(?:is|are|was|were|did|does|do|has|have)\b/i;
+const WHAT_ABOUT = /^what\s+about\b/i;
+const POLITE_READ_LEAD = /^(?:can|could|would|will)\s+(?:you|someone|anyone|somebody)\b/i;
 const GREETING = /^(?:(?:hey|hi|hello|ok|okay|so|quick question|defty|deft)\b[\s,:;!.-]*)+/i;
 // Quoted text and inline code are evidence, not commands.
 const QUOTED = /```[\s\S]*?```|"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|`[^`\n]*`|(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])/gu;
@@ -88,14 +107,19 @@ export function hasCommandClause(content: string): boolean {
 function sentenceHasCommand(sentence: string): boolean {
   const body = sentence.replace(/(?:\.|[?!;])$/, '').trim();
   const question = sentence.endsWith('?') && (QUESTION_LEAD.test(body) || AUXILIARY_LEAD.test(body));
+  if (!question && NEED_STATEMENT.test(body)) return true;
   const reported = question && REPORTED_SUBJECT.test(body);
   const parts = body.split(INNER_BREAK);
   for (let index = 0; index < parts.length; index += 2) {
     const clause = (parts[index] ?? '').trim();
     if (!COMMAND_START.test(clause)) continue;
     const separator = (parts[index - 1] ?? '').trim().toLowerCase();
+    if (index === 0 && question && HAVE_QUESTION.test(clause)) continue;
     const listed = index > 0 && (separator === ',' || separator === 'and');
-    if (question && listed && (reported || LISTED_NOUN.test(clause))) continue;
+    if (question && listed && LISTED_NOUN.test(clause)) continue;
+    // "Did Sam review and close MKT-18?": a bare "and", no comma before it ("Do you know the owner, and close…").
+    const previous = (parts[index - 2] ?? '').trim();
+    if (reported && separator === 'and' && previous && REPORTED_VERB.test(clause)) continue;
     return true;
   }
   return false;
@@ -114,7 +138,10 @@ export function isReadQuestion(content: string): boolean {
 export function isLedReadQuestion(content: string): boolean {
   const text = prepare(content);
   if (!text) return false;
-  const led = QUESTION_LEAD.test(text) || (AUXILIARY_LEAD.test(text) && (sentencesOf(text)[0]?.endsWith('?') ?? false));
+  const firstIsQuestion = sentencesOf(text)[0]?.endsWith('?') ?? false;
+  // "What about #ops?" answers the draft; "Could you check the log…?" is a full read request.
+  const led = (QUESTION_LEAD.test(text) && !WHAT_ABOUT.test(text))
+    || ((AUXILIARY_LEAD.test(text) || POLITE_READ_LEAD.test(text)) && firstIsQuestion);
   return led && !hasCommandClause(content);
 }
 

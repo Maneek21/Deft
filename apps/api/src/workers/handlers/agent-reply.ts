@@ -134,8 +134,9 @@ export function hasExplicitRegisteredWriteIntent(content: string): boolean {
   const namesWorkspaceObject =
     /\b(?:tasks?|todos?|tickets?|subtasks?|messages?|announcements?|channels?|spaces?|wiki|pages?|knowledge|facts?|decisions?|resources?|notes?|documents?|files?|reports?|spreadsheets?|csv|canvas|reminders?|status|assignees?|priorities|due dates?|labels?|dependencies|thread replies)\b/i.test(plain) ||
     /\b(?:post|send|put|share)\b.{0,80}(?:#|\bchannel\s+|\bspace\s+)[a-z0-9]/i.test(plain) ||
-    // A task key ("close MKT-18") or the backlog names a workspace object too.
-    /\b[A-Z][A-Z0-9]{1,11}-\d+\b/.test(plain) || /\bbacklog\b/i.test(plain);
+    // A task key with a task verb ("close MKT-18"; not "a comparison of GPT-4") or the backlog names a workspace object too.
+    (/\b[A-Z][A-Z0-9]{1,11}-\d+\b/.test(plain) && /\b(?:close|reopen|mark|move|set|change|update|assign|comment|label|link|unlink|remove)\b/i.test(plain))
+    || /\bbacklog\b/i.test(plain);
   if (!asksForChange || !namesWorkspaceObject) return false;
   const negationText = withoutWhyNotRequest(plain);
 
@@ -890,6 +891,13 @@ function hasExplicitStatusUpdateIntent(content: string): boolean {
   return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:mark|move|set|change|update|transition|close|reopen)\b/i.test(plain);
 }
 
+/** A status verb aimed straight at the key: "close MKT-18", "mark MKT-18 done", "set the status of MKT-18 to done". */
+function isStatusCommandAtKey(content: string, key: string): boolean {
+  const plain = maskQuoted(stripMentionSyntax(content));
+  const escapedKey = key.replace(/[^A-Za-z0-9-]/g, '');
+  return new RegExp(String.raw`\b(?:close|reopen|mark|move|set|change|update|transition)\s+(?:the\s+)?(?:status\s+(?:of|on|for)\s+)?(?:task\s+)?${escapedKey}\b`, 'i').test(plain);
+}
+
 export function extractStatusUpdateAction(content: string, sourceMessageId: string) {
   if (!hasExplicitStatusUpdateIntent(content)) return null;
   const plain = stripMentionSyntax(content);
@@ -1249,10 +1257,17 @@ export function extractPostMessageAction(content: string, sourceMessageId: strin
   };
 }
 
-/** The text says an approval card was queued, and does not deny it ("nothing is queued for approval"). */
+/**
+ * The runner says it prepared an action or approval card ("I drafted the task and it is ready for
+ * your approval"), and does not deny it. A status answer ("The release is ready for approval.") is not such a claim.
+ */
 function assertsApprovalQueued(text: string): boolean {
-  return hasApprovalQueuedClaim(text)
-    && !/\b(?:no|not|nothing|never|none|without|isn't|wasn't|aren't|weren't|hasn't|haven't|didn't|couldn't|can't|cannot)\b[^.!?]{0,40}\b(?:queued|ready|prepared|drafted|set up)\b/i.test(toPlainText(text));
+  const plain = toPlainText(text);
+  const claimsPreparedAction = /\b(?:i|i've|ive|i\s+have|we've|we\s+have)\s+(?:\w+\s+){0,2}?(?:queued|prepared|drafted|set\s+up|created|added|opened)\b/i.test(plain)
+    || /\b(?:approval\s+card|card|action|proposal)\b[^.!?]{0,40}\b(?:queued|prepared|drafted)\b/i.test(plain)
+    || /\b(?:queued|prepared|drafted)\b[^.!?]{0,40}\b(?:approval\s+card|card|action|proposal)\b/i.test(plain);
+  return hasApprovalQueuedClaim(text) && claimsPreparedAction
+    && !/\b(?:no|not|nothing|never|none|without|isn't|wasn't|aren't|weren't|hasn't|haven't|didn't|couldn't|can't|cannot)\b[^.!?]{0,40}\b(?:queued|ready|prepared|drafted|set up)\b/i.test(plain);
 }
 
 function hasApprovalQueuedClaim(text: string): boolean {
@@ -1916,9 +1931,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
 
 
     // Quoted text and code are evidence: a quoted "please create a task" is not a command.
+    // A read question ("Why did Sam create a task in this thread?") never turns on discussion-task synthesis.
     const discussionCommandText = maskQuoted(stripMentionSyntax(cleanContent, true));
-    const wantsDiscussionTask = isDiscussionTaskCommand(discussionCommandText) ||
-      Boolean(parentId && isThreadTaskContinuationCommand(discussionCommandText, threadContextMessages));
+    const wantsDiscussionTask = !isReadQuestion(stripMentionSyntax(cleanContent, true)) && (isDiscussionTaskCommand(discussionCommandText) ||
+      Boolean(parentId && isThreadTaskContinuationCommand(discussionCommandText, threadContextMessages)));
     const discussionSourceMessages: DiscussionSourceMessage[] = [];
     if (wantsDiscussionTask && parentId && threadContextMessages.length > 0) {
       discussionSourceMessages.push(
@@ -2371,9 +2387,11 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       : null;
     const fallbackWriteAction = fallbackStatusUpdate ?? fallbackPostMessage ?? fallbackCreateTask;
     // A compile that returned nothing at all (no action, no candidate, no question,
-    // no note) does not hide the exact status action for "Close MKT-18".
+    // no note) does not hide the exact status action for "Close MKT-18": only for a
+    // status command aimed at the task key, not "Update the wiki page with the close date for MKT-18".
     const emptyCompile = Boolean(compiledActionDraft) && !compiledActionDraft!.actions.length
-      && !compiledActionDraft!.pendingActions?.length && !compiledActionDraft!.clarification && !compiledActionDraft!.warnings?.length;
+      && !compiledActionDraft!.pendingActions?.length && !compiledActionDraft!.clarification && !compiledActionDraft!.warnings?.length
+      && Boolean(fallbackStatusUpdate) && isStatusCommandAtKey(promptContent, String(fallbackStatusUpdate!.params.task_identifier));
     const compiledActions = compiledActionDraft?.actions?.length ? compiledActionDraft.actions : null;
     const rawPendingActions = selectGroundedOrFallbackActions({
       readOnlyRequest,

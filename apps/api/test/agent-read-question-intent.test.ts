@@ -15,6 +15,7 @@ import {
   hasExplicitRegisteredWriteIntent,
 } from '../src/workers/handlers/agent-reply.js';
 import { EXACT_PATTERN, READ_QUESTIONS, SEPARATOR_VARIANTS, WRITE_REQUESTS } from './fixtures/read-question-corpus.js';
+import { CITED_PHRASES } from './fixtures/read-question-convergence.js';
 
 // A read question is never taken as a write request; a request with a command
 // clause anywhere always reaches the write path.
@@ -230,4 +231,85 @@ test('fenced code blocks are evidence, and HTML paragraphs are line breaks', () 
   const html = "<p>What's left</p><p>Create a task for the rollback</p>";
   assert.equal(hasExplicitRegisteredWriteIntent(html), true);
   assert.equal(hasExplicitCreateTaskIntent(html), true);
+});
+
+// ---- Round 4 ----
+
+const isWritePath = (request: string) => !isReadQuestion(request)
+  && (hasExplicitRegisteredWriteIntent(request) || extractStatusUpdateAction(request, 'm') !== null);
+
+test('R4.1: a causative after a polite lead is a command; noun readings stay reads', () => {
+  for (const request of ['Could you get Sam to close MKT-18?', 'Would you get the team to close MKT-18?',
+    'Could you have Sam update the launch page?', 'Can we have Sam update the status page?', 'Can you let Sam post it in #ops?']) {
+    assert.equal(hasCommandClause(request), true, request);
+    assert.equal(isWritePath(request), true, request);
+  }
+  for (const read of ['Could you get me the open tickets?', 'Can you get the status of MKT-18?',
+    'Could you get me the close date for MKT-18?', 'Could you let Sam know the close date?', 'Can you get the share price?']) {
+    assert.equal(isReadQuestion(read), true, read);
+  }
+});
+
+test('R4.2: "have" with a subject pronoun or a noun phrase and "?" asks about the past', () => {
+  for (const read of ['Have we set a label on the onboarding task?', 'Have they put the release post in #ops?',
+    'Have they put the canary share on the rollout page?', 'Have the owners set the close date on the renewal task?',
+    'Have I set the status on MKT-18?', 'Have the status update emails gone out?', 'Have the PMs set due dates on the launch tasks?',
+    "What's left, and have we set a label on it?"]) {
+    assert.equal(isReadQuestion(read), true, read);
+    assert.equal(hasExplicitRegisteredWriteIntent(read), false, read);
+  }
+  for (const command of ['Have Sam update the status page?', 'Have Sam set the status to done.'])
+    assert.equal(hasCommandClause(command), true, command);
+});
+
+test('R4.3: the list and reported-action rules never drop an addressed, conditional or object-taking command', () => {
+  for (const command of ['Which tasks are overdue, and comment on each one with a reminder?',
+    'Did Sam approve the release, and if so, Defty, close MKT-18?', 'Do you know the owner, and close MKT-18?',
+    "What's the status of MKT-18, and comment on it?"]) {
+    assert.equal(hasCommandClause(command), true, command);
+    assert.equal(isWritePath(command), true, command);
+  }
+  for (const read of ['What are the status and label of this task?', 'Did Sam review and close MKT-18?',
+    'What are the status, label, and link on the launch page?', 'What is the share and record on the rollout page?', 'Did you review and close MKT-18?'])
+    assert.equal(isReadQuestion(read), true, read);
+});
+
+test('R4.4: reported speech is a read; the polite leads stay requests', () => {
+  for (const read of ['Did you say you could close MKT-18?', 'Did you say that you could close MKT-18?', 'Did Sam say we could close MKT-18?']) {
+    assert.equal(isReadQuestion(read), true, read);
+    assert.equal(hasExplicitRegisteredWriteIntent(read), false, read);
+  }
+  for (const request of ['Any chance you could close MKT-18?', 'Do you think you could close MKT-18?',
+    'Is there any way you could post this in #ops?', 'Hey, you could close MKT-18?', 'Any chance we could close MKT-18?',
+    'Do you think we could create a task for the rollback?'])
+    assert.equal(isWritePath(request), true, request);
+});
+
+test('R4.5: a polite read request is a led read on an open draft; "What about …?" is an answer', () => {
+  assert.equal(isLedReadQuestion('Could you check the log for the canary share on the status page?'), true);
+  for (const answer of ['What about #ops?', 'What about the Marketing project?', 'What about tomorrow at 9?', 'Alpha?'])
+    assert.equal(isLedReadQuestion(answer), false, answer);
+});
+
+test('R4: base outcomes kept: advice questions, need statements, key-shaped names', () => {
+  for (const read of ['Who should I assign MKT-18 to?', 'When should we close MKT-18?', 'Make a comparison of GPT-4 and GPT-5.'])
+    assert.equal(hasExplicitRegisteredWriteIntent(read), false, read);
+  for (const command of ["What's the plan? We need a task for the rollback.", 'I need a task to track the rollback script.',
+    'We need a new task to track the rollback.', 'Shall I open a ticket for the rollback?', 'Could we create a task for the rollback script?'])
+    assert.equal(hasCommandClause(command), true, command);
+});
+
+test('R4: every phrase a reviewer cited in rounds 1-3 gets its expected outcome', () => {
+  const strip = (s: string) => s.replace(/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b/giu, '$1').trim();
+  assert.ok(CITED_PHRASES.length >= 140);
+  for (const { text, expect } of CITED_PHRASES) {
+    const plain = strip(text);
+    const gateRead = isReadQuestion(plain);
+    const compiles = !gateRead && hasExplicitRegisteredWriteIntent(text);
+    const write = (compiles && hasCommandClause(plain))
+      || (!gateRead && !compiles && (extractStatusUpdateAction(text, 'm') !== null || hasExplicitCreateTaskIntent(text)));
+    if (expect === 'write') assert.equal(write, true, `write: ${text}`);
+    else if (expect === 'read') assert.equal(write, false, `read: ${text}`);
+    else assert.equal(isLedReadQuestion(plain), false, `draft answer: ${text}`);
+  }
 });

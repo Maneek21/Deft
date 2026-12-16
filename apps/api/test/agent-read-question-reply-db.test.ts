@@ -468,3 +468,153 @@ test('M9: a B turn whose runner proposal fails target resolution saves no succes
   assert.equal(reply.metadata.defty_pending, undefined, 'no successor draft');
   assert.ok(old.metadata.defty_pending_resolved_at, 'the old draft is closed');
 });
+
+// ---- Round 4 ----
+
+test('R4.1: "Could you get Sam to close MKT-18?" with a prose runner and an empty compile gives the status card', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const before = (await statusCards()).length;
+  const { reply, compileCalls } = await turn('@Defty Could you get Sam to close MKT-18?', {
+    runQuery: async () => result('Looking at MKT-18.'),
+    compileDraft: async () => ({ actions: [], metrics }),
+  });
+  assert.equal(compileCalls, 1);
+  const cards = await statusCards();
+  assert.equal(cards.length, before + 1, 'one status card');
+  assert.equal(cards.at(-1).params.new_status, 'done');
+  assert.ok(reply.metadata.pending_actions?.length);
+});
+
+for (const content of ['@Defty Have the status update emails gone out?', '@Defty Have the owners set the close date on the renewal task?']) {
+  test(`R4.2: ${content} never compiles`, { skip: !url }, async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const { reply, compileCalls } = await turn(content, {});
+    assert.equal(compileCalls, 0);
+    assert.equal(reply.content, ANSWER);
+    assert.equal(reply.metadata.defty_pending, undefined);
+  });
+}
+
+test('R4.3: a list question followed by an object-taking command keeps its compiler question and draft', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const question = 'Which overdue tasks should get the reminder comment?';
+  const { reply, compileCalls } = await turn('@Defty Which tasks are overdue, and comment on each one with a reminder?', {
+    runQuery: async () => result('Two tasks are overdue.'),
+    compileDraft: async () => ({ actions: [], clarification: question, metrics }),
+  });
+  assert.equal(compileCalls, 1);
+  assert.equal(reply.content, question);
+  assert.ok(reply.metadata.defty_pending, 'the draft is saved');
+});
+
+test('R4.3: an addressed, conditional "Defty, close MKT-18" after a reported question gives the status card', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const before = (await statusCards()).length;
+  const { compileCalls } = await turn('@Defty Did Sam approve the release, and if so, Defty, close MKT-18?', {
+    runQuery: async () => result('Sam approved it.'),
+    compileDraft: async () => ({ actions: [], metrics }),
+  });
+  assert.equal(compileCalls, 1);
+  assert.equal((await statusCards()).length, before + 1);
+});
+
+test('R4.4: "Did you say you could close MKT-18?" is answered with no card', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const before = (await statusCards()).length;
+  const { reply, compileCalls } = await turn('@Defty Did you say you could close MKT-18?', {
+    runQuery: async () => result('Yes, I said I could close it once QA signs off.'),
+  });
+  assert.equal(compileCalls, 0);
+  assert.equal((await statusCards()).length, before, 'no status card');
+  assert.equal(reply.metadata.pending_actions, undefined);
+  assert.equal(reply.metadata.defty_pending, undefined);
+});
+
+test('R4.5: a polite read request on an open draft is answered as itself (B)', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const draft = await openDraft();
+  const question = 'Could you check the log for the canary share on the status page?';
+  const { reply, old } = await answerDraft(draft, question, {
+    runQuery: (async (input: any) => { assert.equal(input.content, question); return result(ANSWER); }) as any,
+    compileDraft: (async () => ({ actions: [], clarification: NO_WRITE_TEXTS[0], metrics })) as any,
+  });
+  assert.equal(reply.content, ANSWER);
+  assert.equal(reply.metadata.defty_pending, undefined);
+  assert.ok(old.metadata.defty_pending_resolved_at);
+});
+
+for (const answer of ['What about #ops?', 'What about the Marketing project?', 'What about tomorrow at 9?']) {
+  test(`R4.5: "${answer}" continues the open draft`, { skip: !url }, async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const draft = await openDraft();
+    const clarification = 'Which project should hold the task: Alpha or Beta?';
+    const { reply } = await answerDraft(draft, answer, {
+      runQuery: (async () => { throw new Error('a draft answer compiles without the runner'); }) as any,
+      compileDraft: (async (input: any) => { assert.equal(input.pendingDraft.answer, answer); return { actions: [], clarification, metrics }; }) as any,
+    });
+    assert.equal(reply.content, clarification);
+    assert.ok(reply.metadata.defty_pending, 'the draft continues');
+  });
+}
+
+test('R4.6: a page edit that mentions a close date gets no close card on an empty compile', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const before = (await statusCards()).length;
+  const { compileCalls } = await turn('@Defty Update the wiki page with the close date for MKT-18.', {
+    runQuery: async () => result('Let me look at the wiki page.'),
+    compileDraft: async () => ({ actions: [], metrics }),
+  });
+  assert.equal(compileCalls, 1);
+  assert.equal((await statusCards()).length, before, 'no close card');
+});
+
+for (const [label, text, sent] of [
+  ['a claim of a prepared card', 'I drafted the task and it is ready for your approval.', false],
+  ['a denied claim', 'The canary share was 5 percent; nothing is queued for approval.', true],
+  ['a status answer', 'The release is ready for approval.', true],
+] as const) {
+  test(`R4.7: under D, ${label} is ${sent ? 'sent as is' : 'not sent'}`, { skip: !url }, async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const { reply, compileCalls } = await turn('@Defty Tell me the latest status update on the launch page.', {
+      runQuery: async () => result(text),
+      compileDraft: async () => ({ actions: [], metrics }),
+    });
+    assert.equal(compileCalls, 1);
+    if (sent) assert.equal(reply.content, text);
+    else assert.notEqual(reply.content, text);
+    assert.equal(reply.metadata.pending_actions, undefined);
+  });
+}
+
+test('R4.8: an unquoted read question about a task in a thread gets no discussion-task synthesis', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const spaceId = await space();
+  const now = Date.now();
+  const rootId = await message(spaceId, 'We should fix the login bug before the launch.', new Date(now - 9000));
+  await message(spaceId, 'Agreed, Peer can take the login fix this week.', new Date(now - 8000), rootId);
+  const content = '@Defty Why did Sam create a task in this thread?';
+  const questionId = await message(spaceId, content, new Date(now - 1000), rootId);
+  let runnerInput: any;
+  let compileCalls = 0;
+  await handleAgentReply(job(spaceId, questionId, content, rootId), {
+    runQuery: (async (input: any) => { runnerInput = input; return result(ANSWER); }) as any,
+    compileDraft: (async () => { compileCalls += 1; return { actions: [], metrics }; }) as any,
+  } as any);
+  const reply = await latestReply(spaceId);
+  assert.equal(compileCalls, 0);
+  assert.doesNotMatch(runnerInput.content, /synthesize the surrounding discussion/i, 'no discussion-task prompt');
+  assert.equal(reply.content, ANSWER);
+  assert.equal(reply.metadata.pending_actions, undefined, 'no task synthesis');
+});
+
+test('R4: a need statement after a question keeps its compiler question and draft', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const question = 'Which project should hold the rollback task?';
+  const { reply, compileCalls } = await turn("@Defty What's the plan? We need a task for the rollback.", {
+    runQuery: async () => result('The plan is to roll back on Friday.'),
+    compileDraft: async () => ({ actions: [], clarification: question, metrics }),
+  });
+  assert.equal(compileCalls, 1);
+  assert.equal(reply.content, question);
+  assert.ok(reply.metadata.defty_pending);
+});
