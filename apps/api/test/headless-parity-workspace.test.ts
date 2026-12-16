@@ -316,3 +316,106 @@ test('team profiles refresh all linked DM labels in one read, independent of roo
     console.log({linkedRooms:n, teamQueries:queries, batches});
   }
 });
+
+for (const [label, read] of [
+  ['messages_recent', humanMessagesRecent],
+  ['attention_digest', humanAttentionDigest],
+] as const) {
+  test(label + ' stops on unresolved filters before reading any unrelated activity', async t => {
+    const queries: string[] = [];
+    t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
+      queries.push(q.text);
+      if (q.text.includes('from "users"')) return {rows: [['Writer']]};
+      if (q.text.includes('from "space_members"')) return {rows: [['retained']]};
+      if (q.text.includes('from "spaces"') && !q.text.includes('"is_archived"')) return {rows: [['archived','Archived','private']]};
+      if (q.text.includes('FROM messages m') || q.text.includes('JOIN messages m')) {
+        return {rows: [{id:'canary', space_id:'other', content:'Writer unrelated'}]};
+      }
+      return {rows: []};
+    });
+    const viewer = {...ctx, scopes: ['read:messages']};
+    for (const args of [{space_id:'archived'}, {space_id:'archived', space_name:'Other'}, {space_name:'missing'},
+      {space_id:'  '}, {space_name:'#'}, {space_name:'  '}]) {
+      queries.length = 0;
+      const answer = await read(args, viewer);
+      assert.equal(answer.isError, true, JSON.stringify(args));
+      assert.doesNotMatch(answer.content[0]!.text, /canary|unrelated/);
+      assert.ok(!queries.some(q => /(?:FROM|JOIN) messages m|FROM org_members om|agent_actions/.test(q)));
+    }
+    const all = await read({}, viewer);
+    assert.equal(all.isError, false);
+    assert.match(all.content[0]!.text, /canary/);
+  });
+}
+
+test('a recent-message fallback cannot broaden when the room is archived between digest reads', async t => {
+  let resolutions = 0;
+  let recentQueries = 0;
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
+    if (q.text.includes('from "users"')) return {rows: [['Writer']]};
+    if (q.text.includes('from "space_members"')) return {rows: [['retained']]};
+    if (q.text.includes('from "spaces"')) return {rows: ++resolutions === 1 ? [['room','Room','private']] : []};
+    if (q.text.includes('u.email AS user_email')) recentQueries++;
+    return {rows: []};
+  });
+  const answer = await humanAttentionDigest({space_id:'room', include_recent:true}, {...ctx, scopes:['read:messages']});
+  assert.equal(resolutions, 2);
+  assert.equal(recentQueries, 0);
+  assert.ok(!('recent_messages' in JSON.parse(answer.content[0]!.text)));
+});
+
+test('room list limits matching channels before counting members and still ranks live DM labels', async t => {
+  const queries: string[] = [];
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
+    queries.push(q.text);
+    return {rows: []};
+  });
+  for (const limit of [1,20,50]) {
+    await humanSpaceList({query:'launch', limit}, ctx);
+    const query = queries.at(-1)!;
+    assert.match(query, /NOT IN \('dm', 'group_dm'\).*lower\(.*name\).*ORDER BY .*is_default DESC.*LIMIT .*JOIN LATERAL/s);
+    assert.match(query, /JOIN LATERAL.*target\.is_active.*lower\(roster\.name\).*ORDER BY .*roster\.name ASC.*LIMIT/s);
+  }
+  assert.equal(queries.length, 3);
+});
+
+test('team recent messages refresh labels even when earlier room metadata was restricted', async t => {
+  let batches = 0;
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text:string}) => {
+    if (q.text.includes('from "org_members"')) return {rows: [['membership','owner']]};
+    if (q.text.includes('from "teams"')) return {rows: [['team','Team','team',null,'functional','org']]};
+    if (q.text.includes('from "team_resources"') && q.text.includes('"created_by"')) {
+      return {rows: [['link','org','team','space','dm',null,null,null]]};
+    }
+    if (q.text.includes('from "spaces"')) {
+      return {rows: q.text.includes('"topic"') ? [['dm','Former, Writer',null,null,'dm',false,null,false]] : [['dm']]};
+    }
+    if (q.text.includes('from "messages"')) return {rows: [['sent','dm','Former, Writer','writer','Writer','Hello',new Date()]]};
+    if (q.text.includes('FROM spaces s')) {
+      batches++;
+      return {rows: [{id:'dm',name:'Unknown'}]};
+    }
+    return {rows: []};
+  });
+  const answer = await humanTeamContext({team_id:'team'}, ctx);
+  const profile = JSON.parse(answer.content[0]!.text);
+  assert.equal(profile.resources[0].access, 'restricted');
+  assert.equal(profile.work.recent_messages[0].space_name, 'Unknown');
+  assert.doesNotMatch(answer.content[0]!.text, /Former/);
+  assert.equal(batches, 1);
+});
+
+test('recent messages never drop an explicitly requested but unresolved author', async t => {
+  const queries: string[] = [];
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text:string}) => {
+    queries.push(q.text);
+    if (q.text.includes('from "users" left join')) return {rows: [['member','human',false]]};
+    if (q.text.includes('from "users"')) return {rows: [['Writer']]};
+    return {rows: []};
+  });
+  for (const args of [{author_user_id:'missing'}, {author_name:'missing'}, {author_name:'  '}, {author_user_id:'  '}]) {
+    const answer = await humanMessagesRecent(args, ctx);
+    assert.equal(answer.isError, true, JSON.stringify(args));
+  }
+  assert.ok(!queries.some(q => q.includes('FROM messages m')));
+});

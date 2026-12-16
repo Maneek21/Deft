@@ -19,7 +19,7 @@ import { humanPlatformContext, memoryWriteAdapter, humanMemoryList, humanMemoryW
 import { assignedTaskPage, humanTaskCreate, humanCommentOnTask, humanTaskGet, taskBodyPage, humanTaskUpdate, humanTaskTransition, humanProjectGet, humanProjectCreate, humanProjectUpdate, humanProjectArchive, humanTaskSavedViewGet, humanTaskSavedViewList, humanTaskSavedViewCreate, humanTaskBulkUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
 import { withIdempotency } from '../src/lib/mcp-tools/human/idempotency.js';
 import { textResult } from '../src/lib/mcp-tools/types.js';
-import { humanMessagePost, humanMessagesSearch, humanSendMessage } from '../src/lib/mcp-tools/human/domains/chat.js';
+import { humanMessagePost, humanMessagesRecent, humanMessagesSearch, humanSendMessage } from '../src/lib/mcp-tools/human/domains/chat.js';
 import { humanFetch, humanSearch } from '../src/lib/mcp-tools/human/domains/search.js';
 import { humanAttentionDigest, humanAttentionList, humanInboxList, humanInboxMarkAllRead } from '../src/lib/mcp-tools/human/domains/triage.js';
 import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
@@ -412,6 +412,15 @@ test('native writes and receipts agree, retries read current permissions and nev
       const work = JSON.parse(context.content[0]!.text).work;
       assert.equal(work.recent_messages.length, 2);
       for (const message of work.recent_messages) assert.equal(message.space_name, visible ? 'Other, Writer' : 'Unknown');
+      await db.insert(projectSpaces).values({project_id, space_id: dm});
+      try {
+        const projectAnswer = await humanProjectGet({project_id}, ctx);
+        assert.equal(projectAnswer.isError, false);
+        assert.deepEqual(JSON.parse(projectAnswer.content[0]!.text).linked_spaces,
+          [{id: dm, name: visible ? 'Other, Writer' : 'Unknown', type: 'dm'}]);
+      } finally {
+        await db.delete(projectSpaces).where(and(eq(projectSpaces.project_id, project_id), eq(projectSpaces.space_id, dm)));
+      }
       const answers = [
         profile,
         await firstContacts[0]!(),
@@ -429,6 +438,10 @@ test('native writes and receipts agree, retries read current permissions and nev
           assert.ok(!answer.content[0]!.text.includes(other));
         }
       }
+      const channels = JSON.parse((await humanSpaceList({query:'Readable', limit:1}, chat)).content[0]!.text);
+      assert.equal(channels.length, 1);
+      assert.equal(channels[0].id, room);
+      assert.equal(channels[0].member_count, 1);
       const matches = await humanSpaceList({type: 'dm', query: 'Other'}, chat);
       assert.equal(matches.content[0]!.text.includes(dm), visible);
       const resolved = await humanResolveSpace({query: 'Writer'}, chat);
@@ -492,6 +505,25 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.equal(sent.target_kind, 'space');
     assert.equal(sent.space_name, 'Direct');
     await db.update(spaces).set({is_archived: true}).where(dmTarget);
+    // The reader retains the archived DM. Another joined room has live unread activity.
+    const unrelatedId = randomUUID();
+    await db.insert(messages).values({id: unrelatedId, org_id: orgId, space_id: room, user_id: other, content: 'Writer unrelated activity'});
+    const unfiltered = JSON.parse((await humanAttentionDigest({}, chat)).content[0]!.text);
+    for (const rows of [unfiltered.unread_messages, unfiltered.mentions]) {
+      assert.ok(rows.some((row: {id:string}) => row.id === unrelatedId));
+    }
+    for (const args of [{}, {space_id: room}, {space_name: 'Readable'}]) {
+      const recent = await humanMessagesRecent(args, chat);
+      assert.equal(recent.isError, false);
+      assert.ok(recent.content[0]!.text.includes(unrelatedId));
+    }
+    for (const read of [humanMessagesRecent, humanAttentionDigest]) {
+      const result = await read({space_id: dm}, chat);
+      assert.equal(result.isError, true);
+      assert.doesNotMatch(result.content[0]!.text, /unrelated activity|Readable|Direct/);
+      assert.ok(!result.content[0]!.text.includes(unrelatedId));
+    }
+    await db.delete(messages).where(and(eq(messages.org_id, orgId), eq(messages.id, unrelatedId)));
     const beforeArchived = await inactiveEffects();
     for (const call of [
       () => humanMessagePost({space_id: dm, content: 'Archived post', idempotency_key: randomUUID()}, chat),
