@@ -126,19 +126,19 @@ const PRESETS: Array<{ id: AccessPreset; title: string; detail: string; scopes: 
   {
     id: 'work',
     title: 'Collaborate in work',
-    detail: 'Can create and update tasks and app records, post messages, and maintain wiki knowledge as you.',
+    detail: 'Create and update tasks and App records, post messages and edit the wiki as you. Bulk record creation needs approval in Deft.',
     scopes: COLLABORATE_SCOPES,
   },
   {
     id: 'apps',
     title: 'Work with installed Apps',
-    detail: 'Discover Apps such as CRM, manage records and linked tasks, run configured actions through their approval policies, and read execution results.',
+    detail: 'Discover Apps, manage records and linked tasks, run configured actions under App approval policies and read results. Bulk record creation needs approval in Deft.',
     scopes: APP_WORK_SCOPES,
   },
   {
     id: 'operate',
     title: 'Operate the workspace',
-    detail: 'Create and edit Drive documents. Edits may become suggestions for review. Also manage calendar events, inbox, approvals, projects and agents within your permissions.',
+    detail: 'Create and update tasks and App records, post messages and edit the wiki as you. Create and edit Drive documents. Edits may become suggestions. Manage calendar events, inbox, approvals, projects and agents. Bulk record creation needs approval in Deft.',
     scopes: ALL_SCOPES,
   },
   {
@@ -384,7 +384,7 @@ function permissionLabel(scope: string) {
     'write:messages': 'Post messages in conversations you can access',
     'write:wiki': 'Create and update accessible knowledge',
     'write:calendar': 'Create, update and cancel your Deft events',
-    'write:modules': 'Create, update and archive app records',
+    'write:modules': 'Create, update and archive App records. Bulk record creation needs approval in Deft.',
     'write:workspace': 'Create and edit Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents.',
     'read:apps': 'View installed apps, permissions and health',
     'invoke:apps': 'Prepare and invoke reviewed app actions',

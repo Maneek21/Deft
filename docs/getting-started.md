@@ -22,7 +22,9 @@ Open `http://localhost:3000`. The first account becomes the workspace owner. Cre
 
 Start a workspace first. Sign in as the person whose permissions the client should use, open **Settings → Personal AI connections**, and choose your client. For a token connection, select the smallest set of permissions you need. Copy the generated endpoint (`https://<your-api-host>/api/mcp/v1`) and token into a client that supports streamable HTTP MCP and bearer headers.
 
-For Claude or ChatGPT, check whether your account and workspace allow custom connectors and write actions. Follow the steps in Settings and review access when you sign in. If the app specifies no permissions, Deft starts read-only. If it requests only reads, reconnect with a client that can request write access. Select only the actions you need. A personal connection can make those changes as you, within your permissions, without an employee approval step.
+For Claude or ChatGPT, check whether your account and workspace allow custom connectors and write actions. Follow the steps in Settings and review access when you sign in. If the app specifies no permissions, Deft starts read-only. If it requests only reads, reconnect with a client that can request write access. Select only the actions you need.
+
+A personal connection acts as you within your permissions. Employee approval settings apply to employee actions. App approval policies still apply to personal connections. Bulk record creation proposals require approval in Deft before any records are created. Review them in your Inbox.
 
 Ask your assistant for updates each time. With the relevant read permissions it can list your tasks, search knowledge and read Drive documents you can open. With write access, it can reply to messages, manage tasks and draft documents. Document edits may become suggestions for review. Use Deft for chat corrections, uploads, meeting invitations and room membership, or to change who can open an existing document.
 

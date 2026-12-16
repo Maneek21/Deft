@@ -77,8 +77,7 @@ test('first connection, access choices and hosted connector instructions', async
         await capture('choose');
         await click('Review access');
         const access = page.getByRole('combobox', { name: /Access level/ });
-        await access.selectOption('read');
-        await page.locator('fieldset summary').click();
+        const summary = page.locator('fieldset summary');
         for (const preset of ['read', 'operate']) {
           await access.selectOption(preset);
           const card = page.locator('fieldset h3 + p');
@@ -86,10 +85,19 @@ test('first connection, access choices and hosted connector instructions', async
           const row = page.locator('fieldset li').filter({ hasText: scope });
           const expected = preset === 'read' ? /read.*Drive documents.*can open/i : /edit Drive documents.*suggestion/i;
           if (!before) {
-            assert.match(await card.innerText(), expected);
-            assert.match(await row.innerText(), expected);
+            assert.equal(await row.isVisible(), false);
+            assert.ok(await card.isVisible());
+            const copy = await card.innerText();
+            assert.match(copy, expected);
+            if (preset === 'operate') {
+              for (const capability of [/tasks/i, /post messages/i, /wiki/i, /app records/i, /calendar/i,
+                /inbox/i, /approvals/i, /projects/i, /agents/i]) assert.match(copy, capability);
+            }
           }
+          await summary.click();
+          if (!before) assert.match(await row.innerText(), expected);
           await capture(preset);
+          await summary.click();
         }
         await click('Back');
         for (const client of ['Claude / Claude Desktop', 'ChatGPT / hosted AI apps']) {

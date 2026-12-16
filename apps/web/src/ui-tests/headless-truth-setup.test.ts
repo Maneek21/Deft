@@ -18,6 +18,20 @@ for (const [name, copy] of [['Your connections', settings], ['Getting started', 
   });
 }
 
+test('Operate discloses collaboration and workspace actions in the summary', () => {
+  for (const capability of [/tasks/i, /post messages/i, /wiki/i, /app records/i, /edit Drive documents/i,
+    /calendar/i, /inbox/i, /approvals/i, /projects/i, /agents/i]) {
+    assert.match(detail('operate'), capability);
+  }
+});
+
+test('App policies and bulk proposals still apply to personal connections', () => {
+  assert.match(guide, /App approval policies/i);
+  assert.match(guide, /bulk.*proposals.*approval in Deft/i);
+  assert.match(detail('apps'), /approval policies/i);
+  assert.match(label('write:modules'), /bulk.*approval/i);
+});
+
 for (const [name, copy] of [['Read and answer', detail('read')], ['read:workspace', label('read:workspace')]] as const) {
   test(name + ' includes accessible Drive documents', () => {
     assert.match(copy, /read.*Drive documents.*can (open|access)/i);
