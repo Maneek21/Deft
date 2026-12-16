@@ -96,6 +96,11 @@
 // it, with a title and a link but never the source's text. Empty while
 // DEFT_NATIVE_MENTIONS_ENABLED is off.
 //
+// Knowledge (170; lib/document-knowledge.ts): GET /:id/knowledge needs view
+// (a document the caller can't open is 404) and answers { pages: [{ id, slug,
+// title }] }: the Knowledge pages made from the document that the caller can
+// open; none for a guest.
+//
 // Settings (M5; the rules are in lib/document-edit-landing.ts), mounted at
 // /api/document-settings: GET answers { agent_edit_mode }, the caller's own
 // setting in their workspace, `suggest_when_open` when they have saved none;
@@ -136,6 +141,7 @@ import { applySuggestion, listDocumentSuggestions, rejectSuggestion, reviewSugge
 import { AGENT_EDIT_MODES, agentEditModeFor, setAgentEditMode } from '../lib/document-edit-landing.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
 import { documentMentionedIn } from '../lib/native-mentions.js';
+import { documentKnowledgePages } from '../lib/document-knowledge.js';
 import {
   assertHistoryDetailAccess, createVersionInTx, getVersion, listVersions, nameVersion, removeVersionContent, restoreVersion, VERSION_PAGE_DEFAULT, VERSION_PAGE_MAX,
 } from '../lib/document-versions.js';
@@ -919,6 +925,19 @@ documentRoutes.get('/:id/mentioned-in', async (c) => {
     return c.json({ mentioned_in: await documentMentionedIn({ orgId: user.org_id, userId: user.id }, documentId) });
   } catch (error) {
     return failed(c, error, 'list where the document is mentioned');
+  }
+});
+
+// GET /api/documents/:id/knowledge (needs view): the Knowledge pages made from the document that the caller can open (the green dot).
+documentRoutes.get('/:id/knowledge', async (c) => {
+  try {
+    const user = c.get('user');
+    const documentId = idSchema.safeParse(c.req.param('id'));
+    if (!documentId.success) return invalid(c);
+    if (!(await documentRoleFor(user.id, user.org_id, documentId.data))) return c.json(NOT_FOUND, 404);
+    return c.json({ pages: await documentKnowledgePages(user.org_id, user.id, documentId.data) });
+  } catch (error) {
+    return failed(c, error, 'list the Knowledge pages made from the document');
   }
 });
 

@@ -17,6 +17,10 @@ import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { createNoteInChat, deftyOpenProblem, openDeftyDmOutcome } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
+import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
+import { KnowledgeBadge, KnowledgeDotLine, MessageEndDot } from './knowledge-dot';
+import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel } from '@/lib/knowledge-dot';
+import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
 import { onMemberJoined } from '@/lib/public-spaces';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
 import { spaceJoined, subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
@@ -74,7 +78,7 @@ import { AgentMessageBlocks, type AgentBlock, type AgentCitation } from './agent
 import { AgentActionCard } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { roomActions, roomReceiptsKey, useRoomPendingApprovals, useRoomReceipts } from '@/hooks/use-room-receipts';
-import useSWR, { mutate as swrMutate } from 'swr';
+import { mutate as swrMutate } from 'swr';
 import { ClipRecorder } from './clip-recorder';
 import { UserProfileCard } from './user-profile-card';
 import { PersonAvatar } from './person-avatar';
@@ -176,20 +180,6 @@ function normalizeLiveMessage(msg: Message): Message {
   return { ...msg, reactions: msg.reactions ?? [], reply_count: msg.reply_count ?? 0, latest_reply_at: msg.latest_reply_at ?? null, file_ids: msg.file_ids ?? [] };
 }
 
-type WorkIntentReceipt = {
-  id: string;
-  kind: string;
-  status: 'proposed' | 'converted' | 'dismissed' | 'expired' | 'failed';
-  title: string | null;
-  source_message_id: string | null;
-  proposed_action: string | null;
-  converted_task_id: string | null;
-  failure_reason: string | null;
-  metadata: Record<string, unknown> | null;
-  created_at: string;
-  updated_at: string;
-};
-
 // formatTime, formatDayLabel, isSameDay imported from @/lib/time
 
 function renderSimpleMarkdown(text: string): string {
@@ -273,65 +263,6 @@ function displayEmoji(emoji: string): string {
   // Strip optional colons (e.g. ":thumbsup:")
   const key = emoji.replace(/^:|:$/g, '').toLowerCase();
   return SHORTCODE_TO_EMOJI[key] || emoji;
-}
-
-function compactReceiptTitle(title: string) {
-  const cleaned = title.replace(/\s+/g, ' ').trim();
-  return cleaned.length > 44 ? `${cleaned.slice(0, 41)}...` : cleaned;
-}
-
-function WorkIntentReceiptChips({
-  intents,
-  inline = false,
-  className = '',
-}: {
-  intents?: WorkIntentReceipt[];
-  inline?: boolean;
-  className?: string;
-}) {
-  const knowledgeReceipts = (intents ?? []).filter((intent) => {
-    const metadata = intent.metadata ?? {};
-    return intent.status === 'converted'
-      && typeof metadata.converted_wiki_slug === 'string'
-      && metadata.converted_wiki_slug.trim().length > 0;
-  });
-  if (knowledgeReceipts.length === 0) return null;
-
-  const receiptsByDestination = new Map<string, { intent: WorkIntentReceipt; count: number }>();
-  for (const intent of knowledgeReceipts) {
-    const metadata = intent.metadata ?? {};
-    const wikiPageId = typeof metadata.converted_wiki_page_id === 'string' ? metadata.converted_wiki_page_id : null;
-    const wikiSlug = typeof metadata.converted_wiki_slug === 'string' ? metadata.converted_wiki_slug : null;
-    if (!wikiSlug) continue;
-    const key = wikiPageId || wikiSlug;
-    const existing = receiptsByDestination.get(key);
-    receiptsByDestination.set(key, existing
-      ? { intent: existing.intent, count: existing.count + 1 }
-      : { intent, count: 1 });
-  }
-
-  const destinations = [...receiptsByDestination.values()];
-  const primary = destinations.reduce((best, candidate) => candidate.count > best.count ? candidate : best);
-  const primaryMetadata = primary.intent.metadata ?? {};
-  const wikiSlug = primaryMetadata.converted_wiki_slug as string;
-  const title = primary.intent.title ?? 'Work capture';
-  const isWikiUpdate = primary.intent.proposed_action === 'wiki_update' || primaryMetadata.update_kind === 'wiki_content';
-  const relatedLabel = destinations.length > 1 ? `, plus ${destinations.length - 1} related knowledge page${destinations.length === 2 ? '' : 's'}` : '';
-  const label = `${isWikiUpdate ? 'Knowledge updated' : 'Added to knowledge'}: ${compactReceiptTitle(title)}${relatedLabel}`;
-
-  return (
-    <div className={`${inline ? 'inline-flex' : 'mt-1 flex'} ${className} items-center`} aria-label="Knowledge receipt">
-      <a
-        href={`/knowledge?slug=${encodeURIComponent(wikiSlug)}`}
-        className={`${inline ? 'h-3.5 w-3.5' : 'h-4 w-4'} inline-flex items-center justify-center rounded-full opacity-70 transition hover:opacity-100`}
-        style={{ color: 'var(--success)', background: 'color-mix(in srgb, var(--success) 11%, transparent)' }}
-        title={label}
-        aria-label={label}
-      >
-        <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--success)' }} />
-      </a>
-    </div>
-  );
 }
 
 function isImageType(type: string) {
@@ -712,7 +643,8 @@ export function SpaceChat({
   const refreshApprovals = () => {
     if (receiptsKey) swrMutate(receiptsKey);
     if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-    if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
+    // An approved Knowledge card shows its dot at once (170).
+    refreshKnowledgeDots();
   };
   const pendingActionsLoaded = pendingByMessage !== undefined
     && !pendingActionsLoading
@@ -723,27 +655,9 @@ export function SpaceChat({
     [pendingByMessage],
   );
 
-  const workIntentBySpaceKey = spaceId
-    ? `/api/work-intents?space_id=${spaceId}&limit=100`
-    : null;
-
-  const { data: workIntentsByMessage } = useSWR(
-    workIntentBySpaceKey,
-    async (url: string) => {
-      const res = await api.get(url);
-      if (!res.ok) return {} as Record<string, WorkIntentReceipt[]>;
-      const data = await res.json();
-      const list = (data.intents ?? []) as WorkIntentReceipt[];
-      const map: Record<string, WorkIntentReceipt[]> = {};
-      for (const intent of list) {
-        if (!intent.source_message_id) continue;
-        if (intent.status === 'proposed') continue;
-        (map[intent.source_message_id] ??= []).push(intent);
-      }
-      return map;
-    },
-    { refreshInterval: 10000, fallbackData: {} },
-  );
+  // The green dot (170): which of the messages shown were captured as Knowledge, read as the thread panel reads them.
+  const knowledgeMessageIds = React.useMemo(() => messages.filter((m) => !m.is_deleted).map((m) => m.id), [messages]);
+  const { marks: knowledgeMarks, refresh: refreshKnowledgeDots } = useMessageKnowledge(spaceId, knowledgeMessageIds);
 
   // Load user's saved/bookmarked message IDs for this space
   useEffect(() => {
@@ -832,14 +746,11 @@ export function SpaceChat({
   const messageHasAttachments = (msg: Message) => Boolean(msg.file_ids?.length || msg.files?.length || getEmbeddedFiles(msg.content).length);
 
   const saveMessageToKnowledge = async (msg: Message) => {
-    const title = plainMessageText(msg.content).split(/[.!?\n]/)[0]?.trim().slice(0, 100) || 'Decision';
-    const res = await api.post(`/api/spaces/${spaceId}/knowledge`, {
-      type: 'decision',
-      title,
-      content: plainMessageText(msg.content),
-      source_message_id: msg.id,
-    });
-    if (res.ok) say(messageHasAttachments(msg) ? 'Saved message text; attachments were not included' : 'Saved to knowledge');
+    const res = await api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg));
+    if (res.ok) {
+      refreshKnowledgeDots();
+      say(knowledgeSavedNotice(messageHasAttachments(msg)));
+    }
     else sayFailed('Failed to save knowledge');
   };
 
@@ -1803,7 +1714,8 @@ export function SpaceChat({
             const isHovered = hoveredId === msg.id || focusedId === msg.id || moreMenuId === msg.id || emojiPickerMsgId === msg.id;
             const hasActions = !msg.is_deleted && editingId !== msg.id;
             const sender = messageSender(msg, deftyUserId);
-            const messageWorkIntents = workIntentsByMessage?.[msg.id];
+            // A deleted message keeps no dot.
+            const knowledgeMark = msg.is_deleted ? undefined : knowledgeMarks[msg.id];
 
             // Detect system messages (task status changes, BYOA mention notices, etc.)
             const msgMeta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
@@ -1882,11 +1794,11 @@ export function SpaceChat({
                   }}
                   onMouseLeave={() => { if (moreMenuId !== msg.id && emojiPickerMsgId !== msg.id) setHoveredId(null); }}
                 >
-                  {/* Mobile action button — always visible on touch */}
+                  {/* Mobile action button — always visible on touch. A captured message's green dot is a badge on it. */}
                   {hasActions && (
                     <button
                       type="button"
-                      aria-label="Open message actions"
+                      aria-label={knowledgeActionsLabel('Open message actions', knowledgeMark)}
                       className="md:hidden flex items-center justify-center min-w-[44px] min-h-[44px] rounded-full absolute top-0 right-0 z-[1]"
                       style={{ color: 'var(--outline)' }}
                       onClick={(e) => {
@@ -1896,6 +1808,7 @@ export function SpaceChat({
                       }}
                     >
                       <MoreHorizontal size={16} strokeWidth={1.8} />
+                      <KnowledgeBadge mark={knowledgeMark} className="right-2.5 top-2.5" />
                     </button>
                   )}
 
@@ -2052,7 +1965,7 @@ export function SpaceChat({
                               void saveMessageToKnowledge(msg);
                               setMoreMenuId(null);
                             }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                              <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {messageHasAttachments(msg) ? 'Save message text to Knowledge' : 'Save to Knowledge'}
+                              <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {knowledgeSaveLabel(messageHasAttachments(msg))}
                             </button>
                             <button type="button" role="menuitem"
                               onClick={() => {
@@ -2097,8 +2010,8 @@ export function SpaceChat({
                   )}
 
                   {grouped ? (
-                    <div className={`flex gap-3 py-[2px] ${clearInFocus}`}>
-                      <div className="w-8 flex-shrink-0 flex items-start justify-center">
+                    <div data-knowledge-row="" className={`flex gap-3 py-[2px] ${clearInFocus}`}>
+                      <div className="relative w-8 flex-shrink-0 flex items-start justify-center">
                         <div className="flex items-center justify-center gap-1 pt-[3px]">
                           {isHovered && (
                             <span className="deft-num whitespace-nowrap text-[11px]" style={{ color: 'var(--outline)' }}
@@ -2108,9 +2021,13 @@ export function SpaceChat({
                             </span>
                           )}
                         </div>
+                        {/* With a mouse, the dot of a message whose end takes none (a clip, a list, code): a place of its
+                            own in the gutter, under the hover time's digits, so the time coming and going never moves it. */}
+                        <span data-knowledge-time="" className="absolute left-2 top-3 inline-flex empty:hidden max-md:hidden pointer-coarse:hidden" />
                       </div>
                       <div className="flex-1 min-w-0">
-                        {/* A phone's "…" has this corner to itself: the words go round it, and the message is as high as it. */}
+                        {/* A phone's "…" has this corner to itself: the words go round it, and the message is as high as it.
+                            The corner is the same with a green dot (a badge on the "…"), so a capture moves no word. */}
                         {hasActions && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
                         {msg.is_deleted ? (
                           <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
@@ -2122,24 +2039,31 @@ export function SpaceChat({
                               const clipInfo = parseClipMarker(msg.content);
                               const meta = (msg as any).metadata;
                               if (clipInfo) {
+                                // A saved clip has its dot too: beside the time with a mouse, on a line under the card by touch.
                                 return (
-                                  <ClipCard
-                                    clipId={clipInfo.clipId}
-                                    clipStatus={meta?.clip_status || clipInfo.status}
-                                    clipSummary={meta?.clip_summary}
-                                    clipDuration={meta?.clip_duration_s}
-                                    clipUserName={meta?.clip_user_name}
-                                    clipHasTranscript={meta?.clip_has_transcript}
-                                  />
+                                  <>
+                                    <ClipCard
+                                      clipId={clipInfo.clipId}
+                                      clipStatus={meta?.clip_status || clipInfo.status}
+                                      clipSummary={meta?.clip_summary}
+                                      clipDuration={meta?.clip_duration_s}
+                                      clipUserName={meta?.clip_user_name}
+                                      clipHasTranscript={meta?.clip_has_transcript}
+                                    />
+                                    <MessageEndDot mark={knowledgeMark} words={msg.content} inline={false} />
+                                    <KnowledgeDotLine mark={knowledgeMark} />
+                                  </>
                                 );
                               }
                               return (
                                 <>
-                                  <div className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
+                                  <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
                                     {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human')}
-                                    <WorkIntentReceiptChips intents={messageWorkIntents} inline className="ml-1 align-middle" />
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
+                                  {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
+                                  <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${displayContentForMessage(msg)}`} />
+                                  <KnowledgeDotLine mark={knowledgeMark} />
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
                                   {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
                                     <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
@@ -2219,7 +2143,7 @@ export function SpaceChat({
                       </div>
                     </div>
                   ) : (
-                    <div className={`flex gap-3 py-1.5 ${clearInFocus}`}>
+                    <div data-knowledge-row="" className={`flex gap-3 py-1.5 ${clearInFocus}`}>
                       <div className="relative h-8 w-8 flex-shrink-0 self-start">
                         <div
                           className="cursor-pointer hover:opacity-80"
@@ -2257,11 +2181,14 @@ export function SpaceChat({
                           </button>
                           {sender.isAgent && <AIBadge />}
                           {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
-                          <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}
-                            title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
-                            {formatMessageTime(msg.created_at)}
+                          {/* The time, and with a mouse the dot of a message whose end takes none: they wrap together. */}
+                          <span className="inline-flex items-baseline whitespace-nowrap">
+                            <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}
+                              title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
+                              {formatMessageTime(msg.created_at)}
+                            </span>
+                            <span data-knowledge-time="" className="ml-2 inline-flex self-center empty:hidden max-md:hidden pointer-coarse:hidden" />
                           </span>
-                          <WorkIntentReceiptChips intents={messageWorkIntents} inline />
                           {msg.is_pinned && (
                             <span className="text-[12px]" style={{ color: 'var(--outline)' }}>pinned</span>
                           )}
@@ -2278,23 +2205,31 @@ export function SpaceChat({
                               const clipInfo = parseClipMarker(msg.content);
                               const meta = (msg as any).metadata;
                               if (clipInfo) {
+                                // A saved clip has its dot too: beside the time with a mouse, on a line under the card by touch.
                                 return (
-                                  <ClipCard
-                                    clipId={clipInfo.clipId}
-                                    clipStatus={meta?.clip_status || clipInfo.status}
-                                    clipSummary={meta?.clip_summary}
-                                    clipDuration={meta?.clip_duration_s}
-                                    clipUserName={meta?.clip_user_name}
-                                    clipHasTranscript={meta?.clip_has_transcript}
-                                  />
+                                  <>
+                                    <ClipCard
+                                      clipId={clipInfo.clipId}
+                                      clipStatus={meta?.clip_status || clipInfo.status}
+                                      clipSummary={meta?.clip_summary}
+                                      clipDuration={meta?.clip_duration_s}
+                                      clipUserName={meta?.clip_user_name}
+                                      clipHasTranscript={meta?.clip_has_transcript}
+                                    />
+                                    <MessageEndDot mark={knowledgeMark} words={msg.content} inline={false} />
+                                    <KnowledgeDotLine mark={knowledgeMark} />
+                                  </>
                                 );
                               }
                               return (
                                 <>
-                                  <div className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
+                                  <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
                                     {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human')}
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
+                                  {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
+                                  <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${displayContentForMessage(msg)}`} />
+                                  <KnowledgeDotLine mark={knowledgeMark} />
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
                                   {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
                                     <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
@@ -2602,6 +2537,17 @@ export function SpaceChat({
       >
         {mobileActionMsg && (
           <div className="space-y-1">
+            {(() => {
+              const mark = mobileActionMsg.is_deleted ? undefined : knowledgeMarks[mobileActionMsg.id];
+              return mark && (
+                <MobileMessageAction
+                  icon={<span className="flex h-4.5 w-4.5 items-center justify-center"><span className="block h-2 w-2 rounded-full" style={{ background: 'var(--success)' }} /></span>}
+                  label={knowledgeOpenLabel(mark)}
+                  href={knowledgeHref(mark.slug)}
+                  onClick={() => setMobileActionMsg(null)}
+                />
+              );
+            })()}
             <MobileMessageAction
               icon={<MessageSquare size={18} strokeWidth={1.7} />}
               label="Reply in thread"
@@ -2636,7 +2582,7 @@ export function SpaceChat({
             />
             <MobileMessageAction
               icon={<BookOpen size={18} strokeWidth={1.7} />}
-              label={messageHasAttachments(mobileActionMsg) ? 'Save message text to Knowledge' : 'Save to Knowledge'}
+              label={knowledgeSaveLabel(messageHasAttachments(mobileActionMsg))}
               onClick={() => {
                 void saveMessageToKnowledge(mobileActionMsg);
                 setMobileActionMsg(null);
@@ -3012,6 +2958,7 @@ function MobileMessageAction({
   icon,
   label,
   onClick,
+  href,
   danger = false,
   expanded,
   indent = false,
@@ -3019,22 +2966,30 @@ function MobileMessageAction({
   icon?: React.ReactNode;
   label: string;
   onClick: () => void;
+  /** A row that goes somewhere is a link. */
+  href?: string;
   danger?: boolean;
   /** Set on a button that opens a list under it (Remind me). */
   expanded?: boolean;
   /** One of the choices under such a button: lined up with its label. */
   indent?: boolean;
 }) {
+  const inner = <>
+    {icon && <span aria-hidden className="flex-shrink-0" style={{ color: danger ? undefined : 'var(--on-surface-variant)' }}>{icon}</span>}
+    <span className="min-w-0 flex-1">{label}</span>
+  </>;
+  const className = `deft-menu-item flex w-full items-center gap-3 py-2 pr-3 text-left text-[14px] ${indent ? 'pl-[3.25rem]' : 'pl-3'}`;
+  const style = { color: danger ? 'var(--danger)' : 'var(--on-surface)' };
+  if (href) return <a href={href} onClick={onClick} className={className} style={style}>{inner}</a>;
   return (
     <button
       type="button"
       onClick={onClick}
       aria-expanded={expanded}
-      className={`deft-menu-item flex w-full items-center gap-3 py-2 pr-3 text-left text-[14px] ${indent ? 'pl-[3.25rem]' : 'pl-3'}`}
-      style={{ color: danger ? 'var(--danger)' : 'var(--on-surface)' }}
+      className={className}
+      style={style}
     >
-      {icon && <span aria-hidden className="flex-shrink-0" style={{ color: danger ? undefined : 'var(--on-surface-variant)' }}>{icon}</span>}
-      <span className="min-w-0 flex-1">{label}</span>
+      {inner}
     </button>
   );
 }

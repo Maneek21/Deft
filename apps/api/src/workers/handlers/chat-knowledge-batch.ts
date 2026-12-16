@@ -11,6 +11,7 @@ import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import { queueDeftyKnowledgeCapture } from '../../lib/defty-capture.js';
 import { llm } from '../../lib/llm.js';
+import { parseModelJsonObject } from '../../lib/model-json.js';
 import { getOrgAIConfig, hasAnyAIProvider } from '../../lib/org-ai-config.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { hasNoKnowledgeDirective } from '../../lib/chat-observation.js';
@@ -63,6 +64,8 @@ type EpisodeClassification = {
   summary: string;
   content: string;
   reason: string;
+  /** The model whose answer decided this, when one did; absent for the keyword fallback. */
+  classifiedBy?: string;
 };
 
 type KnowledgeCandidate = {
@@ -403,6 +406,8 @@ function deterministicEpisodeClassification(episode: KnowledgeEpisode): EpisodeC
   };
 }
 
+const EPISODE_KINDS: readonly EpisodeKind[] = ['durable_knowledge', 'task_only', 'social_ephemeral', 'noise'];
+
 function coerceEpisodeClassification(
   raw: Partial<EpisodeClassification>,
   fallback: EpisodeClassification,
@@ -501,13 +506,18 @@ Rules:
       maxTokens: 700,
       orgConfig,
     });
-    const cleaned = response.text
-      .trim()
-      .replace(/^```(?:json)?\s*/i, '')
-      .replace(/\s*```\s*$/, '')
-      .trim();
-    const parsed = JSON.parse(cleaned) as Partial<EpisodeClassification>;
-    return coerceEpisodeClassification(parsed, fallback, episode);
+    // Any model: a fence, a line around the object or a <think> block is read past (lib/model-json.ts).
+    const parsed = parseModelJsonObject(response.text) as Partial<EpisodeClassification>;
+    const classification = coerceEpisodeClassification(parsed, fallback, episode);
+    // Recorded on the capture, so a reader can tell a model's decision from the keyword fallback. The model decided
+    // only when its answer gave both a kind and a confidence; otherwise both came from the fallback.
+    const decided = EPISODE_KINDS.includes(parsed?.kind as EpisodeKind)
+      && typeof parsed?.confidence === 'number' && Number.isFinite(parsed.confidence)
+      // A guardrail that overrode the answer's kind decided it, not the model.
+      && classification.kind === parsed.kind;
+    if (!decided) return classification;
+    const model = typeof response.model === 'string' && response.model.trim() ? response.model.trim() : 'unnamed model';
+    return { ...classification, classifiedBy: model };
   } catch (err) {
     console.warn('[chat-knowledge-batch] Episode classifier failed, using deterministic fallback:');
     return fallback;
@@ -730,6 +740,8 @@ export async function handleChatKnowledgeBatch(job: JobData): Promise<void> {
           episode_bucket: candidate.episode.bucket,
           episode_kind: candidate.classification.kind,
           episode_confidence: candidate.classification.confidence,
+          episode_classified_by: candidate.classification.classifiedBy ? 'model' : 'keywords',
+          episode_model: candidate.classification.classifiedBy ?? null,
           episode_reason: candidate.classification.reason,
           episode_message_count: candidate.episode.rows.length,
           batch_window_start: since.toISOString(),

@@ -20,14 +20,18 @@ export function moveInToolbar(event: KeyboardEvent<HTMLElement>) {
   tools[next]!.focus();
 }
 
+/** What the arrow keys move between in a message's menu. */
+const MENU_ITEMS = 'button:not(:disabled), a[role="menuitem"]';
+
 /**
  * The items of a message's menu: the first takes the focus, the arrow keys move between them, and Tab leaves. Once the
- * menu is gone the focus is back at its button, unless it has moved on (to a dialog, or to what was pressed).
+ * menu is gone the focus is back at its button, unless it has moved on (to a dialog, or to what was pressed). An item may
+ * be a button, or a link that is a menu item (one that opens a page).
  */
 export function MenuKeys({ returnRef, onLeave, children }: { returnRef: RefObject<HTMLElement | null>; onLeave: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    ref.current?.querySelector('button')?.focus({ preventScroll: true });
+    ref.current?.querySelector<HTMLElement>(MENU_ITEMS)?.focus({ preventScroll: true });
     return () => {
       requestAnimationFrame(() => {
         if (document.activeElement === document.body) returnRef.current?.focus({ preventScroll: true });
@@ -43,8 +47,8 @@ export function MenuKeys({ returnRef, onLeave, children }: { returnRef: RefObjec
           onLeave();
           return;
         }
-        const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
-        const at = items.indexOf(event.target as HTMLButtonElement);
+        const items = [...event.currentTarget.querySelectorAll<HTMLElement>(MENU_ITEMS)];
+        const at = items.indexOf(event.target as HTMLElement);
         const next = at < 0 ? null : nextPlace(event.key, at, items.length, 'ArrowUp', 'ArrowDown');
         if (next === null) return;
         event.preventDefault();

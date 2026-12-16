@@ -86,15 +86,20 @@ import { SuggestionBanner } from './suggestion-banner';
 import { SuggestionReviewBar, SuggestionReviewPanel, type SuggestionReviewProps } from './suggestion-review';
 import { suggestionPreviewModel, type SuggestionList, type SuggestionReview } from '@/lib/suggestion-review';
 import {
-  documentAuthorsKey, documentCapabilitiesKey, documentContentKey, documentKey, documentMentionedInKey, documentSheetKey,
+  documentAuthorsKey, documentCapabilitiesKey, documentContentKey, documentKey, documentKnowledgeKey, documentMentionedInKey, documentSheetKey,
   documentSuggestionsKey, driveTreeListKey, fetchScopedJson, membersKey, sendWrite,
 } from './document-keys';
 import { MentionedInPill } from './mentioned-in-pill';
+import { DocumentKnowledgeDot } from '../knowledge-dot';
+import type { DocumentKnowledgePage } from '@/lib/knowledge-dot';
 import type { MentionedIn } from './mentions-panel';
 import { downloadDocumentExport, printCurrentDocument, type DocumentExportFormat } from '@/lib/document-export';
 import { canCommentRole, useDocumentComments } from './comments-panel';
 import { commentHighlights, type CommentDraft } from '@/lib/document-comments';
 import type { BlockAuthor } from '@/lib/document-authorship';
+
+/** How often the dot by a document's title reads its Knowledge pages again while the page is shown. */
+const DOCUMENT_KNOWLEDGE_REFRESH_MS = 60_000;
 
 export type DocumentView = {
   id: string;
@@ -502,6 +507,17 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     shouldRetryOnError: false,
   });
   const mentionedInCount = Array.isArray(mentionedIn.data?.mentioned_in) ? mentionedIn.data.mentioned_in.length : 0;
+  // The green dot by the title (170): the Knowledge pages made from this document that the viewer can open.
+  // Read again on focus, on any Knowledge change the viewer hears (below), and each minute while the page is
+  // shown, since making a page from a document sends the document itself no event.
+  const knowledgeKey = document && !lostAccess ? documentKnowledgeKey(scope, documentId) : null;
+  const knowledge = useSWR<{ pages: DocumentKnowledgePage[] }>(knowledgeKey, fetchScopedJson, {
+    revalidateOnFocus: true,
+    dedupingInterval: 5_000,
+    refreshInterval: DOCUMENT_KNOWLEDGE_REFRESH_MS,
+    shouldRetryOnError: false,
+  });
+  const knowledgePages = Array.isArray(knowledge.data?.pages) ? knowledge.data.pages : undefined;
   const [dialog, setDialog] = useState<'share' | 'move' | 'delete' | null>(null);
   const [message, setMessage] = useState<{ tone: 'info' | 'warn'; text: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -598,6 +614,23 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     socket.on('document:updated', onUpdated);
     return () => { socket.off('document:updated', onUpdated); };
   }, [scope, documentId, revalidate, revalidateSuggestions, contentKey, sheetKey, mentionedInKey, mutateCache]);
+
+  // A Knowledge page saved, changed or removed (a notice with ids only) may be one made from this document.
+  useEffect(() => {
+    if (!knowledgeKey) return;
+    const token = api.getAccessToken();
+    if (!token) return;
+    const socket = getSocket(token);
+    const onKnowledge = () => { void mutateCache(knowledgeKey); };
+    socket.on('knowledge:created', onKnowledge);
+    socket.on('knowledge:updated', onKnowledge);
+    socket.on('knowledge:deleted', onKnowledge);
+    return () => {
+      socket.off('knowledge:created', onKnowledge);
+      socket.off('knowledge:updated', onKnowledge);
+      socket.off('knowledge:deleted', onKnowledge);
+    };
+  }, [knowledgeKey, mutateCache]);
 
   // Awareness carries only the id (the server sets it again) and the caret colour.
   const me = useMemo<DocumentUser | null>(() => (user ? { id: user.id, color: caretColor(user.id) } : null), [user]);
@@ -907,7 +940,11 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
               {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
-                {editedLine}
+                {/* The dot and the edited line stay together, as on a document. */}
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <DocumentKnowledgeDot pages={knowledgePages} />
+                  {editedLine}
+                </span>
                 {phone && <Presence people={presence} />}
               </div>
             </div>
@@ -926,6 +963,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
                 <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
               </div>
               <div className="mb-5 mt-3 flex flex-wrap items-center gap-2.5 print:mb-6 print:mt-1">
+                <DocumentKnowledgeDot pages={knowledgePages} />
                 {editedLine}
                 {phone && <Presence people={presence} />}
                 <MentionedInPill

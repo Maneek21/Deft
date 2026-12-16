@@ -1,4 +1,5 @@
 import { and, eq, sql } from 'drizzle-orm';
+import { emitKnowledgeChange } from '../knowledge-events.js';
 import { db } from '../db.js';
 import { saveAgentMentions } from '../native-mentions.js';
 import { lockCaptureEvidence } from '../capture-evidence.js';
@@ -414,31 +415,8 @@ export async function executeWikiCreate(
     });
 
     try {
-      const { getIO } = await import('../../socket.js');
-      const io = getIO();
-      if (io && sourceSpaceId) {
-        io.to(`space:${sourceSpaceId}`).emit('knowledge:created', {
-          id: page.id,
-          type: page.type,
-          title: page.title,
-          content: page.content,
-          metadata: page.metadata ?? null,
-          source_message_id: args.source_message_id ?? null,
-          source_space_id: sourceSpaceId,
-          origin_space_id: page.origin_space_id ?? null,
-          origin_message_id: page.origin_message_id ?? null,
-          origin_user_id: page.origin_user_id ?? null,
-          created_via: page.created_via ?? null,
-          space_id: page.space_id,
-          created_by: page.user_id,
-          created_at: page.created_at,
-          updated_at: page.updated_at,
-          author_name: null,
-          author_avatar: null,
-          slug: page.slug,
-          scope: page.scope,
-        });
-      }
+      // The room hears which page, never the page: it may be private (lib/knowledge-events.ts).
+      await emitKnowledgeChange('knowledge:created', sourceSpaceId, page, args.source_message_id ?? null);
     } catch {
       // Best-effort in tests and workers.
     }

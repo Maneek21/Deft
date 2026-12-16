@@ -32,6 +32,8 @@ export const documentCommentsKey = (scope: SessionScope, documentId: string) => 
 export const agentCommentPreviewKey = (scope: SessionScope, actionId: string) => scoped(scope, `/api/agent/actions/${enc(actionId)}/comment-preview`);
 /** S3's "mentioned in": the places the viewer can see that mention the document. */
 export const documentMentionedInKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}/mentioned-in`);
+/** The Knowledge pages made from the document that the viewer can open (170's green dot by the title). */
+export const documentKnowledgeKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}/knowledge`);
 /** S5's who wrote each block, as ids (edit and up, never a guest: callers pass null for anyone else). */
 export const documentAuthorsKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}/authors`);
 /** S5's changes between two versions (`to` a version id or `current`), each credited. */
