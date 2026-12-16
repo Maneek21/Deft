@@ -1,9 +1,10 @@
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {test, type TestContext} from 'node:test';
 import pg from 'pg';
 import {db} from '../src/lib/db.js';
 import {humanTaskBulkUpdate} from '../src/lib/mcp-tools/human/domains/tasks.js';
-import {textResult, type ToolResult} from '../src/lib/mcp-tools/types.js';
+import {errorResult, textResult, type ToolResult} from '../src/lib/mcp-tools/types.js';
 
 const writer = {org_id: 'org', user_id: 'actor', client_id: 'client', token_id: 'token',
   role: 'member' as const, scopes: ['write:tasks']};
@@ -13,7 +14,7 @@ const full = {success: true, requested: 2, updated: 2, updated_ids: args.task_id
 
 function fixture(t: TestContext) {
   const state = {receipt: null as ToolResult | null, visible: [...args.task_ids], active: true, guest: false,
-    writes: 0, activities: 0, receipts: 0, unchanged: new Set<string>(), checks: 0};
+    writes: 0, activities: 0, receipts: 0, unchanged: new Set<string>(), checks: 0, memberships: 0};
   t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => fn(db));
   t.mock.method(pg.Pool.prototype, 'query', async (q: {text:string}, values: unknown[]) => {
     const sql = q.text;
@@ -26,6 +27,7 @@ function fixture(t: TestContext) {
     } else if (sql.includes('from "users" left join "org_members"')) {
       return {rows: [[!state.active ? null : state.guest ? 'guest' : 'member', 'human', false]]};
     } else if (sql.includes('from "org_members"')) {
+      state.memberships++;
       return {rows: state.active ? [['member']] : []};
     } else if (sql.startsWith('update "tasks"')) state.writes++;
     else if (sql.startsWith('insert into "task_activity"')) state.activities++;
@@ -37,6 +39,7 @@ function fixture(t: TestContext) {
       assert.match(sql, /is_deleted/);
       assert.match(sql, /live_reader\.is_active/);
       state.checks++;
+      if (!state.active) return {rows: []};
       return {rows: ids.map(id => [id])};
     } else assert.fail('Unexpected query');
     return {rows: []};
@@ -56,6 +59,7 @@ for (const unchanged of [[], ['two'], ['one','two']]) {
     assert.equal(state.activities, ids.length ? 1 : 0);
     assert.equal(state.writes, state.activities);
     assert.equal(state.checks, 2);
+    assert.equal(state.memberships, 0);
     state.visible = ['one'];
     assert.equal((await humanTaskBulkUpdate(args, writer)).isError, true);
     assert.equal(state.receipts, 1);
@@ -117,3 +121,63 @@ test('bulk replay keeps update values and receipt metadata out of both public an
   assert.equal(state.activities, 1);
   assert.equal(state.receipts, 1);
 });
+
+const conflict = errorResult('This key belongs to different input. Use a new key for a new request.');
+
+test('guest conflicts stay distinct from matching retries and inactive refusal takes precedence', async t => {
+  const state = fixture(t);
+  assert.deepEqual(await humanTaskBulkUpdate(args, writer), textResult(full));
+  state.guest = true;
+  assert.deepEqual(await humanTaskBulkUpdate(args, writer), textResult({
+    status:'already_completed', replayed:true,
+    message:'This request was already completed. Read the current state with the matching read tool.',
+  }));
+  for (const input of [{...args, task_ids:['one','three']}, {...args, task_ids:['two','one']},
+    {...args, updates:{priority:'p2'}}]) {
+    assert.deepEqual(await humanTaskBulkUpdate(input, writer), conflict);
+  }
+  const changed = {...writer, token_id:'new'};
+  assert.deepEqual(await humanTaskBulkUpdate(args, changed), conflict);
+  state.active = false;
+  for (const ctx of [writer, changed]) {
+    assert.deepEqual(await humanTaskBulkUpdate(args, ctx), errorResult('Workspace membership required'));
+  }
+  assert.deepEqual([state.writes,state.activities,state.receipts], [1,1,1]);
+});
+
+test('OAuth refresh preserves the grant but a different grant, client, actor or credential family conflicts', async t => {
+  const state = fixture(t);
+  const oauth = {...writer, principal_kind:'oauth' as const, grant_id:writer.token_id};
+  assert.deepEqual(await humanTaskBulkUpdate(args, oauth), textResult(full));
+  assert.deepEqual(await humanTaskBulkUpdate(args, {...oauth, token_id:'refresh'}), textResult(full));
+  for (const ctx of [writer, {...oauth, grant_id:'new'}, {...oauth, client_id:'other'}, {...oauth, user_id:'other'}]) {
+    assert.deepEqual(await humanTaskBulkUpdate(args, ctx), conflict);
+  }
+  assert.deepEqual([state.writes,state.activities,state.receipts], [1,1,1]);
+});
+
+test('old fingerprints can reject changes but cannot establish a write-only summary', async t => {
+  const state = fixture(t);
+  const bulkRequest = createHash('sha256').update(JSON.stringify(['task_bulk_update', writer.org_id, writer.user_id,
+    writer.token_id, {task_ids:args.task_ids, updates:args.updates}])).digest('hex');
+  const block = {...textResult(full).content[0]!, _meta:{bulkRequest, writeOnly:true}};
+  state.receipt = {content:[block], isError:false};
+  assert.deepEqual(await humanTaskBulkUpdate(args, writer), textResult({success:true, updated_ids:args.task_ids}));
+  assert.deepEqual(await humanTaskBulkUpdate({...args, updates:{priority:'p2'}}, writer), conflict);
+  assert.deepEqual([state.writes,state.activities,state.receipts], [0,0,0]);
+});
+
+for (const updated_ids of [['one'], []]) {
+  test('legacy replay checks unchanged targets in one batch with ' + updated_ids.length + ' changes', async t => {
+    const state = fixture(t);
+    state.receipt = textResult({success:true, updated_ids});
+    state.visible = ['one'];
+    for (const ctx of [reader, writer]) {
+      assert.deepEqual(await humanTaskBulkUpdate(args, ctx), errorResult('Tasks not found'));
+    }
+    state.visible = [...args.task_ids];
+    assert.deepEqual(await humanTaskBulkUpdate(args, writer), state.receipt);
+    assert.deepEqual([state.checks,state.memberships], [3,0]);
+    assert.deepEqual([state.writes,state.activities,state.receipts], [0,0,0]);
+  });
+}

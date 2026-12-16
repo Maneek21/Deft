@@ -731,6 +731,10 @@ test('native writes and receipts agree, retries read current permissions and nev
     for (const call of [updateProject, archiveProject, view, bulk]) assert.equal((await call()).isError, false);
     const viewId = JSON.parse((await view()).content[0]!.text).saved_view.id;
     await db.update(orgMembers).set({is_active: false}).where(membership);
+    const changedBulk = {...keyedBulk, updates: {estimation:'New estimate'}};
+    const inactiveBulk = await humanTaskBulkUpdate(changedBulk, taskOnly);
+    assert.equal(inactiveBulk.isError, true);
+    assert.match(inactiveBulk.content[0]!.text, /Workspace membership required/);
     const personal = await humanTaskSavedViewCreate({name: 'Inactive', config: {}, idempotency_key: randomUUID()}, writer);
     assert.equal(personal.isError, true);
     assert.deepEqual(await db.select({id: savedViews.id}).from(savedViews).where(eq(savedViews.org_id, orgId)), [{id: viewId}]);
@@ -747,6 +751,12 @@ test('native writes and receipts agree, retries read current permissions and nev
     await db.update(orgMembers).set({is_active: true, role: 'guest'}).where(membership);
     const sharedView = {name: 'Shared', project_id, config: {filters: {projectId: project_id}}, is_shared: true};
     assert.equal((await humanTaskSavedViewCreate({...sharedView, idempotency_key: randomUUID()}, writer)).isError, true);
+    const beforeGuestRetries = await effects();
+    assert.deepEqual(await humanTaskBulkUpdate(changedBulk, taskOnly), bulkConflict);
+    const guestBulk = await humanTaskBulkUpdate(keyedBulk, taskOnly);
+    assert.equal(JSON.parse(guestBulk.content[0]!.text).status, 'already_completed');
+    assert.ok(!JSON.stringify(guestBulk).includes(child) && !JSON.stringify(guestBulk).includes(linked));
+    assert.deepEqual(await effects(), beforeGuestRetries);
     const guestRetry = await createProject();
     assert.equal(JSON.parse(guestRetry.content[0]!.text).status, 'already_completed');
     assert.ok(!guestRetry.content[0]!.text.includes(project.id));
