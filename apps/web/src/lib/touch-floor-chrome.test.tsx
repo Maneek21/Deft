@@ -23,7 +23,8 @@ test('V20: every calendar header button (Previous, Next, Today, New event, Month
   }));
   const buttons = classesOf(html, 'button');
   assert.equal(buttons.length, 7);
-  for (const classes of buttons) assert.ok(classes.split(/\s+/).includes('deft-control'), `button class "${classes}"`);
+  // The shared tabs (170) take the floor through .deft-tab, which the floor rule lists.
+  for (const classes of buttons) assert.ok(classes.split(/\s+/).some((name) => name === 'deft-control' || name === 'deft-tab'), `button class "${classes}"`);
 });
 
 test('V20: the composer\'s phone buttons ("Open composer actions", the inline send or "Record voice memo") take the touch floor', () => {
