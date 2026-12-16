@@ -40,7 +40,7 @@ export function metricRows(fixture, rows, timing) {
     if (row.compared !== undefined) add('gatewayComparisons',row.compared);
     if (row.batchComparisons) {
       const count=row.batchComparisons.gateway;
-      if (row.stage==='lookupCold' && ['gateway','gatewayOAuth'].includes(row.profile)) {
+      if (['lookupCold','reprime'].includes(row.stage) && ['gateway','gatewayOAuth'].includes(row.profile)) {
         // SQL has no ordering guarantee. Record the observed position in samples,
         // and require the search to stop within one pass over the fixture.
         if (!Number.isSafeInteger(row.population) || row.population<1 ||
@@ -63,7 +63,12 @@ export function metricRows(fixture, rows, timing) {
       }
     } else {
       add('bytes',row.logicalBytes ?? row.bytes,limits.bytes);
-      add('tokens',row.logicalTokens ?? row.tokens,limits.tokens);
+      if (row.logicalTokens!==undefined) {
+        add('wireTokens',row.logicalTokens);
+        add('tokens',row.modelTokens ?? row.logicalTokens,limits.tokens);
+        // Even a verified generated identifier cannot hide a raw absolute miss.
+        add('rawTokenExcess',Math.max(0,row.tokens-limits.tokens),0);
+      } else add('tokens',row.tokens,limits.tokens);
     }
   }
   for (const [key,metric] of maxima) {
@@ -76,14 +81,17 @@ export function metricRows(fixture, rows, timing) {
     if (values.length > 1) maxima.get(key).distribution = values.sort((a,b)=>a-b);
   }
   metrics.push(...maxima.values());
-  for (const { name, profile, concurrency, stats } of timing) {
+  for (const { name, profile, concurrency, stats,routeStats } of timing) {
     if (!stats) continue;
     for (const p of ['p50','p95']) {
-      const { median, limit, values } = stats[p];
-      metrics.push({ key: [fixture, profile, name, 'warm', concurrency, p].join('/'),
-        value: median, limit, values, owner: name === 'tools/list' ? 'platform' :
-          name === 'document_get' ? 'docs' : name === 'attention_digest' ? 'digest' :
-          name === 'task_create' ? 'tasks' : 'parity' });
+      for (const [stage,series] of [['warm',stats],['route',routeStats]]) {
+        if (!series) continue;
+        const { median, limit, values } = series[p];
+        metrics.push({ key: [fixture, profile, name, stage, concurrency, p].join('/'),
+          value: median, limit, values, owner: name === 'tools/list' ? 'platform' :
+            name === 'document_get' ? 'docs' : name === 'attention_digest' ? 'digest' :
+            name === 'task_create' ? 'tasks' : 'parity' });
+      }
     }
   }
   return metrics;

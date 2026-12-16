@@ -45,14 +45,17 @@ export function summarize(info, rows, end, baseline) {
     const lookups = historical.filter(row=>row.stage.startsWith('lookup'));
     const batches = historical.filter(row=>row.batchComparisons);
     const rounds = full ? 3 : 1;
-    if (batches.length !== rounds * (full ? 253 : 2) ||
+    if (batches.length !== rounds * (full ? 256 : 2) ||
         historical.some(row=>row.concurrency===1 && !row.batchComparisons)) {
       failures.add('missing historical comparison counters');
+    }
+    for (let round=1;round<=rounds;round++) {
+      if (historical.filter(row=>row.round===round && row.stage==='reprime').length!==(full?3:0)) failures.add('missing historical refresh');
     }
     if (lookups.length !== 2*rounds || lookups.some((row,i)=>row.name !== 'tools/list' || row.round!==Math.floor(i/2)+1 ||
         row.stage !== ['lookupCold','lookupWarm'][i%2])) failures.add('missing gateway lookup');
   }
-  const expected = (full ? 23 : 15) + pairs.length * (full ? 1203 : 1);
+  const expected = (full ? 41 : 15) + pairs.length * (full ? 1203 : 1);
   if (!end?.complete || rows.length !== expected) failures.add('incomplete');
   const writes = info.role === 'guest' ? 0 : full ? 1203 : 1;
   if (end?.writes !== writes) failures.add('unverified writes');
@@ -87,7 +90,10 @@ export function summarize(info, rows, end, baseline) {
         row.stage === 'warm' && row.concurrency === concurrency && row.round === round));
       const runs = series(rows);
       const result = evaluate(runs, runs[0][0]?.kind, info.mode, baseline && series(baseline));
-      timing.push({ name, profile, concurrency, ...result });
+      const routeRuns=runs.map(run=>run.map(row=>({...row,ms:row.routeMs})));
+      const route=evaluate(routeRuns,runs[0][0]?.kind,info.mode);
+      timing.push({ name, profile, concurrency, ...result,routeStats:route.stats });
+      for (const failure of route.failures) failures.add(name + '/route/' + concurrency + '/' + failure);
       for (const failure of result.failures) failures.add(name + '/' + concurrency + '/' + failure);
     }
   }

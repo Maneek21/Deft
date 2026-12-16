@@ -84,7 +84,8 @@ test('quick host records every request and stops immediately on a full miss time
     const dir=mkdtempSync(join(tmpdir(),'bench-host-'));
     t.after(()=>rmSync(dir,{recursive:true,force:true}));
     writeFileSync(join(dir,'fixture.json'),JSON.stringify({day:1}));
-    const ops=[];
+    const ops=[],created=[];
+    let calls=0;
     const launch=()=>{
       const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough()});
       const send=data=>child.stdout.write('@bench '+JSON.stringify(data)+'\n');
@@ -100,13 +101,23 @@ test('quick host records every request and stops immediately on a full miss time
           send({id,checks:{},probes:['hidden','write','module','privateCatalog','privateRead','other'].map(probe=>({probe}))});
         } else {
           if(profile==='gatewayMiss') assert.equal(deadline,240000);
-          send({id,comparisons:{prefix:0,gateway:0},pages:requests.map(()=>[{
-            wire:'{}',authCalls:1,ms:0.001,timedOut:timeout && profile==='gatewayMiss'}])});
+          for (const [index,request] of requests.entries()) {
+            calls++;
+            let wire='{}';
+            if (request.params.name==='task_create') {
+              const receipt={id:'task',number:1};
+              created.push({...receipt,title:request.params.arguments.title,valid:true});
+              wire=JSON.stringify({result:{content:[{text:JSON.stringify(receipt)}]}});
+            }
+            send({id,index,group:[{wire,statements:1,reads:1,authCalls:1,ms:0.001,timedOut:timeout && profile==='gatewayMiss'}]});
+          }
+          send({id,comparisons:{prefix:0,gateway:0}});
         }
       });
       return child;
     };
-    const run=()=>drive([dir,'quick','member','1'],launch);
+    const run=()=>drive([dir,'quick','member','1'],launch,()=>({
+      calls,reads:calls,hidden:'same',created:created.slice(),total:created.length,counter:created.length}));
     if(timeout) {
       await assert.rejects(run(),/Timeout/);
       assert.equal(ops.at(-1),'gatewayMiss');

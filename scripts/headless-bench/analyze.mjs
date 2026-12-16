@@ -19,7 +19,7 @@ function count(text) {
 }
 const ids = JSON.parse(readFileSync(dir + '/fixture.json', 'utf8'));
 const schema = createHash('sha256').update(readFileSync(dir + '.schema')).update(JSON.stringify(ids)).digest('hex');
-const probes = [], rows = [], examples = new Map();
+const database = [],probes = [], rows = [], examples = new Map();
 let info, end;
 for await (const line of createInterface({ input: createReadStream(dir + '/samples.ndjson'), crlfDelay: Infinity })) {
   let sample;
@@ -30,6 +30,7 @@ for await (const line of createInterface({ input: createReadStream(dir + '/sampl
     info = { ...sample, sha, tokenizer:'js-tiktoken@1.0.21/o200k_base' };
     continue;
   }
+  if (sample.database) { database.push(sample); continue; }
   if (sample.complete) { end = sample; continue; }
   if (sample.probe) { probes.push(permissionRow(sample,count,sha,role)); continue; }
   const row = analyzeRow(sample, ids, count, sha);
@@ -43,9 +44,13 @@ const invalid = report.invalid;
 report.probes = probes;
 const misses=probes.filter(p=>p.probe==='gatewayMiss');
 const rounds=mode==='quick'?1:3;
+report.database=database;
+if (database.length!==rounds || database.some((d,i)=>d.round!==i+1 || d.database.length!==(i===rounds-1?4:2))) {
+  invalid.push('Incomplete database evidence');
+}
 if (probes.length!==6+rounds || misses.length!==rounds || misses.some((p,i)=>p.round!==i+1) ||
     probes.some(p=>!p.valid) || ['hidden','write','module','privateCatalog','privateRead','other']
-    .some(name=>!probes.some(p=>p.probe===name))) invalid.push('Missing or oversized permission probe');
+    .some(name=>!probes.some(p=>p.probe===name))) invalid.push('Missing or invalid permission probe');
 const metrics = metricRows(fixture, [...rows,...probes], report.timing);
 const save = (file, data) => writeFileSync(output + '/' + file + '.json', JSON.stringify(data));
 save('samples',rows);

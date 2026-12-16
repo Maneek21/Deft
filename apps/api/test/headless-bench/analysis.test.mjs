@@ -10,7 +10,7 @@ const sample = { stage:'catalog', kind:'group', name:'tools/list', profile:'grou
   request:{ method:'tools/list', id:1,jsonrpc:'2.0',params:{} } };
 test('checks every page, totals, missing names, timeout and private cursor removal', () => {
   const pages = [page(group.slice(0,5),'opaque'), page(group.slice(5))];
-  const check = pages => analyzeRow({...sample, pages,observedBatchMs:5}, {role:'admin'}, () => 6500);
+  const check = pages => analyzeRow({...sample, pages,observedMs:4,observedBatchMs:5}, {role:'admin'}, () => 6500);
   const row = check(pages);
   assert.equal(row.bytes, pages.reduce((n,p)=>n+Buffer.byteLength(p.wire),0));
   assert.equal(row.tokens,13000);

@@ -52,7 +52,7 @@ test('all nine cells require the correct timed catalog profiles and permission r
     const info = {mode,role};
     const rows = [];
     const add = (name,stage,profile='legacy',round=1,concurrency=1,extra={}) =>
-      rows.push({name,stage,profile,round,concurrency,ok:true,failures:[],ms:1,reads:2,taskReads:1,
+      rows.push({name,stage,profile,round,concurrency,ok:true,failures:[],ms:1,routeMs:1,reads:2,taskReads:1,
         statements:3,oauthReads:1,kind:'legacy',...extra});
     for (const r of mode==='quick'?[1]:[1,2,3]) for (const p of ['gateway','gatewayOAuth']) for (const stage of ['lookupCold','lookupWarm']) add('tools/list',stage,p,r);
     add('tools/list','cold');
@@ -64,6 +64,7 @@ test('all nine cells require the correct timed catalog profiles and permission r
     if (mode!=='quick') pairs.push(['tools/list','contributed'],['tools/list','unrelated'],['tools/list','gateway'],['tools/list','gatewayOAuth']);
     for (const [tool,p] of pairs) for (let r=1;r<=(mode==='quick'?1:3);r++) {
       add(tool,'warmup',p,r);
+      if (p.startsWith('gateway')) for (let i=0;i<3;i++) add(tool,'reprime',p,r);
       if (mode!=='quick') for (const c of [1,4]) for (let i=0;i<200;i++) add(tool,'warm',p,r,c);
     }
     const checks = {hiddenTaskDenied:true,readOnlyWriteDenied:true,moduleParity:true,privateRead:true,unrelatedCredentialDenied:true};

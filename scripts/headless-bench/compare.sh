@@ -31,6 +31,7 @@ select_side() {
   if [[ "$side" == head ]]; then SOURCE_SHA="$SUBJECT"; fi
   export SOURCE_SHA
   database="${databases[$side]}"
+  export BENCH_DATABASE="$database" BENCH_SIDE="$side"
   dbname="bench_${side}_test"
   appuser="bench_${side}_app"
   export DATABASE_URL="postgres://$appuser:${passwords[$side]}@127.0.0.1:5432/$dbname"
@@ -70,6 +71,7 @@ execute() {
     58) echo "Route loader failed" ;;
     66) echo "Sample storage failed" ;;
     67) echo "Request timed out" ;;
+    71) echo "Database observation failed" ;;
     70) echo "Read-only or inaccessible path" ;;
     124|137) echo "Phase deadline or forced stop" ;;
   esac
@@ -89,10 +91,11 @@ start_database() {
   password=$(openssl rand -hex 32)
   databases[$side]=$(POSTGRES_PASSWORD="$password" docker run -d --network none \
     -e POSTGRES_PASSWORD -e "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust" \
-    -e "POSTGRES_DB=bench_${side}_test" "$pgimage")
+    -e "POSTGRES_DB=bench_${side}_test" "$pgimage" -c shared_preload_libraries=pg_stat_statements)
   passwords[$side]=$(openssl rand -hex 32)
   select_side
   timeout 90s docker exec "$database" sh -ec 'until pg_isready -q -h 127.0.0.1 -U postgres; do sleep 1; done'
+  docker exec "$database" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -q -c 'CREATE EXTENSION pg_stat_statements'
   local owner="bench_${side}_owner" key
   key=$(openssl rand -hex 32)
   admin_sql >/dev/null 2>&1 <<SQL

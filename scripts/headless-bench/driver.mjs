@@ -4,6 +4,22 @@ import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
+import { snapshot,verifyDatabase } from './database.mjs';
+export {verifyDatabase};
+
+export async function historicalSeries(prime,timed,now=()=>performance.now()) {
+  for (const concurrency of [1,4]) for (let offset=0;offset<200;offset+=100) {
+    // Start before the cold lookup. The actual cache insertion can only be later.
+    const start=now();
+    await prime(concurrency===1 && offset===0);
+    for (let n=0;n<100;n+=concurrency) {
+      if (now()-start>=285000) throw Error('Historical cache expiry');
+      await timed(concurrency);
+      if (now()-start>=300000) throw Error('Historical cache expiry');
+    }
+  }
+}
+
 const profiles = {
   member:{apps:0,gateways:2,tasks:50,messages:50,history:0},
   guest:{apps:10,gateways:10,tasks:2000,messages:10000,history:100000},
@@ -11,7 +27,7 @@ const profiles = {
 };
 
 // A full scan may verify 50 cost-10 hashes on 1/16 CPU. Setup is never a timed sample.
-export const deadline = stage => ['miss','lookupCold'].includes(stage) ? 240000 : 15000;
+export const deadline = stage => ['miss','lookupCold','reprime'].includes(stage) ? 240000 : 15000;
 
 // Observe the complete batch from outside the container. The route timer excludes IPC.
 export function observeBatch({pages,comparisons},size,elapsed) {
@@ -27,7 +43,7 @@ export function observeBatch({pages,comparisons},size,elapsed) {
 }
 
 let code=64;
-export async function drive(argv=process.argv.slice(2),launch=spawn) {
+export async function drive(argv=process.argv.slice(2),launch=spawn,observe=snapshot) {
   code=64;
   const [dir,mode,role,index,...args]=argv;
   const round=Number(index);
@@ -53,12 +69,29 @@ export async function drive(argv=process.argv.slice(2),launch=spawn) {
   async function call(op,profile,requests,stage) {
     const id=++sequence;
     const start=performance.now();
-    child.stdin.write(JSON.stringify({id,op,profile,requests,deadline:deadline(stage)})+'\n');
+    child.stdin.write(JSON.stringify({id,op,profile,requests,reset:stage==='reprime',deadline:deadline(stage)})+'\n');
+    const observed=[],pages=[];
+    for (let n=0;n<(requests?.length ?? 0);n++) {
+      const part=await next();
+      const i=part.index;
+      if (part.id!==id || !Number.isInteger(i) || i<0 || i>=requests.length || pages[i] ||
+          !Array.isArray(part.group)) throw Error('Unexpected response');
+      observed[i]=performance.now()-start;
+      if (observed[i]>=deadline(stage)) { code=67; throw Error('Timeout'); }
+      pages[i]=part.group;
+    }
     const reply=await next();
     const elapsed=performance.now()-start;
     if (reply.id!==id) throw Error('Unexpected reply');
     if (op!=='batch') return reply;
-    try { return observeBatch(reply,requests.length,elapsed); }
+    try {
+      const result=observeBatch({pages,comparisons:reply.comparisons},requests.length,elapsed);
+      for (const p of pages.flat()) {
+        reported.statements+=p.statements;
+        reported.reads+=p.reads;
+      }
+      return {...result,observed};
+    }
     catch (error) {
       if (error.message==='Timeout') code=67;
       throw error;
@@ -73,6 +106,17 @@ export async function drive(argv=process.argv.slice(2),launch=spawn) {
     if (!quota || quota*(mode==='small'?16:4)!==period) throw Error('Quota');
   }
   if ((await next()).ready!==true) throw Error('Missing worker');
+  code=71;
+  let before=observe(ids);
+  const reported={statements:0,reads:0},writes=[],database=[];
+  function checkpoint(permissions=false) {
+    code=71;
+    const after=observe(ids);
+    database.push(verifyDatabase(before,after,permissions?null:reported,writes));
+    before=after;
+    reported.statements=reported.reads=writes.length=0;
+    code=65;
+  }
   code=65;
   const save = row => {
     const previous=code;
@@ -81,7 +125,7 @@ export async function drive(argv=process.argv.slice(2),launch=spawn) {
     code=previous;
   };
   if (round === 1) save({ role, size: profiles[role], mode, cpu,
-    boundary:'Hono route through response body, database outside CPU quota' });
+    boundary:'Host dispatch through receipt of each complete response, plus Hono route through body. Database outside CPU quota.' });
   const startSerial = (round - 1) * 401;
   let serial = startSerial;
   const catalog = (profile = 'legacy') => ({ name: 'tools/list', profile,
@@ -105,10 +149,14 @@ export async function drive(argv=process.argv.slice(2),launch=spawn) {
       jsonrpc:'2.0', id:1, method:tool.args ? 'tools/call' : 'tools/list',
       params:tool.args ? { name, arguments:tool.args() } : {},
     }));
-    const {pages,comparisons,elapsed}=await call('batch',profile,requests,stage);
+    const {pages,comparisons,elapsed,observed}=await call('batch',profile,requests,stage);
     for (const [i,group] of pages.entries()) {
+      if (name==='task_create') {
+        const {id,number}=JSON.parse(JSON.parse(group[0].wire).result.content[0].text);
+        writes.push({title:requests[i].params.arguments.title,id,number,valid:true});
+      }
       save({stage,name,kind,profile,concurrency,round,request:requests[i],pages:group,
-        observedBatchMs:elapsed,batchComparisons:i===0?comparisons:undefined});
+        observedMs:observed[i],observedBatchMs:elapsed,batchComparisons:i===0?comparisons:undefined});
     }
   }
   if (round===1) {
@@ -129,13 +177,22 @@ export async function drive(argv=process.argv.slice(2),launch=spawn) {
   }
   if (mode==='quick') for (const profile of ['gateway','gatewayOAuth']) await lookup(profile);
   for (const tool of critical) {
-    if (['gateway','gatewayOAuth'].includes(tool.profile)) await lookup(tool.profile);
+    if (['gateway','gatewayOAuth'].includes(tool.profile)) {
+      await historicalSeries(async first=>{
+        if (first) {
+          await lookup(tool.profile);
+          await batch(tool,'warmup');
+        } else await batch(tool,'reprime');
+      },concurrency=>batch(tool,'warm',concurrency));
+      continue;
+    }
     await batch(tool,'warmup');
     if (mode === 'quick') continue;
     for (const concurrency of [1,4]) {
       for (let i = 0; i < 200; i += concurrency) await batch(tool,'warm',concurrency);
     }
   }
+  checkpoint();
   const last = mode === 'quick' || round === 3;
   let checks;
   if (last) {
@@ -149,13 +206,17 @@ export async function drive(argv=process.argv.slice(2),launch=spawn) {
     }
     checks=Object.fromEntries(['hiddenTaskDenied','readOnlyWriteDenied','moduleParity','privateRead',
       'unrelatedCredentialDenied'].map(key=>[key,reply.checks[key]===true]));
+    checkpoint(true);
     await batch(catalog('employee'),'catalog');
+    checkpoint();
   }
   code=69;
   const result=await call('finish');
   child.stdin.end();
   const [status]=await exited;
   if (status!==0 || !result.complete) throw Error('Incomplete worker');
+  checkpoint(true);
+  save({database,round});
   if (last) save({complete:true,writes:role==='guest'?0:serial,checks});
 }
 

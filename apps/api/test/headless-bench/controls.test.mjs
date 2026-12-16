@@ -77,7 +77,7 @@ test('permission probes enforce error, response and private catalog page caps',a
   const { probe } = await import('../../../../scripts/headless-bench/analysis.mjs');
   const wire = JSON.stringify({jsonrpc:'2.0',id:1,result:{content:[{type:'text',text:'ok'}]}});
   assert.ok(probe({wire,status:200,kind:'point'},()=>600).valid);
-  assert.equal(probe({wire,status:200,kind:'point'},()=>601).valid,false);
+  assert.equal(probe({wire,status:200,kind:'point'},()=>601).overBudget,true);
   assert.equal(probe({wire,status:200,kind:'denied'},()=>201).valid,false);
   assert.equal(probe({wire,status:200,kind:'legacy'},()=>1).valid,false);
 });

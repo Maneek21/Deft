@@ -92,7 +92,7 @@ async function run() {
   const commands = createInterface({input:process.stdin,crlfDelay:Infinity});
   await send({ready:true});
   for await (const line of commands) {
-    const {id,op,profile,requests,deadline} = JSON.parse(line);
+    const {id,op,profile,requests,reset,deadline} = JSON.parse(line);
     if (op==='finish') {
       phase='effects';
       await verifyEffects(ids,receipts,role==='guest'?0:mode==='quick'?1:401*round);
@@ -113,18 +113,21 @@ async function run() {
       continue;
     }
     phase='requests';
+    if (reset) cache.clear();
     const before = cache.stats();
-    const results = await Promise.all(requests.map(req=>measure(app,tokens[profile],req,deadline)));
-    const pages = requests[0].method==='tools/list' && profile!=='gatewayMiss'
-      ? await walkCatalogs(results,(i,cursor)=>measure(app,tokens[profile],{...requests[i],params:{cursor}}))
-      : results.map(first=>[first]);
+    await Promise.all(requests.map(async(req,index)=>{
+      const first=await measure(app,tokens[profile],req,deadline);
+      const group=req.method==='tools/list' && profile!=='gatewayMiss'
+        ? (await walkCatalogs([first],(_,cursor)=>measure(app,tokens[profile],{...req,params:{cursor}})))[0]
+        : [first];
+      await send({id,index,group});
+      if (req.params.name==='task_create') {
+        const payload=JSON.parse(JSON.parse(first.wire).result.content[0].text);
+        receipts.set(req.params.arguments.title,{id:payload.id,number:payload.number});
+      }
+    }));
     const after = cache.stats();
-    for (const [i,req] of requests.entries()) {
-      if (req.params.name!=='task_create') continue;
-      const payload = JSON.parse(JSON.parse(results[i].wire).result.content[0].text);
-      receipts.set(req.params.arguments.title,{id:payload.id,number:payload.number});
-    }
-    await send({id,pages,comparisons:{gateway:after.gateway_compares-before.gateway_compares,
+    await send({id,comparisons:{gateway:after.gateway_compares-before.gateway_compares,
       prefix:after.prefix_compares-before.prefix_compares}});
   }
   throw Error('Incomplete session');
