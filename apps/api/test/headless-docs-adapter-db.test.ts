@@ -59,7 +59,9 @@ test('document receipt and document share the same commit and live authority', {
       const home = await ensurePersonalDrive(orgId, fresh, tx);
       // The uncommitted drive is invisible but the Web account lock is held.
       const busy = await create(competing, freshCtx);
-      assert.equal(JSON.parse(busy.content[0]!.text).code, 'BUSY');
+      assert.deepEqual(JSON.parse(busy.content[0]!.text), {
+        code: 'BUSY', retryable: true, error: 'This attempt made no change. Retry with the same input and reuse the key if supplied.',
+      });
       await tx.insert(driveMembers).values({ org_id: orgId, drive_id: home.id, principal_type: 'user',
         principal_id: member, role: 'view', added_by: fresh });
     });
@@ -148,11 +150,35 @@ test('document receipt and document share the same commit and live authority', {
     const plainParent = await fx.insertDocument({ driveId: sole });
     const hidden = await fx.insertDrive({ kind: 'private' });
     const hiddenDoc = await fx.insertDocument({ driveId: hidden });
+    // doc_folder_links is unique by workspace and chat.
+    async function folderChat() {
+      const id = randomUUID();
+      await client.query("INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1,$2,$3,'private',$4)",
+        [id, orgId, 'placement-' + id, member]);
+      await client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1,$2,$3)', [randomUUID(), id, member]);
+      return id;
+    }
     const linkedOnly = await fx.insertFolder({ driveId: hidden });
-    await fx.linkFolder(linkedOnly, fx.spaces.team, 'edit');
+    await fx.linkFolder(linkedOnly, await folderChat(), 'edit');
+    const unlinked = await fx.insertFolder({ driveId: hidden });
+    const viewLinked = await fx.insertFolder({ driveId: hidden });
+    await fx.linkFolder(viewLinked, await folderChat(), 'view');
+    const readOnly = await fx.insertDrive({ kind: 'private' });
+    await fx.addDriveMember(readOnly, { user: member }, 'view');
+    const readLinked = await fx.insertFolder({ driveId: readOnly });
+    await fx.linkFolder(readLinked, await folderChat(), 'view');
+    const frozen = await fx.insertDrive({ kind: 'personal', ownerUserId: fx.people.member2, frozen: true });
+    await fx.addDriveMember(frozen, { user: member }, 'edit');
+    await assert.rejects(createDocument({ orgId, userId: member, title: 'frozen Web', driveId: frozen }),
+      { status: 404, code: 'NOT_FOUND' });
     const untouched = await state();
     for (const [target, code] of [
       [{ drive_id: hidden }, 'NOT_FOUND'],
+      [{ drive_id: frozen }, 'NOT_FOUND'],
+      [{ drive_id: hidden, folder_id: randomUUID() }, 'NOT_FOUND'],
+      [{ drive_id: hidden, folder_id: unlinked }, 'NOT_FOUND'],
+      [{ drive_id: hidden, folder_id: viewLinked }, 'FORBIDDEN_ROLE'],
+      [{ drive_id: readOnly, folder_id: readLinked }, 'FORBIDDEN_ROLE'],
       [{ drive_id: hidden, folder_id: linkedOnly }, 'PREVIEW_REQUIRED'],
       [{ drive_id: fx.workspaceDriveId, parent_document_id: hiddenDoc }, 'NOT_FOUND'],
       [{ drive_id: personalDrive, parent_document_id: plainParent }, 'PARENT_NOT_IN_DRIVE'],
@@ -193,6 +219,91 @@ test('document receipt and document share the same commit and live authority', {
     assert.equal(JSON.parse((await pin).content[0]!.text).code, 'NOT_FOUND');
     assert.equal((await client.query('SELECT target_id FROM doc_favorites WHERE org_id=$1 AND user_id=$2 AND target_id=$3',
       [orgId, member, hiddenDoc])).rowCount, 0);
+
+    // Unpin after losing the share, including legacy aliases. Neither the
+    // target nor the row count should be observable on initial call or replay.
+    const legacyId = randomUUID();
+    await client.query("INSERT INTO note_document_map(id, org_id, source_type, source_id, target_type, target_id) VALUES ($1,$2,'note',$3,'document',$4)",
+      [randomUUID(), orgId, legacyId, hiddenDoc]);
+    for (const [user, type, id] of [[member, 'document', hiddenDoc], [fx.people.member2, 'document', hiddenDoc],
+      [member, 'drive', personalDrive], [member, 'document', plainParent]]) {
+      await client.query('INSERT INTO doc_favorites(id, org_id, user_id, target_type, target_id) VALUES ($1,$2,$3,$4,$5)',
+        [randomUUID(), orgId, user, type, id]);
+    }
+    const favorites = async () => (await client.query('SELECT id, user_id, target_type, target_id FROM doc_favorites WHERE org_id=$1 ORDER BY id', [orgId])).rows;
+    const originalFavorites = await favorites();
+    const cleanup = { note_id: legacyId, is_pinned: false };
+    const mixed = await update({ ...cleanup, title: 'must stay hidden' }, ctx);
+    assert.equal(JSON.parse(mixed.content[0]!.text).code, 'NOT_FOUND');
+    assert.deepEqual(await favorites(), originalFavorites);
+    for (const note_id of [legacyId, hiddenDoc, randomUUID(), legacyId]) {
+      const removed = await update({ note_id, is_pinned: false }, ctx);
+      assert.equal(removed.isError, false);
+      assert.deepEqual(JSON.parse(removed.content[0]!.text), { updated: true });
+      assert.deepEqual(await favorites(), originalFavorites.filter(row => row.user_id !== member || row.target_id !== hiddenDoc));
+    }
+    const visibleCleanup = await update({ note_id: plainParent, is_pinned: false }, ctx);
+    assert.deepEqual(JSON.parse(visibleCleanup.content[0]!.text), { updated: true });
+    assert.deepEqual(await favorites(), originalFavorites.filter(row =>
+      row.user_id !== member || ![hiddenDoc, plainParent].includes(row.target_id)));
+    await db.insert(nativeCreateRequests).values({
+      ...mcpIntent(secret, writeScope('note_update', 'cleanup', renewed), cleanup), resource_id: hiddenDoc,
+    });
+    const replay = await update({ ...cleanup, idempotency_key: 'cleanup' }, renewed);
+    assert.ok(wasReplayed(replay));
+    assert.deepEqual(JSON.parse(replay.content[0]!.text), { updated: true });
+
+    const ownerRole = async () => (await client.query("SELECT role FROM drive_members WHERE org_id=$1 AND drive_id=$2 AND principal_type='user' AND principal_id=$3",
+      [orgId, personalDrive, member])).rows[0]?.role;
+    const removeOwner = () => client.query("DELETE FROM drive_members WHERE org_id=$1 AND drive_id=$2 AND principal_type='user' AND principal_id=$3",
+      [orgId, personalDrive, member]);
+    for (const role of [null, 'view', 'comment', 'edit'] as const) {
+      for (const tool of [create, createNote]) {
+        if (role) await fx.addDriveMember(personalDrive, { user: member }, role);
+        else await removeOwner();
+        assert.equal(await ownerRole(), role ?? undefined);
+        const named = await create({ drive_id: personalDrive, title: 'explicit' }, ctx);
+        if (role === 'edit') assert.equal(named.isError, false);
+        else assert.equal(JSON.parse(named.content[0]!.text).code, role ? 'FORBIDDEN_ROLE' : 'NOT_FOUND');
+        assert.equal(await ownerRole(), role ?? undefined);
+        const implicit = await tool({ title: 'repair' }, ctx);
+        assert.equal(implicit.isError, false);
+        assert.equal(await ownerRole(), 'full');
+        const createdId = JSON.parse(implicit.content[0]!.text).document_id;
+        assert.equal((await client.query('SELECT drive_id FROM documents WHERE org_id=$1 AND id=$2', [orgId, createdId])).rows[0].drive_id, personalDrive);
+      }
+    }
+    await removeOwner();
+    await fx.addDriveMember(personalDrive, { space: fx.spaces.team }, 'full');
+    const beforeRepair = await state();
+    for (const target of [{}, { drive_id: personalDrive }, { parent_document_id: documentId }]) {
+      const denied = await create({ ...target, title: 'team access' }, ctx);
+      assert.equal(JSON.parse(denied.content[0]!.text).code, 'PREVIEW_REQUIRED');
+      assert.equal(await ownerRole(), undefined);
+      assert.deepEqual(await state(), beforeRepair);
+    }
+    await client.query("DELETE FROM drive_members WHERE org_id=$1 AND drive_id=$2 AND principal_type='space' AND principal_id=$3",
+      [orgId, personalDrive, fx.spaces.team]);
+    await fx.addDriveMember(personalDrive, { user: member }, 'full');
+
+    // A pre-wait snapshot sees full. A concurrent downgrade must never
+    // acquire account locks under a drive lock or silently accept edit.
+    await client.query('BEGIN');
+    await client.query('SELECT id FROM drives WHERE org_id=$1 AND id=$2 FOR UPDATE', [orgId, personalDrive]);
+    const stale = create({ title: 'owner changed' }, ctx);
+    try {
+      await waitForDrive();
+      await fx.addDriveMember(personalDrive, { user: member }, 'edit');
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    }
+    assert.equal(JSON.parse((await stale).content[0]!.text).code, 'BUSY');
+    assert.equal(await ownerRole(), 'edit');
+    assert.equal((await client.query('SELECT id FROM documents WHERE org_id=$1 AND title=$2', [orgId, 'owner changed'])).rowCount, 0);
+    assert.equal((await create({ title: 'owner changed' }, ctx)).isError, false);
+    assert.equal(await ownerRole(), 'full');
 
     const moving = await fx.insertDocument({ driveId: sole });
     await client.query('BEGIN');
@@ -301,6 +412,10 @@ test('document receipt and document share the same commit and live authority', {
     assert.ok(await oauth.revokeGrant(grantId, orgId, member));
     assert.match((await create(keyed, renewed)).content[0]!.text, /FORBIDDEN/);
     assert.match((await update(note, renewed)).content[0]!.text, /FORBIDDEN/);
+    const stillPinned = await pins();
+    assert.equal(stillPinned.rowCount, 1);
+    assert.match((await update({ note_id: documentId, is_pinned: false }, renewed)).content[0]!.text, /FORBIDDEN/);
+    assert.deepEqual((await pins()).rows, stillPinned.rows);
     await client.query('UPDATE documents SET is_deleted=true WHERE org_id=$1 AND title=$2', [orgId, payload.title]);
     assert.deepEqual(JSON.parse((await run()).value!.content[0]!.text), { created: true });
     await client.query('UPDATE mcp_tokens SET revoked_at=now() WHERE org_id=$1 AND id=$2', [orgId, tokenId]);
