@@ -451,7 +451,7 @@ async function bulkCredentialError(tx: Pick<DbTransaction,'select'>, ctx: HumanT
         eq(oauthAccessTokens.user_id,ctx.user_id), eq(oauthAccessTokens.client_id,ctx.client_id),
         eq(oauthGrants.id,ctx.grant_id), eq(oauthGrants.org_id,ctx.org_id), eq(oauthGrants.user_id,ctx.user_id),
         eq(oauthGrants.client_id,ctx.client_id), isNull(oauthGrants.revoked_at), isNull(oauthAccessTokens.revoked_at),
-        sql`${oauthAccessTokens.expires_at} > clock_timestamp()`));
+        sql`${oauthAccessTokens.expires_at} > (clock_timestamp() AT TIME ZONE 'UTC')`));
     const [current] = await (lock ? token.for('share') : token);
     if (!current || !scopes.every(scope => current.scopes.includes(scope) && current.grant.includes(scope))) return forbidden;
   }
