@@ -1757,7 +1757,7 @@ export const tasksTools: HumanToolDescriptor[] = [
     schema: () => ({
       name: 'task_bulk_update',
       title: 'Bulk Update Deft Tasks',
-      description: 'Update up to 50 visible tasks atomically with the same canonical fields used by the task table. Each submission without a key runs independently. Supply an idempotency_key if you may need to retry and reuse it only for the same intent. If an unkeyed outcome is uncertain, check the current state before retrying. Do not retry automatically. Human personal-MCP write: requires write:tasks.',
+      description: 'Update up to 50 visible tasks atomically with the same canonical fields used by the task table. Reuse idempotency_key only for the same intent. Human personal-MCP write: requires write:tasks.',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: {
         type: 'object',
