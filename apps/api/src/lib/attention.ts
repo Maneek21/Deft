@@ -745,12 +745,8 @@ async function emitAttention(event: 'attention:new' | 'attention:updated', item:
   }
 }
 
-export async function upsertAttentionItem(
-  draft: AttentionDraft,
-  options: { deliver?: boolean; executor?: Pick<typeof db, 'select' | 'insert'>;
-    afterCommit?: (effect: () => Promise<void>) => void } = {},
-): Promise<typeof attentionItems.$inferSelect | null> {
-  const executor = options.executor ?? db;
+/** The item this source event already raised for the user (null: raised, the item gone); undefined when it has not. */
+async function raisedAttentionItem(draft: AttentionDraft, executor: Pick<typeof db, 'select'>) {
   const [existingEvent] = await executor
     .select({ attention_item_id: attentionEvents.attention_item_id })
     .from(attentionEvents)
@@ -761,14 +757,23 @@ export async function upsertAttentionItem(
       eq(attentionEvents.event_type, 'source_event'),
     ))
     .limit(1);
-  if (existingEvent) {
-    const [existingItem] = await executor
-      .select()
-      .from(attentionItems)
-      .where(eq(attentionItems.id, existingEvent.attention_item_id))
-      .limit(1);
-    return existingItem ?? null;
-  }
+  if (!existingEvent) return undefined;
+  const [existingItem] = await executor
+    .select()
+    .from(attentionItems)
+    .where(eq(attentionItems.id, existingEvent.attention_item_id))
+    .limit(1);
+  return existingItem ?? null;
+}
+
+export async function upsertAttentionItem(
+  draft: AttentionDraft,
+  options: { deliver?: boolean; executor?: Pick<typeof db, 'select' | 'insert'>;
+    afterCommit?: (effect: () => Promise<void>) => void } = {},
+): Promise<typeof attentionItems.$inferSelect | null> {
+  const executor = options.executor ?? db;
+  const raised = await raisedAttentionItem(draft, executor);
+  if (raised !== undefined) return raised;
 
   const now = draft.occurredAt ?? new Date();
   const [item] = await executor
@@ -1271,7 +1276,25 @@ export async function syncApprovalToAttention(
 ) {
   if (action.approval_status !== 'pending' || action.approval_tier === 'auto') return [];
   const userIds = await ensureActionApprovers(action, options?.reviewers);
-  return Promise.all(userIds.map((userId) => upsertAttentionItem(approvalToAttentionDraft(action, userId), options)));
+  const drafts = userIds.map((userId) => approvalToAttentionDraft(action, userId));
+  const raised = await Promise.all(drafts.map((draft) => raisedAttentionItem(draft, db)));
+  if (raised.every((item): item is typeof attentionItems.$inferSelect | null => item !== undefined)) return raised;
+  // Something to write. The save and a Needs-you read can both have found nothing, so writing takes the action's
+  // lock, held until commit, and the upsert looks again under it: the second writer changes nothing (no second
+  // event, nothing seen or snoozed opens again). Events and pushes go out after the commit.
+  const effects: Array<() => Promise<void>> = [];
+  const items = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`approval-attention:${action.org_id}:${action.id}`}, 0))`);
+    const written: Array<typeof attentionItems.$inferSelect | null> = [];
+    for (const [index, draft] of drafts.entries()) {
+      const found = raised[index];
+      written.push(found !== undefined ? found : await upsertAttentionItem(draft,
+        { deliver: options?.deliver, executor: tx, afterCommit: (effect) => effects.push(effect) }));
+    }
+    return written;
+  });
+  for (const effect of effects) await effect();
+  return items;
 }
 
 export async function ensureAttentionBackfillForUser(params: { orgId: string; userId: string; role: string }) {

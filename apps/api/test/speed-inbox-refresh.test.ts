@@ -86,6 +86,7 @@ test('every place that saves a pending approval raises it', () => {
     'lib/mcp-tools/memory-update.ts': 1,
     'lib/mcp-tools/document-send.ts': 1,
     'lib/mcp-tools/workspace-plan-import.ts': 1,
+    'lib/mcp-tools/cooperative.ts': 1,
     'routes/mcp-server.ts': 1,
     'lib/defty-capture.ts': 4,
     'lib/app-record-mirror-service.ts': 1,

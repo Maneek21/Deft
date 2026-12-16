@@ -10,6 +10,7 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import test, { after, before } from 'node:test';
 import bcrypt from 'bcryptjs';
 import { Hono } from 'hono';
@@ -259,6 +260,11 @@ const paths: Array<[string, () => Promise<string>]> = [
       wikiType: 'decision', captureKind: 'decision_candidate', preferUpdate: true, autoApprove: false,
     })).queued, true));
   }],
+  ['an agent request for approval', async () => {
+    const { requestHumanApproval } = await import('../src/lib/mcp-tools/cooperative.js');
+    return made(async () => assertQueued(await requestHumanApproval(
+      { action: 'task_create', summary: 'Speed: book the hall', params: { title: 'Book the hall', project_id: projectId } }, context())));
+  }],
   ['a retried capture', async () => {
     const { workIntentRoutes } = await import('../src/routes/work-intents.js');
     const app = new Hono();
@@ -300,21 +306,112 @@ for (const [name, path] of paths) {
   });
 }
 
-test('a raise racing the Needs-you read leaves one item for each reviewer', async (t) => {
+/** A pending approval saved with nothing raised for it yet. */
+async function savedAction(title: string): Promise<string> {
+  const actionId = randomUUID();
+  await q(`INSERT INTO agent_actions(id,org_id,user_id,action,params,approval_tier,approval_status,source)
+    VALUES($1,$2,$3,'create_task',$4,'quick','pending','defty_capture')`,
+  [actionId, orgId, people.requester, JSON.stringify({ title, source_user_id: people.requester, source_space_id: spaceId })]);
+  return actionId;
+}
+
+const sourceEvents = async (actionId: string): Promise<string[]> => (await q(
+  `SELECT user_id FROM attention_events WHERE source_event_id=$1 AND event_type='source_event' ORDER BY user_id`,
+  [`approval-requested:${actionId}`],
+)).rows.map((row) => row.user_id);
+
+test('a raise racing the Needs-you read writes each item once', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const { raiseApprovalAttention } = await import('../src/lib/speed-inbox-refresh.js');
   const { ensureAttentionBackfillForUser } = await import('../src/lib/attention.js');
   const read = () => ensureAttentionBackfillForUser({ orgId, userId: people.requester, role: 'member' });
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const actionId = randomUUID();
-    await q(`INSERT INTO agent_actions(id,org_id,user_id,action,params,approval_tier,approval_status,source)
-      VALUES($1,$2,$3,'create_task',$4,'quick','pending','defty_capture')`,
-    [actionId, orgId, people.requester, JSON.stringify({ title: `Race ${attempt}`, source_user_id: people.requester, source_space_id: spaceId })]);
+    const actionId = await savedAction(`Race ${attempt}`);
     await Promise.all([raiseApprovalAttention(orgId, actionId), read(), raiseApprovalAttention(orgId, actionId), read()]);
-    const recipients = (await raised(actionId)).items.map((item) => item.user_id);
+    const { items } = await raised(actionId);
+    const recipients = items.map((item) => item.user_id);
     assert.ok(recipients.includes(people.requester));
     assert.equal(new Set(recipients).size, recipients.length, 'one item each');
     assert.deepEqual(recipients.filter((id) => cannotReview.includes(id)), []);
+    assert.deepEqual(items.map((item) => [item.event_count, item.version]), items.map(() => [1, 1]), 'written once');
+    assert.deepEqual(await sourceEvents(actionId), recipients, 'one event each');
+  }
+});
+
+test('a raise that found nothing waits for the writer and then changes nothing; other actions do not wait', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { raiseApprovalAttention } = await import('../src/lib/speed-inbox-refresh.js');
+  const held = await savedAction('Held');
+  const other = await savedAction('Other');
+  // Stands for the first writer: it holds the action's lock while it writes an item its reviewer then snoozes.
+  const writer = new pg.Client({ connectionString: url });
+  await writer.connect();
+  try {
+    await writer.query('BEGIN');
+    await writer.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`approval-attention:${orgId}:${held}`]);
+    let done = false;
+    const late = raiseApprovalAttention(orgId, held).then(() => { done = true; });
+    let waiting = 0;
+    for (let tries = 0; tries < 200 && !waiting; tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      waiting = (await q("SELECT count(*)::int AS n FROM pg_locks WHERE locktype='advisory' AND NOT granted")).rows[0].n;
+    }
+    assert.ok(waiting > 0, 'the raise is waiting for the lock');
+    await raiseApprovalAttention(orgId, other);
+    assert.ok((await raised(other)).items.length > 0, 'another action is raised meanwhile');
+    assert.equal(done, false);
+    const itemId = randomUUID();
+    await writer.query(`INSERT INTO attention_items(id,org_id,user_id,lane,kind,dedupe_key,source_type,source_id,source_event_id,title,state,snoozed_until,last_event_at)
+      VALUES($1,$2,$3,'needs_you','approval',$4,'agent_action',$5,$6,'Review create task','snoozed',now() + interval '1 day',now())`,
+    [itemId, orgId, people.requester, `approval:${held}`, held, `approval-requested:${held}`]);
+    await writer.query(`INSERT INTO attention_events(id,org_id,attention_item_id,user_id,event_type,source_event_id)
+      VALUES($1,$2,$3,$4,'source_event',$5)`, [randomUUID(), orgId, itemId, people.requester, `approval-requested:${held}`]);
+    await writer.query('COMMIT');
+    await late;
+  } finally {
+    await writer.end();
+  }
+  const { items } = await raised(held);
+  assert.deepEqual(items.map((item) => [item.user_id, item.state, item.event_count, item.version]), [[people.requester, 'snoozed', 1, 1]]);
+  assert.deepEqual(await sourceEvents(held), [people.requester]);
+});
+
+test('what a raise costs the write path', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { raiseApprovalAttention } = await import('../src/lib/speed-inbox-refresh.js');
+  const proto = pg.Client.prototype as unknown as { query: (...args: unknown[]) => unknown };
+  const original = proto.query;
+  const sent: string[] = [];
+  const ids: string[] = [];
+  for (let i = 0; i < 20; i += 1) ids.push(await savedAction(`Cost ${i}`));
+  const measure = async () => {
+    const ms: number[] = [];
+    const statements: string[][] = [];
+    for (const id of ids) {
+      sent.length = 0;
+      const started = performance.now();
+      await raiseApprovalAttention(orgId, id);
+      ms.push(performance.now() - started);
+      statements.push([...sent]);
+    }
+    ms.sort((a, b) => a - b);
+    return { statements, p50: ms[9]!.toFixed(2), p95: ms[18]!.toFixed(2) };
+  };
+  proto.query = function (this: unknown, ...args: unknown[]) {
+    if (this !== client) sent.push(typeof args[0] === 'string' ? args[0] : (args[0] as { text: string }).text);
+    return original.apply(this, args);
+  };
+  try {
+    const first = await measure();
+    const again = await measure();
+    for (const one of first.statements) assert.equal(one.filter((text) => text.includes('pg_advisory_xact_lock')).length, 1);
+    for (const one of again.statements) {
+      assert.equal(one.some((text) => /pg_advisory_xact_lock|^begin/i.test(text)), false, 'nothing to write: no transaction');
+    }
+    t.diagnostic(`first raise: ${first.statements[0]!.length} statements, ms p50 ${first.p50}, p95 ${first.p95}`);
+    t.diagnostic(`nothing to write: ${again.statements[0]!.length} statements, ms p50 ${again.p50}, p95 ${again.p95}`);
+  } finally {
+    proto.query = original;
   }
 });
 
