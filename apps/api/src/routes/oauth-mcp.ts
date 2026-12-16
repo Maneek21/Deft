@@ -17,6 +17,7 @@ import {
   normalizeScopes,
   profileForScopes,
   refreshOAuthAccessToken,
+  reservedOnlyRequest,
   revokeGrant,
   sha256,
   validateAuthorizeRequest,
@@ -162,6 +163,13 @@ oauthPublicRoutes.post('/register', async (c) => {
     }
     if (!grantTypes.includes('authorization_code') || !responseTypes.includes('code')) {
       return c.json({ error: 'invalid_client_metadata', error_description: 'authorization_code/code is required' }, 400);
+    }
+    const reserved = reservedOnlyRequest(parsed.data.scope);
+    if (reserved.length) {
+      return c.json({
+        error: 'invalid_client_metadata',
+        error_description: `The requested permissions (${reserved.join(', ')}) are granted only with explicit consent and are unavailable here. Request supported permissions instead.`,
+      }, 400);
     }
     const clientId = `deft_dcr_${crypto.randomUUID()}`;
     await db.insert(oauthClients).values({

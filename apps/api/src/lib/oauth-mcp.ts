@@ -115,6 +115,13 @@ const unavailableOAuthScopes = new Set([
   'read:defty-history', 'read:app-private-resources',
 ]);
 
+// Registration checks the names supplied, before normalization discards
+// unknown entries. Mixed lists retain their existing registration behavior.
+export function reservedOnlyRequest(scope?: string): string[] {
+  const names = scope?.trim().split(/\s+/) ?? [];
+  return names.every(name => unavailableOAuthScopes.has(name)) ? [...new Set(names)] : [];
+}
+
 export function normalizeScopes(value: string | string[] | undefined | null): string[] {
   const raw = Array.isArray(value) ? value.join(' ') : value ?? '';
   const requested = raw.split(/\s+/).map((s) => s.trim()).filter(Boolean);
