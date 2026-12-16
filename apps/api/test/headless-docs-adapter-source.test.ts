@@ -20,7 +20,10 @@ test('required-key person calls never fall through into independent action or co
   for (const fn of ['runMcpDocumentEditCall(', 'runMcpSheetEditCall(', 'commentAsPerson(']) {
     assert.ok(!person.includes(fn), fn);
   }
-  assert.ok(person.includes('withIdempotency('));
+  assert.ok(!person.includes('withIdempotency('));
+  const handlers = person.slice(person.indexOf('function unavailableDocumentWrite'));
+  assert.match(handlers, /TOOL_UNAVAILABLE/);
+  assert.doesNotMatch(handlers, /documentActionTransaction\(|afterCommit\(|db\.|humanEditInTx\(|commentAsPersonInTx\(/);
   assert.ok(person.includes('commentAsPersonInTx(tx,'));
   assert.ok(person.includes('humanEditInTx(tx,'));
   assert.ok(person.includes('syncApprovalToAttention(action)'));

@@ -62,7 +62,6 @@ import {
   COMMENT_ON_DOCUMENT_ACTION, commentAsPersonInTx, commentByRequestKey, CommentRefusal, commentRequestKey, isCommentRequestConflict,
 } from '../document-comments.js';
 import { errorResult, textResult, type ToolContext, type ToolResult, type TrustLevel } from './types.js';
-import { withIdempotency } from './human/idempotency.js';
 import type { HumanToolContext } from './human.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -198,8 +197,7 @@ export function documentCreateReplay(ctx: HumanToolContext): (stored: ToolResult
   };
 }
 
-/** Fix round 1 (I5): a person's document_edit without an idempotency_key. */
-export const IDEMPOTENCY_KEY_REQUIRED_COPY = 'document_edit needs an idempotency_key: send one with each edit, and reuse it when you retry the same edit.';
+const personalActionUnavailable = 'This tool is not available yet.';
 
 /** A trimmed idempotency_key from the call, or null. */
 function idempotencyKeyOf(args: unknown): string | null {
@@ -342,45 +340,38 @@ export function documentActionTransaction(tool: HumanAction, args: Record<string
   };
 }
 
-async function requiredDocumentWrite(tool: 'document_edit' | 'sheet_write_cells' | 'document_comment',
-  args: unknown, ctx: HumanToolContext, required: string) {
+// Personal action tools stay registered for discovery. Do not inspect
+// arguments or enter the receipt host, even for a previously stored result.
+function unavailableDocumentWrite(tool: HumanAction, ctx: HumanToolContext): ToolResult {
   const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES[tool]);
   if (refused) return documentWriteAnswer(refused);
-  if (!isRecord(args) || args.idempotency_key === undefined) {
-    return failure({ error: required, code: 'IDEMPOTENCY_KEY_REQUIRED' });
+  if (!ctx.token_id || !(ctx.principal_kind === 'human' ||
+    (ctx.principal_kind === 'oauth' && ctx.client_id && ctx.grant_id))) {
+    return failure({ code: 'FORBIDDEN', error: new McpWriteError('FORBIDDEN').message });
   }
-  const transaction = documentActionTransaction(tool, args, ctx);
-  const answer = await withIdempotency(tool, args, ctx,
-    async () => failure({ code: 'IDEMPOTENCY_KEY_REQUIRED', error: required }), { transaction });
-  if (!answer.isError) {
-    try { await transaction.afterCommit(); }
-    catch { console.warn('[mcp-documents] could not announce a committed document action'); }
-  }
-  return documentWriteAnswer(answer);
+  return failure({ code: 'TOOL_UNAVAILABLE', error: personalActionUnavailable });
 }
 
-export async function humanDocumentEdit(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
-  return requiredDocumentWrite('document_edit', args, ctx, IDEMPOTENCY_KEY_REQUIRED_COPY);
+export async function humanDocumentEdit(_args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
+  return unavailableDocumentWrite('document_edit', ctx);
 }
-
-export const SHEET_EDIT_IDEMPOTENCY_KEY_REQUIRED_COPY = 'sheet_write_cells needs an idempotency_key: send one with each edit, and reuse it when you retry the same edit.';
 
 const invalidSheetEdit = () => failure({
   error: 'A spreadsheet edit needs document_id, a summary, and valid sheet operations (set_cells, insert_rows, delete_rows, insert_cols, delete_cols, or set_column).',
   code: 'VALIDATION_ERROR',
 });
 
-export async function humanSheetWriteCells(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
-  return requiredDocumentWrite('sheet_write_cells', args, ctx, SHEET_EDIT_IDEMPOTENCY_KEY_REQUIRED_COPY);
+export async function humanSheetWriteCells(_args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
+  return unavailableDocumentWrite('sheet_write_cells', ctx);
 }
 
-/** Fix round 1: a document_comment without an idempotency_key (document_edit's rule, I5). */
+/** Employee comments still require a stable key. */
 export const COMMENT_IDEMPOTENCY_KEY_REQUIRED_COPY = 'document_comment needs an idempotency_key: send one with each comment, and reuse it when you retry the same comment.';
 
 const INVALID_COMMENT_COPY = 'A comment needs document_id and body_markdown; block_id and quote are optional';
 
-export async function humanDocumentComment(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
-  return requiredDocumentWrite('document_comment', args, ctx, COMMENT_IDEMPOTENCY_KEY_REQUIRED_COPY);
+export async function humanDocumentComment(_args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
+  return unavailableDocumentWrite('document_comment', ctx);
 }
 
 // ---------------------------------------------------------------------------
@@ -924,13 +915,13 @@ const personalKeyGuidance = ' Use 1 to 128 letters, digits or ._:- for idempoten
 
 export const HUMAN_DOCUMENT_TOOL_DESCRIPTIONS: Record<string, string> = {
   document_search: 'Search the Deft documents the connected user can open, by words in their title or text. Returns up to `limit` matches (default 8, at most 20), each with its title, drive name, a short snippet and its /d/ link. Use document_get for the full text.',
-  document_get: 'Read one Deft document the connected user can open, by id: its title, drive, their role and its content as Markdown, each top-level block after a <!-- block:<id> --> line (the ids document_edit uses), and its /d/ link.',
+  document_get: 'Read one Deft document the connected user can open, by id: its title, drive, their role and its content as Markdown, each top-level block after a <!-- block:<id> --> line, and its /d/ link.',
   sheet_read_range: 'Read a bounded A1 range of a Deft spreadsheet the connected user can open (default A1:Z50, capped at 2,000 cells per call). Returns columns, revision, dimensions, and each row with raw A1 formulas/values, evaluated values, and formatted display strings.',
   drive_list: 'With no drive_id, list the Deft drives the connected user can open. With a drive_id, and optionally a folder_id in it, list that drive\'s folders and the documents they can open there.',
   document_create: 'Create a private document from Markdown or a spreadsheet with columns and initial_rows. Placement must be visible only to you, including My drive by default. Review sharing in Deft.' + personalKeyGuidance,
-  document_edit: 'Use document_get for block IDs. Edits require an idempotency_key. Only verified retries can return earlier suggestions. Make new edits and direct changes in Deft.' + personalKeyGuidance,
-  sheet_write_cells: 'Use sheet_read_range first. Edits require an idempotency_key. Only verified retries can return earlier suggestions. Make new changes in Deft.' + personalKeyGuidance,
-  document_comment: 'Comment retries require an idempotency_key and a verified result. Post new comments in Deft.' + personalKeyGuidance,
+  document_edit: personalActionUnavailable,
+  sheet_write_cells: personalActionUnavailable,
+  document_comment: personalActionUnavailable,
 };
 
 /** The old personal-MCP note tools (F15: backed by documents), kept as deprecated aliases (M8), and what replaces each. */
@@ -938,7 +929,7 @@ export const DEPRECATED_HUMAN_NOTE_TOOLS = {
   note_list: 'document_search',
   note_get: 'document_get',
   note_create: 'document_create',
-  note_update: 'document_edit',
+  note_update: 'the Deft app',
   note_archive: 'the Deft app (move the document to the trash)',
 } as const;
 
@@ -948,7 +939,7 @@ export function logDeprecatedHumanNoteTool(name: keyof typeof DEPRECATED_HUMAN_N
     case 'note_list': console.warn('[deprecated] note_list: use document_search'); break;
     case 'note_get': console.warn('[deprecated] note_get: use document_get'); break;
     case 'note_create': console.warn('[deprecated] note_create: use document_create'); break;
-    case 'note_update': console.warn('[deprecated] note_update: use document_edit'); break;
+    case 'note_update': console.warn('[deprecated] note_update: use the Deft app'); break;
     case 'note_archive': console.warn('[deprecated] note_archive: move the document to the trash in the Deft app'); break;
   }
 }

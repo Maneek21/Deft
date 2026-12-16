@@ -101,16 +101,16 @@ test('OAuth refresh retains the same intent, rotation and actor changes do not',
   for (let i = 0; i < 3; i++) assert.match((await call('document_create', args, renewed)).content[0]!.text, /FORBIDDEN/);
 });
 
-test('required keys are never trimmed or truncated and historical action misses never re-execute', async t => {
-  const queries = fake(t, Array.from({ length: 3 }, () => [member, credential, []]).flat());
+test('withheld actions never validate keys or consult historical storage', async t => {
+  const queries = fake(t, []);
   for (const tool of ['document_edit', 'sheet_write_cells', 'document_comment']) {
-    assert.match((await call(tool, {})).content[0]!.text, /IDEMPOTENCY_KEY_REQUIRED/);
-    for (const key of [' bad', 'a'.repeat(129), '']) {
-      assert.match((await call(tool, { idempotency_key: key })).content[0]!.text, /VALIDATION_ERROR/);
+    for (const input of [{}, args, ...[' bad', 'a'.repeat(129), ''].map(idempotency_key => ({ idempotency_key }))]) {
+      const result = await call(tool, input);
+      assert.equal(result.isError, true);
+      assert.deepEqual(JSON.parse(result.content[0]!.text), { code: 'TOOL_UNAVAILABLE', error: 'This tool is not available yet.' });
     }
-    assert.match((await call(tool, args)).content[0]!.text, /UNKNOWN_COMPLETION/);
   }
-  assert.equal(queries.length, 12);
+  assert.deepEqual(queries, []);
 });
 
 test('unsupported mixed note edits do not commit a partial title, pin or suggestion', async t => {

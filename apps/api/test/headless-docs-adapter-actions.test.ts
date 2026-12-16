@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { db, type DbTransaction } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
 import { mcpIntent } from '../src/lib/mcp-intent.js';
-import { writeScope } from '../src/lib/mcp-tools/human/idempotency.js';
+import { wasReplayed, withIdempotency, writeScope } from '../src/lib/mcp-tools/human/idempotency.js';
 import { docsTools, documentTransaction } from '../src/lib/mcp-tools/human/domains/docs.js';
 import * as tools from '../src/lib/mcp-tools/documents.js';
 import { documentComments, documents, drives } from '@deft/db/documents';
@@ -28,9 +28,50 @@ test('an arbitrary legacy comment key is payload-dependent and cannot prove abse
   assert.notEqual(key, commentRequestKey('org', scope, { ...comment, body_markdown: 'changed' }));
 });
 
+const unavailable = { isError: true, content: [{ type: 'text', text: JSON.stringify({
+  code: 'TOOL_UNAVAILABLE', error: 'This tool is not available yet.',
+}) }] };
+
+for (const [name, input, direct] of [
+  ['document_edit', edit, tools.humanDocumentEdit],
+  ['sheet_write_cells', sheet, tools.humanSheetWriteCells],
+  ['document_comment', comment, tools.humanDocumentComment],
+] as const) {
+  test(name + ' is unavailable before input, receipts, effects or delivery', async t => {
+    const handler = docsTools.find(tool => tool.name === name)!.handler;
+    assert.equal(handler, direct);
+    const stored = { ...mcpIntent(secret, writeScope(name, 'stored', ctx), input), resource_id: 'secret' };
+    const rows = [[{ role: 'member' }], [{ scopes: ctx.scopes }], [stored], [{ id: 'secret' }]];
+    const host = t.mock.method(db, 'transaction', async (work: (client: unknown) => Promise<unknown>) => work({
+      execute: async () => ({ rows: [{ acquired: true }] }),
+      select: () => {
+        const q = { from: () => q, innerJoin: () => q, where: () => q, for: () => rows.shift(), limit: () => rows.shift() };
+        return q;
+      },
+    }));
+    const delivery = t.mock.method(db, 'select', () => assert.fail('unexpected delivery read'));
+    const oauth = { ...ctx, principal_kind: 'oauth' as const, client_id: 'client', grant_id: 'grant' };
+    for (const actor of [ctx, oauth, { ...ctx, scopes: ['write:workspace'] }]) {
+      for (const args of [input, { ...input, idempotency_key: 'stored' }, { ...input, idempotency_key: 'new' },
+        { ...input, mode: 'direct', confirmed: true, idempotency_key: 'stored' }, { idempotency_key: null },
+        new Proxy({}, { get() { throw Error('input must not be inspected'); } })]) {
+        const result = await handler(args, actor);
+        assert.deepEqual(result, unavailable);
+        assert.equal(wasReplayed(result), false);
+      }
+      const refused = await handler(input, { ...actor, scopes: ['read:workspace'] });
+      assert.equal(JSON.parse(refused.content[0]!.text).code, 'SCOPE_MISSING');
+    }
+    assert.equal(host.mock.callCount(), 0);
+    assert.equal(delivery.mock.callCount(), 0);
+    assert.equal(rows.length, 4);
+    assert.equal(rows[2]![0], stored);
+  });
+}
+
 for (const [name, input] of [['document_comment', comment], ['note_archive', archive],
   ['document_edit', edit], ['sheet_write_cells', sheet]] as const) {
-  test(name + ' projects only a verified receipt under current access', async t => {
+  test(name + ' independent adapter projects only a verified receipt under current access', async t => {
     const id = name === 'note_archive' ? 'doc' : 'resource';
     const receipt = { ...mcpIntent(secret, writeScope(name, 'retry', ctx), input), resource_id: id };
     const base = [[{ role: 'member' }], [{ scopes: ctx.scopes }], [receipt]];
@@ -46,7 +87,10 @@ for (const [name, input] of [['document_comment', comment], ['note_archive', arc
       },
     };
     t.mock.method(db, 'transaction', async (fn: (client: unknown) => Promise<unknown>) => fn(tx));
-    const handler = docsTools.find(tool => tool.name === name)!.handler;
+    // Keep the independent transaction tests even while public action calls are withheld.
+    const handler = name === 'note_archive' ? docsTools.find(tool => tool.name === name)!.handler
+      : (args: Record<string, unknown>, actor: typeof ctx) => withIdempotency(name, args, actor,
+        async () => assert.fail('expected receipt'), { transaction: tools.documentActionTransaction(name, args, actor) });
     const args = { ...input, idempotency_key: 'retry' };
     const visible = await handler(args, ctx);
     assert.equal(visible.isError, false, visible.content[0]!.text);
@@ -284,10 +328,20 @@ test('OAuth action replays check expiry after the target query', async t => {
 test('personal descriptions disclose held edits and retry limits without changing employee schemas', () => {
   for (const name of ['document_create', 'document_edit', 'sheet_write_cells', 'document_comment']) {
     const text = tools.HUMAN_DOCUMENT_TOOL_DESCRIPTIONS[name]!;
-    assert.match(text, /128/);
-    assert.match(text, /UNKNOWN_COMPLETION/);
+    if (name === 'document_create') {
+      assert.match(text, /128/);
+      assert.match(text, /UNKNOWN_COMPLETION/);
+    } else {
+      assert.equal(text, 'This tool is not available yet.');
+    }
     assert.doesNotMatch(text, /straight in|posted now/);
     const original = tools.documentToolSchemas({}).find(tool => tool.name === name)!;
     assert.match(JSON.stringify(original.inputSchema), /"maxLength":300/);
+  }
+});
+
+test('personal note guidance never recommends a withheld action', () => {
+  for (const tool of docsTools.filter(tool => tool.name.startsWith('note_'))) {
+    assert.doesNotMatch(JSON.stringify(tool.schema?.()), /document_edit|sheet_write_cells|document_comment/);
   }
 });
