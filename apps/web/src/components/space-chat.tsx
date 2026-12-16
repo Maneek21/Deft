@@ -57,6 +57,7 @@ import {
 } from 'lucide-react';
 import { formatMessageTime, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
 import { SpaceChatHeader } from './space-chat-header';
+import { NoticeSlot } from './notification-toasts';
 import { NotificationLevels } from '@/lib/notification-levels';
 import { EmojiPicker } from './emoji-picker';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
@@ -1525,8 +1526,9 @@ export function SpaceChat({
       })}>
       {/* Everything but the messages stands beside a panel that lies over them; behind one that covers them nothing can be reached. */}
       <div className={`flex flex-col h-full flex-1 min-w-0 ${clearOfPanel}`} inert={lies === 'covers'}>
-        {/* Header */}
+        {/* Header; notification cards stand under it (components/notification-toasts.tsx). */}
         <div
+          data-room-header=""
           className="@container px-3 md:px-5 flex-shrink-0 border-b"
           style={{ borderColor: 'var(--ghost-border)' }}
         >
@@ -1639,6 +1641,8 @@ export function SpaceChat({
             onToggleKnowledge={toggleKnowledge}
           />
         </div>
+        {/* Notification cards take their room here, under the header, at every width (components/notification-toasts.tsx). */}
+        <NoticeSlot listRef={scrollContainerRef} />
         {showMembers && (
           <SpaceMembersPanel
             spaceId={spaceId}
