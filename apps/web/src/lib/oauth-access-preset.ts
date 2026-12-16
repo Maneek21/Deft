@@ -12,20 +12,24 @@ export function guestAppLabel(scope: string): string | undefined {
   if (scope === 'read:app-runs') return 'Read the status of your own action batches.';
 }
 
-function invokeHelp(guest: boolean, available?: readonly string[]) {
+type PermissionView = readonly string[] | 'existing' | 'confirmation';
+
+function invokeHelp(guest: boolean, available?: PermissionView) {
   const options = [
     ['read:apps', 'proposals'],
     ['read:app-runs', 'cancellation'],
     ['read:modules', 'record actions'],
   ] as const;
   const eligible = options.filter(([scope]) => !guest || scope === 'read:app-runs');
-  const offered = eligible.filter(([scope]) => !available || available.includes(scope));
+  const offered = eligible.filter(([scope]) => !available || typeof available === 'string' || available.includes(scope));
   const choices = (offered.length ? offered : eligible).map(([scope, purpose]) => scope + ' for ' + purpose).join(' or ');
+  if (available === 'existing') return 'For a new connection, request ' + choices + '.';
+  if (available === 'confirmation') return 'Required permissions include ' + choices + '.';
   return offered.length ? 'Choose ' + choices + ' here.' : 'Request ' + choices + ' in your app and reconnect.';
 }
 
 // A display projection only. Submit precisely the checked permissions.
-export function appAccess(selected: readonly string[], guest = false, available?: readonly string[]) {
+export function appAccess(selected: readonly string[], guest = false, available?: PermissionView) {
   const records = !guest && selected.includes('read:modules');
   const inspect = !guest && selected.includes('read:apps');
   const invoke = selected.includes('invoke:apps');
@@ -44,7 +48,10 @@ export function appAccess(selected: readonly string[], guest = false, available?
   if (guest && selected.some(scope => guestRestrictions.has(scope))) {
     warnings.push('Guests cannot use App records, discover actions, submit batch proposals or read private App context.');
   }
-  if (inactiveInvoke) warnings.push('invoke:apps alone enables no actions. ' + invokeHelp(guest, available));
+  if (inactiveInvoke) {
+    const reason = guest ? 'These permissions do not let guests run App actions.' : 'invoke:apps alone enables no actions.';
+    warnings.push(reason + ' ' + invokeHelp(guest, available));
+  }
   return {
     canInvoke,
     inactiveInvoke,

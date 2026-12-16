@@ -149,8 +149,117 @@ test('guest authorization keeps batch controls and submits exactly the requested
 test('guest authorization does not claim write access from inactive App scopes', async t => {
   const scopes = guestScopes.slice(0, -1);
   const { document } = await authorization(t, scopes, scopes, 'guest');
+  assert.doesNotMatch(document.body.textContent!, /invoke:apps alone/i);
   assert.match(document.body.textContent!, /no access for your current role/i);
   assert.doesNotMatch(document.body.textContent!, /make the changes|Workspace helper access/i);
+});
+
+for (const state of ['delayed', 'failed', 'missing', 'malformed']) {
+  test('Settings preserves choices while membership is ' + state, async t => {
+    let resolve!: (response: Response) => void;
+    const pending = new Promise<Response>(done => { resolve = done; });
+    const sent: Submission[] = [];
+    let calls = 0;
+    const { document, win, click } = await mount(t, settings, {
+      '@/lib/api': { api: {
+        get: async (path: string) => {
+          if (path !== '/api/mcp-access/tokens') return Response.json({});
+          if (calls++ > 0) return Response.json({ tokens: [], is_guest: true });
+          if (state === 'delayed') return pending;
+          if (state === 'failed') return new Response(null, { status: 503 });
+          return Response.json({ tokens: [], is_guest: state === 'missing' ? undefined : 'false' });
+        },
+        post: async (_: string, body: Submission) => {
+          sent.push(body);
+          return Response.json({ token: 'fixture', token_id: '1' });
+        },
+      } },
+    });
+    await click('Add connection');
+    const custom = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.startsWith('Custom MCP client'))!;
+    await act(async () => custom.click());
+    await click('Review access');
+    const menu = document.querySelector('fieldset select')!;
+    const select = async (id: string) => {
+      menu.value = id;
+      await act(async () => { menu.dispatchEvent(new win.Event('change', { bubbles: true })); });
+    };
+    await select('read');
+    assert.match(document.querySelector('fieldset h3 + p')!.textContent!, /read.*Drive documents.*can open/i);
+    await select('operate');
+    const operate = document.querySelector('fieldset h3 + p')!.textContent!;
+    for (const cue of [/edit Drive documents.*suggestion/i, /tasks/i, /post messages/i, /wiki/i,
+      /app records/i, /calendar/i, /inbox/i, /approvals/i, /projects/i, /agents/i]) assert.match(operate, cue);
+    await select('apps');
+    assert.doesNotMatch(document.body.textContent!, /Manage App records|Run reviewed App actions|Propose batches|List and inspect|Run record actions/i);
+    assert.match(document.body.textContent!, /workspace role/i);
+    const next = Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Continue to connect')!;
+    assert.ok(next.disabled);
+    assert.equal(sent.length, 0);
+    if (state === 'delayed') {
+      await act(async () => resolve(Response.json({ tokens: [], is_guest: true })));
+    } else {
+      await click('Retry role check');
+    }
+    assert.equal(menu.value, 'apps');
+    checkGuest(document.body.textContent!);
+    await click('Continue to connect');
+    await click('Generate token');
+    assert.deepEqual(sent.map(body => body.scopes), [[
+      'read:modules', 'write:modules', 'read:tasks', 'write:tasks', 'read:apps', 'invoke:apps', 'read:app-runs',
+    ]]);
+  });
+}
+
+test('refresh clears previous membership even for a resumed token form', async t => {
+  let calls = 0;
+  let posts = 0;
+  const { document, win, click } = await mount(t, settings, {
+    '@/lib/api': { api: {
+      get: async (path: string) => {
+        if (path !== '/api/mcp-access/tokens') return Response.json({});
+        calls++;
+        if (calls === 2) return new Response(null, { status: 503 });
+        return Response.json({ tokens: [], is_guest: calls > 2 });
+      },
+      post: async () => {
+        posts++;
+        return Response.json({ token: 'fixture', token_id: '1' });
+      },
+    } },
+  });
+  await click('Add connection');
+  const custom = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.startsWith('Custom MCP client'))!;
+  await act(async () => custom.click());
+  await click('Review access');
+  const menu = document.querySelector('fieldset select')!;
+  menu.value = 'apps';
+  await act(async () => { menu.dispatchEvent(new win.Event('change', { bubbles: true })); });
+  await click('Continue to connect');
+  assert.match(document.querySelector('form')!.textContent!, /Run reviewed App actions/);
+  await click('\u2190 Your connections');
+  await click('Refresh');
+  await click('Resume setup');
+  const form = document.querySelector('form')!;
+  assert.doesNotMatch(form.textContent!, /Run reviewed App actions/);
+  assert.ok(form.querySelector('button')!.disabled);
+  await act(async () => { form.dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true })); });
+  assert.equal(posts, 0);
+  await click('Retry role check');
+  checkGuest(form.textContent!);
+  await click('Generate token');
+  assert.equal(posts, 1);
+});
+
+test('an existing connection with inactive invocation explains how to reconnect', async t => {
+  const { document } = await mount(t, settings, {
+    '@/lib/api': { api: { get: async () => Response.json({
+      is_guest: false, tokens: [{ id: '1', name: 'Sample', scopes: ['invoke:apps'] }],
+    }) } },
+  });
+  const access = Array.from(document.querySelectorAll('h3')).find(node => node.textContent === 'Access')!.parentElement!;
+  assert.match(access.textContent!, /reconnect|new connection/i);
+  assert.doesNotMatch(access.textContent!, /choose.*here/i);
 });
 
 test('guest Settings shows batch controls through token creation', async t => {
@@ -234,6 +343,7 @@ for (const finish of ['Connect another app', 'Your connections']) {
     await toggle('invoke:apps');
     await click('Continue to connect');
     assert.match(document.querySelector('form')!.textContent!, /Read-only.*invoke:apps alone/i);
+    assert.doesNotMatch(document.querySelector('form')!.textContent!, /choose.*here/i);
     await click('Back');
     assert.deepEqual(checked(), ['read:tasks', 'invoke:apps']);
     await toggle('read:apps');

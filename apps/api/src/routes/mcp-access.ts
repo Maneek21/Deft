@@ -101,7 +101,9 @@ mcpAccessRoutes.get('/tokens', async (c) => {
     return { ...token, recent_actions: recentActions };
   }));
 
-  return c.json({ tokens, is_guest: user.role === 'guest', mcp_endpoint_url: endpointUrl(), allowed_scopes: ALLOWED_SCOPES });
+  const isGuest = user.role === 'guest' ? true
+    : user.role === 'owner' || user.role === 'admin' || user.role === 'member' ? false : null;
+  return c.json({ tokens, is_guest: isGuest, mcp_endpoint_url: endpointUrl(), allowed_scopes: ALLOWED_SCOPES });
 });
 
 mcpAccessRoutes.get('/history', async (c) => {

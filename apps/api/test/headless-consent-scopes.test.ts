@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import pg from 'pg';
+import { Hono } from 'hono';
 import { getTableColumns } from 'drizzle-orm';
 import { oauthRefreshTokens, oauthGrants } from '@deft/db/schema';
 import { mcpAccessRoutes } from '../src/routes/mcp-access.js';
@@ -63,6 +64,22 @@ test('existing grants and client limits stay distinct from catalog choices', () 
   assert.equal(profileForScopes(['read:apps', 'read:app-runs']), 'knowledge');
   assert.equal(profileForScopes(['invoke:apps']), 'task-helper');
   assert.equal(profileForScopes(['write:workspace']), 'workspace-operator');
+});
+
+test('personal token inventory identifies verified membership and leaves absent roles unknown', async t => {
+  t.mock.method(pg.Pool.prototype, 'query', async () => ({ rows: [] }));
+  for (const role of ['guest', 'owner', 'admin', 'member', undefined] as const) {
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      c.set('user', { id: 'user', email: 'fixture@example.test', org_id: 'org', sid: 'session', role });
+      await next();
+    });
+    app.route('/', mcpAccessRoutes);
+    const response = await app.request('/tokens');
+    assert.equal(response.status, 200);
+    const body = await response.json() as { is_guest: boolean | null };
+    assert.equal(body.is_guest, role === undefined ? null : role === 'guest');
+  }
 });
 
 test('personal setup refuses unsupported choices even alongside a valid scope', async () => {

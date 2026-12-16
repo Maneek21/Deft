@@ -373,7 +373,15 @@ function RecentActionList({ actions }: { actions?: OAuthAuditAction[] }) {
   );
 }
 
-function permissionLabel(scope: string, guest: boolean) {
+const pendingDetails: Record<Exclude<AccessPreset, 'custom'>, string> = {
+  read: 'Requested access to read Drive documents you can open, including private documents, as well as your tasks, chats, calendar, wiki and personal memory. App records require a verified non-guest role.',
+  work: 'Requested access to read private Drive documents and personal memory, update tasks, post messages and edit the wiki. App records require a verified non-guest role.',
+  apps: 'Requested access to tasks and installed Apps. App records and actions depend on your workspace role.',
+  operate: 'Requested access to read private Drive documents and personal memory, update tasks, post messages, edit the wiki and manage calendar events and inbox. The request includes permission to create, trash and edit Drive documents. Edits may become suggestions. App records, approvals, projects and agents depend on your workspace role.',
+};
+
+function permissionLabel(scope: string, guest: boolean | null) {
+  if (guest === null && guestAppLabel(scope)) return 'App access depends on your verified workspace role.';
   const restriction = guest && guestAppLabel(scope);
   if (restriction) return restriction;
   const labels: Record<string, string> = {
@@ -398,8 +406,9 @@ function permissionLabel(scope: string, guest: boolean) {
   return labels[scope] ?? scope;
 }
 
-function accessSummary(selected: string[], guest: boolean) {
-  const { effective, reads, writes, warning } = appAccess(selected, guest);
+function accessSummary(selected: string[], guest: boolean | null, existing = false) {
+  if (guest === null) return 'Verify your workspace role to see available actions.';
+  const { effective, reads, writes, warning } = appAccess(selected, guest, existing ? 'existing' : 'confirmation');
   const scopes = effective.filter(scope => scope !== 'offline_access');
   if (!scopes.length) return warning || 'No permissions granted.';
   const summary = scopes.every(scope => scope.startsWith('read:'))
@@ -408,7 +417,7 @@ function accessSummary(selected: string[], guest: boolean) {
   return [summary, ...reads, ...writes, warning].filter(Boolean).join(' ');
 }
 
-function PermissionDetails({ scopes, guest }: { scopes: string[]; guest: boolean }) {
+function PermissionDetails({ scopes, guest }: { scopes: string[]; guest: boolean | null }) {
   return (
     <details className="mt-3 text-sm">
       <summary className="cursor-pointer font-medium">View {scopes.length} permissions</summary>
@@ -452,7 +461,7 @@ function CopyControl({
 
 export default function McpAccessPage() {
   useSetPageContext(<span className="text-sm font-semibold">Personal AI connections</span>, []);
-  const [guest, setGuest] = useState(false);
+  const [guest, setGuest] = useState<boolean | null>(null);
   const [tokens, setTokens] = useState<McpToken[]>([]);
   const [remote, setRemote] = useState<RemoteReadiness | null>(null);
   const [grants, setGrants] = useState<OAuthGrant[]>([]);
@@ -518,6 +527,7 @@ export default function McpAccessPage() {
   const load = useCallback(async () => {
     const request = ++loadRequest.current;
     setLoading(true);
+    setGuest(null);
     const resources = [
       ['Personal tokens', '/api/mcp-access/tokens'],
       ['Connector settings', '/api/oauth/readiness'],
@@ -533,8 +543,9 @@ export default function McpAccessPage() {
     );
     if (request !== loadRequest.current) return;
     const [tokenResult, readinessResult, grantResult, historyResult] = results;
-    if (tokenResult.status === 'fulfilled') {
-      setGuest(tokenResult.value.is_guest === true);
+    if (tokenResult.status === 'fulfilled' && tokenResult.value) {
+      const flag = tokenResult.value.is_guest;
+      setGuest(typeof flag === 'boolean' ? flag : null);
       setTokens(tokenResult.value.tokens ?? []);
       setEndpoint(tokenResult.value.mcp_endpoint_url ?? '');
     }
@@ -581,7 +592,7 @@ export default function McpAccessPage() {
   }
 
   async function createToken() {
-    if (busy || newToken || !selectedScopes.length) return;
+    if (busy || newToken || guest === null || !selectedScopes.length) return;
     setBusy(true);
     setError(null);
     try {
@@ -739,13 +750,13 @@ export default function McpAccessPage() {
   const inventoryFailures = loadFailures.filter((name) => name === 'Personal tokens' || name === 'App authorizations');
   const selectedPreset = PRESETS.find((preset) => preset.id === accessPreset)!;
   const choices = narrowerChoices(selectedScopes);
-  const apps = appAccess(selectedScopes, guest);
+  const apps = guest === null ? null : appAccess(selectedScopes, guest);
   const verificationConnection = tokenSetupClient
     ? issuedConnection
     : grants.find((grant) => grant.id === selectedGrantId);
   const verificationUnavailable = loadFailures.includes(tokenSetupClient ? 'Personal tokens' : 'App authorizations');
   const promptScopes = verificationConnection?.scopes ?? (tokenSetupClient ? selectedScopes : []);
-  const prompt = !guest && promptScopes.includes('read:modules') && promptScopes.includes('read:apps') && promptScopes.includes('read:tasks')
+  const prompt = guest === false && promptScopes.includes('read:modules') && promptScopes.includes('read:apps') && promptScopes.includes('read:tasks')
     ? READ_TEST_PROMPTS[4]
     : promptScopes.includes('read:messages')
     ? READ_TEST_PROMPTS[0]
@@ -921,7 +932,7 @@ export default function McpAccessPage() {
                         <div>
                           <h3 className="text-sm font-semibold">Access</h3>
                           <p className="mt-1 text-sm" style={muted}>
-                            {accessSummary(connection.scopes, guest)}
+                            {accessSummary(connection.scopes, guest, true)}
                             {connection.kind !== 'token' && ' The app can renew this connection even without offline_access. Revoke it here to stop access.'}
                           </p>
                           <PermissionDetails guest={guest} scopes={connection.scopes} />
@@ -1154,6 +1165,16 @@ export default function McpAccessPage() {
               </div>
             )}
 
+            {tokenSetupClient && !newToken && guest === null && (setupStep === 1 || setupStep === 2) && (
+              <div role="status" className="mb-4 text-sm">
+                {loading ? 'Checking your workspace role?' : (
+                  <>
+                    We could not verify your workspace role. Your choices are saved on this page.{' '}
+                    <button type="button" className="underline" onClick={() => void load()}>Retry role check</button>
+                  </>
+                )}
+              </div>
+            )}
             {setupStep === 1 &&
               (tokenSetupClient ? (
                 <fieldset disabled={busy || !!newToken} className="min-w-0 space-y-5">
@@ -1178,17 +1199,19 @@ export default function McpAccessPage() {
                   <div className="rounded-lg p-4" style={{ background: 'var(--surface-container-low)' }}>
                     <h3 className="text-sm font-semibold">{selectedPreset.title}</h3>
                     <p className="mt-2 text-sm leading-6" style={muted}>
-                      {guest && selectedPreset.id !== 'custom'
-                        ? selectedPreset.id === 'apps'
-                          ? 'Read, create, comment on and update accessible tasks, including bulk updates and unlinked tasks.'
-                          : 'Review the permissions below for the data and actions available to guests.'
-                        : selectedPreset.detail}
+                      {guest === null && selectedPreset.id !== 'custom'
+                        ? pendingDetails[selectedPreset.id]
+                        : guest && selectedPreset.id !== 'custom'
+                          ? selectedPreset.id === 'apps'
+                            ? 'Read, create, comment on and update accessible tasks, including bulk updates and unlinked tasks.'
+                            : 'Review the permissions below for the data and actions available to guests.'
+                          : selectedPreset.detail}
                     </p>
                     <p className="mt-2 text-sm leading-6" style={muted}>
                       Your workspace role and the permissions on each item still apply.
                     </p>
-                    {apps.warning && <p role="status" className="mt-2 text-sm">{apps.warning}</p>}
-                    {[...apps.reads, ...apps.writes].map(detail => (
+                    {apps?.warning && <p role="status" className="mt-2 text-sm">{apps.warning}</p>}
+                    {apps && [...apps.reads, ...apps.writes].map(detail => (
                       <p key={detail} className="mt-2 text-sm">{detail}</p>
                     ))}
                   </div>
@@ -1269,7 +1292,7 @@ export default function McpAccessPage() {
                   {!newToken && (
                     <button
                       type="submit"
-                      disabled={busy || !selectedScopes.length}
+                      disabled={busy || guest === null || !selectedScopes.length}
                       className="deft-btn deft-btn-primary"
                     >
                       {busy ? 'Generating…' : 'Generate token'}
@@ -1517,7 +1540,7 @@ export default function McpAccessPage() {
                   type="button"
                   disabled={
                     busy ||
-                    (setupStep === 1 && tokenSetupClient && !selectedScopes.length) ||
+                    (setupStep === 1 && tokenSetupClient && (!selectedScopes.length || (guest === null && !newToken))) ||
                     (setupStep === 2 && tokenSetupClient && (!newToken || !tokenSaved)) ||
                     (setupStep === 2 && selectedClientOption.setupKind === 'oauth' && (!remote || !remote.https_ready))
                   }
