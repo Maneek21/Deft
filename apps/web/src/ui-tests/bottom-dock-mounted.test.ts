@@ -21,6 +21,7 @@ const HARNESS = `
 import { useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import ChatPage from '@/app/(app)/chat/page';
+import { AppHeader } from '@/components/app-header';
 import { api } from '@/lib/api';
 import { ChatContext } from '@/lib/chat-context';
 import { BottomNotices } from '@/components/bottom-notices';
@@ -36,7 +37,7 @@ const none = new Map();
 const endRing = () => window.__show({ ring: false });
 function Page() {
   const [threadMessage, setThreadMessage] = useState(null);
-  const [show, setShow] = useState({ call: false, expanded: false, muted: false, alerts: 0, ring: false, hint: false, people: 2, more: 0, burst: false });
+  const [show, setShow] = useState({ call: false, expanded: false, muted: false, alerts: 0, ring: false, hint: false, people: 2, more: 0, burst: false, wordy: false });
   window.__show = (next) => setShow((now) => ({ ...now, ...next }));
   window.__toast = useToast();
   const chat = useMemo(() => ({
@@ -51,13 +52,19 @@ function Page() {
   if (show.burst) cards.splice(0, cards.length, { id: 'b4', title: 'Rahul mentioned you in #launch (4)', body: 'Last one, then the van', href: '/d', chat: true },
     { id: 'b3', title: 'Rahul mentioned you in #launch (3)', body: 'And the badges', href: '/e', chat: true },
     { id: 'b2', title: 'Rahul mentioned you in #launch (2)', body: 'The press list too', href: '/f', chat: true });
+  // Previews as long as a card shows (two lines).
+  if (show.wordy) for (const card of cards) card.body = card.body + ', and then everything else that was said after it, which goes on well past the second line of the card';
   return (
     <ChatContext.Provider value={chat}>
       <div className="flex h-dvh overflow-hidden">
+        {/* The app's sidebar, as a tablet and a laptop have it: the conversation starts right of it. */}
+        {window.__sidebar && <aside data-test-sidebar="" className="w-[240px] flex-shrink-0" />}
         <main className="min-h-0 min-w-0 flex-1 overflow-hidden">{window.__home
           ? <div id="scroller" className="h-full overflow-y-auto" style={{ paddingBottom: 'calc(64px + var(--bottom-clear, 0px))' }}>
               {Array.from({ length: 12 }, (_, i) => <button key={i} className="block w-full" style={{ height: 160 }}>{'Widget ' + (i + 1)}</button>)}
             </div>
+          // The app's own bar above the page, as a phone or a small tablet has it.
+          : window.__appBar ? <div className="flex h-full flex-col"><AppHeader onMenuClick={noop} /><div className="min-h-0 flex-1"><ChatPage /></div></div>
           : <ChatPage />}</main>
         {show.call && <HuddleOverlay huddleId="h1" spaceId="s1" duration={show.people > 2 ? 3725 : 65} connection="connected" selfUserId="u-priya" cameraOn={false}
           participants={[{ user_id: 'u-priya', user_name: 'Priya Shah', muted: show.muted }, { user_id: 'u-rahul', user_name: 'Rahul Mehta', muted: false },
@@ -107,7 +114,7 @@ after(() => browser?.close());
 type Shape = { width: number; height: number };
 const SHAPES: Shape[] = [{ width: 1440, height: 900 }, { width: 390, height: 844 }, { width: 390, height: 480 }];
 
-async function open(shape: Shape, { thread = false, home = false, long = false, touch = false, motion = false, card = false } = {}) {
+async function open(shape: Shape, { thread = false, home = false, long = false, touch = false, motion = false, card = false, cardOn = 30, review = false, few = false, appBar = false, sidebar = false } = {}) {
   const phone = shape.width < 768;
   const context = await browser.newContext({
     viewport: shape, ...(phone ? { userAgent: IPHONE } : {}), ...(touch ? { isMobile: true, hasTouch: true } : {}), reducedMotion: motion ? 'no-preference' : 'reduce',
@@ -121,22 +128,26 @@ async function open(shape: Shape, { thread = false, home = false, long = false, 
   await page.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }));
   await page.goto(`http://127.0.0.1/chat?space=s1${thread ? '&thread=t1' : ''}`);
   if (home) await page.evaluate(() => { (window as any).__home = true; });
-  // Thirty messages, and as many replies; somebody has reacted to the last of each. With `card`, the last message
-  // waits on an approval: its card, with its main button, Dismiss and Details, stands at the foot of the chat.
-  if (long) await page.evaluate((card: boolean) => {
+  if (appBar) await page.evaluate(() => { (window as any).__appBar = true; });
+  if (sidebar) await page.evaluate(() => { (window as any).__sidebar = true; });
+  // Thirty messages, and as many replies; somebody has reacted to the last of each. With `card`, a message (the last,
+  // or number `cardOn`) waits on an approval: its card, with its main button, Dismiss and Details. With `review`, the
+  // approval is one the server asks to be read whole first: its main button is Review, which opens the card.
+  // With `few`, a conversation of one message and a thread of one reply.
+  if (long || few) await page.evaluate(({ card, cardOn, review, few }: { card: boolean; cardOn: number; review: boolean; few: boolean }) => {
     const many = (kind: string) => Array.from({ length: 30 }, (_, i) => ({
       id: `${kind}-${i + 1}`, space_id: 's1', content: i === 29 ? `The last ${kind}` : `Line ${i + 1} of the ${kind}`, user_id: i % 2 ? 'u-rahul' : 'u-mei', user_name: i % 2 ? 'Rahul Mehta' : 'Mei Tan',
       user_avatar: null, is_deleted: false, edited_at: null, created_at: new Date(Date.UTC(2026, 9, 22, 11, i * 2)).toISOString(),
       reactions: i === 29 ? [{ emoji: '👍', count: 1, users: ['u-mei'] }] : [], reply_count: 0, latest_reply_at: null, file_ids: [],
     }));
-    const root = { ...many('message')[0]!, id: 't1', content: 'Destination message from Priya', reply_count: 30 };
-    const pending = card ? [{ id: 'act-1', message_id: 'message-30', action: 'create_task', params: { title: 'Pack the crates', description: 'For Friday.' },
+    const root = { ...many('message')[0]!, id: 't1', content: 'Destination message from Priya', reply_count: few ? 1 : 30 };
+    const pending = card ? [{ id: 'act-1', message_id: `message-${cardOn}`, action: 'create_task', params: { title: 'Pack the crates', description: 'For Friday.' },
       approval_status: 'pending', approval_tier: 'quick', created_at: new Date(Date.UTC(2026, 9, 22, 12, 0)).toISOString(), proposer: 'defty',
-      review_level: 'card', connected_tool: false, content_withheld: false, content_redacted: false, target: null }] : [];
+      review_level: review ? 'confirm' : 'card', connected_tool: false, content_withheld: false, content_redacted: false, target: null }] : [];
     (window as any).__sent = [];
     (window as any).__deftApiOverride = (method: string, path: string) => {
-      if (method === 'GET' && path === '/api/messages/s1') return { body: { messages: [root, ...many('message')] } };
-      if (method === 'GET' && path === '/api/messages/t1/thread') return { body: { parent: root, replies: many('reply') } };
+      if (method === 'GET' && path === '/api/messages/s1') return { body: { messages: few ? [root] : [root, ...many('message')] } };
+      if (method === 'GET' && path === '/api/messages/t1/thread') return { body: { parent: root, replies: few ? many('reply').slice(-1) : many('reply') } };
       if (method === 'GET' && path === '/api/agent/actions/pending-by-space') return { body: pending };
       if (method === 'POST' && path.startsWith('/api/agent/actions/act-1/')) {
         (window as any).__sent.push(path);
@@ -144,11 +155,11 @@ async function open(shape: Shape, { thread = false, home = false, long = false, 
       }
       return undefined;
     };
-  }, card);
+  }, { card, cardOn, review, few });
   await page.addScriptTag({ content: js });
   if (!home) {
     await page.getByText('Destination message from Priya').first().waitFor({ state: 'attached' });
-    if (thread) await page.getByText(long ? 'The last reply' : 'for the detail.').first().waitFor();
+    if (thread) await page.getByText(long || few ? 'The last reply' : 'for the detail.').first().waitFor();
     await page.locator('.deft-editor').last().waitFor();
   }
   return { page, errors, close: () => context.close() };
@@ -193,13 +204,20 @@ const look = (page: any) => page.evaluate(() => {
       return { ...r, top: Math.max(r.top, column.top), bottom: Math.min(r.bottom, column.bottom), name: element.textContent!.slice(0, 40) };
     }).filter((r) => r.bottom > r.top);
   const call = [...document.querySelectorAll('[data-huddle-view]')].filter(visible).map((element) => ({ ...rect(element), name: element.getAttribute('data-huddle-view')! }));
-  // A phone's card in an open conversation stands outside the column, under the conversation's header: measured apart.
+  // The cards that stand under a conversation's header, outside the column: measured apart.
   const tops = [...document.querySelectorAll('[data-notification-toasts-top] [data-notification-toast]')].filter(visible)
     .map((element) => ({ ...rect(element), name: element.textContent!.slice(0, 40) }));
-  // Every control on the screen that is not part of a notice, and whether a press at its middle reaches it.
+  // The notification cards and "+N more" that stand in the column, in the corner.
+  const corner = [...document.querySelectorAll('#deft-bottom-notices [aria-label="Notifications"] > *')].filter(visible)
+    .map((element) => ({ ...rect(element), name: element.textContent!.slice(0, 40) }));
+  // Where the notification cards are, under a header or in the corner.
+  const cards = '[data-notification-toasts-top], #deft-bottom-notices [aria-label="Notifications"]';
+  // Every control on the screen that is not part of a notice, and whether a press at its middle reaches it. Only what
+  // is drawn: a message's buttons that show only under the pointer are not there to cover.
   const notices = '#deft-bottom-notices, [data-notification-toasts-top], [data-huddle-view]';
+  const drawn = (element: Element) => typeof element.checkVisibility !== 'function' || element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
   const controls = [...document.querySelectorAll('button, a[href], input, textarea, [role="button"], .deft-editor')]
-    .filter((element) => visible(element) && !element.closest(notices)).map((element) => {
+    .filter((element) => visible(element) && drawn(element) && !element.closest(notices)).map((element) => {
       // Only what its list shows: a control scrolled half out of sight is cut off at the list's edge.
       const r = rect(element);
       const list = element.parentElement?.closest('.overflow-y-auto, .overflow-auto');
@@ -210,19 +228,19 @@ const look = (page: any) => page.evaluate(() => {
       const hit = onScreen ? document.elementFromPoint(x, y) : null;
       // What a press there would reach if the cards were not there: a control another layer hides (a channel under
       // its open thread on a phone) is not one the cards could cover.
-      const beneath = onScreen ? document.elementsFromPoint(x, y).find((one) => !one.closest('[data-notification-toasts-top]')) : null;
+      const beneath = onScreen ? document.elementsFromPoint(x, y).find((one) => !one.closest(cards)) : null;
       const free = Boolean(beneath && (element.contains(beneath) || beneath.contains(element)));
-      return { ...r, onScreen, free, pressed: Boolean(hit && (element.contains(hit) || hit.contains(element))), under: Boolean(hit?.closest('[data-notification-toasts-top]')),
+      return { ...r, onScreen, free, pressed: Boolean(hit && (element.contains(hit) || hit.contains(element))), under: Boolean(hit?.closest(cards)),
         name: element.getAttribute('aria-label') ?? element.getAttribute('title') ?? element.textContent!.trim().slice(0, 30) };
     }).filter((control) => control.bottom > control.top && control.free);
   // The header of the conversation the cards stand in (on a phone a thread lies over its channel, header and all).
-  const region = document.querySelector('[data-notification-toasts-top]');
+  const region = document.querySelector('[data-notification-toasts-top]:not(:empty)');
   const header = [...document.querySelectorAll('[data-room-header] button')].filter(visible).map((element) => {
     const r = rect(element);
     const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
     return { name: element.getAttribute('aria-label') ?? element.getAttribute('title') ?? element.textContent!.trim().slice(0, 30),
       own: Boolean(region && element.closest('[data-room-header]')!.parentElement!.contains(region)),
-      pressed: Boolean(hit && element.contains(hit)), under: Boolean(hit?.closest('[data-notification-toasts-top]')), ...r };
+      pressed: Boolean(hit && element.contains(hit)), under: Boolean(hit?.closest(cards)), ...r };
   });
   const phone = window.innerWidth < 768;
   const editors = [...document.querySelectorAll('.deft-editor')].filter(visible);
@@ -234,8 +252,13 @@ const look = (page: any) => page.evaluate(() => {
     const hit = document.elementFromPoint((s.left + s.right) / 2, (s.top + s.bottom) / 2);
     return { ...rect(box), send: send.contains(hit) };
   });
-  return { leaves, tops, controls, header, call, boxes, height: window.innerHeight, width: window.innerWidth };
+  // How tall the room under each header is: nothing there while the cards stand in the corner.
+  const bands = [...document.querySelectorAll('[data-notice-slot]')].map((slot) => slot.getBoundingClientRect().height);
+  return { leaves, tops, corner, controls, header, call, boxes, bands, height: window.innerHeight, width: window.innerWidth };
 });
+/** The notification cards that are up, wherever they stand: under a conversation's header, or in the corner. */
+const cardsUp = (seen: any) => [...seen.tops, ...seen.corner.filter((one: any) => !/^\+\d+ more/.test(one.name))];
+
 type Box = { left: number; right: number; top: number; bottom: number };
 const cross = (a: Box, b: Box) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5;
 
@@ -243,6 +266,7 @@ function nothingCovered(seen: any, at: string) {
   assert.ok(seen.boxes.length > 0, `${at}: a message box`);
   for (const box of seen.boxes) {
     assert.equal(box.send, true, `${at}: Send can be pressed`);
+    assert.ok(box.top >= 0 && box.bottom <= seen.height + 0.5, `${at}: the message box is whole on the screen: ${JSON.stringify(box)}`);
     for (const over of [...seen.leaves, ...seen.tops, ...seen.call]) assert.equal(cross(over, box), false, `${at}: "${over.name}" over the message box: ${JSON.stringify({ over, box })}`);
   }
   const all = [...seen.leaves, ...seen.tops, ...seen.call];
@@ -261,8 +285,8 @@ function topCoversNothing(seen: any, at: string) {
     if (button.own) assert.equal(button.pressed, true, `${at}: the header's "${button.name}" can be pressed`);
   }
   for (const control of seen.controls) {
-    assert.equal(control.under, false, `${at}: "${control.name}" is under the notification card: ${JSON.stringify(control)}`);
-    for (const top of seen.tops) assert.equal(cross(top, control), false, `${at}: "${top.name}" over "${control.name}": ${JSON.stringify({ top, control })}`);
+    assert.equal(control.under, false, `${at}: "${control.name}" is under a notification card: ${JSON.stringify(control)}`);
+    for (const top of [...seen.tops, ...seen.corner]) assert.equal(cross(top, control), false, `${at}: "${top.name}" over "${control.name}": ${JSON.stringify({ top, control })}`);
   }
 }
 
@@ -280,8 +304,8 @@ for (const shape of SHAPES) {
         await frames(f.page);
         const seen = await look(f.page);
         assert.equal(seen.call.length, 1, 'one call strip');
-        // In a conversation the alerts stand under its header, at every width: on a phone as one card.
-        assert.deepEqual(seen.tops.map((top: any) => top.name.slice(0, 19)).sort(), shape.width < 640 ? ['2 new notifications'] : ['A task was assigned', 'Rahul mentioned you'], 'the alerts, under the header');
+        // Under the conversation's header, or in the corner where they cover nothing of it: on a phone as one card.
+        assert.deepEqual(cardsUp(seen).map((top: any) => top.name.slice(0, 19)).sort(), shape.width < 640 ? ['2 new notifications'] : ['A task was assigned', 'Rahul mentioned you'], 'the alerts');
         if (shape.height > 800) {
           const names = [...seen.leaves, ...seen.tops].map((leaf: any) => leaf.name).join('|');
           const alerts = shape.width < 640 ? [/2 new notifications/] : [/Rahul mentioned you/, /A task was assigned/];
@@ -315,7 +339,7 @@ for (const shape of SHAPES) {
         // Only the call may move it: a conversation that stood at its end goes up off the strip.
         if (!('call' in step)) assert.deepEqual(await seenAt(), reading, `on the screen: ${JSON.stringify(step)}`);
         const alerts = 'alerts' in step ? step.alerts ?? 0 : 0;
-        if (alerts > 0) assert.equal((await look(f.page)).tops.length, shape.width < 640 ? 1 : alerts, `the alerts show under the header: ${JSON.stringify(step)}`);
+        if (alerts > 0) assert.equal(cardsUp(await look(f.page)).length, shape.width < 640 ? 1 : alerts, `the alerts show: ${JSON.stringify(step)}`);
         reading = await seenAt();
         if ('ring' in step) await f.page.waitForTimeout(250);
         nothingCovered(await look(f.page), JSON.stringify(step));
@@ -350,14 +374,14 @@ for (const shape of SHAPES) {
       if (!phone) nothingCovered(seen, 'the open call');
       if (shape.width < 640) {
         // Over the open call sheet nothing pops up: the alert waits, and shows once the sheet is closed.
-        assert.deepEqual(seen.tops, [], 'no card over the open call sheet');
+        assert.deepEqual(cardsUp(seen), [], 'no card over the open call sheet');
         assert.equal(await f.page.getByText('Rahul mentioned you').count(), 0, 'the alert waits');
         await f.page.waitForTimeout(7_000);
         await opened.getByRole('button', { name: 'Minimize huddle', exact: true }).click();
         await f.page.getByText('Rahul mentioned you').waitFor();
         await frames(f.page);
         const after = await look(f.page);
-        assert.equal(after.tops.length, 1, 'shown once the sheet is closed, its full time still to come');
+        assert.equal(cardsUp(after).length, 1, 'shown once the sheet is closed, its full time still to come');
         nothingCovered(after, 'after the open call');
       }
       assert.deepEqual(f.errors, []);
@@ -625,7 +649,7 @@ test('390×480: an invitation that arrives in a full column is seen, unless some
     await f.page.evaluate(() => (window as any).__show({ ring: false }));
     // On a phone the two alerts are one card under the header, outside the column: what somebody is on here is an error in it.
     await alertsShown(f.page, 2);
-    assert.equal((await look(f.page)).tops.length, 1, "the phone's card is up");
+    assert.equal(cardsUp(await look(f.page)).length, 1, "the phone's card is up");
     const card = f.page.locator('#deft-bottom-notices [data-toast]').filter({ hasText: 'The third thing failed' });
     const close = card.getByRole('button', { name: 'Dismiss message' });
     await close.focus();
@@ -655,7 +679,7 @@ test('390×480: an invitation that arrives in a full column is seen, unless some
     await alertsShown(f.page, 2);
     await frames(f.page);
     const seen = await look(f.page);
-    assert.equal(seen.tops.length, 1, "the phone's card is up");
+    assert.equal(cardsUp(seen).length, 1, "the phone's card is up");
     assert.equal(await reachable(), true, 'Join can be pressed with the card up');
     assert.equal((await ring()).seen, true, 'the invitation is still seen');
     nothingCovered(seen, 'a full column, an invitation and the card');
@@ -683,7 +707,7 @@ for (const shape of [{ width: 1024, height: 768 }, { width: 390, height: 844 }])
         const strip = [...document.querySelectorAll('[data-huddle-view^="compact-"]')].find(visible)!;
         return {
           fits: strip.getBoundingClientRect().left >= 0 && strip.getBoundingClientRect().right <= innerWidth && strip.firstElementChild!.scrollWidth <= strip.firstElementChild!.clientWidth,
-          buttons: [...strip.querySelectorAll('button'), ...document.querySelectorAll('#deft-bottom-notices button[aria-label^="Dismiss"], #deft-bottom-notices [aria-label="Notifications"] > button, [data-notification-toasts-top] button')].filter(visible).map((button) => {
+          buttons: [...strip.querySelectorAll('button'), ...document.querySelectorAll('#deft-bottom-notices button[aria-label^="Dismiss"], #deft-bottom-notices [aria-label="Notifications"] button, [data-notification-toasts-top] button')].filter(visible).map((button) => {
             const r = button.getBoundingClientRect();
             return { name: button.getAttribute('aria-label') ?? button.textContent!, width: r.width, height: r.height };
           }),
@@ -719,28 +743,51 @@ test('with reduced motion the call and an invitation neither slide nor pulse', a
 });
 
 for (const home of [true, false]) {
-  test(`the keyboard of a phone that does not resize the page, ${home ? 'on a page' : 'in a conversation'}: alerts stand above it, and the card covers nothing`, async () => {
-    const f = await open({ width: 390, height: 844 }, { home });
+  test(`the keyboard of a phone that does not resize the page, ${home ? 'on a page' : 'in a conversation'}: what is up stands where it is seen, and a card out of sight waits with its time`, async () => {
+    // In a conversation at its end, so the cards take their room under its header.
+    const f = await open({ width: 390, height: 844 }, { home, long: !home });
     try {
+      if (!home) await f.page.getByText('The last message').last().waitFor();
       await f.page.evaluate(() => (window as any).__show({ alerts: 2 }));
       await alertsShown(f.page, 2);
+      await frames(f.page);
+      if (!home) assert.equal((await look(f.page)).tops.length, 1, 'the card under the header');
       // The keyboard takes the bottom of the screen and the page has been scrolled up under it by 120px.
-      await f.page.evaluate(() => {
-        Object.defineProperty(window.visualViewport, 'height', { configurable: true, get: () => 500 });
-        Object.defineProperty(window.visualViewport, 'offsetTop', { configurable: true, get: () => 120 });
-        window.visualViewport!.dispatchEvent(new Event('resize'));
-      });
+      const keyboard = (up: boolean) => f.page.evaluate((on: boolean) => {
+        const view = window.visualViewport as any;
+        if (on) {
+          Object.defineProperty(view, 'height', { configurable: true, get: () => 500 });
+          Object.defineProperty(view, 'offsetTop', { configurable: true, get: () => 120 });
+        } else { delete view.height; delete view.offsetTop; }
+        view.dispatchEvent(new Event('resize'));
+      }, up);
+      await keyboard(true);
+      await f.page.evaluate(() => (window as any).__toast({ message: 'The document could not be made.', tone: 'error' }));
+      await f.page.getByText('The document could not be made.').waitFor();
       await frames(f.page);
       const seen = await look(f.page);
-      // What is seen: from 120px to 620px of the page.
-      assert.ok([...seen.leaves, ...seen.tops].length > 0, JSON.stringify(seen));
-      assert.ok(seen.leaves.every((leaf: Box) => leaf.bottom <= 620 && leaf.top >= 120), JSON.stringify(seen.leaves));
-      // In a conversation the card stands in the conversation, under its header, and scrolls with it: it covers nothing.
-      if (!home) {
-        assert.equal(seen.tops.length, 1, JSON.stringify(seen.tops));
-        for (const top of seen.tops) for (const leaf of seen.leaves) assert.equal(cross(top, leaf), false, `"${leaf.name}" over the card`);
+      // What is seen: from 120px to 620px of the page. Everything up stands in it, under a header or in the column.
+      const up = [...seen.leaves, ...seen.tops];
+      assert.ok(seen.leaves.some((leaf: any) => /could not be made/.test(leaf.name)), `the error is up: ${JSON.stringify(seen.leaves)}`);
+      for (const one of up) assert.ok(one.bottom <= 620 && one.top >= 120, `"${one.name}" is where it is seen: ${JSON.stringify(one)}`);
+      for (const top of seen.tops) for (const leaf of seen.leaves) assert.equal(cross(top, leaf), false, `"${leaf.name}" over the card`);
+      if (home) {
+        assert.deepEqual(seen.tops, []);
+        assert.ok(seen.leaves.some((leaf: any) => /2 new notifications/.test(leaf.name)), 'the card stands above the keyboard');
+      } else {
+        // The room under the header is above what is seen: the card waits there, its time not going.
+        assert.deepEqual(cardsUp(seen), [], `the card waits out of sight: ${JSON.stringify(cardsUp(seen))}`);
         topCoversNothing(seen, 'with the keyboard up');
-      } else assert.deepEqual(seen.tops, []);
+        await f.page.waitForTimeout(7_000);
+        await keyboard(false);
+        await f.page.getByText('2 new notifications').waitFor();
+        await frames(f.page);
+        assert.equal((await look(f.page)).tops.length, 1, 'shown once the keyboard is down');
+        // Its full time: still up, and not going, 5 s later.
+        await f.page.waitForTimeout(5_000);
+        assert.equal(await f.page.locator('[data-notification-toasts-top] [data-notification-toast]').evaluate((card: HTMLElement) => card.inert), false, 'its time was not spent out of sight');
+        nothingCovered(await look(f.page), 'after the keyboard');
+      }
       assert.deepEqual(f.errors, []);
     } finally { await f.close(); }
   });
@@ -762,7 +809,7 @@ for (const touch of [true, false]) test(`820×1180${touch ? ' by touch' : ''}, a
     await frames(f.page);
     await atEnd();
     const seen = await look(f.page);
-    assert.equal(seen.tops.length, 3, `three cards, under the header: ${JSON.stringify(seen.tops)}`);
+    assert.equal(cardsUp(seen).length, 3, `three cards: ${JSON.stringify(seen.tops)}`);
     const free = (element: Element) => { const r = element.getBoundingClientRect(); return element.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)); };
     assert.equal(await f.page.getByText('The last message').last().evaluate(free), true, 'the last message');
     assert.equal(await f.page.getByRole('button').filter({ hasText: '👍' }).last().evaluate(free), true, 'its reaction');
@@ -787,9 +834,10 @@ test('844×390 by touch, a phone on its side: two alerts keep off the last messa
     assert.equal(await f.page.getByText('The last message').last().evaluate(free), true, 'the last message');
     assert.equal(await f.page.getByRole('button').filter({ hasText: '👍' }).last().evaluate(free), true, 'its reaction');
     const seen = await look(f.page);
-    assert.deepEqual(seen.tops.map((top: any) => top.name.slice(0, 19)), ['2 new notifications'], 'one card');
-    const said = await f.page.getByText('The last message').last().evaluate((element: Element) => { const r = element.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; });
-    for (const over of [...seen.leaves, ...seen.tops]) assert.equal(cross(over, said), false, `"${over.name}" over the last message`);
+    assert.deepEqual(cardsUp(seen).map((top: any) => top.name.slice(0, 19)), ['2 new notifications'], 'one card');
+    // The message's words, where they are drawn (not the full-width row that holds them): what a person reads.
+    const said = await f.page.getByText('The last message').last().evaluate((element: Element) => { const range = document.createRange(); range.selectNodeContents(element); const r = range.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; });
+    for (const over of [...seen.leaves, ...seen.tops]) assert.equal(cross(over, said), false, `"${over.name}" over the last message: ${JSON.stringify({ over, said })}`);
     nothingCovered(seen, 'on its side');
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
@@ -801,9 +849,10 @@ test('844×390 by touch, a phone on its side: two alerts keep off the last messa
 // (elementFromPoint finds the button, and Playwright's own click lands on it), and nothing of the notices (a card,
 // "+1 more", or a phone's one card) lies over the approval card or the message box.
 for (const shape of [{ width: 390, height: 844 }, { width: 820, height: 1024 }]) {
-  for (const press of ['main', 'Dismiss'] as const) {
-    test(`${shape.width}×${shape.height}: four messages in 3 s leave the approval card's buttons and the message box clear (then ${press === 'main' ? 'its main button' : 'Dismiss'} is pressed)`, async () => {
-      const f = await open(shape, { long: true, card: true, touch: shape.width < 640 });
+  for (const press of ['main', 'Dismiss', 'Review'] as const) {
+    test(`${shape.width}×${shape.height}: four messages in 3 s leave the approval card's buttons and the message box clear (then ${press === 'main' ? 'its main button' : press} is pressed)`, async () => {
+      // With Review the card's main button opens it whole, to be read before anything is sent (I).
+      const f = await open(shape, { long: true, card: true, touch: shape.width < 640, review: press === 'Review' });
       try {
         const approval = f.page.locator('section[data-approval-card]').last();
         await approval.waitFor();
@@ -825,6 +874,7 @@ for (const shape of [{ width: 390, height: 844 }, { width: 820, height: 1024 }])
           Dismiss: approval.getByRole('button', { name: 'Dismiss', exact: true }),
           Details: approval.getByRole('button', { name: 'Details', exact: true }),
         };
+        if (press === 'Review') assert.equal(await approval.getByRole('button', { name: 'Review', exact: true }).count(), 1, 'the main button is Review, by its accessible name');
         // Each one: a press at its middle reaches it.
         const atMiddle = (element: Element) => {
           const r = element.getBoundingClientRect();
@@ -851,11 +901,310 @@ for (const shape of [{ width: 390, height: 844 }, { width: 820, height: 1024 }])
         for (const [name, button] of Object.entries(buttons)) await button.evaluate((element: Element, n: string) => element.addEventListener('click', () => (window as any).__clicks.push(n)), name);
         await buttons.Details.click();
         await buttons.Details.click();
-        await buttons[press].click();
-        assert.deepEqual(await f.page.evaluate(() => (window as any).__clicks), ['Details', 'Details', press], 'each press landed on its button');
-        await f.page.waitForFunction((end: string) => (window as any).__sent.some((sent: string) => sent.endsWith(end)), press === 'Dismiss' ? '/reject' : '/approve');
+        await buttons[press === 'Review' ? 'main' : press].click();
+        assert.deepEqual(await f.page.evaluate(() => (window as any).__clicks), ['Details', 'Details', press === 'Review' ? 'main' : press], 'each press landed on its button');
+        if (press === 'Review') {
+          // Review sends nothing: it opens the card whole, while the burst is still up.
+          await f.page.waitForFunction(() => ![...document.querySelectorAll('section[data-approval-card] button')].some((button) => button.textContent!.trim() === 'Review'));
+          assert.ok(cardsUp(await look(f.page)).length > 0, 'the burst is still up');
+          assert.notEqual((await buttons.main.textContent())!.trim(), 'Review', 'the card is open whole: its main button is now the one that sends');
+          await f.page.waitForTimeout(300);
+          assert.deepEqual(await f.page.evaluate(() => (window as any).__sent), [], 'Review sent nothing');
+        } else await f.page.waitForFunction((end: string) => (window as any).__sent.some((sent: string) => sent.endsWith(end)), press === 'Dismiss' ? '/reject' : '/approve');
         assert.deepEqual(f.errors, []);
       } finally { await f.close(); }
     });
   }
+}
+
+// ── Round 3 ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** The list that holds `words`, at its end. */
+const atEndOf = (page: any, words: string) => page.waitForFunction((said: string) => {
+  const found = [...document.querySelectorAll('.deft-call-room')].map((room) => room.closest('.overflow-y-auto')!).find((list) => list.textContent!.includes(said));
+  return found && found.scrollHeight - found.scrollTop - found.clientHeight <= 2;
+}, words);
+
+/** Four arrivals within 3 s; then the burst is up (one card that says so, or three and "+1 more"). */
+async function burst(page: any, { wait = true } = {}) {
+  for (const step of [{ alerts: 1 }, { alerts: 2 }, { alerts: 3 }, { burst: true }]) {
+    await page.evaluate((next: object) => (window as any).__show(next), step);
+    await page.waitForTimeout(700);
+  }
+  if (wait) await page.getByText(/^(4 new messages|\+1 more)$/).first().waitFor();
+  await frames(page);
+}
+
+/** Whether a press at the middle of each of the approval card's buttons reaches it. */
+const cardButtons = (page: any) => page.locator('section[data-approval-card]').last().evaluate((card: Element) => [...card.querySelectorAll('button')]
+  .filter((button) => button.getBoundingClientRect().height > 0).map((button) => {
+    const r = button.getBoundingClientRect();
+    const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    return { name: button.textContent!.trim(), reached: Boolean(hit && button.contains(hit)), top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right) };
+  }));
+
+/** The scroll position of the list that holds `words`. */
+const scrollOf = (page: any, words: string) => page.evaluate((said: string) => [...document.querySelectorAll('.overflow-y-auto')].find((list) => list.querySelector('.deft-call-room') && list.textContent!.includes(said))!.scrollTop, words);
+
+// A: where the corner column covers nothing of the conversation, the cards stand there, as before: on a laptop at
+// 1440×900 the corner is far right of the messages and the approval card. No band opens under the header, and the
+// list does not scroll.
+test('A, 1440×900: a burst stands in the corner when it covers nothing there: no band under the header, and the list does not move', async () => {
+  const f = await open({ width: 1440, height: 900 }, { long: true, card: true });
+  try {
+    const approval = f.page.locator('section[data-approval-card]').last();
+    await approval.waitFor();
+    await atEndOf(f.page, 'The last message');
+    await approval.evaluate((element: Element) => element.scrollIntoView({ block: 'end' }));
+    await frames(f.page);
+    const before = await scrollOf(f.page, 'The last message');
+    await burst(f.page);
+    const seen = await look(f.page);
+    assert.deepEqual(seen.tops, [], 'nothing under the header');
+    assert.deepEqual(seen.bands, seen.bands.map(() => 0), `no band under any header: ${JSON.stringify(seen.bands)}`);
+    assert.equal(seen.corner.length, 4, `three cards and "+1 more" in the corner: ${JSON.stringify(seen.corner.map((one: any) => one.name))}`);
+    assert.equal(await scrollOf(f.page, 'The last message'), before, 'the list has not scrolled');
+    for (const button of await cardButtons(f.page)) assert.equal(button.reached, true, `${button.name} takes a press: ${JSON.stringify(button)}`);
+    nothingCovered(seen, 'the corner at 1440');
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+// A: at 900×1024 the corner column (the right 360 px) would stand over the right of the approval card at the foot of
+// the conversation (its words, what would be posted): the cards take their room under the header there instead.
+test('A, 900×1024: where the corner column would cross the approval card, the burst stands under the header', async () => {
+  const f = await open({ width: 900, height: 1024 }, { long: true, card: true });
+  try {
+    const approval = f.page.locator('section[data-approval-card]').last();
+    await approval.waitFor();
+    await atEndOf(f.page, 'The last message');
+    await approval.evaluate((element: Element) => element.scrollIntoView({ block: 'end' }));
+    await frames(f.page);
+    const area = await approval.evaluate((element: Element) => { const r = element.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; });
+    await burst(f.page);
+    const seen = await look(f.page);
+    assert.equal(seen.tops.length, 3, `three cards under the header (the card stands ${JSON.stringify(area)}): ${JSON.stringify(seen.corner.map((one: any) => one.name))}`);
+    assert.deepEqual(seen.corner, [], 'nothing in the corner');
+    for (const button of await cardButtons(f.page)) assert.equal(button.reached, true, `${button.name} takes a press: ${JSON.stringify(button)}`);
+    nothingCovered(seen, 'under the header at 900');
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+// B: a small screen (700×500) with the app's own bar, a three-line draft and long previews. Three cards and "+1 more"
+// under the header would take more than the screen has, and push the message box out of the bottom. Only as many as
+// leave the conversation room show: here one card that says how many, or none until there is room. The message box,
+// Send and the approval card's buttons stay whole, also as the screen turns (500×700, back to 700×500, and again).
+test('B, 700×500 with the app bar and a three-line draft: a burst never pushes the message box, Send or the card\'s buttons off the screen, also as it turns', async () => {
+  const f = await open({ width: 700, height: 500 }, { long: true, card: true, appBar: true, touch: true });
+  try {
+    await f.page.locator('[data-app-bar]').waitFor();
+    const approval = f.page.locator('section[data-approval-card]').last();
+    await approval.waitFor();
+    await draft(f.page);
+    await f.page.keyboard.press('Shift+Enter');
+    await f.page.keyboard.type('and the badges are at the desk');
+    await f.page.evaluate(() => (window as any).__show({ wordy: true }));
+    await approval.evaluate((element: Element) => element.scrollIntoView({ block: 'end' }));
+    await frames(f.page);
+    await burst(f.page, { wait: false });
+    await f.page.waitForTimeout(300);
+    for (const size of [{ width: 700, height: 500 }, { width: 500, height: 700 }, { width: 700, height: 500 }, { width: 500, height: 700 }]) {
+      await f.page.setViewportSize(size);
+      await f.page.waitForTimeout(300);
+      await frames(f.page);
+      const at = `${size.width}×${size.height}`;
+      const seen = await look(f.page);
+      const where = await f.page.evaluate(() => { const box = (e: Element | null) => { if (!e) return null; const r = e.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)]; }; return { bar: box(document.querySelector('[data-app-bar]')), header: box(document.querySelector('[data-room-header]')), card: box([...document.querySelectorAll('section[data-approval-card]')].pop() ?? null), composer: box(document.querySelector('[contenteditable="true"]')), corner: [...document.querySelectorAll('#deft-bottom-notices [aria-label="Notifications"] > *')].map(box), slot: box(document.querySelector('[data-notification-toasts-top]')) }; });
+      assert.ok(cardsUp(seen).length <= 1, `${at}: one card at most: ${JSON.stringify(cardsUp(seen).map((one: any) => one.name))} ${JSON.stringify(where)}`);
+      nothingCovered(seen, at);
+      // The card can be taller than what the list shows of it here: each button, scrolled into view, takes a press.
+      const names: string[] = await approval.evaluate((card: Element) => [...card.querySelectorAll('button')].filter((b) => b.getBoundingClientRect().height > 0).map((b) => b.textContent!.trim()));
+      assert.ok(names.length >= 3, JSON.stringify(names));
+      for (const name of names) {
+        await approval.evaluate((card: Element, said: string) => [...card.querySelectorAll('button')].find((b) => b.textContent!.trim() === said)!.scrollIntoView({ block: 'nearest' }), name);
+        await frames(f.page);
+        const button = (await cardButtons(f.page)).find((one: any) => one.name === name);
+        const hit = await f.page.evaluate((b: any) => { const e = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2); return e ? e.outerHTML.slice(0, 120) : null; }, button);
+        assert.equal(button.reached, true, `${at}: ${name} takes a press: ${JSON.stringify({ button, hit })}`);
+        nothingCovered(await look(f.page), `${at}, ${name} in view`);
+      }
+    }
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+// C: between 640 and 767 px wide the call opens as the phone's sheet too. While it is up nothing shows over it or
+// beside it, and no card's time goes; after Minimize the alert shows with its full time.
+test('C, 700×800: while the open call sheet is up nothing shows, and after Minimize the alert has its full time', async () => {
+  const f = await open({ width: 700, height: 800 });
+  try {
+    await f.page.evaluate(() => (window as any).__show({ call: true, expanded: true }));
+    const sheet = f.page.locator('[data-huddle-view="sheet-phone"]');
+    await sheet.waitFor();
+    await f.page.evaluate(() => (window as any).__show({ alerts: 1 }));
+    await frames(f.page);
+    assert.deepEqual(cardsUp(await look(f.page)), [], 'nothing over the sheet');
+    await f.page.waitForTimeout(7_000);
+    assert.equal(await f.page.getByText('Rahul mentioned you').count(), 0, 'the alert waits');
+    await sheet.getByRole('button', { name: 'Minimize huddle', exact: true }).click();
+    await f.page.getByText('Rahul mentioned you').first().waitFor();
+    await f.page.waitForTimeout(5_000);
+    const card = f.page.locator('[data-notification-toast]').first();
+    assert.equal(await card.evaluate((element: HTMLElement) => element.inert), false, 'its time was not spent under the sheet');
+    nothingCovered(await look(f.page), 'after the sheet');
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+// E: somebody has scrolled back to an older approval card, its Dismiss the first row they see. A burst takes its room
+// under the header: the list must not scroll that row up under its top edge. The same Dismiss takes a press at its
+// middle before and after.
+test('E, 390×844: an older card\'s Dismiss at the top of what shows still takes a press when a burst takes its room', async () => {
+  const f = await open({ width: 390, height: 844 }, { long: true, card: true, cardOn: 20, touch: true });
+  try {
+    const approval = f.page.locator('section[data-approval-card]').last();
+    await approval.waitFor();
+    await atEndOf(f.page, 'The last message');
+    const dismiss = approval.getByRole('button', { name: 'Dismiss', exact: true });
+    // Dismiss is the first row in view: the list scrolled so it stands 4 px under the list's top edge.
+    await dismiss.evaluate((button: Element) => {
+      const list = button.closest('.overflow-y-auto')! as HTMLElement;
+      list.scrollTop += button.getBoundingClientRect().top - list.getBoundingClientRect().top - 4;
+    });
+    await frames(f.page);
+    const reached = () => dismiss.evaluate((button: Element) => {
+      const r = button.getBoundingClientRect();
+      const list = button.closest('.overflow-y-auto')!.getBoundingClientRect();
+      const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+      return { reached: Boolean(hit && button.contains(hit)), whole: r.top >= list.top - 0.5 && r.bottom <= list.bottom + 0.5, top: r.top, listTop: list.top };
+    });
+    const before = await reached();
+    assert.deepEqual([before.reached, before.whole], [true, true], `before: ${JSON.stringify(before)}`);
+    await burst(f.page);
+    assert.equal((await look(f.page)).tops.length, 1, 'the card under the header');
+    const after = await reached();
+    assert.deepEqual([after.reached, after.whole], [true, true], `after the burst, the same Dismiss: ${JSON.stringify(after)}`);
+    nothingCovered(await look(f.page), 'the older card');
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+// F: a conversation of one message, and a thread of one reply. A burst must not leave it looking empty: wherever the
+// cards stand, the message stays in view, whole, nothing of the notices over it, and it and its buttons take a press.
+// (The list makes room for cards under the header by scrolling as far as what it holds allows, and keeps its last
+// row in view; a short conversation leaves the corner free, so the cards stand there.)
+for (const thread of [false, true]) test(`F, 390×844, ${thread ? 'a thread of one reply' : 'a conversation of one message'}: a burst leaves the message in view`, async () => {
+  const f = await open({ width: 390, height: 844 }, { few: true, thread, touch: true });
+  try {
+    const said = thread ? 'The last reply' : 'Destination message from Priya';
+    await f.page.getByText(said).last().waitFor();
+    await frames(f.page);
+    const inView = () => f.page.getByText(said).last().evaluate((element: Element) => {
+      const r = element.getBoundingClientRect();
+      const list = element.closest('.overflow-y-auto')!.getBoundingClientRect();
+      const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+      return { whole: r.top >= list.top - 0.5 && r.bottom <= list.bottom + 0.5, reached: Boolean(hit && element.contains(hit)), top: r.top, listTop: list.top };
+    });
+    assert.deepEqual(Object.values(await inView()).slice(0, 2), [true, true], 'before');
+    await burst(f.page);
+    const after = await inView();
+    assert.deepEqual([after.whole, after.reached], [true, true], `the message is in view, whole, and takes a press: ${JSON.stringify(after)}`);
+    const seen = await look(f.page);
+    const words = await f.page.getByText(said).last().evaluate((element: Element) => { const range = document.createRange(); range.selectNodeContents(element); const r = range.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; });
+    for (const over of cardsUp(seen)) assert.equal(cross(over, words), false, `"${over.name}" over the message: ${JSON.stringify({ over, words })}`);
+    nothingCovered(seen, 'a short conversation');
+    if (thread) {
+      const reaction = f.page.getByRole('button').filter({ hasText: '👍' }).last();
+      assert.equal(await reaction.evaluate((element: Element) => { const r = element.getBoundingClientRect(); return element.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)); }), true, 'its reaction takes a press');
+    }
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+// G: a dialog (or the search, or the phone's menu) opened over the header while a card stands under it changes
+// nothing: the same card stays (not drawn again, so not announced again, and focus in it would stay), its time goes on.
+test('G, 390×844: a dialog over the header leaves the card as it is: the same card, its time going on, nothing announced again', async () => {
+  const f = await open({ width: 390, height: 844 }, { long: true });
+  try {
+    await atEndOf(f.page, 'The last message');
+    await f.page.evaluate(() => (window as any).__show({ alerts: 1 }));
+    await f.page.locator('[data-notification-toasts-top] [data-notification-toast]').waitFor();
+    const started = Date.now();
+    await f.page.evaluate(() => {
+      (window as any).__card = document.querySelector('[data-notification-toasts-top] [data-notification-toast]');
+      (window as any).__added = 0;
+      new MutationObserver((records) => {
+        for (const record of records) for (const node of record.addedNodes) if (node instanceof Element && node.matches('[data-notification-toast], [data-notification-toast] *')) (window as any).__added += 1;
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await f.page.waitForTimeout(2_500);
+    await f.page.evaluate(() => {
+      const dialog = document.createElement('div');
+      dialog.setAttribute('role', 'dialog');
+      dialog.setAttribute('aria-modal', 'true');
+      dialog.className = 'deft-scrim';
+      dialog.style.cssText = 'position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.4)';
+      dialog.id = 'test-dialog';
+      document.body.appendChild(dialog);
+    });
+    await f.page.waitForTimeout(500);
+    const same = () => f.page.evaluate(() => (window as any).__card.isConnected && document.querySelector('[data-notification-toast]') === (window as any).__card);
+    assert.equal(await same(), true, 'the same card, where it was');
+    // It arrived about 6 s before this: had it started again under the dialog, it would still have 3.5 s to go.
+    await f.page.waitForTimeout(Math.max(0, 6_400 - (Date.now() - started)));
+    assert.equal(await f.page.evaluate(() => (window as any).__card.inert), true, 'its time went on: it is going');
+    await f.page.evaluate(() => document.getElementById('test-dialog')!.remove());
+    await f.page.waitForTimeout(300);
+    assert.equal(await same(), true, 'and the same card after the dialog');
+    assert.equal(await f.page.evaluate(() => (window as any).__added), 0, 'no card was drawn again');
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+// J: "Jump to latest" sticks to the bottom of the list. Scrolled so a card's buttons are at its height, it stood over
+// Dismiss (half of it, on a phone). Now it stands clear of the card's buttons, and is itself reachable.
+for (const shape of [{ width: 390, height: 844 }, { width: 820, height: 1024 }]) {
+  test(`J, ${shape.width}×${shape.height}: "Jump to latest" stands clear of a card's buttons scrolled under it`, async () => {
+    const touch = shape.width < 640;
+    // The card a few messages up, so the list goes on below it and the pill stays while its buttons are at its height.
+    const f = await open(shape, { long: true, card: true, cardOn: 26, touch, sidebar: shape.width >= 768 });
+    try {
+      const approval = f.page.locator('section[data-approval-card]').last();
+      await approval.waitFor();
+      await atEndOf(f.page, 'The last message');
+      // Up a little, so the pill shows; then Dismiss at the pill's height.
+      await approval.evaluate((card: Element) => { const list = card.closest('.overflow-y-auto')! as HTMLElement; list.scrollTop -= 500; });
+      const pill = f.page.getByRole('button', { name: '↓ Jump to latest' });
+      try { await pill.waitFor(); } catch (error) {
+        throw new Error(`no pill: ${JSON.stringify(await approval.evaluate((card: Element) => { const list = card.closest('.overflow-y-auto')! as HTMLElement; return { cls: list.className, top: list.scrollTop, height: list.scrollHeight, client: list.clientHeight, pills: [...document.querySelectorAll('button')].filter((b) => /Jump/.test(b.textContent!)).map((b) => b.outerHTML.slice(0, 200)) }; }))}`);
+      }
+      const dismiss = approval.getByRole('button', { name: 'Dismiss', exact: true });
+      // The pill's own place, before anything is under it.
+      const pillAt = await pill.evaluate((element: Element) => { const r = element.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right }; });
+      await dismiss.evaluate((button: Element, at: { top: number; bottom: number }) => {
+        const list = button.closest('.overflow-y-auto')! as HTMLElement;
+        const r = button.getBoundingClientRect();
+        list.scrollTop += (r.top + r.bottom) / 2 - (at.top + at.bottom) / 2;
+      }, pillAt);
+      await frames(f.page);
+      await f.page.waitForTimeout(100);
+      await frames(f.page);
+      const buttons = await cardButtons(f.page);
+      const under = buttons.find((button: any) => button.name === 'Dismiss')!;
+      assert.ok(Math.min(under.right, pillAt.right) - Math.max(under.left, pillAt.left) > 0.5, `Dismiss is where the pill stands: ${JSON.stringify({ under, pillAt })}`);
+      for (const button of buttons) assert.equal(button.reached, true, `${button.name} takes a press: ${JSON.stringify(button)}`);
+      const pillNow = await pill.evaluate((element: Element) => {
+        const r = element.getBoundingClientRect();
+        const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height, reached: Boolean(hit && element.contains(hit)) };
+      });
+      assert.equal(pillNow.reached, true, 'the pill takes a press');
+      if (touch) assert.ok(pillNow.height >= 44, `44 px under a finger: ${pillNow.height}`);
+      for (const button of buttons) assert.equal(cross(pillNow, button), false, `the pill over ${button.name}: ${JSON.stringify({ pillNow, button })}`);
+      await pill.click();
+      await atEndOf(f.page, 'The last message');
+      assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+  });
 }

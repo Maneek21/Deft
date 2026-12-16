@@ -238,8 +238,10 @@ export default function DeveloperPage() {
   const channelCopyButton = useRef<HTMLButtonElement>(null);
   // Keys made on this page during this visit: someone may hold one already, so making another asks first.
   const [issued, setIssued] = useState<ReadonlySet<AgentKey>>(() => new Set());
-  // After a confirmed new key, where focus goes once the request is done (the dialog's button is disabled by then).
-  const [refocus, setRefocus] = useState<AgentKey | null>(null);
+  // The button that asked for a new key (the key's own, or the recovery banner's): the question hands focus back to it.
+  const keyInvoker = useRef<HTMLElement | null>(null);
+  // After a confirmed new key: where focus goes once the request has settled (the question's button is gone by then).
+  const [refocus, setRefocus] = useState<{ key: AgentKey; invoker: HTMLElement | null; made: boolean } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -273,7 +275,7 @@ export default function DeveloperPage() {
       if (!res.ok) {
         if (res.status === 403) {
           setError('Only org owners or admins can regenerate this token.');
-          return;
+          return false;
         }
         throw new Error(`HTTP ${res.status}`);
       }
@@ -293,8 +295,10 @@ export default function DeveloperPage() {
       setDocumentDraft(null);
       setCopyHint('New token generated. Copy it now.');
       setTimeout(() => setCopyHint(null), 2500);
+      return true;
     } catch (e) {
       setError((e as Error).message);
+      return false;
     } finally {
       setRegenerating(false);
     }
@@ -330,7 +334,7 @@ export default function DeveloperPage() {
       if (!res.ok) {
         if (res.status === 403) {
           setError('Only org owners, admins, or the employee creator can regenerate this channel token.');
-          return;
+          return false;
         }
         throw new Error(`HTTP ${res.status}`);
       }
@@ -346,8 +350,10 @@ export default function DeveloperPage() {
         : current);
       setCopyHint('New channel token generated. Copy it now.');
       setTimeout(() => setCopyHint(null), 2500);
+      return true;
     } catch (e) {
       setError((e as Error).message);
+      return false;
     } finally {
       setRegeneratingChannel(false);
     }
@@ -423,19 +429,23 @@ export default function DeveloperPage() {
    * Every way of making a key comes here (the key buttons, the recovery banner): a key never used is made at once;
    * one the agent has used, or one made earlier in this visit, is replaced only once the person confirms.
    */
-  const askForKey = (key: AgentKey) => {
-    if (data && agentKeyUsed(key, data, issued.has(key))) { setConfirmKey(key); return; }
+  const askForKey = (key: AgentKey, invoker: HTMLElement) => {
+    if (data && agentKeyUsed(key, data, issued.has(key))) { keyInvoker.current = invoker; setConfirmKey(key); return; }
     void (key === 'mcp' ? regenerateToken() : regenerateChannelToken());
   };
 
-  // A confirmed key, once made: focus goes to its Copy, the next thing to do; refused, back to its button.
+  // A confirmed key, once the request has settled: made, focus goes to its Copy, the next thing to do; not made, back
+  // to the button that asked. Only while focus is still where the question left it (on that button, or nowhere): if
+  // the person has gone on to another control or dialog meanwhile, it stays with them.
   useEffect(() => {
-    if (!refocus || (refocus === 'mcp' ? regenerating : regeneratingChannel)) return;
-    const copyButton = (refocus === 'mcp' ? mcpCopyButton : channelCopyButton).current;
-    const keyButton = (refocus === 'mcp' ? mcpKeyButton : channelKeyButton).current;
+    if (!refocus) return;
     setRefocus(null);
-    (copyButton ?? keyButton)?.focus();
-  }, [refocus, regenerating, regeneratingChannel, newToken, newChannelToken]);
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== refocus.invoker) return;
+    const copyButton = (refocus.key === 'mcp' ? mcpCopyButton : channelCopyButton).current;
+    const keyButton = (refocus.key === 'mcp' ? mcpKeyButton : channelKeyButton).current;
+    (refocus.made ? copyButton : refocus.invoker?.isConnected ? refocus.invoker : keyButton)?.focus();
+  }, [refocus]);
 
   const copy = async (label: string, value: string | null | undefined) => {
     if (!value) return;
@@ -518,13 +528,13 @@ export default function DeveloperPage() {
         message={confirmation.message}
         confirmLabel={confirmation.confirmLabel}
         danger
-        returnFocusRef={confirmKey === 'mcp' ? mcpKeyButton : channelKeyButton}
+        returnFocusRef={keyInvoker}
         onCancel={() => setConfirmKey(null)}
         onConfirm={() => {
           const key = confirmKey;
+          const invoker = keyInvoker.current;
           setConfirmKey(null);
-          setRefocus(key);
-          void (key === 'mcp' ? regenerateToken() : regenerateChannelToken());
+          void (key === 'mcp' ? regenerateToken() : regenerateChannelToken()).then((made) => setRefocus({ key, invoker, made }));
         }}
       />
     )}
@@ -562,7 +572,7 @@ export default function DeveloperPage() {
         <div className="font-medium">{data.channel.recovery.title}</div>
         <div className="mt-0.5 text-[var(--on-surface-variant)]">{data.channel.recovery.detail}</div>
         {data.channel.recovery.action === 'regenerate_channel_token' && (
-          <button type="button" onClick={() => askForKey('channel')} disabled={locked || regeneratingChannel} className="deft-btn deft-btn-secondary deft-btn-sm mt-2">Generate token</button>
+          <button type="button" onClick={(event) => askForKey('channel', event.currentTarget)} disabled={locked || regeneratingChannel} className="deft-btn deft-btn-secondary deft-btn-sm mt-2">Generate token</button>
         )}
         {data.channel.recovery.action === 'send_channel_test' && (
           <button type="button" onClick={startChannelTest} disabled={locked} className="deft-btn deft-btn-secondary deft-btn-sm mt-2">Send test event</button>
@@ -614,7 +624,7 @@ export default function DeveloperPage() {
               <button
                 type="button"
                 ref={mcpKeyButton}
-                onClick={() => askForKey('mcp')}
+                onClick={(event) => askForKey('mcp', event.currentTarget)}
                 disabled={locked || regenerating}
                 className="deft-btn deft-btn-secondary deft-btn-sm"
               >
@@ -688,7 +698,7 @@ export default function DeveloperPage() {
               <button
                 type="button"
                 ref={channelKeyButton}
-                onClick={() => askForKey('channel')}
+                onClick={(event) => askForKey('channel', event.currentTarget)}
                 disabled={locked || regeneratingChannel}
                 className="deft-btn deft-btn-secondary deft-btn-sm"
               >

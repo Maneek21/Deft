@@ -64,13 +64,13 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 /** Mounts `script`; `api` answers each request (undefined aborts it). Every write the page sends is kept in `sent`. */
-async function mount(script: string, viewer: Viewer, params: Record<string, string>, api: (method: string, pathname: string) => Answer) {
+async function mount(script: string, viewer: Viewer, params: Record<string, string>, api: (method: string, pathname: string) => Answer | Promise<Answer>) {
   const tab = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   tab.setDefaultTimeout(8000);
   const errors: string[] = [];
   tab.on('pageerror', (error: Error) => errors.push(error.message));
   const sent: Sent[] = [];
-  await tab.route('**/*', (route: any) => {
+  await tab.route('**/*', async (route: any) => {
     const request = route.request();
     const url = new URL(request.url());
     if (url.origin !== 'http://127.0.0.1') return route.abort();
@@ -83,7 +83,7 @@ async function mount(script: string, viewer: Viewer, params: Record<string, stri
       try { body = request.postDataJSON(); } catch { body = '(binary)'; }
       sent.push({ method: request.method(), path: url.pathname, body });
     }
-    const answer = api(request.method(), url.pathname);
+    const answer = await api(request.method(), url.pathname);
     if (answer === undefined) return route.abort();
     return route.fulfill({ status: answer.status ?? 200, contentType: 'application/json', body: JSON.stringify(answer.body) });
   });
@@ -293,6 +293,98 @@ test('U1: the recovery banner\'s "Generate token" goes through the same question
   await tab.close();
 });
 
+// Round 3 (H): focus after a new key or a reset goes back only while it is still where the question left it, and to
+// the button that asked, by what the request came to.
+
+/** An answer held back until the test lets it go: a slow server. */
+function held() {
+  let go: () => void = () => {};
+  const gate = new Promise<void>((done) => { go = done; });
+  return { gate, go: () => go() };
+}
+
+test('H: a new key that lands late leaves focus where the person has gone meanwhile: another control, or another question', async () => {
+  const slow = held();
+  const base = developerApi(developer('admin', { connected: true }));
+  const { tab, sent, errors } = await mount(await developerPage(), 'admin', { id: 'e1' }, async (method, p) => {
+    if (method === 'POST' && p === '/api/agent-employees/e1/regenerate-token') await slow.gate;
+    return base(method, p);
+  });
+  const regenerate = tab.getByRole('button', { name: 'Regenerate', exact: true });
+  await regenerate.first().click();
+  await tab.getByRole('dialog').getByRole('button', { name: 'Make new key' }).click();
+  await tab.getByRole('dialog').waitFor({ state: 'detached' });
+  await tab.waitForFunction(() => document.querySelectorAll('[role="dialog"]').length === 0);
+  // While it is on its way, the person goes on: to the page's Back button.
+  const back = tab.getByRole('button', { name: '← Back to agents' });
+  await back.focus();
+  slow.go();
+  await tab.getByText('deft_new_key_for_test', { exact: true }).waitFor();
+  await tab.waitForTimeout(300);
+  assert.equal(await back.evaluate((element: Element) => element === document.activeElement), true, 'focus stays on the control they went to');
+
+  // Again, and this time they open the channel key's question meanwhile: focus stays in that question.
+  const slower = held();
+  slow.gate = slower.gate;
+  await regenerate.first().click();
+  await tab.getByRole('dialog').getByRole('button', { name: 'Make new key' }).click();
+  await tab.waitForFunction(() => document.querySelectorAll('[role="dialog"]').length === 0);
+  await regenerate.nth(1).click();
+  const question = tab.getByRole('dialog');
+  await question.waitFor();
+  await tab.waitForFunction(() => Boolean(document.activeElement?.closest('[role="dialog"]')));
+  slower.go();
+  // The second key has landed once its button is no longer busy.
+  await tab.waitForFunction((button: HTMLButtonElement) => !button.disabled, await regenerate.first().elementHandle());
+  await tab.waitForTimeout(400);
+  assert.equal(await tab.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]'))), true, 'focus stays in the question they opened');
+  await question.getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(sent.filter((s) => s.path.endsWith('/regenerate-token')).length, 2);
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('H: a second new key that is refused puts focus on the button that asked, not on the first key\'s Copy', async () => {
+  let calls = 0;
+  const base = developerApi(developer('admin', { connected: true }));
+  const { tab, errors } = await mount(await developerPage(), 'admin', { id: 'e1' }, (method, p) => {
+    if (method === 'POST' && p === '/api/agent-employees/e1/regenerate-token') {
+      calls += 1;
+      if (calls > 1) return { status: 403, body: { error: 'Forbidden', code: 'FORBIDDEN' } };
+    }
+    return base(method, p);
+  });
+  const regenerate = tab.getByRole('button', { name: 'Regenerate', exact: true }).first();
+  await regenerate.click();
+  await tab.getByRole('dialog').getByRole('button', { name: 'Make new key' }).click();
+  await tab.getByText('deft_new_key_for_test', { exact: true }).waitFor();
+  await tab.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Copy');
+  // The first key's Copy is still there; the second is refused.
+  await regenerate.click();
+  await tab.getByRole('dialog').getByRole('button', { name: 'Make new key' }).click();
+  await tab.getByRole('alert').filter({ hasText: 'Only org owners or admins can regenerate this token.' }).waitFor();
+  await tab.waitForFunction(() => document.activeElement !== document.body && !document.activeElement?.closest('[role="dialog"]'));
+  await tab.waitForTimeout(200);
+  const focused = await tab.evaluate(() => document.activeElement!.textContent!.trim());
+  assert.equal(focused, 'Regenerate', 'focus is on the button that asked');
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('H: Cancel on the recovery banner\'s question puts focus back on the banner\'s "Generate token"', async () => {
+  const { tab, sent, errors } = await mount(await developerPage(), 'admin', { id: 'e1' }, developerApi(developer('admin', { connected: true, recovery: 'regenerate_channel_token' })));
+  const generate = tab.getByRole('button', { name: 'Generate token', exact: true });
+  await generate.click();
+  const dialog = tab.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  await tab.waitForTimeout(200);
+  assert.deepEqual(sent, [] as Sent[]);
+  assert.equal(await generate.evaluate((element: Element) => element === document.activeElement), true, 'focus is on the banner\'s button, not the channel key\'s');
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
 test('U1: the owner-only rule is unchanged: an admin gets the note and disabled key buttons, the owner gets them enabled', async () => {
   for (const connected of [false, true]) {
     for (const viewer of ['admin', 'owner'] as const) {
@@ -419,6 +511,36 @@ test('F-cap-2: the usage page marks the limit beside the reset, asks before rese
   await tab.waitForFunction(() => document.activeElement !== document.body);
   const focused = await tab.evaluate(() => ({ text: document.activeElement!.textContent!.trim(), disabled: (document.activeElement as HTMLButtonElement).disabled === true }));
   assert.ok(/^Reset action count$|^Today.s usage/.test(focused.text) && !focused.disabled, JSON.stringify(focused));
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('H: a reset that lands late leaves focus where the person has gone meanwhile', async () => {
+  const heartbeats = await bundle('src/app/(app)/settings/agent-employees/[id]/heartbeats/page.tsx');
+  const slow = held();
+  let current = agent('capped', 'Capped Agent', 'admin', { daily_action_count: 40 });
+  const { tab, sent, errors } = await mount(heartbeats, 'admin', { id: 'capped' }, async (method, p) => {
+    if (method === 'GET' && p === '/api/agent-employees/capped/heartbeats') return { body: { turns: [], cost_summary_24h: null } };
+    if (method === 'GET' && p === '/api/agent-employees/capped') return { body: current };
+    if (method === 'POST' && p === '/api/agent-employees/capped/action-budget/reset') {
+      await slow.gate;
+      current = { ...current, daily_action_count: 0 };
+      return { body: { action_id: 'receipt-1', previous_count: 40, daily_action_count: 0, max_daily_actions: 40 } };
+    }
+    return undefined;
+  });
+  const reset = tab.getByRole('button', { name: 'Reset action count' });
+  await reset.click();
+  await tab.getByRole('dialog').getByRole('button', { name: 'Reset count' }).click();
+  await tab.waitForFunction(() => document.querySelectorAll('[role="dialog"]').length === 0);
+  // While it is on its way, the person goes on to the outcome filter.
+  const filter = tab.getByRole('combobox', { name: 'Filter by outcome' });
+  await filter.focus();
+  slow.go();
+  await tab.getByText('Daily limit reached', { exact: true }).waitFor({ state: 'detached' });
+  await tab.waitForTimeout(300);
+  assert.deepEqual(sent.map((s) => s.path), ['/api/agent-employees/capped/action-budget/reset']);
+  assert.equal(await filter.evaluate((element: Element) => element === document.activeElement), true, 'focus stays on the filter');
   assert.deepEqual(errors, []);
   await tab.close();
 });

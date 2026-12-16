@@ -88,7 +88,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t: any, width: number, height: number, { saved = '', down = false, answers = {} as Record<string, unknown>, touch = width < 768, ready = 'No recent actions.' } = {}) {
+async function open(t: any, width: number, height: number, { saved = '', down = false, answers = {} as Record<string, unknown>, touch = width < 768, ready = 'No recent actions.', theme = 'light' as 'light' | 'dark' } = {}) {
   const session = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -96,7 +96,7 @@ async function open(t: any, width: number, height: number, { saved = '', down = 
   const errors: string[] = [];
   page.on('pageerror', (error: Error) => errors.push(error.message));
   await page.route('**/*', (route: any) => route.request().url().startsWith(`${ORIGIN}/`)
-    ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }) : route.abort());
+    ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme, css }) }) : route.abort());
   await page.goto(`${ORIGIN}/dashboard`);
   await page.evaluate((data: any) => { (window as any).__deftTestData = data; }, { spaces: SPACES, people: PEOPLE });
   // While this is set the approvals queue answers with an error.
@@ -452,6 +452,64 @@ for (const [width, height] of [[1440, 900], [1280, 800]]) test(`P1, ${width} px:
       return Boolean(top && el.contains(top));
     });
     assert.ok(clear, `${where}: the last row is not left under the footer`);
+    assert.deepEqual(errors, []);
+  }
+});
+
+// Round 3 (L): the footer stood 4 px above the bottom of the card's scrolling body (its padding), on a box only as
+// tall as its line, so a row scrolled under it showed below its link and around it, the two texts reading through
+// each other. Now, at every size of the card, in light and dark, wherever the rows are scrolled to: the link takes a
+// press at its middle, the footer is drawn on an opaque surface with a line above it, and every point of its band,
+// down to the bottom of the body, is the footer's own (no row shows there); the last row still scrolls clear of it.
+for (const theme of ['light', 'dark'] as const) test(`L, 1440 px, ${theme}: the Needs you footer hides the rows under it, at every size of the card`, async (t) => {
+  for (const [w, h] of [[4, 3], [6, 3], [6, 4], [12, 3], [6, 6]]) {
+    const saved = JSON.stringify({ version: 2, placements: [place('needs-you', 0, 0, w!, h!), place('calendar', 0, h!, 4, 6), place('agent', 4, h!, 4, 4)] });
+    const { page, errors } = await open(t, 1440, 900, { saved, answers: NEEDS_MANY, theme });
+    const link = card(page, 'Needs you').getByRole('link', { name: 'All 34 in Notifications' });
+    await link.waitFor();
+    const where = `${w}x${h} ${theme}`;
+    const scrolled = await hidden(page, 'Needs you');
+    for (const part of scrolled > 1 ? [0, 1 / 3, 2 / 3, 1] : [0]) {
+      await body(page, 'Needs you').evaluate((el: Element, at: number) => { el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) * at); }, part);
+      await page.waitForTimeout(50);
+      const seen = await link.evaluate((el: Element) => {
+        const foot = el.closest('[data-needs-you-footer]')! as HTMLElement;
+        const scroller = el.closest('.widget-shell')!.querySelector(':scope > div:last-child')! as HTMLElement;
+        const a = el.getBoundingClientRect();
+        const f = foot.getBoundingClientRect();
+        const s = scroller.getBoundingClientRect();
+        const middle = document.elementFromPoint(a.x + a.width / 2, a.y + a.height / 2);
+        const style = getComputedStyle(foot);
+        const alpha = /rgba?\(([^)]+)\)/.exec(style.backgroundColor)?.[1]!.split(',').map(Number)[3] ?? 1;
+        // Every point of the footer's band, from its top down to the bottom of the body: the footer's, or the body's
+        // own empty padding; never a row.
+        const strays: string[] = [];
+        for (let y = f.top + 1; y < s.bottom - 0.5; y += 2) {
+          for (const x of [f.left + 6, f.left + f.width / 4, f.left + f.width / 2, f.left + (f.width * 3) / 4, f.right - 6]) {
+            const hit = document.elementFromPoint(x, y);
+            // The body's own padding (empty card surface, at the very end of the scroll) is no row.
+            if (!hit || !(foot.contains(hit) || hit === scroller)) strays.push(`${Math.round(x)},${Math.round(y)}: ${hit ? (hit.textContent ?? '').trim().slice(0, 24) || hit.tagName : 'nothing'}`);
+          }
+        }
+        return { onTop: Boolean(middle && el.contains(middle)), background: style.backgroundColor, alpha, line: parseFloat(style.borderTopWidth), strays: strays.slice(0, 4), gap: s.bottom - f.bottom };
+      });
+      const at = `${where}, scrolled ${Math.round(part * 100)}%`;
+      assert.ok(seen.onTop, `${at}: a press at the link's middle reaches it`);
+      assert.equal(seen.alpha, 1, `${at}: the footer is opaque (${seen.background})`);
+      assert.ok(seen.line >= 1, `${at}: a line above the footer`);
+      assert.deepEqual(seen.strays, [], `${at}: nothing of the rows shows in the footer's band (${seen.gap}px below it)`);
+    }
+    const lastDecision = card(page, 'Needs you').getByRole('link', { name: 'Decision 3: ship the notes on Fridays' });
+    await lastDecision.evaluate((el: Element) => el.scrollIntoView({ block: 'nearest' }));
+    await body(page, 'Needs you').evaluate((el: Element) => { el.scrollTop = el.scrollHeight; });
+    await page.waitForTimeout(50);
+    const clear = await lastDecision.evaluate((el: Element) => {
+      const r = el.getBoundingClientRect();
+      const foot = el.closest('.widget-shell')!.querySelector('[data-needs-you-footer]')!.getBoundingClientRect();
+      const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return { pressed: Boolean(top && el.contains(top)), above: r.bottom <= foot.top + 0.5 };
+    });
+    assert.deepEqual(clear, { pressed: true, above: true }, `${where}: the last row scrolls fully clear of the footer`);
     assert.deepEqual(errors, []);
   }
 });

@@ -118,7 +118,7 @@ export default function HeartbeatsPage() {
   }, [load]);
 
   const resetCount = async () => {
-    if (!id) return;
+    if (!id) return false;
     setResettingBudget(true);
     setError(null);
     try {
@@ -128,21 +128,27 @@ export default function HeartbeatsPage() {
         throw new Error(body.error ?? `Request failed with ${response.status}`);
       }
       await load();
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setResettingBudget(false);
     }
   };
-  // After a confirmed reset, focus goes where the person can go on: the reset button if it is still there (the
-  // reset failed), else "Today's usage", whose count it changed. The dialog would hand it to a disabled button.
-  const [refocus, setRefocus] = useState(false);
+  // After a confirmed reset, once the request has settled, focus goes where the person can go on: "Today's usage",
+  // whose count it changed; the reset button again if it failed (or "Today's usage" if that button is gone). The
+  // dialog would hand it to a disabled button. Only while focus is still where the question left it (on that button,
+  // or nowhere): if the person has gone on to another control or dialog meanwhile, it stays with them.
+  const [refocus, setRefocus] = useState<{ invoker: HTMLElement | null; done: boolean } | null>(null);
   useEffect(() => {
-    if (!refocus || resettingBudget) return;
-    setRefocus(false);
+    if (!refocus) return;
+    setRefocus(null);
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== refocus.invoker) return;
     const button = resetButton.current;
-    (button && button.isConnected && !button.disabled ? button : usageHeading.current)?.focus();
-  }, [refocus, resettingBudget, employee]);
+    (!refocus.done && button && button.isConnected && !button.disabled ? button : usageHeading.current)?.focus();
+  }, [refocus]);
   const limitReached = employee ? atDailyLimit(employee.daily_action_count, employee.max_daily_actions) : false;
   const question = employee ? resetCountQuestion(employee.name, employee.max_daily_actions) : null;
 
@@ -167,7 +173,11 @@ export default function HeartbeatsPage() {
         confirmLabel={question.confirmLabel}
         returnFocusRef={resetButton}
         onCancel={() => setConfirmReset(false)}
-        onConfirm={() => { setConfirmReset(false); setRefocus(true); void resetCount(); }}
+        onConfirm={() => {
+          const invoker = resetButton.current;
+          setConfirmReset(false);
+          void resetCount().then((done) => setRefocus({ invoker, done }));
+        }}
       />
     )}
     <div className="max-w-5xl mx-auto px-6 py-8">

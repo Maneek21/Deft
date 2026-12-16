@@ -84,8 +84,11 @@ function Footer({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
   if (!shown) return null;
   return (
     // The links side by side, wrapping only where the card is too narrow: stacked, two 44 px links under a finger left a
-    // short card no room for a whole row above them.
-    <div ref={foot} data-needs-you-footer="" className="sticky bottom-0 z-[1] -mx-1 flex flex-row flex-wrap items-center gap-x-4 gap-y-1 bg-[var(--surface-container)] px-1 pb-0.5 pt-2">
+    // short card no room for a whole row above them. It reaches down over the body's 4 px of padding (-bottom-1), on the
+    // card's own surface with a hairline above, so a row scrolled under it is hidden whole: none of it shows below the
+    // links, nor through them.
+    <div ref={foot} data-needs-you-footer="" className="sticky -bottom-1 z-[1] -mx-1 flex flex-row flex-wrap items-center gap-x-4 gap-y-1 border-t px-1 pb-1.5 pt-2"
+      style={{ background: 'var(--surface-container)', borderColor: 'var(--ghost-border)' }}>
       <FooterLinks needs={needs} />
     </div>
   );
