@@ -67,7 +67,7 @@ test('source refusals do not read message content or start a task write', async 
     if (q.text.includes('from "users" left join "org_members"')) return {rows: [['member', 'human', false]]};
     return {rows: []};
   });
-  const args = {title: 'Task', project_id: 'project', source_message_id: 'hidden'};
+  const args = {title: 'Task', project_id: 'project', assignee_name: 'Ambiguous', source_message_id: 'hidden'};
   const denied = await humanTaskCreate(args, writer);
   assert.equal(denied.isError, true);
   assert.match(denied.content[0]!.text, /read:messages/);
@@ -77,6 +77,7 @@ test('source refusals do not read message content or start a task write', async 
     const response = await humanTaskCreate({...args, source_message_id}, {...writer, scopes: ['write:tasks', 'read:messages']});
     assert.equal(response.isError, true);
     assert.equal(response.content[0]!.text, 'Source message not found or not visible');
+    assert.ok(!queries.some(q => q.includes('from "projects"') || q.includes('from "users"') || q.includes('FROM org_members om')));
     const lookups = queries.filter(q => q.includes('from "messages"'));
     assert.equal(lookups.length, 1);
     assert.match(lookups[0]!, /live_reader\.is_active = true/);

@@ -88,6 +88,8 @@ test('creation and compact query refuse unexpected errors without returning inte
     assert.equal(result.isError, true);
     assert.doesNotMatch(result.content[0]!.text, /Private|select |parameters/i);
   }
+  const normalized = await humanTaskCreate({...input, subtasks: 'ignored' as never}, ctx);
+  assert.equal(normalized.content[0]!.text, 'task_create: Could not create task');
   const invalid = await humanTaskCreate({...input, subtasks: [{title: ''}]}, ctx);
   assert.equal(invalid.content[0]!.text, 'task_create: subtask 1 requires a title');
   assert.equal((await humanTaskQuery({statuses: ['invalid']}, ctx)).content[0]!.text, 'task_query failed: Invalid task status filter');
@@ -96,7 +98,7 @@ test('creation and compact query refuse unexpected errors without returning inte
 test('context packets cannot restore an unavailable wiki message reference', async t => {
   let visible = true;
   t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
-    if (q.text.includes('from "orgs"')) return {rows: [['org', 'Org']]};
+    if (q.text.includes('from "orgs"')) return {rows: [['org', 'Org', 'writer', 'Writer', null, 'member']]};
     if (q.text.includes('from "wiki_pages"')) return {rows: [['page','slug','Title','Summary','fact',1,'org',null,null,'origin']]};
     if (q.text.includes('from "messages"')) return {rows: visible ? [['origin']] : []};
     return {rows: []};

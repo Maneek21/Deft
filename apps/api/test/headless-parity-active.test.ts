@@ -25,7 +25,10 @@ for (const [name, run] of [
       return {rows: []};
     });
     const result = await run();
-    assert.equal(result.isError, true);
+    if (name === 'attention') {
+      assert.notEqual(result.isError, true);
+      assert.deepEqual(JSON.parse(result.content[0]!.text), {items: [], counts: {}});
+    } else assert.equal(result.isError, true);
     assert.equal(queries.length, 1);
     assert.match(queries[0]!, /from "org_members".*"is_active"/s);
     assert.doesNotMatch(queries[0]!, /space_members|notifications|projects/);
@@ -80,7 +83,7 @@ test('a post losing room access during preparation stops under the delivery lock
       return {rows: []};
     }
     if (q.text.includes('from "org_members"')) return {rows: [['membership','guest']]};
-    if (q.text.includes('from "space_members"')) return {rows: [['retained']]};
+    if (q.text.includes('from "space_members"')) return {rows: [[q.text.includes('"is_archived"') ? false : 'retained']]};
     return {rows: []};
   });
   const result = await humanMessagePost({space_id: 'room', content: 'Hello', idempotency_key: 'lost'}, ctx);
