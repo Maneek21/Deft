@@ -1335,7 +1335,8 @@ export async function retrieveContextWithDiagnostics(
     : Promise.resolve<{ results: ContextResult[]; diagnostic?: ModuleReadDiagnostic }>({ results: [] });
 
   // 6. The wiki, decisions and tasks branches rank by the embedding, so they
-  //    start once it is in.
+  //    start once it is in. `as const` keeps the three results a fixed tuple
+  //    when they are unpacked below.
   const rankedBranches = queryEmbedding.then((vector) => Promise.all([
     types.includes('wiki')
       ? read(() => fetchWiki(org_id, user_id, forFTS, forIlike, words, agent_employee_id, space_id, include_org, readers, limit, vector, hybrid, audience))
@@ -1353,7 +1354,7 @@ export async function retrieveContextWithDiagnostics(
     types.includes('tasks')
       ? read(() => fetchTasks(org_id, user_id, forFTS, limit, vector, hybrid))
       : Promise.resolve([]),
-  ]));
+  ] as const));
 
   const [[wikiRows, decisionRows, taskRows], memRows, noteRows, moduleOutcome] = await Promise.all([
     rankedBranches, memoryBranch, notesBranch, moduleBranch,
