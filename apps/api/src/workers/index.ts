@@ -22,7 +22,7 @@ import { GITHUB_SYNC_SCAN_JOB, GITHUB_SYNC_SCAN_MS, githubSyncIntervalMs } from 
 import type { JobHandler } from './types.js';
 import { isPausedStart } from '../lib/paused-start.js';
 import { captureJobError } from '../lib/telemetry/error-reporter.js';
-import { QueueWaker, resolveQueueWakeConfig } from '../lib/queue-wake.js';
+import { QueuePollDispatcher, QueueWaker, resolveQueueWakeConfig } from '../lib/queue-wake.js';
 import { connectQueueWakeListener } from '../lib/db.js';
 
 // ─── Cron re-enqueue delays ───
@@ -752,8 +752,6 @@ export async function _pollQueueBatchForTest(
 // ─── Lifecycle ───
 let pollingInterval: ReturnType<typeof setInterval> | null = null;
 let queueWaker: QueueWaker | null = null;
-/** Wakes that arrived while their queue's poll was in flight: polled once more after it. */
-const pollAgain = new Set<QueueName>();
 let staleCleanupInterval: ReturnType<typeof setInterval> | null = null;
 let retentionInterval: ReturnType<typeof setInterval> | null = null;
 let workersRunning = false;
@@ -762,6 +760,16 @@ let lastPollAt: Date | null = null;
 let startingPromise: Promise<void> | null = null;
 let stoppingPromise: Promise<void> | null = null;
 const pollInFlight = new Map<QueueName, Promise<void>>();
+/** Claim polls: one per queue in flight, wakes coalesced, a failed poll
+ * retried after 1 s while the waker runs (logged once per failure streak). */
+const pollDispatcher = new QueuePollDispatcher<QueueName>({
+  inFlight: pollInFlight,
+  run: (queueName) => pollQueueBatch(queueName, { backgroundDispatch: true }),
+  isRunning: () => workersRunning,
+  retryOnFailure: () => queueWaker !== null,
+  onFailing: (queueName) => console.warn(`[workers] ${logQueueName(queueName)} poll failed; retrying until it succeeds`),
+  onRecovered: (queueName) => console.log(`[workers] ${logQueueName(queueName)} poll recovered`),
+});
 const backgroundInFlight = new Set<Promise<unknown>>();
 
 function trackBackground<T>(promise: Promise<T>): Promise<T> {
@@ -883,26 +891,11 @@ function dispatchPolls(): void {
   for (const queueName of Object.values(QUEUE_NAMES)) dispatchPoll(queueName, false);
 }
 
-/** One claim poll for a queue. A wake (`coalesce`) that lands while that
- * queue's poll is in flight is not dropped: the queue is polled once more
- * when the poll settles, since the poll may have read before the new row
- * committed. The fixed loop keeps its old skip. */
+/** One claim poll for a queue (queue-wake.ts QueuePollDispatcher). A wake
+ * (`coalesce`) that lands while that queue's poll is in flight polls once
+ * more when it settles; the fixed loop keeps its old skip. */
 function dispatchPoll(queueName: QueueName, coalesce: boolean): void {
-  if (!workersRunning) return;
-  if (pollInFlight.has(queueName)) {
-    if (coalesce) pollAgain.add(queueName);
-    return;
-  }
-  let promise!: Promise<void>;
-  promise = pollQueueBatch(queueName, { backgroundDispatch: true })
-    .catch((err) => {
-      console.warn(`[workers] ${logQueueName(queueName)} poll failed:`);
-    })
-    .finally(() => {
-      if (pollInFlight.get(queueName) === promise) pollInFlight.delete(queueName);
-      if (pollAgain.delete(queueName)) dispatchPoll(queueName, true);
-    });
-  pollInFlight.set(queueName, promise);
+  pollDispatcher.dispatch(queueName, coalesce);
 }
 
 export type WorkerStatus = {
@@ -1057,7 +1050,7 @@ export async function stopWorkers(opts?: { timeoutMs?: number }): Promise<void> 
       void trackBackground(queueWaker.stop());
       queueWaker = null;
     }
-    pollAgain.clear();
+    pollDispatcher.stop();
     if (staleCleanupInterval) clearInterval(staleCleanupInterval);
     if (retentionInterval) clearInterval(retentionInterval);
     pollingInterval = null;
