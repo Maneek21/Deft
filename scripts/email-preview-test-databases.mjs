@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 
 export const TEST_POSTGRES_IMAGE='pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b';
+// The same pinned digest may also come through Google's public Docker Hub mirror.
+export const TEST_POSTGRES_IMAGES=Object.freeze([TEST_POSTGRES_IMAGE,`mirror.gcr.io/${TEST_POSTGRES_IMAGE}`]);
 const identity='SELECT current_database(),current_user,inet_server_port(),host(inet_server_addr())';
 const ledger="SELECT version,checksum,kind FROM deft_schema_migrations ORDER BY version";
 const fingerprint=value=>createHash('sha256').update(value).digest('hex');
@@ -44,7 +46,7 @@ export function testDatabaseIsolation({docker,mainContainer,predecessorContainer
  function assertMainIdentity(){
   const [current]=JSON.parse(docker(['inspect',mainContainer]));
   assert.equal(current.Id,mainContainer);assert.equal(current.State.Running,true);
-  assert.equal(current.Config.Image,TEST_POSTGRES_IMAGE);
+  assert.ok(TEST_POSTGRES_IMAGES.includes(current.Config.Image),current.Config.Image);
   for(const value of ['POSTGRES_USER=postgres','POSTGRES_PASSWORD=postgres','POSTGRES_DB=deft_test'])assert.ok(current.Config.Env.includes(value));
   assert.equal(current.Config.Labels['deft.test_fixture'],'email-preview-api');
   assert.equal(current.Config.Labels['deft.test_run'],runId);
@@ -89,7 +91,7 @@ export function testDatabaseIsolation({docker,mainContainer,predecessorContainer
  function prepareAutomation(){
   assert.ok(ledgerDigest);assertMain();verifyLedger(template);
   const [current]=JSON.parse(docker(['inspect',predecessorContainer]));
-  assert.equal(current.Config.Image,TEST_POSTGRES_IMAGE);assert.equal(current.State.Running,true);
+  assert.ok(TEST_POSTGRES_IMAGES.includes(current.Config.Image),current.Config.Image);assert.equal(current.State.Running,true);
   assert.equal(current.Config.Labels['deft.test_fixture'],'email-mailbox-predecessor');
   assert.equal(current.Config.Labels['deft.test_run'],runId);assert.equal(current.Config.Labels['deft.test_attempt'],attempt);
   assert.equal(current.HostConfig.NetworkMode,'host');

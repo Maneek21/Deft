@@ -40,6 +40,13 @@ function fixture(overrides={}){
 }
 const destructive=commands=>commands.filter(({args})=>/^(?:DROP|CREATE) DATABASE/.test(args.at(-1)));
 
+test('the same pinned image through the public mirror is accepted',()=>{
+ const mirror=`mirror.gcr.io/${TEST_POSTGRES_IMAGE}`;
+ const {instance,commands}=fixture({edit(main,peer){main.Config.Image=mirror;peer.Config.Image=mirror;}});
+ instance.createTemplate();instance.restoreMain('one.test.ts','before');instance.prepareAutomation();
+ assert.equal(commands.filter(({args})=>args.at(-1)==='DROP DATABASE deft_test').length,1);
+});
+
 test('exact disposable fixture clones preserve the seeded ledger and automation identity',()=>{
  const {instance,commands}=fixture();instance.createTemplate();
  instance.restoreMain('one.test.ts','before');instance.restoreMain('one.test.ts','after');instance.prepareAutomation();
@@ -51,6 +58,8 @@ test('exact disposable fixture clones preserve the seeded ledger and automation 
 
 for(const [name,overrides] of [
  ['wrong image',{edit(main){main.Config.Image='other:latest';}}],
+ ['mirror image with another digest',{edit(main){main.Config.Image=`mirror.gcr.io/pgvector/pgvector@sha256:${'0'.repeat(64)}`;}}],
+ ['other registry with the pinned digest',{edit(main){main.Config.Image=`registry.example/${TEST_POSTGRES_IMAGE}`;}}],
  ['wrong run',{edit(main){main.Config.Labels['deft.test_run']='999';}}],
  ['wrong attempt',{edit(main){main.Config.Labels['deft.test_attempt']='3';}}],
  ['wrong container',{edit(main){main.Id='b'.repeat(64);}}],
