@@ -720,7 +720,11 @@ test('ruling 5: reads need read:workspace and writes write:workspace; legacy emp
   assert.equal(noWrite.isError, true);
   assert.equal(noWrite.content.code, 'SCOPE_MISSING');
   assert.match(noWrite.content.error, /Missing MCP scope: write:workspace/);
-  assert.equal((await person('document_create', { title: 'x' }, readOnly)).text, 'Missing MCP scope: write:workspace');
+  for (const actor of [readOnly, await noteWriter(['read:workspace'])]) {
+    await assertOptionalRefusal('document_create', { title: 'x' }, actor, {
+      code: 'SCOPE_MISSING', error: 'Missing MCP scope: write:workspace. Reconnect with this scope.',
+    });
+  }
   assert.equal((await person('document_get', { document_id: doc.id }, personCtx(fx.people.member, []))).text, 'Missing MCP scope: read:workspace');
   const employeeReadOnly = employeeCtx({ scopes: ['read:modules', 'read:workspace'] });
   assert.equal((await employee('document_get', { document_id: doc.id }, employeeReadOnly)).isError, false);
@@ -733,22 +737,91 @@ test('ruling 5: reads need read:workspace and writes write:workspace; legacy emp
 // ---------------------------------------------------------------------------
 // The rest of the surface
 
-test('document_create: a person\'s document now, retry-safe; an employee\'s as a governed write', { skip }, async () => {
+const unknownCompletion = { code: 'UNKNOWN_COMPLETION', error: 'Check the original receipt before trying again.' };
+const invalidCredential = { code: 'FORBIDDEN', error: 'This connection cannot perform the requested action.' };
+const reviewSharing = { code: 'PREVIEW_REQUIRED', error: 'Create a private note and review sharing in Deft.' };
+
+function errorEnvelope(payload: { code: string; error: string }) {
+  return { isError: true, content: [{ type: 'text', text: JSON.stringify(payload) }] };
+}
+
+async function optionalWriteState() {
+  const rows = async (query: string) => (await fx.client.query(query, [fx.orgId])).rows;
+  return Promise.all([
+    effectCounts(),
+    rows('SELECT id, title, icon, revision, content_text, is_deleted, drive_id, folder_id FROM documents WHERE org_id = $1 ORDER BY id'),
+    rows('SELECT id FROM drives WHERE org_id = $1 ORDER BY id'),
+    rows('SELECT id FROM doc_folders WHERE org_id = $1 ORDER BY id'),
+    rows('SELECT * FROM document_shares WHERE org_id = $1 ORDER BY id'),
+    rows('SELECT id FROM document_versions WHERE org_id = $1 ORDER BY id'),
+    rows('SELECT * FROM native_create_requests WHERE org_id = $1 ORDER BY id'),
+    rows("SELECT id, metadata FROM oauth_audit_events WHERE org_id = $1 AND event = 'mcp_idempotency_result' ORDER BY id"),
+  ]);
+}
+
+async function assertOptionalRefusal(
+  tool: 'document_create' | 'note_update' | 'note_archive' | 'note_create',
+  args: Record<string, unknown>, ctx: ReturnType<typeof personCtx>, expected: { code: string; error: string },
+) {
+  const before = await optionalWriteState();
+  const result = await HUMAN_TOOLS[tool]!(args, ctx);
+  assert.deepEqual(result, errorEnvelope(expected), tool);
+  assert.equal(wasReplayed(result), false);
+  assert.deepEqual(await optionalWriteState(), before, tool);
+}
+
+test('document_create holds unknown keys, creates privately without a key and reprojects verified receipts', { skip }, async () => {
   const { member } = fx.people;
   const title = `Created ${token('create')}`;
   const key = `m8-create-${run}`;
-  const made = await person('document_create', { title, markdown: '# Heading\n\nBody', idempotency_key: key });
+  const ctx = await noteWriter();
+  const input = { title, markdown: '# Heading\n\nBody' };
+  const keyed = { ...input, idempotency_key: key };
+  await assertOptionalRefusal('document_create', keyed, personCtx(member), invalidCredential);
+  await assertOptionalRefusal('document_create', keyed, ctx, unknownCompletion);
+  await assertOptionalRefusal('document_create', keyed, ctx, unknownCompletion);
+
+  const result = await HUMAN_TOOLS.document_create!(input, ctx);
+  assert.equal(wasReplayed(result), false);
+  const made = await answer(Promise.resolve(result));
   assert.equal(made.isError, false, made.text);
   assert.equal(made.content.created, true);
   assert.equal(made.content.title, title);
   const { rows: [created] } = await fx.client.query('SELECT created_by, title FROM documents WHERE id = $1', [made.content.document_id]);
   assert.deepEqual([created.created_by, created.title], [member, title]);
-  const replay = await person('document_create', { title, markdown: '# Heading\n\nBody', idempotency_key: key });
-  assert.equal(replay.content.document_id, made.content.document_id, 'the retry answers the same document');
+  const read = await person('document_get', { document_id: made.content.document_id }, ctx);
+  assert.equal(read.isError, false);
+  assert.match(read.content.markdown, /Heading[\s\S]*Body/);
   const { rows: stored } = await fx.client.query(`SELECT metadata FROM oauth_audit_events WHERE org_id = $1 AND event = 'mcp_idempotency_result'
     AND metadata->>'tool_name' = 'document_create'`, [fx.orgId]);
-  assert.equal(stored.length, 1);
-  assert.ok(!text(stored[0].metadata).includes(title), 'the stored answer keeps no title');
+  assert.deepEqual(stored, [], 'no historical success or title stored');
+
+  // Verified replay has its own fixture key. Neither held attempt supplied proof.
+  const { createHmac } = await import('node:crypto');
+  const { env } = await import('../src/lib/env.js');
+  const { mcpIntent } = await import('../src/lib/mcp-intent.js');
+  const { writeScope } = await import('../src/lib/mcp-tools/human/idempotency.js');
+  const { nativeCreateRequests } = await import('@deft/db/schema');
+  const proofKey = key + '-verified';
+  const secret = createHmac('sha256', env.JWT_SECRET).update('workspace-receipts-v1').digest();
+  const intent = mcpIntent(secret, writeScope('document_create', proofKey, ctx), input);
+  await db.insert(nativeCreateRequests).values({ ...intent, resource_id: made.content.document_id });
+  try {
+    const before = await optionalWriteState();
+    const replay = await HUMAN_TOOLS.document_create!({ ...input, idempotency_key: proofKey }, ctx);
+    assert.equal(wasReplayed(replay), true);
+    assert.deepEqual(replay, result, 'same authorized document and title');
+    assert.deepEqual(await optionalWriteState(), before);
+    const receipt = await fx.client.query('SELECT * FROM native_create_requests WHERE org_id = $1 AND id = $2', [fx.orgId, intent.id]);
+    assert.equal(receipt.rows.length, 1);
+    assert.equal(receipt.rows[0].resource_id, made.content.document_id);
+    assert.ok(!text(receipt.rows[0]).includes(title), 'the stored answer keeps no title');
+  } finally {
+    await fx.client.query('DELETE FROM native_create_requests WHERE org_id = $1 AND id = $2', [fx.orgId, intent.id]);
+  }
+});
+
+test('employee document_create remains a governed write', { skip }, async () => {
 
   // An employee: Standard creates it as its own user, in its own My drive; Conservative waits for approval.
   await setEmployeeTrust('standard');
@@ -813,7 +886,7 @@ mcpApp.route('/api/mcp/v1', mcpServerV1Routes);
 let rpcId = 0;
 
 /** One tools/call through /api/mcp/v1 with `bearer` (token auth and the real dispatch). */
-async function rpc(bearer: string, name: string, args: Record<string, unknown>): Promise<{ status: number; isError: boolean; text: string }> {
+async function rpc(bearer: string, name: string, args: Record<string, unknown>): Promise<{ status: number; isError: boolean; text: string; result: unknown }> {
   const res = await mcpApp.request('/api/mcp/v1', {
     method: 'POST',
     headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
@@ -821,7 +894,7 @@ async function rpc(bearer: string, name: string, args: Record<string, unknown>):
   });
   const body = await res.json() as any;
   const out = Array.isArray(body?.result?.content) ? body.result.content.map((item: any) => item.text).join('\n') : JSON.stringify(body);
-  return { status: res.status, isError: body?.result?.isError === true || Boolean(body?.error), text: out };
+  return { status: res.status, isError: body?.result?.isError === true || Boolean(body?.error), text: out, result: body?.result };
 }
 
 function deferred<T = void>() {
@@ -1215,18 +1288,26 @@ test('fix round 1 (I3): a refusal found inside the write is recorded as one, and
   assert.equal((await blocks(doc.id))[1]![1], `Beta ${token('i3body')}`);
 });
 
-test('fix round 1 (I4): the deprecated note_update changes content through document_edit: on a suggest-only drive, a suggestion', { skip }, async () => {
+test('I4: note content is held while the independent writer respects the suggest-only drive', { skip }, async () => {
   const { member } = fx.people;
   await setTrust('standard');
   await setMode(member, 'direct');
   const driveId = await privateDrive([[member, 'full']]);
   await fx.client.query('UPDATE drives SET agent_suggest_only = true WHERE id = $1', [driveId]);
   const doc = await twoBlocks(driveId, token('i4doc'), 'Suggest-only note');
-  const updated = await person('note_update', { note_id: doc.id, content: '<p>Rewritten by note_update</p>', idempotency_key: `m8-i4-${run}` });
+  const content = '<p>Rewritten by note_update</p>';
+  const key = `m8-i4-${run}`;
+  const ctx = await noteWriter();
+  await assertOptionalRefusal('note_update', { note_id: doc.id, content, idempotency_key: key }, personCtx(member), invalidCredential);
+  await assertContentHeld(ctx, doc.id, content, key);
+  await assertContentHeld(ctx, doc.id, content);
+  assert.deepEqual(await suggestionsOf(doc.id), []);
+
+  const updated = await domainEdit(replaceB(doc, 'Rewritten by note_update'), ctx);
   assert.equal(updated.isError, false, updated.text);
   assert.equal(updated.content.landing, 'suggest');
   assert.equal(updated.content.reason, 'drive_suggest_only');
-  assert.equal(updated.content.updated, false, 'nothing changed yet');
+  assert.equal((await agentVersions(doc.id)).length, 0, 'nothing changed yet');
   const [suggestion] = await suggestionsOf(doc.id);
   assert.equal(suggestion?.asker_user_id, member, 'a suggestion they review');
   assert.deepEqual(await blocks(doc.id), [[doc.a, 'Alpha intro'], [doc.b, 'Beta body']]);
@@ -1462,21 +1543,36 @@ test('fix round 1 (T8, #633): a database failure in a person\'s or an employee\'
   const doc = await twoBlocks(fx.workspaceDriveId, token('t8doc'), 'Faulty');
   await fx.share(doc.id, { user: fx.people.agentUser }, 'edit');
   const ask = await mention(member, 'Please tighten it, just do it');
+  const before = await optionalWriteState();
   const personalEdit = await rpc(personToken.raw, 'document_edit', replaceB(doc, 'Beta'));
   assert.equal(personalEdit.isError, true);
   assert.deepEqual(JSON.parse(personalEdit.text), unavailable);
-  const outcomes = [
-    await rpc(personToken.raw, 'document_create', { title: faultTitle, idempotency_key: `m8-t8c-${run}` }),
-    await rpc(employeeToken.raw, 'document_edit', replaceB(doc, 'Beta', { work_item_id: ask.workItemId })),
-  ];
+  assert.deepEqual(await optionalWriteState(), before);
+  const keyed = await rpc(personToken.raw, 'document_create', { title: faultTitle, idempotency_key: `m8-t8c-${run}` });
+  assert.equal(keyed.status, 200);
+  assert.deepEqual(keyed.result, errorEnvelope(unknownCompletion));
+  assert.deepEqual(await optionalWriteState(), before);
+
+  // Only the unkeyed attempt reaches the failing documents constraint.
+  const fault = await rpc(personToken.raw, 'document_create', { title: faultTitle });
+  assert.equal(fault.status, 200);
+  assert.deepEqual(fault.result, errorEnvelope({
+    code: 'UNKNOWN_COMPLETION', error: 'Server error processing the document. Check the current state before retrying.',
+  }));
+  assert.deepEqual(await optionalWriteState(), before);
+  const employeeFault = await rpc(employeeToken.raw, 'document_edit', replaceB(doc, 'Beta', { work_item_id: ask.workItemId }));
   await drop();
-  for (const outcome of outcomes) {
+  assert.match(employeeFault.text, /server error/i, employeeFault.text);
+  assert.match(fault.text, /server error/i, fault.text);
+  for (const outcome of [keyed, fault, employeeFault]) {
     assert.equal(outcome.isError, true, outcome.text);
-    assert.match(outcome.text, /server error/i, outcome.text);
     for (const leak of [documentsFault, actionsFault, 'violates', 'constraint', 'agent_actions', '"documents"', 'insert into', 'params:', faultTitle, fx.orgId]) {
       assert.ok(!outcome.text.toLowerCase().includes(leak.toLowerCase()), `no ${leak} in ${outcome.text}`);
     }
   }
+  const recovered = await rpc(personToken.raw, 'document_create', { title: faultTitle });
+  assert.equal(recovered.isError, false, recovered.text);
+  assert.equal(JSON.parse(recovered.text).created, true);
 });
 
 test('fix round 1 (T9): a task assignment\'s assigner and a bound mention\'s author are the asker; a cancelled assignment authorizes nothing', { skip }, async () => {
@@ -1551,25 +1647,48 @@ test('fix round 1 (T10): every old note tool is a deprecated adapter onto its do
   const warned = (line: string) => warn.mock.calls.some((call) => call.arguments.length === 1 && call.arguments[0] === line);
   try {
     const word = token('aliasword');
-    const created = await person('note_create', { title: `Alias ${word}`, content: `<p>Hello from the alias ${word}</p>` });
+    const ctx = await noteWriter();
+    const input = { title: `Alias ${word}`, content: `<p>Hello from the alias ${word}</p>` };
+    await assertOptionalRefusal('note_create', input, personCtx(member), invalidCredential);
+    const created = await person('note_create', input, ctx);
     assert.equal(created.isError, false, created.text);
     const noteId = created.content.note.id as string;
     const { rows: [placed] } = await fx.client.query('SELECT dr.kind, dr.owner_user_id, d.created_by FROM documents d JOIN drives dr ON dr.id = d.drive_id WHERE d.id = $1', [noteId]);
     assert.deepEqual([placed.kind, placed.owner_user_id, placed.created_by], ['personal', member, member], 'document_create\'s My drive');
-    const got = await person('note_get', { note_id: noteId });
+    const got = await person('note_get', { note_id: noteId }, ctx);
     assert.match(got.content.content, /Hello from the alias/);
     assert.ok(!String(got.content.content).includes('<!-- block:'), 'no block markers');
-    const listed = await person('note_list', { query: word });
+    const listed = await person('note_list', { query: word }, ctx);
     assert.ok(listed.content.some((row: any) => row.id === noteId), listed.text);
-    const updated = await person('note_update', { note_id: noteId, content: '<p>Changed through document_edit</p>', idempotency_key: `m8-t10-${run}` });
+    const content = '<p>Changed through document_edit</p>';
+    const key = `m8-t10-${run}`;
+    await assertOptionalRefusal('note_update', { note_id: noteId, content, idempotency_key: key }, personCtx(member), invalidCredential);
+    await assertContentHeld(ctx, noteId, content, key);
+    await assertContentHeld(ctx, noteId, content);
+    assert.equal((await agentVersions(noteId)).length, 0);
+    const archive = { note_id: noteId };
+    await assertOptionalRefusal('note_archive', archive, personCtx(member), invalidCredential);
+    await assertOptionalRefusal('note_archive', archive, ctx, {
+      code: 'PREVIEW_REQUIRED', error: 'Review and move this document to trash in Deft.',
+    });
+    const deleted = async () => (await fx.client.query(
+      'SELECT is_deleted FROM documents WHERE org_id = $1 AND id = $2', [fx.orgId, noteId])).rows[0].is_deleted;
+    assert.equal(await deleted(), false);
+
+    // The writer still lands directly. Read Markdown through the alias, then trash through Web.
+    const blockId = (await blocks(noteId))[0]?.[0];
+    assert.ok(blockId);
+    const updated = await domainEdit(replaceB({ id: noteId, b: blockId }, 'Changed through document_edit'), ctx);
+    assert.equal(updated.isError, false, updated.text);
     assert.equal(updated.content.landing, 'direct', updated.text);
-    assert.equal(updated.content.updated, true);
-    assert.match(updated.content.note.content, /Changed through document\\?_edit/, 'the content as Markdown (which escapes the underscore)');
+    const changed = await person('note_get', { note_id: noteId }, ctx);
+    assert.equal(changed.isError, false, changed.text);
+    assert.match(changed.content.content, /Changed through document\\?_edit/, 'the content as Markdown (which escapes the underscore)');
     assert.equal((await agentVersions(noteId)).length, 1, 'an edit through the edit engine, with its version');
-    const archived = await person('note_archive', { note_id: noteId });
-    assert.equal(archived.content.archived, true, archived.text);
-    const { rows: [trashed] } = await fx.client.query('SELECT is_deleted FROM documents WHERE id = $1', [noteId]);
-    assert.equal(trashed.is_deleted, true, 'in the trash');
+    const trash = await fx.request(member, 'DELETE', `/api/documents/${noteId}`);
+    assert.equal(trash.status, 200, await trash.clone().text());
+    assert.deepEqual((await trash.json() as { deleted_ids: string[] }).deleted_ids, [noteId]);
+    assert.equal(await deleted(), true, 'in the trash');
     for (const [name, [, line]] of Object.entries(expected)) assert.ok(warned(line), `${name} logs "${line}"`);
   } finally {
     warn.mock.restore();
@@ -1581,25 +1700,44 @@ test('fix round 1 (T10): every old note tool is a deprecated adapter onto its do
 
 const agentDocumentTools = await import('../src/lib/agent-document-tools.js') as Record<string, any>;
 
-test('fix round 2 (I4 a): a workspace or chat note_create goes through document_create\'s create, with its placement', { skip }, async () => {
+test('I4 a: shared notes require review while the placement writer enforces grants and membership', { skip }, async () => {
   const { member } = fx.people;
-  // A workspace note: the Shared notes drive, in the author's folder, shared with them to edit; titled by document_create's rule.
-  const org = await person('note_create', { title: '   ', content: `<p>Org ${token('i4aorg')}</p>`, visibility: 'org', icon: '📝' });
-  assert.equal(org.isError, false, org.text);
-  const orgId = org.content.note.id as string;
+  const { createNoteDocument, noteContentJson } = await import('../src/lib/legacy-notes.js');
+  const ctx = await noteWriter();
+  const orgInput = { title: '   ', content: `<p>Org ${token('i4aorg')}</p>`, visibility: 'org' as const, icon: '📝' };
+  const chatInput = { title: `Chat ${token('i4achat')}`, content: '<p>For the team</p>', visibility: 'space' as const, visibility_space_id: fx.spaces.team };
+  const outside = { title: `Outside ${token('i4aout')}`, visibility: 'space' as const, visibility_space_id: fx.spaces.other };
+  for (const input of [orgInput, chatInput, outside]) {
+    await assertOptionalRefusal('note_create', input, personCtx(member), invalidCredential);
+    await assertOptionalRefusal('note_create', input, ctx, reviewSharing);
+  }
+
+  const personal = await person('note_create', { ...orgInput, visibility: 'private' }, ctx);
+  assert.equal(personal.isError, false, personal.text);
+  assert.equal(personal.content.note.title, 'Untitled');
+  const { id: orgId } = await createNoteDocument({
+    orgId: fx.orgId, userId: member, title: personal.content.note.title, icon: orgInput.icon,
+    visibility: orgInput.visibility, json: noteContentJson(orgInput.content),
+  });
   const { rows: [orgDoc] } = await fx.client.query(`SELECT d.title, d.icon, d.created_by, dr.system_key FROM documents d JOIN drives dr ON dr.id = d.drive_id
     WHERE d.id = $1`, [orgId]);
   assert.deepEqual([orgDoc.title, orgDoc.icon, orgDoc.created_by, orgDoc.system_key], ['Untitled', '📝', member, 'shared_notes']);
   const { rows: orgShares } = await fx.client.query(`SELECT principal_type, principal_id, role FROM document_shares WHERE document_id = $1`, [orgId]);
   assert.deepEqual(orgShares.map((row) => [row.principal_type, row.principal_id, row.role]), [['user', member, 'edit']]);
   // A chat note: shared with that chat to view.
-  const chat = await person('note_create', { title: `Chat ${token('i4achat')}`, content: '<p>For the team</p>', visibility: 'space', visibility_space_id: fx.spaces.team });
-  assert.equal(chat.isError, false, chat.text);
-  const { rows: chatShares } = await fx.client.query(`SELECT principal_type, principal_id, role FROM document_shares WHERE document_id = $1`, [chat.content.note.id]);
+  const chat = await createNoteDocument({
+    orgId: fx.orgId, userId: member, title: chatInput.title, json: noteContentJson(chatInput.content),
+    visibility: chatInput.visibility, spaceId: chatInput.visibility_space_id,
+  });
+  const { rows: chatShares } = await fx.client.query(`SELECT principal_type, principal_id, role FROM document_shares WHERE document_id = $1`, [chat.id]);
   assert.deepEqual(chatShares.map((row) => [row.principal_type, row.principal_id, row.role]), [['space', fx.spaces.team, 'view']]);
   // A chat the person isn't in: refused, nothing made.
-  const outside = await person('note_create', { title: `Outside ${token('i4aout')}`, visibility: 'space', visibility_space_id: fx.spaces.other });
-  assert.equal(outside.isError, true, outside.text);
+  const before = await optionalWriteState();
+  await assert.rejects(createNoteDocument({
+    orgId: fx.orgId, userId: member, title: outside.title, json: noteContentJson(''),
+    visibility: outside.visibility, spaceId: outside.visibility_space_id,
+  }), { code: 'NOT_FOUND', message: 'Space not found' });
+  assert.deepEqual(await optionalWriteState(), before);
   const { rows: made } = await fx.client.query(`SELECT id FROM documents WHERE org_id = $1 AND title = $2`, [fx.orgId, `Outside ${token('i4aout')}`]);
   assert.deepEqual(made, []);
   // No public schema gained a placement argument.
@@ -1630,8 +1768,8 @@ test('fix round 2 (I4 b): note_list with no query lists, through document_search
   assert.equal(noWords.content.code, 'QUERY_REQUIRED', noWords.text);
 });
 
-async function noteWriter() {
-  const ctx = personCtx(fx.people.member);
+async function noteWriter(scopes?: string[]) {
+  const ctx = personCtx(fx.people.member, scopes);
   const { tokenId } = await issuePersonalMcpToken({
     orgId: ctx.org_id, userId: ctx.user_id, createdBy: ctx.user_id, name: 'Note fixture', scopes: ctx.scopes,
   });
@@ -1643,10 +1781,9 @@ async function assertContentHeld(ctx: ReturnType<typeof personCtx>, note_id: str
     editActions(note_id), suggestionsOf(note_id), effectCounts()]);
   const before = await state();
   const args = { note_id, content, ...(key ? { idempotency_key: key } : {}) };
-  const result = await HUMAN_TOOLS.note_update!(args, ctx);
-  assert.equal(result.isError, true);
-  assert.equal(wasReplayed(result), false);
-  assert.equal(JSON.parse(result.content[0]!.text).code, key ? 'UNKNOWN_COMPLETION' : 'UNSUPPORTED_IN_CLIENT');
+  await assertOptionalRefusal('note_update', args, ctx, key ? unknownCompletion : {
+    code: 'UNSUPPORTED_IN_CLIENT', error: 'Open the document in Deft to make this change.',
+  });
   assert.deepEqual(await state(), before);
 }
 
