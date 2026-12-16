@@ -281,6 +281,9 @@ async function api<T = any>(auth: Auth, route: string, init?: RequestInit): Prom
 async function loginUi(page: Page) {
   await page.goto(`${WEB_URL}/login`, { waitUntil: 'domcontentloaded' });
   await page.locator('#login-email').waitFor({ state: 'visible', timeout: 20_000 });
+  // Fill only after React hydrates (Providers sets this attribute on mount):
+  // text filled into the server-rendered form before then is not in state.
+  await page.locator('html[data-deft-browser-features]').waitFor({ state: 'attached', timeout: 30_000 });
   await page.locator('#login-email').fill(EMAIL);
   await page.locator('#login-password').fill(PASSWORD);
   const responsePromise = page.waitForResponse(

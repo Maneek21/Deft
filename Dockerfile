@@ -16,6 +16,8 @@ COPY packages/doc-schema/package.json packages/doc-schema/
 COPY packages/sheet-schema/package.json packages/sheet-schema/
 COPY packages/shared/package.json packages/shared/
 COPY packages/mcp/package.json packages/mcp/
+# pnpm-workspace.yaml patchedDependencies: the frozen install applies these.
+COPY patches ./patches
 RUN --mount=type=cache,id=deft-pnpm-store,target=/root/.local/share/pnpm/store \
     pnpm --fetch-timeout 300000 install --frozen-lockfile
 
@@ -65,6 +67,10 @@ COPY --from=deps /app/packages/sheet-schema/node_modules ./packages/sheet-schema
 COPY --from=deps /app/packages/mcp/node_modules ./packages/mcp/node_modules
 COPY --from=deps /app/packages/shared/node_modules ./packages/shared/node_modules
 COPY . .
+# Same files, older timestamps: pnpm reinstalls before a run or exec when a
+# patch file is newer than the install, as the checkout's copy can be when the
+# deps stage comes from the build cache.
+COPY --from=deps /app/patches ./patches
 # The document-import worker entry is bundled here, from the sources this
 # stage just copied, so the bundle and the sources in the image always match.
 # The API checks the bundle's manifest against those sources before using it.

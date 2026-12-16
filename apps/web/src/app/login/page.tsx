@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, Suspense } from 'react';
+import { useEffect, useRef, useState, Suspense } from 'react';
 import { dropUnbackedOAuthMarker } from '@/lib/oauth-popup-marker';
 import { useAuth } from '@/lib/auth-context';
 import Link from 'next/link';
@@ -18,7 +18,6 @@ export default function LoginPage() {
 function LoginContent() {
   const { login, verifyTwoStep } = useAuth();
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -28,15 +27,25 @@ function LoginContent() {
   const [useRecoveryCode, setUseRecoveryCode] = useState(false);
   // `from=oauth` (a page without COOP) only while this tab returns to /oauth/authorize.
   useEffect(() => { dropUnbackedOAuthMarker(); }, []);
+  // An email autofilled or typed before hydration is in the field but not in
+  // state: adopt it, or the first re-render after hydration writes '' back.
+  const emailRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (emailRef.current?.value) setEmail(emailRef.current.value);
+  }, []);
+  // The password is left to the field (uncontrolled) and read on submit: it
+  // keeps what was filled before hydration, and React never copies it into
+  // the field's value attribute the way it does for a controlled input.
+  const passwordRef = useRef<HTMLInputElement>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setLoading(true);
     try {
-      const next = await login(email, password);
+      const next = await login(email, passwordRef.current?.value ?? '');
       if (next) {
-        setPassword('');
+        if (passwordRef.current) passwordRef.current.value = '';
         setCode('');
         setUseRecoveryCode(false);
         setPending(next);
@@ -114,7 +123,7 @@ function LoginContent() {
             <label htmlFor="login-email" className="deft-label">
               Email address
             </label>
-            <input id="login-email" type="email" value={email} onChange={e => setEmail(e.target.value)}
+            <input ref={emailRef} id="login-email" type="email" value={email} onChange={e => setEmail(e.target.value)}
               placeholder="name@company.com"
               autoComplete="email"
               inputMode="email"
@@ -128,7 +137,7 @@ function LoginContent() {
               Password
             </label>
             <div className="relative">
-              <input id="login-password" type={showPw ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)}
+              <input ref={passwordRef} id="login-password" type={showPw ? 'text' : 'password'}
                 autoComplete="current-password"
                 className="deft-input pr-12"
                 required />
