@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
-  agentEmployees, orgMembers, spaceMembers, spaces, users,
+  agentEmployees, orgMembers, projectSpaces, spaceMembers, spaces, taskWatchers, users,
   labels,
   projects,
   taskActivity,
@@ -110,16 +110,54 @@ function liveTargets(actor: HumanActor, ids: string[]) {
     visibleProjectSql(actor.userId), visibleTaskCondition(actor.userId));
 }
 
-/** Check the entire original input, even when the receipt says zero changed. */
-export async function visibleHumanBulkTargets(tx: DbTransaction, ids: string[], actor: HumanActor) {
-  if (!ids.length || ids.length > 50 || !await lockHumanTaskActor(tx, actor.orgId, actor.userId)) return false;
-  return checkBulkTargets(tx, [...new Set(ids)], actor);
+// Keep the canonical access checks and also lock one qualifying path per
+// task. The outer FOR SHARE protects direct names, metadata and project lead.
+// A guest-visible live task itself proves visibility of its project.
+function lockedTargetAccess(viewer: PeopleViewer) {
+  const id = viewer.userId;
+  const unrestricted = sql`coalesce(${tasks.metadata}->>'visibility','org') <> 'restricted'`;
+  const indirect = viewer.guest
+    ? sql`(${unrestricted} AND EXISTS (
+        SELECT 1 FROM ${projectSpaces} link
+        JOIN ${spaceMembers} membership ON membership.space_id = link.space_id
+        JOIN ${spaces} room ON room.id = link.space_id
+        WHERE link.project_id = ${projects.id} AND membership.user_id = ${id}
+          AND room.org_id = ${viewer.orgId}
+        ORDER BY link.space_id LIMIT 1 FOR SHARE OF link, membership, room))`
+    : sql`(${unrestricted} OR EXISTS (
+        SELECT 1 FROM ${taskWatchers} watcher
+        WHERE watcher.task_id = ${tasks.id} AND watcher.user_id = ${id} FOR SHARE))`;
+  return sql`(${tasks.assignee_id} = ${id} OR ${tasks.created_by} = ${id}
+    OR ${projects.lead_id} = ${id} OR coalesce(${tasks.metadata}->'visible_user_ids','[]'::jsonb) ? ${id}
+    OR EXISTS (SELECT 1 FROM ${taskAssignees} co_assignee
+      WHERE co_assignee.task_id = ${tasks.id} AND co_assignee.user_id = ${id} FOR SHARE)
+    OR ${indirect})`;
 }
 
-async function checkBulkTargets(tx: DbTransaction, unique: string[], actor: HumanActor) {
+async function checkBulkTargets(tx: DbTransaction, unique: string[], viewer: PeopleViewer) {
   const rows = await tx.select({ id: tasks.id }).from(tasks).innerJoin(projects, eq(tasks.project_id, projects.id))
-    .where(liveTargets(actor, unique)).orderBy(tasks.id).for('share');
+    .where(and(liveTargets(viewer, unique), lockedTargetAccess(viewer))).orderBy(tasks.id).for('share');
   return rows.length === unique.length;
+}
+
+// Only this transaction can consume its own locked membership. Do not pass
+// a caller-supplied guest flag to the writer or cache it across requests.
+export async function lockHumanBulkActor(tx: DbTransaction, actor: HumanActor) {
+  const viewer = await lockHumanTaskActor(tx, actor.orgId, actor.userId);
+  if (!viewer) return undefined;
+  return {
+    guest: viewer.guest,
+    visible: (ids: string[]) => checkBulkTargets(tx, ids, viewer),
+    bulkUpdateHumanTasks: (input: BulkTaskUpdateInput) =>
+      applyBulkUpdate(input, viewer, tx, undefined, viewer),
+  };
+}
+
+/** Standalone callers must obtain the same active actor and visibility locks. */
+export async function visibleHumanBulkTargets(tx: DbTransaction, ids: string[], actor: HumanActor) {
+  if (!ids.length || ids.length > 50) return false;
+  const locked = await lockHumanBulkActor(tx, actor);
+  return locked ? locked.visible([...new Set(ids)]) : false;
 }
 
 /** Store grouped notifications in the same transaction. Call afterCommit only
@@ -170,7 +208,7 @@ export async function writeHumanBulkActivity(
 }
 
 async function applyBulkUpdate(input: BulkTaskUpdateInput, actor: BulkTaskActor, transaction?: DbTransaction,
-  indexActivity?: (rows: Array<typeof taskActivity.$inferInsert>) => void) {
+  indexActivity?: (rows: Array<typeof taskActivity.$inferInsert>) => void, lockedViewer?: PeopleViewer) {
   const executor = transaction ?? db;
   const parsed = bulkTaskUpdateSchema.safeParse(input);
   if (!parsed.success) {
@@ -178,7 +216,7 @@ async function applyBulkUpdate(input: BulkTaskUpdateInput, actor: BulkTaskActor,
   }
   const taskIds = [...new Set(parsed.data.task_ids)];
   const updates = parsed.data.updates;
-  const viewer = transaction && await lockHumanTaskActor(transaction, actor.orgId, actor.userId);
+  const viewer = lockedViewer ?? (transaction && await lockHumanTaskActor(transaction, actor.orgId, actor.userId));
   if (transaction && !viewer) throw new BulkTaskUpdateError('Workspace membership required', 'FORBIDDEN', 403);
   const query = executor.select({
     id: tasks.id,
@@ -304,7 +342,7 @@ async function applyBulkUpdate(input: BulkTaskUpdateInput, actor: BulkTaskActor,
   }
 
   const updatedIds = [...changedIds];
-  if (transaction && !await checkBulkTargets(transaction, taskIds, actor)) {
+  if (transaction && (!viewer || !await checkBulkTargets(transaction, taskIds, viewer))) {
     throw new BulkTaskUpdateError('One or more tasks were not found or are not accessible', 'TASK_NOT_FOUND', 404);
   }
   if (!updatedIds.length) return {

@@ -13,13 +13,13 @@ import { projectAliasColumns, visibleProjectSql } from '../../../project-visibil
 import { canShareSavedViews, savedViewProjectRefs, savedViewWriteError, visibleSavedViewSql } from '../../../saved-view-visibility.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../../../task-bundle.js';
-import { bulkUpdateHumanTasks, visibleHumanBulkTargets, BulkTaskUpdateError, bulkTaskUpdateSchema, type BulkTaskUpdateInput } from '../../../task-bulk-update.js';
+import { lockHumanBulkActor, BulkTaskUpdateError, bulkTaskUpdateSchema, type BulkTaskUpdateInput } from '../../../task-bulk-update.js';
 import { isTaskStatus, taskPriorityError, type TaskStatus } from '../../../task-priority.js';
 import { queryCompactTasks, type CompactTaskQuery } from '../../../task-compact-query.js';
 import { readableSpaceSql } from '../../../space-membership.js';
 import { resolveProjectTargetFromRows } from '../../../resolve-project-target.js';
 import { dispatchAgentEmployeeTask, publishTaskChannelEventForAssignee } from '../../../dispatch-agent-task.js';
-import { isGuestRole, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
+import { peopleViewer, personVisibleSql } from '../../../people-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
 import { projectLifecycleRefusal, projectLifecycleWriteCondition } from '../../../project-lifecycle.js';
 import {
@@ -418,11 +418,17 @@ function bulkIdentity(args: BulkArgs, ctx: HumanToolContext) {
     lock: JSON.stringify(['task_bulk_update', ctx.org_id, ctx.user_id, client, capped, signature])};
 }
 
-async function bulkAuthority(tx: DbTransaction, ctx: HumanToolContext, lock: boolean) {
+type LockedBulkActor = NonNullable<Awaited<ReturnType<typeof lockHumanBulkActor>>>;
+
+async function bulkPreflight(tx: Pick<DbTransaction,'select'>, ctx: HumanToolContext) {
   const member = tx.select({role: orgMembers.role}).from(orgMembers).where(and(
     eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.user_id, ctx.user_id), eq(orgMembers.is_active, true)));
-  const [row] = await (lock ? member.for('share') : member);
+  const [row] = await member;
   if (!row) return errorResult('Workspace membership required');
+  return bulkCredentialError(tx,ctx,false);
+}
+
+async function bulkCredentialError(tx: Pick<DbTransaction,'select'>, ctx: HumanToolContext, lock: boolean) {
   const forbidden = errorResult(new McpWriteError('FORBIDDEN').message);
   // Transport calls carry a verified principal kind. Direct domain calls
   // still require an active actor and the supplied scopes.
@@ -446,7 +452,7 @@ async function bulkAuthority(tx: DbTransaction, ctx: HumanToolContext, lock: boo
     const [current] = await (lock ? token.for('share') : token);
     if (!current || !scopes.every(scope => current.scopes.includes(scope) && current.grant.includes(scope))) return forbidden;
   }
-  return {guest:isGuestRole(row.role)};
+  return undefined;
 }
 
 const bulkProof = z.object({
@@ -478,7 +484,7 @@ function bulkReplay(ctx: HumanToolContext, input: BulkTaskUpdateInput, ids: stri
       const receiptMac = bulkMac('receipt.v5', [identity, bulkRequest, writeOnly, block.text]);
       return {...answer, content: [{...block, _meta: {bulkRequest, writeOnly, receiptMac}}]};
     },
-    async replay(tx: DbTransaction, stored: unknown, guest: boolean) {
+    async replay(viewer: LockedBulkActor, stored: unknown) {
       const answer = stored as Partial<ToolResult> | null;
       if (!Array.isArray(answer?.content) || answer.content.length !== 1 || answer.isError !== false) return refuse('UNKNOWN_COMPLETION');
       const block = answer.content[0];
@@ -504,10 +510,9 @@ function bulkReplay(ctx: HumanToolContext, input: BulkTaskUpdateInput, ids: stri
       catch { return errorResult('Tasks not found'); }
       const updated = summary.updated_ids;
       if (new Set(updated).size !== updated.length || updated.some(id => !ids.includes(id))) return errorResult('Tasks not found');
-      const visible = await visibleHumanBulkTargets(tx, ids, {orgId:ctx.org_id,userId:ctx.user_id});
-      if (guest) return textResult({status:'already_completed', replayed:true,
+      if (viewer.guest) return textResult({status:'already_completed', replayed:true,
         message:'This request was already completed. Read the current state with the matching read tool.'});
-      if (!visible) return errorResult('Tasks not found');
+      if (!await viewer.visible(ids)) return errorResult('Tasks not found');
       return textResult(writeOnly && !proof.writeOnly ? {success: true, updated_ids: updated} : summary);
     },
   };
@@ -524,6 +529,9 @@ function liveTaskAndProject(ctx: HumanToolContext) {
 // check or access decision is shared, even between identical calls.
 type BulkLane = {active: number; waiting: Set<() => void>};
 const bulkLanes = new Map<string, BulkLane>();
+// Across keys allow one extra same-key database waiter per process.
+// Two hot keys then occupy at most three of the four ordinary slots.
+let extraBulkWaiter = false;
 
 async function enterBulkLane(key: string) {
   let lane = bulkLanes.get(key);
@@ -532,8 +540,12 @@ async function enterBulkLane(key: string) {
     bulkLanes.set(key, lane);
   }
   const current = lane;
-  if (current.active < 2) current.active++;
-  else {
+  if (!current.active) current.active++;
+  else if (current.active === 1 && !extraBulkWaiter) {
+    extraBulkWaiter = true;
+    current.active++;
+  } else {
+    if (current.waiting.size >= 64) return undefined;
     const admitted = await new Promise<boolean>(resolve => {
       const admit = () => { clearTimeout(timer); resolve(true); };
       const timer = setTimeout(() => {
@@ -550,15 +562,29 @@ async function enterBulkLane(key: string) {
       current.waiting.delete(next);
       next();
     } else if (--current.active === 0) bulkLanes.delete(key);
+    else extraBulkWaiter = false;
   };
 }
 
-function bulkRollback(error: unknown) {
+// A queued request may lose its membership or credential while parked.
+// Authorize outside the exhausted lane and reveal no contention on failure.
+async function bulkBusy(ctx: HumanToolContext, advisory: boolean, keyed: boolean) {
+  try {
+    const denied = await bulkPreflight(db,ctx);
+    if (denied) return denied;
+    return advisory && keyed ? errorResult(new McpWriteError('INTENT_BUSY').message)
+      : errorResult('The update was blocked. Retry shortly with the same input and reuse the key if supplied.');
+  } catch {
+    return errorResult(new McpWriteError('UNKNOWN_COMPLETION').message);
+  }
+}
+
+function bulkRollback(error: unknown, ctx: HumanToolContext, advisory: boolean, keyed: boolean) {
   if (error instanceof BulkTaskUpdateError) return errorResult(`${error.code}: ${error.message}`);
   const pg = error as {code?: string; cause?: {code?: string}} | undefined;
   const code = pg?.cause?.code ?? pg?.code;
   if (code === '55P03' || code === '40P01' || code === '40001' || code === '57014') {
-    return errorResult(new McpWriteError('INTENT_BUSY').message);
+    return bulkBusy(ctx, advisory, keyed);
   }
   return errorResult(new McpWriteError('INVALID_EFFECT_RESULT').message);
 }
@@ -576,16 +602,22 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: HumanToolContext)
   const retry = bulkReplay(ctx, parsed.data, ids, identity);
   const unknown = errorResult(new McpWriteError('UNKNOWN_COMPLETION').message);
   const leave = await enterBulkLane(lock);
-  if (!leave) return errorResult(new McpWriteError('INTENT_BUSY').message);
+  if (!leave) return bulkBusy(ctx,true,!!capped);
+  let started = false;
+  let advisory = false;
   let afterCommit: (() => Promise<void>) | undefined;
   const run = async (tx: DbTransaction) => {
     await tx.execute(sql`SET LOCAL lock_timeout = '3s'`);
-    const before = await bulkAuthority(tx, ctx, false);
-    if (!('guest' in before)) return before;
+    const before = await bulkPreflight(tx,ctx);
+    if (before) return before;
+    advisory = true;
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lock}, 0))`);
     // A separate read-committed statement sees the winner after the wait.
-    const viewer = await bulkAuthority(tx, ctx, true);
-    if (!('guest' in viewer)) return viewer;
+    advisory = false;
+    const viewer = await lockHumanBulkActor(tx,{orgId:ctx.org_id,userId:ctx.user_id});
+    if (!viewer) return errorResult('Workspace membership required');
+    const denied = await bulkCredentialError(tx,ctx,true);
+    if (denied) return denied;
     const [existing] = await tx.select({metadata: oauthAuditEvents.metadata}).from(oauthAuditEvents)
       .where(and(eq(oauthAuditEvents.org_id,ctx.org_id), eq(oauthAuditEvents.user_id,ctx.user_id),
         eq(oauthAuditEvents.client_id,client), eq(oauthAuditEvents.event,'mcp_idempotency_result'),
@@ -594,9 +626,9 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: HumanToolContext)
           : sql`${oauthAuditEvents.metadata}->>'fallback_signature' = ${signature}
               AND ${oauthAuditEvents.created_at} >= statement_timestamp() - interval '2 minutes'`))
       .orderBy(desc(oauthAuditEvents.created_at)).limit(1);
-    if (existing) return retry.replay(tx, existing.metadata?.result, viewer.guest);
+    if (existing) return retry.replay(viewer, existing.metadata?.result);
 
-    const effect = await bulkUpdateHumanTasks(tx,parsed.data,{orgId:ctx.org_id,userId:ctx.user_id});
+    const effect = await viewer.bulkUpdateHumanTasks(parsed.data);
     const answer = textResult(bulkSummary(effect.summary));
     await tx.insert(oauthAuditEvents).values({
       org_id:ctx.org_id, user_id:ctx.user_id, client_id:client, event:'mcp_idempotency_result',
@@ -612,13 +644,15 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: HumanToolContext)
   let failure: {error: unknown} | undefined;
   try {
     result = await db.transaction(async tx => {
+      started = true;
       try { return await run(tx); }
       catch (error) { failure = {error}; throw error; }
     }, {isolationLevel:'read committed'});
   } catch (error) {
     // Drizzle rethrows the callback error after successful rollback. A lost
     // commit reply or a failed rollback has no such confirmation.
-    return failure && failure.error === error ? bulkRollback(error) : unknown;
+    if (!started) return errorResult('The update could not start. Retry shortly with the same input and reuse the key if supplied.');
+    return failure && failure.error === error ? bulkRollback(error,ctx,advisory,!!capped) : unknown;
   } finally {
     leave();
   }
