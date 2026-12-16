@@ -1,3 +1,4 @@
+import type { InstalledProgress } from '../lib/app-integration-tool-runtime.js';
 import { RecordRecovery } from '../lib/headless-platform-records.js';
 import { compactSchema, starterNames } from '../lib/headless-platform-catalog.js';
 import { catalogPage, taskPage, type TaskAdapter } from '../lib/headless-platform-pages.js';
@@ -61,6 +62,7 @@ import {
 } from '../lib/mcp-tools/index.js';
 import type { ToolContext, ToolResult } from '../lib/mcp-tools/types.js';
 import { discoverPersonalInstalledTools } from '../lib/mcp-tools/installed-apps.js';
+import { captureRequestStart, requestStart } from '../lib/headless-platform-request.js';
 import {
   HUMAN_TOOLS, HUMAN_WRITE_TOOLS,
   buildHumanToolSchemas,
@@ -100,6 +102,7 @@ function clientSafeToolResult(result: ToolResult, toolName: string): ToolResult 
 }
 
 export const mcpServerV1Routes = new Hono();
+mcpServerV1Routes.use('*', captureRequestStart);
 const requestBodies = new WeakMap<Request, Promise<unknown>>();
 function requestJson<T = unknown>(c: Context): Promise<T> {
   let body = requestBodies.get(c.req.raw);
@@ -552,16 +555,17 @@ async function persistAttempt(entry:Attempt) {
 }
 const recovery = new RecordRecovery(persistAttempt);
 let nextCapacityWarning=0;
-async function recordAttempt(make:(id:string)=>Attempt){
+async function recordAttempt(make:(id:string)=>Attempt,bounded=false){
   const entry=make(randomUUID());
   const metadata=entry.row.metadata as Record<string,unknown>;
-  if (!await recovery.write(entry,metadata.outcome==='throttled') && Date.now()>=nextCapacityWarning) {
+  if (!await recovery.write(entry,bounded||metadata.outcome==='throttled') && Date.now()>=nextCapacityWarning) {
     nextCapacityWarning=Date.now()+60000;
     console.warn('[mcp-v1] call record recovery capacity exceeded');
   }
 }
 
 async function auditMcpCall(params: {
+  bounded?:boolean;
   ctx: ToolContext;
   toolName: string;
   success: boolean;
@@ -576,9 +580,9 @@ async function auditMcpCall(params: {
       success: params.success,
       error: params.success ? null : params.error === 'Unknown tool' ? 'Unknown tool' : 'Tool request failed',
       metadata: { outcome:params.success ? 'ok' : 'refused', ...params.metadata, request_id:id },
-    }}));
+    }}),params.bounded);
 
-    if (params.metadata?.outcome==='throttled') return;
+    if (!params.success) return;
     await db.execute(sql`
       UPDATE agent_employees
       SET
@@ -803,7 +807,7 @@ function presentCatalog(principal: ResolvedMcpPrincipal, catalog: Array<{name:st
 async function employeeCall(c: Context, resolved: ResolvedGateway, requested: string,
   args: Record<string,unknown>, protocol?: RequestProtocolMetadata) {
   if(resolved.gateway_employees.length!==1){
-    await recordRefusal({...resolved,kind:'agent',scopes:resolved.scopes??[]},protocol?'jsonrpc':'legacy');
+    await recordRefusal({...resolved,kind:'agent',scopes:resolved.scopes??[]},protocol?'jsonrpc':'legacy',requested);
   }
   const employee = resolveAuthenticatedEmployee(resolved);
   const name = canonicalName(requested, TOOL_ALIASES);
@@ -853,13 +857,14 @@ async function employeeCall(c: Context, resolved: ResolvedGateway, requested: st
 async function personalCall(c: Context, principal: McpHumanPrincipal, name: string, args: Record<string, unknown>,
   surface: 'jsonrpc' | 'legacy', modern = false) {
   let operation = 'unknown';
+  let phase:InstalledProgress['phase']|undefined;
   let outcome = 'refused';
   try {
     const native = Object.hasOwn(HUMAN_TOOLS, name);
     if (native) operation = name;
     admit(c, principal, name, args);
     if (!permittedRole(principal.role, name)) return errorResult('This role cannot use the requested tool.');
-    const ctx: HumanToolContext = { ...principal, principal_kind: principal.kind };
+    const ctx: HumanToolContext = { ...principal, principal_kind: principal.kind, requestStartedAtMs: requestStart(c) };
     let result: ToolResult;
     if (native) {
       const source = name === 'native_mentions_publish' && isRecord(args.source) ? args.source.kind : null;
@@ -906,6 +911,7 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
           : await HUMAN_TOOLS[name]!(args, scoped);
       }
     } else {
+      phase='authority';
       let execute;
       try {
         execute = principal.kind === 'human' && name && !reservedNames().includes(name)
@@ -922,7 +928,17 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
         return errorResult('Unknown tool');
       }
       operation = name;
-      result = textResult(await execute(args));
+      const progress:InstalledProgress={phase:'authority',outcome:'refused'};
+      try {
+        result=textResult(await execute(args,event=>Object.assign(progress,event)));
+      } catch {
+        if(progress.outcome==='refused')return errorResult(progress.message??'Tool access could not be verified. No action was attempted.');
+        return errorResult('Unable to confirm completion. Check the current state before retrying.');
+      } finally {
+        phase=progress.phase;
+        outcome=progress.outcome;
+      }
+      return clientSafeToolResult(result,name);
     }
     if (native && principal.role==='guest' && !guestReceiptIsSafe(result,wasReplayed(result))) {
       outcome='uncertain';
@@ -942,18 +958,18 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
       ? 'sha256:' + createHmac('sha256',env.JWT_SECRET).update(JSON.stringify([
         'call-record-v1',principal.org_id,principal.user_id,principal.kind,principal.client_id,principal.grant_id ?? principal.token_id,operation,args.idempotency_key,
       ])).digest('hex') : null;
-    await recordPersonal(principal,operation,surface,outcome,digest);
+    await recordPersonal(principal,operation,surface,outcome,digest,phase);
   }
 }
 
-async function recordPersonal(principal:McpHumanPrincipal,operation:string,surface:string,outcome:string,digest:string|null=null) {
+async function recordPersonal(principal:McpHumanPrincipal,operation:string,surface:string,outcome:string,digest:string|null=null,phase?:InstalledProgress['phase'],bounded=false) {
     await recordAttempt(id => ({kind:'human',row:{
       id, org_id: principal.org_id, user_id: principal.user_id,
       client_id: principal.client_id ?? 'personal-token:' + principal.token_id, event: 'mcp_tool_call',
-      metadata: { tool_name: operation, idempotency_key:null, idempotency_digest:digest, success: outcome === 'ok' || outcome === 'replayed', outcome, surface, request_id:id,
+      metadata: { ...(phase?{phase}:{}),tool_name: operation, idempotency_key:null, idempotency_digest:digest, success: outcome === 'ok' || outcome === 'replayed', outcome, surface, request_id:id,
         principal_kind: principal.kind, token_id: principal.kind === 'human' ? principal.token_id : null,
         grant_id: principal.grant_id ?? null },
-    }}));
+    }}),bounded);
 }
 
 function admissionOutcome(error:unknown){
@@ -970,24 +986,35 @@ async function malformedCall(c:Context,principal:ResolvedMcpPrincipal,surface:st
   await recordRefusal(principal,surface);
 }
 
-async function recordRefusal(principal:ResolvedMcpPrincipal,surface:string,name='unknown',outcome='refused'){
-  if(principal.kind!=='agent')return recordPersonal(principal,name,surface,outcome);
+// Charge one bounded attempt before expanding an ambiguous credential.
+// A retry uses the original per-employee keys in a single batch.
+type CredentialRefusal={org:string;employees:string[];name:string;surface:string;outcome:string;keys?:string[]};
+const credentialRefusals=new RecordRecovery<CredentialRefusal>(async entry=>{
+  const keys=entry.keys??=entry.employees.map(()=>randomUUID());
+  const rows=entry.employees.map((employee_id,i)=>({
+    id:keys[i]!,org_id:entry.org,employee_id,tool_name:entry.name,success:false,error:'Tool request failed',
+    metadata:{surface:entry.surface,outcome:entry.outcome,principal_kind:'agent',request_id:keys[i]!,ambiguous_principal:true},
+  }));
+  await db.insert(agentMcpCallAudit).values(rows).onConflictDoNothing({target:agentMcpCallAudit.id});
+});
+
+async function recordRefusal(principal:ResolvedMcpPrincipal,surface:string,name='unknown',outcome='refused',bounded=false){
+  if(principal.kind!=='agent')return recordPersonal(principal,name,surface,outcome,null,undefined,bounded);
   if(principal.gateway_employees.length!==1){
-    // Record the credential refusal on each associated employee without selecting
-    // an acting employee or marking any of them reachable.
-    for(const candidate of principal.gateway_employees){
-      await recordAttempt(id=>({kind:'agent',row:{
-        id,org_id:principal.org_id,employee_id:candidate.employee_id,tool_name:'unknown',
-        success:false,error:'Tool request failed',
-        metadata:{surface,outcome,principal_kind:'agent',request_id:id,ambiguous_principal:true},
-      }}));
+    const employees=principal.gateway_employees;
+    if(!employees.length)return;
+    const known=name==='tools/list'||isPrivateMcpTool(name)||Object.hasOwn(ALL_TOOLS,name)||Object.hasOwn(TOOL_ALIASES,name);
+    if(!await credentialRefusals.write({org:principal.org_id,employees:employees.map(row=>row.employee_id),name:known?name:'unknown',surface,outcome},true)
+      &&Date.now()>=nextCapacityWarning){
+      nextCapacityWarning=Date.now()+60000;
+      console.warn('[mcp-v1] credential record recovery capacity exceeded');
     }
     return;
   }
   const employee=resolveAuthenticatedEmployee(principal);
   await auditMcpCall({ctx:{org_id:principal.org_id,employee_id:employee.employee_id,employee_slug:employee.slug,
     trust_level:employee.trust_level,token_id:principal.token_id,scopes:principal.scopes},
-    toolName:name,success:false,metadata:{surface,outcome,principal_kind:'agent'}});
+    toolName:name,success:false,metadata:{surface,outcome,principal_kind:'agent'},bounded});
 }
 
 async function privateCall(c:Context, principal:ResolvedMcpPrincipal, name:typeof PRIVATE_MCP_TOOL_NAMES[number],
@@ -1022,7 +1049,8 @@ async function recordedCatalog(c:Context,principal:ResolvedMcpPrincipal,surface:
     outcome=error instanceof McpAuthError?admissionOutcome(error):error instanceof McpJsonRpcError?'refused':'failed';
     throw error;
   } finally {
-    if(principal.kind==='agent')await auditMcpDiscovery({resolved:principal,outcome,metadata:{...metadata,surface,method:'tools/list'}});
+    if(principal.kind==='agent'&&principal.gateway_employees.length!==1)await recordRefusal(principal,surface,'tools/list',outcome);
+    else if(principal.kind==='agent')await auditMcpDiscovery({resolved:principal,outcome,metadata:{...metadata,surface,method:'tools/list'}});
     else await recordPersonal(principal,'tools/list',surface,outcome);
   }
 }
@@ -1105,6 +1133,7 @@ mcpServerV1Routes.post('/', async (c) => {
           { status: err.status, code: err.code, ...credentialRetry(c, err.status) },
         );
       }
+      if(method==='tools/list')return jsonRpcErrorResponse(c,id,-32603,'Refresh the tool list and try again.',500);
       const msg = clientSafeErrorMessage(err, `mcp ${method}`);
       return jsonRpcErrorResponse(c, id, -32603, msg, 500);
     }
@@ -1274,7 +1303,7 @@ mcpServerV1Routes.post('/tools/list', async (c) => {
     } catch(error){
       const limit=requestBodyLimitResponse(c,error);
       if(limit){
-        try {await recordedCatalog(c,principal,'legacy',null);} catch { /* Retain transport limit. */ }
+        await recordRefusal(principal,'legacy','tools/list','refused',true);
         return limit;
       }
       params=null;
@@ -1314,7 +1343,7 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
   } catch (error) {
     const limited = requestBodyLimitResponse(c, error);
     if (limited) {
-      await malformedCall(c,principal,'legacy');
+      await recordRefusal(principal,'legacy','unknown','refused',true);
       return limited;
     }
     const denied=await malformedCall(c,principal,'legacy');

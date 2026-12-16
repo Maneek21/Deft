@@ -156,6 +156,10 @@ test('catalog and single account decisions and identities agree for the same liv
   };
   Object.assign(fixture,{gateway,discovery});
   const {mcpServerV1Routes}=await import('../src/routes/mcp-server-v1.js');
+  // Start the transport fixture's live lease after loading the server graph.
+  // Keep the same lifetime and the explicit expired-session case above.
+  actor.access_expires_at=Date.now()+90000;
+  expiry.setTime(actor.access_expires_at);
   for(state of ['capacity','installed','mixed','uninstalled'])for(const path of ['/','/tools/list'])await t.test(state+' '+path,async()=>{
     reads=0;
     const response=await mcpServerV1Routes.request(path,{method:'POST',headers:{authorization:'Bearer fixture','content-type':'application/json'},

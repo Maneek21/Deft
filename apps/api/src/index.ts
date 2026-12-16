@@ -155,11 +155,13 @@ import { supportRoutes } from './routes/support.js';
 import { telemetryResponseCapture } from './lib/telemetry/http-capture.js';
 import { setApiRouteTemplates } from './lib/telemetry/route-templates.js';
 import { corsAllowedWebOrigins } from './lib/web-origins.js';
+import { captureRequestStart, timeRequestGate } from './lib/headless-platform-request.js';
 
 // The admins' notice when a hosted workspace reaches a limit (workspace-limits.ts does not import it: see there).
 setWorkspaceLimitNotifier(noticeWorkspaceAdmins);
 
 const app = new Hono();
+app.use('*', captureRequestStart);
 app.onError(contentFreeErrorHandler);
 
 const corsPolicy = cors({
@@ -524,6 +526,8 @@ installRequestGate(app, {
   // every route (MCP, OAuth, webhooks, App Runtime, uploads included).
   refuse: (method, path) => (isRefusedWhilePaused(method, path) ? { ...PAUSED_ERROR, status: 503 } : null),
 });
+
+timeRequestGate(app);
 
 export { app };
 export default app;

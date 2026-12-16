@@ -3,7 +3,9 @@ import {createHash,randomUUID} from 'node:crypto';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import {canonicalAppDataJson} from '@deft/app-kit/core';
 import {AppIntegrationToolsDeclarationSchema,parseAppIntegrationToolDeclaredInput,type AppIntegrationToolDeclaration} from '../../../../packages/app-kit/src/app-integration-tools.js';
+import type {VerifiedToolExecution,InstalledProgress} from './app-integration-tool-runtime.js';
 import type {AppIntegrationToolCaller} from './app-integration-tool-authority.js';
+import type {IntegrationToolMetadata} from './app-integration-tool-journal.js';
 
 export type InstalledToolCaller={kind:'personal_mcp'|'defty';org_id:string;user_id:string;token_id?:string;employee_id?:string;conversation_id?:string};
 export type InstalledToolSchema={name:string;description:string;inputSchema:Record<string,unknown>;annotations:{readOnlyHint:boolean}};
@@ -12,12 +14,19 @@ const unavailable=()=>Error('APP_INSTALLED_TOOL_UNAVAILABLE');
 const writeOperations=new Set(['record_create','record_save','prepare_action','prepare_resource_action','prepare_record_mirror']);
 export function installedToolIsWrite(declaration:AppIntegrationToolDeclaration){return declaration.data_operations.some(operation=>writeOperations.has(operation));}
 
-/** A name must identify exactly one eligible target. */
+// A shared schema is presentation only. Never expose a representative account.
+function compatible(group:readonly Candidate[]){
+ const first=group[0]!;
+ return new Set(group.map(row=>row.account_ref)).size===group.length
+   && group.every(row=>row.installation_id===first.installation_id&&isDeepStrictEqual(row.declaration,first.declaration))
+   && (group.length===1||!!first.declaration.account_input_key||
+     (first.declaration.mode==='catalog'&&!installedToolIsWrite(first.declaration)));
+}
 export function uniqueInstalledTools(candidates:readonly Candidate[],reserved:Iterable<string>=[]){
  const blocked=new Set(reserved),byName=new Map<string,Candidate[]>();
  for(const candidate of candidates){const name=candidate.declaration.key;if(blocked.has(name))continue;const group=byName.get(name)??[];group.push(candidate);byName.set(name,group);}
- return [...byName.values()].filter(group=>group.length===1)
-  .map(group=>group[0]!).sort((a,b)=>a.declaration.key.localeCompare(b.declaration.key));
+ return [...byName.values()].filter(compatible)
+  .map(([first])=>({installation_id:first!.installation_id,declaration:first!.declaration})).sort((a,b)=>a.declaration.key.localeCompare(b.declaration.key));
 }
 
 /** Preserve the previous deterministic input identity for lost-ACK retries.
@@ -42,11 +51,11 @@ async function actorFor(caller:InstalledToolCaller):Promise<AppIntegrationToolCa
  return {kind:'defty',org_id:caller.org_id,user_id:caller.user_id,principal_id:caller.user_id,employee_id:caller.employee_id,conversation_id:caller.conversation_id,access_expires_at:Date.now()+300000};
 }
 
-type Target = { resource_binding_id?:string; installation_id:string; account_ref:string; store_key:string; operation:string };
+type Target = { action_key?:string; resource_binding_id?:string; installation_id:string; account_ref:string; store_key:string; operation:string };
 
 // Per request only. Never share a result with another caller or a later list.
 export async function checkAccounts<T extends Target, R>(inputs: T[], check: (input:T) => Promise<R>) {
-  const keys = inputs.map(row => JSON.stringify([row.installation_id,row.account_ref,row.store_key,row.operation,row.resource_binding_id]));
+  const keys = inputs.map(row => JSON.stringify([row.installation_id,row.account_ref,row.store_key,row.operation,row.resource_binding_id,row.action_key]));
   const queue = new Map(inputs.map((row,i) => [keys[i]!,row] as const)).entries();
   const results = new Map<string,R>();
   async function worker() {
@@ -199,7 +208,7 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
       .filter(d => (!requested || requested === d.key) && !blocked.has(d.key) && d.visibility === 'delegated_tools'
         && d.store_key === row.store_key && Array.isArray(row.operations) && row.operations.includes(d.operation))
       .map(declaration => ({ installation_id:String(row.installation_id), account_ref:String(row.account_ref),
-        resource_binding_id:String(row.resource_binding_id), store_key:declaration.store_key, operation:declaration.operation, row, declaration }));
+        action_key:declaration.action_key, resource_binding_id:String(row.resource_binding_id), store_key:declaration.store_key, operation:declaration.operation, row, declaration }));
   });
   if (!pending.length) return [];
   // An inner join here could erase one half of a name collision.
@@ -213,17 +222,22 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
   const listing = !requested && actor.kind === 'personal_mcp';
   const accounts = listing
     ? await gateway.toolAccounts(actor,pending.map(({installation_id,account_ref,store_key,operation}) => ({installation_id,account_ref,store_key,operation})))
-    : await checkAccounts(pending, async ({installation_id,account_ref,store_key,operation}) => {
-      const account=await gateway.toolAccount(actor,{installation_id,account_ref,store_key},operation);
+    : await checkAccounts(pending, async ({installation_id,account_ref,store_key,operation,resource_binding_id,declaration}) => {
+      const action=requested && actor.kind==='personal_mcp' && declaration.action_key
+        ? await (await import('./app-integration-tool-runtime.js')).actionBinding(actor,{installation_id,resource_binding_id},declaration)
+        : undefined;
+      const account=await gateway.toolAccount(actor,{installation_id,account_ref,store_key},operation,undefined,action);
       if (!account) throw unavailable();
       return account;
     });
   // Compare the complete live snapshot after all account work, including lock waits.
   // No standalone share lock is assumed to survive its statement.
   if (!Array.isArray(accounts) || accounts.length!==pending.length || !isDeepStrictEqual(rows,(await current()).rows)) throw unavailable();
-  const uncertain = new Set<string>();
+  const recheck=async()=>{
+    if(!isDeepStrictEqual(rows,(await current()).rows)||earliestExpiry<=Date.now())throw unavailable();
+  };
   let earliestExpiry=actor.access_expires_at;
-  const candidates:Candidate[] = [];
+  const candidates:(Candidate & {pin:Omit<VerifiedToolExecution,'report'>})[] = [];
   pending.forEach(({installation_id,account_ref,row,declaration},index) => {
     const account = accounts[index];
     const grant = account?.delegated_grant;
@@ -245,18 +259,35 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
       || !row.sessions.some(entry=>Array.isArray(entry)&&entry[0]===connection.session_id
         && entry[1]===connection.session_revision && entry[2]===account_ref
         && entry[3]===row.resource_binding_id && entry[4]==='connected')) throw unavailable();
-    candidates.push({installation_id,account_ref,declaration});
+    const target={installation_id,account_ref,store_key:declaration.store_key,resource_binding_id:String(row.resource_binding_id)};
+    const pin={target,declaration,recheck,identity:account.identity,scope:structuredClone(account.scope),
+      connection:structuredClone(connection),grant:structuredClone(grant)};
+    candidates.push({installation_id,account_ref,declaration,pin});
   });
-  // A schema shared by two accounts still has two execution targets.
-  const seen=new Set<string>();
-  for(const {declaration:{key}} of candidates){
-    if(seen.has(key))uncertain.add(key);
-    seen.add(key);
+  const groups=new Map<string,typeof candidates>();
+  for(const item of candidates){
+    const group=groups.get(item.declaration.key)??[];
+    group.push(item);
+    groups.set(item.declaration.key,group);
   }
-  if(requested && uncertain.has(requested))throw Error('APP_INSTALLED_TOOL_AMBIGUOUS');
-  const confirmed=candidates.filter(item=>!uncertain.has(item.declaration.key));
+  const valid=[...groups.values()].filter(group=>compatible(group)&&(actor.kind==='personal_mcp'||group.length===1)).flat();
+  if(requested && valid.length!==candidates.length)throw Error('APP_INSTALLED_TOOL_AMBIGUOUS');
   if(!Number.isFinite(earliestExpiry)||earliestExpiry<=Date.now())throw unavailable();
-  return confirmed;
+  return valid;
+}
+
+// A callback has no discovery closure. Verify the persisted target against the
+// entire current name group, including competitors from other installations.
+export async function assertInstalledContinuation(metadata:IntegrationToolMetadata){
+ const {caller,target,envelope}=metadata;
+ if(caller.kind!=='personal_mcp')return;
+ const {integrationDigest}=await import('./app-integration-tool-journal.js');
+ const current=await candidatesFor(caller,envelope.tool_key);
+ if(metadata.authority_expires_at<=Date.now()||Date.parse(envelope.expires_at)<=Date.now()
+   ||!current.some(({pin})=>isDeepStrictEqual(pin.target,target)
+     &&isDeepStrictEqual(pin.scope,envelope.scope)&&isDeepStrictEqual(pin.connection,envelope.connection)
+     &&isDeepStrictEqual(pin.grant,metadata.grant)&&pin.identity===metadata.authority_identity
+     &&integrationDigest(pin.declaration)===metadata.declaration_digest))throw unavailable();
 }
 
 export async function installedToolSchemas(caller:InstalledToolCaller,reserved:Iterable<string>=[]):Promise<InstalledToolSchema[]>{
@@ -266,13 +297,42 @@ export async function installedToolSchemas(caller:InstalledToolCaller,reserved:I
 
 export async function resolveInstalledTool(name: string, caller: InstalledToolCaller, reserved: Iterable<string>) {
  const actor = await actorFor(caller);
- const match = uniqueInstalledTools(await candidatesFor(actor, name, reserved), reserved).find(row => row.declaration.key === name);
- if (!match) return undefined;
- const { installation_id, declaration } = match;
- return async (raw: unknown) => {
- const input = parseAppIntegrationToolDeclaredInput(declaration, raw);
- const {executeIntegrationTool}=await import('./app-integration-tool-runtime.js');
- return executeIntegrationTool(actor,{schema_version:'deft.app_integration_tool.v1',installation_id,request_id:installedToolRequestId(actor,declaration,input),tool_key:name,input});
+ const matches=await candidatesFor(actor,name,reserved);
+ if(!matches.length)return undefined;
+ const {declaration}=matches[0]!;
+ return async (raw:unknown,report:(event:InstalledProgress)=>void=()=>{})=>{
+   if(actor.kind==='defty'){
+     const input=parseAppIntegrationToolDeclaredInput(declaration,raw);
+     const {executeIntegrationTool}=await import('./app-integration-tool-runtime.js');
+     return executeIntegrationTool(actor,{schema_version:'deft.app_integration_tool.v1',installation_id:matches[0]!.installation_id,
+       request_id:installedToolRequestId(actor,declaration,input),tool_key:name,input});
+   }
+   const key=declaration.account_input_key;
+   const selector=key&&raw&&typeof raw==='object'&&Object.hasOwn(raw,key)?Reflect.get(raw,key):undefined;
+   const selected=matches.filter(candidate=>candidate.account_ref===selector);
+   if(declaration.mode!=='catalog'&&selected.length!==1){
+     await matches[0]!.pin.recheck();
+     const choices=matches.map(row=>row.account_ref).sort();
+     const message='VALIDATION_ERROR: Set '+key+' to one of '+JSON.stringify(choices)+'. No action was attempted.';
+     report({phase:'validation',outcome:'refused',message});
+     throw Error('VALIDATION_ERROR');
+   }
+   let input;
+   try {input=parseAppIntegrationToolDeclaredInput(declaration,raw);}
+   catch {
+     report({phase:'validation',outcome:'refused',message:'VALIDATION_ERROR: Check the tool input. No action was attempted.'});
+     throw Error('VALIDATION_ERROR');
+   }
+   if(declaration.mode==='catalog'){
+     await matches[0]!.pin.recheck();
+     report({phase:'catalog',outcome:'ok'});
+     return {accounts:matches.map(({pin:{target:{installation_id,account_ref,store_key}}})=>({installation_id,account_ref,store_key}))};
+   }
+   const candidate=selected[0]!;
+   const {executeIntegrationTool}=await import('./app-integration-tool-runtime.js');
+   return executeIntegrationTool(actor,{schema_version:'deft.app_integration_tool.v1',installation_id:candidate.installation_id,
+     request_id:installedToolRequestId(actor,declaration,input),tool_key:name,input},undefined,
+     {...candidate.pin,report});
  };
 }
 

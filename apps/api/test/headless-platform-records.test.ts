@@ -44,3 +44,38 @@ test('a permanent failure does not impose its backoff on later records',async()=
   await timers.at(-1)!.run();
   assert.deepEqual(saved,['fresh']);
 });
+
+test('a stalled insert cannot block another record and retries never overlap it',{timeout:2000},async()=>{
+  const timers:{run:()=>Promise<void>;cancelled:boolean}[]=[];
+  let attempts=0,saved=0,release!:()=>void;
+  const hung=new Promise<void>(resolve=>{release=resolve;});
+  const queue=new RecordRecovery<string>(async value=>{
+    if(value==='hung'){attempts++;await hung;}
+    saved++;
+  },run=>{
+    const timer={run,cancelled:false};timers.push(timer);
+    return ()=>{timer.cancelled=true;};
+  },8,()=>0,20);
+  await queue.write('hung');
+  assert.equal(attempts,1);
+  await timers.shift()!.run();
+  await queue.write('other');
+  assert.equal(attempts,1);
+  assert.equal(saved,1);
+  release();
+  await timers.shift()!.run();
+  assert.equal(saved,2);
+  assert.equal(attempts,1);
+});
+
+test('superseded backoff timers are cancelled',async()=>{
+  let cancelled=0;
+  const timers:(()=>Promise<void>)[]=[];
+  const queue=new RecordRecovery<string>(async()=>{throw Error('offline');},run=>{
+    timers.push(run);return ()=>{cancelled++;};
+  },4,()=>0);
+  await queue.write('one');
+  await timers.shift()!();
+  await queue.write('two');
+  assert.equal(cancelled,1);
+});

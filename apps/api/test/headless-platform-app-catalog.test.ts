@@ -68,7 +68,11 @@ test('live account and installation changes on both catalogs, including during a
       headers:{'content-type':'application/json',authorization:'Bearer fixture'},
       body:JSON.stringify(path === '/' ? {jsonrpc:'2.0',id:1,method:'tools/list'} : {})});
     const body=await response.json() as any;
-    if (body.error) {assert.notEqual(response.status,429);return undefined;}
+    if (body.error) {
+      assert.notEqual(response.status,429);
+      assert.equal(body.error.message,'Refresh the tool list and try again.');
+      return undefined;
+    }
     const tools=(body.result ?? body).tools as { name:string }[];
     return tools.filter(t => t.name.startsWith('parcel_catalog_')).map(t => t.name).sort();
   }
@@ -150,6 +154,11 @@ test('live account and installation changes on both catalogs, including during a
     rows[1]!.installation_id='0';
     rows[1]!.account_ref='b';
     rows[1]!.sessions[0]![2]='b';
+    assert.deepEqual(await list(path),['parcel_catalog_0']);
+    const execute=await resolveInstalledTool('parcel_catalog_0',caller,[]);
+    assert.ok(execute);
+    await assert.rejects(execute({}),/VALIDATION_ERROR/);
+    rows[1]!.tools[0]!.description='other signed schema';
     assert.deepEqual(await list(path),[]);
     await assert.rejects(resolveInstalledTool('parcel_catalog_0',caller,[]),/AMBIGUOUS/);
   }

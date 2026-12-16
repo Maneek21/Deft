@@ -14,7 +14,7 @@ test('private and employee catalogs, admission and refusal records on both trans
     failures:0,privateCalls:0,
     save(entry:any){
       if(state.failures-->0)throw Error('offline');
-      records.set(entry.id,entry);
+      for(const row of Array.isArray(entry)?entry:[entry])records.set(row.id,row);
     },
   };
   Object.assign(globalThis,{transportFixture:state});
@@ -158,6 +158,8 @@ test('private and employee catalogs, admission and refusal records on both trans
     assert.equal(malformed.status,429);
     assert.ok(malformed.headers.has('retry-after'));
   }
+  // Let the record-write window roll over while the caller remains throttled.
+  await new Promise(resolve=>setTimeout(resolve,1050));
   const chunk=new Uint8Array(1024*1024);
   for(const path of ['/','/tools/call','/tools/list']){
     const stream=new ReadableStream({start(controller){
@@ -168,6 +170,7 @@ test('private and employee catalogs, admission and refusal records on both trans
     const response=await routes.request(path,{method:'POST',headers:{...headers,'content-length':'1'},body:stream,duplex:'half'} as RequestInit);
     assert.equal(response.status,413,path);
     assert.equal(records.size,path==='/'?0:1);
+    if(path!=='/')assert.equal([...records.values()][0].metadata.outcome,'refused');
   }
   state.actor.kind='agent';
   state.actor.gateway_employees.push({...state.actor.gateway_employees[0]!,employee_id:'second'});
@@ -177,6 +180,12 @@ test('private and employee catalogs, admission and refusal records on both trans
     assert.equal(response.status,403);
     assert.equal(records.size,2);
     assert.ok([...records.values()].every(record=>record.metadata.outcome==='refused'));
+  }
+  for(const path of ['/','/tools/call'])for(const params of [input,{name:'send_message',arguments:{}}]){
+    records.clear();
+    assert.equal((await request(path,params)).status,403);
+    assert.equal(records.size,2);
+    assert.ok([...records.values()].every(entry=>entry.tool_name===params.name&&entry.metadata.outcome==='refused'));
   }
   state.actor.gateway_employees.pop();
   state.actor.kind='oauth';
