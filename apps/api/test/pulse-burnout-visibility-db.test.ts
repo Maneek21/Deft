@@ -263,6 +263,42 @@ async function seedUnreadablePulse(f: Fixture) {
   await plantPatterns(f);
 }
 
+test('manager pulse: cards come in name order, then user id, on every run', { concurrency: false }, async () => {
+  mode = 'ai';
+  await withFixture({ admin: false }, async (f) => {
+    const run = randomUUID();
+    // Neither the ids (miras, alex, zed) nor the inserts (zed, alex, miras from
+    // the last id back) follow the order the cards must come in. Six people
+    // share a name, so an order that ignores the id cannot match by luck.
+    const zed = `9-zed-${run}`;
+    const alex = `8-alex-${run}`;
+    const miras = [1, 2, 3, 4, 5, 6].map((n) => `${n}-mira-${run}`);
+    const added: Array<[string, string]> = [
+      [zed, 'Zed Order'], [alex, 'Alex Order'],
+      ...[...miras].reverse().map((id): [string, string] => [id, 'Mira Order']),
+    ];
+    try {
+      for (const [id, name] of added) {
+        await f.c.query("INSERT INTO users(id,email,name,timezone) VALUES($1,$1||'@pulse-burnout.test',$2,'UTC')", [id, name]);
+        await f.c.query("INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'member',true)",
+          [randomUUID(), f.org, id]);
+      }
+      const expected = [alex, ...miras, f.peer1, f.peer2, f.subject, zed];
+
+      const first = await pulse(f, f.owner);
+      const second = await pulse(f, f.owner);
+
+      assert.deepEqual(first.result.healthCards.map((c) => c.userId), expected);
+      assert.deepEqual(second.result.healthCards.map((c) => c.userId), expected);
+      assert.equal(second.prompt, first.prompt, 'the model reads the cards in the same order');
+    } finally {
+      const ids = added.map(([id]) => id);
+      await f.c.query('DELETE FROM org_members WHERE user_id = ANY($1::text[])', [ids]);
+      await f.c.query('DELETE FROM users WHERE id = ANY($1::text[])', [ids]);
+    }
+  });
+});
+
 for (const path of ['ai', 'throw', 'empty'] as const) {
   const check = (name: string, opts: { admin: boolean }, run: (f: Fixture) => Promise<void>) =>
     test(`pulse/burnout visibility ${path}: ${name}`, { concurrency: false }, async () => {
