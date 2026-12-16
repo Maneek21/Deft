@@ -75,6 +75,52 @@ test('document receipt and document share the same commit and live authority', {
     }
     const pins = () => client.query('SELECT created_at FROM doc_favorites WHERE org_id=$1 AND user_id=$2 AND target_id=$3', [orgId, member, documentId]);
     assert.equal((await pins()).rowCount, 0);
+    // The credential is valid when read, then expires behind a real drive
+    // lock. A forbidden answer alone is insufficient: compare durable state.
+    const state = async () => ({
+      docs: (await client.query('SELECT id, title, icon, updated_at FROM documents WHERE org_id=$1 ORDER BY id', [orgId])).rows,
+      pins: (await pins()).rows,
+      counts: await Promise.all(['drives', 'drive_members', 'document_shares', 'document_attachments', 'job_queue',
+        'notifications', 'attention_items', 'native_create_requests'].map(async name =>
+        (await client.query('SELECT count(*) FROM ' + name + ' WHERE org_id=$1', [orgId])).rows[0].count)),
+    });
+    const baseline = await state();
+    const createNote = docsTools.find(tool => tool.name === 'note_create')!.handler;
+    for (const visibility of ['space', 'org']) {
+      const result = await createNote({ visibility, visibility_space_id: fx.spaces.team, is_pinned: true, confirmed: true,
+        content: '<img src="file:private">' }, renewed);
+      assert.match(result.content[0]!.text, /PREVIEW_REQUIRED/);
+      assert.deepEqual(await state(), baseline);
+    }
+    for (const attempt of [
+      () => update({ note_id: documentId, title: 'expired title' }, renewed),
+      () => update({ note_id: documentId, is_pinned: true }, renewed),
+      () => create({ ...payload, title: 'expired creation' }, renewed),
+    ]) {
+      const expires = new Date(Date.now() + 2500);
+      await client.query('UPDATE oauth_access_tokens SET expires_at=$3 WHERE org_id=$1 AND id=$2', [orgId, renewed.token_id, expires]);
+      await client.query('BEGIN');
+      await client.query('SELECT id FROM drives WHERE org_id=$1 AND id=$2 FOR UPDATE', [orgId, fx.workspaceDriveId]);
+      const pending = attempt();
+      try {
+        let blocked = false;
+        while (Date.now() < expires.getTime()) {
+          const wait = await client.query('SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))');
+          if (wait.rowCount) { blocked = true; break; }
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        assert.ok(blocked, 'the target must be reached while the credential is live');
+        await new Promise(resolve => setTimeout(resolve, Math.max(0, expires.getTime() - Date.now()) + 50));
+      } finally {
+        await client.query('ROLLBACK');
+        const result = await pending;
+        assert.equal(JSON.parse(result.content[0]!.text).code, 'FORBIDDEN');
+        assert.doesNotMatch(result.content[0]!.text, /expired title|expired creation|document_id/);
+      }
+      assert.deepEqual(await state(), baseline);
+    }
+    await client.query('UPDATE oauth_access_tokens SET expires_at=$3 WHERE org_id=$1 AND id=$2',
+      [orgId, renewed.token_id, new Date(Date.now() + 60_000)]);
     assert.equal((await update(note, renewed)).isError, false);
     await client.query("UPDATE doc_favorites SET created_at='2001-01-01' WHERE org_id=$1 AND user_id=$2 AND target_id=$3", [orgId, member, documentId]);
     assert.equal((await update(note, renewed)).isError, false);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { accessLossBarrierCovers, currentAccessGeneration } from '../src/lib/document-access-change.js';
@@ -12,7 +12,9 @@ import { setupDrivesFixture } from './fixtures/drives-fixture.js';
 import { startCollabTestServer } from './fixtures/collab-client.js';
 import { closeDb, db } from '../src/lib/db.js';
 import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
-import { nativeCreateRequests } from '@deft/db/schema';
+import { nativeCreateRequests, oauthClients, oauthGrants } from '@deft/db/schema';
+import * as oauth from '../src/lib/oauth-mcp.js';
+import type { HumanToolContext } from '../src/lib/mcp-tools/human/shared.js';
 import { wasReplayed, withIdempotency, writeScope } from '../src/lib/mcp-tools/human/idempotency.js';
 import { documentActionTransaction } from '../src/lib/mcp-tools/documents.js';
 import { docsTools } from '../src/lib/mcp-tools/human/domains/docs.js';
@@ -24,6 +26,7 @@ test('threads and proposals commit with receipts while archive requires review',
   const fx = await setupDrivesFixture('docactions');
   const server = await startCollabTestServer(fx);
   const { orgId, client, workspaceDriveId: driveId, people: { member } } = fx;
+  const clientId = randomUUID();
   const deleted: string[][] = [];
   const off = onDocumentEvent(event => {
     if (event.orgId === orgId && event.type === 'deleted') deleted.push([...event.documentIds]);
@@ -33,6 +36,12 @@ test('threads and proposals commit with receipts while archive requires review',
     const { tokenId, raw } = await issuePersonalMcpToken({ orgId, userId: member, createdBy: member, name: 'fixture', scopes });
     const ctx = { org_id: orgId, user_id: member, role: 'member' as const, principal_kind: 'human' as const,
       token_id: tokenId, scopes };
+    const grantId = randomUUID();
+    await db.insert(oauthClients).values({ client_id: clientId, client_name: 'Actions', redirect_uris: ['http://localhost/callback'] });
+    await db.insert(oauthGrants).values({ id: grantId, org_id: orgId, user_id: member, client_id: clientId,
+      app_name: 'Actions', connector_profile: oauth.profileForScopes(scopes), scopes });
+    const issued = await oauth.issueTokensForGrant(grantId, orgId, member, clientId, oauth.metadataUrls().resource, scopes);
+    const actor = { ...await oauth.resolveOAuthAccessToken(issued.access_token), principal_kind: 'oauth' as const };
     const app = new Hono().route('/api/mcp/v1', mcpServerV1Routes);
     const doc = await fx.insertDocument({ driveId });
     const child = await fx.insertDocument({ driveId, parentDocumentId: doc });
@@ -43,10 +52,10 @@ test('threads and proposals commit with receipts while archive requires review',
     // Only these isolated test operations have no legacy writers. Production
     // requests retain the historical proof requirement on the same payload.
     async function run(tool: 'document_comment' | 'document_edit' | 'sheet_write_cells',
-      input: Record<string, unknown>, key = 'one', fault = false, loseDelivery = false) {
-      const adapter = documentActionTransaction(tool, input, ctx);
+      input: Record<string, unknown>, key = 'one', fault = false, loseDelivery = false, principal: HumanToolContext = ctx) {
+      const adapter = documentActionTransaction(tool, input, principal);
       let refusal: unknown;
-      const answer = await withIdempotency('test_' + tool, { ...input, idempotency_key: key }, ctx,
+      const answer = await withIdempotency('test_' + tool, { ...input, idempotency_key: key }, principal,
         async () => assert.fail('expected a keyed operation'), { transaction: {
           ...adapter, compatibility: 'new',
           effect: async tx => {
@@ -164,7 +173,29 @@ test('threads and proposals commit with receipts while archive requires review',
       await fx.share(limitedSheet, { user: member }, 'view');
       await assert.rejects(run('document_edit', { ...edit, document_id: sheetId }, 'kind'), { code: 'WRONG_DOCUMENT_KIND' });
       await assert.rejects(run('sheet_write_cells', { ...sheetEdit, document_id: limitedSheet }, 'view'), { code: 'FORBIDDEN_ROLE' });
+      // Use the real OAuth grant on the same payloads. A personal receipt
+      // must never satisfy this other credential family.
+      for (const [tool, input] of [['document_comment', cells], ['sheet_write_cells', sheetEdit],
+        ['document_edit', { ...edit, document_id: child }]] as const) {
+        assert.match((await handler(tool)({ ...input, idempotency_key: 'one' }, actor)).content[0]!.text, /UNKNOWN_COMPLETION/);
+        const created = await run(tool, input, 'one', false, false, actor);
+        assert.equal(created.replayed, false);
+        assert.ok((await run(tool, input, 'one', false, false, actor)).replayed);
+      }
+      assert.match((await handler('note_archive')(archive, actor)).content[0]!.text, /PREVIEW_REQUIRED/);
+      assert.ok(await oauth.revokeGrant(grantId, orgId, member));
+      for (const [tool, input] of [['document_comment', cells], ['sheet_write_cells', sheetEdit],
+        ['document_edit', { ...edit, document_id: child }]] as const) {
+        await assert.rejects(run(tool, input, 'one', false, false, actor), { code: 'FORBIDDEN' });
+      }
+      assert.match((await handler('note_archive')(archive, actor)).content[0]!.text, /FORBIDDEN/);
       process.env.DEFT_SHEETS_ENABLED = 'false';
+      for (const extra of [{ is_pinned: true }, { title: 'changed' }]) {
+        const result = await handler('note_update')({ note_id: sheetId, ...extra }, ctx);
+        assert.equal(JSON.parse(result.content[0]!.text).code, 'NOT_FOUND');
+      }
+      assert.equal((await client.query('SELECT target_id FROM doc_favorites WHERE org_id=$1 AND target_id=$2', [orgId, sheetId])).rowCount, 0);
+      assert.equal((await client.query('SELECT title FROM documents WHERE org_id=$1 AND id=$2', [orgId, sheetId])).rows[0].title, 'sheet');
       for (const document_id of [limitedSheet, sheetId]) {
         await assert.rejects(run('document_edit', { ...edit, document_id }, 'hidden'), { code: 'NOT_FOUND' });
         await assert.rejects(run('sheet_write_cells', { ...sheetEdit, document_id }, 'hidden'), { code: 'NOT_FOUND' });
@@ -237,6 +268,8 @@ test('threads and proposals commit with receipts while archive requires review',
   } finally {
     off();
     await server.close();
+    await client.query('DELETE FROM oauth_grants WHERE org_id=$1 AND client_id=$2', [orgId, clientId]);
+    await client.query('DELETE FROM oauth_clients WHERE client_id=$1', [clientId]);
     await client.query('DELETE FROM native_create_requests WHERE org_id=$1', [orgId]);
     await client.query('DELETE FROM document_user_settings WHERE org_id=$1', [orgId]);
     await client.query('DELETE FROM document_suggestions WHERE org_id=$1', [orgId]);
