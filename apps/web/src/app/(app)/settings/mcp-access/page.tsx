@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import Link from 'next/link';
 import { Bot, Check, ChevronDown, Code2, Copy, Globe2, KeyRound, Plug, Wrench } from 'lucide-react';
 import { api } from '@/lib/api';
-import { appAccess, narrowerChoices } from '@/lib/oauth-access-preset';
+import { appAccess, guestAppLabel, narrowerChoices } from '@/lib/oauth-access-preset';
 import { useSetPageContext } from '@/components/app-header-context';
 import { SettingsSteps } from '@/components/settings-steps';
 import styles from './page.module.css';
@@ -373,7 +373,9 @@ function RecentActionList({ actions }: { actions?: OAuthAuditAction[] }) {
   );
 }
 
-function permissionLabel(scope: string) {
+function permissionLabel(scope: string, guest: boolean) {
+  const restriction = guest && guestAppLabel(scope);
+  if (restriction) return restriction;
   const labels: Record<string, string> = {
     'read:workspace': 'Read Drive documents you can open, including your private Drive documents, plus people, inbox, projects, activity and visible calendar event details, including descriptions and links',
     'read:wiki': 'Read accessible wiki pages, including company, channel and personal memory',
@@ -396,8 +398,8 @@ function permissionLabel(scope: string) {
   return labels[scope] ?? scope;
 }
 
-function accessSummary(selected: string[]) {
-  const { effective, reads, writes, warning } = appAccess(selected);
+function accessSummary(selected: string[], guest: boolean) {
+  const { effective, reads, writes, warning } = appAccess(selected, guest);
   const scopes = effective.filter(scope => scope !== 'offline_access');
   if (!scopes.length) return warning || 'No permissions granted.';
   const summary = scopes.every(scope => scope.startsWith('read:'))
@@ -406,14 +408,14 @@ function accessSummary(selected: string[]) {
   return [summary, ...reads, ...writes, warning].filter(Boolean).join(' ');
 }
 
-function PermissionDetails({ scopes }: { scopes: string[] }) {
+function PermissionDetails({ scopes, guest }: { scopes: string[]; guest: boolean }) {
   return (
     <details className="mt-3 text-sm">
       <summary className="cursor-pointer font-medium">View {scopes.length} permissions</summary>
       <ul className="mt-3 space-y-3">
         {scopes.map((scope) => (
           <li key={scope}>
-            <span className="block">{permissionLabel(scope)}</span>
+            <span className="block">{permissionLabel(scope, guest)}</span>
             <code className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
               {scope}
             </code>
@@ -450,6 +452,7 @@ function CopyControl({
 
 export default function McpAccessPage() {
   useSetPageContext(<span className="text-sm font-semibold">Personal AI connections</span>, []);
+  const [guest, setGuest] = useState(false);
   const [tokens, setTokens] = useState<McpToken[]>([]);
   const [remote, setRemote] = useState<RemoteReadiness | null>(null);
   const [grants, setGrants] = useState<OAuthGrant[]>([]);
@@ -531,6 +534,7 @@ export default function McpAccessPage() {
     if (request !== loadRequest.current) return;
     const [tokenResult, readinessResult, grantResult, historyResult] = results;
     if (tokenResult.status === 'fulfilled') {
+      setGuest(tokenResult.value.is_guest === true);
       setTokens(tokenResult.value.tokens ?? []);
       setEndpoint(tokenResult.value.mcp_endpoint_url ?? '');
     }
@@ -735,13 +739,13 @@ export default function McpAccessPage() {
   const inventoryFailures = loadFailures.filter((name) => name === 'Personal tokens' || name === 'App authorizations');
   const selectedPreset = PRESETS.find((preset) => preset.id === accessPreset)!;
   const choices = narrowerChoices(selectedScopes);
-  const apps = appAccess(selectedScopes);
+  const apps = appAccess(selectedScopes, guest);
   const verificationConnection = tokenSetupClient
     ? issuedConnection
     : grants.find((grant) => grant.id === selectedGrantId);
   const verificationUnavailable = loadFailures.includes(tokenSetupClient ? 'Personal tokens' : 'App authorizations');
   const promptScopes = verificationConnection?.scopes ?? (tokenSetupClient ? selectedScopes : []);
-  const prompt = promptScopes.includes('read:modules') && promptScopes.includes('read:apps') && promptScopes.includes('read:tasks')
+  const prompt = !guest && promptScopes.includes('read:modules') && promptScopes.includes('read:apps') && promptScopes.includes('read:tasks')
     ? READ_TEST_PROMPTS[4]
     : promptScopes.includes('read:messages')
     ? READ_TEST_PROMPTS[0]
@@ -917,10 +921,10 @@ export default function McpAccessPage() {
                         <div>
                           <h3 className="text-sm font-semibold">Access</h3>
                           <p className="mt-1 text-sm" style={muted}>
-                            {accessSummary(connection.scopes)}
+                            {accessSummary(connection.scopes, guest)}
                             {connection.kind !== 'token' && ' The app can renew this connection even without offline_access. Revoke it here to stop access.'}
                           </p>
-                          <PermissionDetails scopes={connection.scopes} />
+                          <PermissionDetails guest={guest} scopes={connection.scopes} />
                         </div>
                         <div>
                           <h3 className="text-sm font-semibold">Recent activity</h3>
@@ -1048,7 +1052,7 @@ export default function McpAccessPage() {
                         <p className="mt-3 text-xs" style={muted}>
                           {connection.label} · Last used {formatDate(connection.last_used_at)}
                         </p>
-                        <PermissionDetails scopes={connection.scopes} />
+                        <PermissionDetails guest={guest} scopes={connection.scopes} />
                         <RecentActionList actions={connection.recent_actions} />
                       </details>
                     ))
@@ -1174,7 +1178,11 @@ export default function McpAccessPage() {
                   <div className="rounded-lg p-4" style={{ background: 'var(--surface-container-low)' }}>
                     <h3 className="text-sm font-semibold">{selectedPreset.title}</h3>
                     <p className="mt-2 text-sm leading-6" style={muted}>
-                      {selectedPreset.detail}
+                      {guest && selectedPreset.id !== 'custom'
+                        ? selectedPreset.id === 'apps'
+                          ? 'Read, create, comment on and update accessible tasks, including bulk updates and unlinked tasks.'
+                          : 'Review the permissions below for the data and actions available to guests.'
+                        : selectedPreset.detail}
                     </p>
                     <p className="mt-2 text-sm leading-6" style={muted}>
                       Your workspace role and the permissions on each item still apply.
@@ -1209,7 +1217,7 @@ export default function McpAccessPage() {
                             onChange={() => toggleCustomScope(scope)}
                             className="mt-1 shrink-0"
                           />
-                          <span>{permissionLabel(scope)} <code className="block text-xs">{scope}</code></span>
+                          <span>{permissionLabel(scope, guest)} <code className="block text-xs">{scope}</code></span>
                         </label>
                       ))}
                       {selectedScopes.length === 0 && (
@@ -1219,7 +1227,7 @@ export default function McpAccessPage() {
                       )}
                     </div>
                   ) : (
-                    <PermissionDetails scopes={selectedScopes} />
+                    <PermissionDetails guest={guest} scopes={selectedScopes} />
                   )}
                 </fieldset>
               ) : (
@@ -1256,7 +1264,7 @@ export default function McpAccessPage() {
                     />
                   </label>
                   <p className="text-xs" style={muted}>
-                    {accessSummary(selectedScopes)} Go back to review the permissions.
+                    {accessSummary(selectedScopes, guest)} Go back to review the permissions.
                   </p>
                   {!newToken && (
                     <button
@@ -1572,7 +1580,7 @@ export default function McpAccessPage() {
                   {value && <CopyControl label={label!} value={value} copied={copied} onCopy={copy} />}
                 </div>
               ))}
-              {remote?.scopes && <PermissionDetails scopes={remote.scopes} />}
+              {remote?.scopes && <PermissionDetails guest={guest} scopes={remote.scopes} />}
               <details className="text-sm">
                 <summary className="cursor-pointer font-medium">Memory context</summary>
                 <dl className="mt-3 space-y-3">

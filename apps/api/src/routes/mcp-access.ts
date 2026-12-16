@@ -101,7 +101,7 @@ mcpAccessRoutes.get('/tokens', async (c) => {
     return { ...token, recent_actions: recentActions };
   }));
 
-  return c.json({ tokens, mcp_endpoint_url: endpointUrl(), allowed_scopes: ALLOWED_SCOPES });
+  return c.json({ tokens, is_guest: user.role === 'guest', mcp_endpoint_url: endpointUrl(), allowed_scopes: ALLOWED_SCOPES });
 });
 
 mcpAccessRoutes.get('/history', async (c) => {

@@ -22,7 +22,7 @@ const authorize = compile('../app/oauth/authorize/page.tsx');
 
 type Submission = { name: string; scopes: string[] };
 
-async function mount(t: TestContext, page: string, overrides: Record<string, unknown> = {}) {
+async function mount(t: TestContext, page: string, overrides: Record<string, unknown> = {}, guest = false) {
   const win = new Window();
   const document: Document = win.document;
   const globals = { window: win, document, IS_REACT_ACT_ENVIRONMENT: true };
@@ -49,7 +49,7 @@ async function mount(t: TestContext, page: string, overrides: Record<string, unk
     '@/components/app-header-context': { useSetPageContext() {} },
     '@/components/settings-steps': { SettingsSteps: () => null },
     '@/lib/api': { api: {
-      get: async () => Response.json({ tokens: [], grants: [], revoked_tokens: [], revoked_grants: [] }),
+      get: async () => Response.json({ is_guest: guest, tokens: [], grants: [], revoked_tokens: [], revoked_grants: [] }),
       post: async (path: string, body: Submission) => {
         assert.equal(path, '/api/mcp-access/tokens');
         sent.push(structuredClone(body));
@@ -81,9 +81,9 @@ test('the consent fixture rejects inherited keys', async t => {
   await assert.rejects(mount(t, "require('constructor')"), /Unexpected consent dependency: constructor/);
 });
 
-test('authorization with no records retains batch rights and sends only the checked permissions', async t => {
+async function authorization(t: TestContext, scopes: string[], available = scopes, role = 'member') {
   const params = new URLSearchParams('client_id=example');
-  const user = { email: 'reader@example.test', role: 'member' };
+  const user = { email: 'reader@example.test', role };
   const submissions: string[] = [];
   const { document, click } = await mount(t, authorize, {
     'next/navigation': { useRouter: () => ({}), useSearchParams: () => params },
@@ -93,8 +93,7 @@ test('authorization with no records retains batch rights and sends only the chec
     '@/lib/oauth-redirect-target': redirect,
     '@/lib/api': { api: {
       get: async () => Response.json({
-        client: { client_name: 'Example' }, scopes: ['invoke:apps'],
-        available_scopes: ['read:apps', 'invoke:apps', 'read:app-runs', 'read:tasks', 'offline_access'],
+        client: { client_name: 'Example' }, scopes, available_scopes: available,
       }),
       post: async (_: string, body: { scope: string }) => {
         submissions.push(body.scope);
@@ -102,6 +101,79 @@ test('authorization with no records retains batch rights and sends only the chec
       },
     } },
   });
+  return { document, click, submissions };
+}
+
+for (const read of ['read:apps', 'read:app-runs']) {
+  test(read + ' with task changes describes only the selected data', async t => {
+    const scopes = [read, 'write:tasks'];
+    const { document, click, submissions } = await authorization(t, scopes);
+    assert.match(document.body.textContent!, /read the selected data/);
+    assert.doesNotMatch(document.body.textContent!, /can read your accessible workspace context/);
+    await click('Allow access');
+    assert.deepEqual(submissions, [scopes.join(' ')]);
+  });
+}
+
+test('authorization explains how to request an unavailable prerequisite', async t => {
+  const { document } = await authorization(t, ['invoke:apps']);
+  assert.match(document.body.textContent!, /request.*reconnect/i);
+  assert.doesNotMatch(document.body.textContent!, /choose read:apps/i);
+});
+
+test('task writes remain available when invocation has no prerequisite', async t => {
+  const scopes = ['write:tasks', 'invoke:apps'];
+  const { document, click, submissions } = await authorization(t, scopes);
+  const actions = document.querySelector('ul')!.textContent!;
+  assert.match(actions, /Create tasks.*bulk updates/);
+  assert.doesNotMatch(actions, /Run reviewed App actions|Propose batches|Cancel unsent/);
+  assert.match(document.body.textContent!, /invoke:apps alone/i);
+  await click('Allow access');
+  assert.deepEqual(submissions, [scopes.join(' ')]);
+});
+
+const guestScopes = ['read:modules', 'write:modules', 'read:apps', 'invoke:apps', 'read:app-runs'];
+function checkGuest(text: string) {
+  assert.match(text, /own action batches/i);
+  assert.match(text, /cancel unsent work/i);
+  assert.doesNotMatch(text, /Run reviewed App actions|Propose batches|List and inspect|Manage App records|Run record actions/i);
+}
+
+test('guest authorization keeps batch controls and submits exactly the requested scopes', async t => {
+  const { document, click, submissions } = await authorization(t, guestScopes, guestScopes, 'guest');
+  checkGuest(document.body.textContent!);
+  await click('Allow access');
+  assert.deepEqual(submissions, [guestScopes.join(' ')]);
+});
+
+test('guest authorization does not claim write access from inactive App scopes', async t => {
+  const scopes = guestScopes.slice(0, -1);
+  const { document } = await authorization(t, scopes, scopes, 'guest');
+  assert.match(document.body.textContent!, /no access for your current role/i);
+  assert.doesNotMatch(document.body.textContent!, /make the changes|Workspace helper access/i);
+});
+
+test('guest Settings shows batch controls through token creation', async t => {
+  const { document, win, click, sent } = await mount(t, settings, {}, true);
+  await click('Add connection');
+  const custom = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.startsWith('Custom MCP client'))!;
+  await act(async () => custom.click());
+  await click('Review access');
+  const menu = document.querySelector('fieldset select')!;
+  menu.value = 'apps';
+  await act(async () => { menu.dispatchEvent(new win.Event('change', { bubbles: true })); });
+  checkGuest(document.body.textContent!);
+  await click('Continue to connect');
+  checkGuest(document.querySelector('form')!.textContent!);
+  await click('Generate token');
+  for (const scope of guestScopes) assert.ok(sent[0]!.scopes.includes(scope), scope);
+});
+
+test('authorization with no records retains batch rights and sends only the checked permissions', async t => {
+  const { document, click, submissions } = await authorization(t, ['invoke:apps'],
+    ['read:apps', 'invoke:apps', 'read:app-runs', 'read:tasks', 'offline_access']);
+  assert.doesNotMatch(document.body.textContent!, /reconnect/i);
+  assert.match(document.body.textContent!, /choose read:apps/i);
   const toggle = async (name: string) => {
     const label = Array.from(document.querySelectorAll('label')).find(row => row.querySelector('strong')?.textContent === name)!;
     await act(async () => label.querySelector('input')!.click());

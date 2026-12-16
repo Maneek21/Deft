@@ -8,7 +8,7 @@ import { useAuth } from '@/lib/auth-context';
 import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
 import { Checkbox } from '@/components/controls/checkbox';
 import { OAUTH_REDIRECT_REFUSED, oauthRedirectTarget } from '@/lib/oauth-redirect-target';
-import { accessPreset, accessSummary, appAccess, isActionScope, narrowerChoices, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
+import { accessPreset, accessSummary, appAccess, guestAppLabel, isActionScope, narrowerChoices, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
 
 type Preview = {
   issuer: string;
@@ -161,13 +161,15 @@ function OAuthAuthorizeContent() {
   const canWriteCalendar = selectedScopes.includes('write:calendar');
   const canWriteModules = selectedScopes.includes('write:modules');
   const canWriteWorkspace = selectedScopes.includes('write:workspace');
-  const apps = appAccess(selectedScopes);
+  const guest = user?.role === 'guest';
+  const apps = appAccess(selectedScopes, guest, availableScopes);
+  const scopeLabel = (scope: string) => (guest ? guestAppLabel(scope) : undefined) ?? SCOPE_LABELS[scope] ?? scope;
   // A permission the page has no words for is listed by its name.
   const otherActions = selectedScopes.filter((scope) => isActionScope(scope) && !(scope in SCOPE_LABELS));
   const hasResourceScope = selectedScopes.some((scope) => scope !== 'offline_access');
   const hasWriteAccess = apps.effective.some(isActionScope);
-  const inactiveOnly = apps.inactiveInvoke && !apps.effective.some(scope => scope !== 'offline_access');
-  const accessLabel = hasWriteAccess || inactiveOnly ? 'Workspace helper access' : hasResourceScope ? 'Knowledge access' : 'No access chosen';
+  const inactiveOnly = hasResourceScope && !apps.effective.some(scope => scope !== 'offline_access');
+  const accessLabel = inactiveOnly && guest ? 'Unavailable for guests' : hasWriteAccess || inactiveOnly ? 'Workspace helper access' : hasResourceScope ? 'Knowledge access' : 'No access chosen';
   const preset = accessPreset(selectedScopes, availableScopes);
   const choices = narrowerChoices(selectedScopes);
 
@@ -183,11 +185,11 @@ function OAuthAuthorizeContent() {
         {preview && (
           <div className="flex flex-col gap-2">
             <span className="deft-chip self-start">
-              <ShieldCheck size={14} /> {inactiveOnly && 'Requested '}{accessLabel}
+              <ShieldCheck size={14} /> {inactiveOnly && !guest && 'Requested '}{accessLabel}
             </span>
             <p className="text-[14px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
               {inactiveOnly
-                ? 'The selected App permissions cannot be used on their own.'
+                ? guest ? 'These selections provide no access for your current role.' : 'The selected App permissions cannot be used on their own.'
                 : accessSummary(apps.effective, user?.email ?? 'your Deft user')}
               {' '}Ask for updates each time. Guests cannot create projects or use App records. Only owners and admins can pause agents.
             </p>
@@ -226,7 +228,7 @@ function OAuthAuthorizeContent() {
               {preview.scope_selection_mode === 'deft-choice' && (
                 <div className="mt-4 rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-3 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
                   <strong className="text-[var(--on-surface)]">{preview.client.client_name} lets you choose permissions here.</strong>{' '}
-                  When the app requests no permissions, Deft starts read-only. If a permission is missing, request it in your app and reconnect. Your plan and workspace rules still apply.
+                  When the app requests no permissions, Deft starts read-only. Your plan and workspace rules still apply.
                 </div>
               )}
               {choices.length > 0 && (
@@ -246,7 +248,7 @@ function OAuthAuthorizeContent() {
                   <div className="deft-label">Read</div>
                   <div className="mt-2 space-y-2">
                     {groups.read.map((scope) => (
-                      <ScopeBox key={scope} title={scope} body={SCOPE_LABELS[scope] ?? scope} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
+                      <ScopeBox key={scope} title={scope} body={scopeLabel(scope)} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
                     ))}
                   </div>
                 </div>
@@ -255,7 +257,7 @@ function OAuthAuthorizeContent() {
                   {groups.actions.length > 0 ? (
                     <div className="mt-2 space-y-2">
                       {groups.actions.map((scope) => (
-                        <ScopeBox key={scope} title={scope} body={SCOPE_LABELS[scope] ?? scope} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
+                        <ScopeBox key={scope} title={scope} body={scopeLabel(scope)} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
                       ))}
                     </div>
                   ) : (
@@ -271,7 +273,7 @@ function OAuthAuthorizeContent() {
               <p className="mt-3 text-sm">The app can renew this connection even without offline_access. Revoke it in Personal AI connections to stop access.</p>
               {apps.warning && (
                 <p role="status" className="mt-3 text-sm">
-                  {apps.warning} If a permission is missing, request it in your app and reconnect.
+                  {apps.warning}
                 </p>
               )}
               {apps.reads.map(detail => <p key={detail} className="mt-3 text-sm">{detail}</p>)}

@@ -24,6 +24,14 @@ test('setup discloses visible event details, task breadth and renewable sessions
   assert.match(settings, /'offline_access': '.*renew/i);
 });
 
+test('App reads and task changes describe only selected data', () => {
+  for (const read of ['read:apps', 'read:app-runs']) {
+    const summary = presets.accessSummary([read, 'write:tasks'], 'you');
+    assert.match(summary, /read the selected data/);
+    assert.doesNotMatch(summary, /workspace context/);
+  }
+});
+
 test('record actions and action batches use independent permissions in every combination', () => {
   const names = ['read:modules', 'read:apps', 'invoke:apps', 'read:app-runs'];
   for (let mask = 0; mask < 16; mask++) for (const mixed of [false, true]) {

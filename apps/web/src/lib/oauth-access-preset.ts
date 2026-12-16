@@ -4,10 +4,30 @@
 /** A permission that lets the app act: anything but reading and staying connected, a name the page does not know included. */
 export const isActionScope = (scope: string) => !scope.startsWith('read:') && scope !== 'offline_access';
 
+const guestRestrictions = new Set(['read:modules', 'write:modules', 'read:apps', 'read:app-private-resources']);
+
+export function guestAppLabel(scope: string): string | undefined {
+  if (guestRestrictions.has(scope)) return 'Unavailable to guests.';
+  if (scope === 'invoke:apps') return 'With batch status access, cancel unsent work in your own action batches.';
+  if (scope === 'read:app-runs') return 'Read the status of your own action batches.';
+}
+
+function invokeHelp(guest: boolean, available?: readonly string[]) {
+  const options = [
+    ['read:apps', 'proposals'],
+    ['read:app-runs', 'cancellation'],
+    ['read:modules', 'record actions'],
+  ] as const;
+  const eligible = options.filter(([scope]) => !guest || scope === 'read:app-runs');
+  const offered = eligible.filter(([scope]) => !available || available.includes(scope));
+  const choices = (offered.length ? offered : eligible).map(([scope, purpose]) => scope + ' for ' + purpose).join(' or ');
+  return offered.length ? 'Choose ' + choices + ' here.' : 'Request ' + choices + ' in your app and reconnect.';
+}
+
 // A display projection only. Submit precisely the checked permissions.
-export function appAccess(selected: readonly string[]) {
-  const records = selected.includes('read:modules');
-  const inspect = selected.includes('read:apps');
+export function appAccess(selected: readonly string[], guest = false, available?: readonly string[]) {
+  const records = !guest && selected.includes('read:modules');
+  const inspect = !guest && selected.includes('read:apps');
   const invoke = selected.includes('invoke:apps');
   const runs = selected.includes('read:app-runs');
   const canInvoke = invoke && records;
@@ -15,20 +35,23 @@ export function appAccess(selected: readonly string[]) {
   const writes: string[] = [];
   if (inspect) reads.push('List and inspect available App actions where your role permits.');
   if (inspect && records) reads.push('Inspect actions for App records you can access.');
-  if (runs) reads.push('Read authorized App runs and the status of your own action batches.');
+  if (runs) reads.push(guest ? 'Read the status of your own action batches.' : 'Read authorized App runs and the status of your own action batches.');
   if (canInvoke) writes.push('Run reviewed App actions as you on accessible records under App policies.');
   if (invoke && inspect) writes.push('Propose batches of up to 10 items for human review where App policy allows. A proposal does not run the action.');
   if (invoke && runs) writes.push('Cancel unsent work in your own action batches. Work already sent cannot be recalled.');
   const inactiveInvoke = invoke && writes.length === 0;
+  const warnings = [];
+  if (guest && selected.some(scope => guestRestrictions.has(scope))) {
+    warnings.push('Guests cannot use App records, discover actions, submit batch proposals or read private App context.');
+  }
+  if (inactiveInvoke) warnings.push('invoke:apps alone enables no actions. ' + invokeHelp(guest, available));
   return {
     canInvoke,
     inactiveInvoke,
     reads,
     writes,
-    warning: inactiveInvoke
-      ? 'invoke:apps alone enables no actions. Choose read:apps for proposals, read:app-runs for cancellation or read:modules for record actions.'
-      : '',
-    effective: selected.filter(scope => !inactiveInvoke || scope !== 'invoke:apps'),
+    warning: warnings.join(' '),
+    effective: selected.filter(scope => !(guest && guestRestrictions.has(scope)) && !(inactiveInvoke && scope === 'invoke:apps')),
   };
 }
 
@@ -44,7 +67,8 @@ export function scopeGroups(available: readonly string[]): { read: string[]; act
 /** The sentence under the title: it names only what is ticked. */
 export function accessSummary(selected: readonly string[], actor: string): string {
   const reads = selected.some((scope) => scope.startsWith('read:'));
-  if (reads && selected.includes('invoke:apps')) {
+  if (reads && selected.some(isActionScope) && selected.some(scope =>
+    scope === 'invoke:apps' || scope === 'read:app-runs' || guestRestrictions.has(scope))) {
     return `This connector acts as ${actor}. It can read the selected data and make the changes listed below, subject to your role and App policies.`;
   }
   if (selected.some(isActionScope)) {
