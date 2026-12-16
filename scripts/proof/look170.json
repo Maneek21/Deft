@@ -1,22 +1,21 @@
 {
-  "asked_at": "2026-12-16T08:40:42.591Z",
+  "asked_at": "2026-12-16T10:50:18.375Z",
   "jobs": [
     {
-      "name": "sim1-toasts-before-4",
+      "name": "sim1-4",
       "before": "3204b67aed9f0ee7fa8a05a8a109ad51cefa548f",
-      "after": "3204b67aed9f0ee7fa8a05a8a109ad51cefa548f",
+      "after": "465bb8fb25bf4f0eac580f4937b53f5754a6db60",
       "pages": [
-        "sim1-toasts-phone"
+        "sim1"
       ],
       "modes": [
-        "light"
+        "light",
+        "dark"
       ],
       "devices": [
+        "laptop",
         "phone",
-        "short",
-        "w820",
-        "w820s",
-        "laptop"
+        "w1280"
       ],
       "accents": [
         "violet"
@@ -24,8 +23,7 @@
       "as": [
         "owner"
       ],
-      "kind": "video",
-      "journey": "toasts"
+      "kind": "pictures"
     }
   ]
 }
