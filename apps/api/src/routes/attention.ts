@@ -51,17 +51,34 @@ const ALL_STATES: AttentionState[] = [
   'superseded',
 ];
 
+/**
+ * Where a page walk stands: after the row at `position` (null: from the start),
+ * and how many times in a row that same position was handed back because every
+ * row of the page after it was dropped by the final check (see the page route).
+ */
+type PageCursor = { position: { at: Date; id: string } | null; retry: number };
+
 function encodeCursor(item: { last_event_at: Date; id: string }): string {
   return Buffer.from(JSON.stringify({ at: item.last_event_at.toISOString(), id: item.id })).toString('base64url');
 }
 
-function decodeCursor(value: string | undefined): { at: Date; id: string } | null {
-  if (!value) return null;
+/** The same position again with the next retry count, so the cursor differs from the one asked with. */
+function encodeRetryCursor(cursor: PageCursor): string {
+  const { position, retry } = cursor;
+  return Buffer.from(JSON.stringify(position
+    ? { at: position.at.toISOString(), id: position.id, retry: retry + 1 }
+    : { retry: retry + 1 })).toString('base64url');
+}
+
+function decodeCursor(value: string): PageCursor | null {
   try {
-    const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as { at?: unknown; id?: unknown };
+    const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as { at?: unknown; id?: unknown; retry?: unknown };
+    const retry = parsed.retry ?? 0;
+    if (typeof retry !== 'number' || !Number.isSafeInteger(retry) || retry < 0) return null;
+    if (parsed.at === undefined && parsed.id === undefined) return retry > 0 ? { position: null, retry } : null;
     const at = typeof parsed.at === 'string' ? new Date(parsed.at) : null;
     if (!at || Number.isNaN(at.getTime()) || typeof parsed.id !== 'string') return null;
-    return { at, id: parsed.id };
+    return { position: { at, id: parsed.id }, retry };
   } catch {
     return null;
   }
@@ -163,8 +180,9 @@ attentionRoutes.get('/', async (c) => {
   if (!states) return c.json({ error: 'Invalid attention state', code: 'VALIDATION_ERROR' }, 400);
   const limit = Math.min(Math.max(Number.parseInt(c.req.query('limit') ?? '50', 10) || 50, 1), 100);
   const cursorValue = c.req.query('cursor');
-  const cursor = decodeCursor(cursorValue);
-  if (cursorValue && !cursor) return c.json({ error: 'Invalid cursor', code: 'VALIDATION_ERROR' }, 400);
+  const cursor: PageCursor | null = cursorValue ? decodeCursor(cursorValue) : { position: null, retry: 0 };
+  if (!cursor) return c.json({ error: 'Invalid cursor', code: 'VALIDATION_ERROR' }, 400);
+  const position = cursor.position;
 
   // The back-fill runs unless a whole run already changed nothing on the
   // database's current snapshot, under the same rule (lib/attention-read-memo.ts):
@@ -188,8 +206,8 @@ attentionRoutes.get('/', async (c) => {
     eq(attentionItems.user_id, user.id),
     lane ? eq(attentionItems.lane, lane) : sql`true`,
     inArray(attentionItems.state, states),
-    cursor
-      ? sql`(${attentionItems.last_event_at}, ${attentionItems.id}) < (${cursor.at}, ${cursor.id})`
+    position
+      ? sql`(${attentionItems.last_event_at}, ${attentionItems.id}) < (${position.at}, ${position.id})`
       : sql`true`,
   );
   const rows = await readAttentionWithSourceTypes(pageWhere, (tx, sourceTypes) => {
@@ -225,18 +243,40 @@ attentionRoutes.get('/', async (c) => {
 
   // The page statement applied the rule on its snapshot; the re-read below,
   // after hydration, applies it again and is the last word (M7 fix round 5).
-  // A row hidden in between is dropped (and resolved) there.
+  // It checks every row the page statement returned, the lookahead row too:
+  // a row hidden in between is dropped there, and resolved as any other.
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit);
   const hydrated = await hydrateApprovals(user, page);
   const counts = await readOpenCounts(user.org_id, user.id, ruleKey);
-  const finalRows = await filterVisibleAttentionItems(user.id, hydrated);
+  const checked = new Map((await filterVisibleAttentionItems(user.id, rows)).map((row) => [row.id, row]));
+  // Each shown row carries the body the re-read loaded (M7 fix round 5).
+  const finalRows = hydrated.flatMap((item) => {
+    const current = checked.get(item.id);
+    return current ? [{ ...item, ...current }] : [];
+  });
+
+  // The next page starts after the last row of this page that the re-read kept
+  // (shown, or kept but not shown because its approval is not this reader's),
+  // so a cursor never names a row the re-read dropped. Rows after it on this
+  // page that were dropped are read again from there; the page statement on
+  // the next request answers for them on its own snapshot. When the re-read
+  // dropped every row of the page, the same position is handed back with the
+  // retry count raised: the cursor differs from the one asked with (a client
+  // that keys pages by URL fetches again), and the next request reads from
+  // the same place. That repeats only while rows keep being hidden or changed
+  // between a request's page statement and its re-read; a row hidden before
+  // a page statement is not selected by it, so the walk moves on once the
+  // changes stop. It ends (no cursor) only when the page statement found no
+  // row after the page, never because rows were dropped.
+  const lastKept = page.filter((row) => checked.has(row.id)).at(-1);
+  const nextCursor = !hasMore ? null : lastKept ? encodeCursor(lastKept) : encodeRetryCursor(cursor);
 
   return c.json({
     // M7 fix round 5: after the visibility re-read, which reloads each stored body.
     items: await projectAttentionItemsForReader(finalRows),
     counts,
-    next_cursor: hasMore && page.length > 0 ? encodeCursor(page[page.length - 1]!) : null,
+    next_cursor: nextCursor,
   });
 });
 

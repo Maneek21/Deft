@@ -19,6 +19,8 @@
  *   kept, and the back-fill always runs.
  * - A notice committed while a back-fill runs, after its unread read, is
  *   projected on the next poll (the run is not remembered as quiet).
+ * - The page's one kept re-read checks the whole limit+1 set (the page and
+ *   the lookahead row), and the cursor names only a row it kept.
  *
  * Run alone against a disposable database:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/attention-read-memo-db.test.ts
@@ -483,4 +485,52 @@ test('a notice committed while a back-fill runs, after its unread read, is proje
   // Something committed during that run, so it is not remembered as quiet: the next poll runs the back-fill.
   await get(person);
   assert.equal(await projected(), 1, 'projected on the next poll');
+});
+
+test('the page re-checks the page and the lookahead in its one re-read, and its cursor names only a row it kept', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const decode = (cursor: string) => JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as Record<string, unknown>;
+  const stored = async (id: string) => (await q('SELECT state, resolution FROM attention_items WHERE id=$1', [id])).rows[0];
+  const cases: Array<[string, number[]]> = [
+    ['(a) the page row A loses access', [0]],
+    ['(b) only the lookahead row B loses access', [1]],
+    ['(c) both lose access', [0, 1]],
+  ];
+  for (const [name, lose] of cases) {
+    // A (newer) then B, each a message in its own private room.
+    const person = await newMember(`walker ${name}`);
+    const at = [new Date(Date.UTC(2026, 10, 2)), new Date(Date.UTC(2026, 10, 1))];
+    const roomsOf: string[] = [];
+    const items: string[] = [];
+    for (const [index, when] of at.entries()) {
+      const room = randomUUID();
+      roomsOf.push(room);
+      await q("INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,$3,'private',$4)", [room, orgId, `walk-${index}-${room}`, person]);
+      await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), room, person]);
+      const message = randomUUID();
+      await q("INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'hello')", [message, orgId, room, person]);
+      items.push(await item(person, 'message', message, {}, { lane: 'updates', state: 'open_unseen', at: when }));
+    }
+    const [a, b] = items as [string, string];
+    // The access goes between the page statement and the re-read. The page statement (both lanes) is the one
+    // whose fenced subquery of sorted rows ends `offset 0) "attention_items"`; the rule's own subqueries end in OFFSET 0 too.
+    let served!: Awaited<ReturnType<typeof get>>;
+    await afterStatement(/offset 0\)\s*"attention_items"/,
+      () => q('DELETE FROM space_members WHERE user_id=$1 AND space_id = ANY($2::text[])', [person, lose.map((index) => roomsOf[index])]),
+      async () => { served = await get(person, '/api/attention?limit=1'); });
+    assert.deepEqual(served.items.map((row) => row.id), lose.includes(0) ? [] : [a], `${name}: shown`);
+    assert.ok(served.next_cursor, `${name}: the page statement found a row after the page, so the walk goes on`);
+    assert.deepEqual(decode(served.next_cursor!), lose.includes(0)
+      ? { retry: 1 }
+      : { at: at[0]!.toISOString(), id: a }, `${name}: the cursor`);
+    for (const [index, id] of items.entries()) {
+      assert.deepEqual({ ...await stored(id) }, lose.includes(index)
+        ? { state: 'resolved', resolution: 'source_access_removed' }
+        : { state: 'open_unseen', resolution: null }, `${name}: ${index === 0 ? 'A' : 'B'} as stored`);
+    }
+    // The walk goes on from there, shows every row still visible, and ends.
+    const next = await get(person, `/api/attention?limit=1&cursor=${served.next_cursor}`);
+    assert.deepEqual(next.items.map((row) => row.id), lose.includes(1) ? [] : [b], `${name}: the next page`);
+    assert.equal(next.next_cursor, null, `${name}: the walk ends`);
+  }
 });
