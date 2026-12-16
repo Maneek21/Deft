@@ -41,7 +41,7 @@ import {
 } from '@deft/db/schema';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
-import { isMessageTooLong, MESSAGE_TOO_LONG_ERROR } from '@deft/shared';
+import { isMessageTooLong, isTaskCommentTooLong, MESSAGE_TOO_LONG_ERROR, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import {
   shouldAutoExecute,
   getApprovalTier,
@@ -683,6 +683,9 @@ export async function executeTaskUpdate(
   if (!args.patch || Object.keys(args.patch).length === 0) {
     return errorResult('task_update requires a non-empty patch');
   }
+  if (typeof args.patch.comment === 'string' && isTaskCommentTooLong(args.patch.comment.trim())) {
+    return errorResult(TASK_COMMENT_TOO_LONG_ERROR);
+  }
   const updatePriorityError = taskPriorityError(args.patch.priority);
   if (updatePriorityError) return errorResult(`task_update: ${updatePriorityError}`);
   const referenceError = await employeeMentionWriteError('task_update', args, ctx);
@@ -967,6 +970,9 @@ export async function taskUpdate(
   if (!args.task_id) return errorResult('task_update requires task_id');
   if (!args.patch || Object.keys(args.patch).length === 0) {
     return errorResult('task_update requires a non-empty patch');
+  }
+  if (typeof args.patch.comment === 'string' && isTaskCommentTooLong(args.patch.comment.trim())) {
+    return errorResult(TASK_COMMENT_TOO_LONG_ERROR);
   }
   const updatePriorityError = taskPriorityError(args.patch.priority);
   if (updatePriorityError) return errorResult(`task_update: ${updatePriorityError}`);
