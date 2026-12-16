@@ -613,8 +613,8 @@ test('R4: a need statement after a question takes the create-task path, as at ba
   const { reply, compileCalls } = await turn("@Defty What's the plan? We need a task for the rollback.", {
     runQuery: async () => result(prose),
   });
-  // No change verb, so no compile (as at base); the create-task fallback asks for the project or shows the card.
+  // No change verb, so no compile; the create-task fallback asks for the project, word for word as at base.
   assert.equal(compileCalls, 0);
   assert.notEqual(reply.content, prose);
-  assert.ok(reply.metadata.defty_pending || reply.metadata.pending_actions?.length, 'a task card or a project question');
+  assert.match(reply.content, /^I need one detail before I can create the approval card\.\nPlease include the target project/);
 });
