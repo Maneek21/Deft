@@ -4,7 +4,7 @@ import pg from 'pg';
 import {db} from '../src/lib/db.js';
 import {humanTaskQuery} from '../src/lib/mcp-tools/human/domains/tasks.js';
 import {humanSearch} from '../src/lib/mcp-tools/human/domains/search.js';
-import {humanMemoryRecall, humanPlatformContext} from '../src/lib/mcp-tools/human/domains/knowledge.js';
+import {humanMemoryRecall, humanPlatformContext, humanWikiUpsert} from '../src/lib/mcp-tools/human/domains/knowledge.js';
 import {humanAttentionDigest, humanActivityQuery} from '../src/lib/mcp-tools/human/domains/triage.js';
 import {humanMemberList, humanMemberGet, humanResolveMember, humanSpaceGet, humanSpaceList, humanResolveSpace,
   humanTeamList, humanTeamGet, humanTeamContext, humanTeamWorkload} from '../src/lib/mcp-tools/human/domains/people.js';
@@ -419,3 +419,127 @@ test('recent messages never drop an explicitly requested but unresolved author',
   }
   assert.ok(!queries.some(q => q.includes('FROM messages m')));
 });
+
+for (const label of ['messages_recent', 'attention_digest', 'send_message', 'wiki_upsert'] as const) {
+  test(label + ' resolves a name with blank or null ID but never substitutes it for a supplied ID', async t => {
+    const viewer = {...ctx, scopes: ['read:messages', 'write:messages', 'write:wiki']};
+    let lookups = 0;
+    const targets: unknown[][] = [];
+    t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => fn(db));
+    t.mock.method(pg.Pool.prototype, 'query', async (q: {text:string}, values: unknown[]) => {
+      const sql = q.text;
+      if (sql.includes('from "users"')) return {rows: [['Writer']]};
+      if (sql.includes('from "org_members"')) return {rows: [['member','member']]};
+      if (sql.includes('SELECT s.id') && sql.includes('FROM spaces s')) {
+        lookups++;
+        return {rows: [{id:'chosen', name:'Readable', type:'public'}]};
+      }
+      if (sql.includes('from "space_members"') && sql.includes('"is_archived"') && values.includes('archived')) return {rows:[[true]]};
+      if (sql.includes('from "space_members"') && !sql.includes('"is_archived"')) {
+        return {rows: values.includes('archived') ? [['retained']] : []};
+      }
+      if (sql.includes('SELECT 1 FROM spaces s')) return {rows: [{ok:1}]};
+      if (sql.includes('from "space_members"') || /(?:FROM|JOIN) messages m/.test(sql)) targets.push(values);
+      return {rows: []};
+    });
+    // Null and wrong-type selectors can arrive over the wire.
+    const call = (input: Record<string, unknown>) => {
+      if (label === 'messages_recent') return humanMessagesRecent(input, viewer);
+      if (label === 'attention_digest') return humanAttentionDigest({...input, include_recent:false}, viewer);
+      if (label === 'send_message') return humanSendMessage({...input, content:'Hello'}, viewer);
+      return humanWikiUpsert({...input, scope:'space', title:'Title', content:'Text'}, viewer);
+    };
+    for (const space_id of ['archived', 'unknown', 12, false, {}]) {
+      const refused = await call({space_id, space_name:'Readable'});
+      if (label === 'send_message' && space_id === 'archived') assert.equal(refused.content[0]!.text, 'This space is archived');
+      assert.equal(refused.isError, true);
+      assert.equal(lookups, 0);
+      assert.equal(targets.length, 0);
+    }
+    if (label === 'send_message') {
+      for (const input of [
+        {target:{space_id:12, space_name:'Readable'}},
+        {space_id:' ', space_name:'Readable', target:{space_id:'unknown'}},
+        {space_id:'', target:{space_id:'archived', space_name:'Readable'}},
+      ]) {
+        assert.equal((await call(input)).isError, true);
+        assert.equal(lookups, 0);
+      }
+    }
+    for (const space_id of ['', '   ', null, undefined]) {
+      targets.length = lookups = 0;
+      const result = await call({space_id, space_name:'#Readable'});
+      assert.equal(lookups, 1, JSON.stringify({space_id}));
+      assert.ok(targets.length > 0 && targets.every(values => values.includes('chosen')));
+      // The two writes get as far as the selected room's membership check.
+      if (label === 'send_message' || label === 'wiki_upsert') assert.match(result.content[0]!.text, /not a member/i);
+      else assert.equal(result.isError, false);
+    }
+    if (label === 'messages_recent' || label === 'attention_digest') {
+      targets.length = 0;
+      for (const space_id of ['', '   ', null]) assert.equal((await call({space_id})).isError, true);
+      assert.equal(targets.length, 0);
+      assert.equal((await call({space_id:undefined, space_name:undefined})).isError, false);
+      assert.ok(targets.length > 0);
+    }
+  });
+}
+
+test('a malformed author ID cannot be silently replaced with a matching name', async t => {
+  let messageReads = 0;
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text:string}) => {
+    if (q.text.includes('from "users"')) return {rows: [['Writer']]};
+    if (q.text.includes('FROM org_members om')) return {rows: [{id:'peer', name:'Peer'}]};
+    if (q.text.includes('FROM messages m')) messageReads++;
+    return {rows: []};
+  });
+  for (const author_user_id of [false, 12, {}]) {
+    const args: Record<string, unknown> = {author_user_id, author_name:'Peer'};
+    assert.equal((await humanMessagesRecent(args, ctx)).isError, true);
+  }
+  assert.equal(messageReads, 0);
+  for (const author_user_id of ['', null]) {
+    const args: Record<string, unknown> = {author_user_id, author_name:'Peer'};
+    assert.equal((await humanMessagesRecent(args, ctx)).isError, false);
+  }
+  assert.equal(messageReads, 2);
+});
+
+for (const scope of ['read:tasks', 'read:calendar', 'read:workspace']) {
+  test('digest requires message access before room resolution with ' + scope, async t => {
+    const queries: string[] = [];
+    let active = true;
+    t.mock.method(pg.Pool.prototype, 'query', async (q: {text:string}) => {
+      queries.push(q.text);
+      if (!active) return {rows: []};
+      if (q.text.includes('from "org_members"')) return {rows: [['membership','member']]};
+      if (q.text.includes('from "orgs" inner join "org_members"')) return {rows: [['org','Name','writer','Me',null,'member']]};
+      if (q.text.includes('from "users"')) return {rows: [['Me']]};
+      if (q.text.includes('FROM spaces s')) return {rows: [{name:'Design One'}, {name:'Design Two'}]};
+      return {rows: []};
+    });
+    const viewer = {...ctx, scopes:[scope]};
+    const filters: Record<string, unknown>[] = [
+      {space_id:'joined'}, {space_id:'hidden'}, {space_name:'Design'}, {space_id:''}, {space_name:'  '},
+      {space_id:null}, {space_name:null}, {space_id:null, space_name:'Design'},
+    ];
+    for (const filter of filters) {
+      queries.length = 0;
+      const result = await humanAttentionDigest(filter, viewer);
+      assert.equal(result.isError, true);
+      assert.equal(result.content[0]!.text, 'Missing MCP scope: read:messages');
+      assert.ok(!queries.some(q => /spaces|space_members|messages|agent_actions|tasks|events/.test(q)));
+    }
+    const unfiltered = await humanAttentionDigest({space_id:undefined, space_name:undefined}, viewer);
+    assert.equal(unfiltered.isError, false);
+    active = false;
+    queries.length = 0;
+    const inactive = await humanAttentionDigest({space_id:'joined'}, viewer);
+    assert.equal(inactive.isError, false);
+    const answer = JSON.parse(inactive.content[0]!.text);
+    assert.deepEqual(answer.workspace, {});
+    assert.deepEqual(answer.unread_messages, []);
+    assert.deepEqual(answer.recommended_next_actions, []);
+    assert.equal(queries.length, 1);
+  });
+}

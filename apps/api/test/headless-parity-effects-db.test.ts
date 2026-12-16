@@ -285,9 +285,9 @@ test('native writes and receipts agree, retries read current permissions and nev
       receipts: (await db.select().from(oauthAuditEvents).where(eq(oauthAuditEvents.org_id, orgId))).length,
       broadcasts: broadcast.mock.callCount(),
     });
-    const workspaceCalls = (actor: typeof ctx) => [
+    const workspaceCalls = (actor: typeof ctx, filtered = true) => [
       () => humanPlatformContext({trigger: {space_id: room, triggering_message_id: source}}, actor),
-      () => humanAttentionDigest({space_id: room, include_recent: false}, actor),
+      () => humanAttentionDigest({space_id: filtered ? room : undefined, include_recent: false}, actor),
     ];
     for (const actor of [ctx, {...ctx, scopes: ['read:workspace']}]) {
       for (const [index, call] of workspaceCalls(actor).entries()) {
@@ -325,7 +325,14 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.equal((await humanTaskTransition({task_id: child, status: 'done'}, writer)).isError, true);
     await db.update(orgMembers).set({is_active: true, role: 'owner'}).where(membership);
     assert.deepEqual(await humanInboxMarkAllRead({idempotency_key: randomUUID()}, writer), textResult({marked_read: 0}));
-    for (const call of workspaceCalls({...ctx, scopes: ['read:workspace']})) {
+    for (const scope of ['read:workspace','read:calendar','read:tasks']) {
+      for (const filter of [{space_id: room}, {space_name:'Readable'}]) {
+        const refused = await humanAttentionDigest(filter, {...ctx, scopes:[scope]});
+        assert.equal(refused.isError, true);
+        assert.equal(refused.content[0]!.text, 'Missing MCP scope: read:messages');
+      }
+    }
+    for (const call of workspaceCalls({...ctx, scopes: ['read:workspace']}, false)) {
       const active = await call();
       assert.equal(active.isError, false);
       const response = JSON.parse(active.content[0]!.text);
@@ -438,6 +445,9 @@ test('native writes and receipts agree, retries read current permissions and nev
           assert.ok(!answer.content[0]!.text.includes(other));
         }
       }
+      // A live DM sorts before Readable. Its unavailable label sorts after it.
+      const firstRoom = JSON.parse((await humanSpaceList({limit:1}, chat)).content[0]!.text);
+      assert.deepEqual(firstRoom.map((row: {id: string}) => row.id), [visible ? dm : room]);
       const channels = JSON.parse((await humanSpaceList({query:'Readable', limit:1}, chat)).content[0]!.text);
       assert.equal(channels.length, 1);
       assert.equal(channels[0].id, room);
@@ -512,16 +522,35 @@ test('native writes and receipts agree, retries read current permissions and nev
     for (const rows of [unfiltered.unread_messages, unfiltered.mentions]) {
       assert.ok(rows.some((row: {id:string}) => row.id === unrelatedId));
     }
+    for (const [index, space_id] of ['', '  ', null].entries()) {
+      const target: Record<string, unknown> = {space_id, space_name: 'Readable'};
+      const namedSend = await humanSendMessage({...target, content: 'Named message ' + index, idempotency_key: randomUUID()}, chat);
+      assert.equal(namedSend.isError, false);
+      assert.equal(JSON.parse(namedSend.content[0]!.text).space_id, room);
+      const namedWiki = await humanWikiUpsert({...target, scope: 'space', title: 'Named page ' + index,
+        content: 'Named text', idempotency_key: randomUUID()}, ctx);
+      assert.equal(namedWiki.isError, false);
+      const page = await db.select({space: wikiPages.space_id}).from(wikiPages)
+        .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.id, JSON.parse(namedWiki.content[0]!.text).id)));
+      assert.deepEqual(page, [{space: room}]);
+      for (const read of [humanMessagesRecent, humanAttentionDigest]) {
+        const namedRead = await read(target, chat);
+        assert.equal(namedRead.isError, false);
+        assert.ok(namedRead.content[0]!.text.includes(unrelatedId));
+      }
+    }
     for (const args of [{}, {space_id: room}, {space_name: 'Readable'}]) {
       const recent = await humanMessagesRecent(args, chat);
       assert.equal(recent.isError, false);
       assert.ok(recent.content[0]!.text.includes(unrelatedId));
     }
     for (const read of [humanMessagesRecent, humanAttentionDigest]) {
-      const result = await read({space_id: dm}, chat);
-      assert.equal(result.isError, true);
-      assert.doesNotMatch(result.content[0]!.text, /unrelated activity|Readable|Direct/);
-      assert.ok(!result.content[0]!.text.includes(unrelatedId));
+      for (const args of [{space_id: dm}, {space_id: dm, space_name: 'Readable'}]) {
+        const result = await read(args, chat);
+        assert.equal(result.isError, true);
+        assert.doesNotMatch(result.content[0]!.text, /unrelated activity|Readable|Direct/);
+        assert.ok(!result.content[0]!.text.includes(unrelatedId));
+      }
     }
     await db.delete(messages).where(and(eq(messages.org_id, orgId), eq(messages.id, unrelatedId)));
     const beforeArchived = await inactiveEffects();
