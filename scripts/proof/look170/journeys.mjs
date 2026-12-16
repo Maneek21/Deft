@@ -329,7 +329,7 @@ const journeys = {
   // card's button at the top of the list. Each such button, the message box and every button in the conversation's
   // header must be clear of every toast and take a real click (Playwright refuses a click another element would catch).
   // Where one card stands for all (below 640 px wide or 500 px high) it must say "N new messages"; elsewhere each toast
-  // is its own card. On every device a covered control, or a click that does not reach it, stops the film and the job
+  // is its own card. First a burst of four within about 3 s: a card's main button, Dismiss and Details. On every device a covered control, or a click that does not reach it, stops the film and the job
   // goes red: since round 2 the rule holds at every width (a tablet too), not only on a phone.
   toasts: {
     path: '/chat?space={agentDm}',
@@ -432,6 +432,39 @@ const journeys = {
         note.checks.at(-2).clicked = true;
         await pause(1500);
       };
+      // A burst: four mentions within about 3 s, with card 1 at the foot of the messages. Right after, its main button
+      // (Review, or the button that approves), Dismiss and Details each take a press at their middle: elementFromPoint
+      // finds the button and Playwright's own click check lands on it (a trial click for the two that would answer the
+      // card; Details is pressed for real, twice). No notice, "+1 more" or summary card lies over the card or the message box.
+      {
+        const card = cards[0];
+        await card.locator('button.deft-btn-primary').first().evaluate((el) => el.scrollIntoView({ block: 'end' }));
+        await pause(600);
+        const started = Date.now();
+        await toastsArrive('a burst of four', ['the launch checklist is up.', 'the status page copy is ready.', 'the badges are at the desk.', 'the van leaves at three.'].map((w) => `${w} (burst)`));
+        note.burst_ms = Date.now() - started;
+        const parts = {
+          main: card.locator('button.deft-btn-primary').first(),
+          Dismiss: card.getByRole('button', { name: /^(Dismiss|Decline|Reject)$/ }).first(),
+          Details: card.getByRole('button', { name: 'Details', exact: true }).first(),
+        };
+        for (const [name, button] of Object.entries(parts)) await check(`a burst of four: ${name}`, button);
+        await check('a burst of four: the message box', composer);
+        const over = await card.evaluate((el) => {
+          const c = el.getBoundingClientRect();
+          return [...document.querySelectorAll('[data-notification-toasts-top], [data-notification-toast], [aria-label="Notifications"] > button')]
+            .map((n) => n.getBoundingClientRect()).filter((n) => n.height > 0 && n.left < c.right && n.right > c.left && n.top < c.bottom && n.bottom > c.top).length;
+        });
+        note.checks.push({ name: 'a burst of four: notices over the card', over });
+        if (over) throw new Error(`a burst of four: ${over} notice(s) over the approval card`);
+        await parts.main.click({ trial: true, timeout: 3000 });
+        await parts.Dismiss.click({ trial: true, timeout: 3000 });
+        await parts.Details.click({ timeout: 3000 });
+        await pause(500);
+        await parts.Details.click({ timeout: 3000 });
+        await headerClear('a burst of four');
+        await pause(7000);
+      }
       // One long toast alone: the header's buttons and the message box stay clear of it. Then it goes.
       await toastsArrive('one long toast', ['the launch checklist has grown: the venue, the badges, the press list, the live stream, the slides, the run of show and the backup plan all need a look from you before the noon review, and the van leaves at three.']);
       await check('one long toast: the message box', composer);
