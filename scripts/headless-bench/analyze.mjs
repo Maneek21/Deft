@@ -2,7 +2,7 @@ import { createReadStream, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
-import { analyzeRow, probe } from './analysis.mjs';
+import { analyzeRow, permissionRow } from './analysis.mjs';
 import { project, summarize } from './report.mjs';
 import { metricRows } from './pair.mjs';
 
@@ -18,7 +18,7 @@ function count(text) {
   return cache.get(text);
 }
 const ids = JSON.parse(readFileSync(dir + '/fixture.json', 'utf8'));
-const schema = createHash('sha256').update(readFileSync(dir + '/schema')).update(JSON.stringify(ids)).digest('hex');
+const schema = createHash('sha256').update(readFileSync(dir + '.schema')).update(JSON.stringify(ids)).digest('hex');
 const probes = [], rows = [], examples = new Map();
 let info, end;
 for await (const line of createInterface({ input: createReadStream(dir + '/samples.ndjson'), crlfDelay: Infinity })) {
@@ -31,7 +31,7 @@ for await (const line of createInterface({ input: createReadStream(dir + '/sampl
     continue;
   }
   if (sample.complete) { end = sample; continue; }
-  if (sample.probe) { probes.push(probe(sample,count)); continue; }
+  if (sample.probe) { probes.push(permissionRow(sample,count,sha,role)); continue; }
   const row = analyzeRow(sample, ids, count, sha);
   const key = [row.name, row.profile, row.stage, row.request.params.arguments?.limit, row.ok].join('/');
   if (!examples.has(key)) examples.set(key, { ...row, responses:sample.pages.map(p => project(p.wire)) });
@@ -41,9 +41,9 @@ const report = summarize(info, rows, end);
 const fixture = [role, mode, info.size.apps + 'apps'].join('/');
 const invalid = report.invalid;
 report.probes = probes;
-if (probes.some(p=>!p.valid) || ['hidden','write','module','privateCatalog','privateRead','other']
-    .some(name=>!probes.some(p=>p.name===name))) invalid.push('Missing or oversized permission probe');
-const metrics = metricRows(fixture, rows, report.timing);
+if (probes.length!==7 || probes.some(p=>!p.valid) || ['gatewayMiss','hidden','write','module','privateCatalog','privateRead','other']
+    .some(name=>!probes.some(p=>p.probe===name))) invalid.push('Missing or oversized permission probe');
+const metrics = metricRows(fixture, [...rows,...probes], report.timing);
 const save = (file, data) => writeFileSync(output + '/' + file + '.json', JSON.stringify(data));
 save('samples',rows);
 save('rpc',[...examples.values()]);

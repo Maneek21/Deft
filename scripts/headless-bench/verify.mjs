@@ -42,6 +42,13 @@ export async function catalogPages(next) {
   return pages;
 }
 
+export async function walkCatalogs(firstPages, next) {
+  return Promise.all(firstPages.map((first,i) => {
+    if (first.timedOut || first.status !== 200) return [first];
+    return catalogPages(cursor => cursor === undefined ? first : next(i,cursor));
+  }));
+}
+
 export function validateResult(request, result, ids) {
   if (result?.isError || result?.content?.length !== 1 || result.content[0].type !== 'text') return false;
   let value;

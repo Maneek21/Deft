@@ -39,9 +39,15 @@ export function summarize(info, rows, end, baseline) {
   if (required.some(key => end?.checks?.[key] !== true)) failures.add('unverified permissions');
   if (rows.filter(row => row.stage === 'cold' && row.name === 'tools/list' && row.profile === 'legacy').length !== 1) failures.add('missing cold request');
   const pairs = tools.map(name=>[name,'legacy']);
-  if (full) pairs.push(['tools/list','contributed'],['tools/list','unrelated']);
+  if (full) pairs.push(['tools/list','contributed'],['tools/list','unrelated'],['tools/list','gateway'],['tools/list','gatewayOAuth']);
   for (const profile of ['gateway','gatewayOAuth']) {
-    const lookups = rows.filter(row=>row.profile === profile);
+    const historical = rows.filter(row=>row.profile === profile);
+    const lookups = historical.filter(row=>row.stage.startsWith('lookup'));
+    const batches = historical.filter(row=>row.batchComparisons);
+    if (batches.length !== 2 + (full ? 3*(1+200+50) : 0) ||
+        historical.some(row=>row.concurrency===1 && !row.batchComparisons)) {
+      failures.add('missing historical comparison counters');
+    }
     if (lookups.length !== 2 || lookups.some((row,i)=>row.name !== 'tools/list' ||
         row.stage !== ['lookupCold','lookupWarm'][i])) failures.add('missing gateway lookup');
   }
@@ -53,10 +59,11 @@ export function summarize(info, rows, end, baseline) {
     for (const f of row.failures) failures.add(row.name + '/' + f);
     if (row.timedOut) failures.add('timeout');
     if (!row.statements || !row.reads) failures.add('missing database measurements');
-    const oauth = ['read','group','legacy','gateway','gatewayOAuth'].includes(row.profile);
-    if (row.reads > row.statements || (!row.oauthReads && oauth) ||
+    const oauth = ['read','group','legacy'].includes(row.profile);
+    const historical = ['gateway','gatewayOAuth'].includes(row.profile);
+    if (row.reads > row.statements || (!row.oauthReads && (oauth || historical)) ||
         row.name === 'task_get' && !row.taskReads) failures.add('incomplete query accounting');
-    if (oauth && !['cold','lookupCold'].includes(row.stage) && row.oauthReads !== 1) failures.add('OAuth query count');
+    if (oauth && !['cold','lookupCold'].includes(row.stage) && (row.maxAuthReads ?? row.oauthReads) !== 1) failures.add('OAuth query count');
     if (row.name === 'task_get' && (row.taskReads < 1 || row.taskReads > 2)) failures.add('point query count');
   }
   const catalogs = rows.filter(row => row.stage === 'catalog');

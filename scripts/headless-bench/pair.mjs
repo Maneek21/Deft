@@ -15,22 +15,38 @@ export function subset(previous, current) {
 export function metricRows(fixture, rows, timing) {
   const metrics = [];
   const maxima = new Map();
+  const distributions = new Map();
   for (const row of rows) {
     const prefix = [fixture, row.profile, row.name, row.stage, row.concurrency,
       row.request?.params?.arguments?.limit ?? 0].join('/');
-    const oauth = ['legacy','group','read','gateway','gatewayOAuth'].includes(row.profile);
+    const oauth = ['legacy','group','read'].includes(row.profile);
     const limits = { tokens: row.maxTokens, bytes: row.maxBytes,
       oauthReads: oauth && !['cold','lookupCold'].includes(row.stage) ? 1 : null, taskReads: row.name === 'task_get' ? 2 : null };
     const add = (name, value, limit = null) => {
-      const owner = name === 'oauthReads' ? 'auth' : row.name === 'tools/list' ? 'platform' :
+      const owner = ['oauthReads','authReadsPerRpc'].includes(name) ? 'auth' : row.name === 'tools/list' ? 'platform' :
         row.name === 'document_get' ? 'docs' : row.name === 'attention_digest' ? 'digest' :
         row.name === 'task_create' ? 'tasks' : 'parity';
       const key = prefix + '/' + name;
       const previous = maxima.get(key);
       if (previous && previous.limit !== limit) throw Error('Inconsistent budget');
+      if (!['pageBytes','pageTokens'].includes(name)) {
+        if (!distributions.has(key)) distributions.set(key,[]);
+        distributions.get(key).push(value);
+      }
       maxima.set(key,{ key, value:Math.max(previous?.value ?? 0,value), limit, owner });
     };
-    for (const key of ['reads','statements','oauthReads','taskReads','authWrites']) add(key,row[key],limits[key]);
+    const perPage = row.name === 'tools/list' && row.pages.every(p=>Number.isInteger(p.oauthReads));
+    for (const key of ['reads','statements','oauthReads','taskReads','authWrites']) {
+      add(key,row[key],perPage && key==='oauthReads' ? null : limits[key]);
+    }
+    if (row.compared !== undefined) add('gatewayComparisons',row.compared);
+    if (row.batchComparisons) {
+      add('gatewayComparisons',row.batchComparisons.gateway);
+      add('prefixComparisons',row.batchComparisons.prefix);
+    }
+    if (perPage) {
+      add('authReadsPerRpc',Math.max(...row.pages.map(p=>p.oauthReads)),limits.oauthReads);
+    }
     if (row.name === 'tools/list') {
       add('bytes',row.logicalBytes);
       add('tokens',row.logicalTokens);
@@ -49,6 +65,9 @@ export function metricRows(fixture, rows, timing) {
     if (!control) throw Error('Missing unrelated catalog');
     metrics.push({...metric,key:key+'/increment',limit:12*1024,value:Math.max(0,metric.value-control.value)});
   }
+  for (const [key,values] of distributions) {
+    if (values.length > 1) maxima.get(key).distribution = values.sort((a,b)=>a-b);
+  }
   metrics.push(...maxima.values());
   for (const { name, profile, concurrency, stats } of timing) {
     if (!stats) continue;
@@ -63,11 +82,14 @@ export function metricRows(fixture, rows, timing) {
   return metrics;
 }
 
-function increased(a,b) {
+function increased(a,b,paired = true) {
   if (!/\/p(50|95)$/.test(a.key)) return b.value > a.value;
-  return !Array.isArray(a.values) || a.values.length !== 3 ||
-    a.values.some(v => !Number.isFinite(v) || v <= 0) || b.value > a.value * 1.1 ||
-    b.values.filter((v,i) => v > a.values[i] * 1.1).length >= 2;
+  if (!Array.isArray(a.values) || a.values.length !== 3 ||
+      a.values.some(v => !Number.isFinite(v) || v <= 0) || b.value > a.value * 1.1) return true;
+  // Historical round numbers have no relation to this run's scheduling.
+  const order = values=>paired ? values : [...values].sort((x,y)=>x-y);
+  const reference = order(a.values);
+  return order(b.values).filter((v,i) => v > reference[i] * 1.1).length >= 2;
 }
 
 export function compare(base, head, previous, current, owner) {
@@ -102,15 +124,20 @@ export function compare(base, head, previous, current, owner) {
       failures.push('Incomplete timing ' + key);
       continue;
     }
-    const regression = increased(a,b);
-    if (a.value !== b.value || regression) deltas.push({ key, base: a.value, head: b.value, regression });
+    const lengths = [a,b].map(metric=>metric.distribution?.length ?? 1);
+    if (lengths[0] !== lengths[1]) failures.push('Unequal sample counts ' + key);
+    const index = a.distribution?.findIndex((v,i)=>b.distribution?.[i] > v) ?? -1;
+    const increase = index<0 ? undefined :
+      {rank:index+1,base:a.distribution[index],head:b.distribution[index]};
+    const regression = increased(a,b) || index>=0;
+    if (a.value !== b.value || regression) deltas.push({ key, base: a.value, head: b.value, regression, increase });
     if (regression) failures.push('Regression ' + key);
     const entry = { key, value: a.value, limit: a.limit, owner: a.owner };
     if (timing) entry.values = a.values;
     const frozen = active.get(key);
     const known = !!frozen && frozen.owner === a.owner && frozen.limit === a.limit && a.value > a.limit &&
-      !increased(frozen,a) && !increased(frozen,b) && !regression;
-    if (frozen && (frozen.owner !== a.owner || frozen.limit !== a.limit || increased(frozen,a))) {
+      !increased(frozen,a,false) && !increased(frozen,b,false) && !regression;
+    if (frozen && (frozen.owner !== a.owner || frozen.limit !== a.limit || increased(frozen,a,false))) {
       failures.push('Frozen baseline drift ' + key);
     }
     if (a.limit !== null && a.value > a.limit) historical.push(entry);

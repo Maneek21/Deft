@@ -23,7 +23,7 @@ test('a complete small check requires all profiles, page sizes and verified writ
   const info = { role: 'member', mode: 'quick' };
   const row = { ok: true, failures: [], statements: 4, reads: 3, taskReads: 2, oauthReads: 1, profile: 'legacy', round:1, concurrency:1 };
   const rows = [
-    ...['gateway','gatewayOAuth'].flatMap(profile=>['lookupCold','lookupWarm'].map(stage=>({...row,profile,stage,name:'tools/list'}))),
+    ...['gateway','gatewayOAuth'].flatMap(profile=>['lookupCold','lookupWarm'].map(stage=>({...row,profile,stage,name:'tools/list',batchComparisons:{gateway:0,prefix:0}}))),
     { ...row, stage: 'cold', name: 'tools/list' },
     ...['legacy', 'read', 'group', 'personal', 'employee'].map(profile => ({ ...row, stage: 'catalog', profile, name: 'tools/list' })),
     ...[1, 20, 50].map(limit => ({ ...row, name: 'list_my_tasks', stage: 'growth',
@@ -61,14 +61,22 @@ test('all nine cells require the correct timed catalog profiles and permission r
     const tools = ['tools/list','task_get','list_my_tasks','attention_digest','search'];
     if (role!=='guest') tools.push('document_get','task_create');
     const pairs = tools.map(t=>[t,'legacy']);
-    if (mode!=='quick') pairs.push(['tools/list','contributed'],['tools/list','unrelated']);
+    if (mode!=='quick') pairs.push(['tools/list','contributed'],['tools/list','unrelated'],['tools/list','gateway'],['tools/list','gatewayOAuth']);
     for (const [tool,p] of pairs) for (let r=1;r<=(mode==='quick'?1:3);r++) {
       add(tool,'warmup',p,r);
       if (mode!=='quick') for (const c of [1,4]) for (let i=0;i<200;i++) add(tool,'warm',p,r,c);
     }
     const checks = {hiddenTaskDenied:true,readOnlyWriteDenied:true,moduleParity:true,privateRead:true,unrelatedCredentialDenied:true};
     const end = {complete:true,writes:role==='guest'?0:mode==='quick'?1:1203,checks};
-    assert.deepEqual(summarize(info,rows,end).invalid,[]);
+    for (const row of rows.filter(r=>r.profile.startsWith('gateway'))) {
+      row.oauthReads=3;
+      row.reads=row.statements=4;
+      if (row.concurrency===1 || rows.indexOf(row)%4===0) row.batchComparisons={gateway:0,prefix:0};
+    }
+    assert.deepEqual(summarize(info,rows,end).failures,[]);
+    delete rows[1].batchComparisons;
+    assert.ok(summarize(info,rows,end).invalid.length);
+    rows[1].batchComparisons={gateway:0,prefix:0};
     rows[1].stage = 'lookupCold';
     assert.ok(summarize(info,rows,end).invalid.length);
     rows[1].stage = 'lookupWarm';

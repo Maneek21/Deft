@@ -2,7 +2,7 @@ import { registerHooks } from 'node:module';
 import { quota } from './quota.mjs';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { catalogPages } from '../../../../scripts/headless-bench/verify.mjs';
+import { walkCatalogs } from '../../../../scripts/headless-bench/verify.mjs';
 import { Hono } from 'hono';
 
 const [mode, role, dir] = process.argv.slice(2);
@@ -68,7 +68,7 @@ async function run() {
   if (mode !== 'quick') {
     phase = 'quota';
     cpu = quota(mode);
-    writeFileSync(dir + '/cpu.json',JSON.stringify(cpu));
+    writeFileSync(dir + '/cpu-'+round+'.json',JSON.stringify(cpu));
     if (!cpu.valid) throw Error('CPU quota');
   }
   phase = 'fixture-read';
@@ -76,6 +76,7 @@ async function run() {
   phase = 'credentials';
   const tokens = Object.assign(await credentials(ids, round),local.tokens);
   const { measure } = await import('./observe.mjs');
+  const { mcpTokenVerificationCacheForTests:cache } = await import('../../src/lib/mcp-token.ts');
   const { mcpServerV1Routes } = await import('../../src/routes/mcp-server-v1.ts');
   const app = new Hono().route('/api/mcp/v1', mcpServerV1Routes);
   const save = row => appendFileSync(dir + '/samples.ndjson', JSON.stringify(row) + '\n');
@@ -97,7 +98,7 @@ async function run() {
   const critical = [catalog(), point, list(20), search, digest];
   if (role !== 'guest') critical.push(document, write);
 
-  if (mode !== 'quick') critical.push(catalog('unrelated'),catalog('contributed'));
+  if (mode !== 'quick') critical.push(catalog('unrelated'),catalog('contributed'),catalog('gateway'),catalog('gatewayOAuth'));
 
   async function batch(tool, stage, concurrency = 1) {
     const { name, kind, profile = 'legacy' } = tool;
@@ -106,23 +107,17 @@ async function run() {
       params:tool.args ? { name, arguments:tool.args() } : {},
     }));
     // No response logging, projection, parsing or disk activity while a sibling is timed.
+    const before = cache.stats();
     const results = await Promise.all(requests.map(req => measure(app,tokens[profile],req)));
-    const all = results.map(first => [first]);
-    if (!tool.args) {
-      for (const [i,first] of results.entries()) {
-        if (first.timedOut || first.status !== 200) continue;
-        try {
-          all[i] = await catalogPages(cursor => cursor === undefined ? first :
-            measure(app,tokens[profile],{...requests[i],params:{cursor}}));
-        } catch {
-          save({ stage,name,kind,profile,concurrency,round,request:requests[i],pages:[first] });
-          throw Error('Catalog incomplete');
-        }
-      }
-    }
+    const all = tool.args ? results.map(first => [first]) :
+      await walkCatalogs(results,(i,cursor)=>measure(app,tokens[profile],{...requests[i],params:{cursor}}));
+    const after = cache.stats();
+    const comparisons = { gateway:after.gateway_compares-before.gateway_compares,
+      prefix:after.prefix_compares-before.prefix_compares };
     for (const [i,pages] of all.entries()) {
       const request = requests[i];
-      save({ stage,name,kind,profile,concurrency,round,request,pages });
+      save({ stage,name,kind,profile,concurrency,round,request,pages,
+        batchComparisons:i===0 ? comparisons : undefined });
       if (pages.some(p => p.timedOut)) throw Error('Timeout');
       if (tool === write) {
         const payload = JSON.parse(JSON.parse(pages[0].wire).result.content[0].text);
@@ -134,6 +129,11 @@ async function run() {
   if (round === 1) {
     await batch(catalog(), 'cold');
     for (const profile of Object.keys(tokens)) await batch(catalog(profile),'catalog');
+    // A fresh credential cannot match any hash. This scan is independent of DB row order.
+    const before = cache.stats();
+    const miss = await measure(app,randomBytes(32).toString('base64url'),{jsonrpc:'2.0',id:1,method:'tools/list',params:{}});
+    const compared = cache.stats().gateway_compares-before.gateway_compares;
+    save({ ...miss, probe:'gatewayMiss', kind:'denied', compared, population:profiles[role].gateways });
     for (const [profile,token] of Object.entries(local.gateways)) {
       tokens[profile] = token;
       phase = profile;
@@ -143,6 +143,7 @@ async function run() {
     phase = 'growth';
     for (const n of [1,20,50]) await batch(list(n),'growth');
   }
+  Object.assign(tokens,local.gateways);
   for (const tool of critical) {
     phase = tool.name;
     await batch(tool,'warmup');

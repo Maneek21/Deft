@@ -1,5 +1,8 @@
+import { isDeepStrictEqual } from 'node:util';
 import { inspect } from './gates.mjs';
-import { checkNames, comparable, validateResult } from './verify.mjs';
+import { checkNames, comparable, validateResult, denial, privateRead } from './verify.mjs';
+
+const originalBase = '85688a3d3f346ad289042f5b5c48a3d624ae82b7';
 
 export function analyzeRow(sample, ids, count, sha) {
   const { stage, name, kind, profile, concurrency, round, request, pages } = sample;
@@ -16,7 +19,9 @@ export function analyzeRow(sample, ids, count, sha) {
       (!catalog && (request.params?.name !== name || pages.length !== 1)) || !pages.length) fail('request');
   for (const [i,page] of pages.entries()) {
     const metrics = inspect(page.wire, page.status, kind, count, catalog);
-    row.pages.push({ bytes:metrics.bytes, tokens:metrics.tokens, status:page.status });
+    row.pages.push({ bytes:metrics.bytes, tokens:metrics.tokens, status:page.status,oauthReads:page.oauthReads });
+    row.maxAuthReads = Math.max(row.maxAuthReads ?? 0,page.oauthReads);
+    if (!Number.isInteger(page.oauthReads) || page.oauthReads < 1) fail('missing authentication reads');
     row.maxBytes = metrics.maxBytes;
     row.maxTokens = metrics.maxTokens;
     row.bytes += metrics.bytes;
@@ -59,6 +64,12 @@ export function analyzeRow(sample, ids, count, sha) {
     row.logicalTokens = count(logical);
     try { checkNames(profile, ids.role, names, sha); } catch { fail('catalog permissions or coverage'); }
   }
+  if (['gateway','gatewayOAuth'].includes(profile)) row.credential='historical employee';
+  if (sample.batchComparisons) {
+    const {gateway,prefix} = sample.batchComparisons;
+    if (![gateway,prefix].every(n=>Number.isSafeInteger(n) && n>=0)) fail('invalid comparison counters');
+    row.batchComparisons = {gateway,prefix};
+  }
   if (row.maxBytes && row.pages.some(p=>p.bytes > row.maxBytes)) row.failures.push('bytes');
   if (row.pages.some(p=>p.tokens > row.maxTokens)) {
     row.failures.push('tokens');
@@ -73,4 +84,58 @@ export function probe({probe:name,wire,status,kind},count) {
   const {bytes,tokens,maxTokens,maxBytes} = metrics;
   return { name,status,bytes,tokens,maxTokens,maxBytes,
     valid:metrics.ok !== denied && tokens <= maxTokens && (!maxBytes || bytes <= maxBytes) };
+}
+
+
+// The raw cap applies before replacing verified fixture identifiers for comparisons.
+export function permissionRow(sample,count,sha,role) {
+  const {probe:name,wire,status,kind} = sample;
+  if (name === 'privateCatalog') {
+    const row = analyzeRow({stage:'permission',profile:'private',kind:'legacy',name:'tools/list',
+      concurrency:1,request:{jsonrpc:'2.0',id:1,method:'tools/list',params:{}},pages:sample.pages},
+      {role:'owner'},count,sha);
+    return {...row,probe:name,valid:row.ok && !row.failures.length};
+  }
+  const oauth = ['hidden','write','module'].includes(name);
+  const row = {...probe(sample,count),probe:name,stage:'permission',profile:oauth?'read':'personal',concurrency:1};
+  for (const key of ['oauthReads','reads','statements','authWrites','taskReads']) {
+    row[key] = sample[key];
+    if (!Number.isSafeInteger(row[key]) || row[key]<0) row.valid=false;
+  }
+  if (sample.authCalls!==1 || sample.timedOut!==false || !Number.isFinite(sample.ms) || !(sample.ms>0) ||
+      !row.oauthReads || row.reads!==row.oauthReads+row.taskReads || row.reads>row.statements) row.valid=false;
+  try {
+    const rpc = JSON.parse(wire);
+    if (name==='gatewayMiss') {
+      row.compared=sample.compared;
+      row.population=sample.population;
+      if (status!==401 || sample.population!==({member:2,guest:10,admin:50})[role] ||
+          (sha===originalBase && row.compared!==row.population) ||
+          !Number.isInteger(row.compared) || row.compared<0 || row.compared>row.population ||
+          !isDeepStrictEqual(rpc,{jsonrpc:'2.0',id:1,error:{code:-32001,message:'Invalid bearer token',
+            data:{status:401,code:'unauthorized'}}})) row.valid=false;
+    } else if ((name==='module' && role!=='guest') || name==='privateRead') {
+      if (kind!=='point') row.valid=false;
+      const item=rpc.result.content[0];
+      const value=JSON.parse(item.text);
+      if (name==='privateRead') privateRead(rpc,value.grant_id);
+      else if (value.data?.name!=='Sample vendor' || value.resource_id!=='module_record:'+value.id) row.valid=false;
+      for (const key of ['created_at','updated_at','expires_at']) {
+        if (key in value && new Date(value[key]).toISOString()===value[key]) value[key]='2026-12-16T00:00:00.000Z';
+      }
+      for (const key of ['id','grant_id','installation_id','resource_id']) {
+        if (key in value) value[key]=value[key].replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi,
+          '19511a83-34b7-495b-84eb-ad77b902b33a');
+      }
+      item.text=JSON.stringify(value);
+      row.logicalTokens=count(JSON.stringify(rpc.result));
+    } else {
+      const reason={hidden:'task_get: task not found',write:'write:tasks',
+        module:JSON.stringify({error:'App not found',code:'MODULE_NOT_FOUND'}),
+        other:'Private App context is unavailable for this credential.'}[name];
+      if (!reason || kind!=='denied') row.valid=false;
+      denial(status,rpc,reason);
+    }
+  } catch { row.valid=false; }
+  return row;
 }

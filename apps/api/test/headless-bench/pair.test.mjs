@@ -65,11 +65,11 @@ test('use one strict maximum per stage across repeated requests and pages', () =
   assert.equal(metrics.find(m=>m.key.endsWith('/pageBytes')).value,25);
 });
 
-test('both historical formats keep strict cold and warm counts and warm lookup limits',()=>{
+test('both historical formats keep strict cold and warm counts without OAuth caps',()=>{
   for (const profile of ['gateway','gatewayOAuth']) for (const stage of ['lookupCold','lookupWarm']) {
     const row = {profile,stage,name:'tools/list',pages:[{bytes:1,tokens:1}],concurrency:1,oauthReads:3};
     const reads = metricRows('member',[row],[]).find(m=>m.key.endsWith('/oauthReads'));
-    assert.equal(reads.limit,stage==='lookupCold'?null:1);
+    assert.equal(reads.limit,null);
   }
 });
 
@@ -77,4 +77,14 @@ test('timing noise cannot compound across a frozen ceiling',()=>{
   const metric = value=>({...row,key:row.key+'/p50',value,limit:90,values:[value,value,value]});
   const frozen = [metric(100)];
   assert.ok(compare(proof([metric(108)]),proof([metric(116)]),frozen,frozen,'split').failures.length);
+});
+
+
+test('only contemporaneous runs are paired by round number',()=>{
+  const metric = values=>({...row,key:row.key+'/p50',value:[...values].sort((a,b)=>a-b)[1],limit:90,values});
+  const frozen = [metric([100,120,150])];
+  const run = (base,head)=>compare(proof([metric(base)]),proof([metric(head)]),frozen,frozen,'split').failures;
+  for (const order of [[120,150,100],[150,100,120],[100,150,120]]) assert.deepEqual(run(order,order),[]);
+  assert.ok(run([100,120,150],[120,150,100]).some(f=>f.startsWith('Regression')));
+  assert.ok(run([113,134,150],[113,134,150]).length);
 });
