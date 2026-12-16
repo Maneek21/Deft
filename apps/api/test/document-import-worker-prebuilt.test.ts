@@ -106,7 +106,7 @@ test('the build replaces only its own two files in its output folder', async () 
   assert.equal(await readFile(join(built.dir, UNRELATED_FILE_IN_BUILD_DIR), 'utf8'), "not the build's\n");
 });
 
-test('the manifest lists the worker entry, the build script, the lockfile, package.json and tsconfig files', async () => {
+test('the manifest lists the worker entry, the build script, the lockfile and package.json files, and no tsconfig file', async () => {
   const manifest = JSON.parse(await readFile(join(built.dir, IMPORT_WORKER_MANIFEST_FILE), 'utf8')) as { format: string; inputs: Record<string, string> };
   const paths = Object.keys(manifest.inputs);
   assert.equal(manifest.format, IMPORT_WORKER_MANIFEST_FORMAT);
@@ -117,13 +117,26 @@ test('the manifest lists the worker entry, the build script, the lockfile, packa
     'package.json',
     'apps/api/package.json',
     'packages/doc-schema/package.json',
-    'tsconfig.json',
-    'apps/api/tsconfig.json',
   ]) {
     assert.ok(paths.includes(required), `the manifest lists ${required}`);
   }
   assert.ok(paths.some((p) => /^node_modules\/\.pnpm\/[^/]+\/node_modules\/(@[^/]+\/)?[^/]+\/package\.json$/.test(p)), 'the manifest lists bundled npm packages\' package.json');
   assert.ok(paths.every((p) => !p.includes('\\') && !p.startsWith('/') && !p.split('/').includes('..')), 'every path is canonical');
+  // The build passes its TypeScript settings to esbuild inline, so no tsconfig file decides the bundle.
+  assert.deepEqual(paths.filter((p) => /(^|\/)[tj]sconfig[^/]*\.json$/.test(p)), []);
+});
+
+test('every manifest input is copied into the runtime image, where the API checks it', async () => {
+  // The runner stage of the Dockerfile copies these paths from the builder stage.
+  const dockerfile = await readFile(new URL('../../../Dockerfile', import.meta.url), 'utf8');
+  const runnerAt = dockerfile.search(/^FROM \S+ AS runner\s*$/m);
+  assert.ok(runnerAt > 0, 'found the runner stage');
+  const runner = dockerfile.slice(runnerAt);
+  const copied = [...runner.matchAll(/^COPY --from=builder \/app\/(\S+) \S+\s*$/gm)].map((m) => m[1]!.replace(/\/$/, ''));
+  assert.ok(copied.includes('apps/api') && copied.includes('node_modules'), 'found the runner COPY lines');
+  const manifest = JSON.parse(await readFile(join(built.dir, IMPORT_WORKER_MANIFEST_FILE), 'utf8')) as { inputs: Record<string, string> };
+  const notCopied = Object.keys(manifest.inputs).filter((p) => !copied.some((c) => p === c || p.startsWith(`${c}/`)));
+  assert.deepEqual(notCopied, [], 'inputs the runtime image would not have');
 });
 
 test('the manifest check refuses a missing, tampered or stale bundle, or a manifest without the worker entry', async () => {

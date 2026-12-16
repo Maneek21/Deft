@@ -1548,6 +1548,9 @@ jobs:
             if [ "$attempt" = 30 ]; then
               echo 'the API did not log that it chose the prebuilt import worker entry'
               docker logs deft-browser-app 2>&1 | grep -F '[document-import] import worker entry' || true
+              # Says why the bundle was refused, naming the first failing input.
+              docker exec -u node deft-browser-app sh -c \
+                'cd /app/apps/api && node --import tsx src/scripts/import-worker-smoke.ts' || true
               exit 1
             fi
             sleep 2

@@ -23,9 +23,10 @@ export type ImportWorkerManifest = {
   bundleSha256: string;
   /**
    * What decides the bundle, as canonical paths relative to the repository
-   * root, each with its sha256: every module bundled in, the nearest
-   * `package.json` files of those modules, the `tsconfig` files esbuild read,
-   * `pnpm-lock.yaml` and the build script itself.
+   * root, each with its sha256: every module bundled in, the `package.json`
+   * files above each of them, `pnpm-lock.yaml` and the build script itself
+   * (which holds every esbuild setting, TypeScript settings included: no
+   * tsconfig file is read). Every input must also exist in the runtime image.
    */
   inputs: Record<string, string>;
 };

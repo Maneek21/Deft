@@ -45,24 +45,6 @@ async function packageJsonsAbove(dir: string, seen: Map<string, string | null>):
   return out;
 }
 
-/** The tsconfig esbuild reads for a source file outside node_modules: the nearest one, and what it extends. */
-async function tsconfigChainFor(dir: string): Promise<string[]> {
-  let nearest: string | null = null;
-  for (let d = dir; ; d = dirname(d)) {
-    for (const name of ['tsconfig.json', 'jsconfig.json']) {
-      if (!nearest && (await exists(join(d, name)))) nearest = join(d, name);
-    }
-    if (nearest || d === repoRoot || dirname(d) === d) break;
-  }
-  const chain: string[] = [];
-  for (let file = nearest; file && !chain.includes(file);) {
-    chain.push(file);
-    const extendsPath = /"extends"\s*:\s*"([^"]+)"/.exec(await readFile(file, 'utf8'))?.[1];
-    file = extendsPath?.startsWith('.') ? resolve(dirname(file), extendsPath) : null;
-  }
-  return chain;
-}
-
 export async function buildImportWorkerBundle(outDir = DEFAULT_IMPORT_WORKER_OUT_DIR): Promise<{ bundlePath: string; manifestPath: string; manifest: ImportWorkerManifest }> {
   const bundlePath = join(outDir, IMPORT_WORKER_BUNDLE_FILE);
   const manifestPath = join(outDir, IMPORT_WORKER_MANIFEST_FILE);
@@ -84,6 +66,12 @@ export async function buildImportWorkerBundle(outDir = DEFAULT_IMPORT_WORKER_OUT
     // bundler-only `module` condition and field.)
     conditions: ['node'],
     mainFields: ['main'],
+    // TypeScript settings given here instead of read from tsconfig files, so
+    // no file outside this script decides how the sources compile (the image
+    // does not ship the root tsconfig.json). `target` is the one setting of the
+    // repository's tsconfig files that changes esbuild's output (class
+    // fields); the bundle is byte-identical to one built from those files.
+    tsconfigRaw: { compilerOptions: { target: 'ES2022' } },
     // Bundled CommonJS packages call require() for Node built-ins.
     banner: { js: "import { createRequire as __deftCreateRequire } from 'node:module';\nconst require = __deftCreateRequire(import.meta.url);" },
     legalComments: 'eof',
@@ -99,9 +87,6 @@ export async function buildImportWorkerBundle(outDir = DEFAULT_IMPORT_WORKER_OUT
     const absolute = resolve(repoRoot, input);
     files.add(absolute);
     for (const pkg of await packageJsonsAbove(dirname(absolute), seenDirs)) files.add(pkg);
-    if (!absolute.split(sep).includes('node_modules')) {
-      for (const tsconfig of await tsconfigChainFor(dirname(absolute))) files.add(tsconfig);
-    }
   }
 
   const inputs: Record<string, string> = {};
