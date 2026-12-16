@@ -9,7 +9,8 @@
  *
  * Every compared fixture is also measured at the ordinary pool: how many connections one request holds at once, and
  * for how long in all. Home's own reads run two at a time; a read's own lookups (waiting comments, mention names) may
- * ask for more, and the pool's size bounds both. Hold times are printed, and flagged where they are not lower.
+ * ask for more, and the pool's size bounds both. With nothing of the person's to read, Home holds one connection. The
+ * median time held is printed for every fixture, and the last test fails on any that is not strictly lower.
  *
  * Run: pnpm --filter @deft/api test test/speed-dashboard-db.test.ts
  */
@@ -36,7 +37,7 @@ let fx: DrivesFixture;
 
 // What one request asks of the database: every statement of the app's connections, the rows each returns, and the
 // time each takes. The fixture's own connection is left out, and so is the setting a new connection is given.
-const counter = { on: false, statements: 0, rows: 0, ms: 0 };
+const counter = { on: false, statements: 0, rows: 0, ms: 0, texts: [] as string[] };
 const realQuery = pg.Client.prototype.query as (...args: any[]) => any;
 pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
   const text: string = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
@@ -44,6 +45,7 @@ pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
   const started = performance.now();
   const done = (result?: { rows?: unknown[] }) => {
     counter.statements += 1;
+    counter.texts.push(text);
     counter.rows += result?.rows?.length ?? 0;
     counter.ms += performance.now() - started;
   };
@@ -227,7 +229,7 @@ after(async () => {
 
 /** One request, with what it asked of the database. */
 async function call(userId: string, path: string) {
-  Object.assign(counter, { on: true, statements: 0, rows: 0, ms: 0 });
+  Object.assign(counter, { on: true, statements: 0, rows: 0, ms: 0, texts: [] });
   const started = performance.now();
   const response = await fx.request(userId, 'GET', path);
   const bytes = Buffer.from(await response.arrayBuffer());
@@ -235,7 +237,7 @@ async function call(userId: string, path: string) {
   counter.on = false;
   const text = bytes.toString('utf8');
   assert.equal(response.status, 200, text);
-  return { bytes, text, statements: counter.statements, rows: counter.rows, ms: counter.ms, wall };
+  return { bytes, text, statements: counter.statements, texts: counter.texts, rows: counter.rows, ms: counter.ms, wall };
 }
 
 /** The route as it was and as it is, asked at one instant. Only `Date` stands still; `performance.now` runs on. */
@@ -348,6 +350,26 @@ async function atThePool(t: TestContext, label: string, userId: string, zone: st
     + `projects ${projects}, pool max ${max} | before: ${shown(before)} | after: ${shown(after)}`);
 }
 
+/** What a loop over chats or projects sends for each, and the one statement each that does such a loop's work now. */
+const LOOP_STATEMENT = /^with "counted" as |from "messages"(?: inner join "users" on "messages"\."user_id" = "users"\."id")? where \("messages"\."space_id" = |from "tasks" where \("tasks"\."project_id" = /;
+/** One of the four lists of the person's own tasks. */
+const OWN_LIST = /from "tasks" inner join "projects" .* where \("tasks"\."assignee_id" = \$1 and/;
+
+type Answer = { text: string; statements: number; texts: string[] };
+/**
+ * The chats' and projects' statements counted for themselves, so that statements left out elsewhere can hide none
+ * among them: before, one per chat, one more per unread one and three per project; now three at most. Everything
+ * else is sent as often as before, but for the four lists where the person has no task of their own.
+ */
+function assertLoops(was: Answer, is: Answer, userId: string, size: { all: number; unread: number }, line: string) {
+  const loops = (side: Answer) => side.texts.filter((text) => LOOP_STATEMENT.test(text)).length;
+  const body = JSON.parse(was.text);
+  const own = body.my_work.some((task: { assignee_id: string }) => task.assignee_id === userId);
+  assert.equal(loops(was), size.all + size.unread + 3 * body.projects.length, `the loops' statements before: ${line}`);
+  assert.ok(loops(is) <= 3, `${loops(is)} statements for chats and projects: ${line}`);
+  assert.equal(is.statements - loops(is), was.statements - loops(was) - (own ? 0 : 4), `the other statements: ${line}`);
+}
+
 /** Fails at the first byte two answers differ in, showing what surrounds it: whole answers are cut short in a log. */
 function assertSameBytes(is: Buffer, was: Buffer, label: string) {
   if (is.equals(was)) return;
@@ -396,7 +418,9 @@ test('Home answers the same bytes as before, with at most three statements for i
       assert.ok(is.statements - rest <= 3, line);
       assert.ok(is.statements <= was.statements, line);
       assert.ok(is.rows <= was.rows, line);
+      assertLoops(was, is, id, { all, unread }, line);
       await atThePool(t, `${who}${zone}`, id, zone, 'none');
+      if (who === 'outsider') assert.equal(measured.at(-1)!.after.peak, 1, `nothing to read, one connection: ${line}`);
     }
   }
 });
@@ -467,6 +491,7 @@ test('the same bytes, at most three statements, with more than two hundred unrea
   assert.ok(rest > 0, `the counter missed statements: ${line}`);
   assert.ok(is.statements - rest <= 3, line);
   assert.ok(is.rows <= was.rows, line);
+  assertLoops(was, is, person, { all, unread }, line);
   await atThePool(t, 'many chats', person, '', 'none');
 });
 
@@ -563,10 +588,57 @@ test('twelve waiting document comments fill the pool, before and after, and no f
   assert.ok(before.waiting > 0 && after.waiting > 0, 'and more of them wait for it');
 });
 
-test('at the pool, over every compared fixture: never more connections at once than before', { skip }, (t) => {
+// Each list has a person here for whom it is the only one with a row, so a list left out wrongly would show.
+test('the lists of one\'s own tasks: none, only a shared task, and one row in each list, byte for byte', { skip }, async () => {
+  const work = await project('Own lists');
+  const lists = ['due_today', 'due_this_week', 'overdue', 'in_progress'] as const;
+  type Case = { name: string; task?: { own: boolean; status?: string; due?: string }; open: number; held: Array<(typeof lists)[number]> };
+  const cases: Case[] = [
+    { name: 'no task at all', open: 0, held: [] },
+    { name: 'only named on another person\'s task', task: { own: false, due: day(0) }, open: 1, held: [] },
+    { name: 'own task done', task: { own: true, status: 'done', due: day(-1) }, open: 0, held: [] },
+    { name: 'due today', task: { own: true, due: day(0) }, open: 1, held: ['due_today'] },
+    { name: 'due this week', task: { own: true, due: day(3) }, open: 1, held: ['due_this_week'] },
+    { name: 'overdue', task: { own: true, due: day(-2) }, open: 1, held: ['overdue'] },
+    { name: 'in progress', task: { own: true, status: 'in_progress' }, open: 1, held: ['in_progress'] },
+  ];
+  for (const one of cases) {
+    const person = await fx.addPerson();
+    if (one.task) {
+      const id = await task(work, { assignee: one.task.own ? person : fx.people.member2, status: one.task.status, due: one.task.due });
+      if (!one.task.own) await q('INSERT INTO task_assignees (id, task_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), id, person]);
+    }
+    const { was, is } = await pair(person, '?tz=UTC');
+    assertSameBytes(is.bytes, was.bytes, one.name);
+    const body = JSON.parse(was.text);
+    assert.equal(body.my_work.length, one.open, one.name);
+    assert.deepEqual(lists.map((list) => body[list].length), lists.map((list) => (one.held.includes(list) ? 1 : 0)), one.name);
+    // Asked for exactly when My Work holds a task of one's own.
+    const own = one.task?.own === true && one.open === 1;
+    assert.equal(is.texts.filter((text) => OWN_LIST.test(text)).length, own ? 4 : 0, one.name);
+    assert.equal(was.texts.filter((text) => OWN_LIST.test(text)).length, 4, one.name);
+  }
+});
+
+// The fixtures with nothing to read differ the least, so they are measured a second time, by the same rounds.
+test('nothing to read, measured a second time: still one connection', { skip }, async (t) => {
+  for (const zone of ['', '?tz=Pacific/Kiritimati', '?tz=America/Los_Angeles']) {
+    await atThePool(t, `repeat: outsider${zone}`, fx.people.outsider, zone, 'none');
+  }
+});
+
+test('at the pool, over every compared fixture: never more connections at once than before, and held for less', { skip }, (t) => {
   assert.equal(ordinary.options.max, 4);
-  // Seven viewers in three zones, the many chats, the two ways round of the ties, the waiting comments.
-  assert.equal(measured.length, 7 * 3 + 1 + 2 + 1, 'a fixture was not measured');
+  // Seven viewers in three zones, the many chats, the two ways round of the ties, the waiting comments; then the
+  // three with nothing to read once more.
+  const repeats = measured.filter((one) => one.label.startsWith('repeat: '));
+  assert.deepEqual([measured.length - repeats.length, repeats.length], [7 * 3 + 1 + 2 + 1, 3], 'a fixture was not measured');
+  const empty = measured.filter((one) => one.label.includes('outsider'));
+  for (const one of empty) {
+    t.diagnostic(`[speed-dashboard-pool] nothing to read | ${one.label} | peak ${one.before.peak} -> ${one.after.peak} | held median `
+      + `${median(one.before.held).toFixed(2)} -> ${median(one.after.held).toFixed(2)} ms | ${one.lower ? 'lower' : 'NOT LOWER'}`);
+  }
+  assert.deepEqual(empty.map((one) => one.after.peak), [1, 1, 1, 1, 1, 1]);
   const most = { before: Math.max(...measured.map((one) => one.before.peak)), after: Math.max(...measured.map((one) => one.after.peak)) };
   const alone = Math.max(...measured.filter((one) => one.fan === 'none').map((one) => one.after.peak));
   const losses = measured.filter((one) => !one.lower).map((one) => one.label);
@@ -575,4 +647,5 @@ test('at the pool, over every compared fixture: never more connections at once t
   t.diagnostic(`[speed-dashboard-pool] median held time not lower in ${losses.length} of ${measured.length} fixtures: ${losses.join('; ') || 'none'}`);
   assert.equal(most.before, 4);
   assert.ok(most.after <= most.before);
+  assert.deepEqual(losses, [], 'the median time connections are held is strictly lower in every fixture');
 });

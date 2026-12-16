@@ -37,17 +37,18 @@ const UNREAD_PREVIEW_LENGTH = 80;
 const HOME_READ_CONCURRENCY = 2;
 
 /**
- * Runs independent reads, at most `limit` at a time, and gives each result under its read's name. After one fails no
- * further read starts; those already running finish, and then the first failure is thrown.
+ * Runs independent reads in their order, on `start` lanes to begin with. A read that finds there is something to read
+ * calls `widen`, and from then on up to `limit` run at a time. Each result is given under its read's name. After one
+ * fails no further read starts; those already running finish, and then the first failure is thrown.
  */
 async function readTogether<T extends Record<string, () => Promise<unknown>>>(
-  limit: number, reads: T,
+  start: number, limit: number, reads: (widen: () => void) => T,
 ): Promise<{ [K in keyof T]: Awaited<ReturnType<T[K]>> }> {
-  const queue = Object.entries<() => Promise<unknown>>(reads);
   const results: Record<string, unknown> = {};
   const failures: unknown[] = [];
+  const lanes: Array<Promise<void>> = [];
   let next = 0;
-  await Promise.all(Array.from({ length: limit }, async () => {
+  const lane = async (): Promise<void> => {
     while (failures.length === 0 && next < queue.length) {
       const [name, read] = queue[next++]!;
       try {
@@ -56,7 +57,14 @@ async function readTogether<T extends Record<string, () => Promise<unknown>>>(
         failures.push(error);
       }
     }
-  }));
+  };
+  const widen = () => {
+    while (lanes.length < limit) lanes.push(lane());
+  };
+  const queue = Object.entries<() => Promise<unknown>>(reads(widen));
+  while (lanes.length < start) lanes.push(lane());
+  // By index: a lane may be added while an earlier one is waited for. A lane never rejects.
+  for (let at = 0; at < lanes.length; at += 1) await lanes[at];
   if (failures.length > 0) throw failures[0];
   return results as { [K in keyof T]: Awaited<ReturnType<T[K]>> };
 }
@@ -83,13 +91,38 @@ dashboardRoutes.get('/', async (c) => {
     const tomorrow = calendarDayInZone(viewerTz, 1, now);
     const weekLastDay = calendarDayInZone(viewerTz, 7, now);
 
-    // Independent reads, run together. Each gives the same rows whatever order they finish in.
+    // My Work — all non-terminal tasks where caller is the primary assignee OR listed as an additional assignee
+    // (Phase 0.3). This is the source-of-truth aggregation for the dashboard kanban. It is read first, alone: the four
+    // lists of the person's own tasks below are each a part of it, by the same conditions, so without a task of their
+    // own in it they are not asked for.
+    const myWork = await db.select({
+      id: tasks.id, number: tasks.number, title: tasks.title,
+      status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
+      updated_at: tasks.updated_at, assignee_id: tasks.assignee_id,
+      project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
+    })
+      .from(tasks)
+      .innerJoin(projects, eq(tasks.project_id, projects.id))
+      .where(and(
+        eq(tasks.org_id, user.org_id),
+        eq(tasks.is_deleted, false),
+        eq(projects.is_deleted, false),
+        eq(projects.is_archived, false),
+        sql`${tasks.status} NOT IN ('done', 'cancelled')`,
+        sql`(${tasks.assignee_id} = ${user.id} OR ${tasks.id} IN (SELECT ${taskAssignees.task_id} FROM ${taskAssignees} WHERE ${taskAssignees.user_id} = ${user.id}))`,
+      ))
+      .orderBy(tasks.priority, tasks.due_date);
+    const hasOwnTask = myWork.some((task) => task.assignee_id === user.id);
+
+    // The other reads do not depend on each other; each gives the same rows whatever order they finish in. With
+    // nothing in My Work they run one at a time until one finds chats or projects: a second connection would only wait
+    // beside the first while there is nothing to read.
     const {
-      dueToday, dueThisWeek, overdue, inProgress, myWork, unread,
+      dueToday, dueThisWeek, overdue, inProgress, unread,
       activity, projectStats, notifCount, recentAgentActivity, recentDecisions, standup, calendarEvents,
-    } = await readTogether(HOME_READ_CONCURRENCY, {
+    } = await readTogether(myWork.length > 0 ? HOME_READ_CONCURRENCY : 1, HOME_READ_CONCURRENCY, (widen) => ({
       // 1. Tasks due today (assigned to me)
-      dueToday: () => db.select({
+      dueToday: async () => hasOwnTask ? await db.select({
         id: tasks.id, number: tasks.number, title: tasks.title,
         status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
         project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
@@ -105,9 +138,9 @@ dashboardRoutes.get('/', async (c) => {
           sql`${dueDaySql} = ${today}::date`,
           sql`${tasks.status} NOT IN ('done', 'cancelled')`,
         ))
-        .orderBy(tasks.priority),
+        .orderBy(tasks.priority) : [],
       // 2. Tasks due this week (assigned to me, excluding today)
-      dueThisWeek: () => db.select({
+      dueThisWeek: async () => hasOwnTask ? await db.select({
         id: tasks.id, number: tasks.number, title: tasks.title,
         status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
         project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
@@ -123,9 +156,9 @@ dashboardRoutes.get('/', async (c) => {
           sql`${dueDaySql} between ${tomorrow}::date and ${weekLastDay}::date`,
           sql`${tasks.status} NOT IN ('done', 'cancelled')`,
         ))
-        .orderBy(tasks.due_date, tasks.priority),
+        .orderBy(tasks.due_date, tasks.priority) : [],
       // 3. Overdue tasks (assigned to me)
-      overdue: () => db.select({
+      overdue: async () => hasOwnTask ? await db.select({
         id: tasks.id, number: tasks.number, title: tasks.title,
         status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
         project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
@@ -141,9 +174,9 @@ dashboardRoutes.get('/', async (c) => {
           overdueSql(today),
           sql`${tasks.status} NOT IN ('done', 'cancelled')`,
         ))
-        .orderBy(tasks.priority),
+        .orderBy(tasks.priority) : [],
       // 4. In-progress tasks (assigned to me)
-      inProgress: () => db.select({
+      inProgress: async () => hasOwnTask ? await db.select({
         id: tasks.id, number: tasks.number, title: tasks.title,
         status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
         updated_at: tasks.updated_at,
@@ -159,27 +192,7 @@ dashboardRoutes.get('/', async (c) => {
           eq(projects.is_deleted, false),
           eq(projects.is_archived, false),
         ))
-        .orderBy(tasks.priority),
-      // 4b. My Work — all non-terminal tasks where caller is the primary
-      //     assignee OR listed as an additional assignee (Phase 0.3). This is
-      //     the source-of-truth aggregation for the dashboard kanban.
-      myWork: () => db.select({
-        id: tasks.id, number: tasks.number, title: tasks.title,
-        status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
-        updated_at: tasks.updated_at, assignee_id: tasks.assignee_id,
-        project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
-      })
-        .from(tasks)
-        .innerJoin(projects, eq(tasks.project_id, projects.id))
-        .where(and(
-          eq(tasks.org_id, user.org_id),
-          eq(tasks.is_deleted, false),
-          eq(projects.is_deleted, false),
-          eq(projects.is_archived, false),
-          sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-          sql`(${tasks.assignee_id} = ${user.id} OR ${tasks.id} IN (SELECT ${taskAssignees.task_id} FROM ${taskAssignees} WHERE ${taskAssignees.user_id} = ${user.id}))`,
-        ))
-        .orderBy(tasks.priority, tasks.due_date),
+        .orderBy(tasks.priority) : [],
       unread: async () => {
         // 5. Spaces with unread — get user's spaces and last_read info
         const userSpaces = await db.select({
@@ -195,6 +208,7 @@ dashboardRoutes.get('/', async (c) => {
             eq(spaces.org_id, user.org_id),
             eq(spaces.is_archived, false),
           ));
+        if (userSpaces.length > 0) widen();
 
         // One statement for the chats with unread ones: each one's count and its last message. A chat with nothing
         // unread has no row. The chats' ids go as one value, so the statement is the same at any number of chats.
@@ -351,6 +365,7 @@ dashboardRoutes.get('/', async (c) => {
             // A guest sees only connected projects (lib/project-visibility.ts).
             visibleProjectSql(user.id),
           ));
+        if (myProjects.length > 0) widen();
 
         // One statement for all of them. Total and done count the tasks this person may see; mine counts their own.
         const counts = myProjects.length > 0
@@ -485,7 +500,7 @@ dashboardRoutes.get('/', async (c) => {
         } catch {}
         return calendarEvents;
       },
-    });
+    }));
     const { unreadSpaces, directKind } = unread;
 
     const pendingAgentActions = recentAgentActivity.filter((a) => a.viewer_can_review);

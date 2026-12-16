@@ -21,10 +21,13 @@ const { APP_DATABASE_POOL_BUDGET } = await import('../src/lib/app-database-pool-
 /** The statement for every chat at once, and any statement that reads what a message says. */
 const ALL_CHATS = /inner join lateral/;
 const MESSAGE_TEXT = /"messages"\."content"/;
-const world = { spaces: 1, projects: 1, type: 'public', failing: null as RegExp | null };
+/** My Work, and the four lists of the person's own tasks taken from the same rows. */
+const MY_WORK = /"tasks"\."updated_at", "tasks"\."assignee_id", "projects"\."name"/;
+const OWN_LIST = /from "tasks" inner join "projects" .* where \("tasks"\."assignee_id" = \$1 and/;
+const world = { spaces: 1, projects: 1, type: 'public', work: 'none' as 'none' | 'shared' | 'own', failing: null as RegExp | null };
 const seen = { statements: [] as string[], binds: [] as number[], running: 0, most: 0 };
 
-/** The chats, each with one unread message, and the projects; every other read finds nothing. Rows are arrays, as drizzle asks. */
+/** The chats, each with one unread message, the projects and at most one task; every other read finds nothing. */
 function rows(text: string): unknown[][] {
   if (text.includes('"space_members"."last_read_at", "spaces"."name"')) {
     return Array.from({ length: world.spaces }, (_, at) => [`space-${at}`, null, `Chat ${at}`, world.type]);
@@ -33,6 +36,9 @@ function rows(text: string): unknown[][] {
     return Array.from({ length: world.projects }, (_, at) => [`project-${at}`, `Project ${at}`, `P${at}`, null, null, null]);
   }
   const time = '2026-12-16 10:00:00.123456';
+  if (MY_WORK.test(text) && world.work !== 'none') {
+    return [['task-1', 1, 'A task', 'todo', 'p2', null, time, world.work === 'own' ? 'viewer' : 'someone-else', 'Project', 'P', null]];
+  }
   if (ALL_CHATS.test(text)) return Array.from({ length: world.spaces }, (_, at) => [`space-${at}`, 1, 'Hello', 'Ann', time]);
   return [];
 }
@@ -63,6 +69,7 @@ beforeEach(() => {
   world.spaces = 1;
   world.projects = 1;
   world.type = 'public';
+  world.work = 'none';
   world.failing = null;
   seen.statements = [];
   seen.binds = [];
@@ -181,4 +188,56 @@ test('a failed calendar or standup read still leaves that part empty, not the pa
   assert.equal(answer.status, 200);
   assert.deepEqual(answer.body.calendar_events, []);
   assert.equal(answer.body.standup, null);
+});
+
+// My Work holds every task the four lists are taken from, so it says whether they can hold any.
+test('the four lists of one\'s own tasks are asked for only when My Work holds such a task', async () => {
+  const ownLists = () => seen.statements.filter((text) => OWN_LIST.test(text));
+  for (const work of ['none', 'shared'] as const) {
+    world.work = work;
+    seen.statements = [];
+    const answer = await home();
+    assert.equal(answer.status, 200);
+    assert.equal(ownLists().length, 0, `${work}: asked for lists that cannot hold anything`);
+    assert.equal(answer.body.my_work.length, work === 'none' ? 0 : 1);
+    assert.deepEqual([answer.body.due_today, answer.body.due_this_week, answer.body.overdue, answer.body.in_progress], [[], [], [], []]);
+  }
+  world.work = 'own';
+  seen.statements = [];
+  assert.equal((await home()).status, 200);
+  assert.equal(ownLists().length, 4);
+  const at = (match: RegExp) => seen.statements.findIndex((text) => match.test(text));
+  assert.ok(at(MY_WORK) < at(OWN_LIST), 'My Work is read before the lists that depend on it');
+});
+
+// With nothing of the person's to read, a second connection would only wait beside the first. Tasks, chats and
+// projects each count: none of them says anything about the others.
+test('one read at a time with nothing of one\'s own to read, two as soon as there is', async () => {
+  const most = async (spaces: number, projects: number, work: 'none' | 'shared' | 'own') => {
+    Object.assign(world, { spaces, projects, work });
+    seen.running = 0;
+    seen.most = 0;
+    assert.equal((await home()).status, 200);
+    return seen.most;
+  };
+  assert.equal(await most(0, 0, 'none'), 1, 'nothing to read');
+  assert.equal(await most(1, 0, 'none'), 2, 'a chat alone');
+  assert.equal(await most(0, 1, 'none'), 2, 'a project alone');
+  assert.equal(await most(0, 0, 'shared'), 2, 'a shared task alone');
+  assert.equal(await most(0, 0, 'own'), 2, 'an own task alone');
+});
+
+test('a failed read on the one connection answers the same error and leaves no read running', async () => {
+  Object.assign(world, { spaces: 0, projects: 0 });
+  for (const failing of [/"tasks"\."updated_at", "tasks"\."assignee_id"/, /from "notifications"/]) {
+    world.failing = failing;
+    seen.statements = [];
+    const answer = await home();
+    assert.equal(answer.status, 500);
+    assert.deepEqual(answer.body, { error: 'Failed to load dashboard', code: 'INTERNAL_ERROR' });
+    const atAnswer = seen.statements.length;
+    await new Promise((done) => setTimeout(done, 50));
+    assert.equal(seen.statements.length, atAnswer, 'a read started after the answer');
+    assert.equal(seen.running, 0);
+  }
 });
