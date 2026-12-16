@@ -1,5 +1,5 @@
 'use client';
-import { useId } from 'react';
+import { useEffect, useId, useRef, type FocusEvent } from 'react';
 import Link from 'next/link';
 import { Inbox } from 'lucide-react';
 import { usePendingApprovals } from '@/hooks/use-pending-approvals';
@@ -42,7 +42,80 @@ function useNeedsYou() {
   };
 }
 
-function Rows({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
+const FOOT_LINK = 'block text-[13px] font-medium leading-4 text-[var(--on-surface-variant)] no-underline hover:text-[var(--on-surface)] max-md:flex max-md:min-h-11 max-md:items-center pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center';
+
+/** The links on to the rest: "All N in Notifications" beside rows of its own, and "N more" approvals. */
+function FooterLinks({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
+  return (
+    <>
+      {needs.laneOpen > 0 && needs.ownRows && (
+        <Link href="/inbox?tab=needs_you" className={FOOT_LINK}>
+          {needs.laneOpen === 1 ? 'See it in Notifications' : `All ${needs.laneOpen} in Notifications`}
+        </Link>
+      )}
+      {needs.more > 0 && (
+        <Link href="/inbox?tab=approvals" aria-label={`${needs.more}${needs.plus} more approvals`} className={FOOT_LINK}>
+          {`${needs.more}${needs.plus} more`}
+        </Link>
+      )}
+    </>
+  );
+}
+
+/**
+ * The widget's footer. Its body scrolls (grid/widget-shell.tsx), so at the bottom of a short card the links were cut
+ * in half by the scroll edge: they stay at the bottom of what shows, whole, on the card's own surface, and the rows
+ * above scroll under them. Nothing when there is no link to show.
+ */
+function Footer({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
+  const shown = (needs.laneOpen > 0 && needs.ownRows) || needs.more > 0;
+  const foot = useRef<HTMLDivElement>(null);
+  // Its height, for the rows above (CLEAR_OF_FOOTER): a row that keyboard focus brings into view stops above it.
+  useEffect(() => {
+    const element = foot.current;
+    const holder = element?.parentElement;
+    if (!element || !holder) return;
+    const write = () => holder.style.setProperty('--needs-you-foot', `${Math.ceil(element.getBoundingClientRect().height) + 4}px`);
+    write();
+    const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(write) : null;
+    sizes?.observe(element);
+    return () => { sizes?.disconnect(); holder.style.removeProperty('--needs-you-foot'); };
+  }, [shown]);
+  if (!shown) return null;
+  return (
+    // The links side by side, wrapping only where the card is too narrow: stacked, two 44 px links under a finger left a
+    // short card no room for a whole row above them. It reaches down over the body's 4 px of padding (-bottom-1), on the
+    // card's own surface with a hairline above, so a row scrolled under it is hidden whole: none of it shows below the
+    // links, nor through them. Above the hairline a 10 px fade into the card's surface, so a row going under it fades
+    // out instead of showing a cut-off sliver of its letters.
+    <div ref={foot} data-needs-you-footer="" className="sticky -bottom-1 z-[1] -mx-1 flex flex-row flex-wrap items-center gap-x-4 gap-y-1 border-t px-1 pb-1.5 pt-2 before:pointer-events-none before:absolute before:inset-x-0 before:-top-[11px] before:h-2.5 before:bg-[linear-gradient(to_bottom,transparent,var(--surface-container))]"
+      style={{ background: 'var(--surface-container)', borderColor: 'var(--ghost-border)' }}>
+      <FooterLinks needs={needs} />
+    </div>
+  );
+}
+
+/** Above the footer: a link or button that keyboard focus scrolls to stops clear of it, not under it. */
+const CLEAR_OF_FOOTER = '[&_a]:[scroll-margin-bottom:var(--needs-you-foot,0px)] [&_button]:[scroll-margin-bottom:var(--needs-you-foot,0px)]';
+
+/**
+ * A row that focus lands on while partly under the footer is scrolled clear of it. The browser scrolls only to a row
+ * outside the card (scroll-margin then keeps it above the footer); one already half in view it leaves where it is,
+ * and in a short card under a tall footer (44 px links under a finger) that can be the first row.
+ */
+function clearOfFooter(event: FocusEvent<HTMLDivElement>) {
+  const row = event.target;
+  const foot = event.currentTarget.parentElement?.querySelector('[data-needs-you-footer]');
+  if (!(row instanceof HTMLElement) || !foot) return;
+  let scroller = row.parentElement;
+  while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+  if (!scroller) return;
+  const under = row.getBoundingClientRect().bottom - foot.getBoundingClientRect().top;
+  if (under > 0) scroller.scrollTop += Math.ceil(under) + 4;
+}
+
+/** `footer` false: the links are left to the widget's own footer (Footer), after everything else. */
+function Rows({ needs, footer = true }: { needs: ReturnType<typeof useNeedsYou>; footer?: boolean }) {
   return (
     <div className="flex min-w-0 flex-col">
       <AttentionChips items={needs.items} tasks={needs.tasks} activity={needs.core?.agent_activity} />
@@ -55,12 +128,7 @@ function Rows({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
           <span className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Review</span>
         </Link>
       )}
-      {needs.laneOpen > 0 && (needs.ownRows ? (
-        <Link href="/inbox?tab=needs_you"
-          className="block text-[13px] font-medium leading-4 text-[var(--on-surface-variant)] no-underline hover:text-[var(--on-surface)] max-md:flex max-md:min-h-11 max-md:items-center pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center">
-          {needs.laneOpen === 1 ? 'See it in Notifications' : `All ${needs.laneOpen} in Notifications`}
-        </Link>
-      ) : (
+      {needs.laneOpen > 0 && !needs.ownRows && (
         <Link href="/inbox?tab=needs_you" className={`${HOME_ROW} ${HOME_ROW_LINK}`}>
           <Inbox size={15} aria-hidden="true" className="shrink-0 text-[var(--outline)]" />
           <span className="min-w-0 flex-1">
@@ -68,13 +136,8 @@ function Rows({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
           </span>
           <span className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Open</span>
         </Link>
-      ))}
-      {needs.more > 0 && (
-        <Link href="/inbox?tab=approvals" aria-label={`${needs.more}${needs.plus} more approvals`}
-          className="block text-[13px] font-medium leading-4 text-[var(--on-surface-variant)] no-underline hover:text-[var(--on-surface)] max-md:flex max-md:min-h-11 max-md:items-center pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center">
-          {`${needs.more}${needs.plus} more`}
-        </Link>
       )}
+      {footer && <FooterLinks needs={needs} />}
       {needs.failed && (
         <div role="alert" className={HOME_ROW}>
           <span className="min-w-0 flex-1">Couldn’t load approvals.</span>
@@ -132,11 +195,14 @@ function NeedsYouWidget(_props: WidgetProps) {
   const unknown = needs.coreFailed || needs.denied || needs.laneFailed;
   return (
     <div {...keptFocus}>
-      <Trouble needs={needs} />
-      {needs.any ? <Rows needs={needs} /> : !unknown && (needs.loading
-        ? LOADING
-        : <p className={HOME_NOTE}>Nothing needs you right now.</p>)}
-      <Decisions items={needs.decisions} />
+      <div className={CLEAR_OF_FOOTER} onFocus={clearOfFooter}>
+        <Trouble needs={needs} />
+        {needs.any ? <Rows needs={needs} footer={false} /> : !unknown && (needs.loading
+          ? LOADING
+          : <p className={HOME_NOTE}>Nothing needs you right now.</p>)}
+        <Decisions items={needs.decisions} />
+      </div>
+      {needs.any && <Footer needs={needs} />}
     </div>
   );
 }

@@ -612,10 +612,6 @@ input:focus, textarea:focus {
   transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy), scale var(--motion-fast) var(--ease-enter);
 }
 
-@media (pointer: coarse), (max-width: 720px) {
-  .deft-pill { min-height: 44px; }
-}
-
 .deft-pill > svg {
   flex-shrink: 0;
 }
@@ -760,11 +756,25 @@ button.deft-soft-card:disabled { background: var(--surface-container-low); color
 .deft-control-sm { min-height: 32px; min-width: 32px; }
 .deft-control-md { min-height: 36px; min-width: 36px; }
 .deft-control-lg { min-height: 40px; min-width: 40px; }
-/* Accessibility floor must win over utilities and desktop size modifiers. */
+/* Accessibility floor must win over utilities and desktop size modifiers. Pills are not in it: they have their own rule
+   below, a slimmer box with the same 44 px tap area. */
 @media (pointer: coarse), (max-width: 720px) {
-  .deft-btn, .deft-control, .deft-icon-button, .deft-pill, .deft-tab, .deft-menu-item, .deft-list-row, .deft-nav-row, .deft-input, button.deft-chip, a.deft-chip {
+  .deft-btn, .deft-control, .deft-icon-button, .deft-menu-item, .deft-list-row, .deft-nav-row, .deft-input {
     min-height: 44px !important;
     min-width: 44px !important;
+  }
+  /* A pill shows 32 px high under a finger, and takes a tap over 44 by 44: an unseen ::after reaches past it wherever it
+     is smaller than that. At least 36 px wide, so two narrow ones 8 px apart keep their tap areas clear of each other.
+     .deft-slim gives the same to a round-ended button that is not one of these classes. */
+  .deft-pill, .deft-tab, button.deft-chip, a.deft-chip, .deft-slim {
+    position: relative; /* for the ::after; a utility that places the pill (absolute, sticky) still wins */
+    min-height: 32px !important;
+    min-width: 36px !important;
+  }
+  :is(.deft-pill, .deft-tab, button.deft-chip, a.deft-chip, .deft-slim)::after {
+    content: '';
+    position: absolute;
+    inset: min(0px, calc(50% - 22px));
   }
   /* A row's main link (DOCS-UI verify V20): on touch the whole row (position: relative) is its target. The row's
      other buttons sit above it (position: relative; z-index: 1). On a fine pointer only the link's text is. */
@@ -1011,6 +1021,30 @@ textarea.deft-input { padding-block: 7px; }
 .deft-nav-row:focus-visible { outline-offset: -4px; }
 .deft-input:focus-visible { outline: 2px solid var(--primary-container); outline-offset: 2px; box-shadow: none !important; }
 
+/* ── The room a slim pill needs under a finger (170) ─────────────
+   Its tap area reaches up to 6 px above and below it (the pill rule above), so what is around it gives that room. Unlayered, to win
+   over the rows' utilities. A row of pills that scrolls sideways also takes 6 px above and below, or it cuts them off. */
+@media (pointer: coarse), (max-width: 720px) {
+  /* Rows that wrap: 12 px between lines, so one line's tap areas stop where the next line's begin. */
+  .flex-wrap:has(> :is(.deft-pill, button.deft-chip, a.deft-chip, .deft-slim), > * > :is(.deft-pill, button.deft-chip, a.deft-chip, .deft-slim)) { row-gap: 12px; }
+  /* And 8 px between pills: a narrow one's tap area (4 px past it at most) then stops where its neighbour's begins. */
+  .flex-wrap:has(> :is(.deft-pill, button.deft-chip, a.deft-chip)) { column-gap: 8px; }
+  /* The tabs' track scrolls, so it is 44 px tall to hold its tabs' tap areas whole, and paints itself 40 px tall: the same
+     4 px all round as on a laptop. Two round ends and the straight part between them. */
+  .deft-tabs {
+    --track: var(--surface-container-high);
+    padding-block: 6px;
+    background:
+      radial-gradient(circle closest-side, var(--track) calc(100% - 0.5px), transparent) left center / 40px 40px no-repeat,
+      radial-gradient(circle closest-side, var(--track) calc(100% - 0.5px), transparent) right center / 40px 40px no-repeat,
+      linear-gradient(var(--track), var(--track)) center / calc(100% - 40px) 40px no-repeat;
+  }
+  /* A list that lies unseen over its pill (the chat header's alerts) takes the taps itself, over the same 44 px: the
+     ::after would be in front of it, and a tap on a label does not open its list. */
+  .deft-pill:has(> select)::after { content: none; }
+  .deft-pill > select { top: min(0px, calc(50% - 22px)); left: min(0px, calc(50% - 22px)); width: max(100%, 44px); height: max(100%, 44px); }
+}
+
 @keyframes deft-busy { to { transform: rotate(1turn); } }
 
 .deft-menu-surface {
@@ -1048,6 +1082,8 @@ textarea.deft-input { padding-block: 7px; }
 /* Forced colours take fills and shadows away, so what is chosen gets a line, inside its edge, and an underline that
    stays when the focus ring takes the line's place. */
 @media (forced-colors: active) {
+  /* The tabs' track is not painted: a picture would stay in its own colours. */
+  .deft-tabs { background-image: none; }
   /* :where keeps these weaker than the focus rule below. */
   .deft-pill:where([data-active="true"]),
   .deft-chip:where([aria-pressed="true"], [data-selected]:not([data-selected="false"])),

@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { takes44 } from '../../test/mounted/tap-area';
 
 // Settings on a phone (170), in a browser, with long names: Tool connections, an agent's Developer page, Governance, Tags, Profile
 // and the question before a person is removed (also at the desktop widths, where its card is narrow).
@@ -183,7 +184,8 @@ for (const width of [320, 360, 390]) {
     const { page, errors } = await open(t, 'developer', DEVELOPER, width);
     const save = page.getByRole('button', { name: 'Save access' });
     await save.waitFor();
-    assert.equal(await page.getByRole('button', { name: 'Regenerate' }).count(), 2);
+    // The agent never connected: both key buttons say what they do for a first connection.
+    assert.equal(await page.getByRole('button', { name: /^(Create connection key|Create channel key)$/ }).count(), 2);
     assert.deepEqual(await broken(page), []);
     const button = await box(save);
     assert.ok(button.height >= 44 && button.height <= 48, `one line, 44 px: ${button.height}`);
@@ -212,7 +214,8 @@ for (const width of [320, 360, 390]) {
     assert.ok(name.width >= 100, `the name can be read: ${name.width} px`);
     assert.ok(menu.y < figures.y, 'the menu is above the figures');
     assert.ok(figures.y >= name.y + name.height - 0.5 && link.y >= name.y + name.height - 0.5, 'figures and link are under the name');
-    assert.ok(link.height >= 44, `the pending link is ${link.height} px tall`);
+    assert.equal(Math.round(link.height), 32, 'the pending link is a slim pill');
+    assert.ok(await takes44(pending), 'and takes a tap over 44 by 44');
     assert.ok(menu.x + menu.width <= width + 0.5 && link.x + link.width <= width + 0.5, 'nothing runs off');
     assert.deepEqual(errors, []);
   });

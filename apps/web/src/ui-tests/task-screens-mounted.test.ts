@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { takes44 } from '../../test/mounted/tap-area';
 
 // The Tasks screens (170) in a browser: the real page, with the network, socket and sign-in replaced (test/mounted).
 // Measured here: how wide the columns are, a drop on a folded column, where the open task sits, what a failed read
@@ -474,7 +475,10 @@ test('on a phone a row of buttons says which column is open and jumps to another
   const { page, errors } = await open(t, { width: 390 });
   const row = page.getByRole('group', { name: 'Statuses' });
   await row.getByRole('button', { name: 'In Progress, 1 task', pressed: true }).waitFor();
-  for (const button of await row.getByRole('button').all()) assert.ok((await box(button)).height >= 43.5);
+  for (const button of await row.getByRole('button').all()) {
+    assert.equal(Math.round((await box(button)).height), 32, 'a slim pill');
+    assert.ok(await takes44(button), 'that takes a tap over 44 by 44');
+  }
   await row.getByRole('button', { name: 'Done, 0 tasks' }).click();
   await row.getByRole('button', { name: 'Done, 0 tasks', pressed: true }).waitFor();
   assert.equal(await row.getByRole('button', { pressed: true }).count(), 1);
