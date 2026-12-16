@@ -1,3 +1,5 @@
+import { ZodError } from 'zod';
+import { McpAuthError } from '../../mcp-token.js';
 import { createHmac } from 'node:crypto';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import { mcpTokens, oauthAccessTokens, oauthGrants, orgMembers } from '@deft/db/schema';
@@ -79,17 +81,23 @@ export async function withIdempotency(
   if (typeof key !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(key)) {
     return errorResult('VALIDATION_ERROR: Use a 1–128 character retry key with letters, digits or ._:-');
   }
+  let effectStarted=false;
   try {
     const adapter = options.transaction;
     // Existing callbacks use their own database handles. A surrounding transaction
     // could not roll them back. Never treat a missing historical answer as proof.
     const unknown = async ():Promise<never> => { throw new McpWriteError('UNKNOWN_COMPLETION'); };
     const result = await runMcpWrite<ToolResult>({
-      scope:writeScope(toolName,key,ctx),payload,
+      scope:writeScope(toolName,key,ctx),
+      payload:options.bind===undefined ? payload : {target:options.bind,input:payload},
       secret:createHmac('sha256',env.JWT_SECRET).update('workspace-receipts-v1').digest(),
       compatibility:adapter?.compatibility ?? (async () => ({status:'unknown' as const})),
       authorize:async tx => await liveCredential(tx,ctx) && (!adapter || await adapter.authorize(tx)),
-      effect:adapter?.effect ?? unknown,
+      effect:async tx=>{
+        if(!adapter)return unknown();
+        effectStarted=true;
+        return adapter.effect(tx);
+      },
       project:adapter?.project ?? unknown,
     });
     if (result.replayed && result.value) {
@@ -99,7 +107,12 @@ export async function withIdempotency(
     }
     return result.value ?? errorResult('NOT_FOUND: The item is no longer available.');
   } catch (error) {
-    const safe = error instanceof McpWriteError ? error : new McpWriteError('UNKNOWN_COMPLETION');
+    if(error instanceof McpAuthError)throw error;
+    // Commit ambiguity is already classified by runMcpWrite. Never forward
+    // exception text or infer validation from a database error.
+    const code=error instanceof McpWriteError ? error.code
+      : !effectStarted && error instanceof ZodError ? 'VALIDATION_ERROR' : 'UNKNOWN_COMPLETION';
+    const safe=new McpWriteError(code);
     return errorResult(safe.code + ': ' + safe.message);
   }
 }
