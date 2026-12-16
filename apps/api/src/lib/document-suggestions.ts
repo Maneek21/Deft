@@ -411,7 +411,18 @@ export async function proposePersonalEdit(tx: Tx, i: {
   edit: { kind: 'document'; ops: DocumentEditOp[] } | { kind: 'spreadsheet'; ops: readonly SheetEditOp[] };
   decide: (target: Awaited<ReturnType<typeof lockDocumentForWriteInTx>>) => Promise<{ summary: string; mcp_landing_reason: string }>;
 }) {
-  const { orgId, documentId, userId, edit } = i;
+  const { orgId, documentId, userId } = i;
+  // Validate shape without consulting the document. Block and cell existence
+  // still depend on the authorized, locked document or sheet.
+  let edit: typeof i.edit;
+  try {
+    edit = i.edit.kind === 'spreadsheet'
+      ? { kind: 'spreadsheet', ops: parseSheetEditOps(i.edit.ops) }
+      : { kind: 'document', ops: checkedOps(i.edit.ops) };
+  } catch (error) {
+    if (error instanceof SheetEditRefused) throw new DocumentRefusal(400, error.code, error.message);
+    throw error;
+  }
   const locked = await lockDocumentForWriteInTx(tx, { id: userId, org_id: orgId }, documentId, 'edit');
   if (locked.document.kind !== edit.kind) {
     throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Use the edit tool for this document kind.');
@@ -426,11 +437,15 @@ export async function proposePersonalEdit(tx: Tx, i: {
   if (!action) throw new DocumentRefusal(409, 'INVALID_STATE', 'The edit could not be queued.');
   const target = { orgId, documentId, actionId: action.id, askerId: userId, agentUserId: userId };
   try {
-    if (edit.kind === 'spreadsheet') await insertSheetProposal(tx, target, params, locked.document, parseSheetEditOps(edit.ops));
-    else await insertTextProposal(tx, target, params, locked.document, checkedOps(edit.ops));
+    if (edit.kind === 'spreadsheet') await insertSheetProposal(tx, target, params, locked.document, edit.ops);
+    else await insertTextProposal(tx, target, params, locked.document, edit.ops);
   } catch (error) {
-    if (error instanceof DocumentEditRefused || error instanceof DocumentWriteRefused || error instanceof SheetEditRefused) {
-      throw new DocumentRefusal(error.code === 'FORBIDDEN' ? 403 : 400, error.code, error.message);
+    if (error instanceof DocumentWriteRefused) {
+      const status = { FORBIDDEN: 403, REVISION_CHANGED: 409, TOO_LARGE: 413, INVALID_CONTENT: 400, BUSY: 503 } as const;
+      throw new DocumentRefusal(status[error.code], error.code, error.message);
+    }
+    if (error instanceof DocumentEditRefused || error instanceof SheetEditRefused) {
+      throw new DocumentRefusal(400, error.code, error.message);
     }
     throw error;
   }
@@ -438,7 +453,7 @@ export async function proposePersonalEdit(tx: Tx, i: {
 }
 
 async function insertSheetProposal(tx: Tx, i: ProposalTarget, params: Record<string, unknown>,
-  doc: { revision: number }, ops: SheetEditOp[]) {
+  doc: { revision: number }, ops: readonly SheetEditOp[]) {
   const sheet = await readCurrentSheet(i.orgId, i.documentId, tx);
   if (!sheet) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
   const applied = applySheetOpsToSnapshot(sheet.snapshot, ops, i.actionId);

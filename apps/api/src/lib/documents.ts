@@ -108,7 +108,7 @@ export const TRASH_DAYS = 30;
 
 /** A refusal for the caller: the routes answer `{ error: message, code }` with `status`. */
 export class DocumentRefusal extends Error {
-  constructor(readonly status: 400 | 403 | 404 | 409 | 413, readonly code: string, message: string) { super(message); }
+  constructor(readonly status: 400 | 403 | 404 | 409 | 413 | 503, readonly code: string, message: string) { super(message); }
 }
 
 const notFound = (what: 'Document' | 'Drive' | 'Folder' = 'Document') => new DocumentRefusal(404, 'NOT_FOUND', `${what} not found`);
@@ -225,7 +225,14 @@ export async function lockDocumentForWriteInTx(tx: Tx, actor: DriveActor, docume
   await ensureActorLock(tx, actor);
   const access = await driveAccess(tx, actor, driveId, true);
   if (!access) throw notFound();
-  const document = await lockedDocument(tx, actor.org_id, documentId, driveId);
+  const document = await lockedDocument(tx, actor.org_id, documentId, driveId).catch(async error => {
+    // A move can remove access. Only callers who still have the required
+    // role may learn that the document moved while they were waiting.
+    if (error instanceof DocumentRefusal && error.code === 'CONFLICT') {
+      await requireDocumentRole(tx, actor, documentId, role);
+    }
+    throw error;
+  });
   if (document.kind === 'spreadsheet' && !sheetsEnabled()) throw notFound();
   const granted = await requireDocumentRole(tx, actor, document.id, role);
   return { document, drive: access.drive, role: granted };
@@ -340,7 +347,7 @@ export type CreateDocumentInput = {
   /** Optional server-generated UUID (internal use only, e.g. Notion import link rewriting; never accepted from HTTP clients). */
   id?: string;
   orgId: string; userId: string; driveId?: string; folderId?: string | null; parentDocumentId?: string | null;
-  kind?: DocumentKind; title?: string; icon?: string | null; json?: JSONContent; sheet?: SheetSnapshotV1; isTemplate?: boolean; useInKnowledge?: boolean | null;
+  kind?: DocumentKind; title?: string; json?: JSONContent; sheet?: SheetSnapshotV1; isTemplate?: boolean; useInKnowledge?: boolean | null;
 };
 
 function initialSpreadsheetContent(sheet: SheetSnapshotV1 | undefined) {
@@ -461,7 +468,6 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
     parent_document_id: parentId,
     kind,
     title: input.title ?? '',
-    icon: input.icon ?? null,
     position: await nextDocumentPosition(tx, orgId, driveId, folderId, parentId),
     ...content,
     is_template: kind === 'spreadsheet' ? false : (input.isTemplate ?? false),

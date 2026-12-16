@@ -87,7 +87,7 @@ const MAX_RECIPIENTS = 100;
 
 /** A refusal with its HTTP status and code (a message for the caller: no SQL, no document text). */
 export class CommentRefusal extends Error {
-  constructor(readonly status: 400 | 403 | 404, readonly code: string, message: string) {
+  constructor(readonly status: 400 | 403 | 404 | 409, readonly code: string, message: string) {
     super(message);
     this.name = 'CommentRefusal';
   }
@@ -396,6 +396,7 @@ export async function commentAsPersonInTx(tx: Tx, userId: string, orgId: string,
   catch { throw new CommentRefusal(400, 'VALIDATION_ERROR', 'Invalid comment body'); }
   const document = await lockDocumentForCommentInTx(tx, { id: userId, org_id: orgId }, documentId).catch(error => {
     if (!(error instanceof DocumentRefusal)) throw error;
+    if (error.status === 409) throw new CommentRefusal(409, error.code, error.message);
     if (error.status === 403) throw cannotComment();
     throw notFound();
   });
