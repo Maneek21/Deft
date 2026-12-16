@@ -25,7 +25,7 @@ export function NotificationToasts({
   onMore: () => void;
 }) {
   return (
-    <div role="region" aria-label="Notifications" aria-live="polite" className="flex flex-col gap-2">
+    <div role="region" aria-label="Notifications" aria-live="polite" className="flex flex-shrink-0 flex-col gap-2 empty:absolute">
       {stack.cards.map((card) => (
         <ToastCard key={card.id} card={card} onOpen={onOpen} onDismiss={onDismiss} />
       ))}
@@ -33,7 +33,7 @@ export function NotificationToasts({
         <button
           type="button"
           onClick={onMore}
-          className="pointer-events-auto min-h-[32px] self-end rounded-lg px-3 py-1.5 text-[12px] font-medium shadow-sm"
+          className="deft-control pointer-events-auto min-h-[32px] self-end rounded-lg px-3 py-1.5 text-[12px] font-medium shadow-sm"
           style={{ background: 'var(--surface-container-highest, var(--card-bg))', border: '1px solid var(--border)', color: 'var(--foreground)' }}
         >
           +{stack.more} more
@@ -119,7 +119,7 @@ function ToastCard({
         type="button"
         aria-label="Dismiss notification"
         onClick={() => onDismiss(card.id)}
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+        className="deft-control flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
         style={{ color: 'var(--muted)' }}
       >
         <X size={14} aria-hidden="true" />

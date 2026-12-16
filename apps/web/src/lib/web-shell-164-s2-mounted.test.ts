@@ -245,7 +245,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       const box = await f.tab.getByText('AI features are off').evaluate((el: Element) => {
         let node: Element | null = el;
         while (node && getComputedStyle(node).position !== 'fixed') node = node.parentElement;
-        const rect = node?.getBoundingClientRect();
+        // The notice itself: the slot around it is larger, with room for its shadow past the screen's edge.
+        const rect = node && el.closest('[role="status"]')?.getBoundingClientRect();
         return node && rect ? { bottom: rect.bottom, right: rect.right, left: rect.left } : null;
       });
       assert.ok(box, 'the banner sits in a fixed slot');
