@@ -122,6 +122,14 @@ export async function loadConsentContinuationBindingIdentity(tx: AppRunTransacti
   return loadAttachmentSyncBindingAuthority(tx,input,false,true);
 }
 
+/** A false content result conflates malformed evidence and internal failure.
+ * In a tool lookup neither can prove that a sibling name is unique. */
+export async function verifyAttachmentBindingContent(input:Parameters<typeof validAttachmentSyncBindingContent>[0],strictToolRead:boolean){
+  const valid=await validAttachmentSyncBindingContent(input);
+  if(!valid&&strictToolRead)throw new AppError('Binding proof unavailable','APP_STALE',409);
+  return valid;
+}
+
 function failedBindingRead(input:BindingLocator,error:unknown){
   if(input.strict_tool_read&&!(error instanceof AppError&&error.code==='APP_ACCESS_DENIED'&&error.status===403))throw error;
   return null;
@@ -176,12 +184,18 @@ async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
     eq(appResourceBindings.org_id, input.org_id), eq(appResourceBindings.id, input.resource_binding_id)))
     .limit(1).for(input.binding_lock === 'update' ? 'update' : 'share');
   const batchOwnerFacts=input.batch_owner_connection_facts===true&&!continuationIdentityOnly&&!!registration?.owner_connection_admission_id&&!!binding;
-  if(!continuationIdentityOnly&&!batchOwnerFacts){const pending=await tx.execute(sql`SELECT session_id FROM app_connection_consent_continuations WHERE org_id=${input.org_id} AND resource_binding_id=${input.resource_binding_id} AND record->'activation_started'='true'::jsonb AND record->>'state'<>'connected' LIMIT 1`);if(pending.rows.length)return null;}
+  if(!continuationIdentityOnly&&!batchOwnerFacts){
+    const pending=await tx.execute(sql`SELECT session_id FROM app_connection_consent_continuations WHERE org_id=${input.org_id} AND resource_binding_id=${input.resource_binding_id} AND record->'activation_started'='true'::jsonb AND record->>'state'<>'connected' LIMIT 1`);
+    if(pending.rows.length){
+      if(input.strict_tool_read)throw new AppError('Connection transition pending','APP_STALE',409);
+      return null;
+    }
+  }
   let ownerAdmission,currentFacts:CurrentOwnerConnectionBindingFacts|undefined;
   if (registration?.owner_connection_admission_id) {
     try { ownerAdmission = await assertOwnerConnectionRegistration(tx, registration, { owner_user_id: locator.owner_user_id,
       resource_key: locator.resource_key, lockedReviewed: reviewed, onConnectionRegistry: input.onConnectionRegistry,
-      ...(batchOwnerFacts?{currentBindingRead:{binding:binding!,onFacts:(facts:CurrentOwnerConnectionBindingFacts)=>{currentFacts=facts;}}}:{}) }); }
+      ...(batchOwnerFacts?{currentBindingRead:{binding:binding!,strictToolRead:input.strict_tool_read,onFacts:(facts:CurrentOwnerConnectionBindingFacts)=>{currentFacts=facts;}}}:{}) }); }
     catch(error){return failedBindingRead(input,error);}
   } else if (owner.role === 'member') return null;
   if (!registration || !binding || registration.state !== 'active' || registration.runtime_epoch < 1
@@ -214,13 +228,8 @@ async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
     || !binding.reviewed_at||!appConsentExpiryValid(binding.consent_expires_at,binding.consent_lifetime??undefined)
     || appConsentDeadline(binding.consent_expires_at,binding.consent_lifetime??undefined)<=binding.reviewed_at.getTime()
     || binding.consent_lifetime==='until_revoked'&&ownerAdmission?.policy.allow_until_revoked!==true) return null;
-  if(!await validAttachmentSyncBindingContent({org_id:input.org_id,operator_user_id:registration.operator_user_id,
-    binding,reviewed,...(ownerAdmission?{owner_connection_admission:ownerAdmission.reference}:{})})){
-    // The pure content validator returns false for malformed data and internal
-    // failures alike. Neither is proof that another installation is unique.
-    if(input.strict_tool_read)throw new AppError('Binding proof unavailable','APP_STALE',409);
-    return null;
-  }
+  if(!await verifyAttachmentBindingContent({org_id:input.org_id,operator_user_id:registration.operator_user_id,
+    binding,reviewed,...(ownerAdmission?{owner_connection_admission:ownerAdmission.reference}:{})},input.strict_tool_read===true))return null;
   let providerSnapshot:ProviderSnapshot|undefined;
   if(batchOwnerFacts){
     if(!currentFacts||currentFacts.org_id!==input.org_id||currentFacts.owner_user_id!==binding.owner_user_id
@@ -236,8 +245,10 @@ async function loadAttachmentSyncBindingAuthority(tx: AppRunTransaction,
   // The final helper below performs this same participant-kind read after the
   // provider proof. No wait or effect separates these adjacent final predicates.
   const checkedAt = currentTime(input.clock);
+  if(input.strict_tool_read&&checkedAt&&binding.consent_expires_at&&binding.consent_expires_at<=checkedAt)
+    throw new AppError('Binding expired during review','APP_STALE',409);
   if (!checkedAt || !continuationIdentityOnly && appConsentDeadline(binding.consent_expires_at,binding.consent_lifetime??undefined)<=checkedAt.getTime()
-    || !await attachmentFinalAuthorityIsCurrent(tx, [binding.owner_user_id, registration.operator_user_id], { clock: input.clock, expires_at: continuationIdentityOnly||binding.consent_lifetime==='until_revoked' ? [] : [binding.consent_expires_at!] })) return null;
+    || !await attachmentFinalAuthorityIsCurrent(tx, [binding.owner_user_id, registration.operator_user_id], { clock: input.clock, strict_tool_read:input.strict_tool_read, expires_at: continuationIdentityOnly||binding.consent_lifetime==='until_revoked' ? [] : [binding.consent_expires_at!] })) return null;
   return Object.freeze({ ...reviewed, registration, binding, provider_snapshot: providerSnapshot,
     owner_connection_admission: ownerAdmission,
     connection_profile_required: ownerAdmission?.snapshot.connection_profile !== undefined,

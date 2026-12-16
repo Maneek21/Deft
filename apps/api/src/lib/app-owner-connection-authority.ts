@@ -19,14 +19,14 @@ const factOwnerMember=alias(orgMembers,'connection_fact_owner_member'),factOpera
 const factOwnerUser=alias(users,'connection_fact_owner_user'),factOperatorUser=alias(users,'connection_fact_operator_user');
 export type CurrentOwnerConnectionBindingFacts=Readonly<{org_id:string;owner_user_id:string;operator_user_id:string;
  resource_binding_id:string;runtime_registration_id:string;provider_snapshot:typeof capabilityProviderSnapshots.$inferSelect}>;
-type CurrentBindingRead=Readonly<{binding:typeof appResourceBindings.$inferSelect;
+type CurrentBindingRead=Readonly<{strictToolRead?:boolean;binding:typeof appResourceBindings.$inferSelect;
  onFacts:(facts:CurrentOwnerConnectionBindingFacts)=>void}>;
 
 /** Only an operational reader with this exact locked binding opts in. All facts
  * are read after the admission lock and current registry proof waits. LEFT JOINs
  * preserve missing participants/provider evidence as failures, not omissions. */
 async function currentBindingFacts(tx:AppRunTransaction,orgId:string,row:typeof appOwnerConnectionAdmissions.$inferSelect,
- ownerId:string,binding:typeof appResourceBindings.$inferSelect):Promise<CurrentOwnerConnectionBindingFacts>{
+ ownerId:string,binding:typeof appResourceBindings.$inferSelect,strictToolRead=false):Promise<CurrentOwnerConnectionBindingFacts>{
  const rows=await tx.select({provider_snapshot:capabilityProviderSnapshots,
   owner:{user_id:factOwnerMember.user_id,active:factOwnerMember.is_active,role:factOwnerMember.role,kind:factOwnerUser.kind,is_agent:factOwnerUser.is_agent},
   operator:{user_id:factOperatorMember.user_id,active:factOperatorMember.is_active,role:factOperatorMember.role,kind:factOperatorUser.kind,is_agent:factOperatorUser.is_agent},
@@ -46,6 +46,7 @@ async function currentBindingFacts(tx:AppRunTransaction,orgId:string,row:typeof 
   if(!member||member.user_id!==id||!member.active||member.role===null||!['owner','admin','member'].includes(member.role)
    ||member.kind!=='human'||member.is_agent!==false)throw ownerConnectionDenied();
  }
+ if(strictToolRead&&current.pending)throw new AppError('Connection transition pending','APP_STALE',409);
  if(current.pending||!current.provider_snapshot||current.provider_snapshot.org_id!==orgId
   ||current.provider_snapshot.id!==binding.provider_snapshot_id)throw ownerConnectionDenied();
  return {org_id:orgId,owner_user_id:ownerId,operator_user_id:row.operator_user_id,resource_binding_id:binding.id,
@@ -111,7 +112,7 @@ export async function loadOwnerConnectionAdmission(tx: AppRunTransaction, orgId:
     ||factBinding.app_installation_id!==row.app_installation_id||factBinding.app_version_id!==row.app_version_id
     ||factBinding.grant_snapshot_id!==row.grant_snapshot_id||factBinding.resource_key!==policy.resource_key))throw ownerConnectionDenied();
   const bindingFacts=currentBindingRead&&ownerUserId
-    ?await currentBindingFacts(tx,orgId,row,ownerUserId,currentBindingRead.binding):undefined;
+    ?await currentBindingFacts(tx,orgId,row,ownerUserId,currentBindingRead.binding,currentBindingRead.strictToolRead):undefined;
   if(!currentBindingRead)await assertMembers(tx, orgId, [row.operator_user_id, ...(ownerUserId ? [ownerUserId] : [])]);
   else if(!bindingFacts)throw ownerConnectionDenied();
   const descriptor = reviewed.manifest.sync_descriptors.find(item => item.key === policy.resource_key);
@@ -138,7 +139,7 @@ export async function assertOwnerConnectionRegistration(tx: AppRunTransaction, r
   let facts:CurrentOwnerConnectionBindingFacts|undefined;
   const admission = await loadOwnerConnectionAdmission(tx, registration.org_id, { admission_id: registration.owner_connection_admission_id,
     admission_digest: registration.owner_connection_admission_digest }, input.lockedReviewed, input.owner_user_id, input.onConnectionRegistry,
-    binding?{binding,onFacts:value=>{facts=value;}}:undefined);
+    binding?{binding,strictToolRead:input.currentBindingRead?.strictToolRead,onFacts:value=>{facts=value;}}:undefined);
   if (registration.reviewed_by_user_id !== input.owner_user_id || registration.operator_user_id !== admission.row.operator_user_id
     || registration.app_installation_id !== admission.row.app_installation_id || registration.app_version_id !== admission.row.app_version_id
     || registration.grant_snapshot_id !== admission.row.grant_snapshot_id || input.resource_key && input.resource_key !== admission.policy.resource_key

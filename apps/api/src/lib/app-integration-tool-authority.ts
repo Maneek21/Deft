@@ -20,6 +20,7 @@ export interface AppIntegrationToolAuthorityPorts<Tx>{
 export class AppIntegrationToolDenied extends AppError {
  constructor(){super('APP_INTEGRATION_TOOL_ACCESS_DENIED','APP_ACCESS_DENIED',403);}
 }
+const stale=()=>new AppError('Tool authority changed','APP_STALE',409);
 const denied=()=>new AppIntegrationToolDenied();
 /** Concrete Host actor adapter. It checks a real identity, never creates a SID.
  * Token scopes alone are deliberately insufficient; the independent grant is
@@ -54,25 +55,30 @@ export async function currentAppIntegrationToolPrincipal(tx:AppRunTransaction,ca
 export function createAppIntegrationToolAuthority<Tx>(ports:AppIntegrationToolAuthorityPorts<Tx>){
  const now=ports.clock??Date.now;
  async function current(caller:AppIntegrationToolCaller,target:AppIntegrationToolTarget,operation:AppIntegrationToolOperation,tx?:Tx){
-  if(!['human','defty','personal_mcp'].includes(caller.kind)||!Number.isFinite(caller.access_expires_at)||caller.access_expires_at<=now()
+  const began=now();
+  if(!['human','defty','personal_mcp'].includes(caller.kind)||!Number.isFinite(caller.access_expires_at)||caller.access_expires_at<=began
    ||caller.kind==='personal_mcp'&&(!Number.isSafeInteger(caller.authorization_version)||(caller.authorization_version??0)<1))throw denied();
   if(caller.kind==='defty'&&(!caller.conversation_id||!caller.employee_id||caller.principal_id!==caller.user_id))throw denied();
   const principal=await ports.principal(caller,tx);let grant:AppIntegrationToolGrant|undefined;
   if(caller.kind!=='human'){
-   const rows=await ports.grants(caller,target,tx);if(rows.length!==1)throw denied();grant=rows[0];
+   const rows=await ports.grants(caller,target,tx);if(rows.length>1)throw stale();if(!rows.length)throw denied();grant=rows[0];
    if(!grant||grant.org_id!==caller.org_id||grant.owner_user_id!==caller.user_id||grant.principal_kind!==caller.kind
-    ||grant.principal_id!==caller.principal_id||!isDeepStrictEqual(grant.target,target)||grant.revoked_at!==null
-    ||!grant.operations.includes(operation)||!Number.isSafeInteger(grant.revision)||grant.revision<1)throw denied();
+    ||grant.principal_id!==caller.principal_id||!isDeepStrictEqual(grant.target,target)||!Number.isSafeInteger(grant.revision)||grant.revision<1)throw stale();
+   if(grant.revoked_at!==null||!grant.operations.includes(operation))throw denied();
   }
   const account=await ports.account(caller,target,operation,tx);
   const expiry=Math.min(caller.access_expires_at,principal.expires_at,account.expires_at,grant?.expires_at??Infinity);
-  if(!principal.identity||!account.identity||!Number.isFinite(expiry)||expiry<=now())throw denied();
+  if(!principal.identity||!account.identity||!Number.isFinite(expiry))throw stale();
+  if(expiry<=now())throw expiry>began?stale():denied();
   return Object.freeze({identity:JSON.stringify([caller.kind,caller.principal_id,caller.authorization_version,principal.identity,
    grant?.id??null,grant?.revision??null,account.identity,operation]),expires_at:expiry});
  }
  return Object.freeze({current,async capture(caller:AppIntegrationToolCaller,target:AppIntegrationToolTarget,operation:AppIntegrationToolOperation){
   const retained=structuredClone({caller,target});const initial=await current(retained.caller,retained.target,operation);
-  return Object.freeze({...initial,async recheck(tx?:Tx){const value=await current(retained.caller,retained.target,operation,tx);
-   if(value.identity!==initial.identity||initial.expires_at<=now())throw denied();return value;}});
+  return Object.freeze({...initial,async recheck(tx?:Tx){const value=await current(retained.caller,retained.target,operation,tx).catch(error=>{
+    if(error instanceof AppError&&error.status===403&&error.code==='APP_ACCESS_DENIED')throw stale();
+    throw error;
+   });
+   if(value.identity!==initial.identity||initial.expires_at<=now())throw stale();return value;}});
  }});
 }
