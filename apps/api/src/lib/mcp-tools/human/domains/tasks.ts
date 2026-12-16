@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { env } from '../../../env.js';
 import { DEFTY_EMAIL } from '../../../defty-identity.js';
 import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
@@ -382,37 +383,54 @@ async function allBulkTasksVisible(ctx: HumanToolContext, ids: string[]) {
   return rows.length === ids.length;
 }
 
+const bulkProof = z.object({
+  bulkRequest: z.string().regex(/^v3:[a-f0-9]{64}$/),
+  writeOnly: z.boolean(),
+  receiptMac: z.string().regex(/^[a-f0-9]{64}$/),
+});
+
+function bulkMac(purpose: 'request' | 'receipt', fields: unknown[]) {
+  return createHmac('sha256', env.ENCRYPTION_KEY)
+    .update(`deft.task_bulk_update.${purpose}.v3\0`)
+    .update(JSON.stringify(fields)).digest('hex');
+}
+
 function bulkReplay(ctx: HumanToolContext, input: BulkTaskUpdateInput, ids: string[]) {
   const writeOnly = !ctx.scopes.includes('read:tasks');
   // Parsed fields have stable order. Arrays retain order and duplicates for
   // comparison, even though visibility is checked once per distinct task.
-  const digest = (credential: unknown) => createHash('sha256').update(JSON.stringify([
-    'task_bulk_update', ctx.org_id, ctx.user_id, credential, input,
-  ])).digest('hex');
   const kind = ctx.principal_kind ?? (ctx.grant_id ? 'oauth' : 'human');
   const credential = kind === 'oauth' && ctx.grant_id ? ['grant', ctx.grant_id] : ['token', ctx.token_id];
-  const fingerprint = 'v2:' + digest([kind, ctx.client_id, credential]);
-  let conflict: ToolResult | undefined;
+  const connection = [kind, ctx.client_id, credential];
+  const bulkRequest = 'v3:' + bulkMac('request', [ctx.org_id, ctx.user_id, connection, input]);
+  let refusal: ToolResult | undefined;
+  function refuse(code: 'UNKNOWN_COMPLETION' | 'IDEMPOTENCY_CONFLICT') {
+    refusal = errorResult(new McpWriteError(code).message);
+    return refusal;
+  }
   return {
-    get conflict() { return conflict; },
+    get refusal() { return refusal; },
     storedAs(answer: ToolResult) {
-      // The legacy reader retains text blocks only. Metadata stays off the
-      // summary used by Settings and is never copied into the public answer.
-      const block = {...answer.content[0]!, _meta: {bulkRequest: fingerprint, writeOnly}};
-      return {...answer, content: [block]};
+      // Keep Settings' text unchanged. Authenticate the stored projection
+      // separately so a rotated key isn't reported as changed user input.
+      const block = answer.content[0]!;
+      const receiptMac = bulkMac('receipt', [bulkRequest, writeOnly, block.text]);
+      return {...answer, content: [{...block, _meta: {bulkRequest, writeOnly, receiptMac}}]};
     },
     async replay(answer: ToolResult) {
       const block = answer.content[0];
       if (!block || answer.isError) return errorResult('Tasks not found');
-      const meta = z.object({_meta: z.object({bulkRequest: z.string(), writeOnly: z.boolean()}).optional()}).safeParse(block);
-      if (!meta.success) return errorResult('Tasks not found');
-      const proof = meta.data._meta;
-      const verified = proof?.bulkRequest === fingerprint;
-      // Earlier hashes can disprove a match but cannot establish the client
-      // and credential family needed to restore a write-only summary.
-      if (proof && !verified && proof.bulkRequest !== digest(ctx.grant_id ?? ctx.token_id)) {
-        conflict = errorResult(new McpWriteError('IDEMPOTENCY_CONFLICT').message);
-        return conflict;
+      let verifiedWriteOnly = false;
+      if ('_meta' in block) {
+        // Marked v1/v2 receipts cannot be authenticated. Refuse them and
+        // damaged or rotated proofs without running the write again.
+        const parsed = bulkProof.safeParse(block._meta);
+        if (!parsed.success) return refuse('UNKNOWN_COMPLETION');
+        const proof = parsed.data;
+        const expected = bulkMac('receipt', [proof.bulkRequest, proof.writeOnly, block.text]);
+        if (!timingSafeEqual(Buffer.from(expected), Buffer.from(proof.receiptMac))) return refuse('UNKNOWN_COMPLETION');
+        if (!timingSafeEqual(Buffer.from(bulkRequest), Buffer.from(proof.bulkRequest))) return refuse('IDEMPOTENCY_CONFLICT');
+        verifiedWriteOnly = proof.writeOnly;
       }
       let summary;
       try { summary = bulkSummary(JSON.parse(block.text)); }
@@ -420,7 +438,7 @@ function bulkReplay(ctx: HumanToolContext, input: BulkTaskUpdateInput, ids: stri
       const updated = summary.updated_ids;
       if (new Set(updated).size !== updated.length || updated.some(id => !ids.includes(id))) return errorResult('Tasks not found');
       if (!await allBulkTasksVisible(ctx, ids)) return errorResult('Tasks not found');
-      return textResult(writeOnly && !(verified && proof?.writeOnly) ? {success: true, updated_ids: updated} : summary);
+      return textResult(writeOnly && !verifiedWriteOnly ? {success: true, updated_ids: updated} : summary);
     },
   };
 }
@@ -451,9 +469,9 @@ export async function humanTaskBulkUpdate(
       throw err;
     }
   }, retry);
-  // Guest redaction replaces even a safe conflict. Restore only that local
+  // Guest redaction replaces even a safe refusal. Restore only that local
   // error after the wrapper has had a chance to refuse inactive membership.
-  return result.isError ? result : retry.conflict ?? result;
+  return result.isError ? result : retry.refusal ?? result;
 }
 
 export async function humanProjectList(args: { query?: string; include_archived?: boolean; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
