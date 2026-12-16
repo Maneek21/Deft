@@ -15,12 +15,68 @@ const args = {space_id:'room', content:'Hello', idempotency_key:'once'};
 const secret = createHmac('sha256', env.JWT_SECRET).update('workspace-receipts-v1').digest();
 const operations = [['message_post', humanMessagePost], ['send_message', humanSendMessage]] as const;
 
+test('group-only and overlapping mentions wake each eligible private employee once', async t => {
+  let active = false;
+  const queued: string[] = [];
+  const candidates: string[][] = [];
+  let scale = 0, statements = 0;
+  const roster = () => Array.from({length:scale},(_,i) => ['employee-'+i,'user-'+i]);
+  t.mock.method(db,'transaction',async (fn: (tx:typeof db) => Promise<unknown>) => {
+    active = true;
+    try { return await fn(db); } finally { active = false; }
+  });
+  t.mock.method(pg.Pool.prototype,'query',async (q:{text:string}, values:unknown[]) => {
+    const s = q.text.trim();
+    statements++;
+    if (s.includes('join "mcp_tokens"')) return {rows:[[ctx.scopes]]};
+    if (!active) {
+      if (scale && s.includes('from "user_groups"')) return {rows:roster().map(([,id]) => [id])};
+      if (scale && s.includes('from "space_members"') && !s.includes('join "spaces"')) return {rows:roster().map(([,id]) => [id])};
+      if (scale && s.includes('from "agent_employees"') && !s.includes('join "users"')) return {rows:roster()};
+      if (s.includes('from "spaces"') && s.includes('app_private_defty_seals')) return {rows:[[false,'private',false,'author']]};
+      if (s.includes('from "space_members"')) return {rows:s.includes('join "spaces"') ? [[false,'private',false]] : [['a'],['b']]};
+      if (s.includes('from "spaces"')) return {rows:[['private']]};
+      if (s.includes('from "user_groups"')) return {rows:[['a'],['b'],['outsider']]};
+      if (s.includes('from "agent_employees"') && !s.includes('join "users"')) return {rows:[['ea','a'],['eb','b'],['ex','outsider']]};
+      return {rows:[]};
+    }
+    if (s.includes('from "agent_employees"')) {
+      if (scale) return {rows:roster().filter(([id]) => values.includes(id)).map(([id]) => [id])};
+      candidates.push(values.filter((v): v is string => typeof v === 'string' && ['ea','eb','ex'].includes(v)));
+      return {rows:[['ea']]}; // b lost private membership after discovery
+    }
+    if (s.includes('from "spaces"') && s.includes('for update')) return {rows:[['room','private']]};
+    if (s.includes('from "spaces"') && s.includes('for share')) return {rows:[['author']]};
+    if (s.startsWith('insert into "messages"') || s.includes('from "messages"')) return {rows:[['posted']]};
+    if (s.startsWith('SELECT om.role')) return {rows:[]};
+    if (s.includes('INSERT INTO job_queue')) {
+      const payload = values.find((v): v is string => typeof v === 'string' && v.includes('"employeeId"'));
+      queued.push(JSON.parse(payload!).employeeId);
+      return {rows:[]};
+    }
+    assert.fail('Unexpected publication statement');
+  });
+  for (const content of ['@crew hello','@crew <@a|Alice> hello']) {
+    const result = await humanSendMessage({space_id:'room',content},ctx);
+    assert.equal(result.isError,false,result.content[0]!.text);
+    assert.deepEqual(queued.splice(0),['ea']);
+    assert.deepEqual(candidates.shift(),['ea','eb']);
+  }
+  for (scale of [1,20,50]) {
+    statements = 0;
+    const result = await humanSendMessage({space_id:'room',content:'@crew hello'},ctx);
+    assert.equal(result.isError,false);
+    assert.deepEqual(queued.splice(0),roster().map(([id]) => id));
+    console.log('private group recipients',scale,'statements',statements);
+  }
+});
+
 // Run the platform lock, credential, receipt comparison and domain projection.
 // Only the database responses are simulated. A second pool read is a failure.
-function fixture(t: TestContext, tool: string, viewer = ctx) {
-  const {idempotency_key, ...payload} = args;
+function fixture(t: TestContext, tool: string, viewer = ctx, request: Record<string,unknown> & {idempotency_key:string} = args) {
+  const {idempotency_key, ...payload} = request;
   const intent = mcpIntent(secret, writeScope(tool, idempotency_key, viewer), payload);
-  const state = {busy:false, revoked:false, hidden:false, statements:[] as string[], projections:0};
+  const state = {busy:false, revoked:false, hidden:false, statements:[] as string[], projections:0, params:[] as unknown[]};
   let inside = false;
   t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => {
     assert.equal(inside, false);
@@ -31,6 +87,7 @@ function fixture(t: TestContext, tool: string, viewer = ctx) {
     const sql = q.text.trim();
     state.statements.push(sql);
     assert.ok(inside);
+    if (sql.includes('for update') && sql.includes('from "spaces"')) return {rows:[['room','dm']]};
     if (sql.includes('pg_try_advisory_xact_lock')) return {rows:[{acquired:!state.busy}]};
     if (sql.includes('from "org_members"')) return {rows:[[viewer.role]]};
     if (sql.includes('from "mcp_tokens"')) return {rows:state.revoked ? [] : [[viewer.scopes]]};
@@ -42,6 +99,7 @@ function fixture(t: TestContext, tool: string, viewer = ctx) {
         intent.request_hash, 'posted', new Date().toISOString()]] : []};
     }
     if (sql.includes('from "messages"')) {
+      state.params = values;
       state.projections++;
       return {rows:state.hidden ? [] : [['posted']]};
     }
@@ -108,6 +166,47 @@ test('only an access refresh on the same grant retains the receipt', async t => 
   assert.equal(state.projections, 1);
 });
 
+test('person retries use the original payload hash and a trimmed nested recipient', async t => {
+  const request = {user_id:'  ',target:{user_id:' peer '},content:'Hello',idempotency_key:'once'};
+  const state = fixture(t,'send_message',ctx,request);
+  const replay = await humanSendMessage(request,ctx);
+  assert.equal(wasReplayed(replay),true);
+  assert.ok(state.params.includes('peer'));
+  assert.ok(state.statements.at(-2)?.includes('for update'));
+  assert.match((await humanSendMessage({...request,user_id:'peer'},ctx)).content[0]!.text,/IDEMPOTENCY_CONFLICT/);
+});
+
+test('unknown roles never get more than a guest receipt', async t => {
+  const viewer = {...ctx,role:'future' as HumanToolContext['role']};
+  fixture(t,'send_message',viewer);
+  assert.equal(JSON.parse((await humanSendMessage(args,viewer)).content[0]!.text).status,'already_completed');
+});
+
+test('invalid destinations and excess references cause no membership or message writes', async t => {
+  const seen: string[] = [];
+  t.mock.method(pg.Pool.prototype,'query',async (q:{text:string}) => {
+    seen.push(q.text);
+    if (q.text.includes('join "mcp_tokens"')) return {rows:[[ctx.scopes]]};
+    return {rows:[]};
+  });
+  for (const target of [{space_id:'hidden'}, {thread_id:'gone'}, {user_id:'gone'}, {space_id:42,user_id:'peer'}]) {
+    assert.equal((await humanSendMessage({target,content:'@defty hello'},ctx)).isError,true);
+  }
+  assert.ok(!seen.some(s => /^(insert|update|delete)|from "users" where "users"\."email" = /i.test(s.trim())));
+  const prior = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+  process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+  try {
+    const content = Array.from({length:101},(_,i) => '[[deft:person:person-'+i+']]').join(' ');
+    for (const [,call] of operations) {
+      const refusal = await call({space_id:'room',content},ctx);
+      assert.match(refusal.content[0]!.text,/VALIDATION_ERROR: Too many native references/);
+    }
+  } finally {
+    if (prior === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+    else process.env.DEFT_NATIVE_MENTIONS_ENABLED = prior;
+  }
+});
+
 test('a guest sees only confirmed completion and still sees an input conflict', async t => {
   const guest: HumanToolContext = {...ctx,role:'guest',scopes:['read:messages','write:messages']};
   const state = fixture(t,'send_message',guest);
@@ -123,7 +222,7 @@ test('a guest sees only confirmed completion and still sees an input conflict', 
 
 for (const [name, call] of operations) {
   test(name + ' commits independent sends and rechecks authority after preparation', async t => {
-    let active = false, revoked = false, left = false, loseAck = false;
+    let active = false, revoked = false, left = false, loseAck = false, changed = false, sealed = false;
     const statements: string[] = [];
     const committed: string[] = [];
     let next: string | undefined;
@@ -146,12 +245,14 @@ for (const [name, call] of operations) {
         return {rows:active && revoked ? [] : [[ctx.scopes]]};
       }
       if (!active) {
-        if (sql.includes('from "space_members"')) return {rows:[[false]]};
+        if (sql.includes('from "space_members"')) return {rows:[[false,'public',false]]};
+        if (sql.includes('from "spaces"') && sql.includes('app_private_defty_seals')) return {rows:[[false,'public',false,'author']]};
         if (sql.includes('from "spaces"')) return {rows:[['public']]};
         if (sql.includes('app_private_defty_seals') || sql.includes('from "agent_employees"')) return {rows:[]};
       }
+      if (active && sql.includes('from "spaces"') && sql.includes('for update')) return {rows:[['room',changed ? 'private' : 'public']]};
       if (active && sql.includes('from "spaces"') && sql.includes('for share')) {
-        return {rows:left ? [] : [[ctx.user_id]]};
+        return {rows:left || (sealed && sql.includes('app_private_defty_seals')) ? [] : [[ctx.user_id]]};
       }
       if (active && sql.startsWith('insert into "messages"')) {
         next = 'message-' + (committed.length+1);
@@ -165,6 +266,9 @@ for (const [name, call] of operations) {
     const first = await send();
     assert.deepEqual(JSON.parse(first.content[0]!.text),{id:'message-1'});
     console.log(name,'plain unkeyed statements',statements.length);
+    const lock = statements.findIndex(s => s.includes('for update'));
+    assert.ok(lock >= 0);
+    assert.ok(statements.slice(lock+1).some(s => s.includes('app_private_defty_seals') && s.includes('for share')));
     assert.deepEqual(JSON.parse((await send()).content[0]!.text),{id:'message-2'});
     revoked = true;
     assert.match((await send()).content[0]!.text,/FORBIDDEN/);
@@ -172,6 +276,12 @@ for (const [name, call] of operations) {
     left = true;
     assert.match((await send()).content[0]!.text,/FORBIDDEN/);
     left = false;
+    changed = true;
+    assert.match((await send()).content[0]!.text,/FORBIDDEN/);
+    changed = false;
+    sealed = true;
+    assert.match((await send()).content[0]!.text,/FORBIDDEN/);
+    sealed = false;
     loseAck = true;
     assert.match((await send()).content[0]!.text,/UNKNOWN_COMPLETION: .*Do not retry automatically/);
     assert.deepEqual(committed,['message-1','message-2','message-3']);
