@@ -137,8 +137,35 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
     id: employeeId, org_id: orgId, user_id: userId, created_by: userId, name: 'Assistant',
     slug: employeeId, role: 'custom', system_prompt: 'Help', is_byoa: true, mcp_token_hash: await bcrypt.hash(legacy, 4),
   });
+  reads = 0;
   const gateway = await resolveMcpPrincipal(legacy);
   assert.ok(gateway.kind === 'agent' && gateway.gateway_employees[0]?.employee_id === employeeId && !gateway.token_id);
+  assert.equal(reads, 3, 'prefix, cold scan, live confirmation');
+  reads = 0;
+  assert.deepEqual(await resolveMcpPrincipal(legacy), gateway);
+  assert.equal(reads, 2, 'prefix and one warm employee lookup');
+
+  // A typed credential may acquire a first-class record during comparison.
+  // Even with the same hash it must no longer resolve as a legacy gateway.
+  const promoted = randomToken('deft_mcp');
+  const promotedHash = await bcrypt.hash(promoted, 4);
+  await db.update(agentEmployees).set({ mcp_token_hash: promotedHash }).where(eq(agentEmployees.org_id, orgId));
+  cache.clear();
+  const compare = bcrypt.compare;
+  const held = t.mock.method(bcrypt, 'compare', async (value: string, hash: string) => {
+    const matched = await compare(value, hash);
+    if (matched && hash === promotedHash) {
+      await db.insert(mcpTokens).values({
+        org_id: orgId, agent_employee_id: employeeId, principal_kind: 'agent', name: 'Scoped',
+        token_hash: promotedHash, token_prefix: promoted.slice(0, 18), scopes: ['read:modules'],
+      });
+    }
+    return matched;
+  });
+  await assert.rejects(resolveMcpPrincipal(promoted), { status: 401 });
+  held.mock.restore();
+  assert.equal(cache.stats().size, 0);
+  assert.deepEqual((await resolveMcpPrincipal(promoted)).scopes, ['read:modules']);
   for (const raw of ['deft_' + randomBytes(12).toString('hex'), ...['deft_oat', 'deft_ort', 'deft_oac', 'deft_mcp'].map(p => randomToken(p))]) {
     await db.update(agentEmployees).set({ mcp_token_hash: await bcrypt.hash(raw, 4) }).where(eq(agentEmployees.org_id, orgId));
     cache.clear();

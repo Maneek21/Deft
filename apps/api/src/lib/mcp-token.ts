@@ -441,8 +441,18 @@ async function lookupGatewayToken(bearer: string, legacyOnly: boolean, clientSou
       // eslint-disable-next-line no-await-in-loop
       const ok = await compareBearer(bearer, row.mcp_token_hash, 'gateway');
       if (!ok) continue;
-      verifiedBearers.remember(cacheKey, 'agent_employee', row.id, row.mcp_token_hash);
-      return gatewayResult(row);
+      // Serial comparisons can outlive a rotation, pause or policy change.
+      // Confirm only the matched identity against the same live filters.
+      const [current] = await db.select(gatewayColumns).from(agentEmployees).where(and(
+        eq(agentEmployees.org_id, row.org_id),
+        eq(agentEmployees.id, row.id),
+        liveEmployeeWithHash,
+      )).limit(1);
+      if (!current || current.mcp_token_hash !== row.mcp_token_hash) {
+        throw new McpAuthError(401, 'unauthorized', 'Invalid bearer token');
+      }
+      verifiedBearers.remember(cacheKey, 'agent_employee', current.id, current.mcp_token_hash);
+      return gatewayResult(current);
     }
     throw new McpAuthError(401, 'unauthorized', 'Invalid bearer token');
   } finally {

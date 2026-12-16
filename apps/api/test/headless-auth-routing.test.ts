@@ -38,6 +38,7 @@ test('cold gateway scans admit two callers, release on failure and reach the las
   let fail = false;
   t.mock.method(pg.Pool.prototype, 'query', async ({ text }: { text: string }) => {
     if (!text.includes('from "agent_employees"')) return { rows: [] };
+    if (text.includes('limit')) return { rows: [rows[2]] };
     scans++;
     if (fail) throw new Error('temporary database failure');
     return { rows };
@@ -58,6 +59,62 @@ test('cold gateway scans admit two callers, release on failure and reach the las
   assert.equal(cache.stats().gateway_compares, 9);
   assert.equal(scans, 5);
 });
+
+for (const change of ['rotation', 'deactivation', 'removal', 'permissions'] as const) {
+  test(`cold gateway rechecks ${change} after a held comparison`, async (t) => {
+    cache.clear();
+    const raw = 'deft_mcp_' + randomBytes(32).toString('base64url');
+    const hash = await bcrypt.hash(raw, 4);
+    const original = ['employee', 'org', 'before', hash, 'autonomous', [], false, null, true];
+    let current: unknown[] | null = original;
+    let reads = 0;
+    t.mock.method(pg.Pool.prototype, 'query', async ({ text }: { text: string }) => {
+      if (!text.includes('from "agent_employees"')) return { rows: [] };
+      reads++;
+      if (reads === 2) {
+        assert.match(text, /"agent_employees"\."org_id" = \$\d+/);
+        assert.match(text, /"agent_employees"\."id" = \$\d+/);
+        assert.match(text, /"is_active" = \$\d+.*"is_deleted" = \$\d+.*not exists.*limit/i);
+      }
+      if (!current || !current[8]) return { rows: [] };
+      return { rows: [current] };
+    });
+    let entered!: () => void;
+    let release!: () => void;
+    const comparing = new Promise<void>(resolve => { entered = resolve; });
+    const resume = new Promise<void>(resolve => { release = resolve; });
+    const compare = bcrypt.compare;
+    t.mock.method(bcrypt, 'compare', async (value: string, stored: string) => {
+      entered();
+      await resume;
+      return compare(value, stored);
+    });
+    const pending = resolveMcpPrincipal(raw);
+    await Promise.race([comparing, pending.then(() => assert.fail('expected a cold comparison'))]);
+    current = ['employee', 'org', 'after', hash, 'conservative', ['task_create'], true, 'paused', true];
+    if (change === 'rotation') current[3] = await bcrypt.hash(raw, 4);
+    if (change === 'deactivation') current[8] = false;
+    if (change === 'removal') current = null;
+    release();
+    if (change === 'permissions') {
+      const result = await pending;
+      assert.ok(result.kind === 'agent');
+      assert.deepEqual(result.gateway_employees, [{
+        employee_id: 'employee', slug: 'after', trust_level: 'conservative',
+        disabled_tools: ['task_create'], unhealthy: true, unhealthy_reason: 'paused',
+      }]);
+      assert.equal(cache.stats().size, 1);
+      assert.equal(reads, 2);
+      assert.deepEqual(await resolveMcpPrincipal(raw), result);
+      assert.equal(reads, 3);
+      assert.equal(cache.stats().gateway_compares, 1);
+    } else {
+      await assert.rejects(pending, { status: 401, code: 'unauthorized' });
+      assert.equal(cache.stats().size, 0);
+      assert.equal(reads, 2);
+    }
+  });
+}
 
 // Exercise Drizzle's actual query generation without opening a connection.
 for (const [prefix, tables] of [
