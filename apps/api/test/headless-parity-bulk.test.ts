@@ -156,8 +156,10 @@ function fixture(t: TestContext) {
       const stored=JSON.parse(String(metadata));
       if(stored.idempotency_key===null && !stored.fallback_signature){
         verify(/statement_timestamp\(\) AT TIME ZONE 'UTC'/.test(sql));
-        const [org_id,user_id,client_id,event]=values.map(String);
-        pending.push({id:String(++state.historyAttempts),created_at:new Date(),org_id:org_id!,user_id:user_id!,
+        verify(sql.includes('("id", "org_id", "user_id", "client_id", "event", "metadata", "created_at")'));
+        const [id,org_id,user_id,client_id,event]=values.map(String);
+        state.historyAttempts++;
+        pending.push({id:id!,created_at:new Date(),org_id:org_id!,user_id:user_id!,
           client_id:client_id!,event:event!,metadata:stored});
         return {rows:[]};
       }
@@ -447,7 +449,13 @@ for(const [from,to] of [[330,-420],[-420,330]] as const){
     const state=fixture(t);
     state.offsetMinutes=from;
     state.priority='p1';
-    const run=(priority:string,key?:string)=>humanTaskBulkUpdate({...input,updates:{priority},idempotency_key:key},writer);
+    const costs:number[]=[];
+    const run=async(priority:string,key?:string)=>{
+      const start=state.trace.length;
+      const answer=await humanTaskBulkUpdate({...input,updates:{priority},idempotency_key:key},writer);
+      costs.push(state.trace.length-start);
+      return answer;
+    };
     const first=await run('p3');
     assert.deepEqual(first,textResult(full));
     assert.equal(state.priority,'p3');
@@ -467,6 +475,7 @@ for(const [from,to] of [[330,-420],[-420,330]] as const){
     assert.deepEqual([state.locks.length,state.lookups,state.receipts],[0,0,0]);
     assert.equal(state.trace.filter(q=>q==='COMMIT').length,5);
     assert.equal(state.history.length,5);
+    assert.deepEqual(costs,[9,9,7,9,9]);
     assert.equal(state.trace.length,43);
     t.diagnostic('unkeyed direct four changes and one unchanged: '+state.trace.length);
   });

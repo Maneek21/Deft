@@ -12,6 +12,7 @@ import {humanTaskBulkUpdate as invokeBulk,timedBulkTransaction} from '../src/lib
 import {errorResult} from '../src/lib/mcp-tools/types.js';
 import {enrichOAuthAuditActions} from '../src/lib/oauth-audit-receipts.js';
 import {humanActivityQuery} from '../src/lib/mcp-tools/human/domains/triage.js';
+import {withIdempotency} from '../src/lib/mcp-tools/human/idempotency.js';
 import {safeTestDatabaseUrl} from './fixtures/safe-test-database.js';
 
 async function humanTaskBulkUpdate(...[args,ctx]: Parameters<typeof invokeBulk>) {
@@ -681,10 +682,20 @@ for(const principal_kind of ['human','oauth'] as const){
           ${oauthAuditEvents.metadata}->>'fallback_signature' IS NOT NULL OR
           ${oauthAuditEvents.metadata}->>'idempotency_digest' IS NOT NULL)`));
       assert.deepEqual(match,[]);
+      // A literal key called "null" and the former implicit signature must
+      // both miss. The probe returns an error to avoid storing its own result.
+      for(const idempotency_key of ['null',undefined]){
+        const miss=errorResult('lookup missed');
+        assert.deepEqual(await withIdempotency('task_bulk_update',{...input,idempotency_key},ctx,async()=>miss),miss);
+      }
       await verify('2 tasks: priority');
       await db.update(orgMembers).set({role:'guest'}).where(member);
       await verify('1 task: priority');
       await db.update(tasks).set({is_deleted:true}).where(and(eq(tasks.org_id,org_id),eq(tasks.id,ids[1]!)));
+      await verify('1 task: priority');
+      // History still counts a formerly updated task the reader created,
+      // while excluding the other task and exposing neither title nor ID.
+      await db.update(tasks).set({is_deleted:true}).where(and(eq(tasks.org_id,org_id),eq(tasks.id,ids[0]!)));
       await verify('1 task: priority');
       await db.update(orgMembers).set({is_active:false}).where(member);
       assert.deepEqual(await activity(),[]);

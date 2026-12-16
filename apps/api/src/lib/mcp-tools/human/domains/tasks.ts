@@ -399,14 +399,13 @@ function bulkSummary(value: unknown) {
 
 type BulkArgs = { task_ids?: string[]; updates?: Record<string, unknown>; idempotency_key?: string };
 
-function bulkIdentity(args: BulkArgs, ctx: HumanToolContext) {
+function bulkIdentity(args: BulkArgs, ctx: HumanToolContext, client: string) {
   const key = typeof args.idempotency_key === 'string' ? args.idempotency_key.trim() : '';
   if (!key) return undefined;
-  const client = ctx.client_id ?? 'personal-token:' + (ctx.token_id ?? 'unknown');
   // The legacy index caps keys. Serialize every alias together, but only the
   // complete trimmed key can authenticate a replay. Never use the lock as proof.
   const capped = key.slice(0, 160);
-  return {client, capped, identity: ['explicit', key],
+  return {capped, identity: ['explicit', key],
     lock: JSON.stringify(['task_bulk_update', ctx.org_id, ctx.user_id, client, capped, null])};
 }
 
@@ -768,9 +767,10 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
   const parsed = bulkTaskUpdateSchema.safeParse({ task_ids: args.task_ids, updates: args.updates });
   if (!parsed.success) return errorResult(parsed.error.issues[0]?.message ?? 'Invalid bulk task update');
   const ids = [...new Set(parsed.data.task_ids)];
-  const intent = bulkIdentity(args, ctx);
+  const client = ctx.client_id ?? 'personal-token:' + (ctx.token_id ?? 'unknown');
+  const intent = bulkIdentity(args, ctx, client);
   const retry = intent && bulkReplay(ctx, parsed.data, ids, intent.identity);
-  const unknown = errorResult(new McpWriteError('UNKNOWN_COMPLETION').message);
+  const unknown = errorResult(new McpWriteError(intent ? 'UNKNOWN_COMPLETION' : 'UNKEYED_COMPLETION_UNKNOWN').message);
   // Each unkeyed submission occupies its own slot and evaluates live targets.
   const leave = await enterBulkLane(intent?.lock ?? Symbol(),remaining);
   if (!leave) return noBulkChange();
@@ -823,7 +823,7 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
     if (intent && retry) {
       const [existing] = await tx.select({metadata: oauthAuditEvents.metadata}).from(oauthAuditEvents)
         .where(and(eq(oauthAuditEvents.org_id,ctx.org_id), eq(oauthAuditEvents.user_id,ctx.user_id),
-          eq(oauthAuditEvents.client_id,intent.client), eq(oauthAuditEvents.event,'mcp_idempotency_result'),
+          eq(oauthAuditEvents.client_id,client), eq(oauthAuditEvents.event,'mcp_idempotency_result'),
           sql`${oauthAuditEvents.metadata}->>'tool_name' = 'task_bulk_update'`,
           sql`${oauthAuditEvents.metadata}->>'idempotency_key' = ${intent.capped}`))
         .orderBy(desc(oauthAuditEvents.created_at)).limit(1);
@@ -834,26 +834,31 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
     }
 
     let prepared = false;
-    const beforeWrite = async () => {
+    const beforeWrite = async (historyOnly = false) => {
       if (prepared) return;
       registerDelivery();
-      await checkExpiry();
+      // A history-only insert is followed immediately by the terminal
+      // credential check. Expiry there rolls back the whole transaction.
+      if (!historyOnly) await checkExpiry();
       beginWrites();
       prepared = true;
     };
     const effect = await viewer.bulkUpdateHumanTasks(parsed.data,beforeWrite);
-    const answer = textResult(bulkSummary(effect.summary));
-    if (intent && retry) {
-      // With unchanged targets the receipt itself is the first durable write.
-      if (!prepared) await beforeWrite();
-      await tx.insert(oauthAuditEvents).values({
-        org_id:ctx.org_id, user_id:ctx.user_id, client_id:intent.client, event:'mcp_idempotency_result',
-        created_at:sql`statement_timestamp() AT TIME ZONE 'UTC'`,
-        metadata:{tool_name:'task_bulk_update', idempotency_key:intent.capped, fallback_signature:null,
-          fallback_window_seconds:null, grant_id:ctx.grant_id ?? null,
-          principal_kind:ctx.principal_kind ?? 'human', result:retry.storedAs(answer)},
-      });
-    }
+    const summary = bulkSummary(effect.summary);
+    const answer = textResult(summary);
+    if (!prepared) await beforeWrite(!intent);
+    // Settings and activity filter the count against current task access.
+    // Unkeyed history has no lookup identity or replay proof.
+    const {updated,updated_ids,fields} = summary;
+    const record = intent && retry
+      ? {idempotency_key:intent.capped, fallback_signature:null, fallback_window_seconds:null, result:retry.storedAs(answer)}
+      : {idempotency_key:null, result:textResult({updated,updated_ids,fields})};
+    await tx.insert(oauthAuditEvents).values({
+      org_id:ctx.org_id, user_id:ctx.user_id, client_id:client,
+      event:'mcp_idempotency_result', created_at:sql`statement_timestamp() AT TIME ZONE 'UTC'`,
+      metadata:{tool_name:'task_bulk_update', grant_id:ctx.grant_id ?? null,
+        principal_kind:ctx.principal_kind ?? 'human', ...record},
+    });
     afterCommit = effect.afterCommit;
     return answer;
   };
@@ -1752,7 +1757,7 @@ export const tasksTools: HumanToolDescriptor[] = [
     schema: () => ({
       name: 'task_bulk_update',
       title: 'Bulk Update Deft Tasks',
-      description: 'Update up to 50 visible tasks atomically with the same canonical fields used by the task table. Reuse idempotency_key only for the same intent. Human personal-MCP write: requires write:tasks.',
+      description: 'Update up to 50 visible tasks atomically with the same canonical fields used by the task table. Each submission without a key runs independently. Supply an idempotency_key if you may need to retry and reuse it only for the same intent. If an unkeyed outcome is uncertain, check the current state before retrying. Do not retry automatically. Human personal-MCP write: requires write:tasks.',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: {
         type: 'object',
