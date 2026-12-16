@@ -39,6 +39,7 @@ test('personal discovery describes the work that still needs Deft, even for admi
       if (tools[name]) assert.doesNotMatch(JSON.stringify(tools[name]), /shadow user|queued_for_approval|reviews the proposal/);
     }
     assert.match(tools.native_mentions_search.description, /exact returned token.*verify.*saved/i);
+    assert.match(tools.native_mentions_search.description, /tasks require read:tasks.*wiki pages require read:wiki/i);
   }
 });
 
@@ -73,6 +74,31 @@ test('personal guidance points to published tools under the relevant grants', ()
   }
 });
 
+for (const [scope, name, lookups, fields] of [
+  ['write:tasks', 'task_create', ['resolve_project', 'resolve_member', 'resolve_targets'], ['project_name', 'assignee_name']],
+  ['write:messages', 'send_message', ['resolve_space', 'resolve_member'], ['space_id', 'space_name', 'person_name']],
+] as const) {
+  test(scope + ' alone offers an exact target without requiring a lookup', () => {
+    const tools = catalog([scope]);
+    const tool = tools[name];
+    assert.match(tool.description, /exact IDs.*never guess/i);
+    for (const lookup of lookups) {
+      assert.equal(tools[lookup], undefined);
+      assert.ok(catalog(full)[lookup]);
+      const required = lookup === 'resolve_space' ? 'read:messages' : 'read:workspace';
+      const sentence = tool.description.split('. ').find((part: string) => part.includes(lookup));
+      assert.ok(sentence?.startsWith('With ' + required + ','), lookup);
+    }
+    for (const field of fields) {
+      assert.match(tool.inputSchema.properties[field].description, /exact|confirm/i);
+    }
+    assert.doesNotMatch(JSON.stringify(tool.inputSchema), /resolve_(targets|member|project|space)/);
+    for (const entry of Object.values(tools)) {
+      assert.doesNotMatch(JSON.stringify(entry), /retry-safe|returns the first successful result|applied once/i);
+    }
+  });
+}
+
 test('personal assignments and messages distinguish attempts from results', () => {
   const tools = catalog(full);
   for (const name of ['task_create', 'task_update']) {
@@ -82,12 +108,16 @@ test('personal assignments and messages distinguish attempts from results', () =
   assert.doesNotMatch(tools.task_create.description, /same assignee/i);
   assert.match(update.description, /same assignee/i);
   assert.match(update.description, /ignores.*due_date.*comment.*comment_on_task/i);
+  assert.match(update.description, /rejects.*only.*due_date.*comment/i);
   assert.match(update.description, /task_bulk_update.*task_ids.*updates\.due_date/);
   assert.equal(tools.task_bulk_update.inputSchema.properties.task_ids.minItems, 1);
   assert.ok(tools.task_bulk_update.inputSchema.properties.updates.properties.due_date);
   const patch = update.inputSchema.properties.patch.properties;
   assert.match(patch.due_date.description, /ignored.*task_bulk_update.*task_ids.*updates\.due_date/i);
   assert.match(patch.comment.description, /ignored.*comment_on_task/i);
+  for (const field of [patch.comment, patch.due_date]) {
+    assert.match(field.description, /rejected.*supported field/i);
+  }
   assert.match(tools.message_post.description, /connected (person|user|human).*prefer send_message/i);
   for (const name of ['send_message', 'comment_on_task', 'resolve_targets', 'resolve_member', 'resolve_project', 'resolve_space']) {
     assert.ok(tools[name], name);

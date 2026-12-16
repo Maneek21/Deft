@@ -38,11 +38,12 @@ test('personal tool guidance matches saved work and assignment jobs', { skip: !s
   });
   const app = new Hono().route('/api/mcp/v1', mcpServerV1Routes);
   let id = 0;
-  async function rpc(method: 'tools/list' | 'tools/call', params: { name?: string; arguments?: Record<string, unknown> }) {
+  async function rpc(method: 'tools/list' | 'tools/call', params: { name?: string; arguments?: Record<string, unknown> },
+    credential = issued, expectError = false) {
     const request = { jsonrpc: '2.0', id: ++id, method, params };
     const start = performance.now();
     const response = await app.request('/api/mcp/v1', {
-      method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + issued.raw },
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + credential.raw },
       body: JSON.stringify(request),
     });
     assert.equal(response.status, 200, params.name ?? method);
@@ -50,14 +51,25 @@ test('personal tool guidance matches saved work and assignment jobs', { skip: !s
     const elapsedMs = Math.round(performance.now() - start);
     const body = JSON.parse(text);
     assert.equal(body.id, request.id);
-    assert.ok(body.result && !body.result.isError, params.name ?? method);
+    assert.ok(body.result, params.name ?? method);
+    assert.equal(Boolean(body.result.isError), expectError, params.name ?? method);
     // Record only names and measurements from this fictional fixture.
-    t.diagnostic(JSON.stringify({ method, name: params.name, id, elapsedMs, bytes: Buffer.byteLength(text), success: true }));
+    t.diagnostic(JSON.stringify({ method, name: params.name, id, elapsedMs, bytes: Buffer.byteLength(text), success: !expectError }));
     return body.result;
   }
   async function call(name: string, args: Record<string, unknown>) {
     const result = await rpc('tools/call', { name, arguments: args });
     return JSON.parse(result.content[0].text);
+  }
+  for (const [scope, name] of [['write:tasks', 'task_create'], ['write:messages', 'send_message']] as const) {
+    const minimal = await issuePersonalMcpToken({
+      orgId, userId: people.member, createdBy: people.member, name: scope, scopes: [scope],
+    });
+    const { tools } = await rpc('tools/list', {}, minimal);
+    assert.ok(!tools.some((tool: { name: string }) => tool.name.startsWith('resolve_')));
+    const write = tools.find((tool: { name: string }) => tool.name === name);
+    assert.match(write.description, /exact IDs.*never guess/i);
+    assert.doesNotMatch(JSON.stringify(write.inputSchema), /resolve_(targets|project|space|member)/);
   }
   const list = await rpc('tools/list', {});
   const published = new Set(list.tools.map((tool: { name: string }) => tool.name));
@@ -78,6 +90,16 @@ test('personal tool guidance matches saved work and assignment jobs', { skip: !s
     taskId: task.id, orgId, employeeId: employee!.id, assignedBy: people.member,
   }))), 'only new assignments dispatch');
   const due_date = '2031-05-07T12:00:00.000Z';
+  const unsupported = { due_date, comment: 'Draft' };
+  const refusal = await rpc('tools/call', { name: 'task_update', arguments: {
+    task_id: second.id, patch: unsupported, idempotency_key: 'unsupported',
+  } }, issued, true);
+  assert.match(refusal.content[0].text, /supported patch field/i);
+  const mixed = await call('task_update', {
+    task_id: second.id, patch: { title: 'Sort pears', ...unsupported }, idempotency_key: 'mixed',
+  });
+  assert.equal(mixed.title, 'Sort pears');
+  assert.equal(mixed.due_date, null);
   await call('task_bulk_update', { task_ids: [second.id], updates: { due_date } });
   const [saved] = await db.select({ due: tasks.due_date }).from(tasks)
     .where(and(eq(tasks.org_id, orgId), eq(tasks.id, second.id)));

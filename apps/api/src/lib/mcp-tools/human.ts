@@ -3470,7 +3470,7 @@ export async function humanWorkspaceCapabilities(_args: Record<string, never>, c
     role: ctx.role,
     granted_scopes: ctx.scopes,
     available_tools: [...available, ...installed.map(tool => tool.name)].sort(),
-    guidance: 'Ask for updates with attention_digest. This connection does not push updates. Use resolve_targets for unclear names. Reuse idempotency_key when retrying the same write. Open Deft for actions listed in ui_only.',
+    guidance: 'Ask for updates with attention_digest. This connection does not push updates. Use resolve_targets for people and projects. Space lookups also need read:messages. Confirm exact IDs before writing. Reuse idempotency_key only for the same intent. Open Deft for actions listed in ui_only.',
   });
 }
 
@@ -4365,7 +4365,8 @@ function deprecatedNote(name: keyof typeof DEPRECATED_HUMAN_NOTE_TOOLS): string 
   return `Deprecated: use ${DEPRECATED_HUMAN_NOTE_TOOLS[name]}. `;
 }
 
-const personalMentionGuidance = 'Search one person, agent, task, wiki page or document at a time. Confirm the match, insert the exact returned token unchanged in supported content, then verify the saved mention against the returned ref. A display name alone does not tag anyone.';
+const personalMentionGuidance = 'Search one person, agent, task, wiki page or document at a time. Tasks require read:tasks and wiki pages require read:wiki in addition to read:workspace. Confirm the match, insert the exact returned token unchanged in supported content, then verify the saved mention against the returned ref. A display name alone does not tag anyone.';
+const personalRetryKey = 'Use a new key for each intent. Reuse it only when retrying that same write.';
 const personalDueDateGuidance = 'Use task_bulk_update with task_ids: [task_id] and updates.due_date to set a date or clear it with null.';
 
 function operationalHumanSchemas(): Array<Record<string, unknown>> {
@@ -4686,7 +4687,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
     {
       name: 'task_bulk_update',
       title: 'Bulk Update Deft Tasks',
-      description: 'Update up to 50 visible tasks atomically with the same canonical fields used by the task table. Always include idempotency_key for retry-safe writes. Human personal-MCP write: requires write:tasks.',
+      description: 'Update up to 50 visible tasks atomically with the same canonical fields used by the task table. Reuse idempotency_key only for the same intent. Human personal-MCP write: requires write:tasks.',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: {
         type: 'object',
@@ -4706,7 +4707,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
             },
             additionalProperties: false,
           },
-          idempotency_key: { type: 'string', description: 'Stable key for retry-safe writes. Reusing the same key returns the first successful result.' },
+          idempotency_key: { type: 'string', description: personalRetryKey },
         },
         required: ['task_ids', 'updates'],
       },
@@ -4714,7 +4715,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
     {
       name: 'task_transition',
       title: 'Transition Deft Task',
-      description: 'Change one visible task status as the connected human user. Prefer this over task_update for status-only changes. Always include idempotency_key for retry-safe writes. Human personal-MCP write: requires write:tasks.',
+      description: 'Change one visible task status as the connected human user. Prefer this over task_update for status-only changes. Reuse idempotency_key only for the same intent. Human personal-MCP write: requires write:tasks.',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: {
         type: 'object',
@@ -4722,7 +4723,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
           task_id: { type: 'string' },
           status: { type: 'string', enum: ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'cancelled'] },
           reason: { type: 'string' },
-          idempotency_key: { type: 'string', description: 'Stable key for retry-safe writes. Reusing the same key returns the first successful result.' },
+          idempotency_key: { type: 'string', description: personalRetryKey },
         },
         required: ['task_id', 'status'],
       },
@@ -4730,14 +4731,14 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
     {
       name: 'comment_on_task',
       title: 'Comment On Deft Task',
-      description: 'Add a comment to a visible task as the connected human user. Always include idempotency_key for retry-safe writes. Human personal-MCP write: requires write:tasks.',
+      description: 'Add a comment to a visible task as the connected human user. Reuse idempotency_key only for the same intent. Human personal-MCP write: requires write:tasks.',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: {
         type: 'object',
         properties: {
           task_id: { type: 'string' },
           content: { type: 'string' },
-          idempotency_key: { type: 'string', description: 'Stable key for retry-safe writes. Reusing the same key returns the first successful result.' },
+          idempotency_key: { type: 'string', description: personalRetryKey },
         },
         required: ['task_id', 'content'],
       },
@@ -4745,7 +4746,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
     {
       name: 'wiki_upsert',
       title: 'Create Or Update Deft Knowledge',
-      description: 'Create or update a wiki page as the connected human. Prefer this over memory_write when adding durable knowledge because it updates an existing matching slug/title instead of creating duplicates. Always include idempotency_key for retry-safe writes. Human personal-MCP write: requires write:wiki.',
+      description: 'Create or update a wiki page as the connected human. Prefer this over memory_write when adding durable knowledge because it updates an existing matching slug/title instead of creating duplicates. Reuse idempotency_key only for the same intent. Human personal-MCP write: requires write:wiki.',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: {
         type: 'object',
@@ -4761,7 +4762,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
           source_message_id: { type: 'string', description: 'Optional visible message id to cite as the source.' },
           tags: { type: 'array', items: { type: 'string' } },
           confidence: { type: 'number', minimum: 0, maximum: 1 },
-          idempotency_key: { type: 'string', description: 'Stable key for retry-safe writes. Reusing the same key returns the first successful result.' },
+          idempotency_key: { type: 'string', description: personalRetryKey },
         },
         required: ['title', 'content'],
       },
@@ -4785,7 +4786,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
         if ((String(next.name) === 'document_edit' || String(next.name) === 'sheet_write_cells') && documentInput) {
           documentInput.properties = {
             ...(documentInput.properties ?? {}),
-            idempotency_key: { type: 'string', description: 'Required. Stable key for this edit: reuse it when you retry the same edit, so it is applied once.' },
+            idempotency_key: { type: 'string', description: 'Required. Stable key for this edit: reuse it when you retry the same edit.' },
           };
           documentInput.required = [...new Set([...(documentInput.required ?? []), 'idempotency_key'])];
         }
@@ -4794,7 +4795,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
       if (next.name === 'native_mentions_search') next.description = personalMentionGuidance;
       if (next.name === 'task_create' || next.name === 'task_update') {
         const action = next.name === 'task_create' ? 'Create a task and optional subtasks.'
-          : 'Update a task. Deft ignores patch.due_date and patch.comment. ' + personalDueDateGuidance
+          : 'Update a task. Deft rejects a patch containing only patch.due_date or patch.comment or both. With supported changes, it ignores patch.due_date and patch.comment. ' + personalDueDateGuidance
             + ' Use comment_on_task for comments. Keeping the same assignee does not queue work again.';
         next.description = action + ' Assigning an agent employee attempts dispatch. Assignment does not prove completion.';
       }
@@ -4805,7 +4806,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
         const operationName = String(next.name) as ModuleOperationName;
         const isModuleWrite = MODULE_OPERATION_NAMES.includes(operationName)
           && MODULE_OPERATION_DEFINITIONS[operationName].mode === 'write';
-        next.description = `${next.description ?? ''} Human personal-MCP write: executes as the token owner and requires a matching write scope. Always include idempotency_key for retry-safe writes; if you retry the same user intent, reuse the same key.`;
+        next.description = `${next.description ?? ''} Acts as the connected person with the matching write permission. Reuse idempotency_key only for the same intent.`;
         next.annotations = {
           ...(next.annotations as Record<string, unknown> | undefined),
           readOnlyHint: false,
@@ -4817,7 +4818,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
         if (inputSchema?.properties && !inputSchema.properties.idempotency_key) {
           inputSchema.properties.idempotency_key = {
             type: 'string',
-            description: 'Stable key for retry-safe writes. Reusing the same key returns the first successful result.',
+            description: personalRetryKey,
           };
         }
         if (isModuleWrite && inputSchema) {
@@ -4834,16 +4835,18 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
           const patch = inputSchema?.properties?.patch;
           if (isRecordValue(patch) && isRecordValue(patch.properties)) {
             const { due_date, comment } = patch.properties;
-            if (isRecordValue(due_date)) due_date.description = 'Ignored. ' + personalDueDateGuidance;
-            if (isRecordValue(comment)) comment.description = 'Ignored. Use comment_on_task.';
+            if (isRecordValue(due_date)) due_date.description = 'Ignored. The patch is rejected without a supported field. ' + personalDueDateGuidance;
+            if (isRecordValue(comment)) comment.description = 'Ignored. The patch is rejected without a supported field. Use comment_on_task.';
           }
         }
         if (String(next.name) === 'task_create' && inputSchema?.properties) {
-          next.description = `${next.description ?? ''} If the user gives project or assignee names instead of ids, call resolve_targets or resolve_project/resolve_member first when there is any ambiguity.`;
+          next.description = `${next.description ?? ''} With read:workspace, use resolve_targets or resolve_project and resolve_member for unclear names. Otherwise ask for exact IDs. Never guess.`;
           inputSchema.properties.project_name = {
             type: 'string',
-            description: 'Optional project name. Prefer project_id from resolve_project/resolve_targets when the name is fuzzy.',
+            description: 'Use the exact project name or ask for a confirmed project_id.',
           };
+          const assignee = inputSchema.properties.assignee_name;
+          if (isRecordValue(assignee)) assignee.description = 'Use a confirmed name or ask for the exact assignee ID.';
           inputSchema.properties.project_identifier = {
             type: 'string',
             description: 'Optional project prefix/key such as MKT or MKT-18. Deft resolves the project inside the user org.',
@@ -4866,13 +4869,13 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
           };
         }
         if (String(next.name) === 'send_message' && inputSchema?.properties) {
-          next.description = 'Send a Deft chat message as the connected human. Target can be a space, thread, or person; person targets may use user_id, email, or person_name. Prefer this over message_post for human-facing workflows. Use resolve_targets/resolve_space/resolve_member first when a target name is fuzzy. Always include idempotency_key for retry-safe writes. Human personal-MCP write: requires write:messages.';
-          inputSchema.properties.space_id = { type: 'string', description: 'Optional target space id. Prefer this after resolve_space/resolve_targets.' };
-          inputSchema.properties.space_name = { type: 'string', description: 'Optional target space name such as marketing-launch. Exact and high-confidence human wording is accepted; otherwise resolve first.' };
+          next.description = 'Send to a space, thread or person as the connected person with write:messages. Prefer this over message_post. With read:workspace, use resolve_member for people. With read:messages, use resolve_space for spaces. If a lookup is unavailable or ambiguous, ask for exact IDs. Never guess. Reuse idempotency_key only for the same intent.';
+          inputSchema.properties.space_id = { type: 'string', description: 'Exact target space ID.' };
+          inputSchema.properties.space_name = { type: 'string', description: 'Use the exact space name or ask for a confirmed space ID.' };
           inputSchema.properties.thread_id = { type: 'string', description: 'Optional parent message id; sends as a thread reply.' };
           inputSchema.properties.user_id = { type: 'string', description: 'Optional DM target user id.' };
           inputSchema.properties.email = { type: 'string', description: 'Optional DM target email.' };
-          inputSchema.properties.person_name = { type: 'string', description: 'Optional DM target person name. Prefer user_id from resolve_member/resolve_targets when the name is fuzzy.' };
+          inputSchema.properties.person_name = { type: 'string', description: 'Use a confirmed name or ask for the exact user_id.' };
           (next.inputSchema as Record<string, unknown>).additionalProperties = true;
         }
       } else {
