@@ -6,8 +6,11 @@ import { rows, pick } from '../look170/pages.mjs';
 export const GROUPS = ['all-chat', 'all-home', 'all-tasks', 'all-calendar', 'all-drive', 'all-docs', 'all-knowledge',
   'all-notifications', 'all-settings', 'all-sign-in', 'controls', 'frame', 'layouts', 'long', 'apps-installed', 'calls'];
 // The journeys filmed: look170/journeys.mjs plays the first two, sweep170/films.mjs the others.
-export const FILMS = ['approval', 'theme', 'thread', 'task', 'doc'];
-export const OLD_FILMS = new Set(['approval', 'theme', 'motion', 'motion-reduced']);
+// u2 and toasts (K30's notice-burst film) are U2's proof: an approval card's buttons under a burst of four notices.
+export const FILMS = ['approval', 'theme', 'thread', 'task', 'doc', 'toasts', 'u2'];
+export const OLD_FILMS = new Set(['approval', 'theme', 'motion', 'motion-reduced', 'toasts']);
+// The phone at 390x844 and the tablet at 820x1024, as the month simulation held them; the others on laptop and phone.
+export const filmDevices = (journey) => (['toasts', 'u2'].includes(journey) ? ['phone', 'w820s'] : ['laptop', 'phone']);
 export const PERSON = { owner: 'nadia', member: 'mei', guest: 'aria' };
 
 // A page everyone opens is shot as the owner, a member and a guest; an admin page, a signed-out page and a
@@ -77,6 +80,6 @@ export function shard({ name, commit, groups = GROUPS, only = null, modes = ['li
 }
 
 export const filmJobs = ({ name, commit, films = FILMS }) => films.map((journey) => ({
-  kind: 'film', name: `film-${journey}`, sweep: name, commit, before: commit, after: commit, journey, devices: ['laptop', 'phone'], modes: ['light'], as: ['owner'],
+  kind: 'film', name: `film-${journey}`, sweep: name, commit, before: commit, after: commit, journey, devices: filmDevices(journey), modes: ['light'], as: ['owner'],
   pages: [], page_group: {}, accents: ['violet'], planned_shots: 2,
 }));

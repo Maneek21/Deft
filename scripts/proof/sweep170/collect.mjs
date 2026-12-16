@@ -40,16 +40,26 @@ const byGroup = {};
 for (const r of stills) { const g = (byGroup[r.group || '?'] ??= {}); g[r.status] = (g[r.status] ?? 0) + 1; }
 const byError = new Map();
 for (const e of errors) { if (!byError.has(e.error)) byError.set(e.error, []); byError.get(e.error).push(e.id); }
+// U2 closes only when every click went through on both sizes and K30's burst film played to its end on both.
+const u2Rows = rows.filter((r) => r.group === 'U2' || (r.kind === 'film' && r.name === 'toasts'));
+const u2Checks = u2Rows.filter((r) => r.kind === 'check');
+const u2Verdict = !u2Rows.length ? 'not run in this sweep'
+  : u2Checks.length >= 6 && u2Checks.every((r) => ['clicked', 'opened'].includes(r.status)) && u2Rows.filter((r) => r.kind === 'film').every((r) => r.status === 'taken')
+    ? 'CLOSED: every button took a real click under the burst, on the phone and the tablet' : 'OPEN: see the rows below';
 const lines = [
   `sweep ${jobs[0]?.sweep} on ${jobs[0]?.commit}, run ${runId}`,
   `jobs: ${jobs.length}, finished ${jobs.length - missingJobs.length}${missingJobs.length ? `; NO MANIFEST: ${missingJobs.join(', ')}` : ''}`,
   `stills (files, a whole-page picture counts as a file): ${fmt(counts(stills))}`,
   `films: ${fmt(counts(films))}`,
+  `U2 click tests: ${fmt(counts(u2Checks))}; ${u2Verdict}`,
   `browser errors: ${errors.length} in ${new Set(errors.map((e) => e.id)).size} shots, ${byError.size} different`,
   '', 'by group:',
   ...Object.entries(byGroup).map(([g, c]) => `  ${g}: ${fmt(c)}`),
+  '', 'U2 (an approval card\'s buttons under a burst of four notices; 390x844 and 820x1024):',
+  `  verdict: ${u2Verdict}`,
+  ...u2Rows.map((r) => `  ${r.kind === 'check' ? r.name : `film ${r.name}`} ${r.device}: ${r.status}${r.reason ? ` (${r.reason})` : ''}`),
   '', 'not taken, stopped and redirects:',
-  ...rows.filter((r) => !['taken', 'skipped'].includes(r.status)).map((r) => `  ${r.status}: ${r.name}${r.view === 'whole page' ? ' (whole page)' : ''} ${[r.device, r.mode, r.person].filter(Boolean).join(' ')}: ${r.reason}`),
+  ...rows.filter((r) => r.kind !== 'check' && !['taken', 'skipped'].includes(r.status)).map((r) => `  ${r.status}: ${r.name}${r.view === 'whole page' ? ' (whole page)' : ''} ${[r.device, r.mode, r.person].filter(Boolean).join(' ')}: ${r.reason}`),
   '', 'browser errors (each different one, with every shot it came from):',
   ...[...byError.entries()].map(([text, ids]) => `  ${text}\n    ${ids.length}x: ${ids.join(', ')}`),
 ];

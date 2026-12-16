@@ -41,6 +41,15 @@ export function build(job, out, runId) {
         reason: !r ? 'this size was not played' : !there ? 'no video file was written' : r.failed ? `stopped: ${r.failed}${fs.existsSync(path.join(out, stopped)) ? ` (last frame: ${art}/${stopped})` : ''}` : '',
         notes: JSON.stringify(r?.note ?? {}), errors: r?.errors?.length ?? 0,
       }));
+      // U2: one row per approval button clicked under a burst of four notices (sweep170/films.mjs, journey u2).
+      if (job.journey === 'u2') {
+        const done = r?.note?.u2 ?? [];
+        for (const t of done) list.push(row(job, runId, { kind: 'check', name: `U2 ${t.button}`, view: 'click test', group: 'U2', device, mode: job.modes[0], person: 'owner', status: t.result,
+          reason: t.reason || (t.reached_before ? '' : `covered before the click by ${t.covered_by}`), notes: JSON.stringify({ card: t.card, label: t.label, notices: t.notices, burst_ms: t.burst_ms, reached_before: t.reached_before }), file: there ? `${art}/${file}` : '' }));
+        for (const name of ['Details', 'Review', 'Dismiss'].filter((n) => !done.some((t) => t.button === n))) {
+          list.push(row(job, runId, { kind: 'check', name: `U2 ${name}`, view: 'click test', group: 'U2', device, mode: job.modes[0], person: 'owner', status: 'not taken', reason: r?.failed ? `the film stopped first: ${r.failed}` : 'not tested' }));
+        }
+      }
     }
     return { rows: list, errors };
   }

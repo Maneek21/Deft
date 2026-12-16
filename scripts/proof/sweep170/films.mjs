@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { sharedSession, eventually } from '../lib/api.mjs';
+import { McpClient } from '../lib/mcp.mjs';
 import { people, PASSWORD } from '../people.mjs';
 import { BROWSER, DEVICES, camera, pause } from '../look170/camera.mjs';
 
@@ -22,6 +23,9 @@ const cam = camera({ base: BASE, privateDir: PRIVATE, clock: null });
 const nadia = sharedSession(state, BASE, 'nadia', people.nadia);
 const kai = sharedSession(state, BASE, 'kai', people.kai);
 const text = (t) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: t }] }] });
+const scout = state.ids.agents.scout;
+const agent = new McpClient(BASE, scout.token, { label: 'Scout (scripted client)' });
+const tool = (name, args) => agent.call(name, { caller_employee_slug: scout.slug, ...args });
 
 // A dot that follows the pointer, so a viewer sees what is pressed (as in journeys.mjs).
 const pointer = () => {
@@ -61,6 +65,100 @@ const stepper = (note) => async (name, run) => {
 };
 
 const journeys = {
+  // U2: an approval card at the foot of the agent's DM, four notices in about two seconds, then a real click on each of
+  // its buttons, Details, the main one (Review) and Dismiss, each under its own burst. Each is written down as clicked,
+  // opened or blocked (and by what), and the film goes on either way.
+  u2: {
+    path: '/chat?space={agentDm}',
+    async play(page, note, device) {
+      const step = stepper(note);
+      const dm = cam.vars.agentDm;
+      if (!dm) throw new Error('the seed has no DM with the agent');
+      note.u2 = [];
+      const run = `u2 ${Date.now().toString(36).slice(-5)}`;
+      const asks = [
+        { words: 'Please post the beta survey link in the launch channel. Show me first.', content: `Beta survey for the launch teams: five questions, two minutes (${run}).` },
+        { words: 'Please post the demo time in the launch channel. Show me first.', content: `The launch demo is on Wednesday at 16:00 in the big room (${run}).` },
+      ];
+      let cards;
+      await step('two approval cards', async () => {
+        await agent.initialize();
+        await tool('fetch_unread', {}).catch(() => {});
+        for (const ask of asks) {
+          const asked = await nadia.post(`/api/messages/${dm}`, { content: `<p>${ask.words}</p>` });
+          await tool('fetch_unread', {}).catch(() => {});
+          await tool('request_human_approval', { action: 'send_message', summary: `Post this in the launch channel: ${ask.content.slice(0, 40)}`,
+            params: { source_message_id: (asked.message ?? asked).id, target: { space_id: state.ids.spaces.launch }, content: ask.content } });
+          await pause(1500);
+        }
+        cards = asks.map((ask) => page.locator('section[data-approval-card]').filter({ hasText: ask.content.slice(0, 30) }).last());
+        for (const card of cards) await card.waitFor({ timeout: 15_000 });
+        await pause(1200);
+      });
+      let mention = 0;
+      const burst = async () => {
+        const started = Date.now();
+        for (const said of ['the launch checklist is up.', 'the status page copy is ready.', 'the badges are at the desk.', 'the van leaves at three.']) {
+          mention += 1;
+          await kai.post(`/api/messages/${state.ids.spaces.general}`, { content: `<p><@${nadia.userId}|Nadia Okafor> ${said} (${mention})</p>` });
+          await pause(300);
+        }
+        await page.locator('[data-notification-toast]').first().waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {});
+        await pause(700);
+        return Date.now() - started;
+      };
+      const atFoot = async (card) => {
+        await card.evaluate((el) => { const list = el.closest('.overflow-y-auto'); if (list) list.scrollTop = list.scrollHeight; el.scrollIntoView({ block: 'end' }); });
+        await pause(800);
+      };
+      // One real click: what is under the button's middle first, then the click, then whether the button heard it.
+      const test = async (cardNo, name, button, opened) => {
+        const burst_ms = await burst();
+        const seen = await button.evaluate((el) => {
+          const b = el.getBoundingClientRect();
+          const hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+          const notices = [...document.querySelectorAll('[data-notification-toast]')].filter((n) => n.getBoundingClientRect().height > 0).length;
+          const label = (one) => (!one ? 'nothing' : `${one.tagName.toLowerCase()}${one.closest('[data-notification-toast]') ? ' in a notice' : ''}: ${(one.getAttribute('aria-label') ?? one.textContent ?? '').trim().slice(0, 60)}`);
+          window.__u2Heard = false;
+          el.addEventListener('click', () => { window.__u2Heard = true; }, { once: true, capture: true });
+          return { reached: Boolean(hit && (el === hit || el.contains(hit))), hit: label(hit), notices, text: el.textContent.trim().slice(0, 40) };
+        });
+        const t = { device, card: cardNo, button: name, label: seen.text, notices: seen.notices, burst_ms, reached_before: seen.reached, covered_by: seen.reached ? '' : seen.hit, result: 'blocked', reason: '' };
+        try {
+          await moveTo(page, button);
+          await button.click({ timeout: 5000 });
+          await pause(900);
+          if (await page.evaluate(() => window.__u2Heard)) t.result = opened && await opened() ? 'opened' : 'clicked';
+          else t.reason = 'the click did not reach the button';
+        } catch (e) { t.reason = String(e.message ?? e).split('\n').find((l) => /intercepts|not stable|not visible|Timeout/.test(l))?.trim().slice(0, 200) ?? String(e.message ?? e).split('\n')[0].slice(0, 200); }
+        note.u2.push(t);
+        await pause(1500);
+      };
+      const [a, b] = [cards[1], cards[0]];
+      const partsOf = (card) => ({
+        main: card.locator('button.deft-btn-primary').first(),
+        Dismiss: card.getByRole('button', { name: /^(Dismiss|Decline|Reject)$/ }).first(),
+        Details: card.getByRole('button', { name: 'Details', exact: true }).first(),
+      });
+      await step('Details under a burst', async () => {
+        await atFoot(a);
+        const { Details } = partsOf(a);
+        const size = await a.evaluate((el) => el.getBoundingClientRect().height);
+        await test(2, 'Details', Details, async () => (await Details.getAttribute('aria-expanded')) === 'true' || (await a.evaluate((el) => el.getBoundingClientRect().height)) > size + 4);
+        if ((await Details.getAttribute('aria-expanded')) === 'true') await Details.click({ timeout: 4000 }).catch(() => {});
+      });
+      await step('Review under a burst', async () => {
+        await atFoot(a);
+        const { main } = partsOf(a);
+        const before = await a.evaluate((el) => el.innerText.length);
+        await test(2, 'Review', main, async () => (await page.locator('[role="dialog"]').count()) > 0 || Math.abs((await a.evaluate((el) => el.innerText.length).catch(() => before)) - before) > 8);
+      });
+      await step('Dismiss under a burst', async () => {
+        await atFoot(b);
+        await test(1, 'Dismiss', partsOf(b).Dismiss, null);
+      });
+    },
+  },
   thread: {
     path: '/chat?space={space}',
     async play(page, note, device) {

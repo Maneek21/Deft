@@ -187,7 +187,7 @@ jobs:
           set -euo pipefail
           bash look170/stack.sh start "look170:$COMMIT" look_after after live
           case "${{ matrix.job.journey }}" in
-            approval|theme) node look170/journeys.mjs --base "$BASE" --private "$PRIVATE" --out "$OUT" ;;
+            approval|theme|toasts) node look170/journeys.mjs --base "$BASE" --private "$PRIVATE" --out "$OUT" ;;
             *) node sweep170/films.mjs --base "$BASE" --private "$PRIVATE" --out "$OUT" ;;
           esac
           bash look170/stack.sh stop
