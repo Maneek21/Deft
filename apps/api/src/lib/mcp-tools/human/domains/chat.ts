@@ -1,11 +1,11 @@
 import { getActiveOrgMembership } from '../../../org-membership.js';
 import { activeHumanMemberSql } from './tasks.js';
-import { and, desc, eq, sql } from 'drizzle-orm';
-import { db } from '../../../db.js';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { db, type DbTransaction } from '../../../db.js';
 import { messageAuthorForAgentsSql } from '../../../message-author-for-agents.js';
 import { isMessageTooLong, MESSAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueueNativeMentionPublication } from '../../../native-mentions.js';
-import { messages, spaceMembers, spaces, users } from '@deft/db/schema';
+import { messages, orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { readableSpaceSql } from '../../../space-membership.js';
 import { threadRootId } from '../../../thread-root.js';
@@ -33,40 +33,57 @@ import {
 } from '../shared.js';
 import { isAlreadyCompletedReceipt, withIdempotency } from '../idempotency.js';
 
-async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: string): Promise<string> {
-  const existing = await db.execute(sql`
-    SELECT s.id
-    FROM spaces s
-    WHERE s.org_id = ${ctx.org_id}
-      AND s.type = 'dm'
-      AND s.is_archived = false
-      AND EXISTS (SELECT 1 FROM space_members WHERE space_id = s.id AND user_id = ${ctx.user_id})
-      AND EXISTS (SELECT 1 FROM space_members WHERE space_id = s.id AND user_id = ${otherUserId})
-      AND (SELECT count(*) FROM space_members WHERE space_id = s.id) = 2
-    LIMIT 1
-  `);
-  const existingId = ((existing as any).rows ?? [])[0]?.id;
-  if (existingId) return existingId;
+// Wake planning reads the committed DM. Lock both people while finding or
+// creating it, then check and lock delivery access again in the message write.
+async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: string) {
+  if (otherUserId === ctx.user_id) return null;
+  return db.transaction(async tx => {
+    const {rows: [pair]} = await tx.execute<{sender_name: string | null; recipient_name: string | null}>(sql`
+      SELECT me.name AS sender_name, other_person.name AS recipient_name
+      FROM org_members sender JOIN org_members recipient ON recipient.org_id = sender.org_id
+      JOIN users me ON me.id = sender.user_id JOIN users other_person ON other_person.id = recipient.user_id
+      WHERE sender.org_id = ${ctx.org_id} AND sender.user_id = ${ctx.user_id} AND sender.is_active
+        AND recipient.user_id = ${otherUserId} AND recipient.is_active
+        AND (sender.role <> 'guest' OR EXISTS (
+          SELECT 1 FROM space_members mine JOIN spaces shared ON shared.id = mine.space_id
+          JOIN space_members theirs ON theirs.space_id = mine.space_id
+          WHERE shared.org_id = sender.org_id AND mine.user_id = sender.user_id AND theirs.user_id = recipient.user_id
+          FOR SHARE OF mine, theirs, shared
+        ))
+      FOR SHARE OF sender, recipient
+    `);
+    if (!pair) return null;
+    const {rows: [existing]} = await tx.execute<{id: string; name: string | null}>(sql`
+      SELECT s.id, s.name FROM spaces s
+      JOIN space_members mine ON mine.space_id = s.id AND mine.user_id = ${ctx.user_id}
+      JOIN space_members theirs ON theirs.space_id = s.id AND theirs.user_id = ${otherUserId}
+      WHERE s.org_id = ${ctx.org_id} AND s.type = 'dm' AND NOT s.is_archived
+        AND (SELECT count(*) FROM space_members WHERE space_id = s.id) = 2
+      LIMIT 1 FOR SHARE OF s, mine, theirs
+    `);
+    if (existing) return existing;
+    const [space] = await tx.insert(spaces).values({
+      org_id: ctx.org_id, type: 'dm', created_by: ctx.user_id,
+      name: [pair.sender_name ?? 'Me', pair.recipient_name ?? 'Member'].sort().join(', '),
+    }).returning({id: spaces.id, name: spaces.name});
+    if (!space) throw new Error('Could not create conversation');
+    await tx.insert(spaceMembers).values([ctx.user_id, otherUserId].map(user_id => ({space_id: space.id, user_id})));
+    return space;
+  });
+}
 
-  const [other] = await db.select({ name: users.name }).from(users).where(eq(users.id, otherUserId)).limit(1);
-  const [me] = await db.select({ name: users.name }).from(users).where(eq(users.id, ctx.user_id)).limit(1);
-  const [space] = await db
-    .insert(spaces)
-    .values({
-      org_id: ctx.org_id,
-      name: [me?.name ?? 'Me', other?.name ?? 'Member'].sort().join(', '),
-      type: 'dm',
-      created_by: ctx.user_id,
-    })
-    .returning();
-  await db
-    .insert(spaceMembers)
-    .values([
-      { space_id: space!.id, user_id: ctx.user_id },
-      { space_id: space!.id, user_id: otherUserId },
-    ])
-    .onConflictDoNothing();
-  return space!.id;
+async function lockDelivery(tx: DbTransaction, ctx: HumanToolContext, spaceId: string, parentId: string | null, recipient?: string) {
+  const ids = recipient ? [ctx.user_id, recipient] : [ctx.user_id];
+  const rows = await tx.select({user: spaceMembers.user_id}).from(spaces)
+    .innerJoin(spaceMembers, eq(spaceMembers.space_id, spaces.id))
+    .innerJoin(orgMembers, and(eq(orgMembers.org_id, spaces.org_id), eq(orgMembers.user_id, spaceMembers.user_id)))
+    .where(and(eq(spaces.org_id, ctx.org_id), eq(spaces.id, spaceId), eq(orgMembers.is_active, true),
+      inArray(spaceMembers.user_id, ids),
+      recipient ? and(eq(spaces.type, 'dm'), eq(spaces.is_archived, false)) : undefined,
+      parentId ? sql`EXISTS (SELECT 1 FROM messages parent WHERE parent.id = ${parentId}
+        AND parent.space_id = ${spaces.id} AND parent.org_id = ${spaces.org_id} AND NOT parent.is_deleted FOR SHARE)` : undefined))
+    .for('share');
+  return rows.length === ids.length;
 }
 
 function messageReference(result: ToolResult, send = false) {
@@ -109,23 +126,29 @@ async function currentMessageWriteResult(result: ToolResult, ctx: HumanToolConte
   // Use the same statement as the message read, including the viewer's live role.
   const recipient = payload.target_kind === 'dm' && typeof payload.target_user_id === 'string'
     ? sql<{id: string; name: string | null; email: string | null} | null>`(
-        SELECT json_build_object('id', u.id, 'name', u.name, 'email',
-          CASE WHEN viewer.role IN ('member','admin','owner') OR u.id = viewer.user_id THEN u.email END)
+        SELECT CASE
+          WHEN sm.user_id <> ${payload.target_user_id} THEN json_build_object('id', sm.user_id)
+          WHEN recipient_member.is_active THEN json_build_object('id', u.id, 'name', u.name, 'email',
+            CASE WHEN viewer.role IN ('member','admin','owner') THEN u.email END)
+        END
         FROM space_members sm JOIN users u ON u.id = sm.user_id
-        JOIN org_members target ON target.user_id = u.id AND target.org_id = ${messages.org_id} AND target.is_active
-        JOIN org_members viewer ON viewer.org_id = target.org_id AND viewer.user_id = ${ctx.user_id} AND viewer.is_active
-        WHERE sm.space_id = ${messages.space_id} AND u.id = ${payload.target_user_id} AND ${spaces.type} = 'dm'
+        JOIN org_members viewer ON viewer.org_id = ${messages.org_id} AND viewer.user_id = ${ctx.user_id} AND viewer.is_active
+        LEFT JOIN org_members recipient_member ON recipient_member.user_id = u.id AND recipient_member.org_id = viewer.org_id
+        WHERE sm.space_id = ${messages.space_id} AND sm.user_id <> viewer.user_id AND ${spaces.type} = 'dm'
+        ORDER BY (sm.user_id = ${payload.target_user_id}) ASC LIMIT 1
       )` : sql<null>`NULL`;
-  const [current] = await db.select({message: messages, name: spaces.name, recipient}).from(messages)
+  const [current] = await db.select({message: messages, name: spaces.name, type: spaces.type, recipient, role: orgMembers.role}).from(messages)
+    .innerJoin(orgMembers, and(eq(orgMembers.org_id, messages.org_id), eq(orgMembers.user_id, ctx.user_id), eq(orgMembers.is_active, true)))
     .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, messages.org_id)))
     .where(condition).limit(1);
   if (!current) return errorResult('Message not found');
   const {message} = current;
-  const [projected] = await projectMessagesForViewer({ id: ctx.user_id, org_id: ctx.org_id, role: ctx.role }, [message]);
+  const [projected] = await projectMessagesForViewer({ id: ctx.user_id, org_id: ctx.org_id, role: current.role }, [message]);
   if (tool === 'message_post') return textResult(projected);
   const kind = payload.target_kind ?? (message.parent_id ? 'thread' : 'space');
   const person = kind === 'dm' ? current.recipient : null;
-  if ((kind === 'thread') !== !!message.parent_id || (kind === 'dm' && (!person || person.id !== payload.target_user_id))) {
+  if ((kind === 'thread') !== !!message.parent_id || (kind === 'dm' &&
+      (current.type !== 'dm' || payload.target_user_id === ctx.user_id || (person && person.id !== payload.target_user_id)))) {
     return errorResult('Message not found');
   }
   return textResult({
@@ -144,6 +167,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
   const rawContent = typeof args.content === 'string' ? args.content.trim() : '';
   if (!rawContent) return errorResult('message_post requires content');
   const result = await withIdempotency('message_post', args, ctx, async () => {
+    if (!await getActiveOrgMembership(ctx.org_id, ctx.user_id)) return errorResult('Workspace membership required');
     if (!(await userCanSeeSpace(ctx, spaceId))) return errorResult('message_post: space not found or not visible to user');
     if (!(await userIsSpaceMember(ctx, spaceId))) return errorResult('message_post: user is not a member of this space');
     let parentId: string | null = null;
@@ -168,6 +192,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
     const deftyWake = await planDeftyWake(deftyWakeInput);
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
     const row = await db.transaction(async tx => {
+      if (!await lockDelivery(tx, ctx, spaceId, parentId)) return null;
       const [inserted] = await tx.insert(messages).values({
         org_id: ctx.org_id, space_id: spaceId, user_id: ctx.user_id, content, parent_id: parentId,
       }).returning();
@@ -176,15 +201,16 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
       deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: inserted!.id });
       return inserted;
     });
-    await finishDeftyWake(deftyWakeOutcome, { ...deftyWakeInput, messageId: row!.id });
+    if (!row) return errorResult('Message destination unavailable');
+    await finishDeftyWake(deftyWakeOutcome, { ...deftyWakeInput, messageId: row.id });
     await dispatchAgentEmployeeMessage({
-      messageId: row!.id,
+      messageId: row.id,
       spaceId,
       orgId: ctx.org_id,
       actorUserId: ctx.user_id,
       content,
     });
-    return textResult({ id: row!.id, space_id: row!.space_id });
+    return textResult({ id: row.id, space_id: row.space_id });
   }, { storedAs: messageReference, replay: async stored => messageReference(stored) });
   return currentMessageWriteResult(result, ctx, 'message_post');
 }
@@ -210,6 +236,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
   if (!rawContent) return errorResult('send_message requires content');
 
   const result = await withIdempotency('send_message', args, ctx, async () => {
+    if (!await getActiveOrgMembership(ctx.org_id, ctx.user_id)) return errorResult('Workspace membership required');
     // Same mention normalisation as the web route, before any write (including
     // creating a DM space), storage and the wake decision.
     const normalized = await normalizeChatMentions(ctx.org_id, rawContent);
@@ -261,9 +288,10 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       if (memberResult.error) return memberResult.error;
       targetUser = memberResult.user;
       if (!targetUser) return errorResult('send_message requires a space, thread, or person target');
-      spaceId = await findOrCreateHumanDmSpace(ctx, targetUser.id);
-      const [space] = await db.select({ name: spaces.name }).from(spaces).where(eq(spaces.id, spaceId)).limit(1);
-      spaceName = space?.name ?? null;
+      const dm = await findOrCreateHumanDmSpace(ctx, targetUser.id);
+      if (!dm) return errorResult('send_message: recipient unavailable');
+      spaceId = dm.id;
+      spaceName = dm.name;
       targetKind = 'dm';
     }
 
@@ -275,6 +303,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
     const deftyWake = await planDeftyWake(deftyWakeInput);
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
     const row = await db.transaction(async tx => {
+      if (!await lockDelivery(tx, ctx, spaceId!, parentId, targetUser?.id)) return null;
       const [inserted] = await tx.insert(messages).values({
         org_id: ctx.org_id, space_id: spaceId!, user_id: ctx.user_id, content, parent_id: parentId,
       }).returning();
@@ -283,10 +312,11 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: inserted!.id });
       return inserted;
     });
-    await finishDeftyWake(deftyWakeOutcome, { ...deftyWakeInput, messageId: row!.id });
+    if (!row) return errorResult('Message destination unavailable');
+    await finishDeftyWake(deftyWakeOutcome, { ...deftyWakeInput, messageId: row.id });
 
     await dispatchAgentEmployeeMessage({
-      messageId: row!.id,
+      messageId: row.id,
       spaceId: spaceId!,
       orgId: ctx.org_id,
       actorUserId: ctx.user_id,
@@ -294,14 +324,14 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
     });
 
     return textResult({
-      id: row!.id,
-      space_id: row!.space_id,
+      id: row.id,
+      space_id: row.space_id,
       target_kind: targetKind,
       target_user_id: targetUser?.id ?? null,
       target_user_name: targetUser?.name ?? null,
       target_user_email: targetUser?.email ?? null,
       space_name: spaceName,
-      url: `/chat?space=${encodeURIComponent(spaceId!)}&message=${encodeURIComponent(row!.id)}`,
+      url: `/chat?space=${encodeURIComponent(spaceId!)}&message=${encodeURIComponent(row.id)}`,
     });
   }, { storedAs: answer => messageReference(answer, true), replay: async stored => messageReference(stored, true) });
   return currentMessageWriteResult(result, ctx, 'send_message');

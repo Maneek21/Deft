@@ -1,6 +1,7 @@
 import { activeHumanMemberSql, visibleTaskRead, withActiveReplay } from './tasks.js';
 import { and, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
+import { getActiveOrgMembership } from '../../../org-membership.js';
 import { messageAuthorForAgentsSql } from '../../../message-author-for-agents.js';
 import { documentTextParamsForViewer } from '../../../document-draft-params.js';
 import { nativeNotificationAccessSql } from '../../../native-mention-visibility.js';
@@ -301,12 +302,14 @@ export async function humanAttentionList(args: { lane?: string; state?: string; 
   if (!lane) return errorResult('lane must be needs_you, updates, or all');
   if (!states) return errorResult('state must be open, all, or a valid attention lifecycle state');
 
-  await ensureAttentionBackfillForUser({ orgId: ctx.org_id, userId: ctx.user_id, role: ctx.role });
+  const member = await getActiveOrgMembership(ctx.org_id, ctx.user_id);
+  if (!member) return errorResult('Workspace membership required');
+  await ensureAttentionBackfillForUser({ orgId: ctx.org_id, userId: ctx.user_id, role: member.role });
   // The list and the counts each read their items' source types on their own
   // snapshot, so their visibility condition plans only those types' rules
   // (lib/attention.ts, readAttentionWithSourceTypes).
   const listWhere = and(
-    eq(attentionItems.org_id, ctx.org_id),
+    activeHumanMemberSql(ctx), eq(attentionItems.org_id, ctx.org_id),
     eq(attentionItems.user_id, ctx.user_id),
     lane === 'all' ? sql`true` : eq(attentionItems.lane, lane),
     inArray(attentionItems.state, states),
@@ -318,7 +321,7 @@ export async function humanAttentionList(args: { lane?: string; state?: string; 
     .orderBy(desc(attentionItems.last_event_at))
     .limit(Math.min(Math.max(1, args.limit ?? 50), 100)));
   const openWhere = and(
-    eq(attentionItems.org_id, ctx.org_id),
+    activeHumanMemberSql(ctx), eq(attentionItems.org_id, ctx.org_id),
     eq(attentionItems.user_id, ctx.user_id),
     inArray(attentionItems.state, MCP_OPEN_ATTENTION_STATES),
   );
@@ -344,7 +347,7 @@ export async function humanAttentionGet(args: { attention_id?: string }, ctx: Hu
   if (scopeError) return scopeError;
   if (!args.attention_id) return errorResult('attention_id is required');
   const itemWhere = and(
-    eq(attentionItems.id, args.attention_id),
+    activeHumanMemberSql(ctx), eq(attentionItems.id, args.attention_id),
     eq(attentionItems.org_id, ctx.org_id),
     eq(attentionItems.user_id, ctx.user_id),
   );
@@ -404,6 +407,7 @@ async function transitionHumanAttention(
       snoozedUntil: until,
       resolution: action !== 'resolve' ? action : typeof args.resolution === 'string' ? args.resolution.slice(0, 120) : 'dismissed',
       actorUserId: ctx.user_id,
+      viewerId: ctx.user_id,
     });
     return row ? textResult({ updated: true }) : errorResult('Attention item not found');
   }, { bind: itemId });
@@ -467,9 +471,18 @@ export async function humanInboxMarkRead(args: Record<string, unknown>, ctx: Hum
 export async function humanInboxMarkAllRead(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
   return withActiveReplay('inbox_mark_all_read', args, ctx, async () => {
-    const rows = await db.update(notifications).set({ is_read: true }).where(and(eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id), activeHumanMemberSql(ctx), eq(notifications.is_read, false),
-      nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))).returning({ id: notifications.id });
-    return textResult({ marked_read: rows.length });
+    const {rows: [result]} = await db.execute<{marked_read: number}>(sql`
+      WITH actor AS (
+        SELECT user_id FROM org_members WHERE org_id = ${ctx.org_id} AND user_id = ${ctx.user_id} AND is_active FOR SHARE
+      ), marked AS (
+        UPDATE notifications SET is_read = true, updated_at = now()
+        WHERE org_id = ${ctx.org_id} AND user_id IN (SELECT user_id FROM actor) AND NOT is_read
+          AND ${nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`)}
+        RETURNING 1
+      )
+      SELECT (SELECT count(*)::int FROM marked) AS marked_read FROM actor
+    `);
+    return result ? textResult(result) : errorResult('Workspace membership required');
   });
 }
 
