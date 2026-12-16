@@ -4,6 +4,7 @@ import {registerHooks} from 'node:module';
 import test from 'node:test';
 import {drizzle} from 'drizzle-orm/node-postgres';
 import {sql} from 'drizzle-orm';
+import {PgDialect} from 'drizzle-orm/pg-core';
 import pg from 'pg';
 import {formDigest,validateFormCarrierPair} from '../src/lib/app-connection-form-carrier.js';
 
@@ -16,7 +17,7 @@ if(!url||!/(?:test|ci|acceptance)/i.test(new URL(url).pathname))throw Error('Req
 // suite uses deployed constraints, triggers and actual deployment admission.
 // The deployment reader here is simulated. Locator,
 // custody, principal, grant and closing queries use PostgreSQL.
-test('personal catalog overlap, lock failures and concurrent publication',{timeout:30000},async t=>{
+test('personal catalog overlap, lock failures and concurrent publication',{timeout:60000},async t=>{
   const namespace='catalog_'+randomUUID().replaceAll('-','');
   const pool=new pg.Pool({connectionString:url,max:6,options:'-c search_path='+namespace+' -c lock_timeout=1000 -c statement_timeout=5000'});
   const db=drizzle(pool);
@@ -79,7 +80,27 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
     }
   }
   let onLock=async(_id:string)=>{};
-  const fixture={db,
+  let afterScalarGrant:(()=>Promise<void>)|undefined;
+  let explainDense=false;
+  const observedDb=new Proxy(db,{get(target,key){
+    if(key==='execute')return async(query:Parameters<typeof db.execute>[0])=>{
+      if(explainDense&&typeof query!=='string'){
+        const rendered=new PgDialect().sqlToQuery(query.getSQL());
+        if(rendered.sql.startsWith('WITH catalog_bindings')){
+          explainDense=false;
+          const plan=await pool.query('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+rendered.sql,rendered.params);
+          const stats=plan.rows[0]['QUERY PLAN'][0];
+          console.log({fixture:'dense copies',executionMs:stats['Execution Time'],rows:stats.Plan['Actual Rows'],hits:stats.Plan['Shared Hit Blocks']});
+        }
+      }
+      const result=await db.execute(query);
+      if(afterScalarGrant&&typeof query!=='string'&&new PgDialect().sqlToQuery(query.getSQL()).sql.includes('FOR SHARE NOWAIT'))await afterScalarGrant();
+      return result;
+    };
+    const value=Reflect.get(target,key);
+    return typeof value==='function'?value.bind(target):value;
+  }});
+  const fixture={db:observedDb,
     async authority(_:unknown,{installation_id:id}:{installation_id:string},guard:Function,_action:unknown,_tx:unknown,review:Function){
       return db.transaction(async tx=>{
         const binding=await tx.execute(sql`SELECT id FROM app_resource_bindings WHERE org_id=${org} AND owner_user_id=${owner} AND id=${id} AND state='active' FOR SHARE`);
@@ -109,6 +130,31 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
   const {createPostgresAppIntegrationDataGateway}=await import('../src/lib/app-integration-data-postgres.js');
   const gateway=createPostgresAppIntegrationDataGateway({policyAuthority:async()=>{throw Error('unexpected policy');}});
   const list=()=>gateway.toolAccounts(actor,targets);
+  // Two published repairs nominate only the newest carrier. Its ancestors
+  // still have to pass the real strict reader and predecessor share locks.
+  const root=(await pool.query("SELECT record FROM app_connection_sessions WHERE org_id=$1 AND owner_user_id=$2 AND record->'scope'->>'installation_id'=$3",[org,owner,first])).rows[0].record as ReturnType<typeof carrier>;
+  const repair=async(source:typeof root,n:number)=>{
+    const record={...carrier(first),runtime_session_ref:'repair'+n};
+    const next={...record,credential_repair:{schema_version:'deft.app_connection_credential_repair.v1',
+      source:{session_id:source.session_id,session_revision:source.revision,scope:source.scope,runtime_session_ref:source.runtime_session_ref,account_ref:account},
+      transport_digest:digest,review_expires_at:expiry,historical_attempts:[],publication_continuity_digest:null,
+      reservation_closed:true,begin_consumed:true,review:{account:record.account,custody_generation:n,custody_digest:digest,digest,
+        fence:{reservation_id:randomUUID(),repair_session_id:record.session_id,source_session_id:source.session_id,source_revision:source.revision,
+          account_ref:account,resource_binding_id:first,old_custody_generation:n,planned_custody_generation:n+1,
+          identity_digest:digest,fence_digest:digest,historical_attempts:[],publication_continuity_digest:digest}},
+      receipt:{custody_generation:n+1,receipt_digest:digest}}};
+    await save(next);
+    return next;
+  };
+  const middle=await repair(root,1),latest=await repair(middle,2);
+  const {operation:repairOp,...repairTarget}=targets[0]!;
+  const repaired=await gateway.toolAccount(actor,repairTarget,repairOp);
+  assert.equal(repaired.connection.session_id,latest.session_id);
+  assert.equal((await list())[0]?.identity,repaired.identity);
+  await pool.query("DELETE FROM app_connection_sessions WHERE org_id=$1 AND owner_user_id=$2 AND session_id=$3",[org,owner,middle.session_id]);
+  await assert.rejects(gateway.toolAccount(actor,repairTarget,repairOp),{code:'APP_STALE',status:409});
+  await assert.rejects(list(),/APP_INTEGRATION_CATALOG_UNAVAILABLE/);
+  await pool.query("DELETE FROM app_connection_sessions WHERE org_id=$1 AND owner_user_id=$2 AND session_id=$3",[org,owner,latest.session_id]);
   const expected=await Promise.all(targets.map(async({operation,...target})=>(await gateway.toolAccount(actor,target,operation)).identity));
   let release!:()=>void;
   const both=new Promise<void>(resolve=>{release=resolve;});
@@ -156,6 +202,63 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
     await pool.query(restore,[org,first]);
     assert.deepEqual(await list(),forward);
   }
+  // The retained action belongs to a prior version. Change it after the
+  // scalar grant read, or while the second listing installation is admitted.
+  const priorVersion=randomUUID(),pin=randomUUID(),proofId=randomUUID(),registration=randomUUID();
+  const alias={schema_version:'deft.app_upgrade_registration.v1',org_id:org,installation_id:first,
+    registration_id:registration,binding_id:first,runtime_epoch:2,source_registration_id:randomUUID(),
+    source_runtime_epoch:1,profile_digest:digest,transport_digest:digest,proof_id:proofId};
+  await pool.query('UPDATE app_resource_bindings SET app_version_id=$1,runtime_registration_id=$2 WHERE org_id=$3 AND id=$1',[first,registration,org]);
+  await pool.query(`INSERT INTO audit_log(id,org_id,actor_type,entity_type,entity_id,action,metadata) VALUES
+    ($1,$2,'system','app_runtime_registration',$3,'app.upgrade_continuity.registration',$4),
+    ($5,$2,'system','app_connection_session',$6,'app.upgrade_continuity.authorized',$7)`,
+    [randomUUID(),org,registration,alias,randomUUID(),proofId,{prior_version_id:priorVersion,source_actions:[{id:pin,digest}]}]);
+  const addPin=async()=>{await pool.query(`INSERT INTO app_runtime_bindings(id,org_id,app_installation_id,app_version_id,state)
+    VALUES ($1,$2,$3,$4,'active')`,[pin,org,first,priorVersion]);};
+  const dropPin=async()=>{assert.equal((await pool.query('DELETE FROM app_runtime_bindings WHERE org_id=$1 AND id=$2',[org,pin])).rowCount,1);};
+  const {operation:read,...one}=targets[0]!;
+  const scalarFirst=()=>gateway.toolAccount(actor,one,read);
+  const stale={code:'APP_STALE',status:409};
+  async function drift(change:()=>Promise<void>){
+    let ran=false;
+    afterScalarGrant=async()=>{await change();ran=true;};
+    try{await assert.rejects(scalarFirst(),stale);}finally{afterScalarGrant=undefined;}
+    assert.ok(ran);
+  }
+  await drift(addPin);
+  await drift(dropPin);
+  await addPin();
+  await drift(async()=>{assert.equal((await pool.query("UPDATE app_runtime_bindings SET state='revoked' WHERE org_id=$1 AND id=$2",[org,pin])).rowCount,1);});
+  for(const change of [dropPin,addPin]){
+    onLock=async id=>{if(id===second)await change();};
+    await assert.rejects(list(),unavailable);
+    onLock=async()=>{};
+    assert.deepEqual(await list(),forward);
+  }
+  const otherOwner=randomUUID(),outside=randomUUID(),outsideRegistration=randomUUID();
+  await pool.query("INSERT INTO app_installations(org_id,id,state,active_version_id) VALUES ($1,$2,'active',$2)",[org,outside]);
+  await pool.query(`INSERT INTO app_resource_bindings(org_id,id,app_installation_id,owner_user_id,app_version_id,runtime_registration_id)
+    VALUES ($1,$2,$2,$3,$2,$4)`,[org,outside,otherOwner,outsideRegistration]);
+  const addAliases=async(items:typeof alias[])=>{await pool.query(`INSERT INTO audit_log(id,org_id,actor_type,entity_type,entity_id,action,metadata)
+    SELECT gen_random_uuid()::text,$1,'system','app_runtime_registration',$2,'app.upgrade_continuity.registration',value
+    FROM jsonb_array_elements($3::jsonb)`,[org,outsideRegistration,JSON.stringify(items)]);};
+  const unrelated=(epoch:number)=>({...alias,registration_id:outsideRegistration,installation_id:outside,runtime_epoch:epoch});
+  await addAliases(Array.from({length:255},(_,i)=>unrelated(i+1)));
+  assert.deepEqual(await list(),forward);
+  await drift(()=>addAliases([unrelated(256)]));
+  await pool.query("DELETE FROM audit_log WHERE org_id=$1 AND entity_id=$2 AND metadata->>'runtime_epoch' IN ('255','256')",[org,outsideRegistration]);
+  onLock=async id=>{if(id===second)await addAliases([unrelated(1)]);};
+  await assert.rejects(list(),unavailable);
+  onLock=async()=>{};
+  await pool.query('DELETE FROM audit_log WHERE org_id=$1 AND entity_id=$2',[org,outsideRegistration]);
+  assert.deepEqual(await list(),forward);
+  await drift(async()=>{await pool.query("UPDATE app_resource_bindings SET state='revoked' WHERE org_id=$1 AND id=$2",[org,first]);});
+  await pool.query("UPDATE app_resource_bindings SET state='active' WHERE org_id=$1 AND id=$2",[org,first]);
+  await drift(async()=>{await pool.query(`INSERT INTO app_connection_sessions(org_id,owner_user_id,session_id,record)
+    SELECT org_id,owner_user_id,'published',jsonb_build_object('restore',jsonb_build_object('schema_version',
+    'deft.app_connection_restore.v1','source',jsonb_build_object('session_id',session_id)))
+    FROM app_connection_sessions WHERE org_id=$1 AND record->'scope'->>'installation_id'=$2`,[org,first]);});
+  await pool.query("DELETE FROM app_connection_sessions WHERE org_id=$1 AND session_id='published'",[org]);
   // Neither an unrelated registration proof nor another installation's
   // carrier can invalidate a fill. A successor of this source always must.
   await pool.query(`INSERT INTO app_connection_sessions (org_id,owner_user_id,session_id,record)
@@ -164,12 +267,14 @@ test('personal catalog overlap, lock failures and concurrent publication',{timeo
   await pool.query(`INSERT INTO audit_log(id,org_id,actor_type,entity_type,entity_id,action)
     SELECT 'audit-'||n,$1,'system','app_runtime_registration','other-'||n,'app.upgrade_continuity.registration'
     FROM generate_series(1,4000) n`,[org]);
+  explainDense=true;
   onLock=async id=>{
     if(id!==second)return;
     await pool.query("UPDATE audit_log SET metadata='{}' WHERE org_id=$1 AND id='audit-1'",[org]);
     await pool.query("UPDATE app_connection_sessions SET revision=2 WHERE org_id=$1 AND session_id='unrelated-1'",[org]);
   };
   assert.deepEqual(await list(),forward);
+  assert.equal(explainDense,false);
   onLock=async id=>{
     if(id!==second)return;
     const result=await pool.query(`UPDATE app_connection_sessions SET record=record||jsonb_build_object('restore',

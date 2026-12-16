@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import pg from 'pg';
+import {PgDialect} from 'drizzle-orm/pg-core';
 
 const url=process.env.DEFT_TEST_DATABASE_URL;
 if(!url||url!==process.env.DATABASE_URL||!/(?:test|ci|acceptance)/i.test(new URL(url).pathname)){
@@ -60,7 +61,17 @@ test('live personal catalog with constrained installations and concurrent writer
   const pair=[first,second].map(({installation_id,account_ref,store_key})=>({installation_id,account_ref,store_key,operation:'read' as const}));
   const list=()=>gateway.toolAccounts(actor,pair);
   const expected=await Promise.all(pair.map(async({operation,...target})=>(await gateway.toolAccount(actor,target,operation)).identity));
-  const forward=await list();
+  // Capture the exact production opening statement. Keep SQL, bound values
+  // and plan predicates out of test output.
+  const capture=t.mock.method(db,'execute');
+  const forward=await list().finally(()=>capture.mock.restore());
+  const opening=capture.mock.calls[0]?.arguments[0];
+  assert.ok(opening&&typeof opening!=='string');
+  const rendered=new PgDialect().sqlToQuery(opening.getSQL());
+  assert.match(rendered.sql,/^WITH catalog_bindings/);
+  const plan=await writer.query('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '+rendered.sql,rendered.params);
+  const stats=plan.rows[0]['QUERY PLAN'][0];
+  console.log({fixture:'migrated bindings',executionMs:stats['Execution Time'],rows:stats.Plan['Actual Rows'],hits:stats.Plan['Shared Hit Blocks']});
   assert.ok(forward.every((entry,i)=>entry?.identity===expected[i]));
   const {loadLiveAttachmentSyncBindingAuthority,verifyAttachmentBindingContent}=await import('../src/lib/app-attachment-sync-authority.js');
   await db.transaction(async tx=>{
@@ -132,6 +143,15 @@ test('live personal catalog with constrained installations and concurrent writer
   await writer.query('BEGIN');
   try{
     assert.equal((await writer.query('SELECT id FROM app_integration_principal_grants WHERE org_id=$1 AND id=$2 FOR UPDATE',[org,second.id])).rowCount,1);
+    const {operation,...target}=pair[1]!;
+    await assert.rejects(gateway.toolAccount(actor,target,operation),error=>{
+      let cause:unknown=error;
+      while(cause instanceof Error){
+        if('code' in cause&&cause.code==='55P03')return true;
+        cause=cause.cause;
+      }
+      return false;
+    });
     const started=Date.now();
     await assert.rejects(list(),error=>error instanceof Error&&error.message==='APP_INTEGRATION_CATALOG_UNAVAILABLE'
       &&error.cause instanceof Error&&error.cause.message==='lock_timeout');
@@ -189,15 +209,22 @@ test('live personal catalog with constrained installations and concurrent writer
   await writer.query('UPDATE app_integration_principal_grants SET expires_at=$1,revision=revision+1 WHERE org_id=$2 AND id=ANY($3::uuid[])',
     [late.consent_expires_at,org,[first.id,second.id]]);
   const laterActor={...actor,access_expires_at:expires+60000};
-  t.mock.timers.enable({apis:['Date'],now:expires-5000});
+  // Observe each lock separately. The second installation may need many
+  // live reads before it reaches this lock, especially on a busy runner.
+  for(const scalar of [true,false]){
+    t.mock.timers.enable({apis:['Date'],now:expires-5000});
+    try{
+      await writer.query('BEGIN');
+      const lock=await writer.query('SELECT id FROM app_resource_bindings WHERE org_id=$1 AND id=$2 FOR UPDATE',[org,early.id]);
+      assert.equal(lock.rowCount,1);
+      const blocked=scalar?assert.rejects(gateway.toolAccount(laterActor,expiring,operation),{code:'APP_STALE',status:409}):
+        assert.rejects(gateway.toolAccounts(laterActor,ordered),error=>error instanceof Error&&error.cause instanceof Error&&error.cause.message==='stale');
+      try{await waitForReaders(1);t.mock.timers.setTime(expires);}finally{await writer.query('ROLLBACK');}
+      await blocked;
+    }finally{t.mock.timers.reset();}
+  }
+  t.mock.timers.enable({apis:['Date'],now:expires});
   try{
-    await writer.query('BEGIN');
-    const lock=await writer.query('SELECT id FROM app_resource_bindings WHERE org_id=$1 AND id=$2 FOR UPDATE',[org,early.id]);
-    assert.equal(lock.rowCount,1);
-    const stale=assert.rejects(gateway.toolAccount(laterActor,expiring,operation),{code:'APP_STALE',status:409});
-    const aborted=assert.rejects(gateway.toolAccounts(laterActor,ordered),error=>error instanceof Error&&error.cause instanceof Error&&error.cause.message==='stale');
-    try{await waitForReaders(2);t.mock.timers.setTime(expires);}finally{await writer.query('ROLLBACK');}
-    await Promise.all([stale,aborted]);
     await assert.rejects(gateway.toolAccount(laterActor,expiring,operation),{code:'APP_ACCESS_DENIED',status:403});
     const [denied,healthy]=await gateway.toolAccounts(laterActor,ordered);
     assert.equal(denied,undefined);
