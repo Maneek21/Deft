@@ -2,6 +2,26 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { RecordRecovery } from '../src/lib/headless-platform-records.js';
 
+test('live writes stay bounded and owned past retry expiry across queues',async()=>{
+  let now=0,started=0;
+  const jobs:Array<()=>Promise<void>>=[];
+  const releases:Array<()=>void>=[];
+  const queues=Array.from({length:3},()=>new RecordRecovery<number>(async()=>{
+    started++;
+    await new Promise<void>(resolve=>releases.push(resolve));
+  },run=>jobs.push(run),32,()=>now,5));
+  await Promise.all(Array.from({length:30},(_,i)=>queues[i%3]!.write(i)));
+  const peak=started;
+  now=3600000;
+  for(const job of jobs.splice(0))await job();
+  await queues[0]!.write(31);
+  const after=started;
+  for(const release of releases)release();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(peak<=8);
+  assert.equal(after,peak);
+});
+
 test('expired poison and permanently busy records release saturated capacity',async()=>{
   let now=0;
   const jobs:Array<()=>Promise<void>>=[];

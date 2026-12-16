@@ -62,7 +62,7 @@ import {
 } from '../lib/mcp-tools/index.js';
 import type { ToolContext, ToolResult } from '../lib/mcp-tools/types.js';
 import { discoverPersonalInstalledTools } from '../lib/mcp-tools/installed-apps.js';
-import { captureRequestStart, requestStart, responseHook } from '../lib/headless-platform-request.js';
+import { captureRequestStart, observeMcpResponse, requestStart, responseHook } from '../lib/headless-platform-request.js';
 import {
   HUMAN_TOOLS, HUMAN_WRITE_TOOLS,
   buildHumanToolSchemas,
@@ -103,6 +103,8 @@ function clientSafeToolResult(result: ToolResult, toolName: string): ToolResult 
 
 export const mcpServerV1Routes = new Hono();
 mcpServerV1Routes.use('*', captureRequestStart);
+mcpServerV1Routes.use('/', observeMcpResponse);
+mcpServerV1Routes.use('/tools/call', observeMcpResponse);
 const requestBodies = new WeakMap<Request, Promise<unknown>>();
 function requestJson<T = unknown>(c: Context): Promise<T> {
   let body = requestBodies.get(c.req.raw);
@@ -737,6 +739,13 @@ async function dispatchTool(
 
 const actorLimits = new ActorLimits();
 function admit(c: Context, principal: ResolvedMcpPrincipal, name: string, args: Record<string, unknown>) {
+  if(principal.kind==='agent'&&principal.gateway_employees.length!==1){
+    const wait=credentialLimits.take(JSON.stringify([principal.org_id,principal.token_id]),'credential',principal.gateway_employees.length);
+    if(wait){
+      c.header('Retry-After',String(Math.ceil(wait/1000)));
+      throw new McpAuthError(429,'RATE_LIMITED','Wait for Retry-After before retrying.');
+    }
+  }
   const actor = principal.kind === 'agent' ? resolveAuthenticatedEmployee(principal).employee_id : principal.user_id;
   const items = name === 'task_bulk_update' ? args.task_ids : name === 'module_record_bulk_create' ? args.rows : null;
   const wait = actorLimits.take(JSON.stringify([principal.org_id, principal.kind === 'agent', actor]), name,
@@ -809,7 +818,12 @@ function presentCatalog(principal: ResolvedMcpPrincipal, catalog: Array<{name:st
 async function employeeCall(c: Context, resolved: ResolvedGateway, requested: string,
   args: Record<string,unknown>, protocol?: RequestProtocolMetadata) {
   if(resolved.gateway_employees.length!==1){
-    await recordRefusal({...resolved,kind:'agent',scopes:resolved.scopes??[]},protocol?'jsonrpc':'legacy',requested);
+    const principal={...resolved,kind:'agent' as const,scopes:resolved.scopes??[]};
+    try{admit(c,principal,requested,args);}
+    catch(error){
+      await recordRefusal(principal,protocol?'jsonrpc':'legacy',requested,admissionOutcome(error));
+      throw error;
+    }
   }
   const employee = resolveAuthenticatedEmployee(resolved);
   const name = canonicalName(requested, TOOL_ALIASES);
@@ -891,7 +905,7 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
       }
       if (name === 'memory_write' && args.idempotency_key !== undefined) {
         outcome = 'uncertain';
-        return errorResult('UNKNOWN_COMPLETION: Check existing knowledge before retrying. This write has no verified receipt.');
+        return uncertainResult('Check existing knowledge. This write has no verified receipt.');
       }
       if (name === 'list_my_tasks' && ['paged','cursor','task_id','field'].some(key => Object.hasOwn(args,key))) {
         if (!taskAdapter || args.paged !== true) return errorResult('Task paging is unavailable. Use the original task list.');
@@ -934,22 +948,22 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
         return errorResult('Unknown tool');
       }
       operation = name;
-      const progress:InstalledProgress={phase:'authority',outcome:'refused'};
+      const progress:InstalledProgress & {reference?:string}={phase:'authority',outcome:'refused'};
       try {
         result=textResult(await execute(args,event=>Object.assign(progress,event)));
       } catch {
         if(progress.outcome==='refused')return errorResult(progress.message??'Tool access could not be verified. No action was attempted.');
-        return uncertainResult();
+        return uncertainResult(undefined,progress.reference);
       } finally {
         phase=progress.phase;
         outcome=progress.outcome;
       }
-      if(progress.outcome==='indeterminate')return uncertainResult();
+      if(progress.outcome==='indeterminate')return uncertainResult(undefined,progress.reference);
       return clientSafeToolResult(result,name);
     }
     if (native && principal.role==='guest' && !guestReceiptIsSafe(result,wasReplayed(result))) {
       outcome='uncertain';
-      return errorResult('UNKNOWN_COMPLETION: Check the current state before retrying.');
+      return uncertainResult();
     }
     outcome = callOutcome(operation,result,wasReplayed(result));
     return clientSafeToolResult(result, name);
@@ -969,9 +983,10 @@ async function personalCall(c: Context, principal: McpHumanPrincipal, name: stri
   }
 }
 
-function uncertainResult():ToolResult {
-  return {...errorResult('UNKNOWN_COMPLETION: Unable to confirm completion. Check the current state before retrying.'),
-    structuredContent:{code:'UNKNOWN_COMPLETION',retryable:false}};
+function uncertainResult(guidance='Check the current state or ask the workspace owner to verify the operation.',reference?:string):ToolResult {
+  return {...errorResult('UNKNOWN_COMPLETION: Unable to confirm completion. Do not resubmit this operation. '+guidance+
+    (reference?' Request ID '+reference:'')),
+    structuredContent:{code:'UNKNOWN_COMPLETION',retryable:false,...(reference?{request_id:reference}:{})}};
 }
 
 async function recordPersonal(principal:McpHumanPrincipal,operation:string,surface:string,outcome:string,digest:string|null=null,phase?:InstalledProgress['phase'],bounded=false) {
@@ -1017,7 +1032,7 @@ async function recordRefusal(principal:ResolvedMcpPrincipal,surface:string,name=
     const employees=principal.gateway_employees;
     if(!employees.length)return;
     // Bound work before constructing per-employee keys, rows or retained copies.
-    const wait=credentialLimits.take(JSON.stringify([principal.org_id,principal.token_id]),'credential',1);
+    const wait=outcome==='throttled'||(bounded&&credentialLimits.take(JSON.stringify([principal.org_id,principal.token_id]),'oversized',employees.length));
     if(wait||employees.length>32||employees.some(row=>typeof row.employee_id!=='string'||Buffer.byteLength(row.employee_id)>128)){
       if(Date.now()>=nextCapacityWarning){
         nextCapacityWarning=Date.now()+60000;
@@ -1087,19 +1102,25 @@ async function recordedCatalog(c:Context,principal:ResolvedMcpPrincipal,surface:
 // sub-path routes below (`/initialize`, `/tools/list`, etc.) remain for
 // callers that happen to target them directly — they're not MCP-spec
 // but harmless.
-async function recordRejectedEnvelope(c:Context){
+async function recordRejectedEnvelope(c:Context, oversized=false){
   const bearer=extractBearer(c.req.header('Authorization'));
   if(!bearer)return;
   // Reject the body first. Never parse again or use its method/name to attribute work.
   try{
     const principal=await resolveMcpPrincipal(bearer,()=>clientKey(c));
-    await recordRefusal(principal,'jsonrpc','unknown','refused',true);
+    if(oversized)await recordRefusal(principal,'jsonrpc','unknown','refused',true);
+    else {
+      const denied=await malformedCall(c,principal,'jsonrpc');
+      if(denied)return jsonRpcErrorResponse(c,null,-32002,denied.message,denied.status,{code:denied.code,...credentialRetry(c,denied.status)});
+    }
   }catch{/* Invalid or unavailable credentials cannot establish an actor. */}
 }
 
 mcpServerV1Routes.post('/', async (c) => {
   const contentType = c.req.header('Content-Type') ?? '';
   if (!/^application\/json(?:\s*;|\s*$)/i.test(contentType)) {
+    const denied=await recordRejectedEnvelope(c);
+    if(denied)return denied;
     return c.json(
       { error: { code: 'unsupported_media_type', message: 'MCP POST requests require application/json' } },
       415,
@@ -1111,13 +1132,15 @@ mcpServerV1Routes.post('/', async (c) => {
     body = await requestJson<JsonRpcRequestBody>(c);
   } catch (error) {
     const limited = requestBodyLimitResponse(c, error);
-    await recordRejectedEnvelope(c);
+    const denied=await recordRejectedEnvelope(c,!!limited);
+    if(denied)return denied;
     if (limited) return limited;
     return c.json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
   }
 
   if(!isRecord(body)){
-    await recordRejectedEnvelope(c);
+    const denied=await recordRejectedEnvelope(c);
+    if(denied)return denied;
     return jsonRpcErrorResponse(c,null,-32600,'Invalid Request',400);
   }
   const id =
@@ -1126,7 +1149,8 @@ mcpServerV1Routes.post('/', async (c) => {
       : null;
   const method = body.method;
   if (body.jsonrpc !== '2.0' || !method || typeof method !== 'string') {
-    await recordRejectedEnvelope(c);
+    const denied=await recordRejectedEnvelope(c);
+    if(denied)return denied;
     return c.json({ jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request: missing method' } }, 400);
   }
 
@@ -1134,6 +1158,8 @@ mcpServerV1Routes.post('/', async (c) => {
   try {
     requestMetadata = validateRequestProtocolMetadata(c, body, method);
   } catch (err) {
+    const denied=await recordRejectedEnvelope(c);
+    if(denied)return denied;
     if (err instanceof McpJsonRpcError) {
       return jsonRpcErrorResponse(c, id, err.code, err.message, err.status, err.data);
     }
@@ -1255,7 +1281,9 @@ mcpServerV1Routes.post('/', async (c) => {
     });
   }
 
-  return jsonRpcErrorResponse(c, id, -32601, `Method not found: ${method}`, 404);
+  const denied=await recordRejectedEnvelope(c);
+  if(denied)return denied;
+  return jsonRpcErrorResponse(c, id, -32601, 'Method not found', 404);
 });
 
 // ─── Legacy sub-path endpoints (kept for pre-JSON-RPC callers) ───────────

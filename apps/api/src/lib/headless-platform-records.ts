@@ -1,9 +1,12 @@
 type Insert = {state:'busy'|'saved'|'failed'};
 type Retry = {due:number;delay:number;expires:number;insert?:Insert};
+// Shared by all record queues. Expiring a retry never releases a driver slot.
+const liveWrites=new Set<Promise<void>>();
 // Retain sanitized entries only. A lost acknowledgement retries the same primary key.
 // This is bounded in-process recovery. Durable delivery requires a transactional outbox.
 export class RecordRecovery<T> {
   private pending = new Map<T,Retry>();
+  private active = new Map<T,Insert>();
   private cancel?:()=>void;
   private scheduledFor = Infinity;
   private draining = false;
@@ -22,6 +25,7 @@ export class RecordRecovery<T> {
   ) {}
 
   async write(entry:T, throttled=false) {
+    if(this.active.has(entry)||this.pending.has(entry))return true;
     if (throttled) {
       const now = this.clock();
       if (now >= this.window) {
@@ -32,6 +36,7 @@ export class RecordRecovery<T> {
     }
     for (let attempt=0; attempt<2; attempt++) {
       const insert=await this.start(entry);
+      if(!insert)return this.enqueue(entry);
       if(insert.state==='saved')return true;
       if(insert.state==='busy')return this.enqueue(entry,insert);
     }
@@ -40,10 +45,16 @@ export class RecordRecovery<T> {
 
   // A timeout bounds the caller, not the underlying driver. Keep tracking the
   // original insert and never submit a concurrent copy of it.
-  private async start(entry:T):Promise<Insert>{
+  private async start(entry:T):Promise<Insert|undefined>{
+    if(liveWrites.size>=8)return;
     const insert:Insert={state:'busy'};
+    this.active.set(entry,insert);
     const result=Promise.resolve().then(()=>this.persist(entry)).then(
-      ()=>{insert.state='saved';},()=>{insert.state='failed';});
+      ()=>{insert.state='saved';},()=>{insert.state='failed';}).finally(()=>{
+        this.active.delete(entry);
+        liveWrites.delete(result);
+      });
+    liveWrites.add(result);
     let timer:ReturnType<typeof setTimeout>|undefined;
     try {
       await Promise.race([result,new Promise<void>(resolve=>{timer=setTimeout(resolve,this.timeoutMs);})]);
@@ -90,6 +101,7 @@ export class RecordRecovery<T> {
         const batch=[...fresh.slice(0,isolated.length?7:8),...isolated].slice(0,8);
         await Promise.all(batch.map(async ([entry,state])=>{
           const insert=state.insert??await this.start(entry);
+          if(!insert){state.due=now+1000;return;}
           this.pending.delete(entry);
           if(insert.state==='saved')return;
           const delay=Math.min(60000,state.delay*2);

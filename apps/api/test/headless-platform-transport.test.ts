@@ -59,10 +59,18 @@ test('private and employee catalogs, admission and refusal records on both trans
       body:stream,duplex:'half'} as RequestInit);
     assert.equal((await routes.fetch(req)).status,200);
   }
-  for(const path of ['/','/tools/call','/tools/list']){
+  records.clear();
+  for(let i=0;i<3;i++)for(const path of ['/','/tools/call','/tools/list']){
     const response=await routes.request(path,{method:'POST',headers:{...headers,'content-length':'33554433'},body:'{}'});
     assert.equal(response.status,413,path);
   }
+  for(let i=0;i<30&&records.size<9;i++)await new Promise(resolve=>setTimeout(resolve,100));
+  assert.equal(records.size,9);
+  for(const row of records.values()){
+    assert.equal(row.metadata.outcome,'refused');
+    assert.equal(row.metadata.request_id,row.id);
+  }
+  assert.equal([...records.values()].filter(row=>row.metadata.surface==='jsonrpc').length,3);
   for(const rpc of [true,false]){
     const call=rpc?'/':'/tools/call',list=rpc?'/':'/tools/list';
     const names=async()=>{
@@ -158,6 +166,12 @@ test('private and employee catalogs, admission and refusal records on both trans
     assert.equal(malformed.status,429);
     assert.ok(malformed.headers.has('retry-after'));
   }
+  for(const [path,body] of [['/','{'],['/','{}'],['/','[]'],['/','{"jsonrpc":"2.0","id":1,"method":"no_such_method"}'],['/tools/call','{']] as const){
+    const rejected=await routes.request(path,{method:'POST',headers,body});
+    assert.equal(rejected.status,429,body);
+    assert.ok(rejected.headers.has('retry-after'));
+  }
+  assert.equal((await routes.request('/',{method:'POST',headers:{...headers,'content-type':'text/plain'},body:'{}'})).status,429);
   // Stay in the throttled window. Allow the bounded queue to deliver deferred entries.
   const chunk=new Uint8Array(1024*1024);
   for(const path of ['/','/tools/call','/tools/list']){
@@ -170,6 +184,11 @@ test('private and employee catalogs, admission and refusal records on both trans
     assert.equal(response.status,413,path);
     for(let i=0;i<30&&![...records.values()].some(row=>row.metadata.outcome==='refused');i++)await new Promise(resolve=>setTimeout(resolve,100));
     assert.equal([...records.values()].filter(row=>row.metadata.outcome==='refused').length,1);
+    const exact=[...records.values()].filter(row=>row.metadata.outcome!=='throttled');
+    assert.equal(exact.length,1);
+    assert.equal(exact[0].metadata.surface,path==='/'?'jsonrpc':'legacy');
+    assert.equal(exact[0].metadata.request_id,exact[0].id);
+    assert.equal(exact[0].metadata.tool_name,path==='/tools/list'?'tools/list':'unknown');
   }
   state.actor.kind='agent';
   state.actor.gateway_employees.push({...state.actor.gateway_employees[0]!,employee_id:'second'});
@@ -192,6 +211,12 @@ test('private and employee catalogs, admission and refusal records on both trans
   for(const path of ['/','/tools/call']){
     assert.equal((await request(path,input)).status,403);
     assert.equal(records.size,0,'an excessive credential never expands into partial records');
+  }
+  for(let i=0;i<20;i++){
+    const reply=await request(i%2?'/':'/tools/call',input);
+    if(reply.status===429){assert.ok(reply.headers.has('retry-after'));break;}
+    assert.equal(reply.status,403);
+    assert.ok(i<19,'ambiguous credential work must consume the shared item budget');
   }
   state.actor.gateway_employees=pair;
   state.actor.gateway_employees.pop();

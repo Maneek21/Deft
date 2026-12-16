@@ -6,6 +6,7 @@ import {AppIntegrationToolsDeclarationSchema,parseAppIntegrationToolDeclaredInpu
 import type {VerifiedToolExecution,InstalledProgress} from './app-integration-tool-runtime.js';
 import type {AppIntegrationToolCaller} from './app-integration-tool-authority.js';
 import type {IntegrationToolMetadata} from './app-integration-tool-journal.js';
+import type {AppRunTransaction} from './app-run-repository.js';
 
 export type InstalledToolCaller={kind:'personal_mcp'|'defty';org_id:string;user_id:string;token_id?:string;employee_id?:string;conversation_id?:string};
 export type InstalledToolSchema={name:string;description:string;inputSchema:Record<string,unknown>;annotations:{readOnlyHint:boolean}};
@@ -97,7 +98,7 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
   const blocked = new Set(reserved);
   // Read installation, exact effective snapshot, membership and grant together.
   // Re-read after live gateway checks so a concurrent change discards the fill.
-  const current = () => db.execute(sql`
+  const current = (executor:Pick<AppRunTransaction,'execute'>=db) => executor.execute(sql`
     WITH custody AS MATERIALIZED (
       SELECT c.record->'scope'->>'installation_id' AS installation_id,
         jsonb_agg(jsonb_build_array(c.session_id,c.revision,c.record->'account'->>'account_ref',
@@ -201,11 +202,13 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
       AND (b.id IS NULL OR b.consent_lifetime='until_revoked' OR b.consent_expires_at IS NULL OR b.consent_expires_at>statement_timestamp())
       AND changes.caller_state IS NOT NULL AND m.role<>'guest' AND i.state='active' AND i.active_grant_snapshot_kind='effective' AND (${actor.kind} <> 'personal_mcp' OR t.app_run_authorization_version=${actor.authorization_version ?? null})
     ORDER BY g.id`);
+  const listing = !requested && actor.kind === 'personal_mcp';
   const {rows} = await current();
   const pending = rows.flatMap(row => {
     const {tools,approved,org_id,installation_id,active_version_id,active_grant_snapshot_id} = row;
     return catalogDeclarations([org_id,installation_id,active_version_id,active_grant_snapshot_id],tools,approved)
       .filter(d => (!requested || requested === d.key) && !blocked.has(d.key) && d.visibility === 'delegated_tools'
+        && !(listing&&d.data_operations.includes('prepare_record_mirror'))
         && d.store_key === row.store_key && Array.isArray(row.operations) && row.operations.includes(d.operation))
       .map(declaration => ({ installation_id:String(row.installation_id), account_ref:String(row.account_ref),
         action_key:declaration.action_key, resource_binding_id:String(row.resource_binding_id), store_key:declaration.store_key, operation:declaration.operation, row, declaration }));
@@ -219,7 +222,6 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
     if(matches.length!==1)throw unavailable();
   }
   const gateway = getAppIntegrationDataGateway();
-  const listing = !requested && actor.kind === 'personal_mcp';
   const accounts = listing
     ? await gateway.toolAccounts(actor,pending.map(({installation_id,account_ref,store_key,operation}) => ({installation_id,account_ref,store_key,operation})))
     : await checkAccounts(pending, async ({installation_id,account_ref,store_key,operation,resource_binding_id,declaration}) => {
@@ -233,8 +235,8 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
   // Compare the complete live snapshot after all account work, including lock waits.
   // No standalone share lock is assumed to survive its statement.
   if (!Array.isArray(accounts) || accounts.length!==pending.length || !isDeepStrictEqual(rows,(await current()).rows)) throw unavailable();
-  const recheck=async()=>{
-    if(!isDeepStrictEqual(rows,(await current()).rows)||earliestExpiry<=Date.now())throw unavailable();
+  const recheck=async(tx?:Pick<AppRunTransaction,'execute'>)=>{
+    if(!isDeepStrictEqual(rows,(await current(tx)).rows)||earliestExpiry<=Date.now())throw unavailable();
   };
   let earliestExpiry=actor.access_expires_at;
   const candidates:(Candidate & {pin:Omit<VerifiedToolExecution,'report'>})[] = [];
@@ -270,7 +272,7 @@ async function candidatesFor(actor:AppIntegrationToolCaller, requested?: string,
     group.push(item);
     groups.set(item.declaration.key,group);
   }
-  const valid=[...groups.values()].filter(group=>compatible(group)&&(actor.kind==='personal_mcp'||group.length===1)).flat();
+  const valid=[...groups.values()].filter(compatible).flat();
   if(requested && valid.length!==candidates.length)throw Error('APP_INSTALLED_TOOL_AMBIGUOUS');
   if(!Number.isFinite(earliestExpiry)||earliestExpiry<=Date.now())throw unavailable();
   return valid;
@@ -283,11 +285,12 @@ export async function assertInstalledContinuation(metadata:IntegrationToolMetada
  if(caller.kind!=='personal_mcp')return;
  const {integrationDigest}=await import('./app-integration-tool-journal.js');
  const current=await candidatesFor(caller,envelope.tool_key);
- if(metadata.authority_expires_at<=Date.now()||Date.parse(envelope.expires_at)<=Date.now()
-   ||!current.some(({pin})=>isDeepStrictEqual(pin.target,target)
+ const match=current.find(({pin})=>isDeepStrictEqual(pin.target,target)
      &&isDeepStrictEqual(pin.scope,envelope.scope)&&isDeepStrictEqual(pin.connection,envelope.connection)
      &&isDeepStrictEqual(pin.grant,metadata.grant)&&pin.identity===metadata.authority_identity
-     &&integrationDigest(pin.declaration)===metadata.declaration_digest))throw unavailable();
+     &&integrationDigest(pin.declaration)===metadata.declaration_digest);
+ if(!match||metadata.authority_expires_at<=Date.now()||Date.parse(envelope.expires_at)<=Date.now())throw unavailable();
+ return match.pin.recheck;
 }
 
 export async function installedToolSchemas(caller:InstalledToolCaller,reserved:Iterable<string>=[]):Promise<InstalledToolSchema[]>{
@@ -302,12 +305,16 @@ export async function resolveInstalledTool(name: string, caller: InstalledToolCa
  const matches=await candidatesFor(actor,name,reserved);
  if(!matches.length)return undefined;
  const {declaration}=matches[0]!;
- return async (raw:unknown,report:(event:InstalledProgress)=>void=()=>{})=>{
+ return async (raw:unknown,report:(event:InstalledProgress & {reference?:string})=>void=()=>{})=>{
    if(actor.kind==='defty'){
      const input=parseAppIntegrationToolDeclaredInput(declaration,raw);
      const {executeIntegrationTool}=await import('./app-integration-tool-runtime.js');
      return executeIntegrationTool(actor,{schema_version:'deft.app_integration_tool.v1',installation_id:matches[0]!.installation_id,
        request_id:installedToolRequestId(actor,declaration,input),tool_key:name,input});
+   }
+   if(declaration.data_operations.includes('prepare_record_mirror')){
+     report({phase:'validation',outcome:'refused',message:'Record mirror nomination is not available over MCP yet. No action was attempted.'});
+     throw unavailable();
    }
    const key=declaration.account_input_key;
    const selector=key&&raw&&typeof raw==='object'&&Object.hasOwn(raw,key)?Reflect.get(raw,key):undefined;
@@ -340,9 +347,11 @@ export async function resolveInstalledTool(name: string, caller: InstalledToolCa
    }
    const candidate=selected[0]!;
    const {executeIntegrationTool}=await import('./app-integration-tool-runtime.js');
+   const request_id=installedToolRequestId(actor,declaration,input);
    return executeIntegrationTool(actor,{schema_version:'deft.app_integration_tool.v1',installation_id:candidate.installation_id,
-     request_id:installedToolRequestId(actor,declaration,input),tool_key:name,input},undefined,
-     {...candidate.pin,report});
+     request_id,tool_key:name,input},undefined,
+     {...candidate.pin,report:event=>report(event.phase==='dispatch'||event.phase==='replay'
+       ? {...event,reference:request_id}:event)});
  };
 }
 

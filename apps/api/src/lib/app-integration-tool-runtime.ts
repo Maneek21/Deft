@@ -6,10 +6,10 @@ import {db} from './db.js';
 import {AppIntegrationToolsDeclarationSchema,AppIntegrationToolRequestSchema,AppIntegrationToolRuntimeRequestSchema,AppIntegrationToolRuntimeResultSchema,AppIntegrationToolRuntimeAuthorityRequestSchema,type AppIntegrationToolDeclaration} from '../../../../packages/app-kit/src/app-integration-tools.js';
 import {parseAppIntegrationToolInput} from './app-integration-tools.js';
 import {getAppIntegrationDataGateway} from './app-integration-runtime-gateway.js';
-import {getAppConnectionSessionRegistry} from './app-connection-session-registry.js';
+import {getAppConnectionSessionRegistry,loadAppConnectionSessionRegistry} from './app-connection-session-registry.js';
 import {withAuthorityRegistryScope} from './app-authority-registry-scope.js';
 import {IntegrationCallerSchema,toolMetadata,assertToolCallback,integrationDigest,preparedLocator,type IntegrationToolJournalRow} from './app-integration-tool-journal.js';
-import {beginIntegrationTool,readIntegrationTool,finishIntegrationTool} from './app-integration-tool-store.js';
+import {beginIntegrationTool,readIntegrationTool,finishIntegrationTool,decideIntegrationTool} from './app-integration-tool-store.js';
 import type {AppIntegrationToolCaller} from './app-integration-tool-authority.js';
 import type {AppRunTransaction} from './app-run-repository.js';
 const denied=()=>Error('APP_INTEGRATION_TOOL_ACCESS_DENIED');
@@ -38,25 +38,33 @@ export async function currentOriginalTool(row:IntegrationToolJournalRow,tx?:AppR
   ||!isDeepStrictEqual(account.authority,m.envelope.authority)||integrationDigest(declaration)!==m.declaration_digest)throw denied();
  return {account,declaration,action};
 }
-async function requireInflight(metadata:IntegrationToolJournalRow['metadata']){
- const row=await readIntegrationTool(metadata.envelope.request_id,undefined,true,true);
- if(!row||row.state!=='inflight'||!isDeepStrictEqual(row.metadata,metadata)
-   ||metadata.authority_expires_at<=Date.now()||metadata.caller.access_expires_at<=Date.now()
-   ||Date.parse(metadata.envelope.expires_at)<=Date.now())throw denied();
+// Never carry a transport or a cached successor decision across the commit.
+// If a deployment cannot be verified from the direct reviewed entries, stop.
+async function finalDeployment(metadata:IntegrationToolJournalRow['metadata'],
+ account:Awaited<ReturnType<typeof currentOriginalTool>>['account'],
+ registry:Awaited<ReturnType<typeof getAppConnectionSessionRegistry>>,check:VerifiedToolExecution['recheck']){
+ const {org_id,installation_id}=metadata.envelope.scope;
+ const digest=registry.transportDigest(org_id,installation_id,account.profile);
+ const protocol=registry.reviewedProtocol(org_id,installation_id,account.profile);
+ await decideIntegrationTool(metadata,check);
+ const current=await loadAppConnectionSessionRegistry(process.env.DEFT_APP_CONNECTION_HTTP_CONFIG,undefined,{trustedSuccessors:false});
+ if(current.transportDigest(org_id,installation_id,account.profile)!==digest
+   ||current.reviewedProtocol(org_id,installation_id,account.profile)!==protocol
+   ||Math.min(account.expires_at,metadata.authority_expires_at,metadata.caller.access_expires_at,Date.parse(metadata.envelope.expires_at))<=Date.now())throw denied();
+ return current;
 }
 export async function integrationToolAuthority(raw:unknown,authorization:string|undefined){
  return withAuthorityRegistryScope(async()=>{const input=AppIntegrationToolRuntimeAuthorityRequestSchema.parse(raw),registry=await getAppConnectionSessionRegistry();registry.authenticate(input.scope,authorization);
  const row=await readIntegrationTool(input.request_id);if(!row||row.state!=='inflight'||Date.parse(row.metadata.envelope.expires_at)<=Date.now())throw denied();
- const {declaration}=await currentOriginalTool(row);assertToolCallback(row.metadata,declaration,input);
+ const {declaration,account}=await currentOriginalTool(row);assertToolCallback(row.metadata,declaration,input);
  const after=await readIntegrationTool(input.request_id);if(!after||after.state!=='inflight'||!isDeepStrictEqual(after.metadata,row.metadata))throw denied();
  if(row.metadata.caller.kind==='personal_mcp'){
   const {assertInstalledContinuation}=await import('./app-installed-tool-discovery.js');
-  await withAuthorityRegistryScope(()=>assertInstalledContinuation(row.metadata));
-  await requireInflight(row.metadata);
-  const current=await withAuthorityRegistryScope(()=>getAppConnectionSessionRegistry());
-  if(row.metadata.authority_expires_at<=Date.now()||Date.parse(row.metadata.envelope.expires_at)<=Date.now())throw denied();
+  const check=await withAuthorityRegistryScope(()=>assertInstalledContinuation(row.metadata));
+  if(!check)throw denied();
+  registry.authenticate(input.scope,authorization);
+  const current=await finalDeployment(row.metadata,account,registry,check);
   current.authenticate(input.scope,authorization);
-  await requireInflight(row.metadata);
   return {...input,allowed:true as const};
  }
  registry.authenticate(input.scope,authorization);return {...input,allowed:true as const};});
@@ -93,7 +101,7 @@ export type VerifiedToolExecution={
  target:IntegrationToolJournalRow['metadata']['target'];
  declaration:AppIntegrationToolDeclaration;
  grant:unknown;identity:string;scope:unknown;connection:unknown;
- recheck:()=>Promise<void>;
+ recheck:(tx?:Pick<AppRunTransaction,'execute'>)=>Promise<void>;
  report:(event:InstalledProgress)=>void;
 };
 
@@ -180,7 +188,8 @@ export async function executeIntegrationTool(caller:AppIntegrationToolCaller,raw
   ...(declaration.mode==='review'?{prepare_expires_at:new Date(Math.min(Date.now()+300000,account.expires_at)).toISOString()}:{})});
  const metadata=toolMetadata(outer,declaration,{caller:actor,target,grant:account.delegated_grant,authority_identity:account.identity,authority_expires_at:account.expires_at});
  // Preflight before opening the journal. Never carry a transport across journal waits.
- if(pin)(await getAppConnectionSessionRegistry()).integrationToolRuntime(account.scope,account.profile);
+ const preflight=pin?await getAppConnectionSessionRegistry():undefined;
+ preflight?.integrationToolRuntime(account.scope,account.profile);
  await fence();
  // A lost insert acknowledgement can leave a durable inflight row. There is
  // no existing journal state that proves a consumed request was never sent.
@@ -197,16 +206,10 @@ export async function executeIntegrationTool(caller:AppIntegrationToolCaller,raw
  }
  const controller=new AbortController(),abort=()=>controller.abort(signal?.reason),timer=setTimeout(()=>controller.abort(),Math.max(1,Date.parse(outer.expires_at)-Date.now()));signal?.addEventListener('abort',abort,{once:true});
  try{
-  signal?.throwIfAborted();await currentOriginalTool({metadata,state:'inflight',prepared:null,run_id:null,run_input_digest:null,runtime_binding_id:null});
-  await fence();
-  if(pin){
-   await requireInflight(metadata);
-   await withAuthorityRegistryScope(()=>currentOriginalTool({metadata,state:'inflight',prepared:null,run_id:null,run_input_digest:null,runtime_binding_id:null}));
-   await fence();
-   await requireInflight(metadata);
-  }
-  const registry=pin?await withAuthorityRegistryScope(()=>getAppConnectionSessionRegistry()):await getAppConnectionSessionRegistry();
-  if(pin)await requireInflight(metadata);
+  signal?.throwIfAborted();
+  const original={metadata,state:'inflight' as const,prepared:null,run_id:null,run_input_digest:null,runtime_binding_id:null};
+  const fresh=pin?await withAuthorityRegistryScope(()=>currentOriginalTool(original)):await currentOriginalTool(original);
+  const registry=pin&&preflight?await finalDeployment(metadata,fresh.account,preflight,pin.recheck):await getAppConnectionSessionRegistry();
   const endpoint=registry.integrationToolRuntime(account.scope,account.profile);
   controller.signal.throwIfAborted();
   pin?.report({phase:'dispatch',outcome:'indeterminate'});
@@ -227,9 +230,13 @@ export async function executeIntegrationTool(caller:AppIntegrationToolCaller,raw
   pin?.report({phase:'dispatch',outcome:prepared?'review_required':'ok'});
   return prepared?{request_id:outer.request_id,state:'completed',review_required:true}:result;
  }catch(error){
-  const row=await readIntegrationTool(outer.request_id,undefined,!!pin);
-  if(row?.state==='inflight'&&(!pin||isDeepStrictEqual(row.metadata,metadata)))
-   await finishIntegrationTool(outer.request_id,'indeterminate',null,pin?metadata:undefined);
+  if(pin){
+   // The bounded terminal transaction verifies ownership before updating.
+   await finishIntegrationTool(outer.request_id,'indeterminate',null,metadata);
+  }else{
+   const row=await readIntegrationTool(outer.request_id);
+   if(row?.state==='inflight')await finishIntegrationTool(outer.request_id,'indeterminate');
+  }
   throw error;
  }
  finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
