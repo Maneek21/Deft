@@ -2,8 +2,10 @@
  * Job queue wake-up. Every write that makes a job pending sends `pg_notify`
  * on QUEUE_WAKE_CHANNEL in the same statement or transaction as the write
  * (queue-wake-sql.ts), so the notice is delivered only after the row
- * commits. The worker holds one LISTEN connection, taken from the ordinary
- * pool (app-database-pool-budget.ts), and keeps ONE next check per queue:
+ * commits. The worker holds one LISTEN connection, its own client outside
+ * every pool, opened only when the server allows at least 21 connections
+ * (app-database-pool-budget.ts; otherwise no listener and the old 1 s loop),
+ * and keeps ONE next check per queue:
  *
  * - a claim poll that ends empty reports, from the same claim statement
  *   (queues.ts dequeueJob), the queue's nearest database moment: the next
@@ -19,7 +21,14 @@
  *   notices, reports or connection state (never reset or postponed), and
  *   every second while not listening; on (re)connect it LISTENs, then polls
  *   every queue once, which reports each queue's nearest moment again. A
- *   moment at or after the next fallback needs no check of its own.
+ *   moment at or after the next fallback needs no check of its own;
+ * - proves the listener hears: after its LISTENs, and then every 30 s, it
+ *   sends a self-ping (NOTIFY on a channel only this process LISTENs on,
+ *   through an ordinary pooled connection) and must hear that exact token
+ *   within 5 s. Until the first one is heard the 1 s loop runs; a missed one
+ *   (a silent socket, a hung send or LISTEN) destroys the session, polls at
+ *   once, returns to the 1 s loop and reconnects with backoff. A silent
+ *   listener is found within 35 s.
  *
  * Moments are mapped to the timer clock through an offset measured on every
  * report (never larger than the truth, so a check is never early). Holds no
@@ -35,6 +44,28 @@ export const QUEUE_WAKE_DEFAULT_FALLBACK_MS = 10_000;
 const QUEUE_WAKE_MAX_FALLBACK_MS = 12_000;
 /** Poll interval while the listener is down: the old fixed loop. */
 export const QUEUE_WAKE_DISCONNECTED_POLL_MS = 1_000;
+/** A self-ping every 30 s (120 an hour), each heard within 5 s: a silent listener is found within 35 s. */
+export const QUEUE_WAKE_LIVENESS_INTERVAL_MS = 30_000;
+export const QUEUE_WAKE_LIVENESS_TIMEOUT_MS = 5_000;
+/** A connect that has not returned by then is given up (its late connection is released). */
+const QUEUE_WAKE_CONNECT_TIMEOUT_MS = 15_000;
+/** LISTEN takes an identifier: the self-ping channel must be a plain lower-case one. */
+const PING_CHANNEL_PATTERN = /^[a-z_][a-z0-9_]{0,62}$/;
+
+/** Why the waker is not in LISTEN mode; each has one fixed log line. */
+type QueueWakeDownReason = 'connect' | 'lost' | 'missed' | 'unavailable';
+
+/**
+ * Thrown by the connect function when the listener must not be opened (the
+ * server's max_connections is below 21 or could not be read): the waker then
+ * keeps the old 1 s loop for the life of the process and never retries.
+ */
+export class QueueWakeUnavailableError extends Error {
+  constructor() {
+    super('queue wake listener unavailable');
+    this.name = 'QueueWakeUnavailableError';
+  }
+}
 
 /**
  * When the claim statement was sent and its answer received, on the waker's
@@ -132,14 +163,25 @@ export function parseQueueWakePayload(payload: string | undefined): QueueWakeNot
   return notice;
 }
 
-/** The one connection the waker holds. db.ts adapts a pooled pg client. */
+/**
+ * The listener's liveness check: a NOTIFY of `token` on `channel` (one only
+ * this process LISTENs on), sent through an ordinary pooled connection, never
+ * the listener itself.
+ */
+export type QueueWakeSelfPing = {
+  channel: string;
+  send(token: string): Promise<void>;
+};
+
+/** The one connection the waker holds. db.ts adapts a dedicated pg client. */
 export type QueueWakeListenClient = {
   query(text: string, values?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;
   onNotification(listener: (payload: string | undefined, channel: string) => void): void;
   /** The connection failed or ended. */
   onLost(listener: (error?: Error) => void): void;
-  /** Always destroys the connection: a LISTENing session is never pooled again. */
+  /** Always destroys the connection: a LISTENing session is never reused. */
   release(reason: Error | true): void;
+  selfPing: QueueWakeSelfPing;
 };
 
 export type QueueWakeTimers = {
@@ -163,12 +205,21 @@ export type QueueWakerOptions = {
   deadlineSlackMs?: number;
   /** Moments are rounded up to this grain; jobs due together share a poll. */
   deadlineResolutionMs?: number;
+  /** Self-ping interval (default 30 s) and how long each may take to be heard (default 5 s). */
+  livenessIntervalMs?: number;
+  livenessTimeoutMs?: number;
+  /** How long a connect may take before it is given up (default 15 s). */
+  connectTimeoutMs?: number;
   timers?: QueueWakeTimers;
 };
 
-export type QueueWakeState = 'stopped' | 'connecting' | 'listening' | 'disconnected';
+/** 'disconnected': the 1 s loop runs (also while a new session waits for its
+ * first self-ping); 'unavailable': no listener for this process, the 1 s loop only. */
+export type QueueWakeState = 'stopped' | 'connecting' | 'listening' | 'disconnected' | 'unavailable';
 
 const MAX_TIMER_MS = 2_147_483_647;
+/** Numbers each waker of the process, so no two ever send the same self-ping token. */
+let wakerSerial = 0;
 
 const realTimers: QueueWakeTimers = {
   now: () => performance.now(),
@@ -187,7 +238,21 @@ export class QueueWaker {
   private readonly reconnectMaxMs: number;
   private readonly slackMs: number;
   private readonly resolutionMs: number;
+  private readonly livenessIntervalMs: number;
+  private readonly livenessTimeoutMs: number;
+  private readonly connectTimeoutMs: number;
   private current: QueueWakeState = 'stopped';
+  /** The self-ping this session must hear next (null: none outstanding). */
+  private pingToken: string | null = null;
+  private pingSeq = 0;
+  private readonly serial = ++wakerSerial;
+  /** Gives the session up when its LISTENs or its self-ping are not done in time. */
+  private livenessDeadline: unknown = null;
+  /** The next self-ping. */
+  private pingTimer: unknown = null;
+  private connectDeadline: unknown = null;
+  /** One log line per outage, however many reconnects it takes. */
+  private downLogged = false;
   private client: QueueWakeListenClient | null = null;
   private generation = 0;
   private backoffMs: number;
@@ -214,6 +279,9 @@ export class QueueWaker {
     this.reconnectMaxMs = Math.max(this.reconnectMinMs, options.reconnectMaxMs ?? 30_000);
     this.slackMs = Math.max(0, options.deadlineSlackMs ?? 15);
     this.resolutionMs = Math.max(1, options.deadlineResolutionMs ?? 50);
+    this.livenessIntervalMs = Math.max(1, options.livenessIntervalMs ?? QUEUE_WAKE_LIVENESS_INTERVAL_MS);
+    this.livenessTimeoutMs = Math.max(1, options.livenessTimeoutMs ?? QUEUE_WAKE_LIVENESS_TIMEOUT_MS);
+    this.connectTimeoutMs = Math.max(1, options.connectTimeoutMs ?? QUEUE_WAKE_CONNECT_TIMEOUT_MS);
     this.backoffMs = this.reconnectMinMs;
   }
 
@@ -243,13 +311,15 @@ export class QueueWaker {
     this.generation += 1;
     this.unsubscribe?.();
     this.unsubscribe = null;
-    for (const timer of [this.fallbackTimer, this.disconnectedTimer, this.reconnectTimer, this.checkTimer]) {
+    for (const timer of [this.fallbackTimer, this.disconnectedTimer, this.reconnectTimer, this.checkTimer, this.connectDeadline]) {
       if (timer !== null) this.timers.clearTimeout(timer);
     }
     this.fallbackTimer = null;
     this.disconnectedTimer = null;
     this.reconnectTimer = null;
     this.checkTimer = null;
+    this.connectDeadline = null;
+    this.clearLiveness();
     this.checkTimerAt = Number.POSITIVE_INFINITY;
     this.next.clear();
     this.offsetMs = null;
@@ -263,8 +333,9 @@ export class QueueWaker {
   private poll(queue: string, reason: QueueWakePollReason): void {
     try {
       this.options.poll(queue, reason);
-    } catch (error) {
-      console.warn(`[workers] queue wake poll could not be dispatched (${reason}):`, error instanceof Error ? error.message : 'unknown error');
+    } catch {
+      // Fixed text only: an error message may carry customer content.
+      console.warn('[workers] queue wake poll could not be dispatched; the next wake or fallback polls again');
     }
   }
 
@@ -311,63 +382,186 @@ export class QueueWaker {
   }
 
   private async connectOnce(): Promise<void> {
-    if (this.current === 'stopped') return;
+    if (this.current === 'stopped' || this.current === 'unavailable') return;
     const generation = ++this.generation;
+    this.armConnectDeadline(generation);
     let client: QueueWakeListenClient;
     try {
       client = await this.options.connect();
-    } catch {
+    } catch (error) {
       if (generation !== this.generation) return;
+      this.clearConnectDeadline();
+      if (error instanceof QueueWakeUnavailableError) {
+        this.unavailable();
+        return;
+      }
       this.current = 'disconnected';
-      console.warn('[workers] queue wake listener could not connect; polling every second');
+      this.warnDown('connect');
       this.armDisconnectedIfIdle();
       this.scheduleReconnect();
       return;
     }
-    // stop() and lost() both move the generation on, so this also covers a
-    // stop while connect() was pending.
+    // stop(), lost() and the connect deadline all move the generation on, so
+    // this also covers a stop, or a give-up, while connect() was pending.
     if (generation !== this.generation) {
       this.destroy(client, true);
       return;
     }
+    this.clearConnectDeadline();
     this.client = client;
     client.onNotification((payload, channel) => {
-      if (this.client === client) this.onNotification(payload, channel);
+      if (this.client === client) this.onNotification(client, payload, channel);
     });
-    client.onLost((error) => this.lost(client, error));
+    client.onLost((error) => this.lost(client, error, 'lost'));
+    // The same deadline as a self-ping bounds the LISTENs: a query that never
+    // returns gives the session up. Nothing else ever queries the listener,
+    // and these two run one after the other, so its queries never overlap.
+    this.armLivenessDeadline(client);
     try {
+      const channel = client.selfPing.channel;
+      if (!PING_CHANNEL_PATTERN.test(channel)) throw new Error('queue wake liveness channel is not a plain identifier');
       await client.query(`LISTEN ${QUEUE_WAKE_CHANNEL}`);
+      if (this.client !== client) return;
+      await client.query(`LISTEN ${channel}`);
     } catch (error) {
-      this.lost(client, error instanceof Error ? error : new Error('queue wake listener failed'));
+      this.lost(client, error instanceof Error ? error : new Error('queue wake listener failed'), 'lost');
       return;
     }
     if (this.client !== client) return;
+    // Not listening yet: the 1 s loop runs until this session hears its own
+    // self-ping (pong), which turns LISTEN mode on.
+    this.sendPing(client);
+  }
+
+  private armConnectDeadline(generation: number): void {
+    this.clearConnectDeadline();
+    this.connectDeadline = this.timers.setTimeout(() => {
+      this.connectDeadline = null;
+      if (generation !== this.generation || this.current === 'stopped' || this.current === 'unavailable') return;
+      this.generation += 1; // the late connection is released when it arrives
+      this.current = 'disconnected';
+      this.warnDown('connect');
+      this.armDisconnectedIfIdle();
+      this.scheduleReconnect();
+    }, this.connectTimeoutMs);
+  }
+
+  private clearConnectDeadline(): void {
+    if (this.connectDeadline !== null) this.timers.clearTimeout(this.connectDeadline);
+    this.connectDeadline = null;
+  }
+
+  /** The listener must not be opened: the old 1 s loop only, for the life of
+   * the process (no fallback on top, no run-time checks, no retries). */
+  private unavailable(): void {
+    this.current = 'unavailable';
+    if (this.fallbackTimer !== null) this.timers.clearTimeout(this.fallbackTimer);
+    this.fallbackTimer = null;
+    if (this.checkTimer !== null) this.timers.clearTimeout(this.checkTimer);
+    this.checkTimer = null;
+    this.checkTimerAt = Number.POSITIVE_INFINITY;
+    this.next.clear();
+    this.warnDown('unavailable');
+    this.armDisconnectedIfIdle();
+  }
+
+  /** Fixed text only (never an error message), once per outage. */
+  private warnDown(reason: QueueWakeDownReason): void {
+    if (this.downLogged) return;
+    this.downLogged = true;
+    if (reason === 'connect') {
+      console.warn('[workers] queue wake listener could not connect; polling every second until it reconnects');
+    } else if (reason === 'lost') {
+      console.warn('[workers] queue wake listener lost; polling every second until it reconnects');
+    } else if (reason === 'missed') {
+      console.warn('[workers] queue wake listener missed its liveness check; polling every second until it reconnects');
+    } else {
+      console.warn('[workers] queue wake listener not started (the database allows fewer than 21 connections, '
+        + 'or its limit could not be read); polling every second');
+    }
+  }
+
+  /** Sends the next self-ping; the session must hear this exact token in time. */
+  private sendPing(client: QueueWakeListenClient): void {
+    this.pingTimer = null;
+    if (this.client !== client || this.current === 'stopped') return;
+    // Unique for the process (waker, session, round): an earlier session's
+    // or an earlier round's token can never match the one awaited now.
+    const token = `${this.serial}.${this.generation}.${++this.pingSeq}`;
+    this.pingToken = token;
+    this.armLivenessDeadline(client);
+    let sent: Promise<void>;
+    try {
+      sent = client.selfPing.send(token);
+    } catch (error) {
+      sent = Promise.reject(error);
+    }
+    // A failed or hung send is a missed self-ping: the deadline decides.
+    sent.catch(() => undefined);
+  }
+
+  private armLivenessDeadline(client: QueueWakeListenClient): void {
+    if (this.livenessDeadline !== null) this.timers.clearTimeout(this.livenessDeadline);
+    this.livenessDeadline = this.timers.setTimeout(() => {
+      this.livenessDeadline = null;
+      if (this.client !== client) return;
+      const wasListening = this.current === 'listening';
+      this.lost(client, new Error('queue wake listener missed its liveness check'), 'missed');
+      // Notices sent while it was silent are lost: claim now, not in 1 s.
+      if (wasListening && this.current === 'disconnected') this.pollAll('fallback');
+    }, this.livenessTimeoutMs);
+  }
+
+  /** The awaited token came back on this session: it hears. */
+  private pong(client: QueueWakeListenClient, payload: string | undefined): void {
+    if (this.pingToken === null || payload !== this.pingToken) return; // stale or foreign: never validates
+    this.pingToken = null;
+    if (this.livenessDeadline !== null) this.timers.clearTimeout(this.livenessDeadline);
+    this.livenessDeadline = null;
+    if (this.pingTimer !== null) this.timers.clearTimeout(this.pingTimer);
+    this.pingTimer = this.timers.setTimeout(() => this.sendPing(client), this.livenessIntervalMs);
+    if (this.current === 'listening') return;
     this.current = 'listening';
     this.backoffMs = this.reconnectMinMs;
+    this.downLogged = false;
     this.armDisconnected(); // listening: the 1 s loop stops
     // Anything committed before LISTEN is found by this poll, whose empty
     // claim reports each queue's nearest moment again.
     this.pollAll('listen');
   }
 
+  private clearLiveness(): void {
+    for (const timer of [this.livenessDeadline, this.pingTimer]) {
+      if (timer !== null) this.timers.clearTimeout(timer);
+    }
+    this.livenessDeadline = null;
+    this.pingTimer = null;
+    this.pingToken = null;
+  }
+
   private armDisconnectedIfIdle(): void {
     if (this.disconnectedTimer === null) this.armDisconnected();
   }
 
-  private lost(client: QueueWakeListenClient, error?: Error): void {
+  private lost(client: QueueWakeListenClient, error: Error | undefined, reason: QueueWakeDownReason): void {
     if (this.client !== client) return;
     this.client = null;
     this.generation += 1;
+    this.clearLiveness();
     this.destroy(client, error ?? true);
     if (this.current === 'stopped') return;
+    const wasListening = this.current === 'listening';
     this.current = 'disconnected';
-    console.warn('[workers] queue wake listener lost; polling every second until it reconnects');
-    this.armDisconnected();
+    this.warnDown(reason);
+    // From LISTEN mode the 1 s loop starts now; a session that never got
+    // there keeps the loop already running (same cadence).
+    if (wasListening) this.armDisconnected();
+    else this.armDisconnectedIfIdle();
     this.scheduleReconnect();
   }
 
   private scheduleReconnect(): void {
-    if (this.current === 'stopped') return;
+    if (this.current === 'stopped' || this.current === 'unavailable') return;
     if (this.reconnectTimer !== null) this.timers.clearTimeout(this.reconnectTimer);
     const delay = this.backoffMs;
     this.backoffMs = Math.min(this.reconnectMaxMs, this.backoffMs * 2);
@@ -377,7 +571,11 @@ export class QueueWaker {
     }, delay);
   }
 
-  private onNotification(payload: string | undefined, channel: string): void {
+  private onNotification(client: QueueWakeListenClient, payload: string | undefined, channel: string): void {
+    if (channel === client.selfPing.channel) {
+      this.pong(client, payload);
+      return;
+    }
     if (channel !== QUEUE_WAKE_CHANNEL) return;
     const notice = parseQueueWakePayload(payload);
     if (!notice || !this.queues.has(notice.queue)) return;
@@ -401,7 +599,7 @@ export class QueueWaker {
    * moment; the shared offset moves only to a sample with a strictly newer
    * send, so an answer delayed in transit never drags it back. */
   private report(queue: string, nextMs: number | null, dbNowMs: number, timing?: QueueClaimTiming): void {
-    if (this.current === 'stopped' || !this.queues.has(queue)) return;
+    if (this.current === 'stopped' || this.current === 'unavailable' || !this.queues.has(queue)) return;
     if (!Number.isFinite(dbNowMs)) return;
     const handled = this.timers.now();
     const sentAt = timing && Number.isFinite(timing.sentAt) ? timing.sentAt : handled;

@@ -41,15 +41,31 @@ const poolMaxima = [
 export const APP_DATABASE_POOL_MAX_CONNECTIONS = poolMaxima.reduce((sum, value) => sum + value, 0);
 
 /**
- * The job queue's LISTEN connection (queue-wake.ts) is not an extra pool: it
- * is one of the ordinary pool's connections, checked out while the workers
- * run (db.ts connectQueueWakeListener). It adds nothing to the totals above;
- * the other ordinary connections keep serving queries.
+ * The job queue's LISTEN connection (queue-wake.ts): its own client, outside
+ * every pool above (db.ts connectQueueWakeListener), so the four ordinary
+ * request connections all keep serving queries. It is opened only when the
+ * server's max_connections, read once at start, is at least 21: the pools'
+ * 18 plus this one still leave the two operator and recovery slots. Below
+ * that, or when the setting cannot be read, there is no listener and the
+ * worker keeps the old 1 s polling.
  */
-export const QUEUE_WAKE_LISTENER_CONNECTIONS = Object.freeze({ pool: 'ordinary', connections: 1 } as const);
+export const QUEUE_WAKE_LISTENER_CONNECTIONS = Object.freeze({
+  pool: 'dedicated',
+  connections: 1,
+  minimum_server_connections: 21,
+} as const);
 
-if (APP_DATABASE_POOL_BUDGET.ordinary - QUEUE_WAKE_LISTENER_CONNECTIONS.connections < 3) {
-  throw new Error('The queue wake listener must leave at least three ordinary connections for queries');
+/** Whether a max_connections value (as SHOW returns it) leaves room for the listener. */
+export function queueWakeListenerFits(maxConnections: unknown): boolean {
+  const text = typeof maxConnections === 'number' ? String(maxConnections)
+    : typeof maxConnections === 'string' ? maxConnections.trim() : '';
+  if (!/^\d{1,9}$/.test(text)) return false;
+  return Number(text) >= QUEUE_WAKE_LISTENER_CONNECTIONS.minimum_server_connections;
+}
+
+if (APP_DATABASE_POOL_MAX_CONNECTIONS + QUEUE_WAKE_LISTENER_CONNECTIONS.connections
+  > QUEUE_WAKE_LISTENER_CONNECTIONS.minimum_server_connections - APP_DATABASE_POOL_BUDGET.reserved_connections) {
+  throw new Error('The queue wake listener must leave the operator and recovery connections free');
 }
 
 if (APP_DATABASE_POOL_MAX_CONNECTIONS

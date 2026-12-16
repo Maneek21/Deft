@@ -22,10 +22,9 @@
  * connection open on purpose (`min`: the App run maintenance pool) takes the
  * idle timeout only, since node-postgres would close that connection for age
  * and not reopen it (app-run-bounded-db.ts). The job queue's LISTEN
- * connection (queue-wake.ts) is an ordinary-pool connection held checked out
- * while the workers run: these settings close a connection only when it is
- * idle or released, so they never close it; if it is lost otherwise, the
- * worker takes a new one and LISTENs again.
+ * connection (queue-wake.ts) is its own client outside every pool, so these
+ * settings never apply to it; if it is lost, or misses its liveness check,
+ * the worker opens a new one and LISTENs again.
  */
 const SETTINGS = {
   maxLifetimeSeconds: { name: 'DEFT_DATABASE_POOL_MAX_LIFETIME_SECONDS', fallback: 300, min: 30, max: 86_400 },

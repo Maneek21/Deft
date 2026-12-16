@@ -5,8 +5,11 @@
 //   the old statements (old text copied below, run on twin fixtures);
 // - idle claim statements drop by at least 80% against the old 1 s loop,
 //   with no extra job rows, and due jobs and run times are met as before;
-// - the LISTEN connection is one of the ordinary pool's, a killed listener
-//   reconnects, and a retry's backoff run time wakes the worker on time;
+// - the LISTEN connection is its own client outside every pool, opened only
+//   when max_connections (read once) is at least 21; it must hear its own
+//   self-ping every 30 s within 5 s, a silent one is found within 35 s; a
+//   killed listener reconnects, and a retry's backoff run time wakes the
+//   worker on time;
 // - a claim that finds nothing reports, from its own statement, the queue's
 //   next moment (future run time or live lease end, at most 10 s ahead), so a
 //   reply waiting on another reply's lease (even one in another, uncommitted
@@ -25,8 +28,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
 import { eq, sql } from 'drizzle-orm';
 import { jobQueue, messages } from '@deft/db/schema';
-import { adaptQueueWakeListener, closeDb, connectQueueWakeListener, db, ordinaryPoolUsage, type DbTransaction } from '../src/lib/db.js';
-import { APP_DATABASE_POOL_BUDGET, APP_DATABASE_POOL_MAX_CONNECTIONS } from '../src/lib/app-database-pool-budget.js';
+import {
+  adaptQueueWakeListener, closeDb, connectQueueWakeListener, createQueueWakeListenerConnector, db, ordinaryPoolUsage,
+  type DbTransaction,
+} from '../src/lib/db.js';
+import {
+  APP_DATABASE_POOL_BUDGET, APP_DATABASE_POOL_MAX_CONNECTIONS, QUEUE_WAKE_LISTENER_CONNECTIONS, queueWakeListenerFits,
+} from '../src/lib/app-database-pool-budget.js';
 import {
   cleanupStaleJobs,
   deferJob,
@@ -40,8 +48,9 @@ import {
   QUEUE_NAMES,
   type QueueName,
 } from '../src/lib/queues.js';
-import { QUEUE_WAKE_CHANNEL, QUEUE_WAKE_DEFAULT_FALLBACK_MS, QueuePollDispatcher, QueueWaker,
-  onQueueNext, parseQueueWakePayload, type QueueWakeListenClient, type QueueWakePollReason } from '../src/lib/queue-wake.js';
+import { QUEUE_WAKE_CHANNEL, QUEUE_WAKE_DEFAULT_FALLBACK_MS, QUEUE_WAKE_LIVENESS_INTERVAL_MS, QueuePollDispatcher,
+  QueueWakeUnavailableError, QueueWaker, onQueueNext, parseQueueWakePayload, type QueueWakeListenClient,
+  type QueueWakePollReason } from '../src/lib/queue-wake.js';
 import { notifyQueueWake, queueWakeReturning } from '../src/lib/queue-wake-sql.js';
 import { OBSERVE_CHAT_MESSAGE_JOB } from '../src/lib/chat-observation.js';
 import { nativeMentionRef, nativeMentionToken } from '@deft/shared';
@@ -563,11 +572,27 @@ test('claim report: an empty claim reports the nearest future run time or live l
   assert.equal(reports.slice(seen).filter((r) => r.queue === queue).length, 0, 'no report from a claim that found a job');
 });
 
-test('pool budget: the LISTEN connection is one of the ordinary pool, nothing is added', async () => {
+/** Sessions the queue wake listener has open now (its own application_name). */
+async function listenerSessions(): Promise<number> {
+  return Number((await observer.query(
+    `SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name = 'deft-queue-wake'`)).rows[0].n);
+}
+
+async function untilListenerSessions(n: number, message: string): Promise<void> {
+  for (let tries = 0; tries < 200; tries += 1) {
+    if (await listenerSessions() === n) return;
+    await delay(10);
+  }
+  assert.fail(message);
+}
+
+test('pool budget: the LISTEN connection is its own client outside every pool; all four ordinary connections keep serving queries', async () => {
   assert.equal(APP_DATABASE_POOL_MAX_CONNECTIONS, 18);
+  assert.deepEqual(QUEUE_WAKE_LISTENER_CONNECTIONS, { pool: 'dedicated', connections: 1, minimum_server_connections: 21 });
+  const maxConnections = (await observer.query('SHOW max_connections')).rows[0].max_connections;
+  console.log(`[speed-queue-wake] test database max_connections ${maxConnections}`);
+  assert.ok(queueWakeListenerFits(maxConnections), `this proof needs max_connections >= 21 (got ${maxConnections})`);
   const ordinary = APP_DATABASE_POOL_BUDGET.ordinary;
-  const before = ordinaryPoolUsage();
-  assert.equal(before.max, ordinary);
   // The observer (not a pool connection) holds an advisory lock; each pool
   // query below waits on it, so the pool fills and drains exactly when the
   // test says; no timed sleep decides the result.
@@ -575,44 +600,214 @@ test('pool budget: the LISTEN connection is one of the ordinary pool, nothing is
   const blockedInDb = async () => Number((await observer.query(
     `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid = 0 AND objid = $1 AND objsubid = 1`,
     [lock])).rows[0].count);
+  const sessionsBefore = await listenerSessions();
+  const listener = await connectQueueWakeListener();
   await observer.query('SELECT pg_advisory_lock($1::bigint)', [lock]);
   let locked = true;
   let blockers: Array<Promise<unknown>> = [];
-  const listener = await connectQueueWakeListener();
+  let listenerPid = 0;
   try {
     await listener.query(`LISTEN ${QUEUE_WAKE_CHANNEL}`);
-    const held = ordinaryPoolUsage();
-    assert.equal(held.max, ordinary, 'the pool is not grown');
-    assert.ok(held.total - held.idle >= 1, 'the listener is checked out of the ordinary pool');
+    listenerPid = Number((await listener.query('SELECT pg_backend_pid() AS pid')).rows[0]!.pid);
+    const { rows: [activity] } = await observer.query('SELECT application_name FROM pg_stat_activity WHERE pid = $1', [listenerPid]);
+    assert.equal(activity?.application_name, 'deft-queue-wake', 'its own named session, not a pool connection');
+    assert.equal(await listenerSessions(), sessionsBefore + 1);
+    assert.equal(ordinaryPoolUsage().max, ordinary, 'the pool is not grown');
     // Drizzle's execute() is lazy: Promise.resolve() calls then(), so every
     // query is sent to the pool now, before the test waits.
     blockers = Array.from({ length: ordinary },
       () => Promise.resolve(db.execute(sql`SELECT pg_advisory_xact_lock_shared(${lock}::bigint)`)));
-    // Steady once ordinary - 1 sessions wait on the lock in the database:
-    // they cannot finish, and the pool cannot open another connection.
+    // Steady once all ordinary sessions wait on the lock in the database.
     let inDb = 0;
-    for (let tries = 0; tries < 300 && inDb < ordinary - 1; tries += 1) {
+    for (let tries = 0; tries < 300 && inDb < ordinary; tries += 1) {
       inDb = await blockedInDb();
-      if (inDb < ordinary - 1) await delay(10);
+      if (inDb < ordinary) await delay(10);
     }
-    assert.equal(inDb, ordinary - 1, 'ordinary - 1 queries reached the database beside the listener');
+    assert.equal(inDb, ordinary, 'all four ordinary queries reached the database beside the listener');
     const busy = ordinaryPoolUsage();
     assert.equal(busy.total, ordinary, 'the pool is full at its ordinary maximum, never above it');
-    assert.equal(busy.idle, 0);
-    assert.equal(busy.waiting, 1, 'the fourth query waits: the listener used an ordinary slot');
-    assert.equal(await blockedInDb(), ordinary - 1, 'still only ordinary - 1 in the database');
+    assert.equal(busy.waiting, 0, 'none waits: the listener holds no ordinary slot');
     await observer.query('SELECT pg_advisory_unlock($1::bigint)', [lock]);
     locked = false;
     await Promise.all(blockers);
-    assert.equal(ordinaryPoolUsage().waiting, 0, 'released: every query ran');
     assert.equal((await listener.query('SELECT 1 AS one')).rows[0]!.one, 1, 'the listener is still its own connection');
   } finally {
     if (locked) await observer.query('SELECT pg_advisory_unlock($1::bigint)', [lock]);
     await Promise.allSettled(blockers);
     listener.release(true);
   }
-  assert.ok(ordinaryPoolUsage().total <= ordinary - 1, 'the destroyed listener is not returned to the pool');
+  await untilListenerSessions(sessionsBefore, 'released: the listener session is closed');
 });
+
+test('max_connections gate: read once; 21 or more opens the dedicated client, lower or unreadable opens nothing and refuses every time', async () => {
+  const base = await listenerSessions();
+  const closed: Array<[string, () => Promise<unknown>]> = [
+    ['20', async () => '20'],
+    ['unreadable (an error)', async () => { throw new Error('denied'); }],
+    ['unreadable (no row)', async () => undefined],
+    ['unreadable (not a number)', async () => 'many'],
+  ];
+  for (const [label, read] of closed) {
+    let reads = 0;
+    const connect = createQueueWakeListenerConnector(async () => { reads += 1; return read(); });
+    for (let i = 0; i < 3; i += 1) await assert.rejects(connect(), QueueWakeUnavailableError, label);
+    assert.equal(reads, 1, `${label}: read once`);
+    assert.equal(await listenerSessions(), base, `${label}: no connection opened`);
+  }
+  let reads = 0;
+  const connect = createQueueWakeListenerConnector(async () => {
+    reads += 1;
+    return (await observer.query('SHOW max_connections')).rows[0].max_connections;
+  });
+  const opened: QueueWakeListenClient[] = [];
+  try {
+    opened.push(await connect(), await connect());
+    assert.equal(reads, 1, 'read once, however many connects');
+    assert.equal(await listenerSessions(), base + 2);
+  } finally {
+    for (const client of opened) client.release(true);
+  }
+  await untilListenerSessions(base, 'released clients are closed');
+});
+
+test('max_connections below 21: the waker keeps the old loop only, opens no listener and never retries', async () => {
+  const queue = q('unavailable');
+  const base = await listenerSessions();
+  let connects = 0;
+  const reasons: QueueWakePollReason[] = [];
+  const connect = createQueueWakeListenerConnector(async () => '20');
+  const waker = new QueueWaker({
+    queues: [queue],
+    connect: async () => { connects += 1; return connect(); },
+    poll: (_queue, reason) => { reasons.push(reason); },
+    fallbackMs: 1_000, disconnectedPollMs: 100, reconnectMinMs: 50,
+  });
+  waker.start();
+  try {
+    await eventually(() => waker.state === 'unavailable', 'unavailable');
+    reasons.length = 0;
+    await delay(1_050);
+    assert.equal(connects, 1, 'never retried');
+    assert.ok(reasons.length >= 8 && reasons.length <= 12, `the 100 ms loop only: ${reasons.length} polls in 1.05 s`);
+    assert.ok(reasons.every((reason) => reason === 'fallback'));
+    assert.equal(await listenerSessions(), base, 'no listener session');
+  } finally {
+    await waker.stop();
+  }
+});
+
+test('start-up cost: one max_connections read, one connection, two LISTENs and one self-ping before LISTEN mode', async () => {
+  let reads = 0;
+  const texts: string[] = [];
+  let pings = 0;
+  const connector = createQueueWakeListenerConnector(async () => {
+    reads += 1;
+    return (await db.$client.query('SHOW max_connections')).rows[0].max_connections;
+  });
+  const waker = new QueueWaker({
+    queues: [q('startup')],
+    connect: async (): Promise<QueueWakeListenClient> => {
+      const client = await connector();
+      return {
+        ...client,
+        query: (text, values) => { texts.push(text); return client.query(text, values); },
+        selfPing: { channel: client.selfPing.channel, send: async (token) => { pings += 1; await client.selfPing.send(token); } },
+      };
+    },
+    poll: () => undefined,
+    fallbackMs: 60_000, disconnectedPollMs: 60_000,
+  });
+  const started = performance.now();
+  waker.start();
+  try {
+    await eventually(() => waker.state === 'listening', 'listening');
+    const ms = performance.now() - started;
+    console.log(`[speed-queue-wake] start-up (once per process): ${reads} SHOW max_connections, 1 connection, `
+      + `${texts.length} LISTEN, ${pings} self-ping; LISTEN mode after ${ms.toFixed(1)} ms`);
+    assert.equal(reads, 1);
+    assert.equal(texts.length, 2);
+    assert.equal(texts[0], `LISTEN ${QUEUE_WAKE_CHANNEL}`);
+    assert.match(texts[1]!, /^LISTEN deft_queue_wake_ping_\d+_[0-9a-f]{12}$/, 'a channel only this process listens on');
+    assert.equal(pings, 1);
+  } finally {
+    await waker.stop();
+  }
+});
+
+test('liveness (production defaults): a listener that stops hearing is found within 35 s, polls every second, listens again after its own self-ping', async () => {
+  const queue = q('liveness');
+  const polls: Array<{ reason: QueueWakePollReason; at: number }> = [];
+  const sessions: Array<{ silent: boolean; pid: number }> = [];
+  const waker = new QueueWaker({
+    queues: [queue],
+    connect: async (): Promise<QueueWakeListenClient> => {
+      if (sessions.length > 0) await delay(3_000); // a slow reconnect: the 1 s loop shows meanwhile
+      const client = await connectQueueWakeListener();
+      const pid = Number((await client.query('SELECT pg_backend_pid() AS pid')).rows[0]!.pid);
+      const session = { silent: false, pid };
+      sessions.push(session);
+      return {
+        ...client,
+        // A socket gone silent without an error: nothing reaches the waker.
+        onNotification: (listener) => client.onNotification((payload, channel) => { if (!session.silent) listener(payload, channel); }),
+      };
+    },
+    poll: (_queue, reason) => { polls.push({ reason, at: performance.now() }); },
+    fallbackMs: QUEUE_WAKE_DEFAULT_FALLBACK_MS, disconnectedPollMs: 1_000, reconnectMinMs: 1_000,
+  });
+  waker.start();
+  try {
+    await eventually(() => waker.state === 'listening', 'listening');
+    sessions[0]!.silent = true;
+    const silentAt = performance.now();
+    await eventually(() => waker.state !== 'listening', 'the silent listener is found', 37_000);
+    const detectedAt = performance.now();
+    const detectedMs = detectedAt - silentAt;
+    await eventually(() => waker.state === 'listening' && sessions.length === 2, 'listening again after its own self-ping', 10_000);
+    const recoveredAt = performance.now();
+    const down = polls.filter((poll) => poll.reason === 'fallback' && poll.at >= detectedAt - 20 && poll.at <= recoveredAt).map((poll) => poll.at);
+    const gaps = down.slice(1).map((at, i) => at - down[i]!);
+    console.log(`[speed-queue-wake] liveness (defaults ${QUEUE_WAKE_LIVENESS_INTERVAL_MS} ms + 5000 ms): silent listener found after `
+      + `${detectedMs.toFixed(0)} ms; ${down.length} polls while down, gaps ${gaps.map((gap) => gap.toFixed(0)).join('/')} ms; `
+      + `LISTEN mode again ${(recoveredAt - detectedAt).toFixed(0)} ms after detection`);
+    assert.ok(detectedMs <= 35_500, `found after ${detectedMs} ms (bound 35 s)`);
+    assert.ok(down.length >= 3, `the 1 s loop ran while down (${down.length})`);
+    assert.ok(down[0]! - detectedAt <= 100, 'polled at once on detection');
+    assert.ok(gaps.every((gap) => gap <= 1_200), `every second while down (${gaps})`);
+    assert.equal(Number((await observer.query('SELECT count(*)::int AS n FROM pg_stat_activity WHERE pid = $1',
+      [sessions[0]!.pid])).rows[0].n), 0, 'the silent session was closed');
+    assert.ok(polls.some((poll) => poll.reason === 'listen' && poll.at >= detectedAt), 'one listen poll on recovery');
+  } finally {
+    await waker.stop();
+  }
+});
+
+/**
+ * A measurement's listener: counts its statements and its self-pings (each a
+ * pg_notify through the ordinary pool, 120 an hour of simulated time when
+ * the interval is scaled) as listener statements while `counting()`, and
+ * records each self-ping's time.
+ */
+function countingListener(count: { listener: number; pingMs: number[] }, counting: () => boolean): () => Promise<QueueWakeListenClient> {
+  return async () => {
+    const client = await connectQueueWakeListener();
+    return {
+      ...client,
+      query: (text, values) => { if (counting()) count.listener += 1; return client.query(text, values); },
+      selfPing: {
+        channel: client.selfPing.channel,
+        send: async (token) => {
+          const started = performance.now();
+          await client.selfPing.send(token);
+          if (counting()) {
+            count.listener += 1;
+            count.pingMs.push(performance.now() - started);
+          }
+        },
+      },
+    };
+  };
+}
 
 /**
  * Idle claim statements and DB time per call, old and new side by side: the
@@ -625,7 +820,7 @@ async function measurePairedIdle(windowMs: number, scale: number) {
   const queues = { old: [q('idle-old-a'), q('idle-old-b')], new: [q('idle-new-a'), q('idle-new-b')] };
   for (const queue of [...queues.old, ...queues.new]) await enqueue(queue, 'far-future', {}, { delay: 3_600_000 });
   await settleNotices();
-  const side = () => ({ calls: [] as number[], rowsReturned: 0, listenerStatements: 0 });
+  const side = () => ({ calls: [] as number[], rowsReturned: 0, listener: 0, pingMs: [] as number[] });
   const sides = { old: side(), new: side() };
   let measuring = false;
   const background = backgroundWork();
@@ -645,13 +840,11 @@ async function measurePairedIdle(windowMs: number, scale: number) {
   const timer = setInterval(() => { if (measuring) for (const queue of queues.old) background.run(() => oldClaim(queue)); }, 1_000 / scale);
   const waker = new QueueWaker({
     queues: queues.new,
-    connect: async () => {
-      const client = await connectQueueWakeListener();
-      return { ...client, query: (text, values) => { if (measuring) sides.new.listenerStatements += 1; return client.query(text, values); } };
-    },
+    connect: countingListener(sides.new, () => measuring),
     poll: (queue) => { if (measuring) background.run(() => newClaim(queue)); },
     fallbackMs: 10_000 / scale,
     disconnectedPollMs: 1_000 / scale,
+    livenessIntervalMs: QUEUE_WAKE_LIVENESS_INTERVAL_MS / scale,
   });
   waker.start();
   const count = async (list: string[]) =>
@@ -668,7 +861,8 @@ async function measurePairedIdle(windowMs: number, scale: number) {
     await background.drain();
     const after = { old: await count(queues.old), new: await count(queues.new) };
     const summary = (kind: 'old' | 'new') => {
-      const { calls, rowsReturned, listenerStatements } = sides[kind];
+      const { calls, rowsReturned, listener: listenerStatements, pingMs } = sides[kind];
+      const pingSumMs = pingMs.reduce((total, ms) => total + ms, 0);
       const sorted = [...calls].sort((a, b) => a - b);
       const pick = (p: number) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]! : 0;
       const statements = calls.length + listenerStatements;
@@ -680,6 +874,9 @@ async function measurePairedIdle(windowMs: number, scale: number) {
         meanMs: Number((calls.length ? sumMs / calls.length : 0).toFixed(2)),
         claimsPerHour: calls.length * (3_600_000 / (windowMs * scale)),
         claimDbMsPerHour: Number((sumMs * (3_600_000 / (windowMs * scale))).toFixed(1)),
+        pings: pingMs.length, pingsPerHour: pingMs.length * (3_600_000 / (windowMs * scale)),
+        pingDbMsPerHour: Number((pingSumMs * (3_600_000 / (windowMs * scale))).toFixed(1)),
+        dbMsPerHour: Number(((sumMs + pingSumMs) * (3_600_000 / (windowMs * scale))).toFixed(1)),
       };
     };
     return { old: summary('old'), fresh: summary('new') };
@@ -701,7 +898,9 @@ test('idle: at least 80% fewer claim statements than the 1 s loop, no extra job 
   console.log(`[speed-queue-wake] idle claims (paired, CI measured): old OLD.claim ${old.claims} calls, sum ${old.sumMs} ms, `
     + `mean ${old.meanMs} ms, p50 ${old.p50Ms} ms, p95 ${old.p95Ms} ms, ${old.claimsPerHour}/h, ${old.claimDbMsPerHour} DB ms/h; `
     + `new dequeueJob ${fresh.claims} calls, sum ${fresh.sumMs} ms, mean ${fresh.meanMs} ms, p50 ${fresh.p50Ms} ms, p95 ${fresh.p95Ms} ms, `
-    + `${fresh.claimsPerHour}/h, ${fresh.claimDbMsPerHour} DB ms/h, listener ${fresh.listenerStatements} statements`);
+    + `${fresh.claimsPerHour}/h, ${fresh.claimDbMsPerHour} DB ms/h, listener ${fresh.listenerStatements} statements `
+    + `(of which ${fresh.pings} self-pings: ${fresh.pingsPerHour}/h, ${fresh.pingDbMsPerHour} DB ms/h); `
+    + `new total ${fresh.dbMsPerHour} DB ms/h vs old ${old.dbMsPerHour} DB ms/h`);
   assert.ok(old.perMinute >= 110 && old.perMinute <= 125, `old loop ${old.perMinute}/min`);
   assert.ok(fresh.perMinute <= old.perMinute * 0.2, `new ${fresh.perMinute}/min vs old ${old.perMinute}/min`);
   assert.ok(fresh.perMinute <= 24, `new ${fresh.perMinute}/min`);
@@ -844,7 +1043,7 @@ async function measurePairedLoad(windowMs: number, scale: number) {
     })))
     .sort((a, b) => a.at - b.at);
 
-  const record = () => ({ claims: [] as LoadClaim[], enqueueMs: [] as number[], completeMs: [] as number[], listener: 0, done: 0 });
+  const record = () => ({ claims: [] as LoadClaim[], enqueueMs: [] as number[], completeMs: [] as number[], listener: 0, pingMs: [] as number[], done: 0 });
   const rec: Record<LoadSide, ReturnType<typeof record>> = { old: record(), new: record() };
   const running: Record<LoadSide, Record<LoadKind, number>> = { old: { agent: 0, scheduled: 0 }, new: { agent: 0, scheduled: 0 } };
   const background = backgroundWork();
@@ -926,16 +1125,14 @@ async function measurePairedLoad(windowMs: number, scale: number) {
   };
   const waker = new QueueWaker({
     queues: Object.values(queues.new),
-    connect: async () => {
-      const client = await connectQueueWakeListener();
-      return { ...client, query: (text, values) => { if (measuring) rec.new.listener += 1; return client.query(text, values); } };
-    },
+    connect: countingListener(rec.new, () => measuring),
     poll: (queue, reason) => {
       causes.request(queue, reason, inFlight.has(queue));
       dispatcher.dispatch(queue, true);
     },
     fallbackMs: QUEUE_WAKE_DEFAULT_FALLBACK_MS / scale,
     disconnectedPollMs: 1_000 / scale,
+    livenessIntervalMs: QUEUE_WAKE_LIVENESS_INTERVAL_MS / scale,
   });
 
   const startedAt = performance.now();
@@ -1001,6 +1198,7 @@ async function measurePairedLoad(windowMs: number, scale: number) {
       complete: timingStats(rec[side].completeMs, perHour),
       listenerStatements: rec[side].listener,
       listenerPerHour: Number((rec[side].listener * perHour).toFixed(2)),
+      selfPings: timingStats(rec[side].pingMs, perHour),
       batches: claims.filter((c) => !c.afterSuccess).length,
       pickupScaled: { agent: pickup('agent'), scheduled: pickup('scheduled') },
     };
@@ -1044,6 +1242,7 @@ test('load (paired simulation at 3493 jobs a hour): fewer claim statements a hou
       emptyInFollowUpRuns: summary.emptyInFollowUpRuns,
       followUpEmptyPerBatch: Number(((summary.trailingEmpty.count + summary.emptyInFollowUpRuns) / Math.max(1, summary.batches)).toFixed(3)),
       listenerStatements: summary.listenerStatements, listenerPerHour: summary.listenerPerHour,
+      selfPingsInListener: summary.selfPings,
       statementsPerHour: Number(statementsPerHour(summary).toFixed(1)),
     });
     show(`${side} writers (notice SQL inside the same statement; CI measured)`, { enqueue: summary.enqueue, complete: summary.complete });
@@ -1136,7 +1335,7 @@ async function runPairedReplies(windowMs: number, scale: number, orgs: { old: st
   type Side = 'old' | 'new';
   const record = () => ({
     claims: [] as Array<{ ms: number; got: boolean; trigger: string; reasons: string[]; followUp: boolean; afterSuccess: boolean }>,
-    renewals: [] as number[], completions: [] as number[], enqueues: [] as number[], listener: 0, done: 0,
+    renewals: [] as number[], completions: [] as number[], enqueues: [] as number[], listener: 0, pingMs: [] as number[], done: 0,
   });
   const rec: Record<Side, ReturnType<typeof record>> = { old: record(), new: record() };
   const running: Record<Side, number> = { old: 0, new: 0 };
@@ -1221,16 +1420,14 @@ async function runPairedReplies(windowMs: number, scale: number, orgs: { old: st
   };
   const waker = new QueueWaker({
     queues: [QUEUE_NAMES.AGENT_JOBS],
-    connect: async () => {
-      const client = await connectQueueWakeListener();
-      return { ...client, query: (text, values) => { if (measuring) rec.new.listener += 1; return client.query(text, values); } };
-    },
+    connect: countingListener(rec.new, () => measuring),
     poll: (queue, reason) => {
       causes.request(queue, reason, inFlight.has(queue));
       dispatcher.dispatch(queue, true);
     },
     fallbackMs: QUEUE_WAKE_DEFAULT_FALLBACK_MS / scale,
     disconnectedPollMs: 1_000 / scale,
+    livenessIntervalMs: QUEUE_WAKE_LIVENESS_INTERVAL_MS / scale,
   });
   const noticesFrom = allNotices.length;
   const startedAt = performance.now();
@@ -1291,6 +1488,7 @@ async function runPairedReplies(windowMs: number, scale: number, orgs: { old: st
       pickupCauses: pickupAttribution(claims),
       emptyInFollowUpRuns: claims.filter((c) => !c.got && c.followUp).length,
       listenerStatements: rec[side].listener,
+      selfPings: timingStats(rec[side].pingMs, perHour),
       claimStatementsPerReply: Number((claims.length / total).toFixed(3)),
       statementsPerReply: Number((statements / total).toFixed(3)),
       claimStatementsPerHour: Number((claims.length * perHour).toFixed(1)),
@@ -1326,7 +1524,8 @@ test('load (paired simulation, reply workload): real replies with same-space wai
       successful: summary.successful, trailingEmpty: summary.trailingEmpty, emptyPolls: summary.emptyPolls,
       emptyPollsByTrigger: summary.emptyPollsByTrigger, emptyInFollowUpRuns: summary.emptyInFollowUpRuns,
       renewals: summary.renewals, completions: summary.completions, enqueues: summary.enqueues,
-      listenerStatements: summary.listenerStatements, claimStatementsPerReply: summary.claimStatementsPerReply,
+      listenerStatements: summary.listenerStatements, selfPingsInListener: summary.selfPings,
+      claimStatementsPerReply: summary.claimStatementsPerReply,
       statementsPerReply: summary.statementsPerReply, claimStatementsPerHour: summary.claimStatementsPerHour,
       statementsPerHour: summary.statementsPerHour,
     });

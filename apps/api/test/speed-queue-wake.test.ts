@@ -8,7 +8,10 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   QUEUE_WAKE_CHANNEL,
+  QUEUE_WAKE_LIVENESS_INTERVAL_MS,
+  QUEUE_WAKE_LIVENESS_TIMEOUT_MS,
   QueuePollDispatcher,
+  QueueWakeUnavailableError,
   QueueWaker,
   parseQueueWakePayload,
   reportQueueNext,
@@ -20,6 +23,7 @@ import {
   APP_DATABASE_POOL_BUDGET,
   APP_DATABASE_POOL_MAX_CONNECTIONS,
   QUEUE_WAKE_LISTENER_CONNECTIONS,
+  queueWakeListenerFits,
 } from '../src/lib/app-database-pool-budget.js';
 
 const QUEUES = ['agent-jobs', 'scheduled-jobs'] as const;
@@ -58,7 +62,7 @@ function fakeTimers() {
 }
 
 async function flush(): Promise<void> {
-  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  for (let i = 0; i < 40; i += 1) await Promise.resolve();
 }
 
 /**
@@ -83,36 +87,67 @@ function makeWorld() {
 }
 type World = ReturnType<typeof makeWorld>;
 
+const PING_CHANNEL = 'deft_queue_wake_ping_test';
+
 type FakeClient = QueueWakeListenClient & {
   queries: Array<{ text: string; values?: unknown[] }>;
   released: Array<Error | true>;
+  /** Self-ping tokens sent (through the ordinary pool in production, never the listener). */
+  pings: string[];
   /** Deliver a notice for a moment (database epoch ms). */
   notifyAt(queue: string, dueMs: number, channel?: string): void;
   notifyRaw(payload: string, channel?: string): void;
+  /** Deliver a self-ping token (default: the last one sent) as the listener would hear it. */
+  echoPing(token?: string): void;
+  /** From now on the session hears nothing (a socket dropped without an error). */
+  silence(): void;
   lose(error?: Error): void;
 };
 
-function fakeClient(world: World, opts?: { failListen?: boolean }): FakeClient {
+/**
+ * ping: 'echo' (default) hears every self-ping at once; 'manual' waits for
+ * echoPing; 'hang' never settles the send and hears nothing.
+ * hangListen: a LISTEN that never returns.
+ */
+function fakeClient(world: World, opts?: { failListen?: boolean; hangListen?: boolean; ping?: 'echo' | 'manual' | 'hang' }): FakeClient {
   void world;
   let onNotification: ((payload: string | undefined, channel: string) => void) | undefined;
   let onLost: ((error?: Error) => void) | undefined;
+  let silent = false;
+  const hear = (payload: string | undefined, channel: string) => { if (!silent) onNotification?.(payload, channel); };
+  const mode = opts?.ping ?? 'echo';
   const client: FakeClient = {
     queries: [],
     released: [],
+    pings: [],
     async query(text, values) {
       client.queries.push({ text, values });
+      if (text.startsWith('LISTEN') && opts?.hangListen) return new Promise<never>(() => undefined);
       if (text.startsWith('LISTEN') && opts?.failListen) throw new Error('listen failed');
       return { rows: [] };
     },
     onNotification(listener) { onNotification = listener; },
     onLost(listener) { onLost = listener; },
     release(reason) { client.released.push(reason); },
-    notifyAt(queue, dueMs, channel = QUEUE_WAKE_CHANNEL) { onNotification?.(`${queue}:${dueMs}`, channel); },
-    notifyRaw(payload, channel = QUEUE_WAKE_CHANNEL) { onNotification?.(payload, channel); },
+    selfPing: {
+      channel: PING_CHANNEL,
+      send: (token) => {
+        client.pings.push(token);
+        if (mode === 'hang') return new Promise<void>(() => undefined);
+        if (mode === 'echo') hear(token, PING_CHANNEL);
+        return Promise.resolve();
+      },
+    },
+    notifyAt(queue, dueMs, channel = QUEUE_WAKE_CHANNEL) { hear(`${queue}:${dueMs}`, channel); },
+    notifyRaw(payload, channel = QUEUE_WAKE_CHANNEL) { hear(payload, channel); },
+    echoPing(token = client.pings[client.pings.length - 1]) { hear(token, PING_CHANNEL); },
+    silence() { silent = true; },
     lose(error) { onLost?.(error); },
   };
   return client;
 }
+
+const LISTENS = [`LISTEN ${QUEUE_WAKE_CHANNEL}`, `LISTEN ${PING_CHANNEL}`];
 
 function harness(world: World, options?: {
   clients?: Array<FakeClient | Error | Promise<FakeClient>>;
@@ -122,6 +157,8 @@ function harness(world: World, options?: {
   throwPoll?: (queue: string, reason: string) => boolean;
   /** Claims report nothing (a poll that stopped at capacity, or failed). */
   silent?: boolean;
+  livenessIntervalMs?: number;
+  livenessTimeoutMs?: number;
 }) {
   const { clock } = world;
   const polls: Array<{ queue: string; at: number; reason: string }> = [];
@@ -154,6 +191,8 @@ function harness(world: World, options?: {
     reconnectMaxMs: 8_000,
     deadlineSlackMs: 15,
     deadlineResolutionMs: 50,
+    livenessIntervalMs: options?.livenessIntervalMs,
+    livenessTimeoutMs: options?.livenessTimeoutMs,
     timers: clock.timers,
   });
   return {
@@ -215,14 +254,24 @@ test('config: the fallback stays under the 15 s worker heartbeat and above zero'
   assert.equal(resolveQueueWakeConfig({ DEFT_WORKER_FALLBACK_POLL_MS: '0' }).fallbackMs, 10_000);
 });
 
-test('pool budget: the LISTEN connection is one of the ordinary pool, totals unchanged', () => {
+test('pool budget: the LISTEN connection is its own line outside every pool; the pools and the 18-of-20 budget are unchanged', () => {
   assert.equal(APP_DATABASE_POOL_MAX_CONNECTIONS, 18, 'no added pool capacity');
-  assert.equal(APP_DATABASE_POOL_BUDGET.ordinary, 4, 'the ordinary pool is not grown for the listener');
-  assert.deepEqual(QUEUE_WAKE_LISTENER_CONNECTIONS, { pool: 'ordinary', connections: 1 });
-  assert.ok(APP_DATABASE_POOL_BUDGET.ordinary - QUEUE_WAKE_LISTENER_CONNECTIONS.connections >= 3,
-    'three ordinary connections stay free for queries');
+  assert.equal(APP_DATABASE_POOL_BUDGET.ordinary, 4, 'four ordinary request connections, none taken by the listener');
+  assert.equal(APP_DATABASE_POOL_BUDGET.minimum_server_connections, 20);
+  assert.equal(APP_DATABASE_POOL_BUDGET.reserved_connections, 2);
+  assert.deepEqual(QUEUE_WAKE_LISTENER_CONNECTIONS, { pool: 'dedicated', connections: 1, minimum_server_connections: 21 });
+  assert.ok(APP_DATABASE_POOL_MAX_CONNECTIONS + QUEUE_WAKE_LISTENER_CONNECTIONS.connections
+    <= QUEUE_WAKE_LISTENER_CONNECTIONS.minimum_server_connections - APP_DATABASE_POOL_BUDGET.reserved_connections,
+    'with the listener: 19 of 21, two operator and recovery slots kept');
 });
 
+test('pool budget: the listener opens only when max_connections is at least 21; lower or unreadable keeps the 1 s polling', () => {
+  for (const fits of [21, '21', 22, '100', 10_000]) assert.equal(queueWakeListenerFits(fits), true, `${fits}`);
+  for (const lower of [20, '20', 1, '0', 0]) assert.equal(queueWakeListenerFits(lower), false, `${lower}`);
+  for (const unreadable of [undefined, null, '', 'abc', '21abc', ' ', '2.5e1', '21.5', 21.5, -30, Number.NaN, Number.POSITIVE_INFINITY, {}, []]) {
+    assert.equal(queueWakeListenerFits(unreadable), false, `${String(unreadable)}`);
+  }
+});
 
 // ─── The waker: one next check per queue, only ever brought earlier; a fixed
 // fallback; the 1 s loop while not listening. ───
@@ -236,11 +285,12 @@ test('start polls every queue at once, LISTENs, then polls again; the listener s
   assert.equal(pollsOf(polls, 'scheduled-jobs', 'start'), 1);
   await flush();
   assert.equal(waker.state, 'listening');
-  assert.deepEqual(client.queries.map((q) => q.text), [`LISTEN ${QUEUE_WAKE_CHANNEL}`], 'no read of its own: the claims report');
+  assert.deepEqual(client.queries.map((q) => q.text), LISTENS, 'no read of its own: the claims report');
   assert.equal(pollsOf(polls, 'agent-jobs', 'listen'), 1, 'work committed before LISTEN is claimed');
   assert.equal(pollsOf(polls, 'scheduled-jobs', 'listen'), 1);
   await clock.advance(60_000);
-  assert.deepEqual(client.queries.map((q) => q.text), [`LISTEN ${QUEUE_WAKE_CHANNEL}`]);
+  assert.deepEqual(client.queries.map((q) => q.text), LISTENS, 'the self-pings go through the ordinary pool, not the listener');
+  assert.equal(client.pings.length, 3, 'one self-ping at connect, then one every 30 s');
   await waker.stop();
 });
 
@@ -417,26 +467,40 @@ test('fallback while listening: one poll per queue per fallback interval, on a f
   assert.deepEqual(pollTimes(polls, 'agent-jobs', 'fallback'), [10_000, 20_000, 30_000, 40_000, 50_000, 60_000]);
   assert.equal(pollsOf(polls, 'scheduled-jobs', 'fallback'), 6);
   assert.equal(polls.length, 12, 'idle minute: 12 claim statements, no deadline polls');
-  assert.equal(client.queries.length, 1, 'the listener itself sends nothing while idle');
+  assert.equal(client.queries.length, 2, 'the listener itself sends nothing while idle (its two LISTENs at connect)');
+  assert.equal(client.pings.length, 3, 'two self-pings a minute, through the ordinary pool');
   await waker.stop();
 });
 
-test('steady idle statements stay at most 24/min (80% under 120/min); measured: 12/min, 90% fewer', async () => {
+test('steady idle statements stay at most 24/min (80% under 120/min); measured: 14/min (12 claims + 2 self-pings), 88% fewer', async () => {
   // Old loop: 2 queues x 60 polls/min = 120 claims/min. Gate: 20% of it = 24/min.
-  // Now: 2 queues x 6 fallback polls/min = 12/min; the waker itself sends no
-  // statement (no reads, the claims report) and LISTEN is once per connect.
+  // Now: 2 queues x 6 fallback polls/min = 12/min, plus the liveness
+  // self-ping every 30 s (2/min, 120/h, one pg_notify through the ordinary
+  // pool). The waker reads nothing else (the claims report). Start-up, once
+  // per process: SHOW max_connections, one connection, two LISTENs and the
+  // first self-ping (counted separately below).
   const oldPerMinute = QUEUES.length * (60_000 / 1_000);
   assert.equal(oldPerMinute, 120);
   const world = makeWorld();
   const client = fakeClient(world);
   const { waker, polls, clock } = harness(world, { clients: [client] });
-  waker.start(); await flush(); polls.length = 0;
+  waker.start(); await flush();
+  const startup = { listens: client.queries.length, pings: client.pings.length, listenPolls: pollsOf(polls, 'agent-jobs', 'listen') + pollsOf(polls, 'scheduled-jobs', 'listen') };
+  polls.length = 0;
   const queriesBefore = client.queries.length;
+  const pingsBefore = client.pings.length;
   await clock.advance(60 * 60_000);
-  const statements = polls.length + client.queries.length - queriesBefore;
+  const pings = client.pings.length - pingsBefore;
+  const statements = polls.length + client.queries.length - queriesBefore + pings;
   const perMinute = statements / 60;
-  console.log(`[speed-queue-wake] idle: ${perMinute}/min vs ${oldPerMinute}/min (${(100 * (1 - perMinute / oldPerMinute)).toFixed(0)}% fewer)`);
-  assert.equal(perMinute, 12);
+  console.log(`[speed-queue-wake] idle: ${perMinute}/min (claims ${polls.length / 60}/min, self-pings ${pings}/h) vs ${oldPerMinute}/min `
+    + `(${(100 * (1 - perMinute / oldPerMinute)).toFixed(0)}% fewer); start-up once per process: 1 SHOW max_connections, `
+    + `1 connection, ${startup.listens} LISTEN, ${startup.pings} self-ping, ${startup.listenPolls} listen claims`);
+  assert.equal(pings, 120, '120 self-pings an hour');
+  assert.equal(client.queries.length - queriesBefore, 0, 'the listener runs no statement after start-up');
+  assert.deepEqual(startup, { listens: 2, pings: 1, listenPolls: 2 });
+  assert.equal(perMinute, 14);
+  assert.ok(perMinute <= 24);
   assert.ok(perMinute <= oldPerMinute * 0.2);
   await waker.stop();
 });
@@ -631,6 +695,239 @@ test('a connect that finishes after stop is released at once', async () => {
   assert.deepEqual(client.released, [true]);
   assert.equal(client.queries.length, 0, 'nothing runs on it');
 });
+
+// ─── Listener liveness: a self-ping every 30 s, heard within 5 s, or the
+// waker drops to the 1 s loop and reconnects. ───
+
+function captureWarnings() {
+  const warn = console.warn;
+  const lines: string[] = [];
+  console.warn = (...args: unknown[]) => { lines.push(args.map(String).join(' ')); };
+  return { lines, restore: () => { console.warn = warn; } };
+}
+
+test('liveness: LISTEN mode only after the session hears its own self-ping; until then the 1 s loop polls', async () => {
+  const world = makeWorld();
+  const client = fakeClient(world, { ping: 'manual' });
+  const { waker, polls, clock } = harness(world, { clients: [client] });
+  waker.start(); await flush();
+  assert.deepEqual(client.queries.map((q) => q.text), LISTENS);
+  assert.equal(client.pings.length, 1, 'one self-ping, sent after both LISTENs');
+  assert.equal(waker.state, 'disconnected', 'a LISTEN that succeeded is not proof the session hears');
+  assert.equal(pollsOf(polls, 'agent-jobs', 'listen'), 0);
+  await clock.advance(1_000);
+  assert.deepEqual(pollTimes(polls, 'agent-jobs', 'fallback'), [1_000], 'the 1 s loop runs meanwhile');
+  client.echoPing('0.0');
+  client.echoPing(`${client.pings[0]}0`);
+  client.notifyRaw(client.pings[0]!, QUEUE_WAKE_CHANNEL);
+  assert.equal(waker.state, 'disconnected', 'a foreign token, or the token on another channel, never validates');
+  await clock.advance(1_000);
+  client.echoPing();
+  assert.equal(waker.state, 'listening');
+  assert.equal(pollsOf(polls, 'agent-jobs', 'listen'), 1, 'then one listen poll per queue');
+  polls.length = 0;
+  await clock.advance(5_000);
+  assert.equal(pollsOf(polls, 'agent-jobs', 'fallback'), 0, 'listening: the 1 s loop stopped');
+  await waker.stop();
+});
+
+test('liveness: a silent listener is found within 35 s, polls every second at once, logs once, reconnects with backoff, listens again only after its own self-ping', async () => {
+  const world = makeWorld();
+  const first = fakeClient(world);
+  const second = fakeClient(world, { ping: 'manual' }); // reconnects, never hears its ping
+  const third = fakeClient(world, { ping: 'manual' });
+  const warnings = captureWarnings();
+  try {
+    const { waker, polls, clock, connects } = harness(world, { clients: [first, second, third] });
+    waker.start(); await flush();
+    assert.equal(waker.state, 'listening');
+    await clock.advance(30_000);
+    assert.equal(first.pings.length, 2, 'the 30 s self-ping was sent and heard');
+    await clock.advance(1);
+    // Worst case: the socket goes silent right after a self-ping was heard.
+    first.silence();
+    const silentAt = clock.now();
+    polls.length = 0;
+    await clock.advance(65_000 - 1 - clock.now());
+    assert.equal(waker.state, 'listening', 'not yet: the 60 s self-ping is still within its 5 s');
+    assert.equal(first.pings.length, 3);
+    await clock.advance(1);
+    const detectedAt = clock.now();
+    const detectionMs = detectedAt - silentAt;
+    console.log(`[speed-queue-wake] liveness: silent listener detected after ${detectionMs} ms `
+      + `(bound ${QUEUE_WAKE_LIVENESS_INTERVAL_MS + QUEUE_WAKE_LIVENESS_TIMEOUT_MS} ms = ${QUEUE_WAKE_LIVENESS_INTERVAL_MS} ms interval + ${QUEUE_WAKE_LIVENESS_TIMEOUT_MS} ms timeout)`);
+    assert.equal(waker.state, 'disconnected');
+    assert.ok(detectionMs <= 35_000, `detected after ${detectionMs} ms`);
+    assert.equal(first.released.length, 1, 'the silent session is destroyed');
+    const after = (queue: string) => pollTimes(polls, queue, 'fallback').filter((at) => at >= detectedAt);
+    assert.deepEqual(after('agent-jobs'), [detectedAt], 'polled at once on detection: notices may have been missed');
+    assert.deepEqual(after('scheduled-jobs'), [detectedAt]);
+    // 1 s backoff: second session at 66 s, never hears its ping; given up at 71 s.
+    await clock.advance(1_000);
+    assert.equal(connects(), 2);
+    assert.equal(waker.state, 'disconnected', 'connected and LISTENing, but not proven');
+    await clock.advance(5_000);
+    assert.equal(second.released.length, 1, 'its self-ping was not heard in 5 s');
+    // 2 s backoff: third session at 73 s; its ping comes back at 74 s.
+    await clock.advance(2_000);
+    assert.equal(connects(), 3);
+    assert.equal(waker.state, 'disconnected');
+    await clock.advance(1_000);
+    third.echoPing();
+    assert.equal(waker.state, 'listening', 'back to LISTEN mode only after a self-ping was heard');
+    const down = after('agent-jobs');
+    for (let at = detectedAt; at <= detectedAt + 9_000; at += 1_000) assert.ok(down.includes(at), `polled at ${at} while down (${down})`);
+    assert.equal(pollTimes(polls, 'agent-jobs', 'listen').filter((at) => at >= detectedAt).length, 1, 'one listen poll on recovery');
+    const missed = warnings.lines.filter((line) => line.includes('queue wake'));
+    assert.equal(missed.length, 1, `logged once for the whole outage (${missed})`);
+    assert.ok(missed[0]!.includes('liveness'), missed[0]);
+    polls.length = 0;
+    await clock.advance(5_000);
+    assert.equal(pollsOf(polls, 'agent-jobs', 'fallback'), 0, 'listening again: the 1 s loop stopped');
+    await waker.stop();
+  } finally {
+    warnings.restore();
+  }
+});
+
+test('liveness: a self-ping from an earlier session or an earlier round never validates', async () => {
+  const world = makeWorld();
+  const first = fakeClient(world);
+  const second = fakeClient(world, { ping: 'manual' });
+  const warnings = captureWarnings();
+  try {
+    const { waker, clock } = harness(world, { clients: [first, second] });
+    waker.start(); await flush();
+    assert.equal(waker.state, 'listening');
+    const oldToken = first.pings[0]!;
+    first.lose(new Error('terminated'));
+    await clock.advance(1_000);
+    assert.equal(second.pings.length, 1);
+    assert.equal(waker.state, 'disconnected');
+    second.echoPing(oldToken);
+    assert.equal(waker.state, 'disconnected', 'the earlier session\'s token is refused');
+    first.echoPing(second.pings[0]!);
+    assert.equal(waker.state, 'disconnected', 'and nothing heard on the replaced session counts');
+    second.echoPing();
+    assert.equal(waker.state, 'listening');
+    const round1 = second.pings[0]!;
+    await clock.advance(30_000);
+    assert.equal(second.pings.length, 2, 'the next round');
+    second.echoPing(round1);
+    await clock.advance(4_999);
+    assert.equal(waker.state, 'listening');
+    await clock.advance(1);
+    assert.equal(waker.state, 'disconnected', 'the previous round\'s token did not renew this round');
+    await waker.stop();
+  } finally {
+    warnings.restore();
+  }
+});
+
+test('liveness: two wakers of one process (one channel) never accept each other\'s self-ping', async () => {
+  const world = makeWorld();
+  const a = fakeClient(world, { ping: 'manual' });
+  const b = fakeClient(world, { ping: 'manual' });
+  const first = harness(world, { clients: [a] });
+  const second = harness(world, { clients: [b] });
+  first.waker.start(); second.waker.start(); await flush();
+  assert.equal(a.pings.length, 1);
+  assert.equal(b.pings.length, 1);
+  assert.notEqual(a.pings[0], b.pings[0], 'tokens differ across wakers');
+  a.echoPing(b.pings[0]!);
+  assert.equal(first.waker.state, 'disconnected', 'the other waker\'s token does not validate');
+  a.echoPing();
+  b.echoPing();
+  assert.equal(first.waker.state, 'listening');
+  assert.equal(second.waker.state, 'listening');
+  await first.waker.stop();
+  await second.waker.stop();
+});
+
+test('liveness: a hung LISTEN or a hung self-ping send is given up after 5 s; the 1 s loop polls throughout', async () => {
+  const world = makeWorld();
+  const hungListen = fakeClient(world, { hangListen: true });
+  const hungSend = fakeClient(world, { ping: 'hang' });
+  const good = fakeClient(world);
+  const warnings = captureWarnings();
+  try {
+    const { waker, polls, clock, connects } = harness(world, { clients: [hungListen, hungSend, good] });
+    waker.start(); await flush();
+    assert.equal(waker.state, 'disconnected');
+    await clock.advance(4_999);
+    assert.equal(hungListen.released.length, 0);
+    await clock.advance(1);
+    assert.equal(hungListen.released.length, 1, 'a LISTEN that never returns is given up at 5 s');
+    await clock.advance(1_000);
+    assert.equal(connects(), 2);
+    assert.equal(hungSend.pings.length, 1);
+    await clock.advance(5_000);
+    assert.equal(hungSend.released.length, 1, 'a send that never settles is a missed self-ping');
+    await clock.advance(2_000);
+    assert.equal(connects(), 3);
+    assert.equal(waker.state, 'listening');
+    const times = pollTimes(polls, 'agent-jobs', 'fallback');
+    // Until 12 s: at 13 s the third session connects first and listens.
+    for (let at = 1_000; at <= 12_000; at += 1_000) assert.ok(times.includes(at), `polled at ${at} (${times})`);
+    assert.equal(warnings.lines.filter((line) => line.includes('queue wake')).length, 1, 'logged once');
+    await waker.stop();
+  } finally {
+    warnings.restore();
+  }
+});
+
+test('liveness: a connect that never returns is given up after 15 s; the late connection is released unused', async () => {
+  const world = makeWorld();
+  let resolveLate!: (client: FakeClient) => void;
+  const late = new Promise<FakeClient>((resolve) => { resolveLate = resolve; });
+  const lateClient = fakeClient(world);
+  const warnings = captureWarnings();
+  try {
+    const { waker, polls, clock, connects } = harness(world, { clients: [late, fakeClient(world)] });
+    waker.start(); await flush();
+    await clock.advance(14_999);
+    assert.equal(connects(), 1);
+    assert.equal(waker.state, 'disconnected');
+    await clock.advance(1_001);
+    assert.equal(connects(), 2, 'retried 1 s after the 15 s connect deadline');
+    assert.equal(waker.state, 'listening');
+    resolveLate(lateClient);
+    await flush();
+    assert.deepEqual(lateClient.released, [true]);
+    assert.equal(lateClient.queries.length, 0, 'nothing runs on it');
+    assert.equal(waker.state, 'listening');
+    assert.equal(pollTimes(polls, 'agent-jobs', 'fallback').filter((at) => at % 1_000 === 0 && at <= 16_000).length >= 15, true);
+    await waker.stop();
+  } finally {
+    warnings.restore();
+  }
+});
+
+test('max_connections below 21 or unreadable: no listener and no retries, only the old 1 s loop, logged once', async () => {
+  const world = makeWorld();
+  const warnings = captureWarnings();
+  try {
+    const { waker, polls, clock, connects } = harness(world, { clients: [new QueueWakeUnavailableError()] });
+    waker.start(); await flush();
+    assert.equal(waker.state, 'unavailable');
+    polls.length = 0;
+    await clock.advance(60_000);
+    assert.equal(connects(), 1, 'asked once; never retried');
+    const expected = Array.from({ length: 60 }, (_, i) => (i + 1) * 1_000);
+    assert.deepEqual(pollTimes(polls, 'agent-jobs', 'fallback'), expected, 'every second, as the old loop');
+    assert.deepEqual(pollTimes(polls, 'scheduled-jobs', 'fallback'), expected);
+    assert.equal(polls.length, 120, 'nothing else: no 10 s fallback on top, no run-time checks');
+    reportQueueNext('agent-jobs', world.inMs(500), world.dbNow());
+    assert.equal(waker.nextCheck('agent-jobs'), null, 'reports arm nothing');
+    const lines = warnings.lines.filter((line) => line.includes('queue wake'));
+    assert.equal(lines.length, 1, `logged once (${lines})`);
+    await waker.stop();
+    assert.equal(clock.pendingCount(), 0);
+  } finally {
+    warnings.restore();
+  }
+});
+
 
 test('clock: an empty claim answered 3 s late, after another queue\'s fresher sample, never moves the offset; a future notice polls on time', async () => {
   const world = makeWorld();
@@ -1221,4 +1518,17 @@ test('worker loop: a finished job polls its queue only when its last poll stoppe
   assert.doesNotMatch(launch, /dispatchPoll\(/, 'no unconditional poll on every completion');
   const batch = worker.slice(worker.indexOf('async function pollQueueBatch'), worker.indexOf('export async function _processDequeuedJobForTest'));
   assert.match(batch, /Promise<boolean>/, 'the claim loop reports whether it stopped at capacity');
+});
+
+test('db: the listener is a dedicated client outside every pool, behind one read of max_connections; the self-ping uses the ordinary pool', () => {
+  const source = sourceOf('db.ts');
+  const connector = functionBody(source, 'export function createQueueWakeListenerConnector(');
+  assert.match(connector, /new pg\.Client\(/, 'its own client');
+  assert.doesNotMatch(connector, /pool\.connect\(|advisoryPool|new Pool\(/, 'never a pool connection');
+  assert.match(connector, /application_name: 'deft-queue-wake'/);
+  assert.match(connector, /gate \?\?= /, 'max_connections is read once');
+  assert.match(connector, /throw new QueueWakeUnavailableError\(\)/);
+  assert.match(source, /SHOW max_connections/);
+  assert.match(source, /SELECT pg_notify\(\$1, \$2\)/, 'the self-ping is a NOTIFY through the ordinary pool');
+  assert.match(source, /export const connectQueueWakeListener = createQueueWakeListenerConnector\(/);
 });
