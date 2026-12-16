@@ -253,3 +253,30 @@ test('guest witness contention leaves the key available for one successful retry
   assert.ok(wasReplayed(replay));
   assert.deepEqual([state.receipts.size, state.writes, state.activities], [1,1,1]);
 });
+
+for (const role of ['member', 'owner', 'guest'] as const) {
+  test(`task_create projects only the authorized ${role} replay without another write`, async t => {
+    const state = fixture(t);
+    state.role = role;
+    const actor = {...ctx, role};
+    const fresh = await isolated().humanTaskCreate(create, actor);
+    assert.deepEqual(fresh, textResult({id:'a'}));
+    assert.equal(wasReplayed(fresh), false);
+    const before = state.statements;
+    const replay = await domain.humanTaskCreate(create, actor);
+    const trusted = wasReplayed(replay);
+    t.diagnostic(JSON.stringify({role, replay, trusted, statements:state.statements - before}));
+    assert.ok(trusted);
+    if (role === 'guest') {
+      assert.deepEqual(replay, textResult({status:'already_completed', replayed:true}));
+    } else {
+      assert.equal(JSON.stringify(replay), JSON.stringify(fresh));
+    }
+    assert.equal(state.statements - before, 5);
+    state.visible = [];
+    assert.match((await domain.humanTaskCreate(create, actor)).content[0]!.text, /NOT_FOUND/);
+    state.role = role === 'guest' ? 'member' : 'guest';
+    assert.match((await domain.humanTaskCreate(create, actor)).content[0]!.text, /FORBIDDEN/);
+    assert.deepEqual([state.receipts.size, state.writes, state.activities], [1,1,1]);
+  });
+}

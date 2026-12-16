@@ -432,8 +432,10 @@ async function keyedTaskWrite(
         return undefined;
       }
       if (fresh) return fresh.answer;
-      return ctx.role === 'guest' ? textResult({status:'already_completed', replayed:true,
-        message:'This request was already completed. Read the current state with the matching read tool.'}) : current;
+      if (ctx.role !== 'guest') return current;
+      if (operation === 'task_create') return textResult({status:'already_completed', replayed:true});
+      return textResult({status:'already_completed', replayed:true,
+        message:'This request was already completed. Read the current state with the matching read tool.'});
     },
   }});
   if (refusal) return refusal;
