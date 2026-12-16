@@ -36,7 +36,7 @@ const none = new Map();
 const endRing = () => window.__show({ ring: false });
 function Page() {
   const [threadMessage, setThreadMessage] = useState(null);
-  const [show, setShow] = useState({ call: false, expanded: false, muted: false, alerts: 0, ring: false, hint: false, people: 2, more: 0 });
+  const [show, setShow] = useState({ call: false, expanded: false, muted: false, alerts: 0, ring: false, hint: false, people: 2, more: 0, burst: false });
   window.__show = (next) => setShow((now) => ({ ...now, ...next }));
   window.__toast = useToast();
   const chat = useMemo(() => ({
@@ -47,6 +47,10 @@ function Page() {
   const cards = [{ id: 'n1', title: 'Rahul mentioned you in #launch', body: 'Crate two is at the gate and the long version of this goes on', href: '/a', chat: true },
     { id: 'n2', title: 'A task was assigned to you', body: 'Book the van', href: '/b', chat: false },
     { id: 'n3', title: 'Mei Tan replied in #launch', body: 'The crates are on the van', href: '/c', chat: true }].slice(0, show.alerts);
+  // A fourth, arriving last: newest first, as the layout's stack keeps them (lib/notification-toast.ts); the oldest is "+1 more".
+  if (show.burst) cards.splice(0, cards.length, { id: 'b4', title: 'Rahul mentioned you in #launch (4)', body: 'Last one, then the van', href: '/d', chat: true },
+    { id: 'b3', title: 'Rahul mentioned you in #launch (3)', body: 'And the badges', href: '/e', chat: true },
+    { id: 'b2', title: 'Rahul mentioned you in #launch (2)', body: 'The press list too', href: '/f', chat: true });
   return (
     <ChatContext.Provider value={chat}>
       <div className="flex h-dvh overflow-hidden">
@@ -64,7 +68,7 @@ function Page() {
           {show.hint && <IosInstallHint />}
           {show.ring && <HuddleRingToast rings={[{ id: 'r1', huddle_id: 'h2', space_id: 's1', space_name: 'launch', created_by_name: 'Rahul Mehta', participants: [{}] }]} spaces={[{ id: 's1', type: 'public' }]} busy={false} onJoin={noop} onDismiss={endRing} />}
           <Toasts />
-          <NotificationToasts stack={{ cards, more: show.more }} onOpen={noop} onDismiss={noop} onMore={noop} />
+          <NotificationToasts stack={{ cards, more: show.burst ? 1 : show.more }} onOpen={noop} onDismiss={noop} onMore={noop} />
         </BottomNotices>
       </div>
     </ChatContext.Provider>
@@ -103,7 +107,7 @@ after(() => browser?.close());
 type Shape = { width: number; height: number };
 const SHAPES: Shape[] = [{ width: 1440, height: 900 }, { width: 390, height: 844 }, { width: 390, height: 480 }];
 
-async function open(shape: Shape, { thread = false, home = false, long = false, touch = false, motion = false } = {}) {
+async function open(shape: Shape, { thread = false, home = false, long = false, touch = false, motion = false, card = false } = {}) {
   const phone = shape.width < 768;
   const context = await browser.newContext({
     viewport: shape, ...(phone ? { userAgent: IPHONE } : {}), ...(touch ? { isMobile: true, hasTouch: true } : {}), reducedMotion: motion ? 'no-preference' : 'reduce',
@@ -117,20 +121,30 @@ async function open(shape: Shape, { thread = false, home = false, long = false, 
   await page.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }));
   await page.goto(`http://127.0.0.1/chat?space=s1${thread ? '&thread=t1' : ''}`);
   if (home) await page.evaluate(() => { (window as any).__home = true; });
-  // Thirty messages, and as many replies; somebody has reacted to the last of each.
-  if (long) await page.evaluate(() => {
+  // Thirty messages, and as many replies; somebody has reacted to the last of each. With `card`, the last message
+  // waits on an approval: its card, with its main button, Dismiss and Details, stands at the foot of the chat.
+  if (long) await page.evaluate((card: boolean) => {
     const many = (kind: string) => Array.from({ length: 30 }, (_, i) => ({
       id: `${kind}-${i + 1}`, space_id: 's1', content: i === 29 ? `The last ${kind}` : `Line ${i + 1} of the ${kind}`, user_id: i % 2 ? 'u-rahul' : 'u-mei', user_name: i % 2 ? 'Rahul Mehta' : 'Mei Tan',
       user_avatar: null, is_deleted: false, edited_at: null, created_at: new Date(Date.UTC(2026, 9, 22, 11, i * 2)).toISOString(),
       reactions: i === 29 ? [{ emoji: '👍', count: 1, users: ['u-mei'] }] : [], reply_count: 0, latest_reply_at: null, file_ids: [],
     }));
     const root = { ...many('message')[0]!, id: 't1', content: 'Destination message from Priya', reply_count: 30 };
+    const pending = card ? [{ id: 'act-1', message_id: 'message-30', action: 'create_task', params: { title: 'Pack the crates', description: 'For Friday.' },
+      approval_status: 'pending', approval_tier: 'quick', created_at: new Date(Date.UTC(2026, 9, 22, 12, 0)).toISOString(), proposer: 'defty',
+      review_level: 'card', connected_tool: false, content_withheld: false, content_redacted: false, target: null }] : [];
+    (window as any).__sent = [];
     (window as any).__deftApiOverride = (method: string, path: string) => {
       if (method === 'GET' && path === '/api/messages/s1') return { body: { messages: [root, ...many('message')] } };
       if (method === 'GET' && path === '/api/messages/t1/thread') return { body: { parent: root, replies: many('reply') } };
+      if (method === 'GET' && path === '/api/agent/actions/pending-by-space') return { body: pending };
+      if (method === 'POST' && path.startsWith('/api/agent/actions/act-1/')) {
+        (window as any).__sent.push(path);
+        return { body: path.endsWith('/reject') ? { status: 'rejected', success: true } : { status: 'approved' } };
+      }
       return undefined;
     };
-  });
+  }, card);
   await page.addScriptTag({ content: js });
   if (!home) {
     await page.getByText('Destination message from Priya').first().waitFor({ state: 'attached' });
@@ -780,3 +794,68 @@ test('844×390 by touch, a phone on its side: two alerts keep off the last messa
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });
+
+// A burst (a later QA pass): four channel messages within 3 s while a person looks at an approval card at the foot of
+// the chat. Three cards and "+1 more" stood over the whole card, so its buttons could not be pressed. Now the notices
+// take their room under the header: the card's main button, Dismiss and Details each take a press at their middle
+// (elementFromPoint finds the button, and Playwright's own click lands on it), and nothing of the notices (a card,
+// "+1 more", or a phone's one card) lies over the approval card or the message box.
+for (const shape of [{ width: 390, height: 844 }, { width: 820, height: 1024 }]) {
+  for (const press of ['main', 'Dismiss'] as const) {
+    test(`${shape.width}×${shape.height}: four messages in 3 s leave the approval card's buttons and the message box clear (then ${press === 'main' ? 'its main button' : 'Dismiss'} is pressed)`, async () => {
+      const f = await open(shape, { long: true, card: true, touch: shape.width < 640 });
+      try {
+        const approval = f.page.locator('section[data-approval-card]').last();
+        await approval.waitFor();
+        await f.page.waitForFunction(() => {
+          const found = [...document.querySelectorAll('.deft-call-room')].map((room) => room.closest('.overflow-y-auto')!).find((list) => list.textContent!.includes('The last message'));
+          return found && found.scrollHeight - found.scrollTop - found.clientHeight <= 2;
+        });
+        await approval.evaluate((element: Element) => element.scrollIntoView({ block: 'end' }));
+        await frames(f.page);
+        // Four arrivals within 3 s.
+        for (const step of [{ alerts: 1 }, { alerts: 2 }, { alerts: 3 }, { burst: true }]) {
+          await f.page.evaluate((next: object) => (window as any).__show(next), step);
+          await f.page.waitForTimeout(700);
+        }
+        await f.page.getByText(shape.width < 640 ? '4 new messages' : '+1 more').first().waitFor();
+        await frames(f.page);
+        const buttons = {
+          main: approval.locator('button.deft-btn-primary').first(),
+          Dismiss: approval.getByRole('button', { name: 'Dismiss', exact: true }),
+          Details: approval.getByRole('button', { name: 'Details', exact: true }),
+        };
+        // Each one: a press at its middle reaches it.
+        const atMiddle = (element: Element) => {
+          const r = element.getBoundingClientRect();
+          const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+          return { reached: Boolean(hit && element.contains(hit)), top: r.top, bottom: r.bottom };
+        };
+        for (const [name, button] of Object.entries(buttons)) {
+          const seen = await button.evaluate(atMiddle);
+          assert.equal(seen.reached, true, `${name}: a press at its middle reaches it ${JSON.stringify(seen)}`);
+        }
+        // Nothing of the notices over the approval card, nor over the message box.
+        const notices = await f.page.evaluate(() => [...document.querySelectorAll('[data-notification-toasts-top], #deft-bottom-notices [data-notification-toast], #deft-bottom-notices [aria-label="Notifications"] > button')]
+          .map((element) => { const r = element.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, name: element.textContent!.slice(0, 30) }; })
+          .filter((r) => r.bottom > r.top));
+        const area = await approval.evaluate((element: Element) => { const r = element.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; });
+        assert.ok(notices.length > 0, 'the notices are up');
+        for (const one of notices) assert.equal(cross(one, area), false, `"${one.name}" over the approval card: ${JSON.stringify({ one, area })}`);
+        const seen = await look(f.page);
+        assert.equal(seen.tops.length, shape.width < 640 ? 1 : 3, `${shape.width < 640 ? 'one card' : 'three cards'} under the header`);
+        if (shape.width >= 640) assert.equal(await f.page.locator('[data-notification-toasts-top]').getByRole('button', { name: '+1 more' }).count(), 1, '"+1 more" under the header too');
+        nothingCovered(seen, 'the burst');
+        // Real presses: Details opens the card's details; then the main button, or Dismiss, sends its answer.
+        await f.page.evaluate(() => { (window as any).__clicks = []; });
+        for (const [name, button] of Object.entries(buttons)) await button.evaluate((element: Element, n: string) => element.addEventListener('click', () => (window as any).__clicks.push(n)), name);
+        await buttons.Details.click();
+        await buttons.Details.click();
+        await buttons[press].click();
+        assert.deepEqual(await f.page.evaluate(() => (window as any).__clicks), ['Details', 'Details', press], 'each press landed on its button');
+        await f.page.waitForFunction((end: string) => (window as any).__sent.some((sent: string) => sent.endsWith(end)), press === 'Dismiss' ? '/reject' : '/approve');
+        assert.deepEqual(f.errors, []);
+      } finally { await f.close(); }
+    });
+  }
+}
