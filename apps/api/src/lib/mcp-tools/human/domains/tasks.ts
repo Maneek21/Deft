@@ -387,22 +387,34 @@ const bulkProof = z.object({
   bulkRequest: z.string().regex(/^v3:[a-f0-9]{64}$/),
   writeOnly: z.boolean(),
   receiptMac: z.string().regex(/^[a-f0-9]{64}$/),
-});
+}).strict();
 
-function bulkMac(purpose: 'request' | 'receipt', fields: unknown[]) {
+// Mirror the shared lookup's trim and cap. For implicit retries bind its
+// pre-validation input too, including fields the update schema strips.
+function bulkRetryIdentity(args: Parameters<typeof humanTaskBulkUpdate>[0]) {
+  const key = typeof args.idempotency_key === 'string' ? args.idempotency_key.trim().slice(0, 160) : '';
+  if (key) return ['explicit', key];
+  const fallback = JSON.stringify({task_ids: args.task_ids, updates: args.updates}, (_, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().filter(k => k !== 'idempotency_key').map(k => [k, value[k]]));
+  });
+  return ['fallback', fallback];
+}
+
+function bulkMac(purpose: 'request.v3' | 'receipt.v4', fields: unknown[]) {
   return createHmac('sha256', env.ENCRYPTION_KEY)
-    .update(`deft.task_bulk_update.${purpose}.v3\0`)
+    .update(`deft.task_bulk_update.${purpose}\0`)
     .update(JSON.stringify(fields)).digest('hex');
 }
 
-function bulkReplay(ctx: HumanToolContext, input: BulkTaskUpdateInput, ids: string[]) {
+function bulkReplay(ctx: HumanToolContext, input: BulkTaskUpdateInput, ids: string[], identity: string[]) {
   const writeOnly = !ctx.scopes.includes('read:tasks');
   // Parsed fields have stable order. Arrays retain order and duplicates for
   // comparison, even though visibility is checked once per distinct task.
   const kind = ctx.principal_kind ?? (ctx.grant_id ? 'oauth' : 'human');
   const credential = kind === 'oauth' && ctx.grant_id ? ['grant', ctx.grant_id] : ['token', ctx.token_id];
   const connection = [kind, ctx.client_id, credential];
-  const bulkRequest = 'v3:' + bulkMac('request', [ctx.org_id, ctx.user_id, connection, input]);
+  const bulkRequest = 'v3:' + bulkMac('request.v3', [ctx.org_id, ctx.user_id, connection, input]);
   let refusal: ToolResult | undefined;
   function refuse(code: 'UNKNOWN_COMPLETION' | 'IDEMPOTENCY_CONFLICT') {
     refusal = errorResult(new McpWriteError(code).message);
@@ -414,31 +426,30 @@ function bulkReplay(ctx: HumanToolContext, input: BulkTaskUpdateInput, ids: stri
       // Keep Settings' text unchanged. Authenticate the stored projection
       // separately so a rotated key isn't reported as changed user input.
       const block = answer.content[0]!;
-      const receiptMac = bulkMac('receipt', [bulkRequest, writeOnly, block.text]);
+      const receiptMac = bulkMac('receipt.v4', [identity, bulkRequest, writeOnly, block.text]);
       return {...answer, content: [{...block, _meta: {bulkRequest, writeOnly, receiptMac}}]};
     },
     async replay(answer: ToolResult) {
       const block = answer.content[0];
-      if (!block || answer.isError) return errorResult('Tasks not found');
-      let verifiedWriteOnly = false;
-      if ('_meta' in block) {
-        // Marked v1/v2 receipts cannot be authenticated. Refuse them and
-        // damaged or rotated proofs without running the write again.
-        const parsed = bulkProof.safeParse(block._meta);
-        if (!parsed.success) return refuse('UNKNOWN_COMPLETION');
-        const proof = parsed.data;
-        const expected = bulkMac('receipt', [proof.bulkRequest, proof.writeOnly, block.text]);
-        if (!timingSafeEqual(Buffer.from(expected), Buffer.from(proof.receiptMac))) return refuse('UNKNOWN_COMPLETION');
-        if (!timingSafeEqual(Buffer.from(bulkRequest), Buffer.from(proof.bulkRequest))) return refuse('IDEMPOTENCY_CONFLICT');
-        verifiedWriteOnly = proof.writeOnly;
-      }
+      // Without the complete proof, an old summary and a stripped receipt
+      // are indistinguishable. Neither establishes that this request ran.
+      if (!block || answer.content.length !== 1 || answer.isError ||
+          !('_meta' in block) || !Object.hasOwn(block, '_meta')) return refuse('UNKNOWN_COMPLETION');
+      const meta = block._meta;
+      if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return refuse('UNKNOWN_COMPLETION');
+      const parsed = bulkProof.safeParse({...meta});
+      if (!parsed.success) return refuse('UNKNOWN_COMPLETION');
+      const proof = parsed.data;
+      const expected = bulkMac('receipt.v4', [identity, proof.bulkRequest, proof.writeOnly, block.text]);
+      if (!timingSafeEqual(Buffer.from(expected), Buffer.from(proof.receiptMac))) return refuse('UNKNOWN_COMPLETION');
+      if (!timingSafeEqual(Buffer.from(bulkRequest), Buffer.from(proof.bulkRequest))) return refuse('IDEMPOTENCY_CONFLICT');
       let summary;
       try { summary = bulkSummary(JSON.parse(block.text)); }
       catch { return errorResult('Tasks not found'); }
       const updated = summary.updated_ids;
       if (new Set(updated).size !== updated.length || updated.some(id => !ids.includes(id))) return errorResult('Tasks not found');
       if (!await allBulkTasksVisible(ctx, ids)) return errorResult('Tasks not found');
-      return textResult(writeOnly && !verifiedWriteOnly ? {success: true, updated_ids: updated} : summary);
+      return textResult(writeOnly && !proof.writeOnly ? {success: true, updated_ids: updated} : summary);
     },
   };
 }
@@ -458,7 +469,7 @@ export async function humanTaskBulkUpdate(
   const parsed = bulkTaskUpdateSchema.safeParse({ task_ids: args.task_ids, updates: args.updates });
   if (!parsed.success) return errorResult(parsed.error.issues[0]?.message ?? 'Invalid bulk task update');
   const ids = [...new Set(parsed.data.task_ids)];
-  const retry = bulkReplay(ctx, parsed.data, ids);
+  const retry = bulkReplay(ctx, parsed.data, ids, bulkRetryIdentity(args));
   const result = await withActiveReplay('task_bulk_update', args, ctx, async () => {
     try {
       // The shared bulk writer checks individual tasks but omits project deletion.
