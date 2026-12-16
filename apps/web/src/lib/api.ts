@@ -1,4 +1,5 @@
 import { calmPausedRefusal } from './paused-notice';
+import { requestSignal } from './request-signal';
 import { noteApiResponse } from './error-telemetry';
 import { clearSessionLocalData } from './session-local-data';
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
@@ -132,30 +133,6 @@ export function refreshBackoffDelayMs(attempt: number, retryAfterMs: number, ran
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-/** A fresh timeout for one request, still cancelled by the caller's own signal. */
-function requestSignal(callerSignal: AbortSignal | null | undefined, timeoutMs: number): { signal: AbortSignal; cleanup?: () => void } {
-  const timeout = AbortSignal.timeout(timeoutMs);
-  if (!callerSignal) return { signal: timeout };
-  if (typeof AbortSignal.any === 'function') return { signal: AbortSignal.any([callerSignal, timeout]) };
-  // Older browsers need explicit cleanup even when neither signal aborts.
-  const combined = new AbortController();
-  if (callerSignal.aborted) {
-    combined.abort(callerSignal.reason);
-    return { signal: combined.signal };
-  }
-  const onCaller = () => combined.abort(callerSignal.reason);
-  const onTimeout = () => combined.abort(timeout.reason);
-  callerSignal.addEventListener('abort', onCaller, { once: true });
-  timeout.addEventListener('abort', onTimeout, { once: true });
-  return {
-    signal: combined.signal,
-    cleanup() {
-      callerSignal.removeEventListener('abort', onCaller);
-      timeout.removeEventListener('abort', onTimeout);
-    },
-  };
-}
 
 function webSessionIdentity(token: string | null): string | null {
   if (!token) return null;

@@ -107,11 +107,12 @@ test('(b) a mention that would cross character 80 comes out whole or not at all'
     const old = crossing(lead).slice(0, 80);
     assert.ok(old.includes('[[') && !old.includes(']]'), `lead ${lead}: the stored token crosses character 80`);
   }
-  // "@admin" fits within 80 shown characters: it is whole, and the text after it runs up to the limit.
+  // "@admin" fits within 80 shown characters: it is whole, and the text after it runs up to the limit, which
+  // leaves room for the "…" that marks a cut (the preview is the push alert's plain text, lib/message-preview-text.ts).
   assert.equal((await unread(member, await chat([member], member2, crossing(40)))).last_message, `${'x'.repeat(40)} @admin and more`);
-  assert.equal((await unread(member, await chat([member], member2, crossing(70)))).last_message, `${'x'.repeat(70)} @admin an`);
+  assert.equal((await unread(member, await chat([member], member2, crossing(70)))).last_message, `${'x'.repeat(70)} @admin a…`);
   // It does not fit: it is left out, with the space before it.
-  assert.equal((await unread(member, await chat([member], member2, crossing(75)))).last_message, 'x'.repeat(75));
+  assert.equal((await unread(member, await chat([member], member2, crossing(75)))).last_message, `${'x'.repeat(75)}…`);
 
   for (const lead of [40, 60, 70, 73, 74, 75, 79, 80, 120]) {
     const shown = (await unread(member, await chat([member], member2, crossing(lead)))).last_message!;
@@ -120,8 +121,9 @@ test('(b) a mention that would cross character 80 comes out whole or not at all'
     assert.equal(shown.includes('@'), shown.includes('@admin'), `lead ${lead}: the name is whole or absent`);
   }
 
-  // A message with no mention is still its first 80 characters.
-  assert.equal((await unread(member, await chat([member], member2, 'y'.repeat(200)))).last_message, 'y'.repeat(80));
+  // A message with no mention is its first 79 characters and "…"; one that fits is whole, with no "…".
+  assert.equal((await unread(member, await chat([member], member2, 'y'.repeat(200)))).last_message, `${'y'.repeat(79)}…`);
+  assert.equal((await unread(member, await chat([member], member2, 'z'.repeat(80)))).last_message, 'z'.repeat(80));
   assert.equal((await unread(member, await chat([member], member2, 'Lunch at one?'))).last_message, 'Lunch at one?');
 });
 

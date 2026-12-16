@@ -206,5 +206,5 @@ test('the rooms poll their approvals only as a fallback, every 30 seconds, and b
   const pending = shared.slice(shared.indexOf('async function readPendingByMessage'));
   assert.ok(pending.includes('refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS'), 'the fallback interval');
   assert.ok(pending.includes('useRoomPendingApprovalsRefresh(key)'), 're-reads on the events');
-  assert.ok(pending.includes('const res = await roomPendingApprovalsRequest(url);'), 'reads with the bounded request');
+  assert.ok(pending.includes('const res = await roomPendingApprovalsRequest(url, undefined, signal);'), 'reads with the bounded request, cancelled on a switch');
 });

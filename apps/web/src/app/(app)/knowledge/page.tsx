@@ -28,7 +28,7 @@ import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
 import { WIKI_SCOPE_NAMES, WikiFilters } from '@/components/wiki-filters';
 import {
   ConfidenceMark, DecisionState, MemoryRouteBadge, WikiTypeTag, WikiTypeTile,
-  WIKI_TYPES, WIKI_TYPE_VISUALS, refusalWords, wikiTypeVisual, type MemoryRoutablePage,
+  WIKI_TYPES, WIKI_TYPE_VISUALS, linkCountLabel, refusalWords, wikiTypeVisual, type MemoryRoutablePage,
 } from '@/components/wiki-marks';
 import { AppIntegrationKnowledgeCitation } from '@/lib/app-experience-knowledge-citation';
 import { canWriteMemoryScope } from '@deft/shared';
@@ -1944,7 +1944,7 @@ export default function KnowledgePage() {
                             {entry.link_count > 0 && (
                               <>
                                 <span className="inline-flex items-center gap-0.5">
-                                  <Link2 size={10} aria-hidden="true" /> {entry.link_count} links
+                                  <Link2 size={10} aria-hidden="true" /> {linkCountLabel(entry.link_count)}
                                 </span>{' '}
                               </>
                             )}
