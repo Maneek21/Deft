@@ -499,6 +499,50 @@ test('unkeyed input ignores raw field order and never supplies an explicit recei
   assert.deepEqual([state.lookups,state.writes,state.activities,state.receipts], [1,4,4,1]);
 });
 
+test('an old fallback proof cannot authenticate an explicit key or suppress a fresh attempt',async t=>{
+  const state=fixture(t);
+  const block=textResult(full).content[0]!;
+  const bulkRequest='v3:'+createHmac('sha256',env.ENCRYPTION_KEY).update('deft.task_bulk_update.request.v3\0')
+    .update(JSON.stringify([writer.org_id,writer.user_id,connection,input])).digest('hex');
+  const receiptMac=createHmac('sha256',env.ENCRYPTION_KEY).update('deft.task_bulk_update.receipt.v5\0')
+    .update(JSON.stringify([['fallback',JSON.stringify(input)],bulkRequest,true,block.text])).digest('hex');
+  const historical={...block,_meta:{bulkRequest,writeOnly:true,receiptMac}};
+  state.receipt={content:[historical],isError:false};
+  assert.deepEqual(await humanTaskBulkUpdate(args,writer),uncertain);
+  assert.deepEqual(await humanTaskBulkUpdate(input,writer),textResult(full));
+  assert.deepEqual([state.lookups,state.writes,state.activities,state.receipts],[1,1,1,0]);
+});
+
+for(const principal_kind of ['human','oauth'] as const){
+  test('unkeyed '+principal_kind+' reauthorizes each attempt and delivers only changed targets',async t=>{
+    const state=fixture(t);
+    const server=setupSocket(createServer());
+    const events=t.mock.method(server.of('/').adapter,'broadcast');
+    const actor={...writer,principal_kind,grant_id:principal_kind==='oauth'?'grant':undefined};
+    const costs:number[]=[];
+    state.priority='p1';
+    try {
+      for(const changed of [true,false,true]){
+        if(changed)state.priority='p1';
+        const start=state.trace.length;
+        const answer=await humanTaskBulkUpdate(input,actor);
+        assert.equal(JSON.parse(answer.content[0]!.text).updated,changed?2:0);
+        const trace=state.trace.slice(start);
+        costs.push(trace.length);
+        assert.match(trace[2]!,/org_members.*for share/);
+        assert.match(trace[3]!,/(oauth_access_tokens|mcp_tokens).*for share/);
+        if(principal_kind==='oauth')assert.match(trace.at(-2)!,/clock_timestamp/);
+        assert.equal(trace.at(-1),'COMMIT');
+      }
+      assert.deepEqual(costs,principal_kind==='oauth'?[11,8,11]:[9,7,9]);
+      t.diagnostic('unkeyed '+principal_kind+' changed, unchanged, changed: '+costs.join(', '));
+      assert.deepEqual([state.controls,state.locks.length,state.lookups,state.receipts],[3,0,0,0]);
+      assert.deepEqual([state.writes,state.activities],[2,2]);
+      assert.equal(events.mock.calls.filter(c=>c.arguments[0]?.data?.[0]==='task:bulk_updated').length,2);
+    } finally {await server.close();}
+  });
+}
+
 test('twenty first submissions wait before lookup and commit one effect and receipt', async t => {
   const state = fixture(t);
   const results = await Promise.all(Array.from({length:20}, () => humanTaskBulkUpdate(args, writer)));

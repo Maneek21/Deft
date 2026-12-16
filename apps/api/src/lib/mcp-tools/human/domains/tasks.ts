@@ -1,6 +1,6 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
 import type { PoolClient, QueryConfig } from 'pg';
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { env } from '../../../env.js';
 import { DEFTY_EMAIL } from '../../../defty-identity.js';
 import { and, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
@@ -399,26 +399,15 @@ function bulkSummary(value: unknown) {
 
 type BulkArgs = { task_ids?: string[]; updates?: Record<string, unknown>; idempotency_key?: string };
 
-// The shared implicit lookup signs raw JSON, including unknown update fields.
-// Keep its recursive key ordering and array order for old and new lookups.
-function bulkJson(value: unknown): string {
-  if (!value || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return '[' + value.map(bulkJson).join(',') + ']';
-  const record = value as Record<string, unknown>;
-  return '{' + Object.keys(record).sort().filter(k => k !== 'idempotency_key' && record[k] !== undefined)
-    .map(k => JSON.stringify(k) + ':' + bulkJson(record[k])).join(',') + '}';
-}
-
 function bulkIdentity(args: BulkArgs, ctx: HumanToolContext) {
   const key = typeof args.idempotency_key === 'string' ? args.idempotency_key.trim() : '';
-  const fallback = key ? null : bulkJson({task_ids:args.task_ids, updates:args.updates});
-  const signature = fallback === null ? null : createHash('sha256').update('task_bulk_update:' + fallback).digest('hex');
+  if (!key) return undefined;
   const client = ctx.client_id ?? 'personal-token:' + (ctx.token_id ?? 'unknown');
   // The legacy index caps keys. Serialize every alias together, but only the
   // complete trimmed key can authenticate a replay. Never use the lock as proof.
-  const capped = key.slice(0, 160) || null;
-  return {client, capped, signature, identity: key ? ['explicit', key] : ['fallback', fallback!],
-    lock: JSON.stringify(['task_bulk_update', ctx.org_id, ctx.user_id, client, capped, signature])};
+  const capped = key.slice(0, 160);
+  return {client, capped, identity: ['explicit', key],
+    lock: JSON.stringify(['task_bulk_update', ctx.org_id, ctx.user_id, client, capped, null])};
 }
 
 type LockedBulkActor = NonNullable<Awaited<ReturnType<typeof lockHumanBulkActor>>>;
@@ -503,9 +492,8 @@ function bulkReplay(ctx: HumanToolContext, input: BulkTaskUpdateInput, ids: stri
       const fields = [identity, proof.bulkRequest, proof.writeOnly, block.text];
       const matches = (version: 'receipt.v4' | 'receipt.v5') =>
         timingSafeEqual(Buffer.from(bulkMac(version, fields)), Buffer.from(proof.receiptMac));
-      // A v4 explicit key at the cutoff may have lost a suffix. Only a
-      // shorter key or a complete implicit identity can verify an old MAC.
-      const ambiguous = identity[0] === 'explicit' && identity[1]!.length >= 160;
+      // A v4 explicit key at the cutoff may have lost a suffix.
+      const ambiguous = identity[1]!.length >= 160;
       if (!matches('receipt.v5') && (ambiguous || !matches('receipt.v4'))) return refuse('UNKNOWN_COMPLETION');
       if (!timingSafeEqual(Buffer.from(bulkRequest), Buffer.from(proof.bulkRequest))) return refuse('IDEMPOTENCY_CONFLICT');
       let summary;
@@ -694,12 +682,12 @@ function terminalClock(ctx: BulkContext, tx: DbTransaction) {
 // requests wait outside the four-connection pool. No result, credential
 // check or access decision is shared, even between identical calls.
 type BulkLane = {active: number; waiting: Set<() => void>};
-const bulkLanes = new Map<string, BulkLane>();
+const bulkLanes = new Map<string | symbol, BulkLane>();
 // Across keys allow one extra same-key database waiter per process.
 // Two hot keys then occupy at most three of the four ordinary slots.
 let extraBulkWaiter = false;
 
-async function enterBulkLane(key: string, remaining: Remaining) {
+async function enterBulkLane(key: string | symbol, remaining: Remaining) {
   const waitMs = Math.min(10000, remaining() - checkoutMs);
   if (waitMs < 0) return undefined;
   let lane = bulkLanes.get(key);
@@ -780,10 +768,11 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
   const parsed = bulkTaskUpdateSchema.safeParse({ task_ids: args.task_ids, updates: args.updates });
   if (!parsed.success) return errorResult(parsed.error.issues[0]?.message ?? 'Invalid bulk task update');
   const ids = [...new Set(parsed.data.task_ids)];
-  const {client, capped, signature, identity, lock} = bulkIdentity(args, ctx);
-  const retry = bulkReplay(ctx, parsed.data, ids, identity);
+  const intent = bulkIdentity(args, ctx);
+  const retry = intent && bulkReplay(ctx, parsed.data, ids, intent.identity);
   const unknown = errorResult(new McpWriteError('UNKNOWN_COMPLETION').message);
-  const leave = await enterBulkLane(lock,remaining);
+  // Each unkeyed submission occupies its own slot and evaluates live targets.
+  const leave = await enterBulkLane(intent?.lock ?? Symbol(),remaining);
   if (!leave) return noBulkChange();
   let priorReceipt = false;
   let authorized = false;
@@ -818,28 +807,30 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
     const checkExpiry = async () => {
       if (ctx.principal_kind === 'oauth' && await bulkCredentialError(tx,ctx,false)) throw new BulkExpired();
     };
-    const before = await bulkPreflight(tx,ctx);
-    if (before) throw new BulkRefused(before);
-    advisory = true;
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lock}, 0))`);
+    if (intent) {
+      const before = await bulkPreflight(tx,ctx);
+      if (before) throw new BulkRefused(before);
+      advisory = true;
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${intent.lock}, 0))`);
+      advisory = false;
+    }
     // A separate read-committed statement sees the winner after the wait.
-    advisory = false;
     const viewer = await lockHumanBulkActor(tx,{orgId:ctx.org_id,userId:ctx.user_id});
     if (!viewer) throw new BulkRefused(errorResult('Workspace membership required'));
     const denied = await bulkCredentialError(tx,ctx,true);
     if (denied) throw new BulkRefused(denied);
     authorized = true;
-    const [existing] = await tx.select({metadata: oauthAuditEvents.metadata}).from(oauthAuditEvents)
-      .where(and(eq(oauthAuditEvents.org_id,ctx.org_id), eq(oauthAuditEvents.user_id,ctx.user_id),
-        eq(oauthAuditEvents.client_id,client), eq(oauthAuditEvents.event,'mcp_idempotency_result'),
-        sql`${oauthAuditEvents.metadata}->>'tool_name' = 'task_bulk_update'`,
-        capped ? sql`${oauthAuditEvents.metadata}->>'idempotency_key' = ${capped}`
-          : sql`${oauthAuditEvents.metadata}->>'fallback_signature' = ${signature}
-              AND ${oauthAuditEvents.created_at} >= statement_timestamp() - interval '2 minutes'`))
-      .orderBy(desc(oauthAuditEvents.created_at)).limit(1);
-    if (existing) {
-      priorReceipt = true;
-      return retry.replay(viewer,existing.metadata?.result);
+    if (intent && retry) {
+      const [existing] = await tx.select({metadata: oauthAuditEvents.metadata}).from(oauthAuditEvents)
+        .where(and(eq(oauthAuditEvents.org_id,ctx.org_id), eq(oauthAuditEvents.user_id,ctx.user_id),
+          eq(oauthAuditEvents.client_id,intent.client), eq(oauthAuditEvents.event,'mcp_idempotency_result'),
+          sql`${oauthAuditEvents.metadata}->>'tool_name' = 'task_bulk_update'`,
+          sql`${oauthAuditEvents.metadata}->>'idempotency_key' = ${intent.capped}`))
+        .orderBy(desc(oauthAuditEvents.created_at)).limit(1);
+      if (existing) {
+        priorReceipt = true;
+        return retry.replay(viewer,existing.metadata?.result);
+      }
     }
 
     let prepared = false;
@@ -851,16 +842,18 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
       prepared = true;
     };
     const effect = await viewer.bulkUpdateHumanTasks(parsed.data,beforeWrite);
-    // With unchanged targets the receipt itself is the first durable write.
-    if (!prepared) await beforeWrite();
     const answer = textResult(bulkSummary(effect.summary));
-    await tx.insert(oauthAuditEvents).values({
-      org_id:ctx.org_id, user_id:ctx.user_id, client_id:client, event:'mcp_idempotency_result',
-      created_at:sql`statement_timestamp()`,
-      metadata:{tool_name:'task_bulk_update', idempotency_key:capped, fallback_signature:signature,
-        fallback_window_seconds:signature ? 120 : null, grant_id:ctx.grant_id ?? null,
-        principal_kind:ctx.principal_kind ?? 'human', result:retry.storedAs(answer)},
-    });
+    if (intent && retry) {
+      // With unchanged targets the receipt itself is the first durable write.
+      if (!prepared) await beforeWrite();
+      await tx.insert(oauthAuditEvents).values({
+        org_id:ctx.org_id, user_id:ctx.user_id, client_id:intent.client, event:'mcp_idempotency_result',
+        created_at:sql`statement_timestamp() AT TIME ZONE 'UTC'`,
+        metadata:{tool_name:'task_bulk_update', idempotency_key:intent.capped, fallback_signature:null,
+          fallback_window_seconds:null, grant_id:ctx.grant_id ?? null,
+          principal_kind:ctx.principal_kind ?? 'human', result:retry.storedAs(answer)},
+      });
+    }
     afterCommit = effect.afterCommit;
     return answer;
   };
@@ -879,7 +872,7 @@ export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Pro
       if (error instanceof BulkRefused) return error.answer;
       if (error instanceof BulkNotStarted) return noBulkChange();
       if (error instanceof BulkUncertain) return unknown;
-      return await bulkRollback(error,ctx,advisory,!!capped,remaining,priorReceipt);
+      return await bulkRollback(error,ctx,advisory,!!intent,remaining,priorReceipt);
     }
     if (settle) {
       handedOff = true;
