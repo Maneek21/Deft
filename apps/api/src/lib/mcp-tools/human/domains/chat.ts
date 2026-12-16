@@ -1,7 +1,7 @@
 import { isPrivateDeftySpace } from '../../../app-private-defty-message-guard.js';
 import { getActiveOrgMembership } from '../../../org-membership.js';
-import { liveRoomPersonSql } from './people.js';
-import { activeHumanMemberSql } from './tasks.js';
+import { resolveHumanSpace } from './people.js';
+import { currentRoomNameSql, liveRoomPersonSql, activeHumanMemberSql } from './tasks.js';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../../../db.js';
 import { messageAuthorForAgentsSql } from '../../../message-author-for-agents.js';
@@ -29,7 +29,6 @@ import {
   parseOptionalDate,
   cleanSnippet,
   resolveActiveMember,
-  resolveVisibleSpace,
   type HumanToolDescriptor,
 } from '../shared.js';
 import { isAlreadyCompletedReceipt, withIdempotency } from '../idempotency.js';
@@ -59,8 +58,8 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
       FOR SHARE OF sender, recipient
     `);
     if (!pair) return null;
-    const {rows: [existing]} = await tx.execute<{id: string; name: string | null}>(sql`
-      SELECT s.id, s.name FROM spaces s
+    const {rows: [existing]} = await tx.execute<{id: string}>(sql`
+      SELECT s.id FROM spaces s
       JOIN space_members mine ON mine.space_id = s.id AND mine.user_id = ${ctx.user_id}
       JOIN space_members theirs ON theirs.space_id = s.id AND theirs.user_id = ${otherUserId}
       WHERE s.org_id = ${ctx.org_id} AND s.type = 'dm' AND NOT s.is_archived
@@ -71,7 +70,7 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
     const [space] = await tx.insert(spaces).values({
       org_id: ctx.org_id, type: 'dm', created_by: ctx.user_id,
       name: [pair.sender_name ?? 'Me', pair.recipient_name ?? 'Member'].sort().join(', '),
-    }).returning({id: spaces.id, name: spaces.name});
+    }).returning({id: spaces.id});
     if (!space) throw new Error('Could not create conversation');
     await tx.insert(spaceMembers).values([ctx.user_id, otherUserId].map(user_id => ({space_id: space.id, user_id})));
     return space;
@@ -81,7 +80,7 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
 async function roomWriteRefusal(ctx: HumanToolContext, spaceId: string, missing: string) {
   const [room] = await db.select({archived: spaces.is_archived}).from(spaceMembers)
     .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
-    .where(and(eq(spaces.org_id, ctx.org_id), eq(spaces.id, spaceId), eq(spaceMembers.user_id, ctx.user_id)))
+    .where(and(eq(spaces.org_id, ctx.org_id), eq(spaces.id, spaceId), eq(spaceMembers.user_id, ctx.user_id), activeHumanMemberSql(ctx)))
     .limit(1);
   if (!room) return errorResult(missing);
   if (room.archived) return errorResult('This space is archived');
@@ -156,7 +155,7 @@ async function currentMessageWriteResult(result: ToolResult, ctx: HumanToolConte
         WHERE sm.space_id = ${messages.space_id} AND sm.user_id <> viewer.user_id AND ${spaces.type} = 'dm'
         ORDER BY (sm.user_id = ${payload.target_user_id}) ASC LIMIT 1
       )` : sql<null>`NULL`;
-  const [current] = await db.select({message: messages, name: spaces.name, type: spaces.type, recipient, role: orgMembers.role}).from(messages)
+  const [current] = await db.select({message: messages, name: currentRoomNameSql(ctx, 'spaces'), type: spaces.type, recipient, role: orgMembers.role}).from(messages)
     .innerJoin(orgMembers, and(eq(orgMembers.org_id, messages.org_id), eq(orgMembers.user_id, ctx.user_id), eq(orgMembers.is_active, true)))
     .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, messages.org_id)))
     .where(condition).limit(1);
@@ -190,6 +189,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
     if (!(await userCanSeeSpace(ctx, spaceId))) return errorResult('message_post: space not found or not visible to user');
     const refusal = await roomWriteRefusal(ctx, spaceId, 'message_post: user is not a member of this space');
     if (refusal) return refusal;
+    if (await isPrivateDeftySpace(ctx.org_id, spaceId)) return errorResult('Use the reviewed private context turn');
     let parentId: string | null = null;
     if (args.parent_id) {
       const [parent] = await db
@@ -200,7 +200,6 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
       if (!parent || parent.space_id !== spaceId) return errorResult('message_post: parent message not found in target space');
       parentId = await threadRootId(parent.id, ctx.org_id);
     }
-    if (await isPrivateDeftySpace(ctx.org_id, spaceId)) return errorResult('Use the reviewed private context turn');
     // Same mention normalisation as the web route, before storage and the wake decision.
     const normalized = await normalizeChatMentions(ctx.org_id, rawContent);
     if (!normalized.ok) return errorResult(`message_post: ${normalized.error}`);
@@ -273,7 +272,6 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
     const threadId = args.thread_id ?? args.parent_id ?? (typeof target.thread_id === 'string' ? target.thread_id : undefined) ?? (typeof target.parent_id === 'string' ? target.parent_id : undefined);
 
     let spaceId: string | null = null;
-    let spaceName: string | null = null;
     let parentId: string | null = null;
     let targetKind: 'space' | 'thread' | 'dm' = 'space';
     let targetUser: { id: string; name: string | null; email: string | null } | null = null;
@@ -287,19 +285,24 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       if (!parent || !(await userCanSeeSpace(ctx, parent.space_id))) return errorResult('send_message: thread not found or not visible to user');
       const refusal = await roomWriteRefusal(ctx, parent.space_id, 'send_message: user is not a member of the thread space');
       if (refusal) return refusal;
-      const [space] = await db.select({ name: spaces.name }).from(spaces).where(eq(spaces.id, parent.space_id)).limit(1);
       spaceId = parent.space_id;
-      spaceName = space?.name ?? null;
-      parentId = await threadRootId(parent.id, ctx.org_id);
+      parentId = parent.id;
       targetKind = 'thread';
     } else if (directSpace.space_id || directSpace.space_name) {
-      const spaceResult = await resolveVisibleSpace(ctx, directSpace);
-      if (spaceResult.error) return spaceResult.error;
-      if (!spaceResult.space) return errorResult('send_message: space not found');
-      const refusal = await roomWriteRefusal(ctx, spaceResult.space.id, 'send_message: user is not a member of this space');
+      const explicitId = typeof directSpace.space_id === 'string' ? directSpace.space_id.trim() : '';
+      if (explicitId) {
+        // Read resolution drops archived rooms. Check visibility first, then
+        // let the membership query distinguish an archived destination.
+        if (!await userCanSeeSpace(ctx, explicitId)) return errorResult('space not found or not visible to user');
+        spaceId = explicitId;
+      } else {
+        const spaceResult = await resolveHumanSpace(ctx, directSpace);
+        if (spaceResult.error) return spaceResult.error;
+        if (!spaceResult.space) return errorResult('send_message: space not found');
+        spaceId = spaceResult.space.id;
+      }
+      const refusal = await roomWriteRefusal(ctx, spaceId, 'send_message: user is not a member of this space');
       if (refusal) return refusal;
-      spaceId = spaceResult.space.id;
-      spaceName = spaceResult.space.name;
       targetKind = 'space';
     } else {
       const memberResult = await resolveActiveMember(ctx, {
@@ -314,11 +317,11 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       const dm = await findOrCreateHumanDmSpace(ctx, targetUser.id);
       if (!dm) return errorResult('send_message: recipient unavailable');
       spaceId = dm.id;
-      spaceName = dm.name;
       targetKind = 'dm';
     }
 
     if (await isPrivateDeftySpace(ctx.org_id, spaceId)) return errorResult('Use the reviewed private context turn');
+    if (parentId) parentId = await threadRootId(parentId, ctx.org_id);
     // A08: wake Defty under exactly the web route's conditions (lib/defty-wake.ts).
     const deftyWakeInput = {
       orgId: ctx.org_id, userId: ctx.user_id, spaceId: spaceId!, content, parentId,
@@ -354,7 +357,6 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       target_user_id: targetUser?.id ?? null,
       target_user_name: targetUser?.name ?? null,
       target_user_email: targetUser?.email ?? null,
-      space_name: spaceName,
       url: `/chat?space=${encodeURIComponent(spaceId!)}&message=${encodeURIComponent(row.id)}`,
     });
   }, { storedAs: answer => messageReference(answer, true), replay: async stored => messageReference(stored, true) });
@@ -392,7 +394,7 @@ export async function humanMessagesRecent(args: HumanMessagesRecentArgs, ctx: Hu
   const [me] = await db.select({ name: users.name }).from(users)
     .where(and(eq(users.id, ctx.user_id), activeHumanMemberSql(ctx))).limit(1);
   if (!me) return errorResult('Workspace membership required');
-  const spaceResult = await resolveVisibleSpace(ctx, args);
+  const spaceResult = await resolveHumanSpace(ctx, args);
   if (spaceResult.error) return spaceResult.error;
 
   const authorResult = await resolveActiveMember(ctx, {
@@ -414,7 +416,7 @@ export async function humanMessagesRecent(args: HumanMessagesRecentArgs, ctx: Hu
     SELECT
       m.id,
       m.space_id,
-      s.name AS space_name,
+      ${currentRoomNameSql(ctx)} AS space_name,
       s.type AS space_type,
       m.user_id,
       ${messageAuthorForAgentsSql('m', 'u')} AS user_name,
@@ -463,7 +465,7 @@ export async function humanMessagesSearch(args: { query?: string; limit?: number
   if (!query) return errorResult('messages_search requires query');
   const pattern = `%${query}%`;
   const rows = await db.execute(sql`
-    SELECT m.id, m.space_id, s.name AS space_name, m.user_id, ${messageAuthorForAgentsSql('m', 'u')} AS user_name, m.content, m.parent_id, m.created_at
+    SELECT m.id, m.space_id, ${currentRoomNameSql(ctx)} AS space_name, m.user_id, ${messageAuthorForAgentsSql('m', 'u')} AS user_name, m.content, m.parent_id, m.created_at
     FROM messages m
     JOIN spaces s ON s.id = m.space_id AND s.org_id = ${ctx.org_id}
     JOIN users u ON u.id = m.user_id

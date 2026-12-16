@@ -1,4 +1,4 @@
-import { activeHumanMemberSql, taskDetailColumns, visibleParentId, visibleTaskRead } from './tasks.js';
+import { currentRoomNameSql, activeHumanMemberSql, taskDetailColumns, visibleParentId, visibleTaskRead } from './tasks.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { getActiveOrgMembership } from '../../../org-membership.js';
 import { db } from '../../../db.js';
@@ -101,7 +101,7 @@ export async function humanSearch(args: { query?: string; limit?: number }, ctx:
   if (hasScope(ctx, 'read:messages')) {
     const rows = await db.execute(sql`
       SELECT ('message:' || m.id) AS id, 'message' AS type,
-             ('#' || s.name || ' message'
+             ('#' || ${currentRoomNameSql(ctx)} || ' message'
                || CASE WHEN jsonb_typeof(m.metadata -> 'channel_hook') = 'object' THEN ${HOOK_AUTHOR_MARK} ELSE '' END) AS title,
              left(m.content, 280) AS snippet,
              ('/chat?space=' || m.space_id || '&message=' || m.id) AS url,

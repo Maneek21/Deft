@@ -1,4 +1,4 @@
-import { activeHumanMemberSql, visibleTaskRead, withActiveReplay } from './tasks.js';
+import { currentRoomNameSql, activeHumanMemberSql, visibleTaskRead, withActiveReplay } from './tasks.js';
 import { and, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { getActiveOrgMembership } from '../../../org-membership.js';
@@ -40,11 +40,10 @@ import {
   requireAnyScope,
   parseOptionalDate,
   cleanSnippet,
-  resolveVisibleSpace,
   type HumanToolDescriptor,
 } from '../shared.js';
 import { withIdempotency } from '../idempotency.js';
-import { activeWorkspace } from './people.js';
+import { activeWorkspace, resolveHumanSpace } from './people.js';
 import { humanMessagesRecent } from './chat.js';
 import { read, write, id, limit, iso } from '../schema-helpers.js';
 
@@ -83,8 +82,9 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
   const me = workspace?.user ?? (hasScope(ctx, 'read:messages') || filtered
     ? (await db.select({ name: users.name }).from(users)
       .where(and(eq(users.id, ctx.user_id), activeHumanMemberSql(ctx))).limit(1))[0] : undefined);
+  if (!me && hasScope(ctx, 'read:messages')) return textResult(digest);
   if (filtered && !me) return errorResult('Workspace membership required');
-  const spaceResult = await resolveVisibleSpace(ctx, args);
+  const spaceResult = await resolveHumanSpace(ctx, args);
   if (spaceResult.error) return spaceResult.error;
 
   if (workspace) {
@@ -120,7 +120,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       SELECT
         m.id,
         m.space_id,
-        s.name AS space_name,
+        ${currentRoomNameSql(ctx)} AS space_name,
         s.type AS space_type,
         m.user_id,
         ${messageAuthorForAgentsSql('m', 'u')} AS user_name,
@@ -155,7 +155,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       SELECT
         m.id,
         m.space_id,
-        s.name AS space_name,
+        ${currentRoomNameSql(ctx)} AS space_name,
         m.user_id,
         ${messageAuthorForAgentsSql('m', 'u')} AS user_name,
         m.content,
