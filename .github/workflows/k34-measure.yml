@@ -1,0 +1,73 @@
+name: K34 measure (throwaway)
+
+# Throwaway measurement for one branch family only. It never runs in normal CI:
+# this file exists only on measure/170-k34-* branches, which are never merged.
+on:
+  push:
+    branches: ['measure/170-k34-*']
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      BASE_SHA: 85688a3d3f346ad289042f5b5c48a3d624ae82b7
+      PGURL: postgres://postgres:postgres@localhost:5432
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/k34_seed_test
+      JWT_SECRET: ci-test-secret-not-for-prod
+      JWT_REFRESH_SECRET: ci-test-refresh-secret-not-for-prod
+      ANTHROPIC_API_KEY: sk-ant-ci-dummy-not-a-real-key
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Start Postgres with statement statistics
+        run: |
+          docker run -d --name k34pg -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=k34_seed_test \
+            pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b \
+            postgres -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track_planning=on -c pg_stat_statements.max=10000
+          for i in $(seq 1 60); do docker exec k34pg pg_isready -U postgres && break; sleep 2; done
+          sleep 3
+          psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS vector;"
+      - name: Push schema
+        run: pnpm --filter @deft/db push-full
+      - name: Seed the synthetic workspace
+        working-directory: apps/api
+        run: node --import tsx test/k34-measure/seed.ts
+      - name: Copy the seed for each run
+        run: |
+          psql "$PGURL/postgres" -c "CREATE DATABASE k34_before_test TEMPLATE k34_seed_test"
+          psql "$PGURL/postgres" -c "CREATE DATABASE k34_after_test TEMPLATE k34_seed_test"
+          psql "$PGURL/postgres" -c "CREATE DATABASE k34_before2_test TEMPLATE k34_seed_test"
+      - name: Measure the base
+        run: |
+          git checkout "$BASE_SHA" -- apps/api/src
+          git status --short apps/api/src | head -20
+          cd apps/api && DATABASE_URL="$PGURL/k34_before_test" node --import tsx test/k34-measure/measure.ts before ../../k34-out
+      - name: Measure the head
+        run: |
+          git checkout HEAD -- apps/api/src
+          git status --short apps/api/src | head -20
+          cd apps/api && DATABASE_URL="$PGURL/k34_after_test" node --import tsx test/k34-measure/measure.ts after ../../k34-out
+      - name: Measure the base again (same machine, order check)
+        run: |
+          git checkout "$BASE_SHA" -- apps/api/src
+          cd apps/api && DATABASE_URL="$PGURL/k34_before2_test" node --import tsx test/k34-measure/measure.ts before2 ../../k34-out
+          cd ../.. && git checkout HEAD -- apps/api/src
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: k34-measure
+          path: k34-out
