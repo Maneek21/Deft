@@ -503,9 +503,9 @@ function bulkReplay(ctx: HumanToolContext, input: BulkTaskUpdateInput, ids: stri
       catch { return errorResult('Tasks not found'); }
       const updated = summary.updated_ids;
       if (new Set(updated).size !== updated.length || updated.some(id => !ids.includes(id))) return errorResult('Tasks not found');
+      if (!await viewer.visible(ids)) return errorResult('Tasks not found');
       if (viewer.guest) return textResult({status:'already_completed', replayed:true,
         message:'This request was already completed. Read the current state with the matching read tool.'});
-      if (!await viewer.visible(ids)) return errorResult('Tasks not found');
       return textResult(writeOnly && !proof.writeOnly ? {success: true, updated_ids: updated} : summary);
     },
   };

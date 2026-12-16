@@ -287,6 +287,29 @@ test('bulk replay keeps update values and receipt metadata out of both public an
 
 const conflict = errorResult('This key belongs to different input. Use a new key for a new request.');
 
+test('guest replay requires every original target even when the lost task was unchanged', async t => {
+  const state = fixture(t);
+  const actor = {...writer, principal_kind:'human' as const};
+  state.unchanged.add('two');
+  assert.deepEqual(await humanTaskBulkUpdate(args, actor), textResult({...full, updated:1, updated_ids:['one']}));
+  state.guest = true;
+  const before = state.trace.length;
+  state.visible = ['one'];
+  assert.deepEqual(await humanTaskBulkUpdate(args, actor), errorResult('Tasks not found'));
+  assert.equal(state.trace.length - before, 10);
+  assert.match(state.targetSql, /project_spaces[\s\S]*for share of link, membership, room/i);
+  state.visible = [...args.task_ids];
+  assert.deepEqual(await humanTaskBulkUpdate(args, actor), textResult({
+    status:'already_completed', replayed:true,
+    message:'This request was already completed. Read the current state with the matching read tool.',
+  }));
+  const replays = state.trace.slice(before);
+  assert.equal(replays.length, 20);
+  assert.equal(replays.filter(sql => sql === state.targetSql).length, 2);
+  assert.ok(!replays.some(sql => /^\s*(insert|update|delete)\b/i.test(sql)));
+  assert.deepEqual([state.writes, state.activities, state.receipts], [1,1,1]);
+});
+
 test('guest conflicts stay distinct from matching retries and inactive refusal takes precedence', async t => {
   const state = fixture(t);
   assert.deepEqual(await humanTaskBulkUpdate(args, writer), textResult(full));
