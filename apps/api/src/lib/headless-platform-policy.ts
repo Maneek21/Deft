@@ -1,10 +1,53 @@
 import type { ToolResult } from './mcp-tools/types.js';
 
-export function callOutcome(name:string, result:ToolResult, replayed=false) {
+// A minimal completion receipt can never serve as a historical projection.
+export function guestReceiptIsSafe(result:ToolResult, trustedReplay:boolean) {
+  for (const item of result.content) {
+    let value;
+    try { value=JSON.parse(item.text); } catch { continue; }
+    if (value?.status!=='already_completed') continue;
+    return trustedReplay && item.type==='text' && (result.isError===undefined||result.isError===false)
+      && value.replayed===true && Object.keys(value).length===2 && result.content.length===1
+      && !result.structuredContent && Object.keys(item).length===2
+      && Object.keys(result).every(key=>key==='content'||key==='isError')
+      && JSON.stringify(value)===item.text;
+  }
+  return result.structuredContent?.status!=='already_completed';
+}
+
+const documentWrites = new Set(['document_create','note_create','note_update','note_archive',
+  'document_edit','sheet_write_cells','document_comment']);
+
+function documentErrorOutcome(name:string,result:ToolResult,text:string) {
+  if (!documentWrites.has(name) || !text.startsWith('{') || result.content.length!==1
+    || result.content[0]?.type!=='text' || Object.keys(result.content[0]).length!==2
+    || Object.keys(result).length!==2) return;
+  try {
+    const value=JSON.parse(text);
+    // Require the adapter's compact JSON without duplicate or extra keys.
+    if (JSON.stringify(value)!==text) return;
+    const {code,error}=value;
+    if (typeof error!=='string' || !error.trim()) return;
+    if (code==='BUSY' && value.retryable===true && Object.keys(value).length===3) return 'refused';
+    if (Object.keys(value).length!==2) return;
+    switch (value.code) {
+      case 'FORBIDDEN': case 'VALIDATION_ERROR': return 'refused';
+      case 'UNKNOWN_COMPLETION': case 'UNKEYED_COMPLETION_UNKNOWN': return 'uncertain';
+    }
+  } catch { return; }
+}
+
+export function callOutcome(name:string, result:ToolResult, replayed=false, personalDocs=false) {
   const text=result.content[0]?.text ?? '';
   if (result.isError) {
+    const detail=result.structuredContent;
+    if (result.isError===true && detail && !Array.isArray(detail) && Object.hasOwn(detail,'code')
+      && Object.keys(detail).length===1 && detail.code==='UNKEYED_COMPLETION_UNKNOWN') return 'uncertain';
+    const docs=personalDocs && result.isError===true && documentErrorOutcome(name,result,text);
+    if (docs) return docs;
+    if(result.structuredContent?.code==='ATTEMPT_NOT_APPLIED'&&result.structuredContent.retryable===true)return 'refused';
     switch (text.split(':',1)[0]) {
-      case 'FORBIDDEN': case 'VALIDATION_ERROR': return 'refused';
+      case 'ATTEMPT_NOT_APPLIED': case 'FORBIDDEN': case 'VALIDATION_ERROR': return 'refused';
       case 'UNKNOWN_COMPLETION': return 'uncertain';
       case 'INTENT_BUSY': return 'pending';
       case 'IDEMPOTENCY_CONFLICT': return 'conflict';
@@ -34,7 +77,7 @@ export function permittedRole(role: string, name: string) {
     || ((role === 'guest' || role === 'member') && name !== 'agent_employee_update_state');
 }
 
-const destructive = /(?:^|_)(?:delete|overwrite|replace|remove|archive|cancel|transition|update|edit|upsert|approve|reject|revoke|resolve|mark_all|set|save|write|invoke|execute)(?:_|$)/;
+const destructive = /(?:^|_)(?:delete|unlink|overwrite|replace|remove|archive|cancel|transition|update|edit|upsert|approve|reject|revoke|resolve|mark_all|set|save|write|invoke|execute)(?:_|$)/;
 
 export function finalHints(name: string, write: boolean, external = false, destructiveWrite = false) {
   return {

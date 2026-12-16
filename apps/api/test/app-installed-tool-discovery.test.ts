@@ -13,6 +13,8 @@ test('one signed tool can cover multiple accounts, never multiple installations 
  assert.deepEqual(uniqueInstalledTools([candidate,{...candidate,installation_id:'other'}]),[]);
  assert.deepEqual(uniqueInstalledTools([candidate,{...candidate,declaration:{...declaration,input_schema:{type:'object',properties:{secret:{type:'string'}}}}}]),[]);
  assert.deepEqual(uniqueInstalledTools([candidate],['customer_read']),[]);
+ assert.deepEqual(uniqueInstalledTools([candidate,candidate]),[]);
+ assert.deepEqual(uniqueInstalledTools([candidate,{...candidate,account_ref:'second',declaration:{...declaration,description:'different'}}]),[]);
  assert.equal(uniqueInstalledTools([{...candidate,declaration:{...declaration,key:'other_app_tool'}}])[0]!.declaration.key,'other_app_tool');
 });
 test('writes and review are identified from signed data operations, not a product name',()=>{

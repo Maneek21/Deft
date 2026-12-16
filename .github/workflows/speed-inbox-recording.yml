@@ -1,0 +1,38 @@
+name: Inbox refresh recording
+
+# A short browser recording for one pull request's branch: the badge count changing on a server event.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  record:
+    name: Record the live badge count
+    if: ${{ github.head_ref == 't3/speed-inbox-refresh' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Record
+        env:
+          DEFT_SPEED_RECORD_DIR: ${{ runner.temp }}/speed-inbox-recording
+        run: pnpm --filter @deft/web exec tsx --test src/ui-tests/speed-inbox-mounted.test.ts
+      - uses: actions/upload-artifact@v7
+        with:
+          name: speed-inbox-recording
+          path: ${{ runner.temp }}/speed-inbox-recording
+          if-no-files-found: error
+          retention-days: 14

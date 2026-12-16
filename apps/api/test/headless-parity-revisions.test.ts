@@ -12,7 +12,7 @@ import { humanSearch, humanFetch } from '../src/lib/mcp-tools/human/domains/sear
 import { memoryWriteAdapter, humanMemoryWrite, humanMemoryList, humanWikiUpsert } from '../src/lib/mcp-tools/human/domains/knowledge.js';
 import { humanCalendarEventCreate, humanCalendarEventCancel, humanCalendarEventUpdate } from '../src/lib/mcp-tools/human/domains/calendar.js';
 import { humanTaskSavedViewGet, humanTaskSavedViewList, humanTaskUpdate, humanTaskTransition, boundedAssignedTaskPage, humanProjectArchive, humanProjectGet, humanProjectUpdate, humanProjectCreate, humanTaskSavedViewCreate, humanTaskBulkUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
-import { textResult } from '../src/lib/mcp-tools/types.js';
+import { errorResult, textResult } from '../src/lib/mcp-tools/types.js';
 
 const ctx = { org_id: 'org', user_id: 'writer', role: 'member' as const, scopes: ['write:messages', 'write:workspace'] };
 const stored = textResult({ id: 'message-id', created: true, document_id: 'document-id', title: 'Old', url: '/d/document-id' });
@@ -161,11 +161,14 @@ for (const [operation, call, expected] of [
   });
 }
 
-test('visible project, view and bulk retries restore current details and safe counts', async t => {
+test('project and view retries restore current details while unmarked bulk results are refused', async t => {
   const viewer = {...ctx, scopes: ['read:workspace', 'write:workspace', 'read:tasks', 'write:tasks']};
   const bulk = {success: true, requested: 2, updated: 1, updated_ids: ['task'], fields: ['priority']};
   let answer = textResult({});
+  t.mock.method(db,'transaction',async (fn: (tx: typeof db) => Promise<unknown>) => fn(db));
   t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}, values: unknown[]) => {
+    if (q.text.includes('pg_advisory_xact_lock')) return {rows:[{}]};
+    if (q.text.includes('from "org_members"') && q.text.includes('"role"')) return {rows:[['member']]};
     if (q.text.includes('from "tasks"')) return {rows: ['task', 'unchanged'].filter(id => values.includes(id)).map(id => [id])};
     if (q.text.includes('client_id')) return {rows: [[{result: answer}]]};
     if (q.text.includes('from "users" left join "org_members"')) return {rows: [['member', 'human', false]]};
@@ -185,12 +188,90 @@ test('visible project, view and bulk retries restore current details and safe co
       assert.deepEqual(JSON.parse(limited.content[0]!.text), {created: true, [key]: {id: 'item'}});
     }
   }
+  // The bulk handler owns checkout even when BEGIN fails. Keep the pool
+  // double used by the other tools and forward only domain SQL to it.
+  const pool = db.$client;
+  const original = Object.getOwnPropertyDescriptor(pool, 'connect');
+  const checkouts: string[][] = [];
+  let failBegin = false;
+  t.after(() => {
+    if (original) Object.defineProperty(pool, 'connect', original);
+    else assert.ok(Reflect.deleteProperty(pool, 'connect'));
+    assert.deepEqual(Object.getOwnPropertyDescriptor(pool, 'connect'), original);
+    for (const trace of checkouts) {
+      assert.equal(trace.filter(step => step === 'release' || step === 'destroy').length, 1, trace.join(', '));
+    }
+  });
+  Object.defineProperty(pool, 'connect', {configurable: true, value: async () => {
+    const trace: string[] = [];
+    checkouts.push(trace);
+    let phase: 'new' | 'active' | 'failed' | 'ended' | 'released' = 'new';
+    let configured = false;
+    function requireOrder(valid: boolean) {
+      if (!valid) trace.push('invalid transaction order');
+      assert.ok(valid, trace.join(', '));
+    }
+    return {
+      release(destroy = false) {
+        trace.push(destroy ? 'destroy' : 'release');
+        requireOrder(destroy ? phase === 'failed' : phase === 'ended' && configured);
+        phase = 'released';
+      },
+      async query(q: string | {text: string}, params: unknown[] = []) {
+        if (typeof q !== 'string') {
+          requireOrder(phase === 'active' && configured && !/set_config|^\s*(?:set|reset)\b/i.test(q.text));
+          const step = q.text.includes('pg_advisory_xact_lock') ? 'lock'
+            : q.text.includes('from "org_members"') ? 'member'
+            : q.text.includes('from "oauth_audit_events"') ? 'receipt' : 'unexpected';
+          trace.push(step);
+          requireOrder(step !== 'unexpected');
+          return pool.query(q, params);
+        }
+        if (q === `SELECT set_config('lock_timeout', least($1::int, nullif(l.setting::int, 0))::text, true) AS lock_limit,
+    set_config('statement_timeout', least($2::int, nullif(s.setting::int, 0))::text, true) AS statement_limit
+    FROM pg_settings l CROSS JOIN pg_settings s WHERE l.name = 'lock_timeout' AND s.name = 'statement_timeout'`) {
+          const [lock, statement] = params.map(Number);
+          requireOrder(phase === 'active' && !configured && params.length === 2 &&
+            Number.isInteger(statement) && statement! > 0 && statement! <= 3500 &&
+            Number.isInteger(lock) && lock! > 0 && lock! <= Math.min(3000, statement!));
+          configured = true;
+          return {rows: [{lock_limit: String(lock), statement_limit: String(statement)}]};
+        } else if (q === 'BEGIN ISOLATION LEVEL READ COMMITTED') {
+          requireOrder(phase === 'new');
+          if (failBegin) {
+            phase = 'failed';
+            trace.push('BEGIN failed');
+            throw new Error('Injected BEGIN failure');
+          }
+          trace.push('BEGIN');
+          phase = 'active';
+        } else if (q === 'COMMIT' || q === 'ROLLBACK') {
+          requireOrder(phase === 'active' && configured);
+          trace.push(q);
+          phase = 'ended';
+        } else {
+          trace.push('unexpected control');
+          assert.fail('Unexpected bulk control statement');
+        }
+        return {command: q.split(' ')[0], rows: []};
+      },
+    };
+  }});
   const input = {task_ids: ['task', 'unchanged'], updates: {priority: 'p1'}, idempotency_key: 'bulk'};
   answer = textResult({...bulk, fields: ['priority', 'Private'], content: 'Old'});
-  assert.deepEqual(JSON.parse((await humanTaskBulkUpdate(input, viewer)).content[0]!.text), bulk);
+  const unknown = errorResult('Check the original receipt before trying again.');
+  assert.deepEqual(await humanTaskBulkUpdate(input, viewer), unknown);
   answer = textResult({success: true, updated_ids: ['task']});
-  assert.deepEqual(JSON.parse((await humanTaskBulkUpdate(input, viewer)).content[0]!.text),
-    {success: true, updated_ids: ['task'], updated: 1});
+  assert.deepEqual(await humanTaskBulkUpdate(input, viewer), unknown);
+  failBegin = true;
+  assert.deepEqual(await humanTaskBulkUpdate(input, viewer), {
+    ...errorResult('This attempt made no change. Retry with the same input and reuse the key if supplied.'),
+    structuredContent: {code: 'ATTEMPT_NOT_APPLIED', retryable: true},
+  });
+  // Inspect outside the handler too: it deliberately catches driver failures.
+  const replay = ['BEGIN', 'member', 'lock', 'member', 'receipt', 'COMMIT', 'release'];
+  assert.deepEqual(checkouts, [replay, replay, ['BEGIN failed', 'destroy']]);
+  t.diagnostic('3 checkouts: 2 committed and released, 1 failed BEGIN destroyed before domain work');
 });
 
 test('wiki and project reads require a current workspace member', async t => {
@@ -390,4 +471,34 @@ test('write-only memory returns only an outcome for both direct writes and adapt
   const adapter = memoryWriteAdapter(writer, input, async () => true);
   const projection = await adapter.project(db as unknown as Parameters<typeof adapter.project>[0], 'id');
   assert.deepEqual(projection, {created: true});
+});
+
+test('undecodable matches refuse inactive task, chat and calendar callers before revealing completion state', async t => {
+  let active = false;
+  let guest = false;
+  let lookups = 0;
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text:string}) => {
+    if (q.text.includes('client_id')) { lookups++; return {rows:[[{result:{content:'unreadable'}}]]}; }
+    if (q.text.includes('from "org_members"')) return {rows:active ? [['member',guest ? 'guest' : 'member']] : []};
+    assert.fail('No projection or mutation expected for a malformed receipt');
+  });
+  const actor = {...ctx,scopes:['write:messages','write:tasks','write:calendar']};
+  const key = {idempotency_key:'corrupt'};
+  const calls = [
+    () => humanTaskUpdate({...key,task_id:'target'},actor),
+    () => humanMessagePost(args,actor),
+    () => humanSendMessage(args,actor),
+    () => humanCalendarEventCreate(key,actor),
+    () => humanCalendarEventUpdate({...key,event_id:'target'},actor),
+    () => humanCalendarEventCancel({...key,event_id:'target'},actor),
+  ];
+  for (const call of calls) {
+    active = false;
+    assert.deepEqual(await call(),errorResult('Workspace membership required'));
+    active = true;
+    for (guest of [false,true]) {
+      assert.deepEqual(await call(),errorResult('Check the original receipt before trying again.'));
+    }
+  }
+  assert.equal(lookups,3 * calls.length);
 });

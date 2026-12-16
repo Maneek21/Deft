@@ -1,5 +1,8 @@
 import { createHmac } from 'node:crypto';
+import { DrizzleQueryError } from 'drizzle-orm';
+import pg from 'pg';
 import { z } from 'zod';
+import type { DbTransaction } from './db.js';
 
 export const receiptId = z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/);
 const identifier = receiptId;
@@ -29,9 +32,28 @@ const messages = {
 
 export class McpWriteError extends Error {
   constructor(public code: keyof typeof messages) {
+    if (typeof code !== 'string' || !Object.hasOwn(messages, code)) code = 'UNKNOWN_COMPLETION';
     super(messages[code]);
     this.name = 'McpWriteError';
   }
+}
+
+// This is deliberately not a public McpWriteError code. Only the guest
+// task_create witness query's catch may translate its driver failure.
+class TaskCreateWitnessFailure extends Error {}
+const witnessTransactions = new WeakMap<TaskCreateWitnessFailure, DbTransaction>();
+
+export function throwTaskCreateWitnessFailure(tx: DbTransaction, error: unknown): never {
+  if (!(error instanceof DrizzleQueryError && error.cause instanceof pg.DatabaseError
+    && error.cause.code === '55P03')) throw error;
+  const failure = new TaskCreateWitnessFailure();
+  witnessTransactions.set(failure, tx);
+  throw failure;
+}
+
+export function takeTaskCreateWitnessFailure(tx: DbTransaction, error: unknown): boolean {
+  if (!(error instanceof TaskCreateWitnessFailure) || witnessTransactions.get(error) !== tx) return false;
+  return witnessTransactions.delete(error);
 }
 
 function plain(value: unknown): value is Record<string, unknown> {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import pg from 'pg';
+import {randomUUID} from 'node:crypto';
 import {db} from '../src/lib/db.js';
 import {humanMessagePost, humanSendMessage} from '../src/lib/mcp-tools/human/domains/chat.js';
 import {humanTaskCreate} from '../src/lib/mcp-tools/human/domains/tasks.js';
@@ -47,31 +48,101 @@ test('attention item and source type reads both require active membership', asyn
   for (const q of queries) assert.match(q, /live_reader\.is_active/);
 });
 
+const personal = () => ({...ctx, principal_kind:'human' as const, token_id:randomUUID()});
+
+for (const name of ['inbox_mark_all_read','message_post'] as const) {
+  const call = (identity:typeof ctx, key:string) => name==='inbox_mark_all_read'
+    ? humanInboxMarkAllRead({idempotency_key:key},identity)
+    : humanMessagePost({space_id:'room',content:'Hello',idempotency_key:key},identity);
+
+  test(name+' refuses credentialless retries before the receipt transaction',async t=>{
+    const queries:string[]=[];
+    t.mock.method(pg.Pool.prototype,'query',async (q:{text:string})=>{
+      queries.push(q.text);
+      return {rows:[['membership',ctx.role]]};
+    });
+    const transaction=t.mock.method(db,'transaction',async()=>{throw Error('unexpected transaction');});
+    const reply=await call(ctx,'missing');
+    assert.equal(reply.isError,true);
+    assert.equal(reply.content[0]!.text,'FORBIDDEN: This connection cannot perform the requested action.');
+    assert.equal(transaction.mock.callCount(),0);
+    assert.equal(queries.length,1);
+    assert.match(queries[0]!,/from "org_members".*is_active/is);
+  });
+
+  test(name+' with a live credential cannot infer first use from missing history',async t=>{
+    const identity=personal();
+    let active=true;
+    const trace:string[]=[];
+    const client={
+      release(){},
+      async query({text}:{text:string},values:unknown[]=[]){
+        if(text.includes('pg_try_advisory')){trace.push('lock');return {rows:[{acquired:true}]};}
+        if(text.includes('from "org_members"') && text.includes('is_active') && text.includes('for share')
+            && values.includes(identity.org_id) && values.includes(identity.user_id)){
+          trace.push('member');return {rows:active?[[identity.role]]:[]};
+        }
+        if(text.includes('from "mcp_tokens"') && text.includes('revoked_at" is null') && text.includes('for share')
+            && values.includes(identity.token_id) && values.includes(identity.org_id) && values.includes(identity.user_id)){
+          trace.push('token');return {rows:[[identity.scopes]]};
+        }
+        if(text.includes('from "native_create_requests"')){trace.push('lookup');return {rows:[]};}
+        trace.push(text);
+        if(!['begin','rollback'].includes(text))throw Error('unexpected effect');
+        return {rows:[]};
+      },
+    };
+    Object.defineProperty(db.$client,'connect',{configurable:true,value:async()=>client});
+    t.after(()=>{Reflect.deleteProperty(db.$client,'connect');});
+    t.mock.method(pg.Pool.prototype,'query',async (q:{text:string})=>{
+      trace.push(/from "org_members".*is_active/is.test(q.text)?'recheck':q.text);
+      return {rows:active?[['membership',identity.role]]:[]};
+    });
+    if(name==='inbox_mark_all_read'){
+      active=false;
+      const denied=await call(identity,'inactive');
+      assert.equal(denied.isError,true);
+      assert.equal(denied.content[0]!.text,'Workspace membership required');
+      assert.deepEqual(trace.splice(0),['begin','lock','member','rollback','recheck']);
+      active=true;
+    }
+    const answer=await call(identity,name==='message_post'?'lost':'active');
+    assert.equal(answer.isError,true);
+    assert.equal(answer.content[0]!.text,'UNKNOWN_COMPLETION: Check the original receipt before trying again.');
+    assert.deepEqual(trace,['begin','lock','member','token','lookup','rollback','recheck']);
+  });
+}
+
 test('one statement distinguishes an active empty inbox from inactive access', async t => {
+  const identity = personal();
   let active = false;
   const queries: string[] = [];
-  let receipts = 0;
+  let receiptQueries = 0;
   t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
     if (q.text.includes('client_id')) {
-      if (q.text.startsWith('insert')) receipts++;
+      receiptQueries++;
       return {rows: []};
     }
     queries.push(q.text);
     return {rows: active ? [{marked_read: 0}] : []};
   });
-  assert.equal((await humanInboxMarkAllRead({idempotency_key: 'inactive'}, ctx)).isError, true);
-  assert.equal(receipts, 0);
+  const inactive = await humanInboxMarkAllRead({}, identity);
+  assert.equal(inactive.isError, true);
+  assert.equal(inactive.content[0]!.text, 'Workspace membership required');
+  assert.equal(receiptQueries, 0);
   active = true;
-  const result = await humanInboxMarkAllRead({idempotency_key: 'active'}, ctx);
+  const result = await humanInboxMarkAllRead({}, identity);
   assert.deepEqual(JSON.parse(result.content[0]!.text), {marked_read: 0});
-  assert.equal(receipts, 1);
+  assert.equal(receiptQueries, 0); // Unkeyed calls have no receipt or fallback lookup.
   assert.equal(queries.length, 2);
   for (const q of queries) assert.match(q, /org_members.*is_active.*for share.*update.*notifications/is);
 });
 
 test('a post losing room access during preparation stops under the delivery lock', async t => {
   const queries: string[] = [];
+  const identity = personal();
   let inside = false;
+  let locks = 0;
   t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => {
     inside = true;
     try { return await fn(db); } finally { inside = false; }
@@ -79,17 +150,19 @@ test('a post losing room access during preparation stops under the delivery lock
   t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
     queries.push(q.text);
     if (inside) {
+      locks++;
       assert.match(q.text, /from "spaces".*join "space_members".*join "org_members".*is_active.*for share/is);
       return {rows: []};
     }
-    if (q.text.includes('from "org_members"')) return {rows: [['membership','guest']]};
+    if (q.text.includes('from "org_members"')) return {rows: [['membership',identity.role]]};
     if (q.text.includes('from "space_members"')) return {rows: [[q.text.includes('"is_archived"') ? false : 'retained']]};
     return {rows: []};
   });
-  const result = await humanMessagePost({space_id: 'room', content: 'Hello', idempotency_key: 'lost'}, ctx);
+  const result = await humanMessagePost({space_id: 'room', content: 'Hello'}, identity);
   assert.equal(result.isError, true);
   assert.equal(result.content[0]!.text, 'Message destination unavailable');
   assert.ok(!queries.some(q => /^(insert|update)/i.test(q.trim())));
+  assert.equal(locks, 1);
   console.log({postBeforeDenial: queries.length, deliveryLocks: queries.filter(q => /for share/i.test(q)).length});
 });
 

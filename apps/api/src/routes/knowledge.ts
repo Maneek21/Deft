@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { eq, and, desc, ilike, ne, or, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { wikiPages, wikiCitations, messages, users, spaces } from '@deft/db/schema';
@@ -349,6 +350,7 @@ knowledgeRoutes.post('/:spaceId/knowledge', async (c) => {
     if (!type || !title) {
       return c.json({ error: 'type and title are required', code: 'VALIDATION_ERROR' }, 400);
     }
+    if (isKnowledgePageTooLong(content)) return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
 
     // Accept both legacy 4-type names and wiki's 7 types
     const wikiType: WikiType | undefined =
@@ -449,6 +451,20 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
       return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
     }
 
+    if (isKnowledgePageTooLong(body.content)) {
+      const [stored] = await db.select({ content: wikiPages.content }).from(wikiPages)
+        .where(and(
+          eq(wikiPages.id, entryId),
+          eq(wikiPages.org_id, user.org_id),
+          eq(wikiPages.space_id, spaceId),
+          visibleWikiPageCondition(user.id),
+          eq(wikiPages.is_deleted, false),
+        )).limit(1);
+      if (isKnowledgePageTooLong(body.content, stored?.content)) {
+        return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
+      }
+    }
+
     const updates: Record<string, unknown> = {};
     if (body.title !== undefined) updates.title = body.title;
     if (body.content !== undefined) updates.content = body.content;
@@ -459,9 +475,13 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
     }
     updates.updated_at = new Date();
 
+    let tooLong = false;
     const updated = await db.transaction(async (tx) => {
       const [before] = body.content === undefined ? [] : await tx.select({ content: wikiPages.content }).from(wikiPages)
         .where(and(eq(wikiPages.id, entryId), eq(wikiPages.org_id, user.org_id))).for('update');
+      // Another save may have made an over-limit page shorter in the meantime.
+      tooLong = isKnowledgePageTooLong(body.content, before?.content);
+      if (tooLong) return undefined;
       const [row] = await tx.update(wikiPages)
         .set(updates)
         .where(and(
@@ -482,6 +502,7 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
       return row;
     });
 
+    if (tooLong) return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
     if (!updated) {
       return c.json({ error: 'Entry not found', code: 'NOT_FOUND' }, 404);
     }

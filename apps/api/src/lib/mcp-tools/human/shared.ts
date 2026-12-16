@@ -12,6 +12,9 @@ import { toPlainText } from '../../plain-text.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../../people-visibility.js';
 
 export type HumanToolContext = {
+  /** Server performance.now() at ingress. Absent for direct non-HTTP callers. */
+  readonly requestStartedAtMs?: number;
+  readonly afterResponse?: (finish: () => Promise<void>) => void;
   org_id: string;
   user_id: string;
   role: 'owner' | 'admin' | 'member' | 'guest';

@@ -18,6 +18,7 @@ import { agentEmployees, messages, orgMembers, orgs, spaceMembers, spaces, userG
 import { db } from './db.js';
 import { DEFTY_EMAIL, ensureDeftyMembership } from './ensure-defty-membership.js';
 import { BROADCAST_HANDLES, parseMentions } from './mentions.js';
+import { hasCanonicalDeftyMention, removeLegacyMentionTokens } from './legacy-mention-tokens.js';
 import { decodeOrgAIConfig, resolveReasonProvider, resolveReasonProviderFromConfig,
   type OrgAIConfigStored, type ResolvedReasonProvider } from './org-ai-config.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
@@ -102,7 +103,7 @@ export type NormalizedChatContent =
  */
 export async function normalizeChatMentions(orgId: string, content: string): Promise<NormalizedChatContent> {
   let normalizedContent = content;
-  if (!/<@[^|]+\|Defty?>/i.test(normalizedContent)) {
+  if (!hasCanonicalDeftyMention(normalizedContent)) {
     const hasLegacyAgent = /(^|[^\p{L}\p{M}\p{N}_])@(defty|deft|agent)\b/iu.test(normalizedContent);
     if (hasLegacyAgent) {
       const deftyUserId = await ensureDeftyMembership(orgId);
@@ -113,7 +114,7 @@ export async function normalizeChatMentions(orgId: string, content: string): Pro
     }
   }
 
-  const plainMentionScan = normalizedContent.replace(/<@[^|>]+\|[^>]+>/g, '');
+  const plainMentionScan = removeLegacyMentionTokens(normalizedContent);
   if (/(^|[^a-z0-9_])@[a-z0-9_-]/i.test(plainMentionScan)) {
     const agentIdentities = await db
       .select({

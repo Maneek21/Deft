@@ -8,8 +8,7 @@ import { liveHumanCalendarEventCondition } from '../../../calendar-event-visibil
 import { createNativeCalendarEventInTransaction } from '../../../native-calendar.js';
 import { validateCalendarEventRange } from '../../../calendar-event-range.js';
 import { type HumanToolContext, requireScope, type HumanToolDescriptor } from '../shared.js';
-import { withActiveReplay } from './tasks.js';
-import { withIdempotency } from '../idempotency.js';
+import { withActiveReplay, withCheckedReceipt } from './tasks.js';
 import { read, write, id, limit, iso } from '../schema-helpers.js';
 
 export async function humanEventsQuery(args: { limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -209,7 +208,7 @@ export async function humanCalendarEventCancel(args: Record<string, unknown>, ct
   if (typeof id !== 'string') return errorResult('event_id is required');
   const missing = () => errorResult('Event not found or not deletable');
   let replayed = false;
-  const result = await withIdempotency('calendar_event_cancel', args, ctx, () => db.transaction(async tx => {
+  const result = await withCheckedReceipt('calendar_event_cancel', args, ctx, () => db.transaction(async tx => {
     if (!await lockEventOwner(tx, ctx)) return missing();
     const target = ownedNativeEvent(ctx, id);
     const [current] = await tx.select({id: events.id}).from(events).where(target).limit(1).for('update');

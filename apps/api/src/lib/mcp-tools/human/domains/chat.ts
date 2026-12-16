@@ -2,7 +2,7 @@ import { McpWriteError } from '../../../mcp-intent.js';
 import { runMcpWrite } from '../../../mcp-receipts.js';
 import { mcpResourceUrl } from '../../../public-url.js';
 import { resolveHumanSpace } from './people.js';
-import { currentRoomNameSql, liveRoomPersonSql, activeHumanMemberSql } from './tasks.js';
+import { currentRoomNameSql, liveRoomPersonSql, activeHumanMemberSql, withCheckedReceipt } from './tasks.js';
 import { and, desc, eq, inArray, isNull, ne, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { db, type DbTransaction } from '../../../db.js';
 import { messageAuthorForAgentsSql } from '../../../message-author-for-agents.js';
@@ -38,7 +38,7 @@ import {
   resolveActiveMember,
   type HumanToolDescriptor,
 } from '../shared.js';
-import { withIdempotency } from '../idempotency.js';
+import { getActiveOrgMembership } from '../../../org-membership.js';
 
 function unexpiredToken(ctx:HumanToolContext) {
   return sql`SELECT 1 FROM oauth_access_tokens
@@ -504,7 +504,7 @@ async function deliver(ctx: HumanToolContext, tool: ChatOperation, target: Desti
     if (!(error instanceof McpWriteError)) throw error;
     // The call recorder recognizes UNKNOWN_COMPLETION. Keep the stronger
     // unkeyed guidance because repeating this call is a new send.
-    if (error.code === 'UNKEYED_COMPLETION_UNKNOWN') return errorResult('UNKNOWN_COMPLETION: ' + error.message);
+    if (error.code === 'UNKEYED_COMPLETION_UNKNOWN') return errorResult('UNKNOWN_COMPLETION: Verify the message in chat before taking further action. Do not retry automatically.');
     return errorResult(error.code + ': ' + error.message);
   }
   // Nothing after commit can be classified as a transaction rollback.
@@ -521,11 +521,11 @@ function checkMentionLimit(content: string) {
   }
 }
 
-function retryGuidance(result: ToolResult) {
-  if (result.isError && result.content[0]?.text.startsWith('UNKNOWN_COMPLETION:')) {
-    return errorResult('UNKNOWN_COMPLETION: Verify the message in chat before taking further action. Do not retry automatically.');
-  }
-  return result;
+async function connectionRefusal(ctx: HumanToolContext) {
+  // The credential join already checks membership. Preserve the workspace
+  // refusal when there is no credential to join against.
+  if (!ctx.token_id && !await getActiveOrgMembership(ctx.org_id, ctx.user_id)) return errorResult('Workspace membership required');
+  if (!await currentConnection(ctx)) return errorResult('FORBIDDEN: Invalid connection');
 }
 
 export async function humanMessagePost(args: { space_id?: string; content?: string; parent_id?: string; idempotency_key?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -539,8 +539,9 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
   const rawContent = typeof args.content === 'string' ? args.content.trim() : '';
   if (!rawContent) return errorResult('message_post requires content');
   const target: Destination & {spaceId: string} = {kind: threadId ? 'thread' : 'space', spaceId, threadId};
-  return withIdempotency('message_post', args, ctx, async () => {
-    if (!await currentConnection(ctx)) return errorResult('FORBIDDEN: Invalid connection');
+  return withCheckedReceipt('message_post', args, ctx, async () => {
+    const refusal = await connectionRefusal(ctx);
+    if (refusal) return refusal;
     const limit = checkMentionLimit(rawContent);
     if (limit) return limit;
     const room = await checkRoom(ctx, spaceId, 'message_post: space not found or not visible to user',
@@ -557,7 +558,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
     if (!normalized.ok) return errorResult(`message_post: ${normalized.error}`);
     const content = normalized.content;
     return deliver(ctx, 'message_post', target, parentId, content, room);
-  }, {transaction: deliveryAdapter(ctx, 'message_post', target)}).then(retryGuidance);
+  }, {transaction: deliveryAdapter(ctx, 'message_post', target)});
 }
 
 type HumanSendMessageArgs = {
@@ -609,8 +610,9 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
   const destination: Destination = threadId ? {kind: 'thread', threadId,spaceId:directSpace.space_id}
     : hasSpace ? {kind: 'space', spaceId: directSpace.space_id}
     : {kind: 'dm', recipient: userId};
-  return withIdempotency('send_message', args, ctx, async () => {
-    if (!await currentConnection(ctx)) return errorResult('FORBIDDEN: Invalid connection');
+  return withCheckedReceipt('send_message', args, ctx, async () => {
+    const refusal = await connectionRefusal(ctx);
+    if (refusal) return refusal;
     const limit = checkMentionLimit(rawContent);
     if (limit) return limit;
     let spaceId: string | null = null;
@@ -673,7 +675,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
     if (!normalized.ok) return errorResult(`send_message: ${normalized.error}`);
     return deliver(ctx, 'send_message', {kind: targetKind, spaceId, recipient: targetUser?.id, threadId},
       parentId, normalized.content, room);
-  }, {transaction: deliveryAdapter(ctx, 'send_message', destination)}).then(retryGuidance);
+  }, {transaction: deliveryAdapter(ctx, 'send_message', destination)});
 }
 
 export async function humanThreadFetch(args: { parent_message_id?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {

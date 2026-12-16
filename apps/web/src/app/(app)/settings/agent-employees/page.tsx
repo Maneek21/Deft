@@ -30,6 +30,7 @@ import { agentStateLabel } from '@/lib/agent-state';
 import { agentConnectionStatus, agentEmployeeLifecycle } from '@/lib/agent-employee-status';
 import { getSocket } from '@/lib/socket';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { atDailyLimit, dailyActionsText, DAILY_LIMIT_REACHED } from '@/lib/agent-daily-limit';
 
 type AgentEmployee = {
   id: string;
@@ -335,6 +336,7 @@ export default function AgentEmployeesPage() {
             const lifecycleTone = STATUS_TONES[lifecycle.tone];
             const connectionTone = STATUS_TONES[connection.tone];
             const state = agentStateLabel(emp);
+            const limitReached = atDailyLimit(emp.daily_action_count, emp.max_daily_actions);
             return (
             <div
               key={emp.id}
@@ -387,8 +389,13 @@ export default function AgentEmployeesPage() {
                       )}
                     </div>
                     <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-                      {emp.daily_action_count ?? 0}/{emp.max_daily_actions} actions today
+                      {dailyActionsText(emp.daily_action_count, emp.max_daily_actions)}
                     </span>
+                    {limitReached && (
+                      <span data-daily-limit="" className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium" style={STATUS_TONES.amber}>
+                        {DAILY_LIMIT_REACHED}
+                      </span>
+                    )}
                     <div className="flex items-center gap-1">
                       <div
                         className="w-2 h-2 rounded-full"
@@ -409,7 +416,9 @@ export default function AgentEmployeesPage() {
                   An agent that is or was an owner or admin is the owner's to pause or delete. */}
               {canManageAgent(emp.management) ? (
               <div className="ml-11 flex flex-shrink-0 flex-wrap items-center gap-3 md:ml-0">
-                {emp.unhealthy && emp.management?.can_manage !== false && (
+                {/* Its usage page: today's count and, for owners and admins, the reset; for a stopped agent, recovery too.
+                    Only for someone who may manage this agent, as Recovery options always was. */}
+                {emp.management?.can_manage !== false && (emp.unhealthy ? (
                   <Link
                     href={`/settings/agent-employees/${emp.id}/heartbeats`}
                     aria-label={`Recovery options for ${emp.name}`}
@@ -417,7 +426,15 @@ export default function AgentEmployeesPage() {
                   >
                     Recovery options
                   </Link>
-                )}
+                ) : (
+                  <Link
+                    href={`/settings/agent-employees/${emp.id}/heartbeats`}
+                    aria-label={`Usage for ${emp.name}`}
+                    className="deft-btn deft-btn-secondary deft-btn-sm"
+                  >
+                    Usage
+                  </Link>
+                ))}
                 {/* Toggle switch */}
                 <button
                   type="button"

@@ -8,6 +8,7 @@ import { ensureDeftyEmployee } from '../lib/ensure-defty-membership.js';
 import { canonicalDeftyActionSql, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { currentEmployeeMessageAuthoritySql, currentEmployeeSpaceAuthoritySql } from '../lib/agent-channel-authority.js';
 import { readFrozenTarget, TARGET_KEY } from '../lib/wiki-proposal-target.js';
+import { raiseApprovalAttention } from '../lib/speed-inbox-refresh.js';
 import {
   WIKI_CREATE_TARGET_UNAVAILABLE_ERROR,
   WIKI_TARGET_UNAVAILABLE_ERROR,
@@ -612,6 +613,7 @@ workIntentRoutes.post('/:id/retry', async (c) => {
     };
   });
 
+  await raiseApprovalAttention(user.org_id, retry.action_id);
   return c.json({
     success: true,
     intent: {

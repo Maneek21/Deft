@@ -3,12 +3,16 @@ import { randomUUID } from 'node:crypto';
 import type { ToolResult } from './mcp-tools/types.js';
 
 const short: Record<string,string> = {
+  calendar_list:'Native and imported events by time range.',
+  inbox_list:'Your notifications.',
+  project_list:'Active workspace projects.',
+  tool_describe:'Tools by name or group. Narrow broad matches.',
   activity_query:'Read recent activity for your connections.',
   agent_employee_get:'Read employee health and limits.',
-  attention_digest:'Check unread messages, mentions, tasks and meetings.',
+  attention_digest:'Unread messages, mentions, tasks and meetings.',
   attention_list:'List items needing attention and updates.',
-  document_get:'Read a document or spreadsheet by ID.',
-  document_search:'Find accessible documents and spreadsheets by keyword.',
+  document_get:'Document or spreadsheet by ID.',
+  document_search:'Accessible documents and spreadsheets by keyword.',
   drive_list:'List drives or browse a drive by ID.',
   events_query:'Query visible events with calendar access.',
   member_list:'Find visible workspace members.',
@@ -22,9 +26,9 @@ const short: Record<string,string> = {
   module_record_task_links:'List visible tasks linked to a record.',
   platform_context:'Read workspace context for this connection.',
   project_progress:'Summarize task progress in a project.',
-  resolve_member:'Resolve a name or email. Confirm ambiguous matches.',
+  resolve_member:'Name or email. Confirm ambiguous matches.',
   resolve_project:'Resolve a project name, prefix or task key.',
-  resolve_space:'Resolve a room name to a visible ID.',
+  resolve_space:'Visible room ID by name.',
   resolve_targets:'Resolve several names. Confirm ambiguous matches.',
   sheet_read_range:'Read a bounded A1 range.',
   task_saved_view_get:'Read saved task filters and layout.',
@@ -32,18 +36,18 @@ const short: Record<string,string> = {
   team_get:'Resolve a team by ID, handle or query.',
   team_list:'List visible teams.',
   team_workload:'Summarize recent team workload.',
-  workspace_capabilities:'Check access, limits and how to request updates. Use tools/list for installed Apps.',
-  task_get:'Read a task with recent activity.',
+  workspace_capabilities:'Access, limits, update requests. Installed Apps via tools/list.',
+  task_get:'Task and recent activity.',
   task_query:'Find visible tasks by status, project or assignee.',
-  list_my_tasks:'List assigned tasks. Use paged=true when available for bounded pages. Merge repeats by ID.',
+  list_my_tasks:'Assigned tasks. paged=true for bounded pages. Merge repeats by ID.',
   task_update:'Change a task. patch.comment and patch.due_date are ignored and rejected alone. Use comment_on_task or task_bulk_update. New employee assignments may dispatch work.',
   task_create:'Create a task and optional subtasks. Use exact IDs, never guess. Employee assignment attempts dispatch, without guaranteeing completion.',
-  task_bulk_update:'Apply one change to up to 50 tasks together. Set due_date to null to clear it.',
+  task_bulk_update:'Update up to 50 tasks together. Clear due_date with null. Unkeyed calls run independently. Check state before retrying.',
   task_transition:'Change one task status.',
   task_saved_view_create:'Save filters and layout. Shared views are visible to others.',
   send_message:'Send as the connected person to a space, thread or DM. Use exact IDs, never guess. Prefer over message_post.',
   message_post:'Post as the connected person. Prefer send_message.',
-  messages_recent:'Get recent visible messages.',
+  messages_recent:'Recent visible messages.',
   messages_search:'Search visible messages.',
   thread_fetch:'Read a message and its replies.',
   project_archive:'Archive or restore a project without deleting its tasks.',
@@ -60,14 +64,30 @@ const short: Record<string,string> = {
   inbox_mark_all_read:'Mark all unread notifications read.',
   approval_approve:'Approve and execute a pending action assigned to you. Inspect the effects first.',
   approval_reject:'Reject an assigned pending action.',
-  search:'Search readable sources and return stable IDs for fetch.',
-  fetch:'Read one result using the exact ID from search.',
-  document_edit:'Edit by revision or submit a suggestion under the person’s edit setting. Check the outcome.',
-  sheet_write_cells:'Write cells by revision. Check whether applied or proposed.',
+  search:'Readable sources with stable fetch IDs.',
+  fetch:'Exact search result ID.',
+  document_edit:'This tool is not available yet.',
+  sheet_write_cells:'This tool is not available yet.',
+  document_comment:'This tool is not available yet.',
   module_record_bulk_create:'Propose up to 100 records for review. Does not directly create records.',
   module_record_update:'Replace specified fields or relations at the expected revision.',
   module_record_archive:'Archive one record at its expected revision.',
   module_record_task_unlink:'Remove a task link without deleting the task.',
+};
+
+const taskDescriptions: Record<string, string> = {
+  comment_on_task:'Comment as yourself on visible tasks. Reuse keys only for the same intent.',
+  project_create:'Create a project with fixed workflow defaults.',
+  project_get:'Project by ID with task counts and visible linked spaces.',
+  project_progress:'Project task progress.',
+  task_create:'Create a task and optional subtasks. Exact IDs, never guess. Employee assignment attempts dispatch without guaranteed completion.',
+  task_query:'Visible tasks by status, project or assignee.',
+  task_saved_view_create:'Save layout and filters. Others see shared views.',
+  task_saved_view_get:'Saved filters and layout.',
+  task_saved_view_list:'Your personal and shared views.',
+  task_update:'patch.comment and patch.due_date are ignored and rejected alone. Use comment_on_task or task_bulk_update. New employee assignments may dispatch work.',
+  team_workload:'Recent team workload.',
+  task_bulk_update:'50 tasks. null clears due_date. Unkeyed calls repeat. Check before retrying.',
 };
 
 export const starterNames = new Set([
@@ -76,7 +96,7 @@ export const starterNames = new Set([
   'document_get','calendar_list','inbox_list',
 ]);
 
-export function compactSchema(schema: Record<string,unknown>, employee = false) {
+export function compactSchema(schema: Record<string,unknown>, employee = false, shortTasks = false) {
   const rest = { ...schema };
   delete rest.title;
   const name = String(schema.name);
@@ -92,7 +112,8 @@ export function compactSchema(schema: Record<string,unknown>, employee = false) 
         || /ignored|reject|clear|permission|replace|visible|shared|confirm|exact|revision|omit|overwrite|notify/i.test(v))
       .map(([key,v]) => [key,['const','enum','default','examples'].includes(key) ? v : compact(v)]));
   }
-  return { ...rest, name, description:employee ? description : short[name] ?? description, inputSchema:compact(schema.inputSchema) };
+  const personal = (shortTasks ? taskDescriptions[name] : undefined) ?? short[name] ?? description;
+  return { ...rest, name, description:employee ? description : personal, inputSchema:compact(schema.inputSchema) };
 }
 
 export const describeInput = z.object({ query:z.string().trim().min(1).max(80).optional(),

@@ -745,12 +745,8 @@ async function emitAttention(event: 'attention:new' | 'attention:updated', item:
   }
 }
 
-export async function upsertAttentionItem(
-  draft: AttentionDraft,
-  options: { deliver?: boolean; executor?: Pick<typeof db, 'select' | 'insert'>;
-    afterCommit?: (effect: () => Promise<void>) => void } = {},
-): Promise<typeof attentionItems.$inferSelect | null> {
-  const executor = options.executor ?? db;
+/** The item this source event already raised for the user (null: raised, the item gone); undefined when it has not. */
+async function raisedAttentionItem(draft: AttentionDraft, executor: Pick<typeof db, 'select'>) {
   const [existingEvent] = await executor
     .select({ attention_item_id: attentionEvents.attention_item_id })
     .from(attentionEvents)
@@ -761,14 +757,23 @@ export async function upsertAttentionItem(
       eq(attentionEvents.event_type, 'source_event'),
     ))
     .limit(1);
-  if (existingEvent) {
-    const [existingItem] = await executor
-      .select()
-      .from(attentionItems)
-      .where(eq(attentionItems.id, existingEvent.attention_item_id))
-      .limit(1);
-    return existingItem ?? null;
-  }
+  if (!existingEvent) return undefined;
+  const [existingItem] = await executor
+    .select()
+    .from(attentionItems)
+    .where(eq(attentionItems.id, existingEvent.attention_item_id))
+    .limit(1);
+  return existingItem ?? null;
+}
+
+export async function upsertAttentionItem(
+  draft: AttentionDraft,
+  options: { deliver?: boolean; executor?: Pick<typeof db, 'select' | 'insert'>;
+    afterCommit?: (effect: () => Promise<void>) => void } = {},
+): Promise<typeof attentionItems.$inferSelect | null> {
+  const executor = options.executor ?? db;
+  const raised = await raisedAttentionItem(draft, executor);
+  if (raised !== undefined) return raised;
 
   const now = draft.occurredAt ?? new Date();
   const [item] = await executor
@@ -1082,9 +1087,16 @@ async function itemsNamingSwitchedOffSpreadsheets(items: ReadonlyArray<{ id: str
   return new Set(rows.map((row) => row.id));
 }
 
+/**
+ * The rows `userId` may still see, each with its current stored row; a row
+ * hidden or changed since it was read is left out. Hidden rows are resolved
+ * as below, but only those named in `options.resolve` when it is given: the
+ * rest are checked only, never written.
+ */
 export async function filterVisibleAttentionItems<T extends typeof attentionItems.$inferSelect>(
   userId: string,
   rows: T[],
+  options: { resolve?: ReadonlySet<string> } = {},
 ): Promise<T[]> {
   if (rows.length === 0) return [];
   // The rows' types and approval kinds read on the snapshot the check runs on,
@@ -1094,7 +1106,7 @@ export async function filterVisibleAttentionItems<T extends typeof attentionItem
     .where(and(theseRows, visibleAttentionCondition(userId, sourceTypes))));
   const visible = await readVisible();
   const allowed = new Set(visible.map((item) => item.id));
-  const hidden = rows.filter((item) => !allowed.has(item.id));
+  const hidden = rows.filter((item) => !allowed.has(item.id) && (!options.resolve || options.resolve.has(item.id)));
   // Keep existing approvals held back while their reviewer lacks authority;
   // missing sources are resolved, as are inaccessible message/notification sources.
   const actionIds = hidden.filter((item) => item.source_type === 'agent_action').map((item) => item.source_id);
@@ -1271,7 +1283,36 @@ export async function syncApprovalToAttention(
 ) {
   if (action.approval_status !== 'pending' || action.approval_tier === 'auto') return [];
   const userIds = await ensureActionApprovers(action, options?.reviewers);
-  return Promise.all(userIds.map((userId) => upsertAttentionItem(approvalToAttentionDraft(action, userId), options)));
+  const drafts = userIds.map((userId) => approvalToAttentionDraft(action, userId));
+  const raised = await Promise.all(drafts.map((draft) => raisedAttentionItem(draft, db)));
+  if (raised.every((item): item is typeof attentionItems.$inferSelect | null => item !== undefined)) return raised;
+  // Something to write. The save and a Needs-you read can both have found nothing, so writing takes the action's
+  // lock, held until commit, and the upsert looks again under it: the second writer changes nothing (no second
+  // event, nothing seen or snoozed opens again). Events and pushes go out after the commit.
+  const effects: Array<() => Promise<void>> = [];
+  const items = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`approval-attention:${action.org_id}:${action.id}`}, 0))`);
+    // Rows are locked in the order removing a member takes them: account, action, attention. Each item and event
+    // insert key-shares its owner's account (foreign key), the strongest lock this transaction takes on it, so it is
+    // taken here: asked for after the action, it would deadlock with a removal that holds the account.
+    await tx.select({ id: users.id }).from(users).where(inArray(users.id, userIds)).orderBy(users.id).for('key share');
+    // A decision (approve, reject, expiry) takes the action row first and closes its items after that commits.
+    // Holding the row shared until this commit means either the closing sees these items, or this sees the decision.
+    const [pending] = await tx.select({ id: agentActions.id }).from(agentActions)
+      .where(and(eq(agentActions.id, action.id), eq(agentActions.org_id, action.org_id),
+        eq(agentActions.approval_status, 'pending'), ne(agentActions.approval_tier, 'auto')))
+      .for('share');
+    if (!pending) return [];
+    const written: Array<typeof attentionItems.$inferSelect | null> = [];
+    for (const [index, draft] of drafts.entries()) {
+      const found = raised[index];
+      written.push(found !== undefined ? found : await upsertAttentionItem(draft,
+        { deliver: options?.deliver, executor: tx, afterCommit: (effect) => effects.push(effect) }));
+    }
+    return written;
+  });
+  for (const effect of effects) await effect();
+  return items;
 }
 
 export async function ensureAttentionBackfillForUser(params: { orgId: string; userId: string; role: string }) {

@@ -3,13 +3,13 @@ import { createHash } from 'node:crypto';
 import pg from 'pg';
 import test from 'node:test';
 import { registerHooks } from 'node:module';
-import { ActorLimits, callOutcome, canonicalName, finalHints, permittedRole } from '../src/lib/headless-platform-policy.js';
+import { ActorLimits, guestReceiptIsSafe, callOutcome, canonicalName, finalHints, permittedRole } from '../src/lib/headless-platform-policy.js';
 
 test('aliases and final hints cannot inherit authority', () => {
   for (const key of ['constructor', 'toString', '__proto__']) assert.equal(canonicalName(key, {}), '');
   assert.equal(canonicalName('old', { old: 'new' }), 'new');
   for (const [name, write, destructive] of [
-    ['task_get', false, false], ['send_message', true, false], ['project_archive', true, true],
+    ['module_record_task_unlink',true,true], ['task_get', false, false], ['send_message', true, false], ['project_archive', true, true],
     ['approval_approve', true, true], ['document_edit', true, true], ['inbox_mark_all_read', true, true],
   ] as const) {
     const hints = finalHints(name, write);
@@ -22,9 +22,23 @@ test('aliases and final hints cannot inherit authority', () => {
   assert.ok(!permittedRole('member', 'agent_employee_update_state'));
 });
 
+test('guest completion envelopes cannot carry an old projection',()=>{
+  const text=JSON.stringify({status:'already_completed',replayed:true});
+  const result={content:[{type:'text' as const,text}]};
+  assert.ok(guestReceiptIsSafe(result,true));
+  assert.ok(!guestReceiptIsSafe(result,false));
+  assert.ok(!guestReceiptIsSafe({...result,isError:true},true));
+  assert.ok(!guestReceiptIsSafe({content:[{type:'image' as 'text',text}]},true));
+  assert.ok(!guestReceiptIsSafe({...result,structuredContent:{id:'old'}},true));
+  assert.ok(!guestReceiptIsSafe({content:[...result.content,...result.content]},true));
+  assert.ok(!guestReceiptIsSafe({content:[{type:'text',text:JSON.stringify({...JSON.parse(text),id:'old'})}]},true));
+});
+
 test('records separate refusal, pending approval, replay and uncertain writes',()=>{
   const answer=(text:string,isError=false)=>({content:[{type:'text' as const,text}],isError});
   assert.equal(callOutcome('task_create',answer('UNKNOWN_COMPLETION: check first',true)),'uncertain');
+  assert.equal(callOutcome('task_bulk_update',{...answer('This attempt made no change.',true),
+    structuredContent:{code:'ATTEMPT_NOT_APPLIED',retryable:true}}),'refused');
   assert.equal(callOutcome('task_create',answer('FORBIDDEN: private',true)),'refused');
   assert.equal(callOutcome('module_record_bulk_create',answer('{"status":"pending_retry_approval"}')),'pending');
   assert.equal(callOutcome('task_get',answer('{"status":"pending_retry_approval","replayed":true}')),'ok');
@@ -57,7 +71,6 @@ test('same authority matrix on legacy and JSON-RPC calls', async t => {
           if (name !== 'parcel_read') return;
           return async () => ({ count:++globalThis.platformApps.calls });
         };`
-      : specifier === '../lib/oauth-mcp.js' ? 'export const auditOAuth = async entry => globalThis.platformRecords.push(entry);'
       : specifier === '../lib/db.js' ? `
         export const db = { execute: async () => {}, insert: () => ({ values: entry => ({ onConflictDoNothing: async () => {
           if (!globalThis.platformRecords.some(r => r.id === entry.id)) globalThis.platformRecords.push(entry);
@@ -148,6 +161,13 @@ test('same authority matrix on legacy and JSON-RPC calls', async t => {
     } while (cursor);
     assert.ok(names.has('send_message'));
   }
+  for(const path of ['/','/tools/list']){
+    const params={_meta:{'deft/static':true}};
+    const response=await mcpServerV1Routes.request(path,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer fixture'},
+      body:JSON.stringify(path==='/'?{jsonrpc:'2.0',id:1,method:'tools/list',params}:params)});
+    const body=await response.json() as any;
+    assert.ok(body.error && !body.tools && !body.result);
+  }
   Object.assign(actor,{token_id:undefined,scopes:[],gateway_employees:[{employee_id:'employee',slug:'helper',disabled_tools:[]}]});
   const legacy=await catalog('/','legacy');
   assert.ok(legacy.bytes<=65536&&!legacy.nextCursor);
@@ -170,6 +190,10 @@ test('same authority matrix on legacy and JSON-RPC calls', async t => {
   assert.doesNotMatch(answer,/delete from|params:|bad/i);
   assert.equal(records.pop().metadata.outcome,'refused');
   for (const path of ['/','/tools/list']) {
+    const group=await catalog(path,'group:tasks');
+    assert.ok(group.bytes<=49152 && !group.nextCursor);
+    assert.ok(group.tools.some((tool:any)=>tool.name==='task_create'));
+    assert.ok(group.tools.every((tool:any)=>!['send_message','calendar_list'].includes(tool.name)));
     const reads = new Set<string>();
     let cursor:string|undefined;
     do {

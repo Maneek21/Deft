@@ -27,7 +27,7 @@ test('exact keyset, one reconciliation pass and complete version-bound Unicode b
   const body = '🙂abc'.repeat(400);
   const adapter = {
     async boundedAssignedTaskPage(_args: unknown, _ctx: unknown, after?: {id:string}) {
-      return after ? { items:[{ id:'b', updated_at:'v' }] } : { items:[{ id:'c', updated_at:'v' }], next:{id:'c', updated_at:'v'} };
+      return after ? { items:[{ id:'b', updated_at:'v' }] } : { items:[{ id:'c', updated_at:'v', description_truncated:true }], next:{id:'c', updated_at:'v'} };
     },
     async taskBodyPage(_ctx: unknown, _id: string, _field: string, after?: {offset:number;version:string}) {
       if (after) assert.equal(after.version, 'v');
@@ -40,6 +40,7 @@ test('exact keyset, one reconciliation pass and complete version-bound Unicode b
   let cursor: string | undefined;
   do {
     const page = await taskPage(actor, {cursor}, adapter);
+    assert.equal(page.page.truncated,page.items[0]?.id==='c');
     seen.push(...page.items.map(row => String(row.id)));
     cursor = page.page.next_cursor ?? undefined;
   } while (cursor && seen.length < 8);
@@ -47,6 +48,7 @@ test('exact keyset, one reconciliation pass and complete version-bound Unicode b
   let text = '';
   do {
     const page = await taskPage(actor, {cursor, task_id:'c', field:'description'}, adapter);
+    assert.equal(page.page.truncated,!!page.page.next_cursor);
     text += page.items[0]!.text;
     cursor = page.page.next_cursor ?? undefined;
   } while (cursor && text.length <= body.length);
@@ -61,4 +63,15 @@ test('catalog pages are complete and reject mid-page catalog changes', () => {
   const second = catalogPage(actor, tools, first.nextCursor);
   assert.deepEqual([...first.tools,...second.tools], tools);
   assert.ok(!second.nextCursor);
+});
+
+test('legacy employee pages stay bound to the exact authenticated employee and policy',()=>{
+  const employee={employee_id:'employee',slug:'bot',trust_level:'standard' as const,disabled_tools:[],unhealthy:false,unhealthy_reason:null};
+  const legacy={org_id:'o',kind:'agent' as const,scopes:[],gateway_employees:[employee]};
+  const cursor=sealPage(legacy,'tools','after');
+  assert.equal(openPage(legacy,'tools',cursor),'after');
+  assert.throws(()=>openPage({...legacy,token_id:'employee'},'tools',cursor));
+  for(const change of [{employee_id:'other'},{unhealthy:true},{disabled_tools:['send_message']}]){
+    assert.throws(()=>openPage({...legacy,gateway_employees:[{...employee,...change}]},'tools',cursor));
+  }
 });

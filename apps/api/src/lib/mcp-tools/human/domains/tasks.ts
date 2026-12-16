@@ -1,18 +1,23 @@
-import { createHash } from 'node:crypto';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import type { PoolClient, QueryConfig } from 'pg';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { env } from '../../../env.js';
 import { DEFTY_EMAIL } from '../../../defty-identity.js';
-import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { McpWriteError } from '../../../mcp-intent.js';
-import { db } from '../../../db.js';
+import { APP_DATABASE_POOL_BUDGET } from '../../../app-database-pool-budget.js';
+import { db, type DbTransaction } from '../../../db.js';
+import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { projectNameSchema } from '../../../input-text.js';
 import { enqueueNativeMentionPublication } from '../../../native-mentions.js';
-import { messages, orgMembers, projects, taskActivity, taskComments, tasks, savedViews } from '@deft/db/schema';
+import { mcpTokens, oauthAccessTokens, oauthAuditEvents, oauthGrants, messages, orgMembers, projects, taskActivity, taskComments, tasks, savedViews } from '@deft/db/schema';
 import { taskAliasColumns, visibleTaskSql } from '../../../task-visibility.js';
 import { projectAliasColumns, visibleProjectSql } from '../../../project-visibility.js';
 import { canShareSavedViews, savedViewProjectRefs, savedViewWriteError, visibleSavedViewSql } from '../../../saved-view-visibility.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../../../task-bundle.js';
-import { bulkUpdateTasks, BulkTaskUpdateError, bulkTaskUpdateSchema, type BulkTaskUpdateInput } from '../../../task-bulk-update.js';
+import { lockHumanBulkActor, BulkTaskUpdateError, bulkTaskUpdateSchema, type BulkTaskUpdateInput } from '../../../task-bulk-update.js';
 import { isTaskStatus, taskPriorityError, type TaskStatus } from '../../../task-priority.js';
 import { queryCompactTasks, type CompactTaskQuery } from '../../../task-compact-query.js';
 import { readableSpaceSql } from '../../../space-membership.js';
@@ -35,11 +40,28 @@ import { getActiveOrgMembership } from '../../../org-membership.js';
 import { isAlreadyCompletedReceipt, withIdempotency } from '../idempotency.js';
 import { personalRetryKey, read, write, id, limit } from '../schema-helpers.js';
 
+// An undecodable match returns before either callback. Keep membership
+// refusal first without changing legitimate execution or projection errors.
+export const withCheckedReceipt: typeof withIdempotency = async (tool, args, ctx, execute, options) => {
+  let handled = false;
+  const result = await withIdempotency(tool, args, ctx, () => {
+    handled = true;
+    return execute();
+  }, {...options, replay: async stored => {
+    handled = true;
+    return options?.replay ? options.replay(stored) : stored;
+  }});
+  if (!handled && result.isError && !await getActiveOrgMembership(ctx.org_id, ctx.user_id)) {
+    return errorResult('Workspace membership required');
+  }
+  return result;
+};
+
 // The shared guest response can also represent an inactive member. Check that
 // case after replay projection without doing another read on initial writes.
 export const withActiveReplay: typeof withIdempotency = async (tool, args, ctx, execute, options) => {
   let executed = false;
-  const result = await withIdempotency(tool, args, ctx, () => {
+  const result = await withCheckedReceipt(tool, args, ctx, () => {
     executed = true;
     return execute();
   }, options);
@@ -376,51 +398,113 @@ function bulkSummary(value: unknown) {
     fields: fields?.filter(field => bulkFields.has(field))};
 }
 
-async function allBulkTasksVisible(ctx: HumanToolContext, ids: string[]) {
-  const rows = await db.select({id: tasks.id}).from(tasks)
-    .where(and(inArray(tasks.id, ids), liveTaskAndProject(ctx), visibleTaskSql(ctx.user_id)));
-  return rows.length === ids.length;
+type BulkArgs = { task_ids?: string[]; updates?: Record<string, unknown>; idempotency_key?: string };
+
+function bulkIdentity(args: BulkArgs, ctx: HumanToolContext, client: string) {
+  const key = typeof args.idempotency_key === 'string' ? args.idempotency_key.trim() : '';
+  if (!key) return undefined;
+  // The legacy index caps keys. Serialize every alias together, but only the
+  // complete trimmed key can authenticate a replay. Never use the lock as proof.
+  const capped = key.slice(0, 160);
+  return {capped, identity: ['explicit', key],
+    lock: JSON.stringify(['task_bulk_update', ctx.org_id, ctx.user_id, client, capped, null])};
 }
 
-function bulkReplay(ctx: HumanToolContext, input: BulkTaskUpdateInput, ids: string[]) {
+type LockedBulkActor = NonNullable<Awaited<ReturnType<typeof lockHumanBulkActor>>>;
+
+async function bulkPreflight(tx: Pick<DbTransaction,'select'>, ctx: HumanToolContext) {
+  const member = tx.select({role: orgMembers.role}).from(orgMembers).where(and(
+    eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.user_id, ctx.user_id), eq(orgMembers.is_active, true)));
+  const [row] = await member;
+  if (!row) return errorResult('Workspace membership required');
+  return bulkCredentialError(tx,ctx,false);
+}
+
+async function bulkCredentialError(tx: Pick<DbTransaction,'select'>, ctx: HumanToolContext, lock: boolean) {
+  const forbidden = errorResult(new McpWriteError('FORBIDDEN').message);
+  // Transport calls carry a verified principal kind. Direct domain calls
+  // still require an active actor and the supplied scopes.
+  const scopes = ctx.scopes.includes('read:tasks') ? ['write:tasks','read:tasks'] : ['write:tasks'];
+  if (ctx.principal_kind === 'human') {
+    if (!ctx.token_id) return forbidden;
+    const token = tx.select({scopes:mcpTokens.scopes}).from(mcpTokens).where(and(
+      eq(mcpTokens.id,ctx.token_id), eq(mcpTokens.org_id,ctx.org_id), eq(mcpTokens.user_id,ctx.user_id),
+      eq(mcpTokens.principal_kind,'human'), isNull(mcpTokens.revoked_at)));
+    const [current] = await (lock ? token.for('share') : token);
+    if (!current || !scopes.every(scope => current.scopes.includes(scope))) return forbidden;
+  } else if (ctx.principal_kind === 'oauth') {
+    if (!ctx.token_id || !ctx.client_id || !ctx.grant_id) return forbidden;
+    const token = tx.select({scopes:oauthAccessTokens.scopes, grant:oauthGrants.scopes}).from(oauthAccessTokens)
+      .innerJoin(oauthGrants, eq(oauthGrants.id,oauthAccessTokens.grant_id)).where(and(
+        eq(oauthAccessTokens.id,ctx.token_id), eq(oauthAccessTokens.org_id,ctx.org_id),
+        eq(oauthAccessTokens.user_id,ctx.user_id), eq(oauthAccessTokens.client_id,ctx.client_id),
+        eq(oauthGrants.id,ctx.grant_id), eq(oauthGrants.org_id,ctx.org_id), eq(oauthGrants.user_id,ctx.user_id),
+        eq(oauthGrants.client_id,ctx.client_id), isNull(oauthGrants.revoked_at), isNull(oauthAccessTokens.revoked_at),
+        sql`${oauthAccessTokens.expires_at} > (clock_timestamp() AT TIME ZONE 'UTC')`));
+    const [current] = await (lock ? token.for('share') : token);
+    if (!current || !scopes.every(scope => current.scopes.includes(scope) && current.grant.includes(scope))) return forbidden;
+  }
+  return undefined;
+}
+
+const bulkProof = z.object({
+  bulkRequest: z.string().regex(/^v3:[a-f0-9]{64}$/),
+  writeOnly: z.boolean(),
+  receiptMac: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+
+function bulkMac(purpose: 'request.v3' | 'receipt.v4' | 'receipt.v5', fields: unknown[]) {
+  return createHmac('sha256', env.ENCRYPTION_KEY)
+    .update(`deft.task_bulk_update.${purpose}\0`)
+    .update(JSON.stringify(fields)).digest('hex');
+}
+
+function bulkReplay(ctx: HumanToolContext, input: BulkTaskUpdateInput, ids: string[], identity: string[]) {
   const writeOnly = !ctx.scopes.includes('read:tasks');
   // Parsed fields have stable order. Arrays retain order and duplicates for
   // comparison, even though visibility is checked once per distinct task.
-  const digest = (credential: unknown) => createHash('sha256').update(JSON.stringify([
-    'task_bulk_update', ctx.org_id, ctx.user_id, credential, input,
-  ])).digest('hex');
   const kind = ctx.principal_kind ?? (ctx.grant_id ? 'oauth' : 'human');
   const credential = kind === 'oauth' && ctx.grant_id ? ['grant', ctx.grant_id] : ['token', ctx.token_id];
-  const fingerprint = 'v2:' + digest([kind, ctx.client_id, credential]);
-  let conflict: ToolResult | undefined;
+  const connection = [kind, ctx.client_id, credential];
+  const bulkRequest = 'v3:' + bulkMac('request.v3', [ctx.org_id, ctx.user_id, connection, input]);
+  const refuse = (code: 'UNKNOWN_COMPLETION' | 'IDEMPOTENCY_CONFLICT') => errorResult(new McpWriteError(code).message);
   return {
-    get conflict() { return conflict; },
     storedAs(answer: ToolResult) {
-      // The legacy reader retains text blocks only. Metadata stays off the
-      // summary used by Settings and is never copied into the public answer.
-      const block = {...answer.content[0]!, _meta: {bulkRequest: fingerprint, writeOnly}};
-      return {...answer, content: [block]};
+      // Keep Settings' text unchanged. Authenticate the stored projection
+      // separately so a rotated key isn't reported as changed user input.
+      const block = answer.content[0]!;
+      const receiptMac = bulkMac('receipt.v5', [identity, bulkRequest, writeOnly, block.text]);
+      return {...answer, content: [{...block, _meta: {bulkRequest, writeOnly, receiptMac}}]};
     },
-    async replay(answer: ToolResult) {
+    async replay(viewer: LockedBulkActor, stored: unknown) {
+      const answer = stored as Partial<ToolResult> | null;
+      if (!Array.isArray(answer?.content) || answer.content.length !== 1 || answer.isError !== false) return refuse('UNKNOWN_COMPLETION');
       const block = answer.content[0];
-      if (!block || answer.isError) return errorResult('Tasks not found');
-      const meta = z.object({_meta: z.object({bulkRequest: z.string(), writeOnly: z.boolean()}).optional()}).safeParse(block);
-      if (!meta.success) return errorResult('Tasks not found');
-      const proof = meta.data._meta;
-      const verified = proof?.bulkRequest === fingerprint;
-      // Earlier hashes can disprove a match but cannot establish the client
-      // and credential family needed to restore a write-only summary.
-      if (proof && !verified && proof.bulkRequest !== digest(ctx.grant_id ?? ctx.token_id)) {
-        conflict = errorResult(new McpWriteError('IDEMPOTENCY_CONFLICT').message);
-        return conflict;
-      }
+      // Without the complete proof, an old summary and a stripped receipt
+      // are indistinguishable. Neither establishes that this request ran.
+      if (!block || block.type !== 'text' || typeof block.text !== 'string' ||
+          !('_meta' in block) || !Object.hasOwn(block, '_meta')) return refuse('UNKNOWN_COMPLETION');
+      const meta = block._meta;
+      if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return refuse('UNKNOWN_COMPLETION');
+      const parsed = bulkProof.safeParse({...meta});
+      if (!parsed.success) return refuse('UNKNOWN_COMPLETION');
+      const proof = parsed.data;
+      const fields = [identity, proof.bulkRequest, proof.writeOnly, block.text];
+      const matches = (version: 'receipt.v4' | 'receipt.v5') =>
+        timingSafeEqual(Buffer.from(bulkMac(version, fields)), Buffer.from(proof.receiptMac));
+      // A v4 explicit key at the cutoff may have lost a suffix.
+      const ambiguous = identity[1]!.length >= 160;
+      if (!matches('receipt.v5') && (ambiguous || !matches('receipt.v4'))) return refuse('UNKNOWN_COMPLETION');
+      if (!timingSafeEqual(Buffer.from(bulkRequest), Buffer.from(proof.bulkRequest))) return refuse('IDEMPOTENCY_CONFLICT');
       let summary;
       try { summary = bulkSummary(JSON.parse(block.text)); }
       catch { return errorResult('Tasks not found'); }
       const updated = summary.updated_ids;
       if (new Set(updated).size !== updated.length || updated.some(id => !ids.includes(id))) return errorResult('Tasks not found');
-      if (!await allBulkTasksVisible(ctx, ids)) return errorResult('Tasks not found');
-      return textResult(writeOnly && !(verified && proof?.writeOnly) ? {success: true, updated_ids: updated} : summary);
+      if (viewer.guest) return textResult({status:'already_completed', replayed:true,
+        message:'This request was already completed. Read the current state with the matching read tool.'});
+      if (!await viewer.visible(ids)) return errorResult('Tasks not found');
+      return textResult(writeOnly && !proof.writeOnly ? {success: true, updated_ids: updated} : summary);
     },
   };
 }
@@ -431,29 +515,386 @@ function liveTaskAndProject(ctx: HumanToolContext) {
       AND ${projects.org_id} = ${tasks.org_id} AND ${projects.is_deleted} = false AND ${visibleProjectSql(ctx.user_id)})`);
 }
 
-export async function humanTaskBulkUpdate(
-  args: { task_ids?: string[]; updates?: Record<string, unknown>; idempotency_key?: string },
-  ctx: HumanToolContext,
-): Promise<ToolResult> {
+// One slot remains available to ordinary non-bulk queries, including while
+// a rolled-back request reauthorizes or a committed request finishes delivery.
+const bulkCapacity = APP_DATABASE_POOL_BUDGET.ordinary - 1;
+let occupied = 0;
+const checkoutMs = 5000;
+const cleanupMs = 1501;
+class BulkDeadline extends Error {}
+class BulkExpired extends Error {}
+
+function noBulkChange(): ToolResult {
+  return {...errorResult('This attempt made no change. Retry with the same input and reuse the key if supplied.'),
+    structuredContent: {code:'ATTEMPT_NOT_APPLIED',retryable:true}};
+}
+
+type BulkContext = HumanToolContext & {
+  readonly requestStartedAtMs?: number;
+  readonly afterResponse?: (finish: () => Promise<void>) => void;
+};
+
+function bulkBudget(ctx: BulkContext) {
+  // Direct domain calls have no HTTP ingress. Never replace a supplied origin
+  // or source one from tool arguments. Platform supplies the transport origin.
+  const now = performance.now();
+  const start = ctx.requestStartedAtMs ?? (ctx.principal_kind === undefined ? now : NaN);
+  const end = Number.isFinite(start) && start >= 0 && start <= now ? start + 15000 - cleanupMs : 0;
+  return () => Math.floor(end - performance.now());
+}
+
+type Remaining = ReturnType<typeof bulkBudget>;
+
+// Each transaction installs exactly one pair of local timeouts. The upper
+// bound is safe to use even when the server preserves a tighter setting.
+const timeoutSql = `SELECT set_config('lock_timeout', least($1::int, nullif(l.setting::int, 0))::text, true) AS lock_limit,
+    set_config('statement_timeout', least($2::int, nullif(s.setting::int, 0))::text, true) AS statement_limit
+    FROM pg_settings l CROSS JOIN pg_settings s WHERE l.name = 'lock_timeout' AND s.name = 'statement_timeout'`;
+const releaseReserveMs = 250;
+const maxBulkStatementMs = 3500;
+
+export function timedBulkTransaction(client: PoolClient, remaining: Remaining) {
+  let limit = 0;
+  let setupStarted = false;
+  let terminal = false;
+  let writing = false;
+  let dispatched = false;
+  function beginWrites() {
+    requireTime(1);
+    writing = true;
+  }
+  async function setup() {
+    if (setupStarted) throw new BulkDeadline();
+    setupStarted = true;
+    const ms = Math.min(maxBulkStatementMs,Math.floor(remaining()/3));
+    if (ms < 1) throw new BulkDeadline();
+    const result = await client.query(timeoutSql,[Math.min(3000,ms),ms]);
+    if (result.rows.length !== 1 || !result.rows[0].lock_limit || !result.rows[0].statement_limit) {
+      throw new BulkDeadline();
+    }
+    limit = ms;
+  }
+  function requireTime(commands: number) {
+    if (!limit || remaining() < commands * limit) throw new BulkDeadline();
+  }
+  const driver = drizzle({client:{
+    async query(query: QueryConfig, params: unknown[]) {
+      // The last OAuth check and COMMIT must both fit before dispatching
+      // that check. Recheck COMMIT separately after its acknowledgement.
+      requireTime(terminal ? 2 : 1);
+      if (writing) dispatched = true;
+      try { return await client.query(query,params); }
+      catch (error) {
+        // An abort can restore session defaults before pg rejects. Invalidate
+        // here even if Drizzle wraps the error or a caller catches it.
+        limit = 0;
+        throw error;
+      }
+    },
+  } as PoolClient});
+  const tx = Object.freeze({
+    select:driver.select.bind(driver), insert:driver.insert.bind(driver),
+    update:driver.update.bind(driver), delete:driver.delete.bind(driver),
+    execute:driver.execute.bind(driver),
+  }) as unknown as DbTransaction;
+  async function beforeCommit(check: (tx: DbTransaction) => Promise<void> | undefined) {
+    terminal = true;
+    await check(tx);
+  }
+  async function rollback() {
+    // No SET is legal after a server abort. If the last bound cannot fit
+    // alongside disposal, discard the connection without issuing more SQL.
+    if (!limit || remaining()+cleanupMs < limit+releaseReserveMs) return false;
+    const result = await client.query('ROLLBACK');
+    if (result.command !== 'ROLLBACK') throw new BulkUncertain();
+    return true;
+  }
+  return {tx,setup,beginWrites,hasDispatchedWrite:()=>dispatched,
+    beforeCommit,checkCommit:()=>requireTime(1),rollback};
+}
+
+class BulkNotStarted extends Error {}
+class BulkDiscarded extends Error {
+  constructor(readonly failure: unknown) { super(); }
+}
+class BulkUncertain extends Error {}
+class BulkRefused extends Error {
+  constructor(readonly answer: ToolResult) { super(); }
+}
+
+async function withBulkClient<T>(remaining: Remaining, work: (tx: DbTransaction, beginWrites: () => void) => Promise<T>,
+  terminal: (tx: DbTransaction) => Promise<void> | undefined) {
+  if (remaining() < checkoutMs) throw new BulkNotStarted();
+  let client: PoolClient;
+  try { client = await db.$client.connect(); }
+  catch { throw new BulkNotStarted(); }
+  let clean = false;
+  try {
+    const guard = timedBulkTransaction(client,remaining);
+    try {
+      // Startup and BEGIN still depend on the driver's connection policy.
+      // Leave one full work interval for BEGIN and at least the minimum
+      // setup budget. The first two round trips have no local guard yet.
+      if (remaining() < maxBulkStatementMs + 3) throw new BulkNotStarted();
+      const begun = await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      if (begun.command !== 'BEGIN') throw new BulkNotStarted();
+      await guard.setup();
+    } catch { throw new BulkNotStarted(); }
+    let answer: T;
+    try {
+      answer = await work(guard.tx,guard.beginWrites);
+      await guard.beforeCommit(terminal);
+      guard.checkCommit();
+    } catch (error) {
+      try { clean = await guard.rollback(); }
+      catch { throw new BulkUncertain(); }
+      if (!clean) {
+        if (guard.hasDispatchedWrite()) throw new BulkUncertain();
+        if (!(error instanceof BulkRefused)) throw new BulkDiscarded(error);
+      }
+      throw error;
+    }
+    try {
+      const result = await client.query('COMMIT');
+      if (result.command !== 'COMMIT') throw new BulkUncertain();
+      clean = true;
+      return answer;
+    } catch { throw new BulkUncertain(); }
+  } finally {
+    // A delayed acknowledgement can consume the cleanup allowance. Never
+    // recycle an uncertain connection or start follow-up work on stale time.
+    try { client.release(!clean || remaining()+cleanupMs < releaseReserveMs); }
+    catch {
+      try { await client.end(); } catch { /* report only the operation */ }
+      console.warn('Bulk task connection cleanup failed');
+    }
+  }
+}
+
+function terminalClock(ctx: BulkContext, tx: DbTransaction) {
+  if (ctx.principal_kind !== 'oauth') return undefined;
+  return bulkCredentialError(tx,ctx,false).then(denied => {
+    if (denied) throw new BulkExpired();
+  });
+}
+
+// A single hot identity can use an owner and a database waiter. Other
+// requests wait outside the four-connection pool. No result, credential
+// check or access decision is shared, even between identical calls.
+type BulkLane = {active: number; waiting: Set<() => void>};
+const bulkLanes = new Map<string | symbol, BulkLane>();
+// Across keys allow one extra same-key database waiter per process.
+// Two hot keys then occupy at most three of the four ordinary slots.
+let extraBulkWaiter = false;
+
+async function enterBulkLane(key: string | symbol, remaining: Remaining) {
+  const waitMs = Math.min(10000, remaining() - checkoutMs);
+  if (waitMs < 0) return undefined;
+  let lane = bulkLanes.get(key);
+  if (!lane) {
+    if (occupied >= bulkCapacity) return undefined;
+    lane = {active: 0, waiting: new Set()};
+    bulkLanes.set(key, lane);
+  }
+  const current = lane;
+  if (!current.active) { current.active++; occupied++; }
+  else if (current.active === 1 && !extraBulkWaiter && occupied < bulkCapacity) {
+    occupied++;
+    extraBulkWaiter = true;
+    current.active++;
+  } else {
+    if (waitMs < 1 || current.waiting.size >= 64) return undefined;
+    const admitted = await new Promise<boolean>(resolve => {
+      const admit = () => { clearTimeout(timer); resolve(true); };
+      const timer = setTimeout(() => {
+        current.waiting.delete(admit);
+        resolve(false);
+      }, waitMs);
+      current.waiting.add(admit);
+    });
+    if (!admitted) return undefined;
+  }
+  return () => {
+    const next = current.waiting.values().next().value;
+    if (next) {
+      current.waiting.delete(next);
+      next();
+    } else {
+      occupied--;
+      if (--current.active === 0) bulkLanes.delete(key);
+      else extraBulkWaiter = false;
+    }
+  };
+}
+
+// A busy answer reveals an in-flight identity. Hold the membership and
+// credential together on a fresh checkout after discarding the waiter.
+async function bulkRollback(failure: unknown, ctx: BulkContext, advisory: boolean, keyed: boolean,
+  remaining: Remaining, priorReceipt: boolean) {
+  const error = failure instanceof BulkDiscarded ? failure.failure : failure;
+  if (error instanceof BulkTaskUpdateError) return errorResult(`${error.code}: ${error.message}`);
+  if (error instanceof BulkExpired) return errorResult(new McpWriteError('FORBIDDEN').message);
+  const pg = error as {code?: string; cause?: {code?: string}} | undefined;
+  const code = pg?.cause?.code ?? pg?.code;
+  // Rolling back this attempt says nothing about a previous submission.
+  if (priorReceipt) return errorResult(new McpWriteError('UNKNOWN_COMPLETION').message);
+  if (error instanceof BulkDeadline || pg?.cause instanceof BulkDeadline || code === '57014' || remaining() < 1) {
+    return noBulkChange();
+  }
+  if (code !== '55P03' && code !== '40P01' && code !== '40001') {
+    if (failure instanceof BulkDiscarded) return noBulkChange();
+    return errorResult(new McpWriteError('INVALID_EFFECT_RESULT').message);
+  }
+  if (!keyed || !advisory || remaining() < checkoutMs) return noBulkChange();
+  try {
+    const allowed = await withBulkClient(remaining,async tx => {
+      const actor = await lockHumanBulkActor(tx,{orgId:ctx.org_id,userId:ctx.user_id});
+      return !!actor && !await bulkCredentialError(tx,ctx,true);
+    },tx => terminalClock(ctx,tx));
+    if (allowed && remaining() > 0) return errorResult(new McpWriteError('INTENT_BUSY').message);
+  } catch {
+    // No mutation in this transaction. Never expose an unverified busy state.
+  }
+  return noBulkChange();
+}
+
+export async function humanTaskBulkUpdate(args: BulkArgs, ctx: BulkContext): Promise<ToolResult> {
+  const remaining = bulkBudget(ctx);
   const scopeError = requireScope(ctx, 'write:tasks');
   if (scopeError) return scopeError;
+  if (ctx.principal_kind !== undefined && ctx.principal_kind !== 'human' && ctx.principal_kind !== 'oauth') {
+    return errorResult(new McpWriteError('FORBIDDEN').message);
+  }
   const parsed = bulkTaskUpdateSchema.safeParse({ task_ids: args.task_ids, updates: args.updates });
   if (!parsed.success) return errorResult(parsed.error.issues[0]?.message ?? 'Invalid bulk task update');
   const ids = [...new Set(parsed.data.task_ids)];
-  const retry = bulkReplay(ctx, parsed.data, ids);
-  const result = await withActiveReplay('task_bulk_update', args, ctx, async () => {
-    try {
-      // The shared bulk writer checks individual tasks but omits project deletion.
-      if (!await allBulkTasksVisible(ctx, ids)) return errorResult('TASK_NOT_FOUND: One or more tasks were not found or are not accessible');
-      return textResult(bulkSummary(await bulkUpdateTasks(parsed.data, { orgId: ctx.org_id, userId: ctx.user_id })));
-    } catch (err) {
-      if (err instanceof BulkTaskUpdateError) return errorResult(`${err.code}: ${err.message}`);
-      throw err;
+  const client = ctx.client_id ?? 'personal-token:' + (ctx.token_id ?? 'unknown');
+  const intent = bulkIdentity(args, ctx, client);
+  const retry = intent && bulkReplay(ctx, parsed.data, ids, intent.identity);
+  const unknown = intent
+    ? errorResult(new McpWriteError('UNKNOWN_COMPLETION').message)
+    : {...errorResult(new McpWriteError('UNKEYED_COMPLETION_UNKNOWN').message),
+      structuredContent: {code:'UNKEYED_COMPLETION_UNKNOWN'}};
+  // Each unkeyed submission occupies its own slot and evaluates live targets.
+  const leave = await enterBulkLane(intent?.lock ?? Symbol(),remaining);
+  if (!leave) return noBulkChange();
+  const releaseLane = leave;
+  let priorReceipt = false;
+  let authorized = false;
+  let advisory = false;
+  let afterCommit: (() => Promise<void>) | undefined;
+  // Register while rollback is still possible. An already-closed response
+  // may call finish synchronously, so gate it on the final transaction outcome.
+  let settle: ((deliver: boolean) => void) | undefined;
+  let handedOff = false;
+  const finish = async () => {
+    try { await afterCommit?.(); }
+    catch { console.warn('Bulk task post-commit delivery failed'); }
+  };
+  function registerDelivery() {
+    const register = ctx.afterResponse;
+    if (!register) {
+      if (ctx.principal_kind !== undefined) throw new BulkRefused(noBulkChange());
+      return; // Direct domain callers have no response lifecycle.
     }
-  }, retry);
-  // Guest redaction replaces even a safe conflict. Restore only that local
-  // error after the wrapper has had a chance to refuse inactive membership.
-  return result.isError ? result : retry.conflict ?? result;
+    const ready = new Promise<boolean>(resolve => { settle = resolve; });
+    let completion: Promise<void> | undefined;
+    const deliver = () => completion ??= ready.then(async committed => {
+      if (!committed) return;
+      try { await finish(); }
+      finally { releaseLane(); }
+    });
+    try { register(deliver); }
+    catch { throw new BulkRefused(noBulkChange()); }
+  }
+  const run = async (tx: DbTransaction, beginWrites: () => void) => {
+    // Check advancing database time even though credential rows are locked.
+    const checkExpiry = async () => {
+      if (ctx.principal_kind === 'oauth' && await bulkCredentialError(tx,ctx,false)) throw new BulkExpired();
+    };
+    if (intent) {
+      const before = await bulkPreflight(tx,ctx);
+      if (before) throw new BulkRefused(before);
+      advisory = true;
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${intent.lock}, 0))`);
+      advisory = false;
+    }
+    // A separate read-committed statement sees the winner after the wait.
+    const viewer = await lockHumanBulkActor(tx,{orgId:ctx.org_id,userId:ctx.user_id});
+    if (!viewer) throw new BulkRefused(errorResult('Workspace membership required'));
+    const denied = await bulkCredentialError(tx,ctx,true);
+    if (denied) throw new BulkRefused(denied);
+    authorized = true;
+    if (intent && retry) {
+      const [existing] = await tx.select({metadata: oauthAuditEvents.metadata}).from(oauthAuditEvents)
+        .where(and(eq(oauthAuditEvents.org_id,ctx.org_id), eq(oauthAuditEvents.user_id,ctx.user_id),
+          eq(oauthAuditEvents.client_id,client), eq(oauthAuditEvents.event,'mcp_idempotency_result'),
+          sql`${oauthAuditEvents.metadata}->>'tool_name' = 'task_bulk_update'`,
+          sql`${oauthAuditEvents.metadata}->>'idempotency_key' = ${intent.capped}`))
+        .orderBy(desc(oauthAuditEvents.created_at)).limit(1);
+      if (existing) {
+        priorReceipt = true;
+        return retry.replay(viewer,existing.metadata?.result);
+      }
+    }
+
+    let prepared = false;
+    const beforeWrite = async (historyOnly = false) => {
+      if (prepared) return;
+      registerDelivery();
+      // A history-only insert is followed immediately by the terminal
+      // credential check. Expiry there rolls back the whole transaction.
+      if (!historyOnly) await checkExpiry();
+      beginWrites();
+      prepared = true;
+    };
+    const effect = await viewer.bulkUpdateHumanTasks(parsed.data,beforeWrite);
+    const summary = bulkSummary(effect.summary);
+    const answer = textResult(summary);
+    if (!prepared) await beforeWrite(!intent);
+    // Settings and activity filter the count against current task access.
+    // Unkeyed history has no lookup identity or replay proof.
+    const {updated,updated_ids,fields} = summary;
+    const record = intent && retry
+      ? {idempotency_key:intent.capped, fallback_signature:null, fallback_window_seconds:null, result:retry.storedAs(answer)}
+      : {idempotency_key:null, result:textResult({updated,updated_ids,fields})};
+    await tx.insert(oauthAuditEvents).values({
+      org_id:ctx.org_id, user_id:ctx.user_id, client_id:client,
+      event:'mcp_idempotency_result', created_at:sql`statement_timestamp() AT TIME ZONE 'UTC'`,
+      metadata:{tool_name:'task_bulk_update', grant_id:ctx.grant_id ?? null,
+        principal_kind:ctx.principal_kind ?? 'human', ...record},
+    });
+    afterCommit = effect.afterCommit;
+    return answer;
+  };
+  try {
+    if (remaining() < checkoutMs) return noBulkChange();
+    let result: ToolResult;
+    try {
+      result = await withBulkClient(remaining,async (tx,beginWrites) => {
+        try { return await run(tx,beginWrites); }
+        catch (error) {
+          if (authorized && error instanceof BulkTaskUpdateError) await terminalClock(ctx,tx);
+          throw error;
+        }
+      }, tx => authorized ? terminalClock(ctx,tx) : undefined);
+    } catch (error) {
+      if (error instanceof BulkRefused) return error.answer;
+      if (error instanceof BulkNotStarted) return noBulkChange();
+      if (error instanceof BulkUncertain) return unknown;
+      return await bulkRollback(error,ctx,advisory,!!intent,remaining,priorReceipt);
+    }
+    if (settle) {
+      handedOff = true;
+      settle(true);
+    } else await finish();
+    return result;
+  } finally {
+    if (!handedOff) {
+      settle?.(false);
+      leave();
+    }
+  }
 }
 
 export async function humanProjectList(args: { query?: string; include_archived?: boolean; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -914,6 +1355,7 @@ export async function humanCommentOnTask(args: { task_id?: string; content?: str
   const taskId = args.task_id;
   const content = args.content?.trim();
   if (!content) return errorResult('comment_on_task requires content');
+  if (isTaskCommentTooLong(content)) return errorResult(TASK_COMMENT_TOO_LONG_ERROR);
   return withActiveReplay('comment_on_task', args, ctx, async () => {
     const result = await db.transaction(async tx => {
       const [task] = await tx.select().from(tasks)
