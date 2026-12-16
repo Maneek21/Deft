@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, mock, test, type TestContext } from 'node:test';
 import pg from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import * as schema from '@deft/db/schema';
 import { setTimeout as delay } from 'node:timers/promises';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
@@ -196,18 +198,20 @@ test('failure before commit leaves no post or employee delivery', async t => {
 // waiting on its room lock. A delay alone cannot establish this ordering.
 async function behindRoomLock<T>(spaceId: string, change: (tx:DbTransaction) => Promise<void>, send: () => Promise<T>,
   lockSource: 'room' | 'participant-trigger' | 'actor' = 'room', tenant = orgId,
-  options: {expiry?:number;rollback?:boolean;timeout?:boolean} = {}) {
+  options: {expiry?:number;rollback?:boolean;timeout?:boolean;pair?:boolean;advisory?:boolean} = {}) {
   let pending: Promise<{value:T} | {error:unknown}> | undefined;
   let blocked = false;
   let settled = false;
   let senderPid:number | undefined, phase = '', crossedExpiry = false;
+  const pairPhases = new Map<number,string>();
   const rollback = new Error('competing writer rolled back');
   const original = pg.Client.prototype.query;
   const probe = mock.method(pg.Client.prototype,'query',function(this:pg.Client,...args:unknown[]) {
     const text = (args[0] as {text?:string})?.text;
     const response = Reflect.apply(original,this,args);
-    if (!text || !/for (share|update)/i.test(text) || !pending) return response;
+    if (!text || !pending || !/for (share|update)|pg_advisory_xact_lock/i.test(text)) return response;
     senderPid = (this as pg.Client & {processID:number}).processID;
+    if (options.pair) pairPhases.set(senderPid,text);
     phase = text;
     const expiry = options.expiry;
     if (!expiry || !text.includes('for update of "spaces"')) return response;
@@ -234,12 +238,25 @@ async function behindRoomLock<T>(spaceId: string, change: (tx:DbTransaction) => 
     while (!settled && Date.now()<deadline) {
       await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
       if (!senderPid) { await delay(10); continue; }
+      if (options.pair) {
+        const holder = [...pairPhases].find(([,s]) => s.includes('from "users"') && s.includes('for share'));
+        const waiter = [...pairPhases].find(([,s]) => s.includes('pg_advisory_xact_lock'));
+        if (holder && waiter && holder[0] !== waiter[0]) {
+          const edges = await tx.execute(sql`SELECT 1 WHERE
+            pg_backend_pid()=ANY(pg_blocking_pids(${holder[0]}))
+            AND ${holder[0]}=ANY(pg_blocking_pids(${waiter[0]}))`);
+          if (edges.rows.length) { blocked = true; break; }
+        }
+        await delay(10);
+        continue;
+      }
       const wait = await tx.execute(sql`SELECT 1 FROM pg_stat_activity
         WHERE pid=${senderPid} AND datname=current_database() AND wait_event_type='Lock'
           AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`);
       if (wait.rows.length) {
         blocked = true;
         if (options.expiry) assert.match(phase,/for update of "spaces"/);
+        if (options.advisory) assert.match(phase,/pg_advisory_xact_lock/);
         if (options.timeout) await pending;
         if (options.rollback) throw rollback;
         break;
@@ -334,7 +351,7 @@ test('opposite new personal sends share one DM across a profile change',async ()
     const result = await behindRoomLock(room,async tx => {
       await tx.update(users).set({name:'Updated peer'}).where(eq(users.id,peer));
     },() => Promise.all([humanSendMessage({user_id:peer,content},ctx),
-      humanSendMessage({user_id:userId,content},other)]),'actor');
+      humanSendMessage({user_id:userId,content},other)]),'actor',orgId,{pair:true});
     for (const response of result) assert.equal(response.isError,false,response.content[0]!.text);
     const posted = await db.select({space:messages.space_id,user:messages.user_id}).from(messages)
       .where(and(eq(messages.org_id,orgId),eq(messages.content,content)));
@@ -349,21 +366,54 @@ test('opposite new personal sends share one DM across a profile change',async ()
   }
 });
 
-test('a tighter local timeout survives authorization and delivery',async t => {
-  const transact = db.transaction.bind(db);
-  let checked = false;
-  t.mock.method(db,'transaction',(fn:(tx:DbTransaction)=>Promise<unknown>) => transact(async tx => {
-    await tx.execute(sql`SET LOCAL lock_timeout = '250ms'`);
-    const result = await fn(tx);
-    const timeout = await tx.execute<{setting:string}>(sql`SELECT setting FROM pg_settings WHERE name='lock_timeout'`);
-    assert.equal(timeout.rows[0]?.setting,'250');
-    checked = true;
-    return result;
-  }));
-  const result = await humanMessagePost({space_id:room,content:randomUUID()},ctx);
-  assert.equal(result.isError,false);
-  assert.ok(checked);
+test('a DM advisory timeout reports setup contention without claiming a peer change',async () => {
+  const pair = JSON.stringify(['human-dm',orgId,...[userId,employeeUser].sort()]);
+  const content = randomUUID(), queue = await jobs();
+  const result = await behindRoomLock(dm,async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${pair},0))`);
+  },() => humanSendMessage({user_id:employeeUser,content},ctx),'actor',orgId,{timeout:true,advisory:true});
+  assert.match(result.content[0]!.text,/contention.*setup/i);
+  assert.deepEqual(await rows(content),[]);
+  assert.deepEqual(await jobs(),queue);
 });
+
+for (const [lock,statement] of [[0,0],[250,8000],[5000,30000]] as const) {
+  test('local limits restore the same backend after commit and rollback '+lock+'/'+statement,async t => {
+    const client = new pg.Client({connectionString:env.DATABASE_URL,
+      options:'-c lock_timeout='+lock+' -c statement_timeout='+statement});
+    await client.connect();
+    try {
+      const dedicated = drizzle(client,{schema});
+      const snapshot = async () => (await client.query(`SELECT pg_backend_pid() AS pid,
+        current_setting('lock_timeout') AS lock_value,current_setting('statement_timeout') AS statement_value,
+        (SELECT setting::int FROM pg_settings WHERE name='lock_timeout') AS lock_ms,
+        (SELECT setting::int FROM pg_settings WHERE name='statement_timeout') AS statement_ms`)).rows[0];
+      for (const rollback of [false,true]) {
+        const before = await snapshot();
+        assert.equal(before.lock_ms,lock);
+        assert.equal(before.statement_ms,statement);
+        let inside:Awaited<ReturnType<typeof snapshot>>;
+        const wrap = t.mock.method(db,'transaction',(fn:(tx:DbTransaction)=>Promise<unknown>) =>
+          dedicated.transaction(async tx => {
+            const value = await fn(tx);
+            inside = await snapshot();
+            if (rollback) throw new Error('fixture rollback');
+            return value;
+          }));
+        const content = randomUUID();
+        try {
+          const result = await humanMessagePost({space_id:room,content},ctx);
+          assert.deepEqual(await snapshot(),before);
+          assert.equal(inside.pid,before.pid);
+          assert.equal(inside.lock_ms,Math.min(lock || 1500,1500));
+          assert.equal(inside.statement_ms,Math.min(statement || 10000,10000));
+          assert.equal(result.isError,rollback);
+          assert.equal((await rows(content)).length,rollback ? 0 : 1);
+        } finally { wrap.mock.restore(); }
+      }
+    } finally { await client.end(); }
+  });
+}
 
 test('a room lock timeout rolls back fresh sends and withholds retry advice on replay',async () => {
   const {replay} = await seededReply();
@@ -386,6 +436,34 @@ test('the sender must still belong to the room after the lock wait', async () =>
     assert.equal((await rows(content)).length,0);
   } finally {
     await db.insert(spaceMembers).values({space_id:room,user_id:userId}).onConflictDoNothing();
+  }
+});
+
+test('restored explicit recipients are eligible without adding incidental group recipients',async t => {
+  const transact = db.transaction.bind(db);
+  for (const change of ['left','inactive','posting-only']) {
+    const ids = [employeeUser,secondUser];
+    const employees = and(eq(agentEmployees.org_id,orgId),inArray(agentEmployees.id,[employee,secondEmployee]));
+    const join = () => db.insert(spaceMembers).values(ids.map(user_id => ({space_id:room,user_id}))).onConflictDoNothing();
+    await join();
+    if (change === 'left') await db.delete(spaceMembers).where(and(eq(spaceMembers.space_id,room),inArray(spaceMembers.user_id,ids)));
+    else await db.update(agentEmployees).set(change === 'inactive' ? {is_active:false}
+      : {disabled_tools:['deft:post-messages-only']}).where(employees);
+    let restored = false;
+    const barrier = t.mock.method(db,'transaction',async (fn:(tx:DbTransaction)=>Promise<unknown>) => {
+      if (change === 'left') await join();
+      else await db.update(agentEmployees).set({is_active:true,disabled_tools:[]}).where(employees);
+      restored = true;
+      return transact(fn);
+    });
+    try {
+      const result = await humanMessagePost({space_id:room,content:'@crew <@'+employeeUser+'|Robin> '+randomUUID()},ctx);
+      assert.ok(restored);
+      assert.equal(result.isError,false,result.content[0]!.text);
+      const id = JSON.parse(result.content[0]!.text).id;
+      const queued = (await deliveries()).filter(row => (row.data as {messageId:string}).messageId === id);
+      assert.deepEqual(queued.map(row => (row.data as {employeeId:string}).employeeId),[employee]);
+    } finally { barrier.mock.restore(); }
   }
 });
 
@@ -508,6 +586,42 @@ async function seededReply(viewer = ctx) {
   return {root,anchor,reply,input,replay:() => humanMessagePost({...input,idempotency_key:key},viewer)};
 }
 
+for (const zone of ['Asia/Kolkata','America/Los_Angeles']) {
+  test('OAuth UTC expiry is independent of session timezone '+zone,async t => {
+    const client = new pg.Client({connectionString:env.DATABASE_URL,options:'-c TimeZone='+zone});
+    await client.connect();
+    try {
+      const dedicated = drizzle(client,{schema});
+      assert.equal((await client.query("SELECT current_setting('TimeZone') AS zone")).rows[0].zone,zone);
+      const grant_id = randomUUID(), token_id = randomUUID(), client_id = randomUUID();
+      const identity = {org_id:orgId,user_id:userId,client_id,scopes:['read:messages','write:messages']};
+      const viewer:HumanToolContext = {...ctx,principal_kind:'oauth',client_id,grant_id,token_id};
+      await dedicated.insert(oauthGrants).values({...identity,id:grant_id,app_name:'Chat'});
+      await dedicated.insert(oauthAccessTokens).values({...identity,id:token_id,grant_id,token_hash:sha256(randomUUID()),
+        expires_at:new Date(Date.now()+60000),resource:mcpResourceUrl()});
+      const {replay} = await seededReply(viewer);
+      const select = t.mock.method(db,'select',dedicated.select.bind(dedicated));
+      const transact = t.mock.method(db,'transaction',dedicated.transaction.bind(dedicated));
+      try {
+        for (const seconds of [60,0,-1]) {
+          const [token] = await dedicated.update(oauthAccessTokens).set({
+            expires_at:sql`(clock_timestamp() AT TIME ZONE 'UTC') + ${seconds} * interval '1 second'`,
+          }).where(and(eq(oauthAccessTokens.org_id,orgId),eq(oauthAccessTokens.id,token_id)))
+            .returning({live:sql<boolean>`(${oauthAccessTokens.expires_at} AT TIME ZONE 'UTC') > clock_timestamp()`});
+          assert.equal(token!.live,seconds>0);
+          const content = randomUUID();
+          const fresh = await humanMessagePost({space_id:room,content},viewer);
+          assert.equal(fresh.isError,seconds<=0);
+          assert.equal((await rows(content)).length,seconds>0 ? 1 : 0);
+          const result = await replay();
+          if (seconds>0) assert.ok(wasReplayed(result));
+          else assert.match(result.content[0]!.text,/FORBIDDEN/);
+        }
+      } finally { transact.mock.restore(); select.mock.restore(); }
+    } finally { await client.end(); }
+  });
+}
+
 for (const mode of ['expiry','grant','token']) {
   test('OAuth '+mode+' during a wait prevents fresh delivery and replay',async t => {
     const grant_id = randomUUID(), token_id = randomUUID(), client_id = randomUUID();
@@ -519,8 +633,14 @@ for (const mode of ['expiry','grant','token']) {
     const {replay,reply} = await seededReply(viewer);
     const content = randomUUID(), queue = await jobs();
     if (mode === 'expiry') {
+      // A negative session offset would otherwise extend terminal validity.
+      const original = db.transaction.bind(db);
+      t.mock.method(db,'transaction',(fn:(tx:DbTransaction)=>Promise<unknown>) => original(async tx => {
+        await tx.execute(sql`SET LOCAL TIME ZONE 'America/Los_Angeles'`);
+        return fn(tx);
+      }));
       const [token] = await db.update(oauthAccessTokens)
-        .set({expires_at:sql`clock_timestamp() + interval '6 seconds'`})
+        .set({expires_at:sql`(clock_timestamp() AT TIME ZONE 'UTC') + interval '6 seconds'`})
         .where(eq(oauthAccessTokens.org_id,orgId)).returning({expires:oauthAccessTokens.expires_at});
       const uncertain = await childFirst(t,async tx => {
         await tx.update(messages).set({content:randomUUID()}).where(and(eq(messages.org_id,orgId),eq(messages.id,reply)));
@@ -559,7 +679,7 @@ test('real marker and mute updates coexist with membership checks for send and r
   }
 });
 
-test('a competing edit is busy on replay and rolls back a fresh reply',async t => {
+test('a competing edit leaves replay uncertain and rolls back a fresh reply',async t => {
   const {anchor,reply,input,replay} = await seededReply();
   const all = () => db.select({id:messages.id}).from(messages).where(eq(messages.org_id,orgId)).orderBy(messages.id);
   const before = await all(), queue = await jobs();
@@ -594,6 +714,23 @@ test('unresolved employee deletion refuses publication whether committed or roll
     const [posted] = await rows(content);
     assert.equal((await deliveries()).some(row => (row.data as {messageId:string}).messageId === posted!.id),abort);
   }
+});
+
+test('named group DMs stay withheld after replacement and widening while the explicit ID stays usable',async () => {
+  await db.update(spaces).set({type:'group_dm',name:'Writer, Robin, Taylor'}).where(and(eq(spaces.org_id,orgId),eq(spaces.id,dm)));
+  for (const change of ['original','replacement','widened']) {
+    if (change === 'replacement') await db.update(spaceMembers).set({user_id:secondUser})
+      .where(and(eq(spaceMembers.space_id,dm),eq(spaceMembers.user_id,employeeUser)));
+    if (change === 'widened') await db.insert(spaceMembers).values({space_id:dm,user_id:employeeUser});
+    const content = randomUUID();
+    const space_name = change === 'original' ? 'Writer, Robin' : change === 'replacement' ? 'Writer, Taylor' : 'Writer, Robin, Taylor';
+    const result = await humanSendMessage({space_name,content},ctx);
+    assert.match(result.content[0]!.text,/space_id/);
+    assert.doesNotMatch(result.content[0]!.text,/Robin|Taylor/);
+    assert.deepEqual(await rows(content),[]);
+  }
+  const explicit = await humanSendMessage({space_id:dm,content:randomUUID()},ctx);
+  assert.equal(explicit.isError,false,explicit.content[0]!.text);
 });
 
 test('a joined wider agent conversation is withheld without exposing participants',async () => {
