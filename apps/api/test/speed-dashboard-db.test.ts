@@ -10,7 +10,9 @@
  * Every compared fixture is also measured at the ordinary pool: how many connections one request holds at once, and
  * for how long in all. Home's own reads run two at a time; a read's own lookups (waiting comments, mention names) may
  * ask for more, and the pool's size bounds both. With nothing of the person's to read, Home holds one connection. The
- * median time held is printed for every fixture, and the last test fails on any that is not strictly lower.
+ * median time held is printed for every fixture. Each fixture with something to read must hold its connections for
+ * strictly less time; each with nothing to read must send exactly four statements fewer and hold its one connection no
+ * longer than before plus the noise of the route measured against itself (assertPoolInvariants, below).
  *
  * Run: pnpm --filter @deft/api test test/speed-dashboard-db.test.ts
  */
@@ -299,23 +301,31 @@ async function pooled(userId: string, path: string) {
 }
 
 type Pooled = Awaited<ReturnType<typeof pooled>>;
-/** What one side did over a fixture's measured requests. */
-type Side = { peak: number; waiting: number; acquisitions: number; held: number[] };
+/** What one side did over a fixture's measured requests. Every measured request of a side sends the same statements. */
+type Side = { peak: number; waiting: number; acquisitions: number; statements: number; held: number[] };
 /** Which of a request's reads ask the pool for several connections at once, if any. */
 type Fan = 'none' | 'comment previews' | 'mention names';
-const measured: Array<{ label: string; fan: Fan; before: Side; after: Side; lower: boolean }> = [];
+type Measured = { label: string; fan: Fan; before: Side; after: Side; lower: boolean };
+const measured: Measured[] = [];
 /** Requests of each side per fixture: the first ones only warm the connections; which side goes first alternates. */
 const WARM = 2;
 const ROUNDS = 8;
+/** The three zones the viewers are compared in; for the outsider, the three fixtures with nothing to read. */
+const ZONES = ['', '?tz=Pacific/Kiritimati', '?tz=America/Los_Angeles'] as const;
 
 const median = (values: number[]) => {
   const sorted = [...values].sort((a, b) => a - b);
   return (sorted[(sorted.length - 1) >> 1]! + sorted[sorted.length >> 1]!) / 2;
 };
+/** The value at `share` of the way up, by nearest rank: one of the values, never one between them. */
+const rank = (values: number[], share: number) => [...values].sort((a, b) => a - b)[Math.ceil(values.length * share) - 1]!;
 
-/** Measures one fixture at the pool, the route as it was and as it is in turn, on rows both answer alike. */
-async function atThePool(t: TestContext, label: string, userId: string, zone: string, fan: Fan) {
-  const paths = { before: `/api/before${zone}`, after: `/api/dashboard${zone}` };
+/**
+ * Two paths asked in turn at one instant of `Date`, WARM rounds to warm the connections and then ROUNDS kept, which
+ * one goes first alternating. Both answer the same bytes in every round. Round i of one side is paired with round i of
+ * the other.
+ */
+async function inTurn(label: string, userId: string, paths: Record<'before' | 'after', string>) {
   const runs = { before: [] as Pooled[], after: [] as Pooled[] };
   mock.timers.enable({ apis: ['Date'], now: Date.now() });
   try {
@@ -328,12 +338,24 @@ async function atThePool(t: TestContext, label: string, userId: string, zone: st
   } finally {
     mock.timers.reset();
   }
-  const side = (all: Pooled[]): Side => ({
+  return runs;
+}
+
+/** One side's measured requests, summed up; they must all have sent the same number of statements. */
+function sideOf(all: Pooled[], label: string): Side {
+  const statements = [...new Set(all.map((one) => one.statements))];
+  assert.equal(statements.length, 1, `${label}: the measured requests sent ${statements.join(', ')} statements, not one number`);
+  return {
     peak: Math.max(...all.map((one) => one.peak)), waiting: Math.max(...all.map((one) => one.waiting)),
-    acquisitions: all[0]!.acquisitions, held: all.map((one) => one.held),
-  });
-  const before = side(runs.before);
-  const after = side(runs.after);
+    acquisitions: all[0]!.acquisitions, statements: statements[0]!, held: all.map((one) => one.held),
+  };
+}
+
+/** Measures one fixture at the pool, the route as it was and as it is in turn, on rows both answer alike. */
+async function atThePool(t: TestContext, label: string, userId: string, zone: string, fan: Fan) {
+  const runs = await inTurn(label, userId, { before: `/api/before${zone}`, after: `/api/dashboard${zone}` });
+  const before = sideOf(runs.before, `${label}, before`);
+  const after = sideOf(runs.after, `${label}, after`);
   assert.deepEqual([before.held.length, after.held.length], [ROUNDS, ROUNDS], 'a sample is missing');
   const max = ordinary.options.max!;
   assert.ok(before.peak <= max && after.peak <= max, `${label}: more connections than the pool holds`);
@@ -344,7 +366,7 @@ async function atThePool(t: TestContext, label: string, userId: string, zone: st
 
   const { all, unread } = await chats(userId);
   const projects = JSON.parse(runs.before[0]!.text).projects.length as number;
-  const shown = (of: Side) => `peak ${of.peak} (waiting ${of.waiting}), checkouts ${of.acquisitions}, held median `
+  const shown = (of: Side) => `peak ${of.peak} (waiting ${of.waiting}), checkouts ${of.acquisitions}, statements ${of.statements}, held median `
     + `${median(of.held).toFixed(2)} ms, samples [${of.held.map((one) => one.toFixed(2)).join(', ')}]`;
   t.diagnostic(`[speed-dashboard-pool] ${lower ? 'lower' : 'NOT LOWER'} | ${label} | fan-out: ${fan} | chats ${all}, unread ${unread}, `
     + `projects ${projects}, pool max ${max} | before: ${shown(before)} | after: ${shown(after)}`);
@@ -622,30 +644,148 @@ test('the lists of one\'s own tasks: none, only a shared task, and one row in ea
 
 // The fixtures with nothing to read differ the least, so they are measured a second time, by the same rounds.
 test('nothing to read, measured a second time: still one connection', { skip }, async (t) => {
-  for (const zone of ['', '?tz=Pacific/Kiritimati', '?tz=America/Los_Angeles']) {
+  for (const zone of ZONES) {
     await atThePool(t, `repeat: outsider${zone}`, fx.people.outsider, zone, 'none');
   }
 });
 
-test('at the pool, over every compared fixture: never more connections at once than before, and held for less', { skip }, (t) => {
-  assert.equal(ordinary.options.max, 4);
+/**
+ * How far apart the held times of one and the same route come out on this runner and this database: the larger of
+ * the widest gap between two same-route medians and the 75th percentile of the gaps between paired requests. The
+ * percentile is taken over every pair, so one pair that happens to agree, or one that happens to stall, moves it
+ * little; the median gaps keep it from being narrower than what two medians of the same route were seen to differ by.
+ */
+function noiseBandOf(medianGaps: number[], pairGaps: number[]): number {
+  assert.ok(medianGaps.length > 0 && pairGaps.length > 0, 'the noise band is measured, not assumed');
+  const band = Math.max(...medianGaps, rank(pairGaps, 0.75));
+  assert.ok(Number.isFinite(band) && band >= 0, `the noise band is a length of time: ${band}`);
+  return band;
+}
+
+/** Measured below, by the fixtures with nothing to read, before the last test compares them within it. */
+let noiseBand: number | undefined;
+
+// The route as it is against itself, for the outsider in each zone, by the same rounds and at the same pool as the
+// fixtures above: what the route as it was and as it is may differ by when nothing between them differs.
+test('nothing to read, the route against itself: how far apart its held times come out', { skip }, async (t) => {
+  const medianGaps: number[] = [];
+  const pairGaps: number[] = [];
+  for (const zone of ZONES) {
+    const label = `same route: outsider${zone}`;
+    const path = `/api/dashboard${zone}`;
+    const runs = await inTurn(label, fx.people.outsider, { before: path, after: path });
+    const one = sideOf(runs.before, `${label}, first`);
+    const other = sideOf(runs.after, `${label}, second`);
+    assert.deepEqual([one.held.length, other.held.length], [ROUNDS, ROUNDS], 'a sample is missing');
+    assert.equal(one.statements, other.statements, `${label}: the same route sent different statements`);
+    assert.deepEqual([one.peak, other.peak], [1, 1], `${label}: nothing to read, one connection`);
+    const gaps = one.held.map((held, at) => Math.abs(held - other.held[at]!));
+    pairGaps.push(...gaps);
+    const gap = Math.abs(median(one.held) - median(other.held));
+    medianGaps.push(gap);
+    t.diagnostic(`[speed-dashboard-noise] ${label} | statements ${one.statements} | held median ${median(one.held).toFixed(2)} and `
+      + `${median(other.held).toFixed(2)} ms, apart ${gap.toFixed(2)} ms | pair gaps [${gaps.map((each) => each.toFixed(2)).join(', ')}]`);
+  }
+  assert.equal(pairGaps.length, ZONES.length * ROUNDS, 'a pair is missing');
+  noiseBand = noiseBandOf(medianGaps, pairGaps);
+  t.diagnostic(`[speed-dashboard-noise] median gaps [${medianGaps.map((each) => each.toFixed(2)).join(', ')}] ms, widest `
+    + `${Math.max(...medianGaps).toFixed(2)} ms | ${pairGaps.length} pair gaps: median ${median(pairGaps).toFixed(2)} ms, `
+    + `p75 ${rank(pairGaps, 0.75).toFixed(2)} ms | noise band ${noiseBand.toFixed(2)} ms`);
+});
+
+/** Statements of the route as it was and as it is for a viewer with nothing to read: no zone asked for, or one. */
+const EMPTY_STATEMENTS = { noZone: [17, 13], zone: [15, 11] } as const;
+
+/**
+ * What every compared fixture must show at the pool; the last test and the check after it share it.
+ *
+ * A viewer with nothing to read (the outsider, three zones, each measured twice) sends four statements fewer than
+ * before, the four lists of their own tasks: 17 -> 13 with no zone asked for and 15 -> 11 with one, the zone sparing
+ * the two lookups of the person's and the workspace's own. Both hold one connection. The time those four statements
+ * take, one or two milliseconds, is inside how much the runner itself varies, so these six are held to strictly fewer
+ * statements, by exactly that count, one connection before and after, and a median held time no more than the route
+ * as it was plus the noise band measured above. Every one of the other 22 fixtures has something to read, and its
+ * median held time must be strictly lower than before.
+ */
+function assertPoolInvariants(entries: readonly Measured[], band: number) {
+  assert.ok(Number.isFinite(band) && band >= 0, `the noise band is a length of time: ${band}`);
   // Seven viewers in three zones, the many chats, the two ways round of the ties, the waiting comments; then the
   // three with nothing to read once more.
-  const repeats = measured.filter((one) => one.label.startsWith('repeat: '));
-  assert.deepEqual([measured.length - repeats.length, repeats.length], [7 * 3 + 1 + 2 + 1, 3], 'a fixture was not measured');
+  const repeats = entries.filter((one) => one.label.startsWith('repeat: '));
+  assert.deepEqual([entries.length - repeats.length, repeats.length], [7 * 3 + 1 + 2 + 1, 3], 'a fixture was not measured');
+  const empty = entries.filter((one) => one.label.includes('outsider'));
+  const full = entries.filter((one) => !one.label.includes('outsider'));
+  assert.deepEqual([empty.length, full.length], [6, 22], 'six fixtures with nothing to read, 22 with something');
+
+  for (const one of empty) {
+    const was = median(one.before.held);
+    const is = median(one.after.held);
+    assert.ok(one.after.statements < one.before.statements,
+      `${one.label}: no fewer statements than before, ${one.before.statements} -> ${one.after.statements}`);
+    assert.deepEqual([one.before.statements, one.after.statements], one.label.includes('?tz=') ? EMPTY_STATEMENTS.zone : EMPTY_STATEMENTS.noZone,
+      `${one.label}: not the expected fewer statements, ${one.before.statements} -> ${one.after.statements}`);
+    assert.deepEqual([one.before.peak, one.after.peak], [1, 1], `${one.label}: nothing to read, one connection before and after`);
+    assert.ok(is <= was + band, `${one.label}: held median ${was.toFixed(2)} -> ${is.toFixed(2)} ms, beyond the noise band of `
+      + `${band.toFixed(2)} ms`);
+  }
+
+  const most = { before: Math.max(...entries.map((one) => one.before.peak)), after: Math.max(...entries.map((one) => one.after.peak)) };
+  assert.equal(most.before, 4, 'the waiting comments filled the pool before');
+  assert.ok(most.after <= most.before, `more connections at once than before: ${most.before} -> ${most.after}`);
+  const losses = full.filter((one) => !(median(one.after.held) < median(one.before.held))).map((one) => one.label);
+  assert.deepEqual(losses, [], 'the median time connections are held is strictly lower in every fixture with something to read');
+}
+
+test('at the pool, over every compared fixture: never more connections at once than before, and held for less', { skip }, (t) => {
+  assert.equal(ordinary.options.max, 4);
+  assert.ok(noiseBand !== undefined, 'the noise band was measured');
   const empty = measured.filter((one) => one.label.includes('outsider'));
   for (const one of empty) {
-    t.diagnostic(`[speed-dashboard-pool] nothing to read | ${one.label} | peak ${one.before.peak} -> ${one.after.peak} | held median `
-      + `${median(one.before.held).toFixed(2)} -> ${median(one.after.held).toFixed(2)} ms | ${one.lower ? 'lower' : 'NOT LOWER'}`);
+    const within = median(one.after.held) <= median(one.before.held) + noiseBand;
+    t.diagnostic(`[speed-dashboard-pool] nothing to read | ${one.label} | statements ${one.before.statements} -> ${one.after.statements} `
+      + `| peak ${one.before.peak} -> ${one.after.peak} | held median ${median(one.before.held).toFixed(2)} -> `
+      + `${median(one.after.held).toFixed(2)} ms | ${one.lower ? 'lower' : 'not lower'}, ${within ? 'within' : 'BEYOND'} the noise band `
+      + `of ${noiseBand.toFixed(2)} ms`);
   }
-  assert.deepEqual(empty.map((one) => one.after.peak), [1, 1, 1, 1, 1, 1]);
   const most = { before: Math.max(...measured.map((one) => one.before.peak)), after: Math.max(...measured.map((one) => one.after.peak)) };
   const alone = Math.max(...measured.filter((one) => one.fan === 'none').map((one) => one.after.peak));
-  const losses = measured.filter((one) => !one.lower).map((one) => one.label);
+  const full = measured.filter((one) => !one.label.includes('outsider'));
+  const losses = full.filter((one) => !one.lower).map((one) => one.label);
   t.diagnostic(`[speed-dashboard-pool] pool max ${ordinary.options.max}; most held at once: before ${most.before}, after ${most.after}; `
     + `after, with no read fanning out: ${alone}`);
-  t.diagnostic(`[speed-dashboard-pool] median held time not lower in ${losses.length} of ${measured.length} fixtures: ${losses.join('; ') || 'none'}`);
-  assert.equal(most.before, 4);
-  assert.ok(most.after <= most.before);
-  assert.deepEqual(losses, [], 'the median time connections are held is strictly lower in every fixture');
+  t.diagnostic(`[speed-dashboard-pool] median held time not lower in ${losses.length} of ${full.length} fixtures with something to read: `
+    + `${losses.join('; ') || 'none'}`);
+  assertPoolInvariants(measured, noiseBand);
+});
+
+// The same check on the same measurements with the change taken back, in part or in whole: each way must fail it.
+test('the pool check fails with the change taken back', { skip }, () => {
+  assert.ok(noiseBand !== undefined, 'the noise band was measured');
+  const band = noiseBand;
+  const empty = (one: Measured) => one.label.includes('outsider');
+  const revert = (which: (one: Measured) => boolean) => measured.map((one) => (which(one) ? { ...one, after: one.before } : one));
+
+  // As measured, it passes; the cases below each change one thing.
+  assertPoolInvariants(measured, band);
+  // Taken back everywhere: the viewers with nothing to read send as many statements as before, 17 -> 17 and 15 -> 15.
+  assert.throws(() => assertPoolInvariants(revert(() => true), band), /no fewer statements than before, (17 -> 17|15 -> 15)/);
+  assert.throws(() => assertPoolInvariants(revert(empty), band), /no fewer statements than before, (17 -> 17|15 -> 15)/);
+  // Taken back where there is something to read: their held time is no longer strictly lower.
+  assert.throws(() => assertPoolInvariants(revert((one) => !empty(one)), band),
+    /the median time connections are held is strictly lower in every fixture with something to read/);
+  // One viewer with nothing to read held a millisecond past the noise band, its statements as they are.
+  const late = measured.findIndex((one) => one.label === `repeat: outsider${ZONES[2]}`);
+  assert.ok(late >= 0, 'the last fixture with nothing to read was measured');
+  const slower = measured.map((one, at) => (at === late
+    ? { ...one, after: { ...one.after, held: one.before.held.map((held) => held + band + 1) } }
+    : one));
+  assert.throws(() => assertPoolInvariants(slower, band), /beyond the noise band/);
+  // One more statement than expected is no longer the four fewer, even though still fewer than before.
+  const more = measured.map((one, at) => (at === late ? { ...one, after: { ...one.after, statements: one.after.statements + 1 } } : one));
+  assert.throws(() => assertPoolInvariants(more, band), /not the expected fewer statements/);
+
+  // The band cannot fall to nothing because one pair or one median happens to agree.
+  const steady = Array.from({ length: ZONES.length * ROUNDS }, (_, at) => (at === 0 ? 0 : 1));
+  assert.equal(noiseBandOf([0, 0, 0], steady), 1);
+  assert.equal(noiseBandOf([2, 0, 0], steady), 2);
 });
