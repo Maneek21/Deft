@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import Link from 'next/link';
 import { Bot, Check, ChevronDown, Code2, Copy, Globe2, KeyRound, Plug, Wrench } from 'lucide-react';
 import { api } from '@/lib/api';
-import { narrowerChoices } from '@/lib/oauth-access-preset';
+import { appAccess, narrowerChoices } from '@/lib/oauth-access-preset';
 import { useSetPageContext } from '@/components/app-header-context';
 import { SettingsSteps } from '@/components/settings-steps';
 import styles from './page.module.css';
@@ -133,7 +133,7 @@ const PRESETS: Array<{ id: AccessPreset; title: string; detail: string; scopes: 
   {
     id: 'apps',
     title: 'Work with installed Apps',
-    detail: 'Discover Apps, manage records and linked tasks, run configured actions under App approval policies and read results. Bulk record creation needs approval in Deft. For private App context, choose permissions individually and review access for this token separately.',
+    detail: 'Read, create, comment on and update accessible tasks, including bulk updates and unlinked tasks. Manage App records, run configured actions under App approval policies and read results. Bulk record creation needs approval in Deft. For private App context, choose permissions individually and review access for this token separately.',
     scopes: APP_WORK_SCOPES,
   },
   {
@@ -145,7 +145,7 @@ const PRESETS: Array<{ id: AccessPreset; title: string; detail: string; scopes: 
   {
     id: 'custom',
     title: 'Choose individually',
-    detail: 'Turn each read and write permission on or off yourself.',
+    detail: 'Switching to this option from the menu keeps only the selected standard read permissions. Choosing an area keeps its checked permissions, including writes. Changing apps resets your choices.',
     scopes: READ_SCOPES,
   },
 ];
@@ -375,27 +375,30 @@ function RecentActionList({ actions }: { actions?: OAuthAuditAction[] }) {
 
 function permissionLabel(scope: string) {
   const labels: Record<string, string> = {
-    'read:workspace': 'Read Drive documents you can open, including your private Drive documents, plus people, inbox, projects, activity and calendar search results',
+    'read:workspace': 'Read Drive documents you can open, including your private Drive documents, plus people, inbox, projects, activity and visible calendar event details, including descriptions and links',
     'read:wiki': 'Read accessible wiki pages, including company, channel and personal memory',
     'read:tasks': 'Read tasks, comments and progress',
     'read:messages': 'Read accessible conversations and unread messages',
     'read:calendar': 'Read your calendar context',
     'read:modules': 'Read accessible app records',
-    'write:tasks': 'Create and update tasks and comments',
+    'write:tasks': 'Create, update and comment on tasks, including bulk updates',
     'write:messages': 'Post messages in conversations you can access',
     'write:wiki': 'Create and update wiki pages and save workspace memory. Guests cannot save workspace memory.',
     'write:calendar': 'Create, update and cancel your Deft events',
     'write:modules': 'Create, update and archive App records. Bulk record creation needs approval in Deft.',
     'write:workspace': 'Create, trash and edit Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents.',
-    'read:apps': 'Inspect available App capabilities and permissions',
-    'invoke:apps': 'Prepare and invoke reviewed app actions',
+    'read:apps': 'Inspect available App capabilities and permissions. Also requires read:modules.',
+    'invoke:apps': 'Run reviewed App actions. Also requires read:modules.',
     'read:app-runs': 'Read authorized app run status and results',
     'read:app-private-resources': 'Read private App context only after separate approval for this token and source. Unavailable to guests.',
   };
   return labels[scope] ?? scope;
 }
 
-function accessSummary(scopes: string[]) {
+function accessSummary(selected: string[]) {
+  const { effective, missingRecords } = appAccess(selected);
+  const scopes = effective.filter(scope => scope !== 'offline_access');
+  if (missingRecords) return 'The selected App capabilities or actions also need read:modules to work. Other permissions still apply.';
   if (!scopes.length) return 'No permissions granted.';
   if (scopes.every((scope) => scope.startsWith('read:'))) return 'Read-only access within its granted permissions.';
   if (scopes.some((scope) => scope.startsWith('write:') || scope.startsWith('invoke:')))
@@ -732,6 +735,7 @@ export default function McpAccessPage() {
   const inventoryFailures = loadFailures.filter((name) => name === 'Personal tokens' || name === 'App authorizations');
   const selectedPreset = PRESETS.find((preset) => preset.id === accessPreset)!;
   const choices = narrowerChoices(selectedScopes);
+  const apps = appAccess(selectedScopes);
   const verificationConnection = tokenSetupClient
     ? issuedConnection
     : grants.find((grant) => grant.id === selectedGrantId);
@@ -908,6 +912,7 @@ export default function McpAccessPage() {
                           <h3 className="text-sm font-semibold">Access</h3>
                           <p className="mt-1 text-sm" style={muted}>
                             {accessSummary(connection.scopes)}
+                            {connection.kind !== 'token' && ' The app can renew this connection even without offline_access. Revoke it here to stop access.'}
                           </p>
                           <PermissionDetails scopes={connection.scopes} />
                         </div>
@@ -1085,7 +1090,7 @@ export default function McpAccessPage() {
             </p>
             {setupStep < 2 && (
               <div className="mb-5 space-y-2 text-sm leading-6" style={muted}>
-                <p><code>read:workspace</code> includes your private Drive documents and notes. <code>read:wiki</code> includes your personal memory.</p>
+                <p><code>read:workspace</code> includes your private Drive documents, notes and visible calendar event details, even without read:calendar. <code>read:wiki</code> includes your personal memory.</p>
                 <p>Guests cannot create projects or use App records. Only owners and admins can pause agents.</p>
               </div>
             )}
@@ -1168,6 +1173,13 @@ export default function McpAccessPage() {
                     <p className="mt-2 text-sm leading-6" style={muted}>
                       Your workspace role and the permissions on each item still apply.
                     </p>
+                    {apps.missingRecords && (
+                      <p role="status" className="mt-2 text-sm">
+                        Inspecting or running App actions also needs read:modules. Select it below only if you want the app to read records.
+                      </p>
+                    )}
+                    {apps.canInspect && <p className="mt-2 text-sm">The app can inspect available App capabilities.</p>}
+                    {apps.canInvoke && <p className="mt-2 text-sm">The app can request reviewed App actions.</p>}
                   </div>
                   {choices.length > 0 && (
                     <div>
@@ -1217,7 +1229,7 @@ export default function McpAccessPage() {
                   <p>
                     {selectedClientOption.setupKind === 'agent'
                       ? 'Your personal token will not be used to represent a shared employee.'
-                      : 'You can inspect and revoke the resulting connection from Your connections.'}
+                      : 'The app can renew this connection even without offline_access. Revoke it from Your connections to stop access.'}
                   </p>
                 </div>
               ))}

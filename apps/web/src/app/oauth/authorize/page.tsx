@@ -8,7 +8,7 @@ import { useAuth } from '@/lib/auth-context';
 import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
 import { Checkbox } from '@/components/controls/checkbox';
 import { OAUTH_REDIRECT_REFUSED, oauthRedirectTarget } from '@/lib/oauth-redirect-target';
-import { accessPreset, accessSummary, isActionScope, narrowerChoices, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
+import { accessPreset, accessSummary, appAccess, isActionScope, narrowerChoices, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
 
 type Preview = {
   issuer: string;
@@ -26,22 +26,22 @@ type Preview = {
 };
 
 const SCOPE_LABELS: Record<string, string> = {
-  'read:workspace': 'Read Drive documents you can open, including your private Drive documents, plus people, projects, receipts, inbox, activity and calendar search results',
+  'read:workspace': 'Read Drive documents you can open, including your private Drive documents, plus people, projects, receipts, inbox and activity. Read visible calendar event details, including descriptions and links, even without read:calendar.',
   'read:wiki': 'Read accessible wiki pages, including company, channel and personal memory',
   'read:tasks': 'Tasks, comments, progress, and workload',
   'read:messages': 'Visible spaces, threads, unread work, and search',
   'read:calendar': 'Native and subscribed calendar context',
   'read:modules': 'Read App records you can access',
-  'read:apps': 'Inspect available App capabilities and permissions',
-  'invoke:apps': 'Request reviewed App actions where the App and your account allow them',
+  'read:apps': 'Inspect available App capabilities and permissions. Also requires read:modules.',
+  'invoke:apps': 'Request reviewed App actions where your account allows them. Also requires read:modules.',
   'read:app-runs': 'Inspect authorized App Run status, safe previews, and retained results',
-  'write:tasks': 'Create, update, transition, and comment on tasks',
+  'write:tasks': 'Create, update and comment on tasks, including bulk updates',
   'write:messages': 'Post messages into spaces and DMs you can access',
   'write:wiki': 'Create and update wiki pages and save workspace memory. Guests cannot save workspace memory.',
   'write:calendar': 'Create, update, and cancel native calendar events',
   'write:modules': 'Create, update and archive App records. Bulk creation needs approval in Deft.',
   'write:workspace': 'Create, edit and trash Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents.',
-  offline_access: 'Keep this connector signed in by allowing secure refresh-token rotation',
+  offline_access: 'Include offline_access in the permissions sent to the app. Clearing this box does not prevent renewal.',
 };
 
 export default function OAuthAuthorizePage() {
@@ -161,12 +161,12 @@ function OAuthAuthorizeContent() {
   const canWriteCalendar = selectedScopes.includes('write:calendar');
   const canWriteModules = selectedScopes.includes('write:modules');
   const canWriteWorkspace = selectedScopes.includes('write:workspace');
-  const canInvokeApps = selectedScopes.includes('invoke:apps');
+  const apps = appAccess(selectedScopes);
   // A permission the page has no words for is listed by its name.
   const otherActions = selectedScopes.filter((scope) => isActionScope(scope) && !(scope in SCOPE_LABELS));
   const hasResourceScope = selectedScopes.some((scope) => scope !== 'offline_access');
-  const hasWriteAccess = selectedScopes.some(isActionScope);
-  const accessLabel = hasWriteAccess ? 'Workspace helper access' : hasResourceScope ? 'Knowledge access' : 'No access chosen';
+  const hasWriteAccess = apps.effective.some(isActionScope);
+  const accessLabel = selectedScopes.some(isActionScope) ? 'Workspace helper access' : hasResourceScope ? 'Knowledge access' : 'No access chosen';
   const preset = accessPreset(selectedScopes, availableScopes);
   const choices = narrowerChoices(selectedScopes);
 
@@ -182,10 +182,12 @@ function OAuthAuthorizeContent() {
         {preview && (
           <div className="flex flex-col gap-2">
             <span className="deft-chip self-start">
-              <ShieldCheck size={14} /> {accessLabel}
+              <ShieldCheck size={14} /> {apps.missingRecords && 'Requested '}{accessLabel}
             </span>
             <p className="text-[14px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
-              {accessSummary(selectedScopes, user?.email ?? 'your Deft user')}
+              {apps.missingRecords && !apps.effective.some(scope => scope !== 'offline_access')
+                ? 'The selected App permissions cannot be used on their own.'
+                : accessSummary(apps.effective, user?.email ?? 'your Deft user')}
               {' '}Ask for updates each time. Guests cannot create projects or use App records. Only owners and admins can pause agents.
             </p>
           </div>
@@ -223,7 +225,7 @@ function OAuthAuthorizeContent() {
               {preview.scope_selection_mode === 'deft-choice' && (
                 <div className="mt-4 rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-3 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
                   <strong className="text-[var(--on-surface)]">{preview.client.client_name} lets you choose permissions here.</strong>{' '}
-                  Check the selected permissions before connecting. If a permission is missing, request it in your app and reconnect. Your plan and workspace rules still apply.
+                  When the app requests no permissions, Deft starts read-only. If a permission is missing, request it in your app and reconnect. Your plan and workspace rules still apply.
                 </div>
               )}
               {choices.length > 0 && (
@@ -262,9 +264,17 @@ function OAuthAuthorizeContent() {
               </div>
               {groups.session.map((scope) => (
                 <div key={scope} className="mt-4">
-                  <ScopeBox title="Stay connected" body={SCOPE_LABELS[scope]!} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
+                  <ScopeBox title="Offline access request" body={SCOPE_LABELS[scope]!} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
                 </div>
               ))}
+              <p className="mt-3 text-sm">The app can renew this connection even without offline_access. Revoke it in Personal AI connections to stop access.</p>
+              {apps.missingRecords && (
+                <p role="status" className="mt-3 text-sm">
+                  Inspecting or running App actions also needs read:modules, which lets the app read records.
+                  {availableScopes.includes('read:modules') ? ' Select it above if you want that access.' : ' Request it in your app and reconnect.'}
+                </p>
+              )}
+              {apps.canInspect && <p className="mt-3 text-sm">The app can inspect available App capabilities.</p>}
             </section>
 
             <section className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-4">
@@ -304,7 +314,7 @@ function OAuthAuthorizeContent() {
                     {canWriteWorkspace && (
                       <Can>Create, edit and trash Drive documents and manage inbox, approvals, projects and agents within your role</Can>
                     )}
-                    {canInvokeApps ? (
+                    {apps.canInvoke ? (
                       <Can>Run reviewed App actions as you</Can>
                     ) : (
                       <Cannot>Run App actions</Cannot>

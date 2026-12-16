@@ -4,6 +4,19 @@
 /** A permission that lets the app act: anything but reading and staying connected, a name the page does not know included. */
 export const isActionScope = (scope: string) => !scope.startsWith('read:') && scope !== 'offline_access';
 
+// A display projection only. Submit precisely the checked permissions.
+export function appAccess(selected: readonly string[]) {
+  const records = selected.includes('read:modules');
+  const inspect = selected.includes('read:apps');
+  const invoke = selected.includes('invoke:apps');
+  return {
+    canInspect: records && inspect,
+    canInvoke: records && invoke,
+    missingRecords: !records && (inspect || invoke),
+    effective: selected.filter(scope => records || (scope !== 'read:apps' && scope !== 'invoke:apps')),
+  };
+}
+
 /** Every offered permission is in exactly one group, so each gets a box. */
 export function scopeGroups(available: readonly string[]): { read: string[]; actions: string[]; session: string[] } {
   return {

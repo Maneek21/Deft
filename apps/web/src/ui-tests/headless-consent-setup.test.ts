@@ -8,6 +8,39 @@ const source = (path: string) => readFileSync(new URL(path, import.meta.url), 'u
 const settings = source('../app/(app)/settings/mcp-access/page.tsx');
 const authorize = source('../app/oauth/authorize/page.tsx');
 
+test('setup discloses visible event details, task breadth and renewable sessions', () => {
+  for (const screen of [settings, authorize]) {
+    assert.match(screen, /'read:workspace': '[^'\n]*visible calendar event details/i);
+    for (const name of ['read:apps', 'invoke:apps']) {
+      assert.ok(screen.split("'" + name + "': '")[1]!.split("'")[0]!.includes('read:modules'));
+    }
+    assert.match(screen, /renew.*even without offline_access/i);
+    assert.match(screen, /appAccess\(/);
+  }
+  const apps = settings.split("id: 'apps',")[1]!.split('scopes:')[0]!;
+  assert.match(apps, /read.*update.*tasks.*bulk.*unlinked/i);
+  assert.match(settings, /switching to this option.*read permissions/i);
+  assert.match(authorize, /starts read-only/i);
+});
+
+test('App capability inspection and execution each require record access', () => {
+  for (const modules of [false, true]) for (const inspect of [false, true]) for (const invoke of [false, true]) {
+    const selected = [
+      ...(modules ? ['read:modules'] : []), ...(inspect ? ['read:apps'] : []),
+      ...(invoke ? ['invoke:apps'] : []), 'read:app-runs',
+    ];
+    const original = [...selected];
+    const access = presets.appAccess(selected);
+    assert.equal(access.canInspect, modules && inspect);
+    assert.equal(access.canInvoke, modules && invoke);
+    assert.equal(access.missingRecords, !modules && (inspect || invoke));
+    assert.deepEqual(selected, original);
+    assert.ok(access.effective.includes('read:app-runs'));
+    assert.equal(access.effective.includes('read:apps'), modules && inspect);
+    assert.equal(access.effective.includes('invoke:apps'), modules && invoke);
+  }
+});
+
 test('first setup and authorization explain requests and private data before connecting', () => {
   const first = settings.split('id="setup-heading"')[1]!.split('{error &&')[0]!;
   const empty = settings.split('Connect your first AI app')[1]!.split('</p>')[0]!;
