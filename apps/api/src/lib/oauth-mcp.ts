@@ -90,7 +90,7 @@ export type OAuthAccessPrincipal = {
 
 export class OAuthMcpError extends Error {
   constructor(
-    public readonly status: number,
+    public readonly status: 400 | 401 | 403 | 500,
     public readonly code: string,
     message: string,
   ) {

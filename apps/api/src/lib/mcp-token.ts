@@ -10,7 +10,7 @@
  * `agent_employees` row and never participates in bearer auth. Every row in
  * `agent_employees` is a BYOA agent.
  */
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { eq, and, isNotNull, isNull, notExists, sql } from 'drizzle-orm';
 import { db } from './db.js';
@@ -140,7 +140,7 @@ export function privateMcpInvocationAuthority(invocation: PrivateMcpInvocation) 
 
 export class McpAuthError extends Error {
   constructor(
-    public readonly status: number,
+    public readonly status: 400 | 401 | 403 | 429 | 500,
     public readonly code: string,
     message: string,
     public readonly scope?: string,
@@ -375,8 +375,11 @@ export async function resolveGatewayToken(bearer: string): Promise<ResolvedGatew
 // candidates, with no waiting queue. Each scan compares one hash at a time.
 const MAX_COLD_GATEWAY_SCANS = 2;
 let coldGatewayScans = 0;
+const sourceKey = randomBytes(32);
+const activeSources = new Set<string>();
+type ClientSource = () => Promise<string>;
 
-async function lookupGatewayToken(bearer: string, legacyOnly: boolean): Promise<ResolvedGateway> {
+async function lookupGatewayToken(bearer: string, legacyOnly: boolean, clientSource?: ClientSource): Promise<ResolvedGateway> {
   if (!bearer || bearer.length < 16) {
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed bearer token');
   }
@@ -416,9 +419,15 @@ async function lookupGatewayToken(bearer: string, legacyOnly: boolean): Promise<
     verifiedBearers.forget(cacheKey, 'agent_employee');
   }
 
-  if (coldGatewayScans >= MAX_COLD_GATEWAY_SCANS) {
+  // Resolve the trusted address only on the cold path. Keep a process-keyed
+  // digest only while the scan runs. Direct callers have no HTTP peer.
+  const source = clientSource
+    ? createHmac('sha256', sourceKey).update(await clientSource()).digest('hex')
+    : undefined;
+  if (coldGatewayScans >= MAX_COLD_GATEWAY_SCANS || (source && activeSources.has(source))) {
     throw new McpAuthError(429, 'rate_limited', 'MCP connection checks are busy. Try again shortly.');
   }
+  if (source) activeSources.add(source);
   coldGatewayScans++;
   try {
     const candidates = await db
@@ -438,6 +447,7 @@ async function lookupGatewayToken(bearer: string, legacyOnly: boolean): Promise<
     throw new McpAuthError(401, 'unauthorized', 'Invalid bearer token');
   } finally {
     coldGatewayScans--;
+    if (source) activeSources.delete(source);
   }
 }
 
@@ -454,7 +464,7 @@ type FirstClassTokenRow = {
   last_used_at: Date | null;
 };
 
-export async function resolveMcpPrincipal(bearer: string): Promise<ResolvedMcpPrincipal> {
+export async function resolveMcpPrincipal(bearer: string, clientSource?: ClientSource): Promise<ResolvedMcpPrincipal> {
   if (!bearer || bearer.length < 16) {
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed bearer token');
   }
@@ -625,7 +635,7 @@ export async function resolveMcpPrincipal(bearer: string): Promise<ResolvedMcpPr
     if (resolved && resolved !== 'prefix-match') return resolved;
   }
   const typed = /^deft_(?:oat|ort|oac|mcp)_/.test(bearer);
-  const agent = await lookupGatewayToken(bearer, typed);
+  const agent = await lookupGatewayToken(bearer, typed, clientSource);
   return { kind: 'agent', ...agent, scopes: [] };
 }
 
