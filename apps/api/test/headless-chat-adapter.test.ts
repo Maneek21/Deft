@@ -198,7 +198,7 @@ test('#987 legacy normalization and wake outcomes through MCP',async t => {
     if (s.includes('from "spaces"')) return {rows:[['room',[],[],'sys',true]]};
     if (s.includes('from "orgs"')) return {rows:[[{ollama_url:'http://localhost:11434'},'Chat']]};
     if (s.startsWith('insert into "messages"')) { stored = values; return {rows:[['posted']]}; }
-    if (s.startsWith('INSERT INTO job_queue')) { jobs++; return {rows:[]}; }
+    if (/^(?:WITH\s+queued\s+AS\s*\(\s*)?INSERT\s+INTO\s+job_queue\s*\(/.test(s)) { jobs++; return {rows:[]}; }
     if (s.includes('from "messages"')) return {rows:[['posted']]};
     assert.fail(s);
   });
@@ -276,7 +276,7 @@ test('mention statement traces separate explicit identity from incidental candid
       return answer('verify',[['room',[],current,['defty','removed','restored'].includes(kind) ? 'a' : null]]);
     }
     if (s.startsWith('insert into "messages"')) return answer('insert',[['posted']]);
-    if (s.startsWith('INSERT INTO job_queue')) {
+    if (/^(?:WITH\s+queued\s+AS\s*\(\s*)?INSERT\s+INTO\s+job_queue\s*\(/.test(s)) {
       const payload = values.find((v):v is string => typeof v === 'string' && v.includes('"employeeId"'));
       const id = payload ? JSON.parse(payload).employeeId : 'defty';
       jobs.push(id);
