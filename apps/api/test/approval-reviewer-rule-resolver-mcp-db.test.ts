@@ -220,13 +220,39 @@ test('AL1-5: an internal capture approval needs the author to see the source roo
   assert.equal(await status(actionId), 'pending');
 });
 
-test('AL1-6: an idempotency key answers only for its own action and only while the caller may still see it', { skip: !canRun }, async () => {
+test('AL1-6: an idempotency key answers only for its own action and only while the caller may still see it', { skip: !canRun }, async t => {
+  const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
+  const base = ctx(f.requesterId);
+  const { tokenId } = await issuePersonalMcpToken({
+    orgId: f.orgId, userId: f.requesterId, createdBy: f.requesterId, name: 'Personal write contract', scopes: base.scopes,
+  });
+  const actor = { ...base, principal_kind: 'human' as const, token_id: tokenId };
+  const refused = { isError: true, structuredContent: { code: 'VALIDATION_ERROR' },
+    content: [{ type: 'text', text: 'VALIDATION_ERROR: idempotency_key is not accepted for this tool.' }] };
+  t.after(async () => { await f.client.query('DELETE FROM mcp_tokens WHERE org_id=$1 AND id=$2', [f.orgId, tokenId]); });
+  const snapshot = async (id: string) => (await f.client.query(
+    `SELECT a.*, (SELECT count(*) FROM agent_action_approvers WHERE action_id=a.id) AS decisions,
+       (SELECT count(*) FROM tasks WHERE org_id=a.org_id) AS tasks
+     FROM agent_actions a WHERE a.org_id=$1 AND a.id=$2`, [f.orgId, id])).rows;
   const key = `al1-${randomUUID()}`;
   const first = await proposal(f.requesterId, 'AL1 first');
   const second = await proposal(f.requesterId, 'AL1 second');
-  const a = await humanApprovalApprove({ action_id: first, idempotency_key: key }, ctx(f.requesterId));
+  const pending = await snapshot(first);
+  assert.deepEqual(await humanApprovalApprove({ action_id: first, idempotency_key: key }, actor), refused);
+  assert.deepEqual(await snapshot(first), pending);
+  const a = await humanApprovalApprove({ action_id: first }, actor);
   assert.notEqual(a.isError, true, text(a));
-  const b = await humanApprovalApprove({ action_id: second, idempotency_key: key }, ctx(f.requesterId));
+  assert.equal(await status(first), 'approved');
+  const store = async (tool_name: string, idempotency_key: string, id: string, result: unknown) => {
+    await f.client.query(`INSERT INTO oauth_audit_events (id, org_id, user_id, client_id, event, metadata)
+      VALUES ($1,$2,$3,$4,'mcp_idempotency_result',$5::jsonb)`, [randomUUID(), f.orgId, f.requesterId,
+      'personal-token:' + tokenId, JSON.stringify({ tool_name, idempotency_key, bind: 'web-decision:' + id, result })]);
+  };
+  await store('approval_approve', key, first, a);
+  const beforeSecond = await snapshot(second);
+  assert.deepEqual(await humanApprovalApprove({ action_id: second, idempotency_key: key }, actor), refused);
+  assert.deepEqual(await snapshot(second), beforeSecond);
+  const b = await humanApprovalApprove({ action_id: second }, actor);
   assert.notEqual(b.isError, true, text(b));
   assert.equal(await status(second), 'approved');
   assert.equal(text(b).includes('AL1 first'), false);
@@ -234,10 +260,17 @@ test('AL1-6: an idempotency key answers only for its own action and only while t
   const spaceId = await room([f.requesterId, f.adminId]);
   const captured = await capture(f.requesterId, spaceId);
   const rejectKey = `al1-${randomUUID()}`;
-  const rejected = await humanApprovalReject({ action_id: captured, idempotency_key: rejectKey }, ctx(f.requesterId));
+  const beforeReject = await snapshot(captured);
+  assert.deepEqual(await humanApprovalReject({ action_id: captured, idempotency_key: rejectKey }, actor), refused);
+  assert.deepEqual(await snapshot(captured), beforeReject);
+  const rejected = await humanApprovalReject({ action_id: captured }, actor);
   assert.notEqual(rejected.isError, true, text(rejected));
+  assert.equal(await status(captured), 'rejected');
+  await store('approval_reject', rejectKey, captured, rejected);
   await leaveRoom(spaceId, f.requesterId);
-  const replay = await humanApprovalReject({ action_id: captured, idempotency_key: rejectKey }, ctx(f.requesterId));
+  const replay = await humanApprovalReject({ action_id: captured, idempotency_key: rejectKey }, actor);
+  assert.deepEqual(replay, { isError: true, content: [{ type: 'text', text: 'Approval not found' }] });
+  assert.deepEqual(await humanApprovalReject({ action_id: captured }, actor), replay);
   assert.equal(replay.isError, true);
   assert.equal(text(replay).includes('rejected'), false);
 });
@@ -272,18 +305,36 @@ test('AL1-8: an admin of another workspace sees and decides nothing', { skip: !c
   assert.equal(await status(actionId), 'pending');
 });
 
-test('AL1-9: a stored result recorded without its action answers no later call', { skip: !canRun }, async () => {
+test('AL1-9: a stored result recorded without its action answers no later call', { skip: !canRun }, async t => {
+  const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
+  const base = ctx(f.requesterId);
+  const { tokenId } = await issuePersonalMcpToken({
+    orgId: f.orgId, userId: f.requesterId, createdBy: f.requesterId, name: 'Personal write contract', scopes: base.scopes,
+  });
+  const actor = { ...base, principal_kind: 'human' as const, token_id: tokenId };
+  const refused = { isError: true, structuredContent: { code: 'VALIDATION_ERROR' },
+    content: [{ type: 'text', text: 'VALIDATION_ERROR: idempotency_key is not accepted for this tool.' }] };
+  t.after(async () => { await f.client.query('DELETE FROM mcp_tokens WHERE org_id=$1 AND id=$2', [f.orgId, tokenId]); });
+  const snapshot = async (id: string) => (await f.client.query(
+    `SELECT a.*, (SELECT count(*) FROM agent_action_approvers WHERE action_id=a.id) AS decisions,
+       (SELECT count(*) FROM tasks WHERE org_id=a.org_id) AS tasks
+     FROM agent_actions a WHERE a.org_id=$1 AND a.id=$2`, [f.orgId, id])).rows;
   const key = `al1-${randomUUID()}`;
   await f.client.query(
     `INSERT INTO oauth_audit_events (id, org_id, user_id, client_id, event, metadata)
-     VALUES ($1, $2, $3, 'personal-token:unknown', 'mcp_idempotency_result', $4::jsonb)`,
+     VALUES ($1, $2, $3, $5, 'mcp_idempotency_result', $4::jsonb)`,
     [randomUUID(), f.orgId, f.requesterId, JSON.stringify({
       tool_name: 'approval_approve', idempotency_key: key, fallback_signature: null,
       result: { content: [{ type: 'text', text: 'AL1-STORED-CANARY' }] },
-    })],
+    }), 'personal-token:' + tokenId],
   );
   const actionId = await proposal(f.requesterId);
-  const result = await humanApprovalApprove({ action_id: actionId, idempotency_key: key }, ctx(f.requesterId));
+  const pending = await snapshot(actionId);
+  const keyed = await humanApprovalApprove({ action_id: actionId, idempotency_key: key }, actor);
+  assert.deepEqual(keyed, refused);
+  assert.equal(text(keyed).includes('AL1-STORED-CANARY'), false);
+  assert.deepEqual(await snapshot(actionId), pending);
+  const result = await humanApprovalApprove({ action_id: actionId }, actor);
   assert.notEqual(result.isError, true, text(result));
   assert.equal(text(result).includes('AL1-STORED-CANARY'), false);
   assert.equal(await status(actionId), 'approved');

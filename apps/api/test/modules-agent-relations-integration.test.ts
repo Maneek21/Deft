@@ -342,10 +342,24 @@ test('generic relation writes share governed MCP/Defty/REST record semantics', {
     assert.notEqual(proposedCreate.isError, true);
     const createApprovalId = toolPayload(proposedCreate).approval_id as string;
     assert.match(createApprovalId, /\S+/);
-    const approvedCreate = await callMcp(personalToken, 'approval_approve', {
-      action_id: createApprovalId,
-      idempotency_key: `approve-create-${suffix}`,
-    });
+    const checkKeyRefusal = async (action_id: string, idempotency_key: string) => {
+      const snapshot = async () => (await client.query(
+        `SELECT a.approval_status, a.executed_at, a.result,
+           (SELECT count(*) FROM action_receipts WHERE org_id=$1 AND action_id=$2) AS receipts,
+           (SELECT count(*) FROM agent_action_approvers WHERE action_id=$2) AS decisions,
+           (SELECT count(*) FROM module_mutation_receipts WHERE org_id=$1) AS mutations,
+           (SELECT jsonb_agg(jsonb_build_array(id, revision, is_deleted) ORDER BY id) FROM module_records WHERE org_id=$1) AS records,
+           (SELECT count(*) FROM tasks WHERE org_id=$1) AS tasks
+         FROM agent_actions a WHERE a.org_id=$1 AND a.id=$2`, [orgId, action_id])).rows;
+      const pending = await snapshot();
+      assert.equal(pending[0].approval_status, 'pending');
+      assert.deepEqual(await callMcp(personalToken, 'approval_approve', { action_id, idempotency_key }),
+        { isError: true, structuredContent: { code: 'VALIDATION_ERROR' },
+          content: [{ type: 'text', text: 'VALIDATION_ERROR: idempotency_key is not accepted for this tool.' }] });
+      assert.deepEqual(await snapshot(), pending);
+    };
+    await checkKeyRefusal(createApprovalId, `approve-create-${suffix}`);
+    const approvedCreate = await callMcp(personalToken, 'approval_approve', { action_id: createApprovalId });
     assert.notEqual(approvedCreate.isError, true);
     const createReplay = await callMcp(
       employeeToken,
@@ -388,10 +402,8 @@ test('generic relation writes share governed MCP/Defty/REST record semantics', {
     assert.equal(beforeApproval.rows[0].data.status, 'commissioning');
     assert.equal(beforeApproval.rows[0].relations, 0);
 
-    const approved = await callMcp(personalToken, 'approval_approve', {
-      action_id: approvalId,
-      idempotency_key: `approve-${suffix}`,
-    });
+    await checkKeyRefusal(approvalId, `approve-${suffix}`);
+    const approved = await callMcp(personalToken, 'approval_approve', { action_id: approvalId });
     assert.notEqual(approved.isError, true);
     assert.equal(toolPayload(approved).status, 'approved');
 

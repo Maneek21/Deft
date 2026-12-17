@@ -147,7 +147,9 @@ test('a member who does not lead the project, a guest and a guest lead cannot de
   await reset(GUEST_LED);
 });
 
-test('the project lead, an admin and the owner can archive, unarchive, delete and restore within 7 days (REST and MCP)', async () => {
+test('the project lead, an admin and the owner can archive, unarchive, delete and restore within 7 days (REST and MCP)', async t => {
+  const { humanProjectArchive } = await import('../src/lib/mcp-tools/human.js');
+  const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
   for (const user of [LEAD, ADMIN, OWNER]) {
     await reset(PROJECT);
     const archive = await rest(user, 'PATCH', `/${PROJECT}`, { is_archived: true });
@@ -156,8 +158,20 @@ test('the project lead, an admin and the owner can archive, unarchive, delete an
     const unarchive = await rest(user, 'PATCH', `/${PROJECT}`, { is_archived: false });
     assert.equal(unarchive.status, 200, `${user} unarchive: ${unarchive.text}`);
 
-    const mcp = await mcpArchive(user, PROJECT, true);
-    assert.equal(mcp.isError, false, `${user} MCP archive: ${mcp.text}`);
+    const scopes = ['write:workspace'];
+    const { tokenId } = await issuePersonalMcpToken({ orgId: ORG, userId: user, createdBy: user, name: 'Archive', scopes });
+    t.after(async () => { await q('DELETE FROM mcp_tokens WHERE org_id=$1 AND id=$2', [ORG, tokenId]); });
+    const actor = { org_id: ORG, user_id: user, role: ROLES[user]!, scopes, principal_kind: 'human' as const, token_id: tokenId };
+    const args = { project_id: PROJECT, archived: true };
+    const snapshot = async () => (await q('SELECT * FROM projects WHERE org_id=$1 AND id=$2', [ORG, PROJECT])).rows;
+    const before = await snapshot();
+    assert.deepEqual(await humanProjectArchive({ ...args, idempotency_key: p('archive-' + user) }, actor),
+      { isError: true, structuredContent: { code: 'VALIDATION_ERROR' },
+        content: [{ type: 'text', text: 'VALIDATION_ERROR: idempotency_key is not accepted for this tool.' }] });
+    assert.deepEqual(await snapshot(), before);
+    assert.deepEqual(await state(PROJECT), { archived: false, deleted: false });
+    const mcp = await humanProjectArchive(args, actor);
+    assert.equal(mcp.isError, false, `${user} MCP archive: ${mcp.content[0]?.text}`);
     assert.deepEqual(await state(PROJECT), { archived: true, deleted: false });
     await reset(PROJECT);
 

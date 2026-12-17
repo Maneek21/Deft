@@ -423,20 +423,43 @@ test('blocked-alert attention copies lose their message excerpt after deletion o
 
 test('inbox mark-read replays recheck the source after deletion and private-space exit', async (t) => {
   if (unavailable) return t.skip(unavailable);
+  const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
+  const base = ctx(ids.alice);
+  const { tokenId } = await issuePersonalMcpToken({
+    orgId: orgId, userId: ids.alice, createdBy: ids.alice, name: 'Personal write contract', scopes: base.scopes,
+  });
+  const actor = { ...base, principal_kind: 'human' as const, token_id: tokenId };
+  const refused = { isError: true, structuredContent: { code: 'VALIDATION_ERROR' },
+    content: [{ type: 'text', text: 'VALIDATION_ERROR: idempotency_key is not accepted for this tool.' }] };
+  t.after(async () => { await client!.query('DELETE FROM mcp_tokens WHERE org_id=$1 AND id=$2', [orgId, tokenId]); });
   for (const revoke of ['delete', 'leave']) {
     const parent = await post(ids.alice, S.room, 'Question for a retry');
     const reply = await post(ids.bob, S.room, 'CANARY-CACHED reply', parent);
     const { rows: [notice] } = await client!.query(`SELECT id FROM notifications WHERE org_id=$1 AND metadata->>'message_id'=$2`, [orgId, reply]);
     const args = { notification_id: notice.id, idempotency_key: randomUUID() };
-    assert.ok(toolText(await humanInboxMarkRead(args, ctx(ids.alice)) as any).includes('CANARY-CACHED'));
-    // A result cached by the old implementation has no target binding and contains the full body.
-    await client!.query(`UPDATE oauth_audit_events SET metadata=(metadata - 'bind') || $3::jsonb
-      WHERE org_id=$1 AND metadata->>'idempotency_key'=$2`, [orgId, args.idempotency_key,
-      JSON.stringify({ result: { content: [{ type: 'text', text: 'CANARY-CACHED legacy result' }] } })]);
+    const snapshot = async () => (await client!.query('SELECT * FROM notifications WHERE org_id=$1 AND id=$2', [orgId, notice.id])).rows;
+    const initial = await snapshot();
+    assert.equal(initial[0].is_read, false);
+    assert.deepEqual(await humanInboxMarkRead(args, actor), refused);
+    assert.deepEqual(await snapshot(), initial);
+    const first = await humanInboxMarkRead({ notification_id: notice.id }, actor);
+    assert.equal(first.isError, false);
+    assert.ok(toolText(first).includes('CANARY-CACHED'));
+    assert.equal((await snapshot())[0].is_read, true);
+    // Legacy results contained the full body without a target binding.
+    await client!.query(`INSERT INTO oauth_audit_events (id, org_id, user_id, client_id, event, metadata)
+      VALUES ($1,$2,$3,$4,'mcp_idempotency_result',$5::jsonb)`, [randomUUID(), orgId, ids.alice, 'personal-token:' + tokenId,
+      JSON.stringify({ tool_name: 'inbox_mark_read', idempotency_key: args.idempotency_key,
+        result: { content: [{ type: 'text', text: 'CANARY-CACHED legacy result' }] } })]);
     try {
       if (revoke === 'delete') await call(ids.bob, 'DELETE', `/api/messages/${reply}`);
       else await client!.query('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [S.room, ids.alice]);
-      const replay = await humanInboxMarkRead(args, ctx(ids.alice));
+      const prior = await snapshot();
+      const replay = await humanInboxMarkRead(args, actor);
+      assert.deepEqual(replay, refused);
+      assert.deepEqual(await humanInboxMarkRead({ notification_id: notice.id }, actor),
+        { isError: true, content: [{ type: 'text', text: 'Notification not found' }] });
+      assert.deepEqual(await snapshot(), prior);
       assert.equal(replay.isError, true);
       assert.ok(!toolText(replay as any).includes('CANARY-CACHED'));
     } finally {
@@ -473,23 +496,52 @@ test('delayed attention projection and revoked-source transitions emit no privat
 
 test('Attention retries reload the reused thread item instead of a deleted reply snapshot', async (t) => {
   if (unavailable) return t.skip(unavailable);
-  for (const transition of [humanAttentionAcknowledge, humanAttentionSnooze, humanAttentionResolve]) {
+  const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
+  const base = ctx(ids.alice);
+  const { tokenId } = await issuePersonalMcpToken({
+    orgId: orgId, userId: ids.alice, createdBy: ids.alice, name: 'Personal write contract', scopes: base.scopes,
+  });
+  const actor = { ...base, principal_kind: 'human' as const, token_id: tokenId };
+  const refused = { isError: true, structuredContent: { code: 'VALIDATION_ERROR' },
+    content: [{ type: 'text', text: 'VALIDATION_ERROR: idempotency_key is not accepted for this tool.' }] };
+  t.after(async () => { await client!.query('DELETE FROM mcp_tokens WHERE org_id=$1 AND id=$2', [orgId, tokenId]); });
+  const { humanAttentionGet } = await import('../src/lib/mcp-tools/human.js');
+  for (const [transition, tool_name, expected] of [
+    [humanAttentionAcknowledge, 'attention_acknowledge', 'acknowledged'],
+    [humanAttentionSnooze, 'attention_snooze', 'snoozed'],
+    [humanAttentionResolve, 'attention_resolve', 'resolved'],
+  ] as const) {
     const parent = await post(ids.alice, S.room, 'Attention retry parent');
     const reply = await post(ids.bob, S.room, 'CANARY-ATTENTION-DELETED', parent);
     const { rows: [item] } = await client!.query(`SELECT id FROM attention_items WHERE org_id=$1 AND metadata->>'message_id'=$2`, [orgId, reply]);
     const args = { attention_id: item.id, idempotency_key: randomUUID(), until: new Date(Date.now() + 86400000).toISOString() };
-    const first = await transition(args, ctx(ids.alice));
-    assert.ok(toolText(first as any).includes('CANARY-ATTENTION-DELETED'));
-    // Keep compatibility with snapshots cached by the old implementation.
-    await client!.query(`UPDATE oauth_audit_events SET metadata=jsonb_set(metadata,'{result}',$3::jsonb)
-      WHERE org_id=$1 AND metadata->>'idempotency_key'=$2`, [orgId, args.idempotency_key, JSON.stringify(first)]);
+    const snapshot = async () => (await client!.query(
+      `SELECT a.*, (SELECT count(*) FROM attention_events WHERE attention_item_id=a.id) AS events
+       FROM attention_items a WHERE org_id=$1 AND id=$2`, [orgId, item.id])).rows;
+    const initial = await snapshot();
+    assert.deepEqual(await transition(args, actor), refused);
+    assert.deepEqual(await snapshot(), initial);
+    const first = await transition({ attention_id: item.id, until: args.until }, actor);
+    assert.equal(first.isError, false);
+    assert.ok(toolText(first).includes('CANARY-ATTENTION-DELETED'));
+    assert.equal(JSON.parse(toolText(first)).item.state, expected);
+    await client!.query(`INSERT INTO oauth_audit_events (id, org_id, user_id, client_id, event, metadata)
+      VALUES ($1,$2,$3,$4,'mcp_idempotency_result',$5::jsonb)`, [randomUUID(), orgId, ids.alice, 'personal-token:' + tokenId,
+      JSON.stringify({ tool_name, idempotency_key: args.idempotency_key, bind: item.id, result: first })]);
     await call(ids.bob, 'DELETE', `/api/messages/${reply}`);
     await post(ids.bob, S.room, 'CANARY-ATTENTION-CURRENT', parent);
-    const replay = await transition(args, ctx(ids.alice));
-    assert.ok(!replay.isError, toolText(replay as any));
-    assert.ok(!toolText(replay as any).includes('CANARY-ATTENTION-DELETED'));
-    assert.ok(toolText(replay as any).includes('CANARY-ATTENTION-CURRENT'));
-    assert.equal(JSON.parse(toolText(replay as any)).item.state, 'open_unseen', 'a retry must not reapply the old transition to the new reply');
+    const current = await snapshot();
+    assert.equal(current[0].state, 'open_unseen');
+    const replay = await transition(args, actor);
+    assert.deepEqual(replay, refused);
+    assert.ok(!toolText(replay).includes('CANARY-ATTENTION-DELETED'));
+    assert.deepEqual(await snapshot(), current);
+    const read = await humanAttentionGet({ attention_id: item.id }, actor);
+    assert.ok(!read.isError, toolText(read));
+    assert.ok(!toolText(read).includes('CANARY-ATTENTION-DELETED'));
+    assert.ok(toolText(read).includes('CANARY-ATTENTION-CURRENT'));
+    assert.equal(JSON.parse(toolText(read)).id, item.id);
+    assert.equal(JSON.parse(toolText(read)).state, 'open_unseen', 'a retry must not reapply the old transition to the new reply');
   }
 });
 

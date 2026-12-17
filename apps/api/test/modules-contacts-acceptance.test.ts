@@ -341,10 +341,24 @@ test(
       assert.equal(beforeApproval.body.record.revision, 1);
       assert.equal(beforeApproval.body.record.data.status, 'lead');
 
-      const approved = await callMcp(personalToken, 'approval_approve', {
-        action_id: approvalId,
-        idempotency_key: `approve-update-${suffix}`,
-      });
+      const checkKeyRefusal = async (action_id: string, idempotency_key: string) => {
+        const snapshot = async () => (await client.query(
+          `SELECT a.approval_status, a.executed_at, a.result,
+             (SELECT count(*) FROM action_receipts WHERE org_id=$1 AND action_id=$2) AS receipts,
+             (SELECT count(*) FROM agent_action_approvers WHERE action_id=$2) AS decisions,
+             (SELECT count(*) FROM module_mutation_receipts WHERE org_id=$1) AS mutations,
+             (SELECT jsonb_agg(jsonb_build_array(id, revision, is_deleted) ORDER BY id) FROM module_records WHERE org_id=$1) AS records,
+             (SELECT count(*) FROM tasks WHERE org_id=$1) AS tasks
+           FROM agent_actions a WHERE a.org_id=$1 AND a.id=$2`, [orgId, action_id])).rows;
+        const pending = await snapshot();
+        assert.equal(pending[0].approval_status, 'pending');
+        assert.deepEqual(await callMcp(personalToken, 'approval_approve', { action_id, idempotency_key }),
+          { isError: true, structuredContent: { code: 'VALIDATION_ERROR' },
+            content: [{ type: 'text', text: 'VALIDATION_ERROR: idempotency_key is not accepted for this tool.' }] });
+        assert.deepEqual(await snapshot(), pending);
+      };
+      await checkKeyRefusal(approvalId, `approve-update-${suffix}`);
+      const approved = await callMcp(personalToken, 'approval_approve', { action_id: approvalId });
       assert.notEqual(approved.isError, true);
       assert.equal(toolPayload(approved).status, 'approved');
 
@@ -677,9 +691,9 @@ test(
       const draftApprovalId = toolPayload(proposedDraft).approval_id;
       assert.ok(draftApprovalId, 'conservative employee must propose the draft for review');
       assert.equal(await draftCount(), beforeDrafts, 'proposal must not create the draft before approval');
-      const draftApproval = await callMcp(personalToken, 'approval_approve', {
-        action_id: draftApprovalId, idempotency_key: `approve-crm-draft-${suffix}`,
-      });
+      await checkKeyRefusal(draftApprovalId, `approve-crm-draft-${suffix}`);
+      assert.equal(await draftCount(), beforeDrafts);
+      const draftApproval = await callMcp(personalToken, 'approval_approve', { action_id: draftApprovalId });
       assert.notEqual(draftApproval.isError, true, JSON.stringify(draftApproval));
       const draftReplay = await callMcp(employeeToken, 'module_record_create', draftInput);
       assert.notEqual(draftReplay.isError, true, JSON.stringify(draftReplay));
@@ -712,9 +726,9 @@ test(
       assert.ok(taskApprovalId);
       const taskRows = () => client.query('SELECT *, due_date::date::text AS due_day FROM tasks WHERE org_id=$1 AND project_id=$2', [orgId, followupProjectId]);
       assert.equal((await taskRows()).rowCount, 0, 'task remains a proposal before approval');
-      const taskApproved = await callMcp(personalToken, 'approval_approve', {
-        action_id: taskApprovalId, idempotency_key: `approve-followup-${suffix}`,
-      });
+      await checkKeyRefusal(taskApprovalId, `approve-followup-${suffix}`);
+      assert.equal((await taskRows()).rowCount, 0);
+      const taskApproved = await callMcp(personalToken, 'approval_approve', { action_id: taskApprovalId });
       assert.notEqual(taskApproved.isError, true, JSON.stringify(taskApproved));
       const createdTasks = await taskRows();
       assert.equal(createdTasks.rowCount, 1);

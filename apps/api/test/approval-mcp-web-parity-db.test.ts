@@ -242,11 +242,28 @@ test('P4: only the active requester decides an ordinary action over MCP; everyon
 });
 
 test('P5: a reviewer who cannot see the source is refused on web and MCP, and a replay does not skip the check', { skip: !url }, async () => {
+  const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
+  const base = ctx(bob);
+  const { tokenId } = await issuePersonalMcpToken({
+    orgId: orgId, userId: bob, createdBy: bob, name: 'Personal write contract', scopes: base.scopes,
+  });
+  const actor = { ...base, principal_kind: 'human' as const, token_id: tokenId };
+  const refused = { isError: true, structuredContent: { code: 'VALIDATION_ERROR' },
+    content: [{ type: 'text', text: 'VALIDATION_ERROR: idempotency_key is not accepted for this tool.' }] };
   // Document sends are an ordinary (non-resolver) kind proposed by an employee.
   const replayed = await proposeDocument('replayed');
   const key = `parity-replay-${randomUUID()}`;
-  const first = await human.humanApprovalApprove({ action_id: replayed, idempotency_key: key }, ctx(bob));
+  const pending = await row(replayed);
+  const prior = await decisions(replayed);
+  assert.deepEqual(await human.humanApprovalApprove({ action_id: replayed, idempotency_key: key }, actor), refused);
+  assert.deepEqual(await row(replayed), pending);
+  assert.deepEqual(await decisions(replayed), prior);
+  const first = await human.humanApprovalApprove({ action_id: replayed }, actor);
   assert.notEqual(first.isError, true, text(first));
+  assert.equal((await row(replayed)).approval_status, 'approved');
+  await q(`INSERT INTO oauth_audit_events (id, org_id, user_id, client_id, event, metadata)
+    VALUES ($1,$2,$3,$4,'mcp_idempotency_result',$5::jsonb)`, [randomUUID(), orgId, bob, 'personal-token:' + tokenId,
+    JSON.stringify({ tool_name: 'approval_approve', idempotency_key: key, bind: 'web-decision:' + replayed, result: first })]);
   const pendingWeb = await proposeDocument('source-web');
   const pendingMcp = await proposeDocument('source-mcp');
   await q('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [roomId, bob]);
@@ -258,7 +275,9 @@ test('P5: a reviewer who cannot see the source is refused on web and MCP, and a 
     }
     assert.equal((await row(pendingWeb)).approval_status, 'pending');
     assert.equal((await row(pendingMcp)).approval_status, 'pending');
-    const replay = await human.humanApprovalApprove({ action_id: replayed, idempotency_key: key }, ctx(bob));
+    const replay = await human.humanApprovalApprove({ action_id: replayed, idempotency_key: key }, actor);
+    assert.deepEqual(replay, { isError: true, content: [{ type: 'text', text: 'Approval not found' }] });
+    assert.deepEqual(await human.humanApprovalApprove({ action_id: replayed }, actor), replay);
     assert.equal(replay.isError, true);
     assert.equal(text(replay).includes('replayed'), false);
   } finally {
@@ -267,12 +286,27 @@ test('P5: a reviewer who cannot see the source is refused on web and MCP, and a 
 });
 
 test('P5b: an answer stored before the shared decision functions is not replayed', { skip: !url }, async () => {
+  const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
+  const base = ctx(bob);
+  const { tokenId } = await issuePersonalMcpToken({
+    orgId: orgId, userId: bob, createdBy: bob, name: 'Personal write contract', scopes: base.scopes,
+  });
+  const actor = { ...base, principal_kind: 'human' as const, token_id: tokenId };
+  const refused = { isError: true, structuredContent: { code: 'VALIDATION_ERROR' },
+    content: [{ type: 'text', text: 'VALIDATION_ERROR: idempotency_key is not accepted for this tool.' }] };
   const actionId = await deftyTask();
   const key = `parity-legacy-${randomUUID()}`;
   await q(`INSERT INTO oauth_audit_events (id, org_id, user_id, client_id, event, metadata) VALUES ($1, $2, $3, $4, 'mcp_idempotency_result', $5::jsonb)`,
-    [randomUUID(), orgId, bob, `personal-token:parity-${s}`, JSON.stringify({ tool_name: 'approval_approve', idempotency_key: key, bind: actionId,
+    [randomUUID(), orgId, bob, 'personal-token:' + tokenId, JSON.stringify({ tool_name: 'approval_approve', idempotency_key: key, bind: actionId,
       result: { content: [{ type: 'text', text: '{"status":"approved","legacy":"PARITY-LEGACY"}' }] } })]);
-  const r = await human.humanApprovalApprove({ action_id: actionId, idempotency_key: key }, ctx(bob));
+  const pending = await row(actionId);
+  const prior = await decisions(actionId);
+  const keyed = await human.humanApprovalApprove({ action_id: actionId, idempotency_key: key }, actor);
+  assert.deepEqual(keyed, refused);
+  assert.equal(text(keyed).includes('PARITY-LEGACY'), false);
+  assert.deepEqual(await row(actionId), pending);
+  assert.deepEqual(await decisions(actionId), prior);
+  const r = await human.humanApprovalApprove({ action_id: actionId }, actor);
   assert.notEqual(r.isError, true, text(r));
   assert.equal(text(r).includes('PARITY-LEGACY'), false);
   assert.equal((await row(actionId)).approval_status, 'approved');
@@ -348,21 +382,46 @@ async function attentionItem(spaceId: string, title: string): Promise<string> {
 }
 
 test('D2: an attention idempotency key reused on another item returns nothing from the first', { skip: !url }, async () => {
+  const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
+  const base = ctx(bob);
+  const { tokenId } = await issuePersonalMcpToken({
+    orgId: orgId, userId: bob, createdBy: bob, name: 'Personal write contract', scopes: base.scopes,
+  });
+  const actor = { ...base, principal_kind: 'human' as const, token_id: tokenId };
+  const refused = { isError: true, structuredContent: { code: 'VALIDATION_ERROR' },
+    content: [{ type: 'text', text: 'VALIDATION_ERROR: idempotency_key is not accepted for this tool.' }] };
   const first = await attentionItem(sideRoomId, 'PARITY-FIRST-ITEM');
   const second = await attentionItem(roomId, 'parity second item');
   const key = `parity-attention-${randomUUID()}`;
-  const a = await human.humanAttentionAcknowledge({ attention_id: first, idempotency_key: key }, ctx(bob));
+  const snapshot = async () => (await q('SELECT * FROM attention_items WHERE org_id=$1 AND id IN ($2,$3) ORDER BY id', [orgId, first, second])).rows;
+  const initial = await snapshot();
+  assert.deepEqual(await human.humanAttentionAcknowledge({ attention_id: first, idempotency_key: key }, actor), refused);
+  assert.deepEqual(await snapshot(), initial);
+  const a = await human.humanAttentionAcknowledge({ attention_id: first }, actor);
   assert.notEqual(a.isError, true, text(a));
+  assert.equal(json(a).item.id, first);
+  assert.equal(json(a).item.state, 'acknowledged');
+  await q(`INSERT INTO oauth_audit_events (id, org_id, user_id, client_id, event, metadata)
+    VALUES ($1,$2,$3,$4,'mcp_idempotency_result',$5::jsonb)`, [randomUUID(), orgId, bob, 'personal-token:' + tokenId,
+    JSON.stringify({ tool_name: 'attention_acknowledge', idempotency_key: key, bind: first, result: a })]);
   await q('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [sideRoomId, bob]);
-  const b = await human.humanAttentionAcknowledge({ attention_id: second, idempotency_key: key }, ctx(bob));
+  const prior = await snapshot();
+  assert.deepEqual(await human.humanAttentionAcknowledge({ attention_id: second, idempotency_key: key }, actor), refused);
+  assert.deepEqual(await snapshot(), prior);
+  const b = await human.humanAttentionAcknowledge({ attention_id: second }, actor);
   assert.notEqual(b.isError, true, text(b));
   assert.equal(text(b).includes('PARITY-FIRST-ITEM'), false);
   assert.equal(json(b).item.id, second);
-  const again = await human.humanAttentionAcknowledge({ attention_id: first, idempotency_key: key }, ctx(bob));
+  const again = await human.humanAttentionAcknowledge({ attention_id: first, idempotency_key: key }, actor);
+  assert.deepEqual(again, { isError: true, content: [{ type: 'text', text: 'Attention item not found' }] });
+  assert.deepEqual(await human.humanAttentionAcknowledge({ attention_id: first }, actor), again);
   assert.equal(again.isError, true);
   assert.equal(text(again).includes('PARITY-FIRST-ITEM'), false);
   // Resolving without a resolution records the web's default.
-  const resolved = await human.humanAttentionResolve({ attention_id: second }, ctx(bob));
+  const acknowledged = await snapshot();
+  assert.deepEqual(await human.humanAttentionResolve({ attention_id: second, idempotency_key: key }, actor), refused);
+  assert.deepEqual(await snapshot(), acknowledged);
+  const resolved = await human.humanAttentionResolve({ attention_id: second }, actor);
   assert.notEqual(resolved.isError, true, text(resolved));
   assert.equal((await q('SELECT resolution FROM attention_items WHERE id = $1', [second])).rows[0].resolution, 'dismissed');
 });
