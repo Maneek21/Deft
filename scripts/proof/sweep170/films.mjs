@@ -185,12 +185,12 @@ const journeys = {
           await pause(600);
           await press(page, await first([message.locator('button[title="Reply"]')]));
         }
-        await first([page.getByRole('button', { name: 'Close thread', exact: true })]);
+        await first([page.getByRole('button', { name: /^(Close thread|Back to the chat)$/ })]);
         await pause(1200);
       });
       const reply = device === 'laptop' ? 'Yes, I will read it now and leave notes in the doc.' : 'Yes, reading it now.';
       await step('answer in the thread', async () => {
-        const panel = page.locator('div').filter({ has: page.getByRole('button', { name: 'Close thread', exact: true }) }).filter({ has: page.locator('[contenteditable="true"]') }).last();
+        const panel = page.locator('div').filter({ has: page.getByRole('button', { name: /^(Close thread|Back to the chat)$/ }) }).filter({ has: page.locator('[contenteditable="true"]') }).last();
         const box = panel.locator('[contenteditable="true"]').last();
         await press(page, box);
         await page.keyboard.type(reply, { delay: 45 });
@@ -206,7 +206,7 @@ const journeys = {
         await pause(2000);
       });
       await step('close the thread', async () => {
-        await press(page, await first([page.getByRole('button', { name: 'Close thread', exact: true })]));
+        await press(page, await first([page.getByRole('button', { name: /^(Close thread|Back to the chat)$/ })]));
         await pause(1500);
         note.count_shown = await message.getByText(/2 thread replies/).count() > 0;
         await pause(1500);
