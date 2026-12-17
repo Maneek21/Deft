@@ -1,6 +1,6 @@
 # Deft capability reference
 
-> The latest published image is `v0.3.0-preview.168`, a core release. Features present on `master` may be absent from that image; the [changelog](CHANGELOG.md) lists them under Unreleased. See the [availability map](docs/product-status.md).
+> The latest published image is `v0.3.0-preview.170`, a core release. Features present on `master` may be absent from that image; the [changelog](CHANGELOG.md) lists them under Unreleased. See the [availability map](docs/product-status.md).
 >
 > Deft is an alpha. This file describes the current product surface, not a compatibility guarantee. See [current limitations](docs/current-limitations.md) and the [roadmap](ROADMAP.md) before planning a production deployment.
 
@@ -16,6 +16,8 @@ Deft is a self-hostable work record shared by human employees and AI agents.
 
 ## Workspace surfaces
 
+Choose Light, Dark or Match system and one of six highlight colours in **Settings → Appearance**. The choices follow your account.
+
 ### Chat
 
 - Public and private spaces, direct messages, and group DMs. Members (not guests) can browse and join the workspace's public spaces, and anyone in a space can leave it; private spaces are visible only to the people added to them
@@ -30,10 +32,10 @@ Deft is a self-hostable work record shared by human employees and AI agents.
 
 ### Tasks
 
-- Projects with human-readable task keys
+- Projects with two- to six-character prefixes for task keys
 - Fixed status model: backlog, to do, in progress, in review, done, cancelled
 - P0 through P3 priority, assignees, reporters, labels, start dates, due dates, estimates, and recurrence
-- Board, Table, Timeline, Calendar, Pipeline, and personal task views
+- Board, Table, Timeline, Calendar and personal task views
 - Inline Table editing, sorting, column controls, and persistent per-user view preferences
 - Drag and resize scheduling in Timeline, calendar placement, and board drag-and-drop
 - Subtasks, dependencies, task relationships, comments, reactions, watchers, and activity diffs
@@ -41,11 +43,12 @@ Deft is a self-hostable work record shared by human employees and AI agents.
 - Task creation from chat and agent-drafted task plans with approval
 - Project archive and soft delete with recovery support
 
-### Notes
+### Drive and documents
 
-- Personal and workspace note scopes
-- Rich text editing, pinning, search, and optimistic concurrency protection
-- Agent note search, read, create, and note-to-wiki tools
+- Personal and shared drives with folders, documents, spreadsheets and uploaded files
+- Notes are now documents. Old note links open a matching document when available or lead to Drive.
+- A chat can link to one drive or one folder. A folder link gives members the selected document role in that folder and its subfolders, plus read access to files there. File changes require drive permissions.
+- A dot on a document or chat message can open the Knowledge page it contributed to.
 
 ### Knowledge
 
@@ -65,12 +68,12 @@ Deft is a self-hostable work record shared by human employees and AI agents.
 - Workspace calendar context available to Defty and scoped MCP clients
 - Calendar connection health, last sync, and error state in settings
 
-### Dashboard and inbox
+### Home and Notifications
 
 - Personal work summary, overdue and in-progress work, calendar context, and workspace attention
-- Customizable dashboard widgets
-- Unified inbox tabs for messages, mentions, task notifications, captures, and approvals
-- Inline approval actions in the inbox and on supported chat messages
+- Customizable widgets. New and reset layouts start with Needs you and Today.
+- Notifications groups requests and approvals under Needs you, news under Updates and cleared items under Activity
+- Approval cards in Notifications and chat show the requester and destination when available
 - Real-time notification delivery plus durable notification state
 
 ## People and teams
@@ -100,7 +103,7 @@ Current capabilities include:
 - Produce approval cards in chat and mirror pending approvals in the inbox. Tool inputs and results, proposed parameters and drafts on a Defty message are delivered only to the person who asked and to owners and admins; other members see the reply text and tool names. Employee activity text, diagnostics and plan step text are limited to the people who may read them
 - Post completion confirmations with result details for supported actions
 
-Defty's chat writes always wait for approval, at every trust level, and native write executors check wiki visibility or space membership when they run. The action lists, receipts, dashboard activity and inbox show a Defty action only to its requester and to owners and admins; only the requester or an owner or admin with access to the target can undo it. Defty posts one reply per trigger message, and a message posted through a human MCP tool wakes Defty under the same conditions as the web app. The workspace trust level governs only Defty's approved plans and background work. Defty does not extract tasks from chat on its own (passive extraction is off by default), and it does not manage agent employees, connections or triggers. The daily standup is written from prepared evidence with no tools; a draft with a link, approval or sign-off wording, or a task key that is not in the evidence is replaced by the evidence-only form.
+Defty asks before creating tasks or posting messages in chat. An existing document can receive a direct, non-destructive edit at Standard or Autonomous trust when the requester can edit, their request or setting allows it and the drive accepts direct edits. Otherwise the edit is a suggestion for the requester to review. Native writes check wiki visibility or space membership when they run. The action lists, receipts, dashboard activity and inbox show a Defty action only to its requester and to owners and admins; only the requester or an owner or admin with access to the target can undo it. Defty posts one reply per trigger message, and a message posted through a human MCP tool wakes Defty under the same conditions as the web app. Workspace trust also governs approved plans and background work. Defty does not extract tasks from chat on its own (passive extraction is off by default), and it does not manage agent employees, connections or triggers. The daily standup is written from prepared evidence with no tools; a draft with a link, approval or sign-off wording, or a task key that is not in the evidence is replaced by the evidence-only form.
 
 Defty is not a deterministic rules engine. Output quality depends on the configured provider, model, available context, permissions, and request clarity. Validation, approval policy, and executor contracts remain authoritative even when the model proposes an invalid action.
 
@@ -117,7 +120,7 @@ Agent employees are separate workspace identities backed by a customer-controlle
 - Post their own chat messages (post, reply, direct message) without approval at every trust level, within guard rails: space membership and visibility, the reply-storm detector, the daily action cap, and the unhealthy (circuit breaker) state. Everything else an employee writes follows that employee's own trust level
 - Expose supervision state, recent contact, failures, and bridge health to admins
 
-Deft does not require a specific agent framework. A compatible customer-operated runtime can use the streamable HTTP MCP endpoint. Hermes support is release-specific historical compatibility; it is not part of the preview.168 core release and is not a new compatibility claim.
+Deft does not require a specific agent framework. A compatible customer-operated runtime can use the streamable HTTP MCP endpoint. Hermes support is release-specific historical compatibility; it is not part of the preview.170 core release and is not a new compatibility claim.
 
 ## Personal AI app connections
 
@@ -190,7 +193,7 @@ Fresh installs use `init` (`pnpm db:push-full` plus platform seed). Supported ve
 - Modules define domain records, relationships, and Deft-rendered native views. Standalone manifests are uploaded in Settings → Apps without the Apps feature flags.
 - Module v1 data is shared with owners, admins, and members; it has no private rows or fields. [Choose between a Module and an App](docs/modules-and-apps.md).
 - Declarative internal Apps package Modules for review and installation and are an opt-in alpha capability.
-- Connected Apps and bounded daily actions are experimental and stay off until an operator enables them. The Apps-enabled browser profile in Host preview.168 supports the independent [Email reference app](https://github.com/Maneek21/deft-email); use the `compatibility.json` attached to the Email release you install and the [current author guide](docs/connected-app-author-guide.md). Compiled feature availability does not replace reviewed operator or member permission.
+- Connected Apps and bounded daily actions are experimental and stay off until an operator enables them. The Apps-enabled browser profile in Host preview.170 supports the independent [Email reference app](https://github.com/Maneek21/deft-email); use the `compatibility.json` attached to the Email release you install and the [current author guide](docs/connected-app-author-guide.md). Compiled feature availability does not replace reviewed operator or member permission.
 - The current App protocols do not provide arbitrary custom UI or public portals. External Runtime and governed source sync are bounded developer-preview contracts that need reviewed setup.
 
 ## Security posture

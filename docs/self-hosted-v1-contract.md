@@ -3,13 +3,13 @@
 This is the current promise for self-hosted Deft. Use this as the source of truth
 when updating README, docs, website copy, setup flows, and pilot reports.
 
-For version-specific availability, use [What you can use today](product-status.md). The latest published image is `v0.3.0-preview.168`; it is core-scoped and excludes Hermes certification and bundle artifacts.
+For version-specific availability, use [What you can use today](product-status.md). The latest published image is `v0.3.0-preview.170`; it is core-scoped and excludes Hermes certification and bundle artifacts.
 
 ## What self-hosted v1 promises
 
 - One Deft workspace per deployment.
 - Email/password auth with invite links after the first owner account.
-- Native chat, tasks, wiki, calendar, dashboard, notifications, and approvals.
+- Native Chat, Tasks, Drive, Knowledge, Calendar, Home, Notifications and approvals.
 - Defty, the built-in workspace superintendent, when an AI provider is configured.
 - Bring-your-own agent employees over Deft MCP.
 - Calendar context through native Deft events and ICS feed import/export.

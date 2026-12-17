@@ -1,6 +1,6 @@
 # Your first workspace
 
-For Deft v0.3.0-preview.168.
+For Deft v0.3.0-preview.170.
 
 ## Start with a fresh workspace
 
@@ -18,7 +18,7 @@ Post this message:
 
 ## 2. Create a project
 
-Use **Create project** beside Projects. Name it **Launch pilot** and enter **LNCH** in **Prefix**. A prefix holds up to four letters.
+Use **Create project** beside Projects. Name it **Launch pilot** and enter **LNCH** in **Prefix**. Use two to six characters. Deft removes spaces and capitalizes the prefix.
 
 **Check:** the project appears in the sidebar and its name appears above the task view. If the previous project is still shown, select **Launch pilot** in the sidebar and refresh before adding a task.
 

@@ -21,7 +21,7 @@
 - [Build your first Module](tutorials/first-module.md)
 - [Create a task through MCP](tutorials/mcp-task-example.md)
 
-The tutorials target `v0.3.0-preview.15`. Their examples live in
+The tutorials target `v0.3.0-preview.170`. Their examples live in
 [`docs/examples/`](examples/README.md). Use the website for navigation and search,
 and the matching release's source for operational contracts.
 
@@ -30,7 +30,7 @@ and the matching release's source for operational contracts.
 - [Modules and Apps: choose a starting point](modules-and-apps.md)
 
 - [Connected App author guide](connected-app-author-guide.md)
-- [Historical Hermes compatibility guide](../integrations/hermes/deft-platform/README.md) (use only with a release that explicitly certifies it; not part of the preview.168 core release)
+- [Historical Hermes compatibility guide](../integrations/hermes/deft-platform/README.md) (use only with a release that explicitly certifies it; not part of the preview.170 core release)
 - [Legacy Hermes Agent Channel bridge rollback](hermes-agent-channel-service.md)
 - Public product capabilities: [FEATURES.md](../FEATURES.md)
 

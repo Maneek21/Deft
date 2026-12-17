@@ -41,7 +41,7 @@ Commands below use Bash; Windows users can use Git Bash with Docker Desktop.
 
 For the independently sideloaded Email developer preview, use a Host
 built with the **apps-developer-preview** browser profile, such as
-`v0.3.0-preview.168`; its `browser-feature-evidence.json` lists the profile. Follow the independent
+`v0.3.0-preview.170`; its `browser-feature-evidence.json` lists the profile. Follow the independent
 [Email setup guide](https://github.com/Maneek21/deft-email/blob/main/docs/setup.md)
 and the `compatibility.json` attached to the Email release being installed
 for the exact Host version and image digest, schema version, sealed Kit downloads, HTTPS/OAuth and
@@ -55,7 +55,7 @@ required. Keep only one active Host when operating the small demo database;
 overlapping Host processes consume separate connection pools.
 
 For a fresh evaluation, follow the [README quick start](../README.md#quick-start-with-docker),
-which pins `v0.3.0-preview.168` and its image digest. Use that release's own Compose
+which pins `v0.3.0-preview.170` and its image digest. Use that release's own Compose
 files and environment template together; this source checkout can differ from
 the published image. The source-build instructions below are for contributors.
 Tagged preview releases publish an amd64 image to
@@ -75,7 +75,7 @@ and surrounding whitespace, and preserves accepted key bytes exactly. Docker
 runs in production mode even on localhost. Set the image in `.env` (the tag has no leading `v`):
 
 ```bash
-DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.168
+DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.170
 ```
 
 For another host or port, set `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL`,
@@ -502,9 +502,7 @@ always wait for approval. Individual workflows can require stricter review.
 Task creation is normally `quick`; posting a message is `full`. A task proposal
 in the walkthrough is not a promise that every configured task write pauses.
 
-Two rules sit on top of the tier policy. Defty's chat writes always wait for
-approval, at every trust level; the workspace trust level governs only Defty's
-approved plans and background work. An agent employee's own chat messages (post,
+Defty asks before creating tasks or posting messages in chat. An existing document can receive a direct, non-destructive edit at Standard or Autonomous trust when the requester can edit, their request or setting allows it and the drive accepts direct edits. Otherwise the edit is a suggestion for the requester to review. Workspace trust also governs approved plans and background work. An agent employee's own chat messages (post,
 reply, direct message) run without approval at every trust level, within guard
 rails: space membership and visibility, the reply-storm detector, the daily action
 cap, and the unhealthy (circuit breaker) state, in which the message waits for
@@ -513,7 +511,7 @@ trust level. Passive task-candidate extraction from chat is disabled by default;
 destructive always needs approval. Only an action's requester, or an owner or
 admin who still has access to the target, can undo it.
 
-An agent action is reviewed by the member who requested it. Owners and admins review when there is no active human requester; they read another active member's request in activity and history. An approver assignment makes a member a reviewer only when this rule does. The Inbox approval list and its counts, Attention and the personal MCP approval tools use this rule for the approvals they list and count.
+An agent action is reviewed by the member who requested it. Owners and admins review when there is no active human requester; they read another active member's request in activity and history. An approver assignment makes a member a reviewer only when this rule does. The approval list in Notifications and its counts, Attention and the personal MCP approval tools use this rule for the approvals they list and count.
 
 An agent employee can cite the chat message it answers in a proposal
 (`source_message_id`, or `params.source_message_id` for `request_human_approval`);
@@ -640,6 +638,18 @@ The hosted service's per-workspace limits (hosted only; each a whole number, any
 | `DEFT_HOSTED_LIMIT_REMINDERS` | `2000` | 1 to 1000000 | Reminders waiting at once |
 | `DEFT_HOSTED_LIMIT_STORAGE_PERCENT` | `90` | 1 to 99 | How full the uploads volume may get before a file is refused |
 | `DEFT_HOSTED_LIMIT_STORAGE_FREE_MB` | `200` | 1 to 1000000 | The free space a file write must leave |
+
+### Job notifications, imports and request limits
+
+| Variable | Default | When to change it |
+|---|---|---|
+| `DEFT_WORKER_QUEUE_WAKE` | On | Use `off` for polling alone. Listening for jobs needs one extra PostgreSQL connection per worker process. With `max_connections` below 21 or unavailable, Deft uses polling. |
+| `DEFT_WORKER_FALLBACK_POLL_MS` | `10000` | Sets the interval between fallback polls while connected, capped at 12000 ms. Without the listener the default is 1000 ms. |
+| `DEFT_WORKER_POLL_INTERVAL_MS` | Unset | An explicit positive interval takes precedence in both modes. |
+| `DEFT_IMPORT_WORKER_ENTRY` | Automatic | Production uses a verified bundle and falls back to source. Set `source` to always use source or `prebuilt` to try the bundle in development. |
+| `DEFT_UPLOAD_RATE_LIMIT_PER_MINUTE` | `20` in production | Changes the shared per-user allowance for uploads, document imports and exports. Each Drive upload counts once. |
+
+Forward the `Retry-After` response header through your proxy. If an uncached MCP gateway check receives HTTP 429 with `Retry-After: 1`, wait one second before retrying. Deft permits two concurrent uncached gateway scans per API process and one per source address.
 
 ### Health checks and a paused start
 
@@ -1142,6 +1152,8 @@ feeds. None of these is a restorable backup. Use Postgres, uploads, and
 configuration backups for recovery.
 
 ## Upgrading
+
+Preview.170 adds two tables, `user_appearance` and `doc_folder_links`. Use the upgrade flow below before starting the new app. After upgrading, check that `/health` reports `0.3.0-preview.170.1` for both `schema_head` and `schema_applied`. Review the [worker and request settings](#job-notifications-imports-and-request-limits) if you limit database connections or pass MCP through a proxy.
 
 The first supported versioned schema baseline is `v0.2.0-preview.1`. The
 upgrader fingerprints an untracked database before adopting that baseline,

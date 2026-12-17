@@ -1,6 +1,6 @@
 # Apps and App packages
 
-For Deft v0.3.0-preview.168.
+For Deft v0.3.0-preview.170.
 
 An **app** is what you install, build, and turn on or off in Deft. It adds record types, fields, links and views (boards, tables, timelines, forms and record pages) to your workspace. You describe it in one **app file**, `deft.module.json`. "Module" is the name of that file format in the code and on the command line; everything you see in Deft calls it an app.
 
@@ -32,7 +32,7 @@ App packages are for Deft's own Email, a self-hosted developer preview (hosted D
 - Apps are off by default on a self-hosted install, and developer pairing is off on hosted workspaces. Hosted Deft has no Email: new hosted workspaces get no Email helper.
 - Asking for a permission is a request for review, not a grant. A connected package is staged first; an owner or admin reviews it, binds an eligible provider, and activates it.
 
-For the self-hosted Email developer preview, use the [Email reference implementation](https://github.com/Maneek21/deft-email) and the versions in the `compatibility.json` attached to the Email release you install. The newest Email release, v1.9.0-preview.35, names Deft 0.3.0-preview.138 in its `compatibility.json`; no Email release has been tested with Deft 0.3.0-preview.155. The [App author guide](connected-app-author-guide.md) and [App Run operations guide](app-run-operations.md) cover packages and their runtime for operators.
+For the self-hosted Email developer preview, use the [Email reference implementation](https://github.com/Maneek21/deft-email) and the versions in the `compatibility.json` attached to the Email release you install. Check the required Deft version before installation. The Apps browser profile alone does not establish compatibility with a particular Email release. The [App author guide](connected-app-author-guide.md) and [App Run operations guide](app-run-operations.md) cover packages and their runtime for operators.
 
 ## Know who can access the records
 
