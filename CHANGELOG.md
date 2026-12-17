@@ -10,6 +10,33 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.170] — 2026-12-17 (prerelease)
+
+Deft has a new look from sign-in through Home, Chat, Tasks, Calendar, Drive and Settings.
+You can save your colours, share a single folder with a chat and see where an agent plans to make a change.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **Run `pnpm db:upgrade` before starting the new app.** Two add-only upgrades create `user_appearance` (170) and `doc_folder_links` (170.1). The schema head is `0.3.0-preview.170.1`.
+- **Allow one extra PostgreSQL connection per worker process** for job notifications. If `max_connections` is below 21 or Deft cannot read it, workers keep polling every second by default. Set `DEFT_WORKER_QUEUE_WAKE=off` to use polling alone. While connected, workers also poll every 10 seconds (`DEFT_WORKER_FALLBACK_POLL_MS`, capped at 12000). An explicit `DEFT_WORKER_POLL_INTERVAL_MS` takes precedence in both modes.
+- **Document imports** use a prebuilt worker in production when its manifest matches the source. Deft falls back to source if verification fails. Leave `DEFT_IMPORT_WORKER_ENTRY` unset for that default, use `source` to keep the previous behaviour or use `prebuilt` to try the bundle outside production.
+- **MCP clients** should honour `Retry-After: 1` on HTTP 429 from busy gateway checks. Deft allows two simultaneous uncached gateway scans per API process and one per source address. Preserve the response header through your proxy.
+- **Drive uploads** now count once against the shared upload allowance. The production default stays at 20 per minute per user (`DEFT_UPLOAD_RATE_LIMIT_PER_MINUTE`). Document imports and exports use the same allowance.
+- **Knowledge lookups** accept up to 100 message IDs at a time. A document lists up to 20 related Knowledge pages.
+
+### Your workspace
+
+- In **Settings → Appearance**, choose Light, Dark or Match system and one of six highlight colours. Your account remembers both choices. New accounts follow the device by default.
+- New and reset Home layouts put **Needs you** and **Today** first. Saved layouts stay in place.
+- Approval cards show who proposed a change and where it will go when those details are available. In chat, a card can sit under the agent message it belongs to.
+- Link a new or existing Drive folder to a chat. Members get the chosen role on documents in that folder and its subfolders. The link gives read access to files and leaves the rest of the drive alone. A chat can link to one folder or one drive.
+- A dot on a message or document opens the Knowledge page it helped create. The Knowledge map explains connections such as a shared source, a mention or a tag.
+- The Inbox count and approval queue refresh on live updates. Home and search can fetch independent results together, and Deft groups mention lookups by kind.
+- Browsers that use Unicode sets for form validation can now read the agent template slug pattern, including its hyphen.
+
+Thanks to @officialasishkumar for the regression tests for broken README image paths ([#459](https://github.com/Maneek21/Deft/pull/459)).
+
 ## [0.3.0-preview.169] — 2026-12-13 (prerelease)
 
 Changes since `v0.3.0-preview.168`: in-app notification pop-ups, safer

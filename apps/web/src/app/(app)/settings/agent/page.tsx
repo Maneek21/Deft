@@ -1037,7 +1037,7 @@ function SaveAsTemplateModal({
             type="text"
             value={slug}
             onChange={(e) => setSlug(e.target.value)}
-            pattern="[a-z0-9-]+"
+            pattern="[a-z0-9\-]+"
             className="deft-input mt-1 font-mono"
           />
         </label>
