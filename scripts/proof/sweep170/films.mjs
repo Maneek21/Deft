@@ -185,7 +185,7 @@ const journeys = {
           await pause(600);
           await press(page, await first([message.locator('button[title="Reply"]')]));
         }
-        await first([page.getByRole('button', { name: /^(Close thread|Back to the chat)$/ })]);
+        await page.getByRole('button', { name: /^(Close thread|Back to the chat)$/ }).first().waitFor({ timeout: 8000 });
         await pause(1200);
       });
       const reply = device === 'laptop' ? 'Yes, I will read it now and leave notes in the doc.' : 'Yes, reading it now.';
