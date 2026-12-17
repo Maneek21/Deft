@@ -12,7 +12,7 @@ Deft is a self-hostable, open-source workspace where people and AI agents share 
 
 Capture a team discussion into knowledge, ask Defty to propose a task using that context, review and approve the proposal, and keep the agreed details in the resulting task.
 
-**Alpha:** for technical evaluation and controlled pilots. The walkthrough uses **seeded demo data**; it is not evidence of a live customer workspace or an active external agent runtime.
+**Alpha:** for technical evaluation and controlled pilots. The screenshots show fictional data in a seeded preview.170 workspace. The task and Knowledge forms show drafts. The video shows an earlier interface with demo data.
 
 [![Watch the full walkthrough — 5:09](https://i.ytimg.com/vi/7z9EH4c9k2o/hqdefault.jpg)](https://youtu.be/7z9EH4c9k2o)
 
@@ -20,7 +20,7 @@ Capture a team discussion into knowledge, ask Defty to propose a task using that
 
 ## Quick start with Docker
 
-Use the prebuilt [v0.3.0-preview.168 release](https://github.com/Maneek21/Deft/releases/tag/v0.3.0-preview.168), the latest published prerelease, for evaluation. It targets **Linux amd64** and needs Docker Desktop or Docker Engine with Compose v2. An AI provider is optional. No source build, Node.js, or pnpm is needed for this path.
+Use the prebuilt [v0.3.0-preview.170 release](https://github.com/Maneek21/Deft/releases/tag/v0.3.0-preview.170), the latest published prerelease, for evaluation. It targets **Linux amd64** and needs Docker Desktop or Docker Engine with Compose v2. An AI provider is optional. No source build, Node.js, or pnpm is needed for this path.
 
 Download `docker-compose.yml`, `compose.prod.yml`, `compose.release.yml`, and `default.env.example` from that release into a **new directory**. In Bash (macOS, Linux, or Git Bash on Windows):
 
@@ -37,7 +37,7 @@ Paste each independently generated secret into its corresponding `.env` variable
 Add this pinned release image to `.env`:
 
 ```dotenv
-DEFT_IMAGE=ghcr.io/maneek21/deft@sha256:f94843d63458134c30c3d80c2786d53cc3feab8a9deb3da16d5f32814bf4c72c
+DEFT_IMAGE=ghcr.io/maneek21/deft@sha256:0cf3fd8754ba674f885978a31709653ba72a99b52dfa7b4996499e764c3a7d00
 ```
 
 Then run, from that directory:
@@ -71,14 +71,14 @@ Use `init` only with a fresh database. For custom ports, public URLs, image veri
 
 1. **Capture the discussion.** Save useful decisions and references in Knowledge with links back to their source conversation.
 2. **Ask Defty for a task.** With an AI provider configured, Defty can use workspace context to propose the title, owner, dates, and description.
-3. **Review and approve.** Defty's chat requests always wait for your approval, whatever the trust level; inspect the proposed details before approving. The workspace trust level applies only to Defty's approved plans and background work, and each agent employee has its own trust level.
+3. **Review and approve.** Check the task title, project, assignee and due date on the card in chat or in **Notifications → Needs you**. Defty asks before creating a task at every trust level.
 4. **Keep the agreed details.** The task stores the approved content, and governed agent actions have approval history and receipts to inspect.
 
 Optional video chapters: [Knowledge capture — 1:09](https://youtu.be/7z9EH4c9k2o?t=69) · [Defty task request and approval — 2:06](https://youtu.be/7z9EH4c9k2o?t=126) · [ChatGPT connection and workspace read/write — 3:25](https://youtu.be/7z9EH4c9k2o?t=205).
 
 **Personal MCP connections use a different authority model.** ChatGPT and other personal clients act as the authorizing user within their granted scopes and normal permissions. Their writes do not automatically enter Deft's agent approval queue. Defty and Agent Employees use agent identities and policy-based approval flows. See [MCP access and agents](docs/self-hosting.md#mcp-access-and-agents).
 
-![A live Deft workspace](docs/assets/repository/dashboard.png)
+![Home shortcuts for creating a task, sending a message and asking Defty](docs/assets/repository/dashboard.png)
 
 ## What ships today
 
@@ -86,10 +86,11 @@ Optional video chapters: [Knowledge capture — 1:09](https://youtu.be/7z9EH4c9k
 
 - Real-time chat with spaces, DMs, threads, mentions, reactions, files, presence, and rich text
 - Task management with Board, Table, Timeline, Calendar, and personal views
-- Notes, company knowledge, channel memory, decisions, references, and knowledge graph views
+- Drive documents, files and folders, with a Docs tab for a chat’s linked drive or folder
+- Knowledge pages, decisions and a map that explains how pages are connected
 - Native calendar events plus read-only ICS subscriptions
-- Dashboard, inbox, notifications, people, teams, roles, and profile management
-- Dark and light themes, desktop and mobile layouts
+- Home widgets, Notifications, people, teams, roles and profiles
+- Light, Dark or Match system and six highlight colours in **Settings → Appearance**
 
 ### A work record agents can use safely
 
@@ -100,7 +101,7 @@ Optional video chapters: [Knowledge capture — 1:09](https://youtu.be/7z9EH4c9k
 - Approval tiers, trust levels, token scopes, revocation, activity history, and action receipts
 - Provider-neutral AI configuration: OpenAI, Anthropic, OpenRouter, OpenAI-compatible endpoints, or local Ollama-style providers
 
-Deft still works as a normal workspace without an AI provider key. Chat, tasks, notes, knowledge, calendar, people, and teams remain available; AI features stay disabled until a provider is configured.
+Deft still works as a normal workspace without an AI provider key. Chat, tasks, Drive, Knowledge, Calendar, people and teams remain available; AI features stay disabled until a provider is configured.
 
 ### An extensible workspace through Modules and Apps
 
@@ -108,13 +109,13 @@ Modules add domain records, relationships, and native views. Apps package Module
 
 The bundled **Contacts** module is the first example of this model. The goal is not to turn Deft's core into every application a company might need, but to let new capabilities live on the same shared substrate instead of becoming another disconnected system.
 
-See [Deft, App Kit and domain App boundaries](docs/app-boundaries.md) for authoring contracts, permissions and execution limits. The Apps developer preview exposes generic Protocol 7 forms, external Runtime and source contracts. [Standalone Email](https://github.com/Maneek21/deft-email) is the reference implementation. Host v0.3.0-preview.168 is published with the Apps-enabled browser profile and Author Kit 0.1.0-alpha.43. Follow the [connected App author guide](docs/connected-app-author-guide.md) and the `compatibility.json` attached to the Email release you install, which names the Host version it requires. Use an explicitly Apps-enabled preview image; enabling runtime variables cannot turn on browser features omitted at build time. This is an operator-managed developer preview, not a production Gmail replacement.
+See [Deft, App Kit and domain App boundaries](docs/app-boundaries.md) for authoring contracts, permissions and execution limits. The Apps developer preview exposes generic Protocol 7 forms, external Runtime and source contracts. [Standalone Email](https://github.com/Maneek21/deft-email) is the reference implementation. Host v0.3.0-preview.170 is published with the Apps-enabled browser profile and Author Kit 0.1.0-alpha.43. Follow the [connected App author guide](docs/connected-app-author-guide.md) and the `compatibility.json` attached to the Email release you install, which names the Host version it requires. Use an explicitly Apps-enabled preview image; enabling runtime variables cannot turn on browser features omitted at build time. This is an operator-managed developer preview, not a production Gmail replacement.
 
 ## Product surfaces
 
 ### Chat keeps the source conversation attached
 
-Chat is both a human communication surface and part of the workspace record. Threads, structured mentions, quiet knowledge capture, and agent replies keep decisions close to their source.
+Open a thread to follow a decision. When a message becomes a source for a Knowledge page you can read, its dot links to that page. Use the Docs tab to share a single Drive folder with the chat.
 
 ![Deft chat](docs/assets/repository/chat.png)
 
@@ -122,19 +123,32 @@ Chat is both a human communication surface and part of the workspace record. Thr
 
 Projects support Board, Table, Timeline, and Calendar views, plus dependencies, subtasks, recurrence, comments, activity diffs, bulk actions, and agent-created drafts.
 
-![Deft task table](docs/assets/repository/tasks-table.png)
+Paste one title per line to preview several tasks before creating them.
+
+![Reviewing six task titles before creating them](docs/assets/repository/paste-tasks.png)
 
 ### Knowledge becomes durable team memory
 
 Deft separates transient conversation from durable concepts, entities, decisions, resources, procedures, preferences, and facts. Agents can ask for org-wide or channel-specific context instead of reading an undifferentiated transcript.
 
-![Deft knowledge](docs/assets/repository/knowledge.png)
+![Drafting a decision on a new Knowledge page](docs/assets/repository/knowledge.png)
+
+### Drive keeps files and documents together
+
+Use **Drive** to find recent documents, spreadsheets and files. Filter by type or star an item to keep it in Favourites.
+
+![Recent documents and spreadsheets in Drive](docs/assets/repository/drive.png)
+
+### On a phone
+
+<p>
+  <img src="docs/assets/repository/chat-phone.png" width="300" alt="Team chat in light mode on a phone" />
+  <img src="docs/assets/repository/knowledge-phone.png" width="300" alt="Drafting a Knowledge page in dark mode on a phone" />
+</p>
 
 ### Connect the AI app you already use
 
-The Connections page guides each user through the setup required by their client. Personal connections act as that user, inherit their access boundaries, expose explicit scopes, and can be revoked.
-
-![Deft connections](docs/assets/repository/connections.png)
+Open **Settings → Personal AI connections** and select your client. Personal connections act as that user, inherit their access boundaries, expose explicit scopes, and can be revoked.
 
 ## Why Deft is different
 

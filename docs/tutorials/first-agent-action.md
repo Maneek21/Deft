@@ -1,12 +1,12 @@
 # Your first approved agent action
 
-For Deft v0.3.0-preview.168.
+For Deft v0.3.0-preview.170.
 
 ## Before you start
 
 Use the `launch-room` space and **Launch pilot** project from [Your first workspace](first-workspace.md). An owner or admin needs to configure a working provider in **Settings → AI configuration**.
 
-In chat, Defty proposes a task for your approval at every trust level; the workspace trust level applies only to plans Defty runs in the background. This tutorial uses Defty; a personal MCP client writes as its connected user and does not use the same approval queue.
+In chat, Defty proposes a task for your approval at every trust level; the workspace trust level cannot skip this review. This tutorial uses Defty; a personal MCP client writes as its connected user and does not use the same approval queue.
 
 ## 1. Ask for a specific task
 
