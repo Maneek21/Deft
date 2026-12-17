@@ -5,7 +5,7 @@ import {createNativeAdoptionSourceRoutes} from './routes/email-native-adoption-s
 import {appIntegrationToolRoutes} from './routes/app-integration-tools.js';
 import {appLocalJobRoutes} from './routes/app-local-jobs.js';
 import 'dotenv/config';
-import { Hono, type MiddlewareHandler } from 'hono';
+import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { requestLogger } from './lib/request-logger.js';
 import { contentFreeErrorHandler } from './lib/content-free-error-handler.js';
@@ -144,7 +144,7 @@ import {
   agentLimiter,
   agentChannelLimiter,
   mcpLimiter,
-  uploadLimiter,
+  registerUploadLimits,
   defaultLimiter,
   webhookLimiter,
   channelHookIpLimiter,
@@ -325,13 +325,7 @@ app.route('/api/app-data', appDataActionRoutes);
 app.use('/api/*', authMiddleware);
 app.use('/api/*', defaultLimiter);
 app.use('/api/agent/*', agentLimiter);
-app.use('/api/upload/*', uploadLimiter);
-app.use('/api/documents/import', uploadLimiter);
-app.use('/api/documents/:id/export', uploadLimiter);
-// Files in drives: uploads (POST) count against the upload limit too.
-const driveFileUploadLimit: MiddlewareHandler = (c, next) => (c.req.method === 'POST' ? uploadLimiter(c, next) : next());
-app.use('/api/drive-files', driveFileUploadLimit);
-app.use('/api/drive-files/*', driveFileUploadLimit);
+registerUploadLimits(app);
 app.route('/api/agent-webhooks', agentWebhookRoutes);
 app.route('/api/spaces', channelHookAdminRoutes);
 app.route('/api/spaces', spaceRoutes);

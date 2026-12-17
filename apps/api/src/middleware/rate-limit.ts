@@ -2,7 +2,7 @@
 // multi-instance, swap to the hono-rate-limiter Redis store.
 import { rateLimiter } from 'hono-rate-limiter';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import type { Context, MiddlewareHandler } from 'hono';
+import type { Context, Hono, MiddlewareHandler } from 'hono';
 import { createRateLimitClientKey } from '../lib/invite-client-ip.js';
 import { channelHookLimits, isChannelHookIpStrike } from '../lib/channel-hook-core.js';
 
@@ -253,6 +253,14 @@ export const uploadLimiter = withAuditBypass(rateLimiter({
     code: 'UPLOAD_RATE_LIMITED',
   }, 429),
 }));
+
+export function registerUploadLimits(app: Hono) {
+  app.use('/api/upload/*', uploadLimiter);
+  app.use('/api/documents/import', uploadLimiter);
+  app.use('/api/documents/:id/export', uploadLimiter);
+  // Hono's wildcard also matches the bare upload path. A second mount charges it twice.
+  app.use('/api/drive-files/*', (c, next) => c.req.method === 'POST' ? uploadLimiter(c, next) : next());
+}
 
 // Per-user for asking for access to a document. The answer never says whether
 // the document exists, so nobody needs many tries in a minute.
