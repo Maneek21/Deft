@@ -66,8 +66,7 @@ test('live personal catalog with constrained installations and concurrent writer
   await db.insert(orgs).values({id:org,name:'Catalog',slug:org});
   await db.insert(users).values({id:owner,name:'Owner',email:owner+'@example.test'});
   await db.insert(orgMembers).values({org_id:org,user_id:owner,is_active:true,role:'owner'});
-  const fixturePath='./headless-bench/contributions.mjs';
-  const {contributions}=await import(fixturePath);
+  const {contributions}=await import('./headless-bench/contributions.mjs');
   const {fixtureIds}=await contributions({org_id:org,owner},20,join(directory,'registry.json'));
   const principal=String(fixtureIds.contributed);
   const {rows:[token]}=await writer.query('SELECT app_run_authorization_version FROM mcp_tokens WHERE org_id=$1 AND user_id=$2 AND id=$3',[org,owner,principal]);

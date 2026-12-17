@@ -19,6 +19,10 @@ test('mounted settings distinguish a denied context from an outage and retry onl
  const root=web.resolve('./package.json');
  const src=(path:string)=>pathToFileURL(resolve(root,'../src',path)).href;
  const hook=registerHooks({resolve(name,ctx,next){
+  if(ctx.parentURL===import.meta.url&&(name==='../../web/src/components/apps/experience-data-consent.js'||
+    name==='../../web/src/components/apps/integrations/integration-access-settings.js')){
+   return {shortCircuit:true,url:new URL(name.replace(/\.js$/,'.tsx'),import.meta.url).href};
+  }
   if(name==='@/lib/api')return {shortCircuit:true,url:src('lib/api.ts')};
   if(name.startsWith('@/lib/'))return next(src(name.slice(2)+'.ts'),ctx);
   if(name==='./record-access-status-row'||name==='@/components/overlay-primitives')return {shortCircuit:true,url:src('components/overlay-primitives.tsx')};
@@ -30,11 +34,13 @@ test('mounted settings distinguish a denied context from an outage and retry onl
  t.after(()=>{hook.deregister();window.close();});
  t.mock.method(web('./src/lib/api.ts').api,'fetch',(globalThis as any).webFixture.fetch);
  const {createRoot}=web('react-dom/client');
- for(const [file,component,denial] of [
-  ['experience-data-consent','ExperienceDataConsent','Connect an account to use private records.'],
-  ['integrations/integration-access-settings','CurrentIntegrationAccessSettings','Review account access to manage notifications and assistant permissions.'],
+ for(const [component,denial] of [
+  ['ExperienceDataConsent','Connect an account to use private records.'],
+  ['CurrentIntegrationAccessSettings','Review account access to manage notifications and assistant permissions.'],
  ] as const){
-  const view=(await import(src('components/apps/'+file+'.tsx')))[component];
+  const view=component==='ExperienceDataConsent'
+   ?(await import('../../web/src/components/apps/experience-data-consent.js')).ExperienceDataConsent
+   :(await import('../../web/src/components/apps/integrations/integration-access-settings.js')).CurrentIntegrationAccessSettings;
   for(status of [503,408,429,0,200,403]){
    const host=window.document.createElement('div'),root=createRoot(host);
    reads=0;

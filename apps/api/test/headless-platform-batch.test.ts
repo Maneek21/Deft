@@ -602,6 +602,10 @@ test('schema-valid grants exclude draft-only stores before current account revie
   process.env.DEFT_APPS_ENABLED='true';
   Object.assign(globalThis,{parcelGrantPorts:ports});
   const hook=registerHooks({resolve(specifier,ctx,next){
+    if(ctx.parentURL===import.meta.url&&(specifier==='../src/lib/app-integration-data-postgres.js'||
+      specifier==='../src/routes/mcp-server-v1.js')){
+      return {shortCircuit:true,url:new URL(specifier.replace(/\.js$/,'.ts?parcel-grants'),ctx.parentURL).href};
+    }
     if(!ctx.parentURL?.endsWith('?parcel-grants'))return next(specifier,ctx);
     if(/\/(app-installed-tool-discovery|app-integration-data-postgres|app-data-authority)\.js$/.test(specifier)){
       return {shortCircuit:true,url:new URL(specifier.replace(/\.js$/,'.ts?parcel-grants'),ctx.parentURL).href};
@@ -634,7 +638,7 @@ test('schema-valid grants exclude draft-only stores before current account revie
     if(old===undefined)delete process.env.DEFT_APPS_ENABLED;else process.env.DEFT_APPS_ENABLED=old;
   });
   const postgres:typeof import('../src/lib/app-integration-data-postgres.js')=
-    await import(new URL('../src/lib/app-integration-data-postgres.ts?parcel-grants',import.meta.url).href);
+    await import('../src/lib/app-integration-data-postgres.js');
   const gateway=postgres.createPostgresAppIntegrationDataGateway({policyAuthority:async()=>{throw Error('unexpected policy');}});
   type Reader=typeof gateway.toolAccounts;
   const calls:{who:Parameters<Reader>[0];input:Parameters<Reader>[1];out:Awaited<ReturnType<Reader>>}[]=[];
@@ -645,7 +649,7 @@ test('schema-valid grants exclude draft-only stores before current account revie
   };
   Object.assign(ports,{gateway:{...gateway,toolAccounts:observe}});
   const {mcpServerV1Routes}:typeof import('../src/routes/mcp-server-v1.js')=
-    await import(new URL('../src/routes/mcp-server-v1.ts?parcel-grants',import.meta.url).href);
+    await import('../src/routes/mcp-server-v1.js');
   const readable=rows.filter(row=>row.operations.includes('read'));
   const caller={org_id,user_id,kind:'personal_mcp' as const,principal_id,authorization_version:1,access_expires_at:expires_at.getTime()};
   await t.test('direct grant read sees the same version and draft operation for every excluded store',async()=>{
