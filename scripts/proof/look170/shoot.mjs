@@ -14,6 +14,8 @@ import { pulse } from './pulse.mjs';
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > -1 ? process.argv[i + 1] : d; };
 const SIDE = arg('side');
+// The sweep shoots its one side ("base") on the database it started the app on (sweep170.yml: look_after).
+const DATABASE = arg('database', SIDE === 'base' ? 'look_after' : `look_${SIDE}`);
 const OUT = path.resolve(arg('out'));
 const job = JSON.parse(process.env.JOB);
 const clock = new Date(JSON.parse(fs.readFileSync(path.join(OUT, 'fixed-times.json'), 'utf8')).clock);
@@ -63,7 +65,7 @@ for (const device of job.devices) {
           const { page, quiet } = visit;
           if (r.missing) { console.log(`none ${id}`); continue; }
           if (route.redirects) { r.redirect_ok = r.landed.startsWith(route.redirects); console.log(`${r.redirect_ok ? 'ok  ' : 'LAND'} ${id} -> ${r.landed}`); continue; }
-          if (route.call) endCall = await startCall({ cam, browser, visit, call: route.call, mode, device, database: `look_${SIDE}` });
+          if (route.call) endCall = await startCall({ cam, browser, visit, call: route.call, mode, device, database: DATABASE });
           // Other people who have the same page open at this moment.
           for (const who of route.with ?? []) others.push((await cam.open(browser, { route: { path: route.path, who: 'everyone' }, as: who, device: 'laptop', mode, r: { errors: [], writes: [] } })).context);
           if (others.length) await pause(1500);
