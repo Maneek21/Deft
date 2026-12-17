@@ -70,7 +70,7 @@ async function contend(t: TestContext, change: Change, order: Order, actor: Acto
       AND ((tgrelid='space_members'::regclass AND tgname='app_private_defty_participant_guard')
         OR (tgrelid='messages'::regclass AND tgname='app_private_defty_message_guard'))`)).rowCount;
     await peer.query("INSERT INTO projects(id,org_id,name,prefix) VALUES ($1,$2,'Garden','GRD')", [projectId, orgId]);
-    await peer.query('INSERT INTO project_spaces(project_id,space_id) VALUES ($1,$2)', [projectId, spaces.team]);
+    await peer.query('INSERT INTO project_spaces(id,project_id,space_id) VALUES ($1,$2,$3)', [randomUUID(), projectId, spaces.team]);
     await peer.query("INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES ($1,$2,$3,$4,'Source')",
       [source, orgId, spaces.team, people.member2]);
     const save = await prepareHumanTaskBundle({
