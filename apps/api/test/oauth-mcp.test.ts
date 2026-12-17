@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import pg from 'pg';
-import { Hono } from 'hono';
-import dotenv from 'dotenv';
+import type { Client } from 'pg';
+import type { Hono as TestApp } from 'hono';
+import { processTestDatabaseUrl } from './fixtures/safe-test-database-target.js';
 
-dotenv.config({ path: resolve(process.cwd(), '.env'), quiet: true });
-dotenv.config({ path: resolve(process.cwd(), '..', '..', '.env'), quiet: true });
+const required = 'OAuth MCP test requires a matching disposable test database';
+const intended = processTestDatabaseUrl();
+assert.ok(intended, required);
+assert.ok(!intended.includes('CHANGE_ME'), required);
 
 const oldEnv = {
   DEFT_PUBLIC_URL: process.env.DEFT_PUBLIC_URL,
@@ -16,13 +17,18 @@ const oldEnv = {
   API_PORT: process.env.API_PORT,
 };
 
-delete process.env.DEFT_PUBLIC_URL;
+process.env.DEFT_PUBLIC_URL = '';
 process.env.API_PORT = '3301';
 process.env.NEXT_PUBLIC_API_URL = 'http://localhost:3301';
 process.env.NEXT_PUBLIC_APP_URL = 'http://localhost:3012';
 
-const DATABASE_URL =
-  process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/deft';
+// Runtime configuration captures the issuer URLs above when the shared guard loads.
+const { safeTestDatabaseUrl } = await import('./fixtures/safe-test-database.js');
+const connectionString = safeTestDatabaseUrl();
+assert.equal(connectionString, intended, required);
+const { default: pg } = await import('pg');
+const { Hono } = await import('hono');
+const fixtureClientIds = new Set<string>();
 
 const TEST_ID = randomUUID();
 const ORG_ID = `oauth-mcp-org-${TEST_ID}`;
@@ -60,12 +66,12 @@ const NOTIFICATION_ID = `oauth-mcp-notification-${TEST_ID}`;
 const APPROVAL_ID = `oauth-mcp-approval-${TEST_ID}`;
 const ATTENTION_ID = `oauth-mcp-attention-${TEST_ID}`;
 
-let testApp: Hono;
+let testApp: TestApp;
 let sheetId = '';
 let helpers: typeof import('../src/lib/oauth-mcp.js');
 
-async function withClient<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-  const client = new pg.Client({ connectionString: DATABASE_URL });
+async function withClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
+  const client = new pg.Client({ connectionString });
   await client.connect();
   try {
     return await fn(client);
@@ -85,7 +91,10 @@ async function cleanup() {
     await client.query(`DELETE FROM oauth_grants WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM oauth_authorization_codes WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM oauth_audit_events WHERE user_id = $1 OR org_id = $2`, [USER_ID, ORG_ID]);
-    await client.query(`DELETE FROM oauth_clients WHERE client_name LIKE 'OAuth MCP Test%'`);
+    if (fixtureClientIds.size) {
+      await client.query('DELETE FROM oauth_clients WHERE client_id = ANY($1::text[])', [[...fixtureClientIds]]);
+      fixtureClientIds.clear();
+    }
     await client.query(`DELETE FROM events WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM attention_items WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM notifications WHERE org_id = $1`, [ORG_ID]);
@@ -402,11 +411,17 @@ after(async () => {
 async function jsonPost(path: string, body: unknown, bearer?: string) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (bearer) headers.Authorization = `Bearer ${bearer}`;
-  return testApp.request(path, {
+  const response = await testApp.request(path, {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
   });
+  if (path === '/oauth/register' && response.status === 201) {
+    const { client_id } = await response.clone().json() as { client_id: string };
+    assert.ok(typeof client_id === 'string' && client_id.length > 0);
+    fixtureClientIds.add(client_id);
+  }
+  return response;
 }
 
 async function registerClient() {
@@ -680,15 +695,89 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
     priority: 'p2',
     idempotency_key: `create-${TEST_ID}`,
   };
-  const createRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 29,
-    method: 'tools/call',
-    params: {
-      name: 'task_create',
-      arguments: createArgs,
-    },
-  }, token.access_token);
+  const {createHmac} = await import('node:crypto');
+  const {mcpIntent} = await import('../src/lib/mcp-intent.js');
+  const {writeScope} = await import('../src/lib/mcp-tools/human/idempotency.js');
+  const {env} = await import('../src/lib/env.js');
+  const {textResult} = await import('../src/lib/mcp-tools/types.js');
+  const ctx = {...principal,principal_kind:principal.kind};
+  assert.equal(ctx.org_id,ORG_ID);
+  assert.equal(ctx.user_id,USER_ID);
+  assert.equal(ctx.client_id,client.client_id);
+  const signingKey = createHmac('sha256',env.JWT_SECRET).update('workspace-receipts-v1').digest();
+  const effects = () => withClient(async db=>{
+    const tables=['tasks','task_activity','task_comments','messages','spaces','projects','notifications',
+      'attention_items','job_queue','native_create_requests'];
+    const rows=tables.map(table=>`SELECT '${table}' AS source,to_jsonb(t) AS data FROM ${table} t WHERE org_id=$1`);
+    rows.push("SELECT 'legacy',to_jsonb(t) FROM oauth_audit_events t WHERE org_id=$1 AND event='mcp_idempotency_result'");
+    rows.push("SELECT 'membership',to_jsonb(m) FROM space_members m JOIN spaces s ON s.id=m.space_id WHERE s.org_id=$1");
+    return (await db.query(rows.join(' UNION ALL ')+' ORDER BY source,data',[ORG_ID])).rows;
+  });
+  let rpcId=5000;
+  const request = (name:string,args:Record<string,unknown>)=>jsonPost('/api/mcp/v1',{
+    jsonrpc:'2.0',id:rpcId++,method:'tools/call',params:{name,arguments:args},
+  },token.access_token);
+  const unchanged = async (name:string,args:Record<string,unknown>,expected:unknown) => {
+    const before=await effects();
+    const response=await request(name,args);
+    assert.equal(response.status,200,name);
+    const body=await response.json() as {result:unknown};
+    assert.deepEqual(body.result,expected,name);
+    assert.deepEqual(await effects(),before,name);
+  };
+  const uncertain=textResult('UNKNOWN_COMPLETION: Check the original receipt before trying again.',true);
+  const proofs:string[]=[];
+  const legacyId=randomUUID();
+  const splitWrite=async (name:string,args:Record<string,unknown>,id:number) => {
+    const {idempotency_key:key,...payload}=args;
+    assert.ok(typeof key==='string');
+    await unchanged(name,args,uncertain);
+    const response=await jsonPost('/api/mcp/v1',{
+      jsonrpc:'2.0',id,method:'tools/call',params:{name,arguments:payload},
+    },token.access_token);
+    assert.equal(response.status,200);
+    const body=await response.clone().json() as {result:ReturnType<typeof textResult>};
+    assert.equal(body.result.isError,false,name);
+    const result=JSON.parse(body.result.content[0]!.text);
+    const resource=result.id;
+    assert.ok(typeof resource==='string' && resource.length>0);
+    const proof=mcpIntent(signingKey,writeScope(name,key,ctx),payload);
+    const chat=name==='message_post'||name==='send_message';
+    await withClient(async db=>{
+      if (chat) {
+        const {rows}=await db.query('SELECT id,space_id,content FROM messages WHERE org_id=$1 AND user_id=$2 AND id=$3 AND NOT is_deleted',
+          [ORG_ID,USER_ID,resource]);
+        assert.deepEqual(rows,[{id:resource,space_id:result.space_id,content:payload.content}]);
+      } else if (name==='comment_on_task') {
+        const {rows}=await db.query('SELECT id,task_id,content FROM task_comments WHERE org_id=$1 AND user_id=$2 AND id=$3 AND NOT is_deleted',
+          [ORG_ID,USER_ID,resource]);
+        assert.deepEqual(rows,[{id:resource,task_id:payload.task_id,content:payload.content}]);
+      } else {
+        const {rows}=await db.query('SELECT id,title,status,created_by FROM tasks WHERE org_id=$1 AND id=$2 AND NOT is_deleted',
+          [ORG_ID,resource]);
+        assert.equal(rows.length,1);
+        if (name==='task_create') {
+          assert.equal(rows[0].created_by,USER_ID);
+          assert.equal(rows[0].title,payload.title);
+        } else {
+          assert.equal(resource,payload.task_id);
+          assert.equal(rows[0].status,result.status);
+          const history=await db.query(`SELECT new_value FROM task_activity
+            WHERE org_id=$1 AND user_id=$2 AND task_id=$3 AND field='status' AND new_value=$4`,
+          [ORG_ID,USER_ID,resource,result.status]);
+          assert.equal(history.rowCount,1);
+        }
+      }
+      await db.query(`INSERT INTO native_create_requests(id,org_id,user_id,operation,request_hash,resource_id)
+        VALUES ($1,$2,$3,$4,$5,$6)`,[proof.id,ORG_ID,USER_ID,proof.operation,proof.request_hash,resource]);
+      proofs.push(proof.id);
+    });
+    // An email can resolve a fresh delivery but never binds its historical peer.
+    await unchanged(name,args,chat ? (payload.email ? uncertain : body.result) : textResult({id:resource}));
+    return response;
+  };
+  try {
+  const createRes = await splitWrite('task_create',createArgs,29);
   assert.equal(createRes.status, 200);
   const createBody = (await createRes.json()) as any;
   assert.equal(createBody.result.isError, false, JSON.stringify(createBody));
@@ -745,28 +834,25 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
     method: 'tools/call',
     params: {
       name: 'task_create',
-      arguments: {
-        ...fallbackCreateArgs,
-        description: 'second no-key create call from the same user intent',
-      },
+      arguments: fallbackCreateArgs,
     },
   }, token.access_token);
   assert.equal(fallbackDuplicateCreateRes.status, 200);
   const fallbackDuplicateCreateBody = (await fallbackDuplicateCreateRes.json()) as any;
   assert.equal(fallbackDuplicateCreateBody.result.isError, false, JSON.stringify(fallbackDuplicateCreateBody));
   const fallbackDuplicateTask = JSON.parse(fallbackDuplicateCreateBody.result.content[0].text);
-  assert.equal(
-    fallbackDuplicateTask.id,
-    fallbackCreatedTask.id,
-    'fallback duplicate detection should replay the original task_create result even without idempotency_key',
-  );
+  assert.notEqual(fallbackDuplicateTask.id,fallbackCreatedTask.id,'each keyless creation has its own task');
+  assert.deepEqual(await withClient(async db=>(await db.query(
+    'SELECT id FROM tasks WHERE org_id=$1 AND title=$2 AND created_by=$3 AND description=$4 ORDER BY id',
+    [ORG_ID,fallbackCreateArgs.title,USER_ID,'<p>first no-key create call</p>'])).rows.map(row=>row.id).sort()),
+    [fallbackCreatedTask.id,fallbackDuplicateTask.id].sort());
 
   await withClient(async (pgClient) => {
     const count = await pgClient.query(
       `SELECT count(*)::int AS count FROM tasks WHERE org_id = $1 AND title = $2`,
       [ORG_ID, fallbackCreateArgs.title],
     );
-    assert.equal(count.rows[0].count, 1, 'fallback duplicate detection must not create duplicate task rows');
+    assert.equal(count.rows[0].count,2,'two identical keyless calls create exactly two tasks');
   });
 
   const richCreateArgs = {
@@ -780,15 +866,7 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
     source_message_id: MESSAGE_ID,
     idempotency_key: `rich-create-${TEST_ID}`,
   };
-  const richCreateRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 294,
-    method: 'tools/call',
-    params: {
-      name: 'task_create',
-      arguments: richCreateArgs,
-    },
-  }, token.access_token);
+  const richCreateRes = await splitWrite('task_create',richCreateArgs,294);
   assert.equal(richCreateRes.status, 200);
   const richCreateBody = (await richCreateRes.json()) as any;
   assert.equal(richCreateBody.result.isError, false, JSON.stringify(richCreateBody));
@@ -799,19 +877,11 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
   assert.equal(richTask.estimation, '2h');
   assert.match(String(richTask.due_date), /^2026-07-10/);
 
-  const commentRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 31,
-    method: 'tools/call',
-    params: {
-      name: 'comment_on_task',
-      arguments: {
-        task_id: TASK_ID,
-        content: 'Codex task-helper contract test comment',
-        idempotency_key: `comment-${TEST_ID}`,
-      },
-    },
-  }, token.access_token);
+  const commentRes = await splitWrite('comment_on_task',{
+    task_id: TASK_ID,
+    content: 'Codex task-helper contract test comment',
+    idempotency_key: `comment-${TEST_ID}`,
+  },31);
   assert.equal(commentRes.status, 200);
   const commentBody = (await commentRes.json()) as any;
   assert.equal(commentBody.result.isError, false, JSON.stringify(commentBody));
@@ -838,20 +908,12 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
   const duplicateComment = JSON.parse(duplicateCommentBody.result.content[0].text);
   assert.equal(duplicateComment.id, comment.id, 'same idempotency key should replay the original comment result');
 
-  const transitionRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 32,
-    method: 'tools/call',
-    params: {
-      name: 'task_transition',
-      arguments: {
-        task_id: TASK_ID,
-        status: 'in_progress',
-        reason: 'contract test starts work',
-        idempotency_key: `transition-${TEST_ID}`,
-      },
-    },
-  }, token.access_token);
+  const transitionRes = await splitWrite('task_transition',{
+    task_id: TASK_ID,
+    status: 'in_progress',
+    reason: 'contract test starts work',
+    idempotency_key: `transition-${TEST_ID}`,
+  },32);
   assert.equal(transitionRes.status, 200);
   const transitionBody = (await transitionRes.json()) as any;
   assert.equal(transitionBody.result.isError, false, JSON.stringify(transitionBody));
@@ -859,19 +921,11 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
   assert.equal(transitionedTask.id, TASK_ID);
   assert.equal(transitionedTask.status, 'in_progress');
 
-  const updateRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 321,
-    method: 'tools/call',
-    params: {
-      name: 'task_update',
-      arguments: {
-        task_id: TASK_ID,
-        patch: { status: 'done' },
-        idempotency_key: `update-${TEST_ID}`,
-      },
-    },
-  }, token.access_token);
+  const updateRes = await splitWrite('task_update',{
+    task_id: TASK_ID,
+    patch: { status: 'done' },
+    idempotency_key: `update-${TEST_ID}`,
+  },321);
   assert.equal(updateRes.status, 200);
   const updateBody = (await updateRes.json()) as any;
   assert.equal(updateBody.result.isError, false, JSON.stringify(updateBody));
@@ -879,19 +933,11 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
   assert.equal(updatedTask.id, TASK_ID);
   assert.equal(updatedTask.status, 'done');
 
-  const messageRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 34,
-    method: 'tools/call',
-    params: {
-      name: 'message_post',
-      arguments: {
-        space_id: SPACE_ID,
-        content: 'Codex task-helper contract test completion message',
-        idempotency_key: `message-${TEST_ID}`,
-      },
-    },
-  }, token.access_token);
+  const messageRes = await splitWrite('message_post',{
+    space_id: SPACE_ID,
+    content: 'Codex task-helper contract test completion message',
+    idempotency_key: `message-${TEST_ID}`,
+  },34);
   assert.equal(messageRes.status, 200);
   const messageBody = (await messageRes.json()) as any;
   assert.equal(messageBody.result.isError, false, JSON.stringify(messageBody));
@@ -918,37 +964,30 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
   const duplicateMessage = JSON.parse(duplicateMessageBody.result.content[0].text);
   assert.equal(duplicateMessage.id, postedMessage.id, 'same idempotency key should replay the original message result');
 
+  const nonmemberInput = {space_id:PUBLIC_NONMEMBER_SPACE_ID,
+    content:'This should not post because the user has not joined the public space'};
+  await unchanged('message_post',{...nonmemberInput,idempotency_key:`message-nonmember-${TEST_ID}`},uncertain);
+  const beforeDenied = await effects();
   const nonmemberMessageRes = await jsonPost('/api/mcp/v1', {
     jsonrpc: '2.0',
     id: 343,
     method: 'tools/call',
     params: {
       name: 'message_post',
-      arguments: {
-        space_id: PUBLIC_NONMEMBER_SPACE_ID,
-        content: 'This should not post because the user has not joined the public space',
-        idempotency_key: `message-nonmember-${TEST_ID}`,
-      },
+      arguments: nonmemberInput,
     },
   }, token.access_token);
   assert.equal(nonmemberMessageRes.status, 200);
   const nonmemberMessageBody = (await nonmemberMessageRes.json()) as any;
   assert.equal(nonmemberMessageBody.result.isError, true, JSON.stringify(nonmemberMessageBody));
   assert.match(nonmemberMessageBody.result.content[0].text, /not a member/i);
+  assert.deepEqual(await effects(),beforeDenied);
 
-  const sendMessageRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 344,
-    method: 'tools/call',
-    params: {
-      name: 'send_message',
-      arguments: {
-        email: `oauth-mcp-other-${TEST_ID}@test.local`,
-        content: 'Codex human-facing send_message contract test DM',
-        idempotency_key: `send-message-${TEST_ID}`,
-      },
-    },
-  }, token.access_token);
+  const sendMessageRes = await splitWrite('send_message',{
+    email: `oauth-mcp-other-${TEST_ID}@test.local`,
+    content: 'Codex human-facing send_message contract test DM',
+    idempotency_key: `send-message-${TEST_ID}`,
+  },344);
   assert.equal(sendMessageRes.status, 200);
   const sendMessageBody = (await sendMessageRes.json()) as any;
   assert.equal(sendMessageBody.result.isError, false, JSON.stringify(sendMessageBody));
@@ -957,19 +996,11 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
   assert.equal(sentMessage.target_user_id, OTHER_USER_ID);
   assert.equal(sentMessage.user_id, USER_ID);
 
-  const sendSpaceMessageRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 3441,
-    method: 'tools/call',
-    params: {
-      name: 'send_message',
-      arguments: {
-        space_name: 'oauth mcp public',
-        content: 'Codex human-facing send_message contract test to a resolved space',
-        idempotency_key: `send-space-message-${TEST_ID}`,
-      },
-    },
-  }, token.access_token);
+  const sendSpaceMessageRes = await splitWrite('send_message',{
+    space_name: 'oauth mcp public',
+    content: 'Codex human-facing send_message contract test to a resolved space',
+    idempotency_key: `send-space-message-${TEST_ID}`,
+  },3441);
   assert.equal(sendSpaceMessageRes.status, 200);
   const sendSpaceMessageBody = (await sendSpaceMessageRes.json()) as any;
   assert.equal(sendSpaceMessageBody.result.isError, false, JSON.stringify(sendSpaceMessageBody));
@@ -978,24 +1009,35 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
   assert.equal(sentSpaceMessage.space_id, SPACE_ID);
   assert.equal(sentSpaceMessage.space_name, 'oauth-mcp-public');
 
+  const personArgs = {user_id:OTHER_USER_ID,content:'Explicit recipient replay',idempotency_key:`person-${TEST_ID}`};
+  const personResponse = await splitWrite('send_message',personArgs,3442);
+  const personBody = await personResponse.json() as {result:ReturnType<typeof textResult>};
+  const personMessage = JSON.parse(personBody.result.content[0]!.text);
+  assert.equal(personMessage.space_id,sentMessage.space_id);
+  assert.equal(personMessage.target_user_id,OTHER_USER_ID);
+  assert.notEqual(personMessage.id,sentMessage.id);
   const duplicateSendMessageRes = await jsonPost('/api/mcp/v1', {
     jsonrpc: '2.0',
     id: 345,
     method: 'tools/call',
     params: {
       name: 'send_message',
-      arguments: {
-        email: `oauth-mcp-other-${TEST_ID}@test.local`,
-        content: 'Codex human-facing send_message contract test DM',
-        idempotency_key: `send-message-${TEST_ID}`,
-      },
+      arguments: personArgs,
     },
   }, token.access_token);
   assert.equal(duplicateSendMessageRes.status, 200);
   const duplicateSendMessageBody = (await duplicateSendMessageRes.json()) as any;
   assert.equal(duplicateSendMessageBody.result.isError, false, JSON.stringify(duplicateSendMessageBody));
   const duplicateSentMessage = JSON.parse(duplicateSendMessageBody.result.content[0].text);
-  assert.equal(duplicateSentMessage.id, sentMessage.id, 'send_message should replay with the same idempotency key');
+  assert.equal(duplicateSentMessage.id,personMessage.id,'the same bound person and key replay the original delivery');
+
+  // Activity can display a historical reference. That record alone cannot authorize replay.
+  const historyKey = `legacy-create-${TEST_ID}`;
+  await withClient(db=>db.query(`INSERT INTO oauth_audit_events(id,org_id,user_id,client_id,event,metadata)
+    VALUES ($1,$2,$3,$4,'mcp_idempotency_result',$5::jsonb)`,[legacyId,ORG_ID,USER_ID,client.client_id,
+      JSON.stringify({tool_name:'task_create',idempotency_key:historyKey,
+        result:textResult({id:createdTask.id,title:'Stale display title'})})]));
+  await unchanged('task_create',{...createArgs,idempotency_key:historyKey},uncertain);
 
   const activityRes = await jsonPost('/api/mcp/v1', {
     jsonrpc: '2.0',
@@ -1024,6 +1066,19 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
   assert.equal(taskCreateReceipt.target_kind, 'task');
   assert.match(taskCreateReceipt.detail, /OMCP-\d+: /);
   assert.match(taskCreateReceipt.href, /^\/tasks\?task=/);
+  const historical = activity.find((event:{id:string})=>event.id===legacyId);
+  assert.deepEqual(historical?.receipt,taskCreateReceipt);
+  assert.ok(!Object.hasOwn(historical.metadata,'result'));
+  assert.equal(taskCreateReceipt.target_id,createdTask.id);
+  assert.ok(taskCreateReceipt.detail.includes(createArgs.title));
+  assert.doesNotMatch(taskCreateReceipt.detail,/Stale display title/);
+  } finally {
+    await withClient(async db=>{
+      await db.query('DELETE FROM oauth_audit_events WHERE org_id=$1 AND user_id=$2 AND id=$3',[ORG_ID,USER_ID,legacyId]);
+      await db.query('DELETE FROM native_create_requests WHERE org_id=$1 AND user_id=$2 AND id=ANY($3::text[])',
+        [ORG_ID,USER_ID,proofs]);
+    });
+  }
 
   const blockedRes = await jsonPost('/api/mcp/v1', {
     jsonrpc: '2.0',
@@ -1059,22 +1114,28 @@ test('OAuth wiki_upsert creates or updates durable knowledge instead of duplicat
   assert.ok(names.has('wiki_upsert'));
 
   const slug = `oauth-mcp-heirloom-${TEST_ID.slice(0, 8)}`;
-  const createRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 371,
-    method: 'tools/call',
-    params: {
-      name: 'wiki_upsert',
-      arguments: {
-        title: `OAuth MCP Heirloom Tomato Notes ${TEST_ID}`,
-        slug,
-        content: 'Initial heirloom tomato field notes from MCP contract tests.',
-        type: 'resource',
-        source_message_id: MESSAGE_ID,
-        idempotency_key: `wiki-create-${TEST_ID}`,
-      },
-    },
-  }, token.access_token);
+  const wikiState = () => withClient(async db=>(await db.query(`
+    SELECT 'page' AS src,to_jsonb(p) AS data FROM wiki_pages p WHERE org_id=$1
+    UNION ALL SELECT 'citation',to_jsonb(c) FROM wiki_citations c WHERE org_id=$1
+    UNION ALL SELECT 'operation',to_jsonb(o) FROM wiki_ops_log o WHERE org_id=$1
+    UNION ALL SELECT 'proof',to_jsonb(n) FROM native_create_requests n WHERE org_id=$1
+    UNION ALL SELECT 'legacy',to_jsonb(a) FROM oauth_audit_events a WHERE org_id=$1 AND event='mcp_idempotency_result'
+    ORDER BY src,data`,[ORG_ID])).rows);
+  const upsert = async (id:number,content:string,key:string) => {
+    const payload={title:`OAuth MCP Heirloom Tomato Notes ${TEST_ID}`,slug,content,type:'resource',source_message_id:MESSAGE_ID};
+    const request=(requestId:number,args:Record<string,unknown>)=>jsonPost('/api/mcp/v1',{
+      jsonrpc:'2.0',id:requestId,method:'tools/call',params:{name:'wiki_upsert',arguments:args},
+    },token.access_token);
+    const before=await wikiState();
+    const refusal=await request(id+1000,{...payload,idempotency_key:key});
+    assert.equal(refusal.status,200);
+    const body=await refusal.json() as {result:unknown};
+    assert.deepEqual(body.result,{isError:true,structuredContent:{code:'VALIDATION_ERROR'},
+      content:[{type:'text',text:'VALIDATION_ERROR: idempotency_key is not accepted for this tool.'}]});
+    assert.deepEqual(await wikiState(),before);
+    return request(id,payload);
+  };
+  const createRes = await upsert(371,'Initial heirloom tomato field notes from MCP contract tests.',`wiki-create-${TEST_ID}`);
   assert.equal(createRes.status, 200);
   const createBody = (await createRes.json()) as any;
   assert.equal(createBody.result.isError, false, JSON.stringify(createBody));
@@ -1082,26 +1143,13 @@ test('OAuth wiki_upsert creates or updates durable knowledge instead of duplicat
   assert.equal(created.operation, 'created');
   assert.equal(created.slug, slug);
 
-  const updateRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 372,
-    method: 'tools/call',
-    params: {
-      name: 'wiki_upsert',
-      arguments: {
-        title: `OAuth MCP Heirloom Tomato Notes ${TEST_ID}`,
-        slug,
-        content: 'Updated heirloom tomato field notes from MCP contract tests.',
-        type: 'resource',
-        source_message_id: MESSAGE_ID,
-        idempotency_key: `wiki-update-${TEST_ID}`,
-      },
-    },
-  }, token.access_token);
+  const updateRes = await upsert(372,'Updated heirloom tomato field notes from MCP contract tests.',`wiki-update-${TEST_ID}`);
   assert.equal(updateRes.status, 200);
   const updateBody = (await updateRes.json()) as any;
   assert.equal(updateBody.result.isError, false, JSON.stringify(updateBody));
   const updated = JSON.parse(updateBody.result.content[0].text);
+  assert.equal(updated.slug,slug);
+  assert.equal(updated.version,created.version+1);
   assert.equal(updated.operation, 'updated');
   assert.equal(updated.id, created.id);
 
@@ -1360,57 +1408,332 @@ test('OAuth operational profile can run reversible owner workflows with receipts
   assert.ok(capabilities.available_tools.includes('calendar_event_create'));
   assert.ok(capabilities.ui_only.includes('initial workspace authentication and connector authorization'));
 
+  const { createNoteDocument, noteContentJson, readNoteDocument, documentJsonNow } = await import('../src/lib/legacy-notes.js');
+  const { updateDocument, softDeleteDocument } = await import('../src/lib/documents.js');
+  const { humanNoteCreate } = await import('../src/lib/mcp-tools/human/domains/docs.js');
+  const { wasReplayed, writeScope } = await import('../src/lib/mcp-tools/human/idempotency.js');
+  const { documentCreateReplay } = await import('../src/lib/mcp-tools/documents.js');
+  const { textResult } = await import('../src/lib/mcp-tools/types.js');
+  const unknown = { code: 'UNKNOWN_COMPLETION', error: 'Check the original receipt before trying again.' };
+  const actor = { orgId: ORG_ID, userId: USER_ID };
+  const state = async (receiptsOnly = false) => withClient(async db => {
+    const tables = ['native_create_requests'];
+    if (!receiptsOnly) tables.push('notes', 'documents', 'document_versions', 'document_shares', 'document_block_authors',
+      'drives', 'drive_members', 'doc_folders', 'doc_favorites', 'document_suggestions', 'document_comments',
+      'agent_actions', 'action_receipts', 'job_queue', 'notifications', 'attention_items');
+    const rows = tables.map(table => `SELECT '${table}' AS source, to_jsonb(t) AS data FROM ${table} t WHERE org_id = $1`);
+    rows.push("SELECT 'legacy', to_jsonb(t) FROM oauth_audit_events t WHERE org_id = $1 AND event = 'mcp_idempotency_result'");
+    return (await db.query(rows.join(' UNION ALL ') + ' ORDER BY source, data', [ORG_ID])).rows;
+  });
+
+  // Historical references, unverified legacy answers and verified native proof are distinct fixtures.
+  const checkHistory = async () => {
+    const { createHmac } = await import('node:crypto');
+    const { env } = await import('../src/lib/env.js');
+    const { mcpIntent } = await import('../src/lib/mcp-intent.js');
+    const historyClient = await registerClient();
+    const historyToken = await issueOAuthToken(historyClient.client_id, token.scope.split(' '));
+    const principal = await helpers.resolveOAuthAccessToken(historyToken.access_token);
+    const ctx = { ...principal, principal_kind: principal.kind };
+    assert.equal(ctx.user_id, USER_ID);
+    assert.equal(ctx.org_id, ORG_ID);
+    assert.equal(ctx.client_id, historyClient.client_id);
+    const input = { title: 'Historical note', content: '<p>Private original</p>', visibility: 'private' as const };
+    const { id } = await createNoteDocument({ ...actor, title: input.title, visibility: input.visibility, json: noteContentJson(input.content) });
+    const target = { ...actor, documentId: id };
+    const proofKey = `note-proof-${TEST_ID}`;
+    const legacyKey = `note-legacy-${TEST_ID}`;
+    const legacyId = randomUUID();
+    const secret = createHmac('sha256', env.JWT_SECRET).update('workspace-receipts-v1').digest();
+    const intent = mcpIntent(secret, writeScope('note_create', proofKey, ctx), input);
+    const poison = textResult({ created: true, document_id: id, title: 'Poisoned title', content: 'Poisoned body', url: '/d/wrong' });
+    const replay = (key: string) => humanNoteCreate({ ...input, idempotency_key: key }, ctx);
+    try {
+      await withClient(async db => {
+        await db.query(`INSERT INTO oauth_audit_events (id, org_id, user_id, client_id, event, metadata)
+          VALUES ($1,$2,$3,$4,'mcp_idempotency_result',$5::jsonb)`,
+        [legacyId, ORG_ID, USER_ID, ctx.client_id, JSON.stringify({ tool_name: 'note_create', idempotency_key: legacyKey, result: poison })]);
+        const { rows } = await db.query(`INSERT INTO native_create_requests (id,org_id,user_id,operation,request_hash,resource_id)
+          VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`, [intent.id, ORG_ID, USER_ID, intent.operation, intent.request_hash, id]);
+        assert.equal(rows[0].resource_id, id);
+        assert.doesNotMatch(JSON.stringify(rows), /Historical note|Private original|Poisoned/);
+      });
+      const title = 'Current private title';
+      await updateDocument({ ...target, patch: { title } });
+      const before = await state();
+      const legacy = await replay(legacyKey);
+      assert.deepEqual(legacy, textResult(unknown, true));
+      assert.equal(wasReplayed(legacy), false);
+      assert.deepEqual(await state(), before);
+      const url = '/d/' + id;
+      const project = documentCreateReplay(ctx);
+      assert.deepEqual(await project(poison), textResult({ created: true, document_id: id, url, title }));
+      assert.equal(await readNoteDocument(ORG_ID, OTHER_USER_ID, id), null);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const verified = await replay(proofKey);
+        assert.equal(wasReplayed(verified), true);
+        assert.deepEqual(verified, textResult({ created: true, document_id: id, url,
+          note: { id, document_id: id, url, content_omitted: true, read_tool: 'document_get', title } }));
+        assert.deepEqual(await state(), before);
+      }
+      await softDeleteDocument(target);
+      assert.deepEqual(await project(poison), textResult({ created: true }));
+      const hidden = await state();
+      const redacted = await replay(proofKey);
+      assert.equal(wasReplayed(redacted), true);
+      assert.deepEqual(redacted, textResult({ created: true }));
+      assert.deepEqual(await state(), hidden);
+      assert.equal(await helpers.revokeGrant(ctx.grant_id, ORG_ID, USER_ID), true);
+      const revoked = await replay(proofKey);
+      assert.deepEqual(revoked, textResult({ code: 'FORBIDDEN', error: 'This connection cannot perform the requested action.' }, true));
+      assert.equal(wasReplayed(revoked), false);
+      assert.deepEqual(await state(), hidden);
+    } finally {
+      await withClient(async db => {
+        await db.query('DELETE FROM native_create_requests WHERE org_id=$1 AND id=$2', [ORG_ID, intent.id]);
+        await db.query('DELETE FROM oauth_audit_events WHERE org_id=$1 AND id=$2', [ORG_ID, legacyId]);
+      });
+    }
+  };
+  await checkHistory();
+
+  const noteAudit = (name: string) => withClient(async db => (await db.query(
+    `SELECT id, metadata FROM oauth_audit_events WHERE org_id=$1 AND user_id=$2 AND client_id=$3
+      AND event='mcp_tool_call' AND metadata->>'tool_name'=$4`, [ORG_ID, USER_ID, client.client_id, name])).rows);
+  const refuse = async (name: 'note_update' | 'note_archive', args: Record<string, unknown>, expected: typeof unknown) => {
+    const before = await state();
+    const prior = new Set((await noteAudit(name)).map(row => row.id));
+    const res = await jsonPost('/api/mcp/v1', {
+      jsonrpc: '2.0', id: requestId++, method: 'tools/call', params: { name, arguments: args },
+    }, token.access_token);
+    assert.equal(res.status, 200);
+    const body = await res.json() as { result: unknown };
+    assert.deepEqual(body.result, textResult(expected, true));
+    const recorded = (await noteAudit(name)).filter(row => !prior.has(row.id));
+    assert.equal(recorded.length, 1);
+    assert.equal(recorded[0].metadata.success, false);
+    assert.notEqual(recorded[0].metadata.outcome, 'replayed');
+    assert.deepEqual(await state(), before);
+  };
+
   const noteArgs = { title: 'MCP weekly operator note', content: '<p>One operating record</p>', visibility: 'private' };
+  const receipts = await state(true);
   const firstNote = await call('note_create', noteArgs);
-  const replayedNote = await call('note_create', noteArgs);
-  assert.equal(replayedNote.note.id, firstNote.note.id, 'fallback dedupe replays an identical create intent');
-  // Notes are documents since F15: the link is the document's.
-  assert.match(firstNote.url, /^\/d\//);
-  // M8 fix round 1 (I4): note_update's content goes through document_edit's landing rules. The workspace is
-  // Conservative by default, where it would wait as a suggestion; on Standard, with nobody else in the note, the
-  // owner's default setting puts it straight in.
+  const secondNote = await call('note_create', noteArgs);
+  assert.notEqual(secondNote.note.id, firstNote.note.id);
+  assert.deepEqual(await state(true), receipts);
+  for (const created of [firstNote, secondNote]) {
+    const id = created.note.id;
+    assert.equal(typeof id, 'string');
+    assert.equal(created.created, true);
+    assert.equal(created.document_id, id);
+    assert.equal(created.url, '/d/' + id);
+    assert.equal(created.note.content_omitted, true);
+    assert.ok(!JSON.stringify(created).includes('One operating record'));
+    const live = await readNoteDocument(ORG_ID, USER_ID, id);
+    assert.ok(live);
+    assert.equal(live.title, noteArgs.title);
+    assert.equal(live.content.trim(), 'One operating record');
+    assert.equal(live.drive_kind, 'personal');
+    assert.equal(await readNoteDocument(ORG_ID, OTHER_USER_ID, id), null);
+    const { rows } = await withClient(db => db.query(
+      `SELECT d.created_by, dr.owner_user_id FROM documents d JOIN drives dr ON dr.id=d.drive_id AND dr.org_id=d.org_id
+        WHERE d.org_id=$1 AND d.id=$2 AND NOT d.is_deleted AND NOT dr.is_deleted
+        AND NOT EXISTS (SELECT 1 FROM document_shares s WHERE s.org_id=d.org_id AND s.document_id=d.id)`, [ORG_ID, id]));
+    assert.deepEqual(rows, [{ created_by: USER_ID, owner_user_id: USER_ID }]);
+  }
+
+  const note_id = firstNote.note.id;
+  const update = { note_id, content: '<p>Updated operating record</p>' };
   await withClient((client) => client.query(`UPDATE orgs SET trust_level = 'standard' WHERE id = $1`, [ORG_ID]));
-  let updatedNote: any;
   try {
-    updatedNote = await call('note_update', { note_id: firstNote.note.id, content: '<p>Updated operating record</p>', idempotency_key: `note-update-${TEST_ID}` });
+    await refuse('note_update', { ...update, idempotency_key: `note-update-${TEST_ID}` }, unknown);
+    await refuse('note_update', update, { code: 'UNSUPPORTED_IN_CLIENT', error: 'Open the document in Deft to make this change.' });
+
+    // The collaboration writer independently applies the same replacement under Standard trust.
+    const { mcpDocumentEditRequestKey, personEditPath, runMcpDocumentEditCall } = await import('../src/lib/agent-document-write-tools.js');
+    const { executeAction, executeActionDirect } = await import('../src/lib/agent-actions.js');
+    const { jsonToText } = await import('@deft/doc-schema');
+    const json = await documentJsonNow(ORG_ID, note_id, null);
+    const block = json.content?.[0]?.attrs?.id;
+    assert.ok(block);
+    const input = { document_id: note_id, summary: 'Update operating record',
+      ops: [{ op: 'replace', block_id: block, markdown: jsonToText(noteContentJson(update.content)).trim() }] };
+    const key = mcpDocumentEditRequestKey(ORG_ID, ['person', USER_ID, client.client_id, `writer-${TEST_ID}`], input);
+    assert.ok(key);
+    const edited = await runMcpDocumentEditCall({
+      orgId: ORG_ID, askerId: USER_ID, input, askerMessageText: null, key, path: personEditPath(),
+      executeDirect: executeActionDirect, executeExisting: executeAction,
+    });
+    assert.equal(edited.failed, false);
+    assert.equal(edited.executed?.success, true);
+    assert.equal(edited.reply.landing, 'direct');
+    const changed = await call('note_get', { note_id });
+    assert.equal(changed.content.trim(), 'Updated operating record');
+    const versions = await withClient(db => db.query(
+      "SELECT action_id FROM document_versions WHERE org_id=$1 AND document_id=$2 AND kind='agent'", [ORG_ID, note_id]));
+    assert.deepEqual(versions.rows, [{ action_id: edited.executed?.actionId }]);
   } finally {
     await withClient((client) => client.query(`UPDATE orgs SET trust_level = 'conservative' WHERE id = $1`, [ORG_ID]));
+    await withClient(db => db.query('DELETE FROM document_block_authors WHERE org_id=$1 AND document_id=$2', [ORG_ID, note_id]));
   }
-  assert.equal(updatedNote.updated, true);
-  assert.equal(updatedNote.landing, 'direct');
-  assert.match(updatedNote.note.content, /Updated operating record/);
+
+  await refuse('note_archive', { note_id, idempotency_key: `note-archive-${TEST_ID}` }, unknown);
+  await refuse('note_archive', { note_id }, { code: 'PREVIEW_REQUIRED', error: 'Review and move this document to trash in Deft.' });
+  const archived = await softDeleteDocument({ ...actor, documentId: note_id });
+  assert.deepEqual(archived.deletedIds, [note_id]);
+  const trash = await withClient(db => db.query('SELECT is_deleted FROM documents WHERE org_id=$1 AND id=$2', [ORG_ID, note_id]));
+  assert.deepEqual(trash.rows, [{ is_deleted: true }]);
+  assert.equal(await readNoteDocument(ORG_ID, USER_ID, note_id), null);
+  assert.equal((await readNoteDocument(ORG_ID, USER_ID, secondNote.note.id))?.content.trim(), 'One operating record');
 
   const start = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000);
   const end = new Date(start.getTime() + 45 * 60 * 1000);
-  const calendar = await call('calendar_event_create', { title: 'Headless owner review', start: start.toISOString(), end: end.toISOString(), idempotency_key: `event-create-${TEST_ID}` });
+  const principal = await helpers.resolveOAuthAccessToken(token.access_token);
+  assert.equal(principal.org_id,ORG_ID);
+  assert.equal(principal.user_id,USER_ID);
+  assert.equal(principal.role,'owner');
+  assert.equal(principal.client_id,client.client_id);
+  const operationalState = () => withClient(async db => {
+    const tables = ['events','notifications','attention_items','agent_actions','action_receipts','projects',
+      'agent_employees','saved_views','native_create_requests','job_queue'];
+    const projections = tables.map(table => `SELECT '${table}' AS source,to_jsonb(t) AS data FROM ${table} t WHERE org_id=$1`);
+    projections.push("SELECT 'history',to_jsonb(t) FROM oauth_audit_events t WHERE org_id=$1 AND event='mcp_idempotency_result'");
+    return (await db.query(projections.join(' UNION ALL ')+' ORDER BY source,data',[ORG_ID])).rows;
+  });
+  const expectRefusal = async (name:string,args:Record<string,unknown>,expected:unknown) => {
+    const before = await operationalState();
+    const res = await jsonPost('/api/mcp/v1',{
+      jsonrpc:'2.0',id:requestId++,method:'tools/call',params:{name,arguments:args},
+    },token.access_token);
+    assert.equal(res.status,200,name);
+    const body = await res.json() as {result:unknown};
+    assert.deepEqual(body.result,expected,name);
+    assert.deepEqual(await operationalState(),before,name);
+  };
+  const independent = async (name:string,args:Record<string,unknown>,key:string) => {
+    await expectRefusal(name,{...args,idempotency_key:key},{
+      ...textResult('VALIDATION_ERROR: idempotency_key is not accepted for this tool.',true),
+      structuredContent:{code:'VALIDATION_ERROR'},
+    });
+    return call(name,args);
+  };
+  const viewInput = {name:'Owner attention',project_id:PROJECT_ID,
+    config:{filters:{priorities:['p1']},columns:['title','priority']}};
+  const viewKey = `view-${TEST_ID}`;
+  const viewArgs = {...viewInput,idempotency_key:viewKey};
+  const viewName = 'task_saved_view_create';
+  const absent = textResult('UNKNOWN_COMPLETION: Check the original receipt before trying again.',true);
+  await expectRefusal(viewName,viewArgs,absent);
+  const legacyViewId = randomUUID();
+  try {
+    await withClient(db=>db.query(`INSERT INTO oauth_audit_events(id,org_id,user_id,client_id,event,metadata)
+      VALUES ($1,$2,$3,$4,'mcp_idempotency_result',$5::jsonb)`,[legacyViewId,ORG_ID,USER_ID,client.client_id,
+      JSON.stringify({tool_name:viewName,idempotency_key:viewKey,
+        result:textResult({created:true,saved_view:{id:'unverified',name:'Private stale title'}})})]));
+    await expectRefusal(viewName,viewArgs,absent);
+  } finally {
+    await withClient(db=>db.query('DELETE FROM oauth_audit_events WHERE id=$1 AND org_id=$2 AND user_id=$3',
+      [legacyViewId,ORG_ID,USER_ID]));
+  }
+  const verifyView = async (id:string) => {
+    const {createHmac} = await import('node:crypto');
+    const {env} = await import('../src/lib/env.js');
+    const {mcpIntent} = await import('../src/lib/mcp-intent.js');
+    const {humanTaskSavedViewCreate} = await import('../src/lib/mcp-tools/human/domains/tasks.js');
+    const ctx = {...principal,principal_kind:principal.kind};
+    const key = createHmac('sha256',env.JWT_SECRET).update('workspace-receipts-v1').digest();
+    const proof = mcpIntent(key,writeScope(viewName,viewKey,ctx),viewInput);
+    try {
+      await withClient(async db=>{
+        const saved = await db.query('SELECT id,name FROM saved_views WHERE org_id=$1 AND user_id=$2 AND id=$3 AND project_id=$4',
+          [ORG_ID,USER_ID,id,PROJECT_ID]);
+        assert.deepEqual(saved.rows,[{id,name:viewInput.name}]);
+        await db.query(`INSERT INTO native_create_requests(id,org_id,user_id,operation,request_hash,resource_id)
+          VALUES ($1,$2,$3,$4,$5,$6)`,[proof.id,ORG_ID,USER_ID,proof.operation,proof.request_hash,id]);
+        assert.equal((await db.query('UPDATE saved_views SET name=$1 WHERE id=$2 AND org_id=$3 AND user_id=$4',
+          ['Current owner attention',id,ORG_ID,USER_ID])).rowCount,1);
+      });
+      const before = await operationalState();
+      const direct = await humanTaskSavedViewCreate(viewArgs,ctx);
+      assert.ok(wasReplayed(direct));
+      const replay = await call(viewName,viewArgs);
+      assert.deepEqual(replay,JSON.parse(direct.content[0]!.text));
+      assert.equal(replay.created,true);
+      assert.equal(replay.saved_view.id,id);
+      assert.equal(replay.saved_view.name,'Current owner attention');
+      assert.deepEqual(await operationalState(),before);
+      await expectRefusal(viewName,{...viewArgs,name:'Changed intent'},
+        textResult('IDEMPOTENCY_CONFLICT: This key belongs to different input. Use a new key for a new request.',true));
+      assert.equal((await withClient(db=>db.query('DELETE FROM saved_views WHERE id=$1 AND org_id=$2 AND user_id=$3',
+        [id,ORG_ID,USER_ID]))).rowCount,1);
+      await expectRefusal(viewName,viewArgs,textResult('NOT_FOUND: The item is no longer available.',true));
+    } finally {
+      await withClient(db=>db.query('DELETE FROM native_create_requests WHERE id=$1 AND org_id=$2 AND user_id=$3',
+        [proof.id,ORG_ID,USER_ID]));
+    }
+  };
+  const calendar = await independent('calendar_event_create', { title: 'Headless owner review', start: start.toISOString(), end: end.toISOString() }, `event-create-${TEST_ID}`);
+  assert.equal(calendar.created,true);
+  assert.ok(calendar.event.id);
+  assert.equal(calendar.event.title,'Headless owner review');
+  assert.equal(calendar.url,'/calendar?event='+calendar.event.id);
   assert.match(calendar.url, /^\/calendar\?event=/);
-  const calendarUpdate = await call('calendar_event_update', { event_id: calendar.event.id, title: 'Headless owner review updated', idempotency_key: `event-update-${TEST_ID}` });
+  const calendarUpdate = await independent('calendar_event_update', { event_id: calendar.event.id, title: 'Headless owner review updated' }, `event-update-${TEST_ID}`);
+  assert.equal(calendarUpdate.updated,true);
+  assert.equal(calendarUpdate.event.id,calendar.event.id);
+  const eventRows = () => withClient(async db=>(await db.query(
+    'SELECT id,title FROM events WHERE org_id=$1 AND user_id=$2 AND id=$3',[ORG_ID,USER_ID,calendar.event.id])).rows);
+  assert.deepEqual(await eventRows(),[{id:calendar.event.id,title:'Headless owner review updated'}]);
   assert.equal(calendarUpdate.event.title, 'Headless owner review updated');
-  const cancelled = await call('calendar_event_cancel', { event_id: calendar.event.id, idempotency_key: `event-cancel-${TEST_ID}` });
+  const cancelled = await independent('calendar_event_cancel', { event_id: calendar.event.id }, `event-cancel-${TEST_ID}`);
+  assert.equal(cancelled.event.id,calendar.event.id);
+  assert.deepEqual(await eventRows(),[]);
   assert.equal(cancelled.cancelled, true);
 
-  const inbox = await call('inbox_mark_read', { notification_id: NOTIFICATION_ID, idempotency_key: `inbox-${TEST_ID}` });
+  const inbox = await independent('inbox_mark_read', { notification_id: NOTIFICATION_ID }, `inbox-${TEST_ID}`);
+  assert.equal(inbox.notification.id,NOTIFICATION_ID);
+  assert.equal(inbox.marked_read,true);
+  assert.deepEqual(await withClient(async db=>(await db.query(
+    'SELECT is_read FROM notifications WHERE org_id=$1 AND user_id=$2 AND id=$3',[ORG_ID,USER_ID,NOTIFICATION_ID])).rows),
+    [{is_read:true}]);
   assert.equal(inbox.notification.is_read, true);
-  const rejected = await call('approval_reject', { action_id: APPROVAL_ID, reason: 'Contract verification', idempotency_key: `approval-${TEST_ID}` });
+  const rejected = await independent('approval_reject', { action_id: APPROVAL_ID, reason: 'Contract verification' }, `approval-${TEST_ID}`);
+  assert.deepEqual(await withClient(async db=>(await db.query(
+    'SELECT approval_status FROM agent_actions WHERE org_id=$1 AND user_id=$2 AND id=$3',[ORG_ID,USER_ID,APPROVAL_ID])).rows),
+    [{approval_status:'rejected'}]);
   assert.ok(['rejected', 'ok'].includes(rejected.status) || rejected.approval_status === 'rejected');
 
   const prefix = `H${TEST_ID.replace(/-/g, '').slice(0, 4)}`.toUpperCase();
-  const createdProject = await call('project_create', { name: 'Headless MCP Operations', prefix, idempotency_key: `project-create-${TEST_ID}` });
+  const createdProject = await independent('project_create', { name: 'Headless MCP Operations', prefix }, `project-create-${TEST_ID}`);
+  assert.equal(createdProject.project.prefix,prefix);
+  assert.ok(createdProject.project.id);
+  assert.equal(createdProject.url,'/tasks?project='+createdProject.project.id);
   assert.match(createdProject.url, /^\/tasks\?project=/);
-  const updatedProject = await call('project_update', { project_id: createdProject.project.id, description: 'Managed through one MCP connection', idempotency_key: `project-update-${TEST_ID}` });
+  const updatedProject = await independent('project_update', { project_id: createdProject.project.id, description: 'Managed through one MCP connection' }, `project-update-${TEST_ID}`);
+  assert.equal(updatedProject.project.id,createdProject.project.id);
   assert.equal(updatedProject.project.description, 'Managed through one MCP connection');
-  const archivedProject = await call('project_archive', { project_id: createdProject.project.id, archived: true, idempotency_key: `project-archive-${TEST_ID}` });
+  const archivedProject = await independent('project_archive', { project_id: createdProject.project.id, archived: true }, `project-archive-${TEST_ID}`);
+  assert.equal(archivedProject.project.id,createdProject.project.id);
+  assert.deepEqual(await withClient(async db=>(await db.query(
+    'SELECT prefix,description,is_archived FROM projects WHERE org_id=$1 AND id=$2',[ORG_ID,createdProject.project.id])).rows),
+    [{prefix,description:'Managed through one MCP connection',is_archived:true}]);
   assert.equal(archivedProject.archived, true);
 
-  const savedView = await call('task_saved_view_create', { name: 'Owner attention', project_id: PROJECT_ID, config: { filters: { priorities: ['p1'] }, columns: ['title', 'priority'] }, idempotency_key: `view-${TEST_ID}` });
+  const savedView = await call(viewName,viewInput);
   assert.equal(savedView.created, true);
-  const paused = await call('agent_employee_update_state', { employee_id: ATTRIBUTED_AGENT_EMPLOYEE_ID, state: 'paused', idempotency_key: `agent-pause-${TEST_ID}` });
+  await verifyView(savedView.saved_view.id);
+  const employeeState = () => withClient(async db=>(await db.query(
+    'SELECT is_active FROM agent_employees WHERE org_id=$1 AND id=$2',[ORG_ID,ATTRIBUTED_AGENT_EMPLOYEE_ID])).rows);
+  assert.deepEqual(await employeeState(),[{is_active:true}]);
+  const paused = await independent('agent_employee_update_state', { employee_id: ATTRIBUTED_AGENT_EMPLOYEE_ID, state: 'paused' }, `agent-pause-${TEST_ID}`);
+  assert.equal(paused.employee.id,ATTRIBUTED_AGENT_EMPLOYEE_ID);
+  assert.deepEqual(await employeeState(),[{is_active:false}]);
   assert.equal(paused.employee.is_active, false);
-  const resumed = await call('agent_employee_update_state', { employee_id: ATTRIBUTED_AGENT_EMPLOYEE_ID, state: 'active', idempotency_key: `agent-resume-${TEST_ID}` });
+  const resumed = await independent('agent_employee_update_state', { employee_id: ATTRIBUTED_AGENT_EMPLOYEE_ID, state: 'active' }, `agent-resume-${TEST_ID}`);
+  assert.equal(resumed.employee.id,ATTRIBUTED_AGENT_EMPLOYEE_ID);
+  assert.deepEqual(await employeeState(),[{is_active:true}]);
   assert.equal(resumed.employee.is_active, true);
-
-  const archivedNote = await call('note_archive', { note_id: firstNote.note.id, idempotency_key: `note-archive-${TEST_ID}` });
-  assert.equal(archivedNote.archived, true);
 });
 
 test('OAuth refresh tokens rotate and reject replay', async () => {

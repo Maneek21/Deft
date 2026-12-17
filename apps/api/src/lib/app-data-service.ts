@@ -172,7 +172,7 @@ export class AppDataService {
     if(current.scope.installation_id!==installationId||!current.account)throw appDataDenied();
     const stores=result.authorities.map(authority=>({declaration:authority.store,consent:authority.consent?{consent_id:authority.consent.consent_id,consent_digest:authority.consent.consent_digest,expires_at:authority.consent.expires_at?.toISOString()??null,...(authority.consent.consent_lifetime?{consent_lifetime:authority.consent.consent_lifetime}:{})}:null}));
     if(stores.length)targets.push({session_id:current.session_id,target_key:current.scope.target_key,account:current.account,resource_key:current.scope.resource_key,identities:result.identities,...(current.scope.consent_lifetime==='until_revoked'?{allow_until_revoked:true}:{}),stores});
-   }catch(error){if(!(error instanceof AppError))throw error;}
+   }catch(error){if(!(error instanceof AppError)||error.status===503||error.details?.reason==='registry_changed')throw error;}
   }return AppDataContextSchema.parse({schema_version:'deft.app_data_context.v1',installation_id:installationId,targets});
  }
 }

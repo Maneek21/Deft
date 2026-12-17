@@ -9,34 +9,10 @@
 //   document_edit    { document_id, ops, summary, mode?, work_item_id? }               write:workspace
 //   document_comment { document_id, block_id?, quote?, body_markdown }                 write:workspace
 //
-// document_comment (S1) follows document_edit's rules without a work item: a
-// person comments now, as themselves, with comment access or above; an
-// employee comments as its own user through its own grants, as a governed
-// write (comment_on_document through executeActionDirect: its trust decides
-// whether it waits for approval; it always waits while it is unhealthy).
-// Both need an idempotency_key (fix round 1): one request is the caller, the
-// key, the document and the comment (commentRequestKey, stored on the
-// thread), and a retry answers with the first call's outcome by references.
-//
-// The parameters mirror Defty's tools (M3's search_documents, read_document
-// and list_drive; M7's create_document and edit_document), and each runs the
-// same code: every read and write goes through the one access check
-// (lib/document-access.ts) and the one writer (rule C2). MCP answers its
-// caller only, so nothing is held to a conversation's audience (#629).
-//
-// A person (HumanToolContext) acts as themselves, `ctx.user_id`:
-// - reads see what they can open;
-// - document_create makes the document now, as them (F5's checks), and is
-//   retry-safe by its idempotency_key (mcp-tools/human.ts withIdempotency,
-//   keeping references only, rule C4);
-// - document_edit lands by their own setting (controller ruling 1): they are
-//   the asker and the call is their own instruction, so no phrase is needed,
-//   and their `mode: 'direct'` never goes above the setting. The workspace's
-//   Conservative trust and a drive set to suggestions only still make it a
-//   suggestion, which only they review. It needs an idempotency_key (fix
-//   round 1, I5): retries of one request (the same key, document and
-//   operations) reuse its claim and outcome (M4, M7), and a call without one
-//   is refused before anything is written.
+// Person creates and note writes use the transaction adapters in
+// human/domains/docs.ts. Required-key edits and comments check the caller
+// and receipt before any action. Historical keys without proof stay held.
+// Employee actions keep their own grants, approval and work-item checks.
 //
 // An agent employee (ToolContext) acts with its own user's grants, never an
 // open drive's default role (F3 grants agents nothing through an open drive):
@@ -63,26 +39,27 @@
 //   employee closes a finished one with work_item_close. An optional
 //   idempotency_key names the request too (consult O-F2).
 import { createHash } from 'node:crypto';
-import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
-import { agentActions, agentEmployees, messages } from '@deft/db/schema';
+import { and, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { McpWriteError } from '../mcp-intent.js';
+import { mcpResourceUrl } from '../public-url.js';
+import { agentActions, agentEmployees, messages, oauthAccessTokens, oauthGrants } from '@deft/db/schema';
+import { documentComments, documents, documentSuggestions } from '@deft/db/documents';
 import { db } from '../db.js';
 import { ASKER_INACTIVE_ERROR, runDocumentReadTool, searchDocumentsForAgent } from '../agent-document-tools.js';
 import { readSheetRangeForAgent, visibleDocumentSummaryForAgent } from '../sheet-agent-tools.js';
-import { canHoldDocumentAccess } from '../document-access.js';
-import { jsonToMarkdown } from '@deft/doc-schema';
+import { canHoldDocumentAccess, visibleDocumentCondition } from '../document-access.js';
 import {
-  CREATE_DOCUMENT_ACTION, createDocumentFromParams, editLeavesContent, employeeEditPath, liveDocumentState, mcpDocumentEditRequestKey,
-  mcpSheetEditRequestKey, parseEditDocumentInput, parseWriteSheetCellsInput, personEditPath, runMcpDocumentEditCall, runMcpSheetEditCall,
+  CREATE_DOCUMENT_ACTION, employeeEditPath, humanEditInTx, mcpDocumentEditRequestKey,
+  mcpSheetEditRequestKey, parseEditDocumentInput, parseWriteSheetCellsInput, runMcpDocumentEditCall, runMcpSheetEditCall,
   lowerTrustLevel, type DocumentEditOutcome, type EditPath,
 } from '../agent-document-write-tools.js';
-import { noteContentJson } from '../legacy-notes.js';
 import { executeAction, executeActionDirect } from '../agent-actions.js';
 import { loadActionRequesterId, MESSAGE_BINDING_WINDOW, requesterActionColumns } from '../agent-action-requester.js';
 import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
 import { storableRef } from '../document-audience.js';
 import { sheetEditOpsJsonSchema } from '../sheet-edit.js';
 import {
-  COMMENT_ON_DOCUMENT_ACTION, commentAsPerson, commentByRequestKey, CommentRefusal, commentRequestKey, isCommentRequestConflict,
+  COMMENT_ON_DOCUMENT_ACTION, commentAsPersonInTx, commentByRequestKey, CommentRefusal, commentRequestKey, isCommentRequestConflict,
 } from '../document-comments.js';
 import { errorResult, textResult, type ToolContext, type ToolResult, type TrustLevel } from './types.js';
 import type { HumanToolContext } from './human.js';
@@ -196,22 +173,6 @@ export const humanDocumentGet = humanRead('document_get');
 export const humanSheetReadRange = humanRead('sheet_read_range');
 export const humanDriveList = humanRead('drive_list');
 
-/** document_create for a person: the document or spreadsheet, made now, as them. human.ts wraps it in withIdempotency. */
-export async function humanDocumentCreate(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
-  const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES.document_create);
-  if (refused) return refused;
-  const created = await createDocumentFromParams({ orgId: ctx.org_id, creatorId: ctx.user_id, params: createParams(args) });
-  if (!created.ok) return failure({ error: created.error, code: created.code });
-  const summary = await visibleDocumentSummaryForAgent(ctx.org_id, ctx.user_id, created.documentId);
-  return textResult({
-    created: true,
-    document_id: created.documentId,
-    ...(summary?.kind === 'spreadsheet' ? { kind: 'spreadsheet' } : {}),
-    title: summary?.title ?? null,
-    url: `/d/${created.documentId}`,
-  });
-}
-
 /** What document_create keeps for replay (rule C4): the outcome and the document, never its title. */
 export function documentCreateReference(result: ToolResult): ToolResult {
   try {
@@ -224,22 +185,19 @@ export function documentCreateReference(result: ToolResult): ToolResult {
   }
 }
 
-/** A document_create replay: the title read again with the person's access now, or the reference alone. */
+/** A document_create replay: the title read again with the person's access now, or only the outcome. */
 export function documentCreateReplay(ctx: HumanToolContext): (stored: ToolResult) => Promise<ToolResult> {
   return async (stored) => {
+    if (personScopeError(ctx, 'read:workspace')) return textResult({ created: true });
     const reference = documentCreateReference(stored);
     const payload = JSON.parse(reference.content[0]!.text) as Record<string, unknown>;
     const id = typeof payload.document_id === 'string' ? payload.document_id : null;
     const summary = id ? await visibleDocumentSummaryForAgent(ctx.org_id, ctx.user_id, id) : null;
-    return summary ? textResult({ ...payload, title: summary.title }) : reference;
+    return summary ? textResult({ ...payload, title: summary.title }) : textResult({ created: true });
   };
 }
 
-/** Fix round 1 (I5): a person's document_edit without an idempotency_key. */
-export const IDEMPOTENCY_KEY_REQUIRED_COPY = 'document_edit needs an idempotency_key: send one with each edit, and reuse it when you retry the same edit.';
-
-/** The person's MCP client, as their request keys name it. */
-const clientOf = (ctx: HumanToolContext) => ctx.client_id ?? `personal-token:${ctx.token_id ?? 'unknown'}`;
+const personalActionUnavailable = 'This tool is not available yet.';
 
 /** A trimmed idempotency_key from the call, or null. */
 function idempotencyKeyOf(args: unknown): string | null {
@@ -247,129 +205,177 @@ function idempotencyKeyOf(args: unknown): string | null {
   return typeof record.idempotency_key === 'string' && record.idempotency_key.trim() ? record.idempotency_key.trim().slice(0, 300) : null;
 }
 
-/**
- * document_edit for a person: they are the asker, and the landing follows
- * their own setting (the header). One request is the same idempotency_key
- * (with the client), document and operations; the key is required (fix
- * round 1, I5), so a retry never applies an edit twice.
- */
-export async function humanDocumentEdit(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
-  const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES.document_edit);
-  if (refused) return refused;
-  const idempotencyKey = idempotencyKeyOf(args);
-  if (!idempotencyKey) return failure({ error: IDEMPOTENCY_KEY_REQUIRED_COPY, code: 'IDEMPOTENCY_KEY_REQUIRED' });
-  const key = mcpDocumentEditRequestKey(ctx.org_id, ['person', ctx.user_id, clientOf(ctx), idempotencyKey], args);
-  if (!key) return invalidEdit();
-  const outcome = await runMcpDocumentEditCall({
-    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(),
-    executeDirect: executeActionDirect, executeExisting: executeAction,
-  });
-  return editAnswer(ctx.org_id, outcome);
+// Bound the serialized answer including escaped controls and repeated ids.
+// Never truncate a title or expose a partial identifier.
+export function compactDocumentAnswer(fields: Record<string, unknown>, minimal: Record<string, unknown>,
+  ...references: Record<string, unknown>[]) {
+  for (const candidate of [fields, ...references]) {
+    const result = textResult(candidate);
+    if (Buffer.byteLength(JSON.stringify(result)) <= 700) return result;
+  }
+  return textResult(minimal);
 }
 
-export const SHEET_EDIT_IDEMPOTENCY_KEY_REQUIRED_COPY = 'sheet_write_cells needs an idempotency_key: send one with each edit, and reuse it when you retry the same edit.';
+export function compactDocumentTitle(title: string) {
+  return Buffer.byteLength(JSON.stringify(title)) <= 300 ? { title } : { title_omitted: true };
+}
+
+export function documentWriteAnswer(result: ToolResult) {
+  if (!result.isError) return result;
+  const text = result.content[0]?.text ?? '';
+  if (text.startsWith('{')) return result;
+  if (text.startsWith('Missing MCP scope:')) return failure({ code: 'SCOPE_MISSING', error: text + '. Reconnect with this scope.' });
+  const match = /^([A-Z_]+): (.+)$/.exec(text);
+  return textResult(match ? { code: match[1], error: match[2] }
+    : { code: 'UNKNOWN_COMPLETION', error: 'Check the original receipt before trying again.' }, true);
+}
+
+// The receipt host checks credentials but doesn't expose the locked OAuth
+// deadline. Bind it to this transaction until the host supplies that value.
+// Row locks prevent revocation races, but time can pass during any await.
+export function documentWriteAuthority(ctx: HumanToolContext) {
+  const deadlines = new WeakMap<Tx, number>();
+  async function authorize(tx: Tx) {
+    if (!ctx.scopes.includes('write:workspace')) return false;
+    if (ctx.principal_kind === 'human') return !!ctx.token_id;
+    const { org_id: orgId, user_id: userId, token_id: tokenId } = ctx;
+    if (ctx.principal_kind !== 'oauth' || !ctx.client_id || !ctx.grant_id || !tokenId) return false;
+    const [access] = await tx.select({
+      scopes: oauthAccessTokens.scopes, grant: oauthGrants.scopes, expires: oauthAccessTokens.expires_at,
+    }).from(oauthAccessTokens).innerJoin(oauthGrants, and(
+      eq(oauthGrants.id, oauthAccessTokens.grant_id), eq(oauthGrants.org_id, orgId), eq(oauthGrants.user_id, userId),
+      eq(oauthGrants.client_id, ctx.client_id), isNull(oauthGrants.revoked_at),
+    )).where(and(
+      eq(oauthAccessTokens.org_id, orgId), eq(oauthAccessTokens.user_id, userId), eq(oauthAccessTokens.id, tokenId),
+      eq(oauthAccessTokens.client_id, ctx.client_id), eq(oauthAccessTokens.grant_id, ctx.grant_id),
+      eq(oauthAccessTokens.resource, mcpResourceUrl()), isNull(oauthAccessTokens.revoked_at),
+      gt(oauthAccessTokens.expires_at, new Date()),
+    )).for('share');
+    if (!access || !ctx.scopes.every(scope => access.scopes.includes(scope) && access.grant.includes(scope))) return false;
+    const deadline = access.expires.getTime();
+    if (!(deadline > Date.now())) return false;
+    deadlines.set(tx, deadline);
+    return true;
+  }
+
+  function check(tx: Tx) {
+    if (ctx.principal_kind === 'oauth' && !((deadlines.get(tx) ?? 0) > Date.now())) throw new McpWriteError('FORBIDDEN');
+  }
+
+  function guard<A extends unknown[], T>(work: (tx: Tx, ...args: A) => Promise<T>) {
+    return async (tx: Tx, ...args: A) => {
+      check(tx);
+      try { return await work(tx, ...args); }
+      finally { check(tx); }
+    };
+  }
+  return { authorize, guard };
+}
+
+type HumanAction = 'document_edit' | 'sheet_write_cells' | 'document_comment';
+
+export function documentActionTransaction(tool: HumanAction, args: Record<string, unknown>, ctx: HumanToolContext) {
+  const { org_id: orgId, user_id: userId } = ctx;
+  let finish: (() => Promise<void>) | undefined;
+  let created = false;
+  const authority = documentWriteAuthority(ctx);
+  return {
+    authorize: authority.authorize,
+    // The old action and thread keys include the payload. A miss cannot
+    // disprove an earlier effect with this key and different arguments.
+    compatibility: async () => ({ status: 'unknown' as const }),
+    effect: authority.guard(async (tx: Tx) => {
+      if (tool === 'document_comment') {
+        const thread = await commentAsPersonInTx(tx, userId, orgId, args);
+        finish = thread.finish;
+        created = true;
+        return thread.id;
+      }
+      const id = await humanEditInTx(tx, { orgId, userId, tool, input: args });
+      finish = async () => {
+        const [action] = await db.select().from(agentActions).where(and(
+          eq(agentActions.org_id, orgId), eq(agentActions.id, id), eq(agentActions.user_id, userId),
+          eq(agentActions.approval_status, 'pending'),
+        )).limit(1);
+        if (action) {
+          const { syncApprovalToAttention } = await import('../attention.js');
+          await syncApprovalToAttention(action);
+        }
+      };
+      return id;
+    }),
+    project: authority.guard(async (tx: Tx, id: string) => {
+      const minimal = () => textResult(tool === 'document_comment' ? { commented: true } : { landing: 'suggest' });
+      if (!ctx.scopes.includes('read:workspace')) return minimal();
+      const documentId = typeof args.document_id === 'string' ? args.document_id.trim() : '';
+      const visible = and(eq(documents.id, documentId), visibleDocumentCondition(userId, orgId));
+      if (tool === 'document_comment') {
+        const [row] = await tx.select({ id: documentComments.id }).from(documentComments)
+          .innerJoin(documents, and(eq(documents.id, documentComments.document_id), eq(documents.org_id, documentComments.org_id)))
+          .where(and(visible, eq(documentComments.org_id, orgId), eq(documentComments.id, id),
+            eq(documentComments.author_user_id, userId), eq(documentComments.is_deleted, false),
+            isNull(documentComments.action_id), isNull(documentComments.agent_user_id))).limit(1);
+        return row ? compactDocumentAnswer({ commented: true, document_id: documentId, comment_id: id,
+          url: `/d/${documentId}?comment=${id}`, ...(!created ? { replayed: true } : {}) }, { commented: true },
+          { commented: true, document_id: documentId, comment_id: id, ...(!created ? { replayed: true } : {}) }) : minimal();
+      }
+      const [row] = await tx.select({ title: documents.title, params: agentActions.params }).from(agentActions)
+        .innerJoin(documentSuggestions, and(eq(documentSuggestions.action_id, agentActions.id),
+          eq(documentSuggestions.org_id, agentActions.org_id)))
+        .innerJoin(documents, and(eq(documents.id, documentSuggestions.document_id), eq(documents.org_id, documentSuggestions.org_id)))
+        .where(and(visible, eq(documents.kind, tool === 'document_edit' ? 'document' : 'spreadsheet'),
+          eq(agentActions.org_id, orgId), eq(agentActions.id, id), eq(agentActions.user_id, userId),
+          eq(agentActions.source, 'mcp'), isNull(agentActions.agent_employee_id), eq(agentActions.action, 'edit_document'),
+          eq(documentSuggestions.asker_user_id, userId), eq(documentSuggestions.agent_user_id, userId))).limit(1);
+      if (!row) return minimal();
+      const reason = isRecord(row.params) ? row.params.mcp_landing_reason : null;
+      const known = ['conservative_trust', 'drive_suggest_only', 'request_suggest', 'mode_suggest', 'others_open', 'destructive_call'];
+      const ids = { document_id: documentId, action_id: id, landing: 'suggest' };
+      const reference = { ...ids, url: '/d/' + documentId,
+        reason: typeof reason === 'string' && known.includes(reason) ? reason : 'already_suggested' };
+      return compactDocumentAnswer({ ...reference, ...compactDocumentTitle(row.title) }, { landing: 'suggest' },
+        { ...reference, title_omitted: true }, ids);
+    }),
+    afterCommit: async () => { const run = finish; finish = undefined; await run?.(); },
+  };
+}
+
+// Personal action tools stay registered for discovery. Do not inspect
+// arguments or enter the receipt host, even for a previously stored result.
+function unavailableDocumentWrite(tool: HumanAction, ctx: HumanToolContext): ToolResult {
+  const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES[tool]);
+  if (refused) return documentWriteAnswer(refused);
+  if (!ctx.token_id || !(ctx.principal_kind === 'human' ||
+    (ctx.principal_kind === 'oauth' && ctx.client_id && ctx.grant_id))) {
+    return failure({ code: 'FORBIDDEN', error: new McpWriteError('FORBIDDEN').message });
+  }
+  return failure({ code: 'TOOL_UNAVAILABLE', error: personalActionUnavailable });
+}
+
+export async function humanDocumentEdit(_args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
+  return unavailableDocumentWrite('document_edit', ctx);
+}
 
 const invalidSheetEdit = () => failure({
   error: 'A spreadsheet edit needs document_id, a summary, and valid sheet operations (set_cells, insert_rows, delete_rows, insert_cols, delete_cols, or set_column).',
   code: 'VALIDATION_ERROR',
 });
 
-/** sheet_write_cells for a person: same landing, idempotency_key, and Undo/Suggest rules as document_edit. */
-export async function humanSheetWriteCells(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
-  const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES.sheet_write_cells);
-  if (refused) return refused;
-  const idempotencyKey = idempotencyKeyOf(args);
-  if (!idempotencyKey) return failure({ error: SHEET_EDIT_IDEMPOTENCY_KEY_REQUIRED_COPY, code: 'IDEMPOTENCY_KEY_REQUIRED' });
-  const key = mcpSheetEditRequestKey(ctx.org_id, ['person', ctx.user_id, clientOf(ctx), idempotencyKey], args);
-  if (!key) return invalidSheetEdit();
-  const outcome = await runMcpSheetEditCall({
-    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(),
-    executeDirect: executeActionDirect, executeExisting: executeAction,
-  });
-  return editAnswer(ctx.org_id, outcome);
+export async function humanSheetWriteCells(_args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
+  return unavailableDocumentWrite('sheet_write_cells', ctx);
 }
 
-/** Fix round 1: a document_comment without an idempotency_key (document_edit's rule, I5). */
+/** Employee comments still require a stable key. */
 export const COMMENT_IDEMPOTENCY_KEY_REQUIRED_COPY = 'document_comment needs an idempotency_key: send one with each comment, and reuse it when you retry the same comment.';
 
 const INVALID_COMMENT_COPY = 'A comment needs document_id and body_markdown; block_id and quote are optional';
 
-/**
- * document_comment for a person (S1): the comment, made now, as them. One
- * request is the person, their client and idempotency_key (required, as for
- * document_edit), the document and the comment; a retry answers with the
- * first call's thread, by references only (fix round 1).
- */
-export async function humanDocumentComment(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
-  const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES.document_comment);
-  if (refused) return refused;
-  const idempotencyKey = idempotencyKeyOf(args);
-  if (!idempotencyKey) return failure({ error: COMMENT_IDEMPOTENCY_KEY_REQUIRED_COPY, code: 'IDEMPOTENCY_KEY_REQUIRED' });
-  const key = commentRequestKey(ctx.org_id, ['person', ctx.user_id, clientOf(ctx), idempotencyKey], args);
-  if (!key) return failure({ error: INVALID_COMMENT_COPY, code: 'VALIDATION_ERROR' });
-  try {
-    const created = await commentAsPerson(ctx.user_id, ctx.org_id, args, key);
-    return textResult({
-      commented: true, document_id: created.document_id, comment_id: created.id, url: `/d/${created.document_id}?comment=${created.id}`,
-      ...(created.replayed ? { replayed: true } : {}),
-    });
-  } catch (error) {
-    if (error instanceof CommentRefusal) return failure({ error: error.message, code: error.code });
-    throw error;
-  }
+export async function humanDocumentComment(_args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
+  return unavailableDocumentWrite('document_comment', ctx);
 }
 
 // ---------------------------------------------------------------------------
 // The old note tools as adapters (fix round 1, I4)
-
-/** The longest note a note_update content change can replace through document_edit (its 200-operation cap). */
-const NOTE_UPDATE_MAX_BLOCKS = 200;
-
-/**
- * note_update's content change, through document_edit's own path (fix round
- * 1, I4): the note's whole content replaced (its first block replaced with
- * the new content, the others deleted), as the person's own call, so it
- * lands by their setting, the workspace trust and the drive, as
- * document_edit does. One request is the note_update's idempotency_key, or
- * else (M8 consult O-F2) the document's state as the call starts, its
- * revision and a hash of its live content, with the content asked for: a
- * retry from the same state is the same request, and the same content asked
- * for from any other state (A, B, then A again) is a new one. Without a key,
- * content the note already has changes nothing (`unchanged`), so a retry
- * after the edit went in needs no request at all.
- */
-export async function editNoteContentAsPerson(ctx: HumanToolContext, documentId: string, content: string, idempotencyKey: string | null): Promise<
-  { ok: true; outcome: DocumentEditOutcome } | { ok: true; unchanged: true } | { ok: false; error: string; code: string }
-> {
-  const state = await liveDocumentState(ctx.org_id, documentId);
-  if (!state) return { ok: false, error: 'Note not found or not visible', code: 'DOCUMENT_NOT_FOUND' };
-  const { blockIds } = state;
-  if (blockIds.length > NOTE_UPDATE_MAX_BLOCKS) {
-    return { ok: false, error: 'This note is too long to replace with note_update: use document_edit on the blocks that change.', code: 'TOO_MANY_BLOCKS' };
-  }
-  let markdown: string;
-  try {
-    markdown = jsonToMarkdown(noteContentJson(content));
-  } catch {
-    return { ok: false, error: 'The note content isn’t valid', code: 'VALIDATION_ERROR' };
-  }
-  const [first, ...rest] = blockIds;
-  const ops = first
-    ? [{ op: 'replace', block_id: first, markdown }, ...rest.map((id) => ({ op: 'delete', block_id: id }))]
-    : [{ op: 'append', markdown }];
-  const input = { document_id: documentId, ops, summary: 'Replace the note content (note_update)' };
-  if (!idempotencyKey && editLeavesContent(state.json, input)) return { ok: true, unchanged: true };
-  const request = idempotencyKey
-    ?? `state:${createHash('sha256').update(`${state.revision}\u0000${state.contentHash}\u0000${content}`).digest('hex')}`;
-  const key = mcpDocumentEditRequestKey(ctx.org_id, ['note_update', ctx.user_id, clientOf(ctx), request], input);
-  if (!key) return { ok: false, error: 'The note content isn’t valid', code: 'VALIDATION_ERROR' };
-  const outcome = await runMcpDocumentEditCall({
-    orgId: ctx.org_id, askerId: ctx.user_id, input, askerMessageText: null, key, path: personEditPath(),
-    executeDirect: executeActionDirect, executeExisting: executeAction,
-  });
-  if (outcome.pending?.existingActionId) await surfaceSuggestion(ctx.org_id, outcome.pending.existingActionId);
-  return { ok: true, outcome };
-}
 
 /** The block markers document_get's Markdown carries, which a note's content never showed. */
 const BLOCK_MARKER = /^<!-- block:[^\n]*? -->\n?/gm;
@@ -905,15 +911,17 @@ export function documentToolSchemas(callerSlug: Record<string, unknown>): Array<
 }
 
 /** A person's descriptions of the tools (buildHumanToolSchemas). */
+const personalKeyGuidance = ' Use 1 to 128 letters, digits or ._:- for idempotency_key. Unverified keys return UNKNOWN_COMPLETION. Check the original result before retrying.';
+
 export const HUMAN_DOCUMENT_TOOL_DESCRIPTIONS: Record<string, string> = {
   document_search: 'Search the Deft documents the connected user can open, by words in their title or text. Returns up to `limit` matches (default 8, at most 20), each with its title, drive name, a short snippet and its /d/ link. Use document_get for the full text.',
-  document_get: 'Read one Deft document the connected user can open, by id: its title, drive, their role and its content as Markdown, each top-level block after a <!-- block:<id> --> line (the ids document_edit uses), and its /d/ link.',
+  document_get: 'Read one Deft document the connected user can open, by id: its title, drive, their role and its content as Markdown, each top-level block after a <!-- block:<id> --> line, and its /d/ link.',
   sheet_read_range: 'Read a bounded A1 range of a Deft spreadsheet the connected user can open (default A1:Z50, capped at 2,000 cells per call). Returns columns, revision, dimensions, and each row with raw A1 formulas/values, evaluated values, and formatted display strings.',
   drive_list: 'With no drive_id, list the Deft drives the connected user can open. With a drive_id, and optionally a folder_id in it, list that drive\'s folders and the documents they can open there.',
-  document_create: 'Create a Deft document from Markdown, or a spreadsheet (`kind: "spreadsheet"`) with optional columns and initial_rows, as the connected user: in drive_id (and folder_id in it) or (for documents) as a sub-page of parent_document_id, where they can edit, else in their My drive.',
-  document_edit: 'Edit a Deft document the connected user can edit, by its blocks: document_get first and use the <!-- block:<id> --> ids it shows. Each op is replace (block_id, markdown), insert_after (block_id, markdown), append (markdown) or delete (block_id). Where the edit lands follows the user\'s own setting for agent edits, the workspace trust level and the drive: straight in (landing "direct", with an undo action id) or as a suggestion they review in the document (landing "suggest"). mode "suggest" always makes it a suggestion.',
-  sheet_write_cells: 'Edit a Deft spreadsheet the connected user can edit using structured operations (set_cells, insert_rows, delete_rows, insert_cols, delete_cols, set_column): sheet_read_range first. The `ops` schema gives the fields of each operation and a worked example. Where the edit lands follows the user\'s own setting for agent edits, the workspace trust level and the drive: straight in (landing "direct", with an undo action id) or as a suggestion they review in the spreadsheet (landing "suggest"). mode "suggest" always makes it a suggestion.',
-  document_comment: 'Comment on a Deft document or spreadsheet as the connected user, who needs comment access or above: start a thread on a document block (block_id), a spreadsheet cell/range (cell_ref or range, e.g. "B5" or "B5:D8"), or on the whole item. The comment is posted now. It needs an idempotency_key, reused only to retry the same comment.',
+  document_create: 'Create a private document from Markdown or a spreadsheet with columns and initial_rows. Placement must be visible only to you, including My drive by default. Review sharing in Deft.' + personalKeyGuidance,
+  document_edit: personalActionUnavailable,
+  sheet_write_cells: personalActionUnavailable,
+  document_comment: personalActionUnavailable,
 };
 
 /** The old personal-MCP note tools (F15: backed by documents), kept as deprecated aliases (M8), and what replaces each. */
@@ -921,7 +929,7 @@ export const DEPRECATED_HUMAN_NOTE_TOOLS = {
   note_list: 'document_search',
   note_get: 'document_get',
   note_create: 'document_create',
-  note_update: 'document_edit',
+  note_update: 'the Deft app',
   note_archive: 'the Deft app (move the document to the trash)',
 } as const;
 
@@ -931,7 +939,7 @@ export function logDeprecatedHumanNoteTool(name: keyof typeof DEPRECATED_HUMAN_N
     case 'note_list': console.warn('[deprecated] note_list: use document_search'); break;
     case 'note_get': console.warn('[deprecated] note_get: use document_get'); break;
     case 'note_create': console.warn('[deprecated] note_create: use document_create'); break;
-    case 'note_update': console.warn('[deprecated] note_update: use document_edit'); break;
+    case 'note_update': console.warn('[deprecated] note_update: use the Deft app'); break;
     case 'note_archive': console.warn('[deprecated] note_archive: move the document to the trash in the Deft app'); break;
   }
 }

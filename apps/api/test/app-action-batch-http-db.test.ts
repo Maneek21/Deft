@@ -5,6 +5,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { securityTestDatabaseIsSafe } from './fixtures/security-test-database.js';
 const safe=securityTestDatabaseIsSafe();
+if (process.env.DEFT_API_TEST_SHARD && !safe) throw new Error('Personal repeat checks require a disposable test database');
 
 test('bounded Runtime batches atomically freeze and approve exact inputs under current owner consent', { skip: !safe, timeout: 90000 }, async t => {
   Object.assign(process.env, { DEFT_APPS_ENABLED: 'true', DEFT_APP_PRIVATE_STATE_ENABLED: 'true', DEFT_APP_RUNS_ENABLED: 'true', DEFT_APP_RUN_APP_ORIGIN_ENABLED: 'true',
@@ -136,6 +137,81 @@ test('bounded Runtime batches atomically freeze and approve exact inputs under c
   assert.equal(await rt.repository.transaction(async tx=>actionBatchReleaseIsCurrent(tx,(await rt.repository.lockRun(tx,org,good.items[0]!.run_id))!)),false);
   const tokenId=randomUUID();await db.insert(s.mcpTokens).values({id:tokenId,org_id:org,user_id:owner,principal_kind:'human',name:'Batch fixture',token_hash:randomUUID(),token_prefix:'test',scopes:['read:apps','invoke:apps','read:app-runs'],created_by:owner});
   const mcpCaller={...caller,source:'personal_mcp' as const,token_id:tokenId,token_kind:'mcp' as const};
+  // One current personal credential, one proposal and two item runs. The
+  // operator below is synthetic and never contacts a mail provider.
+  const {humanRuntimeWorkflowTool}=await import('../src/lib/app-runtime-workflow-tools.js');
+  const personalRequest={...proposal,idempotency_key:randomUUID()};
+  const proposePersonal=()=>humanRuntimeWorkflowTool('app_action_batch_propose',personalRequest,{
+    org_id:org,user_id:owner,principal_kind:'human',token_id:tokenId,role:'owner',
+    scopes:['read:apps','invoke:apps','read:app-runs'],
+  });
+  const runsBefore=await db.select({id:s.appRuns.id}).from(s.appRuns).where(orm.eq(s.appRuns.org_id,org));
+  const [pendingPersonal,concurrentPersonal]=await Promise.all([proposePersonal(),proposePersonal()]);
+  assert.equal(pendingPersonal.isError,false,pendingPersonal.content[0]?.text);
+  assert.deepEqual(concurrentPersonal,pendingPersonal);
+  const personal=JSON.parse(pendingPersonal.content[0]!.text) as typeof proposed;
+  assert.equal(personal.batch.state,'pending_approval');
+  assert.equal(personal.batch.item_count,2);
+  const ids=personal.items.map(item=>item.run_id);
+  assert.equal(new Set(ids).size,2);
+  const effects=async()=>{
+    const batches=await db.select({id:s.appActionBatches.id}).from(s.appActionBatches).where(orm.and(
+      orm.eq(s.appActionBatches.org_id,org),orm.eq(s.appActionBatches.owner_user_id,owner),
+      orm.eq(s.appActionBatches.source,'personal_mcp'),orm.eq(s.appActionBatches.token_id,tokenId)));
+    const items=await db.select().from(s.appActionBatchItems).where(orm.and(
+      orm.eq(s.appActionBatchItems.org_id,org),orm.eq(s.appActionBatchItems.batch_id,personal.batch.id)))
+      .orderBy(s.appActionBatchItems.ordinal);
+    const runs=await db.select({id:s.appRuns.id,state:s.appRuns.state}).from(s.appRuns)
+      .where(orm.eq(s.appRuns.org_id,org)).orderBy(s.appRuns.id);
+    const approvals=await db.select({id:s.agentActions.id,run:s.agentActions.app_run_id}).from(s.agentActions)
+      .where(orm.and(orm.eq(s.agentActions.org_id,org),orm.inArray(s.agentActions.app_run_id,ids))).orderBy(s.agentActions.id);
+    const work=await db.select({id:s.appRunAttempts.id,run:s.appRunAttempts.run_id,started:s.appRunAttempts.provider_call_started_at})
+      .from(s.appRunAttempts).where(orm.and(orm.eq(s.appRunAttempts.org_id,org),orm.inArray(s.appRunAttempts.run_id,ids)))
+      .orderBy(s.appRunAttempts.id);
+    const receipts=await db.select({id:s.appRunReceipts.id,run:s.appRunReceipts.run_id,kind:s.appRunReceipts.receipt_kind})
+      .from(s.appRunReceipts).where(orm.and(orm.eq(s.appRunReceipts.org_id,org),orm.inArray(s.appRunReceipts.run_id,ids)))
+      .orderBy(s.appRunReceipts.id);
+    assert.deepEqual(batches,[{id:personal.batch.id}]);
+    assert.deepEqual(items.map(row=>row.run_id),ids);
+    assert.deepEqual(runs.filter(row=>!runsBefore.some(before=>before.id===row.id)).map(row=>row.id),[...ids].sort());
+    assert.deepEqual(approvals.map(row=>row.run).sort(),[...ids].sort());
+    return {batches,items,runs,approvals,work,receipts};
+  };
+  const pendingEffects=await effects();
+  assert.deepEqual(pendingEffects.work,[]);
+  assert.deepEqual(pendingEffects.receipts,[]);
+  assert.deepEqual(await proposePersonal(),pendingPersonal);
+  await assert.rejects(service.propose(mcpCaller,{...personalRequest,title:'Changed title'}),/idempotency/i);
+  assert.deepEqual(await effects(),pendingEffects);
+  const path='/api/app-action-batches/'+personal.batch.id;
+  const personalReview=await call(path+'/review','POST',{});
+  await call(path+'/approve','POST',{ticket:personalReview.ticket,expected_digest:personalReview.digest});
+  const released=await effects();
+  assert.deepEqual(released.work.map(row=>row.run).sort(),[...ids].sort());
+  assert.ok(released.work.every(row=>row.started===null));
+  const {session}=await call('/api/apps/blob/composition/runtime/bindings/'+binding.binding_id+'/sessions','POST',{});
+  const operator={schema_version:'deft.app_runtime_channel.v1',session_id:session.session_id,session_token:session.session_token};
+  const remaining=new Set(ids);
+  for(const id of ids) {
+    const work=await rt.runtimeChannel.claim({...operator,max_claims:1});
+    assert.ok(work && remaining.delete(work.run_id),id);
+    const attempt={...operator,run_id:work.run_id,attempt_id:work.attempt_id,claim_token:work.claim_token,sequence:work.sequence};
+    assert.ok(await rt.runtimeChannel.start(attempt));
+    const output={operation_id:work.run_id,transport_outcome:'sent',sent_copy_outcome:'saved'};
+    assert.equal((await rt.runtimeChannel.complete({...attempt,status:'returned',provider_succeeded:true,output}))?.state,'succeeded');
+  }
+  const completed=await effects();
+  assert.deepEqual(completed.work.map(row=>row.run).sort(),[...ids].sort());
+  assert.ok(completed.work.every(row=>row.started!==null));
+  for(const id of ids) assert.deepEqual(completed.receipts.filter(row=>row.run===id).map(row=>row.kind).sort(),
+    ['approval','attempt_terminal']);
+  const terminal=await proposePersonal();
+  assert.equal(terminal.isError,false);
+  assert.deepEqual(JSON.parse(terminal.content[0]!.text),{batch:{...personal.batch,state:'approved'},
+    items:personal.items.map(item=>({...item,state:'succeeded'}))});
+  assert.deepEqual(await proposePersonal(),terminal);
+  assert.equal(await rt.runtimeChannel.claim({...operator,max_claims:1}),null);
+  assert.deepEqual(await effects(),completed);
   const mcpBatch=await service.propose(mcpCaller,{...proposal,idempotency_key:randomUUID()}),mcpPath='/api/app-action-batches/'+mcpBatch.batch.id;
   const mcpReview=await call(mcpPath+'/review','POST',{});
   await db.update(s.mcpTokens).set({revoked_at:new Date()}).where(orm.eq(s.mcpTokens.id,tokenId));

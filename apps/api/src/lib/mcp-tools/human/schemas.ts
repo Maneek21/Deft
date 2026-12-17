@@ -14,8 +14,59 @@ function withoutCallerSlug(schema: Record<string, unknown>): Record<string, unkn
   return clone;
 }
 
+// Keep the spreadsheet parser's nested length and whitespace guidance and
+// structured examples. Only the document block fields have nested instructions.
+function removeFieldInstructions(schema:unknown):void {
+  if (!isRecordValue(schema) || !isRecordValue(schema.properties)) return;
+  for (const field of Object.values(schema.properties)) {
+    if (isRecordValue(field)) delete field.description;
+  }
+  const ops=schema.properties.ops;
+  if (isRecordValue(ops) && isRecordValue(ops.items)) removeFieldInstructions(ops.items);
+}
+
+const unkeyedPersonalWrites = new Set([
+  'agent_employee_update_state', 'calendar_event_create', 'calendar_event_update', 'calendar_event_cancel',
+  'wiki_upsert', 'project_create', 'project_update', 'project_archive', 'attention_acknowledge', 'attention_snooze',
+  'attention_resolve', 'inbox_mark_read', 'inbox_mark_all_read', 'approval_approve', 'approval_reject', 'memory_write',
+]);
+
+function personalRetryPolicy(schema: Record<string, unknown>) {
+  if (!unkeyedPersonalWrites.has(String(schema.name))) return schema;
+  const next = structuredClone(schema);
+  const input = next.inputSchema;
+  if (isRecordValue(input)) {
+    if (isRecordValue(input.properties)) delete input.properties.idempotency_key;
+    if (Array.isArray(input.required)) input.required = input.required.filter(key => key !== 'idempotency_key');
+  }
+  next.description = String(next.description)
+    .replace('Supply a stable idempotency_key for retries; promote', 'Promote')
+    .replace(' and keeps better receipts.', '.')
+    .replace(/Reuse idempotency_key (when retrying|only for) the same intent\./,
+      'Unkeyed calls run independently. Check state before retrying.');
+  return next;
+}
+
+const personalNoteGuidance = new Map([
+  ['note_create', 'Deprecated: use document_create. Create a private Drive document. Review sharing in Deft.'],
+  ['note_update', 'Deprecated: use the Deft app. Change a Drive document title, icon or pin. Edit content and sharing in Deft.'],
+  ['note_archive', 'Deprecated: use the Deft app (move the document to the trash). Review and move the document to trash in Deft. This call cannot authorize deletion.'],
+]);
+
 export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
-  const compatibilitySchemas = compatibilityTools.map(tool => tool.schema());
+  const compatibilitySchemas = compatibilityTools.map(tool => {
+    const schema = tool.schema();
+    const noteGuidance = personalNoteGuidance.get(String(schema.name));
+    if (!noteGuidance) return schema;
+    const next = structuredClone(schema);
+    next.description = noteGuidance + ' Reuse idempotency_key when retrying the same intent.';
+    const input = next.inputSchema;
+    if (next.name === 'note_create' && isRecordValue(input) && isRecordValue(input.properties)
+        && isRecordValue(input.properties.visibility)) {
+      input.properties.visibility.description = 'Defaults to private. org and space require review in Deft.';
+    }
+    return next;
+  });
   const existing = [...agentSchemas]
     .filter((schema) => {
       const name = String(schema.name ?? '');
@@ -26,15 +77,18 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
       if (isRuntimeWorkflowTool(String(next.name))) return next;
       // M8: a person's document tools: their own description, and no work item (that is an employee's).
       const documentDescription = HUMAN_DOCUMENT_TOOL_DESCRIPTIONS[String(next.name)];
+      const withheld = next.name==='document_edit' || next.name==='sheet_write_cells' || next.name==='document_comment';
       if (documentDescription) {
-        next.description = documentDescription;
+        next.description = next.name === 'document_create'
+          ? 'Create a private document from Markdown or a spreadsheet with columns and initial_rows. Placement must be visible only to you, including My drive by default. Review sharing in Deft. Use 1 to 128 letters, digits or ._:- for idempotency_key. Unverified keys return UNKNOWN_COMPLETION. Check the original result before retrying.'
+          : documentDescription;
         const documentInput = next.inputSchema as { properties?: Record<string, unknown>; required?: string[] } | undefined;
         if (documentInput?.properties) delete documentInput.properties.work_item_id;
         // Fix round 1 (I5): a person's edit is identified by its idempotency_key, so it is required.
         if ((String(next.name) === 'document_edit' || String(next.name) === 'sheet_write_cells') && documentInput) {
           documentInput.properties = {
             ...(documentInput.properties ?? {}),
-            idempotency_key: { type: 'string', description: 'Required. Stable key for this edit: reuse it when you retry the same edit.' },
+            idempotency_key: { type: 'string' },
           };
           documentInput.required = [...new Set([...(documentInput.required ?? []), 'idempotency_key'])];
         }
@@ -60,7 +114,12 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
         const operationName = String(next.name) as ModuleOperationName;
         const isModuleWrite = MODULE_OPERATION_NAMES.includes(operationName)
           && MODULE_OPERATION_DEFINITIONS[operationName].mode === 'write';
-        next.description = `${next.description ?? ''} Acts as the connected person with the matching write permission. Reuse idempotency_key only for the same intent.`;
+        if (withheld) {
+          next.description = 'This tool is not available yet.';
+          removeFieldInstructions(next.inputSchema);
+        } else {
+          next.description = `${next.description ?? ''} Acts as the connected person with the matching write permission. Reuse idempotency_key only for the same intent.`;
+        }
         next.annotations = {
           ...(next.annotations as Record<string, unknown> | undefined),
           readOnlyHint: false,
@@ -142,5 +201,5 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
   return [
     ...compatibilitySchemas.filter((schema) => !existingNames.has(String(schema.name ?? ''))),
     ...existing,
-  ];
+  ].map(personalRetryPolicy);
 }

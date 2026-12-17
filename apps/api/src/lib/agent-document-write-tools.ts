@@ -75,7 +75,8 @@ import {
   agentEditModeFor, decideEditLanding, otherHumansOpen, type EditLanding, type EditLandingInput,
 } from './document-edit-landing.js';
 import {
-  DIRECT_EDIT_CANCELLED, DIRECT_EDIT_NOT_OWNED, DIRECT_EDIT_SUGGESTED, DOCUMENT_EDIT_ACTION, isRefusalResult, MCP_EDIT_SOURCE, suggestOwnedDirectEdit,
+  DIRECT_EDIT_CANCELLED, DIRECT_EDIT_NOT_OWNED, DIRECT_EDIT_SUGGESTED, DOCUMENT_EDIT_ACTION, isRefusalResult, MCP_EDIT_SOURCE,
+  proposePersonalEdit, suggestOwnedDirectEdit,
 } from './document-suggestions.js';
 import { createDocumentInTx, DocumentRefusal } from './documents.js';
 import { createNoteDocumentInTx, deftyUserId } from './legacy-notes.js';
@@ -223,8 +224,8 @@ export function documentEditActionParams(params: unknown): { document_id: string
 }
 
 /** M8 fix round 1 (I4): the document's top-level block ids now (pending live edits included), or null. */
-export async function liveDocumentBlockIds(orgId: string, documentId: string): Promise<string[] | null> {
-  const json = await liveDocumentJson(orgId, documentId);
+export async function liveDocumentBlockIds(orgId: string, documentId: string, reader: Tx | typeof db = db): Promise<string[] | null> {
+  const json = await liveDocumentJson(orgId, documentId, reader);
   if (!json) return null;
   return (json.content ?? []).map((node) => (typeof node.attrs?.id === 'string' ? node.attrs.id : null)).filter((id): id is string => id !== null);
 }
@@ -266,8 +267,8 @@ export function editLeavesContent(json: JSONContent, input: unknown): boolean {
 }
 
 /** The document's current content with block ids (pending live edits included), or null. */
-async function liveDocumentJson(orgId: string, documentId: string): Promise<JSONContent | null> {
-  const state = await readCurrentDocument(documentId, orgId);
+async function liveDocumentJson(orgId: string, documentId: string, reader: Tx | typeof db = db): Promise<JSONContent | null> {
+  const state = await readCurrentDocument(documentId, orgId, reader);
   if (!state) return null;
   const doc = new Y.Doc();
   try {
@@ -564,6 +565,11 @@ export async function chatEditLandingInTx(tx: Tx, i: {
     .innerJoin(drives, and(eq(drives.id, documents.drive_id), eq(drives.org_id, documents.org_id)))
     .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false))).limit(1);
   if (!doc || !role) return { landing: 'refuse', reason: 'asker_cannot_edit' };
+  return landingForActor(tx, i, role, doc);
+}
+
+async function landingForActor(tx: Tx, i: Parameters<typeof chatEditLandingInTx>[1], role: EditLandingInput['askerRole'],
+  doc: { kind: EditLandingInput['drive']['kind']; owner: string | null; suggestOnly: boolean }): Promise<ChatEditLanding> {
   const [org] = await tx.select({ trust_level: orgs.trust_level }).from(orgs).where(eq(orgs.id, i.orgId)).limit(1);
   let trustLevel = lowerTrustLevel(org?.trust_level);
   if (i.agentEmployeeId) {
@@ -588,6 +594,38 @@ export async function chatEditLandingInTx(tx: Tx, i: {
 }
 
 // ---------------------------------------------------------------------------
+// A receipt-owned person's edit. Never call the separate chat/employee
+// claim executor here. A pending action, its proposal and the caller's
+// receipt must all become visible together.
+export async function humanEditInTx(tx: Tx, i: {
+  orgId: string; userId: string; tool: 'document_edit' | 'sheet_write_cells'; input: unknown;
+}) {
+  const { orgId, userId } = i;
+  const sheet = i.tool === 'sheet_write_cells';
+  const sheetCall = sheet ? parseWriteSheetCellsInput(i.input) : null;
+  const textCall = sheet ? null : parseEditDocumentInput(i.input);
+  const call = sheetCall ?? textCall;
+  if (!call) throw new DocumentRefusal(400, 'VALIDATION_ERROR', 'Check the document, summary and operations.');
+  const { documentId, summary } = call;
+  if (recheckHookForTest) await recheckHookForTest(documentId);
+  return proposePersonalEdit(tx, {
+    orgId, documentId, userId,
+    edit: sheetCall ? { kind: 'spreadsheet', ops: sheetCall.ops } : { kind: 'document', ops: textCall!.ops },
+    async decide({ role, drive }) {
+      const landing = await landingForActor(tx, {
+        orgId, askerId: userId, documentId, params: i.input, askerMessageText: null,
+        requestOverride: personRequestOverrideOf(call.mode),
+      }, role, { kind: drive.kind, owner: drive.owner_user_id, suggestOnly: drive.agent_suggest_only });
+      if (landing.landing === 'refuse') throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'You cannot edit this document.');
+      if (landing.landing === 'direct') {
+        // The collaboration writer owns the content commit. Never downgrade a direct edit.
+        throw new DocumentRefusal(409, 'UNSUPPORTED_IN_CLIENT', 'Open the document in Deft to apply a direct edit.');
+      }
+      return { summary: documentEditActionParams({ document_id: documentId, summary }).summary, mcp_landing_reason: landing.reason };
+    },
+  });
+}
+
 // One edit per request (fix round 1, I5)
 
 /**

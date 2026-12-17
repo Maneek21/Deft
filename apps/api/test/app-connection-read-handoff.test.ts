@@ -21,7 +21,7 @@ let active=true,transport=true,reads=0,guards=0;
 const batchOptions: unknown[]=[];
 const registry={profile:()=>profile,transportDigest:()=>digest(transport?'c':'d'),reviewedProtocol:()=> 'v2',protocol:()=> 'v2',assertReady:()=>{}};
 const tx={select:()=>({from:()=>({where:()=>({limit:async()=>[]})})})};
-mock.module(new URL('../src/lib/app-run-runtime.ts',import.meta.url).href,{namedExports:{getAppRunRuntime:async()=>({})}});
+mock.module(new URL('../src/lib/app-run-runtime.ts',import.meta.url).href,{namedExports:{getAppRunRuntime:async()=>({}),readyAppRunRuntime:()=>undefined}});
 mock.module(new URL('../src/lib/app-connection-session-store.ts',import.meta.url).href,{namedExports:{PostgresAppConnectionSessionStore:class {}}});
 mock.module(new URL('../src/lib/app-connection-upgrade-fence.ts',import.meta.url).href,{namedExports:{appConnectionUpgradeSourceIsAvailable:async()=>true}});
 mock.module(new URL('../src/lib/db.ts',import.meta.url).href,{namedExports:{db:{transaction:async(work:any)=>work(tx)}}});

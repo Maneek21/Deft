@@ -140,7 +140,7 @@ import {
 import { readCurrentSheet } from './sheets.js';
 import { cellKey, colIndexToLetter } from '@deft/sheet-schema';
 import { createVersionInTx, HIDDEN_PERSON_NAME, isGuest } from './document-versions.js';
-import { DocumentRefusal } from './documents.js';
+import { DocumentRefusal, lockDocumentForWriteInTx } from './documents.js';
 import { DocumentWriteRefused } from './document-writer.js';
 import { requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
 import { currentAgentActionSourceAuthoritySql } from './agent-channel-authority.js';
@@ -332,6 +332,13 @@ export async function proposeDocumentEdit(tx: Tx, i: { orgId: string; documentId
     .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false))).limit(1);
   if (!doc) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
   if (doc.kind === 'spreadsheet') throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Use write_sheet_cells to edit a spreadsheet');
+  return insertTextProposal(tx, i, params, doc, ops);
+}
+
+type ProposalTarget = { orgId: string; documentId: string; actionId: string; askerId: string; agentUserId: string };
+
+async function insertTextProposal(tx: Tx, i: ProposalTarget, params: Record<string, unknown>,
+  doc: { revision: number }, ops: DocumentEditOp[]) {
   const base = await currentContent(tx, i.orgId, i.documentId);
   if (!base) throw new DocumentWriteRefused('INVALID_CONTENT');
   const preview = applyOpsToJson(base, ops, { idSeed: i.actionId });
@@ -394,6 +401,59 @@ export async function proposeSheetEdit(tx: Tx, i: {
   if (!doc) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
   if (doc.kind !== 'spreadsheet') throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'This document is not a spreadsheet');
 
+  return insertSheetProposal(tx, i, params, doc, ops);
+}
+
+// The person, locked document and freshly inserted action belong to one
+// transaction. Existing actions still go through the independent checks above.
+export async function proposePersonalEdit(tx: Tx, i: {
+  orgId: string; documentId: string; userId: string;
+  edit: { kind: 'document'; ops: DocumentEditOp[] } | { kind: 'spreadsheet'; ops: readonly SheetEditOp[] };
+  decide: (target: Awaited<ReturnType<typeof lockDocumentForWriteInTx>>) => Promise<{ summary: string; mcp_landing_reason: string }>;
+}) {
+  const { orgId, documentId, userId } = i;
+  // Validate shape without consulting the document. Block and cell existence
+  // still depend on the authorized, locked document or sheet.
+  let edit: typeof i.edit;
+  try {
+    edit = i.edit.kind === 'spreadsheet'
+      ? { kind: 'spreadsheet', ops: parseSheetEditOps(i.edit.ops) }
+      : { kind: 'document', ops: checkedOps(i.edit.ops) };
+  } catch (error) {
+    if (error instanceof SheetEditRefused) throw new DocumentRefusal(400, error.code, error.message);
+    throw error;
+  }
+  const locked = await lockDocumentForWriteInTx(tx, { id: userId, org_id: orgId }, documentId, 'edit');
+  if (locked.document.kind !== edit.kind) {
+    throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Use the edit tool for this document kind.');
+  }
+  const [actor] = await tx.select({ kind: users.kind }).from(users).where(eq(users.id, userId)).limit(1);
+  if (actor?.kind !== 'human') throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'A personal edit requires a person.');
+  const params = { ...await i.decide(locked), document_id: documentId };
+  const [action] = await tx.insert(agentActions).values({
+    org_id: orgId, user_id: userId, action: DOCUMENT_EDIT_ACTION, source: MCP_EDIT_SOURCE,
+    approval_status: 'pending', approval_tier: 'quick', tool_use_id: 'mcp:' + randomUUID(), params,
+  }).returning({ id: agentActions.id });
+  if (!action) throw new DocumentRefusal(409, 'INVALID_STATE', 'The edit could not be queued.');
+  const target = { orgId, documentId, actionId: action.id, askerId: userId, agentUserId: userId };
+  try {
+    if (edit.kind === 'spreadsheet') await insertSheetProposal(tx, target, params, locked.document, edit.ops);
+    else await insertTextProposal(tx, target, params, locked.document, edit.ops);
+  } catch (error) {
+    if (error instanceof DocumentWriteRefused) {
+      const status = { FORBIDDEN: 403, REVISION_CHANGED: 409, TOO_LARGE: 413, INVALID_CONTENT: 409, BUSY: 503 } as const;
+      throw new DocumentRefusal(status[error.code], error.code, error.message);
+    }
+    if (error instanceof DocumentEditRefused || error instanceof SheetEditRefused) {
+      throw new DocumentRefusal(400, error.code, error.message);
+    }
+    throw error;
+  }
+  return action.id;
+}
+
+async function insertSheetProposal(tx: Tx, i: ProposalTarget, params: Record<string, unknown>,
+  doc: { revision: number }, ops: readonly SheetEditOp[]) {
   const sheet = await readCurrentSheet(i.orgId, i.documentId, tx);
   if (!sheet) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
   const applied = applySheetOpsToSnapshot(sheet.snapshot, ops, i.actionId);

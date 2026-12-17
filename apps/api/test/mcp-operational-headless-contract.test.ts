@@ -57,7 +57,12 @@ const READ_TOOLS = [
   'agent_employee_get',
 ];
 
-const WRITE_TOOLS = [
+const UNKEYED_WRITES = new Set([
+  'agent_employee_update_state', 'calendar_event_create', 'calendar_event_update', 'calendar_event_cancel',
+  'project_create', 'project_update', 'project_archive', 'inbox_mark_read', 'inbox_mark_all_read',
+  'approval_approve', 'approval_reject',
+]);
+const PERSONAL_WRITES = [
   'note_create',
   'note_update',
   'note_archive',
@@ -216,18 +221,24 @@ test('every operational tool is registered, classified, and advertised once', ()
     assert.equal(typeof HUMAN_TOOLS[name], 'function', `${name} must have a handler`);
     assert.equal((schemaByName.get(name)?.annotations as any)?.readOnlyHint, true);
   }
-  for (const name of WRITE_TOOLS) {
+  for (const name of PERSONAL_WRITES) {
     assert.ok(HUMAN_WRITE_TOOLS.has(name), `${name} must be a write tool`);
     assert.equal(typeof HUMAN_TOOLS[name], 'function', `${name} must have a handler`);
     const schema = schemaByName.get(name)!;
     assert.equal((schema.annotations as any)?.readOnlyHint, false);
-    assert.ok((schema.inputSchema as any)?.properties?.idempotency_key, `${name} must advertise retry safety`);
+    if (UNKEYED_WRITES.has(name)) {
+      const input = schema.inputSchema as { properties: Record<string, unknown>; required?: string[] };
+      assert.equal(Object.hasOwn(input.properties, 'idempotency_key'), false, name);
+      assert.ok(!input.required?.includes('idempotency_key'), name);
+    } else {
+      assert.ok((schema.inputSchema as any)?.properties?.idempotency_key, `${name} must advertise retry safety`);
+    }
   }
   assert.equal((schemaByName.get('calendar_event_cancel')?.annotations as any)?.destructiveHint, true);
 });
 
 test('workspace capabilities omit ungranted App tools and OAuth never loads App grants', async () => {
-  const token = { id: 'fixture-personal-token', agent_employee_id: null, app_run_authorization_version: 1 };
+  const token = { id: 'fixture-personal-token', user_id: 'fixture-owner', org_id: 'fixture-org', agent_employee_id: null, app_run_authorization_version: 1 };
   const select = mock.method(db, 'select', (() => ({ from: () => ({ where: async () => [token] }) })) as any);
   const execute = mock.method(db, 'execute', (async () => ({ rows: [] })) as any);
   try {

@@ -53,6 +53,12 @@ export type AppRunRuntime = Readonly<{
 }>;
 
 let runtimePromise: Promise<AppRunRuntime> | null = null;
+let ready: AppRunRuntime | undefined;
+
+/** Transaction callers cannot start or wait for pool-backed key inventories. */
+export function readyAppRunRuntime() {
+  return APP_RUNS_ENABLED ? ready : undefined;
+}
 
 async function createAppRunRuntime(): Promise<AppRunRuntime> {
   const keys = parseEnvironmentAppRunKeyrings(process.env.DEFT_APP_RUN_KEYRINGS);
@@ -160,14 +166,20 @@ async function createAppRunRuntime(): Promise<AppRunRuntime> {
  * call boundary so imports alone cannot activate governed execution. */
 export async function getAppRunRuntime(): Promise<AppRunRuntime> {
   if (!APP_RUNS_ENABLED) throw new AppRunError('APP_RUNS_DISABLED');
-  runtimePromise ??= createAppRunRuntime().catch((error) => {
-    runtimePromise = null;
-    throw error;
-  });
+  if (!runtimePromise) {
+    const pending = createAppRunRuntime();
+    runtimePromise = pending;
+    pending.then(runtime => {
+      if (runtimePromise === pending) ready = runtime;
+    }, () => {
+      if (runtimePromise === pending) runtimePromise = null;
+    });
+  }
   return runtimePromise;
 }
 
 export async function shutdownAppRunRuntime(): Promise<void> {
+  ready = undefined;
   const pending = runtimePromise;
   runtimePromise = null;
   await (await import('./app-attachment-runtime.js')).shutdownAppAttachmentRuntime();

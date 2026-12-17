@@ -1,3 +1,4 @@
+import {channel} from 'node:diagnostics_channel';
 import {boundedAppAuthorityJsonKey} from './app-authority-json-key.js';
 import {AppConnectionConsentContinuationRuntimeRequestSchema,AppConnectionConsentContinuationRuntimeResultSchema,type AppConnectionConsentContinuationRuntimeRequest} from '@deft/app-kit/core';
 import {AppConnectionCredentialRepairRuntimeRequestSchema,AppConnectionCredentialRepairRuntimeResultSchema,type AppConnectionCredentialRepairRuntimeRequest} from '@deft/app-kit/core';
@@ -7,7 +8,9 @@ import {AppRunInspectionRuntimeRequestSchema,AppRunInspectionRuntimeResultSchema
 import {AppLocalJobRuntimeRequestSchema,AppLocalJobInteractiveResultSchema} from '../../../../packages/app-kit/src/local-job.js';
 import {AppConnectionFormRuntimeRequestSchema,AppConnectionFormRuntimeResultSchema,type AppConnectionFormRuntimeRequest} from '../../../../packages/app-kit/src/connection-form.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { readFile, lstat } from 'node:fs/promises';
+import { observeDeployment, registryGenerationActive } from './app-integration-tool-authority.js';
+import { open, lstat } from 'node:fs/promises';
+import { constants, type Stats } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
@@ -257,7 +260,12 @@ export class AppConnectionSessionRegistry {
       if(result.request_id!==input.request_id||result.tool_key!==input.tool_key||result.tool_operation!==input.tool_operation||result.store_key!==input.store_key||result.input_digest!==digest)throw unavailable();return result;
     }};
   }
-  dataRuntime(scope: AppConnectionSessionScope,profile:AppConnectionProfile) {
+  dataTransportIdentity(scope: AppConnectionSessionScope,profile?:AppConnectionProfile) {
+    const entry=this.select(scope,profile);
+    const source=this.transportRoots.includes(entry)?'direct':this.entries.includes(entry)?'successor':'hosted';
+    return {source,protocol:entry.connection_protocol??'v1',digest:connectionTransportEntryDigest(entry)};
+  }
+  dataRuntime(scope: AppConnectionSessionScope,profile:AppConnectionProfile,beforeFetch?:()=>void) {
     const entry=this.select(scope,profile);
     return {request:async(raw:AppDataRuntimeRequest|AppRecordChangeRuntimeRequest,signal:AbortSignal,bytes?:Uint8Array)=>{
       const input=raw.schema_version==='deft.app_data_runtime.v2'?AppRecordChangeRuntimeRequestSchema.parse(raw):AppDataRuntimeRequestSchema.parse(raw);
@@ -266,6 +274,7 @@ export class AppConnectionSessionRegistry {
       const body=bytes===undefined?JSON.stringify(input):frameAppData(input,bytes);
       if(bytes===undefined&&Buffer.byteLength(body as string)>APP_DATA_LIMITS.json_bytes)throw unavailable();
       signal.throwIfAborted();
+      beforeFetch?.();
       const response=await this.fetcher(new URL('/v1/data',entry.endpoint),{method:'POST',redirect:'error',signal,
         headers:{Authorization:`Bearer ${entry.runtime_auth_token}`,'Content-Type':bytes===undefined?'application/json':APP_DATA_FRAME_MEDIA_TYPE,
           Accept:`application/json, ${APP_DATA_FRAME_MEDIA_TYPE}`},body:body as BodyInit});
@@ -385,7 +394,7 @@ export async function readBoundedConnectionJson(stream: ReadableStream<Uint8Arra
   finally { signal?.removeEventListener('abort', cancel); reader.releaseLock(); }
 }
 
-export type AppConnectionSessionRegistryStatIdentity = Readonly<{ path: string; dev: number; ino: number; size: number; mtimeMs: number }>;
+export type AppConnectionSessionRegistryStatIdentity = Readonly<{ path: string; dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number }>;
 
 /** `lstat` plus the exact file-shape guards from `loadAppConnectionSessionRegistry`,
  * returned as a stable identity. A replaced/removed/symlinked/oversized file or a
@@ -393,32 +402,91 @@ export type AppConnectionSessionRegistryStatIdentity = Readonly<{ path: string; 
  * a caller can decide whether a previously parsed registry is still current. */
 export async function statAppConnectionSessionRegistryFile(path: string): Promise<AppConnectionSessionRegistryStatIdentity> {
   if (!isAbsolute(path)) throw unavailable();
-  const stat = await lstat(path);
+  try { return checkedIdentity(path, await lstat(path)); }
+  catch (error) { throw registryFailure(error); }
+}
+
+function checkedIdentity(path: string, stat: Stats) {
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 131072
     || process.platform !== 'win32' && (stat.mode & 0o077) !== 0) throw unavailable();
-  return { path, dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs };
+  return { path, dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs };
+}
+
+function registryFailure(error: unknown) {
+  if (error instanceof AppError && (error.code === 'APP_CONNECTION_PROFILE_UNAVAILABLE' || error.code === 'APP_STALE')) return error;
+  return Object.defineProperty(unavailable(), 'cause', { value: error });
+}
+async function deployment(path: string) {
+  const expected = await statAppConnectionSessionRegistryFile(path);
+  const flags = process.platform === 'win32' ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  const file = await open(path, flags);
+  try {
+    const identity = checkedIdentity(path, await file.stat());
+    if (!isDeepStrictEqual(identity, expected)) throw unavailable();
+    // Read at most the verified length plus one byte. Never reopen by name.
+    const raw = Buffer.alloc(identity.size + 1);
+    let offset = 0;
+    while (offset < raw.length) {
+      const { bytesRead } = await file.read(raw, offset, raw.length - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset !== identity.size || !isDeepStrictEqual(identity, checkedIdentity(path, await file.stat()))
+      || !isDeepStrictEqual(identity, await statAppConnectionSessionRegistryFile(path))) throw unavailable();
+    const bytes = raw.subarray(0, offset);
+    const config = AppConnectionSessionRegistryConfigSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
+    const generation = createHash('sha256').update(JSON.stringify(identity)).update(bytes).digest('hex');
+    observeDeployment(generation);
+    return { config, generation };
+  } finally { await file.close(); }
+}
+// Internal invalidation evidence only. Never expose configuration or credentials.
+export async function connectionRegistryFence() {
+  const path = process.env.DEFT_APP_CONNECTION_HTTP_CONFIG;
+  if (!path) { observeDeployment('unconfigured'); return { generation: 'unconfigured', orgs: [] }; }
+  try {
+    const { config, generation } = await deployment(path);
+    return { generation, orgs: [...new Set(config.entries.map(entry => entry.org_id))] };
+  } catch (error) { throw registryFailure(error); }
+}
+const skipDiagnostics = channel('deft.apps.registry.skipped');
+type RegistrySkip = Readonly<{ordinal: number; status: 'not_evaluated'; reason: string}>;
+const skippedAliases = new WeakMap<AppConnectionSessionRegistry, readonly RegistrySkip[]>();
+export function registrySkippedAliases(registry: AppConnectionSessionRegistry) {
+  return skippedAliases.get(registry) ?? [];
 }
 
 /** Only an explicitly supplied authority transaction is reused. Callers without
  * one retain an independent committed-state proof read. */
 export async function loadAppConnectionSessionRegistry(path: string | undefined, transaction?: AppRunTransaction,
   options:Readonly<{trustedSuccessors?:boolean}>={}) {
+  if (!path) observeDeployment('unconfigured');
   if (!path) return new AppConnectionSessionRegistry({ schema_version: 'deft.app_connection_http_registrations.v1', entries: [] });
   try {
-    await statAppConnectionSessionRegistryFile(path);
-    const config = AppConnectionSessionRegistryConfigSchema.parse(JSON.parse(await readFile(path, 'utf8')));
+    const { config, generation } = await deployment(path);
     if(options.trustedSuccessors===false)return new AppConnectionSessionRegistry(config);
     const { trustedUpgradeRegistryEntries } = await import('./app-upgrade-trust-registry.js');
-    const successors = await trustedUpgradeRegistryEntries(config.entries, transaction).catch(() => []);
+    const skipped: RegistrySkip[] = [];
+    const successors = await trustedUpgradeRegistryEntries(config.entries, transaction, (ordinal, reason) => {
+      skipped.push(Object.freeze({ ordinal, status: 'not_evaluated', reason }));
+    });
+    if ((await deployment(path)).generation !== generation)
+      throw new AppError('Deployment changed during verification', 'APP_STALE', 409, { reason: 'registry_changed' });
     // The App Runtime is never called while paused (pausedGuardedFetch refuses).
-    return new AppConnectionSessionRegistry(config, pausedGuardedFetch, successors);
-  } catch { throw unavailable(); }
+    const registry = new AppConnectionSessionRegistry(config, pausedGuardedFetch, successors);
+    skippedAliases.set(registry, Object.freeze(skipped));
+    // Process-private diagnostics only. Never attach registry-wide results to
+    // a tenant's response, logs, or error details.
+    for (const skip of registrySkippedAliases(registry)) skipDiagnostics.publish(skip);
+    return registry;
+  } catch (error) { throw registryFailure(error); }
 }
 // Reread deployment review on each authority check; replacement/removal revokes
 // access without waiting for an API restart. Credentials never enter responses.
 // Within one request `withAuthorityRegistryScope` shares the parsed registry
 // object (still lstat-validated on every lookup) across no-transaction call sites.
 export async function getAppConnectionSessionRegistry(transaction?: AppRunTransaction) {
+  if (registryGenerationActive()) return loadAppConnectionSessionRegistry(process.env.DEFT_APP_CONNECTION_HTTP_CONFIG, transaction);
   return getScopedAppConnectionSessionRegistry(transaction);
 }
 

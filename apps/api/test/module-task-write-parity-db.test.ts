@@ -19,6 +19,7 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const databaseUrl = safeTestDatabaseUrl();
 const canRun = Boolean(databaseUrl);
+if (process.env.DEFT_API_TEST_SHARD && !canRun) throw new Error('Personal repeat checks require a disposable test database');
 
 after(closeDb);
 
@@ -217,9 +218,9 @@ test('equipment task-link writes agree across employee and personal MCP boundari
     const missingTaskToken = (await issuePersonalMcpToken({
       orgId, userId: ownerId, name: 'Missing task write', scopes: ['write:modules'], createdBy: ownerId,
     })).raw;
-    const personalToken = (await issuePersonalMcpToken({
+    const {raw:personalToken,tokenId:personalTokenId} = await issuePersonalMcpToken({
       orgId, userId: ownerId, name: 'Task write parity', scopes: humanWriteScopes, createdBy: ownerId,
-    })).raw;
+    });
     for (const [index, token] of [missingModuleToken, missingTaskToken].entries()) {
       const denied = await personalCall(token, 'module_record_task_link', {
         resource_id: resourceId, task_identifier: personalTaskId, idempotency_key: `scope-${index}-${suffix}`,
@@ -232,6 +233,23 @@ test('equipment task-link writes agree across employee and personal MCP boundari
     const personalInput = {
       resource_id: resourceId, task_identifier: personalTaskId, idempotency_key: `personal-link-${suffix}`,
     };
+    const personalEdges = async () => ({
+      edges:(await client.query(
+        "SELECT id FROM cross_references WHERE org_id=$1 AND source_type='module_record' AND source_id=$2 AND target_type='task' AND target_id=$3 ORDER BY id",
+        [orgId,resourceId,personalTaskId])).rows,
+      audit:(await client.query(
+        `SELECT id, action, metadata->>'edge_id' AS edge FROM audit_log
+         WHERE org_id=$1 AND actor_type='human' AND actor_id=$2 AND entity_type='module_record' AND entity_id=$3
+         AND action IN ('module_record.task_linked','module_record.task_unlinked')
+         AND coalesce(after_state->>'task_id',before_state->>'task_id')=$4 ORDER BY action,id`,
+        [orgId,ownerId,resourceId,personalTaskId])).rows,
+      receipts:(await client.query(
+        `SELECT id, metadata->>'tool_name' AS tool, metadata->'mutation_result' AS result FROM oauth_audit_events
+         WHERE org_id=$1 AND user_id=$2 AND client_id=$3 AND event='mcp_idempotency_result'
+         AND metadata->>'tool_name' IN ('module_record_task_link','module_record_task_unlink') ORDER BY tool,id`,
+        [orgId,ownerId,'personal-token:' + personalTokenId])).rows,
+    });
+    assert.deepEqual(await personalEdges(),{edges:[],audit:[],receipts:[]});
     const personalFirst = await personalCall(personalToken, 'module_record_task_link', personalInput);
     assert.equal(personalFirst.status, 200);
     assert.equal(personalFirst.body.isError, false, personalFirst.body.content[0]?.text);
@@ -239,6 +257,14 @@ test('equipment task-link writes agree across employee and personal MCP boundari
     assert.deepEqual(humanLinked, {
       resource_id: resourceId, task_id: personalTaskId, edge_id: humanLinked.edge_id, created: true,
     });
+    const linkedEffects = await personalEdges();
+    assert.deepEqual(linkedEffects.edges,[{id:humanLinked.edge_id}]);
+    assert.equal(linkedEffects.audit.length,1);
+    assert.equal(linkedEffects.audit[0].action,'module_record.task_linked');
+    assert.equal(linkedEffects.audit[0].edge,humanLinked.edge_id);
+    assert.equal(linkedEffects.receipts.length,1);
+    assert.equal(linkedEffects.receipts[0].tool,'module_record_task_link');
+    assert.deepEqual(linkedEffects.receipts[0].result,humanLinked);
     const personalReplays = await Promise.all(Array.from({ length: 4 }, () => (
       personalCall(personalToken, 'module_record_task_link', personalInput)
     )));
@@ -246,6 +272,7 @@ test('equipment task-link writes agree across employee and personal MCP boundari
       assert.equal(personalReplay.status, 200);
       assert.deepEqual(payload(personalReplay.body), humanLinked);
     }
+    assert.deepEqual(await personalEdges(),linkedEffects);
     const humanChangedInput = await personalCall(personalToken, 'module_record_task_link', {
       ...personalInput, task_identifier: pendingTaskId,
     });
@@ -258,13 +285,35 @@ test('equipment task-link writes agree across employee and personal MCP boundari
     assert.doesNotMatch(JSON.stringify(revokedModuleReplay.body), /Personal equipment review/);
     await updateModuleInstallation(owner, slug, { enabled: true });
 
+    assert.deepEqual(await personalEdges(),linkedEffects);
     const unlinkInput = { ...personalInput, idempotency_key: `personal-unlink-${suffix}` };
     const humanUnlinked = payload((await personalCall(personalToken, 'module_record_task_unlink', unlinkInput)).body);
     assert.deepEqual(humanUnlinked, {
       resource_id: resourceId, task_id: personalTaskId, removed: true,
     });
+    const unlinkedEffects = await personalEdges();
+    assert.deepEqual(unlinkedEffects.edges,[]);
+    assert.equal(unlinkedEffects.audit.length,2);
+    assert.deepEqual(unlinkedEffects.audit[0],linkedEffects.audit[0]);
+    assert.equal(unlinkedEffects.audit[1].action,'module_record.task_unlinked');
+    assert.equal(unlinkedEffects.audit[1].edge,humanLinked.edge_id);
+    assert.equal(unlinkedEffects.receipts.length,2);
+    assert.deepEqual(unlinkedEffects.receipts[0],linkedEffects.receipts[0]);
+    assert.equal(unlinkedEffects.receipts[1].tool,'module_record_task_unlink');
+    assert.deepEqual(unlinkedEffects.receipts[1].result,humanUnlinked);
     const unlinkReplay = payload((await personalCall(personalToken, 'module_record_task_unlink', unlinkInput)).body);
     assert.deepEqual(unlinkReplay, humanUnlinked, 'unlink replays without deleting either native resource');
+    assert.deepEqual(await personalEdges(),unlinkedEffects);
+    const changedUnlink = await personalCall(personalToken,'module_record_task_unlink',
+      {...unlinkInput,task_identifier:pendingTaskId});
+    assert.equal(changedUnlink.body.isError,true);
+    assert.match(changedUnlink.body.content[0]!.text,/idempotency|different task link change/i);
+    await updateModuleInstallation(owner,slug,{enabled:false});
+    const deniedUnlink = await personalCall(personalToken,'module_record_task_unlink',unlinkInput);
+    assert.notEqual(deniedUnlink.body.isError,false);
+    assert.doesNotMatch(JSON.stringify(deniedUnlink.body),/Personal equipment review|"removed"/);
+    await updateModuleInstallation(owner,slug,{enabled:true});
+    assert.deepEqual(await personalEdges(),unlinkedEffects);
     const survivors = await client.query(
       'SELECT (SELECT count(*)::int FROM tasks WHERE id = $1) AS tasks, (SELECT count(*)::int FROM module_records WHERE id = $2) AS records',
       [personalTaskId, created.record!.id],

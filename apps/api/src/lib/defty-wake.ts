@@ -6,7 +6,9 @@ import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js
  * conditions and through the same deduplicated `agent-reply` job.
  *
  * Lifecycle for a caller that inserts one message:
- *   1. `planDeftyWake` before the insert transaction (reads only).
+ *   1. Web samples eligibility before the insert transaction. MCP applies the
+ *      same predicates after locking delivery, so a membership change between
+ *      snapshots can change the result in either direction.
  *   2. `enqueueDeftyWake(tx, …)` inside the insert transaction, so the wake
  *      (explicit, or an implicit thread-follow) commits with the message.
  *   3. `finishDeftyWake` after commit: the visible "no reasoning provider" reply.
@@ -17,7 +19,8 @@ import { db } from './db.js';
 import { DEFTY_EMAIL, ensureDeftyMembership } from './ensure-defty-membership.js';
 import { BROADCAST_HANDLES, parseMentions } from './mentions.js';
 import { hasCanonicalDeftyMention, removeLegacyMentionTokens } from './legacy-mention-tokens.js';
-import { resolveReasonProvider, type ResolvedReasonProvider } from './org-ai-config.js';
+import { decodeOrgAIConfig, resolveReasonProvider, resolveReasonProviderFromConfig,
+  type OrgAIConfigStored, type ResolvedReasonProvider } from './org-ai-config.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
 import { loadThreadFollowContext, shouldFollowThread } from './defty-thread-follow.js';
 import { isPrivateDeftySpace } from './app-private-defty-message-guard.js';
@@ -50,17 +53,20 @@ export function enqueueAgentReply(data: AgentReplyJobData, executor?: QueueExecu
   });
 }
 
-async function resolveGroupMentionUserIds(content: string, orgId: string): Promise<string[]> {
-  const handles = Array.from(
+export function groupMentionHandles(content: string): string[] {
+  return Array.from(
     new Set(
       Array.from(content.matchAll(/(^|[\s(>])@([a-z0-9][a-z0-9-]*[a-z0-9]|[a-z0-9])\b/g))
         .map((match) => match[2]?.toLowerCase())
         .filter((handle): handle is string => !!handle && !BROADCAST_HANDLES.includes(handle)),
     ),
   );
-  if (handles.length === 0) return [];
+}
 
-  const rows = await db
+// Only construct the query. Web executes it directly and MCP embeds the
+// identical selection in its locked room statement.
+export function eligibleGroupMembers(query: Pick<CoreDatabaseTransaction,'select'>, orgId: string, handles: string[]) {
+  return query
     .select({ user_id: userGroupMembers.user_id })
     .from(userGroups)
     .innerJoin(userGroupMembers, eq(userGroupMembers.group_id, userGroups.id))
@@ -74,6 +80,12 @@ async function resolveGroupMentionUserIds(content: string, orgId: string): Promi
       inArray(userGroups.handle, handles),
     ));
 
+}
+
+async function resolveGroupMentionUserIds(content: string, orgId: string): Promise<string[]> {
+  const handles = groupMentionHandles(content);
+  if (handles.length === 0) return [];
+  const rows = await eligibleGroupMembers(db, orgId, handles);
   return Array.from(new Set(rows.map((row) => row.user_id)));
 }
 
@@ -148,41 +160,49 @@ export async function resolveMentionedUserIds(content: string, orgId: string): P
   return Array.from(new Set([...userIds, ...groupUserIds]));
 }
 
-/** Decide, before the message is inserted, whether this post explicitly wakes
- * Defty: a Defty mention (structured or legacy alias), or any post in a DM /
- * agent_conversation space Defty belongs to. Implicit thread-follow is decided
- * inside the insert transaction (enqueueDeftyWake). */
-async function resolveExplicitDeftyWake(params: {
-  orgId: string;
-  userId: string;
-  spaceId: string;
-  content: string;
-  mentionedUserIds: string[];
-}): Promise<boolean> {
+export function deftyIdentity(ids?: string[]) {
+  return and(ids && inArray(users.id, ids), eq(users.email, DEFTY_EMAIL));
+}
+
+// Only evidence acquisition differs. A system-looking display label alone
+// is insufficient, and direct membership never wakes the sender themselves.
+export function deftyWakeDecision(input: DeftyWakeInput, evidence: {
+  roomType?: string; systemId?: string | null; peer?: string | null;
+}) {
+  const {roomType, systemId, peer} = evidence;
+  const direct = roomType === 'dm' || roomType === 'agent_conversation';
+  const explicit = (!!systemId && input.mentionedUserIds.includes(systemId))
+    || legacyDeftyMention(input.content)
+    || (direct && !!systemId && peer === systemId && systemId !== input.userId);
+  const followSpaceType = !explicit && input.parentId &&
+    (roomType === 'public' || roomType === 'private' || roomType === 'group_dm') ? roomType : null;
+  return {explicit, followSpaceType, direct};
+}
+
+async function resolveExplicitDeftyWake(params: DeftyWakeInput): Promise<boolean> {
+  let systemId: string | undefined;
   if (params.mentionedUserIds.length > 0) {
-    const deftyMatch = await db
+    const [deftyMatch] = await db
       .select({ id: users.id })
       .from(users)
-      .where(and(
-        inArray(users.id, params.mentionedUserIds),
-        eq(users.email, DEFTY_EMAIL),
-      ))
+      .where(deftyIdentity(params.mentionedUserIds))
       .limit(1);
-    if (deftyMatch.length > 0) return true;
+    systemId = deftyMatch?.id;
   }
-  // Backwards-compat fallback: legacy `<@agent|Deft>` and freeform `@defty`/`@deft`/`@agent` still trigger Defty;
-  // an email address at such a name does not.
-  if (/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b|<@agent\|Defty?>/iu.test(params.content)) return true;
+  if (deftyWakeDecision(params, {systemId}).explicit) return true;
   const [spaceRow] = await db.select({ type: spaces.type })
     .from(spaces).where(and(eq(spaces.id, params.spaceId), eq(spaces.org_id, params.orgId))).limit(1);
-  if (spaceRow && (spaceRow.type === 'dm' || spaceRow.type === 'agent_conversation')) {
+  const roomType = spaceRow?.type;
+  if (deftyWakeDecision(params, {roomType}).direct) {
     const deftyUserId = await ensureDeftyMembership(params.orgId);
     if (deftyUserId !== params.userId) {
       const [deftyMember] = await db.select({ user_id: spaceMembers.user_id })
         .from(spaceMembers)
         .where(and(eq(spaceMembers.space_id, params.spaceId), eq(spaceMembers.user_id, deftyUserId)))
         .limit(1);
-      if (deftyMember) return true;
+      // The first read already settled mentions. A newly provisioned direct
+      // identity is evidence only for the membership read.
+      if (deftyMember) return deftyWakeDecision(params, {roomType, systemId:deftyUserId, peer:deftyMember.user_id}).explicit;
     }
   }
   return false;
@@ -236,17 +256,36 @@ export async function planDeftyWake(input: DeftyWakeInput): Promise<DeftyWakePla
     if (!input.parentId) return none;
     const [spaceRow] = await db.select({ type: spaces.type })
       .from(spaces).where(and(eq(spaces.id, input.spaceId), eq(spaces.org_id, input.orgId))).limit(1);
-    const followable = spaceRow && (spaceRow.type === 'public' || spaceRow.type === 'private' || spaceRow.type === 'group_dm');
-    if (!followable) return none;
+    const {followSpaceType} = deftyWakeDecision(input, {roomType:spaceRow?.type});
+    if (!followSpaceType) return none;
     // Resolved now, outside the message transaction: step 2 must not take a
     // second pooled connection while the transaction holds one (four
     // concurrent follow-ups would otherwise exhaust the ordinary pool).
-    return { ...none, followSpaceType: spaceRow.type, ...(await resolveDeftyProvider(input.orgId)) };
+    return { ...none, followSpaceType, ...(await resolveDeftyProvider(input.orgId)) };
   }
   return { explicit, followSpaceType: null, ...(await resolveDeftyProvider(input.orgId)) };
 }
 
 type WakeTransaction = CoreDatabaseTransaction;
+
+function legacyDeftyMention(content:string) {
+  return /(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b|<@agent\|Defty?>/iu.test(content);
+}
+
+// MCP has already locked the room, ruled out a seal and verified the exact
+// direct peer. Use the same snapshot for group recipients and thread follow.
+export async function planLockedMcpWake(tx: WakeTransaction, input: DeftyWakeInput,
+  {explicit, followSpaceType}: ReturnType<typeof deftyWakeDecision>): Promise<DeftyWakePlan> {
+  if (!explicit && !followSpaceType) {
+    return {explicit, followSpaceType, providerReason:null, providerReady:false, orgName:'Unknown'};
+  }
+  // Readiness and the unavailable reply need only the route and its key.
+  // Never acquire a second pool connection or invoke a provider here.
+  const [org] = await tx.select({config:orgs.ai_config,name:orgs.name}).from(orgs).where(eq(orgs.id,input.orgId));
+  const providerReason = resolveReasonProviderFromConfig(decodeOrgAIConfig((org?.config ?? {}) as OrgAIConfigStored));
+  const providerReady = Boolean(providerReason.apiKey) || providerReason.provider === 'ollama';
+  return {explicit,followSpaceType,providerReason,providerReady,orgName:org?.name ?? 'Unknown'};
+}
 
 /** What step 2 decided; step 3 needs it for the no-provider reply. */
 export type DeftyWakeOutcome = {

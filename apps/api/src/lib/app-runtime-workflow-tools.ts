@@ -74,6 +74,10 @@ async function toolResult(use: () => Promise<unknown>): Promise<ToolResult> {
   }
 }
 export function humanRuntimeWorkflowTool(name: RuntimeWorkflowTool, args: unknown, ctx: HumanToolContext) {
+  if (name === 'app_action_batch_cancel' && ctx.token_id && runtimeWorkflowHasScopes(name, ctx.scopes)
+      && typeof args === 'object' && args !== null && Object.hasOwn(args, 'idempotency_key')) {
+    return import('./mcp-tools/human/unkeyed-policy.js').then(({ rejectKey }) => rejectKey(ctx));
+  }
   return toolResult(() => executeRuntimeWorkflowTool(name, args, humanModuleActor({
     orgId: ctx.org_id, userId: ctx.user_id, role: ctx.role, source: 'mcp', scopes: ctx.scopes,
   }), { token_id: ctx.token_id, token_kind: ctx.principal_kind === 'oauth' ? 'oauth' : 'mcp', scopes: ctx.scopes }));

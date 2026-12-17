@@ -415,7 +415,7 @@ export class AppRunAttemptRunner implements AppRunAttemptScheduler {
         if(!await authorizeReleasedAppDataAction({org_id:input.org_id,run_id:run.id,owner_id:run.initiating_actor_id,
           installation_id:authority.pin.app_installation_id,app_version_id:authority.pin.app_version_id,
           grant_snapshot_id:authority.grant_snapshot_id,runtime_registration_id:authority.pin.runtime_registration_id,
-          runtime_binding_id:authority.pin.runtime_binding_id,operation_name:reviewedAction.action_key,input:pins}))return null;
+          runtime_binding_id:authority.pin.runtime_binding_id,operation_name:reviewedAction.action_key,input:pins},tx))return null;
       }
       const clock = await samplePrivateAccessClock(tx, this.now);
       let payload: RetainedActionPayload | null;
@@ -493,7 +493,7 @@ export class AppRunAttemptRunner implements AppRunAttemptScheduler {
           if (!await authorizeReleasedAppDataAction({ org_id: input.org_id, run_id:run.id,owner_id: run.initiating_actor_id,
             installation_id: authority.pin.app_installation_id, app_version_id: authority.pin.app_version_id,
             grant_snapshot_id: authority.grant_snapshot_id, runtime_registration_id: authority.pin.runtime_registration_id,
-            runtime_binding_id: authority.pin.runtime_binding_id, operation_name: action.action_key, input: exact })) return null;
+            runtime_binding_id: authority.pin.runtime_binding_id, operation_name: action.action_key, input: exact },tx)) return null;
         }
         const clock = await samplePrivateAccessClock(tx, this.now);
         const deadlines = [attempt.lease_expires_at, run.input_expires_at, run.result_expires_at,
@@ -514,7 +514,12 @@ export class AppRunAttemptRunner implements AppRunAttemptScheduler {
       });
       afterCommit();
       return result;
-    } catch { return null; }
+    } catch (error) {
+      if (error instanceof AppRunError && ['APP_RUN_ACCESS_DENIED','APP_RUN_AUTHORIZATION_STALE'].includes(error.code)) return null;
+      const {propagateReleaseFailure}=await import('./app-data-authority.js');
+      propagateReleaseFailure(error);
+      return null;
+    }
   }
 
   async #retainedRuntimePayload(tx: AppRunTransaction, input: AppRuntimeAttemptIdentity,
@@ -817,7 +822,7 @@ export class AppRunAttemptRunner implements AppRunAttemptScheduler {
         if(!await authorizeReleasedAppDataAction({org_id:input.org_id,run_id:run.id,owner_id:run.initiating_actor_id,
           installation_id:authority.pin.app_installation_id,app_version_id:authority.pin.app_version_id,
           grant_snapshot_id:authority.grant_snapshot_id,runtime_registration_id:authority.pin.runtime_registration_id,
-          runtime_binding_id:authority.pin.runtime_binding_id,operation_name:reviewedAction.action_key,input:pins}))return false;
+          runtime_binding_id:authority.pin.runtime_binding_id,operation_name:reviewedAction.action_key,input:pins},tx))return false;
       }
       if (attempt.state !== 'provider_call_started' || !attempt.lease_expires_at
         || attempt.lease_expires_at <= this.now()) return false;
@@ -1261,7 +1266,7 @@ export class AppRunAttemptRunner implements AppRunAttemptScheduler {
       if(runtime&&authority&&action&&(Object.hasOwn(action.input_schema.properties,'record_action_version')||Object.hasOwn(action.input_schema.properties,'resource_action_version'))){
         const exact=parseRuntimeObjectInput(action.input_schema,await this.secretRepository.readInput(orgId,run.id,tx));
         const {authorizeReleasedAppDataAction}=await import('./app-data-authority.js');
-        if(!await authorizeReleasedAppDataAction({org_id:orgId,run_id:run.id,owner_id:run.initiating_actor_id,installation_id:authority.pin.app_installation_id,app_version_id:authority.pin.app_version_id,grant_snapshot_id:authority.grant_snapshot_id,runtime_registration_id:authority.pin.runtime_registration_id,runtime_binding_id:authority.pin.runtime_binding_id,operation_name:action.action_key,input:exact}))return false;
+        if(!await authorizeReleasedAppDataAction({org_id:orgId,run_id:run.id,owner_id:run.initiating_actor_id,installation_id:authority.pin.app_installation_id,app_version_id:authority.pin.app_version_id,grant_snapshot_id:authority.grant_snapshot_id,runtime_registration_id:authority.pin.runtime_registration_id,runtime_binding_id:authority.pin.runtime_binding_id,operation_name:action.action_key,input:exact},tx))return false;
       }
       const futureDeadline=runtime?(await optionalFutureRecordAction(tx,orgId,run.id))?.dispatch_lifetime_expires_at?.getTime():undefined;
       const renewalDeadline=runtime?Math.min(this.now().getTime()+boundedLeaseMs(this.leaseMs),futureDeadline??Infinity,run.input_expires_at.getTime(),run.result_expires_at.getTime(),...(action?.owner_target_consent_expires_at?[action.owner_target_consent_expires_at.getTime()]:[]),...(authority?.attachment_authority?[authority.attachment_authority.session_expires_at.getTime()]:[])):now.getTime()+boundedLeaseMs(this.leaseMs);

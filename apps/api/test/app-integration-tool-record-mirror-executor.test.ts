@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mock } from 'node:test';
+import { registerHooks } from 'node:module';
 import { buildRecordMirrorNomination } from '../src/lib/app-integration-tool-runtime.js';
 import type { AppIntegrationToolDeclaration } from '../../../packages/app-kit/src/app-integration-tools.js';
 
@@ -55,6 +56,15 @@ test('buildRecordMirrorNomination never names a mirror, account or lifetime from
 test('nominateRecordMirror lands exactly one pending card for a valid nomination', async () => {
   let cardWritten = false;
   let principalSeen: unknown = null;
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL === import.meta.url && specifier === '../src/lib/app-integration-tool-authority.js') {
+        return { shortCircuit: true, url: new URL('../src/lib/app-integration-tool-authority.ts?actual', import.meta.url).href };
+      }
+      return next(specifier, context);
+    },
+  });
+  const actual = await import('../src/lib/app-integration-tool-authority.js').finally(() => hook.deregister());
   mock.module(new URL('../src/lib/db.ts', import.meta.url).href, {
     namedExports: {
       db: { transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn({
@@ -64,6 +74,7 @@ test('nominateRecordMirror lands exactly one pending card for a valid nomination
   });
   mock.module(new URL('../src/lib/app-integration-tool-authority.ts', import.meta.url).href, {
     namedExports: {
+      ...actual,
       currentAppIntegrationToolPrincipal: async (_tx: unknown, caller: unknown) => { principalSeen = caller; return { identity: 'agent', expires_at: Date.now() + 60_000 }; },
     },
   });

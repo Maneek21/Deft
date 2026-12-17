@@ -33,9 +33,9 @@ function fixture(entryCheck=false){
 
 test('default callback keeps both full checks; optional entry admission still requires full current and final authentication',async()=>{
  const ordinary=fixture();assert.equal((await ordinary.callback()).allowed,true);
- assert.deepEqual(ordinary.calls,['full','journal','current','journal','full']);
+ assert.deepEqual(ordinary.calls,['full','journal','current','journal','full','current','journal']);
  const fast=fixture(true);assert.equal((await fast.callback()).allowed,true);
- assert.deepEqual(fast.calls,['entry','journal','current','journal','full']);
+ assert.deepEqual(fast.calls,['entry','journal','current','journal','full','current','journal']);
 });
 
 test('bad entry credentials stop before journal reads and every current/final revocation withholds the allowed result',async()=>{

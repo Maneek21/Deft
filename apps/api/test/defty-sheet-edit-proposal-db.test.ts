@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import { persistAgentReplyWithActions, validateRegisteredProposalAction } from '../src/lib/agent-action-proposals.js';
 import { closeDb } from '../src/lib/db.js';
-import { HUMAN_TOOLS, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
+import { createDocumentFromParams } from '../src/lib/agent-document-write-tools.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { resolvePendingActionTargets } from '../src/workers/handlers/agent-reply.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
@@ -49,16 +49,33 @@ async function spreadsheet(title: string): Promise<string> {
   const prev = process.env.DEFT_SHEETS_ENABLED;
   process.env.DEFT_SHEETS_ENABLED = 'true';
   try {
-    const ctx: HumanToolContext = { org_id: fx.orgId, user_id: fx.people.member, role: 'member', scopes: ['read:workspace', 'write:workspace'], token_id: `r-${randomUUID()}`, principal_kind: 'human' };
-    const result = await HUMAN_TOOLS.document_create!({
+    const params = {
       title, kind: 'spreadsheet', drive_id: fx.workspaceDriveId,
       columns: [{ name: 'Item', type: 'text' }, { name: 'Cost', type: 'number' }],
       initial_rows: [['Catering', 800], ['Printing', 150]],
-      idempotency_key: `r-${randomUUID()}`,
-    }, ctx);
-    const text = result.content[0]?.text ?? '';
-    assert.notEqual(result.isError, true, text);
-    return JSON.parse(text).document_id as string;
+    };
+    const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
+    const { HUMAN_TOOLS } = await import('../src/lib/mcp-tools/human.js');
+    const userId = fx.people.member;
+    const scopes = ['read:workspace', 'write:workspace'];
+    const { tokenId } = await issuePersonalMcpToken({ orgId: fx.orgId, userId, createdBy: userId, scopes, name: 'Defty sheet fixture' });
+    try {
+      const counts = () => Promise.all(['documents', 'document_spreadsheets', 'document_versions', 'document_shares',
+        'agent_actions', 'job_queue', 'notifications', 'native_create_requests'].map(async table =>
+        (await fx.client.query('SELECT count(*) FROM ' + table + ' WHERE org_id = $1', [fx.orgId])).rows));
+      const before = await counts();
+      const held = await HUMAN_TOOLS.document_create!({ ...params, idempotency_key: `r-${randomUUID()}` }, {
+        org_id: fx.orgId, user_id: userId, role: 'member', scopes, token_id: tokenId, principal_kind: 'human',
+      });
+      assert.equal(held.isError, true);
+      assert.equal(JSON.parse(held.content[0]!.text).code, 'UNKNOWN_COMPLETION');
+      assert.deepEqual(await counts(), before);
+    } finally {
+      await fx.client.query('DELETE FROM mcp_tokens WHERE org_id = $1 AND id = $2', [fx.orgId, tokenId]);
+    }
+    const result = await createDocumentFromParams({ orgId: fx.orgId, creatorId: userId, params });
+    assert.ok(result.ok, JSON.stringify(result));
+    return result.documentId;
   } finally {
     if (prev === undefined) delete process.env.DEFT_SHEETS_ENABLED;
     else process.env.DEFT_SHEETS_ENABLED = prev;

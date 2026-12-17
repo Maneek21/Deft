@@ -1,3 +1,4 @@
+import { visibleLiveMemberForOrg } from '../../member-visibility.js';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { events, messages, projects, spaceMembers, spaces, tasks } from '@deft/db/schema';
@@ -11,6 +12,9 @@ import { toPlainText } from '../../plain-text.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../../people-visibility.js';
 
 export type HumanToolContext = {
+  /** Server performance.now() at ingress. Absent for direct non-HTTP callers. */
+  readonly requestStartedAtMs?: number;
+  readonly afterResponse?: (finish: () => Promise<void>) => void;
   org_id: string;
   user_id: string;
   role: 'owner' | 'admin' | 'member' | 'guest';
@@ -265,14 +269,15 @@ export async function resolveActiveMember(
 
   if (userId || email) {
     const rows = await db.execute(sql`
-      SELECT u.id, u.name, u.email
+      SELECT users.id, users.name, users.email
       FROM org_members om
-      JOIN users u ON u.id = om.user_id
+      JOIN users ON users.id = om.user_id
       WHERE om.org_id = ${ctx.org_id}
         AND om.is_active = true
-        AND (${userId ? sql`u.id = ${userId}` : sql`lower(u.email) = ${email}`})
-        AND ${personVisibleSql(viewer, sql`u.id`)}
-      ORDER BY u.is_agent ASC, u.name ASC
+        AND ${visibleLiveMemberForOrg(sql`om.org_id`)}
+        AND (${userId ? sql`users.id = ${userId}` : sql`lower(users.email) = ${email}`})
+        AND ${personVisibleSql(viewer, sql`users.id`)}
+      ORDER BY users.is_agent ASC, users.name ASC
       LIMIT 1
     `);
     const match = withoutHiddenEmails(viewer, ((rows as any).rows ?? []) as Array<{ id: string; name: string | null; email: string | null }>, (row) => row.id)[0] ?? null;
@@ -280,13 +285,14 @@ export async function resolveActiveMember(
   }
 
   const rows = await db.execute(sql`
-    SELECT u.id, u.name, u.email
+    SELECT users.id, users.name, users.email
     FROM org_members om
-    JOIN users u ON u.id = om.user_id
+    JOIN users ON users.id = om.user_id
     WHERE om.org_id = ${ctx.org_id}
       AND om.is_active = true
-      AND ${personVisibleSql(viewer, sql`u.id`)}
-    ORDER BY u.is_agent ASC, u.name ASC
+      AND ${visibleLiveMemberForOrg(sql`om.org_id`)}
+      AND ${personVisibleSql(viewer, sql`users.id`)}
+    ORDER BY users.is_agent ASC, users.name ASC
     LIMIT 200
   `);
   const members = withoutHiddenEmails(viewer, ((rows as any).rows ?? []) as Array<{ id: string; name: string | null; email: string | null }>, (row) => row.id);

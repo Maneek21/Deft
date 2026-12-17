@@ -1,28 +1,33 @@
+import { rejectKey, suppliedKey } from '../unkeyed-policy.js';
+import { visibleLiveMemberForOrg } from '../../../member-visibility.js';
+import { activeHumanMemberSql, readableSourceIds, readableSourceMessageCondition, withActiveReplay } from './tasks.js';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, or, sql } from 'drizzle-orm';
-import { db } from '../../../db.js';
-import { messages, orgMembers, orgs, projects, users, wikiCitations, wikiOpsLog, wikiPages, wikiPageVersions } from '@deft/db/schema';
+import { db, type DbTransaction } from '../../../db.js';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
+import { McpWriteError } from '../../../mcp-intent.js';
+import { messages, orgMembers, projects, spaceMembers, spaces, users, wikiCitations, wikiOpsLog, wikiPages, wikiPageVersions } from '@deft/db/schema';
 import { retrieveContext, type ContextResult } from '../../../retrieve-context.js';
 import { visibleProjectSql } from '../../../project-visibility.js';
-import { visibleWikiPageCondition } from '../../../wiki-visibility.js';
+import { visibleWikiPageCondition, writableWikiPageCondition } from '../../../wiki-visibility.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql } from '../../../wiki-provenance.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { listTeamSummaries } from '../../team-context.js';
 import { calendarDayInZone, resolveViewerTimezone } from '../../../task-dates.js';
-import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../../../people-visibility.js';
-import { GUEST_ORG_MEMORY_ERROR, isGuestRole } from '../../../guest-org-memory.js';
+import { getActiveOrgMembership } from '../../../org-membership.js';
+import { activeWorkspace, resolveHumanSpace } from './people.js';
+import { personVisibleSql, withoutHiddenEmails } from '../../../people-visibility.js';
+import { GUEST_ORG_MEMORY_ERROR } from '../../../guest-org-memory.js';
+import { isGuestRole } from '../../../people-visibility-sql.js';
+import { readableSpaceSql } from '../../../space-membership.js';
 import {
   type HumanToolContext,
   hasScope,
   requireScope,
   userCanSeeSpace,
   cleanSnippet,
-  resolveVisibleSpace,
-  verifyReadableSourceMessage,
   type HumanToolDescriptor,
 } from '../shared.js';
-import { withIdempotency } from '../idempotency.js';
 import { personalRetryKey } from '../schema-helpers.js';
 
 function validWikiType(value: unknown): value is 'concept' | 'entity' | 'decision' | 'resource' | 'procedure' | 'preference' | 'fact' {
@@ -202,39 +207,40 @@ function mergeHumanWikiSnippets(existing: HumanWikiSnippet[], additions: HumanWi
 export async function humanPlatformContext(args: { trigger?: HumanTriggerDescriptor }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace');
   if (scopeError) return scopeError;
+  const workspace = await activeWorkspace(ctx);
+  if (!workspace) return errorResult('Workspace membership required');
+  const {org, user: me, role} = workspace;
   const trigger = args.trigger;
   const spaceId = trigger?.space_id?.trim() || undefined;
   if (spaceId && !(await userCanSeeSpace(ctx, spaceId))) {
     return errorResult(`platform_context: user cannot access space ${spaceId}`);
   }
 
-  const [org] = await db.select({ id: orgs.id, name: orgs.name }).from(orgs).where(eq(orgs.id, ctx.org_id)).limit(1);
-  if (!org) return errorResult('Org not found');
-  const [me] = await db.select({ id: users.id, name: users.name, email: users.email }).from(users).where(eq(users.id, ctx.user_id)).limit(1);
   // A guest's teammates are the people who share a space with them, without
   // their email addresses (lib/people-visibility.ts).
-  const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
+  const viewer = {orgId: ctx.org_id, userId: ctx.user_id, guest: isGuestRole(role)};
   const teammates = withoutHiddenEmails(viewer, await db
     .select({ id: users.id, name: users.name, email: users.email, role: orgMembers.role, is_agent: users.is_agent })
     .from(orgMembers)
     .innerJoin(users, eq(users.id, orgMembers.user_id))
-    .where(and(eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.is_active, true), personVisibleSql(viewer, users.id)))
+    .where(and(eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.is_active, true), activeHumanMemberSql(ctx),
+      visibleLiveMemberForOrg(orgMembers.org_id), personVisibleSql(viewer, users.id)))
     .limit(100), (row) => row.id);
   const activeProjects = await db
     .select({ id: projects.id, name: projects.name, prefix: projects.prefix })
     .from(projects)
-    .where(and(eq(projects.org_id, ctx.org_id), eq(projects.is_archived, false), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id)))
+    .where(and(eq(projects.org_id, ctx.org_id), eq(projects.is_archived, false), eq(projects.is_deleted, false), activeHumanMemberSql(ctx), visibleProjectSql(ctx.user_id)))
     .orderBy(desc(projects.updated_at))
     .limit(25);
 
   let queryText = '';
-  if (hasScope(ctx, 'read:wiki') && trigger?.triggering_message_id) {
+  if (hasScope(ctx, 'read:wiki') && hasScope(ctx, 'read:messages') && trigger?.triggering_message_id) {
     const [msg] = await db
       .select({ content: messages.content, space_id: messages.space_id })
       .from(messages)
-      .where(and(eq(messages.id, trigger.triggering_message_id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
+      .where(readableSourceMessageCondition(ctx, trigger.triggering_message_id))
       .limit(1);
-    if (msg && (await userCanSeeSpace(ctx, msg.space_id))) {
+    if (msg) {
       queryText = msg.content;
     }
   }
@@ -307,7 +313,7 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
           .where(and(
             eq(wikiPages.org_id, ctx.org_id),
             eq(wikiPages.is_deleted, false),
-            visibleWikiPageCondition(ctx.user_id),
+            activeHumanMemberSql(ctx), visibleWikiPageCondition(ctx.user_id, ctx.org_id),
             or(
               eq(wikiPages.scope, 'org'),
               and(eq(wikiPages.scope, 'user'), eq(wikiPages.user_id, ctx.user_id)),
@@ -338,6 +344,10 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
           agent_employee_id: row.agent_employee_id,
         }));
       }
+      const sources = await readableSourceIds(ctx, wikiSnippets.map(item => item.origin_message_id));
+      for (const item of wikiSnippets) {
+        if (!item.origin_message_id || !sources.has(item.origin_message_id)) item.origin_message_id = null;
+      }
     } catch (err) {
       console.warn('[human-mcp] platform_context wiki packet build failed:');
       wikiSnippets = [];
@@ -346,7 +356,7 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
 
   let teamSummaries: Array<Record<string, unknown>> = [];
   try {
-    teamSummaries = (await listTeamSummaries(ctx, { limit: 20 })).map((team) => ({
+    teamSummaries = (await listTeamSummaries({...ctx, role}, { limit: 20 })).map((team) => ({
       id: team.id,
       name: team.name,
       handle: team.handle,
@@ -374,7 +384,7 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
     generated_at: new Date().toISOString(),
     date: calendarDayInZone(await resolveViewerTimezone({ userId: ctx.user_id, orgId: ctx.org_id })),
     org,
-    user: { ...me, role: ctx.role },
+    user: { ...me, role },
     teammates,
     active_projects: activeProjects,
     teams: teamSummaries,
@@ -418,6 +428,7 @@ export async function humanMemoryRecall(
   const limit = Math.min(Math.max(1, args.limit ?? 10), 25);
   const spaceId = args.space_id?.trim() || undefined;
   const includeOrg = args.include_org !== false;
+  if (!await getActiveOrgMembership(ctx.org_id, ctx.user_id)) return textResult([]);
   if (spaceId && !(await userCanSeeSpace(ctx, spaceId))) {
     return errorResult(`memory_recall: user cannot access space ${spaceId}`);
   }
@@ -433,6 +444,7 @@ export async function humanMemoryRecall(
     hybrid: false,
   });
   const scope = args.scope ?? 'all';
+  const sources = await readableSourceIds(ctx, rows.map(row => row.metadata?.origin_message_id));
 
   return textResult(rows
     .filter((row) => row.source_type === 'wiki_page')
@@ -454,7 +466,8 @@ export async function humanMemoryRecall(
         confidence: row.confidence ?? 1.0,
         space_id: row.metadata?.space_id ?? null,
         origin_space_id: row.metadata?.origin_space_id ?? null,
-        origin_message_id: row.metadata?.origin_message_id ?? null,
+        origin_message_id: typeof row.metadata?.origin_message_id === 'string' && sources.has(row.metadata.origin_message_id)
+          ? row.metadata.origin_message_id : null,
         created_via: row.metadata?.created_via ?? null,
         matched_space_id: row.metadata?.matched_space_id ?? null,
       };
@@ -465,7 +478,7 @@ export async function humanMemoryList(args: { type?: string; limit?: number }, c
   const scopeError = requireScope(ctx, 'read:wiki');
   if (scopeError) return scopeError;
   const limit = Math.min(Math.max(1, args.limit ?? 25), 100);
-  const conditions = [eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(ctx.user_id)];
+  const conditions = [eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.is_deleted, false), activeHumanMemberSql(ctx), visibleWikiPageCondition(ctx.user_id, ctx.org_id)];
   if (args.type) conditions.push(eq(wikiPages.type, args.type as any));
   const rows = await db
     .select({ slug: wikiPages.slug, title: wikiPages.title, summary: wikiPages.summary, type: wikiPages.type, updated_at: wikiPages.updated_at })
@@ -476,11 +489,51 @@ export async function humanMemoryList(args: { type?: string; limit?: number }, c
   return textResult(rows);
 }
 
+type MemoryInput = { title: string; body: string; type?: string; confidence?: number };
+
+/** Platform must validate the stable credential inside this transaction. */
+export function memoryWriteAdapter(ctx: HumanToolContext, input: MemoryInput, credential: (tx: DbTransaction) => Promise<boolean>) {
+  const { title, body, type = 'fact', confidence = 0.8 } = input;
+  if (!title.trim() || !body.trim() || !validWikiType(type) || !Number.isFinite(confidence)) {
+    throw new McpWriteError('VALIDATION_ERROR');
+  }
+  return {
+    async authorize(tx: DbTransaction) {
+      if (!hasScope(ctx, 'write:wiki') || !await credential(tx)) return false;
+      const [member] = await tx.select({ role: orgMembers.role }).from(orgMembers).where(and(
+        eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.user_id, ctx.user_id), eq(orgMembers.is_active, true),
+      )).for('share');
+      return !!member && ['member', 'admin', 'owner'].includes(member.role);
+    },
+    async effect(tx: DbTransaction) {
+      const id = randomUUID();
+      const slug = (slugify(title) || 'memory') + '-' + id.slice(0, 8);
+      await tx.insert(wikiPages).values({
+        id, org_id: ctx.org_id, scope: 'org', type, title: title.trim(), slug, summary: body.slice(0, 240),
+        content: body, confidence, metadata: { created_via: 'human_mcp', user_id: ctx.user_id },
+      });
+      return id;
+    },
+    async project(tx: DbTransaction, id: string) {
+      const visible = and(eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.id, id),
+        eq(wikiPages.is_deleted, false), activeHumanMemberSql(ctx), visibleWikiPageCondition(ctx.user_id, ctx.org_id));
+      if (!hasScope(ctx, 'read:wiki')) {
+        const [row] = await tx.select({id: wikiPages.id}).from(wikiPages).where(visible);
+        return row ? {created: true} : undefined;
+      }
+      const [page] = await tx.select({ slug: wikiPages.slug, created_at: wikiPages.created_at })
+        .from(wikiPages).where(visible);
+      return page;
+    },
+  };
+}
+
 export async function humanMemoryWrite(args: { title?: string; body?: string; type?: string; confidence?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:wiki');
   if (scopeError) return scopeError;
   // W2-AI-001: memory_write always writes org scope; a guest never does.
   if (isGuestRole(ctx.role)) return errorResult(`memory_write: ${GUEST_ORG_MEMORY_ERROR}`);
+  if (suppliedKey(args)) return rejectKey(ctx);
   if (!args.title?.trim()) return errorResult('memory_write requires title');
   if (!args.body?.trim()) return errorResult('memory_write requires body');
   if (isKnowledgePageTooLong(args.body)) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
@@ -488,13 +541,47 @@ export async function humanMemoryWrite(args: { title?: string; body?: string; ty
   const slugBase = args.title.toLowerCase().replace(/[^a-z0-9\s-]/g, '').replace(/\s+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 80);
   const slug = `${slugBase || 'memory'}-${Math.random().toString(36).slice(2, 8)}`;
   const id = randomUUID();
-  await db.execute(sql`
+  const inserted = await db.execute(sql`
     INSERT INTO wiki_pages
       (id, org_id, scope, agent_employee_id, type, title, slug, summary, content, confidence, version, is_deleted, created_at, updated_at, metadata)
-    VALUES
-      (${id}, ${ctx.org_id}, 'org', NULL, ${type}, ${args.title.trim()}, ${slug}, ${args.body.slice(0, 240)}, ${args.body}, ${args.confidence ?? 0.8}, 1, false, now(), now(), ${JSON.stringify({ created_via: 'human_mcp', user_id: ctx.user_id })}::jsonb)
+    SELECT ${id}, ${ctx.org_id}, 'org', NULL, ${type}, ${args.title.trim()}, ${slug}, ${args.body.slice(0, 240)}, ${args.body}, ${args.confidence ?? 0.8}, 1, false, now(), now(), ${JSON.stringify({ created_via: 'human_mcp', user_id: ctx.user_id })}::jsonb
+    FROM org_members writer WHERE writer.org_id = ${ctx.org_id} AND writer.user_id = ${ctx.user_id}
+      AND writer.is_active AND writer.role IN ('member','admin','owner')
+    RETURNING id
   `);
+  if (!inserted.rows.length) return errorResult(`memory_write: ${GUEST_ORG_MEMORY_ERROR}`);
+  if (!hasScope(ctx, 'read:wiki')) return textResult({created: true});
   return textResult({ slug, created_at: new Date().toISOString() });
+}
+
+function wikiWriteResult(ctx: HumanToolContext, operation: 'created' | 'updated', page: typeof wikiPages.$inferSelect | undefined) {
+  if (!page) throw new McpWriteError('INVALID_EFFECT_RESULT');
+  if (!hasScope(ctx, 'read:wiki')) return textResult({operation, id: page.id});
+  return textResult({operation, id: page.id, slug: page.slug, title: page.title, version: page.version,
+    url: `/knowledge?slug=${encodeURIComponent(page.slug)}`});
+}
+
+function replayWikiPage(ctx: HumanToolContext) {
+  const reference = (result: ToolResult) => {
+    try {
+      const { operation, id } = JSON.parse(result.content[0]!.text);
+      if (typeof id === 'string' && ['created', 'updated'].includes(operation)) return textResult({ operation, id });
+    } catch { /* A missing reference has no current projection. */ }
+    return errorResult('Wiki page not found');
+  };
+  return {
+    storedAs: reference,
+    async replay(result: ToolResult) {
+      const ref = reference(result);
+      if (ref.isError) return ref;
+      const { id, operation } = JSON.parse(ref.content[0]!.text) as {id: string; operation: string};
+      const [page] = await db.select({ id: wikiPages.id, title: wikiPages.title, slug: wikiPages.slug, version: wikiPages.version })
+        .from(wikiPages).where(and(eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.id, id), eq(wikiPages.is_deleted, false),
+          activeHumanMemberSql(ctx), visibleWikiPageCondition(ctx.user_id, ctx.org_id)));
+      if (!page) return errorResult('Wiki page not found');
+      return hasScope(ctx, 'read:wiki') ? textResult({ operation, ...page, url: `/knowledge?slug=${encodeURIComponent(page.slug)}` }) : ref;
+    },
+  };
 }
 
 type HumanWikiUpsertArgs = {
@@ -516,6 +603,11 @@ type HumanWikiUpsertArgs = {
 export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:wiki');
   if (scopeError) return scopeError;
+  const sourceMessageId = args.source_message_id?.trim() || null;
+  if (sourceMessageId) {
+    const sourceScopeError = requireScope(ctx, 'read:messages');
+    if (sourceScopeError) return sourceScopeError;
+  }
   const title = args.title?.trim();
   const content = (args.content ?? args.body ?? '').trim();
   if (!title) return errorResult('wiki_upsert requires title');
@@ -528,63 +620,98 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
     ? Math.max(0, Math.min(1, args.confidence))
     : 0.85;
 
-  return withIdempotency('wiki_upsert', args, ctx, async () => {
+  if (suppliedKey(args)) return rejectKey(ctx, true);
+  return withActiveReplay('wiki_upsert', args, ctx, async () => {
     let spaceId: string | null = null;
-    if (scope === 'space' || args.space_id || args.space_name) {
-      const spaceResult = await resolveVisibleSpace(ctx, args);
+    if ((args.space_id != null && args.space_id !== '') || args.space_name) {
+      const spaceResult = await resolveHumanSpace(ctx, args);
       if (spaceResult.error) return spaceResult.error;
       if (!spaceResult.space) return errorResult('wiki_upsert: space scope requires space_id or space_name');
       spaceId = spaceResult.space.id;
     }
 
-    let sourceMessage: { id: string; space_id: string; user_id: string; content: string } | null = null;
-    const sourceMessageId = args.source_message_id?.trim() || null;
-    if (sourceMessageId) {
-      const sourceError = await verifyReadableSourceMessage(ctx, sourceMessageId);
-      if (sourceError) return sourceError;
-      const [row] = await db
-        .select({ id: messages.id, space_id: messages.space_id, user_id: messages.user_id, content: messages.content })
-        .from(messages)
-        .where(and(eq(messages.id, sourceMessageId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
-        .limit(1);
-      sourceMessage = row ?? null;
-      if (!spaceId && scope === 'space') spaceId = sourceMessage?.space_id ?? null;
-    }
-
+    const sourceCondition = sourceMessageId ? readableSourceMessageCondition(ctx, sourceMessageId) : undefined;
+    const missingSource = () => errorResult('Source message not found or not visible');
     const requestedSlug = args.slug?.trim() ? slugify(args.slug.trim()) : null;
     const titleKey = title.toLowerCase();
-    const existingRows = await db.execute(sql`
-      SELECT *
+    const target = (room: string | null) => sql`
       FROM wiki_pages
       WHERE org_id = ${ctx.org_id}
         AND is_deleted = false
-        AND ${visibleWikiPageCondition(ctx.user_id)}
+        AND ${writableWikiPageCondition(ctx.user_id, ctx.org_id)}
         AND (${requestedSlug ? sql`slug = ${requestedSlug}` : sql`lower(title) = ${titleKey}`})
-        AND (${scope === 'space' ? sql`scope = 'space' AND space_id = ${spaceId}` : sql`scope = ${scope}`})
+        AND (${scope === 'space' ? sql`scope = 'space' AND space_id = ${room}` : sql`scope = ${scope}`})
       ORDER BY updated_at DESC
-      LIMIT 1
-    `);
-    const existing = (((existingRows as any).rows ?? []) as Array<Record<string, any>>)[0];
-    if (isKnowledgePageTooLong(content, existing?.id ? String(existing.content ?? '') : null)) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
-    const tags = Array.isArray(args.tags)
-      ? args.tags.map((tag) => String(tag).trim()).filter(Boolean).slice(0, 20)
-      : [];
-    const summary = args.summary?.trim() || content.slice(0, 240);
-    const nowMetadata = {
-      updated_via: 'human_mcp_upsert',
-      user_id: ctx.user_id,
-      source_message_id: sourceMessage?.id ?? null,
-    };
+      LIMIT 1`;
+    let initialSpaceId = spaceId;
+    if (sourceCondition) {
+      const [source] = await db.select({id: messages.id, space_id: messages.space_id}).from(messages).where(sourceCondition).limit(1);
+      if (!source) return missingSource();
+      if (!initialSpaceId && scope === 'space') initialSpaceId = source.space_id;
+    }
+    // Only an existing writable page can qualify for the stored-length exception.
+    if (isKnowledgePageTooLong(content)) {
+      if (scope === 'space' && !initialSpaceId) return errorResult('wiki_upsert: space scope requires space_id or space_name');
+      const {rows: [prior]} = await db.execute<{content: string}>(sql`SELECT content ${target(initialSpaceId)}`);
+      if (isKnowledgePageTooLong(content, prior?.content)) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
+    }
+    return db.transaction(async tx => {
+      const [member] = await tx.select({ role: orgMembers.role }).from(orgMembers).where(and(
+        eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.user_id, ctx.user_id), eq(orgMembers.is_active, true),
+      )).for('share');
+      if (!member) return errorResult('Workspace membership required');
+      if (scope === 'org' && isGuestRole(member.role)) return errorResult(`wiki_upsert: ${GUEST_ORG_MEMORY_ERROR}`);
+      if (spaceId) {
+        const readable = await tx.execute(sql`SELECT 1 FROM spaces s WHERE s.org_id = ${ctx.org_id}
+          AND s.id = ${spaceId} AND s.is_archived = false AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}`);
+        if (!readable.rows.length) return errorResult('space not found or not visible to user');
+      }
+      let sourceMessage: { id: string; space_id: string; user_id: string; content: string } | null = null;
+      if (sourceCondition) {
+        const [row] = await tx
+          .select({ id: messages.id, space_id: messages.space_id, user_id: messages.user_id, content: messages.content })
+          .from(messages)
+          .where(sourceCondition).limit(1);
+        if (!row) return missingSource();
+        sourceMessage = row;
+        if (!spaceId && scope === 'space') spaceId = sourceMessage?.space_id ?? null;
+      }
 
-    if (existing?.id) {
-      const page = await db.transaction(async (tx) => {
-        if (isKnowledgePageTooLong(content)) {
-          // Another save may have made an over-limit page shorter in the meantime.
-          const [current] = await tx.select({ content: wikiPages.content }).from(wikiPages)
-            .where(and(eq(wikiPages.id, String(existing.id)), eq(wikiPages.org_id, ctx.org_id))).for('no key update');
-          if (isKnowledgePageTooLong(content, current?.content)) return null;
-        }
-        const [row] = await tx.update(wikiPages)
+      if (scope === 'space') {
+        if (!spaceId) return errorResult('wiki_upsert: space scope requires space_id or space_name');
+        // Match requireSpaceMembership and retain the membership until commit.
+        const [joined] = await tx.select({id: spaceMembers.id}).from(spaceMembers)
+          .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
+          .where(and(eq(spaces.org_id, ctx.org_id), eq(spaces.is_archived, false),
+            eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, ctx.user_id))).for('share');
+        if (!joined) return errorResult('Not a member of this space');
+      }
+
+      const existingRows = await tx.execute(sql`SELECT * ${target(spaceId)} FOR UPDATE`);
+      const existing = (((existingRows as any).rows ?? []) as Array<Record<string, any>>)[0];
+      // A competing save may have shortened the page while this writer waited.
+      if (isKnowledgePageTooLong(content, existing?.id ? String(existing.content ?? '') : null)) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
+      const tags = Array.isArray(args.tags)
+        ? args.tags.map((tag) => String(tag).trim()).filter(Boolean).slice(0, 20)
+        : [];
+      const summary = args.summary?.trim() || content.slice(0, 240);
+      const nowMetadata = {
+        updated_via: 'human_mcp_upsert',
+        user_id: ctx.user_id,
+        source_message_id: sourceMessage?.id ?? null,
+      };
+
+      if (existing?.id) {
+        await tx.insert(wikiPageVersions).values({
+          page_id: String(existing.id),
+          version: Number(existing.version ?? 1),
+          title: String(existing.title),
+          content: String(existing.content ?? ''),
+          summary: existing.summary ?? null,
+          edited_by: ctx.user_id,
+        }).onConflictDoNothing();
+
+        const [page] = await tx.update(wikiPages)
           .set({
             title,
             content,
@@ -606,21 +733,62 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
           })
           .where(and(eq(wikiPages.id, String(existing.id)), eq(wikiPages.org_id, ctx.org_id)))
           .returning();
-        // The page row first, then its history, as every other save does.
-        await tx.insert(wikiPageVersions).values({
-          page_id: String(existing.id),
-          version: Number(existing.version ?? 1),
-          title: String(existing.title),
-          content: String(existing.content ?? ''),
-          summary: existing.summary ?? null,
-          edited_by: ctx.user_id,
-        }).onConflictDoNothing();
-        return row;
-      });
-      if (page === null) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
+
+        if (sourceMessage?.id && page?.id) {
+          await tx.insert(wikiCitations).values({
+            org_id: ctx.org_id,
+            page_id: page.id,
+            source_type: 'message',
+            source_id: sourceMessage.id,
+            source_space_id: sourceMessage.space_id,
+            source_user_id: sourceMessage.user_id,
+            excerpt: cleanSnippet(sourceMessage.content, 500),
+          });
+        }
+        if (page?.id) {
+          await tx.insert(wikiOpsLog).values({
+            org_id: ctx.org_id,
+            operation: 'human_mcp_upsert_update',
+            page_id: page.id,
+            performed_by: ctx.user_id,
+            details: { title, slug: page.slug, scope, source_message_id: sourceMessage?.id ?? null },
+          });
+        }
+        return wikiWriteResult(ctx, 'updated', page);
+      }
+
+      let slug = requestedSlug || slugify(title) || 'knowledge';
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const [conflict] = await tx
+          .select({ id: wikiPages.id })
+          .from(wikiPages)
+          .where(and(eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.slug, slug)))
+          .limit(1);
+        if (!conflict) break;
+        slug = `${requestedSlug || slugify(title) || 'knowledge'}-${randomUUID().replace(/-/g, '').slice(0, 6)}`;
+      }
+
+      const [page] = await tx.insert(wikiPages).values({
+        org_id: ctx.org_id,
+        scope: scope as any,
+        space_id: scope === 'space' ? spaceId : null,
+        origin_space_id: sourceMessage?.space_id ?? spaceId,
+        origin_message_id: sourceMessage?.id ?? null,
+        origin_user_id: sourceMessage?.user_id ?? null,
+        created_via: 'human_mcp_upsert',
+        user_id: scope === 'user' ? ctx.user_id : null,
+        type,
+        title,
+        slug,
+        summary,
+        content,
+        confidence,
+        metadata: nowMetadata,
+        tags,
+      }).returning();
 
       if (sourceMessage?.id && page?.id) {
-        await db.insert(wikiCitations).values({
+        await tx.insert(wikiCitations).values({
           org_id: ctx.org_id,
           page_id: page.id,
           source_type: 'message',
@@ -631,84 +799,18 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
         });
       }
       if (page?.id) {
-        await db.insert(wikiOpsLog).values({
+        await tx.insert(wikiOpsLog).values({
           org_id: ctx.org_id,
-          operation: 'human_mcp_upsert_update',
+          operation: 'human_mcp_upsert_create',
           page_id: page.id,
           performed_by: ctx.user_id,
           details: { title, slug: page.slug, scope, source_message_id: sourceMessage?.id ?? null },
         });
       }
-      return textResult({
-        operation: 'updated',
-        id: page?.id,
-        slug: page?.slug,
-        title: page?.title,
-        version: page?.version,
-        url: page?.slug ? `/knowledge?slug=${encodeURIComponent(page.slug)}` : undefined,
-      });
-    }
 
-    let slug = requestedSlug || slugify(title) || 'knowledge';
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      const [conflict] = await db
-        .select({ id: wikiPages.id })
-        .from(wikiPages)
-        .where(and(eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.slug, slug)))
-        .limit(1);
-      if (!conflict) break;
-      slug = `${requestedSlug || slugify(title) || 'knowledge'}-${randomUUID().replace(/-/g, '').slice(0, 6)}`;
-    }
-
-    const [page] = await db.insert(wikiPages).values({
-      org_id: ctx.org_id,
-      scope: scope as any,
-      space_id: scope === 'space' ? spaceId : null,
-      origin_space_id: sourceMessage?.space_id ?? spaceId,
-      origin_message_id: sourceMessage?.id ?? null,
-      origin_user_id: sourceMessage?.user_id ?? null,
-      created_via: 'human_mcp_upsert',
-      user_id: scope === 'user' ? ctx.user_id : null,
-      type,
-      title,
-      slug,
-      summary,
-      content,
-      confidence,
-      metadata: nowMetadata,
-      tags,
-    }).returning();
-
-    if (sourceMessage?.id && page?.id) {
-      await db.insert(wikiCitations).values({
-        org_id: ctx.org_id,
-        page_id: page.id,
-        source_type: 'message',
-        source_id: sourceMessage.id,
-        source_space_id: sourceMessage.space_id,
-        source_user_id: sourceMessage.user_id,
-        excerpt: cleanSnippet(sourceMessage.content, 500),
-      });
-    }
-    if (page?.id) {
-      await db.insert(wikiOpsLog).values({
-        org_id: ctx.org_id,
-        operation: 'human_mcp_upsert_create',
-        page_id: page.id,
-        performed_by: ctx.user_id,
-        details: { title, slug: page.slug, scope, source_message_id: sourceMessage?.id ?? null },
-      });
-    }
-
-    return textResult({
-      operation: 'created',
-      id: page?.id,
-      slug: page?.slug,
-      title: page?.title,
-      version: page?.version,
-      url: page?.slug ? `/knowledge?slug=${encodeURIComponent(page.slug)}` : undefined,
+      return wikiWriteResult(ctx, 'created', page);
     });
-  });
+  }, replayWikiPage(ctx));
 }
 
 export const knowledgeTools: HumanToolDescriptor[] = [

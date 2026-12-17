@@ -648,6 +648,9 @@ test(`App actions create governed Runs once and fail closed (${directRelations ?
       assert.equal(run.state, 'pending_approval');
       surfaceRuns.push({ surface, run });
     }
+    // Retain the same protected candidate and arguments used in the personal pending pair.
+    const personalRequest = { ...sharedInput, input_candidate: humanMcpShared.input_candidate };
+    const personalRequestBytes = JSON.stringify(personalRequest);
     const surfaceRun = (name: typeof callers[number]['name']) => {
       const found = surfaceRuns.find((item) => item.surface.name === name);
       if (!found) throw new Error(`${name} App Run is missing`);
@@ -886,6 +889,49 @@ test(`App actions create governed Runs once and fail closed (${directRelations ?
         })),
       });
     }
+    // Replay the original personal request only after the existing workers have
+    // completed. Count both persisted dispatch starts and calls to the sandbox.
+    const personalRunId = humanMcpRun.run.id;
+    const personalSnapshot = async () => {
+      const runs = await db.select({ id: appRuns.id, state: appRuns.state })
+        .from(appRuns).where(eq(appRuns.org_id, orgId)).orderBy(asc(appRuns.id));
+      const work = await db.select({ id: appRunAttempts.id, run: appRunAttempts.run_id, state: appRunAttempts.state })
+        .from(appRunAttempts).where(eq(appRunAttempts.org_id, orgId)).orderBy(asc(appRunAttempts.id));
+      const receipts = await db.select({ id: appRunReceipts.id, run: appRunReceipts.run_id, kind: appRunReceipts.receipt_kind })
+        .from(appRunReceipts).where(eq(appRunReceipts.org_id, orgId)).orderBy(asc(appRunReceipts.id));
+      const decisions = await db.select({ id: agentActions.id, run: agentActions.app_run_id, status: agentActions.approval_status })
+        .from(agentActions).where(and(eq(agentActions.org_id, orgId), eq(agentActions.source, 'app_run')))
+        .orderBy(asc(agentActions.id));
+      const dispatches = await db.select({ id: appRunEvents.id, run: appRunEvents.run_id })
+        .from(appRunEvents).where(and(eq(appRunEvents.org_id, orgId), eq(appRunEvents.event_type, 'provider_call_started')))
+        .orderBy(asc(appRunEvents.id));
+      return { runs, work, receipts, decisions, dispatches, pinned: pinnedRequests.length, provider: sandbox.callCount };
+    };
+    const completed = await personalSnapshot();
+    assert.deepEqual(completed.runs.filter(row => row.id === personalRunId), [{ id: personalRunId, state: 'succeeded' }]);
+    assert.equal(completed.work.filter(row => row.run === personalRunId).length, 1);
+    assert.deepEqual(completed.receipts.filter(row => row.run === personalRunId).map(row => row.kind).sort(),
+      ['approval', 'attempt_terminal']);
+    assert.deepEqual(completed.decisions.filter(row => row.run === personalRunId).map(row => row.status), ['approved']);
+    assert.equal(completed.dispatches.filter(row => row.run === personalRunId).length, 1);
+    assert.equal(completed.pinned, distinctPositiveRuns.length);
+    assert.equal(completed.provider, distinctPositiveRuns.length);
+    const repeatPersonal = async () => {
+      assert.ok(JSON.stringify(personalRequest) === personalRequestBytes, 'personal request changed before replay');
+      const response = await actions.invoke(humanMcpRun.surface.caller, personalRequest);
+      assert.deepEqual(await personalSnapshot(), completed);
+      assert.ok(JSON.stringify(personalRequest) === personalRequestBytes, 'personal request mutated during replay');
+      assert.equal(response.id, personalRunId);
+      assert.equal(response.state, 'succeeded');
+      return response;
+    };
+    const firstCompleted = await repeatPersonal();
+    const firstBytes = Buffer.from(JSON.stringify(firstCompleted));
+    const firstFlag = Reflect.get(firstCompleted, 'replayed');
+    const secondCompleted = await repeatPersonal();
+    assert.equal(Reflect.get(secondCompleted, 'replayed'), firstFlag, 'completed personal replay flag changed');
+    assert.ok(firstBytes.equals(Buffer.from(JSON.stringify(secondCompleted))), 'completed personal safe-view bytes changed');
+
     const successBaseline = successParity[0];
     assert.ok(successBaseline);
     assert.ok((successBaseline as { transitions: Array<{ to_state?: string }> }).transitions

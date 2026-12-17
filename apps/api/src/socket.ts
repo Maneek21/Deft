@@ -576,6 +576,16 @@ export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: Or
   }
 }
 
+/** Transactional bulk delivery keeps its capacity slot through guest filtering.
+ * Address the member room directly so the org guard doesn't also dispatch an
+ * unobserved guest query. Both paths use the same identifier-only payload. */
+export async function deliverBulkTaskEvent(orgId: string, payload: OrgTaskEventPayload): Promise<void> {
+  const event = 'task:bulk_updated';
+  const reduced = orgTaskEventPayload(event,payload);
+  io?.to(`org-members:${orgId}`).emit(event,reduced);
+  await sendOrgTaskEventToGuests(orgId,event,reduced);
+}
+
 type BroadcastPacket = { data?: unknown[] };
 type BroadcastOptions = { rooms?: Set<string>; except?: Set<string> };
 type BroadcastingAdapter = {

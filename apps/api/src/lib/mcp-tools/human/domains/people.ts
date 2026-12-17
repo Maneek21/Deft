@@ -1,9 +1,11 @@
-import { sql } from 'drizzle-orm';
+import { rejectKey, suppliedKey } from '../unkeyed-policy.js';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { z } from 'zod';
 import { NativeMentionSourceSchema, nativeMentionToken } from '@deft/shared';
 import { searchNativeMentions, publishNativeMentions } from '../../../native-mentions.js';
-import { projects, spaces } from '@deft/db/schema';
+import { orgMembers, orgs, users } from '@deft/db/schema';
+import { getActiveOrgMembership } from '../../../org-membership.js';
 import { taskAliasColumns, visibleTaskSql } from '../../../task-visibility.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { getTeamContext, getTeamProfile, listTeamSummaries } from '../../team-context.js';
@@ -13,32 +15,62 @@ import {
   type HumanToolContext,
   hasScope,
   requireScope,
-  userCanSeeSpace,
+  requireAnyScope,
+  resolveVisibleSpace,
   rankResolverCandidates,
   buildResolverResponse,
   type HumanToolDescriptor,
 } from '../shared.js';
-import { humanResolveProject } from './tasks.js';
+import { activeHumanMemberSql, currentRoomNameSql, liveRoomPersonSql, roomRoster, rosterNameSql, humanResolveProject } from './tasks.js';
 import { personalMentionGuidance, personalMentionQuery, read } from '../schema-helpers.js';
+
+// Resolve the current role, workspace and caller together before any trigger lookups.
+export async function activeWorkspace(ctx: HumanToolContext) {
+  const [workspace] = await db.select({
+    org: {id: orgs.id, name: orgs.name},
+    user: {id: users.id, name: users.name, email: users.email},
+    role: orgMembers.role,
+  }).from(orgs)
+    .innerJoin(orgMembers, and(eq(orgMembers.org_id, orgs.id), eq(orgMembers.user_id, ctx.user_id), eq(orgMembers.is_active, true)))
+    .innerJoin(users, eq(users.id, orgMembers.user_id))
+    .where(eq(orgs.id, ctx.org_id)).limit(1);
+  return workspace;
+}
 
 export async function humanSpaceList(args: { query?: string; type?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:messages');
   if (scopeError) return scopeError;
   const query = (args.query ?? '').trim().toLowerCase();
   const limit = Math.min(Math.max(1, args.limit ?? 50), 100);
+  // Channel names don't depend on the roster. Only the first page of matching
+  // channels can survive the final sort alongside the live DM labels.
+  const pattern = `%${query}%`;
   const rows = await db.execute(sql`
-    SELECT s.id, s.name, s.type, s.description, s.is_default, s.created_at, s.updated_at,
-           count(sm_all.id)::int AS member_count
-    FROM spaces s
-    LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = ${ctx.user_id}
-    LEFT JOIN space_members sm_all ON sm_all.space_id = s.id
-    WHERE s.org_id = ${ctx.org_id}
-      AND s.is_archived = false
-      AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
-      AND (${args.type ? sql`s.type = ${args.type}` : sql`true`})
-      AND (${query ? sql`lower(s.name) LIKE ${`%${query}%`} OR lower(coalesce(s.description, '')) LIKE ${`%${query}%`}` : sql`true`})
-    GROUP BY s.id, s.name, s.type, s.description, s.is_default, s.created_at, s.updated_at
-    ORDER BY s.is_default DESC, s.name ASC
+    WITH visible AS NOT MATERIALIZED (
+      SELECT s.id, s.name, s.type, s.description, s.is_default, s.created_at, s.updated_at
+      FROM spaces s
+      WHERE s.org_id = ${ctx.org_id} AND NOT s.is_archived
+        AND ${activeHumanMemberSql(ctx)} AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
+        AND (${args.type ? sql`s.type = ${args.type}` : sql`true`})
+    ), channels AS (
+      SELECT * FROM visible
+      WHERE type NOT IN ('dm', 'group_dm')
+        AND (${query ? sql`lower(name) LIKE ${pattern} OR lower(coalesce(description, '')) LIKE ${pattern}` : sql`true`})
+      ORDER BY is_default DESC, name ASC
+      LIMIT ${limit}
+    )
+    SELECT s.id, roster.name, s.type, s.description, s.is_default, s.created_at, s.updated_at, roster.member_count
+    FROM (
+      SELECT * FROM channels
+      UNION ALL
+      SELECT * FROM visible WHERE type IN ('dm', 'group_dm')
+    ) s
+    CROSS JOIN LATERAL (
+      SELECT ${rosterNameSql(ctx)} AS name, count(*)::int AS member_count
+      ${roomRoster(ctx)} WHERE sm.space_id = s.id
+    ) roster
+    WHERE ${query ? sql`s.type NOT IN ('dm', 'group_dm') OR lower(roster.name) LIKE ${pattern} OR lower(coalesce(s.description, '')) LIKE ${pattern}` : sql`true`}
+    ORDER BY s.is_default DESC, roster.name ASC
     LIMIT ${limit}
   `);
   return textResult((rows as any).rows ?? []);
@@ -49,51 +81,78 @@ export async function humanResolveSpace(args: { query?: string; limit?: number }
   if (scopeError) return scopeError;
   const query = args.query?.trim().replace(/^#/, '');
   if (!query) return errorResult('resolve_space requires query');
+  return textResult(await rankedSpaces(ctx, query, args.limit));
+}
+
+async function rankedSpaces(ctx: HumanToolContext, query: string, limit?: number) {
   const rows = await db.execute(sql`
-    SELECT s.id, s.name, s.type, s.description, s.is_default, s.updated_at
+    SELECT s.id, ${currentRoomNameSql(ctx)} AS name, s.type, s.description, s.is_default, s.updated_at
     FROM spaces s
     LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = ${ctx.user_id}
     WHERE s.org_id = ${ctx.org_id}
       AND s.is_archived = false
-      AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
-    ORDER BY s.is_default DESC, s.name ASC
+      AND ${activeHumanMemberSql(ctx)} AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
+    ORDER BY s.is_default DESC, name ASC
     LIMIT 200
   `);
-  const spacesRows = ((rows as any).rows ?? []) as Array<Record<string, unknown>>;
+  const spacesRows = rows.rows as Array<{id: string; name: string; type: string; description: string | null}>;
   const ranked = rankResolverCandidates(query, spacesRows, (row) => [
     { value: row.name, reason: 'name' },
     { value: row.description, reason: 'description', weight: 0.68 },
   ]);
-  return textResult(buildResolverResponse(query, ranked, { limit: args.limit, resolvedThreshold: 0.76 }));
+  return buildResolverResponse(query, ranked, { limit, resolvedThreshold: 0.76 });
+}
+
+// The shared name resolver ranks stored DM names, including in ambiguous errors.
+// Use the same projected candidates as resolve_space before choosing a write target.
+export async function resolveHumanSpace(ctx: HumanToolContext, args: {space_id?: unknown; space_name?: unknown}) {
+  if (args.space_id === undefined && args.space_name === undefined) return {space: null, error: undefined};
+  const missing = () => ({space: null, error: errorResult('space not found or not visible to user')});
+  // Clients may send an empty ID alongside a name. A real ID is authoritative.
+  if (args.space_id != null && typeof args.space_id !== 'string') return missing();
+  if (typeof args.space_id === 'string' && args.space_id.trim()) {
+    // A member can read an archived room but the shared active-room lookup
+    // returns no row. Only an omitted filter may select all readable rooms.
+    const result = await resolveVisibleSpace(ctx, args);
+    return result.space || result.error ? result : missing();
+  }
+  const query = typeof args.space_name === 'string' ? args.space_name.trim().replace(/^#/, '').trim() : '';
+  if (!query) return missing();
+  const response = await rankedSpaces(ctx, query, 5);
+  if (response.selected) return {space: response.selected, error: undefined};
+  const matches = response.candidates.map(row => row.name).join(', ');
+  return {space: null, error: errorResult(response.status === 'not_found'
+    ? `space: "${query}" not found. Use an id or call the matching resolve_* tool first.`
+    : `space: ambiguous "${query}". Confirm one of: ${matches}. Use the matching resolve_* tool and retry with the selected id.`)};
 }
 
 export async function humanSpaceGet(args: { space_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:messages');
   if (scopeError) return scopeError;
   if (!args.space_id) return errorResult('space_get requires space_id');
-  if (!(await userCanSeeSpace(ctx, args.space_id))) return errorResult('space_get: space not found');
   const rows = await db.execute(sql`
-    SELECT s.id, s.name, s.type, s.description, s.is_default, s.created_at, s.updated_at
+    SELECT s.id, ${currentRoomNameSql(ctx)} AS name, s.type, s.description, s.is_default, s.created_at, s.updated_at
     FROM spaces s
     WHERE s.org_id = ${ctx.org_id}
       AND s.id = ${args.space_id}
+      AND ${activeHumanMemberSql(ctx)} AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
       AND s.is_archived = false
     LIMIT 1
   `);
   const space = ((rows as any).rows ?? [])[0];
   if (!space) return errorResult('space_get: space not found');
   const members = await db.execute(sql`
-    SELECT u.id, u.name, u.email, u.is_agent
-    FROM space_members sm
-    JOIN users u ON u.id = sm.user_id
-    WHERE sm.space_id = ${args.space_id}
+    SELECT u.id, u.name,
+      CASE WHEN viewer.role IN ('owner','admin','member') OR viewer.user_id = u.id THEN u.email END AS email, u.is_agent
+    ${roomRoster(ctx)}
+    JOIN org_members viewer ON viewer.org_id = target.org_id AND viewer.user_id = ${ctx.user_id} AND viewer.is_active
+    JOIN spaces room ON room.id = sm.space_id AND room.org_id = ${ctx.org_id}
+    WHERE sm.space_id = ${args.space_id} AND room.is_archived = false
+      AND ${readableSpaceSql(ctx.user_id, sql`room.id`, sql`room.org_id`)}
     ORDER BY u.name ASC
     LIMIT 100
   `);
-  // A guest reads only spaces they belong to, so everyone listed shares one
-  // with them; they still see no email address but their own.
-  const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
-  return textResult({ space, members: withoutHiddenEmails(viewer, ((members as any).rows ?? []) as Array<{ id: string; email: string | null }>, (row) => row.id) });
+  return textResult({ space, members: members.rows });
 }
 
 export async function humanMemberList(args: { query?: string; include_agents?: boolean; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -113,7 +172,7 @@ export async function humanMemberList(args: { query?: string; include_agents?: b
     FROM org_members om
     JOIN users u ON u.id = om.user_id
     WHERE om.org_id = ${ctx.org_id}
-      AND om.is_active = true
+      AND om.is_active = true AND ${activeHumanMemberSql(ctx)} AND ${liveRoomPersonSql(ctx.org_id, 'u')}
       AND (${args.include_agents === false ? sql`u.is_agent = false` : sql`true`})
       AND (${matchesQuery})
       AND ${personVisibleSql(viewer, sql`u.id`)}
@@ -136,7 +195,7 @@ export async function humanResolveMember(args: { query?: string; include_agents?
     FROM org_members om
     JOIN users u ON u.id = om.user_id
     WHERE om.org_id = ${ctx.org_id}
-      AND om.is_active = true
+      AND om.is_active = true AND ${activeHumanMemberSql(ctx)} AND ${liveRoomPersonSql(ctx.org_id, 'u')}
       AND (${args.include_agents === false ? sql`u.is_agent = false` : sql`true`})
       AND ${personVisibleSql(viewer, sql`u.id`)}
     ORDER BY u.is_agent ASC, u.name ASC
@@ -227,7 +286,7 @@ export async function humanMemberGet(args: { user_id?: string; email?: string },
     FROM org_members om
     JOIN users u ON u.id = om.user_id
     WHERE om.org_id = ${ctx.org_id}
-      AND om.is_active = true
+      AND om.is_active = true AND ${activeHumanMemberSql(ctx)} AND ${liveRoomPersonSql(ctx.org_id, 'u')}
       AND (${args.user_id ? sql`u.id = ${args.user_id}` : sql`lower(u.email) = ${args.email!.toLowerCase()}`})
       AND ${personVisibleSql(viewer, sql`u.id`)}
     LIMIT 1
@@ -251,7 +310,7 @@ export async function humanTeamWorkload(args: { days?: number }, ctx: HumanToolC
       AND t.is_deleted = false
       AND t.status NOT IN ('done', 'cancelled')
       AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'))}
-    WHERE u.is_agent = false
+    WHERE u.is_agent = false AND ${activeHumanMemberSql(ctx)}
       AND ${personVisibleSql(viewer, sql`u.id`)}
     GROUP BY u.id, u.name
     ORDER BY open_tasks DESC, u.name ASC
@@ -266,7 +325,9 @@ export async function humanTeamList(
 ): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace');
   if (scopeError) return scopeError;
-  const teams = await listTeamSummaries(ctx, args);
+  const member = await getActiveOrgMembership(ctx.org_id, ctx.user_id);
+  if (!member) return errorResult('Workspace membership required');
+  const teams = await listTeamSummaries({...ctx, role: member.role}, args);
   return textResult({ teams, count: teams.length });
 }
 
@@ -279,13 +340,51 @@ function teamAccessFromHuman(ctx: HumanToolContext) {
   };
 }
 
+// The shared team reader supplies stored room names. Refresh visible direct
+// conversations together, including the labels on recent team messages.
+async function teamResult(ctx: HumanToolContext,
+  profile: Awaited<ReturnType<typeof getTeamProfile>> | Awaited<ReturnType<typeof getTeamContext>>,
+): Promise<ToolResult> {
+  if (profile.status !== 'resolved') return textResult(profile);
+  const direct = profile.resources.filter(row => row.type === 'space' && row.access === 'visible'
+    && (row.metadata?.type === 'dm' || row.metadata?.type === 'group_dm'));
+  const ids = new Set(direct.map(row => row.resource_id));
+  // Resource metadata and recent messages are read independently. A room
+  // missing from the earlier visible roster can still contribute a message.
+  if ('work' in profile && profile.work.recent_messages.length) {
+    const channels = new Set(profile.resources.filter(row => row.type === 'space' && row.access === 'visible'
+      && (row.metadata?.type === 'public' || row.metadata?.type === 'private')).map(row => row.resource_id));
+    for (const message of profile.work.recent_messages) {
+      if (!channels.has(message.space_id)) ids.add(message.space_id);
+    }
+  }
+  if (!ids.size) return textResult(profile);
+  const {rows} = await db.execute<{id: string; name: string}>(sql`
+    SELECT s.id, ${currentRoomNameSql(ctx)} AS name FROM spaces s
+    WHERE s.org_id = ${ctx.org_id} AND ${inArray(sql`s.id`, [...ids])}
+      AND ${activeHumanMemberSql(ctx)} AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
+  `);
+  const names = new Map(rows.map(row => [row.id, row.name]));
+  for (const row of direct) {
+    if (row.metadata) row.metadata.name = names.get(row.resource_id) ?? 'Unknown';
+  }
+  if ('work' in profile) {
+    for (const message of profile.work.recent_messages) {
+      if (ids.has(message.space_id)) message.space_name = names.get(message.space_id) ?? 'Unknown';
+    }
+  }
+  return textResult(profile);
+}
+
 export async function humanTeamGet(
   args: { team_id?: string; handle?: string; query?: string; include_archived?: boolean },
   ctx: HumanToolContext,
 ): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace');
   if (scopeError) return scopeError;
-  return textResult(await getTeamProfile(teamAccessFromHuman(ctx), args));
+  const member = await getActiveOrgMembership(ctx.org_id, ctx.user_id);
+  if (!member) return errorResult('Workspace membership required');
+  return teamResult(ctx, await getTeamProfile(teamAccessFromHuman({...ctx, role: member.role}), args));
 }
 
 export async function humanTeamContext(
@@ -294,7 +393,9 @@ export async function humanTeamContext(
 ): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace');
   if (scopeError) return scopeError;
-  return textResult(await getTeamContext(teamAccessFromHuman(ctx), args));
+  const member = await getActiveOrgMembership(ctx.org_id, ctx.user_id);
+  if (!member) return errorResult('Workspace membership required');
+  return teamResult(ctx, await getTeamContext(teamAccessFromHuman({...ctx, role: member.role}), args));
 }
 
 export const peopleTools: HumanToolDescriptor[] = [
@@ -317,12 +418,19 @@ export const peopleTools: HumanToolDescriptor[] = [
     name: 'native_mentions_publish', order: 6, mode: 'write', modeOrder: 2,
     scope: ['write:messages', 'write:tasks', 'write:wiki'], scopeOrder: 1,
     handler: async (args, ctx) => {
-      const parsed = z.object({ source: NativeMentionSourceSchema, content_hash: z.string().regex(/^[a-f0-9]{64}$/) }).strict().safeParse(args);
+      const keyed = suppliedKey(args);
+      const input = keyed ? { ...args } : args;
+      if (keyed) delete input.idempotency_key;
+      const parsed = z.object({ source: NativeMentionSourceSchema, content_hash: z.string().regex(/^[a-f0-9]{64}$/) }).strict().safeParse(input);
       if (!parsed.success) return errorResult('Invalid mention publication');
       const source = parsed.data.source;
       const scope = source.kind === 'message' ? 'write:messages' : source.kind === 'wiki_page' ? 'write:wiki'
         : source.kind === 'document' || source.kind === 'document_comment' ? 'write:workspace' : 'write:tasks';
       const scopeError = requireScope(ctx, scope); if (scopeError) return scopeError;
+      if (keyed) {
+        const base = requireAnyScope(ctx, ['write:messages', 'write:tasks', 'write:wiki']);
+        return base ?? rejectKey(ctx);
+      }
       return textResult(await publishNativeMentions({ orgId: ctx.org_id, userId: ctx.user_id }, source, parsed.data.content_hash));
     },
     schemaOrder: 2,

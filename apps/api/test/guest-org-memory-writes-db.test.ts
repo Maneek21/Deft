@@ -165,20 +165,55 @@ test('REST: a guest cannot change an org decision or org knowledge filed under a
   assert.equal(memberReverse.status, 200, await memberReverse.clone().text());
 });
 
-test('MCP: a guest with write:wiki cannot write org memory through memory_write or wiki_upsert', async () => {
+test('MCP: a guest with write:wiki cannot write org memory through memory_write or wiki_upsert', async t => {
+  const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
+  const base = mcp(GUEST_ID);
+  const { tokenId } = await issuePersonalMcpToken({
+    orgId: ORG_ID, userId: GUEST_ID, createdBy: GUEST_ID, name: 'Personal write contract', scopes: base.scopes,
+  });
+  const actor = { ...base, principal_kind: 'human' as const, token_id: tokenId };
+  const refused = { isError: true, structuredContent: { code: 'VALIDATION_ERROR' },
+    content: [{ type: 'text', text: 'VALIDATION_ERROR: idempotency_key is not accepted for this tool.' }] };
+  t.after(async () => { await db.execute(sql`DELETE FROM mcp_tokens WHERE org_id=${ORG_ID} AND id=${tokenId}`); });
   const before = await orgPageCount();
-  const write = await human.humanMemoryWrite({ title: `Guest memory ${tag}`, body: 'guest fact' }, mcp(GUEST_ID));
+  const guestMemory = { title: `Guest memory ${tag}`, body: 'guest fact' };
+  const write = await human.humanMemoryWrite(guestMemory, actor);
+  const keyedGuest = { ...guestMemory, idempotency_key: randomUUID() };
+  assert.deepEqual(await human.humanMemoryWrite(keyedGuest, actor), write);
   assert.equal(write.isError, true, JSON.stringify(write));
-  const upsert = await human.humanWikiUpsert({ title: `Guest upsert ${tag}`, content: 'guest fact', idempotency_key: `g-${tag}` }, mcp(GUEST_ID));
-  assert.equal(upsert.isError, true, JSON.stringify(upsert));
-  const upsertOrg = await human.humanWikiUpsert({ title: `Guest upsert org ${tag}`, content: 'guest fact', scope: 'org', idempotency_key: `g2-${tag}` }, mcp(GUEST_ID));
-  assert.equal(upsertOrg.isError, true, JSON.stringify(upsertOrg));
+  for (const input of [
+    { title: `Guest upsert ${tag}`, content: 'guest fact' },
+    { title: `Guest upsert org ${tag}`, content: 'guest fact', scope: 'org' as const },
+  ]) {
+    const denied = await human.humanWikiUpsert(input, actor);
+    assert.equal(denied.isError, true, JSON.stringify(denied));
+    assert.match(denied.content[0]!.text, /^wiki_upsert: /);
+    assert.deepEqual(await human.humanWikiUpsert({ ...input, idempotency_key: `g-${input.scope ?? 'default'}-${tag}` }, actor), denied);
+  }
   assert.equal(await orgPageCount(), before);
 
-  const own = await human.humanWikiUpsert({ title: `Guest own upsert ${tag}`, content: 'mine', scope: 'user', idempotency_key: `g3-${tag}` }, mcp(GUEST_ID));
+  const input = { title: `Guest own upsert ${tag}`, content: 'mine', scope: 'user' as const };
+  const pages = async () => rows(await db.execute(sql`SELECT * FROM wiki_pages WHERE org_id=${ORG_ID} ORDER BY id`));
+  const initial = await pages();
+  assert.deepEqual(await human.humanWikiUpsert({ ...input, idempotency_key: `g3-${tag}` }, actor), refused);
+  assert.deepEqual(await pages(), initial);
+  const own = await human.humanWikiUpsert(input, actor);
   assert.notEqual(own.isError, true, JSON.stringify(own));
+  assert.equal((await pages()).length, initial.length + 1);
+  assert.equal(await orgPageCount(), before);
 
-  const member = await human.humanMemoryWrite({ title: `Member memory ${tag}`, body: 'member fact' }, mcp(MEMBER_ID));
+  const memberBase = mcp(MEMBER_ID);
+  const issued = await issuePersonalMcpToken({
+    orgId: ORG_ID, userId: MEMBER_ID, createdBy: MEMBER_ID, name: 'Member memory', scopes: memberBase.scopes,
+  });
+  t.after(async () => { await db.execute(sql`DELETE FROM mcp_tokens WHERE org_id=${ORG_ID} AND id=${issued.tokenId}`); });
+  const writer = { ...memberBase, principal_kind: 'human' as const, token_id: issued.tokenId };
+  const memory = { title: `Member memory ${tag}`, body: 'member fact' };
+  const keyed = { ...memory, idempotency_key: randomUUID() };
+  const prior = await pages();
+  assert.deepEqual(await human.humanMemoryWrite(keyed, writer), refused);
+  assert.deepEqual(await pages(), prior);
+  const member = await human.humanMemoryWrite(memory, writer);
   assert.notEqual(member.isError, true, JSON.stringify(member));
   assert.equal(await orgPageCount(), before + 1);
 });

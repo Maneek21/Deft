@@ -2,11 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mock } from 'node:test';
+import { registerHooks } from 'node:module';
 
 const uuid = () => randomUUID();
 
 test('nominateRecordMirror refuses a foreign owner or an invalid principal before any card', async () => {
   let cardWritten = false;
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL === import.meta.url && specifier === '../src/lib/app-integration-tool-authority.js') {
+        return { shortCircuit: true, url: new URL('../src/lib/app-integration-tool-authority.ts?actual', import.meta.url).href };
+      }
+      return next(specifier, context);
+    },
+  });
+  const actual = await import('../src/lib/app-integration-tool-authority.js').finally(() => hook.deregister());
   mock.module(new URL('../src/lib/db.ts', import.meta.url).href, {
     namedExports: {
       db: { transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn({
@@ -16,6 +26,7 @@ test('nominateRecordMirror refuses a foreign owner or an invalid principal befor
   });
   mock.module(new URL('../src/lib/app-integration-tool-authority.ts', import.meta.url).href, {
     namedExports: {
+      ...actual,
       currentAppIntegrationToolPrincipal: async () => { throw new Error('APP_INTEGRATION_TOOL_ACCESS_DENIED'); },
     },
   });
