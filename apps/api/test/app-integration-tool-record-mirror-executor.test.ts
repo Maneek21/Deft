@@ -64,6 +64,7 @@ test('nominateRecordMirror lands exactly one pending card for a valid nomination
   });
   mock.module(new URL('../src/lib/app-integration-tool-authority.ts', import.meta.url).href, {
     namedExports: {
+      toolCommand: <T>(reader: T) => reader,
       currentAppIntegrationToolPrincipal: async (_tx: unknown, caller: unknown) => { principalSeen = caller; return { identity: 'agent', expires_at: Date.now() + 60_000 }; },
     },
   });

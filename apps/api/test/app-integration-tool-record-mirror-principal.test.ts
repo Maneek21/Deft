@@ -16,6 +16,7 @@ test('nominateRecordMirror refuses a foreign owner or an invalid principal befor
   });
   mock.module(new URL('../src/lib/app-integration-tool-authority.ts', import.meta.url).href, {
     namedExports: {
+      toolCommand: <T>(reader: T) => reader,
       currentAppIntegrationToolPrincipal: async () => { throw new Error('APP_INTEGRATION_TOOL_ACCESS_DENIED'); },
     },
   });
