@@ -89,6 +89,9 @@
     "apps-connected-grants-db.test.ts",
     "email-calendar-invitation-index-db.test.ts",
     "grace-renewal-db.test.ts",
+    "headless-apps-authority-strict.test.ts",
+    "headless-apps-authority-upgrade-db.test.ts",
+    "headless-personal-unkeyed-db.test.ts",
     "module-identity-blob-hostile-db.test.ts",
     "restore-access-db.test.ts",
     "restore-access-round2-db.test.ts"
@@ -159,6 +162,8 @@
     "app-runtime-upgrade-http-db.test.ts",
     "apps-connected-grants-db.test.ts",
     "grace-renewal-db.test.ts"
+    ,"headless-apps-authority-readiness.test.ts",
+    "headless-apps-authority-upgrade-db.test.ts"
   ],
   "isolated": [
     "app-424-crosslane-db.test.ts",
@@ -263,6 +268,10 @@
     "apps-connected-grants-db.test.ts",
     "email-calendar-invitation-index-db.test.ts",
     "grace-renewal-db.test.ts",
+    "headless-apps-authority-readiness.test.ts",
+    "headless-apps-authority-strict.test.ts",
+    "headless-apps-authority-upgrade-db.test.ts",
+    "headless-personal-unkeyed-db.test.ts",
     "module-identity-blob-hostile-db.test.ts",
     "restore-access-db.test.ts",
     "restore-access-round2-db.test.ts"
