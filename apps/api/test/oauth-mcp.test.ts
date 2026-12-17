@@ -695,15 +695,89 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
     priority: 'p2',
     idempotency_key: `create-${TEST_ID}`,
   };
-  const createRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 29,
-    method: 'tools/call',
-    params: {
-      name: 'task_create',
-      arguments: createArgs,
-    },
-  }, token.access_token);
+  const {createHmac} = await import('node:crypto');
+  const {mcpIntent} = await import('../src/lib/mcp-intent.js');
+  const {writeScope} = await import('../src/lib/mcp-tools/human/idempotency.js');
+  const {env} = await import('../src/lib/env.js');
+  const {textResult} = await import('../src/lib/mcp-tools/types.js');
+  const ctx = {...principal,principal_kind:principal.kind};
+  assert.equal(ctx.org_id,ORG_ID);
+  assert.equal(ctx.user_id,USER_ID);
+  assert.equal(ctx.client_id,client.client_id);
+  const signingKey = createHmac('sha256',env.JWT_SECRET).update('workspace-receipts-v1').digest();
+  const effects = () => withClient(async db=>{
+    const tables=['tasks','task_activity','task_comments','messages','spaces','projects','notifications',
+      'attention_items','job_queue','native_create_requests'];
+    const rows=tables.map(table=>`SELECT '${table}' AS source,to_jsonb(t) AS data FROM ${table} t WHERE org_id=$1`);
+    rows.push("SELECT 'legacy',to_jsonb(t) FROM oauth_audit_events t WHERE org_id=$1 AND event='mcp_idempotency_result'");
+    rows.push("SELECT 'membership',to_jsonb(m) FROM space_members m JOIN spaces s ON s.id=m.space_id WHERE s.org_id=$1");
+    return (await db.query(rows.join(' UNION ALL ')+' ORDER BY source,data',[ORG_ID])).rows;
+  });
+  let rpcId=5000;
+  const request = (name:string,args:Record<string,unknown>)=>jsonPost('/api/mcp/v1',{
+    jsonrpc:'2.0',id:rpcId++,method:'tools/call',params:{name,arguments:args},
+  },token.access_token);
+  const unchanged = async (name:string,args:Record<string,unknown>,expected:unknown) => {
+    const before=await effects();
+    const response=await request(name,args);
+    assert.equal(response.status,200,name);
+    const body=await response.json() as {result:unknown};
+    assert.deepEqual(body.result,expected,name);
+    assert.deepEqual(await effects(),before,name);
+  };
+  const uncertain=textResult('UNKNOWN_COMPLETION: Check the original receipt before trying again.',true);
+  const proofs:string[]=[];
+  const legacyId=randomUUID();
+  const splitWrite=async (name:string,args:Record<string,unknown>,id:number) => {
+    const {idempotency_key:key,...payload}=args;
+    assert.ok(typeof key==='string');
+    await unchanged(name,args,uncertain);
+    const response=await jsonPost('/api/mcp/v1',{
+      jsonrpc:'2.0',id,method:'tools/call',params:{name,arguments:payload},
+    },token.access_token);
+    assert.equal(response.status,200);
+    const body=await response.clone().json() as {result:ReturnType<typeof textResult>};
+    assert.equal(body.result.isError,false,name);
+    const result=JSON.parse(body.result.content[0]!.text);
+    const resource=result.id;
+    assert.ok(typeof resource==='string' && resource.length>0);
+    const proof=mcpIntent(signingKey,writeScope(name,key,ctx),payload);
+    const chat=name==='message_post'||name==='send_message';
+    await withClient(async db=>{
+      if (chat) {
+        const {rows}=await db.query('SELECT id,space_id,content FROM messages WHERE org_id=$1 AND user_id=$2 AND id=$3 AND NOT is_deleted',
+          [ORG_ID,USER_ID,resource]);
+        assert.deepEqual(rows,[{id:resource,space_id:result.space_id,content:payload.content}]);
+      } else if (name==='comment_on_task') {
+        const {rows}=await db.query('SELECT id,task_id,content FROM task_comments WHERE org_id=$1 AND user_id=$2 AND id=$3 AND NOT is_deleted',
+          [ORG_ID,USER_ID,resource]);
+        assert.deepEqual(rows,[{id:resource,task_id:payload.task_id,content:payload.content}]);
+      } else {
+        const {rows}=await db.query('SELECT id,title,status,created_by FROM tasks WHERE org_id=$1 AND id=$2 AND NOT is_deleted',
+          [ORG_ID,resource]);
+        assert.equal(rows.length,1);
+        if (name==='task_create') {
+          assert.equal(rows[0].created_by,USER_ID);
+          assert.equal(rows[0].title,payload.title);
+        } else {
+          assert.equal(resource,payload.task_id);
+          assert.equal(rows[0].status,result.status);
+          const history=await db.query(`SELECT new_value FROM task_activity
+            WHERE org_id=$1 AND user_id=$2 AND task_id=$3 AND field='status' AND new_value=$4`,
+          [ORG_ID,USER_ID,resource,result.status]);
+          assert.equal(history.rowCount,1);
+        }
+      }
+      await db.query(`INSERT INTO native_create_requests(id,org_id,user_id,operation,request_hash,resource_id)
+        VALUES ($1,$2,$3,$4,$5,$6)`,[proof.id,ORG_ID,USER_ID,proof.operation,proof.request_hash,resource]);
+      proofs.push(proof.id);
+    });
+    // An email can resolve a fresh delivery but never binds its historical peer.
+    await unchanged(name,args,chat ? (payload.email ? uncertain : body.result) : textResult({id:resource}));
+    return response;
+  };
+  try {
+  const createRes = await splitWrite('task_create',createArgs,29);
   assert.equal(createRes.status, 200);
   const createBody = (await createRes.json()) as any;
   assert.equal(createBody.result.isError, false, JSON.stringify(createBody));
@@ -760,28 +834,25 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
     method: 'tools/call',
     params: {
       name: 'task_create',
-      arguments: {
-        ...fallbackCreateArgs,
-        description: 'second no-key create call from the same user intent',
-      },
+      arguments: fallbackCreateArgs,
     },
   }, token.access_token);
   assert.equal(fallbackDuplicateCreateRes.status, 200);
   const fallbackDuplicateCreateBody = (await fallbackDuplicateCreateRes.json()) as any;
   assert.equal(fallbackDuplicateCreateBody.result.isError, false, JSON.stringify(fallbackDuplicateCreateBody));
   const fallbackDuplicateTask = JSON.parse(fallbackDuplicateCreateBody.result.content[0].text);
-  assert.equal(
-    fallbackDuplicateTask.id,
-    fallbackCreatedTask.id,
-    'fallback duplicate detection should replay the original task_create result even without idempotency_key',
-  );
+  assert.notEqual(fallbackDuplicateTask.id,fallbackCreatedTask.id,'each keyless creation has its own task');
+  assert.deepEqual(await withClient(async db=>(await db.query(
+    'SELECT id FROM tasks WHERE org_id=$1 AND title=$2 AND created_by=$3 AND description=$4 ORDER BY id',
+    [ORG_ID,fallbackCreateArgs.title,USER_ID,fallbackCreateArgs.description])).rows.map(row=>row.id).sort()),
+    [fallbackCreatedTask.id,fallbackDuplicateTask.id].sort());
 
   await withClient(async (pgClient) => {
     const count = await pgClient.query(
       `SELECT count(*)::int AS count FROM tasks WHERE org_id = $1 AND title = $2`,
       [ORG_ID, fallbackCreateArgs.title],
     );
-    assert.equal(count.rows[0].count, 1, 'fallback duplicate detection must not create duplicate task rows');
+    assert.equal(count.rows[0].count,2,'two identical keyless calls create exactly two tasks');
   });
 
   const richCreateArgs = {
@@ -795,15 +866,7 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
     source_message_id: MESSAGE_ID,
     idempotency_key: `rich-create-${TEST_ID}`,
   };
-  const richCreateRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 294,
-    method: 'tools/call',
-    params: {
-      name: 'task_create',
-      arguments: richCreateArgs,
-    },
-  }, token.access_token);
+  const richCreateRes = await splitWrite('task_create',richCreateArgs,294);
   assert.equal(richCreateRes.status, 200);
   const richCreateBody = (await richCreateRes.json()) as any;
   assert.equal(richCreateBody.result.isError, false, JSON.stringify(richCreateBody));
@@ -814,19 +877,11 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
   assert.equal(richTask.estimation, '2h');
   assert.match(String(richTask.due_date), /^2026-07-10/);
 
-  const commentRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 31,
-    method: 'tools/call',
-    params: {
-      name: 'comment_on_task',
-      arguments: {
-        task_id: TASK_ID,
-        content: 'Codex task-helper contract test comment',
-        idempotency_key: `comment-${TEST_ID}`,
-      },
-    },
-  }, token.access_token);
+  const commentRes = await splitWrite('comment_on_task',{
+    task_id: TASK_ID,
+    content: 'Codex task-helper contract test comment',
+    idempotency_key: `comment-${TEST_ID}`,
+  },31);
   assert.equal(commentRes.status, 200);
   const commentBody = (await commentRes.json()) as any;
   assert.equal(commentBody.result.isError, false, JSON.stringify(commentBody));
@@ -853,20 +908,12 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
   const duplicateComment = JSON.parse(duplicateCommentBody.result.content[0].text);
   assert.equal(duplicateComment.id, comment.id, 'same idempotency key should replay the original comment result');
 
-  const transitionRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 32,
-    method: 'tools/call',
-    params: {
-      name: 'task_transition',
-      arguments: {
-        task_id: TASK_ID,
-        status: 'in_progress',
-        reason: 'contract test starts work',
-        idempotency_key: `transition-${TEST_ID}`,
-      },
-    },
-  }, token.access_token);
+  const transitionRes = await splitWrite('task_transition',{
+    task_id: TASK_ID,
+    status: 'in_progress',
+    reason: 'contract test starts work',
+    idempotency_key: `transition-${TEST_ID}`,
+  },32);
   assert.equal(transitionRes.status, 200);
   const transitionBody = (await transitionRes.json()) as any;
   assert.equal(transitionBody.result.isError, false, JSON.stringify(transitionBody));
@@ -874,19 +921,11 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
   assert.equal(transitionedTask.id, TASK_ID);
   assert.equal(transitionedTask.status, 'in_progress');
 
-  const updateRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 321,
-    method: 'tools/call',
-    params: {
-      name: 'task_update',
-      arguments: {
-        task_id: TASK_ID,
-        patch: { status: 'done' },
-        idempotency_key: `update-${TEST_ID}`,
-      },
-    },
-  }, token.access_token);
+  const updateRes = await splitWrite('task_update',{
+    task_id: TASK_ID,
+    patch: { status: 'done' },
+    idempotency_key: `update-${TEST_ID}`,
+  },321);
   assert.equal(updateRes.status, 200);
   const updateBody = (await updateRes.json()) as any;
   assert.equal(updateBody.result.isError, false, JSON.stringify(updateBody));
@@ -894,19 +933,11 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
   assert.equal(updatedTask.id, TASK_ID);
   assert.equal(updatedTask.status, 'done');
 
-  const messageRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 34,
-    method: 'tools/call',
-    params: {
-      name: 'message_post',
-      arguments: {
-        space_id: SPACE_ID,
-        content: 'Codex task-helper contract test completion message',
-        idempotency_key: `message-${TEST_ID}`,
-      },
-    },
-  }, token.access_token);
+  const messageRes = await splitWrite('message_post',{
+    space_id: SPACE_ID,
+    content: 'Codex task-helper contract test completion message',
+    idempotency_key: `message-${TEST_ID}`,
+  },34);
   assert.equal(messageRes.status, 200);
   const messageBody = (await messageRes.json()) as any;
   assert.equal(messageBody.result.isError, false, JSON.stringify(messageBody));
@@ -933,37 +964,30 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
   const duplicateMessage = JSON.parse(duplicateMessageBody.result.content[0].text);
   assert.equal(duplicateMessage.id, postedMessage.id, 'same idempotency key should replay the original message result');
 
+  const nonmemberInput = {space_id:PUBLIC_NONMEMBER_SPACE_ID,
+    content:'This should not post because the user has not joined the public space'};
+  await unchanged('message_post',{...nonmemberInput,idempotency_key:`message-nonmember-${TEST_ID}`},uncertain);
+  const beforeDenied = await effects();
   const nonmemberMessageRes = await jsonPost('/api/mcp/v1', {
     jsonrpc: '2.0',
     id: 343,
     method: 'tools/call',
     params: {
       name: 'message_post',
-      arguments: {
-        space_id: PUBLIC_NONMEMBER_SPACE_ID,
-        content: 'This should not post because the user has not joined the public space',
-        idempotency_key: `message-nonmember-${TEST_ID}`,
-      },
+      arguments: nonmemberInput,
     },
   }, token.access_token);
   assert.equal(nonmemberMessageRes.status, 200);
   const nonmemberMessageBody = (await nonmemberMessageRes.json()) as any;
   assert.equal(nonmemberMessageBody.result.isError, true, JSON.stringify(nonmemberMessageBody));
   assert.match(nonmemberMessageBody.result.content[0].text, /not a member/i);
+  assert.deepEqual(await effects(),beforeDenied);
 
-  const sendMessageRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 344,
-    method: 'tools/call',
-    params: {
-      name: 'send_message',
-      arguments: {
-        email: `oauth-mcp-other-${TEST_ID}@test.local`,
-        content: 'Codex human-facing send_message contract test DM',
-        idempotency_key: `send-message-${TEST_ID}`,
-      },
-    },
-  }, token.access_token);
+  const sendMessageRes = await splitWrite('send_message',{
+    email: `oauth-mcp-other-${TEST_ID}@test.local`,
+    content: 'Codex human-facing send_message contract test DM',
+    idempotency_key: `send-message-${TEST_ID}`,
+  },344);
   assert.equal(sendMessageRes.status, 200);
   const sendMessageBody = (await sendMessageRes.json()) as any;
   assert.equal(sendMessageBody.result.isError, false, JSON.stringify(sendMessageBody));
@@ -972,19 +996,11 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
   assert.equal(sentMessage.target_user_id, OTHER_USER_ID);
   assert.equal(sentMessage.user_id, USER_ID);
 
-  const sendSpaceMessageRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 3441,
-    method: 'tools/call',
-    params: {
-      name: 'send_message',
-      arguments: {
-        space_name: 'oauth mcp public',
-        content: 'Codex human-facing send_message contract test to a resolved space',
-        idempotency_key: `send-space-message-${TEST_ID}`,
-      },
-    },
-  }, token.access_token);
+  const sendSpaceMessageRes = await splitWrite('send_message',{
+    space_name: 'oauth mcp public',
+    content: 'Codex human-facing send_message contract test to a resolved space',
+    idempotency_key: `send-space-message-${TEST_ID}`,
+  },3441);
   assert.equal(sendSpaceMessageRes.status, 200);
   const sendSpaceMessageBody = (await sendSpaceMessageRes.json()) as any;
   assert.equal(sendSpaceMessageBody.result.isError, false, JSON.stringify(sendSpaceMessageBody));
@@ -993,24 +1009,35 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
   assert.equal(sentSpaceMessage.space_id, SPACE_ID);
   assert.equal(sentSpaceMessage.space_name, 'oauth-mcp-public');
 
+  const personArgs = {user_id:OTHER_USER_ID,content:'Explicit recipient replay',idempotency_key:`person-${TEST_ID}`};
+  const personResponse = await splitWrite('send_message',personArgs,3442);
+  const personBody = await personResponse.json() as {result:ReturnType<typeof textResult>};
+  const personMessage = JSON.parse(personBody.result.content[0]!.text);
+  assert.equal(personMessage.space_id,sentMessage.space_id);
+  assert.equal(personMessage.target_user_id,OTHER_USER_ID);
+  assert.notEqual(personMessage.id,sentMessage.id);
   const duplicateSendMessageRes = await jsonPost('/api/mcp/v1', {
     jsonrpc: '2.0',
     id: 345,
     method: 'tools/call',
     params: {
       name: 'send_message',
-      arguments: {
-        email: `oauth-mcp-other-${TEST_ID}@test.local`,
-        content: 'Codex human-facing send_message contract test DM',
-        idempotency_key: `send-message-${TEST_ID}`,
-      },
+      arguments: personArgs,
     },
   }, token.access_token);
   assert.equal(duplicateSendMessageRes.status, 200);
   const duplicateSendMessageBody = (await duplicateSendMessageRes.json()) as any;
   assert.equal(duplicateSendMessageBody.result.isError, false, JSON.stringify(duplicateSendMessageBody));
   const duplicateSentMessage = JSON.parse(duplicateSendMessageBody.result.content[0].text);
-  assert.equal(duplicateSentMessage.id, sentMessage.id, 'send_message should replay with the same idempotency key');
+  assert.equal(duplicateSentMessage.id,personMessage.id,'the same bound person and key replay the original delivery');
+
+  // Activity can display a historical reference. That record alone cannot authorize replay.
+  const historyKey = `legacy-create-${TEST_ID}`;
+  await withClient(db=>db.query(`INSERT INTO oauth_audit_events(id,org_id,user_id,client_id,event,metadata)
+    VALUES ($1,$2,$3,$4,'mcp_idempotency_result',$5::jsonb)`,[legacyId,ORG_ID,USER_ID,client.client_id,
+      JSON.stringify({tool_name:'task_create',idempotency_key:historyKey,
+        result:textResult({id:createdTask.id,title:'Stale display title'})})]));
+  await unchanged('task_create',{...createArgs,idempotency_key:historyKey},uncertain);
 
   const activityRes = await jsonPost('/api/mcp/v1', {
     jsonrpc: '2.0',
@@ -1039,6 +1066,19 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
   assert.equal(taskCreateReceipt.target_kind, 'task');
   assert.match(taskCreateReceipt.detail, /OMCP-\d+: /);
   assert.match(taskCreateReceipt.href, /^\/tasks\?task=/);
+  const historical = activity.find((event:{id:string})=>event.id===legacyId);
+  assert.deepEqual(historical?.receipt,taskCreateReceipt);
+  assert.ok(!Object.hasOwn(historical.metadata,'result'));
+  assert.equal(taskCreateReceipt.target_id,createdTask.id);
+  assert.ok(taskCreateReceipt.detail.includes(createArgs.title));
+  assert.doesNotMatch(taskCreateReceipt.detail,/Stale display title/);
+  } finally {
+    await withClient(async db=>{
+      await db.query('DELETE FROM oauth_audit_events WHERE org_id=$1 AND user_id=$2 AND id=$3',[ORG_ID,USER_ID,legacyId]);
+      await db.query('DELETE FROM native_create_requests WHERE org_id=$1 AND user_id=$2 AND id=ANY($3::text[])',
+        [ORG_ID,USER_ID,proofs]);
+    });
+  }
 
   const blockedRes = await jsonPost('/api/mcp/v1', {
     jsonrpc: '2.0',
@@ -1074,22 +1114,28 @@ test('OAuth wiki_upsert creates or updates durable knowledge instead of duplicat
   assert.ok(names.has('wiki_upsert'));
 
   const slug = `oauth-mcp-heirloom-${TEST_ID.slice(0, 8)}`;
-  const createRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 371,
-    method: 'tools/call',
-    params: {
-      name: 'wiki_upsert',
-      arguments: {
-        title: `OAuth MCP Heirloom Tomato Notes ${TEST_ID}`,
-        slug,
-        content: 'Initial heirloom tomato field notes from MCP contract tests.',
-        type: 'resource',
-        source_message_id: MESSAGE_ID,
-        idempotency_key: `wiki-create-${TEST_ID}`,
-      },
-    },
-  }, token.access_token);
+  const wikiState = () => withClient(async db=>(await db.query(`
+    SELECT 'page' AS src,to_jsonb(p) AS data FROM wiki_pages p WHERE org_id=$1
+    UNION ALL SELECT 'citation',to_jsonb(c) FROM wiki_citations c WHERE org_id=$1
+    UNION ALL SELECT 'operation',to_jsonb(o) FROM wiki_ops_log o WHERE org_id=$1
+    UNION ALL SELECT 'proof',to_jsonb(n) FROM native_create_requests n WHERE org_id=$1
+    UNION ALL SELECT 'legacy',to_jsonb(a) FROM oauth_audit_events a WHERE org_id=$1 AND event='mcp_idempotency_result'
+    ORDER BY src,data`,[ORG_ID])).rows);
+  const upsert = async (id:number,content:string,key:string) => {
+    const payload={title:`OAuth MCP Heirloom Tomato Notes ${TEST_ID}`,slug,content,type:'resource',source_message_id:MESSAGE_ID};
+    const request=(requestId:number,args:Record<string,unknown>)=>jsonPost('/api/mcp/v1',{
+      jsonrpc:'2.0',id:requestId,method:'tools/call',params:{name:'wiki_upsert',arguments:args},
+    },token.access_token);
+    const before=await wikiState();
+    const refusal=await request(id+1000,{...payload,idempotency_key:key});
+    assert.equal(refusal.status,200);
+    const body=await refusal.json() as {result:unknown};
+    assert.deepEqual(body.result,{isError:true,structuredContent:{code:'VALIDATION_ERROR'},
+      content:[{type:'text',text:'VALIDATION_ERROR: idempotency_key is not accepted for this tool.'}]});
+    assert.deepEqual(await wikiState(),before);
+    return request(id,payload);
+  };
+  const createRes = await upsert(371,'Initial heirloom tomato field notes from MCP contract tests.',`wiki-create-${TEST_ID}`);
   assert.equal(createRes.status, 200);
   const createBody = (await createRes.json()) as any;
   assert.equal(createBody.result.isError, false, JSON.stringify(createBody));
@@ -1097,26 +1143,13 @@ test('OAuth wiki_upsert creates or updates durable knowledge instead of duplicat
   assert.equal(created.operation, 'created');
   assert.equal(created.slug, slug);
 
-  const updateRes = await jsonPost('/api/mcp/v1', {
-    jsonrpc: '2.0',
-    id: 372,
-    method: 'tools/call',
-    params: {
-      name: 'wiki_upsert',
-      arguments: {
-        title: `OAuth MCP Heirloom Tomato Notes ${TEST_ID}`,
-        slug,
-        content: 'Updated heirloom tomato field notes from MCP contract tests.',
-        type: 'resource',
-        source_message_id: MESSAGE_ID,
-        idempotency_key: `wiki-update-${TEST_ID}`,
-      },
-    },
-  }, token.access_token);
+  const updateRes = await upsert(372,'Updated heirloom tomato field notes from MCP contract tests.',`wiki-update-${TEST_ID}`);
   assert.equal(updateRes.status, 200);
   const updateBody = (await updateRes.json()) as any;
   assert.equal(updateBody.result.isError, false, JSON.stringify(updateBody));
   const updated = JSON.parse(updateBody.result.content[0].text);
+  assert.equal(updated.slug,slug);
+  assert.equal(updated.version,created.version+1);
   assert.equal(updated.operation, 'updated');
   assert.equal(updated.id, created.id);
 
