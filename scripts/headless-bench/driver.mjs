@@ -195,7 +195,7 @@ export async function drive(argv=process.argv.slice(2),launch=spawn,observe=snap
   const list = limit => ({ name: 'list_my_tasks', kind: 'list', args: () => ({ limit }) });
   const search = { name: 'search', kind: 'search', args: () => ({ query: 'Parcel update', limit: 5 }) };
   const write = { name: 'task_create', kind: 'write', args: () => ({
-    project_id: ids.project_id, title: 'Shipment ' + ++serial, idempotency_key: 'shipment-' + serial,
+    project_id: ids.project_id, title: 'Shipment ' + ++serial,
   }) };
   const digest = { name: 'attention_digest', kind: 'search', args: () => ({ limit: 5, since:new Date(ids.day-86400000).toISOString() }) };
   const document = { name: 'document_get', kind: 'document', args: () => ({ document_id: ids.document_id }) };
