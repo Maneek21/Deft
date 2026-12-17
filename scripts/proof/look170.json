@@ -1,0 +1,26 @@
+{
+  "asked_at": "2026-12-17T02:55:46.803Z",
+  "jobs": [
+    {
+      "name": "k40-3b-1",
+      "before": "34649bc200449c9c72dcf9381ce79607f7e93938",
+      "after": "c2750b04cf8590de990e4e1935a1db00ff9f05fa",
+      "pages": [
+        "notifications-receipt-after"
+      ],
+      "modes": [
+        "light"
+      ],
+      "devices": [
+        "laptop"
+      ],
+      "accents": [
+        "violet"
+      ],
+      "as": [
+        "owner"
+      ],
+      "kind": "pictures"
+    }
+  ]
+}
