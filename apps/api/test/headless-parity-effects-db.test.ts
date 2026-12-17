@@ -426,10 +426,7 @@ test('native writes and receipts agree, retries read current permissions and nev
     const currentChild = await readChild();
     assert.equal(currentChild.title, 'Renamed');
     assert.equal(currentChild.description, description);
-    const receipt = async (tool: string, idempotency_key: string) => {
-      const stored = await withIdempotency(tool, {idempotency_key}, writer, async () => assert.fail('Missing receipt'));
-      return JSON.parse(stored.content[0]!.text);
-    };
+    // Historical callbacks alone never prove that a request completed.
     const wiki = JSON.parse(joined.content[0]!.text);
     assert.equal(wiki.operation,'created');
     assert.ok(wiki.id);
@@ -458,10 +455,66 @@ test('native writes and receipts agree, retries read current permissions and nev
     await db.delete(spaceMembers).where(and(eq(spaceMembers.space_id, room), eq(spaceMembers.user_id, deftyId)));
     const dms = () => db.select({id: spaces.id}).from(spaces).where(and(eq(spaces.org_id, orgId), eq(spaces.type, 'dm')));
     assert.deepEqual(await dms(), []);
-    const firstContacts = [
-      () => humanSendMessage({user_id: other, content: 'First outbound', idempotency_key: 'first-out'}, chat),
-      () => humanSendMessage({user_id: userId, content: 'First inbound', idempotency_key: 'first-in'}, {...chat, user_id: other}),
+    const outbound = {...chat,role:'owner' as const};
+    const inboundToken = await issuePersonalMcpToken({orgId,userId:other,createdBy:other,name:'Inbound',scopes:chat.scopes});
+    const inbound = {...chat,user_id:other,token_id:inboundToken.tokenId};
+    assert.notEqual(outbound.token_id,inbound.token_id);
+    const noProof = textResult('UNKNOWN_COMPLETION: Check the original receipt before trying again.',true);
+    const hiddenResult = textResult('NOT_FOUND: The item is no longer available.',true);
+    const observed = async () => ({
+      ...await inactiveEffects(),
+      proof:await db.select().from(nativeCreateRequests).where(eq(nativeCreateRequests.org_id,orgId)).orderBy(nativeCreateRequests.id),
+      comments:await db.select().from(taskComments).where(eq(taskComments.org_id,orgId)).orderBy(taskComments.id),
+      posts:await db.select().from(messages).where(eq(messages.org_id,orgId)).orderBy(messages.id),
+      work:await db.select().from(tasks).where(eq(tasks.org_id,orgId)).orderBy(tasks.id),
+    });
+    const unchangedCall = async (run:()=>Promise<ReturnType<typeof textResult>>) => {
+      const before = await observed();
+      const answer = await run();
+      assert.deepEqual(await observed(),before);
+      return answer;
+    };
+    const verifiedReplay = async (run:()=>Promise<ReturnType<typeof textResult>>) => {
+      const result = await unchangedCall(run);
+      assert.ok(wasReplayed(result),result.content[0]!.text);
+      return JSON.parse(result.content[0]!.text);
+    };
+    const deliveryProof = async (actor:typeof outbound|typeof inbound, name:'send_message'|'message_post',
+      key:string, payload:Record<string,unknown>, id:string, space:string) => {
+      const rows = await db.select({user:messages.user_id,space:messages.space_id,body:messages.content}).from(messages)
+        .where(and(eq(messages.org_id,orgId),eq(messages.id,id),eq(messages.is_deleted,false)));
+      assert.deepEqual(rows,[{user:actor.user_id,space,body:payload.content}]);
+      const intent = mcpIntent(signingKey,writeScope(name,key,actor),payload);
+      await db.insert(nativeCreateRequests).values({...intent,resource_id:id});
+    };
+    await t.test('legacy delivery metadata cannot establish a completed native intent',async()=>{
+      const legacyId=randomUUID();
+      const args={user_id:other,content:'First outbound',idempotency_key:'legacy-only'};
+      await db.insert(oauthAuditEvents).values({id:legacyId,org_id:orgId,user_id:userId,
+        client_id:'personal-token:'+outbound.token_id,event:'mcp_idempotency_result',
+        metadata:{tool_name:'send_message',idempotency_key:args.idempotency_key,
+          result:textResult({id:source,content:'Private stale text',target_user_id:other})}});
+      try {
+        assert.deepEqual(await unchangedCall(()=>humanSendMessage(args,outbound)),noProof);
+      } finally {
+        await db.delete(oauthAuditEvents).where(and(eq(oauthAuditEvents.org_id,orgId),eq(oauthAuditEvents.id,legacyId)));
+      }
+    });
+    const contacts = [
+      {actor:outbound,payload:{user_id:other,content:'First outbound'},key:'first-out'},
+      {actor:inbound,payload:{user_id:userId,content:'First inbound'},key:'first-in'},
     ];
+    const repeatContacts = () => Promise.all(contacts.map(({actor,payload,key})=>
+      humanSendMessage({...payload,idempotency_key:key},actor)));
+    await t.test('fresh contact keys cannot start a conversation or enqueue delivery',async()=>{
+      const before=await observed();
+      assert.deepEqual(await repeatContacts(),[noProof,noProof]);
+      assert.deepEqual(await observed(),before);
+      assert.deepEqual(await dms(),[]);
+    });
+
+    const firstContacts = contacts.map(({payload,actor})=>()=>humanSendMessage(payload,actor));
+    const proofsBefore = (await observed()).proof.length;
     const beforeContacts = await inactiveEffects();
     const sentTogether = await Promise.all(firstContacts.map(call => call()));
     for (const reply of sentTogether) assert.equal(reply.isError, false, reply.content[0]!.text);
@@ -476,13 +529,26 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.deepEqual(deliveredTogether, [{author: other, content: 'First inbound'}, {author: userId, content: 'First outbound'}]);
     const afterContacts = await inactiveEffects();
     assert.equal(afterContacts.messages, beforeContacts.messages + 2);
-    assert.equal(afterContacts.receipts, beforeContacts.receipts + 2);
-    assert.deepEqual(await Promise.all(firstContacts.map(call => call())), sentTogether);
-    assert.deepEqual(await inactiveEffects(), afterContacts);
+    assert.equal(afterContacts.receipts,beforeContacts.receipts);
+    await t.test('two authored first contacts replay from separate native proofs without new effects',async()=>{
+      for (const [index,{actor,payload,key}] of contacts.entries()) {
+        const id=JSON.parse(sentTogether[index]!.content[0]!.text).id;
+        await deliveryProof(actor,'send_message',key,payload,id,dm);
+      }
+      const before=await observed();
+      assert.equal(before.proof.length,proofsBefore+2);
+      const again=await repeatContacts();
+      assert.ok(again.every(result=>wasReplayed(result)));
+      assert.deepEqual(again,sentTogether);
+      assert.deepEqual(await observed(),before);
+      assert.deepEqual(await inactiveEffects(),afterContacts);
+    });
     const dmTarget = and(eq(spaces.org_id, orgId), eq(spaces.id, dm));
     const teamId = randomUUID();
     await db.insert(teams).values({id: teamId, org_id: orgId, name: 'Chat team', handle: 'chat-team'});
     await db.insert(teamResources).values({team_id: teamId, org_id: orgId, resource_type: 'space', resource_id: dm});
+    const replayOutbound = () => unchangedCall(()=>humanSendMessage({
+      user_id:other,content:'First outbound',idempotency_key:'first-out'},outbound));
     const checkDmLabels = async (visible: boolean) => {
       const profile = await humanTeamGet({team_id: teamId}, ctx);
       const context = await humanTeamContext({team_id: teamId}, ctx);
@@ -498,9 +564,12 @@ test('native writes and receipts agree, retries read current permissions and nev
       } finally {
         await db.delete(projectSpaces).where(and(eq(projectSpaces.project_id, project_id), eq(projectSpaces.space_id, dm)));
       }
+      const projected=await replayOutbound();
+      if (visible) assert.ok(wasReplayed(projected));
+      else assert.deepEqual(projected,hiddenResult);
       const answers = [
         profile,
-        await firstContacts[0]!(),
+        ...(visible ? [projected] : []),
         await humanSpaceGet({space_id: dm}, chat),
         await humanSpaceList({type: 'dm'}, chat),
         await humanMessagesSearch({query: 'First outbound'}, chat),
@@ -559,19 +628,16 @@ test('native writes and receipts agree, retries read current permissions and nev
     const roomList = JSON.parse((await humanSpaceList({type: 'dm'}, chat)).content[0]!.text);
     assert.equal(roomList[0].member_count, 1);
     assert.equal((await humanMemberGet({user_id: other}, ctx)).isError, true);
-    const maskedPeer = JSON.parse((await firstContacts[0]!()).content[0]!.text);
-    assert.equal(maskedPeer.content, 'First outbound');
-    for (const field of ['target_user_id', 'target_user_name', 'target_user_email']) assert.equal(maskedPeer[field], null);
+    assert.deepEqual(await replayOutbound(),hiddenResult);
     await db.update(orgMembers).set({is_active: true}).where(peerMembership);
     // The retained workspace and room links do not make a retired employee a live DM target.
     await db.update(users).set({kind: 'agent', is_agent: true}).where(eq(users.id, other));
     await checkDirectory(false);
     await checkDmLabels(false);
     assert.deepEqual((await roomMembers()).map(person => person.id), [userId]);
-    const maskedAgent = JSON.parse((await firstContacts[0]!()).content[0]!.text);
-    assert.equal(maskedAgent.target_user_id, null);
+    assert.deepEqual(await replayOutbound(),hiddenResult);
     const beforeAgent = await inactiveEffects();
-    const refusedAgent = await humanSendMessage({user_id: other, content: 'Retired', idempotency_key: randomUUID()}, chat);
+    const refusedAgent = await humanSendMessage({user_id:other,content:'Retired'},outbound);
     assert.equal(refusedAgent.isError, true);
     assert.deepEqual(await inactiveEffects(), beforeAgent);
     await db.update(users).set({kind: 'human', is_agent: false}).where(eq(users.id, other));
@@ -580,8 +646,13 @@ test('native writes and receipts agree, retries read current permissions and nev
     await db.insert(spaceMembers).values({space_id: dm, user_id: other});
     await checkDmLabels(true);
     await db.update(spaces).set({name: 'Direct'}).where(dmTarget);
-    const send = () => humanSendMessage({space_id: dm, content: 'Hello', idempotency_key: 'direct-room'}, chat);
-    const sent = JSON.parse((await send()).content[0]!.text);
+    const roomInput={space_id:dm,content:'Hello'};
+    const send = () => humanSendMessage({...roomInput,idempotency_key:'direct-room'},outbound);
+    assert.deepEqual(await unchangedCall(send),noProof);
+    const sent = JSON.parse((await humanSendMessage(roomInput,outbound)).content[0]!.text);
+    assert.equal(sent.url,'/chat?space='+dm+'&message='+sent.id);
+    await deliveryProof(outbound,'send_message','direct-room',roomInput,sent.id,dm);
+    assert.deepEqual(await unchangedCall(send),noProof);
     assert.equal(sent.target_kind, 'space');
     assert.equal(sent.space_name, 'Direct');
     await db.update(spaces).set({is_archived: true}).where(dmTarget);
@@ -594,11 +665,14 @@ test('native writes and receipts agree, retries read current permissions and nev
     }
     for (const [index, space_id] of ['', '  ', null].entries()) {
       const target: Record<string, unknown> = {space_id, space_name: 'Readable'};
-      const namedSend = await humanSendMessage({...target, content: 'Named message ' + index, idempotency_key: randomUUID()}, chat);
+      const namedInput = {...target,content:'Named message '+index};
+      assert.deepEqual(await unchangedCall(()=>humanSendMessage({...namedInput,idempotency_key:randomUUID()},outbound)),noProof);
+      const namedSend = await humanSendMessage(namedInput,outbound);
       assert.equal(namedSend.isError, false);
       assert.equal(JSON.parse(namedSend.content[0]!.text).space_id, room);
-      const namedWiki = await humanWikiUpsert({...target, scope: 'space', title: 'Named page ' + index,
-        content: 'Named text', idempotency_key: randomUUID()}, ctx);
+      const namedPage = {...target,scope:'space' as const,title:'Named page '+index,content:'Named text'};
+      await unsupported(()=>humanWikiUpsert({...namedPage,idempotency_key:randomUUID()},owner));
+      const namedWiki = await humanWikiUpsert(namedPage,owner);
       assert.equal(namedWiki.isError, false);
       const page = await db.select({space: wikiPages.space_id}).from(wikiPages)
         .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.id, JSON.parse(namedWiki.content[0]!.text).id)));
@@ -625,58 +699,90 @@ test('native writes and receipts agree, retries read current permissions and nev
     await db.delete(messages).where(and(eq(messages.org_id, orgId), eq(messages.id, unrelatedId)));
     const beforeArchived = await inactiveEffects();
     for (const call of [
-      () => humanMessagePost({space_id: dm, content: 'Archived post', idempotency_key: randomUUID()}, chat),
-      () => humanMessagePost({space_id: dm, parent_id: sent.id, content: 'Archived reply', idempotency_key: randomUUID()}, chat),
-      () => humanSendMessage({space_id: dm, content: 'Archived send', idempotency_key: randomUUID()}, chat),
-      () => humanSendMessage({thread_id: sent.id, content: 'Archived thread', idempotency_key: randomUUID()}, chat),
+      () => humanMessagePost({space_id:dm,content:'Archived post'},outbound),
+      () => humanMessagePost({space_id:dm,parent_id:sent.id,content:'Archived reply'},outbound),
+      () => humanSendMessage({space_id:dm,content:'Archived send'},outbound),
+      () => humanSendMessage({thread_id:sent.id,content:'Archived thread'},outbound),
     ]) {
       const refusal = await call();
       assert.equal(refusal.isError, true);
       assert.equal(refusal.content[0]!.text, 'This space is archived');
     }
+    assert.deepEqual(await unchangedCall(send),hiddenResult);
     assert.deepEqual(await inactiveEffects(), beforeArchived);
     await db.update(spaces).set({is_archived: false}).where(dmTarget);
-    const retried = JSON.parse((await send()).content[0]!.text);
-    assert.equal(retried.url, '/chat?space=' + dm + '&message=' + sent.id);
-    assert.equal(retried.space_name, 'Direct');
-    assert.deepEqual(retried, sent);
+    assert.deepEqual(await unchangedCall(send),noProof);
+    const currentRoom = JSON.parse((await humanMessagesRecent({space_id:dm},outbound)).content[0]!.text);
+    assert.ok(JSON.stringify(currentRoom).includes(sent.id));
     for (const [key, address, kind, person] of [
       ['person', {user_id: other}, 'dm', other],
       ['thread', {thread_id: sent.id}, 'thread', null],
       ['fresh-room', {space_id: dm}, 'space', null],
     ] as const) {
-      const args = {...address, content: 'Hello ' + key, idempotency_key: key};
-      const initial = JSON.parse((await humanSendMessage(args, chat)).content[0]!.text);
+      const payload = {...address,content:'Hello '+key};
+      const args = {...payload,idempotency_key:key};
+      assert.deepEqual(await unchangedCall(()=>humanSendMessage(args,outbound)),noProof);
+      const initial = JSON.parse((await humanSendMessage(payload,outbound)).content[0]!.text);
+      assert.equal(initial.space_id,dm);
+      assert.equal(initial.space_name,'Direct');
+      assert.equal(initial.url,'/chat?space='+dm+'&message='+initial.id);
+      if (kind==='thread') assert.equal(initial.parent_id,sent.id);
       assert.equal(initial.target_kind, kind);
       assert.equal(initial.target_user_id, person);
       assert.equal(initial.target_user_email, person ? other + '@example.test' : null);
-      assert.deepEqual(await receipt('send_message', key), {id: initial.id, space_id: dm, target_kind: kind, target_user_id: person});
-      assert.deepEqual(JSON.parse((await humanSendMessage(args, chat)).content[0]!.text), initial);
-      assert.deepEqual(JSON.parse((await humanSendMessage(args, {...chat, scopes: ['write:messages']})).content[0]!.text), {id: initial.id});
+      await deliveryProof(outbound,'send_message',key,payload,initial.id,dm);
+      const full = () => humanSendMessage(args,outbound);
+      const limitedSend = () => humanSendMessage(args,{...outbound,scopes:['write:messages']});
+      if (person) {
+        assert.deepEqual(await verifiedReplay(full),initial);
+        assert.deepEqual(await verifiedReplay(limitedSend),{id:initial.id});
+        await db.update(users).set({name:'Renamed peer',email:other+'-new@example.test'}).where(eq(users.id,other));
+        const renamed = await verifiedReplay(full);
+        assert.deepEqual(renamed,{...initial,target_user_name:'Renamed peer',target_user_email:other+'-new@example.test'});
+        await db.update(users).set({name:'Other',email:other+'@example.test'}).where(eq(users.id,other));
+      } else {
+        assert.deepEqual(await unchangedCall(full),noProof);
+        assert.deepEqual(await unchangedCall(limitedSend),noProof);
+      }
     }
     await db.delete(spaceMembers).where(and(eq(spaceMembers.user_id, other), eq(spaceMembers.space_id, dm)));
-    const afterDeparture = await humanSendMessage({user_id: other, content: 'Hello person', idempotency_key: 'person'}, chat);
-    assert.equal(afterDeparture.isError, false);
-    const delivered = JSON.parse(afterDeparture.content[0]!.text);
-    assert.equal(delivered.content, 'Hello person');
-    for (const key of ['target_user_id', 'target_user_name', 'target_user_email']) assert.equal(delivered[key], null);
+    const afterDeparture = await unchangedCall(()=>humanSendMessage({user_id:other,content:'Hello person',idempotency_key:'person'},outbound));
+    assert.deepEqual(afterDeparture,hiddenResult);
     await db.delete(spaceMembers).where(and(eq(spaceMembers.user_id, userId), eq(spaceMembers.space_id, dm)));
-    assert.equal((await send()).isError, true);
-    const posted = await humanMessagePost({...post, idempotency_key: 'new-post'}, chat);
+    assert.deepEqual(await unchangedCall(send),hiddenResult);
+    const postAgain = () => humanMessagePost({...post,idempotency_key:'new-post'},outbound);
+    assert.deepEqual(await unchangedCall(postAgain),noProof);
+    const posted = await humanMessagePost(postPayload,outbound);
     const message = JSON.parse(posted.content[0]!.text);
-    assert.deepEqual(await receipt('message_post', 'new-post'), {id: message.id, space_id: room});
-    const transition = {task_id: child, status: 'todo', reason: 'Private reason', idempotency_key: 'transition'};
-    const writeTransition = await humanTaskTransition(transition, taskOnly);
-    assert.deepEqual(JSON.parse(writeTransition.content[0]!.text), {id: child});
-    const changedTask = await receipt('task_transition', 'transition');
-    assert.deepEqual(changedTask.transition, {from: 'backlog', to: 'todo'});
-    assert.doesNotMatch(JSON.stringify(changedTask), /Private reason|description|title/);
-    const comment = {task_id: child, content: 'Later removed', idempotency_key: 'comment'};
-    const commentId = JSON.parse((await humanCommentOnTask(comment, writer)).content[0]!.text).id;
-    assert.deepEqual(await receipt('comment_on_task', 'comment'), {id: commentId, task_id: child});
-    assert.equal((await humanCommentOnTask(comment, writer)).isError, false);
-    await db.update(taskComments).set({is_deleted: true}).where(and(eq(taskComments.org_id, orgId), eq(taskComments.id, commentId)));
-    assert.equal((await humanCommentOnTask(comment, writer)).isError, true);
+    assert.equal(message.space_id,room);
+    await deliveryProof(outbound,'message_post','new-post',postPayload,message.id,room);
+    assert.deepEqual(await verifiedReplay(postAgain),message);
+    const transitionInput = {task_id:child,status:'todo',reason:'Private reason'};
+    const transition = {...transitionInput,idempotency_key:'transition'};
+    const taskWriter = {...owner,scopes:taskOnly.scopes};
+    const repeatTransition = () => humanTaskTransition(transition,taskWriter);
+    assert.deepEqual(await unchangedCall(repeatTransition),noProof);
+    const writeTransition = await humanTaskTransition(transitionInput,taskWriter);
+    assert.deepEqual(JSON.parse(writeTransition.content[0]!.text),{id:child});
+    const transitions = await db.select({from:taskActivity.old_value,to:taskActivity.new_value}).from(taskActivity)
+      .where(and(eq(taskActivity.org_id,orgId),eq(taskActivity.task_id,child),eq(taskActivity.user_id,userId),
+        eq(taskActivity.field,'status'),eq(taskActivity.action,'status_changed')));
+    assert.deepEqual(transitions,[{from:'backlog',to:'todo'}]);
+    const changedTask = await prove('task_transition',transition.idempotency_key,transitionInput,child);
+    assert.doesNotMatch(JSON.stringify(changedTask),/Private reason|description|title/);
+    assert.deepEqual(await verifiedReplay(repeatTransition),{id:child});
+    const commentInput = {task_id:child,content:'Later removed'};
+    const comment = {...commentInput,idempotency_key:'comment'};
+    const repeatComment = () => humanCommentOnTask(comment,owner);
+    assert.deepEqual(await unchangedCall(repeatComment),noProof);
+    const commentId = JSON.parse((await humanCommentOnTask(commentInput,owner)).content[0]!.text).id;
+    assert.deepEqual(await db.select({id:taskComments.id,task_id:taskComments.task_id}).from(taskComments)
+      .where(and(eq(taskComments.org_id,orgId),eq(taskComments.user_id,userId),eq(taskComments.id,commentId))),
+      [{id:commentId,task_id:child}]);
+    await prove('comment_on_task',comment.idempotency_key,commentInput,commentId);
+    assert.deepEqual(await verifiedReplay(repeatComment),{id:commentId});
+    await db.update(taskComments).set({is_deleted:true}).where(and(eq(taskComments.org_id,orgId),eq(taskComments.id,commentId)));
+    assert.deepEqual(await unchangedCall(repeatComment),hiddenResult);
     const bundleInput = {title: 'New parent', description: 'Details', project_id, assignee_id: other,
       subtasks: [{title: 'New child'}]};
     const effects = async () => ({
@@ -799,10 +905,28 @@ test('native writes and receipts agree, retries read current permissions and nev
     const retired = JSON.parse((await humanProjectArchive(retire,owner)).content[0]!.text);
     assert.equal(retired.project.id,created.project.id);
     assert.equal(retired.archived,true);
-    const createProject = () => humanProjectCreate({name: 'Original', prefix: 'PRJ', idempotency_key: 'project'}, writer);
-    const project = JSON.parse((await createProject()).content[0]!.text).project;
-    const updateProject = () => humanProjectUpdate({project_id: project.id, name: 'Changed', idempotency_key: 'change'}, writer);
-    const archiveProject = () => humanProjectArchive({project_id: project.id, idempotency_key: 'archive'}, writer);
+    const original = {name:'Original',prefix:'PRJ'};
+    const createProject = (actor:Omit<typeof owner,'role'> & {role:'owner'|'guest'}=owner) =>
+      humanProjectCreate({...original,idempotency_key:'project'},actor);
+    await unsupported(()=>createProject());
+    const project = JSON.parse((await humanProjectCreate(original,owner)).content[0]!.text).project;
+    assert.equal(project.prefix,original.prefix);
+    const newName = {project_id:project.id,name:'Changed'};
+    const updateProject = () => humanProjectUpdate({...newName,idempotency_key:'change'},owner);
+    await unsupported(updateProject);
+    const editedProject = JSON.parse((await humanProjectUpdate(newName,owner)).content[0]!.text);
+    assert.equal(editedProject.project.name,'Changed');
+    assert.equal(editedProject.url,'/tasks?project='+project.id);
+    const readProject = () => humanProjectGet({project_id:project.id},owner);
+    const renamed = JSON.parse((await readProject()).content[0]!.text);
+    assert.equal(renamed.project.id,project.id);
+    assert.equal(renamed.project.name,'Changed');
+    const archiveProject = () => humanProjectArchive({project_id:project.id,idempotency_key:'archive'},owner);
+    await unsupported(archiveProject);
+    const archivedProject = JSON.parse((await humanProjectArchive({project_id:project.id},owner)).content[0]!.text);
+    assert.equal(archivedProject.archived,true);
+    assert.equal(archivedProject.project.id,project.id);
+    assert.deepEqual(await readProject(),textResult('project_get: project not found',true));
     const viewInput = {name:'View',config:{}};
     const view = () => humanTaskSavedViewCreate({...viewInput,idempotency_key:'view'},owner);
     assert.match((await view()).content[0]!.text,/^UNKNOWN_COMPLETION:/);
@@ -839,7 +963,7 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.doesNotMatch(bulkConflict.content[0]!.text, /estimate|updated_ids/);
     assert.deepEqual(await effects(), afterBulk);
     const bulk = () => humanTaskBulkUpdate({task_ids: [child], updates: {priority: 'p1'}, idempotency_key: 'bulk'}, writer);
-    for (const call of [updateProject, archiveProject, view, bulk]) assert.equal((await call()).isError, false);
+    for (const call of [view,bulk]) assert.equal((await call()).isError,false);
     const viewId = JSON.parse((await view()).content[0]!.text).saved_view.id;
     await db.update(orgMembers).set({is_active: false}).where(membership);
     const changedBulk = {...keyedBulk, updates: {estimation:'New estimate'}};
@@ -854,7 +978,7 @@ test('native writes and receipts agree, retries read current permissions and nev
     const unread = await humanAttentionDigest({include_recent: false}, {...ctx, scopes: ['read:messages']});
     assert.deepEqual(JSON.parse(unread.content[0]!.text).unread_messages, []);
     for (const retry of [createProject, updateProject, archiveProject, view, bulk, createLimited,
-      () => humanTaskTransition(transition, taskOnly)]) {
+      repeatTransition]) {
       const inactive = await retry();
       assert.equal(inactive.isError, true);
       assert.doesNotMatch(inactive.content[0]!.text, /already_completed|Original|Changed|config/);
@@ -868,17 +992,17 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.equal(JSON.parse(guestBulk.content[0]!.text).status, 'already_completed');
     assert.ok(!JSON.stringify(guestBulk).includes(child) && !JSON.stringify(guestBulk).includes(linked));
     assert.deepEqual(await effects(), beforeGuestRetries);
-    const guestRetry = await createProject();
-    assert.equal(JSON.parse(guestRetry.content[0]!.text).status, 'already_completed');
+    const guestBefore=await unchanged();
+    const guestRetry=await createProject({...owner,role:'guest'});
+    assert.deepEqual(guestRetry,textResult({error:"project_create: Guests can't create projects; ask a member",code:'FORBIDDEN'},true));
     assert.ok(!guestRetry.content[0]!.text.includes(project.id));
+    assert.deepEqual(await unchanged(),guestBefore);
     await db.update(orgMembers).set({role: 'owner'}).where(membership);
     const sharedResult = await humanTaskSavedViewCreate(sharedView,owner);
     assert.equal(sharedResult.isError, false);
     assert.equal(JSON.parse(sharedResult.content[0]!.text).saved_view.is_shared, true);
     assert.equal((await humanTaskSavedViewCreate({...sharedView,config:{projectId:hidden}},owner)).isError,true);
-    const editedProject = JSON.parse((await createProject()).content[0]!.text);
-    assert.equal(editedProject.project.name, 'Changed');
-    assert.equal(editedProject.url, '/tasks?project=' + project.id);
+    assert.deepEqual(await readProject(),textResult('project_get: project not found',true));
     await db.update(savedViews).set({name: 'Renamed'}).where(eq(savedViews.org_id, orgId));
     assert.equal(JSON.parse((await view()).content[0]!.text).saved_view.name, 'Renamed');
     const summary = {success: true, requested: 1, updated: 1, updated_ids: [child], fields: ['priority']};
