@@ -18,7 +18,14 @@ test('mounted settings distinguish a denied context from an outage and retry onl
   }}});
  const root=web.resolve('./package.json');
  const src=(path:string)=>pathToFileURL(resolve(root,'../src',path)).href;
+ const {readFileSync}=await import('node:fs');
+ const {default:ts}=await import('typescript');
+ const consent=src('components/apps/experience-data-consent.tsx');
+ const settings=src('components/apps/integrations/integration-access-settings.tsx');
+ const notice=src('components/apps/app-request-notice.tsx');
  const hook=registerHooks({resolve(name,ctx,next){
+  if((ctx.parentURL===consent&&name==='./app-request-notice')||
+     (ctx.parentURL===settings&&name==='../app-request-notice'))return {shortCircuit:true,url:notice};
   if(ctx.parentURL===import.meta.url&&(name==='../../web/src/components/apps/experience-data-consent.js'||
     name==='../../web/src/components/apps/integrations/integration-access-settings.js')){
    return {shortCircuit:true,url:new URL(name.replace(/\.js$/,'.tsx'),import.meta.url).href};
@@ -29,6 +36,13 @@ test('mounted settings distinguish a denied context from an outage and retry onl
   return next(name,ctx);
  },load(url,ctx,next){
   if(url.endsWith('/overlay-primitives.tsx'))return {shortCircuit:true,format:'commonjs',source:'exports.RecordAccessStatusRow=exports.AppDialog=()=>null'};
+  if(url===consent||url===settings||url===notice){
+   const {outputText}=ts.transpileModule(readFileSync(new URL(url),'utf8'),{
+    fileName:new URL(url).pathname,
+    compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext},
+   });
+   return {shortCircuit:true,format:'module',source:outputText};
+  }
   return next(url,ctx);
  }});
  t.after(()=>{hook.deregister();window.close();});

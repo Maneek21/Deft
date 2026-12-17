@@ -797,12 +797,33 @@ for (const access of ['watcher','co-assignee','project link','space member','lea
         assert.deepEqual(saved,{assignee:null,priority:'p2'});
       }
       pause.mock.restore();
+      const guestRetry = async () => {
+        let receiptRead = false, writes = 0;
+        const trace = t.mock.method(pg.Client.prototype,'query',function(this:pg.Client,...params:unknown[]) {
+          const statement = typeof params[0] === 'string' ? params[0] : (params[0] as {text:string}).text;
+          if (/from\s+"oauth_audit_events"/i.test(statement)) receiptRead = true;
+          if (/\b(?:insert\s+into|update\s+\S+\s+set|delete\s+from|merge\s+into|truncate)\b/i.test(statement)) writes++;
+          return Reflect.apply(original,this,params);
+        });
+        try {
+          const result = await run('initial');
+          assert.ok(receiptRead);
+          assert.equal(writes,0);
+          return result;
+        } finally { trace.mock.restore(); }
+      };
+      if (ctx.role === 'guest') {
+        const live = await guestRetry();
+        assert.equal(live.isError,false);
+        assert.equal(JSON.parse(live.content[0]!.text).status,'already_completed');
+        assert.ok(!JSON.stringify(live).includes(task_id));
+      }
       await db.transaction(revoke);
       await assert.rejects(web(),(error:any)=>error.code==='TASK_NOT_FOUND');
       assert.equal((await run('revoked')).isError,true);
-      const retry = await run('initial');
+      const retry = ctx.role === 'guest' ? await guestRetry() : await run('initial');
       if (ctx.role === 'member') assert.equal(retry.isError,true);
-      else assert.equal(JSON.parse(retry.content[0]!.text).status,'already_completed');
+      else assert.deepEqual(retry,errorResult('Tasks not found'));
       assert.ok(!JSON.stringify(retry).includes(task_id));
       assert.equal((await db.select().from(taskActivity).where(eq(taskActivity.org_id,org_id))).length,reassignment ? 3 : 2);
       assert.equal((await db.select().from(oauthAuditEvents).where(eq(oauthAuditEvents.org_id,org_id))).length,1);

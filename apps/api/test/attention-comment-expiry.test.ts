@@ -72,7 +72,16 @@ test('approval expiry clears only hidden comments for newly expired comment acti
   stub('sheet-agent-tools', { resolveSheetCommentA1Target: mock.fn() });
   stub('sheets-flag', { sheetsEnabled: mock.fn() });
   stub('document-access', { documentRoleFor: mock.fn(), roleAtLeast: mock.fn() });
-  stub('agent-document-write-tools', { liveDocumentState: mock.fn() });
+  const unexpectedRead = () => assert.fail('Comment expiry must not read live documents or sheet ranges');
+  stub('agent-document-write-tools', { liveDocumentState: mock.fn(), liveDocumentBlockIds: unexpectedRead });
+  stub('documents', {
+    DocumentRefusal: class extends Error { constructor() { super(); unexpectedRead(); } },
+    lockDocumentForCommentInTx: unexpectedRead,
+  });
+  mock.module('@deft/sheet-schema', { namedExports: {
+    buildSheetCommentAnchorFromCorners: unexpectedRead, parseA1Range: unexpectedRead,
+    parseCellKey: unexpectedRead, resolveSheetCommentAnchor: unexpectedRead,
+  } });
   stub('notification-policy', { createNotificationIfAllowed: mock.fn() });
   stub('notification-types', { asStoredNotificationType: mock.fn() });
   stub('people-visibility', { peopleViewer: mock.fn(), visiblePersonIds: mock.fn() });

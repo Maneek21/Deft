@@ -244,8 +244,11 @@ test('threads and proposals commit with receipts while archive requires review',
       assert.ok(suggested.data.action_id);
       assert.equal((await run('sheet_write_cells', sheetEdit)).data.action_id, suggested.data.action_id);
       const limitedDrive = await fx.insertDrive({ kind: 'private' });
-      const limitedSheet = await fx.insertDocument({ driveId: limitedDrive });
-      await client.query("UPDATE documents SET kind='spreadsheet' WHERE org_id=$1 AND id=$2", [orgId, limitedSheet]);
+      await fx.addDriveMember(limitedDrive, { user: fx.people.owner }, 'full');
+      const { createDocument } = await import('../src/lib/documents.js');
+      const { id: limitedSheet } = await createDocument({
+        orgId, userId: fx.people.owner, driveId: limitedDrive, title: 'Untitled', kind: 'spreadsheet',
+      });
       await fx.share(limitedSheet, { user: member }, 'view');
       await assert.rejects(run('document_edit', { ...edit, document_id: sheetId }, 'kind'), { code: 'WRONG_DOCUMENT_KIND' });
       await assert.rejects(run('sheet_write_cells', { ...sheetEdit, document_id: limitedSheet }, 'view'), { code: 'FORBIDDEN_ROLE' });

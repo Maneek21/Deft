@@ -844,7 +844,7 @@ test('OAuth task-helper profile can comment on and update visible tasks', async 
   assert.notEqual(fallbackDuplicateTask.id,fallbackCreatedTask.id,'each keyless creation has its own task');
   assert.deepEqual(await withClient(async db=>(await db.query(
     'SELECT id FROM tasks WHERE org_id=$1 AND title=$2 AND created_by=$3 AND description=$4 ORDER BY id',
-    [ORG_ID,fallbackCreateArgs.title,USER_ID,fallbackCreateArgs.description])).rows.map(row=>row.id).sort()),
+    [ORG_ID,fallbackCreateArgs.title,USER_ID,'<p>first no-key create call</p>'])).rows.map(row=>row.id).sort()),
     [fallbackCreatedTask.id,fallbackDuplicateTask.id].sort());
 
   await withClient(async (pgClient) => {
