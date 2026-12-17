@@ -1,20 +1,18 @@
 {
-  "asked_at": "2026-12-16T21:21:47.532Z",
+  "asked_at": "2026-12-17T02:55:46.803Z",
   "jobs": [
     {
-      "name": "k37-signin-1",
-      "before": "0243f5d73e9289a47e88d5f889b1fb27013422bd",
-      "after": "a9b627b25a4df8e66a20217a2eda1eaacb594415",
+      "name": "k40-3b-1",
+      "before": "34649bc200449c9c72dcf9381ce79607f7e93938",
+      "after": "c2750b04cf8590de990e4e1935a1db00ff9f05fa",
       "pages": [
-        "all-sign-in"
+        "notifications-receipt-after"
       ],
       "modes": [
-        "light",
-        "dark"
+        "light"
       ],
       "devices": [
-        "laptop",
-        "phone"
+        "laptop"
       ],
       "accents": [
         "violet"
