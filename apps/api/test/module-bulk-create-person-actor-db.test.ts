@@ -178,7 +178,7 @@ test('personal create, update and archive replay only their original mutation un
     const {module_id,collection_key,expected_manifest_digest} = f.input('repeat',[]);
     const snapshot = async () => ({
       rows:(await client.query(
-        'SELECT id, installation_id, revision, archived_at, data, updated_at FROM module_records WHERE org_id=$1 ORDER BY id',
+        'SELECT id, installation_id, revision, is_deleted, deleted_at, data, updated_at FROM module_records WHERE org_id=$1 ORDER BY id',
         [orgId])).rows,
       receipts:(await client.query(
         "SELECT * FROM module_mutation_receipts WHERE org_id=$1 AND actor_type='human' AND actor_id=$2 ORDER BY result_revision",
@@ -209,7 +209,8 @@ test('personal create, update and archive replay only their original mutation un
       assert.equal(row.id,result.record_id);
       assert.equal(row.installation_id,result.installation_id);
       assert.equal(row.revision,revision);
-      assert.equal(row.archived_at !== null,result.archived);
+      assert.equal(row.is_deleted,result.archived);
+      assert.equal(row.deleted_at !== null,result.archived);
       assert.equal(row.data.serial,(revision === 1 ? 'FIRST-' : 'SECOND-') + suffix);
       const receipt = saved.receipts.at(-1);
       assert.equal(receipt.operation,operation);

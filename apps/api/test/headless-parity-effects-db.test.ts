@@ -319,6 +319,7 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.equal(inactiveWiki.isError, true);
     assert.ok(!JSON.stringify(inactiveWiki).includes(joinedPage.id));
     assert.doesNotMatch(inactiveWiki.content[0]!.text, /Joined|slug|url/);
+    const revoked = {...live, role: 'guest' as const, scopes};
     const writer = {...ctx, scopes: [...ctx.scopes, 'write:tasks', 'write:workspace']};
     // Retain the room link and lead assignment after workspace membership ends.
     const led = and(eq(projects.org_id, orgId), eq(projects.id, hidden));
@@ -350,14 +351,17 @@ test('native writes and receipts agree, retries read current permissions and nev
         assert.doesNotMatch(denied.content[0]!.text, /Writer|Visible|Unrelated|Example/);
       }
     }
-    const inactiveBefore = await inactiveEffects();
+    const inactiveState = async () => ({effects: await inactiveEffects(), stored: await unchanged()});
+    const inactiveBefore = await inactiveState();
     assert.deepEqual(await humanAttentionList({}, writer), textResult({items: [], counts: {}}));
     assert.deepEqual(await humanInboxList({unread_only: false}, writer), textResult([]));
     for (const linkedProject of [project_id, hidden]) {
-      const denied = await humanTaskCreate({project_id: linkedProject, title: 'Inactive linked', source_message_id: source,
-        assignee_name: 'Ambiguous', idempotency_key: randomUUID()}, writer);
-      assert.equal(denied.isError, true);
-      assert.equal(denied.content[0]!.text, 'Source message not found or not visible');
+      const input = {project_id: linkedProject, title: 'Inactive linked', source_message_id: source,
+        assignee_name: 'Ambiguous', idempotency_key: randomUUID()};
+      for (const actor of [writer, revoked]) {
+        assert.deepEqual(await humanTaskCreate(input, actor),
+          textResult('FORBIDDEN: This connection cannot perform the requested action.', true));
+      }
     }
     for (const call of [
       () => humanMessagePost({space_id: room, content: 'Inactive post', idempotency_key: randomUUID()}, chat),
@@ -368,7 +372,7 @@ test('native writes and receipts agree, retries read current permissions and nev
       () => humanTaskCreate({project_id: hidden, title: 'Inactive lead', assignee_id: other, idempotency_key: randomUUID()}, writer),
       () => humanInboxMarkAllRead({idempotency_key: randomUUID()}, writer),
     ]) assert.equal((await call()).isError, true);
-    assert.deepEqual(await inactiveEffects(), inactiveBefore);
+    assert.deepEqual(await inactiveState(), inactiveBefore);
     assert.equal((await db.select().from(notifications).where(eq(notifications.id, notice)))[0]!.is_read, false);
     await db.delete(notifications).where(eq(notifications.org_id, orgId));
     await db.delete(projectSpaces).where(eq(projectSpaces.space_id, room));
@@ -377,6 +381,18 @@ test('native writes and receipts agree, retries read current permissions and nev
     assert.equal((await humanTaskTransition({task_id: child, status: 'done'}, writer)).isError, true);
     await db.update(orgMembers).set({is_active: true, role: 'owner'}).where(membership);
     const owner = {...live,role:'owner' as const,scopes};
+    const privateRoom = randomUUID(), privateSource = randomUUID();
+    await db.insert(spaces).values({id: privateRoom, org_id: orgId, name: 'Hidden source', type: 'private'});
+    await db.insert(messages).values({id: privateSource, org_id: orgId, user_id: other, space_id: privateRoom, content: 'Hidden source'});
+    const beforeHidden = await inactiveState();
+    for (const linkedProject of [project_id, hidden]) {
+      const denied = await humanTaskCreate({project_id: linkedProject, title: 'Inactive linked', source_message_id: privateSource,
+        assignee_name: 'Ambiguous'}, owner);
+      assert.deepEqual(denied, textResult('Source message not found or not visible', true));
+      assert.deepEqual(await inactiveState(), beforeHidden);
+    }
+    await db.delete(messages).where(and(eq(messages.org_id, orgId), eq(messages.id, privateSource)));
+    await db.delete(spaces).where(and(eq(spaces.org_id, orgId), eq(spaces.id, privateRoom)));
     await unsupported(()=>humanInboxMarkAllRead({idempotency_key:randomUUID()},owner));
     assert.deepEqual(await humanInboxMarkAllRead({},owner),textResult({marked_read:0}));
     for (const scope of ['read:workspace','read:calendar','read:tasks']) {
