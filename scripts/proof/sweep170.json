@@ -1,5 +1,19 @@
 {
-  "asked_at": "2026-12-17T01:03:04.972Z",
-  "name": "final-1",
-  "commit": "c2750b04cf8590de990e4e1935a1db00ff9f05fa"
+  "asked_at": "2026-12-17T03:00:39.952Z",
+  "name": "k40-fix-1",
+  "commit": "c2750b04cf8590de990e4e1935a1db00ff9f05fa",
+  "only_pages": [
+    "control-menu",
+    "control-menu-hover",
+    "control-menu-focus",
+    "control-confirm",
+    "drive-document-move",
+    "chat-forward-failed",
+    "knowledge-no-match",
+    "call-incoming",
+    "notifications-receipt"
+  ],
+  "films": [
+    "thread"
+  ]
 }
