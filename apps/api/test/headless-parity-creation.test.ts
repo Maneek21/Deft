@@ -188,58 +188,159 @@ test('malformed stored text is refused without repeating the write', async t => 
   assert.doesNotMatch(result.content[0]!.text, /not JSON/);
 });
 
-test('old send references restore DM addressing and current fields without replaying stored details', async t => {
-  const viewer = {...writer, scopes: ['read:messages', 'write:messages']};
-  let receipt: Record<string, unknown> = {};
-  let reads = 0;
-  let recipient: {id: string; name: string; email: string} | null = {id: 'person', name: 'Renamed', email: 'now@example.test'};
-  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
-    if (q.text.includes('client_id')) return {rows: [[{result: textResult(receipt)}]]};
-    if (q.text.includes('from "users" left join "org_members"')) return {rows: [['member','human',false]]};
-    if (q.text.includes('from "messages"')) {
-      assert.match(q.text, /\"messages\".\"user_id\" = /);
-      assert.match(q.text, /'dm'.*'group_dm'.*org_members target.*target.is_active.*agent_employees/s);
-      reads++;
-      const row: Record<string, unknown> = {id: 'sent', user_id: 'writer', space_id: 'direct', content: 'Current', metadata: {}};
-      return {rows: [[...Object.keys(getTableColumns(messages)).map(key => row[key] ?? null), 'Direct', 'dm', recipient, 'member']]};
+function delivery(t: import('node:test').TestContext, target:Record<string,string>, room='dm') {
+  const viewer = {...writer,principal_kind:'oauth' as const,token_id:'access',client_id:'client',grant_id:'grant',
+    scopes:['read:messages','write:messages']};
+  const payload = {...target,content:'Hi'};
+  const proof = mcpIntent(secret,writeScope('send_message','send',viewer),payload);
+  const trace:string[] = [], unexpected:string[] = [];
+  const state = {trace,legacy:{} as Record<string,unknown>,peer:true,expired:false,missing:false,malformed:false,archived:false,
+    send:(change:Record<string,string>={})=>humanSendMessage({...payload,...change,idempotency_key:'send'},viewer)};
+  const query = async ({text}: {text:string},values:unknown[]=[]) => {
+    const sql = text.trim();
+    trace.push(sql);
+    if (/^(begin|commit|rollback)$/i.test(sql) || sql.includes("set_config('lock_timeout'")) return {rows:[]};
+    if (sql.includes('pg_try_advisory_xact_lock')) return {rows:[{acquired:true}]};
+    if (sql.startsWith('SELECT 1 FROM oauth_access_tokens')) {
+      assert.match(sql,/clock_timestamp/);
+      assert.ok(values.includes(viewer.token_id));
+      return {rows:state.expired ? [] : [{ok:1}]};
     }
-    assert.fail('Unexpected additional lookup');
+    if (sql.includes('from "oauth_access_tokens"')) {
+      assert.match(sql,/inner join "oauth_grants".*revoked_at.*for share/s);
+      assert.ok([viewer.token_id,viewer.client_id,viewer.grant_id].every(id=>values.includes(id)));
+      return {rows:[[viewer.scopes,viewer.scopes,'2099-01-01 00:00:00']]};
+    }
+    if (sql.includes('from "native_create_requests"')) {
+      assert.deepEqual(values.slice(0,4),[proof.id,proof.org_id,proof.user_id,proof.operation]);
+      return {rows:state.missing ? [] : [[proof.id,proof.org_id,proof.user_id,proof.operation,
+        state.malformed ? 'bad' : proof.request_hash,'sent','2026-01-01 00:00:00']]};
+    }
+    if (sql.includes('from "oauth_audit_events"')) return {rows:[[{result:textResult({
+      id:'sent',target_kind:'dm',target_user_id:'person',target_user_name:'Old',target_user_email:'old@example.test',
+      content:'Old',url:'/old',...state.legacy})}]]};
+    if (sql.includes('from "spaces"') && sql.includes('for update')) {
+      assert.match(sql,/is_archived.*FROM messages.*user_id.*NOT is_deleted/s);
+      assert.ok(values.includes('sent') && values.includes('writer'));
+      return {rows:state.archived ? [] : [['direct',room]]};
+    }
+    if (sql.includes('from "messages"')) {
+      assert.match(sql,/"messages"."user_id" = /);
+      assert.match(sql,/FROM space_members sm.*FOR KEY SHARE NOWAIT/s);
+      if (target.user_id) {
+        assert.match(sql,/count\(\*\).* = 2.*om.is_active.*agent_employees.*FOR SHARE OF u, om NOWAIT/s);
+        assert.ok(values.includes(target.user_id));
+        if (!state.peer || target.user_id !== 'person') return {rows:[]};
+      } else if (room==='dm') {
+        assert.doesNotMatch(sql,/"content"|json_build_object/);
+        return {rows:[['sent']]};
+      }
+      const row:Record<string,unknown> = {id:'sent',user_id:'writer',space_id:'direct',content:'Current',metadata:{}};
+      return {rows:[[...Object.keys(getTableColumns(messages)).map(key=>row[key]??null),'Direct',
+        target.user_id ? {id:'person',name:'Renamed',email:'now@example.test'} : null]]};
+    }
+    if (/from "(users|org_members|agent_employees)".*order by.*for share/s.test(sql)) {
+      assert.ok(values.includes(target.user_id));
+      return {rows:sql.includes('from "agent_employees"') ? [] : [[target.user_id]]};
+    }
+    if (sql.includes('from "org_members"') && sql.includes('is_active')) {
+      return {rows:sql.includes('for share') ? [['member']] : [['membership','member']]};
+    }
+    unexpected.push(sql);
+    throw Error('Unexpected statement');
+  };
+  t.mock.method(pg.Pool.prototype,'query',query);
+  t.mock.method(db.$client,'connect',async()=>({query,release(){}}));
+  t.after(()=>{
+    assert.deepEqual(unexpected,[]);
+    assert.ok(trace.every(sql=>/^(select\s|begin$|commit$|rollback$)/i.test(sql)));
   });
-  const send = () => humanSendMessage({space_id: 'direct', content: 'Hi', idempotency_key: 'send'}, viewer);
-  for (const kind of ['space', 'dm']) {
-    const person = kind === 'dm' ? 'person' : null;
-    receipt = {id: 'sent', target_kind: kind, target_user_id: person, target_user_name: 'Old',
-      target_user_email: 'old@example.test', space_name: 'Old', content: 'Old', url: '/old'};
-    const reply = await send();
-    const response = JSON.parse(reply.content[0]!.text);
-    assert.equal(response.content, 'Current');
-    assert.equal(response.target_kind, kind);
-    assert.equal(response.target_user_id, person);
-    assert.equal(response.target_user_name, person ? 'Renamed' : null);
-    assert.equal(response.target_user_email, person ? 'now@example.test' : null);
-    assert.equal(response.url, '/chat?space=direct&message=sent');
-    assert.doesNotMatch(reply.content[0]!.text, /old/i);
+  return state;
+}
+
+const unknownDelivery = textResult('UNKNOWN_COMPLETION: Check the original receipt before trying again.',true);
+const hiddenDelivery = textResult('NOT_FOUND: The item is no longer available.',true);
+
+test('verified person delivery reads the renamed peer and current authored message',async t=>{
+  const state = delivery(t,{user_id:'person'});
+  const reply = await state.send();
+  assert.ok(wasReplayed(reply),reply.content[0]!.text);
+  const value = JSON.parse(reply.content[0]!.text);
+  assert.equal(value.content,'Current');
+  assert.equal(value.target_kind,'dm');
+  assert.equal(value.target_user_id,'person');
+  assert.equal(value.target_user_name,'Renamed');
+  assert.equal(value.target_user_email,'now@example.test');
+  assert.equal(value.url,'/chat?space=direct&message=sent');
+  assert.doesNotMatch(reply.content[0]!.text,/old/i);
+  assert.equal(state.trace.filter(q=>q.includes('from "messages"')).length,1);
+  assert.equal(state.trace.filter(q=>q.includes('order by') && q.includes('for share')).length,3);
+});
+
+test('direct room without a bound peer checks expiry before reporting uncertainty',async t=>{
+  const state = delivery(t,{space_id:'direct'});
+  assert.deepEqual(await state.send(),unknownDelivery);
+  const read = state.trace.findIndex(q=>q.includes('from "messages"'));
+  assert.ok(read>0);
+  assert.match(state.trace[read+1]!,/^SELECT 1 FROM oauth_access_tokens/);
+  state.expired = true;
+  assert.deepEqual(await state.send(),textResult('FORBIDDEN: This connection cannot perform the requested action.',true));
+});
+
+test('departed peer withholds the entire message and every identity field',async t=>{
+  const state = delivery(t,{user_id:'person'});
+  state.peer=false;
+  assert.deepEqual(await state.send(),hiddenDelivery);
+  assert.equal(state.trace.filter(q=>q.includes('from "messages"')).length,1);
+});
+
+test('malformed delivery proof cannot trigger a room or content read',async t=>{
+  const state=delivery(t,{user_id:'person'});
+  state.malformed=true;
+  assert.deepEqual(await state.send(),unknownDelivery);
+  assert.ok(!state.trace.some(q=>q.includes('from "spaces"') || q.includes('from "messages"')));
+});
+
+test('a different bound peer and a changed destination cannot recover an old message',async t=>{
+  const state=delivery(t,{user_id:'wrong'});
+  assert.deepEqual(await state.send(),hiddenDelivery);
+  assert.deepEqual(await state.send({user_id:'person'}),
+    textResult('IDEMPOTENCY_CONFLICT: This key belongs to different input. Use a new key for a new request.',true));
+  assert.equal(state.trace.filter(q=>q.includes('from "messages"')).length,1);
+});
+
+test('legacy delivery text alone cannot bind a peer or authorize delivery',async t=>{
+  const state=delivery(t,{user_id:'person'});
+  state.missing=true;
+  assert.deepEqual(await state.send(),unknownDelivery);
+  assert.ok(!state.trace.some(q=>q.includes('from "messages"') || q.includes('oauth_audit_events')));
+});
+
+test('verified public room replay preserves space addressing and honors archival',async t=>{
+  const state=delivery(t,{space_id:'direct'},'public');
+  const reply=await state.send();
+  assert.ok(wasReplayed(reply));
+  const value=JSON.parse(reply.content[0]!.text);
+  assert.equal(value.content,'Current');
+  assert.equal(value.target_kind,'space');
+  for (const key of ['target_user_id','target_user_name','target_user_email']) assert.equal(value[key],null);
+  assert.equal(value.url,'/chat?space=direct&message=sent');
+  state.archived=true;
+  assert.deepEqual(await state.send(),hiddenDelivery);
+  assert.equal(state.trace.filter(q=>q.includes('from "messages"')).length,1);
+});
+
+test('malformed legacy destinations cannot substitute for native intent proof',async t=>{
+  const state=delivery(t,{space_id:'direct'});
+  state.missing=true;
+  for (const malformed of [{target_kind:'invalid'}, {target_kind:'dm',target_user_id:' '},
+    {target_kind:'dm',target_user_id:null}, {target_kind:'space',target_user_id:'person'},
+    {target_kind:'dm',target_user_id:'wrong'}, {space_id:'direct'}]) {
+    state.legacy=malformed;
+    assert.deepEqual(await state.send(),unknownDelivery);
   }
-  receipt = {id: 'sent', space_id: 'direct'};
-  const legacy = JSON.parse((await send()).content[0]!.text);
-  assert.equal(legacy.target_kind, 'space');
-  assert.equal(legacy.target_user_id, null);
-  assert.equal(legacy.target_user_email, null);
-  assert.equal(reads, 3);
-  for (const malformed of [{target_kind: 'invalid'}, {target_kind: 'dm', target_user_id: ' '}, {target_kind: 'dm', target_user_id: null},
-    {target_kind: 'space', target_user_id: 'person'}]) {
-    receipt = {id: 'sent', ...malformed};
-    assert.equal((await send()).isError, true);
-  }
-  assert.equal(reads, 3);
-  receipt = {id: 'sent', target_kind: 'dm', target_user_id: 'wrong'};
-  assert.equal((await send()).isError, true);
-  recipient = null;
-  receipt = {id: 'sent', target_kind: 'dm', target_user_id: 'person', target_user_email: 'stale@example.test'};
-  const visibleMessage = JSON.parse((await send()).content[0]!.text);
-  assert.equal(visibleMessage.content, 'Current');
-  assert.equal(visibleMessage.target_kind, 'dm');
-  for (const key of ['target_user_id', 'target_user_name', 'target_user_email']) assert.equal(visibleMessage[key], null);
+  assert.equal(state.trace.filter(q=>q.includes('from "native_create_requests"')).length,6);
+  assert.ok(!state.trace.some(q=>q.includes('from "messages"') || q.includes('oauth_audit_events')));
 });
 
 test('inactive document and inbox retries never report completion', async t => {
