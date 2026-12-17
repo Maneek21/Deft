@@ -12,9 +12,9 @@ Deft is a self-hostable, open-source workspace where people and AI agents share 
 
 Capture a team discussion into knowledge, ask Defty to propose a task using that context, review and approve the proposal, and keep the agreed details in the resulting task.
 
-**Alpha:** for technical evaluation and controlled pilots. The screenshots show fictional data in a seeded preview.170 workspace. The task and Knowledge forms show drafts. The video shows an earlier interface with demo data.
+**Alpha:** for technical evaluation and controlled pilots. The screenshots show Quillmoss, a fictional team. Some rows and identifiers are hidden for clarity. The video shows an earlier interface with demo data.
 
-[![Watch the full walkthrough — 5:09](https://i.ytimg.com/vi/7z9EH4c9k2o/hqdefault.jpg)](https://youtu.be/7z9EH4c9k2o)
+[![Watch the full walkthrough — 5:09](docs/assets/repository/walkthrough.png)](https://youtu.be/7z9EH4c9k2o)
 
 [**Watch the full walkthrough — 5:09.**](https://youtu.be/7z9EH4c9k2o)
 
@@ -78,7 +78,7 @@ Optional video chapters: [Knowledge capture — 1:09](https://youtu.be/7z9EH4c9k
 
 **Personal MCP connections use a different authority model.** ChatGPT and other personal clients act as the authorizing user within their granted scopes and normal permissions. Their writes do not automatically enter Deft's agent approval queue. Defty and Agent Employees use agent identities and policy-based approval flows. See [MCP access and agents](docs/self-hosting.md#mcp-access-and-agents).
 
-![Home shortcuts for creating a task, sending a message and asking Defty](docs/assets/repository/dashboard.png)
+![Home with tasks due today, the calendar and recent agent activity](docs/assets/repository/dashboard.png)
 
 ## What ships today
 
@@ -117,7 +117,7 @@ See [Deft, App Kit and domain App boundaries](docs/app-boundaries.md) for author
 
 Open a thread to follow a decision. When a message becomes a source for a Knowledge page you can read, its dot links to that page. Use the Docs tab to share a single Drive folder with the chat.
 
-![Deft chat](docs/assets/repository/chat.png)
+![A thread about a press quote in the customers channel](docs/assets/repository/chat.png)
 
 ### Tasks turn context into accountable work
 
@@ -125,25 +125,25 @@ Projects support Board, Table, Timeline, and Calendar views, plus dependencies, 
 
 Paste one title per line to preview several tasks before creating them.
 
-![Reviewing six task titles before creating them](docs/assets/repository/paste-tasks.png)
+![Beacon launch tasks grouped by status on the board](docs/assets/repository/tasks-board.png)
 
 ### Knowledge becomes durable team memory
 
 Deft separates transient conversation from durable concepts, entities, decisions, resources, procedures, preferences, and facts. Agents can ask for org-wide or channel-specific context instead of reading an undifferentiated transcript.
 
-![Drafting a decision on a new Knowledge page](docs/assets/repository/knowledge.png)
+![The Knowledge graph connects deployment instructions with on-call procedures and incident write-ups](docs/assets/repository/knowledge.png)
 
 ### Drive keeps files and documents together
 
 Use **Drive** to find recent documents, spreadsheets and files. Filter by type or star an item to keep it in Favourites.
 
-![Recent documents and spreadsheets in Drive](docs/assets/repository/drive.png)
+![The launch brief, brand guide and customer tracker in the company drive](docs/assets/repository/drive.png)
 
 ### On a phone
 
 <p>
-  <img src="docs/assets/repository/chat-phone.png" width="300" alt="Team chat in light mode on a phone" />
-  <img src="docs/assets/repository/knowledge-phone.png" width="300" alt="Drafting a Knowledge page in dark mode on a phone" />
+  <img src="docs/assets/repository/chat-phone.png" width="300" alt="The team makes dinner plans in chat on a phone in light mode" />
+  <img src="docs/assets/repository/knowledge-phone.png" width="300" alt="The Knowledge graph with incident write-ups selected on a phone in dark mode" />
 </p>
 
 ### Connect the AI app you already use
