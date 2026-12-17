@@ -1,13 +1,5 @@
 {
-  "asked_at": "2026-12-16T21:13:13.664Z",
-  "name": "dry-2",
-  "commit": "0243f5d73e9289a47e88d5f889b1fb27013422bd",
-  "only_pages": [
-    "home",
-    "appearance",
-    "sign-in"
-  ],
-  "films": [
-    "task"
-  ]
+  "asked_at": "2026-12-17T01:03:04.972Z",
+  "name": "final-1",
+  "commit": "c2750b04cf8590de990e4e1935a1db00ff9f05fa"
 }
