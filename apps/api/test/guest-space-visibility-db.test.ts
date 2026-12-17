@@ -224,8 +224,26 @@ test('a guest still sees the spaces they are a member of', async () => {
   assert.equal(out[`native_source_${M.joined}`], 'true');
 });
 
-test('a guest cannot post into a public space they have not joined, and learns only "not found"', async () => {
-  const res = await humanMessagePost({ space_id: S.pub, content: `${TOKEN} guest post` }, ctx(U.guest));
+test('a guest cannot post into a public space they have not joined, and learns only "not found"', async t => {
+  const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
+  const guest = { ...ctx(U.guest), role: 'guest' as const };
+  const { tokenId } = await issuePersonalMcpToken({
+    orgId: ORG, userId: U.guest, createdBy: U.guest, scopes: guest.scopes, name: 'Guest visibility',
+  });
+  t.after(async () => { await withClient(c => c.query('DELETE FROM mcp_tokens WHERE org_id=$1 AND id=$2', [ORG, tokenId])); });
+  const effects = () => withClient(async c => (await c.query(`SELECT
+    (SELECT count(*) FROM messages WHERE org_id=$1) AS posts,
+    (SELECT count(*) FROM job_queue WHERE org_id=$1) AS jobs,
+    (SELECT count(*) FROM notifications WHERE org_id=$1) AS notices,
+    (SELECT count(*) FROM oauth_audit_events WHERE org_id=$1) AS history`, [ORG])).rows);
+  const before = await effects();
+  const input = { space_id: S.pub, content: `${TOKEN} guest post` };
+  assert.deepEqual(await humanMessagePost({ ...input, space_id: S.joined }, guest),
+    { isError: true, content: [{ type: 'text', text: 'FORBIDDEN: Invalid connection' }] });
+  assert.deepEqual(await effects(), before);
+  const res = await humanMessagePost(input, { ...guest, token_id: tokenId });
+  assert.deepEqual(await effects(), before);
+  assert.equal(text(res), 'message_post: space not found or not visible to user');
   assert.equal(res.isError, true);
   assert.match(text(res), /not found or not visible/);
   const n = await withClient(async (c) => (await c.query(`SELECT count(*)::int AS n FROM messages WHERE space_id = $1 AND user_id = $2`, [S.pub, U.guest])).rows[0].n);

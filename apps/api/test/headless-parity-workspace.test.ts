@@ -80,37 +80,99 @@ test('member lookup, workload and activity require a live caller in the data sta
 
 test('opposite first contacts take the same transaction lock before a separate room lookup', async t => {
   const locks: unknown[] = [];
-  let inside = false;
   const steps: string[] = [];
-  t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => {
-    inside = true;
-    try { return await fn(db); } finally { inside = false; }
-  });
-  let target = 'other';
-  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}, values: unknown[]) => {
-    if (q.text.includes('from "org_members"')) return {rows: [['membership','member']]};
-    if (q.text.includes('from "users" left join "org_members"')) return {rows: [['member','human',false]]};
-    if (q.text.includes('FROM org_members om')) return {rows: [{id: target, name: 'Peer'}]};
-    if (q.text.includes('FROM org_members sender')) {
-      assert.ok(inside);
-      assert.match(q.text, /agent_employees.*is_active.*is_deleted.*FOR SHARE/s);
-      assert.match(q.text, /pg_advisory_xact_lock\(hashtextextended/);
-      locks.push(values.find(v => typeof v === 'string' && v.includes('writer') && v.includes('other')));
+  const writes: string[] = [];
+  let org = '', sender = '', target = '';
+  async function query(q: {text: string}, values: unknown[], inside: boolean) {
+    const sql = q.text.trim().replace(/\s+/g, ' ');
+    if (/\b(insert|update|delete|merge)\b/i.test(sql)) writes.push(sql);
+    if (inside && ['begin','rollback','commit'].includes(sql)) {
+      steps.push(sql);
+      return {rows: []};
+    }
+    if (sql.includes('join "mcp_tokens"')) {
+      assert.match(sql, /"mcp_tokens"\."revoked_at" is null/);
+      assert.deepEqual(values, [org,sender,ctx.role,true,'token-'+org+'-'+sender,'human']);
+      assert.equal(sql.endsWith('for share'), inside);
+      steps.push(inside ? 'authority' : 'credential');
+      return {rows: [[ctx.scopes]]};
+    }
+    if (!inside) {
+      if (sql.includes('from "users" left join "org_members"')) {
+        steps.push('viewer');
+        return {rows: [[ctx.role,'human',false]]};
+      }
+      if (sql.includes('FROM org_members om')) {
+        assert.equal(values[0], org);
+        assert.ok(values.includes(target));
+        steps.push('resolve');
+        return {rows: [{id: target, name: 'Peer', email: null}]};
+      }
+      assert.match(sql, /from "org_members".*"is_active"/);
+      assert.deepEqual(values.slice(0,3), [org,sender,true]);
+      steps.push('membership');
+      return {rows: [['membership',ctx.role]]};
+    }
+    if (sql.includes('set_config')) {
+      assert.match(sql, /lock_timeout.*1500.*statement_timeout.*10000/);
+      steps.push('setup');
+      return {rows: []};
+    }
+    if (sql.includes('pg_advisory_xact_lock')) {
+      assert.match(sql, /^SELECT pg_advisory_xact_lock\(hashtextextended\(\$1, 0\)\)$/);
+      assert.deepEqual(values, [JSON.stringify(['human-dm',org,'other','writer'])]);
+      locks.push(values[0]);
       steps.push('pair');
+      return {rows: []};
+    }
+    if (sql.includes('from "users"')) {
+      assert.match(sql, /from "org_members".*"org_id".*order by "users"\."id" for share$/);
+      assert.deepEqual(values, [sender,target,org]);
+      steps.push('users');
+      return {rows: [['other'],['writer']]};
+    }
+    if (sql.includes('from "org_members"') || sql.includes('from "agent_employees"')) {
+      const employees = sql.includes('from "agent_employees"');
+      assert.match(sql, /"org_id".*"user_id" in .*order by .* for share$/);
+      assert.deepEqual(values, [org,sender,target]);
+      steps.push(employees ? 'employees' : 'members');
+      return {rows: employees ? [] : [['other'],['writer']]};
+    }
+    if (sql.includes('FROM org_members sender')) {
+      assert.ok(inside);
+      assert.match(sql, /agent_employees.*is_active.*is_deleted.*FOR SHARE/s);
+      assert.match(sql, /sender\.is_active.*recipient\.is_active.*FOR SHARE OF sender, recipient$/);
+      assert.deepEqual(values.slice(0,3), [org,sender,target]);
+      steps.push('participants');
       return {rows: [{sender_name: 'A', recipient_name: 'B'}]};
     }
-    if (q.text.includes('FROM spaces s')) {
-      assert.ok(inside);
-      steps.push('room');
-      throw new Error('stop at room lookup');
-    }
-    return {rows: []};
-  });
-  for (const [org_id, user_id] of [['org','writer'], ['org','other'], ['second','other']] as const) {
-    target = user_id === 'writer' ? 'other' : 'writer';
-    await assert.rejects(humanSendMessage({user_id: target, content: 'Hi'}, {...ctx, org_id, user_id}), /FROM spaces s/);
+    assert.ok(inside);
+    assert.match(sql, /FROM spaces s .*FOR SHARE OF s FOR KEY SHARE OF mine, theirs NOWAIT$/);
+    assert.deepEqual(values, [sender,target,org]);
+    steps.push('room');
+    throw new Error('stop at room lookup');
   }
-  assert.deepEqual(steps, ['pair','room','pair','room','pair','room']);
+  t.mock.method(pg.Pool.prototype, 'query', (q: {text:string}, values: unknown[]) => query(q,values,false));
+  Object.defineProperty(db.$client, 'connect', {configurable:true, value: async () => ({
+    query: (q: {text:string}, values: unknown[]) => query(q,values,true),
+    release() { steps.push('release'); },
+  })});
+  t.after(() => { Reflect.deleteProperty(db.$client, 'connect'); });
+  for (const [org_id, user_id] of [['org','writer'], ['org','other'], ['second','other']] as const) {
+    org = org_id;
+    sender = user_id;
+    target = user_id === 'writer' ? 'other' : 'writer';
+    const input = {user_id: target, content: 'Hi'};
+    const actor = {...ctx, org_id, user_id};
+    assert.deepEqual(await humanSendMessage(input, actor),
+      {isError:true,content:[{type:'text',text:'FORBIDDEN: Invalid connection'}]});
+    assert.deepEqual(steps.splice(0), ['membership']);
+    await assert.rejects(humanSendMessage(input, {...actor,principal_kind:'human',token_id:'token-'+org+'-'+sender}), /FROM spaces s/);
+    assert.deepEqual(steps.splice(0), ['credential','viewer','resolve','begin','setup','pair','users','members',
+      'employees','authority','participants','room','rollback','release']);
+  }
+  assert.deepEqual(writes, []);
+  assert.equal(locks.length, 3);
   assert.ok(locks[0]);
   assert.equal(locks[0], locks[1]);
   assert.notEqual(locks[1], locks[2]);
@@ -120,6 +182,56 @@ for (const state of ['private', 'archived', 'archived during preparation']) {
   test('room and thread checks when ' + state, async t => {
     const sealed = state === 'private';
     const archived = state === 'archived';
+    if (sealed || archived) {
+      const actor = {...ctx,principal_kind:'human' as const,token_id:'token'};
+      const steps: string[] = [], writes: string[] = [];
+      let parentReads = 0, wakeReads = 0;
+      t.mock.method(db, 'transaction', async () => assert.fail('Refusal must precede delivery locks'));
+      t.mock.method(pg.Pool.prototype, 'query', async (q: {text:string}, values: unknown[]) => {
+        const sql = q.text.trim();
+        if (/\b(insert|update|delete|merge)\b/i.test(sql)) writes.push(sql);
+        if (sql.includes('join "mcp_tokens"')) {
+          assert.deepEqual(values, [ctx.org_id,ctx.user_id,ctx.role,true,actor.token_id,'human']);
+          steps.push('credential');
+          return {rows: [[actor.scopes]]};
+        }
+        if (sql.includes('WITH RECURSIVE path')) {
+          assert.match(sql, /SELECT id, space_id FROM path WHERE parent_id IS NULL/);
+          assert.ok(values.includes('parent'));
+          parentReads++;
+          steps.push('root');
+          return {rows: [{id:'parent',space_id:'room'}]};
+        }
+        if (sql.includes('from "spaces" left join "space_members"')) {
+          assert.match(sql, /app_private_defty_seals seal/);
+          assert.ok(values.includes(ctx.org_id) && values.includes(ctx.user_id) && values.includes('room'));
+          steps.push('room');
+          return {rows: [[archived, sealed ? 'agent_conversation' : 'public', sealed, ctx.user_id, sealed ? 'defty' : null, false]]};
+        }
+        if (sql.includes('app_private_defty_seals')) wakeReads++;
+        assert.match(sql, /from "org_members".*"is_active"/s);
+        steps.push('membership');
+        return {rows: [['membership',ctx.role]]};
+      });
+      const calls = [
+        (who: typeof ctx) => humanMessagePost({space_id:'room',content:'Post'}, who),
+        (who: typeof ctx) => humanMessagePost({space_id:'room',parent_id:'parent',content:'Reply'}, who),
+        (who: typeof ctx) => humanSendMessage({space_id:'room',content:'Send'}, who),
+        (who: typeof ctx) => humanSendMessage({thread_id:'parent',content:'Thread'}, who),
+      ];
+      for (const [index,call] of calls.entries()) {
+        assert.deepEqual(await call(ctx), {isError:true,content:[{type:'text',text:'FORBIDDEN: Invalid connection'}]});
+        assert.deepEqual(steps.splice(0), ['membership']);
+        const result = await call(actor);
+        assert.equal(result.isError, true);
+        assert.equal(result.content[0]!.text, archived ? 'This space is archived' : 'Use the reviewed private context turn');
+        assert.deepEqual(steps.splice(0), index===3 ? ['credential','root','room'] : ['credential','room']);
+      }
+      assert.deepEqual(writes, []);
+      assert.equal(wakeReads, 0);
+      assert.equal(parentReads, 1);
+      return;
+    }
     let wakeReads = 0;
     let parentReads = 0;
     let inside = false;
@@ -273,11 +385,30 @@ test('directory and workspace teammates require live employees with the system a
 });
 
 test('an invisible explicit destination never reveals its archive state', async t => {
-  t.mock.method(pg.Pool.prototype, 'query', async (q: {text: string}) => {
-    if (q.text.includes('from "org_members"')) return {rows: [['membership','member']]};
-    return {rows: []};
+  const actor = {...ctx,principal_kind:'human' as const,token_id:'token'};
+  const steps: string[] = [];
+  t.mock.method(db, 'transaction', async () => assert.fail('No delivery for a hidden room'));
+  t.mock.method(pg.Pool.prototype, 'query', async (q: {text:string}, values: unknown[]) => {
+    assert.doesNotMatch(q.text, /\b(insert|update|delete|merge)\b/i);
+    if (q.text.includes('join "mcp_tokens"')) {
+      assert.deepEqual(values, [ctx.org_id,ctx.user_id,ctx.role,true,actor.token_id,'human']);
+      steps.push('credential');
+      return {rows:[[actor.scopes]]};
+    }
+    if (q.text.includes('from "spaces" left join "space_members"')) {
+      assert.ok(values.includes('hidden'));
+      steps.push('room');
+      return {rows: []};
+    }
+    assert.match(q.text,/from "org_members".*"is_active"/s);
+    steps.push('membership');
+    return {rows:[['membership',ctx.role]]};
   });
-  const hidden = await humanSendMessage({space_id: 'hidden', content: 'Test'}, ctx);
+  const input = {space_id:'hidden',content:'Test'};
+  assert.deepEqual(await humanSendMessage(input,ctx), {isError:true,content:[{type:'text',text:'FORBIDDEN: Invalid connection'}]});
+  assert.deepEqual(steps.splice(0), ['membership']);
+  const hidden = await humanSendMessage(input,actor);
+  assert.deepEqual(steps, ['credential','room']);
   assert.equal(hidden.isError, true);
   assert.equal(hidden.content[0]!.text, 'space not found or not visible to user');
 });
@@ -423,11 +554,36 @@ test('recent messages never drop an explicitly requested but unresolved author',
 for (const label of ['messages_recent', 'attention_digest', 'send_message', 'wiki_upsert'] as const) {
   test(label + ' resolves a name with blank or null ID but never substitutes it for a supplied ID', async t => {
     const viewer = {...ctx, scopes: ['read:messages', 'write:messages', 'write:wiki']};
+    const connected = {...viewer,principal_kind:'human' as const,token_id:'token'};
+    const chatSteps: string[] = [];
     let lookups = 0;
     const targets: unknown[][] = [];
     t.mock.method(db, 'transaction', async (fn: (tx: typeof db) => Promise<unknown>) => fn(db));
     t.mock.method(pg.Pool.prototype, 'query', async (q: {text:string}, values: unknown[]) => {
       const sql = q.text;
+      if (label === 'send_message') {
+        assert.doesNotMatch(sql,/\b(insert|update|delete|merge)\b/i);
+        if (sql.includes('join "mcp_tokens"')) {
+          assert.deepEqual(values,[viewer.org_id,viewer.user_id,viewer.role,true,connected.token_id,'human']);
+          chatSteps.push('credential');
+          return {rows:[[connected.scopes]]};
+        }
+        if (sql.includes('SELECT s.id') && sql.includes('FROM spaces s')) {
+          chatSteps.push('name');
+          lookups++;
+          return {rows:[{id:'chosen',name:'Readable',type:'public',description:null}]};
+        }
+        if (sql.includes('from "spaces" left join "space_members"')) {
+          targets.push(values);
+          const id = values.find(v => v==='archived' || v==='unknown' || v==='chosen');
+          assert.ok(id);
+          chatSteps.push(String(id));
+          return {rows: id==='unknown' ? [] : [[id==='archived','public',false,id==='archived' ? viewer.user_id : null,null,false]]};
+        }
+        assert.match(sql,/from "org_members".*"is_active"/s);
+        chatSteps.push('membership');
+        return {rows:[['membership',viewer.role]]};
+      }
       if (sql.includes('from "users"')) return {rows: [['Writer']]};
       if (sql.includes('from "org_members"')) return {rows: [['member','member']]};
       if (sql.includes('SELECT s.id') && sql.includes('FROM spaces s')) {
@@ -446,12 +602,15 @@ for (const label of ['messages_recent', 'attention_digest', 'send_message', 'wik
     const call = (input: Record<string, unknown>) => {
       if (label === 'messages_recent') return humanMessagesRecent(input, viewer);
       if (label === 'attention_digest') return humanAttentionDigest({...input, include_recent:false}, viewer);
-      if (label === 'send_message') return humanSendMessage({...input, content:'Hello'}, viewer);
+      if (label === 'send_message') return humanSendMessage({...input, content:'Hello'}, connected);
       return humanWikiUpsert({...input, scope:'space', title:'Title', content:'Text'}, viewer);
     };
     for (const space_id of ['archived', 'unknown', 12, false, {}]) {
       const refused = await call({space_id, space_name:'Readable'});
-      if (label === 'send_message' && space_id === 'archived') assert.equal(refused.content[0]!.text, 'This space is archived');
+      if (label === 'send_message') {
+        assert.equal(refused.content[0]!.text, 'VALIDATION_ERROR: Provide one consistent message destination.');
+        assert.deepEqual(chatSteps, []);
+      }
       assert.equal(refused.isError, true);
       assert.equal(lookups, 0);
       assert.equal(targets.length, 0);
@@ -462,15 +621,44 @@ for (const label of ['messages_recent', 'attention_digest', 'send_message', 'wik
         {space_id:' ', space_name:'Readable', target:{space_id:'unknown'}},
         {space_id:'', target:{space_id:'archived', space_name:'Readable'}},
       ]) {
-        assert.equal((await call(input)).isError, true);
+        const refused = await call(input);
+        assert.equal(refused.isError, true);
+        assert.equal(refused.content[0]!.text, 'VALIDATION_ERROR: Provide one consistent message destination.');
+        assert.deepEqual(chatSteps, []);
         assert.equal(lookups, 0);
+        assert.equal(targets.length, 0);
       }
+      assert.deepEqual(await humanSendMessage({space_name:'Readable',content:'Hello'},viewer),
+        {isError:true,content:[{type:'text',text:'FORBIDDEN: Invalid connection'}]});
+      assert.deepEqual(chatSteps.splice(0), ['membership']);
+      for (const [space_id,message] of [['archived','This space is archived'],['unknown','space not found or not visible to user']] as const) {
+        const refused = await call({space_id});
+        assert.equal(refused.isError, true);
+        assert.equal(refused.content[0]!.text, message);
+        assert.deepEqual(chatSteps.splice(0), ['credential',space_id]);
+        assert.equal(lookups, 0);
+        assert.equal(targets.length, 1);
+        assert.ok(targets[0]!.includes(space_id));
+        targets.length = 0;
+      }
+      const byName = await call({space_name:'#Readable'});
+      assert.equal(byName.isError, true);
+      assert.equal(byName.content[0]!.text, 'send_message: user is not a member of this space');
+      assert.equal(lookups, 1);
+      assert.equal(targets.length, 1);
+      assert.ok(targets[0]!.includes('chosen'));
+      assert.deepEqual(chatSteps.splice(0), ['credential','name','chosen']);
     }
     for (const space_id of ['', '   ', null, undefined]) {
       targets.length = lookups = 0;
       const result = await call({space_id, space_name:'#Readable'});
       assert.equal(lookups, 1, JSON.stringify({space_id}));
       assert.ok(targets.length > 0 && targets.every(values => values.includes('chosen')));
+      if (label === 'send_message') {
+        assert.deepEqual(chatSteps.splice(0), ['credential','name','chosen']);
+        assert.equal(result.isError,true);
+        assert.equal(result.content[0]!.text,'send_message: user is not a member of this space');
+      }
       // The two writes get as far as the selected room's membership check.
       if (label === 'send_message' || label === 'wiki_upsert') assert.match(result.content[0]!.text, /not a member/i);
       else assert.equal(result.isError, false);

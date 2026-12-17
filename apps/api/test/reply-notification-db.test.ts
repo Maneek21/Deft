@@ -194,10 +194,29 @@ test('a reply to a reply, from the web or an assistant, is stored under the thre
   if (unavailable) return t.skip(unavailable);
   const root = await post(ids.alice, S.room, 'Where do we start?');
   const reply = await post(ids.bob, S.room, 'With the plan', root);
+  const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
+  const bob = ctx(ids.bob);
+  const { tokenId } = await issuePersonalMcpToken({
+    orgId, userId: ids.bob, createdBy: ids.bob, scopes: bob.scopes, name: 'Thread replies',
+  });
+  t.after(async () => { await client!.query('DELETE FROM mcp_tokens WHERE org_id=$1 AND id=$2', [orgId, tokenId]); });
+  const connected = { ...bob, token_id: tokenId };
+  const postArgs = { space_id: S.room, parent_id: reply, content: 'posted reply to a reply' };
+  const sendArgs = { thread_id: reply, content: 'sent reply to a reply' };
+  const effects = async () => (await client!.query(`SELECT
+    (SELECT count(*) FROM messages WHERE org_id=$1) AS posts,
+    (SELECT count(*) FROM job_queue WHERE org_id=$1) AS jobs,
+    (SELECT count(*) FROM notifications WHERE org_id=$1) AS notices,
+    (SELECT count(*) FROM oauth_audit_events WHERE org_id=$1) AS history`, [orgId])).rows;
+  const before = await effects();
+  for (const call of [() => humanMessagePost(postArgs, bob), () => humanSendMessage(sendArgs, bob)]) {
+    assert.deepEqual(await call(), { isError: true, content: [{ type: 'text', text: 'FORBIDDEN: Invalid connection' }] });
+    assert.deepEqual(await effects(), before);
+  }
   const posted = {
     web: await post(ids.alice, S.room, 'web reply to a reply', reply),
-    message_post: JSON.parse(toolText(await humanMessagePost({ space_id: S.room, parent_id: reply, content: 'posted reply to a reply' }, ctx(ids.bob)) as any)).id,
-    send_message: JSON.parse(toolText(await humanSendMessage({ thread_id: reply, content: 'sent reply to a reply' }, ctx(ids.bob)) as any)).id,
+    message_post: JSON.parse(toolText(await humanMessagePost(postArgs, connected))).id,
+    send_message: JSON.parse(toolText(await humanSendMessage(sendArgs, connected))).id,
   };
   const { rows } = await client!.query('SELECT id, parent_id FROM messages WHERE id=ANY($1::text[])', [Object.values(posted)]);
   for (const [path, id] of Object.entries(posted)) assert.equal(rows.find((row) => row.id === id)?.parent_id, root, path);
