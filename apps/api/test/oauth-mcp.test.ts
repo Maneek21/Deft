@@ -1556,31 +1556,150 @@ test('OAuth operational profile can run reversible owner workflows with receipts
 
   const start = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000);
   const end = new Date(start.getTime() + 45 * 60 * 1000);
-  const calendar = await call('calendar_event_create', { title: 'Headless owner review', start: start.toISOString(), end: end.toISOString(), idempotency_key: `event-create-${TEST_ID}` });
+  const principal = await helpers.resolveOAuthAccessToken(token.access_token);
+  assert.equal(principal.org_id,ORG_ID);
+  assert.equal(principal.user_id,USER_ID);
+  assert.equal(principal.role,'owner');
+  assert.equal(principal.client_id,client.client_id);
+  const operationalState = () => withClient(async db => {
+    const tables = ['events','notifications','attention_items','agent_actions','action_receipts','projects',
+      'agent_employees','saved_views','native_create_requests','job_queue'];
+    const projections = tables.map(table => `SELECT '${table}' AS source,to_jsonb(t) AS data FROM ${table} t WHERE org_id=$1`);
+    projections.push("SELECT 'history',to_jsonb(t) FROM oauth_audit_events t WHERE org_id=$1 AND event='mcp_idempotency_result'");
+    return (await db.query(projections.join(' UNION ALL ')+' ORDER BY source,data',[ORG_ID])).rows;
+  });
+  const expectRefusal = async (name:string,args:Record<string,unknown>,expected:unknown) => {
+    const before = await operationalState();
+    const res = await jsonPost('/api/mcp/v1',{
+      jsonrpc:'2.0',id:requestId++,method:'tools/call',params:{name,arguments:args},
+    },token.access_token);
+    assert.equal(res.status,200,name);
+    const body = await res.json() as {result:unknown};
+    assert.deepEqual(body.result,expected,name);
+    assert.deepEqual(await operationalState(),before,name);
+  };
+  const independent = async (name:string,args:Record<string,unknown>,key:string) => {
+    await expectRefusal(name,{...args,idempotency_key:key},{
+      ...textResult('VALIDATION_ERROR: idempotency_key is not accepted for this tool.',true),
+      structuredContent:{code:'VALIDATION_ERROR'},
+    });
+    return call(name,args);
+  };
+  const viewInput = {name:'Owner attention',project_id:PROJECT_ID,
+    config:{filters:{priorities:['p1']},columns:['title','priority']}};
+  const viewKey = `view-${TEST_ID}`;
+  const viewArgs = {...viewInput,idempotency_key:viewKey};
+  const viewName = 'task_saved_view_create';
+  const absent = textResult('UNKNOWN_COMPLETION: Check the original receipt before trying again.',true);
+  await expectRefusal(viewName,viewArgs,absent);
+  const legacyViewId = randomUUID();
+  try {
+    await withClient(db=>db.query(`INSERT INTO oauth_audit_events(id,org_id,user_id,client_id,event,metadata)
+      VALUES ($1,$2,$3,$4,'mcp_idempotency_result',$5::jsonb)`,[legacyViewId,ORG_ID,USER_ID,client.client_id,
+      JSON.stringify({tool_name:viewName,idempotency_key:viewKey,
+        result:textResult({created:true,saved_view:{id:'unverified',name:'Private stale title'}})})]));
+    await expectRefusal(viewName,viewArgs,absent);
+  } finally {
+    await withClient(db=>db.query('DELETE FROM oauth_audit_events WHERE id=$1 AND org_id=$2 AND user_id=$3',
+      [legacyViewId,ORG_ID,USER_ID]));
+  }
+  const verifyView = async (id:string) => {
+    const {createHmac} = await import('node:crypto');
+    const {env} = await import('../src/lib/env.js');
+    const {mcpIntent} = await import('../src/lib/mcp-intent.js');
+    const {humanTaskSavedViewCreate} = await import('../src/lib/mcp-tools/human/domains/tasks.js');
+    const ctx = {...principal,principal_kind:principal.kind};
+    const key = createHmac('sha256',env.JWT_SECRET).update('workspace-receipts-v1').digest();
+    const proof = mcpIntent(key,writeScope(viewName,viewKey,ctx),viewInput);
+    try {
+      await withClient(async db=>{
+        const saved = await db.query('SELECT id,name FROM saved_views WHERE org_id=$1 AND user_id=$2 AND id=$3 AND project_id=$4',
+          [ORG_ID,USER_ID,id,PROJECT_ID]);
+        assert.deepEqual(saved.rows,[{id,name:viewInput.name}]);
+        await db.query(`INSERT INTO native_create_requests(id,org_id,user_id,operation,request_hash,resource_id)
+          VALUES ($1,$2,$3,$4,$5,$6)`,[proof.id,ORG_ID,USER_ID,proof.operation,proof.request_hash,id]);
+        assert.equal((await db.query('UPDATE saved_views SET name=$1 WHERE id=$2 AND org_id=$3 AND user_id=$4',
+          ['Current owner attention',id,ORG_ID,USER_ID])).rowCount,1);
+      });
+      const before = await operationalState();
+      const direct = await humanTaskSavedViewCreate(viewArgs,ctx);
+      assert.ok(wasReplayed(direct));
+      const replay = await call(viewName,viewArgs);
+      assert.deepEqual(replay,JSON.parse(direct.content[0]!.text));
+      assert.equal(replay.created,true);
+      assert.equal(replay.saved_view.id,id);
+      assert.equal(replay.saved_view.name,'Current owner attention');
+      assert.deepEqual(await operationalState(),before);
+      await expectRefusal(viewName,{...viewArgs,name:'Changed intent'},
+        textResult('IDEMPOTENCY_CONFLICT: This key belongs to different input. Use a new key for a new request.',true));
+      assert.equal((await withClient(db=>db.query('DELETE FROM saved_views WHERE id=$1 AND org_id=$2 AND user_id=$3',
+        [id,ORG_ID,USER_ID]))).rowCount,1);
+      await expectRefusal(viewName,viewArgs,textResult('NOT_FOUND: The item is no longer available.',true));
+    } finally {
+      await withClient(db=>db.query('DELETE FROM native_create_requests WHERE id=$1 AND org_id=$2 AND user_id=$3',
+        [proof.id,ORG_ID,USER_ID]));
+    }
+  };
+  const calendar = await independent('calendar_event_create', { title: 'Headless owner review', start: start.toISOString(), end: end.toISOString() }, `event-create-${TEST_ID}`);
+  assert.equal(calendar.created,true);
+  assert.ok(calendar.event.id);
+  assert.equal(calendar.event.title,'Headless owner review');
+  assert.equal(calendar.url,'/calendar?event='+calendar.event.id);
   assert.match(calendar.url, /^\/calendar\?event=/);
-  const calendarUpdate = await call('calendar_event_update', { event_id: calendar.event.id, title: 'Headless owner review updated', idempotency_key: `event-update-${TEST_ID}` });
+  const calendarUpdate = await independent('calendar_event_update', { event_id: calendar.event.id, title: 'Headless owner review updated' }, `event-update-${TEST_ID}`);
+  assert.equal(calendarUpdate.updated,true);
+  assert.equal(calendarUpdate.event.id,calendar.event.id);
+  const eventRows = () => withClient(async db=>(await db.query(
+    'SELECT id,title FROM events WHERE org_id=$1 AND user_id=$2 AND id=$3',[ORG_ID,USER_ID,calendar.event.id])).rows);
+  assert.deepEqual(await eventRows(),[{id:calendar.event.id,title:'Headless owner review updated'}]);
   assert.equal(calendarUpdate.event.title, 'Headless owner review updated');
-  const cancelled = await call('calendar_event_cancel', { event_id: calendar.event.id, idempotency_key: `event-cancel-${TEST_ID}` });
+  const cancelled = await independent('calendar_event_cancel', { event_id: calendar.event.id }, `event-cancel-${TEST_ID}`);
+  assert.equal(cancelled.event.id,calendar.event.id);
+  assert.deepEqual(await eventRows(),[]);
   assert.equal(cancelled.cancelled, true);
 
-  const inbox = await call('inbox_mark_read', { notification_id: NOTIFICATION_ID, idempotency_key: `inbox-${TEST_ID}` });
+  const inbox = await independent('inbox_mark_read', { notification_id: NOTIFICATION_ID }, `inbox-${TEST_ID}`);
+  assert.equal(inbox.notification.id,NOTIFICATION_ID);
+  assert.equal(inbox.marked_read,true);
+  assert.deepEqual(await withClient(async db=>(await db.query(
+    'SELECT is_read FROM notifications WHERE org_id=$1 AND user_id=$2 AND id=$3',[ORG_ID,USER_ID,NOTIFICATION_ID])).rows),
+    [{is_read:true}]);
   assert.equal(inbox.notification.is_read, true);
-  const rejected = await call('approval_reject', { action_id: APPROVAL_ID, reason: 'Contract verification', idempotency_key: `approval-${TEST_ID}` });
+  const rejected = await independent('approval_reject', { action_id: APPROVAL_ID, reason: 'Contract verification' }, `approval-${TEST_ID}`);
+  assert.deepEqual(await withClient(async db=>(await db.query(
+    'SELECT approval_status FROM agent_actions WHERE org_id=$1 AND user_id=$2 AND id=$3',[ORG_ID,USER_ID,APPROVAL_ID])).rows),
+    [{approval_status:'rejected'}]);
   assert.ok(['rejected', 'ok'].includes(rejected.status) || rejected.approval_status === 'rejected');
 
   const prefix = `H${TEST_ID.replace(/-/g, '').slice(0, 4)}`.toUpperCase();
-  const createdProject = await call('project_create', { name: 'Headless MCP Operations', prefix, idempotency_key: `project-create-${TEST_ID}` });
+  const createdProject = await independent('project_create', { name: 'Headless MCP Operations', prefix }, `project-create-${TEST_ID}`);
+  assert.equal(createdProject.project.prefix,prefix);
+  assert.ok(createdProject.project.id);
+  assert.equal(createdProject.url,'/tasks?project='+createdProject.project.id);
   assert.match(createdProject.url, /^\/tasks\?project=/);
-  const updatedProject = await call('project_update', { project_id: createdProject.project.id, description: 'Managed through one MCP connection', idempotency_key: `project-update-${TEST_ID}` });
+  const updatedProject = await independent('project_update', { project_id: createdProject.project.id, description: 'Managed through one MCP connection' }, `project-update-${TEST_ID}`);
+  assert.equal(updatedProject.project.id,createdProject.project.id);
   assert.equal(updatedProject.project.description, 'Managed through one MCP connection');
-  const archivedProject = await call('project_archive', { project_id: createdProject.project.id, archived: true, idempotency_key: `project-archive-${TEST_ID}` });
+  const archivedProject = await independent('project_archive', { project_id: createdProject.project.id, archived: true }, `project-archive-${TEST_ID}`);
+  assert.equal(archivedProject.project.id,createdProject.project.id);
+  assert.deepEqual(await withClient(async db=>(await db.query(
+    'SELECT prefix,description,is_archived FROM projects WHERE org_id=$1 AND id=$2',[ORG_ID,createdProject.project.id])).rows),
+    [{prefix,description:'Managed through one MCP connection',is_archived:true}]);
   assert.equal(archivedProject.archived, true);
 
-  const savedView = await call('task_saved_view_create', { name: 'Owner attention', project_id: PROJECT_ID, config: { filters: { priorities: ['p1'] }, columns: ['title', 'priority'] }, idempotency_key: `view-${TEST_ID}` });
+  const savedView = await call(viewName,viewInput);
   assert.equal(savedView.created, true);
-  const paused = await call('agent_employee_update_state', { employee_id: ATTRIBUTED_AGENT_EMPLOYEE_ID, state: 'paused', idempotency_key: `agent-pause-${TEST_ID}` });
+  await verifyView(savedView.saved_view.id);
+  const employeeState = () => withClient(async db=>(await db.query(
+    'SELECT is_active FROM agent_employees WHERE org_id=$1 AND id=$2',[ORG_ID,ATTRIBUTED_AGENT_EMPLOYEE_ID])).rows);
+  assert.deepEqual(await employeeState(),[{is_active:true}]);
+  const paused = await independent('agent_employee_update_state', { employee_id: ATTRIBUTED_AGENT_EMPLOYEE_ID, state: 'paused' }, `agent-pause-${TEST_ID}`);
+  assert.equal(paused.employee.id,ATTRIBUTED_AGENT_EMPLOYEE_ID);
+  assert.deepEqual(await employeeState(),[{is_active:false}]);
   assert.equal(paused.employee.is_active, false);
-  const resumed = await call('agent_employee_update_state', { employee_id: ATTRIBUTED_AGENT_EMPLOYEE_ID, state: 'active', idempotency_key: `agent-resume-${TEST_ID}` });
+  const resumed = await independent('agent_employee_update_state', { employee_id: ATTRIBUTED_AGENT_EMPLOYEE_ID, state: 'active' }, `agent-resume-${TEST_ID}`);
+  assert.equal(resumed.employee.id,ATTRIBUTED_AGENT_EMPLOYEE_ID);
+  assert.deepEqual(await employeeState(),[{is_active:true}]);
   assert.equal(resumed.employee.is_active, true);
 });
 
