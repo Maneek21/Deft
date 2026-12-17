@@ -93,13 +93,13 @@ function SearchView({ bindingId }: { bindingId: string }) {
     <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-8 md:px-6"><p className="mb-4 text-sm">Owner-only saved data. Provider freshness is unknown. Continue until the search is complete.</p>
       {error && <p role="alert" className="mb-4 break-words">{error}</p>}
       {scope && <form onSubmit={event => { event.preventDefault(); void search(); }} className="mb-4 space-y-3">
-        <label className="block">Literal search<input aria-label="Literal search" maxLength={200} value={query} onChange={event => { clear(); setQuery(event.target.value); }} className="mt-1 block min-h-11 w-full rounded border p-2" /></label>
+        <label className="block">Literal search<input aria-label="Literal search" maxLength={200} value={query} onChange={event => { clear(); setQuery(event.target.value); }} className="deft-input mt-1 block" /></label>
         <fieldset><legend>Approved fields</legend>{scope.field_keys.map(field => <label key={field} className="mr-4 inline-flex min-h-11 items-center gap-2"><input type="checkbox" checked={fields.includes(field)} onChange={() => { clear(); setFields(previous => previous.includes(field) ? previous.filter(key => key !== field) : [...previous, field]); }} />{field}</label>)}</fieldset>
-        <button className="deft-pill min-h-11" style={{ minHeight: 44 }} disabled={busy || !query.trim() || !fields.length}>Search saved data</button>
+        <button className="deft-btn deft-btn-secondary" disabled={busy || !query.trim() || !fields.length}>Search saved data</button>
       </form>}
       {busy && <p role="status">{scope ? 'Searching this saved checkpoint…' : 'Checking private search access…'}</p>}
       {page && <p role="status" className="mb-3">{page.scan.complete ? 'Search complete' : 'More saved records remain to scan'} · {scanned} records scanned · {hits.length} matches on this page</p>}
       <ul className="space-y-4">{hits.map(hit => <li key={hit.href} className="break-words [overflow-wrap:anywhere]"><Link href={hit.href} className="inline-flex min-h-11 items-center font-semibold underline">{hit.label}</Link><p className="whitespace-pre-wrap text-sm">{hit.snippet}</p><p className="text-xs">Field: {hit.field_key}</p></li>)}</ul>
-      {page?.next_cursor && <button className="deft-pill mt-4 min-h-11" style={{ minHeight: 44 }} disabled={busy} onClick={() => void search(true)}>Continue search</button>}
+      {page?.next_cursor && <button className="deft-btn deft-btn-secondary mt-4" disabled={busy} onClick={() => void search(true)}>Continue search</button>}
     </div></div>;
 }

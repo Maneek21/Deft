@@ -40,6 +40,8 @@ export type InsertActionValues = {
   afterState?: Record<string, unknown> | null;
   messageId?: string | null;
   createdAt?: Date;
+  /** False: an action whose change is not in the task's activity list. */
+  activity?: false;
 };
 
 export const durabilityDatabaseUrl = safeTestDatabaseUrl();
@@ -120,6 +122,17 @@ export async function setupDurabilityFixture(label: string): Promise<DurabilityF
           values.createdAt ?? new Date(),
         ],
       );
+      // As the executor writes it: a change of status or assignee is in the task's activity list, with its action.
+      const [from, to] = [values.beforeState, values.afterState];
+      if (from?.task_id && to && values.activity !== false) {
+        const status = 'status' in to;
+        await client.query(
+          `INSERT INTO task_activity (id, org_id, task_id, user_id, action, field, old_value, new_value, agent_action_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [randomUUID(), orgId, from.task_id, values.userId ?? requesterId, status ? 'status_changed' : 'field_changed',
+            status ? 'status' : 'assignee', (status ? from.status : from.assignee_id) ?? null, (status ? to.status : to.assignee_id) ?? null, id],
+        );
+      }
       return id;
     },
     async insertTask(values) {
@@ -150,6 +163,10 @@ export async function setupDurabilityFixture(label: string): Promise<DurabilityF
         await client.query('DELETE FROM wiki_page_versions WHERE page_id IN (SELECT id FROM wiki_pages WHERE org_id = $1)', [orgId]).catch(() => undefined);
         await client.query('DELETE FROM wiki_pages WHERE org_id = $1', [orgId]).catch(() => undefined);
         await client.query('DELETE FROM task_relationships WHERE source_task_id IN (SELECT id FROM tasks WHERE org_id = $1)', [orgId]).catch(() => undefined);
+        for (const table of ['task_labels', 'task_watchers', 'task_assignees', 'task_attachments']) {
+          await client.query(`DELETE FROM ${table} WHERE task_id IN (SELECT id FROM tasks WHERE org_id = $1)`, [orgId]).catch(() => undefined);
+        }
+        for (const table of ['labels', 'attachment_derivatives', 'files']) await client.query(`DELETE FROM ${table} WHERE org_id = $1`, [orgId]).catch(() => undefined);
         await client.query('UPDATE tasks SET parent_task_id = NULL WHERE org_id = $1', [orgId]).catch(() => undefined);
         await client.query('DELETE FROM tasks WHERE org_id = $1', [orgId]).catch(() => undefined);
         await client.query('DELETE FROM messages WHERE org_id = $1', [orgId]).catch(() => undefined);

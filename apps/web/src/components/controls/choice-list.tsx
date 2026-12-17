@@ -20,8 +20,9 @@ export function ChoiceList<T extends string>({ name, ariaLabel, value, options, 
         <label className={`flex min-h-[64px] items-center gap-3 rounded-xl border px-[14px] py-[13px] ${disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}`}
           style={{ borderColor: chosen ? 'var(--primary-container)' : 'var(--outline-variant)', background: chosen ? 'color-mix(in srgb, var(--primary-container) 9%, var(--surface-container-low))' : 'var(--surface-container-low)', paddingRight: chosen && status ? 96 : undefined }}>
           <input type="radio" className="peer sr-only" name={name} value={option.value} checked={chosen} disabled={disabled} onChange={() => onChange(option.value)}/>
-          <span aria-hidden="true" className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--primary-container)]" style={{ borderColor: chosen ? 'var(--primary-container)' : 'var(--outline)' }}>
-            {chosen && <span className="h-[10px] w-[10px] rounded-full bg-[var(--primary-container)]"/>}
+          <span aria-hidden="true" className="deft-check-box flex h-5 w-5 shrink-0 items-center justify-center rounded-full border peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--primary-container)]" style={{ borderColor: chosen ? 'var(--primary-container)' : 'var(--outline)' }}>
+            {/* The dot is always there and grows in when chosen (motion 170), as a checkbox's tick does. */}
+            <span className="deft-check-mark h-[10px] w-[10px] rounded-full bg-[var(--primary-container)]" data-on={chosen ? 'true' : 'false'}/>
           </span>
           <span className="min-w-0 flex-1">
             <span className="flex flex-wrap items-center gap-2 text-[13.5px] font-semibold text-[var(--on-surface)]">{option.label}

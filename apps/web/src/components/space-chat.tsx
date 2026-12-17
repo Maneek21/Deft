@@ -9,17 +9,19 @@ import { AnchoredOverlay } from '@/components/overlay-primitives';
 import { decorateSpaceChatHtml, formatChatInline, isSafeChatHref } from '@/lib/chat-links';
 import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 
-import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
-import { createPortal } from 'react-dom';
+import React, { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
-import { createNoteInChat, openDeftyDm } from '@/lib/quick-actions';
+import { createNoteInChat, deftyOpenProblem, openDeftyDmOutcome } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
+import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
+import { KnowledgeBadge, KnowledgeDotLine, MessageEndDot } from './knowledge-dot';
+import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel } from '@/lib/knowledge-dot';
+import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
 import { onMemberJoined } from '@/lib/public-spaces';
-import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
 import { spaceJoined, subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { announceShown, newestShown, setRoomListShown } from '@/lib/chat-read-while-open';
@@ -36,6 +38,7 @@ import {
   X,
   Smile,
   MessageSquare,
+  Quote,
   Pin,
   MoreHorizontal,
   Copy,
@@ -45,15 +48,16 @@ import {
   CheckSquare,
   Clock,
   Bookmark,
-  Mic,
+  Headphones,
   ChevronDown,
   ChevronRight,
   MailOpen,
   Forward,
-  Sparkles,
+  ScrollText,
 } from 'lucide-react';
 import { formatMessageTime, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
 import { SpaceChatHeader } from './space-chat-header';
+import { NoticeSlot } from './notification-toasts';
 import { NotificationLevels } from '@/lib/notification-levels';
 import { EmojiPicker } from './emoji-picker';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
@@ -63,19 +67,38 @@ import { RichComposer, SCHEDULE_WITH_DOCUMENTS } from './rich-composer';
 import { SpaceMembersPanel } from './space-members-panel';
 import { TaskQuickCreate } from './task-quick-create';
 import { PinnedBar } from './pinned-messages';
+import { MenuKeys, moveInToolbar } from './message-tools';
+import { SidePanelPlace, type PanelLies } from './side-panel-place';
+import { usePins } from '@/hooks/use-pins';
 import { ScheduledPanel } from './scheduled-panel';
 import { KnowledgePanel } from './knowledge-panel';
 import { MobileActionSheet } from './mobile-action-sheet';
 import { ClipCard } from './clip-card';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { AgentMessageBlocks, type AgentBlock, type AgentCitation } from './agent-message-blocks';
-import { AgentActionCard, type AgentAction } from './agent-action-card';
+import { AgentActionCard } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
-import useSWR, { mutate as swrMutate } from 'swr';
+import { roomActions, roomReceiptsKey, useRoomPendingApprovals, useRoomReceipts } from '@/hooks/use-room-receipts';
+import { markRoomApprovalsStale, watchRoomApprovalsCatchUp } from '@/lib/room-approvals-read';
+import { mutate as swrMutate } from 'swr';
 import { ClipRecorder } from './clip-recorder';
 import { UserProfileCard } from './user-profile-card';
+import { PersonAvatar } from './person-avatar';
+import { personName } from '@/lib/person-name';
+import { AIBadge } from './ai-badge';
+import { AgentStateNote } from './agent-state-note';
+import { useAgentStates, useAgentUserIds } from '@/hooks/use-agent-states';
+import { isAgentEmployeeAction, isDrawnChatMessage, placeActions, placementKey } from '@/lib/approval-place';
+import { useSteadyReading } from '@/hooks/use-steady-reading';
+import { useHeldPlacement } from '@/hooks/use-held-placement';
+import { useCommitPlacedUnder, useReservedReplies } from '@/hooks/use-reserved-replies';
+import { messageSender, type SenderKind } from '@/lib/message-sender';
+import { REMINDER_CHOICES, reminderTime, type ReminderChoice } from '@/lib/message-reminders';
 import { parseReminderTime } from './slash-command-autocomplete';
 import ConfirmDialog from './confirm-dialog';
+import { useToast } from './toast';
+import { ForwardDialog } from './forward-dialog';
+import { useKeepAtEnd } from '@/hooks/use-keep-at-end';
 import { inlineApprovalDisplayContent } from '@/lib/agent-approval-copy';
 import {
   ConversationReads,
@@ -89,7 +112,9 @@ import {
 } from '@/lib/chat-history-merge';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
+import { MESSAGE_TEXT } from './message-text';
 import { JumpToLatestPill } from './jump-to-latest-pill';
+import { CALL_ROOM } from '@/lib/bottom-dock';
 import { DocumentPicker, PendingDocuments, type PickedDocument } from './documents/document-picker';
 import { SpaceDocsTab } from './documents/space-docs-tab';
 import {
@@ -99,10 +124,12 @@ import {
 } from '@/lib/approval-continuation';
 import { stripHtml } from '@/lib/strip-html';
 import { isTrustedSystemMessage, serializeQuotedMessage } from '@/lib/message-presentation';
+import { noteEmployeeIds, oneToOneDmAgent, settledAgentNotes, type NoteRoom, type NoteRoomMember } from '@/lib/settled-agent-note';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { NativeMention } from '@/lib/editor/native-mention-extension';
 import StarterKit from '@tiptap/starter-kit';
 import Link from '@tiptap/extension-link';
+import { useArrivalMotion } from '@/lib/motion';
 
 type Reaction = {
   emoji: string;
@@ -137,10 +164,13 @@ async function apiErrorMessage(res: Response, fallback: string) {
 type Message = {
   space_id?: string;
   id: string;
+  /** Set on a thread reply; the list here holds top-level messages. */
+  parent_id?: string | null;
   content: string;
   user_id: string;
   user_name: string;
   user_avatar: string | null;
+  user_kind?: SenderKind;
   is_deleted: boolean;
   is_pinned?: boolean;
   edited_at: string | null;
@@ -158,20 +188,6 @@ type Message = {
 function normalizeLiveMessage(msg: Message): Message {
   return { ...msg, reactions: msg.reactions ?? [], reply_count: msg.reply_count ?? 0, latest_reply_at: msg.latest_reply_at ?? null, file_ids: msg.file_ids ?? [] };
 }
-
-type WorkIntentReceipt = {
-  id: string;
-  kind: string;
-  status: 'proposed' | 'converted' | 'dismissed' | 'expired' | 'failed';
-  title: string | null;
-  source_message_id: string | null;
-  proposed_action: string | null;
-  converted_task_id: string | null;
-  failure_reason: string | null;
-  metadata: Record<string, unknown> | null;
-  created_at: string;
-  updated_at: string;
-};
 
 // formatTime, formatDayLabel, isSameDay imported from @/lib/time
 
@@ -204,7 +220,7 @@ function renderSimpleMarkdown(text: string): string {
     // Check for heading
     const h2Match = trimmed.match(/^## (.+)$/);
     if (h2Match) {
-      htmlParts.push(`<h2 style="font-size:15px;font-weight:600;margin:12px 0 6px">${inlineFormat(h2Match[1]!)}</h2>`);
+      htmlParts.push(`<h2 style="font-size:14px;font-weight:600;margin:12px 0 6px">${inlineFormat(h2Match[1]!)}</h2>`);
       continue;
     }
     const h3Match = trimmed.match(/^### (.+)$/);
@@ -216,7 +232,8 @@ function renderSimpleMarkdown(text: string): string {
     // Check for blockquote
     if (trimmed.startsWith('> ')) {
       const quoteContent = lines.map(l => l.replace(/^> ?/, '')).join('<br/>');
-      htmlParts.push(`<blockquote style="border-left:3px solid var(--primary-container);padding-left:12px;margin:6px 0;color:var(--on-surface-variant)">${inlineFormat(quoteContent)}</blockquote>`);
+      // A soft panel (.deft-quote in globals.css), never a bar on one edge.
+      htmlParts.push(`<blockquote class="deft-quote">${inlineFormat(quoteContent)}</blockquote>`);
       continue;
     }
 
@@ -238,13 +255,6 @@ function shouldGroup(prev: Message, curr: Message) {
   return new Date(curr.created_at).getTime() - new Date(prev.created_at).getTime() < 5 * 60 * 1000;
 }
 
-function avatarColor(name: string) {
-  const colors = ['#7C6B4F', '#5B7A6B', '#6B5D7A', '#7A5B5B', '#5B6B7A', '#7A6B5B'];
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) hash = name.charCodeAt(i) + ((hash << 5) - hash);
-  return colors[Math.abs(hash) % colors.length];
-}
-
 const SHORTCODE_TO_EMOJI: Record<string, string> = {
   thumbsup: '👍', thumbsdown: '👎', heart: '❤️', tada: '🎉', fire: '🔥',
   eyes: '👀', joy: '😂', open_mouth: '😮', pray: '🙏', white_check_mark: '✅',
@@ -263,65 +273,6 @@ function displayEmoji(emoji: string): string {
   // Strip optional colons (e.g. ":thumbsup:")
   const key = emoji.replace(/^:|:$/g, '').toLowerCase();
   return SHORTCODE_TO_EMOJI[key] || emoji;
-}
-
-function compactReceiptTitle(title: string) {
-  const cleaned = title.replace(/\s+/g, ' ').trim();
-  return cleaned.length > 44 ? `${cleaned.slice(0, 41)}...` : cleaned;
-}
-
-function WorkIntentReceiptChips({
-  intents,
-  inline = false,
-  className = '',
-}: {
-  intents?: WorkIntentReceipt[];
-  inline?: boolean;
-  className?: string;
-}) {
-  const knowledgeReceipts = (intents ?? []).filter((intent) => {
-    const metadata = intent.metadata ?? {};
-    return intent.status === 'converted'
-      && typeof metadata.converted_wiki_slug === 'string'
-      && metadata.converted_wiki_slug.trim().length > 0;
-  });
-  if (knowledgeReceipts.length === 0) return null;
-
-  const receiptsByDestination = new Map<string, { intent: WorkIntentReceipt; count: number }>();
-  for (const intent of knowledgeReceipts) {
-    const metadata = intent.metadata ?? {};
-    const wikiPageId = typeof metadata.converted_wiki_page_id === 'string' ? metadata.converted_wiki_page_id : null;
-    const wikiSlug = typeof metadata.converted_wiki_slug === 'string' ? metadata.converted_wiki_slug : null;
-    if (!wikiSlug) continue;
-    const key = wikiPageId || wikiSlug;
-    const existing = receiptsByDestination.get(key);
-    receiptsByDestination.set(key, existing
-      ? { intent: existing.intent, count: existing.count + 1 }
-      : { intent, count: 1 });
-  }
-
-  const destinations = [...receiptsByDestination.values()];
-  const primary = destinations.reduce((best, candidate) => candidate.count > best.count ? candidate : best);
-  const primaryMetadata = primary.intent.metadata ?? {};
-  const wikiSlug = primaryMetadata.converted_wiki_slug as string;
-  const title = primary.intent.title ?? 'Work capture';
-  const isWikiUpdate = primary.intent.proposed_action === 'wiki_update' || primaryMetadata.update_kind === 'wiki_content';
-  const relatedLabel = destinations.length > 1 ? `, plus ${destinations.length - 1} related knowledge page${destinations.length === 2 ? '' : 's'}` : '';
-  const label = `${isWikiUpdate ? 'Knowledge updated' : 'Added to knowledge'}: ${compactReceiptTitle(title)}${relatedLabel}`;
-
-  return (
-    <div className={`${inline ? 'inline-flex' : 'mt-1 flex'} ${className} items-center`} aria-label="Knowledge receipt">
-      <a
-        href={`/knowledge?slug=${encodeURIComponent(wikiSlug)}`}
-        className={`${inline ? 'h-3.5 w-3.5' : 'h-4 w-4'} inline-flex items-center justify-center rounded-full opacity-70 transition hover:opacity-100`}
-        style={{ color: 'var(--success)', background: 'color-mix(in srgb, var(--success) 11%, transparent)' }}
-        title={label}
-        aria-label={label}
-      >
-        <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--success)' }} />
-      </a>
-    </div>
-  );
 }
 
 function isImageType(type: string) {
@@ -370,8 +321,7 @@ function renderFormattedText(text: string, keyPrefix: string): React.ReactNode[]
         result.push(
           <div
             key={`${keyPrefix}-bq-${i}`}
-            className="pl-3 my-1 text-[14px]"
-            style={{ borderLeft: '3px solid var(--border)', color: 'var(--foreground-secondary)' }}
+            className="deft-quote text-[14px]"
           >
             {quoteLines.map((ql, qi) => (
               <span key={qi}>{renderInlineFormatting(ql, `${keyPrefix}-bql-${qi}`)}{qi < quoteLines.length - 1 ? <br /> : null}</span>
@@ -503,7 +453,7 @@ function parseFileMarkers(content: string): { text: string; files: FileAttachmen
 }
 
 /** Render message content — handles both HTML (from TipTap) and plain text */
-function renderContent(content: string, broadcasts: boolean) {
+function renderContent(content: string, broadcasts: boolean, asTyped: boolean) {
   // First separate file markers
   const { text } = parseFileMarkers(content);
   if (!text) return null;
@@ -519,7 +469,7 @@ function renderContent(content: string, broadcasts: boolean) {
     return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} /></div>;
+  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} asTyped={asTyped} /></div>;
 }
 
 /** Extract embedded files from message content markers */
@@ -546,17 +496,17 @@ function ApprovalContinuationControl({
   return (
     <button
       type="button"
-      className="mt-2 inline-flex min-h-9 items-center gap-2 rounded-lg px-3 text-[12px] font-semibold disabled:cursor-not-allowed disabled:opacity-60"
-      style={{ background: 'var(--accent-fill)', color: '#fff' }}
+      className="deft-btn deft-btn-secondary deft-btn-sm mt-2"
       disabled={disabled}
       aria-busy={disabled}
       onClick={onContinue}
     >
-      <Sparkles size={13} strokeWidth={1.7} className={disabled ? 'animate-pulse' : ''} />
       {disabled ? 'Defty is continuing…' : 'Continue with Defty'}
     </button>
   );
 }
+
+const NO_NOTE_IDS: readonly string[] = [];
 
 export function SpaceChat({
   spaceId,
@@ -565,6 +515,9 @@ export function SpaceChat({
   spaceTopic,
   spaceDescription,
   highlightMessageId,
+  threadLies = 'beside',
+  onNoteRoom,
+  threadNoteEmployeeIds = NO_NOTE_IDS,
 }: {
   spaceId: string;
   spaceName: string;
@@ -572,12 +525,28 @@ export function SpaceChat({
   spaceTopic?: string | null;
   spaceDescription?: string | null;
   highlightMessageId?: string;
+  /** How the thread's panel stands with this conversation. */
+  threadLies?: PanelLies;
+  /**
+   * Told this conversation's verified one-to-one agent and its notes' agent ids, for the thread panel
+   * (lib/settled-agent-note.ts); told null when this conversation goes away.
+   */
+  onNoteRoom?: (room: NoteRoom | null) => void;
+  /** The agent ids the open thread's notes name, so notes naming two agents across the two lists settle none. */
+  threadNoteEmployeeIds?: readonly string[];
 }) {
   const { user, org, sessionCacheScope } = useAuth();
   const router = useRouter();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const { setThreadMessage, markSpaceRead, presence, spaces, notificationLevels, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
   const [messages, setMessages] = useState<Message[]>([]);
+  const deftyUserId = org?.defty_user_id ?? null;
+  // Defty has no such state; a connected agent in the list may be paused, stopped or over budget.
+  const connectedAgentShown = messages.some((message) => {
+    const sender = messageSender(message, deftyUserId);
+    return sender.isAgent && !sender.isDefty;
+  });
+  const agentStates = useAgentStates(connectedAgentShown);
   const messageEventScopeRef = useRef(new ChatMessageEventScope());
   useLayoutEffect(() => messageEventScopeRef.current.commit(spaceId, sessionCacheScope), [spaceId, sessionCacheScope]);
   const [typingUsers, setTypingUsers] = useState<Map<string, string>>(new Map());
@@ -599,6 +568,8 @@ export function SpaceChat({
     setEditError(null);
   }, [editingId]);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  // The message the keyboard is in: its tools show as they do under the pointer.
+  const [focusedId, setFocusedId] = useState<string | null>(null);
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
@@ -617,10 +588,17 @@ export function SpaceChat({
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   const [showMembers, setShowMembers] = useState(false);
   const [showKnowledge, setShowKnowledge] = useState(false);
+  const [knowledgeLies, setKnowledgeLies] = useState<PanelLies>('beside');
   const [mobileActionMsg, setMobileActionMsg] = useState<Message | null>(null);
   const [reminderMenuId, setReminderMenuId] = useState<string | null>(null);
+  // The phone sheet's Remind me, open to its times.
+  const [mobileRemind, setMobileRemind] = useState(false);
+  useEffect(() => { if (!mobileActionMsg) setMobileRemind(false); }, [mobileActionMsg]);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const listContentRef = useRef<HTMLDivElement>(null);
+  // Approvals, pictures and previews arrive after the messages: the list stays at its end until the person scrolls.
+  const listEnd = useKeepAtEnd(scrollContainerRef, listContentRef, (away) => setShowJumpToLatest(away > 200));
   const previousSpaceIdRef = useRef(spaceId);
   const messageIntentRef = useRef<{ spaceId: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
   const [createTaskMsg, setCreateTaskMsg] = useState<{ title: string; description: string; messageId: string } | null>(null);
@@ -639,7 +617,12 @@ export function SpaceChat({
   const [savedMessageIds, setSavedMessageIds] = useState<Set<string>>(new Set());
   // The count belongs to the space it was read for; none is shown until then.
   const [memberCount, setMemberCount] = useState<{ spaceId: string; count: number } | null>(null);
-  const [pinCount, setPinCount] = useState(0);
+  // Who is in the space, as the header's read last answered: a one-to-one agent DM's agent is read from it (170, piece 31).
+  const [roomMembers, setRoomMembers] = useState<{ spaceId: string; list: NoteRoomMember[] } | null>(null);
+  const { pins, reloadPins, dropPin } = usePins(spaceId);
+  const [pinsOpen, setPinsOpen] = useState(false);
+  const pinsButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (pins.length === 0) setPinsOpen(false); }, [pins.length]);
   const [quotedMessage, setQuotedMessage] = useState<{ userName: string; content: string } | null>(null);
   const [profileCard, setProfileCard] = useState<{ userId: string; rect: { top: number; left: number; bottom: number } } | null>(null);
   const levels = React.useMemo(() => notificationLevels ?? new NotificationLevels(), [notificationLevels]);
@@ -650,7 +633,10 @@ export function SpaceChat({
   // Mirror mute state to the slash-menu's chat-mute-toggle command so its
   // label + dispatched action match what the user actually expects.
   useEffect(() => { setCurrentSpaceMuted(isMuted); }, [isMuted]);
-  const [cmdToast, setCmdToast] = useState<string | null>(null);
+  // Said in passing, in the app's notice column, clear of the message box.
+  const toast = useToast();
+  const say = useCallback((message: string) => toast({ message }), [toast]);
+  const sayFailed = useCallback((message: string) => toast({ message, tone: 'error' }), [toast]);
   const [capturingDiscussion, setCapturingDiscussion] = useState(false);
   const [continuingApprovalId, setContinuingApprovalId] = useState<string | null>(null);
   const continuingApprovalIdRef = useRef<string | null>(null);
@@ -671,57 +657,86 @@ export function SpaceChat({
 
   // P4-4 — pending agent_actions keyed by message_id for this space, re-read
   // when the viewer's approval Inbox events arrive (hooks/use-room-pending-approvals-refresh.ts).
-  const { retain: retainFailure, retainedFor: retainedFailures } = useRetainedApprovalFailures();
-  const pendingBySpaceKey = spaceId
-    ? `/api/agent/actions/pending-by-space?space_id=${spaceId}`
-    : null;
-
-  const { data: pendingByMessage, error: pendingActionsError, isLoading: pendingActionsLoading } = useSWR(
-    pendingBySpaceKey,
-    async (url: string) => {
-      const res = await roomPendingApprovalsRequest(url);
-      if (!res.ok) throw new Error(`Unable to load pending actions (${res.status})`);
-      const list: Array<AgentAction & { message_id: string }> = await res.json();
-      const map: Record<string, AgentAction[]> = {};
-      for (const a of list) {
-        if (!a.message_id) continue;
-        (map[a.message_id] ??= []).push(a);
-      }
-      return map;
-    },
-    { refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS },
+  const { decide, retainedFor: retainedFailures } = useRetainedApprovalFailures();
+  // Q06: one read per room for a while, never inside a Retry-After, and a 429 read again once it may be (hooks/use-room-receipts.ts).
+  const { key: pendingBySpaceKey, data: pendingByMessage, error: pendingActionsError, isLoading: pendingActionsLoading } = useRoomPendingApprovals(spaceId);
+  // What waits under a message, then the receipts of what is finished.
+  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
+  const actionsUnder = (msgId: string) => roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId));
+  // Which user each agent is, from the same read, so its approval card can sit under its own message (170, piece 32).
+  // Read as soon as the room has an agent's action, so the first live answer does not show the card above it first.
+  const roomHasAgentActions = Object.values(pendingByMessage ?? {}).some((list) => list.some(isAgentEmployeeAction))
+    || messages.some((message) => actionsUnder(message.id).some(isAgentEmployeeAction));
+  const agentUserIds = useAgentUserIds(connectedAgentShown || roomHasAgentActions);
+  const refreshApprovals = () => {
+    // Fresh lists: a read already out (a poll) may be from before the decision (lib/room-approvals-read.ts).
+    if (receiptsKey) { markRoomApprovalsStale(receiptsKey); swrMutate(receiptsKey); }
+    if (pendingBySpaceKey) { markRoomApprovalsStale(pendingBySpaceKey); swrMutate(pendingBySpaceKey); }
+    // An approved Knowledge card shows its dot at once (170).
+    refreshKnowledgeDots();
+  };
+  // Each card, receipt and kept failure under the proposing agent's own message once it has one, else under the
+  // request it was asked in (lib/approval-place.ts). A decision still names the request.
+  // Only rows drawn and not deleted: a held card never stays under a row that is gone.
+  const shownMessageIds = useMemo(() => new Set(messages
+    .filter((message) => !message.is_deleted && isDrawnChatMessage(message as { metadata?: unknown }))
+    .map((message) => message.id)), [messages]);
+  // Every action the lists hold now; a card that has gone keeps only the message it was drawn under (round 4).
+  const listedActionIds = useMemo(() => new Set(messages.flatMap((message) => actionsUnder(message.id).map((action) => action.id))),
+    // actionsUnder reads these three.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, pendingByMessage, receiptsFor, retainedFailures]);
+  const { reserved: reservedMessageIds, commit: commitPlacedUnder } = useReservedReplies(listedActionIds, shownMessageIds);
+  const placedNext = useMemo(
+    () => placeActions({ messages, actionsFor: actionsUnder, agentUserIds, reserved: reservedMessageIds }),
+    // actionsUnder reads these three.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, agentUserIds, pendingByMessage, receiptsFor, retainedFailures, reservedMessageIds],
   );
-  useRoomPendingApprovalsRefresh(pendingBySpaceKey);
+  // A card the person is using stays where it is until they put it down (hooks/use-held-placement.ts).
+  const { placed: placedActions, reportInUse } = useHeldPlacement(placedNext, scrollContainerRef, shownMessageIds);
+  useCommitPlacedUnder(commitPlacedUnder, placedActions, listedActionIds, shownMessageIds);
+  // A card that moves to the agent's message leaves what the person is reading where it was.
+  useSteadyReading(scrollContainerRef, listEnd, placementKey(placedActions), '[data-message-id]', 'data-message-id');
   const pendingActionsLoaded = pendingByMessage !== undefined
     && !pendingActionsLoading
     && !pendingActionsError;
+
+  // A "Sent to…"/"Queued for…" note in a one-to-one agent DM settles once the agent has answered (lib/settled-agent-note.ts).
+  const noteAgent = useMemo(() => oneToOneDmAgent({
+    spaceType,
+    members: roomMembers?.spaceId === spaceId ? roomMembers.list : [],
+    viewerId: user?.id ?? null,
+    deftyUserId,
+  }), [spaceType, roomMembers, spaceId, user?.id, deftyUserId]);
+  const threadNoteKey = threadNoteEmployeeIds.join(',');
+  const settledNotes = useMemo(
+    () => settledAgentNotes({ messages, agent: noteAgent, deftyUserId, actionsFor: actionsUnder, otherNoteEmployeeIds: threadNoteEmployeeIds }),
+    // actionsUnder reads these three; threadNoteKey stands for threadNoteEmployeeIds.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, noteAgent, deftyUserId, pendingByMessage, receiptsFor, retainedFailures, threadNoteKey],
+  );
+  // The thread panel settles the notes inside a thread with the same agent, and none if the room's notes name two agents.
+  const roomNoteEmployeeIds = useMemo(() => noteEmployeeIds(messages, deftyUserId), [messages, deftyUserId]);
+  const roomNoteKey = roomNoteEmployeeIds.join(',');
+  const onNoteRoomRef = useRef(onNoteRoom);
+  useEffect(() => { onNoteRoomRef.current = onNoteRoom; }, [onNoteRoom]);
+  useEffect(() => {
+    onNoteRoomRef.current?.({ spaceId, agent: noteAgent, noteEmployeeIds: roomNoteEmployeeIds });
+    // A conversation that goes, or changes space, leaves nothing behind for a remount's first frame.
+    return () => onNoteRoomRef.current?.(null);
+    // roomNoteKey stands for roomNoteEmployeeIds, which is a new array on every message.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spaceId, noteAgent, roomNoteKey]);
 
   const displayContentForMessage = useCallback(
     (msg: Message) => inlineApprovalDisplayContent(msg, msg.content, pendingByMessage),
     [pendingByMessage],
   );
 
-  const workIntentBySpaceKey = spaceId
-    ? `/api/work-intents?space_id=${spaceId}&limit=100`
-    : null;
-
-  const { data: workIntentsByMessage } = useSWR(
-    workIntentBySpaceKey,
-    async (url: string) => {
-      const res = await api.get(url);
-      if (!res.ok) return {} as Record<string, WorkIntentReceipt[]>;
-      const data = await res.json();
-      const list = (data.intents ?? []) as WorkIntentReceipt[];
-      const map: Record<string, WorkIntentReceipt[]> = {};
-      for (const intent of list) {
-        if (!intent.source_message_id) continue;
-        if (intent.status === 'proposed') continue;
-        (map[intent.source_message_id] ??= []).push(intent);
-      }
-      return map;
-    },
-    { refreshInterval: 10000, fallbackData: {} },
-  );
+  // The green dot (170): which of the messages shown were captured as Knowledge, read as the thread panel reads them.
+  const knowledgeMessageIds = React.useMemo(() => messages.filter((m) => !m.is_deleted).map((m) => m.id), [messages]);
+  const { marks: knowledgeMarks, refresh: refreshKnowledgeDots } = useMessageKnowledge(spaceId, knowledgeMessageIds);
 
   // Load user's saved/bookmarked message IDs for this space
   useEffect(() => {
@@ -766,28 +781,56 @@ export function SpaceChat({
     setCreateTaskMsg({ title: title || 'New task', description, messageId: msg.id });
   };
 
+  const markUnread = async (messageId: string) => {
+    const { done } = await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/mark-unread`, { message_id: messageId }));
+    if (done) say('Marked unread');
+    else sayFailed('Failed to mark unread');
+  };
+
   const togglePinForMessage = async (msg: Message) => {
     const pin = !msg.is_pinned;
     const { done } = pin
       ? await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/pins`, { message_id: msg.id }), [409])
       : await tryChatWrite(() => api.delete(`/api/spaces/${spaceId}/pins/${msg.id}`));
-    if (done) setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: pin } : m));
-    else setCmdToast(pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
+    if (done) {
+      setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: pin } : m));
+      void reloadPins();
+    } else sayFailed(pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
   };
+
+  // Remind me: the same call and the same confirmation from the laptop menu and the phone sheet.
+  const setMessageReminder = async (msg: Message, choice: ReminderChoice) => {
+    setReminderMenuId(null);
+    try {
+      const response = await api.post('/api/reminders', {
+        remind_at: reminderTime(choice).toISOString(),
+        source_message_id: msg.id,
+      });
+      // A refusal (the workspace's reminder limit) says why; nothing was set.
+      if (response.ok) say(`Reminder set: ${choice.label.toLowerCase()}`);
+      else sayFailed(await apiErrorMessage(response, 'Failed to set reminder'));
+    } catch {
+      // The request never arrived (offline, a dropped connection).
+      sayFailed("Couldn't set the reminder. Try again.");
+    }
+  };
+
+  // Opening the times makes the menu taller: bring the first one into view when it opens past the menu's edge.
+  useEffect(() => {
+    if (!reminderMenuId) return;
+    const frame = window.requestAnimationFrame(() => document.querySelector('[data-reminder-first]')?.scrollIntoView({ block: 'nearest' }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [reminderMenuId]);
 
   const messageHasAttachments = (msg: Message) => Boolean(msg.file_ids?.length || msg.files?.length || getEmbeddedFiles(msg.content).length);
 
   const saveMessageToKnowledge = async (msg: Message) => {
-    const title = plainMessageText(msg.content).split(/[.!?\n]/)[0]?.trim().slice(0, 100) || 'Decision';
-    const res = await api.post(`/api/spaces/${spaceId}/knowledge`, {
-      type: 'decision',
-      title,
-      content: plainMessageText(msg.content),
-      source_message_id: msg.id,
-    });
-    setCmdToast(res.ok
-      ? messageHasAttachments(msg) ? 'Saved message text; attachments were not included' : 'Saved to knowledge'
-      : 'Failed to save knowledge');
+    const res = await api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg));
+    if (res.ok) {
+      refreshKnowledgeDots();
+      say(knowledgeSavedNotice(messageHasAttachments(msg)));
+    }
+    else sayFailed('Failed to save knowledge');
   };
 
   const captureRecentDiscussion = async () => {
@@ -797,7 +840,8 @@ export function SpaceChat({
       const res = await api.post(`/api/spaces/${spaceId}/knowledge/capture-discussion`, {
         lookback_minutes: 120,
       });
-      setCmdToast(res.ok ? 'Discussion capture queued' : 'Failed to queue discussion capture');
+      if (res.ok) say('Discussion capture queued');
+      else sayFailed('Failed to queue discussion capture');
     } finally {
       setCapturingDiscussion(false);
     }
@@ -857,7 +901,7 @@ export function SpaceChat({
       // Refresh approval state before allowing another continue.
       if (pendingBySpaceKey) await swrMutate(pendingBySpaceKey).catch(() => undefined);
       if (activeSpaceIdRef.current === requestSpaceId) {
-        setCmdToast('Defty could not continue. Try again.');
+        sayFailed('Defty could not continue. Try again.');
       }
     } finally {
       if (continuingApprovalIdRef.current === confirmationId) {
@@ -867,15 +911,14 @@ export function SpaceChat({
     }
   };
 
-  const copyMessageLink = (msg: Message) => {
-    navigator.clipboard.writeText(`${window.location.origin}/chat?space=${spaceId}&message=${msg.id}`);
-    setCmdToast('Message link copied');
+  const copyMessageLink = async (msg: Message) => {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/chat?space=${spaceId}&message=${msg.id}`);
+      say('Message link copied');
+    } catch {
+      sayFailed("Couldn't copy the link. Try again.");
+    }
   };
-
-  // Auto-dismiss command toast
-  useEffect(() => {
-    if (cmdToast) { const t = setTimeout(() => setCmdToast(null), 3000); return () => clearTimeout(t); }
-  }, [cmdToast]);
 
   // Space-scoped surfaces should not visually follow the user into another channel or DM.
   useEffect(() => {
@@ -887,6 +930,7 @@ export function SpaceChat({
     setRecapSummary(null);
     setRecapLoading(false);
     setShowKnowledge(false);
+    setPinsOpen(false);
     setShowMembers(false);
     setShowScheduled(false);
     setCreateTaskMsg(null);
@@ -916,15 +960,35 @@ export function SpaceChat({
   }, [spaceId]);
 
   const rereadMemberCount = useRef<() => void>(() => {});
+  // The member list a one-to-one agent DM is told by. The header's reads and the Members panel's take their place
+  // in one sequence when they start: only the newest started read of this visit decides, an older answer never
+  // replaces it, its failure drops the list, and a new visit starts with none, so a note stays as written until a
+  // fresh list arrives (170, piece 31). The count keeps its own rule above.
+  const memberListReads = useRef(0);
+  const beginMemberListRead = useCallback(() => {
+    const mine = ++memberListReads.current;
+    return (list: unknown[] | null) => {
+      if (activeSpaceIdRef.current !== spaceId || mine !== memberListReads.current) return;
+      setRoomMembers(list ? { spaceId, list: list as NoteRoomMember[] } : null);
+    };
+  }, [spaceId]);
   useEffect(() => {
     let cancelled = false;
+    memberListReads.current += 1;
+    setRoomMembers(null);
     const read = () => {
       const showCount = beginMemberCountRead();
+      const showList = beginMemberListRead();
       void api.get(`/api/spaces/${spaceId}/members`).then(async (res) => {
-        if (!res.ok) return;
+        if (!res.ok) {
+          if (!cancelled) showList(null);
+          return;
+        }
         const data = await res.json();
-        if (!cancelled) showCount(Array.isArray(data) ? data.length : 0);
-      }).catch(() => {});
+        if (cancelled) return;
+        showCount(Array.isArray(data) ? data.length : 0);
+        showList(Array.isArray(data) ? data : null);
+      }).catch(() => { if (!cancelled) showList(null); });
     };
     read();
     rereadMemberCount.current = read;
@@ -935,23 +999,7 @@ export function SpaceChat({
       stopJoined();
       if (rereadMemberCount.current === read) rereadMemberCount.current = () => {};
     };
-  }, [spaceId, beginMemberCountRead]);
-
-  // Fetch pin count for header
-  useEffect(() => {
-    let cancelled = false;
-    setPinCount(0);
-
-    void api.get(`/api/spaces/${spaceId}/pins`).then(async (res) => {
-      if (!res.ok) return;
-      const data = await res.json();
-      if (!cancelled && activeSpaceIdRef.current === spaceId) {
-        setPinCount(Array.isArray(data) ? data.length : 0);
-      }
-    }).catch(() => {});
-
-    return () => { cancelled = true; };
-  }, [spaceId]);
+  }, [spaceId, beginMemberCountRead, beginMemberListRead]);
 
   // Fetch default project for task creation
   useEffect(() => {
@@ -967,8 +1015,9 @@ export function SpaceChat({
   }, [createTaskMsg, defaultProjectId]);
 
   const scrollToBottom = useCallback(() => {
+    listEnd.toEnd();
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, []);
+  }, [listEnd]);
 
   // Capture the last read message ID ONCE per space visit, before markSpaceRead fires
   const lastReadMsgIdRef = useRef<string | null>(null);
@@ -997,6 +1046,12 @@ export function SpaceChat({
   const historyReadsRef = useRef(new ConversationReads<MessageEvent<Message>>());
   const messagesRef = useRef<Message[]>([]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
+  // A message that arrives live rises into the list once (motion 170): from the socket or a post's answer, once the
+  // history is shown; never history, older pages, retries or a catch-up after a reconnect.
+  const markArrival = useArrivalMotion(spaceId, listContentRef);
+  const noteArrival = useCallback((id: string) => {
+    if (historyStatusRef.current === 'ready' && !messagesRef.current.some((message) => message.id === id)) markArrival(id);
+  }, [markArrival]);
   // Set when a catch-up stopped at its page bound and replaced the view:
   // older history exists but is not shown.
   const [hasEarlierHistory, setHasEarlierHistory] = useState(false);
@@ -1061,7 +1116,7 @@ export function SpaceChat({
       setMessages((prev) => replayMessageEvents(mergeMessagesById(prev, page.messages, { earlier: true }), events));
       setEarlierCursor(page.nextCursor);
     } catch {
-      if (visit.isCurrent() && reads.isLatest(ticket)) setCmdToast('Could not load earlier messages. Try again.');
+      if (visit.isCurrent() && reads.isLatest(ticket)) sayFailed('Could not load earlier messages. Try again.');
     } finally {
       reads.settle(ticket);
       // A read from a space the view has since left does not touch the new
@@ -1071,7 +1126,7 @@ export function SpaceChat({
         setLoadingEarlier(false);
       }
     }
-  }, [spaceId, sessionCacheScope, setEarlierCursor]);
+  }, [spaceId, sessionCacheScope, setEarlierCursor, sayFailed]);
 
   useEffect(() => {
     const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
@@ -1115,6 +1170,7 @@ export function SpaceChat({
       reads.finishInitialLoad(ticket);
     }
     function positionInitialHistory() {
+      listEnd.open(!highlightMessageId);
       if (highlightMessageId) {
         // Scroll to the highlighted message after render
         setTimeout(() => {
@@ -1131,7 +1187,7 @@ export function SpaceChat({
         }, 200);
       } else {
         setTimeout(() => {
-          if (!cancelled && visit.isCurrent()) scrollToBottom();
+          if (!cancelled && visit.isCurrent() && listEnd.staying) scrollToBottom();
         }, 100);
       }
     }
@@ -1139,7 +1195,7 @@ export function SpaceChat({
       if (!cancelled && visit.isCurrent() && reads.isLatest(ticket)) setHistoryStatus('error');
     }).finally(() => { reads.settle(ticket); releaseLoad(); });
     return () => { cancelled = true; visit.dispose(); };
-  }, [spaceId, sessionCacheScope, scrollToBottom, highlightMessageId, trackReplacingRead, setEarlierCursor]);
+  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, highlightMessageId, trackReplacingRead, setEarlierCursor]);
 
   // Retry a failed history read without resetting the conversation: shown
   // messages (for example ones the socket delivered) and the draft stay, and
@@ -1187,20 +1243,9 @@ export function SpaceChat({
       update: setMessages,
       normalize: normalizeLiveMessage,
       openThread: (parent) => {
-        setThreadMessage({
-          id: parent.id,
-          // Lets the layout close this thread if the room is lost (W2-LIFE-003).
-          space_id: spaceId,
-          content: parent.content,
-          user_id: parent.user_id,
-          user_name: parent.user_name,
-          user_avatar: parent.user_avatar,
-          is_deleted: parent.is_deleted,
-          edited_at: parent.edited_at,
-          created_at: parent.created_at,
-          reactions: parent.reactions,
-          file_ids: parent.file_ids,
-        });
+        // The whole message, as a press on it passes: who wrote it and an agent's answer show even if the thread cannot load.
+        // Its space lets the layout close this thread if the room is lost (W2-LIFE-003).
+        setThreadMessage({ ...parent, space_id: spaceId });
       },
       scroll: scrollToBottom,
       schedule: (callback, delay) => setTimeout(callback, delay),
@@ -1216,6 +1261,7 @@ export function SpaceChat({
       // top-level message for this space is also buffered for replay.
       if (!msg.parent_id && visit.accepts(msg.space_id)) {
         historyReadsRef.current.record({ type: 'new', message: normalizeLiveMessage(msg) });
+        if (visit.isCurrent()) noteArrival(msg.id);
       }
       onNew(msg);
     };
@@ -1276,11 +1322,19 @@ export function SpaceChat({
     // Messages sent while the socket was down never arrive as events. After a
     // reconnect, read the history again and merge it by id: nothing already
     // shown moves or doubles, and the composer and scroll are left alone.
+    // How each catch-up marks the room's approval lists: a re-add, a Retry or no connection reads them afresh.
+    const approvalsCatchUp = watchRoomApprovalsCatchUp(socket, spaceId, user?.id);
     const catchUp = async (): Promise<CatchUpResult> => {
       const reads = historyReadsRef.current;
       const ticket = reads.begin();
       const releaseCatchUp = trackReplacingRead(reads);
-      void swrMutate(`/api/agent/actions/pending-by-space?space_id=${spaceId}`).catch(() => undefined);
+      void reloadPins();
+      // Fresh lists: a read from before the approval events flowed on this connection, from before a re-add, or
+      // any read for a Retry or while disconnected never answers these; on a plain switch on a ready
+      // connection this join's own read does, so a switch reads each list once (lib/room-approvals-read.ts).
+      const approvalKeys = [`/api/agent/actions/pending-by-space?space_id=${spaceId}`, roomReceiptsKey(spaceId)].filter((key): key is string => Boolean(key));
+      approvalsCatchUp.mark(approvalKeys);
+      for (const key of approvalKeys) void swrMutate(key).catch(() => undefined);
       try {
         // Page back until the read reaches the oldest shown message (bounded by
         // CATCH_UP_MAX_PAGES), so a long outage leaves no hole and older shown
@@ -1321,11 +1375,17 @@ export function SpaceChat({
     // starts from its real connection state and remembers drops across
     // effect re-runs.
     const catchUpWatch = watchCatchUp(socket, `space:${spaceId}`, catchUp, () => spaceJoined(spaceId));
-    catchUpRetryRef.current = catchUpWatch.retry;
+    // The Retry reads the approval lists afresh too, whatever read is out.
+    const retryCatchUp = () => {
+      approvalsCatchUp.force();
+      return catchUpWatch.retry();
+    };
+    catchUpRetryRef.current = retryCatchUp;
 
     return () => {
       catchUpWatch.dispose();
-      if (catchUpRetryRef.current === catchUpWatch.retry) catchUpRetryRef.current = null;
+      approvalsCatchUp.dispose();
+      if (catchUpRetryRef.current === retryCatchUp) catchUpRetryRef.current = null;
       visit.dispose();
       unsubscribeFromSpace();
       socket.off('message:new', onNewAndNote);
@@ -1341,7 +1401,7 @@ export function SpaceChat({
       socket.off('message:pinned', onMessagePinned);
       socket.off('message:unpinned', onMessageUnpinned);
     };
-  }, [spaceId, sessionCacheScope, user?.id, scrollToBottom, trackReplacingRead, setEarlierCursor]);
+  }, [spaceId, sessionCacheScope, user?.id, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival]);
 
   const serializeMentions = (html: string) => html.replace(
     /<span[^>]*data-mention-uuid="([^"]+)"[^>]*data-mention-name="([^"]+)"[^>]*>[^<]*<\/span>/g,
@@ -1420,6 +1480,7 @@ export function SpaceChat({
     if (quotedMessageToSend) {
       setQuotedMessage((current) => current === quotedMessageToSend ? null : current);
     }
+    noteArrival(createdMessage.id);
     setMessages((prev) => (
       prev.some((message) => message.id === createdMessage.id)
         ? prev
@@ -1455,7 +1516,7 @@ export function SpaceChat({
     setEditError(null);
     const { done, said } = await tryChatWrite(() => api.patch(`/api/messages/${id}`, { content: editContent }));
     if (attempt !== editAttempt.current) {
-      if (!done && attempt === replacedAttempt.current) setCmdToast('Your edit to the earlier message was not saved.');
+      if (!done && attempt === replacedAttempt.current) sayFailed('Your edit to the earlier message was not saved.');
       return;
     }
     // Not saved: the box stays open with the text, and says why.
@@ -1474,17 +1535,17 @@ export function SpaceChat({
     setMoreMenuId(null);
     // 404: the message is already gone.
     const { done } = await tryChatWrite(() => api.delete(`/api/messages/${id}`), [404]);
-    if (done || deletedLive.current.has(id)) return;
+    if (done || deletedLive.current.has(id)) { dropPin(id); return; }
     setMessages((prev) => prev.map((message) => (
       message.id === id ? { ...message, is_deleted: false } : message
     )));
-    setCmdToast("Couldn't delete the message. Try again.");
+    sayFailed("Couldn't delete the message. Try again.");
   };
 
   const handleReaction = async (msgId: string, emoji: string) => {
     setEmojiPickerMsgId(null);
     const { done } = await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
-    if (!done) setCmdToast("Couldn't add your reaction. Try again.");
+    if (!done) sayFailed("Couldn't add your reaction. Try again.");
   };
 
   const toggleReaction = async (msgId: string, emoji: string) => {
@@ -1493,7 +1554,7 @@ export function SpaceChat({
     const reaction = msg.reactions?.find((r) => r.emoji === emoji);
     if (reaction && user && reaction.users.includes(user.id)) {
       const { done } = await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404]);
-      if (!done) setCmdToast("Couldn't remove your reaction. Try again.");
+      if (!done) sayFailed("Couldn't remove your reaction. Try again.");
     } else {
       await handleReaction(msgId, emoji);
     }
@@ -1532,20 +1593,40 @@ export function SpaceChat({
         return others.length ? others.join(', ') : spaceName;
       })()
     : spaceName;
+  // The panel, the thread's or Knowledge, that lies over this conversation.
+  const lies = threadLies === 'beside' ? knowledgeLies : threadLies;
+  const over = lies === 'over';
+  // Knowledge may be open behind a thread that lies over the room. Its button then says "Open" and puts it in the thread's place.
+  const knowledgeSeen = showKnowledge && threadLies === 'beside';
+  const toggleKnowledge = () => {
+    if (threadLies !== 'beside') {
+      router.replace(`/chat?space=${spaceId}`);
+      setThreadMessage(null);
+    }
+    setShowKnowledge(!knowledgeSeen);
+  };
+  // The messages go on under a panel that lies over them. What can be pressed there, and what is centred, keeps clear of it.
+  const clearOfPanel = over ? 'md:pr-[400px]' : '';
+  // A message with the keyboard in it makes room, so a link or a button is never reached behind the panel.
+  const clearInFocus = over ? 'md:has-[:focus-visible]:pr-[400px]' : '';
+  // In a sentence: "#" is for a channel only.
+  const here = isDm ? displayName : `#${spaceName}`;
 
   return (
     <FileDropZone onUploadComplete={handleFileUploadComplete} uploadFiles={uploadFiles}>
-      <div className="flex h-full" onClick={(event) => navigateMessageLink(event, href => {
+      <div className="relative flex h-full" onClick={(event) => navigateMessageLink(event, href => {
         // Channel-message links own the URL; drop any open thread first so the
         // destination is not left behind the mobile thread overlay.
         if (isThreadlessChannelMessageDestination(href, window.location.origin)) setThreadMessage(null);
         router.push(href);
       })}>
-      <div className="flex flex-col h-full flex-1 min-w-0">
-        {/* Header */}
+      {/* Everything but the messages stands beside a panel that lies over them; behind one that covers them nothing can be reached. */}
+      <div className={`flex flex-col h-full flex-1 min-w-0 ${clearOfPanel}`} inert={lies === 'covers'}>
+        {/* Header; notification cards stand under it (components/notification-toasts.tsx). */}
         <div
-          className="px-3 md:px-5 flex-shrink-0 border-b"
-          style={{ borderColor: 'var(--border-default, var(--outline-variant))' }}
+          data-room-header=""
+          className="@container px-3 md:px-5 flex-shrink-0 border-b"
+          style={{ borderColor: 'var(--ghost-border)' }}
         >
           <SpaceChatHeader
             isDm={isDm}
@@ -1565,14 +1646,14 @@ export function SpaceChat({
                       if (activeSpaceIdRef.current === spaceId) setRenamingSpace(false);
                       refreshSpaces();
                     } else if (activeSpaceIdRef.current === spaceId) {
-                      setCmdToast("Couldn't rename this channel. Try again.");
+                      sayFailed("Couldn't rename this channel. Try again.");
                     }
                   }
                   if (e.key === 'Escape') { setRenamingSpace(false); setRenameValue(displayName); }
                 }}
                 onBlur={() => { setRenamingSpace(false); setRenameValue(displayName); }}
-                className="min-w-0 text-[14px] font-semibold bg-transparent outline-none px-1 rounded"
-                style={{ color: 'var(--on-surface)', border: '1px solid var(--primary-container)', minWidth: '80px' }}
+                className="deft-place-title min-w-[80px] max-w-full rounded-[var(--radius-sm)] border bg-transparent px-1"
+                style={{ color: 'var(--on-surface)', borderColor: 'var(--input-border)' }}
               />
             ) : undefined}
             topic={spaceTopic}
@@ -1583,14 +1664,21 @@ export function SpaceChat({
               if (tab === 'docs') setClipRecording(false);
               setActiveTab(tab);
             }}
-            pinCount={pinCount}
+            pinCount={pins.length}
+            pinsOpen={pinsOpen && activeTab === 'chat'}
+            onTogglePins={() => {
+              // The list hangs under the pinned message, which only Chat shows.
+              setPinsOpen(!(pinsOpen && activeTab === 'chat'));
+              setActiveTab('chat');
+            }}
+            pinsRef={pinsButtonRef}
             memberCount={memberCount?.spaceId === spaceId ? memberCount.count : null}
             onMembers={() => setShowMembers(true)}
             notifyLevel={notifyLevel}
             onNotifyLevel={(level) => {
               void levels.save(spaceId, currentSpace, { level }, refreshSpaces)
                 .then((response) => { if (!response.ok) throw new Error('not saved'); })
-                .catch(() => { setCmdToast(`Couldn't change alerts for ${displayName}. Try again.`); });
+                .catch(() => { sayFailed(`Couldn't change alerts for ${displayName}. Try again.`); });
             }}
             huddle={HUDDLES_ENABLED ? (() => {
               const inThisHuddle = huddleSpaceId === spaceId;
@@ -1601,8 +1689,8 @@ export function SpaceChat({
                 return (
                   <button type="button" disabled aria-label={`You are in the huddle in ${displayName}`}
                     className="deft-pill"
-                    style={{ background: '#22c55e', color: 'white' }} title="You're in this huddle">
-                    <Mic size={13} strokeWidth={1.5} />
+                    style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)', borderColor: 'currentColor' }} title="You're in this huddle">
+                    <Headphones size={14} strokeWidth={1.5} />
                     <span className="hidden md:inline">In Huddle</span>
                   </button>
                 );
@@ -1613,10 +1701,10 @@ export function SpaceChat({
                     disabled={huddleBusy}
                     aria-label={`Join huddle in ${displayName} with ${huddleHere!.participants.length} participants`}
                     aria-busy={huddleBusy}
-                    className="deft-pill animate-pulse disabled:cursor-wait disabled:opacity-60"
-                    style={{ background: 'rgba(34,197,94,0.15)', color: '#22c55e' }}
+                    className="deft-pill disabled:cursor-wait disabled:opacity-60"
+                    style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' }}
                     title={`${huddleHere!.participants.length} in huddle — click to join`}>
-                    <Mic size={13} strokeWidth={1.5} />
+                    <Headphones size={14} strokeWidth={1.5} />
                     <span className="hidden md:inline">{huddleBusy ? 'Connecting…' : `Join (${huddleHere!.participants.length})`}</span>
                   </button>
                 );
@@ -1629,7 +1717,7 @@ export function SpaceChat({
                   className="deft-pill disabled:cursor-wait disabled:opacity-60"
                   style={{ color: 'var(--on-surface-variant)' }}
                   title="Start a huddle">
-                  <Mic size={13} strokeWidth={1.5} />
+                  <Headphones size={14} strokeWidth={1.5} />
                   <span className="hidden md:inline">{huddleBusy ? 'Connecting…' : 'Huddle'}</span>
                 </button>
               );
@@ -1645,10 +1733,12 @@ export function SpaceChat({
               } catch { setRecapSummary('Failed to connect to the server.'); }
               setRecapLoading(false);
             }}
-            showKnowledge={showKnowledge}
-            onToggleKnowledge={() => setShowKnowledge(!showKnowledge)}
+            showKnowledge={knowledgeSeen}
+            onToggleKnowledge={toggleKnowledge}
           />
         </div>
+        {/* Notification cards take their room here, under the header, at every width (components/notification-toasts.tsx). */}
+        <NoticeSlot listRef={scrollContainerRef} />
         {showMembers && (
           <SpaceMembersPanel
             spaceId={spaceId}
@@ -1656,32 +1746,42 @@ export function SpaceChat({
             spaceType={spaceType}
             onClose={() => setShowMembers(false)}
             beginMemberCountRead={beginMemberCountRead}
+            beginMemberListRead={beginMemberListRead}
             onMembersChanged={() => rereadMemberCount.current()}
           />
         )}
         {/* Pinned messages bar — persistent at top of chat */}
-        {activeTab === 'chat' && <PinnedBar spaceId={spaceId} />}
+        {activeTab === 'chat' && (
+          <PinnedBar
+            spaceId={spaceId}
+            pins={pins}
+            onUnpinned={(messageId) => {
+              dropPin(messageId);
+              setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, is_pinned: false } : m)));
+            }}
+            expanded={pinsOpen}
+            onExpandedChange={setPinsOpen}
+            toggleRef={pinsButtonRef}
+          />
+        )}
 
-        {activeTab === 'docs' && <SpaceDocsTab sessionScope={sessionCacheScope} spaceId={spaceId} spaceName={spaceName} isDm={isDm} />}
+        {activeTab === 'docs' && <SpaceDocsTab sessionScope={sessionCacheScope} spaceId={spaceId} spaceName={spaceName} isDm={isDm} isPublic={spaceType === 'public'} />}
 
         {/* Messages (kept mounted, and hidden, while the Docs tab shows) */}
-        <div className={`flex-1 overflow-y-auto px-2 md:px-4 py-0.5 relative ${activeTab === 'docs' ? 'hidden' : ''}`} ref={scrollContainerRef} onScroll={(e) => {
-          const el = e.currentTarget;
-          setShowJumpToLatest(el.scrollHeight - el.scrollTop - el.clientHeight > 200);
-        }}>
+        <div className={`flex-1 overflow-y-auto px-3 md:px-4 py-0.5 relative ${over ? 'md:-mr-[400px]' : ''} ${activeTab === 'docs' ? 'hidden' : ''}`} ref={scrollContainerRef}>
+          <div ref={listContentRef}>
           {recapSummary && (
-            <div className="sticky top-0 z-10 mx-4 mb-4 p-4 rounded-lg" style={{ background: 'var(--surface-container)', boxShadow: '0 2px 8px rgba(0,0,0,0.1)' }}>
+            <div className={`deft-soft-card sticky top-2 z-10 mx-1 mb-4 mt-2 p-4 ${over ? 'md:mr-[400px]' : ''}`}>
               <div className="flex items-center justify-between mb-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-[0.75rem] font-semibold" style={{ color: 'var(--on-surface)' }}>Catch Up Summary</span>
-                </div>
-                <button type="button" onClick={() => setRecapSummary(null)} aria-label="Dismiss catch up summary" className="p-1" style={{ color: 'var(--outline)' }}>
-                  <X size={12} strokeWidth={1.5} />
+                <span className="deft-section-title">Catch up</span>
+                <button type="button" onClick={() => setRecapSummary(null)} aria-label="Dismiss catch up summary" className="deft-icon-button -my-1 -mr-2">
+                  <X size={16} strokeWidth={1.7} />
                 </button>
               </div>
-              <div className="text-[0.8125rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }} dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderSimpleMarkdown(recapSummary)) }} />
+              <div className="max-w-[75ch] text-[14px] leading-[21px]" style={{ color: 'var(--on-surface)' }} dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderSimpleMarkdown(recapSummary)) }} />
             </div>
           )}
+          <div className={clearOfPanel}>
           {historyStatus === 'error' && (
             <ChatLoadError message="Could not load messages." onRetry={() => { void retryHistory(); }} retrying={historyRetrying} />
           )}
@@ -1694,8 +1794,7 @@ export function SpaceChat({
                 type="button"
                 onClick={() => { void loadEarlierHistory(); }}
                 disabled={loadingEarlier || replacingBusy}
-                className="rounded-md px-3 py-1 text-[12px] font-semibold disabled:opacity-60"
-                style={{ border: '1px solid var(--border)', color: 'var(--on-surface)' }}
+                className="deft-btn deft-btn-secondary deft-btn-sm"
               >
                 {loadingEarlier ? 'Loading earlier messages…' : 'Load earlier messages'}
               </button>
@@ -1714,23 +1813,26 @@ export function SpaceChat({
               description="Send a message to kick things off."
             />
           )}
+          </div>
           {messages
-            .filter((m) => {
-              const meta = ((m as any).metadata ?? {}) as Record<string, unknown>;
-              return meta.kind !== 'tool_result' && meta.hidden !== true;
-            })
+            .filter((m) => isDrawnChatMessage(m as { metadata?: unknown }))
             .map((msg, i, visibleMessages) => {
             const prev = i > 0 ? visibleMessages[i - 1] : null;
             const grouped = prev ? shouldGroup(prev, msg) : false;
             const showDaySeparator = !prev || !isSameDay(prev.created_at, msg.created_at);
-            const isHovered = hoveredId === msg.id;
-            const color = avatarColor(msg.user_name || '');
-            const messageWorkIntents = workIntentsByMessage?.[msg.id];
+            // Under the pointer, or where the keyboard is.
+            // The row's actions stay while its menu or emoji picker is open: the picker draws on the page, so the pointer
+            // leaves the row to reach it, and the toolbar it hangs from must not unmount under it.
+            const isHovered = hoveredId === msg.id || focusedId === msg.id || moreMenuId === msg.id || emojiPickerMsgId === msg.id;
+            const hasActions = !msg.is_deleted && editingId !== msg.id;
+            const sender = messageSender(msg, deftyUserId);
+            // A deleted message keeps no dot.
+            const knowledgeMark = msg.is_deleted ? undefined : knowledgeMarks[msg.id];
 
             // Detect system messages (task status changes, BYOA mention notices, etc.)
             const msgMeta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
             const isSystemMessage = isTrustedSystemMessage(msgMeta);
-            const isBot = msg.user_name === 'Defty' || msg.user_name === 'Deft' || (msg as any).metadata?.is_agent_reply;
+            const settledNote = isSystemMessage ? settledNotes.get(msg.id) : undefined;
             const continuationGate = approvalContinuationGate({
               spaceType,
               confirmationId: msg.id,
@@ -1751,15 +1853,8 @@ export function SpaceChat({
               <div key={msg.id} data-message-id={msg.id}>
                 {/* Day separator */}
                 {showDaySeparator && (
-                  <div className="flex items-center justify-center my-6">
-                    <span
-                      className="text-[11px] font-semibold uppercase"
-                      style={{
-                        color: 'var(--outline)',
-                        letterSpacing: '0.05em',
-                        fontFamily: 'var(--font-mono)',
-                      }}
-                    >
+                  <div className={`my-5 flex items-center justify-center ${clearOfPanel}`}>
+                    <span className="text-[12px] font-semibold" style={{ color: 'var(--outline)' }}>
                       {formatDayLabel(msg.created_at)}
                     </span>
                   </div>
@@ -1769,7 +1864,7 @@ export function SpaceChat({
                 {showUnreadDivider && (
                   <div className="flex items-center gap-3 my-3 px-4">
                     <div className="flex-1 h-px" style={{ background: 'var(--status-red)' }} />
-                    <span className="text-[11px] font-semibold" style={{ color: 'var(--status-red)' }}>
+                    <span className="text-[12px] font-semibold" style={{ color: 'var(--danger)' }}>
                       New messages
                     </span>
                     <div className="flex-1 h-px" style={{ background: 'var(--status-red)' }} />
@@ -1778,39 +1873,53 @@ export function SpaceChat({
 
                 {/* System message */}
                 {isSystemMessage && (
-                  <div className="flex justify-center py-1.5">
+                  <div className={`flex justify-center py-1.5 ${clearOfPanel}`}>
                     <span
-                      className="text-[12px] px-3 py-1 rounded-full"
-                      style={{
-                        color: 'var(--muted)',
-                        background: 'var(--surface)',
+                      className="inline-block max-w-[75ch] rounded-[var(--radius-md)] px-3 py-1 text-center text-[12px] leading-4 [&_.message-content]:!text-[12px] [&_.message-content]:!leading-4"
+                      data-agent-note={settledNote ? 'settled' : undefined}
+                      style={settledNote ? {
+                        // Settled: the agent answered. Muted, with no fill, in the note's own place.
+                        color: 'var(--outline)',
+                        backgroundColor: 'transparent',
+                      } : {
+                        color: 'var(--on-surface-variant)',
+                        backgroundColor: 'var(--surface-container-low)',
                       }}
                     >
-                      {renderContent(displayContentForMessage(msg), broadcasts)}
+                      {settledNote
+                        ? <span className="message-content">{settledNote}</span>
+                        : renderContent(displayContentForMessage(msg), broadcasts, false)}
                     </span>
                   </div>
                 )}
 
                 {/* Message row */}
                 {!isSystemMessage && <div
-                  className={`relative px-3 -mx-2 md:-mx-3 rounded-lg ${highlightedId === msg.id ? 'message-highlight' : ''}`}
+                  className={`relative px-3 -mx-2 md:-mx-1 rounded-[var(--radius-md)] ${highlightedId === msg.id ? 'message-highlight' : ''}`}
                   style={{
                     background: highlightedId === msg.id ? 'var(--accent-subtle)' : 'transparent',
-                    marginTop: grouped ? '2px' : (i === 0 || showDaySeparator) ? '0px' : '16px',
+                    marginTop: grouped || i === 0 || showDaySeparator ? '0px' : '6px',
                     transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
                   }}
                   onMouseEnter={() => setHoveredId(msg.id)}
                   onMouseMove={() => {
                     if (hoveredId !== msg.id) setHoveredId(msg.id);
                   }}
-                  onFocusCapture={() => setHoveredId(msg.id)}
-                  onMouseLeave={() => { if (moreMenuId !== msg.id) setHoveredId(null); }}
+                  onFocusCapture={(event) => { if (event.target.matches(':focus-visible')) setFocusedId(msg.id); }}
+                  onBlurCapture={(event) => {
+                    // Not when the focus stays in the message, or comes back to it with the window.
+                    const row = event.currentTarget;
+                    if (row.contains(event.relatedTarget) || row.contains(document.activeElement)) return;
+                    setFocusedId((current) => (current === msg.id ? null : current));
+                  }}
+                  onMouseLeave={() => { if (moreMenuId !== msg.id && emojiPickerMsgId !== msg.id) setHoveredId(null); }}
                 >
-                  {/* Mobile action button — always visible on touch */}
-                  {!msg.is_deleted && editingId !== msg.id && (
+                  {/* Mobile action button — always visible on touch. A captured message's green dot is a badge on it. */}
+                  {hasActions && (
                     <button
-                      aria-label="Open message actions"
-                      className="md:hidden flex items-center justify-center min-w-[44px] min-h-[44px] rounded-full absolute top-0 right-0 opacity-45 active:opacity-80"
+                      type="button"
+                      aria-label={knowledgeActionsLabel('Open message actions', knowledgeMark)}
+                      className="md:hidden flex items-center justify-center min-w-[44px] min-h-[44px] rounded-full absolute top-0 right-0 z-[1]"
                       style={{ color: 'var(--outline)' }}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -1819,20 +1928,28 @@ export function SpaceChat({
                       }}
                     >
                       <MoreHorizontal size={16} strokeWidth={1.8} />
+                      <KnowledgeBadge mark={knowledgeMark} className="right-2.5 top-2.5" />
                     </button>
                   )}
 
-                  {/* Hover toolbar (desktop only) */}
-                  {isHovered && !msg.is_deleted && editingId !== msg.id && (
+                  {/* The tools of a message (desktop only). They show under the pointer, and when Tab reaches the message:
+                      its "…" is always there as the one Tab stop, and the arrow keys move through the others. */}
+                  {hasActions && (
                     <div
-                      className="hidden md:flex absolute -top-3 right-3 items-center px-1 z-10"
-                      style={{ background: 'var(--surface-container)', boxShadow: 'var(--glass-shadow)', borderRadius: '6px' }}
+                      role={isHovered ? 'toolbar' : undefined}
+                      aria-label={isHovered ? 'Message actions' : undefined}
+                      onKeyDown={moveInToolbar}
+                      className={`absolute -top-5 right-3 ${over ? 'md:right-[412px]' : ''} z-10 hidden items-center rounded-[var(--radius-md)] p-0.5 md:flex ${isHovered ? '' : 'pointer-events-none opacity-0'}`}
+                      style={{ background: 'var(--surface-container)', border: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)' }}
                     >
+                      {isHovered && <>
                       {/* React button */}
                       <div className="relative">
                         <button
-                          className="p-1.5 rounded-full"
-                          style={{ color: 'var(--muted)' }}
+                          type="button"
+                          tabIndex={-1}
+                          className="deft-icon-button"
+                          aria-expanded={emojiPickerMsgId === msg.id}
                           title="React"
                           onClick={() => setEmojiPickerMsgId(emojiPickerMsgId === msg.id ? null : msg.id)}
                         >
@@ -1840,16 +1957,17 @@ export function SpaceChat({
                         </button>
                         {emojiPickerMsgId === msg.id && (
                           <EmojiPicker
-                            onSelect={(emoji) => handleReaction(msg.id, emoji)}
-                            onClose={() => setEmojiPickerMsgId(null)}
+                            onSelect={(emoji) => { setHoveredId(null); void handleReaction(msg.id, emoji); }}
+                            onClose={() => { setEmojiPickerMsgId(null); setHoveredId(null); }}
                           />
                         )}
                       </div>
 
                       {/* Reply button */}
                       <button
-                        className="p-1.5 rounded-full"
-                        style={{ color: 'var(--muted)' }}
+                        type="button"
+                        tabIndex={-1}
+                        className="deft-icon-button"
                         title="Reply"
                         onClick={() => setThreadMessage(msg)}
                       >
@@ -1857,8 +1975,10 @@ export function SpaceChat({
                       </button>
 
                       <button
-                        className="p-1.5 rounded-full"
-                        style={{ color: msg.is_pinned ? 'var(--primary)' : 'var(--outline)' }}
+                        type="button"
+                        tabIndex={-1}
+                        className="deft-icon-button"
+                        style={{ color: msg.is_pinned ? 'var(--primary)' : undefined }}
                         title={msg.is_pinned ? 'Unpin' : 'Pin'}
                         onClick={() => void togglePinForMessage(msg)}
                       >
@@ -1866,8 +1986,10 @@ export function SpaceChat({
                       </button>
 
                       <button
-                        className="p-1.5 rounded-full"
-                        style={{ color: savedMessageIds.has(msg.id) ? 'var(--primary)' : 'var(--muted)' }}
+                        type="button"
+                        tabIndex={-1}
+                        className="deft-icon-button"
+                        style={{ color: savedMessageIds.has(msg.id) ? 'var(--primary)' : undefined }}
                         title={savedMessageIds.has(msg.id) ? 'Remove from saved' : 'Save for later'}
                         onClick={() => toggleBookmark(msg.id)}
                       >
@@ -1875,8 +1997,9 @@ export function SpaceChat({
                       </button>
 
                       <button
-                        className="p-1.5 rounded-full"
-                        style={{ color: 'var(--muted)' }}
+                        type="button"
+                        tabIndex={-1}
+                        className="deft-icon-button"
                         title="Create task"
                         onClick={() => {
                           // Strip mention/file markers, then use the shared
@@ -1901,11 +2024,13 @@ export function SpaceChat({
                       >
                         <CheckSquare size={16} strokeWidth={1.5} />
                       </button>
+                      </>}
 
                       <div className="relative">
                         <button
-                          className="p-1.5 rounded-full"
-                          style={{ color: 'var(--muted)' }}
+                          type="button"
+                          className="deft-icon-button"
+                          aria-expanded={moreMenuId === msg.id}
                           title="More"
                           aria-label="More message actions"
                           onClick={(event) => {
@@ -1913,6 +2038,7 @@ export function SpaceChat({
                               setMoreMenuId(null);
                             } else {
                               moreButtonRef.current = event.currentTarget;
+                              setReminderMenuId(null);
                               setMoreMenuId(msg.id);
                             }
                           }}
@@ -1920,188 +2046,111 @@ export function SpaceChat({
                           <MoreHorizontal size={16} strokeWidth={1.5} />
                         </button>
                         {moreMenuId === msg.id && (
-                          <AnchoredOverlay open onClose={() => { setMoreMenuId(null); setHoveredId(null); }} anchorRef={moreButtonRef} viewportRef={scrollContainerRef} width={176} role="menu" ariaLabel="More message actions">
+                          <AnchoredOverlay open onClose={() => { setMoreMenuId(null); setHoveredId(null); }} anchorRef={moreButtonRef} viewportRef={scrollContainerRef} width={236} role="menu" ariaLabel="More message actions">
+                            <MenuKeys returnRef={moreButtonRef} onLeave={() => setMoreMenuId(null)}>
                             {msg.user_id === user?.id && (
-                              <button
-                                className="w-full text-left px-3.5 py-2 text-[13px] flex items-center gap-2.5"
-                                style={{ color: 'var(--foreground-secondary)' }}
+                              <button type="button" role="menuitem"
+                                className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
                                 onClick={() => { setEditingId(msg.id); setEditContent(msg.content); setMoreMenuId(null); }}
                               >
-                                <Pencil size={13} strokeWidth={1.5} /> Edit
+                                <Pencil size={16} strokeWidth={1.7} aria-hidden /> Edit
                               </button>
                             )}
-                            <button onClick={() => {
-                              copyMessageLink(msg);
+                            <button type="button" role="menuitem" onClick={() => {
+                              void copyMessageLink(msg);
                               setMoreMenuId(null);
-                            }} className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
-                              style={{ color: 'var(--on-surface-variant)' }}>
-                              <Copy size={13} strokeWidth={1.5} /> Copy link
+                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                              <Copy size={16} strokeWidth={1.7} aria-hidden /> Copy link
                             </button>
-                            <button onClick={async () => {
-                              const res = await api.post(`/api/spaces/${spaceId}/mark-unread`, { message_id: msg.id });
-                              setCmdToast(res.ok ? 'Marked unread' : 'Failed to mark unread');
+                            <button type="button" role="menuitem" onClick={() => {
+                              void markUnread(msg.id);
                               setMoreMenuId(null);
-                            }} className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5 hover:bg-[var(--bg-hover)]"
-                              style={{ color: 'var(--on-surface-variant)' }}>
-                              <MailOpen size={13} strokeWidth={1.5} /> Mark unread
+                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                              <MailOpen size={16} strokeWidth={1.7} aria-hidden /> Mark unread
                             </button>
-                            <button onClick={() => {
+                            <button type="button" role="menuitem" onClick={() => {
                               const plain = plainMessageText(msg.content).slice(0, 200);
                               setQuotedMessage({ userName: msg.user_name, content: plain });
                               setMoreMenuId(null);
-                            }} className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
-                              style={{ color: 'var(--on-surface-variant)' }}>
-                              <MessageSquare size={13} strokeWidth={1.5} /> Quote
+                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                              <Quote size={16} strokeWidth={1.7} aria-hidden /> Quote
                             </button>
-                            <button onClick={() => {
+                            <button type="button" role="menuitem" onClick={() => {
                               setForwardMsgId(msg.id);
                               setMoreMenuId(null);
-                            }} className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5 hover:bg-[var(--bg-hover)]"
-                              style={{ color: 'var(--on-surface-variant)' }}>
-                              <Forward size={13} strokeWidth={1.5} /> Forward
+                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                              <Forward size={16} strokeWidth={1.7} aria-hidden /> Forward
                             </button>
-                            <button onClick={() => {
+                            <button type="button" role="menuitem" onClick={() => {
                               void saveMessageToKnowledge(msg);
                               setMoreMenuId(null);
-                            }} className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
-                              style={{ color: 'var(--on-surface-variant)' }}>
-                              <BookOpen size={13} strokeWidth={1.5} /> {messageHasAttachments(msg) ? 'Save message text to Knowledge' : 'Save to Knowledge'}
+                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                              <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {knowledgeSaveLabel(messageHasAttachments(msg))}
                             </button>
-                            <button
+                            <button type="button" role="menuitem"
                               onClick={() => {
                                 void captureRecentDiscussion();
                                 setMoreMenuId(null);
                               }}
                               disabled={capturingDiscussion}
-                              className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5 disabled:opacity-50"
-                              style={{ color: 'var(--on-surface-variant)' }}
+                              className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
                             >
-                              <Sparkles size={13} strokeWidth={1.5} /> Capture recent discussion
+                              <ScrollText size={16} strokeWidth={1.7} aria-hidden /> Capture recent discussion
                             </button>
-                            <div className="relative">
-                              <button className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
-                                style={{ color: 'var(--on-surface-variant)' }}
+                            <div>
+                              <button type="button" role="menuitem" aria-expanded={reminderMenuId === msg.id} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
                                 onClick={(e) => { e.stopPropagation(); setReminderMenuId(reminderMenuId === msg.id ? null : msg.id); }}>
-                                <Clock size={13} strokeWidth={1.5} /> Remind me
+                                <Clock size={16} strokeWidth={1.7} aria-hidden /> Remind me
                               </button>
-                              {reminderMenuId === msg.id && (
-                                <div className="absolute right-full top-0 mr-1 w-44 py-1 rounded-lg z-50"
-                                  style={{ background: 'var(--surface-container-highest)', boxShadow: 'var(--glass-shadow)' }}>
-                                  {[
-                                    { label: 'In 20 minutes', mins: 20 },
-                                    { label: 'In 1 hour', mins: 60 },
-                                    { label: 'In 3 hours', mins: 180 },
-                                    { label: 'Tomorrow 9 AM', mins: null as number | null },
-                                  ].map(opt => (
-                                    <button key={opt.label} onClick={async () => {
-                                      const time = opt.mins
-                                        ? new Date(Date.now() + opt.mins * 60000)
-                                        : (() => { const d = new Date(); d.setDate(d.getDate()+1); d.setHours(9,0,0,0); return d; })();
-                                      const response = await api.post('/api/reminders', {
-                                        remind_at: time.toISOString(),
-                                        source_message_id: msg.id,
-                                      });
-                                      setMoreMenuId(null);
-                                      setReminderMenuId(null);
-                                      // A refusal (the workspace's reminder limit) says why; nothing was set.
-                                      setCmdToast(response.ok ? `Reminder set: ${opt.label.toLowerCase()}` : await apiErrorMessage(response, 'Failed to set reminder'));
-                                    }}
-                                      className="w-full text-left px-3 py-1.5 text-[0.75rem]"
-                                      style={{ color: 'var(--on-surface-variant)' }}>
-                                      {opt.label}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
+                              {/* The times open in the menu, under the button: a flyout beside it was cut off by the menu's edge. */}
+                              {reminderMenuId === msg.id && REMINDER_CHOICES.map((choice, index) => (
+                                <button type="button" role="menuitem" key={choice.label} data-reminder-first={index === 0 ? '' : undefined} onClick={() => { setMoreMenuId(null); void setMessageReminder(msg, choice); }}
+                                  className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 py-1.5 pl-10 pr-3 text-left text-[13px]">
+                                  {choice.label}
+                                </button>
+                              ))}
                             </div>
                             {msg.user_id === user?.id && (
-                              <button
-                                className="w-full text-left px-3.5 py-2 text-[13px] flex items-center gap-2.5"
+                              <button type="button" role="menuitem"
+                                className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
                                 style={{ color: 'var(--danger)' }}
                                 onClick={() => {
                                   setDeleteConfirmId(msg.id);
                                   setMoreMenuId(null);
                                 }}
                               >
-                                <Trash2 size={13} strokeWidth={1.5} /> Delete
+                                <Trash2 size={16} strokeWidth={1.7} aria-hidden /> Delete
                               </button>
                             )}
+                            </MenuKeys>
                           </AnchoredOverlay>
                         )}
                       </div>
                     </div>
                   )}
 
-                  {/* Mobile more-menu (rendered at message level, outside hover toolbar) */}
-                  {moreMenuId === msg.id && !isHovered && !msg.is_deleted && (
-                    <AnchoredOverlay open onClose={() => setMoreMenuId(null)} anchorRef={moreButtonRef} viewportRef={scrollContainerRef} width={176} role="menu" ariaLabel="More message actions">
-                      {msg.user_id === user?.id && (
-                        <button
-                          className="w-full text-left px-3.5 py-2 text-[13px] flex items-center gap-2.5"
-                          style={{ color: 'var(--foreground-secondary)' }}
-                          onClick={() => { setEditingId(msg.id); setEditContent(msg.content); setMoreMenuId(null); }}
-                        >
-                          <Pencil size={13} strokeWidth={1.5} /> Edit
-                        </button>
-                      )}
-                      <button onClick={() => {
-                        navigator.clipboard.writeText(`${window.location.origin}/chat?space=${spaceId}&message=${msg.id}`);
-                        setMoreMenuId(null);
-                      }} className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
-                        style={{ color: 'var(--on-surface-variant)' }}>
-                        <Copy size={13} strokeWidth={1.5} /> Copy link
-                      </button>
-                      <button
-                        className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
-                        style={{ color: 'var(--on-surface-variant)' }}
-                        onClick={() => setThreadMessage(msg)}
-                      >
-                        <MessageSquare size={13} strokeWidth={1.5} /> Reply
-                      </button>
-                      <button
-                        className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
-                        style={{ color: msg.is_pinned ? 'var(--primary)' : 'var(--on-surface-variant)' }}
-                        onClick={() => { void togglePinForMessage(msg); setMoreMenuId(null); }}
-                      >
-                        <Pin size={13} strokeWidth={1.5} /> {msg.is_pinned ? 'Unpin' : 'Pin'}
-                      </button>
-                      <button
-                        className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
-                        style={{ color: savedMessageIds.has(msg.id) ? 'var(--primary)' : 'var(--on-surface-variant)' }}
-                        onClick={() => { toggleBookmark(msg.id); setMoreMenuId(null); }}
-                      >
-                        <Bookmark size={13} strokeWidth={1.5} fill={savedMessageIds.has(msg.id) ? 'currentColor' : 'none'} /> {savedMessageIds.has(msg.id) ? 'Unsave' : 'Save'}
-                      </button>
-                      {msg.user_id === user?.id && (
-                        <button
-                          className="w-full text-left px-3.5 py-2 text-[13px] flex items-center gap-2.5"
-                          style={{ color: 'var(--danger)' }}
-                          onClick={() => {
-                            setDeleteConfirmId(msg.id);
-                            setMoreMenuId(null);
-                          }}
-                        >
-                          <Trash2 size={13} strokeWidth={1.5} /> Delete
-                        </button>
-                      )}
-                    </AnchoredOverlay>
-                  )}
-
                   {grouped ? (
-                    <div className="flex gap-3 py-[2px]">
-                      <div className="w-9 flex-shrink-0 flex items-start justify-center">
+                    <div data-knowledge-row="" className={`flex gap-3 py-[2px] ${clearInFocus}`}>
+                      <div className="relative w-8 flex-shrink-0 flex items-start justify-center">
                         <div className="flex items-center justify-center gap-1 pt-[3px]">
                           {isHovered && (
-                            <span className="text-[10px]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}
+                            <span className="deft-num whitespace-nowrap text-[11px]" style={{ color: 'var(--outline)' }}
                               title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
-                              {formatMessageTime(msg.created_at)}
+                              {/* Beside a name the time is whole; here only the digits fit. */}
+                              {formatMessageTime(msg.created_at).replace(/\s*[AP]M$/i, '')}
                             </span>
                           )}
                         </div>
+                        {/* With a mouse, the dot of a message whose end takes none (a clip, a list, code): a place of its
+                            own in the gutter, under the hover time's digits, so the time coming and going never moves it. */}
+                        <span data-knowledge-time="" className="absolute left-2 top-3 inline-flex empty:hidden max-md:hidden pointer-coarse:hidden" />
                       </div>
                       <div className="flex-1 min-w-0">
+                        {/* A phone's "…" has this corner to itself: the words go round it, and the message is as high as it.
+                            The corner is the same with a green dot (a badge on the "…"), so a capture moves no word. */}
+                        {hasActions && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
                         {msg.is_deleted ? (
-                          <p className="text-[13px] italic" style={{ color: 'var(--muted)' }}>This message was deleted</p>
+                          <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
                         ) : editingId === msg.id ? (
                           <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
                         ) : (
@@ -2110,24 +2159,31 @@ export function SpaceChat({
                               const clipInfo = parseClipMarker(msg.content);
                               const meta = (msg as any).metadata;
                               if (clipInfo) {
+                                // A saved clip has its dot too: beside the time with a mouse, on a line under the card by touch.
                                 return (
-                                  <ClipCard
-                                    clipId={clipInfo.clipId}
-                                    clipStatus={meta?.clip_status || clipInfo.status}
-                                    clipSummary={meta?.clip_summary}
-                                    clipDuration={meta?.clip_duration_s}
-                                    clipUserName={meta?.clip_user_name}
-                                    clipHasTranscript={meta?.clip_has_transcript}
-                                  />
+                                  <>
+                                    <ClipCard
+                                      clipId={clipInfo.clipId}
+                                      clipStatus={meta?.clip_status || clipInfo.status}
+                                      clipSummary={meta?.clip_summary}
+                                      clipDuration={meta?.clip_duration_s}
+                                      clipUserName={meta?.clip_user_name}
+                                      clipHasTranscript={meta?.clip_has_transcript}
+                                    />
+                                    <MessageEndDot mark={knowledgeMark} words={msg.content} inline={false} />
+                                    <KnowledgeDotLine mark={knowledgeMark} />
+                                  </>
                                 );
                               }
                               return (
                                 <>
-                                  <div className="text-[13px] whitespace-pre-wrap break-words" style={{ color: 'var(--foreground)', lineHeight: '20px' }}>
-                                    {renderContent(displayContentForMessage(msg), broadcasts)}
-                                    <WorkIntentReceiptChips intents={messageWorkIntents} inline className="ml-1 align-middle" />
+                                  <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
+                                    {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human')}
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
+                                  {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
+                                  <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${displayContentForMessage(msg)}`} />
+                                  <KnowledgeDotLine mark={knowledgeMark} />
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
                                   {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
                                     <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
@@ -2176,29 +2232,19 @@ export function SpaceChat({
                               disabled={continuationGate.disabled}
                               onContinue={() => { void continueAfterApproval(msg.id); }}
                             />
-                            {[...(pendingByMessage?.[msg.id] ?? []), ...retainedFailures(msg.id, pendingByMessage?.[msg.id])].map((action) => (
-                              <AgentActionCard
-                                key={action.id}
-                                action={action}
-                                variant="compact"
-                                onApprove={async () => {
-                                  const res = await api.post(`/api/agent/actions/${action.id}/approve`, {});
-                                  if (!res.ok) throw new Error(await apiErrorMessage(res, `Approve failed (${res.status})`));
-                                  const body = await res.json().catch(() => ({ status: 'approved' }));
-                                  retainFailure(msg.id, action, body);
-                                  if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-                                  if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
-                                  return body;
-                                }}
-                                onReject={async () => {
-                                  const res = await api.post(`/api/agent/actions/${action.id}/reject`, {});
-                                  if (!res.ok) throw new Error(await apiErrorMessage(res, `Reject failed (${res.status})`));
-                                  const body = await res.json().catch(() => ({ status: 'rejected' }));
-                                  if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-                                  if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
-                                  return body;
-                                }}
-                              />
+                            {(placedActions.get(msg.id) ?? []).map(({ sourceId, action }) => (
+                              <Fragment key={action.id}>
+                                {/* Where this card, receipt or kept failure sits, and the message it was asked in; never shown. */}
+                                <span hidden data-approval-place={action.id} data-approval-source={sourceId} />
+                                <AgentActionCard
+                                  action={action}
+                                  variant="compact"
+                                  onApprove={() => decide(sourceId, action, 'approve', refreshApprovals)}
+                                  onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
+                                  keepIn={sourceId}
+                                  onInUse={(inUse) => reportInUse(action.id, inUse)}
+                                />
+                              </Fragment>
                             ))}
                             <MessageReactions
                               reactions={msg.reactions}
@@ -2221,69 +2267,60 @@ export function SpaceChat({
                       </div>
                     </div>
                   ) : (
-                    <div className="flex gap-3 py-1.5">
-                      <div className="relative h-9 w-9 flex-shrink-0 self-start">
-                        {msg.user_avatar ? (
-                          <img
-                            src={msg.user_avatar}
-                            alt=""
-                            className="w-9 h-9 rounded-full object-cover cursor-pointer hover:opacity-80"
-                            onClick={(e) => {
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              setProfileCard({ userId: msg.user_id, rect: { top: rect.top, left: rect.left, bottom: rect.bottom } });
-                            }}
-                          />
-                        ) : (
-                          <div
-                            className="w-9 h-9 rounded-full flex items-center justify-center text-[12px] font-medium text-white cursor-pointer hover:brightness-90"
-                            style={{ background: color }}
-                            onClick={(e) => {
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              setProfileCard({ userId: msg.user_id, rect: { top: rect.top, left: rect.left, bottom: rect.bottom } });
-                            }}
-                          >
-                            {msg.user_name?.charAt(0).toUpperCase()}
-                          </div>
-                        )}
-                        {(presence.get(msg.user_id) === 'online' || presence.get(msg.user_id) === 'idle') && (
+                    <div data-knowledge-row="" className={`flex gap-3 py-1.5 ${clearInFocus}`}>
+                      <div className="relative h-8 w-8 flex-shrink-0 self-start">
+                        <div
+                          className="cursor-pointer hover:opacity-80"
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setProfileCard({ userId: msg.user_id, rect: { top: rect.top, left: rect.left, bottom: rect.bottom } });
+                          }}
+                        >
+                          <PersonAvatar name={msg.user_name} avatarUrl={msg.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={32} fontSize={12} />
+                        </div>
+                        {sender.kind === 'human' && (presence.get(msg.user_id) === 'online' || presence.get(msg.user_id) === 'idle') && (
                           <div
                             className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full"
                             style={{
-                              background: presence.get(msg.user_id) === 'online' ? 'var(--status-green)' : '#EAB308',
+                              background: presence.get(msg.user_id) === 'online' ? 'var(--status-green)' : 'var(--status-amber)',
                               border: `2px solid ${isHovered ? 'var(--surface)' : 'var(--background)'}`,
                             }}
                           />
                         )}
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-baseline gap-2">
-                          <span
-                            className="text-[13px] font-medium cursor-pointer hover:underline"
+                        {hasActions && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
+                        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                          <button
+                            type="button"
+                            // By touch the name and the picture are one target, 44px high at the picture; the message's words lie over its end.
+                            className="min-w-0 break-words text-left text-[14px] font-semibold leading-[21px] cursor-pointer hover:underline pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:-left-11 pointer-coarse:before:-top-1.5 pointer-coarse:before:right-0 pointer-coarse:before:h-11 pointer-coarse:before:content-['']"
                             style={{ color: 'var(--on-surface)' }}
                             onClick={(e) => {
                               const rect = e.currentTarget.getBoundingClientRect();
                               setProfileCard({ userId: msg.user_id, rect: { top: rect.top, left: rect.left, bottom: rect.bottom } });
                             }}
                           >
-                            {msg.user_name}
-                          </span>
-                          {isBot && (
-                            <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded"
-                              style={{ background: 'var(--accent-muted)', color: 'var(--accent)' }}>
-                              BOT
+                            {personName(msg.user_name)}
+                          </button>
+                          {sender.isAgent && <AIBadge />}
+                          {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
+                          {/* The time, and with a mouse the dot of a message whose end takes none: they wrap together. */}
+                          <span className="inline-flex items-baseline whitespace-nowrap">
+                            <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}
+                              title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
+                              {formatMessageTime(msg.created_at)}
                             </span>
-                          )}
-                          <span className="text-[11px]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}
-                            title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
-                            {formatMessageTime(msg.created_at)}
+                            <span data-knowledge-time="" className="ml-2 inline-flex self-center empty:hidden max-md:hidden pointer-coarse:hidden" />
                           </span>
-                          <WorkIntentReceiptChips intents={messageWorkIntents} inline />
                           {msg.is_pinned && (
-                            <span className="text-[0.6875rem] ml-1" style={{ color: 'var(--outline)' }}>pinned</span>
+                            <span className="text-[12px]" style={{ color: 'var(--outline)' }}>pinned</span>
                           )}
                         </div>
+                        {/* By touch over the end of the name's target, so a link in the first line is pressed as itself. */}
+                        <div className="pointer-coarse:relative">
                         {msg.is_deleted ? (
-                          <p className="text-[13px] italic mt-0.5" style={{ color: 'var(--muted)' }}>This message was deleted</p>
+                          <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
                         ) : editingId === msg.id ? (
                           <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
                         ) : (
@@ -2292,23 +2329,31 @@ export function SpaceChat({
                               const clipInfo = parseClipMarker(msg.content);
                               const meta = (msg as any).metadata;
                               if (clipInfo) {
+                                // A saved clip has its dot too: beside the time with a mouse, on a line under the card by touch.
                                 return (
-                                  <ClipCard
-                                    clipId={clipInfo.clipId}
-                                    clipStatus={meta?.clip_status || clipInfo.status}
-                                    clipSummary={meta?.clip_summary}
-                                    clipDuration={meta?.clip_duration_s}
-                                    clipUserName={meta?.clip_user_name}
-                                    clipHasTranscript={meta?.clip_has_transcript}
-                                  />
+                                  <>
+                                    <ClipCard
+                                      clipId={clipInfo.clipId}
+                                      clipStatus={meta?.clip_status || clipInfo.status}
+                                      clipSummary={meta?.clip_summary}
+                                      clipDuration={meta?.clip_duration_s}
+                                      clipUserName={meta?.clip_user_name}
+                                      clipHasTranscript={meta?.clip_has_transcript}
+                                    />
+                                    <MessageEndDot mark={knowledgeMark} words={msg.content} inline={false} />
+                                    <KnowledgeDotLine mark={knowledgeMark} />
+                                  </>
                                 );
                               }
                               return (
                                 <>
-                                  <div className="text-[13px] whitespace-pre-wrap break-words mt-0.5" style={{ color: 'var(--foreground)', lineHeight: '20px' }}>
-                                    {renderContent(displayContentForMessage(msg), broadcasts)}
+                                  <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
+                                    {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human')}
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
+                                  {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
+                                  <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${displayContentForMessage(msg)}`} />
+                                  <KnowledgeDotLine mark={knowledgeMark} />
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
                                   {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
                                     <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
@@ -2357,29 +2402,19 @@ export function SpaceChat({
                               disabled={continuationGate.disabled}
                               onContinue={() => { void continueAfterApproval(msg.id); }}
                             />
-                            {[...(pendingByMessage?.[msg.id] ?? []), ...retainedFailures(msg.id, pendingByMessage?.[msg.id])].map((action) => (
-                              <AgentActionCard
-                                key={action.id}
-                                action={action}
-                                variant="compact"
-                                onApprove={async () => {
-                                  const res = await api.post(`/api/agent/actions/${action.id}/approve`, {});
-                                  if (!res.ok) throw new Error(await apiErrorMessage(res, `Approve failed (${res.status})`));
-                                  const body = await res.json().catch(() => ({ status: 'approved' }));
-                                  retainFailure(msg.id, action, body);
-                                  if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-                                  if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
-                                  return body;
-                                }}
-                                onReject={async () => {
-                                  const res = await api.post(`/api/agent/actions/${action.id}/reject`, {});
-                                  if (!res.ok) throw new Error(await apiErrorMessage(res, `Reject failed (${res.status})`));
-                                  const body = await res.json().catch(() => ({ status: 'rejected' }));
-                                  if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-                                  if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
-                                  return body;
-                                }}
-                              />
+                            {(placedActions.get(msg.id) ?? []).map(({ sourceId, action }) => (
+                              <Fragment key={action.id}>
+                                {/* Where this card, receipt or kept failure sits, and the message it was asked in; never shown. */}
+                                <span hidden data-approval-place={action.id} data-approval-source={sourceId} />
+                                <AgentActionCard
+                                  action={action}
+                                  variant="compact"
+                                  onApprove={() => decide(sourceId, action, 'approve', refreshApprovals)}
+                                  onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
+                                  keepIn={sourceId}
+                                  onInUse={(inUse) => reportInUse(action.id, inUse)}
+                                />
+                              </Fragment>
                             ))}
                             <MessageReactions
                               reactions={msg.reactions}
@@ -2399,6 +2434,7 @@ export function SpaceChat({
                             />
                           </>
                         )}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -2406,16 +2442,17 @@ export function SpaceChat({
               </div>
             );
           })}
-          <div ref={messagesEndRef} />
-          {showJumpToLatest && <JumpToLatestPill onClick={scrollToBottom} />}
+          <div ref={messagesEndRef} className={CALL_ROOM} />
+          {showJumpToLatest && <JumpToLatestPill onClick={scrollToBottom} besidePanel={over} />}
+          </div>
         </div>
 
         {visibleDeftyWork(deftyWork, spaceId, null, messages.filter(message => !message.is_deleted).map(message => message.id)).length > 0 && <DeftyWorkingIndicator />}
 
         {/* Typing indicator */}
         {typingText.length > 0 && (
-          <div className="px-6 py-1 text-[12px] flex-shrink-0" style={{ color: 'var(--text-tertiary)' }}>
-            <span style={{ color: 'var(--foreground-secondary)' }}>{typingText.join(', ')}</span>
+          <div className="px-6 py-1 text-[12px] flex-shrink-0" style={{ color: 'var(--outline)' }}>
+            <span style={{ color: 'var(--on-surface-variant)' }}>{typingText.join(', ')}</span>
             {' '}{typingText.length === 1 ? 'is' : 'are'} typing...
           </div>
         )}
@@ -2450,15 +2487,14 @@ export function SpaceChat({
 
         {/* Quote preview */}
         {quotedMessage && (
-          <div className="mx-4 px-3 py-2 rounded-t-lg flex items-center gap-2 text-[11px]"
-            style={{ background: 'var(--surface-container-high, var(--accent-muted))', borderLeft: '3px solid var(--primary)' }}>
-            <div className="flex-1 min-w-0">
+          <div className="mx-4 mb-1.5 flex items-center gap-2 rounded-[var(--radius-md)] py-1 pl-3 pr-1 text-[13px]"
+            style={{ background: 'var(--surface-container-high)' }}>
+            <div className="min-w-0 flex-1 truncate">
               <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{quotedMessage.userName}</span>
-              <span className="ml-2 truncate" style={{ color: 'var(--on-surface-variant)' }}>{quotedMessage.content}</span>
+              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}>{quotedMessage.content}</span>
             </div>
-            <button type="button" onClick={() => setQuotedMessage(null)} aria-label="Remove quote" className="p-0.5 hover:opacity-70"
-              style={{ color: 'var(--outline)' }}>
-              <X size={12} />
+            <button type="button" onClick={() => setQuotedMessage(null)} aria-label="Remove quote" className="deft-icon-button flex-shrink-0">
+              <X size={16} strokeWidth={1.7} />
             </button>
           </div>
         )}
@@ -2486,8 +2522,10 @@ export function SpaceChat({
           onViewScheduled={() => setShowScheduled(true)}
           onClipRecord={() => setClipRecording(true)}
           onAskDefty={() => {
-            void openDeftyDm(api, openDmWith).then((opened) => {
-              if (!opened) setCmdToast('Could not open a chat with Defty. Try again.');
+            // By Defty's id, as on Home: a guest's member list carries no email (Q15).
+            void openDeftyDmOutcome(api, openDmWith, deftyUserId).then((outcome) => {
+              const problem = deftyOpenProblem(outcome, user?.role === 'guest');
+              if (problem) sayFailed(problem);
             });
           }}
           spaceId={spaceId}
@@ -2510,7 +2548,7 @@ export function SpaceChat({
                 const remindAt = new Date(Date.now() + ms).toISOString();
                 const response = await api.post('/api/reminders', { content: text, remind_at: remindAt });
                 if (!response.ok) throw new Error(await apiErrorMessage(response, 'Failed to set reminder'));
-                setCmdToast(`Reminder set ${label}: "${text}"`);
+                say(`Reminder set ${label}: "${text}"`);
                 break;
               }
 
@@ -2521,7 +2559,7 @@ export function SpaceChat({
                 const text = emojiMatch?.[2]?.trim() || args || 'Busy';
                 const response = await api.patch('/api/users/status', { emoji, text });
                 if (!response.ok) throw new Error(await apiErrorMessage(response, 'Failed to update status'));
-                setCmdToast(`Status set: ${emoji} ${text}`);
+                say(`Status set: ${emoji} ${text}`);
                 break;
               }
 
@@ -2530,26 +2568,26 @@ export function SpaceChat({
                 if (isDndNow) {
                   const response = await api.delete('/api/users/status');
                   if (!response.ok) throw new Error(await apiErrorMessage(response, 'Failed to disable Do Not Disturb'));
-                  setCmdToast('Do Not Disturb disabled');
+                  say('Do Not Disturb disabled');
                 } else {
                   const response = await api.patch('/api/users/dnd', { enabled: true });
                   if (!response.ok) throw new Error(await apiErrorMessage(response, 'Failed to enable Do Not Disturb'));
-                  setCmdToast('Do Not Disturb enabled');
+                  say('Do Not Disturb enabled');
                 }
                 break;
               }
 
               case 'mute': {
                 const response = await levels.save(spaceId, currentSpace, { muted: true }, refreshSpaces);
-                if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to mute #${spaceName}`));
-                setCmdToast(`#${spaceName} muted`);
+                if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to mute ${here}`));
+                say(`${here} muted`);
                 break;
               }
 
               case 'unmute': {
                 const response = await levels.save(spaceId, currentSpace, { muted: false }, refreshSpaces);
-                if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to unmute #${spaceName}`));
-                setCmdToast(`#${spaceName} unmuted`);
+                if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to unmute ${here}`));
+                say(`${here} unmuted`);
                 break;
               }
 
@@ -2564,7 +2602,7 @@ export function SpaceChat({
                 const title = args.trim();
                 const outcome = await createNoteInChat<Message>({ api }, { spaceId: requestSpaceId }, title || undefined);
                 if (!outcome.ok) {
-                  setCmdToast(outcome.message);
+                  sayFailed(outcome.message);
                   break;
                 }
                 if (activeSpaceIdRef.current === requestSpaceId) {
@@ -2572,11 +2610,12 @@ export function SpaceChat({
                   // kept by a history read in flight), so it appears even while the socket is down.
                   const posted = normalizeLiveMessage(outcome.message);
                   historyReadsRef.current.record({ type: 'new', message: posted });
+                  noteArrival(posted.id);
                   setMessages((prev) => (prev.some((message) => message.id === posted.id) ? prev : [...prev, posted]));
                   setPostingPrompts((current) => ({ ...current, [outcome.messageId]: [outcome.documentId] }));
                   setTimeout(scrollToBottom, 50);
                 }
-                setCmdToast(`Document "${title || 'Untitled'}" posted`);
+                say(`Document "${title || 'Untitled'}" posted`);
                 break;
               }
             }
@@ -2605,7 +2644,7 @@ export function SpaceChat({
             initialDescription={createTaskMsg.description}
             sourceMessageId={createTaskMsg.messageId}
             onClose={() => setCreateTaskMsg(null)}
-            onCreated={() => { setCreateTaskMsg(null); setCmdToast('Task created'); }}
+            onCreated={() => { setCreateTaskMsg(null); say('Task created'); }}
           />
         )}
 
@@ -2614,14 +2653,29 @@ export function SpaceChat({
           <Lightbox src={lightboxSrc} alt="Image preview" onClose={() => setLightboxSrc(null)} />
         )}
       </div>
-      {showKnowledge && <KnowledgePanel spaceId={spaceId} onClose={() => setShowKnowledge(false)} />}
+      {showKnowledge && (
+        <SidePanelPlace onLies={setKnowledgeLies} behind={threadLies !== 'beside'}>
+          <KnowledgePanel spaceId={spaceId} onClose={() => setShowKnowledge(false)} />
+        </SidePanelPlace>
+      )}
       <MobileActionSheet
         open={!!mobileActionMsg}
         onClose={() => setMobileActionMsg(null)}
-        title={mobileActionMsg ? `${mobileActionMsg.user_name}'s message` : 'Message actions'}
+        title={mobileActionMsg ? `${personName(mobileActionMsg.user_name)}'s message` : 'Message actions'}
       >
         {mobileActionMsg && (
           <div className="space-y-1">
+            {(() => {
+              const mark = mobileActionMsg.is_deleted ? undefined : knowledgeMarks[mobileActionMsg.id];
+              return mark && (
+                <MobileMessageAction
+                  icon={<span className="flex h-4.5 w-4.5 items-center justify-center"><span className="block h-2 w-2 rounded-full" style={{ background: 'var(--success)' }} /></span>}
+                  label={knowledgeOpenLabel(mark)}
+                  href={knowledgeHref(mark.slug)}
+                  onClick={() => setMobileActionMsg(null)}
+                />
+              );
+            })()}
             <MobileMessageAction
               icon={<MessageSquare size={18} strokeWidth={1.7} />}
               label="Reply in thread"
@@ -2656,20 +2710,54 @@ export function SpaceChat({
             />
             <MobileMessageAction
               icon={<BookOpen size={18} strokeWidth={1.7} />}
-              label={messageHasAttachments(mobileActionMsg) ? 'Save message text to Knowledge' : 'Save to Knowledge'}
+              label={knowledgeSaveLabel(messageHasAttachments(mobileActionMsg))}
               onClick={() => {
                 void saveMessageToKnowledge(mobileActionMsg);
                 setMobileActionMsg(null);
               }}
             />
             <MobileMessageAction
-              icon={<Sparkles size={18} strokeWidth={1.7} />}
+              icon={<ScrollText size={18} strokeWidth={1.7} />}
               label={capturingDiscussion ? 'Capture queued...' : 'Capture recent discussion'}
               onClick={() => {
                 void captureRecentDiscussion();
                 setMobileActionMsg(null);
               }}
             />
+            <MobileMessageAction
+              icon={<Quote size={18} strokeWidth={1.7} />}
+              label="Quote"
+              onClick={() => {
+                setQuotedMessage({ userName: mobileActionMsg.user_name, content: plainMessageText(mobileActionMsg.content).slice(0, 200) });
+                setMobileActionMsg(null);
+              }}
+            />
+            <MobileMessageAction
+              icon={<Forward size={18} strokeWidth={1.7} />}
+              label="Forward"
+              onClick={() => {
+                setForwardMsgId(mobileActionMsg.id);
+                setMobileActionMsg(null);
+              }}
+            />
+            <MobileMessageAction
+              icon={<Clock size={18} strokeWidth={1.7} />}
+              label="Remind me"
+              expanded={mobileRemind}
+              onClick={() => setMobileRemind((open) => !open)}
+            />
+            {mobileRemind && REMINDER_CHOICES.map((choice) => (
+              <MobileMessageAction
+                key={choice.label}
+                indent
+                label={choice.label}
+                onClick={() => {
+                  const message = mobileActionMsg;
+                  setMobileActionMsg(null);
+                  void setMessageReminder(message, choice);
+                }}
+              />
+            ))}
             <MobileMessageAction
               icon={<Pin size={18} strokeWidth={1.7} />}
               label={mobileActionMsg.is_pinned ? 'Unpin message' : 'Pin message'}
@@ -2682,7 +2770,7 @@ export function SpaceChat({
               icon={<Copy size={18} strokeWidth={1.7} />}
               label="Copy link"
               onClick={() => {
-                copyMessageLink(mobileActionMsg);
+                void copyMessageLink(mobileActionMsg);
                 setMobileActionMsg(null);
               }}
             />
@@ -2690,13 +2778,13 @@ export function SpaceChat({
               icon={<MailOpen size={18} strokeWidth={1.7} />}
               label="Mark unread"
               onClick={() => {
-                void api.post(`/api/spaces/${spaceId}/mark-unread`, { message_id: mobileActionMsg.id });
+                void markUnread(mobileActionMsg.id);
                 setMobileActionMsg(null);
               }}
             />
             {mobileActionMsg.user_id === user?.id && (
               <>
-                <div className="h-px my-1" style={{ background: 'var(--outline-variant)' }} />
+                <div className="h-px my-1" style={{ background: 'var(--ghost-border)' }} />
                 <MobileMessageAction
                   icon={<Pencil size={18} strokeWidth={1.7} />}
                   label="Edit"
@@ -2720,16 +2808,10 @@ export function SpaceChat({
           </div>
         )}
       </MobileActionSheet>
-      {/* Command toast */}
-      {cmdToast && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg text-[12px] font-medium"
-          style={{ background: 'var(--foreground)', color: 'var(--background)' }}>
-          {cmdToast}
-        </div>
-      )}
       {profileCard && (
         <UserProfileCard
           userId={profileCard.userId}
+          known={messages.find((message) => message.user_id === profileCard.userId)}
           anchorRect={profileCard.rect}
           onClose={() => setProfileCard(null)}
         />
@@ -2745,28 +2827,9 @@ export function SpaceChat({
         />
       )}
       </div>
-      {forwardMsgId && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 z-[80] flex items-center justify-center" style={{ background: 'rgba(0,0,0,0.5)' }}
-          onClick={() => setForwardMsgId(null)}>
-          <div className="w-80 max-h-96 rounded-xl overflow-hidden" style={{ background: 'var(--surface-container)', border: '1px solid var(--border)' }}
-            onClick={e => e.stopPropagation()}>
-            <div className="p-3 font-semibold text-[14px]" style={{ color: 'var(--foreground)', borderBottom: '1px solid var(--border)' }}>
-              Forward to...
-            </div>
-            <div className="overflow-y-auto max-h-72 p-2">
-              {spaces?.filter(s => s.id !== spaceId).map(s => (
-                <button key={s.id} onClick={async () => {
-                  await api.post('/api/messages/forward', { message_id: forwardMsgId, target_space_id: s.id });
-                  setForwardMsgId(null);
-                }} className="w-full text-left px-3 py-2 rounded-lg text-[13px] flex items-center gap-2 hover:bg-[var(--bg-hover)]"
-                  style={{ color: 'var(--foreground)' }}>
-                  # {s.name}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>,
-        document.body
+      {forwardMsgId && (
+        <ForwardDialog key={forwardMsgId} messageId={forwardMsgId} spaces={(spaces ?? []).filter(s => s.id !== spaceId)}
+          onClose={() => setForwardMsgId(null)} />
       )}
     </FileDropZone>
   );
@@ -2792,11 +2855,12 @@ function MessageReactions({
   onCloseEmojiPicker: () => void;
   orgMembers?: { id: string; name: string }[];
 }) {
-  if (!reactions || reactions.length === 0) return null;
+  // The first reaction, chosen from a phone's message sheet, opens the list here: there is no reaction to stand beside yet.
+  if ((!reactions || reactions.length === 0) && !emojiPickerOpen) return null;
 
   return (
-    <div className="flex flex-wrap gap-1 mt-1.5">
-      {reactions.map((reaction) => {
+    <div className="flex flex-wrap gap-1.5 mt-1.5">
+      {(reactions ?? []).map((reaction) => {
         const userReacted = userId ? reaction.users.includes(userId) : false;
         const names = orgMembers
           ? reaction.users.map(id => orgMembers.find(m => m.id === id)?.name).filter(Boolean)
@@ -2809,17 +2873,12 @@ function MessageReactions({
             key={reaction.emoji}
             onClick={() => onToggle(reaction.emoji)}
             title={tooltip || undefined}
-            className="flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px]"
-            style={{
-              background: userReacted ? 'var(--accent-fill)' : 'var(--surface-container-highest)',
-              color: userReacted ? '#fff' : 'var(--on-surface)',
-              transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
-            }}
+            type="button"
+            aria-pressed={userReacted}
+            className="deft-chip justify-center"
           >
             <span>{displayEmoji(reaction.emoji)}</span>
-            <span className="text-[11px]" style={{ color: userReacted ? '#fff' : 'var(--outline)' }}>
-              {reaction.count}
-            </span>
+            <span className="deft-num">{reaction.count}</span>
           </button>
         );
       })}
@@ -2829,10 +2888,9 @@ function MessageReactions({
           onClick={onToggleEmojiPicker}
           aria-label="Add reaction"
           aria-expanded={emojiPickerOpen}
-          className="flex items-center justify-center w-6 h-6 rounded-md"
-          style={{ background: 'var(--surface-container-highest)', color: 'var(--outline)' }}
+          className="deft-chip h-6 justify-center"
         >
-          <Smile size={12} strokeWidth={1.5} />
+          <Smile size={14} strokeWidth={1.7} aria-hidden />
         </button>
         {emojiPickerOpen && (
           <EmojiPicker
@@ -2861,19 +2919,20 @@ function ThreadIndicator({
 
   return (
     <button
+      type="button"
       onClick={onClick}
-      className="flex items-center gap-1.5 mt-1.5 text-[12px] font-medium group"
-      style={{ color: 'var(--accent)', fontWeight: 500, transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)' }}
+      className="group mt-1 flex min-h-6 items-center gap-1.5 text-[13px] font-medium max-md:min-h-11"
+      style={{ color: 'var(--primary)' }}
     >
       {hasUnread && (
-        <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: 'var(--primary, #6366f1)' }} />
+        <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: 'var(--primary)' }} />
       )}
       <span className="group-hover:underline inline-flex items-center gap-1">
         {replyCount} thread {replyCount === 1 ? 'reply' : 'replies'}
-        <ChevronRight size={12} strokeWidth={2} />
+        <ChevronRight size={14} strokeWidth={2} aria-hidden />
       </span>
       {latestReplyAt && (
-        <span className="text-[11px]" style={{ color: 'var(--outline)' }}>
+        <span className="deft-num text-[12px] font-normal" style={{ color: 'var(--outline)' }}>
           Last reply {formatMessageTime(latestReplyAt)}
         </span>
       )}
@@ -2886,47 +2945,48 @@ function EditedIndicator({ messageId }: { messageId: string }) {
   const [open, setOpen] = useState(false);
   const [versions, setVersions] = useState<{ id: string; content: string; edited_at: string }[]>([]);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
 
   const handleClick = async () => {
     if (open) { setOpen(false); return; }
     setOpen(true);
     if (versions.length === 0) {
       setLoading(true);
+      setFailed(false);
       try {
         const res = await api.get(`/api/messages/${messageId}/history`);
         if (res.ok) {
           const data = await res.json();
           setVersions(data.versions || []);
-        }
-      } catch {} finally { setLoading(false); }
+        } else setFailed(true);
+      } catch { setFailed(true); } finally { setLoading(false); }
     }
   };
 
   return (
-    <span className="relative inline-block">
-      <button onClick={handleClick}
-        className="text-[10px] ml-1.5 hover:underline cursor-pointer"
-        style={{ color: 'var(--muted)' }}>
+    <span className="inline-block">
+      <button ref={buttonRef} type="button" onClick={handleClick} aria-expanded={open}
+        className="ml-1.5 cursor-pointer text-[12px] hover:underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+        style={{ color: 'var(--outline)' }}>
         (edited)
       </button>
-      {open && (
-        <div className="absolute left-0 top-5 z-50 w-[280px] max-h-[200px] overflow-y-auto rounded-lg shadow-lg p-3"
-          style={{ background: 'var(--card-bg, var(--surface-container-low))', border: '1px solid var(--border-default, var(--outline-variant))' }}>
-          <div className="text-[10px] font-semibold mb-2" style={{ color: 'var(--on-surface-variant)' }}>
-            Edit History
-          </div>
-          {loading && <div className="text-[11px]" style={{ color: 'var(--muted)' }}>Loading...</div>}
-          {!loading && versions.length === 0 && <div className="text-[11px]" style={{ color: 'var(--muted)' }}>No previous versions</div>}
+      <AnchoredOverlay open={open} onClose={() => setOpen(false)} anchorRef={buttonRef} width={280} align="start" ariaLabel="Edit history">
+        <div className="max-h-[200px] overflow-y-auto px-3 py-1.5">
+          <div className="deft-label mb-2">Edit history</div>
+          {loading && <div className="text-[12px]" style={{ color: 'var(--outline)' }}>Loading...</div>}
+          {!loading && failed && <div role="alert" className="text-[12px]" style={{ color: 'var(--danger)' }}>Could not load the earlier versions. Close this and try again.</div>}
+          {!loading && !failed && versions.length === 0 && <div className="text-[12px]" style={{ color: 'var(--outline)' }}>No previous versions</div>}
           {versions.map((v) => (
-            <div key={v.id} className="border-b last:border-b-0 py-1.5" style={{ borderColor: 'var(--border-default, var(--outline-variant))' }}>
-              <div className="text-[10px]" style={{ color: 'var(--outline)' }}>{formatMessageTime(v.edited_at)}</div>
-              <div className="text-[11px] mt-0.5 line-clamp-3" style={{ color: 'var(--on-surface-variant)' }}>
+            <div key={v.id} className="border-b last:border-b-0 py-1.5" style={{ borderColor: 'var(--ghost-border)' }}>
+              <div className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>{formatMessageTime(v.edited_at)}</div>
+              <div className="text-[13px] mt-0.5 line-clamp-3" style={{ color: 'var(--on-surface-variant)' }}>
                 {stripHtml(v.content).slice(0, 150)}
               </div>
             </div>
           ))}
         </div>
-      )}
+      </AnchoredOverlay>
     </span>
   );
 }
@@ -2954,24 +3014,20 @@ function MessageFiles({
             file={file}
             onOpen={setLightboxSrc}
             onRevoke={(src) => setLightboxSrc((open) => (open === src ? null : open))}
-            buttonClassName="rounded-lg overflow-hidden"
+            buttonClassName="rounded-[var(--radius-md)] overflow-hidden"
             className="max-w-full md:max-w-[400px] max-h-[300px] object-cover"
           />
         ) : (
           <ProtectedDownload
             key={file.id}
             file={file}
-            className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg no-underline"
-            style={{
-              background: 'var(--surface-container)',
-              color: 'var(--on-surface)',
-              transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
-            }}
+            className="flex max-w-full items-center gap-2.5 px-3 py-2.5 rounded-[var(--radius-md)] no-underline transition-colors hover:bg-[var(--bg-hover)]"
+            style={{ border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}
           >
             <FileText size={18} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
             <div className="min-w-0">
               <p className="text-[13px] font-medium truncate max-w-[200px]">{file.name}</p>
-              <p className="text-[11px]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
+              <p className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>
                 {formatFileSize(file.size)}
               </p>
             </div>
@@ -2992,8 +3048,8 @@ function LinkPreviewCard({ preview }: { preview: LinkPreview }) {
       href={preview.url}
       target="_blank"
       rel="noopener noreferrer"
-      className="block mt-2 rounded-lg overflow-hidden max-w-full md:max-w-[400px] no-underline"
-      style={{ background: 'var(--surface-container)' }}
+      className="block mt-2 rounded-[var(--radius-md)] overflow-hidden max-w-full md:max-w-[400px] no-underline transition-colors hover:bg-[var(--bg-hover)]"
+      style={{ border: '1px solid var(--outline-variant)' }}
     >
       {preview.image && (
         <img src={preview.image} alt="" className="w-full max-w-full h-[160px] object-cover" />
@@ -3001,22 +3057,22 @@ function LinkPreviewCard({ preview }: { preview: LinkPreview }) {
       <div className="px-3 py-2.5">
         <div className="flex items-center gap-1.5 mb-1">
           {preview.favicon && <img src={preview.favicon} className="w-4 h-4 rounded" alt="" />}
-          <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+          <span className="min-w-0 truncate text-[12px]" style={{ color: 'var(--outline)' }}>
             {preview.siteName || hostname}
           </span>
         </div>
         {preview.title && (
           <p
-            className="text-[13px] font-medium leading-snug"
-            style={{ color: 'var(--text-primary)' }}
+            className="text-[14px] font-semibold leading-snug"
+            style={{ color: 'var(--on-surface)' }}
           >
             {preview.title}
           </p>
         )}
         {preview.description && (
           <p
-            className="text-[12px] mt-0.5 line-clamp-2"
-            style={{ color: 'var(--foreground-secondary)' }}
+            className="text-[13px] mt-0.5 line-clamp-2"
+            style={{ color: 'var(--on-surface-variant)' }}
           >
             {preview.description}
           </p>
@@ -3030,33 +3086,38 @@ function MobileMessageAction({
   icon,
   label,
   onClick,
+  href,
   danger = false,
+  expanded,
+  indent = false,
 }: {
-  icon: React.ReactNode;
+  icon?: React.ReactNode;
   label: string;
   onClick: () => void;
+  /** A row that goes somewhere is a link. */
+  href?: string;
   danger?: boolean;
+  /** Set on a button that opens a list under it (Remind me). */
+  expanded?: boolean;
+  /** One of the choices under such a button: lined up with its label. */
+  indent?: boolean;
 }) {
+  const inner = <>
+    {icon && <span aria-hidden className="flex-shrink-0" style={{ color: danger ? undefined : 'var(--on-surface-variant)' }}>{icon}</span>}
+    <span className="min-w-0 flex-1">{label}</span>
+  </>;
+  const className = `deft-menu-item flex w-full items-center gap-3 py-2 pr-3 text-left text-[14px] ${indent ? 'pl-[3.25rem]' : 'pl-3'}`;
+  const style = { color: danger ? 'var(--danger)' : 'var(--on-surface)' };
+  if (href) return <a href={href} onClick={onClick} className={className} style={style}>{inner}</a>;
   return (
     <button
       type="button"
       onClick={onClick}
-      className="w-full flex items-center gap-3 min-h-[48px] px-3 py-2 rounded-xl text-left"
-      style={{
-        background: 'var(--surface-container-low)',
-        color: danger ? 'var(--danger)' : 'var(--on-surface)',
-      }}
+      aria-expanded={expanded}
+      className={className}
+      style={style}
     >
-      <span
-        className="flex items-center justify-center w-9 h-9 rounded-full flex-shrink-0"
-        style={{
-          background: danger ? 'rgba(239, 68, 68, 0.12)' : 'rgba(144,128,250,0.14)',
-          color: danger ? 'var(--danger)' : 'var(--primary)',
-        }}
-      >
-        {icon}
-      </span>
-      <span className="text-[0.875rem] font-semibold">{label}</span>
+      {inner}
     </button>
   );
 }
@@ -3087,19 +3148,19 @@ function EditBox({ content, onChange, onSave, onCancel, error }: { content: stri
 
   return (
     <div className="mt-1">
-      <div className="text-[11px] mb-1 font-medium" style={{ color: 'var(--accent)' }}>Editing</div>
+      <div className="text-[12px] mb-1 font-semibold" style={{ color: 'var(--primary)' }}>Editing</div>
       <div className="flex gap-2 items-start">
         <div
-          className="flex-1 px-3 py-1.5 rounded-lg text-[13px] outline-none"
-          style={{ background: 'var(--input-bg)', border: '1px solid var(--input-border)', color: 'var(--foreground)', minHeight: '2.5rem' }}
+          className="min-w-0 flex-1 rounded-[var(--radius-md)] px-3 py-2 text-[14px] leading-[21px] focus-within:outline-2 focus-within:outline-[var(--primary-container)]"
+          style={{ background: 'var(--input-bg)', border: '1px solid var(--input-border)', color: 'var(--on-surface)' }}
         >
           <EditorContent editor={editor} />
         </div>
-        <button type="button" onClick={onSave} aria-label="Save message" className="p-1" style={{ color: 'var(--success)' }}><Check size={15} /></button>
-        <button type="button" onClick={onCancel} aria-label="Cancel editing" className="p-1" style={{ color: 'var(--danger)' }}><X size={15} /></button>
+        <button type="button" onClick={onSave} aria-label="Save message" className="deft-icon-button" style={{ color: 'var(--primary)' }}><Check size={16} /></button>
+        <button type="button" onClick={onCancel} aria-label="Cancel editing" className="deft-icon-button"><X size={16} /></button>
       </div>
-      {error && <div role="alert" className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>{error}</div>}
-      <div className="text-[10px] mt-0.5" style={{ color: 'var(--muted)' }}>Escape to cancel &middot; Enter to save</div>
+      {error && <div role="alert" className="text-[12px] mt-1" style={{ color: 'var(--danger)' }}>{error}</div>}
+      <div className="text-[12px] mt-1" style={{ color: 'var(--outline)' }}>Escape to cancel &middot; Enter to save</div>
     </div>
   );
 }

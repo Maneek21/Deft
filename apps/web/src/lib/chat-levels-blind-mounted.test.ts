@@ -46,9 +46,9 @@ async function bundle(contents: string, stubs: Record<string, string> = {}): Pro
 // ChatContext, serialWrites and SpaceChat itself are production modules, with no source extraction.
 const nullExports = (...names: string[]) => names.map(name => `export const ${name} = () => null;`).join('\n');
 const CHAT_STUBS: Record<string, string> = {
-  '@/lib/api': 'export const api = { get: (...args) => window.__fixture.get(...args), patch: (...args) => window.__fixture.patch(...args), post: async () => new Response("{}"), delete: async () => new Response("{}") };',
+  '@/lib/api': 'export const api = { get: (...args) => window.__fixture.get(...args), patch: (...args) => window.__fixture.patch(...args), post: async () => new Response("{}"), delete: async () => new Response("{}") }; export const parseRetryAfterMs = () => 0; export const refreshBackoffDelayMs = () => 1000;',
   '@/lib/socket': 'export const getSocket = () => { throw new Error("No live socket is expected in this fixture"); };',
-  '@/lib/quick-actions': 'export const createNoteInChat = async () => ({ ok: false }); export const openDeftyDm = async () => false;',
+  '@/lib/quick-actions': 'export const createNoteInChat = async () => ({ ok: false }); export const openDeftyDm = async () => false; export const openDeftyDmOutcome = async () => ({ ok: false }); export const deftyOpenProblem = () => null;',
   '@/lib/auth-context': 'export const useAuth = () => ({ user: { id: "fern", name: "Fern Vale" }, sessionCacheScope: "hostile-fictional-session" });',
   'next/navigation': 'export const useRouter = () => ({ push() {}, replace() {} });',
   'swr': 'export default function useSWR() { return { data: {}, isLoading: false }; } export const mutate = async () => {};',
@@ -84,6 +84,7 @@ const CHAT_HARNESS = `
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { SpaceChat } from './src/components/space-chat';
+import { Toasts } from './src/components/toast';
 import { ChatContext } from './src/lib/chat-context';
 const stored = [
   { id: 'cedar', name: 'cedar-room', type: 'public', notification_level: 'mentions', is_muted: false },
@@ -129,7 +130,7 @@ function Harness() {
     openDmWith: async () => false, huddleBusy: false, huddleError: null, clearHuddleError: noop, activeHuddles: new Map() }}>
     <button onClick={() => setId('cedar')}>Visit Cedar</button><button onClick={() => setId('birch')}>Visit Birch DM</button>
     <button onClick={refreshSpaces}>Refresh spaces</button><button onClick={() => { refreshSpaces(); setGeneration(g => g + 1); }}>Remount chat</button>
-    <div style={{ height: 500 }}><SpaceChat key={generation} spaceId={id} spaceName={current.name} spaceType={current.type}/></div>
+    <div style={{ height: 500 }}><SpaceChat key={generation} spaceId={id} spaceName={current.name} spaceType={current.type}/></div><Toasts />
   </ChatContext.Provider>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);`;
@@ -151,7 +152,7 @@ async function mountedChat() {
     await page.goto('https://chat-levels-blind.example.test/');
     await page.addScriptTag({ content: js });
     await page.getByRole('heading', { name: 'cedar-room', exact: true }).waitFor();
-    await page.getByRole('combobox', { name: /^Channel alerts: / }).waitFor();
+    await page.getByRole('combobox', { name: /^Space alerts: / }).waitFor();
     await page.waitForFunction(() => document.querySelector('select')?.value === 'mentions');
     return { browser, page, errors };
   } catch (error) { await browser.close(); throw error; }
@@ -177,13 +178,13 @@ for (const command of ['/mute', '/unmute'] as const) {
       await pause(page, 50);
       // The connection drops: the held save fails, and so does everything after it.
       await page.evaluate(() => { (window as any).__fixture.offline = true; (window as any).__fixture.requests[0].fail(); });
-      await page.getByText(/Couldn.t change alerts/).waitFor();
+      await page.getByText(/Couldn.t change alerts/).first().waitFor();
       await pause(page, 300);
       assert.deepEqual(await server(page), ['mentions', false], 'nothing was saved');
       assert.equal(await page.evaluate(() => (window as any).__fixture.requests.length), 1, `the ${command} write never reached the server`);
       const level = await shown(page);
       assert.equal(level, 'mentions', `the picker must go back to the confirmed Mentions only, not keep the unsaved "${level}"`);
-      assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Mentions only');
+      assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Space alerts: Mentions only');
     } finally { await browser.close(); }
   });
 }
@@ -210,7 +211,7 @@ test('blind: a save that lands after a switch away and back shows its level alth
     assert.equal(level, 'nothing', `the saved Mute must show, not "${level}"`);
     // And a later failed choice goes back to that saved Mute.
     await page.getByRole('combobox').selectOption('all');
-    await page.getByText(/Couldn.t change alerts/).waitFor();
+    await page.getByText(/Couldn.t change alerts/).first().waitFor();
     await waitLevel(page, 'nothing');
   } finally { await browser.close(); }
 });

@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
+import { useOwnStatus } from '@/hooks/use-own-status';
 
 import { NotificationLevels } from '@/lib/notification-levels';
 import { ChatContext } from '@/lib/chat-context';
@@ -15,6 +16,7 @@ import { ExperienceNavigationProvider } from '@/components/apps/experience-navig
 import { api } from '@/lib/api';
 import { signedOutDestination } from '@/lib/two-step';
 import { getSocket } from '@/lib/socket';
+import { useRoomApprovalsInvalidation } from '@/hooks/use-room-pending-approvals-refresh';
 import { canBrowsePublicSpaces, onMemberJoined } from '@/lib/public-spaces';
 import {
   dropActiveSpace,
@@ -54,6 +56,7 @@ import { Logo } from '@/components/brand/logo';
 import { IosInstallHint } from '@/components/ios-install-hint';
 import { BottomNotices } from '@/components/bottom-notices';
 import { NotificationToasts } from '@/components/notification-toasts';
+import { Toasts, useToast } from '@/components/toast';
 import {
   addNotificationToast,
   dismissNotificationToast,
@@ -65,6 +68,7 @@ import {
 } from '@/lib/notification-toast';
 import { PausedBannerHost } from '@/components/paused-banner';
 import { OnboardingGate } from '@/lib/onboarding-gate';
+import { ScreenEntranceContext, useAnnounceScreen, useScreenEntrance } from '@/lib/motion';
 
 type Space = {
   id: string;
@@ -83,6 +87,7 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { user, org, loading, paused, sessionCacheScope } = useAuth();
+  const { confirmStatus } = useOwnStatus();
   const docHistoryRef = useRef<DocumentHistoryStack>(new DocumentHistoryStack());
   const router = useRouter();
   const pathname = usePathname();
@@ -106,6 +111,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     file_ids?: string[];
   } | null>(null);
   const [unreadCounts, setUnreadCounts] = useState<Map<string, number>>(new Map());
+  // Whether unreadCounts holds the server's answer yet: an empty map before that is not "nothing unread" (Home, Q18).
+  const [unreadCountsLoaded, setUnreadCountsLoaded] = useState(false);
   const [mentionCounts, setMentionCounts] = useState<Map<string, number>>(new Map());
   const [orgMembers, setOrgMembers] = useState<{ id: string; name: string; email: string; avatar_url: string | null; status_emoji?: string | null; status_text?: string | null }[]>([]);
   const [showShortcuts, setShowShortcuts] = useState(false);
@@ -120,9 +127,16 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   spacesRef.current = spaces;
   const activeSpaceIdRef = useRef<string | null>(null);
   activeSpaceIdRef.current = activeSpaceId;
+  // A new screen fades in with a small rise (motion 170): another place, or another channel; never on a re-render. The
+  // chat page announces the channel it shows (its URL first), so a channel plays once, when its own messages are there.
+  const screenRef = useRef<HTMLDivElement>(null);
+  const screenEntrance = useScreenEntrance(screenRef);
+  useAnnounceScreen(pathname.startsWith('/chat') ? null : pathname, screenEntrance);
   // In-app pop-ups for arriving notifications (lib/notification-toast.ts, 169).
   const [notificationToasts, setNotificationToasts] = useState(EMPTY_NOTIFICATION_TOASTS);
   const ownMessageIds = useRef<Set<string>>(new Set());
+  // Top-level messages from others as they arrived: a plain mention in the room on screen does not pop up.
+  const topLevelMessageIds = useRef<Set<string>>(new Set());
   // Notifications already shown here: the same event again (a reconnect) does not bring a closed card back.
   const toastedIds = useRef<Set<string>>(new Set());
   const doNotDisturbRef = useRef(false);
@@ -130,6 +144,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     setNotificationToasts(EMPTY_NOTIFICATION_TOASTS);
     ownMessageIds.current.clear();
+    topLevelMessageIds.current.clear();
     toastedIds.current.clear();
   }, [user?.id]);
   const dismissNotificationToastById = useCallback((id: string) => {
@@ -139,6 +154,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     setNotificationToasts((stack) => dismissNotificationToast(stack, card.id));
     router.push(card.href);
   }, [router]);
+  const dismissAllNotificationToasts = useCallback(() => {
+    setNotificationToasts(EMPTY_NOTIFICATION_TOASTS);
+  }, []);
   const openMoreNotificationToasts = useCallback(() => {
     setNotificationToasts(EMPTY_NOTIFICATION_TOASTS);
     router.push('/inbox');
@@ -151,13 +169,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const reopenAfterReadd = useRef<string | null>(null);
   // Preserve hook ordering while keeping disabled builds free of huddle socket work.
   const huddleState = useHuddle(HUDDLES_ENABLED, user?.id ?? null);
-  // Why a keyboard shortcut (`g n`, a new document) did nothing; clears itself.
-  const [shortcutError, setShortcutError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!shortcutError) return;
-    const timer = setTimeout(() => setShortcutError(null), 5000);
-    return () => clearTimeout(timer);
-  }, [shortcutError]);
+  const showToast = useToast();
   const huddleStreams = huddleState.getStreams();
   const speakingMap = useAudioLevels(huddleStreams.localStream, user?.id || null, huddleStreams.peers);
 
@@ -259,6 +271,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         }
         return next;
       });
+      setUnreadCountsLoaded(true);
     }
     return loadedSpaces;
   }, [user, notificationLevels]);
@@ -313,6 +326,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     return loadSpaces();
   }, [loadSpaces]);
 
+  // Q06: an approval event or decision reaches every room this tab has read, not only the one on screen.
+  useRoomApprovalsInvalidation(user?.id);
+
   // Socket: presence, notifications, unread
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token');
@@ -336,6 +352,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         return;
       }
       if (data.parent_id) return; // thread replies don't count as unread for the space
+      // Sent before its notifications (api routes/messages.ts), so the pop-up for it can tell it is on screen.
+      rememberRecent(topLevelMessageIds.current, data.id);
 
       setActiveSpaceId((currentActive) => {
         if (data.space_id !== currentActive || !pathname.startsWith('/chat')) {
@@ -370,6 +388,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         userId: user?.id,
         doNotDisturb: doNotDisturbRef.current,
         ownMessageIds: ownMessageIds.current,
+        topLevelMessageIds: topLevelMessageIds.current,
         visible: document.visibilityState === 'visible',
         openRoomId,
       });
@@ -387,7 +406,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     // Update org members when someone changes their status
     socket.on('user:status_changed', (data: { user_id: string; status_emoji: string | null; status_text: string | null }) => {
       // Do Not Disturb set in another tab, or with /dnd, holds pop-ups here at once.
-      if (data.user_id === user?.id) doNotDisturbRef.current = isDoNotDisturbStatus(data.status_text);
+      // The side menu and the phone's bar follow too.
+      if (data.user_id === user?.id) {
+        doNotDisturbRef.current = isDoNotDisturbStatus(data.status_text);
+        confirmStatus({ status_emoji: data.status_emoji, status_text: data.status_text });
+      }
       setOrgMembers(prev => prev.map(m =>
         m.id === data.user_id ? { ...m, status_emoji: data.status_emoji, status_text: data.status_text } : m
       ));
@@ -425,7 +448,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       window.removeEventListener('keydown', resetIdleTimer);
       window.removeEventListener('click', resetIdleTimer);
     };
-  }, [user?.id, pathname]);
+  }, [user?.id, pathname, confirmStatus]);
 
   // The chat open on screen is read as messages arrive while the person is
   // at it (visible, focused, touched within a minute), so a delayed phone
@@ -640,7 +663,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               case 'a': router.push('/inbox?tab=approvals'); break;
               case 's': router.push('/settings'); break;
               case 'n':
-                void createDocumentAndOpen(api, router).then((outcome) => { if (!outcome.ok) setShortcutError(outcome.message); });
+                void createDocumentAndOpen(api, router).then((outcome) => { if (!outcome.ok) showToast({ message: outcome.message, tone: 'error' }); });
                 break;
               case 'l': router.push('/calendar'); break;
               case 'k': router.push('/knowledge'); break;
@@ -659,7 +682,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, [router, activeSpaceId, pathname, spaces, markSpaceRead]);
+  }, [router, activeSpaceId, pathname, spaces, markSpaceRead, showToast]);
 
   // Tracks the space id we just clicked. The URL update from router.replace
   // commits one render after our setState, so during that gap chat/page's
@@ -757,6 +780,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         threadMessage,
         setThreadMessage,
         unreadCounts,
+        unreadCountsLoaded,
         mentionCounts,
         markSpaceRead,
         refreshSpaces,
@@ -776,7 +800,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     >
       <AppHeaderProvider>
         <ExperienceNavigationProvider>
-        <div data-print-shell="" className="flex h-dvh overflow-hidden" style={{ background: 'var(--background)' }}>
+        <div data-print-shell="" className="flex h-dvh overflow-hidden" style={{ background: 'var(--surface-lowest)' }}>
           <div data-print-hide="" className="flex shrink-0 print:hidden">
             <Sidebar
               spaces={spaces}
@@ -787,12 +811,13 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               setMobileOpen={setMobileMenuOpen}
             />
           </div>
-          <main data-print-shell-main="" className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col">
+          {/* The page's panel: inset on the ground from 1024 px, the whole screen below. */}
+          <main data-print-shell-main="" className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col lg:my-2.5 lg:mr-2.5 deft-page-panel lg:shadow-[0_0_0_1px_var(--ghost-border),var(--shadow-card)]" style={{ background: 'var(--background)' }}>
             <div data-print-hide="" className="print:hidden">
               <PausedBannerHost />
               <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />
             </div>
-            <div data-print-shell-content="" className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
+            <div data-print-shell-content="" ref={screenRef} className="min-h-0 min-w-0 flex-1 overflow-hidden"><ScreenEntranceContext.Provider value={screenEntrance}>{children}</ScreenEntranceContext.Provider></div>
           </main>
           <CommandPalette />
           <KeyboardShortcuts open={showShortcuts} onClose={() => setShowShortcuts(false)} />
@@ -816,33 +841,28 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               onToggleCamera={() => { void huddleState.toggleCamera(); }}
             />
           )}
-          {HUDDLES_ENABLED && huddleState.pendingRings.length > 0 && (
-            <HuddleRingToast
-              rings={huddleState.pendingRings}
-              busy={huddleState.busy}
-              onJoin={huddleState.joinHuddleBySpace}
-              onDismiss={huddleState.dismissRing}
-            />
-          )}
-          {HUDDLES_ENABLED && huddleState.error && (
-            <HuddleErrorToast error={huddleState.error} onDismiss={huddleState.clearError} />
-          )}
-          {shortcutError && (
-            <div
-              role="alert"
-              className="fixed bottom-4 left-4 right-4 z-[72] rounded-xl p-3 text-[12px] sm:left-auto sm:w-[360px]"
-              style={{ background: 'var(--surface-container-highest, #1e1e2e)', border: '1px solid var(--status-red, #ef4444)', color: 'var(--text-primary)' }}
-            >
-              {shortcutError}
-            </div>
-          )}
           <BottomNotices>
+            {/* From the bottom up: what stays longest is lowest, so what comes and goes moves nothing below it. */}
             <IosInstallHint />
+            {HUDDLES_ENABLED && huddleState.pendingRings.length > 0 && (
+              <HuddleRingToast
+                rings={huddleState.pendingRings}
+                spaces={spaces}
+                busy={huddleState.busy}
+                onJoin={huddleState.joinHuddleBySpace}
+                onDismiss={huddleState.dismissRing}
+              />
+            )}
+            {HUDDLES_ENABLED && huddleState.error && (
+              <HuddleErrorToast error={huddleState.error} onDismiss={huddleState.clearError} />
+            )}
+            <Toasts key={user.id} />
             <NotificationToasts
               stack={notificationToasts}
               onOpen={openNotificationToast}
               onDismiss={dismissNotificationToastById}
               onMore={openMoreNotificationToasts}
+              onDismissAll={dismissAllNotificationToasts}
             />
           </BottomNotices>
         </div>

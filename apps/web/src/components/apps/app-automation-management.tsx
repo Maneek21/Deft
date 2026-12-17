@@ -26,14 +26,14 @@ export function AppAutomationManagement({ installationId, onInspectRun }: { inst
   return <section className="space-y-3" aria-label="Scheduled App automations">
     <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div className="min-w-0"><h3 className="text-xs font-semibold">Scheduled automations</h3><p className="mt-1 text-[11px]" style={{ color: 'var(--outline)' }}>Host-governed daily runs with pinned resources, bounded retries, and receipts.</p></div>
-      {management && <span className="self-start rounded-full px-2 py-1 text-[10px] font-semibold uppercase" style={{ color: management.killSwitchEnabled ? 'var(--status-green)' : 'var(--status-amber)', background: 'var(--surface-container-high)' }}>{management.killSwitchEnabled ? 'Runner on' : 'Kill switch off'}</span>}
+      {management && <span className="self-start rounded-full px-2 py-1 text-[11px] font-semibold" style={{ color: management.killSwitchEnabled ? 'var(--status-done-fg)' : 'var(--status-review-fg)', background: management.killSwitchEnabled ? 'var(--status-done-bg)' : 'var(--status-review-bg)' }}>{management.killSwitchEnabled ? 'Runner on' : 'Kill switch off'}</span>}
     </div>
     {message && <p role="alert" className="rounded-lg px-3 py-2 text-[11px]" style={{ color: 'var(--error)', background: 'var(--danger-subtle)' }}>{message}</p>}
     {state.isLoading ? <div className="flex min-h-14 items-center justify-center"><Loader2 size={15} className="animate-spin" aria-label="Loading App automations" /></div>
       : state.error || !management ? <p role="alert" className="text-[11px]" style={{ color: 'var(--error)' }}>{state.error instanceof Error ? state.error.message : 'Automations did not load.'}</p>
         : management.definitions.length === 0 ? <div className="rounded-lg px-3 py-3 text-[11px]" style={{ background: 'var(--surface-container-high)', color: 'var(--outline)' }}><Clock3 size={14} className="mb-1.5" />No approved schedules yet. Open an automation-capable App action on a record to create one.</div>
           : <><ul className="space-y-2">{management.definitions.map((definition) => <AutomationRow key={definition.id} definition={definition} runnerEnabled={management.killSwitchEnabled} busy={busy === definition.id} onTransition={transition} onInspectRun={onInspectRun} />)}</ul>
-            {state.hasMore && <button type="button" className="deft-pill min-h-11" disabled={state.isLoadingMore} onClick={() => void state.loadMore()}>{state.isLoadingMore && <Loader2 size={13} className="animate-spin" />} Load older schedules</button>}
+            {state.hasMore && <button type="button" className="deft-btn deft-btn-secondary" disabled={state.isLoadingMore} onClick={() => void state.loadMore()}>{state.isLoadingMore && <Loader2 size={13} className="animate-spin" />} Load older schedules</button>}
           </>}
   </section>;
 }
@@ -51,7 +51,7 @@ function AutomationRow({ definition, runnerEnabled, busy, onTransition, onInspec
   return <li className="rounded-lg p-3 text-[11px]" style={{ background: 'var(--surface-container-high)' }}>
     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div className="min-w-0"><p className="font-semibold">{humanize(definition.automationRequestKey)}</p><p className="mt-0.5" style={{ color: 'var(--outline)' }}>Daily at {definition.schedule.localTime} · {definition.schedule.timezone}</p></div>
-      {mutable && <button type="button" className="deft-pill min-h-11 flex-shrink-0" disabled={busy} onClick={() => void onTransition(definition, active ? 'pause' : 'resume')}>{busy ? <Loader2 size={13} className="animate-spin" /> : active ? <Pause size={13} /> : <Play size={13} />} {active ? 'Pause' : 'Resume'}</button>}
+      {mutable && <button type="button" className="deft-btn deft-btn-secondary flex-shrink-0" disabled={busy} onClick={() => void onTransition(definition, active ? 'pause' : 'resume')}>{busy ? <Loader2 size={13} className="animate-spin" /> : active ? <Pause size={13} /> : <Play size={13} />} {active ? 'Pause' : 'Resume'}</button>}
     </div>
     <dl className="mt-3 grid gap-2 sm:grid-cols-3">
       <Fact label="Eligibility" value={definition.eligibility.status.replaceAll('_', ' ')} />

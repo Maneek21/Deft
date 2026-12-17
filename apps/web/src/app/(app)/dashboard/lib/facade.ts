@@ -14,6 +14,7 @@
  */
 import { api } from '@/lib/api';
 import { getUserTimezone } from '@/lib/time';
+import { actionFromApproval, type ApprovalAction } from '@/lib/approval-action';
 import { getApprovalMutationStatus, retryableApprovalMessage } from '@/lib/agent-action-presentation';
 import { resolvePrepReportName } from './dashboard-helpers';
 
@@ -30,6 +31,8 @@ export type UnreadSpace = {
   space_id: string; space_name: string; space_type: string;
   unread_count: number; last_message: string | null;
   last_message_by: string | null; last_message_at: string | null;
+  /** In a direct message: what the other one is (`agent` or a person). */
+  dm_kind?: string | null;
 };
 
 export type Project = {
@@ -38,7 +41,7 @@ export type Project = {
 };
 
 export type Activity = {
-  id: string; action: string; user_name: string | null;
+  id: string; action: string; user_name: string | null; user_kind?: string | null;
   task_number: number | null; task_title: string | null;
   task_prefix: string | null; new_value: string | null; created_at: string;
 };
@@ -84,7 +87,7 @@ export type AgentActivity = {
   created_at: string; error: string | null; agent_employee_id: string | null;
   /** True when the viewer can approve or reject it in the Inbox. */
   viewer_can_review?: boolean;
-};
+} & Partial<Pick<ApprovalAction, 'review_level' | 'connected_tool' | 'content_withheld' | 'content_redacted' | 'target' | 'proposer' | 'receipt' | 'requested_by_name'>>;
 
 export type AgentEmployeeBrief = { id: string; name: string };
 
@@ -111,7 +114,7 @@ export type DashboardAgentActivity = {
   error: string | null;
   employee_name: string | null;
   employee_slug: string | null;
-};
+} & Partial<Pick<ApprovalAction, 'proposer' | 'requested_by_name'>>;
 
 export type DashboardDecision = {
   id: string;
@@ -131,6 +134,7 @@ export type DashboardCore = {
   projects: Project[];
   attention?: DashboardAttention[];
   agent_activity?: DashboardAgentActivity[];
+  unread_notifications?: number;
   recent_decisions?: DashboardDecision[];
   calendar_events?: unknown[];
   github_activity?: unknown[];
@@ -211,8 +215,12 @@ export const widgetApi: WidgetApiFacade = {
     const r = await widgetApi.getInsightsResult();
     return r.ok ? r.data : null;
   },
-  getAgentActivityResult: () =>
-    fetchJson<AgentActivity[]>(api.get('/api/dashboard/agent-activity'), 'Couldn\u2019t load agent activity.'),
+  getAgentActivityResult: async () => {
+    const r = await fetchJson<AgentActivity[]>(api.get('/api/dashboard/agent-activity'), 'Couldn\u2019t load agent activity.');
+    return r.ok && Array.isArray(r.data)
+      ? { ok: true, data: r.data.map((row) => ({ ...row, ...actionFromApproval(row) }) as AgentActivity) }
+      : r;
+  },
   getAgentActivity: async () => {
     const r = await widgetApi.getAgentActivityResult();
     return r.ok ? r.data : [];

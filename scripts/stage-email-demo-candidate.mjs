@@ -116,15 +116,17 @@ const publicArchive = `deft-source-email-stage1-${sourceDigest}.tar.gz`;
 const sourceUrl = `https://demo.deft.ing/releases/${publicArchive}`;
 const declaredMigrations = [...readFileSync(resolve(source, 'packages/db/upgrades/manifest.ts'), 'utf8')
   .matchAll(/version:\s*'([^']+)',\s*file:\s*'([^']+)'/g)].map(match => ({ version: match[1], file: match[2] }));
-const neededMigrations = declaredMigrations.filter(item => /^0\.3\.0-preview\.(\d+)$/.test(item.version)
-  && Number(item.version.match(/\.(\d+)$/)[1]) > 56);
+// A schema version names its release, `0.3.0-preview.<release>`, or a second upgrade within a release,
+// `0.3.0-preview.<release>.<n>` (the manifest orders them). The release number is what is compared.
+const previewRelease = version => Number(/^0\.3\.0-preview\.(\d+)(?:\.\d+)?$/.exec(version ?? '')?.[1] ?? NaN);
+const neededMigrations = declaredMigrations.filter(item => previewRelease(item.version) > 56);
 if (!neededMigrations.length) throw new Error('No supported migrations after the observed demo56 baseline.');
 const targetSchema = declaredMigrations.at(-1)?.version;
-if (!/^0\.3\.0-preview\.\d+$/.test(targetSchema ?? '')) throw new Error('Unsupported frozen target schema identity.');
+if (!Number.isFinite(previewRelease(targetSchema))) throw new Error('Unsupported frozen target schema identity.');
 const declaredHealthSchema = readFileSync(resolve(source, 'apps/api/src/lib/agent-channel.ts'), 'utf8')
   .match(/export const DEFT_SCHEMA_HEAD\s*=\s*['"]([^'"]+)['"]/u)?.[1];
 if (declaredHealthSchema !== targetSchema) throw new Error(`Declared health schema ${declaredHealthSchema ?? 'missing'} does not match migration target ${targetSchema}.`);
-if (ownerConnections && Number(targetSchema?.match(/\.(\d+)$/)?.[1]) < 60) throw new Error('Owner connections require a frozen supported preview60+ manifest.');
+if (ownerConnections && previewRelease(targetSchema) < 60) throw new Error('Owner connections require a frozen supported preview60+ manifest.');
 const manifestPath = resolve(output, 'candidate-manifest.json');
 const manifest = {
   schema_version: 'deft.demo_candidate.v1', provisional: true, created_at: new Date().toISOString(),

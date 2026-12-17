@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { HIGHLIGHTS } from '@deft/shared';
+import { over, ratio, resolve, SURFACES, tokensFor } from '../ui-tests/theme-tokens';
 import { renderExperienceView, clearExperienceView, flushExperienceInputs, suspendExperienceView, EXPERIENCE_RENDERER_CSS, type ExperienceUiEvent, type ExperienceDocumentContext } from './app-experience-renderer';
 import type { ExperienceView, ExperienceNode } from './app-experience-bridge';
 
@@ -345,16 +347,48 @@ test('primary action tokens keep small button text at 4.5:1 in both themes',()=>
   const first=luminance(foreground),second=luminance(background);
   return (Math.max(first,second)+0.05)/(Math.min(first,second)+0.05);
  };
- const declarations=(name:string)=>[...EXPERIENCE_RENDERER_CSS.matchAll(new RegExp(`--${name}:(#[0-9a-fA-F]{6})`,'gu'))].map(match=>match[1]);
- for(const name of ['ex-primary-fill','ex-primary-text','ex-primary-hover']){
-  assert.equal(declarations(name).length,2,`${name} declares a dark and a light value`);
- }
+ // Fill, hover and white text come from the page together (ui-tests/highlight.test.ts measures them in all six
+ // highlights); with no tokens on the page the fixed fallbacks are used together.
+ const fallback=(name:string,token:string)=>{
+  const found=[...EXPERIENCE_RENDERER_CSS.matchAll(new RegExp(`--${name}:var\\(--${token},(#[0-9a-fA-F]{6})\\)`,'gu'))].map(match=>match[1]);
+  assert.equal(found.length,1,`${name} is one declaration, of --${token} with a fallback`);
+  assert.equal(EXPERIENCE_RENDERER_CSS.split(`--${name}:`).length,2,`nothing sets ${name} again`);
+  return found[0];
+ };
+ const fill=fallback('ex-primary-fill','accent-fill'),hover=fallback('ex-primary-hover','accent-hover');
+ assert.equal(EXPERIENCE_RENDERER_CSS.split('--ex-primary-text:#FFFFFF').length,2,'white text, once');
+ assert.equal(EXPERIENCE_RENDERER_CSS.split('--ex-primary-text:').length,2);
  assert.match(EXPERIENCE_RENDERER_CSS,/\.ex-button-primary:hover:not\(:disabled\),\.deft-experience button\[data-record-primary\]:hover:not\(:disabled\)\s*\{[^}]*background-color:var\(--ex-primary-hover\)/);
  assert.match(EXPERIENCE_RENDERER_CSS,/\.deft-experience button\s*\{[^}]*background:var\(--ex-primary-fill\)[^}]*color:var\(--ex-primary-text\)/);
- for(let index=0;index<2;index++){
-  const fill=declarations('ex-primary-fill')[index],text=declarations('ex-primary-text')[index],hover=declarations('ex-primary-hover')[index];
-  assert.ok(contrast(text,fill)>=4.5,`${text} on ${fill}`);
-  assert.ok(contrast(text,hover)>=4.5,`${text} on hover ${hover}`);
+ assert.ok(contrast('#FFFFFF',fill)>=4.5,`white on ${fill}`);
+ assert.ok(contrast('#FFFFFF',hover)>=4.5,`white on hover ${hover}`);
+});
+
+test('a ticked row of an app list has the edge of every ticked box',()=>{
+ assert.match(EXPERIENCE_RENDERER_CSS,/\[aria-pressed=true\]::before \{ content:'✓'; background:var\(--accent-fill\); border-color:var\(--primary-container\);/u);
+});
+
+test('a main button of an app shows its edge on every surface, at rest and under the pointer',()=>{
+ const css=EXPERIENCE_RENDERER_CSS;
+ const root=/\.deft-experience \{([^}]*)\}/u.exec(css)![1]!;
+ const own=Object.fromEntries([...root.matchAll(/(--[\w-]+):((?:[^;(]|\([^)]*\))+)/gu)].map(match=>[match[1]!,match[2]!.trim()]));
+ // Every rule that names this main button, in order; the last declaration of each property is what is drawn.
+ const drawn=(button:string,hover:boolean)=>{
+  const found:Record<string,string>={};
+  for(const rule of css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)){
+   const selectors=rule[1]!.split(/,(?![^(]*\))/u).map(selector=>selector.trim());
+   if(!selectors.some(selector=>['button',button].flatMap(name=>[name,...(hover?[`${name}:hover`,`${name}:hover:not(:disabled)`]:[])]).includes(selector.replace('.deft-experience ',''))))continue;
+   for(const [property,value] of rule[2]!.split(/;(?![^(]*\))/u).map(line=>line.split(/:(.*)/su).map(part=>part?.trim())))if(property)found[property]=value!;
+  }
+  return {fill:found['background-color']??found.background!,line:found['border-color']};
+ };
+ for(const button of ['.ex-button-primary','button[data-record-primary]'])for(const highlight of HIGHLIGHTS)for(const theme of ['light','dark'] as const)for(const hover of [false,true]){
+  const tokens={...tokensFor(theme,highlight),...own},{fill,line}=drawn(button,hover);
+  assert.equal(fill,hover?'var(--ex-primary-hover)':'var(--ex-primary-fill)',`${button}: its fill`);
+  // The button's own border, drawn over its fill: the outermost pixel.
+  assert.ok(line,`${button}: a line on the edge${hover?' under the pointer':''}`);
+  const edge=over(resolve(tokens,line),resolve(tokens,fill));
+  for(const surface of SURFACES)assert.ok(ratio(edge,resolve(tokens,surface))>=3,`${button} ${highlight} ${theme}${hover?' hover':''} on ${surface}: ${ratio(edge,resolve(tokens,surface)).toFixed(2)}`);
  }
 });
 
@@ -384,6 +418,7 @@ test('phone document toolbar becomes a grid so the subject wraps at its real wid
   assert.ok(EXPERIENCE_RENDERER_CSS.includes('.deft-experience .ex-stack-document>.ex-stack-toolbar:has(.ex-menu)') && EXPERIENCE_RENDERER_CSS.includes('flex-wrap:wrap'));
 });
 test('renderer excludes checkboxes/radios from full-width input rule and keeps checkbox rows 44px (UI-15)', () => {
-  assert.match(EXPERIENCE_RENDERER_CSS, /\.deft-experience input:not\(\[type="checkbox"\]\):not\(\[type="radio"\]\),\.deft-experience textarea \{[^}]*width:100%/);
+  // Its weight is that of the class alone, so a search, inline or record field's own rule wins over it.
+  assert.match(EXPERIENCE_RENDERER_CSS, /\.deft-experience :where\(input:not\(\[type="checkbox"\]\):not\(\[type="radio"\]\),textarea\) \{[^}]*width:100%/);
   assert.match(EXPERIENCE_RENDERER_CSS, /\.deft-experience label:has\(> input\[type="checkbox"\]\),\.deft-experience label:has\(> input\[type="radio"\]\) \{[^}]*min-height:44px/);
 });

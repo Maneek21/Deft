@@ -27,11 +27,10 @@ const tailwind = require('@tailwindcss/postcss');
 // - the card's title and description are the size of the page's row titles and descriptions;
 // - nothing overflows sideways.
 
-/** Files whose class names Tailwind must see, relative to src/app/globals.css. The last one arrives with the fix. */
+/** Files whose class names Tailwind must see, relative to src/app/globals.css. */
 const SOURCES = [
   '../components/browser-notification-settings.tsx',
   '../../test/mounted/notification-card-harness.tsx',
-  '../components/control-sizes.ts',
 ].filter((file) => existsSync(path.join(web, 'src/app', file)));
 
 async function assets() {
@@ -141,8 +140,13 @@ test('Browser notifications card: one height, one text size per kind, the page\'
               // One height for every control in the card: the height of the page's own buttons.
               const controls = [...m.actions, ...m.chips, ...m.times];
               assert.equal(controls.length, enabled ? 10 : 1, `${where}: the controls of this state are on the page`);
-              for (const control of controls) {
+              // Under 720 px the buttons and chips are slim (170); the two times are fields and keep 44 px there.
+              for (const control of [...m.actions, ...m.chips]) {
                 assert.ok(near(control.height, m.page.button.height), `${where}: "${control.label}" is ${control.height}px tall, the page's buttons are ${m.page.button.height}px`);
+              }
+              for (const time of m.times) {
+                const expected = width <= 720 ? 44 : m.page.button.height;
+                assert.ok(near(time.height, expected), `${where}: "${time.label}" is ${time.height}px tall, ${expected}px expected`);
               }
               // One text size per kind; buttons and chips take the page buttons' size.
               for (const control of [...m.actions, ...m.chips]) {
@@ -175,7 +179,9 @@ test('Browser notifications card: one height, one text size per kind, the page\'
                 assert.ok(until.right <= m.section.right, `${where}: the times stay inside the section`);
                 // The Enabled badge has the box of the Enable button it replaces, and the remove button is a square of that height.
                 assert.ok(near(m.badge.height, m.page.button.height), `${where}: the Enabled badge is ${m.badge.height}px tall`);
-                assert.ok(near(m.remove.height, m.page.button.height) && near(m.remove.right - m.remove.left, m.remove.height), `${where}: the remove button is a ${m.page.button.height}px square`);
+                // An icon button keeps its 44 px square where the buttons with words are slim (170).
+                const square = width <= 720 ? 44 : m.page.button.height;
+                assert.ok(near(m.remove.height, square) && near(m.remove.right - m.remove.left, m.remove.height), `${where}: the remove button is a ${square}px square`);
                 // At phone width the times go on their own row, under the label.
                 if (width < 640) assert.ok(from.top >= m.quietLabel.bottom - 1, `${where}: the times sit under the "Quiet hours" label`);
                 // A chip that is on is told apart from one that is off, to the eye and to a screen reader.

@@ -59,6 +59,14 @@ function formatByteSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/**
+ * What the dialog says for a refusal the server names by code, where its own text says less than the person needs.
+ * IMPORT_TIMEOUT (api lib/document-import-worker-runner.ts): the import ran out of time and nothing was added.
+ */
+export const IMPORT_TIMEOUT_MESSAGE = 'The import took too long and nothing was added. Try again.';
+// A Map, so a code from the server such as "constructor" finds nothing of an object's own.
+const MESSAGES_BY_CODE: ReadonlyMap<string, string> = new Map([['IMPORT_TIMEOUT', IMPORT_TIMEOUT_MESSAGE]]);
+
 /** Uploads `file` as raw binary stream to POST /api/documents/import and returns the report or error message. */
 export async function submitDocumentImport(
   file: File,
@@ -73,13 +81,14 @@ export async function submitDocumentImport(
       headers: { 'Content-Type': 'application/octet-stream' },
       body: file,
     });
-    const body = await res.json().catch(() => null) as { import?: DocumentImportReport; error?: unknown } | null;
+    const body = await res.json().catch(() => null) as { import?: DocumentImportReport; error?: unknown; code?: unknown } | null;
     if (res.ok && body?.import) {
       return { ok: true, report: body.import };
     }
+    const byCode = typeof body?.code === 'string' ? MESSAGES_BY_CODE.get(body.code) : undefined;
     return {
       ok: false,
-      message: typeof body?.error === 'string' && body.error.trim() ? body.error : 'Could not import this file.',
+      message: byCode ?? (typeof body?.error === 'string' && body.error.trim() ? body.error : 'Could not import this file.'),
     };
   } catch {
     return { ok: false, message: 'Could not reach the server. Check your connection and try again.' };
@@ -245,8 +254,8 @@ export function DocumentImportDialog({
     >
       {report ? (
         <div className="flex flex-col gap-3 text-[13px]" style={{ color: 'var(--on-surface)' }}>
-          <div className="flex items-start gap-2.5 rounded-xl border p-3" style={{ borderColor: 'var(--outline-variant)', background: 'var(--surface-container-low)' }}>
-            <CheckCircle2 size={18} strokeWidth={1.75} className="mt-0.5 shrink-0" style={{ color: 'var(--primary)' }} />
+          <div className="flex items-start gap-2.5 rounded-md border p-3" style={{ borderColor: 'var(--ghost-border)', background: 'var(--surface-container-low)' }}>
+            <CheckCircle2 size={18} strokeWidth={1.75} className="mt-0.5 shrink-0" style={{ color: 'var(--status-green)' }} />
             <div className="min-w-0 flex-1">
               <p className="font-medium">
                 Imported {report.documents.length} {report.documents.length === 1 ? 'document' : 'documents'}
@@ -264,7 +273,7 @@ export function DocumentImportDialog({
           {report.documents.length > 0 && (
             <div className="flex flex-col gap-1">
               <p className="text-[12px] font-medium" style={{ color: 'var(--on-surface-variant)' }}>Created documents</p>
-              <ul className="max-h-40 overflow-y-auto rounded-lg border p-2 text-[12.5px]" style={{ borderColor: 'var(--outline-variant)' }}>
+              <ul className="max-h-40 overflow-y-auto rounded-md border px-3 py-2 text-[13px]" style={{ borderColor: 'var(--ghost-border)' }}>
                 {report.documents.slice(0, 25).map((doc) => (
                   <li key={doc.id} className="truncate py-0.5">
                     <Link
@@ -360,8 +369,8 @@ export function DocumentImportDialog({
               type="button"
               disabled={importing}
               onClick={() => fileInputRef.current?.click()}
-              className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed px-4 py-6 text-center hover:bg-[var(--bg-hover)] disabled:opacity-50"
-              style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+              className="flex flex-col items-center justify-center gap-1.5 rounded-md border border-dashed px-4 py-6 text-center hover:bg-[var(--bg-hover)] disabled:opacity-50"
+              style={{ borderColor: 'var(--input-border)', color: 'var(--on-surface)' }}
             >
               {file ? <FileUp size={20} strokeWidth={1.5} /> : <Upload size={20} strokeWidth={1.5} />}
               <span className="font-medium">

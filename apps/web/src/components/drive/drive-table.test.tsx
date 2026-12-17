@@ -54,7 +54,7 @@ test('a hidden editor gives an empty Edited by cell and never their id; a known 
   assert.doesNotMatch(markup, /u-ana/);
   assert.match(markup, /Ana Rao/);
   assert.ok((markup.match(/data-col="edited-by"/g) ?? []).length >= 3, 'an Edited by cell per row');
-  assert.ok(markup.includes('<div role="gridcell" data-col="edited-by" class="hidden min-w-0 items-center gap-2 md:flex"></div>'), 'an empty cell for the hidden editor');
+  assert.ok(markup.includes('<div role="gridcell" data-col="edited-by" class="hidden min-w-0 items-center gap-2 lg:flex"></div>'), 'an empty cell for the hidden editor');
 });
 
 test('an empty title reads "Untitled", folders count their items and parent pages their sub-pages', () => {

@@ -45,6 +45,8 @@ import { errorResult, textResult } from './types.js';
 import { citedMessageRefusal, employeeCanReadCitedMessage } from './cited-message.js';
 import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
 import { citedWikiSourceRefusal, wikiCreateProposalTarget, wikiTargetUnavailableResult, wikiUpdateProposalTarget } from './wiki-create.js';
+import { projectForNewTask } from './writes.js';
+import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 import { emitTaskAgentProgress } from '../../socket.js';
 import {
   upsertAttentionItem,
@@ -472,6 +474,14 @@ export async function requestHumanApproval(
     if (roomRefusal) return roomRefusal;
   }
 
+  // As task_create itself does: the project is settled now, not when it is approved.
+  let taskProject: { project_id: string } | null = null;
+  if (normalized.action === 'task_create') {
+    const project = await projectForNewTask(ctx, normalized.params.project_id);
+    if ('refusal' in project) return errorResult(project.refusal);
+    taskProject = { project_id: project.projectId };
+  }
+
   const [emp] = await db
     .select({
       created_by: agentEmployees.created_by,
@@ -515,6 +525,7 @@ export async function requestHumanApproval(
       action: normalized.action,
       params: {
         ...normalized.params,
+        ...taskProject,
         summary,
         requested_by_agent: ctx.employee_slug,
       },
@@ -523,6 +534,7 @@ export async function requestHumanApproval(
     })
     .returning({ id: agentActions.id });
 
+  await raiseApprovalAttention(ctx.org_id, row!.id);
   return textResult({
     ok: true,
     action_id: row!.id,

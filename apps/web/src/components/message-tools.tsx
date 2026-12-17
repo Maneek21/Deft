@@ -1,0 +1,61 @@
+'use client';
+
+import { useEffect, useRef, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+
+/** Where an arrow key, Home or End goes among `count` things in a row, from `at`; null for another key. */
+function nextPlace(key: string, at: number, count: number, back: string, on: string): number | null {
+  if (key === back) return (at - 1 + count) % count;
+  if (key === on) return (at + 1) % count;
+  if (key === 'Home') return 0;
+  return key === 'End' ? count - 1 : null;
+}
+
+/** The arrow keys in the tools of a message, which are one Tab stop. A key in a popup of theirs is not for them. */
+export function moveInToolbar(event: KeyboardEvent<HTMLElement>) {
+  const tools = [...event.currentTarget.querySelectorAll<HTMLElement>(':scope > button, :scope > div > button')];
+  const at = tools.indexOf(event.target as HTMLElement);
+  const next = at < 0 ? null : nextPlace(event.key, at, tools.length, 'ArrowLeft', 'ArrowRight');
+  if (next === null) return;
+  event.preventDefault();
+  tools[next]!.focus();
+}
+
+/** What the arrow keys move between in a message's menu. */
+const MENU_ITEMS = 'button:not(:disabled), a[role="menuitem"]';
+
+/**
+ * The items of a message's menu: the first takes the focus, the arrow keys move between them, and Tab leaves. Once the
+ * menu is gone the focus is back at its button, unless it has moved on (to a dialog, or to what was pressed). An item may
+ * be a button, or a link that is a menu item (one that opens a page).
+ */
+export function MenuKeys({ returnRef, onLeave, children }: { returnRef: RefObject<HTMLElement | null>; onLeave: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>(MENU_ITEMS)?.focus({ preventScroll: true });
+    return () => {
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) returnRef.current?.focus({ preventScroll: true });
+      });
+    };
+  }, [returnRef]);
+  return (
+    <div
+      ref={ref}
+      onKeyDown={(event) => {
+        if (event.key === 'Tab') {
+          event.preventDefault();
+          onLeave();
+          return;
+        }
+        const items = [...event.currentTarget.querySelectorAll<HTMLElement>(MENU_ITEMS)];
+        const at = items.indexOf(event.target as HTMLElement);
+        const next = at < 0 ? null : nextPlace(event.key, at, items.length, 'ArrowUp', 'ArrowDown');
+        if (next === null) return;
+        event.preventDefault();
+        items[next]!.focus();
+      }}
+    >
+      {children}
+    </div>
+  );
+}

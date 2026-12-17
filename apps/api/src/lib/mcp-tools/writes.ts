@@ -68,6 +68,7 @@ import { isPostMessagesOnly, postingOnlyWriteAllowedSql } from '../agent-posting
 import { verifiedCitedMessage } from './cited-message.js';
 import { currentAgentChannelEventAuthoritySql, currentEmployeeSpaceAuthoritySql } from '../agent-channel-authority.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG } from '../ensure-defty-membership.js';
+import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 import {
   employeeProjectAccessAllows,
   loadEmployeeProjectAccess,
@@ -86,6 +87,8 @@ async function insertAutoExecActionRow(
   toolName: string,
   args: Record<string, unknown>,
   ctx: ToolContext,
+  /** The message this call was made for (`deliveredId` of `verifiedCitedMessage`): its room shows the receipt. */
+  citedMessageId: string | null | undefined,
 ): Promise<string | null> {
   try {
     const shadowUserId = await getShadowUserId(ctx.employee_id);
@@ -99,6 +102,7 @@ async function insertAutoExecActionRow(
         agent_employee_id: ctx.employee_id,
         channel_event_id: ctx.channel_event_id,
         runtime_request_key: ctx.runtime_request_key,
+        ...(citedMessageId ? { message_id: citedMessageId } : {}),
         source: 'mcp',
         action: toolName,
         params: args,
@@ -242,6 +246,7 @@ async function queueAction(
     })
     .returning({ id: agentActions.id });
   if (!row?.id) return errorResult(`queueAction: insert returned no row`);
+  await raiseApprovalAttention(ctx.org_id, row.id);
   return asPseudoResult(row.id, QUEUE_MESSAGE);
 }
 
@@ -421,6 +426,7 @@ export async function executeTaskCreate(
     skipReceipt?: boolean;
     actionId?: string | null;
     sourceReaderUserId?: string | null;
+    citedMessageId?: string | null;
   },
 ): Promise<ToolResult> {
   if (!args.title?.trim()) return errorResult('task_create requires title');
@@ -571,6 +577,7 @@ export async function executeTaskCreate(
         'task_create',
         args as Record<string, unknown>,
         ctx,
+        opts?.citedMessageId,
       );
       await patchActionResult(actionId, resultPayload);
       if (actionId) {
@@ -596,6 +603,29 @@ export async function executeTaskCreate(
 }
 
 /**
+ * The project a new task of this agent goes to: the one it names, when it may
+ * add tasks there, or its default. Settled before a proposal is stored, so the
+ * project the card names is the one the task lands in, also when the default
+ * changes before someone approves it. Access is checked again then.
+ */
+export async function projectForNewTask(
+  ctx: ToolContext, requested: unknown,
+): Promise<{ projectId: string } | { refusal: string }> {
+  const access = await loadEmployeeProjectAccess(ctx);
+  const named = typeof requested === 'string' ? requested : null;
+  if (
+    !access.resolved
+    || (requested && (!named || !employeeProjectAccessAllows(access, named) || !(await verifyProjectInOrg(named, ctx.org_id))))
+  ) {
+    return { refusal: 'task_create: project not found' };
+  }
+  // With no project the task could only fail after someone approved it, so the
+  // agent hears about it now and nothing reaches the Inbox.
+  const projectId = named || await defaultTaskProjectId(ctx.org_id, access);
+  return projectId ? { projectId } : { refusal: noTaskProjectMessage(access) };
+}
+
+/**
  * Public MCP tool handler — does the trust-gating check, then either
  * dispatches to the inner executor or queues an approval.
  */
@@ -609,27 +639,14 @@ export async function taskCreate(
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
   if ('refusal' in cited) return errorResult(`task_create: ${cited.refusal}`);
 
-  const projectAccess = await loadEmployeeProjectAccess(ctx);
-  if (
-    !projectAccess.resolved
-    || (args.project_id && (
-      !employeeProjectAccessAllows(projectAccess, args.project_id)
-      || !(await verifyProjectInOrg(args.project_id, ctx.org_id))
-    ))
-  ) {
-    return errorResult('task_create: project not found');
-  }
-  // With no project the task could only fail after someone approved it, so the
-  // agent hears about it now and nothing reaches the Inbox.
-  if (!args.project_id && !(await defaultTaskProjectId(ctx.org_id, projectAccess))) {
-    return errorResult(noTaskProjectMessage(projectAccess));
-  }
+  const project = await projectForNewTask(ctx, args.project_id);
+  if ('refusal' in project) return errorResult(project.refusal);
 
   if (!shouldAutoExecute('task_create', ctx.trust_level)) {
-    return queueAction('task_create', args as Record<string, unknown>, ctx, cited.messageId);
+    return queueAction('task_create', { ...args, project_id: project.projectId } as Record<string, unknown>, ctx, cited.messageId);
   }
 
-  return executeTaskCreate(args, ctx);
+  return executeTaskCreate(args, ctx, { citedMessageId: cited.deliveredId });
 }
 
 // ─── task_update ──────────────────────────────────────────────────────────
@@ -662,7 +679,7 @@ function parseDueDate(value: string | null | undefined): Date | null | undefined
 export async function executeTaskUpdate(
   args: TaskUpdateArgs,
   ctx: ToolContext,
-  opts?: { skipReceipt?: boolean; actionId?: string | null; commentId?: string; sourceReaderUserId?: string | null },
+  opts?: { skipReceipt?: boolean; actionId?: string | null; commentId?: string; sourceReaderUserId?: string | null; citedMessageId?: string | null },
 ): Promise<ToolResult> {
   if (!args.task_id) return errorResult('task_update requires task_id');
   if (!args.patch || Object.keys(args.patch).length === 0) {
@@ -922,6 +939,7 @@ export async function executeTaskUpdate(
         'task_update',
         args as Record<string, unknown>,
         ctx,
+        opts?.citedMessageId,
       );
       await patchActionResult(actionId, resultPayload);
       if (actionId) {
@@ -971,7 +989,7 @@ export async function taskUpdate(
     return queueAction('task_update', args as Record<string, unknown>, ctx, cited.messageId);
   }
 
-  return executeTaskUpdate(args, ctx);
+  return executeTaskUpdate(args, ctx, { citedMessageId: cited.deliveredId });
 }
 
 // ─── message_post ─────────────────────────────────────────────────────────
@@ -988,7 +1006,7 @@ export type MessagePostArgs = {
 export async function executeMessagePost(
   args: MessagePostArgs,
   ctx: ToolContext,
-  opts?: { skipReceipt?: boolean },
+  opts?: { skipReceipt?: boolean; citedMessageId?: string | null },
 ): Promise<ToolResult> {
   if (!args.space_id) return errorResult('message_post requires space_id');
   if (!args.content?.trim()) return errorResult('message_post requires content');
@@ -1064,6 +1082,7 @@ export async function executeMessagePost(
         'message_post',
         args as Record<string, unknown>,
         ctx,
+        opts?.citedMessageId,
       );
       await patchActionResult(actionId, resultPayload);
       if (actionId) {
@@ -1115,7 +1134,7 @@ export async function messagePost(
     return queueAction('message_post', args as Record<string, unknown>, ctx, cited.messageId);
   }
 
-  return executeMessagePost(args, ctx);
+  return executeMessagePost(args, ctx, { citedMessageId: cited.deliveredId });
 }
 
 /**
@@ -1287,7 +1306,7 @@ export async function sendMessage(
     );
   }
 
-  return executeSendMessage({ orgId: ctx.org_id, spaceId, content, parentId, ctx });
+  return executeSendMessage({ orgId: ctx.org_id, spaceId, content, parentId, ctx }, { citedMessageId: cited.deliveredId });
 }
 
 export async function executeSendMessage(opts: {
@@ -1297,7 +1316,7 @@ export async function executeSendMessage(opts: {
   parentId: string | null;
   ctx: ToolContext;
   messageId?: string;
-}, execOpts?: { skipReceipt?: boolean }): Promise<ToolResult> {
+}, execOpts?: { skipReceipt?: boolean; citedMessageId?: string | null }): Promise<ToolResult> {
   const { orgId, spaceId, content, ctx } = opts;
   let parentId = opts.parentId;
   const referenceError = await employeeMentionWriteError('send_message', { content }, ctx);
@@ -1390,6 +1409,7 @@ export async function executeSendMessage(opts: {
         'send_message',
         { space_id: spaceId, content, parent_id: parentId } as Record<string, unknown>,
         ctx,
+        execOpts?.citedMessageId,
       );
       await patchActionResult(actionId, resultPayload);
       if (actionId) {

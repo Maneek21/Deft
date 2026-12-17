@@ -100,6 +100,29 @@ export const docFolders = pgTable('doc_folders', {
   unique('doc_folders_org_drive_id_key').on(t.org_id, t.drive_id, t.id),
 ]);
 
+/** A chat's folder (upgrade 0.3.0-preview.170.1): the chat's members hold
+ * `role` on the folder and everything under it, never on the rest of its
+ * drive and never `full` (the access check, apps/api/src/lib/document-access-sql.ts).
+ * One per chat. The upgrade holds what this mirror leaves out: the
+ * org-qualified drive and folder keys (removed with them), the CHECKs and the
+ * principal check trigger (the chat is one of the row's workspace's spaces
+ * when it is written). Unlinking deletes the row. */
+export const docFolderLinks = pgTable('doc_folder_links', {
+  id: id(),
+  org_id: text('org_id').notNull(),
+  drive_id: text('drive_id').notNull(),
+  folder_id: text('folder_id').notNull(),
+  principal_type: text('principal_type').$type<'space'>().notNull(),
+  principal_id: text('principal_id').notNull(),
+  role: text('role').$type<DocShareRole>().notNull(),
+  linked_by: text('linked_by'),
+  created_at: createdAt(),
+  updated_at: updatedAt(),
+}, (t) => [
+  uniqueIndex('doc_folder_links_space_uidx').on(t.org_id, t.principal_id),
+  index('doc_folder_links_drive_folder_idx').on(t.drive_id, t.folder_id),
+]);
+
 /** A document is in a folder or under a parent document, never both, and in
  * the same drive as either. `ydoc_state` is the live-editing state and
  * `content_json` / `content_text` its stored copies. `revision` counts content
@@ -458,6 +481,7 @@ export const documentBlockAuthors = pgTable('document_block_authors', {
 export type DriveRow = typeof drives.$inferSelect;
 export type DriveMemberRow = typeof driveMembers.$inferSelect;
 export type DocFolderRow = typeof docFolders.$inferSelect;
+export type DocFolderLinkRow = typeof docFolderLinks.$inferSelect;
 export type DocumentRow = typeof documents.$inferSelect;
 export type DocumentSpreadsheetRow = typeof documentSpreadsheets.$inferSelect;
 export type DocumentShareRow = typeof documentShares.$inferSelect;

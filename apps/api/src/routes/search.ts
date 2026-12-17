@@ -1,9 +1,11 @@
 import { Hono } from 'hono';
-import { eq, and, ilike, desc, or, gte, lte, isNotNull, sql } from 'drizzle-orm';
+import { eq, and, ilike, desc, or, gte, lte, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { tasks, projects, spaces, users, messages, orgMembers, tags, spaceMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
-import { retrieveContext, type ContextResult } from '../lib/retrieve-context.js';
+import {
+  contextQuerySearches, retrieveContext, startContextEmbedding, type ContextResult,
+} from '../lib/retrieve-context.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { visibleDocumentCondition } from '../lib/document-access.js';
 import { visibleDocumentKindCondition } from '../lib/sheets-flag.js';
@@ -12,7 +14,7 @@ import { messageSearchMatch } from '../lib/message-search-match.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { liveProjectSql } from '../lib/my-tasks.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
-import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
+import { fullWorkspaceViewSql, personVisibleSql, visibleEmailSql, type PeopleViewer } from '../lib/people-visibility-sql.js';
 import { unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { humanModuleActor } from '../lib/module-service.js';
 import { searchAuthorizedModuleResourcesWithDiagnostics as searchModuleRecords } from '../lib/resource-search-service.js';
@@ -70,7 +72,7 @@ export function decodeMessageCursor(raw: string): MessageCursor | null {
  */
 export async function searchMessagesPage(i: {
   user: MessageSearchUser; q: string; filters?: MessageSearchFilters; cursor?: MessageCursor | null; limit: number;
-}): Promise<{ messages: Array<{ id: string; content: string; user_name: string; space_id: string; space_name: string; created_at: Date }>; next_cursor: string | null }> {
+}): Promise<{ messages: Array<{ id: string; content: string; user_name: string; user_kind: 'human' | 'agent' | 'system'; space_id: string; space_name: string; created_at: Date }>; next_cursor: string | null }> {
   const { user, q, filters = {}, cursor, limit } = i;
   const readableSpace = or(isNotNull(spaceMembers.id), unjoinedPublicSpaceReadableSql(user.id));
   const conditions: any[] = [
@@ -86,7 +88,7 @@ export async function searchMessagesPage(i: {
 
   const rows = await db.select({
     id: messages.id, content: messages.content,
-    user_name: users.name, space_id: messages.space_id,
+    user_name: users.name, user_kind: users.kind, space_id: messages.space_id,
     space_name: spaces.name,
     created_at: messages.created_at,
     cursor_at: sql<string>`to_char(${messages.created_at}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`,
@@ -145,12 +147,87 @@ export function searchRouteDocumentsQuery(i: { orgId: string; userId: string; q:
     .limit(i.limit ?? 8);
 }
 
+/**
+ * The people group of GET /api/search: active members only (a removed member
+ * is not listed). A guest finds only the people who share a space with them,
+ * by name only, and sees no email address but their own
+ * (lib/people-visibility.ts).
+ *
+ * One statement. The caller's view is read live inside it
+ * (fullWorkspaceViewSql: their active org_members role here, or the agent
+ * fallback with no membership), once, in a WITH query; never from the
+ * session or token, and never kept between requests. It is the same rule as
+ * `peopleViewer`, without a separate lookup first.
+ *
+ * The statement is the old full-view select and the old guest select, each
+ * exactly as before with its own LIMIT 5, joined by UNION ALL. Each is gated
+ * by the live view (true for one, false for the other, never null), so only
+ * one of them reads rows. A gate that reads no table is a one-time check, so
+ * PostgreSQL plans each select as it planned it before and the five people
+ * come back in the same order.
+ */
+export function searchPeopleGroupStatement(i: { orgId: string; userId: string; q: string }): SQL {
+  const pattern = `%${escapeSearchLike(i.q)}%`;
+  const fullView = sql`(SELECT full_view FROM search_people_viewer)`;
+  // The two views. Which one applies comes only from the live gate above.
+  const fullViewer: PeopleViewer = { orgId: i.orgId, userId: i.userId, guest: false };
+  const guestViewer: PeopleViewer = { orgId: i.orgId, userId: i.userId, guest: true };
+  const select = (viewer: PeopleViewer, gate: SQL) => db.select({
+    id: users.id, name: users.name,
+    email: sql<string | null>`${visibleEmailSql(viewer, users.id, users.email)}`.as('email'),
+    avatar_url: users.avatar_url,
+  })
+    .from(users)
+    .innerJoin(orgMembers, eq(users.id, orgMembers.user_id))
+    .where(and(
+      eq(orgMembers.org_id, i.orgId),
+      eq(orgMembers.is_active, true),
+      visibleLiveMemberForOrg(orgMembers.org_id),
+      personVisibleSql(viewer, users.id),
+      viewer.guest ? ilike(users.name, pattern) : or(ilike(users.name, pattern), ilike(users.email, pattern)),
+      gate,
+    ))
+    .limit(5);
+  return sql`WITH search_people_viewer AS (SELECT ${fullWorkspaceViewSql(i.userId, sql`${i.orgId}`)} AS full_view)
+    (${select(fullViewer, sql`${fullView}`)}) UNION ALL (${select(guestViewer, sql`NOT ${fullView}`)})`;
+}
+
+type SearchPerson = { id: string; name: string; email: string | null; avatar_url: string | null };
+
+/** The people group of GET /api/search (searchPeopleGroupStatement), as rows. */
+export async function searchPeopleGroup(i: { orgId: string; userId: string; q: string }): Promise<SearchPerson[]> {
+  const result = await db.execute(searchPeopleGroupStatement(i));
+  return ((result as unknown as { rows?: SearchPerson[] }).rows ?? []).map((row) => ({
+    id: row.id, name: row.name, email: row.email, avatar_url: row.avatar_url,
+  }));
+}
+
 function messageFilters(c: { req: { query: (name: string) => string | undefined } }): MessageSearchFilters {
   return {
     authorId: c.req.query('author_id') || undefined,
     spaceId: c.req.query('space_id') || undefined,
     dateFrom: c.req.query('date_from') || undefined,
     dateTo: c.req.query('date_to') || undefined,
+  };
+}
+
+/**
+ * Runs reads at most `size` at a time, in the order they were asked for; a
+ * finished read hands its turn straight to the next one waiting.
+ */
+export function boundedReads(size: number) {
+  let running = 0;
+  const waiting: Array<() => void> = [];
+  return async function run<T>(read: () => Promise<T>): Promise<T> {
+    if (running < size) running += 1;
+    else await new Promise<void>((resolve) => waiting.push(resolve));
+    try {
+      return await read();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else running -= 1;
+    }
   };
 }
 
@@ -214,12 +291,42 @@ searchRoutes.get('/', async (c) => {
       return c.json({ error: 'date_from and date_to must be dates', code: 'VALIDATION_ERROR' }, 400);
     }
 
+    // Every check has passed: from here on the request reads. The knowledge
+    // groups' query embedding is asked for first, so that the provider's
+    // round trip overlaps the reads below. It is the one request
+    // retrieveContext would make itself (same text, same workspace; none for
+    // a query too short to search) and holds no database connection while it
+    // waits. If the request fails before retrieveContext uses it, it is dropped.
+    const knowledgeTypes: Array<'wiki' | 'notes' | 'decisions'> = ['wiki', 'notes', 'decisions'];
+    const embedding = startContextEmbedding({ query: q, org_id: user.org_id, types: knowledgeTypes, hybrid: true });
+    // The groups below read at most two at a time when the knowledge groups
+    // search (they read three at once before), and one at a time otherwise
+    // (they never read at once then). The embedding takes one of the two
+    // turns until it is in: its workspace settings read is the one database
+    // read it makes, before the round trip.
+    const read = boundedReads(contextQuerySearches(q) ? 2 : 1);
+    const embeddingTurn = embedding ? read(() => embedding.vector.then(() => undefined, () => undefined)) : Promise.resolve();
+
+    // Knowledge groups: wiki, notes (private), decisions. One retrieveContext
+    // call for all three knowledge types. The gateway handles hybrid FTS +
+    // pgvector ranking internally; its reads share the turns above.
+    const knowledgeRead: Promise<ContextResult[]> = retrieveContext({
+      query: q,
+      org_id: user.org_id,
+      user_id: user.id,
+      types: knowledgeTypes,
+      limit: 5,
+      hybrid: true,
+      embedding,
+      run_read: read,
+    }).catch(() => []);
+
     // Search spaces
     // Spaces and messages the caller may read: spaces they are in, and public
     // spaces a member of the workspace (never a guest) may read before joining.
     const readableSpace = or(isNotNull(spaceMembers.id), unjoinedPublicSpaceReadableSql(user.id));
 
-    const spaceResults = await db.select({
+    const spacesRead = read(() => db.select({
       id: spaces.id, name: spaces.name, type: spaces.type,
     })
       .from(spaces)
@@ -228,92 +335,93 @@ searchRoutes.get('/', async (c) => {
         eq(spaceMembers.user_id, user.id),
       ))
       .where(and(eq(spaces.org_id, user.org_id), eq(spaces.is_archived, false), ilike(spaces.name, pattern), readableSpace))
-      .limit(5);
+      .limit(5));
 
     // Search tasks (by title or prefix-number)
-    const prefixMatch = q.match(/^([A-Z]+)-?(\d+)?$/i);
-    // Tasks in deleted or archived projects are not found here.
-    let taskConditions: any[] = [eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), liveProjectSql()];
+    const tasksRead = read(async () => {
+      const prefixMatch = q.match(/^([A-Z]+)-?(\d+)?$/i);
+      // Tasks in deleted or archived projects are not found here.
+      let taskConditions: any[] = [eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), liveProjectSql()];
 
-    if (prefixMatch) {
-      const prefix = prefixMatch[1]!.toUpperCase();
-      const num = prefixMatch[2] ? parseInt(prefixMatch[2]) : null;
-      const [proj] = await db.select({ id: projects.id }).from(projects)
-        .where(and(eq(projects.org_id, user.org_id), eq(projects.prefix, prefix),
-          // A guest's prefix lookup finds only connected projects (lib/project-visibility.ts).
-          visibleProjectSql(user.id))).limit(1);
-      if (proj) {
-        if (num) {
-          taskConditions.push(and(eq(tasks.project_id, proj.id), eq(tasks.number, num)));
+      if (prefixMatch) {
+        const prefix = prefixMatch[1]!.toUpperCase();
+        const num = prefixMatch[2] ? parseInt(prefixMatch[2]) : null;
+        const [proj] = await db.select({ id: projects.id }).from(projects)
+          .where(and(eq(projects.org_id, user.org_id), eq(projects.prefix, prefix),
+            // A guest's prefix lookup finds only connected projects (lib/project-visibility.ts).
+            visibleProjectSql(user.id))).limit(1);
+        if (proj) {
+          if (num) {
+            taskConditions.push(and(eq(tasks.project_id, proj.id), eq(tasks.number, num)));
+          } else {
+            taskConditions.push(eq(tasks.project_id, proj.id));
+          }
         } else {
-          taskConditions.push(eq(tasks.project_id, proj.id));
+          taskConditions.push(ilike(tasks.title, pattern));
         }
       } else {
         taskConditions.push(ilike(tasks.title, pattern));
       }
-    } else {
-      taskConditions.push(ilike(tasks.title, pattern));
-    }
 
-    const taskResults = await db.select({
-      id: tasks.id, number: tasks.number, title: tasks.title,
-      status: tasks.status, priority: tasks.priority,
-      project_prefix: projects.prefix, project_name: projects.name,
-    })
-      .from(tasks)
-      .innerJoin(projects, eq(tasks.project_id, projects.id))
-      .where(and(...taskConditions, visibleTaskCondition(user.id)))
-      .orderBy(desc(tasks.updated_at))
-      .limit(5);
+      return db.select({
+        id: tasks.id, number: tasks.number, title: tasks.title,
+        status: tasks.status, priority: tasks.priority,
+        project_prefix: projects.prefix, project_name: projects.name,
+      })
+        .from(tasks)
+        .innerJoin(projects, eq(tasks.project_id, projects.id))
+        .where(and(...taskConditions, visibleTaskCondition(user.id)))
+        .orderBy(desc(tasks.updated_at))
+        .limit(5);
+    });
 
-    // Search people: active members only (a removed member is not listed).
-    // A guest finds only the people who share a space with them, by name
-    // only, and sees no email address (lib/people-visibility.ts).
-    const viewer = await peopleViewer(user.org_id, user.id);
-    const peopleRows = await db.select({
-      id: users.id, name: users.name, email: users.email, avatar_url: users.avatar_url,
-    })
-      .from(users)
-      .innerJoin(orgMembers, eq(users.id, orgMembers.user_id))
-      .where(and(
-        eq(orgMembers.org_id, user.org_id),
-        eq(orgMembers.is_active, true),
-        visibleLiveMemberForOrg(orgMembers.org_id),
-        personVisibleSql(viewer, users.id),
-        viewer.guest ? ilike(users.name, pattern) : or(ilike(users.name, pattern), ilike(users.email, pattern)),
-      ))
-      .limit(5);
-    const peopleResults = peopleRows.map((person) => ({ ...person, email: emailFor(viewer, person.id, person.email) }));
+    // Search people (searchPeopleGroup).
+    const peopleRead = read(() => searchPeopleGroup({ orgId: user.org_id, userId: user.id, q }));
 
     // Search messages (with optional filters: author_id, space_id, date_from, date_to): the first page;
     // GET /api/search/messages?cursor=messages_next_cursor lists the rest.
-    const messagePage = await searchMessagesPage({
+    const messagesRead = read(() => searchMessagesPage({
       user, q, filters: messageFilters(c), limit: MESSAGE_SEARCH_FIRST_PAGE,
-    });
+    }));
 
     // Search tags (by name, only if query starts with # or matches tag names)
     const tagQuery = q.startsWith('#') ? q.slice(1) : q;
-    const tagResults = await db.select({
+    const tagsRead = read(() => db.select({
       id: tags.id, name: tags.name, color: tags.color,
     }).from(tags)
       .where(and(eq(tags.org_id, user.org_id), ilike(tags.name, `%${escapeSearchLike(tagQuery)}%`)))
-      .limit(5);
+      .limit(5));
 
     // Documents (searchRouteDocumentsQuery). `notes` stays, empty, for
     // clients that still read it.
-    const documentResults = await searchRouteDocumentsQuery({ orgId: user.org_id, userId: user.id, q });
+    const documentsRead = read(() => searchRouteDocumentsQuery({ orgId: user.org_id, userId: user.id, q }));
 
-    // ── Knowledge groups: wiki, notes (private), decisions ─────────────────────
-    // Call retrieveContext once for all three knowledge types. The gateway
-    // handles hybrid FTS + pgvector ranking internally.
-    const knowledgeResults: ContextResult[] = await retrieveContext({
-      query: q,
-      org_id: user.org_id,
-      user_id: user.id,
-      types: ['wiki', 'notes', 'decisions'],
-      limit: 5,
-      hybrid: true,
-    }).catch(() => []);
+    const modulesRead = read(async () => searchModuleRecords(
+      humanModuleActor({
+        orgId: user.org_id,
+        userId: user.id,
+        role: user.role ?? 'member',
+        source: 'rest',
+      }),
+      { query: q, limit: 5 },
+    ));
+
+    // Every read is finished before the answer (or the error) goes out. A
+    // failed group fails the request, the first in the order they used to
+    // run, as before; the others are dropped.
+    for (const outcome of await Promise.allSettled([
+      spacesRead, tasksRead, peopleRead, messagesRead, tagsRead, documentsRead, knowledgeRead, modulesRead, embeddingTurn,
+    ])) {
+      if (outcome.status === 'rejected') throw outcome.reason;
+    }
+    const spaceResults = await spacesRead;
+    const taskResults = await tasksRead;
+    const peopleResults = await peopleRead;
+    const messagePage = await messagesRead;
+    const tagResults = await tagsRead;
+    const documentResults = await documentsRead;
+    const knowledgeResults = await knowledgeRead;
+    const moduleSearch = await modulesRead;
 
     // Split by source_type into three display groups.
     const wikiGroup = knowledgeResults
@@ -348,15 +456,6 @@ searchRoutes.get('/', async (c) => {
         source_id: r.source_id,
       }));
 
-    const moduleSearch = await searchModuleRecords(
-      humanModuleActor({
-        orgId: user.org_id,
-        userId: user.id,
-        role: user.role ?? 'member',
-        source: 'rest',
-      }),
-      { query: q, limit: 5 },
-    );
     const moduleGroup = moduleSearch.items.map((item) => ({
       id: item.resource_id,
       type: 'module_record' as const,

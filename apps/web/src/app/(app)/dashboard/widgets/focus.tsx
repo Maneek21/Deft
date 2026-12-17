@@ -63,13 +63,6 @@ function FocusWidget({ instanceId }: WidgetProps) {
     setRemaining(WORK_SECONDS);
   };
 
-  const btnStyle = {
-    display: 'grid', placeItems: 'center', width: 32, height: 32,
-    borderRadius: 8, border: '1px solid var(--border-default)',
-    background: 'var(--bg-primary)', color: 'var(--text-secondary)',
-    cursor: 'pointer', transition: 'background 140ms',
-  } as const;
-
   return (
     <div style={{
       height: '100%', display: 'flex', flexDirection: 'column', gap: 12,
@@ -80,7 +73,7 @@ function FocusWidget({ instanceId }: WidgetProps) {
       }}>
         <svg width="110" height="110" viewBox="0 0 110 110">
           <circle cx="55" cy="55" r="48" fill="none"
-            stroke="var(--border-default)" strokeWidth="6" />
+            stroke="var(--surface-container-high)" strokeWidth="6" />
           <circle cx="55" cy="55" r="48" fill="none"
             stroke={phaseColor} strokeWidth="6" strokeLinecap="round"
             strokeDasharray={`${2 * Math.PI * 48}`}
@@ -92,24 +85,17 @@ function FocusWidget({ instanceId }: WidgetProps) {
           position: 'absolute', inset: 0, display: 'flex',
           flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
         }}>
-          <div style={{
-            fontSize: 22, fontWeight: 600, fontVariantNumeric: 'tabular-nums',
-            letterSpacing: '-0.02em', color: 'var(--text-primary)',
-          }}>{mm}:{ss}</div>
-          <div style={{
-            fontSize: 9, fontWeight: 700, letterSpacing: '0.15em',
-            textTransform: 'uppercase', color: 'var(--text-tertiary)',
-            marginTop: 2,
-          }}>{phase === 'work' ? 'Focus' : 'Break'}</div>
+          <div className="deft-num text-[22px] font-semibold text-[var(--on-surface)]">{mm}:{ss}</div>
+          <div className="deft-label mt-0.5">{phase === 'work' ? 'Focus' : 'Break'}</div>
         </div>
       </div>
-      <div style={{ display: 'flex', gap: 6 }}>
+      <div className="flex items-center gap-1.5">
         <button
           type="button"
           onClick={() => setRunning(r => !r)}
           onMouseDown={e => e.stopPropagation()}
           aria-label={running ? 'Pause focus timer' : 'Start focus timer'}
-          style={{ ...btnStyle, width: 38, height: 38, background: phaseColor, color: 'white', borderColor: phaseColor }}
+          className="deft-btn deft-btn-primary"
         >
           {running ? <Pause size={14} strokeWidth={2} /> : <Play size={14} strokeWidth={2} />}
         </button>
@@ -118,17 +104,14 @@ function FocusWidget({ instanceId }: WidgetProps) {
           onClick={reset}
           onMouseDown={e => e.stopPropagation()}
           aria-label="Reset focus timer"
-          style={btnStyle}
+          className="deft-btn deft-btn-secondary"
         >
-          <RotateCcw size={13} strokeWidth={1.8} />
+          <RotateCcw size={14} strokeWidth={1.8} />
         </button>
       </div>
       {streak > 0 && (
-        <div style={{
-          display: 'flex', alignItems: 'center', gap: 4,
-          fontSize: 11, color: 'var(--text-tertiary)',
-        }}>
-          <Flame size={11} strokeWidth={1.8} style={{ color: 'var(--status-amber)' }} />
+        <div className="deft-label flex items-center gap-1">
+          <Flame size={12} strokeWidth={1.8} aria-hidden="true" />
           {streak} session{streak === 1 ? '' : 's'} today
         </div>
       )}

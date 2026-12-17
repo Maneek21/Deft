@@ -14,6 +14,7 @@ import { issueSession, issuedSessionBody } from '../lib/session-issuance.js';
 import { isProtectedMembership, linkMakerStillCounts } from '../lib/membership-guard.js';
 import { canSignIn } from '../lib/account-sign-in.js';
 import { sendInstallPing } from '../lib/telemetry/install-ping.js';
+import { startNewAccountLook } from '../lib/user-appearance.js';
 
 export const inviteRoutes = new Hono();
 
@@ -221,6 +222,8 @@ inviteRoutes.post('/accept', async (c) => {
     return c.json({ error: messages[failure], code: failure }, 400);
   }
   const user = accepted.user;
+  // The account had no password until now: it is new.
+  await startNewAccountLook(user.id);
 
   // Ensure Defty is in the org and materialize the 1:1 DM so the new
   // member sees it in their sidebar immediately. Both are idempotent;

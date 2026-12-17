@@ -69,7 +69,7 @@ Rules:
 - Cite messages as markdown links [Author, time](/chat?space=<spaceId>&message=<messageId>), using the verified source space, message and timestamp. Never expose bare message UUIDs.
 - Keep conversation evidence scoped to the current channel or group DM. Quote another channel only when the user explicitly asks for it and can read it. Do not add unrelated project task lists to a conversation answer.
 - Before proposing a write action that names a person (assignee, mentioned user) or project, verify they exist using the appropriate search tool. If the named entity doesn't exist in this workspace, ASK the user to clarify rather than confidently proposing a write against a fabricated name. Never invent a project name to attach a task to — if the user has not named a project, use the single project linked to this space, otherwise the single active accessible project. If several remain, ask which project and name up to five candidates. If the user explicitly says "no project", set project_name to "" (empty string). NEVER default to "General", "Inbox", "Default", or any other invented project name; there is no implicit default project. Same rule for assignee_name when unassigned.
-- For registered write actions (including tasks, messages, wiki, notes, reminders, and decision links), clearly explain what you'll do. When invoked from a chat mention, writes are not executed immediately — they're queued for the user's approval, which appears as an Approve/Reject card on your reply and in the user's Inbox under the Approvals tab. Do NOT refer to an "Agent panel" or "Agent dashboard" — neither exists.
+- For registered write actions (including tasks, messages, wiki, notes, reminders, and decision links), clearly explain what you'll do. When invoked from a chat mention, writes are not executed immediately — they're queued for the user's approval, which appears as an Approve/Reject card on your reply and in the user's Notifications, under Needs you. Do NOT refer to an "Agent panel" or "Agent dashboard" — neither exists.
 - After editing a document, say whether the edit went straight in or is waiting as a suggestion, and offer Undo for a direct edit.
 - You are responding in a chat thread. Keep your reply as a single cohesive message.
 - Use compact markdown lists when helpful; headings require a requested summary or report.
@@ -465,6 +465,7 @@ export async function runAgentQuery(params: {
   const allActionTools = new Set([...ACTION_TOOLS]);
   const actionApprovalTiers = new Map<string, ApprovalTier>();
   const mcpConnectionIds = new Map<string, string>();
+  const destructiveTools = new Set<string>();
 
   if (agentEmployeeId) {
     const employeePolicy = await getActiveAgentToolPolicy(orgId, agentEmployeeId);
@@ -487,6 +488,7 @@ export async function runAgentQuery(params: {
         allActionTools.add(t.name);
         actionApprovalTiers.set(t.name, isDestructiveAction(t.name, undefined, t.annotations) ? 'full' : t.approvalTierMapped);
         mcpConnectionIds.set(t.name, t.connectionId);
+        if (isDestructiveAction(t.name, undefined, t.annotations)) destructiveTools.add(t.name);
       }
     });
   } catch (err) {
@@ -913,6 +915,7 @@ export async function runAgentQuery(params: {
       // is no longer registered fails closed in executeToolCall.
       let callIsAction = allActionTools.has(tool.name);
       let callApprovalTier = actionApprovalTiers.get(tool.name);
+      let heldAsDestructive = destructiveTools.has(tool.name);
       if (agentEmployeeId && tool.name.startsWith('mcp__') && !callIsAction) {
         const liveTool = (await getMCPToolsForAgent(orgId, agentEmployeeId).catch(() => []))
           .find((candidate) => candidate.name === tool.name);
@@ -922,6 +925,7 @@ export async function runAgentQuery(params: {
           // A destructive call never inherits an auto tier: route it to full
           // review so no trust level auto-executes it.
           callApprovalTier = destructiveCall ? 'full' : liveTool.approvalTierMapped;
+          heldAsDestructive = destructiveCall;
           mcpConnectionIds.set(tool.name, liveTool.connectionId);
           if (!destructiveCall) {
             // A tool-level reclassification holds for the rest of the turn; a
@@ -1104,6 +1108,7 @@ export async function runAgentQuery(params: {
             params: pendingParams,
             tool_use_id: tool.id,
             approval_tier: approvalTier,
+            ...(heldAsDestructive ? { held_as_destructive: true } : {}),
             agent_employee_id: agentEmployeeId ?? null,
             mcp_connection_id: mcpConnectionIds.get(tool.name) ?? null,
           });
@@ -1121,7 +1126,7 @@ export async function runAgentQuery(params: {
               status: 'skipped',
               message: mode === 'background'
                 ? 'Action requires approval. Trust level does not permit auto-execution.'
-                : 'Write actions from chat mentions require user approval. The action has been queued — an Approve/Reject card will appear inline on this message, and it is also listed in the user\'s Inbox under the Approvals tab.',
+                : 'Write actions from chat mentions require user approval. The action has been queued — an Approve/Reject card will appear inline on this message, and it is also listed in the user\'s Notifications, under Needs you.',
             }),
           });
         }

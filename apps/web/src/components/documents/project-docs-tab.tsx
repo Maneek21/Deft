@@ -20,7 +20,7 @@ import { errorText, LinkedDrive, SkeletonRows, useEditorNames } from './space-do
 
 type ListedDrive = { id: string; name: string; role: string | null; frozen: boolean };
 
-const heading = 'px-2 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wide';
+const heading = 'deft-label px-2 pb-1 pt-3';
 
 /** The drives this viewer can open and hasn't seen linked yet: what "Link a drive" offers. */
 export function linkableDrives(drives: readonly ListedDrive[], linked: readonly LinkedDriveRow[]): ListedDrive[] {
@@ -62,25 +62,25 @@ function LinkProjectDrive({ sessionScope, projectId, linked, onChanged }: {
   if (!open) {
     return (
       <button type="button" onClick={() => setOpen(true)}
-        className="deft-control deft-control-sm mt-2 flex w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left" style={{ color: 'var(--primary)' }}>
+        className="deft-control deft-control-sm mt-2 flex w-full min-w-0 items-center gap-2 rounded-md px-2 text-left hover:bg-[var(--bg-hover)]" style={{ color: 'var(--primary)' }}>
         <Plus size={14} strokeWidth={1.8} /> <span className="text-[13px] font-medium">Link a drive</span>
       </button>
     );
   }
   return (
-    <div className="mt-2 flex min-w-0 flex-col gap-2 rounded-lg p-3" style={{ background: 'var(--surface-container)' }} data-testid="link-project-drive-form">
+    <div className="mt-2 flex min-w-0 flex-col gap-2 rounded-lg border p-3 max-[720px]:gap-3 pointer-coarse:gap-3" style={{ background: 'var(--surface-container)', borderColor: 'var(--ghost-border)' }} data-testid="link-project-drive-form">
       <div className="text-[12px] font-medium" style={{ color: 'var(--on-surface)' }}>Link a drive to this project</div>
       <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
         Linking doesn&apos;t share the drive: people see it here only if they can already open it.
       </p>
       {drives.error && <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Couldn&apos;t load your drives.</p>}
-      {!drives.error && !drives.data && <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Loading…</p>}
+      {!drives.error && !drives.data && <div role="status" aria-label="Loading your drives"><div aria-hidden="true" className="skeleton h-9 w-full" /></div>}
       {drives.data && offered.length === 0 && <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>No other drive to link.</p>}
       {offered.length > 0 && (
         <MenuSelect ariaLabel="Drive" value={chosen} onChange={setDriveId} disabled={busy}
           options={offered.map((drive) => ({ value: drive.id, label: drive.name }))} />
       )}
-      {error && <p role="alert" className="text-[12px]" style={{ color: 'var(--status-red)' }}>{error}</p>}
+      {error && <p role="alert" className="text-[12px]" style={{ color: 'var(--error)' }}>{error}</p>}
       <div className="flex items-center gap-2">
         <button type="button" disabled={busy || !chosen} onClick={() => { void link(); }} className="deft-btn deft-btn-primary">
           {busy ? 'Linking…' : 'Link'}
@@ -127,21 +127,21 @@ export function ProjectDocsTab({ sessionScope, projectId, projectName }: { sessi
       {!state.error && !first && <SkeletonRows />}
       {first && (
         <div className="mx-auto flex w-full max-w-[760px] min-w-0 flex-col">
-          <div className={heading} style={{ color: 'var(--outline)' }}>Linked drives</div>
+          <div className={heading}>Linked drives</div>
           {drives.length === 0 && (
             <p className="px-2 py-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>No drive linked to {projectName} yet.</p>
           )}
           {drives.map((drive) => (
             <LinkedDrive key={drive.id} scope={sessionScope} drive={drive} action={(
               <button type="button" disabled={unlinking !== null} onClick={() => { void unlink(drive); }}
-                aria-label={`Unlink ${drive.name}`} className="deft-btn deft-btn-ghost flex-shrink-0 text-[11px] disabled:opacity-50">
+                aria-label={`Unlink ${drive.name}`} className="deft-btn deft-btn-ghost deft-btn-sm flex-shrink-0">
                 {unlinking === drive.id ? 'Unlinking…' : 'Unlink'}
               </button>
             )} />
           ))}
-          {driveError && <p role="alert" className="px-2 py-1 text-[12px]" style={{ color: 'var(--status-red)' }}>{driveError}</p>}
+          {driveError && <p role="alert" className="px-2 py-1 text-[12px]" style={{ color: 'var(--error)' }}>{driveError}</p>}
           <LinkProjectDrive sessionScope={sessionScope} projectId={projectId} linked={drives} onChanged={state.refresh} />
-          <div className={heading} style={{ color: 'var(--outline)' }}>Linked documents</div>
+          <div className={heading}>Linked documents</div>
           <LinkedDocuments sessionScope={sessionScope} kind="project" id={projectId} state={state} names={names} />
         </div>
       )}

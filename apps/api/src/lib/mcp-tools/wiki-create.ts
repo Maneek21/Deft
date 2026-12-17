@@ -1,4 +1,5 @@
 import { and, eq, sql } from 'drizzle-orm';
+import { emitKnowledgeChange } from '../knowledge-events.js';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { db } from '../db.js';
 import { saveAgentMentions } from '../native-mentions.js';
@@ -29,6 +30,7 @@ import { generateReceipt } from '../receipts.js';
 import { enqueue, QUEUE_NAMES } from '../queues.js';
 import { toPlainText } from '../plain-text.js';
 import { visibleWikiPageCondition } from '../wiki-visibility.js';
+import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 import {
   readFrozenTarget,
   revisionDigest,
@@ -202,6 +204,8 @@ async function insertAutoExecActionRow(
   actionName: 'wiki_create' | 'wiki_update',
   args: Record<string, unknown>,
   ctx: ToolContext,
+  /** The message this call was made for (`deliveredId` of `verifiedCitedMessage`): its room shows the receipt. */
+  citedMessageId: string | null | undefined,
 ): Promise<string | null> {
   try {
     const shadowUserId = await getShadowUserId(ctx.employee_id);
@@ -215,6 +219,7 @@ async function insertAutoExecActionRow(
         agent_employee_id: ctx.employee_id,
         channel_event_id: ctx.channel_event_id,
         runtime_request_key: ctx.runtime_request_key,
+        ...(citedMessageId ? { message_id: citedMessageId } : {}),
         source: 'mcp',
         action: actionName,
         params: args,
@@ -250,6 +255,7 @@ export async function executeWikiCreate(
     skipReceipt?: boolean;
     actionId?: string | null;
     sourceReaderUserId?: string | null;
+    citedMessageId?: string | null;
   },
 ): Promise<ToolResult> {
   const title = toPlainText(args.title ?? '').slice(0, 160);
@@ -412,31 +418,8 @@ export async function executeWikiCreate(
     });
 
     try {
-      const { getIO } = await import('../../socket.js');
-      const io = getIO();
-      if (io && sourceSpaceId) {
-        io.to(`space:${sourceSpaceId}`).emit('knowledge:created', {
-          id: page.id,
-          type: page.type,
-          title: page.title,
-          content: page.content,
-          metadata: page.metadata ?? null,
-          source_message_id: args.source_message_id ?? null,
-          source_space_id: sourceSpaceId,
-          origin_space_id: page.origin_space_id ?? null,
-          origin_message_id: page.origin_message_id ?? null,
-          origin_user_id: page.origin_user_id ?? null,
-          created_via: page.created_via ?? null,
-          space_id: page.space_id,
-          created_by: page.user_id,
-          created_at: page.created_at,
-          updated_at: page.updated_at,
-          author_name: null,
-          author_avatar: null,
-          slug: page.slug,
-          scope: page.scope,
-        });
-      }
+      // The room hears which page, never the page: it may be private (lib/knowledge-events.ts).
+      await emitKnowledgeChange('knowledge:created', sourceSpaceId, page, args.source_message_id ?? null);
     } catch {
       // Best-effort in tests and workers.
     }
@@ -465,7 +448,7 @@ export async function executeWikiCreate(
     };
 
     if (!opts?.skipReceipt) {
-      const actionId = await insertAutoExecActionRow('wiki_create', args as Record<string, unknown>, ctx);
+      const actionId = await insertAutoExecActionRow('wiki_create', args as Record<string, unknown>, ctx, opts?.citedMessageId);
       await patchActionResult(actionId, resultPayload);
       if (actionId) {
         await generateReceipt({
@@ -549,6 +532,7 @@ async function queueAction(
     })
     .returning({ id: agentActions.id });
   if (!row?.id) return errorResult('wiki_create: insert returned no row');
+  await raiseApprovalAttention(ctx.org_id, row.id);
   return asPseudoResult(
     row.id,
     'Action requires human approval. Tell the user the knowledge change is pending review and will execute asynchronously if approved.',
@@ -573,7 +557,7 @@ export async function wikiCreate(args: WikiCreateArgs, ctx: ToolContext): Promis
   const roomRefusal = await citedWikiSourceRefusal('wiki_create', args, null, ctx);
   if (roomRefusal) return roomRefusal;
 
-  return executeWikiCreate(args, ctx);
+  return executeWikiCreate(args, ctx, { citedMessageId: cited.deliveredId });
 }
 
 export type WikiUpdateArgs = {
@@ -768,6 +752,7 @@ export async function executeWikiUpdate(
     skipReceipt?: boolean;
     actionId?: string | null;
     sourceReaderUserId?: string | null;
+    citedMessageId?: string | null;
   },
 ): Promise<ToolResult> {
   if (!args.page_id && !args.slug?.trim()) {
@@ -1057,7 +1042,7 @@ export async function executeWikiUpdate(
     };
 
     if (!opts?.skipReceipt) {
-      const actionId = await insertAutoExecActionRow('wiki_update', args as Record<string, unknown>, ctx);
+      const actionId = await insertAutoExecActionRow('wiki_update', args as Record<string, unknown>, ctx, opts?.citedMessageId);
       await patchActionResult(actionId, resultPayload);
       if (actionId) {
         await generateReceipt({
@@ -1105,5 +1090,5 @@ export async function wikiUpdate(args: WikiUpdateArgs, ctx: ToolContext): Promis
   const roomRefusal = target ? await citedWikiSourceRefusal('wiki_update', args, target.page, ctx) : null;
   if (roomRefusal) return roomRefusal;
 
-  return executeWikiUpdate(args, ctx);
+  return executeWikiUpdate(args, ctx, { citedMessageId: cited.deliveredId });
 }

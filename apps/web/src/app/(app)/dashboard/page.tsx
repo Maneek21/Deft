@@ -10,16 +10,16 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import Link from 'next/link';
 import {
-  MessageSquare, Plus, Bot, Sunrise, Loader2, X, Pencil, Check,
-  LayoutGrid, RotateCcw,
+  Plus, Sunrise, Loader2, X, Check, LayoutGrid, RotateCcw,
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { AIProviderBanner } from '@/components/ai-provider-banner';
+import ConfirmDialog from '@/components/confirm-dialog';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { formatMessageTime, formatFullDateLong } from '@/lib/time';
 import { api } from '@/lib/api';
-import { openDeftyDm } from '@/lib/quick-actions';
+import { deftyOpenProblem, openDeftyDmOutcome } from '@/lib/quick-actions';
 
 import { DashboardDataProvider, useDashboardData } from './lib/data-provider';
 import { DashboardGrid } from './grid/dashboard-grid';
@@ -28,29 +28,27 @@ import { useLayoutStorage } from './lib/use-layout-storage';
 import { useDialogA11y } from './lib/use-dialog-a11y';
 import { getWidget } from './lib/registry';
 import {
+  canOfferNewTask,
   findFirstFreeSlot,
   hasWaitingApproval,
   heroLedeState,
+  isClearSlate,
   isGuestRole,
+  laneWaitingText,
+  unreadSummary,
   waitingApprovalCount,
+  withoutDecided,
 } from './lib/dashboard-helpers';
+import { useInboxCount } from '@/hooks/use-inbox-count';
 import { usePendingApprovals } from '@/hooks/use-pending-approvals';
 import type { BreakpointLayoutEntry, DashboardLayout } from './lib/widget-types';
 import { registerBuiltInWidgets } from './widgets';
 import { StarterCards } from './starter-cards';
-import { AttentionChips } from './attention-chips';
+import { NeedsYouCard } from './widgets/needs-you';
 
 registerBuiltInWidgets();
 
 // ───── helpers ─────
-
-function getGreeting(): string {
-  const h = new Date().getHours();
-  if (h < 5) return 'Still up';
-  if (h < 12) return 'Good morning';
-  if (h < 17) return 'Good afternoon';
-  return 'Good evening';
-}
 
 function renderSimpleMarkdown(text: string): string {
   if (!text) return '';
@@ -64,13 +62,17 @@ function renderSimpleMarkdown(text: string): string {
     .replace(/^- (.+)$/gm, '<li>$1</li>')
     .replace(/^\d+\. (.+)$/gm, '<li>$1</li>')
     .replace(/((?:<li>.*<\/li>\n?)+)/g, '<ul style="list-style:disc;padding-left:20px;margin:4px 0">$1</ul>')
-    .replace(/^> (.+)$/gm, '<blockquote style="border-left:3px solid var(--accent);padding-left:12px;margin:6px 0">$1</blockquote>')
+    .replace(/^> (.+)$/gm, '<blockquote class="deft-quote">$1</blockquote>')
     .replace(/\n\n/g, '</p><p>')
     .replace(/\n/g, '<br/>');
   if (!html.startsWith('<')) html = '<p>' + html + '</p>';
   return html;
 }
 
+/** A link inside the sentence under the date. On touch it is a box of its own, so that two lines of links do not overlap. */
+const SENTENCE_LINK = 'text-[var(--on-surface-variant)] underline decoration-[var(--outline-variant)] underline-offset-[3px] hover:text-[var(--on-surface)] max-md:inline-flex max-md:min-h-11 max-md:items-center pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center';
+
+/** Home opens with the date, one sentence about what is waiting, and the things most often started. */
 function Hero({
   onStandup, standupGenerating, hasStandup, isGuest,
   editMode, onToggleEdit,
@@ -78,26 +80,54 @@ function Hero({
   onStandup: () => void; standupGenerating: boolean; hasStandup: boolean; isGuest: boolean;
   editMode: boolean; onToggleEdit: () => void;
 }) {
-  const { user } = useAuth();
-  const { openDmWith } = useChatContext();
-  const { core, coreError, refreshCore } = useDashboardData();
-  const [clientGreeting, setClientGreeting] = useState<string | null>(null);
+  const { openDmWith, unreadCounts, unreadCountsLoaded } = useChatContext();
+  // Defty by id: a guest's member list carries no one else's email (Q15).
+  const deftyUserId = useAuth().org?.defty_user_id ?? null;
+  const { core, coreError, refreshCore, agentActivity, agentLoading, agentError, agentBehind } = useDashboardData();
   const [retrying, setRetrying] = useState(false);
 
-  useEffect(() => {
-    setClientGreeting(getGreeting());
-  }, []);
+  const [askingDefty, setAskingDefty] = useState(false);
+  const [deftyError, setDeftyError] = useState<string | null>(null);
+  // The bell's own number: the day is not called clear while it shows one, or while it is not known.
+  const { count: badge, known: badgeKnown, open: laneOpen } = useInboxCount();
 
-  const firstName = user?.name?.split(' ')[0] || '';
-  const greetingText = clientGreeting ?? core?.greeting ?? 'Hello';
+  const askDefty = async () => {
+    if (askingDefty) return;
+    setAskingDefty(true);
+    setDeftyError(null);
+    try {
+      // A guest who shares no space with Defty is told how to reach it, not to try again (Q15).
+      setDeftyError(deftyOpenProblem(await openDeftyDmOutcome(api, openDmWith, deftyUserId), isGuest));
+    } finally {
+      setAskingDefty(false);
+    }
+  };
 
-  const totalUnread = core?.unread_spaces.reduce((s, u) => s + u.unread_count, 0) ?? 0;
+  // The recent actions on screen: unread, out of date or holding a failure, they are not "nothing".
+  const activityUnsure = agentLoading || Boolean(agentError) || agentBehind
+    || agentActivity.some((action) => action.approval_status === 'approved' && action.executed_at !== null && action.error);
+  // The same counts as the Chat badge (Q18), once they are read: until then the map is empty, not "none
+  // unread", so the dashboard's own list stands in and the day is not called clear.
+  const unreadKnown = unreadCountsLoaded !== false;
+  const { total: totalUnread, spaces } = unreadSummary(unreadKnown
+    ? unreadCounts
+    : new Map((core?.unread_spaces ?? []).map((space) => [space.space_id, space.unread_count])));
   const overdueN = core?.overdue.length ?? 0;
   const dueTodayN = core?.due_today.length ?? 0;
   const inProgressN = core?.in_progress.length ?? 0;
-  const attention = core?.attention?.slice(0, 3) ?? [];
-  const { count: pendingApprovals, isLoading: approvalsLoading } = usePendingApprovals();
-  const ledeState = heroLedeState(core, coreError, pendingApprovals);
+  const { count: pendingApprovals, ids, denied: approvalsDenied, isLoading: approvalsLoading, failed: approvalsFailed } = usePendingApprovals();
+  // A request decided since the page loaded is not waiting any more.
+  const settled = withoutDecided(core, ids);
+  const ledeState = heroLedeState(settled, coreError, pendingApprovals, unreadKnown ? totalUnread : undefined);
+  const waiting = waitingApprovalCount(settled, pendingApprovals);
+  const tasksAre = (n: number) => (n === 1 ? 'One task is' : `${n} tasks are`);
+  // The day is only called clear when every count is known and zero, nothing waits and no agent action failed.
+  // Seen is not done: an open item in Notifications' Needs you lane still waits (Q17).
+  const clear = isClearSlate({
+    badge, badgeKnown, laneOpen, unreadKnown,
+    approvalsLoading, approvalsFailed, approvalsDenied, activityUnsure,
+    agentError: Boolean(settled?.attention?.some((item) => item.kind === 'agent_error')),
+  });
 
   const handleRetry = async () => {
     if (retrying) return;
@@ -109,251 +139,139 @@ function Hero({
     }
   };
 
-  const Stat = ({ n, color }: { n: number; color: string }) => (
-    <span style={{
-      fontVariantNumeric: 'tabular-nums', fontWeight: 700, color,
-      fontSize: 22, letterSpacing: '-0.02em', margin: '0 2px',
-    }}>{n}</span>
-  );
-
-  const heroActions = [
-    { label: 'New task', icon: Plus, href: '/tasks?new=1', primary: true, onClick: null },
-    { label: 'Message', icon: MessageSquare, href: '/chat', primary: false, onClick: null },
-    { label: 'Ask Defty', icon: Bot, href: null, primary: false, onClick: () => { void openDeftyDm(api, openDmWith); } },
-  ] as const;
-
   return (
-    <header style={{
-      position: 'relative', paddingTop: 36, paddingBottom: 28,
-      marginBottom: 24, marginLeft: -24, marginRight: -24,
-      paddingLeft: 24, paddingRight: 24,
-      borderBottom: '1px solid var(--border-default)',
-    }}>
-      <div style={{
-        display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between',
-        gap: 24, flexWrap: 'wrap',
-      }}>
-        <div style={{ maxWidth: 780, minWidth: 0, width: '100%' }}>
-          <div
-            className="eyebrow"
-            style={{
-              marginBottom: 8,
-              display: 'inline-flex', alignItems: 'center', gap: 8,
-            }}
-          >
-            <span style={{ width: 6, height: 6, borderRadius: 99, background: 'var(--outline)' }} />
-            {formatFullDateLong(new Date())}
-          </div>
-          <h1 className="display" style={{ margin: 0 }}>{greetingText}, {firstName}.</h1>
-          <p
-            className="lede"
-            style={{
-              margin: '18px 0 0', maxWidth: 720,
-            }}
-          >
-            {ledeState === 'error' ? (
-              <span role="alert" style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                <span>We couldn’t load your dashboard.</span>
-                <button
-                  type="button"
-                  onClick={() => { void handleRetry(); }}
-                  disabled={retrying}
-                  className="fc-btn"
-                  style={{
-                    fontSize: 12, fontWeight: 600,
-                    padding: '4px 10px', borderRadius: 7,
-                    color: 'var(--text-primary)',
-                    background: 'var(--bg-surface)',
-                    border: '1px solid var(--border-strong)',
-                    cursor: retrying ? 'default' : 'pointer',
-                  }}
-                >
-                  {retrying ? 'Retrying…' : 'Retry'}
-                </button>
-              </span>
-            ) : ledeState === 'empty' && !approvalsLoading ? (
-              <>A clear slate today. No tasks pending, your inbox is empty, and nothing is mid-flight. A rare kind of quiet.</>
+    <header className="pb-4">
+      <h1 className="deft-page-title m-0 text-[var(--on-surface)] [overflow-wrap:anywhere]">{formatFullDateLong(new Date())}</h1>
+      <p className="lede" style={{ margin: '16px 0 14px', maxWidth: 720 }}>
+        {ledeState === 'error' ? (
+          <span role="alert" className="inline-flex flex-wrap items-center gap-2.5">
+            <span>We couldn’t load your dashboard.</span>
+            <button
+              type="button"
+              onClick={() => { void handleRetry(); }}
+              disabled={retrying}
+              className="deft-btn deft-btn-secondary deft-btn-sm"
+            >
+              {retrying ? 'Retrying…' : 'Retry'}
+            </button>
+          </span>
+        ) : (
+          <>
+            {approvalsFailed && <span role="alert">Could not load approvals.{' '}</span>}
+            {ledeState === 'empty' && badge === 0 ? (
+              (laneOpen ?? 0) > 0 ? (
+                // Seen, so the bell is quiet, but still open in Notifications (Q17).
+                <Link href="/inbox?tab=needs_you" className={SENTENCE_LINK}>{laneWaitingText(laneOpen!)}</Link>
+              ) : (
+                // Nothing to name.
+                clear && <>A clear slate today: nothing is waiting on you.</>
+              )
+            ) : ledeState === 'empty' ? (
+              <>
+                {/* Kept together, so that the full stop never starts a line of its own. */}
+                <span className="whitespace-nowrap">
+                  <Link href="/inbox" className={SENTENCE_LINK}>
+                    {badge}{' '}unread notification{badge === 1 ? '' : 's'}
+                  </Link>.
+                </span>
+              </>
             ) : (
               <>
-                You have{' '}
+                {/* What needs the person comes first, and only what is there is named. */}
+                {!approvalsFailed && hasWaitingApproval(settled, pendingApprovals) && (
+                  <>
+                    <Link href="/inbox?tab=approvals" className={SENTENCE_LINK}>
+                      {waiting === 1 ? 'One thing needs you.' : `${waiting}${pendingApprovals >= 50 ? '+' : ''} things need you.`}
+                    </Link>{' '}
+                  </>
+                )}
                 {overdueN > 0 && (
                   <>
-                    <Stat n={overdueN} color="var(--status-red)" />{' '}
-                    <Link href="/tasks?view=my&dueDate=overdue" style={{
-                      color: 'var(--text-secondary)', textDecoration: 'underline',
-                      textDecorationColor: 'var(--border-strong)', textUnderlineOffset: 3,
-                    }}>overdue</Link>,{' '}
+                    {tasksAre(overdueN)}{' '}
+                    <span className="whitespace-nowrap">
+                      <Link href="/tasks?view=my&dueDate=overdue" className={SENTENCE_LINK}>overdue</Link>.
+                    </span>{' '}
                   </>
                 )}
-                <Stat n={dueTodayN} color="var(--status-amber)" />{' '}
-                due today, and{' '}
-                <Stat n={inProgressN} color="var(--status-blue)" />{' '}
-                in progress.
+                {dueTodayN > 0 && <>{tasksAre(dueTodayN)}{' '}due today.{' '}</>}
+                {inProgressN > 0 && <>{tasksAre(inProgressN)}{' '}in progress.{' '}</>}
                 {totalUnread > 0 && (
-                  <>{' '}Across the workspace,{' '}
-                    <Link href="/chat" style={{
-                      color: 'var(--text-secondary)', textDecoration: 'underline',
-                      textDecorationColor: 'var(--border-strong)', textUnderlineOffset: 3,
-                    }}>
-                      <Stat n={totalUnread} color="var(--accent)" />{' '}unread message{totalUnread === 1 ? '' : 's'}
+                  <>
+                    Across the workspace,{' '}
+                    <Link href="/chat" className={SENTENCE_LINK}>
+                      {totalUnread}{' '}unread message{totalUnread === 1 ? '' : 's'}
                     </Link>{' '}
-                    across {core?.unread_spaces.length ?? 0} space{(core?.unread_spaces.length ?? 0) === 1 ? '' : 's'}.
-                  </>
-                )}
-                {hasWaitingApproval(core, pendingApprovals) && (
-                  <>{' '}
-                    <Link href="/inbox?tab=approvals" style={{
-                      color: 'var(--text-secondary)', textDecoration: 'underline',
-                      textDecorationColor: 'var(--border-strong)', textUnderlineOffset: 3,
-                    }}>{waitingApprovalCount(core, pendingApprovals) === 1
-                      ? 'An approval is waiting in your Inbox.' : 'Approvals are waiting in your Inbox.'}</Link>
+                    across {spaces} space{spaces === 1 ? '' : 's'}.
                   </>
                 )}
               </>
             )}
-          </p>
-          <AttentionChips items={attention} />
-        </div>
+          </>
+        )}
+      </p>
 
-        <div
-          className={`grid w-full ${isGuest ? 'grid-cols-4' : 'grid-cols-5'} gap-2 p-2 md:flex md:w-auto md:flex-wrap md:items-center md:justify-end md:gap-1.5 md:p-1`}
-          style={{
-            borderRadius: 14,
-            background: 'color-mix(in srgb, var(--bg-surface) 88%, black 12%)',
-            border: '1px solid var(--border-default)',
-            boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.02)',
-            flexShrink: 0,
-            maxWidth: '100%',
-          }}
-        >
-          {heroActions.map(a => {
-            const style = {
-              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
-              minHeight: 44,
-              minWidth: 44,
-              padding: '10px 12px', borderRadius: 10,
-              fontSize: 12, fontWeight: 500,
-              color: a.primary ? 'var(--text-primary)' : 'var(--text-secondary)',
-              background: a.primary
-                ? 'color-mix(in srgb, var(--bg-hover) 75%, white 4%)'
-                : 'transparent',
-              textDecoration: 'none',
-              border: 'none',
-              cursor: 'pointer',
-            } as const;
-            const body = (
-              <>
-                <a.icon size={13} strokeWidth={1.8} />
-                <span className="hidden md:inline">{a.label}</span>
-              </>
-            );
-            if (a.onClick) {
-              return (
-                <button key={a.label} type="button" onClick={a.onClick} className="fc-btn"
-                  style={style} aria-label={a.label} title={a.label}>
-                  {body}
-                </button>
-              );
-            }
-            return (
-              <Link key={a.label} href={a.href!} className="fc-btn"
-                style={style} aria-label={a.label} title={a.label}>
-                {body}
-              </Link>
-            );
-          })}
-          {!isGuest && (
-            <>
-              <span className="hidden md:block" style={{ width: 1, height: 20, background: 'var(--border-default)', margin: '0 2px' }} />
-              <button onClick={onStandup} disabled={standupGenerating} className="fc-btn" style={{
-                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
-                minHeight: 44,
-                minWidth: 44,
-                padding: '10px 12px', borderRadius: 10,
-                fontSize: 12, fontWeight: 500,
-                color: hasStandup ? 'var(--status-amber)' : 'var(--text-secondary)',
-                background: hasStandup ? 'rgba(245, 158, 11, 0.08)' : 'transparent',
-                border: 'none', cursor: 'pointer',
-              }} aria-label="Standup" title="Standup">
-                {standupGenerating ? <Loader2 size={13} className="animate-spin" /> : <Sunrise size={13} strokeWidth={1.8} />}
-                <span className="hidden md:inline">Standup</span>
-              </button>
-            </>
-          )}
-          <span className="hidden md:block" style={{ width: 1, height: 20, background: 'var(--border-default)', margin: '0 2px' }} />
-          <button onClick={onToggleEdit} className="fc-btn" style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
-            minHeight: 44,
-            minWidth: 44,
-            padding: '10px 12px', borderRadius: 10,
-            fontSize: 12, fontWeight: 500,
-            color: editMode ? 'var(--accent)' : 'var(--text-secondary)',
-            background: editMode ? 'var(--bg-hover)' : 'transparent',
-            border: 'none', cursor: 'pointer',
-          }} aria-label={editMode ? 'Done customizing' : 'Customize dashboard'} title={editMode ? 'Done' : 'Customize'}>
-            {editMode ? <Check size={13} strokeWidth={1.8} /> : <Pencil size={13} strokeWidth={1.8} />}
-            <span className="hidden md:inline">{editMode ? 'Done' : 'Customize'}</span>
+      <div className="flex flex-wrap items-center gap-2">
+        {canOfferNewTask(isGuest, core?.projects) && (
+          <Link href="/tasks?new=1" className="deft-btn deft-btn-primary">
+            <Plus size={14} aria-hidden="true" />
+            New task
+          </Link>
+        )}
+        <Link href="/chat" className="deft-btn deft-btn-secondary">Message</Link>
+        <button type="button" onClick={() => { void askDefty(); }} disabled={askingDefty} aria-busy={askingDefty || undefined} className="deft-btn deft-btn-secondary">
+          Ask Defty
+        </button>
+        {!isGuest && (
+          <button
+            type="button"
+            onClick={onStandup}
+            disabled={standupGenerating}
+            aria-busy={standupGenerating || undefined}
+            className="deft-btn deft-btn-secondary"
+          >
+            {/* The sunrise says today's standup is already written. */}
+            {hasStandup && !standupGenerating && <Sunrise size={14} aria-hidden="true" />}
+            Standup
           </button>
-        </div>
+        )}
+        <button
+          type="button"
+          onClick={onToggleEdit}
+          className="deft-btn deft-btn-ghost"
+          aria-label={editMode ? 'Done customizing' : 'Customize dashboard'}
+        >
+          {editMode && <Check size={14} aria-hidden="true" />}
+          {editMode ? 'Done' : 'Customize'}
+        </button>
+        {deftyError && <p role="alert" className="m-0 basis-full text-[13px] text-[var(--on-surface-variant)]">{deftyError}</p>}
       </div>
     </header>
   );
 }
 
 function EditBar({
-  onAdd, onReset, addButtonRef,
-}: { onAdd: () => void; onReset: () => void; addButtonRef: RefObject<HTMLButtonElement | null> }) {
+  onAdd, onReset, addButtonRef, resetButtonRef,
+}: {
+  onAdd: () => void; onReset: () => void;
+  addButtonRef: RefObject<HTMLButtonElement | null>; resetButtonRef: RefObject<HTMLButtonElement | null>;
+}) {
   return (
-    <div style={{
-      display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10,
-      padding: '10px 14px', marginBottom: 14,
-      borderRadius: 10,
-      background: 'var(--bg-surface)',
-      border: '1px dashed var(--border-strong)',
-    }}>
-      <LayoutGrid size={14} strokeWidth={1.8} style={{ color: 'var(--accent)' }} />
-      <span style={{
-        fontSize: 12, fontWeight: 600, color: 'var(--text-primary)',
-        letterSpacing: '0.02em',
-      }}>
-        Edit mode
-      </span>
-      <span style={{
-        fontSize: 11, color: 'var(--text-tertiary)',
-      }}>
+    <div
+      className="deft-soft-card mb-3 flex flex-wrap items-center gap-2.5 px-4 py-2.5"
+      style={{ borderStyle: 'dashed', borderColor: 'var(--outline-variant)' }}
+    >
+      <LayoutGrid size={14} strokeWidth={1.8} aria-hidden="true" className="text-[var(--primary)]" />
+      <span className="text-[13px] font-semibold text-[var(--on-surface)]">Edit mode</span>
+      <span className="text-[12px] text-[var(--on-surface-variant)]">
         Drag the header of a widget to move it. Grab the bottom-right corner to resize.
       </span>
-      <span style={{ flex: 1 }} />
-      <button
-        ref={addButtonRef}
-        type="button"
-        onClick={onAdd}
-        className="dash-touch-target"
-        style={{
-          display: 'flex', alignItems: 'center', gap: 6,
-          padding: '6px 12px', borderRadius: 7,
-          fontSize: 12, fontWeight: 500,
-          color: 'white', background: 'var(--accent-fill)',
-          border: 'none', cursor: 'pointer',
-        }}
-      >
-        <Plus size={13} strokeWidth={1.8} />
+      <span className="flex-1" />
+      <button ref={addButtonRef} data-add-widget type="button" onClick={onAdd} className="deft-btn deft-btn-primary dash-touch-target">
+        <Plus size={14} aria-hidden="true" />
         Add widget
       </button>
-      <button
-        type="button"
-        onClick={onReset}
-        className="fc-btn dash-touch-target"
-        style={{
-          display: 'flex', alignItems: 'center', gap: 6,
-          padding: '6px 12px', borderRadius: 7,
-          fontSize: 12, fontWeight: 500,
-          color: 'var(--text-secondary)',
-          background: 'transparent',
-          border: '1px solid var(--border-default)', cursor: 'pointer',
-        }}
-      >
-        <RotateCcw size={13} strokeWidth={1.8} />
+      <button ref={resetButtonRef} type="button" onClick={onReset} className="deft-btn deft-btn-secondary dash-touch-target">
+        <RotateCcw size={14} aria-hidden="true" />
         Reset
       </button>
     </div>
@@ -369,7 +287,9 @@ function DashboardBody() {
   const [standupForbidden, setStandupForbidden] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
+  const [resetOpen, setResetOpen] = useState(false);
   const addButtonRef = useRef<HTMLButtonElement>(null);
+  const resetButtonRef = useRef<HTMLButtonElement>(null);
   const standupPanelRef = useRef<HTMLDivElement>(null);
   const standupOpenerRef = useRef<HTMLElement | null>(null);
 
@@ -485,15 +405,16 @@ function DashboardBody() {
     });
   }, [layout, setLayout]);
 
-  const handleReset = useCallback(() => {
-    if (typeof window !== 'undefined' && !window.confirm('Reset dashboard to default layout?')) return;
-    reset();
-  }, [reset]);
+  const needsYouPlaced = layout.placements.some((p) => p.widgetId === 'deft.needs-you');
 
   if (loading) {
     return (
-      <div style={{ height: '100%', display: 'grid', placeItems: 'center', background: 'var(--bg-primary)' }}>
-        <Loader2 size={20} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
+      // A busy cue in words too: under reduced motion the spinner stands still (170 retest).
+      <div role="status" aria-busy="true" style={{ height: '100%', display: 'grid', placeItems: 'center', background: 'var(--bg-primary)' }}>
+        <span className="inline-flex items-center gap-2 text-[13px] text-[var(--on-surface-variant)]">
+          <Loader2 size={20} aria-hidden="true" className="animate-spin text-[var(--outline)]" />
+          Loading Home…
+        </span>
       </div>
     );
   }
@@ -512,13 +433,29 @@ function DashboardBody() {
       color: 'var(--text-primary)',
     }}>
       <style>{`
-        .fc-btn { transition: background 140ms; }
-        .fc-btn:hover { background: var(--bg-hover); }
         .dashboard4-grid { position: relative; }
         .dashboard4-grid .react-grid-item.react-grid-placeholder {
           background: var(--accent) !important;
           opacity: 0.18 !important;
-          border-radius: 12px !important;
+          border-radius: var(--radius-xl) !important;
+        }
+
+        /* One column outside editing: the grid's own cards in plain flow, in the person's order. */
+        .dashboard4-grid[data-flow] .react-grid-layout {
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
+          height: auto !important;
+        }
+        .dashboard4-grid[data-flow] .react-grid-item {
+          position: static !important;
+          width: auto !important;
+          height: auto !important;
+          transform: none !important;
+          transition: none;
+        }
+        .dashboard4-grid[data-flow] .react-resizable-handle {
+          display: none;
         }
 
         /* Hide the default react-resizable triangle — we draw our own. */
@@ -610,7 +547,7 @@ function DashboardBody() {
         /* While resizing, drop opacity on content so the size grid shows. */
         .dashboard4-grid .react-grid-item.resizing .widget-shell {
           opacity: 0.85;
-          box-shadow: 0 0 0 2px var(--accent);
+          outline: 2px solid var(--accent);
         }
 
         /* 44px touch targets on phones and coarse pointers without changing desktop. */
@@ -691,7 +628,8 @@ function DashboardBody() {
         }
       `}</style>
 
-      <div style={{ width: '100%', maxWidth: 1320, margin: '0 auto', padding: '0 24px 64px' }}>
+      {/* The end padding keeps the last widget above whatever covers the bottom of the screen. */}
+      <div className="mx-auto w-full max-w-[1320px] px-4 pt-10 md:px-6" style={{ paddingBottom: 'calc(64px + var(--bottom-clear, 0px))' }}>
         <AIProviderBanner />
         <Hero
           onStandup={handleStandup}
@@ -705,8 +643,15 @@ function DashboardBody() {
         <StarterCards />
 
         {editMode && (
-          <EditBar onAdd={() => setAddOpen(true)} onReset={handleReset} addButtonRef={addButtonRef} />
+          <EditBar
+            onAdd={() => setAddOpen(true)}
+            onReset={() => setResetOpen(true)}
+            addButtonRef={addButtonRef}
+            resetButtonRef={resetButtonRef}
+          />
         )}
+
+        {!needsYouPlaced && <NeedsYouCard />}
 
         <DashboardGrid
           layout={layout}
@@ -718,6 +663,17 @@ function DashboardBody() {
         />
       </div>
 
+      {resetOpen && (
+        <ConfirmDialog
+          title="Reset dashboard to default layout?"
+          message="Your widgets go back to their starting places."
+          confirmLabel="Reset"
+          onConfirm={() => { setResetOpen(false); reset(); }}
+          onCancel={() => setResetOpen(false)}
+          returnFocusRef={resetButtonRef}
+        />
+      )}
+
       <AddWidgetDrawer
         open={addOpen}
         onClose={() => setAddOpen(false)}
@@ -728,10 +684,7 @@ function DashboardBody() {
       />
 
       {standupOpen && (
-        <div style={{
-          position: 'fixed', inset: 0, zIndex: 100, display: 'grid', placeItems: 'center',
-          background: 'rgba(0,0,0,0.5)', backdropFilter: 'blur(4px)',
-        }}
+        <div className="deft-scrim fixed inset-0 z-[100] grid place-items-center"
           onClick={e => { if (e.target === e.currentTarget) closeStandup(); }}>
           <div
             ref={standupPanelRef}
@@ -739,29 +692,17 @@ function DashboardBody() {
             aria-modal="true"
             aria-labelledby="dashboard-standup-title"
             tabIndex={-1}
-            style={{
-              width: '100%', maxWidth: 520, margin: '0 16px', maxHeight: '70vh',
-              display: 'flex', flexDirection: 'column', borderRadius: 14, overflow: 'hidden',
-              background: 'var(--bg-surface)',
-              border: '1px solid var(--border-default)',
-              boxShadow: '0 8px 30px rgba(0,0,0,0.35)',
-              outline: 'none',
-            }}
+            className="mx-4 flex max-h-[70vh] w-full max-w-[520px] flex-col overflow-hidden rounded-[var(--radius-2xl)] border border-[var(--ghost-border)] bg-[var(--surface-container)] shadow-[var(--shadow-dialog)] outline-none"
           >
-            <div style={{
-              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-              padding: '14px 18px', borderBottom: '1px solid var(--border-default)',
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Sunrise size={16} strokeWidth={1.8} style={{ color: 'var(--status-amber)' }} />
-                <h2 id="dashboard-standup-title" style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>Daily standup</h2>
+            <div className="flex items-center justify-between border-b border-[var(--ghost-border)] px-[18px] py-3">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <Sunrise size={16} strokeWidth={1.8} aria-hidden="true" className="text-[var(--outline)]" />
+                <h2 id="dashboard-standup-title" className="deft-section-title m-0 text-[var(--on-surface)]">Daily standup</h2>
                 {core?.standup && (
-                  <span style={{ fontSize: 11, color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)' }}>
-                    {formatMessageTime(core.standup.date)}
-                  </span>
+                  <span className="deft-label">{formatMessageTime(core.standup.date)}</span>
                 )}
                 {core?.standup && (
-                  <span style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>
+                  <span className="deft-label">
                     {core.standup.generator === 'fallback' ? 'Basic activity summary' : 'AI synthesis'}
                   </span>
                 )}
@@ -770,38 +711,35 @@ function DashboardBody() {
                 type="button"
                 onClick={closeStandup}
                 aria-label="Close daily standup"
-                className="inline-flex items-center justify-center"
-                style={{ minWidth: 44, minHeight: 44, color: 'var(--text-tertiary)' }}
+                className="deft-icon-button shrink-0"
+                style={{ minWidth: 44, minHeight: 44 }}
               >
                 <X size={16} />
               </button>
             </div>
-            <div style={{ flex: 1, overflowY: 'auto', padding: '14px 18px' }}>
+            <div className="flex-1 overflow-y-auto px-[18px] py-3.5">
               {core?.standup ? (
-                <div style={{ fontSize: 13, lineHeight: 1.55, color: 'var(--text-secondary)' }}
+                <div className="text-[14px] leading-[1.55] text-[var(--on-surface-variant)]"
                   dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderSimpleMarkdown(core.standup.summary)) }} />
               ) : standupGenerating ? (
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '40px 0', color: 'var(--text-tertiary)' }}>
+                <div className="flex items-center justify-center gap-2 py-10 text-[13px] text-[var(--on-surface-variant)]">
                   <Loader2 size={16} className="animate-spin" />
-                  <span style={{ fontSize: 13 }}>Generating standup…</span>
+                  <span>Generating standup…</span>
                 </div>
               ) : standupForbidden ? (
-                <div style={{ textAlign: 'center', padding: '40px 0' }}>
-                  <p role="alert" style={{ fontSize: 13, color: 'var(--text-secondary)', margin: 0 }}>
+                <div className="py-10 text-center">
+                  <p role="alert" className="m-0 text-[13px] text-[var(--on-surface-variant)]">
                     {standupError || 'Only workspace members can view or generate the daily standup.'}
                   </p>
                 </div>
               ) : (
-                <div style={{ textAlign: 'center', padding: '40px 0' }}>
-                  <p style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>
+                <div className="py-10 text-center">
+                  <p className="text-[13px] text-[var(--on-surface-variant)]">
                     {standupError || 'No standup generated yet today.'}
                   </p>
-                  <button onClick={() => { void handleStandup(); }}
-                    style={{
-                      marginTop: 12, padding: '8px 16px', borderRadius: 8,
-                      fontSize: 13, fontWeight: 500, color: 'white',
-                      background: 'var(--accent-fill)', border: 'none', cursor: 'pointer',
-                    }}>Generate now</button>
+                  <button type="button" onClick={() => { void handleStandup(); }} className="deft-btn deft-btn-primary mt-3">
+                    Generate now
+                  </button>
                 </div>
               )}
             </div>

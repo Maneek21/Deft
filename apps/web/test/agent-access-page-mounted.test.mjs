@@ -16,12 +16,12 @@ const tailwind = require('@tailwindcss/postcss');
 // real page, the real form and the real stylesheets: Tailwind's utilities, globals.css and the Settings area's own
 // stylesheet. Only the page's data sources are stand-ins (test/mounted/agent-access-stubs.ts).
 //
-// The app's own Inter faces (the ones app/layout.tsx loads from @fontsource) are loaded too, so the heading is
+// The app's own Instrument Sans faces (the ones app/layout.tsx loads from @fontsource) are loaded too, so the heading is
 // measured in the font it has in the app.
 //
 // What it holds the page to, at a desktop width and two phone widths (390, 360), light and dark:
 // - Save is a button named "Save" with the Settings pages' filled primary look (the Settings action colour, white
-//   text, the 40px control height), not plain text;
+//   text, 32px tall with 44px for a finger on a phone), not plain text;
 // - the channel list's border is the Settings border colour, not the text colour;
 // - the page has the other Settings pages' side padding (16px at phone width, 24px from 768px), and the
 //   "What this employee can do" heading stays inside it, wrapping instead of running to the screen edge;
@@ -49,8 +49,8 @@ async function assets() {
   const css = await postcss([tailwind({ base: web })]).process(source, { from: path.join(web, 'src/app/globals.css') });
   const output = (extension) => result.outputFiles.find((file) => file.path.endsWith(extension)).text;
   const fonts = await Promise.all(['400', '500', '600', '700'].map(async (weight) => {
-    const file = await readFile(require.resolve(`@fontsource/inter/files/inter-latin-${weight}-normal.woff2`));
-    return `@font-face{font-family:'Inter';font-style:normal;font-weight:${weight};font-display:block;src:url(data:font/woff2;base64,${file.toString('base64')}) format('woff2')}`;
+    const file = await readFile(require.resolve(`@fontsource/instrument-sans/files/instrument-sans-latin-${weight}-normal.woff2`));
+    return `@font-face{font-family:'Instrument Sans';font-style:normal;font-weight:${weight};font-display:block;src:url(data:font/woff2;base64,${file.toString('base64')}) format('woff2')}`;
   }));
   return { js: output('.js'), css: `${fonts.join('\n')}
 ${css.css}
@@ -119,7 +119,7 @@ test('"What this employee can do" page: Save is the Settings primary button, the
             const save = page.getByRole('button', { name: 'Save', exact: true });
             await save.waitFor();
             await page.getByText('Channels it may post in').waitFor();
-            await page.evaluate(async () => { await document.fonts.load('600 24px Inter'); await document.fonts.ready; });
+            await page.evaluate(async () => { await document.fonts.load('600 24px "Instrument Sans"'); await document.fonts.ready; });
             // For a person to look at: set DEFT_ACCESS_SHOTS to a folder and each case leaves a screenshot there.
             if (process.env.DEFT_ACCESS_SHOTS) await page.screenshot({ path: path.join(process.env.DEFT_ACCESS_SHOTS, `${width}-${theme}.png`), fullPage: true });
             const m = await page.evaluate(measure);
@@ -131,7 +131,18 @@ test('"What this employee can do" page: Save is the Settings primary button, the
             assert.equal(m.save.type, 'button', `${where}: Save is a button that doesn't submit a form`);
             assert.equal(m.save.background, m.tokens.action, `${where}: Save is filled with the Settings action colour (${m.tokens.action}), not ${m.save.background}`);
             assert.equal(m.save.color, 'rgb(255, 255, 255)', `${where}: Save's text is white, not ${m.save.color}`);
-            assert.ok(m.save.height >= 40, `${where}: Save is ${m.save.height}px tall, Settings controls are at least 40px`);
+            // Save draws the shared 32px at every width; on a phone a finger still gets 44px around it.
+            assert.ok(Math.abs(m.save.height - 32) < 0.5, `${where}: Save draws 32px tall, not ${m.save.height}px`);
+            if (width < 768) {
+              const takes44 = await save.evaluate((button) => {
+                button.scrollIntoView({ block: 'center', inline: 'center' });
+                const r = button.getBoundingClientRect();
+                const x = r.left + r.width / 2;
+                const y = r.top + r.height / 2;
+                return [-21, 21].every((dy) => button.contains(document.elementFromPoint(x, y + dy)));
+              });
+              assert.ok(takes44, `${where}: a finger gets 44px around Save`);
+            }
             assert.ok(Number(m.save.fontWeight) >= 600, `${where}: Save's text is semibold, not ${m.save.fontWeight}`);
 
             // The channel list's border is the Settings border colour, not the text colour.

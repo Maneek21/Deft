@@ -22,6 +22,8 @@ import { GITHUB_SYNC_SCAN_JOB, GITHUB_SYNC_SCAN_MS, githubSyncIntervalMs } from 
 import type { JobHandler } from './types.js';
 import { isPausedStart } from '../lib/paused-start.js';
 import { captureJobError } from '../lib/telemetry/error-reporter.js';
+import { QueuePollDispatcher, QueueWaker, resolveQueueWakeConfig } from '../lib/queue-wake.js';
+import { connectQueueWakeListener } from '../lib/db.js';
 
 // ─── Cron re-enqueue delays ───
 const CRON_DELAYS: Record<string, number> = {
@@ -86,6 +88,10 @@ const CRON_KEYS: Record<string, string> = {
 const DEFAULT_JOB_TIMEOUT_MS = 120_000;
 const JOB_TIMEOUT_MS = Number.parseInt(process.env.DEFT_JOB_TIMEOUT_MS ?? String(DEFAULT_JOB_TIMEOUT_MS), 10);
 const WORKER_POLL_INTERVAL_MS = Number.parseInt(process.env.DEFT_WORKER_POLL_INTERVAL_MS ?? '1000', 10);
+// Wake on the queue's LISTEN channel and known run times, with a slow
+// fallback poll (lib/queue-wake.ts). DEFT_WORKER_QUEUE_WAKE=off keeps the
+// fixed WORKER_POLL_INTERVAL_MS loop above.
+const QUEUE_WAKE = resolveQueueWakeConfig(process.env);
 const WORKER_BATCH_SIZE = Math.max(1, Number.parseInt(process.env.DEFT_WORKER_BATCH_SIZE ?? '5', 10));
 const JOB_LEASE_MS = Math.max(
   10_000,
@@ -667,29 +673,35 @@ function launchClaimedGroup(queueName: QueueName, jobs: DequeuedJob[], grouped: 
     releaseQueueSlots(queueName, jobs.length);
     processingInFlight.delete(lifecycle);
     lastPollAt = new Date();
+    // With the wake listener, a freed slot polls only when the queue's last
+    // poll stopped at capacity (work may be waiting for it). A reply whose
+    // space just freed is woken by its completion's own notice.
+    if (queueWaker) pollDispatcher.released(queueName);
   });
   processingInFlight.add(lifecycle);
   return processing;
 }
 
+/** Resolves true when the poll stopped at capacity (work may be waiting). */
 async function pollQueueBatch(
   queueName: QueueName,
   opts?: { claimWhenStopped?: boolean; processOverrides?: WorkerProcessOverrides; backgroundDispatch?: boolean },
-): Promise<void> {
+): Promise<boolean> {
   const jobs: DequeuedJob[] = [];
   const batchSize = queueName === QUEUE_NAMES.SCHEDULED_JOBS
     ? ATTENTION_PROJECTION_BATCH_SIZE
     : WORKER_BATCH_SIZE;
   const free = batchSize - (reservedQueueSlots.get(queueName) ?? 0);
-  if (free <= 0) return; // Full capacity is not a heartbeat or a dequeue.
+  if (free <= 0) return true; // Full capacity is not a heartbeat or a dequeue.
   let claimError: unknown;
+  let full = true; // until a claim comes back empty
   for (let i = 0; i < free; i += 1) {
-    if (!workersRunning && !opts?.claimWhenStopped) break;
+    if (!workersRunning && !opts?.claimWhenStopped) { full = false; break; }
     if ((reservedQueueSlots.get(queueName) ?? 0) >= batchSize) break;
     reservedQueueSlots.set(queueName, (reservedQueueSlots.get(queueName) ?? 0) + 1);
     try {
       const job = await dequeueJob(queueName, { leaseMs: opts?.processOverrides?.leaseMs ?? JOB_LEASE_MS });
-      if (!job) { releaseQueueSlots(queueName, 1); break; }
+      if (!job) { releaseQueueSlots(queueName, 1); full = false; break; }
       jobs.push(job);
     } catch (error) {
       releaseQueueSlots(queueName, 1); claimError = error; break;
@@ -698,7 +710,7 @@ async function pollQueueBatch(
   if (jobs.length === 0) {
     if (claimError) throw claimError;
     if (workersRunning || opts?.claimWhenStopped) lastPollAt = new Date();
-    return;
+    return full;
   }
   const projectionGroups = new Map<string, DequeuedJob[]>();
   const ordinaryJobs: DequeuedJob[] = [];
@@ -719,6 +731,7 @@ async function pollQueueBatch(
   ];
   if (!opts?.backgroundDispatch) await Promise.all(processing);
   if (claimError) throw claimError;
+  return full;
 }
 
 export async function _processDequeuedJobForTest(
@@ -735,6 +748,7 @@ export async function _pollQueueBatchForTest(
 ): Promise<void> {
   while (pollInFlight.has(queueName)) await pollInFlight.get(queueName);
   const promise = pollQueueBatch(queueName, { claimWhenStopped: true, processOverrides: overrides })
+    .then(() => undefined)
     .finally(() => { if (pollInFlight.get(queueName) === promise) pollInFlight.delete(queueName); });
   pollInFlight.set(queueName, promise);
   await promise;
@@ -742,6 +756,7 @@ export async function _pollQueueBatchForTest(
 
 // ─── Lifecycle ───
 let pollingInterval: ReturnType<typeof setInterval> | null = null;
+let queueWaker: QueueWaker | null = null;
 let staleCleanupInterval: ReturnType<typeof setInterval> | null = null;
 let retentionInterval: ReturnType<typeof setInterval> | null = null;
 let workersRunning = false;
@@ -750,6 +765,17 @@ let lastPollAt: Date | null = null;
 let startingPromise: Promise<void> | null = null;
 let stoppingPromise: Promise<void> | null = null;
 const pollInFlight = new Map<QueueName, Promise<void>>();
+/** Claim polls: one per queue in flight, wakes coalesced, a failed poll
+ * retried after 1 s while the waker runs (logged once per failure streak),
+ * and a freed slot polls only after a poll that stopped at capacity. */
+const pollDispatcher = new QueuePollDispatcher<QueueName>({
+  inFlight: pollInFlight,
+  run: (queueName) => pollQueueBatch(queueName, { backgroundDispatch: true }),
+  isRunning: () => workersRunning,
+  retryOnFailure: () => queueWaker !== null,
+  onFailing: (queueName) => console.warn(`[workers] ${logQueueName(queueName)} poll failed; retrying until it succeeds`),
+  onRecovered: (queueName) => console.log(`[workers] ${logQueueName(queueName)} poll recovered`),
+});
 const backgroundInFlight = new Set<Promise<unknown>>();
 
 function trackBackground<T>(promise: Promise<T>): Promise<T> {
@@ -868,19 +894,14 @@ function reportAttachmentSweep(attachments: Awaited<ReturnType<typeof sweepExpir
 }
 
 function dispatchPolls(): void {
-  if (!workersRunning) return;
-  for (const queueName of Object.values(QUEUE_NAMES)) {
-    if (pollInFlight.has(queueName)) continue;
-    let promise!: Promise<void>;
-    promise = pollQueueBatch(queueName, { backgroundDispatch: true })
-      .catch((err) => {
-        console.warn(`[workers] ${logQueueName(queueName)} poll failed:`);
-      })
-      .finally(() => {
-        if (pollInFlight.get(queueName) === promise) pollInFlight.delete(queueName);
-      });
-    pollInFlight.set(queueName, promise);
-  }
+  for (const queueName of Object.values(QUEUE_NAMES)) dispatchPoll(queueName, false);
+}
+
+/** One claim poll for a queue (queue-wake.ts QueuePollDispatcher). A wake
+ * (`coalesce`) that lands while that queue's poll is in flight polls once
+ * more when it settles; the fixed loop keeps its old skip. */
+function dispatchPoll(queueName: QueueName, coalesce: boolean): void {
+  pollDispatcher.dispatch(queueName, coalesce);
 }
 
 export type WorkerStatus = {
@@ -960,6 +981,21 @@ async function startWorkersInternal(opts?: {
   }, RETENTION_SWEEP_INTERVAL_MS);
   retentionInterval.unref?.();
 
+  if (QUEUE_WAKE.enabled && !opts?.disableWorkDispatch) {
+    // Polls every queue now, then on wake notices, run times and the fallback.
+    queueWaker = new QueueWaker({
+      queues: Object.values(QUEUE_NAMES),
+      connect: connectQueueWakeListener,
+      poll: (queueName) => dispatchPoll(queueName as QueueName, true),
+      fallbackMs: QUEUE_WAKE.fallbackMs,
+      disconnectedPollMs: QUEUE_WAKE.disconnectedPollMs,
+    });
+    queueWaker.start();
+    console.log(`[workers] PostgreSQL job worker started (wakes on enqueue, ${logNumber(QUEUE_WAKE.fallbackMs)}ms fallback, batch ${logNumber(WORKER_BATCH_SIZE)})`
+    );
+    return;
+  }
+
   pollingInterval = setInterval(() => {
     if (!opts?.disableWorkDispatch) dispatchPolls();
   }, WORKER_POLL_INTERVAL_MS);
@@ -1003,7 +1039,7 @@ export async function _startWorkersForTest(): Promise<void> {
 export async function stopWorkers(opts?: { timeoutMs?: number }): Promise<void> {
   if (stoppingPromise) return stoppingPromise;
   if (startingPromise) await startingPromise;
-  if (!workersRunning && !pollingInterval && !staleCleanupInterval && !retentionInterval
+  if (!workersRunning && !pollingInterval && !queueWaker && !staleCleanupInterval && !retentionInterval
     && !pollInFlight.size && !processingInFlight.size && !activeControllers.size && !backgroundInFlight.size) return;
 
   const timeoutMs = Math.max(1, opts?.timeoutMs ?? WORKER_SHUTDOWN_TIMEOUT_MS);
@@ -1016,6 +1052,11 @@ export async function stopWorkers(opts?: { timeoutMs?: number }): Promise<void> 
       void trackBackground(import('../lib/app-attachment-cleanup.js').then(mod=>mod.appAttachmentCleanup.stop()));
     }
     if (pollingInterval) clearInterval(pollingInterval);
+    if (queueWaker) {
+      void trackBackground(queueWaker.stop());
+      queueWaker = null;
+    }
+    pollDispatcher.stop();
     if (staleCleanupInterval) clearInterval(staleCleanupInterval);
     if (retentionInterval) clearInterval(retentionInterval);
     pollingInterval = null;

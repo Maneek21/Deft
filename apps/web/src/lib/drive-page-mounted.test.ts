@@ -1,9 +1,11 @@
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { tapSize } from '../../test/mounted/tap-area';
 
 // The real /drive/[driveId] page inside the real AuthProvider, mounted in
 // Chromium with the API mocked (plan Task F11, fix round 2; plan U9a):
@@ -131,6 +133,8 @@ type Mode = {
   starsStatus?: number;
   /** Files in drives on, with these files in d1, the caller's starred file ids, and the starred files GET's status (200). */
   files?: { rows: Array<Record<string, unknown>>; stars: Set<string>; status?: number };
+  /** Import and New spreadsheet are offered too (GET /api/documents/capabilities). */
+  importAndSheets?: boolean;
 };
 
 /** GET /api/document-templates: the six built-in templates, one workspace template, no personal ones. */
@@ -178,7 +182,7 @@ const PEOPLE = [{ id: 'viewer', name: 'Viewer' }, { id: 'u-ana', name: 'Ana Rao'
 
 async function open(browser: any, mode: Mode, options: Options = {}) {
   const { js, css } = await bundle();
-  const tab = await browser.newPage({
+  const tab = await browser.newPage({ reducedMotion: 'reduce',
     viewport: { width: options.width ?? 1280, height: options.height ?? 800 },
     ...(options.touch ? { hasTouch: true, isMobile: true } : {}),
     ...(options.permissions ? { permissions: options.permissions } : {}),
@@ -227,7 +231,9 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
         updated_at: '2026-12-07T00:00:00.000Z', favorited_at: '2026-12-07T00:00:00.000Z',
       })) });
     }
-    if (url.pathname === '/api/drive-files/capabilities' && mode.files) return send(200, { files_enabled: true, max_file_bytes: 1e8 });
+    if (url.pathname === '/api/documents/capabilities' && mode.importAndSheets) return send(200, { sheets_enabled: true, import_export_enabled: true });
+    // The server always answers this; off unless the case gives files. (No answer means "unknown": no Trash total.)
+    if (url.pathname === '/api/drive-files/capabilities') return send(200, { files_enabled: mode.files !== undefined, max_file_bytes: 1e8 });
     if (url.pathname === '/api/drive-files' && method === 'GET' && mode.files) return send(200, { files: mode.files.rows });
     if (url.pathname === '/api/drive-files/favorites' && method === 'GET' && mode.files) {
       if ((mode.files.status ?? 200) !== 200) return send(mode.files.status!, { error: 'down', code: 'INTERNAL' });
@@ -738,10 +744,37 @@ test('Drive page (g): at 1280×800 the header and the table share one right edge
   try {
     const { tab } = await open(browser, still('full'), { width: 1280, height: 800 });
     const header = await tab.locator('header').first().boundingBox();
-    const table = await tab.locator('[role="treegrid"]').boundingBox();
+    // 170: the table sits in a floating card, so the card's edge is the one that lines up with the header.
+    const table = await tab.locator('[data-drive-list]').boundingBox();
     assert.ok(header && table);
     assert.ok(Math.abs((header.x + header.width) - (table.x + table.width)) <= 1, `header ends at ${header.x + header.width}, table at ${table.x + table.width}`);
     assert.ok(header.width <= 1120, 'within the one content width');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (g2): at 768 the name has its own row, the buttons stay inside the window and rows show line 2', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, still('full'), { width: 768, height: 1024 });
+    const at = await tab.evaluate(() => {
+      const name = document.querySelector('header h1')!.getBoundingClientRect();
+      const buttons = Array.from(document.querySelectorAll('header button')).map((el) => el.getBoundingClientRect());
+      return {
+        nameWidth: name.width, nameBottom: name.bottom, count: buttons.length,
+        top: Math.min(...buttons.map((box) => box.top)), right: Math.max(...buttons.map((box) => box.right)),
+      };
+    });
+    assert.ok(at.count >= 3, `${at.count} buttons`);
+    assert.ok(at.nameWidth >= 300, `the name has ${at.nameWidth} px`);
+    assert.ok(at.top >= at.nameBottom, `the buttons start at ${at.top}, the name ends at ${at.nameBottom}`);
+    assert.ok(at.right <= 768, `the last button ends at ${at.right}`);
+    const lineTwo = tab.locator('[data-row]', { has: tab.getByRole('link', { name: 'Launch spec' }) }).locator('[data-l2]');
+    assert.equal(await lineTwo.isVisible(), true, 'line 2 shows');
+    assert.match((await lineTwo.getAttribute('title')) ?? '', /\d.* · Ana Rao$/, 'the exact time is still there on hover');
+    assert.equal(await tab.locator('[role="columnheader"]').first().isVisible(), false, 'the column headers hide');
     await tab.close();
   } finally {
     await browser.close();
@@ -760,12 +793,10 @@ test('Drive page (h): at 390×844 with touch nothing scrolls sideways, rows show
     assert.equal(await tab.locator('[role="columnheader"]').first().isVisible(), false, 'the column headers hide');
     await tab.getByRole('button', { name: 'Sort' }).waitFor();
     await tab.getByRole('button', { name: 'New folder' }).waitFor();
-    const sizes = await tab.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>(
-      '[role="treegrid"] [data-row], [role="treegrid"] button[aria-expanded], [role="treegrid"] button[aria-haspopup="menu"], header button',
-    )).map((el) => {
-      const box = el.getBoundingClientRect();
-      return { name: el.getAttribute('aria-label') ?? el.textContent, width: box.width, height: box.height };
-    }));
+    const sizes: Array<{ name: string; width: number; height: number }> = [];
+    for (const target of await tab.locator('[role="treegrid"] [data-row], [role="treegrid"] button[aria-expanded], [role="treegrid"] button[aria-haspopup="menu"], header button').all()) {
+      sizes.push({ name: (await target.getAttribute('aria-label')) ?? (await target.textContent()), ...(await tapSize(target)) });
+    }
     assert.ok(sizes.length >= 8);
     for (const size of sizes) assert.ok(size.width >= 44 && size.height >= 44, `${size.name} is ${size.width}×${size.height}`);
 
@@ -774,6 +805,8 @@ test('Drive page (h): at 390×844 with touch nothing scrolls sideways, rows show
     const hits = await tab.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('[role="treegrid"] [data-row]'))
       .filter((row) => row.querySelector('a[data-open]'))
       .map((row) => {
+        // A row below the fold takes no tap at all: measure it where it can be tapped.
+        row.scrollIntoView({ block: 'center' });
         const link = row.querySelector<HTMLAnchorElement>('a[data-open]')!;
         const rowBox = row.getBoundingClientRect();
         const linkBox = link.getBoundingClientRect();
@@ -804,7 +837,8 @@ test('Drive page (h): at 390×844 with touch nothing scrolls sideways, rows show
       width: 390, height: 844, touch: true, ready: (t) => t.getByText('This drive is empty').waitFor(),
     });
     const action = (await empty.tab.locator('button', { hasText: /^New document$/ }).boundingBox())!;
-    assert.ok(action.width >= 44 && action.height >= 44, `the empty drive's New document is ${action.width}×${action.height}`);
+    const press = await tapSize(empty.tab.locator('button', { hasText: /^New document$/ }));
+    assert.ok(press.width >= 44 && press.height >= 44, `the empty drive's New document is ${action.width}×${action.height}`);
     await empty.tab.close();
   } finally {
     await browser.close();
@@ -835,7 +869,8 @@ test('Drive page (polish2 D5): at 390 px the drive name is whole, the access lin
       for (const name of ['New folder', 'New document']) {
         const box = (await tab.getByRole('button', { name, exact: true }).boundingBox())!;
         assert.ok(box.y >= chip.y + chip.height, `${name} is below the access line (${JSON.stringify(box)})`);
-        assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.height >= 44, `${name} is on screen and 44 px`);
+        const size = await tapSize(tab.getByRole('button', { name, exact: true }));
+        assert.ok(box.x >= 0 && box.x + box.width <= 390 && size.height >= 44, `${name} is on screen and takes 44 px`);
       }
       assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= 390), 'no sideways scroll');
       await tab.close();
@@ -849,6 +884,40 @@ test('Drive page (polish2 D5): at 390 px the drive name is whole, the access lin
       assert.ok(folder.x > wideTitle.x + wideTitle.width, 'desktop: the actions are right of the name');
       await wide.close();
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (170): with every action offered, the row of actions stays on the screen at 390 and at 360', async () => {
+  const browser = await launch();
+  try {
+    const mode: Mode = { ...still('full'), importAndSheets: true, files: { rows: [], stars: new Set() } };
+    for (const width of [390, 360]) {
+      const { tab } = await open(browser, mode, { width, height: 844, touch: true });
+      for (const name of ['New folder', 'Upload files', 'Import documents', 'New spreadsheet', 'New document', 'More ways to start']) {
+        const button = tab.getByRole('button', { name, exact: true });
+        await button.waitFor();
+        const box = (await button.boundingBox())!;
+        const size = await tapSize(button);
+        assert.ok(box.x >= 0 && box.x + box.width <= width && size.height >= 44, `${width}: ${name} is on screen and takes 44 px (${JSON.stringify(box)})`);
+      }
+      const tops: number[] = [];
+      for (const name of ['New folder', 'Upload files', 'Import documents', 'New spreadsheet', 'New document', 'More ways to start']) tops.push((await tab.getByRole('button', { name, exact: true }).boundingBox())!.y);
+      assert.ok(Math.max(...tops) - Math.min(...tops) <= 1, `${width}: the actions are one row (${tops.join(', ')})`);
+      assert.ok(await tab.evaluate((w: number) => document.documentElement.scrollWidth <= w, width), `${width}: no sideways scroll`);
+      await tab.close();
+    }
+    // A laptop: one button form for the whole row, so every button is as tall and as high as the next.
+    const { tab } = await open(browser, mode, { width: 1280, height: 800 });
+    const boxes: Array<{ y: number; height: number }> = [];
+    for (const name of ['New folder', 'Upload files', 'Import documents', 'New spreadsheet', 'New document', 'More ways to start']) {
+      const button = tab.getByRole('button', { name, exact: true });
+      await button.waitFor();
+      boxes.push((await button.boundingBox())!);
+    }
+    for (const box of boxes) assert.ok(Math.abs(box.height - boxes[0]!.height) <= 0.5 && Math.abs(box.y - boxes[0]!.y) <= 0.5, JSON.stringify(boxes));
+    await tab.close();
   } finally {
     await browser.close();
   }
@@ -1282,7 +1351,7 @@ async function openIndex(browser: any, options: IndexOptions) {
   const page = options.page ?? 'index';
   const pagePath = page === 'index' ? '/drive' : `/drive/${page}`;
   const { js, css } = await indexBundle(page);
-  const tab = await browser.newPage({
+  const tab = await browser.newPage({ reducedMotion: 'reduce',
     viewport: { width: options.width ?? 1280, height: options.height ?? 800 },
     ...(options.touch ? { hasTouch: true, isMobile: true } : {}),
   });
@@ -1706,7 +1775,9 @@ test('Drive Home (g): at 390×844 with touch each Recent row takes its own tap, 
           nameTap: document.elementFromPoint(box.x + 12, midY)?.closest('a[data-home-open]') === link,
           blankTap: document.elementFromPoint(starBox.x - 8, midY)?.closest('a[data-home-open]') === link,
           topEdge: document.elementFromPoint(box.x + box.width / 2, box.y + 2)?.closest('tr') === row,
-          bottomEdge: document.elementFromPoint(box.x + box.width / 2, box.bottom - 2)?.closest('tr') === row,
+          // The row's last pixel is its own link's: the hairline there takes no taps.
+          bottomEdge: document.elementFromPoint(box.x + 12, box.bottom - 1)?.closest('a[data-home-open]') === link,
+          bottomHit: String(document.elementFromPoint(box.x + 12, box.bottom - 1)?.outerHTML).slice(0, 160),
           starTap: document.elementFromPoint(starBox.x + starBox.width / 2, starBox.y + starBox.height / 2)?.closest('[data-star]') === star,
         };
       });
@@ -1721,7 +1792,7 @@ test('Drive Home (g): at 390×844 with touch each Recent row takes its own tap, 
       assert.ok(row.height >= 44, `${row.name}: the row is at least 44 px tall (${row.height})`);
       assert.ok(row.nameTap, `${row.name}: a tap on the name reaches its own link`);
       assert.ok(row.blankTap, `${row.name}: a tap in the row's empty space reaches its own link`);
-      assert.ok(row.topEdge && row.bottomEdge, `${row.name}: the row's edges belong to the row`);
+      assert.ok(row.topEdge && row.bottomEdge, `${row.name}: the row's edges belong to the row (last pixel: ${row.bottomHit})`);
       assert.ok(row.starTap, `${row.name}: the star takes its own tap`);
     }
     assert.ok(report.above, 'nothing above the table is covered by a row link');

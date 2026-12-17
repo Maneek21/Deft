@@ -125,12 +125,13 @@ export function ModuleSavedViews({
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <label
-          className="flex min-h-10 min-w-[180px] flex-1 items-center gap-2 rounded-full px-4 sm:max-w-[280px]"
-          style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}
+          className="flex min-h-10 max-[720px]:min-h-11! pointer-coarse:min-h-11! min-w-[180px] flex-1 items-center gap-2 rounded-full px-4 sm:max-w-[280px]"
+          style={{ background: 'var(--input-bg)', border: '1px solid var(--input-border)' }}
         >
           <Bookmark size={14} className="flex-shrink-0" style={{ color: activeView ? 'var(--primary)' : 'var(--outline)' }} />
           <span className="sr-only">Personal view</span>
           <select
+            data-boxed
             value={activeView?.id ?? ''}
             onChange={(event) => onSelect(views.find((view) => view.id === event.target.value) ?? null)}
             className="min-w-0 flex-1 bg-transparent text-[0.75rem] outline-none"
@@ -147,8 +148,7 @@ export function ModuleSavedViews({
           type="button"
           onClick={() => { setMode('create'); setName(''); setError(null); }}
           disabled={disabled || saving}
-          className="flex min-h-10 items-center gap-1.5 rounded-full px-4 text-[0.75rem] font-medium transition-colors hover:bg-[var(--surface-container-high)] disabled:opacity-50"
-          style={{ background: 'var(--surface-container-low)', color: 'var(--on-surface-variant)', border: '1px solid var(--ghost-border)' }}
+          className="deft-btn deft-btn-secondary"
         >
           <Save size={14} /> Save view
         </button>
@@ -159,8 +159,7 @@ export function ModuleSavedViews({
               type="button"
               onClick={() => void patch({ config: config() })}
               disabled={disabled || saving}
-              className="flex min-h-10 items-center gap-1.5 rounded-full px-4 text-[0.75rem] font-medium disabled:opacity-50"
-              style={{ color: 'var(--primary)', background: 'var(--bg-active)' }}
+              className="deft-btn deft-btn-secondary text-[var(--primary)] disabled:text-[var(--outline)]"
             >
               {saving && mode === 'closed' ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
               Update
@@ -169,8 +168,7 @@ export function ModuleSavedViews({
               type="button"
               onClick={() => { setMode('rename'); setError(null); }}
               disabled={disabled || saving}
-              className="flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-container-high)] disabled:opacity-50"
-              style={{ color: 'var(--outline)', background: 'var(--surface-container-low)' }}
+              className="deft-icon-button"
               aria-label={`Rename ${activeView.name}`}
             >
               <Pencil size={14} />
@@ -179,8 +177,7 @@ export function ModuleSavedViews({
               type="button"
               onClick={() => { setMode('delete'); setError(null); }}
               disabled={disabled || saving}
-              className="flex h-10 w-10 items-center justify-center rounded-full disabled:opacity-50"
-              style={{ color: 'var(--error)', background: 'var(--danger-subtle)' }}
+              className="deft-icon-button text-[var(--danger)]!"
               aria-label={`Delete ${activeView.name}`}
             >
               <Trash2 size={14} />
@@ -208,16 +205,15 @@ export function ModuleSavedViews({
               value={name}
               onChange={(event) => setName(event.target.value)}
               maxLength={120}
-              className="min-h-10 w-full rounded-lg px-3 text-[0.8125rem] outline-none"
-              style={{ background: 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--ghost-border)' }}
+              className="deft-input"
+             
             />
           </label>
           <div className="flex items-center gap-2 sm:self-end">
             <button
               type="submit"
               disabled={!name.trim() || saving}
-              className="flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-full px-4 text-[0.75rem] font-medium text-white disabled:opacity-50 sm:flex-none"
-              style={{ background: 'var(--accent-fill)' }}
+              className="deft-btn deft-btn-primary flex-1 sm:flex-none"
             >
               {saving ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
               {mode === 'create' ? 'Create' : 'Rename'}
@@ -226,8 +222,7 @@ export function ModuleSavedViews({
               type="button"
               onClick={() => setMode('closed')}
               disabled={saving}
-              className="flex h-10 w-10 items-center justify-center rounded-full"
-              style={{ color: 'var(--outline)' }}
+              className="deft-icon-button"
               aria-label="Cancel"
             >
               <X size={15} />
@@ -245,10 +240,10 @@ export function ModuleSavedViews({
             Delete <strong>{activeView.name}</strong>? Records and the views built into the app are unaffected.
           </p>
           <div className="flex items-center gap-2">
-            <button type="button" onClick={() => setMode('closed')} disabled={saving} className="min-h-10 rounded-full px-4 text-[0.75rem] font-medium" style={{ color: 'var(--on-surface-variant)' }}>
+            <button type="button" onClick={() => setMode('closed')} disabled={saving} className="deft-btn deft-btn-ghost">
               Cancel
             </button>
-            <button type="button" onClick={() => void remove()} disabled={saving} className="flex min-h-10 items-center gap-1.5 rounded-full px-4 text-[0.75rem] font-medium text-white disabled:opacity-50" style={{ background: 'var(--error)' }}>
+            <button type="button" onClick={() => void remove()} disabled={saving} className="deft-btn deft-btn-danger">
               {saving ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />} Delete
             </button>
           </div>

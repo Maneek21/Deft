@@ -3,6 +3,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { X, Loader2, Send } from 'lucide-react';
 import { api } from '@/lib/api';
+import { useBottomDock } from '@/lib/bottom-dock';
 
 type ClipRecorderProps = {
   spaceId: string;
@@ -265,56 +266,50 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
     startRecording();
   }, [startRecording]);
 
+  const barRef = useRef<HTMLDivElement>(null);
+  useBottomDock(barRef);
+
   const formatTime = (s: number) => {
     const m = Math.floor(s / 60);
     const sec = s % 60;
     return `${m}:${sec.toString().padStart(2, '0')}`;
   };
 
-  // Error state
+  // In place of the message box, so notices stand above it as they do above the box.
+  let bar;
   if (state === 'error' && error) {
-    return (
-      <div role="alert" className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-[12px]"
-        style={{ background: 'rgba(220,50,50,0.1)', color: 'var(--status-red)' }}>
-        <span className="flex-1 min-w-0 [overflow-wrap:anywhere]">{error}</span>
-        <button onClick={cancel} className="p-1.5" aria-label="Dismiss" style={{ color: 'var(--status-red)' }}>
-          <X size={14} />
+    bar = (
+      <div role="alert" className="flex items-center gap-2 rounded-[var(--radius-md)] px-3 py-1.5 text-[13px]"
+        style={{ background: 'var(--danger-subtle)', color: 'var(--danger)' }}>
+        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{error}</span>
+        <button type="button" onClick={cancel} className="deft-icon-button flex-shrink-0" aria-label="Dismiss" style={{ color: 'inherit' }}>
+          <X size={16} strokeWidth={1.5} />
         </button>
       </div>
     );
-  }
-
-  // Recording — composer area becomes the recording bar.
-  // Single Send action stops + uploads + posts (was previously Stop, then auto-upload).
-  if (state === 'recording' || state === 'starting') {
-    return (
-      <div className="flex items-center gap-2 px-2 py-2 rounded-xl"
-        style={{ background: 'var(--surface-container-high)' }}>
+  } else if (state === 'recording' || state === 'starting') {
+    // Recording — composer area becomes the recording bar.
+    // Single Send action stops + uploads + posts (was previously Stop, then auto-upload).
+    bar = (
+      <div className="flex items-center gap-2 rounded-[18px] border px-2 py-1.5"
+        style={{ background: 'var(--surface-container)', borderColor: 'var(--input-border)', boxShadow: 'var(--shadow-card)' }}>
         {/* Cancel — leftmost, easy to reach */}
-        <button onClick={cancel} aria-label="Cancel recording"
-          className="flex items-center justify-center min-w-[44px] min-h-[44px] rounded-md hover:opacity-70"
-          style={{ color: 'var(--outline)' }}>
-          <X size={18} />
+        <button type="button" onClick={cancel} aria-label="Cancel recording" className="deft-icon-button min-h-11 min-w-11 flex-shrink-0">
+          <X size={18} strokeWidth={1.5} />
         </button>
 
-        {/* Pulsing red dot */}
-        <div className="relative flex items-center justify-center w-6 h-6 flex-shrink-0">
-          <div className="absolute w-6 h-6 rounded-full animate-ping"
-            style={{ background: 'rgba(220,50,50,0.25)' }} />
-          <div className="w-2.5 h-2.5 rounded-full" style={{ background: 'var(--status-red)' }} />
-        </div>
+        <span aria-hidden="true" className="h-2.5 w-2.5 flex-shrink-0 animate-pulse rounded-full motion-reduce:animate-none" style={{ background: 'var(--status-red)' }} />
 
         {/* Timer + level meter, fills middle */}
-        <span className="text-[14px] font-mono font-medium tabular-nums flex-shrink-0"
-          style={{ color: 'var(--on-surface)' }}>
+        <span className="deft-num flex-shrink-0 text-[14px] font-medium" style={{ color: 'var(--on-surface)' }}>
           {formatTime(duration)}
         </span>
-        <div className="flex-1 flex items-end gap-[2px] h-5 min-w-0">
+        <div aria-hidden="true" className="flex h-5 min-w-0 flex-1 items-end gap-[2px] overflow-hidden">
           {Array.from({ length: 12 }).map((_, i) => {
             const threshold = (i + 1) / 13;
             const active = audioLevel > threshold;
             return (
-              <div key={i} className="w-[3px] rounded-full transition-all duration-75 flex-shrink-0"
+              <div key={i} className="w-[3px] flex-shrink-0 rounded-full transition-all duration-75"
                 style={{
                   height: active ? `${6 + (i * 1.4)}px` : '3px',
                   background: active ? 'var(--status-red)' : 'var(--outline-variant)',
@@ -325,30 +320,28 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
 
         {/* Max duration warning */}
         {duration >= MAX_DURATION - 30 && (
-          <span className="text-[11px] flex-shrink-0" style={{ color: 'var(--status-amber)' }}>
+          <span className="deft-num flex-shrink-0 text-[12px]" style={{ color: 'var(--status-amber)' }}>
             {formatTime(MAX_DURATION - duration)} left
           </span>
         )}
 
         {/* Send — rightmost, primary action. Single tap stops + uploads + posts. */}
-        <button onClick={stopRecording} aria-label="Send voice message"
-          disabled={state === 'starting'}
-          className="flex items-center justify-center min-w-[44px] min-h-[44px] rounded-md text-white disabled:opacity-40 hover:brightness-90 transition"
-          style={{ background: 'var(--accent-fill)', borderRadius: 'var(--radius-md)' }}>
-          <Send size={18} strokeWidth={2} />
+        <button type="button" onClick={stopRecording} aria-label="Send voice message" disabled={state === 'starting'}
+          className="deft-btn deft-btn-primary min-h-11 min-w-11 flex-shrink-0 !px-0">
+          <Send size={18} strokeWidth={1.5} />
         </button>
       </div>
     );
+  } else {
+    bar = (
+      <div role="status" className="flex min-h-11 items-center gap-3 rounded-[18px] border px-4 py-2"
+        style={{ background: 'var(--surface-container)', borderColor: 'var(--input-border)', boxShadow: 'var(--shadow-card)' }}>
+        <Loader2 size={16} aria-hidden="true" className="animate-spin" style={{ color: 'var(--on-surface-variant)' }} />
+        <span className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+          Sending voice message…
+        </span>
+      </div>
+    );
   }
-
-  // Uploading
-  return (
-    <div className="flex items-center gap-3 px-3 py-2 rounded-xl"
-      style={{ background: 'var(--surface-container-high)' }}>
-      <Loader2 size={16} className="animate-spin" style={{ color: 'var(--primary)' }} />
-      <span className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
-        Sending voice message…
-      </span>
-    </div>
-  );
+  return <div ref={barRef} className="flex-shrink-0">{bar}</div>;
 }

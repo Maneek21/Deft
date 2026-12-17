@@ -105,3 +105,16 @@ All 26 legacy entries matched exactly one master result by rule, primary path, e
 | FP-025 | FP-025 | `6bfccb4cc4991facc615a6a0fa7ee8255dbed81d9c31599fb6bcf67b377af1e6` | `2c1a7a51a70c013df09cdd6714e874d20b0cdcbb11db3230593c741e684aca68` |
 | FP-026 | FP-026 | `bf395e118877f36ce7783a750ded59b7e280cb1ac2d4b15ee532e8f08b1e5de2` | `504be96c79bfce2526894093396352f669f7410f8585f6a22e3e5f06e7d41122` |
 | FP-027 | FP-027 | `8201a70907661974699acd44b129c8999d53729fa6baaf736b1faeaa5ec02e6e` | `55eb7ed8d1ce21cfe432cca5906022d2d1b521cb28deb61f40d55fe06bb2e6b7` |
+
+## MCP connection review, 2026-12-16
+
+CodeQL run `49776650430` on `c9f7581479323d2b05c40f3716da140912575a4e` reported four paths for each of these six entries. The original SARIF SHA-256 was `1d6ec94771e5c1ecce68b813aa12874333dbf162724d1b1322bc8f6dc537dda3`.
+
+| Review | Source | Decision |
+| --- | --- | --- |
+| FP-028 | `apps/api/src/lib/app-authority-content-cache.ts:11` | The cache identifies evidence by organization, app version and content. Review finding “identity/idempotency key; no credential reaches the input; 3 of 3 seats”. |
+| FP-029 | `apps/api/src/lib/app-grant-service.ts:58` | The digest compares canonical grant snapshots for changes. Review finding “identity/idempotency key; no credential reaches the input; 3 of 3 seats”. |
+| FP-004 | `apps/api/src/lib/app-installed-tool-discovery.ts:30` | The write request ID combines the actor identity, tool key and canonical input. Review finding “identity/idempotency key; no credential reaches the input; 3 of 3 seats”. |
+| FP-030 | `apps/api/src/lib/module-service.ts:623` | The retry key combines the organization, actor kind, actor ID and caller-provided idempotency key. Review finding “identity/idempotency key; no credential reaches the input; 3 of 3 seats”. |
+| FP-007 | `apps/api/src/lib/oauth-mcp.ts:103` | Arbitrary guesses are input-only lookup values. Only server-issued OAuth codes and tokens with 256 random bits supply stored lookup hashes. The lookup still checks expiry, revocation and authorization. |
+| FP-031 | `apps/api/src/lib/verified-bearer-cache.ts:75` | Commit 7e0ca1a257b30956f3a67a9bd799da637a0c8143 replaced the earlier cache digest with HMAC-SHA256 under a private, process-local 32-byte random key. The reported paths now reach that keyed operation. The digest stays in memory and can skip a comparison only after a successful match and a fresh read of the same stored bcrypt hash. New employee keys carry 256 random bits. Historical and custom values need no entropy assumption for this cache key. |

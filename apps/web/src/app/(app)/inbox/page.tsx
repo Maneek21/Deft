@@ -1,19 +1,28 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import useSWR from 'swr';
-import { CheckCircle2, History, Inbox as InboxIcon } from 'lucide-react';
+import { AlertTriangle, Bell, CheckCircle2, History } from 'lucide-react';
 import { AgentActionCard, type AgentAction } from '@/components/agent-action-card';
 import { AccessRequestActions, ClosedAccessRequest, accessRequestIdOf, useClosedAccessRequests } from '@/components/access-request-actions';
-import { AttentionRow } from '@/components/attention-row';
+import { AttentionRow, RowActionHelp, RowActionHelpButton, rowActionsOf } from '@/components/attention-row';
+import { Callout } from '@/components/controls/callout';
 import { fetchScopedJson, membersKey, spacesKey } from '@/components/documents/document-keys';
-import { useAttention, type AttentionLane } from '@/hooks/use-attention';
+import { EmptyState } from '@/components/empty-state';
+import { PageHeader } from '@/components/page-header';
+import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
+import { useAttention, type AttentionItem, type AttentionLane } from '@/hooks/use-attention';
+import { showReceipt, useNotificationPlace, useRowFocus } from '@/hooks/use-notification-place';
+import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { accessRequestRow } from '@/lib/access-requests';
 import { sharedWithYouRow } from '@/lib/shared-with-you';
 import { readSpaceListThroughLedger } from '@/lib/space-access';
 import { api } from '@/lib/api';
+import { isNoAccess, keepingRefusal, listWorked, LoadError } from '@/lib/load-error';
+import { getActiveSessionCacheScope } from '@/lib/session-cache';
+import { approvalRowId, inCards, inListOrder, type NotificationEntry } from '@/lib/notification-order';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { namesWithDefty } from '@/lib/collab-people';
@@ -22,6 +31,16 @@ import { formatRelative } from '@/lib/time';
 import { deepLinkedApprovalState, inboxTabFromQuery } from '@/lib/inbox-deep-link';
 
 type InboxTab = AttentionLane | 'activity';
+
+const LIST_ID = 'notifications-list';
+const HELP_ID = 'notifications-row-help';
+/** A row's piece of the card it shares with its neighbours (`inCards`): the sides of `deft-soft-card`, with the line under the row. */
+const CARD_ROW = 'relative min-w-0 border-x bg-[var(--surface-container)] px-3 before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:shadow-[var(--shadow-card)]';
+const EMPTY: Record<InboxTab, { title: string; description: string }> = {
+  needs_you: { title: 'Nothing is waiting on you.', description: 'Mentions, approvals and tasks that need your answer come here. Look in Updates for news.' },
+  updates: { title: "You're caught up.", description: 'News about your work comes here. Look in Needs you for what wants an answer.' },
+  activity: { title: 'No activity yet.', description: 'Clear a row in Needs you or Updates and it moves here. What Deft has finished is kept here too.' },
+};
 
 type WorkIntent = {
   id: string;
@@ -36,16 +55,12 @@ type WorkIntent = {
   updated_at: string;
 };
 
-async function fetchWorkIntents(url: string): Promise<{ intents: WorkIntent[] }> {
+const workFeed = () => `work ${getActiveSessionCacheScope()}`;
+const fetchWorkIntents = (url: string): Promise<{ intents: WorkIntent[] }> => keepingRefusal(workFeed(), 'intents', async () => {
   const response = await api.get(url);
-  if (!response.ok) throw new Error('Could not load activity history');
+  if (!response.ok) throw new LoadError(response.status, 'Could not load activity history');
   return response.json() as Promise<{ intents: WorkIntent[] }>;
-}
-
-async function readApiError(response: Response, fallback: string) {
-  const body = await response.json().catch(() => null) as { error?: string } | null;
-  return body?.error ?? `${fallback} (${response.status})`;
-}
+});
 
 export default function InboxPage() {
   const params = useSearchParams();
@@ -61,6 +76,7 @@ export default function InboxPage() {
     counts,
     error,
     isLoading,
+    reads,
     refresh,
     markSeen,
     acknowledge,
@@ -91,19 +107,28 @@ export default function InboxPage() {
   });
   const chats: ReadonlyMap<string, string> = useMemo(() => new Map((Array.isArray(spaces.data) ? spaces.data : [])
     .filter((s) => typeof s.id === 'string').map((s) => [s.id, typeof s.name === 'string' ? s.name : ''] as const)), [spaces.data]);
-  const seenLaneRef = useRef<string | null>(null);
+  const autoSeen = useRef<{ lane: AttentionLane; failedAt: number | null } | null>(null);
+  const readsNow = useRef(reads);
+  // Which tab's "Mark seen" failed, said on that tab only. A late answer to an earlier press says nothing any more.
+  const [notSeen, setNotSeen] = useState<Partial<Record<AttentionLane, boolean>>>({});
+  const markTries = useRef({ needs_you: 0, updates: 0 });
+  const sayNotSeen = useCallback((of: AttentionLane, failed: boolean) => setNotSeen((now) => (Boolean(now[of]) === failed ? now : { ...now, [of]: failed })), []);
   const { data: activityData, error: activityError, isLoading: activityLoading, mutate: refreshActivity } = useSWR(
     tab === 'activity' ? '/api/work-intents?limit=40' : null,
     fetchWorkIntents,
-    { refreshInterval: 30_000, revalidateOnFocus: true },
+    { refreshInterval: 30_000, revalidateOnFocus: true, onSuccess: () => listWorked(workFeed(), 'intents') },
   );
 
   useEffect(() => {
-    if (!lane || isLoading || seenLaneRef.current === lane) return;
+    readsNow.current = reads;
+    const last = autoSeen.current;
+    if (!lane || isLoading || error || (last?.lane === lane && (last.failedAt === null || last.failedAt === reads))) return;
     if (!items.some((item) => item.state === 'open_unseen')) return;
-    seenLaneRef.current = lane;
-    void markAllSeen(lane);
-  }, [isLoading, items, lane, markAllSeen]);
+    const sent: { lane: AttentionLane; failedAt: number | null } = { lane, failedAt: null };
+    autoSeen.current = sent;
+    // Nobody pressed anything, so a failure is not said: the next read of the list tries again.
+    markAllSeen(lane).catch(() => { sent.failedAt = readsNow.current; });
+  }, [error, isLoading, items, lane, markAllSeen, reads]);
 
   const setTab = useCallback((next: InboxTab) => {
     const nextParams = new URLSearchParams(params.toString());
@@ -115,27 +140,22 @@ export default function InboxPage() {
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
   }, [params, pathname, router]);
 
-  const { retain, retainedFor } = useRetainedApprovalFailures();
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+  if (lane && notSeen[lane] && !error && !isLoading && counts[lane].unseen === 0) sayNotSeen(lane, false);
+  const pressMarkSeen = (of: AttentionLane) => {
+    const attempt = ++markTries.current[of];
+    sayNotSeen(of, false);
+    markAllSeen(of).catch(() => { if (attempt === markTries.current[of]) sayNotSeen(of, true); });
+  };
+
+  const { decide, retainedFor } = useRetainedApprovalFailures();
   // A request for access closed by another answer stays readable until OK, even once a refresh drops its row (B3 browser pass F3).
   const closedRequests = useClosedAccessRequests(sessionCacheScope);
 
-  const handleApprove = useCallback(async (action: AgentAction) => {
-    const response = await api.post(`/api/agent/actions/${action.id}/approve`, {});
-    if (!response.ok) throw new Error(await readApiError(response, 'Approve failed'));
-    const result = await response.json().catch(() => ({ status: 'approved' }));
-    // A failed approval stays on screen with its reason after the refresh drops it.
-    retain(tab, action, result);
-    await refresh();
-    return result;
-  }, [refresh, retain, tab]);
-
-  const handleReject = useCallback(async (actionId: string) => {
-    const response = await api.post(`/api/agent/actions/${actionId}/reject`, {});
-    if (!response.ok) throw new Error(await readApiError(response, 'Dismiss failed'));
-    const result = await response.json().catch(() => ({ status: 'rejected' }));
-    await refresh();
-    return result;
-  }, [refresh]);
+  // Its receipt, or the reason it failed, stays on screen after the refresh drops it.
+  const handleApprove = useCallback((action: AgentAction) => decide(tab, action, 'approve', refresh), [decide, refresh, tab]);
+  const handleReject = useCallback((action: AgentAction) => decide(tab, action, 'reject', refresh), [decide, refresh, tab]);
 
   const historicIntents = useMemo(
     () => (activityData?.intents ?? []).filter((intent) => intent.status !== 'proposed').slice(0, 30),
@@ -144,7 +164,17 @@ export default function InboxPage() {
   const failedApprovals = retainedFor(tab, items.flatMap((item) => (item.approval ? [item.approval] : [])));
   const droppedRequests = closedRequests.droppedFrom(tab, items
     .filter((item) => item.source_type === 'document_access_request').map((item) => accessRequestIdOf(item)));
+  const kept = [
+    ...failedApprovals.map((action) => ({ id: approvalRowId(action.id), at: action.listed_at ?? action.created_at, itemId: action.listed_id, action, requestId: null, message: '' })),
+    ...droppedRequests.map(({ row, at, ...request }) => ({ id: row ?? `closed-request:${request.requestId}`, at, itemId: row, action: null, ...request })),
+  ];
+  const entries = inListOrder(items, kept);
   const totalOpen = counts.needs_you.count + counts.updates.count;
+  const loadError = error ?? (tab === 'activity' ? activityError : null);
+  // Once a first read has failed that stays on screen, with its Try again, while it is read again.
+  const loading = !loadError && (isLoading || (tab === 'activity' && activityLoading));
+  // Each read on its own: one that only failed does not hide that the other was refused.
+  const noAccess = isNoAccess(error) || (tab === 'activity' && isNoAccess(activityError));
   const linkedApprovalState = deepLinkedApprovalState({
     actionId: linkedActionId,
     approvalIds: [
@@ -161,185 +191,212 @@ export default function InboxPage() {
   useEffect(() => {
     if (linkedApprovalState === 'pending' && !error && hasMore && !isLoading && !isLoadingMore) void loadMore();
   }, [error, hasMore, isLoading, isLoadingMore, linkedApprovalState, loadMore]);
+  const { returning, remember } = useNotificationPlace(boxRef, !loading && !noAccess && entries.length > 0);
+  const keepFocus = useRowFocus(boxRef, `#${segmentedTabId(LIST_ID, tab)}`);
   const scrolledToRef = useRef<string | null>(null);
+  const [openedWith] = useState(linkedActionId);
   useEffect(() => {
     if (linkedApprovalState !== 'found' || !linkedActionId || scrolledToRef.current === linkedActionId) return;
     scrolledToRef.current = linkedActionId;
+    // Back to this page: the list is already where it was left.
+    if (returning && linkedActionId === openedWith) return;
     document.getElementById(`approval-${linkedActionId}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  }, [linkedActionId, linkedApprovalState]);
-  const loading = isLoading || (tab === 'activity' && activityLoading);
-  const loadError = error ?? (tab === 'activity' ? activityError : null);
+  }, [linkedActionId, linkedApprovalState, openedWith, returning]);
+
+  const closed = tab === 'activity';
+  // A count that did not load is not shown as zero.
+  const count = (of: AttentionLane) => (isLoading || error ? undefined : counts[of].count);
+  const waiting = counts.needs_you.count;
+  const useful = counts.updates.count;
+  // While the list says "Loading…" the line only keeps its height, so the list does not jump.
+  const note = loading || noAccess ? '\u00a0'
+    : loadError ? (closed ? 'Could not load your activity.' : 'Could not load the count.')
+      : tab === 'needs_you' ? `${waiting} item${waiting === 1 ? '' : 's'} waiting on you`
+        : tab === 'updates' ? `${useful} useful update${useful === 1 ? '' : 's'}`
+          : 'Resolved work and processing receipts';
+  const unseen = lane && !loadError ? counts[lane].unseen : 0;
+  const rowActions = loading || noAccess ? [] : rowActionsOf(items, true);
+  const empty = EMPTY[tab];
+
+  /** An approval, and what was decided of it here, in one place: the card turns into its receipt. */
+  const approvalRow = (id: string, action: AgentAction) => {
+    const linked = action.id === linkedActionId;
+    return (
+      <div
+        key={id}
+        id={`approval-${action.id}`}
+        data-notification={id}
+        className="mb-3 w-full min-w-0 rounded-[var(--radius-xl)] [&>div]:mt-0 [&>div]:max-w-none [&>section]:mt-0 [&>section]:max-w-none"
+        data-linked={linked || undefined}
+        aria-current={linked ? 'true' : undefined}
+        style={linked ? { outline: '2px solid var(--primary-container)', outlineOffset: 2 } : undefined}
+      >
+        <AgentActionCard
+          action={action}
+          onApprove={() => handleApprove(action)}
+          onReject={() => handleReject(action)}
+          keepIn={tab}
+        />
+      </div>
+    );
+  };
+  const waitingApproval = (id: string, item: AttentionItem) => {
+    const action: AgentAction = actionFromApproval(item);
+    return approvalRow(id, action);
+  };
+  const plainRow = ({ id, item, kept: closedRow }: NotificationEntry<(typeof kept)[number]>) => {
+    if (!item) {
+      const { requestId, message } = closedRow;
+      return (
+        <ClosedAccessRequest row={id} message={message}
+          onOk={() => { if (requestId) closedRequests.dismiss(requestId); void refresh(); }} />
+      );
+    }
+    return (
+      <AttentionRow
+        item={item}
+        {...(item.source_type === 'document_access_request' ? {
+          display: accessRequestRow(item, names),
+          actions: <AccessRequestActions item={item} closedMessage={closedRequests.closedMessageFor(accessRequestIdOf(item))}
+            onClosed={(requestId, message) => closedRequests.markClosed(requestId, message, tab, { row: id, at: item.last_event_at })}
+            onDone={() => { closedRequests.dismiss(accessRequestIdOf(item)); void refresh(); }} />,
+        } : item.kind === 'document_shared' ? {
+          display: sharedWithYouRow(item, names, chats) ?? undefined,
+        } : {})}
+        onSeen={() => markSeen(item.id)}
+        onAcknowledge={() => acknowledge(item.id)}
+        onResolve={() => resolve(item.id)}
+        onSnooze={() => snooze(item.id, new Date(Date.now() + 60 * 60 * 1000))}
+        onFeedback={(value) => feedback(item.id, value)}
+      />
+    );
+  };
 
   return (
-    <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
-      <div className="mx-auto max-w-[760px] px-4 py-6 md:px-6 md:py-8">
-        <header className="mb-5 flex items-end justify-between gap-4">
-          <div>
-            <h1 className="text-[20px] font-semibold" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
-              Inbox
-            </h1>
-            <p className="mt-1 text-[13px]" style={{ color: 'var(--muted)' }}>
-              {loading
-                ? 'Loading attention...'
-                : tab === 'needs_you'
-                  ? `${counts.needs_you.count} item${counts.needs_you.count === 1 ? '' : 's'} waiting on you`
-                  : tab === 'updates'
-                    ? `${counts.updates.count} useful update${counts.updates.count === 1 ? '' : 's'}`
-                    : 'Resolved work and processing receipts'}
-            </p>
-          </div>
-          {lane && counts[lane].unseen > 0 && (
-            <button type="button" onClick={() => void markAllSeen(lane)} className="deft-pill min-h-[32px]">
-              Mark seen
-            </button>
-          )}
-        </header>
-
-        <nav className="mb-5 flex items-center gap-1.5 overflow-x-auto whitespace-nowrap" role="tablist" aria-label="Inbox lanes">
-          <button type="button" onClick={() => setTab('needs_you')} className="deft-pill" data-active={tab === 'needs_you'} role="tab" aria-selected={tab === 'needs_you'}>
-            Needs you
-            {counts.needs_you.count > 0 && <span className="ml-1">{counts.needs_you.count}</span>}
-          </button>
-          <button type="button" onClick={() => setTab('updates')} className="deft-pill" data-active={tab === 'updates'} role="tab" aria-selected={tab === 'updates'}>
-            Updates
-            {counts.updates.count > 0 && <span className="ml-1">{counts.updates.count}</span>}
-          </button>
-          <span className="mx-0.5 h-5 w-px shrink-0" style={{ background: 'var(--border)' }} />
-          <button type="button" onClick={() => setTab('activity')} className="deft-pill inline-flex items-center gap-1.5" data-active={tab === 'activity'} role="tab" aria-selected={tab === 'activity'}>
-            <History size={13} strokeWidth={1.7} /> Activity
-          </button>
-        </nav>
-
-        {linkedApprovalState === 'missing' && (
-          <div role="status" className="mb-4 rounded-lg border px-4 py-3 text-[13px]" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
-            The approval you opened has closed or is no longer available.
-          </div>
-        )}
-
-        {loading ? (
-          <p className="py-10 text-center text-[13px]" style={{ color: 'var(--muted)' }}>Loading...</p>
-        ) : loadError ? (
-          <div className="rounded-lg border border-dashed px-4 py-8 text-center text-[13px]" style={{ borderColor: 'var(--border)', color: 'var(--status-red)' }}>
-            <p>{loadError instanceof Error ? loadError.message : 'Could not load Inbox.'}</p>
-            <button
-              type="button"
-              className="deft-pill mt-3"
-              style={{ color: 'var(--on-surface)' }}
-              onClick={() => { void (error ? refresh() : refreshActivity()); }}
-            >
-              Try again
-            </button>
-          </div>
-        ) : items.length === 0 && failedApprovals.length === 0 && droppedRequests.length === 0 && (tab !== 'activity' || historicIntents.length === 0) ? (
-          <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed py-12 text-center" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
-            {tab === 'needs_you' ? <CheckCircle2 size={22} strokeWidth={1.5} /> : <InboxIcon size={22} strokeWidth={1.5} />}
-            <p className="text-[13px]">{tab === 'needs_you' ? "Nothing is waiting on you." : tab === 'updates' ? "You're caught up." : 'No activity receipts yet.'}</p>
-          </div>
-        ) : (
-          <div className="min-w-0">
-            {failedApprovals.map((action) => (
-              <div key={action.id} className="mb-3">
-                <AgentActionCard action={action} onApprove={() => undefined} onReject={() => undefined} />
-              </div>
-            ))}
-            {droppedRequests.map(({ requestId, message }) => (
-              <ClosedAccessRequest key={`closed-request:${requestId}`} message={message}
-                onOk={() => { closedRequests.dismiss(requestId); void refresh(); }} />
-            ))}
-            {items.map((item) => {
-              if (item.kind === 'approval' && item.approval) {
-                const action: AgentAction = {
-                  id: item.approval.id,
-                  has_receipt: item.approval.has_receipt,
-                  action: item.approval.action,
-                  proposer: item.approval.proposer,
-                  source: item.approval.source,
-                  params: item.approval.params,
-                  result: item.approval.result,
-                  error: item.approval.error,
-                  approval_status: item.approval.approval_status,
-                  approval_tier: item.approval.approval_tier,
-                  created_at: item.created_at,
-                  employee_name: item.approval.employee_name,
-                  viewer_can_approve: item.approval.viewer_can_approve,
-                  viewer_can_reject: item.approval.viewer_can_reject,
-                };
-                const linked = action.id === linkedActionId;
-                return (
-                  <div
-                    key={item.id}
-                    id={`approval-${action.id}`}
-                    className="mb-3 rounded-lg"
-                    data-linked={linked || undefined}
-                    aria-current={linked ? 'true' : undefined}
-                    style={linked ? { outline: '2px solid var(--primary)', outlineOffset: 2 } : undefined}
-                  >
-                    <AgentActionCard
-                      action={action}
-                      onApprove={() => handleApprove(action)}
-                      onReject={() => handleReject(action.id)}
-                    />
-                  </div>
-                );
-              }
-              return (
-                <AttentionRow
-                  key={item.id}
-                  item={item}
-                  {...(item.source_type === 'document_access_request' ? {
-                    display: accessRequestRow(item, names),
-                    actions: <AccessRequestActions item={item} closedMessage={closedRequests.closedMessageFor(accessRequestIdOf(item))}
-                      onClosed={(requestId, message) => closedRequests.markClosed(requestId, message, tab)}
-                      onDone={() => { closedRequests.dismiss(accessRequestIdOf(item)); void refresh(); }} />,
-                  } : item.kind === 'document_shared' ? {
-                    display: sharedWithYouRow(item, names, chats) ?? undefined,
-                  } : {})}
-                  onSeen={() => { void markSeen(item.id); }}
-                  onAcknowledge={() => { void acknowledge(item.id); }}
-                  onResolve={() => { void resolve(item.id); }}
-                  onSnooze={() => { void snooze(item.id, new Date(Date.now() + 60 * 60 * 1000)); }}
-                  onFeedback={(value) => { void feedback(item.id, value); }}
-                />
-              );
-            })}
-
-            {tab === 'activity' && historicIntents.length > 0 && (
-              <section className="mt-7">
-                <h2 className="mb-2 text-[11px] font-semibold uppercase tracking-[0.04em]" style={{ color: 'var(--muted)' }}>
-                  Work capture history
-                </h2>
-                <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
-                  {historicIntents.map((intent) => (
-                    <div key={intent.id} className="flex items-start gap-3 py-3" style={{ borderColor: 'var(--border)' }}>
-                      <CheckCircle2 size={15} className="mt-0.5 shrink-0" style={{ color: intent.status === 'failed' ? 'var(--status-red)' : 'var(--muted)' }} />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[13px] font-medium" style={{ color: 'var(--foreground)' }}>{intent.title}</p>
-                        <p className="mt-0.5 line-clamp-2 text-[12px]" style={{ color: 'var(--muted)' }}>
-                          {stripHtml(intent.failure_reason ?? intent.summary ?? `${intent.kind.replaceAll('_', ' ')} ${intent.status}`)}
-                        </p>
-                        <p className="mt-1 text-[11px]" style={{ color: 'var(--outline)' }}>
-                          {[intent.space_name ? `#${intent.space_name}` : null, formatRelative(intent.updated_at)].filter(Boolean).join(' · ')}
-                        </p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {tab !== 'activity' && hasMore && (
-              <div className="mt-5 flex justify-center">
-                <button type="button" className="deft-pill" disabled={isLoadingMore} onClick={() => { void loadMore(); }}>
-                  {isLoadingMore ? 'Loading...' : 'Load more'}
+    <div ref={boxRef} onFocus={showReceipt} onClickCapture={(event) => { remember(event); keepFocus(event); }} className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
+      <div className="mx-auto max-w-[760px] pb-6 pt-1 md:pt-6">
+        <PageHeader
+          title="Notifications"
+          note={note}
+          actions={((lane && unseen > 0) || rowActions.length > 0) && (
+            <>
+              {lane && unseen > 0 && (
+                <button type="button" data-row-action="seen" onClick={() => pressMarkSeen(lane)} className="deft-btn deft-btn-secondary">
+                  Mark seen
                 </button>
-              </div>
-            )}
-          </div>
-        )}
+              )}
+              {rowActions.length > 0 && <RowActionHelpButton id={HELP_ID} open={helpOpen} onToggle={() => setHelpOpen((open) => !open)} />}
+            </>
+          )}
+          tabs={(
+            <SegmentedTabs
+              label="Notifications lists"
+              panelId={LIST_ID}
+              value={tab}
+              onChange={setTab}
+              items={[
+                { id: 'needs_you', label: 'Needs you', count: count('needs_you') },
+                { id: 'updates', label: 'Updates', count: count('updates') },
+                { id: 'activity', label: 'Activity', icon: <History size={14} strokeWidth={1.7} aria-hidden="true" /> },
+              ]}
+            />
+          )}
+        />
 
-        {tab !== 'activity' && totalOpen === 0 && !loading && items.length > 0 && (
-          <p className="mt-5 text-center text-[11px]" style={{ color: 'var(--outline)' }}>All current attention is cleared.</p>
-        )}
+        <div id={LIST_ID} role="tabpanel" aria-labelledby={segmentedTabId(LIST_ID, tab)} className="min-w-0 px-4">
+          {helpOpen && rowActions.length > 0 && <div className="mb-3"><RowActionHelp id={HELP_ID} actions={rowActions} /></div>}
+          {lane && notSeen[lane] && !noAccess && (
+            <div className="mb-3">
+              <Callout tone="error" urgent onClose={() => sayNotSeen(lane, false)}>These were not marked as seen. Try again.</Callout>
+            </div>
+          )}
+          {linkedApprovalState === 'missing' && (
+            <div className="mb-3">
+              <Callout tone="info">The approval you opened has closed or is no longer available.</Callout>
+            </div>
+          )}
+
+          {loading ? (
+            <p role="status" className="py-10 text-center text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>
+          ) : noAccess ? (
+            <Callout tone="error">{closed ? "You don't have access to this activity." : "You don't have access to these notifications."}</Callout>
+          ) : (
+            <>
+              {loadError && (
+                <div className="mb-3">
+                  <Callout tone="error" action={(
+                    <button type="button" data-row-action="again" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => {
+                      if (error) void refresh();
+                      if (closed && activityError) void refreshActivity();
+                    }}>
+                      Try again
+                    </button>
+                  )}>
+                    {closed ? 'Could not load your activity.' : 'Could not load your notifications.'}
+                  </Callout>
+                </div>
+              )}
+              {items.length === 0 && failedApprovals.length === 0 && droppedRequests.length === 0 && !loadError && (!closed || historicIntents.length === 0) && (
+                <EmptyState
+                  icon={tab === 'needs_you' ? <CheckCircle2 size={20} strokeWidth={1.6} aria-hidden="true" /> : <Bell size={20} strokeWidth={1.6} aria-hidden="true" />}
+                  title={empty.title}
+                  description={empty.description}
+                />
+              )}
+              {/* Their shadows lie under all of them, so that a row casts none on the next one of its card. */}
+              <div className="relative isolate min-w-0">
+                {inCards(entries).map(({ entry, approval, first, last }) => {
+                  if (!approval) {
+                    return (
+                      <div key={entry.id} data-card-row="" style={{ borderColor: 'var(--ghost-border)' }}
+                        className={`${CARD_ROW} ${first ? 'rounded-t-[var(--radius-xl)] border-t pt-1 before:rounded-t-[var(--radius-xl)]' : ''} ${last ? 'mb-3 rounded-b-[var(--radius-xl)] border-b pb-1 before:rounded-b-[var(--radius-xl)]' : '[&>.border-b]:border-b!'}`}>
+                        {plainRow(entry)}
+                      </div>
+                    );
+                  }
+                  if (entry.item) return waitingApproval(entry.id, entry.item);
+                  return entry.kept.action && approvalRow(entry.id, entry.kept.action);
+                })}
+              </div>
+
+              {closed && historicIntents.length > 0 && (
+                <section className="mt-7">
+                  <h2 className="deft-section-title mb-2" style={{ color: 'var(--on-surface)' }}>Work capture history</h2>
+                  <div className="deft-soft-card min-w-0 px-3 py-1">
+                    {historicIntents.map((intent) => (
+                      <div key={intent.id} className="flex items-start gap-3 border-b px-1 py-3 last:border-b-0" style={{ borderColor: 'var(--ghost-border)' }}>
+                        {intent.status === 'failed'
+                          ? <AlertTriangle size={16} className="mt-0.5 shrink-0" style={{ color: 'var(--status-blocked-fg)' }} aria-label="Failed" role="img" />
+                          : <CheckCircle2 size={16} className="mt-0.5 shrink-0" style={{ color: 'var(--outline)' }} aria-hidden="true" />}
+                        <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                          <p className="text-[14px] font-medium leading-5" style={{ color: 'var(--on-surface)' }}>{intent.title}</p>
+                          <p className="mt-0.5 line-clamp-2 text-[13px] leading-[18px]" style={{ color: 'var(--on-surface-variant)' }}>
+                            {stripHtml(intent.failure_reason ?? intent.summary ?? `${intent.kind.replaceAll('_', ' ')} ${intent.status}`)}
+                          </p>
+                          <p className="deft-num mt-1 text-[12px] font-medium leading-4" style={{ color: 'var(--outline)' }}>
+                            {[intent.space_name ? `#${intent.space_name}` : null, formatRelative(intent.updated_at)].filter(Boolean).join(' · ')}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {!closed && hasMore && (
+                <div className="mt-5 flex justify-center">
+                  <button type="button" className="deft-btn deft-btn-secondary" aria-busy={isLoadingMore} disabled={isLoadingMore} onClick={() => { void loadMore(); }}>
+                    {isLoadingMore ? 'Loading…' : 'Load more'}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+
+          {!closed && totalOpen === 0 && !loading && !loadError && items.length > 0 && (
+            <p className="mt-5 text-center text-[12px]" style={{ color: 'var(--outline)' }}>All current attention is cleared.</p>
+          )}
+        </div>
       </div>
     </div>
   );

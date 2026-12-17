@@ -7,8 +7,10 @@ import { env } from './env.js';
 import { closeAppAutomationScanDatabase } from './app-automation-scan-db.js';
 import { closeExperienceExposureDatabase } from './app-experience-exposure-db.js';
 import { closePrivateSearchDatabase } from './app-resource-private-search-db.js';
-import { APP_DATABASE_POOL_BUDGET } from './app-database-pool-budget.js';
+import { randomBytes } from 'node:crypto';
+import { APP_DATABASE_POOL_BUDGET, queueWakeListenerFits } from './app-database-pool-budget.js';
 import { DATABASE_POOL_RECYCLING } from './database-pool-recycling.js';
+import { QueueWakeUnavailableError, type QueueWakeListenClient, type QueueWakeSelfPing } from './queue-wake.js';
 
 const { Pool } = pg;
 
@@ -51,6 +53,89 @@ handleDatabaseConnectionErrors(pool);
 handleDatabaseConnectionErrors(advisoryPool);
 
 export const db = drizzle(pool, { schema });
+
+/**
+ * The listener's liveness check (queue-wake.ts): a NOTIFY on a channel only
+ * this process LISTENs on, sent through the ordinary pool (one short
+ * statement every 30 s), never through the listener itself.
+ */
+const queueWakeSelfPing: QueueWakeSelfPing = {
+  channel: `deft_queue_wake_ping_${process.pid}_${randomBytes(6).toString('hex')}`,
+  send: async (token) => {
+    await pool.query('SELECT pg_notify($1, $2)', [queueWakeSelfPing.channel, token]);
+  },
+};
+
+/**
+ * The job queue's LISTEN connection: its own client, outside every pool
+ * (QUEUE_WAKE_LISTENER_CONNECTIONS), so the four ordinary connections all
+ * keep serving queries. max_connections is read once per process; below 21,
+ * or unreadable, every call throws QueueWakeUnavailableError and the waker
+ * keeps the old 1 s polling. Release always destroys the client.
+ */
+export function createQueueWakeListenerConnector(
+  readMaxConnections: () => Promise<unknown>,
+  connectionString: string = env.DATABASE_URL,
+): () => Promise<QueueWakeListenClient> {
+  let gate: Promise<boolean> | null = null;
+  return async () => {
+    gate ??= readMaxConnections().then(queueWakeListenerFits, () => false);
+    if (!(await gate)) throw new QueueWakeUnavailableError();
+    const client = new pg.Client({
+      connectionString,
+      application_name: 'deft-queue-wake',
+      connectionTimeoutMillis: 5_000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
+    });
+    // An error before the waker attaches its own handler must not crash the process.
+    client.on('error', () => undefined);
+    try {
+      await client.connect();
+    } catch (error) {
+      client.end().catch(() => undefined);
+      throw error;
+    }
+    return adaptQueueWakeListener(client);
+  };
+}
+
+export const connectQueueWakeListener = createQueueWakeListenerConnector(
+  async () => (await pool.query('SHOW max_connections')).rows[0]?.max_connections,
+);
+
+/** A client as the waker's connection: the dedicated listener client, or a
+ * checked-out pooled client (tests). Its loss (server end, network) is
+ * reported through onLost and the waker reconnects. */
+export function adaptQueueWakeListener(
+  client: pg.Client | pg.PoolClient,
+  selfPing: QueueWakeSelfPing = queueWakeSelfPing,
+): QueueWakeListenClient {
+  let released = false;
+  return {
+    query: async (text, values) => ({ rows: (await client.query(text, values)).rows }),
+    onNotification: (listener) => {
+      client.on('notification', (message) => listener(message.payload, message.channel));
+    },
+    onLost: (listener) => {
+      client.on('error', (error) => listener(error));
+      client.on('end', () => listener());
+    },
+    release: (reason) => {
+      if (released) return;
+      released = true;
+      if ('release' in client && typeof client.release === 'function') client.release(reason);
+      else client.end().catch(() => undefined);
+    },
+    selfPing,
+  };
+}
+
+/** The ordinary pool's size and use, for the queue wake budget test. */
+export function ordinaryPoolUsage(): { max: number; total: number; idle: number; waiting: number } {
+  const max = (pool as unknown as { options?: { max?: number } }).options?.max ?? APP_DATABASE_POOL_BUDGET.ordinary;
+  return { max, total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount };
+}
 
 /**
  * Serialize a crash-resumable workflow across processes while allowing the

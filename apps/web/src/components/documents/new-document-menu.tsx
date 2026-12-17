@@ -125,8 +125,7 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
             disabled={disabled || busy}
             onClick={() => setImportOpen(true)}
             aria-label="Import documents"
-            className="deft-control deft-control-md flex items-center gap-1.5 rounded-full border py-1.5 px-3 text-[0.8125rem] font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
-            style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+            className="deft-btn deft-btn-secondary deft-control-md px-3"
           >
             <Upload size={14} strokeWidth={1.5} aria-hidden="true" /><span className="hidden md:inline">Import</span>
           </button>
@@ -137,8 +136,7 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
             disabled={disabled || busy}
             onClick={() => { void createSheet(); }}
             aria-label="New spreadsheet"
-            className="deft-control deft-control-md flex items-center gap-1.5 rounded-full border py-1.5 px-3 text-[0.8125rem] font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
-            style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+            className="deft-btn deft-btn-secondary deft-control-md px-3"
           >
             <FileSpreadsheet size={14} strokeWidth={1.5} /><span className="hidden md:inline">New spreadsheet</span><span className="md:hidden">Sheet</span>
           </button>
@@ -149,8 +147,7 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
           disabled={disabled || busy}
           onClick={() => { void create(null, false); }}
           aria-label="New document"
-          className="deft-control deft-control-md flex items-center gap-1.5 rounded-l-full py-1.5 pl-3 pr-2.5 text-[0.8125rem] font-medium text-[var(--on-primary-container)] disabled:opacity-50"
-          style={{ background: 'var(--accent-fill)' }}
+          className="deft-btn deft-btn-primary deft-control deft-control-md rounded-r-none pl-3 pr-2.5"
         >
           {/* At 390 px the split button shows "New" (design 3.1); its name stays "New document". */}
           <Plus size={14} strokeWidth={1.5} /><span className="md:hidden">New</span><span className="hidden md:inline">New document</span>
@@ -162,8 +159,8 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={() => { setRefusal(null); setOpen(true); }}
-          className="deft-control deft-control-md flex items-center gap-1 rounded-r-full py-1.5 pl-2 pr-2.5 text-[var(--on-primary-container)] disabled:opacity-50"
-          style={{ background: 'var(--accent-fill)', borderLeft: '1px solid color-mix(in srgb, var(--on-primary-container) 35%, transparent)' }}
+          className="deft-btn deft-btn-primary deft-control deft-control-md gap-1 rounded-l-none pl-2 pr-2.5"
+          style={{ borderLeftColor: 'color-mix(in srgb, var(--on-primary-container) 35%, transparent)' }}
         >
           <LayoutTemplate size={14} strokeWidth={1.5} aria-hidden="true" />
           <ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" />
@@ -187,7 +184,7 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
           onImported={(id) => { void onCreated(id); }}
         />
       )}
-      {message && <p role="alert" className="mt-1 max-w-[16rem] text-right text-[12px]" style={{ color: 'var(--danger)' }}>{message}</p>}
+      {message && <p role="alert" className="mt-1 max-w-[16rem] text-right text-[12px]" style={{ color: 'var(--error)' }}>{message}</p>}
     </div>
   );
 }

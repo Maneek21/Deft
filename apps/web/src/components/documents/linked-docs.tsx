@@ -126,7 +126,7 @@ export function LinkedDocumentsView({
     <div className="flex min-w-0 flex-col" data-testid="linked-docs">
       {docs.length === 0 && (
         <div className="flex min-w-0 flex-col items-center gap-2 px-4 py-6 text-center" data-testid="linked-docs-empty">
-          <span className="flex h-10 w-10 items-center justify-center rounded-lg" style={{ background: 'var(--surface-container-high)' }}>
+          <span className="flex h-10 w-10 items-center justify-center rounded-md" style={{ background: 'var(--surface-container-high)' }}>
             <FileText size={18} strokeWidth={1.5} style={{ color: 'var(--on-surface-variant)' }} />
           </span>
           <p className="text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>No documents linked to {WHERE[kind]} yet</p>
@@ -140,21 +140,20 @@ export function LinkedDocumentsView({
           <div className="min-w-0 flex-1"><DocRow doc={doc} names={names} testId="linked-docs-row" /></div>
           <button type="button" disabled={busyId !== null} onClick={() => onRemove(doc)}
             aria-label={`Remove the link to ${doc.title.trim() || 'Untitled'}`}
-            className="deft-control deft-control-sm flex flex-shrink-0 items-center justify-center rounded-lg disabled:opacity-50"
-            style={{ color: 'var(--outline)' }}>
+            className="deft-icon-button flex-shrink-0">
             <X size={14} strokeWidth={1.8} />
           </button>
         </div>
       ))}
       {hasMore && (
-        <button type="button" disabled={loadingMore} onClick={onLoadMore} className="deft-btn deft-btn-ghost mt-1 self-start" style={{ color: 'var(--primary)' }}>
+        <button type="button" disabled={loadingMore} onClick={onLoadMore} className="deft-btn deft-btn-ghost mt-1 self-start max-[720px]:mt-1.5 pointer-coarse:mt-1.5" style={{ color: 'var(--primary)' }}>
           {loadingMore ? 'Loading…' : 'Load more'}
         </button>
       )}
-      {loadError && <p role="alert" className="px-2 py-1 text-[12px]" style={{ color: 'var(--status-red)' }}>Couldn&apos;t load more documents.</p>}
-      {actionError && <p role="alert" className="px-2 py-1 text-[12px]" style={{ color: 'var(--status-red)' }}>{actionError}</p>}
+      {loadError && <p role="alert" className="px-2 py-1 text-[12px]" style={{ color: 'var(--error)' }}>Couldn&apos;t load more documents.</p>}
+      {actionError && <p role="alert" className="px-2 py-1 text-[12px]" style={{ color: 'var(--error)' }}>{actionError}</p>}
       <button type="button" onClick={onLink}
-        className="deft-control deft-control-sm mt-2 flex w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left" style={{ color: 'var(--primary)' }}>
+        className="deft-control deft-control-sm mt-2 flex w-full min-w-0 items-center gap-2 rounded-md px-2 text-left hover:bg-[var(--bg-hover)]" style={{ color: 'var(--primary)' }}>
         <Plus size={14} strokeWidth={1.8} /> <span className="text-[13px] font-medium">Link a document</span>
       </button>
     </div>

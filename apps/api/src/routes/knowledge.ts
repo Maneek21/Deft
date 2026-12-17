@@ -1,9 +1,10 @@
 import { Hono } from 'hono';
+import { z } from 'zod';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { eq, and, desc, ilike, ne, or, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { wikiPages, wikiCitations, messages, users, spaces } from '@deft/db/schema';
-import { getIO } from '../socket.js';
+import { emitKnowledgeChange } from '../lib/knowledge-events.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
 import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
@@ -12,6 +13,7 @@ import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js'
 import { toPlainText } from '../lib/plain-text.js';
 import { createNativeKnowledge } from '../lib/native-context-create.js';
 import { peopleViewer } from '../lib/people-visibility.js';
+import { MESSAGE_KNOWLEDGE_IDS_PER_READ, messageKnowledgeSources } from '../lib/message-knowledge-sources.js';
 import {
   guardedOriginMessageIdSql,
   guardedPersonFieldSql,
@@ -23,6 +25,12 @@ import {
 
 export const knowledgeRoutes = new Hono();
 export const knowledgeAggRoutes = new Hono();
+
+const knowledgeSpaceIdSchema = z.string().trim().min(1).max(200);
+// The messages a chat shows, comma separated, at most one read's worth.
+const knowledgeSourceIdsSchema = z.string().max(MESSAGE_KNOWLEDGE_IDS_PER_READ * 201)
+  .transform((value) => value.split(',').map((id) => id.trim()).filter(Boolean))
+  .pipe(z.array(z.string().min(1).max(200)).max(MESSAGE_KNOWLEDGE_IDS_PER_READ));
 
 // Wiki's 7 canonical types
 const WIKI_TYPES = ['concept', 'entity', 'decision', 'resource', 'procedure', 'preference', 'fact'] as const;
@@ -71,10 +79,12 @@ async function latestMessageCitation(
   pageId: string,
   userId: string,
   orgId: string,
-): Promise<{ source_message_id: string | null; source_space_id: string | null }> {
+): Promise<{ source_message_id: string | null; source_space_id: string | null; recorded_space_id: string | null; message_space_id: string | null }> {
   const [row] = await db.select({
     source_message_id: wikiCitations.source_id,
     source_space_id: sql<string | null>`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id})`,
+    recorded_space_id: wikiCitations.source_space_id,
+    message_space_id: messages.space_id,
   })
     .from(wikiCitations)
     .leftJoin(messages, and(
@@ -101,6 +111,8 @@ async function latestMessageCitation(
   return {
     source_message_id: row?.source_message_id ?? null,
     source_space_id: row?.source_space_id ?? null,
+    recorded_space_id: row?.recorded_space_id ?? null,
+    message_space_id: row?.message_space_id ?? null,
   };
 }
 
@@ -180,6 +192,27 @@ knowledgeAggRoutes.get('/', async (c) => {
   } catch (err) {
     console.error('Failed to fetch knowledge:');
     return c.json({ error: 'Failed to fetch knowledge', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// GET /api/spaces/:spaceId/knowledge/sources?ids=a,b — the green dot (170):
+// which of the named messages of this chat, thread replies included, are the
+// source of a live Knowledge page the caller can open, as { sources: [{
+// message_id, page_id, slug, title, updated }] } (lib/message-knowledge-sources.ts).
+// At most MESSAGE_KNOWLEDGE_IDS_PER_READ ids per read. Read like the list below.
+knowledgeRoutes.get('/:spaceId/knowledge/sources', async (c) => {
+  try {
+    const user = c.get('user');
+    const spaceId = knowledgeSpaceIdSchema.safeParse(c.req.param('spaceId'));
+    const ids = knowledgeSourceIdsSchema.safeParse(c.req.query('ids') ?? '');
+    if (!spaceId.success || !ids.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+    if (!(await canReadSpace(spaceId.data, user.id, user.org_id))) {
+      return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
+    }
+    return c.json({ sources: await messageKnowledgeSources(user.org_id, user.id, spaceId.data, ids.data) });
+  } catch (err) {
+    console.error('Failed to list knowledge sources:');
+    return c.json({ error: 'Failed to list knowledge sources', code: 'INTERNAL_ERROR' }, 500);
   }
 });
 
@@ -395,10 +428,8 @@ knowledgeRoutes.post('/:spaceId/knowledge', async (c) => {
       created_via: entry.created_via,
     });
 
-    const io = getIO();
-    if (io) {
-      io.to(`space:${spaceId}`).emit('knowledge:created', result);
-    }
+    // The room hears which page, never the page (lib/knowledge-events.ts).
+    void emitKnowledgeChange('knowledge:created', spaceId, entry, sourceMessageId);
 
     return c.json(result, 201);
   } catch (err) {
@@ -504,7 +535,7 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
       .leftJoin(spaces, and(eq(wikiPages.space_id, spaces.id), eq(spaces.org_id, user.org_id)))
       .where(and(eq(wikiPages.id, updated.id), eq(wikiPages.org_id, user.org_id)))
       .limit(1);
-    const citation = await latestMessageCitation(updated.id, user.id, user.org_id);
+    const { recorded_space_id: recordedSpaceId, message_space_id: messageSpaceId, ...citation } = await latestMessageCitation(updated.id, user.id, user.org_id);
     const result = toKnowledgeEntry({
       ...updated,
       ...(guardedUpdated ?? {}),
@@ -514,10 +545,10 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
       ...citation,
     });
 
-    const io = getIO();
-    if (io) {
-      io.to(`space:${spaceId}`).emit('knowledge:updated', result);
-    }
+    // The notice names a message only of the room it goes to: the message must be in this room, and a room recorded
+    // beside the citation, if any, must be this room too. Otherwise it names none.
+    const ownMessage = messageSpaceId === spaceId && (recordedSpaceId === null || recordedSpaceId === spaceId);
+    void emitKnowledgeChange('knowledge:updated', spaceId, updated, ownMessage ? citation.source_message_id : null);
 
     return c.json(result);
   } catch (err) {
@@ -554,10 +585,7 @@ knowledgeRoutes.delete('/:spaceId/knowledge/:id', async (c) => {
       return c.json({ error: 'Entry not found', code: 'NOT_FOUND' }, 404);
     }
 
-    const io = getIO();
-    if (io) {
-      io.to(`space:${spaceId}`).emit('knowledge:deleted', { id: entryId });
-    }
+    void emitKnowledgeChange('knowledge:deleted', spaceId, deleted);
 
     return c.json({ success: true });
   } catch (err) {

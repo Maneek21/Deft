@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { normalizeApprovalSurfaceCopy } from '../src/lib/agent-approval-copy.js';
 import {
   buildReferentialStatusUpdateActions,
   extractExplicitCreateTaskAction,
@@ -10,7 +11,6 @@ import {
   hasExplicitRegisteredWriteIntent,
   isDiscussionTaskCommand,
   isThreadTaskContinuationCommand,
-  normalizeApprovalSurfaceCopy,
   preferSubtaskReferences,
   mergeWikiUpdateContent,
   shouldCompileRuntimeWikiSuggestion,
@@ -465,13 +465,14 @@ test('explicit create-task fallback rejects negated task commands', () => {
   );
 });
 
-test('approval copy points to the inline card before inbox fallback', () => {
+test('approval copy points to the inline card before Notifications', () => {
   const normalized = normalizeApprovalSurfaceCopy(
     'The task is ready. Please check your Inbox under the Approvals tab to approve or reject this task creation.',
   );
 
   assert.match(normalized, /approval card below this message/i);
-  assert.match(normalized, /Inbox under Needs you/i);
+  assert.match(normalized, /Notifications under Needs you/);
+  assert.doesNotMatch(normalized, /Inbox/);
   assert.doesNotMatch(normalized, /check your Inbox under the Approvals tab/i);
 });
 

@@ -5,11 +5,13 @@
 // only to someone who can edit (spec 5.6) and isn't a guest (G2). Comments
 // (comments-panel.tsx) and Mentions (mentions-panel.tsx) came with S6, as did
 // History's "Show changes". On a desktop the panel is a column beside the
-// document; at phone width (below 768 px) it is a bottom sheet.
+// document (1024 px and up); on a phone or tablet (below 1024 px) it is a bottom sheet.
 
-import { useSyncExternalStore } from 'react';
+import { useId } from 'react';
 import { X } from 'lucide-react';
 import { AppBottomSheet } from '@/components/overlay-primitives';
+import { SegmentedTabs } from '@/components/segmented-tabs';
+import { usePanelAsSheet } from '@/hooks/use-is-phone';
 import { DocumentHistoryPanel } from './document-history-panel';
 import { CommentsPanel } from './comments-panel';
 import { MentionsPanel } from './mentions-panel';
@@ -19,21 +21,6 @@ import type { LiveContent } from '@/lib/document-live-content';
 import type { CommentDraft } from '@/lib/document-comments';
 
 export type PanelTab = 'comments' | 'changes' | 'mentions';
-
-const PHONE = '(max-width: 767px)';
-
-/** True below 768 px. False when rendered on the server. */
-export function useIsPhone(): boolean {
-  return useSyncExternalStore(
-    (onChange) => {
-      const query = window.matchMedia(PHONE);
-      query.addEventListener('change', onChange);
-      return () => query.removeEventListener('change', onChange);
-    },
-    () => window.matchMedia(PHONE).matches,
-    () => false,
-  );
-}
 
 // The `changes` tab reads "History" (DOCS-UI U13, design 3.6, ruling R2); its value stays `changes` for links and tests.
 const TAB_LABEL: Record<PanelTab, string> = { comments: 'Comments', changes: 'History', mentions: 'Mentions' };
@@ -54,34 +41,16 @@ function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClos
 }) {
   const tabs = panelTabs(canSeeHistory);
   const shown = shownTab(tab, canSeeHistory);
+  const panelId = useId();
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="flex min-w-0 items-end gap-1 px-2" style={{ borderBottom: '1px solid var(--outline-variant)' }}>
-        <div role="tablist" aria-label="Document panel tabs" className="flex min-w-0 flex-1 gap-3 overflow-x-auto px-1">
-          {tabs.map((t) => (
-            <button
-              key={t}
-              type="button"
-              role="tab"
-              aria-selected={shown === t}
-              onClick={() => onTab(t)}
-              className="deft-control deft-control-md flex-shrink-0 whitespace-nowrap text-[13px]"
-              style={{
-                color: shown === t ? 'var(--on-surface)' : 'var(--on-surface-variant)',
-                fontWeight: shown === t ? 600 : 400,
-                borderBottom: shown === t ? '2px solid var(--primary)' : '2px solid transparent',
-              }}
-            >
-              {TAB_LABEL[t]}
-            </button>
-          ))}
-        </div>
-        <button type="button" onClick={onClose} aria-label="Close panel" className="deft-control deft-control-md mb-1 flex flex-shrink-0 items-center justify-center rounded-md"
-          style={{ color: 'var(--on-surface-variant)' }}>
-          <X size={15} />
+      <div className="flex min-w-0 items-center justify-between gap-1 border-b border-[var(--ghost-border)] px-3 pb-2.5 pt-1 md:pt-3">
+        <SegmentedTabs label="Document panel tabs" items={tabs.map((id) => ({ id, label: TAB_LABEL[id] }))} value={shown} onChange={onTab} panelId={panelId} className="min-w-0" />
+        <button type="button" onClick={onClose} aria-label="Close panel" className="deft-icon-button flex-shrink-0">
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
-      <div role="tabpanel" aria-label={TAB_LABEL[shown]} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+      <div role="tabpanel" id={panelId} aria-label={TAB_LABEL[shown]} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {shown === 'changes' ? (
           <DocumentHistoryPanel documentId={documentId} scope={scope} names={names} liveContent={liveContent} isSpreadsheet={isSpreadsheet} />
         ) : shown === 'comments' ? (
@@ -108,8 +77,9 @@ export function DocumentRightPanel(props: {
   isSpreadsheet?: boolean;
   comments: PanelComments;
 }) {
-  const phone = useIsPhone();
-  if (phone) {
+  // A sheet on a phone and on a tablet: a side column there leaves the text a few words wide.
+  const asSheet = usePanelAsSheet();
+  if (asSheet) {
     return (
       // Polish2 P6: the sheet is named by its tab ("History"), not the generic "Document panel". Polish3 P18: the
       // selected tab right under it already shows that word, so the title names the sheet without being drawn.
@@ -121,7 +91,7 @@ export function DocumentRightPanel(props: {
     );
   }
   return (
-    <aside aria-label="Document panel" className="flex w-[320px] min-w-0 flex-shrink-0 flex-col" style={{ borderLeft: '1px solid var(--outline-variant)' }}>
+    <aside aria-label="Document panel" className="flex w-[340px] min-w-0 flex-shrink-0 flex-col border-l border-[var(--ghost-border)]">
       <PanelBody {...props} />
     </aside>
   );

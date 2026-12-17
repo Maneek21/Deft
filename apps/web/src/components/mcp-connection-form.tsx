@@ -1,8 +1,9 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useId } from 'react';
 import { api } from '@/lib/api';
-import { X } from 'lucide-react';
+import { CheckCircle2, X } from 'lucide-react';
+import { AppDialog } from '@/components/overlay-primitives';
 
 type McpConnection = {
   id: string;
@@ -50,6 +51,7 @@ const TRANSPORT_OPTIONS = isSelfHosted
 
 export default function McpConnectionForm({ connection, onClose, onSaved, prefill }: Props) {
   const isEdit = !!connection;
+  const fieldId = useId();
 
   const [name, setName] = useState(connection?.name || prefill?.name || '');
   const [transport, setTransport] = useState<'sse' | 'streamable-http' | 'stdio'>(
@@ -172,75 +174,89 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      {/* Backdrop — sits behind the card; clicking it closes the modal */}
-      <div
-        className="absolute inset-0 bg-black/50"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-      <div
-        className="relative z-10 w-full max-w-lg rounded-xl p-6"
-        style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
-      >
-        <button
-          onClick={onClose}
-          className="absolute top-4 right-4 p-1 rounded"
-          style={{ color: 'var(--muted)' }}
-        >
+    <AppDialog
+      headerActions={
+        <button type="button" onClick={onClose} aria-label="Close" className="deft-icon-button flex-shrink-0">
           <X size={16} />
         </button>
-
-        <h3
-          className="text-[16px] font-semibold mb-5"
-          style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-        >
-          {isEdit ? 'Edit MCP Connection' : 'Add MCP Server'}
-        </h3>
-
+      }
+      onClose={onClose}
+      title={isEdit ? 'Edit MCP Connection' : 'Add MCP Server'}
+      width={512}
+      footer={
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            {isEdit && (
+              <button
+                type="button"
+                onClick={handleTest}
+                disabled={testing}
+                className="deft-btn deft-btn-secondary deft-btn-sm"
+              >
+                {testing ? 'Testing...' : 'Test Connection'}
+              </button>
+            )}
+          </div>
+          <div className="ml-auto flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="deft-btn deft-btn-secondary deft-btn-sm"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form={`${fieldId}-form`}
+              disabled={saving || !name.trim()}
+              className="deft-btn deft-btn-primary deft-btn-sm"
+            >
+              {saving ? 'Saving...' : isEdit ? 'Update' : 'Add Server'}
+            </button>
+          </div>
+        </div>
+      }
+    >
         {error && (
           <div
-            className="mb-4 px-3 py-2 text-[12px] rounded"
-            style={{ background: 'rgba(239,68,68,0.15)', color: '#ef4444' }}
+            role="alert"
+            className="mb-4 px-3 py-2 text-[12px] rounded [overflow-wrap:anywhere]"
+            style={{ background: 'var(--danger-subtle)', color: 'var(--on-surface)' }}
           >
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSave} className="space-y-4">
+        <form id={`${fieldId}-form`} onSubmit={handleSave} className="space-y-4">
           {/* Name */}
           <div>
-            <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+            <label htmlFor={`${fieldId}-name`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
               Name
             </label>
             <input
+ id={`${fieldId}-name`}
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. My Zapier Server"
               required
-              className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-              style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+              className="deft-input"
             />
           </div>
 
           {/* Transport Type */}
           <div>
-            <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+            <span id={`${fieldId}-transport`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
               Transport Type
-            </label>
-            <div className="flex gap-2">
+            </span>
+            <div role="group" aria-labelledby={`${fieldId}-transport`} className="flex flex-wrap gap-2">
               {TRANSPORT_OPTIONS.map((t) => (
                 <button
                   key={t}
                   type="button"
                   onClick={() => setTransport(t)}
-                  className="px-3 py-1.5 text-[12px] font-medium rounded-md"
-                  style={{
-                    background: transport === t ? 'var(--accent-fill)' : 'var(--surface)',
-                    color: transport === t ? 'white' : 'var(--foreground-secondary)',
-                    border: `1px solid ${transport === t ? 'var(--accent)' : 'var(--border)'}`,
-                  }}
+                  className="deft-chip"
+                  aria-pressed={transport === t}
                 >
                   {t === 'sse' ? 'SSE' : t === 'streamable-http' ? 'Streamable HTTP' : 'Stdio'}
                 </button>
@@ -251,17 +267,17 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
           {/* Server URL (for SSE and Streamable HTTP) */}
           {transport !== 'stdio' && (
             <div>
-              <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+              <label htmlFor={`${fieldId}-url`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
                 Server URL
               </label>
               <input
+ id={`${fieldId}-url`}
                 type="url"
                 value={serverUrl}
                 onChange={(e) => setServerUrl(e.target.value)}
                 placeholder="https://mcp.example.com/mcp"
                 required
-                className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                className="deft-input"
               />
             </div>
           )}
@@ -270,30 +286,30 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
           {transport === 'stdio' && (
             <>
               <div>
-                <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+                <label htmlFor={`${fieldId}-command`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
                   Command
                 </label>
                 <input
+ id={`${fieldId}-command`}
                   type="text"
                   value={stdioCommand}
                   onChange={(e) => setStdioCommand(e.target.value)}
                   placeholder="e.g. npx"
                   required
-                  className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-                  style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                  className="deft-input"
                 />
               </div>
               <div>
-                <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+                <label htmlFor={`${fieldId}-args`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
                   Arguments (space-separated)
                 </label>
                 <input
+ id={`${fieldId}-args`}
                   type="text"
                   value={stdioArgs}
                   onChange={(e) => setStdioArgs(e.target.value)}
                   placeholder="e.g. -y @modelcontextprotocol/server-filesystem /tmp"
-                  className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-                  style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                  className="deft-input"
                 />
               </div>
             </>
@@ -301,21 +317,17 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
 
           {/* Auth Type */}
           <div>
-            <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+            <span id={`${fieldId}-auth`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
               Authentication
-            </label>
-            <div className="flex gap-2">
+            </span>
+            <div role="group" aria-labelledby={`${fieldId}-auth`} className="flex flex-wrap gap-2">
               {(['none', 'api_key'] as const).map((a) => (
                 <button
                   key={a}
                   type="button"
                   onClick={() => setAuthType(a)}
-                  className="px-3 py-1.5 text-[12px] font-medium rounded-md"
-                  style={{
-                    background: authType === a ? 'var(--accent-fill)' : 'var(--surface)',
-                    color: authType === a ? 'white' : 'var(--foreground-secondary)',
-                    border: `1px solid ${authType === a ? 'var(--accent)' : 'var(--border)'}`,
-                  }}
+                  className="deft-chip"
+                  aria-pressed={authType === a}
                 >
                   {a === 'none' ? 'None' : 'API Key'}
                 </button>
@@ -326,17 +338,17 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
           {/* API Key input */}
           {authType === 'api_key' && (
             <div>
-              <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+              <label htmlFor={`${fieldId}-key`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
                 API Key
               </label>
               <input
+ id={`${fieldId}-key`}
                 type="password"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 placeholder={isEdit ? '(unchanged)' : 'Enter API key'}
                 required={!isEdit || !connection?.has_credentials}
-                className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                className="deft-input"
               />
               <p className="text-[11px] mt-1" style={{ color: 'var(--muted)' }}>
                 Stored encrypted and never returned by the API.
@@ -344,46 +356,46 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
 
               {transport === 'stdio' ? (
                 <div className="mt-3">
-                  <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+                  <label htmlFor={`${fieldId}-env`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
                     Environment variable
                   </label>
                   <input
+ id={`${fieldId}-env`}
                     type="text"
                     value={envVar}
                     onChange={(e) => setEnvVar(e.target.value)}
                     placeholder="MCP_API_KEY"
                     required
-                    className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-                    style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                    className="deft-input"
                   />
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-3 mt-3">
+                <div className="grid gap-3 mt-3 sm:grid-cols-2">
                   <div>
-                    <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+                    <label htmlFor={`${fieldId}-header`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
                       Header name
                     </label>
                     <input
+ id={`${fieldId}-header`}
                       type="text"
                       value={headerName}
                       onChange={(e) => setHeaderName(e.target.value)}
                       placeholder="Authorization"
                       required
-                      className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-                      style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                      className="deft-input"
                     />
                   </div>
                   <div>
-                    <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+                    <label htmlFor={`${fieldId}-scheme`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
                       Scheme (optional)
                     </label>
                     <input
+ id={`${fieldId}-scheme`}
                       type="text"
                       value={authScheme}
                       onChange={(e) => setAuthScheme(e.target.value)}
                       placeholder="Bearer"
-                      className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-                      style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                      className="deft-input"
                     />
                   </div>
                 </div>
@@ -393,14 +405,14 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
 
           {/* Default Trust Tier */}
           <div>
-            <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+            <label htmlFor={`${fieldId}-tier`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
               Default Trust Tier
             </label>
             <select
+ id={`${fieldId}-tier`}
               value={defaultTrustTier}
               onChange={(e) => setDefaultTrustTier(e.target.value as 'auto' | 'quick' | 'full')}
-              className="h-9 px-3 text-[13px] rounded-md outline-none"
-              style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+              className="deft-input w-auto"
             >
               {TRUST_TIERS.map((t) => (
                 <option key={t.value} value={t.value}>{t.label}</option>
@@ -411,52 +423,18 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
           {/* Test Result */}
           {testResult && (
             <div
-              className="px-3 py-2 text-[12px] rounded"
+              role="status"
+              className="flex items-start gap-2 px-3 py-2 text-[12px] rounded [overflow-wrap:anywhere]"
               style={{
-                background: testResult.success ? 'rgba(34,197,94,0.15)' : 'rgba(239,68,68,0.15)',
-                color: testResult.success ? '#22c55e' : '#ef4444',
+                background: testResult.success ? 'var(--status-done-bg)' : 'var(--danger-subtle)',
+                color: testResult.success ? 'var(--status-done-fg)' : 'var(--on-surface)',
               }}
             >
-              {testResult.message}
+              {testResult.success && <CheckCircle2 size={14} className="mt-0.5 shrink-0" aria-hidden="true" />}
+              <span className="min-w-0">{testResult.message}</span>
             </div>
           )}
-
-          {/* Actions */}
-          <div className="flex items-center justify-between pt-2">
-            <div>
-              {isEdit && (
-                <button
-                  type="button"
-                  onClick={handleTest}
-                  disabled={testing}
-                  className="px-3 py-1.5 text-[12px] font-medium rounded-md disabled:opacity-50"
-                  style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground-secondary)' }}
-                >
-                  {testing ? 'Testing...' : 'Test Connection'}
-                </button>
-              )}
-            </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-3 py-1.5 text-[12px] font-medium rounded-md"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground-secondary)' }}
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={saving || !name.trim()}
-                className="px-4 py-1.5 text-[12px] font-medium rounded-md disabled:opacity-50"
-                style={{ background: 'var(--accent-fill)', color: 'white' }}
-              >
-                {saving ? 'Saving...' : isEdit ? 'Update' : 'Add Server'}
-              </button>
-            </div>
-          </div>
         </form>
-      </div>
-    </div>
+    </AppDialog>
   );
 }

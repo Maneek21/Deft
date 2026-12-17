@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, type ReactNode } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Check, ChevronRight, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Check, ChevronRight, CircleCheck, OctagonMinus, ShieldCheck } from 'lucide-react';
 import type {
   ExperienceSettingsAccess,
   ExperienceSettingsAccount,
@@ -92,24 +92,22 @@ export function ExperienceSettings({
 
   return <section aria-label={`${experienceLabel} settings`} className="deft-experience-settings h-full min-h-0 overflow-y-auto"
     style={{ background: 'var(--surface)', color: 'var(--foreground)' }}>
-    <style>{`
-      .deft-experience-settings-policy .deft-pill { min-height: 44px; }
+    <style>{`
       .deft-experience-settings-policy > section { font-size: 14px; line-height: 1.5; }
-      .deft-experience-settings-policy select { border-color: var(--outline-variant); border-radius: 12px; background: var(--surface-container-low); color: var(--foreground); }
     `}</style>
     <div className="mx-auto w-full max-w-3xl px-4 py-3 sm:px-6 sm:py-5">
-      <button type="button" onClick={onBack} className="deft-pill mb-3 max-w-full" style={{ minHeight: 44, whiteSpace: 'normal' }}>
+      <button type="button" onClick={onBack} className="deft-btn deft-btn-secondary mb-3 max-w-full" style={{ whiteSpace: 'normal' }}>
         <ArrowLeft size={14} aria-hidden="true" /> <span className="min-w-0 break-words text-left">Back to {experienceLabel}</span>
       </button>
       <header className="mb-4">
-        <h1 className="break-words text-xl font-semibold tracking-tight sm:text-2xl" style={{ fontFamily: 'var(--font-heading)' }}>{title}</h1>
+        <h1 className="deft-page-title [overflow-wrap:anywhere]">{title}</h1>
       </header>
 
       <div className="deft-soft-card space-y-6 p-4 sm:p-6">
         <header className="space-y-3">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--text-secondary)' }}>Account</p>
+              <p className="deft-label">Account</p>
               <h2 className="mt-1 min-w-0 break-all text-lg font-semibold sm:truncate" title={selectedAccount?.label}>
                 {selectedAccount?.label ?? 'No account connected'}
               </h2>
@@ -118,20 +116,20 @@ export function ExperienceSettings({
                 <p className="break-words pb-2 leading-5 [overflow-wrap:anywhere]">{selectedAccount.detail}</p>
               </details>}
             </div>
-            <span className="shrink-0 rounded-full px-2.5 py-1 text-xs font-medium" style={{
-              background: statusNeedsAttention ? 'color-mix(in srgb, var(--error) 12%, var(--surface))' : 'color-mix(in srgb, var(--primary) 8%, var(--surface))',
-              color: statusNeedsAttention ? 'var(--error)' : 'var(--primary)',
-            }}>{status}</span>
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium" style={{
+              background: statusNeedsAttention ? 'var(--status-blocked-bg)' : 'var(--status-done-bg)',
+              color: statusNeedsAttention ? 'var(--status-blocked-fg)' : 'var(--status-done-fg)',
+            }}>{statusNeedsAttention ? <OctagonMinus size={12} aria-hidden="true" /> : <CircleCheck size={12} aria-hidden="true" />}{status}</span>
           </div>
-          <p role="status" className="text-sm leading-6" style={{ color: healthy ? 'var(--primary)' : 'var(--text-secondary)' }}>
+          <p role="status" className="text-sm leading-6" style={{ color: healthy ? 'var(--status-done-fg)' : statusNeedsAttention ? 'var(--status-blocked-fg)' : 'var(--text-secondary)' }}>
             {statusSummary}
           </p>
           {!healthy && <div className="flex flex-wrap gap-2">
             {access.state === 'review_required' && onReviewAccess
-              ? <button type="button" className="deft-pill" style={{ minHeight: 44 }} disabled={accessBusy} onClick={onReviewAccess}>
+              ? <button type="button" className="deft-btn deft-btn-secondary" disabled={accessBusy} onClick={onReviewAccess}>
                 {accessBusy ? 'Checking access…' : 'Restore access'}
               </button>
-              : <button type="button" className="deft-pill" style={{ minHeight: 44 }} onClick={() => focusSection('connection')}>
+              : <button type="button" className="deft-btn deft-btn-secondary" onClick={() => focusSection('connection')}>
                 Reconnect account
               </button>}
           </div>}
@@ -141,14 +139,14 @@ export function ExperienceSettings({
               {accounts.map(account => {
                 const selected = account.key === selectedAccountKey;
                 return <li key={account.key} className="flex flex-wrap items-center gap-3 rounded-xl px-4 py-3"
-                  style={{ background: selected ? 'color-mix(in srgb, var(--accent) 5%, var(--surface))' : 'var(--surface-container-low)', boxShadow: selected ? 'inset 2px 0 var(--accent)' : undefined }}>
+                  style={{ background: selected ? 'color-mix(in srgb, var(--accent) 5%, var(--surface))' : 'var(--surface-container-low)' }}>
                   <div className="min-w-0 w-full sm:flex-1 sm:basis-36">
                     <p className="min-w-0 break-all text-sm font-medium sm:truncate" title={account.label}>{account.label}</p>
                     <p className="mt-1 text-xs leading-5" style={{ color: 'var(--text-secondary)' }}>{account.statusLabel ?? 'Reviewed source'}</p>
                   </div>
                   {selected ? <span className="inline-flex min-h-11 items-center gap-1.5 text-xs font-medium" style={{ color: 'var(--primary)' }}>
                     <Check size={14} aria-hidden="true" /> Current account
-                  </span> : onSelectAccount && <button type="button" className="deft-pill" style={{ minHeight: 44 }} disabled={accountsBusy}
+                  </span> : onSelectAccount && <button type="button" className="deft-btn deft-btn-secondary" disabled={accountsBusy}
                     aria-label={`Use account ${account.label}`} onClick={() => onSelectAccount(account.key)}>Use account</button>}
                 </li>;
               })}
@@ -179,11 +177,11 @@ export function ExperienceSettings({
               {grant.detail && <p className="mt-1 break-words text-xs leading-5" style={{ color: 'var(--text-secondary)' }}>{grant.detail}</p>}
             </li>)}
           </ul>}
-          {access.state === 'review_required' && onReviewAccess && <button type="button" className="deft-pill" style={{ minHeight: 44 }} disabled={accessBusy}
+          {access.state === 'review_required' && onReviewAccess && <button type="button" className="deft-btn deft-btn-secondary" disabled={accessBusy}
             onClick={onReviewAccess}>{accessBusy ? 'Checking access…' : 'Review private access'}</button>}
           {accessBusy && <p role="status" className="text-xs" style={{ color: 'var(--text-secondary)' }}>Checking private access…</p>}
           {accessReview && <div className="min-w-0">{accessReview}</div>}
-          {access.state === 'active' && onRevokeAccess && <button type="button" className="deft-pill" style={{ minHeight: 44, color: 'var(--error)' }} disabled={accessBusy}
+          {access.state === 'active' && onRevokeAccess && <button type="button" className="deft-btn deft-btn-secondary text-[var(--danger)] disabled:text-[var(--outline)]" disabled={accessBusy}
             onClick={onRevokeAccess}>{accessBusy ? 'Updating access…' : 'Revoke private access'}</button>}
         </section>
 
@@ -192,7 +190,7 @@ export function ExperienceSettings({
           <p className="text-sm leading-6" style={{ color: 'var(--text-secondary)' }}>Every permitted request still needs your approval.</p>
           {agentPolicy ? <div className="deft-experience-settings-policy min-w-0">{agentPolicy}</div>
             : <p className="text-sm leading-6" style={{ color: 'var(--text-secondary)' }}>No agent actions are declared for this app.</p>}
-          <Link href={approvalQueueHref} className="deft-pill" style={{ minHeight: 44 }}>Open approvals <ChevronRight size={14} aria-hidden="true" /></Link>
+          <Link href={approvalQueueHref} className="deft-btn deft-btn-secondary">Open approvals <ChevronRight size={14} aria-hidden="true" /></Link>
         </section>
       </div>
 

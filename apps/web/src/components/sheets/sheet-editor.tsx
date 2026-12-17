@@ -149,7 +149,7 @@ export function SheetEditor({
               <button type="button" className="deft-btn deft-btn-ghost" onClick={() => setPendingCsv(null)}>Cancel</button>
               <button
                 type="button"
-                className="deft-btn bg-[var(--danger-fill)] font-semibold text-white"
+                className="deft-btn deft-btn-danger"
                 onClick={() => { void replaceSheet(pendingCsv.file, pendingCsv.hasHeader); }}
               >
                 Replace sheet
@@ -160,9 +160,10 @@ export function SheetEditor({
           <p className="break-words text-sm">
             Importing <strong>{pendingCsv.file.name}</strong> will replace all data in this sheet.
           </p>
-          <label className="mt-3 flex items-center gap-2 text-sm">
+          <label className="mt-3 flex items-center gap-2 text-sm max-[721px]:min-h-11 pointer-coarse:min-h-11">
             <input
               type="checkbox"
+              className="accent-[var(--accent-fill)]"
               checked={pendingCsv.hasHeader}
               onChange={(event) => setPendingCsv({ ...pendingCsv, hasHeader: event.target.checked })}
             />

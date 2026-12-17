@@ -47,12 +47,12 @@ export function AppRunInspector({ runId, onClose }: { runId: string | null; onCl
     title={bundle?.run.title ?? 'App Run receipts'}
     description="Review the approval and execution records for this action."
     width={620}
-    footer={<div className="flex justify-end"><button type="button" className="deft-pill min-h-11" onClick={onClose}>Close</button></div>}
+    footer={<div className="flex justify-end"><button type="button" className="deft-btn deft-btn-secondary" onClick={onClose}>Close</button></div>}
   >
     {loading && <div className="flex min-h-40 items-center justify-center"><Loader2 className="animate-spin" aria-label="Loading App Run receipts" /></div>}
     {error && <div role="alert" className="flex items-start gap-2 rounded-xl p-3 text-xs" style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}><AlertTriangle size={15} className="mt-0.5 flex-shrink-0" /><span>{error} <button type="button" className="min-h-11 underline" onClick={() => setRetry(value => value + 1)}>Retry receipts</button></span></div>}
     {bundle && <div className="space-y-4">
-      <div className="flex items-start gap-2 rounded-xl p-3" style={{ background: bundle.run.state === 'succeeded' ? 'rgba(48,164,108,.10)' : 'var(--surface-container-high)' }}>
+      <div className="flex items-start gap-2 rounded-xl p-3" style={{ background: bundle.run.state === 'succeeded' ? 'var(--status-done-bg)' : 'var(--surface-container-high)' }}>
         {bundle.run.state === 'succeeded' ? <CheckCircle2 size={16} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--status-green)' }} /> : <ReceiptText size={16} className="mt-0.5 flex-shrink-0" />}
         <div className="min-w-0"><h3 className="text-sm font-semibold">{bundle.run.state.replaceAll('_', ' ')}</h3><p className="mt-1 text-xs" style={{ color: 'var(--on-surface-variant)' }}>{bundle.run.outcome_summary ?? bundle.run.summary ?? 'No additional safe summary was retained.'}</p></div>
       </div>
@@ -67,9 +67,9 @@ export function AppRunInspector({ runId, onClose }: { runId: string | null; onCl
       <div>
         <h3 className="flex items-center gap-1.5 text-xs font-semibold"><ShieldCheck size={14} style={{ color: 'var(--status-green)' }} /> Verified receipts</h3>
         {bundle.receipts.length === 0 ? <p className="mt-2 text-[11px]" style={{ color: 'var(--outline)' }}>No receipt has been emitted for this Run yet.</p> : <ul className="mt-2 space-y-2">{bundle.receipts.map((receipt) => <li key={receipt.receipt_id} className="rounded-lg p-3 text-[11px]" style={{ background: 'var(--surface-container-high)' }}>
-          <div className="flex items-center justify-between gap-3"><span className="font-semibold">{receipt.receipt_kind.replaceAll('_', ' ')}</span><span className="rounded-full px-2 py-0.5 text-[9px] font-semibold uppercase" style={{ color: 'var(--status-green)', background: 'var(--surface-container-low)' }}>Verified</span></div>
+          <div className="flex items-center justify-between gap-3"><span className="font-semibold">{receipt.receipt_kind.replaceAll('_', ' ')}</span><span className="rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ color: 'var(--status-done-fg)', background: 'var(--status-done-bg)' }}>Verified</span></div>
           <p className="mt-1" style={{ color: 'var(--on-surface-variant)' }}>{receipt.run_state.replaceAll('_', ' ')} · {formatTime(receipt.occurred_at)} · key {receipt.signing_key_version}</p>
-          <p className="mt-1 break-all font-mono text-[9px]" style={{ color: 'var(--outline)' }}>{receipt.envelope_digest}</p>
+          <p className="mt-1 break-all font-mono text-[11px]" style={{ color: 'var(--outline)' }}>{receipt.envelope_digest}</p>
         </li>)}</ul>}
       </div>
     </div>}
@@ -77,7 +77,7 @@ export function AppRunInspector({ runId, onClose }: { runId: string | null; onCl
 }
 
 function Fact({ label, value }: { label: string; value: string }) {
-  return <div className="min-w-0 rounded-lg px-3 py-2" style={{ background: 'var(--surface-container-high)' }}><dt className="text-[10px] font-semibold uppercase" style={{ color: 'var(--outline)' }}>{label}</dt><dd className="mt-1 break-words">{value}</dd></div>;
+  return <div className="min-w-0 rounded-lg px-3 py-2" style={{ background: 'var(--surface-container-high)' }}><dt className="deft-label">{label}</dt><dd className="mt-1 break-words">{value}</dd></div>;
 }
 
 function formatTime(value: string): string {

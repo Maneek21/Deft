@@ -1,5 +1,6 @@
-// Shared Haiku message classifier — classifies chat messages for the agent pipeline
+// Shared message classifier — classifies chat messages for the agent pipeline, with whichever model the workspace routes 'classify' to
 import { llm } from './llm.js';
+import { parseModelJsonObject } from './model-json.js';
 import { getOrgAIConfig, hasAnyAIProvider } from './org-ai-config.js';
 import { toPlainText } from './plain-text.js';
 import { buildUntrustedWorkspaceContext, UNTRUSTED_WORKSPACE_DATA_RULE } from './agent-untrusted-context.js';
@@ -313,14 +314,8 @@ export async function classifyMessage(
       orgConfig,
     });
 
-    // Haiku sometimes wraps JSON in ```json ... ``` fences despite the prompt
-    // instruction. Strip them defensively before parsing.
-    const cleaned = response.text
-      .trim()
-      .replace(/^```(?:json)?\s*/i, '')
-      .replace(/\s*```\s*$/, '')
-      .trim();
-    const parsed = JSON.parse(cleaned);
+    // Any model: a fence, a line around the object or a <think> block is read past (lib/model-json.ts).
+    const parsed = parseModelJsonObject(response.text) as Record<string, any>;
 
     const merged = mergeLocalHints({
       intent: parsed.intent ?? 'none',

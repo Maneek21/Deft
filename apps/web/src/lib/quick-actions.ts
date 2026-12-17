@@ -212,15 +212,16 @@ export async function runThreadSlashCommand<M extends { id: string } = PostedMes
 /**
  * Toggle Do Not Disturb based on the user's current status. Mirrors the
  * branching in the chat /dnd command (`status_text === 'Do Not Disturb'`).
- * Caller passes the current status_text so this stays stateless.
+ * Caller passes the current status_text so this stays stateless. Throws when
+ * the server refuses.
  */
 export async function toggleDnd(api: Api, currentStatusText: string | null): Promise<{ dndOn: boolean }> {
   const isDndNow = currentStatusText === 'Do Not Disturb';
   if (isDndNow) {
-    await api.delete('/api/users/status');
+    if (!(await api.delete('/api/users/status')).ok) throw new Error('Do Not Disturb could not be turned off');
     return { dndOn: false };
   }
-  await api.patch('/api/users/dnd', { enabled: true });
+  if (!(await api.patch('/api/users/dnd', { enabled: true })).ok) throw new Error('Do Not Disturb could not be turned on');
   return { dndOn: true };
 }
 
@@ -233,7 +234,7 @@ export async function setStatusFromArgs(api: Api, args: string): Promise<{ emoji
   const emojiMatch = trimmed.match(/^(\p{Emoji_Presentation}|\p{Emoji}️?)\s*(.*)/u);
   const emoji = emojiMatch?.[1] || '💬';
   const text = emojiMatch?.[2]?.trim() || trimmed || 'Busy';
-  await api.patch('/api/users/status', { emoji, text });
+  if (!(await api.patch('/api/users/status', { emoji, text })).ok) throw new Error('The status could not be saved');
   return { emoji, text };
 }
 
@@ -330,17 +331,51 @@ export async function openDirectMessage({
   }
 }
 
+/** How opening Defty's DM went: opened, Defty not among the people this person can see, or failed. */
+export type DeftyDmOutcome = 'opened' | 'not_listed' | 'failed';
+
+/**
+ * Find Defty and open its DM.
+ * Defty is found by the workspace's Defty user id (the session's
+ * `org.defty_user_id`) when the caller has it: a guest's member list carries
+ * no one else's email, so the email alone never finds Defty for a guest (Q15).
+ */
+export async function openDeftyDmOutcome(
+  api: Api,
+  openDmWith: (memberId: string, memberName?: string) => Promise<boolean>,
+  deftyUserId?: string | null,
+): Promise<DeftyDmOutcome> {
+  try {
+    const members = await fetchMembers(api);
+    if (!members) return 'failed';
+    const defty = (deftyUserId ? members.find(m => m.id === deftyUserId) : undefined)
+      ?? members.find(m => m.email === DEFTY_EMAIL);
+    if (!defty) return 'not_listed';
+    return (await openDmWith(defty.id, defty.name)) === true ? 'opened' : 'failed';
+  } catch {
+    return 'failed';
+  }
+}
+
 /** Find Defty and open its DM. Returns true only when the DM actually opened. */
 export async function openDeftyDm(
   api: Api,
   openDmWith: (memberId: string, memberName?: string) => Promise<boolean>,
+  deftyUserId?: string | null,
 ): Promise<boolean> {
-  try {
-    const members = await fetchMembers(api);
-    const defty = members?.find(m => m.email === DEFTY_EMAIL);
-    if (!defty) return false;
-    return (await openDmWith(defty.id, defty.name)) === true;
-  } catch {
-    return false;
-  }
+  return (await openDeftyDmOutcome(api, openDmWith, deftyUserId)) === 'opened';
+}
+
+export const DEFTY_OPEN_FAILED = 'Could not open a chat with Defty. Try again.';
+/**
+ * A guest sees, and may start a DM with, only the people they share a space
+ * with (people-visibility-sql.ts, POST /api/spaces), so a guest who shares none
+ * with Defty is not helped by trying again: say what does help.
+ */
+export const DEFTY_GUEST_NOTE = 'Guests can chat with Defty once a member adds them to a space with Defty.';
+
+/** What to tell the person when Defty's DM did not open; null when it did. */
+export function deftyOpenProblem(outcome: DeftyDmOutcome, isGuest: boolean): string | null {
+  if (outcome === 'opened') return null;
+  return outcome === 'not_listed' && isGuest ? DEFTY_GUEST_NOTE : DEFTY_OPEN_FAILED;
 }

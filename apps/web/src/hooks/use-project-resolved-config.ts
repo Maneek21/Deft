@@ -16,6 +16,8 @@
  * task-board, task-filters, and task-detail import them directly.
  */
 
+import { TASK_STATUS_COLUMNS } from '@/lib/task-visuals';
+
 export type ResolvedStatus = {
   id: string;
   label: string;
@@ -51,17 +53,8 @@ export type ResolvedConfig = {
   allowed_transitions: Record<string, string[]> | null;
 };
 
-const ENGINEERING_STATUSES: ResolvedStatus[] = [
-  { id: 'backlog', label: 'Backlog', color: '#6b7280', order: 0 },
-  { id: 'todo', label: 'To Do', color: '#3b82f6', order: 1 },
-  { id: 'in_progress', label: 'In Progress', color: '#f59e0b', order: 2 },
-  { id: 'in_review', label: 'In Review', color: '#8b5cf6', order: 3 },
-  { id: 'done', label: 'Done', color: '#10b981', order: 4 },
-  { id: 'cancelled', label: 'Cancelled', color: '#ef4444', order: 5 },
-];
-
 const HARDCODED: ResolvedConfig = {
-  statuses: ENGINEERING_STATUSES,
+  statuses: TASK_STATUS_COLUMNS,
   allowed_transitions: {
     backlog: ['todo', 'in_progress', 'cancelled'],
     todo: ['in_progress', 'backlog', 'cancelled'],

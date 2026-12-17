@@ -49,8 +49,7 @@ type RendererContext = ExperienceRendererOptions & Readonly<{
 type ExperienceEventDelivery = (event: ExperienceUiEvent) => unknown;
 
 export const EXPERIENCE_RENDERER_CSS = `
-.deft-experience { font:inherit; line-height:1.5; container-type:inline-size; color:var(--on-surface); background:var(--surface); min-height:100%; padding:24px; box-sizing:border-box; --ex-primary-fill:#9A8CFB; --ex-primary-text:#2D0E94; --ex-primary-hover:#A99EFC }
-.light .deft-experience { --ex-primary-fill:#6A59E0; --ex-primary-text:#FFFFFF; --ex-primary-hover:#5B4ACF }
+.deft-experience { font:inherit; line-height:1.5; container-type:inline-size; color:var(--on-surface); background:var(--surface); min-height:100%; padding:24px; box-sizing:border-box; --ex-primary-fill:var(--accent-fill,#5F4FD1); --ex-primary-text:#FFFFFF; --ex-primary-hover:var(--accent-hover,#5647BC); --ex-primary-line:var(--accent-fill-line,transparent) }
 .deft-experience * { box-sizing:border-box }
 .deft-experience .ex-mirror-fields > button { justify-self:start }
 .deft-experience .ex-mirror-fields > label { display:grid; gap:6px; max-width:360px; width:100% }
@@ -58,26 +57,32 @@ export const EXPERIENCE_RENDERER_CSS = `
 .deft-experience .ex-stack-list { gap:0 }
 .deft-experience .ex-stack-horizontal { display:flex; flex-wrap:wrap; align-items:center; gap:10px; min-width:0 }
 .deft-experience .ex-stack-split { grid-template-columns:minmax(240px,32%) minmax(0,1fr); gap:24px }
-.deft-experience .ex-stack-panel { padding:20px; border:0; border-radius:14px; background:var(--surface-container-low) }
+.deft-experience .ex-stack-panel { padding:20px; border:0; border-radius:var(--radius-xl); background:var(--surface-container-low) }
 .deft-experience .ex-stack-title { margin:0; font-size:18px; font-weight:650; letter-spacing:-.02em; grid-column:1/-1 }
-.deft-experience .ex-grid-scroll { overflow:auto; border:1px solid var(--border-default); border-radius:10px; max-width:100% }
+.deft-experience .ex-grid-scroll { overflow:auto; border:1px solid var(--border-default); border-radius:var(--radius-md); max-width:100% }
 .deft-experience .ex-grid-scroll table { width:100%; min-width:560px; border-collapse:collapse; background:var(--surface) }
 .deft-experience .ex-grid-scroll th,.deft-experience .ex-grid-scroll td { border-bottom:1px solid var(--border-default); padding:7px 8px; text-align:left }
 .deft-experience .ex-grid-scroll th { background:var(--surface-container-low); color:var(--on-surface-variant); font-size:12px; white-space:nowrap }
 .deft-experience .ex-grid-scroll tr[aria-selected=true] { background:var(--accent-subtle) }
-.deft-experience input:not([type="checkbox"]):not([type="radio"]),.deft-experience textarea { width:100%; min-width:80px; padding:10px 12px; border:1px solid transparent; border-radius:7px; color:var(--on-surface); background:transparent; font:inherit }
+.deft-experience :where(input:not([type="checkbox"]):not([type="radio"]),textarea) { width:100%; min-width:80px; padding:10px 12px; border:1px solid var(--input-border); border-radius:var(--radius-md); color:var(--on-surface); background:transparent; font:inherit }
 .deft-experience input[type="checkbox"],.deft-experience input[type="radio"] { width:auto; min-width:0; margin:0 }
-.deft-experience input:focus,.deft-experience textarea:focus { outline:2px solid var(--primary); border-color:var(--primary); background:var(--surface) }
+.deft-experience input:focus,.deft-experience textarea:focus { outline:2px solid var(--primary-container); border-color:var(--primary-container); background:var(--surface) }
+.deft-experience .ex-grid-scroll td input:not([type="checkbox"]):not([type="radio"]) { border-color:transparent; background:transparent }
+.deft-experience .ex-grid-scroll td input:not([type="checkbox"]):not([type="radio"]):hover { border-color:var(--input-border) }
+.deft-experience .ex-grid-scroll td input:not([type="checkbox"]):not([type="radio"]):focus { border-color:var(--primary-container); background:var(--surface) }
 .deft-experience button { min-height:44px; border:1px solid transparent; background:var(--ex-primary-fill); color:var(--ex-primary-text); border-radius:999px; padding:10px 16px; cursor:pointer; font:inherit; font-weight:600; transition:background-color 150ms,opacity 150ms }
 .deft-experience button:hover { filter:brightness(.97) }
+.deft-experience .ex-button-primary,.deft-experience button[data-record-primary] { border-color:var(--ex-primary-line) }
 .deft-experience .ex-button-primary:hover:not(:disabled),.deft-experience button[data-record-primary]:hover:not(:disabled) { background-color:var(--ex-primary-hover); filter:none }
-.deft-experience button:focus-visible { outline:2px solid var(--primary); outline-offset:2px }
+.deft-experience button:focus-visible { outline:2px solid var(--primary-container); outline-offset:2px }
 .deft-experience button:disabled { cursor:default; opacity:.5 }
 .deft-experience .ex-button-secondary { background:var(--surface-container-low); border-color:transparent; color:var(--on-surface-variant) }
 .deft-experience .ex-button-ghost { background:transparent; border-color:transparent; color:var(--on-surface-variant) }
 .deft-experience .ex-button-list { width:100%; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:5px 12px; text-align:left; border:0; border-radius:0; background:var(--surface); color:var(--on-surface); padding:16px }
 .deft-experience .ex-button-list:hover { background:var(--surface-container-low); filter:none }
-.deft-experience .ex-button-list[aria-pressed=true] { background:var(--accent-subtle); box-shadow:inset 3px 0 var(--primary) }
+.deft-experience .ex-button-list[aria-pressed=true] { background:var(--accent-subtle) }
+.deft-experience .ex-button-list[aria-pressed=true], .deft-experience .ex-button-list[aria-pressed=true] .ex-button-label { font-weight:600 }
+@media (forced-colors: active) { .deft-experience .ex-button-list[aria-pressed=true]:not(:focus-visible) { outline:2px solid Highlight; outline-offset:-2px } .deft-experience .ex-button-list[aria-pressed=true]:focus-visible { outline:3px solid CanvasText; outline-offset:-3px } }
 .deft-experience .ex-button-description { grid-column:1/-1; color:var(--on-surface-variant); font-weight:400; font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere }
 .deft-experience .ex-button-meta { color:var(--on-surface-variant); font-size:11px; font-weight:400 }
 .deft-experience .ex-button-label { overflow-wrap:anywhere }
@@ -93,9 +98,9 @@ export const EXPERIENCE_RENDERER_CSS = `
 .deft-experience [data-record-surface] .ex-field label, .deft-experience .ex-field [data-record-surface] label { display:flex; align-items:center; gap:10px }
 .deft-experience label:has(> input[type="checkbox"]),.deft-experience label:has(> input[type="radio"]) { display:flex; align-items:center; gap:10px; min-height:44px }
 .deft-experience label:has(> input[type="checkbox"]) input,.deft-experience label:has(> input[type="radio"]) input { width:16px; height:16px; flex-shrink:0 }
-.deft-experience .ex-field input,.deft-experience .ex-field textarea { min-height:44px; border-color:var(--border-default); border-color:transparent; background:var(--surface-container-low); font-weight:400; font-size:14px }
+.deft-experience .ex-field input,.deft-experience .ex-field textarea { min-height:44px; border-color:var(--input-border); background:var(--surface-container-low); font-weight:400; font-size:14px }
 .deft-experience .ex-field textarea { min-height:220px; resize:vertical; line-height:1.6 }
-.deft-experience canvas { display:block; width:100%; height:200px; border:1px solid var(--border-default); border-radius:9px; background:var(--surface-container-low); touch-action:none }
+.deft-experience canvas { display:block; width:100%; height:200px; border:1px solid var(--input-border); border-radius:var(--radius-md); background:var(--surface-container-low); color:var(--primary); touch-action:none }
 .deft-experience.ex-workspace { padding:0; height:100%; min-height:0; overflow:hidden }
 .deft-experience .ex-stack-workspace { display:flex; flex-direction:column; gap:0; height:100%; min-height:0; overflow:hidden }
 .deft-experience .ex-stack-workspace > .ex-stack-split { flex:1; min-height:0; grid-template-columns:clamp(340px,32%,380px) minmax(0,1fr); grid-template-rows:minmax(0,1fr); gap:0; overflow:hidden }
@@ -110,7 +115,7 @@ export const EXPERIENCE_RENDERER_CSS = `
 .deft-experience .ex-stack-sidebar > .ex-field-search { margin:12px 16px }
 .deft-experience .ex-text-body { max-width:68ch; font-size:14px; line-height:1.8; color:var(--on-surface) }
 .deft-experience .ex-button-list { padding:16px 20px; gap:4px 16px; background:transparent }
-.deft-experience .ex-button-list[aria-pressed=true] { background:var(--accent-subtle); box-shadow:inset 2px 0 var(--primary) }
+.deft-experience .ex-button-list[aria-pressed=true] { background:var(--accent-subtle) }
 .deft-experience .ex-button-list .ex-button-label { grid-column:1/-1; font-size:14px; font-weight:500; line-height:1.5 }
 .deft-experience .ex-button-eyebrow { grid-column:1; grid-row:1; font-size:12px; font-weight:650; color:var(--on-surface); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .deft-experience .ex-button-list .ex-button-meta { grid-column:2; grid-row:1; align-self:center }
@@ -120,11 +125,11 @@ export const EXPERIENCE_RENDERER_CSS = `
 .deft-experience .ex-field-search label { position:relative; display:block }
 .deft-experience .ex-field-search .ex-field-label,.deft-experience .ex-field-body .ex-field-label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
 .deft-experience .ex-field-search .ex-icon { position:absolute; left:12px; top:14px; color:var(--on-surface-variant) }
-.deft-experience .ex-field-search input { padding-left:38px; border-radius:999px; border-color:transparent; background:var(--surface-container-low); font-size:13px }
+.deft-experience .ex-field-search input { padding-left:38px; border-radius:999px; border-color:var(--input-border); background:var(--surface-container-low); font-size:13px }
 .deft-experience .ex-field-inline label { display:flex; align-items:center; gap:16px; font-weight:400; font-size:13px }
 .deft-experience .ex-field-inline .ex-field-label { flex:0 0 56px }
-.deft-experience .ex-field-inline input { border:0; border-radius:0; padding:12px 0; background:transparent }
-.deft-experience .ex-field-body textarea { border:0; border-radius:0; padding:12px 0; min-height:260px; font-size:15px; line-height:1.8; background:transparent }
+.deft-experience .ex-field-inline input { border:0; border-bottom:1px solid var(--input-border); border-radius:0; padding:12px 0; background:transparent }
+.deft-experience .ex-field-body textarea { border:0; border-bottom:1px solid var(--input-border); border-radius:0; padding:12px 0; min-height:260px; font-size:14px; line-height:1.8; background:transparent }
 @media(pointer:fine) and (min-width:701px) { .deft-experience button:not(.ex-button-list) { min-height:36px; padding:7px 12px } }
 
 .deft-experience .ex-stack-toolbar > .ex-text:first-child { margin-right:auto; font-weight:600; font-size:14px }
@@ -174,13 +179,13 @@ export const EXPERIENCE_RENDERER_CSS = `
 .deft-experience .ex-message-image-controls button { flex-shrink:0; padding:6px 10px; color:var(--primary) }
 .deft-experience .ex-document-view .ex-safe-document:not(:has(table)) { max-width:70ch }
 .deft-experience .ex-stack-document > button { justify-self:start; width:fit-content; max-width:100% }
-.deft-experience .ex-stack-toolbar button[data-icon=search] { background:var(--surface-container-low) }
+.deft-experience .ex-stack-toolbar button[data-icon=search] { background:var(--surface-container-low); border-color:transparent }
 .deft-experience .ex-stack-document > .ex-stack-panel { padding:16px; border-radius:12px; gap:10px; background:var(--surface-container-low) }
 .deft-experience .ex-button-list { padding:16px; gap:3px 12px }
 .deft-experience .ex-button-eyebrow { font-size:13px; font-weight:600 }
 .deft-experience .ex-button-list .ex-button-label { font-size:13px; line-height:1.5 }
 .deft-experience .ex-button-list .ex-button-description { font-size:12px; line-height:1.5; -webkit-line-clamp:1 }
-.deft-experience .ex-button-list[aria-pressed=true] { background:color-mix(in srgb,var(--primary-container) 8%,var(--surface)); box-shadow:inset 2px 0 var(--primary) }
+.deft-experience .ex-button-list[aria-pressed=true] { background:color-mix(in srgb,var(--primary-container) 8%,var(--surface)) }
 /* List items use rhythm and selection rather than a rule after every row. */
 .deft-experience .ex-stack-document .ex-stack-list > .ex-stack { padding:20px 0; gap:8px }
 .deft-experience .ex-stack-document .ex-stack-list > .ex-stack + .ex-stack { margin-top:4px }
@@ -192,7 +197,7 @@ export const EXPERIENCE_RENDERER_CSS = `
 .deft-experience .ex-stack-sidebar .ex-stack-list > .ex-stack-horizontal:has(> .ex-button-list) > .ex-button-ghost:first-child { width:44px; min-width:44px; padding:0 }
 .deft-experience .ex-stack-sidebar .ex-stack-list > .ex-stack-horizontal:has(> .ex-button-list) > .ex-button-ghost:first-child .ex-button-label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
 .deft-experience .ex-stack-sidebar .ex-stack-list > .ex-stack-horizontal:has(> .ex-button-list) > .ex-button-ghost:first-child::before { content:''; display:grid; place-items:center; width:16px; height:16px; border:1px solid var(--on-surface-variant); border-radius:4px }
-.deft-experience .ex-stack-sidebar .ex-stack-list > .ex-stack-horizontal:has(> .ex-button-list) > .ex-button-ghost:first-child[aria-pressed=true]::before { content:'✓'; background:var(--accent-fill); border-color:var(--accent-fill); color:var(--on-primary-container); font-size:12px }
+.deft-experience .ex-stack-sidebar .ex-stack-list > .ex-stack-horizontal:has(> .ex-button-list) > .ex-button-ghost:first-child[aria-pressed=true]::before { content:'✓'; background:var(--accent-fill); border-color:var(--primary-container); color:var(--on-primary-container); font-size:12px }
 .deft-experience .ex-stack-panel .ex-stack-panel { padding:0; border-radius:0; background:transparent }
 .deft-experience .ex-stack-document > .ex-stack-horizontal { align-items:flex-start }
 .deft-experience .ex-stack-document > .ex-stack-horizontal > .ex-stack { flex:1; gap:3px }
@@ -311,7 +316,8 @@ function paint(canvas: HTMLCanvasElement, strokes: ExperienceNode & { kind: 'can
   ctx.lineWidth = 2;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  ctx.strokeStyle = '#7dd3fc';
+  // The canvas takes the highlight as its text colour in the stylesheet.
+  ctx.strokeStyle = typeof getComputedStyle === 'function' ? getComputedStyle(canvas).color : '';
   for (const stroke of strokes.strokes) {
     if (stroke.points.length < 2) continue;
     ctx.beginPath();
@@ -647,6 +653,12 @@ function renderNode(node: ExperienceNode, emit: ExperienceEventDelivery, deliver
     points = null;
   });
   requestAnimationFrame(() => paint(canvas, node));
+  // The strokes are pixels: draw them again when the highlight or the mode changes.
+  if (typeof MutationObserver === 'function') {
+    const observer = new MutationObserver(() => paint(canvas, node));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-accent'] });
+    options.addDisposer(() => observer.disconnect());
+  }
   return canvas;
 }
 

@@ -22,7 +22,9 @@
 import { useEffect } from 'react';
 import { useSWRConfig } from 'swr';
 import { api } from '@/lib/api';
+import { requestSignal } from '@/lib/request-signal';
 import { getSocket } from '@/lib/socket';
+import { isRoomApprovalsKey, markRoomApprovalsStale, roomApprovalsUpToDate } from '@/lib/room-approvals-read';
 
 /** The fallback poll of a room's pending approvals. */
 export const ROOM_PENDING_APPROVALS_REFRESH_MS = 30_000;
@@ -47,19 +49,38 @@ export const ROOM_PENDING_APPROVALS_REQUEST_TIMEOUT_MS = 20_000;
  */
 export const ROOM_PENDING_APPROVALS_READ_TIMEOUT_MS = 30_000;
 
+/** Statuses whose response has no body. */
+const NO_BODY = new Set([101, 103, 204, 205, 304]);
+
 /**
  * The request for a room's pending approvals (`/api/agent/actions/pending-by-space?space_id=…`),
  * given up after the timeout. The signal aborts the fetch and its body; the
  * race also ends a wait the signal cannot reach, such as a session refresh
  * after a 401 waiting on another tab's lock (astra, review of 995f3401).
+ * `cancel`, when given, aborts it as well: the room is no longer shown. The
+ * two are joined as every request joins them (lib/api.ts, requestSignal, which
+ * also works where AbortSignal.any is missing). The body is read here, under
+ * both, so that once it is read every listener is removed; the response
+ * returned holds it.
  */
-export function roomPendingApprovalsRequest(url: string, timeoutMs = ROOM_PENDING_APPROVALS_REQUEST_TIMEOUT_MS): Promise<Response> {
-  const signal = AbortSignal.timeout(timeoutMs);
+export async function roomPendingApprovalsRequest(url: string, timeoutMs = ROOM_PENDING_APPROVALS_REQUEST_TIMEOUT_MS, cancel?: AbortSignal): Promise<Response> {
+  // A switch to another conversation cancels the read too (lib/room-approvals-read.ts, watchRoomApprovals).
+  const { signal, cleanup } = requestSignal(cancel, timeoutMs);
+  let ended: () => void = () => undefined;
   const timedOut = new Promise<never>((_resolve, reject) => {
-    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    ended = () => reject(signal.reason);
+    if (signal.aborted) ended();
+    else signal.addEventListener('abort', ended, { once: true });
   });
   timedOut.catch(() => undefined);
-  return Promise.race([api.fetch(url, { signal }), timedOut]);
+  try {
+    const response = await Promise.race([api.fetch(url, { signal }), timedOut]);
+    const body = await Promise.race([response.text(), timedOut]);
+    return new Response(NO_BODY.has(response.status) ? null : body, { status: response.status, statusText: response.statusText, headers: response.headers });
+  } finally {
+    signal.removeEventListener('abort', ended);
+    cleanup?.();
+  }
 }
 
 /** The Inbox events a room re-reads its approvals on (lib/attention.ts, emitAttention). */
@@ -70,8 +91,8 @@ export function isApprovalAttentionEvent(item: unknown): boolean {
   return typeof item === 'object' && item !== null && (item as { source_type?: unknown }).source_type === 'agent_action';
 }
 
-type Timers = { set: (run: () => void, ms: number) => unknown };
-const browserTimers: Timers = { set: (run, ms) => setTimeout(run, ms) };
+type Timers = { set: (run: () => void, ms: number) => unknown; clear?: (handle: unknown) => void };
+const browserTimers: Timers = { set: (run, ms) => setTimeout(run, ms), clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) };
 
 type RoomRefresh = { refresh: () => unknown; reading: boolean; again: boolean };
 
@@ -91,6 +112,8 @@ const rooms = new Map<string, RoomRefresh>();
  * own key.
  */
 export function scheduleRoomPendingApprovalsRefresh(key: string, refresh: () => unknown, timers: Timers = browserTimers): void {
+  // From now on a read of this room that is already out does not answer the re-read (lib/room-approvals-read.ts).
+  markRoomApprovalsStale(key);
   const current = rooms.get(key);
   if (current) {
     current.refresh = refresh;
@@ -100,20 +123,28 @@ export function scheduleRoomPendingApprovalsRefresh(key: string, refresh: () => 
   const entry: RoomRefresh = { refresh, reading: false, again: false };
   rooms.set(key, entry);
   const read = () => timers.set(() => {
+    // Already covered: a read that went out after every event so far has answered (a hidden tab's return, a
+    // quiet retry after a 429), so this re-read would only read the same list again.
+    if (roomApprovalsUpToDate(key)) {
+      rooms.delete(key);
+      return;
+    }
     entry.reading = true;
     let released = false;
     const release = () => {
       if (released) return;
       released = true;
+      // The watchdog below is not needed once the refresh has settled (or was cancelled).
+      timers.clear?.(watchdog);
       entry.reading = false;
-      if (entry.again) {
-        entry.again = false;
-        read();
-      } else {
-        rooms.delete(key);
-      }
+      // Events during the read queue one more, unless the read that worked went out after all of them (a hidden
+      // tab reads once on return, covering every event while it was hidden).
+      const again = entry.again && !roomApprovalsUpToDate(key);
+      entry.again = false;
+      if (again) read();
+      else rooms.delete(key);
     };
-    timers.set(release, ROOM_PENDING_APPROVALS_READ_TIMEOUT_MS);
+    const watchdog = timers.set(release, ROOM_PENDING_APPROVALS_READ_TIMEOUT_MS);
     Promise.resolve()
       .then(() => entry.refresh())
       .catch(() => undefined)
@@ -143,4 +174,52 @@ export function useRoomPendingApprovalsRefresh(key: string | null) {
       for (const event of APPROVAL_ATTENTION_EVENTS) socket.off(event, onAttention);
     };
   }, [key, mutate]);
+}
+
+/**
+ * The viewer's whole queue of pending approvals (hooks/use-pending-approvals.ts),
+ * behind Home's hero, its Needs you card and its agent card.
+ */
+export const PENDING_APPROVALS_KEY = '/api/agent/actions/pending';
+
+/**
+ * After an approval event or decision, every room list this tab has read
+ * (`/api/agent/actions/(pending|settled)-by-space`): a room on screen re-reads
+ * (joining its own listener's re-read, so one read), and one not on screen
+ * loses its dedupe (SWR's mutate of a key nothing shows reads nothing and
+ * forgets the last read), so opening it again reads it (Q06). Without this a
+ * room left and re-opened within the dedupe kept a list from before the event:
+ * no card for an approval raised meanwhile, or Approve on one already decided.
+ * The viewer's queue (PENDING_APPROVALS_KEY) is re-read the same way, so Home
+ * stops saying an approval waits once it was decided elsewhere, without
+ * waiting for its 15-second poll. A decision and its own event make one read
+ * of each key, not two.
+ */
+export function invalidateRoomApprovals(
+  cache: { keys(): IterableIterator<string> },
+  mutate: (key: string) => unknown,
+  timers: Timers = browserTimers,
+): void {
+  for (const key of [...cache.keys()]) {
+    if (isRoomApprovalsKey(key)) scheduleRoomPendingApprovalsRefresh(key, () => mutate(key), timers);
+  }
+  scheduleRoomPendingApprovalsRefresh(PENDING_APPROVALS_KEY, () => mutate(PENDING_APPROVALS_KEY), timers);
+}
+
+/** The listener behind invalidateRoomApprovals, always mounted (the app layout): approval events reach a room off screen too. */
+export function useRoomApprovalsInvalidation(viewer: string | null | undefined) {
+  const { cache, mutate } = useSWRConfig();
+  useEffect(() => {
+    if (!viewer) return;
+    const token = localStorage.getItem('deft-access-token');
+    if (!token) return;
+    const socket = getSocket(token);
+    const onAttention = (item: unknown) => {
+      if (isApprovalAttentionEvent(item)) invalidateRoomApprovals(cache, (key) => mutate(key));
+    };
+    for (const event of APPROVAL_ATTENTION_EVENTS) socket.on(event, onAttention);
+    return () => {
+      for (const event of APPROVAL_ATTENTION_EVENTS) socket.off(event, onAttention);
+    };
+  }, [viewer, cache, mutate]);
 }

@@ -83,7 +83,7 @@ test('empty blocks and diff semantics survive both densities', () => {
     assert.match(markup, /<ins\b/);
     assert.ok(markup.includes('var(--diff-del-fg)'));
     assert.ok(markup.includes('var(--diff-ins-fg)'));
-    assert.ok(markup.includes(density === 'compact' ? 'text-[12px]' : 'text-[12.5px]'));
+    assert.ok(markup.includes(density === 'compact' ? 'text-[12px]' : 'text-[13px]'));
   }
 });
 

@@ -1,5 +1,6 @@
 'use client';
-import { Component, type ReactNode } from 'react';
+import { Component, useMemo, type ReactNode } from 'react';
+import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
@@ -11,7 +12,7 @@ import { NativeReferenceChip } from './native-reference-chip';
 const NATIVE_KINDS = NativeMentionKindSchema.options.map((kind) => kind.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
 const NATIVE_TOKEN = new RegExp(String.raw`@?\[\[deft:(${NATIVE_KINDS}):([A-Za-z0-9][A-Za-z0-9._:-]{0,255})\]\]`, 'g');
 const NATIVE_REFERENCE_HREF = new RegExp(`^/deft-reference/(${NATIVE_KINDS})/([^/]+)$`);
-type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; position?: { start: { offset?: number }; end: { offset?: number } } };
+type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; position?: { start: { offset?: number; line?: number }; end: { offset?: number; line?: number } } };
 function nativeReferences() {
   return (tree: MdNode, file: { value?: unknown }) => {
     const walk = (node: MdNode) => {
@@ -66,6 +67,39 @@ function messageFormatting(options: { chat: boolean; linkifyTasks: boolean; broa
     }; walk(tree);
   };
 }
+const breaks = (count: number): MdNode[] => Array.from({ length: count }, () => ({ type: 'break' }));
+/** What a person typed keeps its empty lines: Markdown makes one paragraph's end of any number of them. */
+function typedEmptyLines() {
+  return (tree: MdNode) => {
+    const kept: MdNode[] = [];
+    for (const node of tree.children ?? []) {
+      const before = kept.at(-1);
+      const empty = (node.position?.start.line ?? 0) - (before?.position?.end.line ?? Infinity) - 1;
+      if (before && empty > 0) {
+        if (before.type === 'paragraph' && node.type === 'paragraph') {
+          kept[kept.length - 1] = { ...before, children: [...before.children ?? [], ...breaks(empty + 1), ...node.children ?? []],
+            position: { start: before.position!.start, end: node.position!.end } };
+          continue;
+        }
+        if (before.type === 'paragraph') before.children = [...before.children ?? [], ...breaks(empty + 1)];
+        else if (node.type === 'paragraph') node.children = [...breaks(empty), ...node.children ?? []];
+      }
+      kept.push(node);
+    }
+    tree.children = kept;
+  };
+}
+type HtmlNode = { type: string; tagName?: string; value?: string; children?: HtmlNode[] };
+/** The formatter writes a line break after every `<br>`. A chat message keeps line breaks, so that drew a second one. */
+function oneLinePerBreak() {
+  return (tree: HtmlNode) => {
+    const walk = (node: HtmlNode) => {
+      node.children = node.children?.filter((child, index, all) => !(child.type === 'text' && child.value === '\n' && all[index - 1]?.tagName === 'br'));
+      node.children?.forEach(walk);
+    };
+    walk(tree);
+  };
+}
 // If formatting one message fails, that message is shown as plain text, exactly as written (React text, never
 // HTML), and the messages around it keep rendering. Keyed to the text, so an edited message is formatted again.
 class PlainTextIfFormattingFails extends Component<{ content: string; children: ReactNode }, { failed: boolean }> {
@@ -77,12 +111,12 @@ class PlainTextIfFormattingFails extends Component<{ content: string; children: 
       : this.props.children;
   }
 }
-export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, broadcasts = true, resolveHref }: {
-  content: string; chat?: boolean; linkifyTasks?: boolean; broadcasts?: boolean; resolveHref?: (href: string) => string | null;
+export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, broadcasts = true, asTyped = false, resolveHref }: {
+  content: string; chat?: boolean; linkifyTasks?: boolean; broadcasts?: boolean; /** A person's own text, not an agent's answer. */ asTyped?: boolean; resolveHref?: (href: string) => string | null;
 }) {
-  return <PlainTextIfFormattingFails key={content} content={content}><ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks, broadcasts }]]}
-    rehypePlugins={[[rehypeSanitize, defaultSchema]]}
-    components={{
+  // The same components while their inputs stay: a new `a` each render would be a new kind of element, so every link
+  // and chip would be drawn again on any re-render of the list (a hover), losing what was placed after it.
+  const components = useMemo<Components>(() => ({
       table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
       a: ({ href, children }) => {
       if (chat && href?.startsWith('/deft-display/')) return <span
@@ -96,5 +130,8 @@ export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = fa
       const safe = target && (isSafeChatHref(target) || (!chat && !resolveHref && /^#[^\\\u0000-\u0020]*$/.test(target)));
       return safe ? <a href={target} target={chat && !target.startsWith('/') ? '_blank' : undefined}
         rel={chat && !target.startsWith('/') ? 'noopener noreferrer' : undefined}>{children}</a> : <>{children}</>;
-    } }}>{content}</ReactMarkdown></PlainTextIfFormattingFails>;
+    } }), [chat, resolveHref]);
+  return <PlainTextIfFormattingFails key={content} content={content}><ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks, broadcasts }], ...(asTyped ? [typedEmptyLines] : [])]}
+    rehypePlugins={[...(chat ? [oneLinePerBreak] : []), [rehypeSanitize, defaultSchema]]}
+    components={components}>{content}</ReactMarkdown></PlainTextIfFormattingFails>;
 }

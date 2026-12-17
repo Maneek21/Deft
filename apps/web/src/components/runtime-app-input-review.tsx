@@ -61,7 +61,7 @@ export function RuntimeAppInputReview({ runId, bindingId, busy, onReviewed, comp
             {compact ? 'Approval permits an external change. Deft will not retry this request automatically.'
               : 'External write · approval required for this invocation · unsafe to retry automatically'}
           </p>
-          <dl className={compact ? 'mt-3 divide-y break-words [overflow-wrap:anywhere]' : 'mt-2 max-h-72 space-y-2 overflow-y-auto break-words [overflow-wrap:anywhere]'}>
+          <dl className={compact ? 'mt-3 divide-y break-words [overflow-wrap:anywhere]' : 'mt-2 space-y-2 break-words [overflow-wrap:anywhere]'}>
             {Object.entries(review.input).map(([key, item]) => (
               <div key={key} className={compact ? 'grid gap-1 py-3 sm:grid-cols-[100px_minmax(0,1fr)] sm:gap-4' : undefined} style={compact ? { borderColor: 'var(--outline-variant)' } : undefined}>
                 <dt className="text-xs font-medium" style={compact ? { color: 'var(--on-surface-variant)' } : undefined}>{key}</dt>

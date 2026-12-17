@@ -1,4 +1,5 @@
 /** CI only: write these tests locally; run the mounted browser harness in CI. */
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
@@ -64,7 +65,7 @@ test('R2: in a 560px desktop pane with long names, counts and a huddle, the leve
   try {
     for (const theme of ['light', 'dark'] as const) {
       for (const dm of [false, true]) await t.test(`${theme} ${dm ? 'DM' : 'channel'}`, async () => {
-        const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+        const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1200, height: 800 } });
         try {
           const page = await context.newPage();
           const errors: string[] = [];
@@ -88,13 +89,13 @@ test('R2: in a 560px desktop pane with long names, counts and a huddle, the leve
           assert.ok(icon.width >= 12 && icon.x >= box.x && icon.x + icon.width <= box.x + box.width && icon.y >= box.y && icon.y + icon.height <= box.y + box.height,
             `the icon is whole inside the picker: ${JSON.stringify(icon)}`);
           assert.equal(await pill.locator('svg').getAttribute('data-icon'), 'at-sign');
-          assert.equal(await picker.getAttribute('aria-label'), `${dm ? 'Alerts' : 'Channel alerts'}: Mentions only`);
+          assert.equal(await picker.getAttribute('aria-label'), `${dm ? 'Alerts' : 'Space alerts'}: Mentions only`);
           assert.equal(await picker.inputValue(), 'mentions');
           await picker.selectOption('nothing');
           assert.equal(await page.evaluate(() => (window as any).__chosen), 'nothing', 'the picker works');
           assert.equal(await pill.locator('svg').getAttribute('data-icon'), 'bell-off');
-          assert.equal(await picker.getAttribute('aria-label'), `${dm ? 'Alerts' : 'Channel alerts'}: Mute`);
-          assert.equal(await page.getByRole('button', { name: 'More channel actions' }).isVisible(), false);
+          assert.equal(await picker.getAttribute('aria-label'), `${dm ? 'Alerts' : 'Space alerts'}: Mute`);
+          assert.equal(await page.getByRole('button', { name: 'More space actions' }).isVisible(), false);
           assert.deepEqual(errors, []);
         } finally { await context.close(); }
       });
@@ -109,7 +110,7 @@ test('R3/R5: a 320px phone and a 390px phone expose exactly one checked radio, a
   try {
     for (const width of [320, 390]) {
       for (const dm of [false, true]) await t.test(`${width}px ${dm ? 'DM' : 'channel'}`, async () => {
-        const context = await browser.newContext({ viewport: { width, height: 844 }, hasTouch: true, isMobile: true });
+        const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width, height: 844 }, hasTouch: true, isMobile: true });
         try {
           const page = await context.newPage();
           const errors: string[] = [];
@@ -119,10 +120,10 @@ test('R3/R5: a 320px phone and a 390px phone expose exactly one checked radio, a
             dm, name: 'Fictional-very-long-name-for-the-observatory-and-its-entire-team', level: 'nothing', busy: false,
           }; }, dm);
           await page.addScriptTag({ content: js });
-          const more = page.getByRole('button', { name: 'More channel actions' });
+          const more = page.getByRole('button', { name: 'More space actions' });
           await more.waitFor();
           assert.equal(await page.getByRole('combobox').count(), 0, 'the desktop picker is not in the phone accessibility tree');
-          for (const label of ['Catch up on this space', 'Close knowledge panel', 'More channel actions']) {
+          for (const label of ['Catch up on this space', 'More space actions']) {
             const box = (await page.getByRole('button', { name: label }).boundingBox())!;
             assert.ok(box.x >= 0 && box.x + box.width <= width + 0.5, `${label} is fully on screen`);
           }
@@ -137,11 +138,11 @@ test('R3/R5: a 320px phone and a 390px phone expose exactly one checked radio, a
               .filter((el) => ['All messages', 'Mentions only', 'Mute'].includes(el.textContent?.trim() ?? '') && el.getAttribute('aria-checked') === 'true').length);
             assert.equal(checkedLevels, 1, 'exactly one level is checked');
             assert.equal(await page.getByRole('menuitemradio', { name: current, exact: true }).getAttribute('aria-checked'), 'true');
-            const menu = (await page.getByRole('dialog', { name: 'Channel actions' }).boundingBox())!;
+            const menu = (await page.getByRole('dialog', { name: 'Space actions' }).boundingBox())!;
             assert.ok(menu.x >= -0.5 && menu.x + menu.width <= width + 0.5, 'the open menu fits the phone');
             await page.getByRole('menuitemradio', { name: label, exact: true }).click();
             await page.waitForFunction((expected: string) => (window as any).__chosen === expected, next);
-            await page.getByRole('dialog', { name: 'Channel actions' }).waitFor({ state: 'hidden' });
+            await page.getByRole('dialog', { name: 'Space actions' }).waitFor({ state: 'hidden' });
           }
           await more.click();
           await page.getByRole('menuitem', { name: 'Members (4567)', exact: true }).click();
@@ -159,9 +160,9 @@ test('R3/R5: a 320px phone and a 390px phone expose exactly one checked radio, a
 // ChatContext, serialWrites and SpaceChat itself are production modules, with no source extraction.
 const nullExports = (...names: string[]) => names.map(name => `export const ${name} = () => null;`).join('\n');
 const CHAT_STUBS: Record<string, string> = {
-  '@/lib/api': 'export const api = { get: (...args) => window.__fixture.get(...args), patch: (...args) => window.__fixture.patch(...args), post: async () => new Response("{}"), delete: async () => new Response("{}") };',
+  '@/lib/api': 'export const api = { get: (...args) => window.__fixture.get(...args), patch: (...args) => window.__fixture.patch(...args), post: async () => new Response("{}"), delete: async () => new Response("{}") }; export const parseRetryAfterMs = () => 0; export const refreshBackoffDelayMs = () => 1000;',
   '@/lib/socket': 'export const getSocket = () => { throw new Error("No live socket is expected in this fixture"); };',
-  '@/lib/quick-actions': 'export const createNoteInChat = async () => ({ ok: false }); export const openDeftyDm = async () => false;',
+  '@/lib/quick-actions': 'export const createNoteInChat = async () => ({ ok: false }); export const openDeftyDm = async () => false; export const openDeftyDmOutcome = async () => ({ ok: false }); export const deftyOpenProblem = () => null;',
   '@/lib/auth-context': 'export const useAuth = () => ({ user: { id: "fern", name: "Fern Vale" }, sessionCacheScope: "hostile-fictional-session" });',
   'next/navigation': 'export const useRouter = () => ({ push() {}, replace() {} });',
   'swr': 'export default function useSWR() { return { data: {}, isLoading: false }; } export const mutate = async () => {};',
@@ -197,6 +198,7 @@ const CHAT_HARNESS = `
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { SpaceChat } from './src/components/space-chat';
+import { Toasts } from './src/components/toast';
 import { ChatContext } from './src/lib/chat-context';
 const stored = [
   { id: 'cedar', name: 'cedar-room', type: 'public', notification_level: 'mentions', is_muted: false },
@@ -249,7 +251,7 @@ function Harness() {
     openDmWith: async () => false, huddleBusy: false, huddleError: null, clearHuddleError: noop, activeHuddles: new Map() }}>
     <button onClick={() => setId('cedar')}>Visit Cedar</button><button onClick={() => setId('birch')}>Visit Birch DM</button>
     <button onClick={refreshSpaces}>Refresh spaces</button><button onClick={() => { refreshSpaces(); setGeneration(g => g + 1); }}>Remount chat</button>
-    <div style={{ height: 500 }}><SpaceChat key={generation} spaceId={id} spaceName={current.name} spaceType={current.type}/></div>
+    <div style={{ height: 500 }}><SpaceChat key={generation} spaceId={id} spaceName={current.name} spaceType={current.type}/></div><Toasts />
   </ChatContext.Provider>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);`;
@@ -259,7 +261,7 @@ async function mountedChat() {
   const js = await bundle(CHAT_HARNESS, CHAT_STUBS);
   const browser = await launch();
   try {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
     const errors: string[] = [];
     page.on('pageerror', (error: Error) => errors.push(error.message));
@@ -271,7 +273,7 @@ async function mountedChat() {
     await page.goto('https://notification-hostile.example.test/');
     await page.addScriptTag({ content: js });
     await page.getByRole('heading', { name: 'cedar-room', exact: true }).waitFor();
-    await page.getByRole('combobox', { name: /^Channel alerts: / }).waitFor();
+    await page.getByRole('combobox', { name: /^Space alerts: / }).waitFor();
     await page.waitForFunction(() => document.querySelector('select')?.value === 'mentions');
     return { browser, page, errors };
   } catch (error) { await browser.close(); throw error; }
@@ -349,8 +351,8 @@ test('R4: a level that cannot be saved (offline) goes back to the saved one and 
     await page.evaluate(() => { (window as any).__fixture.offline = true; });
     await page.getByRole('combobox').selectOption('nothing');
     await waitLevel(page, 'mentions');
-    await page.getByText(/Couldn.t change alerts/).waitFor();
-    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Mentions only', 'the picker names the saved level again');
+    await page.getByText(/Couldn.t change alerts/).first().waitFor();
+    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Space alerts: Mentions only', 'the picker names the saved level again');
     assert.deepEqual(await page.evaluate(() => { const s = (window as any).__snapshot()[0]; return [s.notification_level, s.is_muted]; }), ['mentions', false]);
     await page.evaluate(() => { (window as any).__fixture.offline = false; });
     await page.getByRole('combobox').selectOption('nothing');
@@ -386,7 +388,7 @@ test('R5: /mute finishing in one channel does not change the level another space
     await page.getByRole('combobox').selectOption('mentions');
     await page.evaluate(() => { (window as any).__fixture.offline = true; });
     await release(page, before);
-    await page.getByText(/Couldn.t change alerts/).waitFor();
+    await page.getByText(/Couldn.t change alerts/).first().waitFor();
     await waitLevel(page, 'all');
     assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Alerts: All messages', 'the DM shows its own saved level, not the muted channel\'s');
     assert.deepEqual(await page.evaluate(() => (window as any).__snapshot().map((s: any) => [s.notification_level, s.is_muted])), [['mentions', true], ['all', false]]);
@@ -407,9 +409,9 @@ test('R5: after /mute then /unmute keep Mentions only, a failed choice rolls bac
     await settled(page, 2);
     await page.evaluate(() => { (window as any).__fixture.offline = true; });
     await release(page, 1);
-    await page.getByText(/Couldn.t change alerts/).waitFor();
+    await page.getByText(/Couldn.t change alerts/).first().waitFor();
     await waitLevel(page, 'mentions');
-    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Mentions only');
+    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Space alerts: Mentions only');
     assert.deepEqual(await page.evaluate(() => { const s = (window as any).__snapshot()[0]; return [s.notification_level, s.is_muted]; }), ['mentions', false]);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
@@ -435,9 +437,9 @@ test('R6: after a switch away and back, a failed choice rolls back to the Mute c
     await page.getByRole('combobox').selectOption('all');
     await page.evaluate(() => { (window as any).__fixture.offline = true; });
     await release(page, 1);
-    await page.getByText(/Couldn.t change alerts/).waitFor();
+    await page.getByText(/Couldn.t change alerts/).first().waitFor();
     await waitLevel(page, 'nothing');
-    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Mute');
+    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Space alerts: Mute');
     assert.deepEqual(await page.evaluate(() => (window as any).__snapshot().map((s: any) => [s.notification_level, s.is_muted])), [['mentions', true], ['all', false]]);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
@@ -490,11 +492,11 @@ test('R9: a list refresh during a pending Mute keeps Mute; the save then shows M
     await release(page, 0);
     await page.waitForFunction(() => (window as any).__refreshFailed === true);
     await waitLevel(page, 'nothing');
-    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Mute');
+    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Space alerts: Mute');
     await page.getByRole('combobox').selectOption('all');
-    await page.getByText(/Couldn.t change alerts/).waitFor();
+    await page.getByText(/Couldn.t change alerts/).first().waitFor();
     await waitLevel(page, 'nothing');
-    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Mute', 'a failed choice goes back to the saved Mute');
+    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Space alerts: Mute', 'a failed choice goes back to the saved Mute');
     assert.deepEqual(await page.evaluate(() => { const s = (window as any).__snapshot()[0]; return [s.notification_level, s.is_muted]; }), ['nothing', true]);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
@@ -527,7 +529,7 @@ test('R10: an older list landing while another space saves does not undo a saved
     await page.getByRole('button', { name: 'Visit Cedar', exact: true }).click();
     await page.getByRole('heading', { name: 'cedar-room', exact: true }).waitFor();
     await waitLevel(page, 'all');
-    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: All messages');
+    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Space alerts: All messages');
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 });

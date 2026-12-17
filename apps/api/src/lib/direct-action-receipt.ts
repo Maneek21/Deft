@@ -1,10 +1,15 @@
 import { and, eq } from 'drizzle-orm';
 import { actionReceipts, agentActions, agentPlans } from '@deft/db/schema';
 import { db } from './db.js';
-import { generateReceipt, type ReceiptDecision, type ReceiptProposer } from './receipts.js';
+import { generateReceipt, type ReceiptDecision } from './receipts.js';
 import type { PlanStep } from './agent-plans.js';
+import { proposerWithoutEmployee } from './approval-review-facts.js';
 
-/** Sources whose calls are made by a person with their own credential. */
+/**
+ * Sources whose calls are made by a person with their own credential. Only
+ * for a call recorded here, as it runs. Nothing else may read this list: for
+ * an action that waited, the source alone proves no person.
+ */
 const PERSON_SOURCES: ReadonlySet<string> = new Set([
   'mcp_api', // legacy /api/mcp/call with an API key not bound to an employee
   'mcp', // personal MCP token
@@ -16,7 +21,8 @@ const PERSON_SOURCES: ReadonlySet<string> = new Set([
  * web does. The receipt names who actually acted:
  *
  * - proposer: the agent employee when there is one; otherwise the person
- *   behind a personal-token or legacy API-key call ("user"); otherwise Defty.
+ *   behind a personal-token or legacy API-key call ("user"); otherwise Defty,
+ *   when its source is one Defty writes.
  * - decision: "approved" with the stored approver when the row has one; a
  *   step of an approved plan is "approved" by the person who approved the
  *   plan (null for a plan approved before that was recorded); anything else
@@ -74,14 +80,9 @@ export async function recordDirectActionReceipt(input: {
       approverId = typeof recorded === 'string' && recorded ? recorded : null;
     }
 
-    let proposer: ReceiptProposer = 'defty';
-    let proposerId: string = input.userId;
-    if (input.agentEmployeeId) {
-      proposer = 'employee';
-      proposerId = input.agentEmployeeId;
-    } else if (row.source && PERSON_SOURCES.has(row.source)) {
-      proposer = 'user';
-    }
+    const personCalled = !input.agentEmployeeId && row.source !== null && PERSON_SOURCES.has(row.source);
+    const proposer = personCalled ? 'user' : input.agentEmployeeId ? 'employee' : proposerWithoutEmployee(row.source);
+    const proposerId = input.agentEmployeeId ?? input.userId;
 
     const { terminalHistoryParams } = await import('./agent-action-execution-lease.js');
     await generateReceipt({

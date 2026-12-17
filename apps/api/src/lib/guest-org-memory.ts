@@ -20,6 +20,12 @@ export function isGuestRole(role: string | null | undefined): boolean {
 }
 
 /**
+ * Who may write which memory scope lives in @deft/shared, so the web app hides
+ * the write actions with the very rule these routes enforce.
+ */
+export { canWriteMemoryScope } from '@deft/shared';
+
+/**
  * True when `userId` holds a guest membership in `orgId`. For executors that
  * only hold a user id; membership itself is enforced on their own paths.
  */

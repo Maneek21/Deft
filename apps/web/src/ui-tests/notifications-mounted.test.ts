@@ -1,0 +1,908 @@
+import assert from 'node:assert/strict';
+import test, { after, before } from 'node:test';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { takes44, tapFaults } from '../../test/mounted/tap-area';
+
+// Notifications (170) in a browser: one press does one thing by mouse, touch and keyboard, how many rows a phone shows,
+// the way back from a task, and the bell. The real page, panel and hooks; the API is answered here. Links change the
+// address as Next's do, so Back is the browser's own.
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { chromium } = require('playwright');
+const { build } = require('esbuild');
+const ORIGIN = 'http://127.0.0.1';
+
+const STUBS: Record<string, string> = {
+  'next/navigation': `import { useSyncExternalStore } from 'react';
+const listeners = new Set();
+const tell = () => listeners.forEach((listener) => listener());
+window.addEventListener('popstate', tell);
+export const go = (href) => { window.history.pushState({ next: true }, '', href); tell(); };
+const subscribe = (listener) => { listeners.add(listener); return () => listeners.delete(listener); };
+const useHref = () => useSyncExternalStore(subscribe, () => window.location.pathname + window.location.search);
+const router = { push: go, replace(href) { window.history.replaceState({ next: true }, '', href); tell(); }, refresh() {}, back() { window.history.back(); }, prefetch() {} };
+export const useRouter = () => router;
+export const usePathname = () => useHref().split('?')[0];
+export const useSearchParams = () => new URLSearchParams(useHref().split('?')[1] ?? '');
+export const useParams = () => ({});`,
+  'next/image': "import { createElement } from 'react'; export default function Image({ priority, ...rest }) { return createElement('img', rest); }",
+  'next/dynamic': "export default function dynamic() { return () => null; }",
+  'next/link': `import { createElement } from 'react';
+import { go } from 'next/navigation';
+export default function Link({ href, children, prefetch, onClick, ...rest }) {
+  return createElement('a', { href, ...rest, onClick: (event) => { onClick?.(event); if (!event.defaultPrevented) { event.preventDefault(); window.opened = [...(window.opened ?? []), href]; go(href); } } }, children);
+}`,
+  '@/lib/api': `export const api = {
+  get: (p) => fetch(p),
+  delete: (p) => fetch(p, { method: 'DELETE' }),
+  post: (p, body) => fetch(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) }),
+};`,
+  '@/lib/socket': 'export const getSocket = () => ({ on() {}, off() {} });',
+  '@/lib/auth-context': "export const useAuth = () => ({ sessionCacheScope: 'scope-1', user: { id: 'me', org_id: 'org' }, org: null });",
+};
+const HARNESS = `
+import { createElement, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { SWRConfig } from 'swr';
+import { usePathname } from 'next/navigation';
+import InboxPage from './src/app/(app)/inbox/page';
+import RemindersPage from './src/app/(app)/reminders/page';
+import { NotificationPanel } from './src/components/notification-panel';
+import { setActiveSessionCacheScope } from './src/lib/session-cache';
+setActiveSessionCacheScope('scope-1');
+function Bell() {
+  const ref = useRef(null);
+  const [open, setOpen] = useState(false);
+  const [close] = useState(() => () => setOpen(false));
+  // At the top of the window, as in the app: the panel starts beside it and is as tall as what is left under it.
+  return createElement('div', { style: { position: 'fixed', left: 8, top: 8, zIndex: 1 } }, createElement('button', { ref, onClick: () => setOpen(!open) }, 'Bell'),
+    open ? createElement(NotificationPanel, { onClose: close, anchorRef: ref }) : null);
+}
+function App() {
+  const pathname = usePathname();
+  const [bell] = useState(window.location.pathname === '/bell');
+  // The phone's bar is 48 px; from 768 px the page starts at the top.
+  return createElement('div', { style: { height: '100dvh', display: 'flex', flexDirection: 'column' } },
+    createElement('div', { className: 'h-12 shrink-0 md:hidden' }),
+    createElement('main', { style: { flex: 1, minHeight: 0 } },
+      pathname === '/inbox' ? createElement(InboxPage) : pathname === '/reminders' ? createElement(RemindersPage) : createElement('h1', null, 'Page ' + pathname)),
+    // As in the app, the bell stays while the page under it changes.
+    bell ? createElement(Bell) : null);
+}
+createRoot(document.getElementById('root')).render(createElement(SWRConfig,
+  { value: { shouldRetryOnError: Boolean(window.retrying), errorRetryInterval: 100, dedupingInterval: 0, refreshInterval: 0, revalidateOnFocus: false } }, createElement(App)));`;
+
+let css = '';
+let js = '';
+let browser: any;
+before(async () => {
+  css = await appStyles(['src/components', 'src/app/(app)/inbox', 'src/app/(app)/reminders']);
+  const result = await build({
+    stdin: { resolveDir: web, loader: 'tsx', contents: HARNESS },
+    bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
+    banner: { js: 'var process = { env: {} };' }, alias: { '@': path.join(web, 'src') },
+    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN), 'process.env.NEXT_PUBLIC_WS_URL': JSON.stringify(ORIGIN) },
+    plugins: [{
+      name: 'notification-stubs',
+      setup(b: any) {
+        b.onResolve({ filter: /^(next\/(navigation|link|image|dynamic)|@\/lib\/(api|socket|auth-context))$/ }, (args: any) => ({ path: args.path, namespace: 'stub' }));
+        b.onLoad({ filter: /.*/, namespace: 'stub' }, (args: any) => ({ contents: STUBS[args.path], loader: 'js', resolveDir: web }));
+      },
+    }],
+  });
+  js = result.outputFiles[0].text;
+  browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+});
+after(async () => { await browser?.close(); });
+
+const TITLES = [
+  'Forge gave you BCN-17 in Beacon', 'Ana Ortiz mentioned you in #beacon-2-launch', 'Ravi Lund replied in #print-floor',
+  'BCN-21 is overdue: agree the final guest count with the hotel', 'Tobi Achterberg mentioned you in #orders', 'Reminder: call the hotel',
+];
+type Row = Record<string, unknown> & { id: string; state: string };
+const listOf = (length: number, extra: Record<string, unknown> = {}): Row[] => Array.from({ length }, (_, i) => ({
+  id: `n${i + 1}`, org_id: 'org', user_id: 'me', kind: i % 2 ? 'mention' : 'task_assigned', lane: 'needs_you', priority: 'normal', state: 'open_seen',
+  source_type: 'task', source_id: `t${i + 1}`, title: i < TITLES.length ? TITLES[i] : `BCN-${i + 1} was given to you`,
+  body: 'Can you tell the front desk the programmes will be ready on Thursday, and book the van for the morning?',
+  link: `/tasks?task=t${i + 1}`, metadata: {}, last_event_at: new Date(Date.now() - i * 3_600_000).toISOString(), event_count: 1,
+  snoozed_until: null, created_at: new Date().toISOString(), approval: null, ...extra,
+}));
+
+/** An approval at the place `hoursAgo` gives it. */
+const approval = (id: string, hoursAgo: number): Row => ({
+  ...listOf(1)[0]!, id: `i-${id}`, kind: 'approval', source_type: 'agent_action', source_id: id, title: 'Approval', body: null, link: null,
+  last_event_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(),
+  approval: { id, action: 'post_message', params: { space_id: 'room-9', content: `Words of ${id}.` }, approval_tier: 'quick', approval_status: 'pending', result: null, error: null,
+    proposer: 'defty', source: 'mention', requested_by_name: 'Nadia', has_receipt: false, review_level: 'card', connected_tool: false, content_withheld: false, content_redacted: false,
+    target: { kind: 'space', id: 'room-9', name: 'beacon-2-launch' }, viewer_can_approve: true, viewer_can_reject: true },
+});
+const ran = () => ({ success: true, result: { message_id: 'm9', space_id: 'room-9' }, executed_at: new Date().toISOString(),
+  receipt: { approved_by_name: 'Nadia', ran_without_approval: false, executed_at: new Date().toISOString(), undone_at: null, undone_by_name: null,
+    can_undo: true, undo_until: new Date(Date.now() + 240_000).toISOString(), handed_to_name: null } });
+const request = (hoursAgo: number): Row => ({ ...listOf(1)[0]!, id: 'ask', kind: 'document_access_request', source_type: 'document_access_request', source_id: 'req-1', link: '/d/doc-1',
+  last_event_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(),
+  metadata: { document_id: 'doc-1', access_request_id: 'req-1', document_title: 'Board deck', role_requested: 'edit' } });
+const reminders = (length: number) => Array.from({ length }, (_, i) => ({ id: `r${i + 1}`, message: `Call hotel ${i + 1}`, remind_at: new Date(Date.now() + (i + 1) * 3_600_000).toISOString(), source_message_id: null }));
+
+/** `fails`: true is a 500, a number is that answer. `gate` holds every read of the list until it is settled. `retry`: a failed read is tried again by itself, as in the app. */
+type Options = { retry?: boolean; width: number; height: number; touch?: boolean; mobile?: boolean; at?: string; rows?: Row[]; fails?: (path: string) => boolean | number; theme?: 'light' | 'dark'; unseen?: number; gate?: Promise<void> };
+async function open(t: any, { width, height, touch = false, mobile = false, at = '/inbox', rows = listOf(14), fails = () => false, theme = 'light', unseen = 0, gate, retry = false }: Options) {
+  const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: mobile });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  const server = { rows, unseen, reminders: reminders(14), decided: [] as string[], posted: [] as string[], errors: [] as string[] };
+  page.on('pageerror', (e: Error) => server.errors.push(e.message));
+  const reply = (route: any, body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  await page.route('**/*', async (route: any) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== ORIGIN) return route.abort();
+    if (!url.pathname.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: appHtml({ theme, css }) });
+    const changed = /^\/api\/attention\/([^/]+)(?:\/([^/]+))?$/.exec(url.pathname);
+    if (changed) server.posted.push([changed[1], changed[2], route.request().postDataJSON()?.feedback].filter(Boolean).join(' '));
+    const failure = fails(url.pathname);
+    if (failure) return reply(route, { error: 'The list is resting', code: 'TEST' }, failure === true ? 500 : failure);
+    const decided = /^\/api\/agent\/actions\/([^/]+)\/(approve|reject)$/.exec(url.pathname);
+    if (decided) {
+      server.decided.push(`${decided[2]} ${decided[1]}`);
+      server.rows = server.rows.filter((row) => row.source_id !== decided[1]);
+      return reply(route, decided[2] === 'approve' ? ran() : { success: true });
+    }
+    if (url.pathname.startsWith('/api/documents/doc-1/access-requests/')) {
+      server.decided.push(url.pathname.split('/').pop()!);
+      server.rows = server.rows.filter((row) => row.id !== 'ask');
+      return reply(route, { success: true });
+    }
+    if (url.pathname.startsWith('/api/reminders')) {
+      if (route.request().method() === 'DELETE') server.reminders = server.reminders.filter((one) => !url.pathname.endsWith(`/${one.id}`));
+      return reply(route, server.reminders);
+    }
+    if (url.pathname === '/api/attention/mark-all-seen') { server.unseen = 0; return reply(route, { updated: 1 }); }
+    if (changed) {
+      const [, id, action] = changed;
+      if (action === 'resolve' || action === 'snooze') server.rows = server.rows.filter((row) => row.id !== id);
+      if (action === 'acknowledge') server.rows = server.rows.map((row) => (row.id === id ? { ...row, state: 'acknowledged' } : row));
+      return reply(route, { item: {} });
+    }
+    if (url.pathname === '/api/attention') {
+      await gate;
+      return reply(route, { items: server.rows, counts: { needs_you: { count: server.rows.length, unseen: server.unseen }, updates: { count: 0, unseen: 0 } }, next_cursor: null });
+    }
+    return reply(route, []);
+  });
+  await page.goto(`${ORIGIN}${at}`);
+  await page.evaluate((on: boolean) => { (window as any).retrying = on; }, retry);
+  await page.addScriptTag({ content: js });
+  return { page, server };
+}
+const row = (page: any, id: string) => page.locator(`[data-notification="${id}"]`);
+const opened = (page: any): Promise<string[]> => page.evaluate(() => (window as any).opened ?? []);
+const focusedRow = (page: any): Promise<string | undefined> => page.evaluate(() => (document.activeElement?.closest('[data-notification]') as HTMLElement | null)?.dataset.notification);
+
+for (const [width, height, least] of [[390, 844, 5], [360, 800, 4]] as const) {
+  test(`${width}x${height}: at least ${least} rows start on the first screen, and every target takes 44 px with none overlapping`, async (t) => {
+    const { page, server } = await open(t, { width, height, touch: true });
+    await row(page, 'n1').waitFor();
+    const tops: number[] = await page.locator('[data-notification]').evaluateAll((all: HTMLElement[]) => all.map((el) => el.getBoundingClientRect().top));
+    const shown = tops.filter((top) => top < height).length;
+    assert.ok(shown >= least, `${shown} rows start above ${height} px: ${tops.slice(0, 7).map(Math.round)}`);
+    const boxes: Array<{ name: string; x: number; y: number; w: number; h: number }> = await page.locator('[data-notification="n2"] :is(a, button), [data-notification="n3"] :is(a, button), [role="tab"], [aria-label="What the buttons do"]')
+      .evaluateAll((all: HTMLElement[]) => all.map((el) => { const b = el.getBoundingClientRect(); return { name: el.innerText.slice(0, 20), x: b.x, y: b.y, w: b.width, h: b.height }; }));
+    assert.ok(boxes.length >= 12, `${boxes.length} targets`);
+    // The tabs and the rounded buttons are slim (170): 32 px to the eye, 44 by 44 to a finger. The rest is 44 px in its own box.
+    const tabs = await page.getByRole('tab').all();
+    assert.ok(tabs.length >= 2, `${tabs.length} tabs`);
+    for (const tab of tabs) {
+      assert.equal(Math.round((await tab.boundingBox()).height), 32);
+      assert.ok(await takes44(tab), `the tab "${await tab.innerText()}" takes a tap over 44 by 44`);
+    }
+    const others = await page.locator('[data-notification="n2"] :is(a, button), [data-notification="n3"] :is(a, button), [aria-label="What the buttons do"]').all();
+    for (const other of others) {
+      const box = await other.boundingBox();
+      const slim = await other.evaluate((el: Element) => el.classList.contains('deft-btn'));
+      assert.ok(box.width >= 43.5 && (slim ? Math.round(box.height) === 32 : box.height >= 43.5), JSON.stringify(box));
+      assert.ok(await takes44(other), `takes a tap over 44 by 44: ${await other.innerText()}`);
+    }
+    // What a finger reaches, not what is painted: each box widened to its 44 px tap area.
+    const taps = boxes.map((b) => ({ ...b, x: b.x - Math.max(0, 44 - b.w) / 2, y: b.y - Math.max(0, 44 - b.h) / 2, w: Math.max(b.w, 44), h: Math.max(b.h, 44) }));
+    for (const [i, a] of taps.entries()) for (const b of taps.slice(i + 1)) {
+      const apart = a.x + a.w <= b.x + 0.5 || b.x + b.w <= a.x + 0.5 || a.y + a.h <= b.y + 0.5 || b.y + b.h <= a.y + 0.5;
+      assert.ok(apart, `${a.name} and ${b.name} overlap`);
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no sideways scroll');
+    assert.deepEqual(server.errors, []);
+  });
+}
+
+test('390x844: no tap on one button of a row reaches its neighbour, on one line or across two; "Mark seen" is slim with 44 to tap', async (t) => {
+  const { page, server } = await open(t, { width: 390, height: 844, touch: true, unseen: 3, rows: listOf(3, { metadata: { classification_source: 'bounded_ai' }, priority: 'high' }) });
+  const buttons = row(page, 'n2').locator('[data-row-action]');
+  await buttons.first().waitFor();
+  assert.deepEqual(await buttons.evaluateAll((all: HTMLElement[]) => all.map((el) => Math.round(el.getBoundingClientRect().height))), [32, 32, 32, 32, 32]);
+  assert.ok(new Set(await buttons.evaluateAll((all: HTMLElement[]) => all.map((el) => Math.round(el.getBoundingClientRect().top)))).size > 1, 'the five buttons wrap');
+  assert.deepEqual(await tapFaults(buttons), []);
+  assert.deepEqual(await tapFaults(row(page, 'n2').locator('a, [data-row-action]')), [], 'and none lies over the row\'s link');
+  const seen = page.getByRole('button', { name: 'Mark seen' });
+  assert.equal(Math.round((await seen.boundingBox()).height), 32);
+  assert.ok(await takes44(seen), 'Mark seen takes a tap over 44 by 44');
+  assert.deepEqual(server.errors, []);
+});
+
+for (const how of ['mouse', 'touch', 'keyboard'] as const) {
+  test(`${how}: each button does its one thing and never opens the row; the row opens its page and does nothing else`, async (t) => {
+    const feedback = { metadata: { classification_source: 'bounded_ai' }, priority: 'high' };
+    const { page, server } = await open(t, { width: how === 'touch' ? 390 : 1280, height: 900, touch: how === 'touch', rows: listOf(6, feedback) });
+    const act = async (target: any) => {
+      if (how === 'touch') await target.tap();
+      else if (how === 'mouse') await target.click();
+      else { await target.focus(); await page.keyboard.press('Enter'); }
+    };
+    for (const [id, label, posted] of [
+      ['n1', 'Own this', 'n1 acknowledge'], ['n2', 'Later', 'n2 snooze'], ['n3', 'Clear', 'n3 resolve'],
+      ['n4', 'Not for me', 'n4 feedback not_for_me'], ['n5', 'Not urgent', 'n5 feedback not_urgent'],
+    ] as const) {
+      server.posted.length = 0;
+      const answered = page.waitForResponse((r: any) => new URL(r.url()).pathname.startsWith(`/api/attention/${id}/`));
+      await act(row(page, id).getByRole('button', { name: label, exact: true }));
+      await answered;
+      await page.waitForTimeout(100);
+      assert.deepEqual(server.posted, [posted], label);
+      assert.deepEqual(await opened(page), [], `${label} opens nothing`);
+    }
+    await row(page, 'n1').getByText('Yours').waitFor();
+    server.posted.length = 0;
+    await act(row(page, 'n6').getByRole('link'));
+    await page.getByText('Page /tasks').waitFor();
+    assert.deepEqual(await opened(page), ['/tasks?task=t6']);
+    assert.deepEqual(server.posted, []);
+    assert.deepEqual(server.errors, []);
+  });
+}
+
+test('the keyboard keeps its place when a row goes', async (t) => {
+  const { page } = await open(t, { width: 1280, height: 900, rows: listOf(3) });
+  for (const [id, label, next] of [['n2', 'Clear', 'n3'], ['n3', 'Later', 'n1'], ['n1', 'Own this', 'n1']] as const) {
+    await row(page, id).getByRole('button', { name: label, exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction((want: string) => {
+      const at = document.activeElement;
+      return at?.tagName === 'A' && (at.closest('[data-notification]') as HTMLElement | null)?.dataset.notification === want;
+    }, next);
+  }
+  await row(page, 'n1').getByRole('button', { name: 'Clear', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await page.getByText('Nothing is waiting on you.').waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'tab');
+});
+
+for (const [width, height] of [[390, 844], [1280, 800]] as const) {
+  test(`${width} px: open a task far down, go back: the same place, the keyboard on the same row`, async (t) => {
+    const { page, server } = await open(t, { width, height, rows: listOf(40) });
+    await row(page, 'n25').scrollIntoViewIfNeeded();
+    const top = () => row(page, 'n25').evaluate((el: HTMLElement) => Math.round(el.getBoundingClientRect().top));
+    const before = await top();
+    await row(page, 'n25').getByRole('link').click();
+    await page.getByText('Page /tasks').waitFor();
+    // Something new came in above it meanwhile.
+    server.rows = [{ ...listOf(1)[0]!, id: 'new', title: 'A new one' }, ...server.rows];
+    await page.goBack();
+    await row(page, 'n25').waitFor();
+    await page.waitForFunction(() => document.activeElement?.tagName === 'A');
+    await row(page, 'new').waitFor({ state: 'attached' });
+    await page.waitForTimeout(100);
+    assert.equal(await focusedRow(page), 'n25');
+    assert.ok(Math.abs(await top() - before) <= 2, `${await top()} px, was ${before}`);
+
+    // Coming here another way starts at the top.
+    await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+    await row(page, 'n25').getByRole('link').click();
+    await page.getByText('Page /tasks').waitFor();
+    await page.evaluate(() => { window.history.pushState({ next: true }, '', '/inbox'); window.dispatchEvent(new PopStateEvent('popstate')); });
+    await row(page, 'n1').waitFor();
+    await page.waitForTimeout(200);
+    assert.equal(await focusedRow(page), undefined);
+    assert.ok(await row(page, 'n1').evaluate((el: HTMLElement) => el.getBoundingClientRect().top > 0));
+    assert.deepEqual(server.errors, []);
+  });
+}
+
+test('Mark seen goes once all is seen, and the keyboard goes to the list\'s tab', async (t) => {
+  const { page } = await open(t, { width: 1280, height: 800, unseen: 3 });
+  const seen = page.getByRole('button', { name: 'Mark seen' });
+  await seen.focus();
+  await page.keyboard.press('Enter');
+  await seen.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'tab');
+});
+
+const inView = (target: any): Promise<boolean> => target.evaluate((el: HTMLElement) => { const box = el.getBoundingClientRect(); return box.height > 0 && box.top >= 0 && box.bottom <= window.innerHeight; });
+const button = (at: any, name: string) => at.getByRole('button', { name, exact: true });
+/** The list is read again, as when the connection comes back. */
+const readAgain = async (page: any, path = '/api/attention') => {
+  const answered = page.waitForResponse((r: any) => new URL(r.url()).pathname === path);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await answered;
+  await page.waitForTimeout(150);
+};
+
+for (const at of ['/inbox', '/bell']) {
+  test(`${at}: a press that fails far down the list says so in its own row, on the screen, and the row stays`, async (t) => {
+    const { page } = await open(t, { width: 390, height: 844, at, fails: (p) => p.endsWith('/resolve') });
+    if (at === '/bell') await button(page, 'Bell').click();
+    const target = row(page, 'n12');
+    await button(target, 'Clear').scrollIntoViewIfNeeded();
+    await button(target, 'Clear').click();
+    const said = target.getByRole('alert');
+    await said.getByText('That did not go through. Try again.').waitFor();
+    await page.waitForTimeout(100);
+    assert.equal(await inView(said), true);
+    assert.equal(await page.getByRole('alert').count(), 1);
+    assert.equal(await target.count(), 1);
+  });
+}
+
+test('Mark seen that fails says so; the seen nobody pressed tries again with the next read, and says nothing', async (t) => {
+  const pressed = await open(t, { width: 1280, height: 800, unseen: 3, fails: (p) => p.endsWith('/mark-all-seen') });
+  await button(pressed.page, 'Mark seen').click();
+  const said = pressed.page.getByRole('alert').getByText('These were not marked as seen. Try again.');
+  await said.waitFor();
+  assert.equal(await inView(said), true);
+
+  let failures = 1;
+  const { page, server } = await open(t, { width: 1280, height: 800, rows: listOf(3, { state: 'open_unseen' }), fails: (p) => p.endsWith('/mark-all-seen') && failures-- > 0 });
+  await row(page, 'n1').waitFor();
+  const sent = () => server.posted.filter((one) => one === 'mark-all-seen').length;
+  await page.waitForTimeout(200);
+  assert.equal(sent(), 1);
+  // Drawn again, and not read again: it waits.
+  for (let i = 0; i < 2; i += 1) await button(page, 'What the buttons do').click();
+  await page.waitForTimeout(100);
+  assert.equal(sent(), 1, 'only a new read tries again');
+  await readAgain(page);
+  assert.equal(sent(), 2, 'tried again');
+  await readAgain(page);
+  assert.equal(sent(), 2, 'and once is enough when it worked');
+  assert.equal(await page.getByRole('alert').count(), 0);
+  assert.deepEqual(server.errors, []);
+});
+
+for (const at of ['/inbox', '/bell']) {
+  test(`${at}: a person whose access ended sees that, and none of the old rows`, async (t) => {
+    let ended = false;
+    const { page } = await open(t, { width: 1280, height: 800, at, rows: [...listOf(2), approval('one', 5)], fails: (p) => ended && p === '/api/attention' && 403 });
+    if (at === '/bell') await button(page, 'Bell').click();
+    await row(page, 'n1').waitFor();
+    ended = true;
+    await readAgain(page);
+    await page.getByText("You don't have access to these notifications.").waitFor();
+    assert.equal(await page.locator('[data-notification]').count(), 0);
+    assert.equal(await button(page, 'Try again').count(), 0);
+    assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /BCN-17|Words of one|resting|403/);
+  });
+
+  test(`${at}: refused, then a read that only failed: still no access, until one works`, async (t) => {
+    let answer: boolean | number = false;
+    const { page } = await open(t, { width: 1280, height: 800, at, rows: listOf(2), fails: (p) => p === '/api/attention' && answer });
+    if (at === '/bell') await button(page, 'Bell').click();
+    await row(page, 'n1').waitFor();
+    for (const next of [403, 500] as const) {
+      answer = next;
+      await readAgain(page);
+      await page.getByText("You don't have access to these notifications.").waitFor();
+      assert.equal(await page.locator('[data-notification]').count(), 0, String(next));
+      assert.equal(await page.getByText('Could not load your notifications.').count(), 0, String(next));
+    }
+    answer = false;
+    await readAgain(page);
+    await row(page, 'n1').waitFor();
+    assert.equal(await page.getByText("You don't have access to these notifications.").count(), 0);
+  });
+
+  test(`${at}: the second of two approvals made at the same moment keeps its place when it is decided`, async (t) => {
+    const same = new Date(Date.now() - 3_600_000).toISOString();
+    const { page } = await open(t, { width: 1280, height: 900, at, rows: ['c', 'b', 'a'].map((id) => ({ ...approval(id, 1), last_event_at: same })) });
+    if (at === '/bell') await button(page, 'Bell').click();
+    const second = row(page, 'approval:b');
+    await button(second, 'Post message').click();
+    await button(second, 'Undo post').waitFor();
+    await page.waitForTimeout(100);
+    assert.deepEqual(await ids(page), ['approval:c', 'approval:b', 'approval:a']);
+  });
+}
+
+test('Needs you was refused, Updates works: a failed read of Needs you still shows none of its old rows', async (t) => {
+  let needsYou: boolean | number = false;
+  const { page } = await open(t, { width: 1280, height: 800, rows: listOf(2) });
+  await page.route((url: URL) => url.pathname === '/api/attention' && url.searchParams.get('lane') === 'needs_you', (route: any) => (needsYou
+    ? route.fulfill({ status: needsYou, contentType: 'application/json', body: '{"error":"x","code":"TEST"}' }) : route.fallback()));
+  await row(page, 'n1').waitFor();
+  needsYou = 403;
+  await readAgain(page);
+  await page.getByText("You don't have access to these notifications.").waitFor();
+  await page.getByRole('tab', { name: /^Updates/ }).click();
+  await row(page, 'n1').waitFor();
+  needsYou = 500;
+  await page.getByRole('tab', { name: /^Needs you/ }).click();
+  await page.waitForTimeout(100);
+  await readAgain(page);
+  assert.equal(await page.locator('[data-notification]').count(), 0);
+  await page.getByText("You don't have access to these notifications.").waitFor();
+});
+
+test('in Activity a read that only failed does not hide that the other was refused', async (t) => {
+  for (const [notifications, work] of [[500, 403], [403, 500]]) {
+    const { page } = await open(t, { width: 1280, height: 800, at: '/inbox?lane=activity', fails: (p) => (p === '/api/attention' ? notifications! : p === '/api/work-intents' && work!) });
+    await page.getByText("You don't have access to this activity.").waitFor();
+    assert.equal(await page.locator('[data-notification]').count(), 0);
+    assert.equal(await button(page, 'Try again').count(), 0);
+  }
+});
+
+test('"These were not marked as seen" stands on its own tab, and goes when a retry works', async (t) => {
+  let broken = true;
+  const { page } = await open(t, { width: 1280, height: 800, unseen: 3, fails: (p) => broken && p.endsWith('/mark-all-seen') });
+  const said = page.getByText('These were not marked as seen. Try again.');
+  await button(page, 'Mark seen').click();
+  await said.waitFor();
+  await page.getByRole('tab', { name: /^Updates/ }).click();
+  await said.waitFor({ state: 'detached' });
+  await page.getByRole('tab', { name: /^Needs you/ }).click();
+  await said.waitFor();
+  broken = false;
+  await button(page, 'Mark seen').click();
+  await button(page, 'Mark seen').waitFor({ state: 'detached' });
+  assert.equal(await said.count(), 0);
+});
+
+for (const at of ['/inbox', '/bell']) {
+  test(`${at}: "These were not marked as seen" goes when nothing is new any more, and when the list is refused`, async (t) => {
+    for (const ends of ['seen', 'refused']) {
+      let refused = false;
+      const { page, server } = await open(t, { width: 1280, height: 800, at, unseen: 3, fails: (p) => p.endsWith('/mark-all-seen') || (refused && p === '/api/attention' && 403) });
+      if (at === '/bell') await button(page, 'Bell').click();
+      await button(page, 'Mark seen').click();
+      const said = page.getByText('These were not marked as seen. Try again.');
+      await said.waitFor();
+      if (ends === 'seen') server.unseen = 0;
+      else refused = true;
+      await readAgain(page);
+      await said.waitFor({ state: 'detached' });
+    }
+  });
+}
+
+test('in Activity, Try again reads both lists when both failed', async (t) => {
+  let broken = true;
+  const { page } = await open(t, { width: 1280, height: 800, at: '/inbox?lane=activity', fails: (p) => broken && (p === '/api/attention' || p === '/api/work-intents') });
+  await button(page, 'Try again').waitFor();
+  broken = false;
+  const both = ['/api/attention', '/api/work-intents'].map((path) => page.waitForResponse((r: any) => new URL(r.url()).pathname === path));
+  await button(page, 'Try again').click();
+  await Promise.all(both);
+  await button(page, 'Try again').waitFor({ state: 'detached' });
+});
+
+test('after Mark seen a later read does not take the keyboard back to the tab', async (t) => {
+  const { page } = await open(t, { width: 1280, height: 600, unseen: 3 });
+  await button(page, 'Mark seen').click();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'tab');
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await readAgain(page);
+  assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+});
+
+test('in the bell, Clear above a row without a link, and on the last row, never leads to a button', async (t) => {
+  const [first, second, third] = listOf(3);
+  const { page, server } = await open(t, { width: 1280, height: 800, at: '/bell', rows: [first!, { ...second!, link: null }, third!] });
+  await button(page, 'Bell').click();
+  for (const [from, to] of [['n1', 'n2'], ['n3', 'n2']] as const) {
+    await button(row(page, from), 'Clear').focus();
+    await page.keyboard.press('Enter');
+    await row(page, from).waitFor({ state: 'detached' });
+    await page.waitForFunction((id: string) => document.activeElement?.matches(`[data-notification="${id}"] [data-row-words]`), to);
+    await page.keyboard.press('Enter');
+  }
+  await page.waitForTimeout(100);
+  assert.deepEqual(server.posted, ['n1 resolve', 'n3 resolve']);
+});
+
+test('Enter on Clear and Enter again: the keyboard is on the approval\'s card, and nothing is approved', async (t) => {
+  const { page, server } = await open(t, { width: 1280, height: 800, rows: [listOf(1)[0]!, approval('one', 5)] });
+  await button(row(page, 'n1'), 'Clear').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement?.matches('[data-approval-card]'));
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(200);
+  assert.deepEqual(server.decided, []);
+  assert.deepEqual(server.posted, ['n1 resolve']);
+  // Dismissed, the last one gives the keyboard to the list's tab.
+  await button(page, 'Dismiss').focus();
+  await page.keyboard.press('Enter');
+  await page.getByText('Nothing is waiting on you.').waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'tab');
+  assert.deepEqual(server.decided, ['reject one']);
+});
+
+const MIXED = () => [listOf(1)[0]!, approval('one', 1.5), { ...listOf(3)[2]!, id: 'n3' }, approval('two', 2.5), approval('three', 3.5), ...listOf(9).slice(4)];
+const ids = (page: any): Promise<string[]> => page.locator('[data-notification]').evaluateAll((all: HTMLElement[]) => all.map((el) => el.dataset.notification));
+for (const at of ['/inbox', '/bell']) {
+  test(`${at}: an approved card turns into its receipt where it stood, on the screen, with the keyboard`, async (t) => {
+    const { page, server } = await open(t, { width: 1280, height: 600, at, rows: MIXED() });
+    if (at === '/bell') await button(page, 'Bell').click();
+    await row(page, 'n1').waitFor();
+    const order = await ids(page);
+    assert.deepEqual(order.slice(0, 5), ['n1', 'approval:one', 'n3', 'approval:two', 'approval:three']);
+    const third = row(page, 'approval:three');
+    await button(third, 'Post message').scrollIntoViewIfNeeded();
+    await button(third, 'Post message').click();
+    const receipt = third.getByRole('status').filter({ hasText: 'Nadia approved' });
+    await receipt.waitFor();
+    await button(third, 'Undo post').waitFor();
+    await page.waitForTimeout(100);
+    assert.deepEqual(await ids(page), order, 'nothing moved');
+    assert.equal(await inView(receipt), true);
+    assert.equal(await focusedRow(page), 'approval:three');
+    // What comes in later goes above, and everything else stays in its order.
+    server.rows = [{ ...listOf(1)[0]!, id: 'new', title: 'A new one' }, ...server.rows];
+    await readAgain(page);
+    assert.deepEqual(await ids(page), ['new', ...order]);
+    assert.deepEqual(server.decided, ['approve three']);
+    assert.deepEqual(server.errors, []);
+  });
+}
+
+for (const [what, rows] of [['among other rows', MIXED], ['with nothing else left', () => [approval('three', 3.5)]]] as const) {
+  test(`${what}: approve, open what was posted, go back: the receipt is where it was, with the keyboard on its link`, async (t) => {
+    const { page, server } = await open(t, { width: 1280, height: 600, rows: rows() });
+    const third = row(page, 'approval:three');
+    await button(third, 'Post message').click();
+    await button(third, 'Undo post').waitFor();
+    const top = () => third.evaluate((el: HTMLElement) => Math.round(el.getBoundingClientRect().top));
+    await page.waitForTimeout(100);
+    const before = await top();
+    await third.getByRole('link', { name: 'Open post' }).click();
+    await page.getByText('Page /chat').waitFor();
+    if (server.rows.length > 0) server.rows = [{ ...listOf(1)[0]!, id: 'new', title: 'A new one' }, ...server.rows];
+    await page.goBack();
+    await page.waitForFunction(() => document.activeElement?.tagName === 'A');
+    await page.waitForTimeout(200);
+    assert.equal(await focusedRow(page), 'approval:three');
+    assert.match(await page.evaluate(() => (document.activeElement as HTMLElement).innerText), /Open post/);
+    assert.equal(await inView(third), true);
+    assert.ok(Math.abs(await top() - before) <= 2, `${await top()} px, was ${before}`);
+    assert.deepEqual(server.errors, []);
+  });
+}
+
+test('approve, read on and press an empty spot: the list stays where it is when it is read again', async (t) => {
+  const { page, server } = await open(t, { width: 1280, height: 600, rows: [...MIXED(), ...listOf(20).slice(9)] });
+  const third = row(page, 'approval:three');
+  await button(third, 'Post message').click();
+  await button(third, 'Undo post').waitFor();
+  const box = page.locator('.overflow-y-auto').filter({ has: page.getByRole('tabpanel') }).first();
+  await box.evaluate((el: HTMLElement) => { el.scrollTop = el.scrollHeight; });
+  await page.mouse.click(1275, 300);
+  const before = await box.evaluate((el: HTMLElement) => el.scrollTop);
+  assert.ok(before > 300, `${before} px down`);
+  assert.equal(await inView(third), false);
+  for (let i = 0; i < 2; i += 1) {
+    await readAgain(page);
+    await page.waitForTimeout(150);
+    assert.equal(await box.evaluate((el: HTMLElement) => el.scrollTop), before);
+    assert.equal(await focusedRow(page), undefined);
+  }
+  assert.deepEqual(server.errors, []);
+});
+
+test('a chosen role, and a press that failed, stay when the approval under them goes', async (t) => {
+  let broken = false;
+  const { page, server } = await open(t, { width: 1280, height: 900, rows: [request(0), { ...listOf(2)[1]!, id: 'n2' }, approval('one', 5), { ...listOf(1)[0]!, id: 'n9' }], fails: (p) => broken && p.startsWith('/api/attention/n2') });
+  await row(page, 'ask').getByRole('button', { name: /^Role to grant/ }).click();
+  await page.getByRole('menu').getByText('Can view', { exact: true }).click();
+  broken = true;
+  await button(row(page, 'n2'), 'Clear').click();
+  await row(page, 'n2').getByText('That did not go through. Try again.').waitFor();
+  server.rows = server.rows.filter((one) => one.id !== 'i-one');
+  await readAgain(page);
+  await row(page, 'approval:one').waitFor({ state: 'detached' });
+  assert.equal(await row(page, 'ask').getByRole('button', { name: 'Role to grant: Can view' }).count(), 1);
+  assert.equal(await row(page, 'n2').getByRole('alert').count(), 1);
+  const sent = page.waitForRequest((r: any) => /\/access-requests\//.test(r.url()));
+  await button(row(page, 'ask'), 'Grant').click();
+  assert.match((await sent).postData() ?? '', /"view"/);
+});
+
+for (const at of ['/inbox', '/bell']) {
+  test(`${at}: after "Own this" by keyboard, Enter again opens the row and hides nothing`, async (t) => {
+    const { page, server } = await open(t, { width: 1280, height: 800, at, rows: listOf(3) });
+    if (at === '/bell') await button(page, 'Bell').click();
+    await button(row(page, 'n2'), 'Own this').focus();
+    await page.keyboard.press('Enter');
+    await row(page, 'n2').getByText('Yours').waitFor();
+    await page.waitForFunction(() => document.activeElement?.tagName === 'A');
+    assert.equal(await focusedRow(page), 'n2');
+    assert.deepEqual(server.posted, ['n2 acknowledge']);
+  });
+
+  test(`${at}: a first read that failed stays readable while it is tried again, and the keyboard stays on Try again`, async (t) => {
+    let broken = true;
+    const { page } = await open(t, { width: 1280, height: 800, at, rows: listOf(3), retry: true, fails: (p) => broken && p === '/api/attention' });
+    if (at === '/bell') await button(page, 'Bell').click();
+    const again = button(page, 'Try again');
+    await again.waitFor();
+    await page.evaluate(() => {
+      (window as any).flickers = 0;
+      new MutationObserver(() => { if (document.body.innerText.includes('Loading…')) (window as any).flickers += 1; }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    await again.focus();
+    await page.keyboard.press('Enter');
+    for (let i = 0; i < 3; i += 1) await page.waitForResponse((r: any) => new URL(r.url()).pathname === '/api/attention');
+    assert.equal(await page.evaluate(() => (window as any).flickers), 0);
+    assert.equal(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.innerText), 'Try again');
+    broken = false;
+    await row(page, 'n1').waitFor();
+    await page.waitForFunction(() => document.activeElement !== document.body);
+  });
+}
+
+test('a Grant that worked stays off when the list cannot be read again', async (t) => {
+  let broken = false;
+  const { page, server } = await open(t, { width: 1280, height: 800, rows: [request(0), { ...listOf(2)[1]!, id: 'n2' }], fails: (p) => broken && p === '/api/attention' });
+  await button(row(page, 'ask'), 'Grant').waitFor();
+  broken = true;
+  await button(row(page, 'ask'), 'Grant').click();
+  await page.getByText('Could not load your notifications.').waitFor();
+  assert.deepEqual(server.decided, ['grant']);
+  for (const name of ['Grant', 'Decline']) assert.equal(await button(row(page, 'ask'), name).isDisabled(), true, name);
+});
+
+test('the same refusal a second time is on the screen and has the keyboard again', async (t) => {
+  const { page } = await open(t, { width: 1280, height: 600, rows: [...listOf(9), request(20)] });
+  await page.route('**/access-requests/**', async (route: any) => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'x', code: 'TEST' }) });
+  });
+  const ask = row(page, 'ask');
+  for (let i = 0; i < 2; i += 1) {
+    await button(ask, 'Grant').focus();
+    const answered = page.waitForResponse('**/access-requests/**');
+    await page.keyboard.press('Enter');
+    await answered;
+    await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'alert');
+    assert.equal(await inView(ask.getByRole('alert')), true);
+  }
+});
+
+test('after Grant the keyboard is on the next row, and never on its button', async (t) => {
+  const { page, server } = await open(t, { width: 1280, height: 800, rows: [request(0), approval('one', 5)] });
+  await button(row(page, 'ask'), 'Grant').focus();
+  await page.keyboard.press('Enter');
+  await row(page, 'ask').waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.activeElement?.matches('[data-approval-card]'));
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(200);
+  assert.deepEqual(server.decided, ['grant']);
+});
+
+test('a request someone else answered: the keyboard is on that message, stays with it when the row goes, and OK passes it on', async (t) => {
+  const { page, server } = await open(t, { width: 1280, height: 800, rows: [request(0), { ...listOf(2)[1]!, id: 'n2' }] });
+  await page.route('**/access-requests/**', (route: any) => {
+    server.rows = server.rows.filter((one) => one.id !== 'ask');
+    return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'Answered', code: 'ALREADY_DECIDED' }) });
+  });
+  const onMessage = () => page.waitForFunction(() => /already answered/.test((document.activeElement as HTMLElement | null)?.innerText ?? '') && document.activeElement !== document.body);
+  await button(row(page, 'ask'), 'Decline').focus();
+  await page.keyboard.press('Enter');
+  await onMessage();
+  await readAgain(page);
+  await page.locator('[data-closed-access-request]').waitFor();
+  await onMessage();
+  assert.deepEqual(await ids(page), ['ask', 'n2'], 'in its own place');
+  await button(page, 'OK').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement?.tagName === 'A');
+  assert.equal(await focusedRow(page), 'n2');
+});
+
+test('Reminders: a delete that fails says so on its card; one that worked passes the keyboard on; no access shows no old list', async (t) => {
+  let broken = true;
+  const { page, server } = await open(t, { width: 390, height: 844, at: '/reminders', fails: (p) => broken && p === '/api/reminders/r12' });
+  const twelfth = row(page, 'r12');
+  const remove = (of: any) => button(of, 'Delete reminder');
+  await remove(twelfth).scrollIntoViewIfNeeded();
+  await remove(twelfth).focus();
+  await page.keyboard.press('Enter');
+  const said = twelfth.getByRole('alert');
+  await said.getByText('It was not deleted. Try again.').waitFor();
+  await page.waitForTimeout(100);
+  assert.equal(await inView(said), true);
+  broken = false;
+  await page.keyboard.press('Enter');
+  await twelfth.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.activeElement?.textContent === 'Call hotel 13');
+  assert.deepEqual(server.errors, []);
+
+  // Deleted, and only the answer was lost: the list knows.
+  await page.route('**/api/reminders/r13', (route: any) => {
+    server.reminders = server.reminders.filter((each) => each.id !== 'r13');
+    return route.abort();
+  });
+  await remove(row(page, 'r13')).click();
+  await row(page, 'r13').waitFor({ state: 'detached' });
+  assert.equal(await page.getByRole('alert').count(), 0);
+
+  const one = await open(t, { width: 1280, height: 800, at: '/inbox' });
+  one.server.reminders = reminders(1);
+  await one.page.evaluate(() => { window.history.pushState({ next: true }, '', '/reminders'); window.dispatchEvent(new PopStateEvent('popstate')); });
+  await remove(row(one.page, 'r1')).focus();
+  await one.page.keyboard.press('Enter');
+  await one.page.getByText('No reminders').waitFor();
+  await one.page.waitForFunction(() => document.activeElement?.id === 'reminders-title');
+
+  const none = await open(t, { width: 1280, height: 800, at: '/reminders', fails: (p) => p === '/api/reminders' && 403 });
+  await none.page.getByText("You don't have access to these reminders.").waitFor();
+  assert.equal(await button(none.page, 'Try again').count(), 0);
+});
+
+test('Reminders: a late check of one brings no other back, and a check that fails says that nobody knows', async (t) => {
+  let broken = false;
+  const { page, server } = await open(t, { width: 1280, height: 800, at: '/reminders', fails: (p) => broken && p.startsWith('/api/reminders') });
+  const remove = (id: string) => button(row(page, id), 'Delete reminder').click();
+  await row(page, 'r1').waitFor();
+  // The first one's answer is lost, and the list that tells is held: it was read while the second was still there.
+  let go = () => {};
+  const held = new Promise<void>((resolve) => { go = resolve; });
+  await page.route('**/api/reminders/r1', (route: any) => {
+    server.reminders = server.reminders.filter((each) => each.id !== 'r1');
+    return route.abort();
+  });
+  await page.route('**/api/reminders', async (route: any) => {
+    const read = JSON.stringify(server.reminders);
+    await held;
+    return route.fulfill({ contentType: 'application/json', body: read });
+  });
+  const asked = page.waitForRequest((r: any) => r.method() === 'GET' && r.url().endsWith('/api/reminders'));
+  await remove('r1');
+  await asked;
+  await remove('r2');
+  await row(page, 'r2').waitFor({ state: 'detached' });
+  go();
+  await row(page, 'r1').waitFor({ state: 'detached' });
+  assert.equal(await row(page, 'r2').count(), 0);
+  await page.unroute('**/api/reminders');
+  broken = true;
+  await remove('r3');
+  await row(page, 'r3').getByRole('alert').getByText('It is not known whether this was deleted. Try again.').waitFor();
+  assert.equal(await row(page, 'r4').count(), 1);
+});
+
+test('a touch tablet: every row is a 44 px target, a short one too, and Mark seen is slim with 44 to tap', async (t) => {
+  const { page } = await open(t, { width: 768, height: 1024, touch: true, mobile: true, unseen: 3, rows: listOf(3, { body: null }) });
+  assert.equal(await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches), true);
+  await row(page, 'n1').waitFor();
+  const link = await row(page, 'n1').getByRole('link').boundingBox();
+  assert.ok(link.height >= 43.5 && link.width >= 43.5, JSON.stringify(link));
+  for (const target of [button(row(page, 'n1'), 'Clear'), button(page, 'Mark seen')]) {
+    assert.equal(Math.round((await target.boundingBox()).height), 32);
+    assert.ok(await takes44(target), await target.innerText());
+  }
+});
+
+test('on a phone the buttons stand close under their text; on a laptop at the right, and every card has the same edges', async (t) => {
+  const phone = await open(t, { width: 390, height: 844, touch: true });
+  const gap = await row(phone.page, 'n2').evaluate((el: HTMLElement) => {
+    return el.querySelector('button')!.getBoundingClientRect().top - [...el.querySelectorAll('a p')].at(-1)!.getBoundingClientRect().bottom;
+  });
+  assert.ok(gap >= 2 && gap <= 9, `${gap} px`);
+  const pieces: Array<{ top: number; bottom: number; left: number; right: number }> = await phone.page.locator('[data-card-row]').evaluateAll((all: HTMLElement[]) =>
+    all.map((el) => { const box = el.getBoundingClientRect(); return { top: box.top, bottom: box.bottom, left: box.left, right: box.right }; }));
+  assert.equal(pieces.length, 14);
+  for (const [i, piece] of pieces.slice(1).entries()) assert.ok(Math.abs(piece.top - pieces[i]!.bottom) < 0.1 && piece.left === pieces[i]!.left && piece.right === pieces[i]!.right, 'the rows stand together in one card');
+  const lines: number[] = await phone.page.locator('[data-card-row] > div').evaluateAll((all: HTMLElement[]) => all.map((el) => parseFloat(getComputedStyle(el).borderBottomWidth)));
+  assert.deepEqual([lines.slice(0, -1).every((line) => line > 0), lines.at(-1)], [true, 0], 'a line between rows, and none under the last');
+  const { page } = await open(t, { width: 1280, height: 800, rows: [...listOf(2), approval('one', 5), { ...listOf(1)[0]!, id: 'last' }] });
+  const edges = async (at: any) => { const box = await at.boundingBox(); return [box.x, box.x + box.width].map(Math.round); };
+  const cards = page.locator('[data-card-row], .deft-soft-card');
+  await cards.nth(3).waitFor();
+  assert.equal(await cards.count(), 4, 'two rows, an approval, a row');
+  const first = await edges(cards.nth(0));
+  for (const at of [1, 2, 3]) assert.deepEqual(await edges(cards.nth(at)), first);
+  const [line, clear] = [await row(page, 'n1').boundingBox(), await button(row(page, 'n1'), 'Clear').boundingBox()];
+  assert.ok(line.x - first[0]! >= 8 && first[1]! - (line.x + line.width) >= 8, 'the line between rows ends before the edges');
+  assert.ok(line.x + line.width - (clear.x + clear.width) <= 2, 'at the right end');
+  assert.ok(Math.abs((clear.y + clear.height / 2) - (line.y + line.height / 2)) <= 3, 'at the middle');
+  await button(page, 'Post message').click();
+  await button(page, 'Undo post').waitFor();
+  assert.deepEqual(await edges(row(page, 'approval:one').getByRole('status')), first, 'its receipt too');
+});
+
+test('"Loading…" is said once, and the list does not jump when it comes', async (t) => {
+  for (const at of ['/inbox', '/bell']) {
+    let go = () => {};
+    const gate = new Promise<void>((resolve) => { go = resolve; });
+    const { page } = await open(t, { width: 1280, height: 800, at, gate });
+    if (at === '/bell') await button(page, 'Bell').click();
+    await page.getByText('Loading…').waitFor();
+    const top = () => page.locator(at === '/bell' ? '[role="dialog"] .overflow-y-auto' : '[role="tabpanel"]').evaluate((el: HTMLElement) => el.getBoundingClientRect().top);
+    const before = await top();
+    assert.equal(await page.getByText('Loading…').count(), 1);
+    go();
+    await row(page, 'n1').waitFor();
+    if (at === '/inbox') assert.ok(Math.abs(await top() - before) <= 1, `${await top()} px, was ${before}`);
+  }
+});
+
+test('a list that did not load says so, and never counts zero', async (t) => {
+  for (const at of ['/inbox', '/bell']) {
+    const { page } = await open(t, { width: 1280, height: 800, at, fails: (p) => p === '/api/attention' });
+    if (at === '/bell') await page.getByRole('button', { name: 'Bell' }).click();
+    await page.getByRole('button', { name: 'Try again' }).waitFor();
+    const text = await page.evaluate(() => document.body.innerText);
+    assert.match(text, /Could not load the count/);
+    assert.match(text, /Could not load your notifications\./);
+    assert.doesNotMatch(text, /Nothing is waiting on you|\b0 (items|open)|resting|500/, at);
+  }
+});
+
+for (const at of ['/inbox', '/bell']) {
+  test(`${at}: a read that fails later says so with Try again, and the rows stay`, async (t) => {
+    let broken = false;
+    const { page } = await open(t, { width: 1280, height: 800, at, rows: listOf(3), unseen: 2, fails: (p) => broken && p === '/api/attention' });
+    if (at === '/bell') await button(page, 'Bell').click();
+    await row(page, 'n1').waitFor();
+    const [seen, help] = [await button(page, 'Mark seen').boundingBox(), await button(page, 'What the buttons do').boundingBox()];
+    assert.ok(seen.x < help.x, 'Mark seen, then what the buttons do');
+    broken = true;
+    await readAgain(page);
+    await page.getByText('Could not load your notifications.').waitFor();
+    assert.equal(await page.locator('[data-notification]').count(), 3);
+    broken = false;
+    await button(page, 'Try again').click();
+    await page.getByText('Could not load your notifications.').waitFor({ state: 'detached' });
+  });
+}
+
+test('a load without a connection leaves no unhandled rejection', async (t) => {
+  const { page, server } = await open(t, { width: 1280, height: 800, rows: listOf(2, { state: 'open_unseen' }), fails: (p) => p.endsWith('/mark-all-seen') });
+  await row(page, 'n1').waitFor();
+  await page.waitForTimeout(300);
+  assert.deepEqual(server.errors, []);
+});
+
+test('what the buttons do can be read on a phone', async (t) => {
+  const { page } = await open(t, { width: 390, height: 844, touch: true });
+  const help = page.getByRole('button', { name: 'What the buttons do' });
+  await help.tap();
+  await page.getByText('Hides it for about an hour, then shows it again as new.').waitFor();
+  assert.equal(await help.getAttribute('aria-expanded'), 'true');
+  await help.tap();
+  await page.getByText('Hides it for about an hour, then shows it again as new.').waitFor({ state: 'detached' });
+});
+
+for (const width of [1280, 390]) {
+  test(`${width} px: the bell's list keeps open for a button, closes for a row, and long names stay inside`, async (t) => {
+    const long = { title: `Ana mentioned you in #${'launch-week-'.repeat(10)}` };
+    const { page, server } = await open(t, { width, height: 844, at: '/bell', rows: listOf(4, long) });
+    await page.getByRole('button', { name: 'Bell' }).click();
+    const panel = page.getByRole('dialog', { name: 'Notifications' });
+    await panel.getByText('Needs you: 4 open').waitFor();
+    assert.equal(await panel.evaluate((el: HTMLElement) => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)', 'a white card');
+    const cut = await panel.locator('[data-notification] p').evaluateAll((all: HTMLElement[]) => all.filter((el) => el.scrollWidth > el.clientWidth + 1).length);
+    assert.equal(cut, 0, 'long names wrap');
+    await row(page, 'n1').getByRole('button', { name: 'Clear', exact: true }).click();
+    await panel.getByText('Needs you: 3 open').waitFor();
+    assert.deepEqual(server.posted, ['n1 resolve']);
+    await row(page, 'n2').getByRole('link').click();
+    await page.getByText('Page /tasks').waitFor();
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    await page.goBack();
+    await page.getByRole('button', { name: 'Bell' }).click();
+    await panel.getByRole('link', { name: 'Open Notifications' }).click();
+    await page.getByRole('heading', { name: 'Notifications', level: 1 }).waitFor();
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    assert.deepEqual(server.errors, []);
+  });
+}

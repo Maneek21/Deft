@@ -47,7 +47,7 @@ export function ModuleAppRunHistory({ resourceRef }: { resourceRef: ResourceRef 
         <time className="mt-1 block text-xs" dateTime={run.created_at} style={{ color: 'var(--on-surface-variant)' }}>{new Date(run.created_at).toLocaleString()}</time>
         <div className="mt-2 flex flex-wrap gap-3">
           {run.can_inspect_receipts && <button type="button" className="min-h-11 text-xs underline" onClick={() => setInspectId(run.id)}>View receipts</button>}
-          {run.state === 'pending_approval' && <Link className="inline-flex min-h-11 items-center text-xs underline" href="/inbox">Open Inbox</Link>}
+          {run.state === 'pending_approval' && <Link className="inline-flex min-h-11 items-center text-xs underline" href="/inbox">Open Notifications</Link>}
         </div>
       </li>; })}</ol>}
     {(cursors.length > 0 || result.data?.next_cursor) && <div className="mt-3 flex justify-between gap-2 text-xs">

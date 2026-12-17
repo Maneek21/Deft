@@ -20,13 +20,14 @@ import { db } from './db.js';
 import { emitToUser } from '../socket.js';
 import { isModuleGovernedWriteActionName } from './module-action-visibility.js';
 import { scheduleAttentionDeliveries, scheduleAttentionDelivery } from './web-push.js';
-import { nativeDeliveryAccessSql, nativeNotificationAccessSql } from './native-mention-visibility.js';
+import { nativeDeliveryAccessSql, nativeNotificationAccessSqlLeaving } from './native-mention-visibility.js';
 import { taskAliasColumns, taskHiddenFromGuestSql, visibleTaskSql } from './task-visibility.js';
 import { taskProjectHiddenFromGuestSql } from './project-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
-import { visibleDocumentIdSql, visibleDocumentIdViewOrEditSql } from './document-access.js';
+import { visibleDocumentIdViewOrEditSql } from './document-access.js';
 import { sheetsEnabled } from './sheets-enabled.js';
 import { DOCUMENT_DRAFT_ACTION, DOCUMENT_DRAFT_ITEM_BODY, documentTextHiddenFrom, draftItemBodySql, EDIT_SUMMARY_HIDDEN, isDraftTextAction } from './document-draft-params.js';
+import { isDestructiveAction } from './agent-approval.js';
 import { EXPIRED_SUGGESTION_SUBTYPE, type AnyNotificationType } from './notification-types.js';
 import { actionReviewerCandidateSql, loadActionReviewers } from './agent-action-requester.js';
 import {
@@ -96,35 +97,36 @@ function approvalGateScope(scope: AttentionSourceScope): ReviewGateScope {
   return isReadScope(scope) ? scope.approvals : EVERY_REVIEW_GATE_ACTION;
 }
 
+/**
+ * A rule the Inbox rule asks once for an item and for the notice it came from
+ * (visibleAttentionCondition, sharedChecksSql), not in the item's own branch.
+ */
+const SHARED_CHECK = 'shared check';
+
 /** The access rule of each source type that has one, for reader `userId`. */
-const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType, (userId: string, sourceTypes: AttentionSourceScope) => SQL>> = {
+const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType,
+  ((userId: string, sourceTypes: AttentionSourceScope) => SQL) | typeof SHARED_CHECK>> = {
   // A guest sees a task item only while they may see the task (task-visibility.ts);
   // for an owner, admin or member, and for an id naming no task, always true.
-  task: (userId) => sql`(NOT ${taskHiddenFromGuestSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`)}
-    AND NOT ${taskProjectHiddenFromGuestSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`)})`,
+  task: (userId) => sql`(${guestTaskChecksSql(userId, sql`${attentionItems.source_id}`)})`,
   // An agent's request for help on a task (cooperative.ts) names the task in
   // its metadata and carries the agent's text about it: only while the reader
   // may see that task now, owners and admins included (W2-FIX-006). For a
   // guest it is also hidden once the task's project is not connected to what
   // the guest can see (project-visibility.ts).
-  agent_channel_event: (userId) => sql`(NOT EXISTS (SELECT 1 FROM tasks assist_task
-    WHERE assist_task.id = ${attentionItems.metadata}->>'task_id' AND assist_task.org_id = ${attentionItems.org_id}
-      AND NOT ${visibleTaskSql(userId, taskAliasColumns('assist_task'))} OFFSET 0)
-    AND NOT ${taskHiddenFromGuestSql(userId, sql`${attentionItems.metadata}->>'task_id'`, sql`${attentionItems.org_id}`)}
-    AND NOT ${taskProjectHiddenFromGuestSql(userId, sql`${attentionItems.metadata}->>'task_id'`, sql`${attentionItems.org_id}`)})`,
-  native_mention: (userId) => nativeDeliveryAccessSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`, { planOnce: true }),
-  // A document shared with the reader (F9): shown only while they can open it (lib/document-access.ts).
-  document: (userId) => visibleDocumentIdSql(userId, sql`${attentionItems.org_id}`, sql`${attentionItems.source_id}`),
+  agent_channel_event: (userId) => sql`(${agentHelpTaskSql(userId)}
+    AND ${guestTaskChecksSql(userId, sql`${attentionItems.metadata}->>'task_id'`)})`,
+  // A mention of the reader (native-mentions.ts): shown while its delivery
+  // passes nativeDeliveryAccessSql, the check a notice naming a delivery takes.
+  native_mention: SHARED_CHECK,
+  // A document shared with the reader (F9): shown only while they can open it
+  // (lib/document-access.ts), at view.
+  document: SHARED_CHECK,
   // A request for access to a document (B3), on a reviewer's item: shown only
-  // while the request is pending and the reader can edit its document. A
-  // lookup by primary key, like the approval gate below, not EXISTS.
-  document_access_request: (userId) => sql`COALESCE((
-        SELECT ${visibleDocumentIdSql(userId, sql`access_request_item.org_id`, sql`access_request_item.document_id`, 'edit')}
-        FROM document_access_requests access_request_item
-        WHERE access_request_item.id = ${attentionItems.source_id}
-          AND access_request_item.org_id = ${attentionItems.org_id}
-          AND access_request_item.status = 'pending'
-      ), false)`,
+  // while the request is pending and the reader can edit its document (a
+  // request that is not pending, or not there, names no document, so the
+  // check fails).
+  document_access_request: SHARED_CHECK,
   message: (userId) => sql`EXISTS (
         SELECT 1
         FROM ${messages}
@@ -193,46 +195,117 @@ export type AttentionSourceScope = 'all' | readonly string[] | AttentionReadScop
  * item, an agent's help request naming a task, and a notice (legacy
  * notification) naming a task in its metadata or link, are hidden from a guest
  * who may not see that task (task-visibility.ts).
+ *
+ * A check the rule needs in two places is written once (sharedChecksSql), on
+ * every id the row needs it for: the mention delivery check (a mention item,
+ * and a notice naming a delivery), the document check (a document or
+ * access-request item, and a notice naming a document), and, when both kinds
+ * are planned, a guest's task check (a task item, and an agent's help request
+ * naming a task). Each copy was planned in full; one copy plans as one. The
+ * answers are those of the rule asked in both places
+ * (test/fixtures/attention-rule-170-reference.ts holds that rule).
  */
 export function visibleAttentionCondition(userId: string, sourceTypes: AttentionSourceScope) {
   const ruled = Object.keys(SOURCE_TYPE_ACCESS) as AttentionSourceType[];
   const types = isReadScope(sourceTypes) ? sourceTypes.types : sourceTypes;
   const planned = types === 'all' ? ruled : ruled.filter((type) => types.includes(type));
-  // Document and access-request items together take one document check (documentItemsAccessSql).
-  const bothDocumentKinds = planned.includes('document') && planned.includes('document_access_request');
-  const branches = planned.flatMap((type) => {
-    if (bothDocumentKinds && type === 'document_access_request') return [];
-    if (bothDocumentKinds && type === 'document') {
-      return [sql`OR (${attentionItems.source_type} IN ('document', 'document_access_request') AND ${documentItemsAccessSql(userId)})`];
+  const typeList = (list: readonly string[]) => sql.join(list.map((type) => sql.raw(`'${type}'`)), sql`, `);
+  // The checks asked in two places, each asked once (sharedChecksSql): the
+  // mention delivery check (a mention item, and a notice naming a delivery),
+  // the document check (a document or access-request item, and a notice
+  // naming a document), and a guest's task check (a task item, and an agent's
+  // help request naming a task, when both are planned).
+  const deliveryItems = planned.filter((type) => type === 'native_mention');
+  const documentItems = planned.filter((type) => type === 'document' || type === 'document_access_request');
+  const guestTaskItems = planned.includes('task') && planned.includes('agent_channel_event');
+  const notice = nativeNotificationAccessSqlLeaving(userId, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`,
+    sql`${attentionItems.link}`, sql`${attentionItems.kind}`, { delivery: deliveryItems.length > 0, document: documentItems.length > 0 });
+  const fromNotice = sql`(${attentionItems.metadata}->>'legacy_notification_id' IS NOT NULL)`;
+  const branches = planned.map((type) => {
+    const rule = SOURCE_TYPE_ACCESS[type]!;
+    if (rule === SHARED_CHECK) return sql`OR ${attentionItems.source_type} = ${sql.raw(`'${type}'`)}`;
+    if (guestTaskItems && type === 'task') return sql`OR ${attentionItems.source_type} = 'task'`;
+    if (guestTaskItems && type === 'agent_channel_event') {
+      return sql`OR (${attentionItems.source_type} = 'agent_channel_event' AND ${agentHelpTaskSql(userId)})`;
     }
-    return [sql`OR (${attentionItems.source_type} = ${sql.raw(`'${type}'`)} AND ${SOURCE_TYPE_ACCESS[type]!(userId, sourceTypes)})`];
+    return sql`OR (${attentionItems.source_type} = ${sql.raw(`'${type}'`)} AND ${rule(userId, sourceTypes)})`;
   });
+  const shared: SQL[] = [];
+  if (deliveryItems.length > 0) {
+    shared.push(sharedChecksSql([
+      { id: notice.left.deliveryId, when: fromNotice },
+      { id: sql`${attentionItems.source_id}`, when: sql`${attentionItems.source_type} = 'native_mention'`, evenNull: true },
+    ], (id) => nativeDeliveryAccessSql(userId, id, sql`${attentionItems.org_id}`, { planOnce: true })));
+  }
+  if (documentItems.length > 0) {
+    shared.push(sharedChecksSql([
+      { id: notice.left.documentId, view: notice.left.documentViewSuffices, when: fromNotice },
+      { id: documentItemIdSql(), view: sql`(${attentionItems.source_type} = 'document')`,
+        when: sql`${attentionItems.source_type} IN (${typeList(documentItems)})`, evenNull: true },
+    ], (id, view) => visibleDocumentIdViewOrEditSql(userId, sql`${attentionItems.org_id}`, id, view!)));
+  }
+  if (guestTaskItems) {
+    shared.push(sql`(${attentionItems.source_type} NOT IN ('task', 'agent_channel_event')
+      OR (${guestTaskChecksSql(userId, sql`CASE WHEN ${attentionItems.source_type} = 'task' THEN ${attentionItems.source_id}
+        ELSE ${attentionItems.metadata}->>'task_id' END`)}))`);
+  }
   return sql<boolean>`(
     (${attentionItems.metadata}->>'legacy_notification_id' IS NULL OR
-      ${nativeNotificationAccessSql(userId, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`, sql`${attentionItems.link}`, sql`${attentionItems.kind}`)})
+      ${notice.condition})
     AND (
-    ${attentionItems.source_type} NOT IN (${sql.join(ruled.map((type) => sql.raw(`'${type}'`)), sql`, `)})
+    ${attentionItems.source_type} NOT IN (${typeList(ruled)})
     ${sql.join(branches, sql` `)}
-    )
+    )${sql.join(shared.map((check) => sql`
+    AND ${check}`))}
   )`;
 }
 
+/** A guest's checks on the task `taskId` names: they may see the task, and its project (task-visibility.ts, project-visibility.ts). */
+function guestTaskChecksSql(userId: string, taskId: SQL): SQL {
+  return sql`NOT ${taskHiddenFromGuestSql(userId, taskId, sql`${attentionItems.org_id}`)}
+    AND NOT ${taskProjectHiddenFromGuestSql(userId, taskId, sql`${attentionItems.org_id}`)}`;
+}
+
+/** An agent's help request names no task the reader may not see (its rule without the guest's checks). */
+function agentHelpTaskSql(userId: string): SQL {
+  return sql`NOT EXISTS (SELECT 1 FROM tasks assist_task
+    WHERE assist_task.id = ${attentionItems.metadata}->>'task_id' AND assist_task.org_id = ${attentionItems.org_id}
+      AND NOT ${visibleTaskSql(userId, taskAliasColumns('assist_task'))} OFFSET 0)`;
+}
+
 /**
- * The `document` and `document_access_request` rules of SOURCE_TYPE_ACCESS as
- * one document check, for a row that is one of the two: view on the item's
- * document, or edit on the document of the item's request while that request
- * is pending (a request that is not pending, or not there, names no document,
- * so the check fails). The same results as the two rules; planned as one
- * check (visibleDocumentIdViewOrEditSql) instead of two side by side.
+ * True when `check` holds for each entry whose `when` holds: its id, and its
+ * `view` when the check takes one. `check` is written, and so planned, once
+ * for every entry, instead of once per place the rule asks it. An entry
+ * whose id is null is left out (a notice naming no delivery or document),
+ * unless `evenNull`: then the check runs on the null id and fails, as the
+ * item's own rule did (an access request that is no longer pending names no
+ * document). Each check is never null, so this is the AND of the checks; a
+ * check that ever answered null would hide the item (fail closed).
  */
-function documentItemsAccessSql(userId: string): SQL {
-  const documentId = sql`CASE WHEN ${attentionItems.source_type} = 'document' THEN ${attentionItems.source_id}
+function sharedChecksSql(
+  entries: Array<{ id: SQL; view?: SQL; when: SQL; evenNull?: boolean }>,
+  check: (id: SQL, view?: SQL) => SQL,
+): SQL {
+  const withView = entries.some((entry) => entry.view !== undefined);
+  const rows = entries.map((entry) => sql`SELECT (${entry.id})::text AS id${
+    withView ? sql`, (${entry.view ?? sql`true`})::boolean AS view` : sql``} WHERE (${entry.when})${
+    entry.evenNull ? sql`` : sql` AND (${entry.id}) IS NOT NULL`}`);
+  return sql`COALESCE((SELECT bool_and(COALESCE(${check(sql.raw('shared_check.id'), withView ? sql.raw('shared_check.view') : undefined)}, false))
+    FROM (${sql.join(rows, sql` UNION ALL `)}) shared_check), true)`;
+}
+
+/**
+ * The document a document or access-request item names: a document item's
+ * source, or the document of the item's request while that request is
+ * pending (null otherwise).
+ */
+function documentItemIdSql(): SQL {
+  return sql`CASE WHEN ${attentionItems.source_type} = 'document' THEN ${attentionItems.source_id}
     ELSE (SELECT access_request_item.document_id FROM document_access_requests access_request_item
       WHERE access_request_item.id = ${attentionItems.source_id}
         AND access_request_item.org_id = ${attentionItems.org_id}
         AND access_request_item.status = 'pending') END`;
-  return visibleDocumentIdViewOrEditSql(userId, sql`${attentionItems.org_id}`, documentId,
-    sql`(${attentionItems.source_type} = 'document')`);
 }
 
 /** The distinct source types of `rows`, for `visibleAttentionCondition`. */
@@ -631,8 +704,7 @@ export function approvalToAttentionDraft(action: AgentAction, userId: string): A
   const sourceSpaceId = metadataString(params, 'source_space_id', 'origin_space_id', 'space_id')
     ?? action.conversation_id;
   const sourceMessageId = metadataString(params, 'source_message_id') ?? action.message_id;
-  const destructive = /(?:delete|remove|revoke|archive)/i.test(action.action)
-    || ['delete', 'remove', 'revoke'].includes(metadataString(params, 'mode') ?? '');
+  const destructive = isDestructiveAction(action.action, action.params);
   const link = sourceSpaceId
     ? `/chat?space=${encodeURIComponent(sourceSpaceId)}${sourceMessageId ? `&message=${encodeURIComponent(sourceMessageId)}` : ''}`
     : `/inbox?lane=needs_you&action=${encodeURIComponent(action.id)}`;
@@ -673,12 +745,8 @@ async function emitAttention(event: 'attention:new' | 'attention:updated', item:
   }
 }
 
-export async function upsertAttentionItem(
-  draft: AttentionDraft,
-  options: { deliver?: boolean; executor?: Pick<typeof db, 'select' | 'insert'>;
-    afterCommit?: (effect: () => Promise<void>) => void } = {},
-): Promise<typeof attentionItems.$inferSelect | null> {
-  const executor = options.executor ?? db;
+/** The item this source event already raised for the user (null: raised, the item gone); undefined when it has not. */
+async function raisedAttentionItem(draft: AttentionDraft, executor: Pick<typeof db, 'select'>) {
   const [existingEvent] = await executor
     .select({ attention_item_id: attentionEvents.attention_item_id })
     .from(attentionEvents)
@@ -689,14 +757,23 @@ export async function upsertAttentionItem(
       eq(attentionEvents.event_type, 'source_event'),
     ))
     .limit(1);
-  if (existingEvent) {
-    const [existingItem] = await executor
-      .select()
-      .from(attentionItems)
-      .where(eq(attentionItems.id, existingEvent.attention_item_id))
-      .limit(1);
-    return existingItem ?? null;
-  }
+  if (!existingEvent) return undefined;
+  const [existingItem] = await executor
+    .select()
+    .from(attentionItems)
+    .where(eq(attentionItems.id, existingEvent.attention_item_id))
+    .limit(1);
+  return existingItem ?? null;
+}
+
+export async function upsertAttentionItem(
+  draft: AttentionDraft,
+  options: { deliver?: boolean; executor?: Pick<typeof db, 'select' | 'insert'>;
+    afterCommit?: (effect: () => Promise<void>) => void } = {},
+): Promise<typeof attentionItems.$inferSelect | null> {
+  const executor = options.executor ?? db;
+  const raised = await raisedAttentionItem(draft, executor);
+  if (raised !== undefined) return raised;
 
   const now = draft.occurredAt ?? new Date();
   const [item] = await executor
@@ -1010,9 +1087,16 @@ async function itemsNamingSwitchedOffSpreadsheets(items: ReadonlyArray<{ id: str
   return new Set(rows.map((row) => row.id));
 }
 
+/**
+ * The rows `userId` may still see, each with its current stored row; a row
+ * hidden or changed since it was read is left out. Hidden rows are resolved
+ * as below, but only those named in `options.resolve` when it is given: the
+ * rest are checked only, never written.
+ */
 export async function filterVisibleAttentionItems<T extends typeof attentionItems.$inferSelect>(
   userId: string,
   rows: T[],
+  options: { resolve?: ReadonlySet<string> } = {},
 ): Promise<T[]> {
   if (rows.length === 0) return [];
   // The rows' types and approval kinds read on the snapshot the check runs on,
@@ -1022,7 +1106,7 @@ export async function filterVisibleAttentionItems<T extends typeof attentionItem
     .where(and(theseRows, visibleAttentionCondition(userId, sourceTypes))));
   const visible = await readVisible();
   const allowed = new Set(visible.map((item) => item.id));
-  const hidden = rows.filter((item) => !allowed.has(item.id));
+  const hidden = rows.filter((item) => !allowed.has(item.id) && (!options.resolve || options.resolve.has(item.id)));
   // Keep existing approvals held back while their reviewer lacks authority;
   // missing sources are resolved, as are inaccessible message/notification sources.
   const actionIds = hidden.filter((item) => item.source_type === 'agent_action').map((item) => item.source_id);
@@ -1199,7 +1283,36 @@ export async function syncApprovalToAttention(
 ) {
   if (action.approval_status !== 'pending' || action.approval_tier === 'auto') return [];
   const userIds = await ensureActionApprovers(action, options?.reviewers);
-  return Promise.all(userIds.map((userId) => upsertAttentionItem(approvalToAttentionDraft(action, userId), options)));
+  const drafts = userIds.map((userId) => approvalToAttentionDraft(action, userId));
+  const raised = await Promise.all(drafts.map((draft) => raisedAttentionItem(draft, db)));
+  if (raised.every((item): item is typeof attentionItems.$inferSelect | null => item !== undefined)) return raised;
+  // Something to write. The save and a Needs-you read can both have found nothing, so writing takes the action's
+  // lock, held until commit, and the upsert looks again under it: the second writer changes nothing (no second
+  // event, nothing seen or snoozed opens again). Events and pushes go out after the commit.
+  const effects: Array<() => Promise<void>> = [];
+  const items = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`approval-attention:${action.org_id}:${action.id}`}, 0))`);
+    // Rows are locked in the order removing a member takes them: account, action, attention. Each item and event
+    // insert key-shares its owner's account (foreign key), the strongest lock this transaction takes on it, so it is
+    // taken here: asked for after the action, it would deadlock with a removal that holds the account.
+    await tx.select({ id: users.id }).from(users).where(inArray(users.id, userIds)).orderBy(users.id).for('key share');
+    // A decision (approve, reject, expiry) takes the action row first and closes its items after that commits.
+    // Holding the row shared until this commit means either the closing sees these items, or this sees the decision.
+    const [pending] = await tx.select({ id: agentActions.id }).from(agentActions)
+      .where(and(eq(agentActions.id, action.id), eq(agentActions.org_id, action.org_id),
+        eq(agentActions.approval_status, 'pending'), ne(agentActions.approval_tier, 'auto')))
+      .for('share');
+    if (!pending) return [];
+    const written: Array<typeof attentionItems.$inferSelect | null> = [];
+    for (const [index, draft] of drafts.entries()) {
+      const found = raised[index];
+      written.push(found !== undefined ? found : await upsertAttentionItem(draft,
+        { deliver: options?.deliver, executor: tx, afterCommit: (effect) => effects.push(effect) }));
+    }
+    return written;
+  });
+  for (const effect of effects) await effect();
+  return items;
 }
 
 export async function ensureAttentionBackfillForUser(params: { orgId: string; userId: string; role: string }) {

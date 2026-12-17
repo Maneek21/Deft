@@ -55,16 +55,16 @@ export function OperatorAssignments() {
     const timer = setTimeout(() => void load(), Math.min(Math.max(0, earliest - Date.now()), 2_147_483_647));
     return () => clearTimeout(timer);
   }, [assignments, load]);
-  return <section aria-label="Your operator assignments" className="min-w-0 space-y-3 rounded-xl border p-4" style={{ borderColor: 'var(--ghost-border)', background: 'var(--surface-container-low)' }}>
-    <h2 className="font-semibold">Your operator assignments</h2>
+  return <section aria-label="Your operator assignments" className="min-w-0 space-y-3 deft-soft-card p-4">
+    <h2 className="deft-section-title">Your operator assignments</h2>
     <p className="text-sm">Run providers for these private connections. Saved records belong to their owner; this assignment grants no private read access.</p>
     {error && <p role="alert" className="break-words text-sm" style={{ color: 'var(--error)' }}>{error}</p>}
     {busy ? <p role="status" className="text-sm">Loading assignments…</p> : assignments.length === 0 && <p className="text-sm">No live operator assignments on this page.</p>}
     {assignments.map(item => <div key={item.binding_id} className="space-y-2 rounded-lg border p-3 text-sm" style={{ borderColor: 'var(--ghost-border)' }}>
       <p className="break-words"><strong>{item.resource_key}</strong> · Owned by {item.owner_name}</p>
       <p>{assignmentDeadline(item)===Infinity?'Until revoked':`Consent ends ${new Date(item.consent_expires_at!).toLocaleString()}`}.</p>
-      <Link className="deft-pill min-h-11" style={{minHeight:44}} href={`/settings/apps/private-resources/${item.attachment?'attachment-operator':'operator'}/${encodeURIComponent(item.binding_id)}`}>Open operator setup</Link>
+      <Link className="deft-btn deft-btn-secondary" style={{minHeight:44}} href={`/settings/apps/private-resources/${item.attachment?'attachment-operator':'operator'}/${encodeURIComponent(item.binding_id)}`}>Open operator setup</Link>
     </div>)}
-    <div className="flex flex-wrap gap-2"><button className="deft-pill min-h-11" style={{minHeight:44}} disabled={busy} onClick={() => void load()}>Refresh assignments</button>{after && <button className="deft-pill min-h-11" style={{minHeight:44}} disabled={busy} onClick={() => void load(after)}>Next assignments</button>}{attachmentAfter&&<button className="deft-pill" style={{minHeight:44}} disabled={busy} onClick={()=>void load(attachmentAfter,true)}>Next attachment assignments</button>}</div>
+    <div className="flex flex-wrap gap-2"><button className="deft-btn deft-btn-secondary" style={{minHeight:44}} disabled={busy} onClick={() => void load()}>Refresh assignments</button>{after && <button className="deft-btn deft-btn-secondary" style={{minHeight:44}} disabled={busy} onClick={() => void load(after)}>Next assignments</button>}{attachmentAfter&&<button className="deft-btn deft-btn-secondary" style={{minHeight:44}} disabled={busy} onClick={()=>void load(attachmentAfter,true)}>Next attachment assignments</button>}</div>
   </section>;
 }

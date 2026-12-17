@@ -6,12 +6,14 @@
  * client. Raw tokens are shown once at creation or regeneration.
  */
 'use client';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { DOCUMENT_ACCESS_LABELS, documentAccessFromScopes, toggleDocumentAccess, type DocumentAccess } from '@/lib/agent-document-access';
+import { agentKeyUsed, newKeyConfirmation, newKeyLabel, type AgentKey } from '@/lib/agent-key-wording';
+import ConfirmDialog from '@/components/confirm-dialog';
 import { Check, Copy, Loader2, Play, RefreshCw, RotateCcw, Terminal, X } from 'lucide-react';
 
 type DeveloperPayload = {
@@ -228,6 +230,18 @@ export default function DeveloperPage() {
   // Workspace documents (VID-Q5): the boxes as ticked, saved with "Save access".
   const [documentDraft, setDocumentDraft] = useState<DocumentAccess | null>(null);
   const [documentBusy, setDocumentBusy] = useState(false);
+  // A key the agent has used is replaced only after the person says so: the one it has stops working at once.
+  const [confirmKey, setConfirmKey] = useState<AgentKey | null>(null);
+  const mcpKeyButton = useRef<HTMLButtonElement>(null);
+  const channelKeyButton = useRef<HTMLButtonElement>(null);
+  const mcpCopyButton = useRef<HTMLButtonElement>(null);
+  const channelCopyButton = useRef<HTMLButtonElement>(null);
+  // Keys made on this page during this visit: someone may hold one already, so making another asks first.
+  const [issued, setIssued] = useState<ReadonlySet<AgentKey>>(() => new Set());
+  // The button that asked for a new key (the key's own, or the recovery banner's): the question hands focus back to it.
+  const keyInvoker = useRef<HTMLElement | null>(null);
+  // After a confirmed new key: where focus goes once the request has settled (the question's button is gone by then).
+  const [refocus, setRefocus] = useState<{ key: AgentKey; invoker: HTMLElement | null; made: boolean } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -261,11 +275,12 @@ export default function DeveloperPage() {
       if (!res.ok) {
         if (res.status === 403) {
           setError('Only org owners or admins can regenerate this token.');
-          return;
+          return false;
         }
         throw new Error(`HTTP ${res.status}`);
       }
       const payload = (await res.json()) as RegeneratePayload;
+      setIssued((now) => new Set(now).add('mcp'));
       setNewToken(payload.api_key);
       setNewTokenId(typeof payload.mcp_token_id === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u.test(payload.mcp_token_id) ? payload.mcp_token_id : null);
       setData((current) => current
@@ -280,8 +295,10 @@ export default function DeveloperPage() {
       setDocumentDraft(null);
       setCopyHint('New token generated. Copy it now.');
       setTimeout(() => setCopyHint(null), 2500);
+      return true;
     } catch (e) {
       setError((e as Error).message);
+      return false;
     } finally {
       setRegenerating(false);
     }
@@ -317,11 +334,12 @@ export default function DeveloperPage() {
       if (!res.ok) {
         if (res.status === 403) {
           setError('Only org owners, admins, or the employee creator can regenerate this channel token.');
-          return;
+          return false;
         }
         throw new Error(`HTTP ${res.status}`);
       }
       const payload = (await res.json()) as RegenerateChannelPayload;
+      setIssued((now) => new Set(now).add('channel'));
       setNewChannelToken(payload.channel_key);
       setData((current) => current
         ? {
@@ -332,8 +350,10 @@ export default function DeveloperPage() {
         : current);
       setCopyHint('New channel token generated. Copy it now.');
       setTimeout(() => setCopyHint(null), 2500);
+      return true;
     } catch (e) {
       setError((e as Error).message);
+      return false;
     } finally {
       setRegeneratingChannel(false);
     }
@@ -405,6 +425,28 @@ export default function DeveloperPage() {
     }
   };
 
+  /**
+   * Every way of making a key comes here (the key buttons, the recovery banner): a key never used is made at once;
+   * one the agent has used, or one made earlier in this visit, is replaced only once the person confirms.
+   */
+  const askForKey = (key: AgentKey, invoker: HTMLElement) => {
+    if (data && agentKeyUsed(key, data, issued.has(key))) { keyInvoker.current = invoker; setConfirmKey(key); return; }
+    void (key === 'mcp' ? regenerateToken() : regenerateChannelToken());
+  };
+
+  // A confirmed key, once the request has settled: made, focus goes to its Copy, the next thing to do; not made, back
+  // to the button that asked. Only while focus is still where the question left it (on that button, or nowhere): if
+  // the person has gone on to another control or dialog meanwhile, it stays with them.
+  useEffect(() => {
+    if (!refocus) return;
+    setRefocus(null);
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== refocus.invoker) return;
+    const copyButton = (refocus.key === 'mcp' ? mcpCopyButton : channelCopyButton).current;
+    const keyButton = (refocus.key === 'mcp' ? mcpKeyButton : channelKeyButton).current;
+    (refocus.made ? copyButton : refocus.invoker?.isConnected ? refocus.invoker : keyButton)?.focus();
+  }, [refocus]);
+
   const copy = async (label: string, value: string | null | undefined) => {
     if (!value) return;
     try {
@@ -419,14 +461,14 @@ export default function DeveloperPage() {
 
   if (loading && !data) {
     return (
-      <div className="mx-auto max-w-4xl p-6 text-sm text-muted-foreground">
+      <div className="mx-auto max-w-4xl p-6 text-sm text-[var(--on-surface-variant)]">
         <Loader2 className="inline-block mr-2 size-4 animate-spin" />
         Loading developer info…
       </div>
     );
   }
   if (error && !data) {
-    return <div className="mx-auto max-w-4xl p-6 text-sm text-destructive">{error}</div>;
+    return <div className="mx-auto max-w-4xl p-6 text-sm text-[var(--danger)]">{error}</div>;
   }
   if (!data) return null;
   // An agent that is or was an owner or admin: the owner alone may use these controls.
@@ -434,8 +476,10 @@ export default function DeveloperPage() {
 
   const tokenForConfig = newToken ?? '<bearer-token>';
   const channelTokenForConfig = newChannelToken ?? '<channel-token>';
-  const connectionLabel = data.employee.last_heartbeat_at
-    ? `Last ping ${new Date(data.employee.last_heartbeat_at).toLocaleString()}`
+  // The agent's runtime, as the MCP key's button reads it (lib/agent-key-wording.ts): a call over MCP. A heartbeat
+  // window Deft claimed is Deft's own, and never makes this say the agent connected.
+  const connectionLabel = data.employee.last_mcp_call_at
+    ? `Last call ${new Date(data.employee.last_mcp_call_at).toLocaleString()}`
     : 'Never connected';
   const channelConnectionLabel = data.channel.connection?.last_seen_at
     ? `${data.channel.connection.status} - last seen ${new Date(data.channel.connection.last_seen_at).toLocaleString()}`
@@ -474,21 +518,39 @@ export default function DeveloperPage() {
     `DEFT_EMPLOYEE_SLUG=${data.employee.slug}`,
   ].join('\n');
 
+  const confirmation = confirmKey ? newKeyConfirmation(confirmKey, data.employee.name || data.employee.slug) : null;
+
   return (
     <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
+    {confirmKey && confirmation && (
+      <ConfirmDialog
+        title={confirmation.title}
+        message={confirmation.message}
+        confirmLabel={confirmation.confirmLabel}
+        danger
+        returnFocusRef={keyInvoker}
+        onCancel={() => setConfirmKey(null)}
+        onConfirm={() => {
+          const key = confirmKey;
+          const invoker = keyInvoker.current;
+          setConfirmKey(null);
+          void (key === 'mcp' ? regenerateToken() : regenerateChannelToken()).then((made) => setRefocus({ key, invoker, made }));
+        }}
+      />
+    )}
     <div className="mx-auto max-w-4xl p-6">
       <div className="mb-4">
         <button
           type="button"
           onClick={() => router.push('/settings/agent-employees')}
-          className="text-xs text-muted-foreground hover:underline"
+          className="deft-btn deft-btn-ghost deft-btn-sm"
         >
           ← Back to agents
         </button>
-        <h1 className="mt-2 text-2xl font-semibold flex items-center gap-2">
+        <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere] mt-2 flex items-center gap-2">
           <Terminal className="size-5" /> Developer
         </h1>
-        <p className="text-sm text-muted-foreground">
+        <p className="text-sm text-[var(--on-surface-variant)]">
           MCP credentials for connecting your agent runtime to Deft. Treat the
           bearer token like a password — it grants full read/write access via
           the MCP server.
@@ -496,24 +558,24 @@ export default function DeveloperPage() {
       </div>
 
       {locked && (
-        <div role="note" className="mb-3 rounded border border-border px-3 py-2 text-xs">{OWNER_ONLY_AGENT_NOTE}</div>
+        <div role="note" className="mb-3 rounded-xl border border-[var(--ghost-border)] px-3 py-2 text-xs">{OWNER_ONLY_AGENT_NOTE}</div>
       )}
       {copyHint && (
-        <div className="mb-3 rounded bg-accent/60 px-3 py-1.5 text-xs">{copyHint}</div>
+        <div className="mb-3 rounded-[10px] bg-[var(--surface-container-high)] px-3 py-1.5 text-xs">{copyHint}</div>
       )}
       {certResult && (
-        <div className="mb-3 rounded bg-accent/60 px-3 py-1.5 text-xs">{certResult}</div>
+        <div className="mb-3 rounded-[10px] bg-[var(--surface-container-high)] px-3 py-1.5 text-xs">{certResult}</div>
       )}
-      {error && <div className="mb-3 rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">{error}</div>}
+      {error && <div role="alert" className="mb-3 rounded-xl bg-[var(--danger-subtle)] px-3 py-2 text-xs text-[var(--on-surface)]">{error}</div>}
 
-      <div className={`mb-4 rounded border px-3 py-2 text-xs ${data.channel.recovery.state === 'ready' ? 'border-emerald-500/25 bg-emerald-500/10' : 'border-amber-500/30 bg-amber-500/10'}`}>
+      <div className={`mb-4 rounded-xl px-3 py-2 text-xs text-[var(--on-surface)] ${data.channel.recovery.state === 'ready' ? 'bg-[var(--status-done-bg)]' : 'bg-[var(--status-review-bg)]'}`}>
         <div className="font-medium">{data.channel.recovery.title}</div>
-        <div className="mt-0.5 text-muted-foreground">{data.channel.recovery.detail}</div>
+        <div className="mt-0.5 text-[var(--on-surface-variant)]">{data.channel.recovery.detail}</div>
         {data.channel.recovery.action === 'regenerate_channel_token' && (
-          <button type="button" onClick={regenerateChannelToken} disabled={locked} className="mt-2 rounded border border-border px-2 py-1 hover:bg-accent">Generate token</button>
+          <button type="button" onClick={(event) => askForKey('channel', event.currentTarget)} disabled={locked || regeneratingChannel} className="deft-btn deft-btn-secondary deft-btn-sm mt-2">Generate token</button>
         )}
         {data.channel.recovery.action === 'send_channel_test' && (
-          <button type="button" onClick={startChannelTest} disabled={locked} className="mt-2 rounded border border-border px-2 py-1 hover:bg-accent">Send test event</button>
+          <button type="button" onClick={startChannelTest} disabled={locked} className="deft-btn deft-btn-secondary deft-btn-sm mt-2">Send test event</button>
         )}
       </div>
 
@@ -558,21 +620,23 @@ export default function DeveloperPage() {
           value={newToken ?? (data.mcp_token_masked ?? '(no token yet)')}
           mono
           trailing={(
-            <div className="flex gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
-                onClick={regenerateToken}
+                ref={mcpKeyButton}
+                onClick={(event) => askForKey('mcp', event.currentTarget)}
                 disabled={locked || regenerating}
-                className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-accent"
+                className="deft-btn deft-btn-secondary deft-btn-sm"
               >
                 {regenerating ? <Loader2 className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
-                Regenerate
+                {newKeyLabel('mcp', data, issued.has('mcp'))}
               </button>
               {newToken && (
                 <button
                   type="button"
+                  ref={mcpCopyButton}
                   onClick={() => copy('token', newToken)}
-                  className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-accent"
+                  className="deft-btn deft-btn-secondary deft-btn-sm"
                 >
                   <Copy className="size-3" /> Copy
                 </button>
@@ -587,10 +651,10 @@ export default function DeveloperPage() {
           const changed = shown.read !== saved.read || shown.write !== saved.write;
           const disabled = locked || documentBusy || !data.document_access.token;
           return (
-            <fieldset className="rounded border border-border px-3 py-2">
+            <fieldset className="rounded-xl border border-[var(--ghost-border)] px-3 py-2">
               <legend className="px-1 text-xs font-medium">Workspace documents</legend>
               {(['read', 'write'] as const).map((box) => (
-                <label key={box} className="flex items-center gap-2 py-1 text-sm">
+                <label key={box} className="deft-control deft-control-sm flex items-center gap-2 py-1 text-sm">
                   <input
                     type="checkbox"
                     checked={shown[box]}
@@ -600,17 +664,17 @@ export default function DeveloperPage() {
                   {DOCUMENT_ACCESS_LABELS[box]}
                 </label>
               ))}
-              <div className="mt-1 flex items-center gap-2">
+              <div className="mt-1 flex flex-col items-start gap-2 sm:flex-row sm:items-center">
                 <button
                   type="button"
                   onClick={() => { void saveDocumentAccess(); }}
                   disabled={disabled || !changed}
-                  className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
+                  className="deft-btn deft-btn-secondary deft-btn-sm shrink-0"
                 >
                   {documentBusy ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
                   Save access
                 </button>
-                <span className="text-xs text-muted-foreground">
+                <span className="text-xs text-[var(--on-surface-variant)]">
                   {data.document_access.token
                     ? 'Applies to the current token right away. The agent still sees only documents its own account can open.'
                     : 'Generate a token first.'}
@@ -630,21 +694,23 @@ export default function DeveloperPage() {
           value={newChannelToken ?? (data.channel_token_masked ?? '(no channel token yet)')}
           mono
           trailing={(
-            <div className="flex gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
-                onClick={regenerateChannelToken}
+                ref={channelKeyButton}
+                onClick={(event) => askForKey('channel', event.currentTarget)}
                 disabled={locked || regeneratingChannel}
-                className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-accent"
+                className="deft-btn deft-btn-secondary deft-btn-sm"
               >
                 {regeneratingChannel ? <Loader2 className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
-                Regenerate
+                {newKeyLabel('channel', data, issued.has('channel'))}
               </button>
               {newChannelToken && (
                 <button
                   type="button"
+                  ref={channelCopyButton}
                   onClick={() => copy('channel token', newChannelToken)}
-                  className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-accent"
+                  className="deft-btn deft-btn-secondary deft-btn-sm"
                 >
                   <Copy className="size-3" /> Copy
                 </button>
@@ -661,13 +727,13 @@ export default function DeveloperPage() {
           value={`${data.channel.metrics.sample_count} samples - deliver ${formatMs(data.channel.metrics.delivery.p50_ms)}/${formatMs(data.channel.metrics.delivery.p95_ms)} p50/p95 - complete ${formatMs(data.channel.metrics.completion.p50_ms)}/${formatMs(data.channel.metrics.completion.p95_ms)}`}
         />
         <div className="grid grid-cols-12 gap-2 items-center">
-          <div className="col-span-3 text-xs text-muted-foreground">Channel test</div>
+          <div className="col-span-3 text-xs text-[var(--on-surface-variant)]">Channel test</div>
           <div className="col-span-9">
             <button
               type="button"
               onClick={startChannelTest}
               disabled={locked || channelTestBusy}
-              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
+              className="deft-btn deft-btn-secondary deft-btn-sm"
             >
               {channelTestBusy ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-3" />}
               Send test event
@@ -679,22 +745,22 @@ export default function DeveloperPage() {
       {data.onboarding_preflight && (
         <section className="mt-6">
           <div className="mb-2 flex items-center justify-between gap-2">
-            <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            <div className="text-xs font-medium text-[var(--on-surface-variant)]">
               Onboarding readiness
             </div>
-            <div className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${data.onboarding_preflight.ready ? 'bg-emerald-500/15 text-emerald-600' : 'bg-amber-500/15 text-amber-700'}`}>
+            <div className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${data.onboarding_preflight.ready ? 'bg-[var(--status-done-bg)] text-[var(--status-done-fg)]' : 'bg-[var(--status-review-bg)] text-[var(--status-review-fg)]'}`}>
               {data.onboarding_preflight.ready ? 'Ready to certify' : 'Needs repair'}
             </div>
           </div>
-          <div className="space-y-2 rounded border border-border bg-background p-3">
+          <div className="space-y-2 rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-3">
             {data.onboarding_preflight.checks.map((check) => (
               <div key={check.key} className="flex items-start gap-2 text-xs">
-                <span className={`mt-0.5 font-semibold ${check.status === 'pass' ? 'text-emerald-600' : check.status === 'fail' ? 'text-destructive' : 'text-amber-600'}`}>
+                <span className={`mt-0.5 font-semibold ${check.status === 'pass' ? 'text-[var(--status-done-fg)]' : check.status === 'fail' ? 'text-[var(--danger)]' : 'text-[var(--status-review-fg)]'}`}>
                   {check.status === 'pass' ? 'PASS' : check.status === 'fail' ? 'FIX' : 'REVIEW'}
                 </span>
                 <div>
                   <div>{check.detail}</div>
-                  {check.repair && <div className="mt-0.5 text-muted-foreground">{check.repair}</div>}
+                  {check.repair && <div className="mt-0.5 text-[var(--on-surface-variant)]">{check.repair}</div>}
                 </div>
               </div>
             ))}
@@ -703,16 +769,16 @@ export default function DeveloperPage() {
       )}
 
       <section className="mt-6">
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-medium text-[var(--on-surface-variant)]">
             Certification
           </div>
-          <div className="flex gap-1.5">
+          <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
               onClick={() => certificationAction('start')}
               disabled={locked || certBusy}
-              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
+              className="deft-btn deft-btn-secondary deft-btn-sm"
             >
               {certBusy ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-3" />}
               Start
@@ -721,7 +787,7 @@ export default function DeveloperPage() {
               type="button"
               onClick={() => certificationAction('check')}
               disabled={locked || certBusy}
-              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
+              className="deft-btn deft-btn-secondary deft-btn-sm"
             >
               <Check className="size-3" />
               Check
@@ -730,7 +796,7 @@ export default function DeveloperPage() {
               type="button"
               onClick={() => certificationAction('reset')}
               disabled={locked || certBusy}
-              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
+              className="deft-btn deft-btn-secondary deft-btn-sm"
             >
               <RotateCcw className="size-3" />
               Reset
@@ -750,34 +816,34 @@ export default function DeveloperPage() {
             <CodeBlock value={data.certification.instructions} onCopy={() => copy('instructions', data.certification?.instructions)} />
           </>
         ) : (
-          <div className="rounded border border-border bg-background px-3 py-2 text-xs text-muted-foreground">
+          <div className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] px-3 py-2 text-xs text-[var(--on-surface-variant)]">
             No challenge started yet.
           </div>
         )}
       </section>
 
       <section className="mt-6">
-        <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <div className="mb-2 text-xs font-medium text-[var(--on-surface-variant)]">
           Runtime setup
         </div>
-        <div className="rounded border border-border bg-background px-3 py-2">
+        <div className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] px-3 py-2">
           <div className="text-xs font-medium">
             {data.runtime_setup.runtime_kind}
             {data.runtime_setup.tool_server_name ? ` / ${data.runtime_setup.tool_server_name}` : ''}
           </div>
-          <div className="mt-1 text-[11px] text-muted-foreground">
+          <div className="mt-1 text-[11px] text-[var(--on-surface-variant)]">
             Tool names: {data.runtime_setup.tool_call_names.join(', ')}
           </div>
-          <div className="mt-1 text-[11px] text-muted-foreground">
+          <div className="mt-1 text-[11px] text-[var(--on-surface-variant)]">
             Agent Channel: {data.runtime_setup.channel_protocol_version}
           </div>
           {data.runtime_setup.integration_version && (
-            <div className="mt-1 text-[11px] text-muted-foreground">
+            <div className="mt-1 text-[11px] text-[var(--on-surface-variant)]">
               Hermes integration version: {data.runtime_setup.integration_version}
             </div>
           )}
           {data.runtime_setup.integration_bundle_detail && (
-            <p role="status" className="mt-2 text-xs text-muted-foreground">
+            <p role="status" className="mt-2 text-xs text-[var(--on-surface-variant)]">
               {data.runtime_setup.integration_bundle_detail}
             </p>
           )}
@@ -789,7 +855,7 @@ export default function DeveloperPage() {
         </div>
         {data.runtime_setup.config_snippet && (
           <div className="mt-3">
-            <div className="mb-1 text-xs text-muted-foreground">Runtime config snippet</div>
+            <div className="mb-1 text-xs text-[var(--on-surface-variant)]">Runtime config snippet</div>
             <CodeBlock value={data.runtime_setup.config_snippet} onCopy={() => copy('runtime config', data.runtime_setup.config_snippet)} />
           </div>
         )}
@@ -798,7 +864,7 @@ export default function DeveloperPage() {
             {data.runtime_setup.commands.map((cmd) => (
               <div key={cmd.label}>
                 <div className="mb-1 text-xs font-medium">{cmd.label}</div>
-                <div className="mb-1 text-[11px] text-muted-foreground">{cmd.description}</div>
+                <div className="mb-1 text-[11px] text-[var(--on-surface-variant)]">{cmd.description}</div>
                 <CodeBlock value={cmd.command} onCopy={() => copy(cmd.label, cmd.command)} />
               </div>
             ))}
@@ -806,8 +872,8 @@ export default function DeveloperPage() {
         )}
         {data.runtime_setup.certification_prompt && (
           <div className="mt-3">
-            <div className="mb-1 text-xs text-muted-foreground">Certification prompt</div>
-            <p className="mb-1 text-[11px] text-muted-foreground">
+            <div className="mb-1 text-xs text-[var(--on-surface-variant)]">Certification prompt</div>
+            <p className="mb-1 text-[11px] text-[var(--on-surface-variant)]">
               Deft sends this prompt through Agent Channel during certification. Paste it manually only when diagnosing the model loop.
             </p>
             <CodeBlock
@@ -817,18 +883,18 @@ export default function DeveloperPage() {
           </div>
         )}
         {data.runtime_setup.bridge_script && (
-          <div className="mt-3 rounded border border-amber-500/30 bg-amber-500/10 p-3">
+          <div className="mt-3 rounded-xl bg-[var(--status-review-bg)] p-3 text-[var(--on-surface)]">
             <div className="mb-1 text-xs font-medium">Legacy Hermes MCP stdio shim</div>
-            <p className="mb-2 text-[11px] text-muted-foreground">
+            <p className="mb-2 text-[11px] text-[var(--on-surface-variant)]">
               Use this only with the matched legacy Agent Channel rollback. Stop and disable the native deft-platform adapter first; never run both delivery adapters for one employee.
             </p>
             <CodeBlock value={data.runtime_setup.bridge_script} onCopy={() => copy('legacy Hermes MCP shim', data.runtime_setup.bridge_script)} />
           </div>
         )}
         {data.runtime_setup.troubleshooting.length > 0 && (
-          <div className="mt-3 rounded border border-border bg-background px-3 py-2">
+          <div className="mt-3 rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] px-3 py-2">
             <div className="mb-1 text-xs font-medium">Troubleshooting</div>
-            <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
+            <ul className="list-disc space-y-1 pl-4 text-xs text-[var(--on-surface-variant)]">
               {data.runtime_setup.troubleshooting.map((line) => (
                 <li key={line}>{line}</li>
               ))}
@@ -838,25 +904,25 @@ export default function DeveloperPage() {
       </section>
 
       <section className="mt-6">
-        <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <div className="mb-2 text-xs font-medium text-[var(--on-surface-variant)]">
           Claude Desktop / Claude Code config
         </div>
         <CodeBlock value={claudeDesktopConfig} onCopy={() => copy('config', claudeDesktopConfig)} />
-        <p className="mt-1 text-[11px] text-muted-foreground">
+        <p className="mt-1 text-[11px] text-[var(--on-surface-variant)]">
           Drop this snippet into your MCP client config and restart the client.
           See the Deft docs for runtime-specific setup.
         </p>
       </section>
 
       <section className="mt-6">
-        <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <div className="mb-2 text-xs font-medium text-[var(--on-surface-variant)]">
           Agent Channel quick config
         </div>
         <CodeBlock
           value={agentChannelQuickConfig}
           onCopy={() => copy('channel env', agentChannelQuickConfig)}
         />
-        <p className="mt-1 text-[11px] text-muted-foreground">
+        <p className="mt-1 text-[11px] text-[var(--on-surface-variant)]">
           MCP is the tool surface. Agent Channel is the live inbox for DMs,
           mentions, task assignments, task comments, and task status changes.
           For Hermes, the bundled native deft-platform adapter owns Agent Channel
@@ -902,11 +968,11 @@ export default function DeveloperPage() {
             main: `${row.status}${row.work_outcome ? ` / ${row.work_outcome}` : ''} ${row.kind}`,
             sub: `${new Date(row.created_at).toLocaleString()} - delivery count ${row.delivery_count}${row.outcome_detail ? ` - ${row.outcome_detail}` : ''}${row.error ? ` - ${row.error}` : ''}${row.details_hidden ? ` - ${HIDDEN_DETAILS_TEXT}` : ''}`,
             actions: row.status === 'failed' || row.status === 'cancelled' ? (
-              <button type="button" onClick={() => controlDelivery(row.id, 'retry')} disabled={locked || queueBusy === row.id} className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] hover:bg-accent disabled:opacity-50">
+              <button type="button" onClick={() => controlDelivery(row.id, 'retry')} disabled={locked || queueBusy === row.id} className="deft-btn deft-btn-secondary deft-btn-sm">
                 <RotateCcw className="size-3" /> Retry
               </button>
             ) : ['pending', 'delivered', 'acknowledged', 'running', 'approval_pending'].includes(row.status) ? (
-              <button type="button" onClick={() => controlDelivery(row.id, 'cancel')} disabled={locked || queueBusy === row.id} className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] hover:bg-accent disabled:opacity-50">
+              <button type="button" onClick={() => controlDelivery(row.id, 'cancel')} disabled={locked || queueBusy === row.id} className="deft-btn deft-btn-secondary deft-btn-sm">
                 <X className="size-3" /> Cancel
               </button>
             ) : undefined,
@@ -924,14 +990,14 @@ function StageList({
   stages: Array<{ key: string; label: string; status: 'pass' | 'pending'; detail: string }>;
 }) {
   return (
-    <div className="my-3 rounded border border-border bg-background">
+    <div className="my-3 rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)]">
       {stages.map((stage) => (
-        <div key={stage.key} className="grid grid-cols-12 gap-2 border-b border-border px-3 py-2 text-xs last:border-b-0">
+        <div key={stage.key} className="grid grid-cols-12 gap-2 border-b border-[var(--ghost-border)] px-3 py-2 text-xs last:border-b-0">
           <div className="col-span-3 font-medium">{stage.label}</div>
-          <div className={`col-span-2 ${stage.status === 'pass' ? 'text-emerald-600' : 'text-amber-600'}`}>
+          <div className={`col-span-2 ${stage.status === 'pass' ? 'text-[var(--status-done-fg)]' : 'text-[var(--status-review-fg)]'}`}>
             {stage.status === 'pass' ? 'Pass' : 'Pending'}
           </div>
-          <div className="col-span-7 text-muted-foreground">{stage.detail}</div>
+          <div className="col-span-7 text-[var(--on-surface-variant)]">{stage.detail}</div>
         </div>
       ))}
     </div>
@@ -951,21 +1017,22 @@ function Field({
   mono?: boolean;
   trailing?: React.ReactNode;
 }) {
-  const valueClass = trailing ? 'col-span-6' : onCopy ? 'col-span-8' : 'col-span-9';
+  const valueClass = trailing ? 'sm:col-span-6' : onCopy ? 'sm:col-span-8' : 'sm:col-span-9';
   return (
-    <div className="grid grid-cols-12 gap-2 items-center">
-      <div className="col-span-3 text-xs text-muted-foreground">{label}</div>
-      <div className={`${valueClass} rounded border border-border bg-background px-2 py-1.5 text-xs ${mono ? 'font-mono' : ''} truncate`}>
+    <div className="flex flex-wrap items-center gap-2 sm:grid sm:grid-cols-12">
+      <div className="w-full text-xs text-[var(--on-surface-variant)] sm:col-span-3">{label}</div>
+      <div className={`${valueClass} min-w-0 flex-1 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] px-2 py-1.5 text-xs ${mono ? 'font-mono' : ''} truncate`}>
         {value}
       </div>
       {trailing
-        ? <div className="col-span-3">{trailing}</div>
+        ? <div className="w-full sm:col-span-3 sm:w-auto">{trailing}</div>
         : onCopy ? (
-          <div className="col-span-1">
+          <div className="sm:col-span-1">
             <button
               type="button"
               onClick={onCopy}
-              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-accent"
+              className="deft-icon-button"
+              aria-label={`Copy ${label}`}
             >
               <Copy className="size-3" />
             </button>
@@ -986,15 +1053,15 @@ function LogPanel({
 }) {
   return (
     <div>
-      <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">{title}</div>
-      <div className="rounded border border-border bg-background">
+      <div className="mb-2 text-xs font-medium text-[var(--on-surface-variant)]">{title}</div>
+      <div className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)]">
         {rows.length === 0 ? (
-          <div className="px-3 py-2 text-xs text-muted-foreground">{empty}</div>
+          <div className="px-3 py-2 text-xs text-[var(--on-surface-variant)]">{empty}</div>
         ) : rows.map((row) => (
-          <div key={row.id} className="flex items-center justify-between gap-3 border-b border-border px-3 py-2 last:border-b-0">
+          <div key={row.id} className="flex items-center justify-between gap-3 border-b border-[var(--ghost-border)] px-3 py-2 last:border-b-0">
             <div className="min-w-0">
               <div className="text-xs font-medium">{row.main}</div>
-              <div className="mt-0.5 truncate text-[11px] text-muted-foreground">{row.sub}</div>
+              <div className="mt-0.5 truncate text-[11px] text-[var(--on-surface-variant)]">{row.sub}</div>
             </div>
             {row.actions}
           </div>
@@ -1006,13 +1073,13 @@ function LogPanel({
 
 function CodeBlock({ value, onCopy }: { value: string; onCopy?: () => void }) {
   return (
-    <div className="relative rounded border border-border bg-background p-3 font-mono text-[11px] overflow-x-auto">
+    <div className={`relative min-h-[60px] rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-3 font-mono text-[11px] overflow-x-auto ${onCopy ? 'pr-14' : ''}`}>
       <pre className="whitespace-pre-wrap break-all">{value}</pre>
       {onCopy && (
         <button
           type="button"
           onClick={onCopy}
-          className="absolute top-2 right-2 rounded border border-border bg-card p-1 hover:bg-accent"
+          className="deft-icon-button absolute top-2 right-2"
           aria-label="Copy"
         >
           <Copy className="size-3" />

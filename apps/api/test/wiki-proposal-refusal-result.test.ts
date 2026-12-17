@@ -109,12 +109,26 @@ async function chatWrite(params: Record<string, unknown>): Promise<string> {
 const slugOf = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
 const writeUpdate = (page: { slug: string }) => ({ slug: page.slug, content: 'Proposed content', wiki_write_mode: 'update' });
 
+/** What the answer adds for the card: the facts of the action, and no receipt, because a receipt says that something was done. */
+function assertFailedAnswer(body: Record<string, unknown>, error: string, code: string) {
+  const { status, message, error: shown, code: shownCode, receipt, review_level, connected_tool, content_withheld, target, proposer, requested_by_name: asked, requested_by_viewer: own, ...rest } = body;
+  assert.deepEqual({ status, message, error: shown, code: shownCode }, { status: 'failed', message: 'approved, but it did not complete', error, code });
+  assert.deepEqual(rest, {}, 'nothing else is in the answer');
+  assert.equal(receipt, null);
+  assert.ok(Object.hasOwn(body, 'receipt'));
+  assert.deepEqual([typeof review_level, connected_tool, content_withheld], ['string', false, false]);
+  assert.ok(asked === null || typeof asked === 'string');
+  assert.equal(typeof own, 'boolean');
+  assert.ok(target === null || typeof target === 'object', JSON.stringify(target));
+  assert.ok(proposer === 'employee' || proposer === 'defty', String(proposer));
+}
+
 /** First approve and replay both answer 200 with the same failed result; nothing is written; the row is terminal. */
 async function assertFailedResult(actionId: string, error: string, code: string, pageId: string) {
   const before = await pageState(pageId);
   const first = await approve(actionId);
   assert.equal(first.status, 200, JSON.stringify(first.body));
-  assert.deepEqual(first.body, { status: 'failed', message: 'approved, but it did not complete', error, code });
+  assertFailedAnswer(first.body, error, code);
   const [row] = (await f.client.query('SELECT approval_status, executed_at, error FROM agent_actions WHERE id = $1', [actionId])).rows;
   assert.equal(row.approval_status, 'approved');
   assert.ok(row.executed_at, 'the refusal is terminal');
@@ -260,7 +274,7 @@ test('an approve that starts while another approve is executing answers with its
   });
   const answer = await second!;
   assert.equal(answer.status, 200, JSON.stringify(answer.body));
-  assert.deepEqual(answer.body, { status: 'failed', message: 'approved, but it did not complete', error: CHANGED, code: 'WIKI_PAGE_CHANGED' });
+  assertFailedAnswer(answer.body, CHANGED, 'WIKI_PAGE_CHANGED');
   assert.equal((await pageState(page.id)).content, 'Original content');
 });
 

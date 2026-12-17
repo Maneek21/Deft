@@ -367,7 +367,7 @@ test('11. an ok answer whose body is not a list: no stale count, no "undefined" 
 test('12. phone (390 px) More menu: "Members" while loading, "Members (N)" after, never another space\'s count', async () => {
   const h = await open(390);
   try {
-    const more = h.page.locator('button[aria-label="More channel actions"]');
+    const more = h.page.locator('button[aria-label="More space actions"]');
     await h.waitReads('s1');
     await more.click();
     await h.page.waitForSelector('[role="menuitem"]');
@@ -396,7 +396,7 @@ test('12. phone (390 px) More menu: "Members" while loading, "Members (N)" after
 test('13. phone (390 px) with the menu left open across a switch and a late answer for the space left', async () => {
   const h = await open(390);
   try {
-    const more = h.page.locator('button[aria-label="More channel actions"]');
+    const more = h.page.locator('button[aria-label="More space actions"]');
     await h.waitReads('s1');
     await h.show('s2');
     await h.waitName('orchard');
@@ -429,7 +429,7 @@ test('13. phone (390 px) with the menu left open across a switch and a late answ
 test('14. phone (390 px) failing member read: the menu reads "Members" with no count', async () => {
   const h = await open(390);
   try {
-    const more = h.page.locator('button[aria-label="More channel actions"]');
+    const more = h.page.locator('button[aria-label="More space actions"]');
     await load(h, 's1', 3);
     await h.show('s2');
     await h.waitName('orchard');

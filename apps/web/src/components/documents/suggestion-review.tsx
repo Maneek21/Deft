@@ -67,7 +67,8 @@ export type SuggestionReviewProps = {
   documentId: string;
   suggestionId: string;
   scope: SessionScope;
-  /** The agent that made it, named through the viewer's members list; null when unknown (then omitted). */
+  /** The agent that made it, named through the viewer's members list; null when unknown ("an agent"), and not given
+   * while that is still being read: the line that names it waits. */
   agentName?: string | null;
   /** The changes the person unticked (the page holds the selection; every change starts ticked). */
   unticked: ReadonlySet<string>;
@@ -89,6 +90,16 @@ export type SuggestionReviewProps = {
   /** The suggestion was accepted or rejected: what to tell the person. */
   onSettled: (message: string) => void;
 };
+
+/** Who made the suggestion and when, the same line on a desktop, in the phone's bar and in its list. */
+function Byline({ agentName, suggestion, className }: { agentName?: string | null; suggestion: SuggestionReview | undefined; className: string }) {
+  if (!suggestion || agentName === undefined) return null;
+  return (
+    <p data-suggestion-byline="" className={`break-words text-[12px] leading-4 text-[var(--on-surface-variant)] ${className}`}>
+      From {agentName ?? 'an agent'} · {formatRelative(suggestion.created_at)}
+    </p>
+  );
+}
 
 type Busy = 'accept' | 'reject' | 'reload' | null;
 
@@ -249,9 +260,9 @@ export function SuggestionReviewPanel(props: SuggestionReviewProps) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex min-w-0 items-center gap-2 px-4 pb-1 pt-3">
-        <h2 className="min-w-0 flex-1 text-[14px] font-semibold" style={{ color: 'var(--on-surface)' }}>{SUGGESTED_CHANGES}</h2>
+        <h2 className="deft-section-title min-w-0 flex-1" style={{ color: 'var(--on-surface)' }}>{SUGGESTED_CHANGES}</h2>
         <button type="button" onClick={onClose} aria-label="Close review"
-          className="deft-control deft-control-md inline-flex flex-shrink-0 items-center justify-center rounded-lg" style={{ color: 'var(--on-surface-variant)' }}>
+          className="deft-icon-button flex-shrink-0">
           <X size={16} aria-hidden="true" />
         </button>
       </div>
@@ -259,9 +270,7 @@ export function SuggestionReviewPanel(props: SuggestionReviewProps) {
         {suggestion && (
           <div className="min-w-0 px-4 pb-2">
             {suggestion.summary && <p className="break-words text-[13px]" style={{ color: 'var(--on-surface)' }}>{suggestion.summary}</p>}
-            <p className="mt-0.5 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
-              {agentName ? `From ${agentName} · ${formatRelative(suggestion.created_at)}` : formatRelative(suggestion.created_at)}
-            </p>
+            <Byline agentName={agentName} suggestion={suggestion} className="mt-0.5" />
           </div>
         )}
         {notice && <div className="px-4 pb-2"><Callout tone="warn" urgent>{notice}</Callout></div>}
@@ -276,7 +285,7 @@ export function SuggestionReviewPanel(props: SuggestionReviewProps) {
         )}
       </div>
       {pending && !state && (
-        <div className="min-w-0 px-4 pb-3 pt-3" style={{ borderTop: '1px solid var(--outline-variant)', background: 'var(--surface)' }}>
+        <div className="min-w-0 px-4 pb-3 pt-3" style={{ borderTop: '1px solid var(--ghost-border)', background: 'var(--surface)' }}>
           <div className="flex flex-wrap items-center gap-2">
             {primary}
             {rejectButton}
@@ -290,20 +299,21 @@ export function SuggestionReviewPanel(props: SuggestionReviewProps) {
 
 /** The phone review: a bar fixed to the bottom, and "List" for the changes in a bottom sheet. */
 export function SuggestionReviewBar(props: SuggestionReviewProps) {
-  const { onToggle, activeIndex, onActivate, readOnly, onClose, displayOrder } = props;
-  const { blocks, selected, pending, busy, notice, state, primary, rejectButton } = useSuggestionReview(props);
+  const { agentName, onToggle, activeIndex, onActivate, readOnly, onClose, displayOrder } = props;
+  const { suggestion, blocks, selected, pending, busy, notice, state, primary, rejectButton } = useSuggestionReview(props);
   const [listOpen, setListOpen] = useState(false);
   const close = (
     <button type="button" onClick={onClose} aria-label="Close review"
-      className="deft-btn deft-btn-ghost flex-shrink-0 px-0" style={{ color: 'var(--on-surface-variant)' }}>
+      className="deft-icon-button flex-shrink-0">
       <X size={16} aria-hidden="true" />
     </button>
   );
   return (
     <>
       <div role="region" aria-label={SUGGESTED_CHANGES} className="fixed inset-x-0 bottom-0 z-40 min-w-0 px-4 pt-2.5"
-        style={{ background: 'var(--surface-container)', borderTop: '1px solid var(--outline-variant)', paddingBottom: 'max(env(safe-area-inset-bottom), 10px)' }}>
+        style={{ background: 'var(--surface-container)', borderTop: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)', paddingBottom: 'max(env(safe-area-inset-bottom), 10px)' }}>
         {notice && <div className="mb-2"><Callout tone="warn" urgent>{notice}</Callout></div>}
+        <Byline agentName={agentName} suggestion={suggestion} className="mb-1.5" />
         {pending && !state ? (
           // Fix round 1 (U6 review): the count is never cut short. When it and the buttons don't fit on one line (the
           // longer "Choose a change to accept"), the buttons wrap below it, right-aligned.
@@ -332,6 +342,7 @@ export function SuggestionReviewBar(props: SuggestionReviewProps) {
       <AppBottomSheet open={listOpen && pending && !state} onClose={() => setListOpen(false)} title={SUGGESTED_CHANGES}
         footer={<div className="flex flex-wrap items-center gap-2">{primary}{rejectButton}</div>}>
         <div className="min-w-0">
+          <Byline agentName={agentName} suggestion={suggestion} className="px-4 pb-1" />
           {readOnly && <ReadOnlyLine />}
           <OrderedChangeList blocks={blocks} displayOrder={displayOrder} selected={selected} busy={busy !== null}
             onToggle={onToggle}

@@ -55,6 +55,34 @@ const vendors = { schema_version: '1', id: 'workspace.vendors', slug: 'vendors',
 const installation = (manifest: any, digest: string) => ({ id: `inst-${manifest.slug}`, slug: manifest.slug, module_id: manifest.id, source: 'sideloaded', enabled: true, agent_access: 'none', active_version_id: 'v', manifest_digest: digest, owning_app_installation_id: null, manifest });
 const file = (name: string, value: unknown) => ({ name, mimeType: 'application/json', buffer: Buffer.from(typeof value === 'string' ? value : JSON.stringify(value, null, 2)) });
 
+// Failure-only diagnostics for a page that does not finish loading: what the
+// page logged, which requests failed and which were still open. Methods and
+// URLs only (every URL here is the test's own fixture origin); no headers or bodies.
+function watchPage(tab: any) {
+  const consoleLines: string[] = [], failed: string[] = [], pending = new Set<any>();
+  tab.on('console', (message: any) => consoleLines.push(`${message.type()}: ${message.text()}`));
+  tab.on('pageerror', (error: Error) => consoleLines.push(`pageerror: ${error.message}`));
+  tab.on('request', (request: any) => pending.add(request));
+  tab.on('requestfinished', (request: any) => pending.delete(request));
+  tab.on('requestfailed', (request: any) => {
+    pending.delete(request);
+    failed.push(`${request.method()} ${request.url()} (${request.failure()?.errorText ?? 'unknown'})`);
+  });
+  return (step: string) => (error: Error) => {
+    if (error?.name === 'TimeoutError') {
+      const last = (lines: string[]) => (lines.length ? lines.slice(-40).map((line) => `  ${line}`).join('\n') : '  (none)');
+      console.log([
+        `[apps-page diagnostics] ${step} timed out`,
+        `url: ${tab.isClosed() ? '(page closed)' : tab.url()}`,
+        `console (${consoleLines.length}, last 40):\n${last(consoleLines)}`,
+        `failed requests (${failed.length}):\n${last(failed)}`,
+        `pending requests (${pending.size}):\n${last([...pending].map((request) => `${request.method()} ${request.url()} [${request.resourceType()}]`))}`,
+      ].join('\n'));
+    }
+    throw error;
+  };
+}
+
 test('Apps page: one upload button routes every file kind to its existing endpoint', { timeout: 180_000 }, async () => {
   const script = await bundle();
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
@@ -63,6 +91,7 @@ test('Apps page: one upload button routes every file kind to its existing endpoi
   try {
     const tab = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     tab.setDefaultTimeout(15_000);
+    const diagnoseTimeout = watchPage(tab);
     await tab.route('**/*', async (route: any) => {
       const request = route.request(), url = new URL(request.url()), method = request.method(), p = url.pathname;
       const reply = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -139,7 +168,7 @@ test('Apps page: one upload button routes every file kind to its existing endpoi
 
     // Pairing reported as available shows Pair Codex.
     state.pairing = true;
-    await tab.reload();
+    await tab.reload().catch(diagnoseTimeout('reload with pairing on'));
     await tab.getByRole('button', { name: 'Pair Codex' }).waitFor();
   } finally {
     await browser.close();

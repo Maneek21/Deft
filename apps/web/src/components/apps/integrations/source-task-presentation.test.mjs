@@ -32,7 +32,7 @@ test('normal native Task form reviews all selected details without reserving or 
        useNativeMentionsCapability: () => mentionsEnabled,
        createNativeCreateIntent: () => ({ keyFor: () => { reserved++; return 'intent'; }, cancel: () => { cancelled++; } }),
        api: { post: () => { posted++; throw Error('No create permitted'); } },
-       X: () => null, ChevronDown: () => null, PersonAvatar: () => null, TemplatePickerModal: () => null,
+       X: () => null, PersonAvatar: () => null, TemplatePickerModal: () => null, AppDialog: () => null, TaskFieldMenu: () => null, StatusMark: () => null, PriorityTag: () => null, useDeftyUserId: () => null,
      });
      const tree = Component({
        projectId: 'project', initialTitle: 'Follow up', initialDescription: description,

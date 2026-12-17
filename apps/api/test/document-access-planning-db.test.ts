@@ -26,16 +26,19 @@ import { closeDb, db } from '../src/lib/db.js';
 import {
   documentRoleQuery,
   documentViewersQuery,
+  driveFileRoleQuery,
   driveRoleQuery,
+  folderLinkRoleQuery,
   spaceMembersWhoCannotOpenQuery,
   visibleDocumentCondition,
   visibleDocumentIdSql,
   visibleDriveCondition,
 } from '../src/lib/document-access.js';
 import { breadcrumbChainQuery, driveTreeDocumentsQuery, favoriteDocumentsQuery, recentDocumentsQuery, sharedDocumentsQuery, templateDocumentsQuery } from '../src/lib/documents.js';
-import { favoriteDriveFilesQuery, recentDriveFilesQuery } from '../src/lib/drive-files.js';
+import { driveFilesWhereQuery, favoriteDriveFilesQuery, recentDriveFilesQuery } from '../src/lib/drive-files.js';
 import { documentCardsQuery, fullDriveQuery, postableDocumentsQuery, spaceSharedDocumentsQuery } from '../src/lib/chat-documents.js';
-import { newlyReachedQuery } from '../src/lib/document-shares.js';
+import { chatFolderTreeQueries, linkedFolderQuery } from '../src/lib/chat-folder-links.js';
+import { documentAccessFolderLinksQuery, newlyReachedQuery } from '../src/lib/document-shares.js';
 import { accessRequestReviewersQuery } from '../src/lib/document-access-requests.js';
 import { projectLinkedDrivesQuery, targetLinkedDocumentsQuery } from '../src/lib/linked-documents.js';
 import { visibleDriveFileVersionsSql, visibleFilesSql } from '../src/lib/workspace-export/attachments.js';
@@ -89,7 +92,7 @@ async function withinBudget(t: TestContext, forms: (fx: DrivesFixture) => Promis
       await fx.client.query(`INSERT INTO attention_items (id, org_id, user_id, kind, lane, dedupe_key, source_type, source_id, title)
         SELECT gen_random_uuid()::text, org_id, $2, 'document_shared', 'updates', 'document_shared:' || id || ':' || $2, 'document', id, title
         FROM documents WHERE org_id = $1`, [fx.orgId, fx.people.member]);
-      await fx.client.query(`ANALYZE drives, drive_members, doc_folders, documents, document_shares, doc_favorites, spaces, space_members,
+      await fx.client.query(`ANALYZE drives, drive_members, doc_folders, doc_folder_links, documents, document_shares, doc_favorites, spaces, space_members,
         org_members, users, agent_employees, attention_items, notifications`);
       for (const [name, statement] of await forms(fx)) {
         const growth = await planningGrowth(statement);
@@ -113,6 +116,8 @@ test('the document access check plans within budget', async (t) => {
   await withinBudget(t, async (fx) => {
     const { member } = fx.people;
     const [document] = await db.select({ id: documents.id }).from(documents).where(eq(documents.org_id, fx.orgId)).limit(1);
+    const [inLinkedFolder] = await db.select({ id: documents.id, folder_id: documents.folder_id }).from(documents)
+      .where(and(eq(documents.org_id, fx.orgId), eq(documents.drive_id, fx.workspaceDriveId), sql`${documents.folder_id} IS NOT NULL`)).limit(1);
     return [
       // A list of documents (a drive's tree, recent documents).
       ['document list', db.select({ id: documents.id, title: documents.title }).from(documents)
@@ -133,6 +138,10 @@ test('the document access check plans within budget', async (t) => {
       // Who is sent document:updated for a drive's documents (rule C4): one statement for all of them.
       ['documentViewers (events)', query(documentViewersQuery(fx.orgId,
         (await db.select({ id: documents.id }).from(documents).where(eq(documents.org_id, fx.orgId)).limit(50)).map((row) => row.id)))],
+      // A chat's folder (the seed links the Workspace drive's folder to the team chat): the role of a document
+      // in it, the role on the folder itself (making a document there), and the chat's folder tree.
+      ['documentRoleFor, a document in a chat folder', query(documentRoleQuery(member, fx.orgId, inLinkedFolder!.id))],
+      ['folderLinkRoleFor (folder point lookup)', query(folderLinkRoleQuery(member, fx.orgId, inLinkedFolder!.folder_id!))],
     ];
   });
 });
@@ -224,6 +233,40 @@ test('Defty\'s document tools and the shared-chat rule plan within budget (M3)',
   });
 });
 
+test('a chat folder\'s home and tree plan within budget, over a large subtree', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await withinBudget(t, async (fx) => {
+    const { member } = fx.people;
+    const { rows: [link] } = await fx.client.query('SELECT folder_id, drive_id FROM doc_folder_links WHERE org_id = $1 AND principal_id = $2',
+      [fx.orgId, fx.spaces.team]);
+    // A large subtree under the linked folder: 12 folders, each with 10 more, and the drive's documents spread over them.
+    const below: string[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      const child = await fx.insertFolder({ driveId: link.drive_id, parentFolderId: link.folder_id });
+      below.push(child);
+      for (let j = 0; j < 10; j += 1) below.push(await fx.insertFolder({ driveId: link.drive_id, parentFolderId: child }));
+    }
+    await fx.client.query(`UPDATE documents SET folder_id = ($3::text[])[1 + abs(hashtext(id)) % array_length($3::text[], 1)]
+      WHERE org_id = $1 AND drive_id = $2 AND parent_document_id IS NULL`, [fx.orgId, link.drive_id, below]);
+    await fx.client.query('ANALYZE doc_folders, documents');
+    const tree = chatFolderTreeQueries(member, fx.orgId, { id: link.folder_id, drive_id: link.drive_id });
+    const { rows: [inFolder] } = await fx.client.query('SELECT id FROM documents WHERE org_id = $1 AND folder_id = $2 LIMIT 1',
+      [fx.orgId, below[below.length - 1]]);
+    return [
+      // GET /api/spaces/:id/documents and the tree: the chat's folder as the viewer holds it.
+      ['the chat\'s folder (linkedFolderFor)', linkedFolderQuery(db, member, fx.orgId, fx.spaces.team).toSQL()],
+      // GET /api/spaces/:id/folder-link/tree: its folders, its documents, its drive files.
+      ['folder tree: folders', query(tree.folders)],
+      ['folder tree: documents', query(tree.documents)],
+      ['folder tree: drive files', driveFilesWhereQuery(db, fx.orgId, link.drive_id, tree.files).toSQL()],
+      // A drive file's role, a point lookup (the file page and the attachment check), through the chat folder too.
+      ['drive file role (point lookup)', query(driveFileRoleQuery(member, fx.orgId, 'planning-drive-file'))],
+      // GET /api/documents/:id/shares: the chats whose folder the document sits under, deep in the subtree.
+      ['who has access: the chat folders', query(documentAccessFolderLinksQuery(fx.orgId, member, inFolder?.id ?? 'planning-document'))],
+    ];
+  });
+});
+
 test('the chat document forms plan within budget (F13)', async (t) => {
   if (unavailable) return t.skip(unavailable);
   await withinBudget(t, async (fx) => {
@@ -238,6 +281,7 @@ test('the chat document forms plan within budget (F13)', async (t) => {
       ['documents shared into a chat, later page', query(spaceSharedDocumentsQuery(member2, fx.orgId, fx.spaces.other,
         { at: '2026-11-26T10:00:00.000000', id: 'share-cursor' }))],
       ['can_link: full on some drive', fullDriveQuery(member, fx.orgId).toSQL()],
+      ['can_link: edit on some drive (a chat folder)', fullDriveQuery(member, fx.orgId, db, 'edit').toSQL()],
       // Posting a message with documents: the poster can open each one (at most five).
       ['posting check (5 ids)', postableDocumentsQuery(member, fx.orgId, ids.slice(0, 5)).toSQL()],
     ];

@@ -37,16 +37,16 @@ export function EmployeeTrustActions({
           type="button"
           onClick={onUpgrade}
           disabled={busy}
-          className="w-full text-[12px] px-3 py-2 rounded font-medium disabled:opacity-60"
-          style={{ background: 'var(--warning, #f59e0b)', color: 'white' }}
+          className="deft-btn deft-btn-secondary deft-btn-sm w-full"
+          style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }}
           data-testid="upgrade-autonomous-btn"
         >
           Upgrade to autonomous
         </button>
       ) : (
         <div
-          className="text-[11px] px-3 py-2 rounded text-center"
-          style={{ background: 'var(--surface-container)', color: 'var(--muted)', border: '1px solid var(--border)' }}
+          className="text-[12px] px-3 py-2 rounded-lg text-center bg-[var(--surface-container-high)]"
+          style={{ color: 'var(--on-surface-variant)' }}
         >
           Trust: {label}
         </div>
@@ -55,7 +55,7 @@ export function EmployeeTrustActions({
         <p className="mt-1.5 text-[11px]" style={{ color: 'var(--muted)' }}>{TRUST_READ_ONLY_NOTE}</p>
       )}
       {lower.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]" style={{ color: 'var(--muted)' }}>
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] max-[720px]:mt-3 pointer-coarse:mt-3" style={{ color: 'var(--muted)' }}>
           <span>Lower trust to</span>
           {lower.map((level) => (
             <button
@@ -63,8 +63,7 @@ export function EmployeeTrustActions({
               type="button"
               onClick={() => onLower(level)}
               disabled={busy}
-              className="px-2 py-1 rounded font-medium disabled:opacity-60"
-              style={{ border: '1px solid var(--border)', color: 'var(--foreground)', background: 'transparent' }}
+              className="deft-btn deft-btn-secondary deft-btn-sm"
               data-testid={`lower-trust-${level}`}
             >
               {trustLevelLabel(level)}

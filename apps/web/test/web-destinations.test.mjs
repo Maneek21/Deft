@@ -45,7 +45,8 @@ test('Skills keeps View and Fork without offering an unsupported install', async
     'next/link': { __esModule: true, default: 'a' },
     'lucide-react': {},
     '@/components/page-header': {},
-    '@/components/tab-strip': {},
+    '@/components/segmented-tabs': { segmentedTabId: () => 'skills-tab' },
+    '@/components/controls/callout': {},
   });
   Page();
   await new Promise(setImmediate);

@@ -39,7 +39,7 @@ createRoot(document.getElementById('root')!).render(
                 </div>
               </div>
               <div className="mt-4 flex flex-wrap gap-2">
-                <button data-page-button type="button" className="rounded-lg px-3 py-2 text-[12px] font-medium" style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}>
+                <button data-page-button type="button" className="deft-btn deft-btn-secondary">
                   Set DND
                 </button>
               </div>

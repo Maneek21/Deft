@@ -380,6 +380,8 @@ async function runUiProbe() {
     page.setDefaultTimeout(30_000);
 
     await page.goto(`${WEB_URL}/login`, { waitUntil: 'domcontentloaded' });
+    // Fill only after React hydrates (Providers sets this attribute on mount).
+    await page.locator('html[data-deft-browser-features]').waitFor({ state: 'attached', timeout: 30_000 });
     await page.locator('input[type="email"], input[name="email"]').first().fill(TEST_EMAIL);
     await page.locator('input[type="password"], input[name="password"]').first().fill(TEST_PASSWORD);
     await page.locator('button[type="submit"], button:has-text("Sign in"), button:has-text("Log in")').first().click();

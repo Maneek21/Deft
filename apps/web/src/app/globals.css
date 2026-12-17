@@ -4,223 +4,428 @@
    Without this, Tailwind v4 defaults to prefers-color-scheme. */
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* ═══════════════════════════════════════════════════════════════
-   DEFT AI — "The Quiet Workspace" Obsidian Design System
-   Based on Stitch reference designs. Tonal layering, no borders.
-   ═══════════════════════════════════════════════════════════════ */
+/* Tailwind's shadow names draw the app's three shadows. */
+@theme {
+  --shadow: var(--shadow-card);
+  --shadow-2xs: var(--shadow-card);
+  --shadow-xs: var(--shadow-card);
+  --shadow-sm: var(--shadow-card);
+  --shadow-md: var(--shadow-pop);
+  --shadow-lg: var(--shadow-pop);
+  --shadow-xl: var(--shadow-pop);
+  --shadow-2xl: var(--shadow-dialog);
+}
 
+/* What Latin text is drawn in until Instrument Sans arrives: the device's Arial (or a font of the same widths), sized to
+   take the same room, so nothing moves when the real font replaces it. Measured on the bundled files. Latin only: every
+   other script goes on to Inter. */
+@font-face {
+  font-family: 'Instrument Sans Fallback';
+  font-weight: 400 500;
+  src: local('Arial'), local('ArialMT'), local('Liberation Sans'), local('Arimo');
+  size-adjust: 102.5%;
+  ascent-override: 94.63%;
+  descent-override: 24.39%;
+  line-gap-override: 0%;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+2013-2014, U+2018-201E, U+2022, U+2026, U+20AC;
+}
+@font-face {
+  font-family: 'Instrument Sans Fallback';
+  font-weight: 600 700;
+  src: local('Arial Bold'), local('Arial-BoldMT'), local('Liberation Sans Bold'), local('Arimo Bold');
+  size-adjust: 98.3%;
+  ascent-override: 98.68%;
+  descent-override: 25.43%;
+  line-gap-override: 0%;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+2013-2014, U+2018-201E, U+2022, U+2026, U+20AC;
+}
+
+/* Dark is in :root; `.light` on <html> overrides it. Nothing outside this file holds a colour, size, corner or shadow
+   value of its own, except the colours people pick for their tags and projects. */
 :root {
-  --diff-ins-fg: #8FE3B4;
-  --diff-ins-bg: rgba(48,164,108,0.16);
-  --diff-del-fg: #FFB4AB;
-  --diff-del-bg: rgba(229,72,77,0.14);
-  --conflict-fg: #F9BD45;
-  --agent-edit-bg: rgba(200,191,255,0.16);
-  --agent-edit-bar: #C8BFFF;
-  --agent-edit-label-fg: #C8BFFF;
-  --agent-edit-label-bg: rgba(200,191,255,0.14);
+  /* ── Surfaces ──────────────────────────────────────────────── */
+  --surface-lowest: #040403;            /* the window ground, the sidebar */
+  --surface-dim: #040403;
+  --surface: #0F0E0D;                   /* the main panel */
+  --surface-container-low: #151412;     /* wells */
+  --surface-container: #1A1916;         /* cards, inputs, menus, dialogs */
+  --surface-container-high: #211F1C;    /* neutral chips, tab track */
+  --surface-container-highest: #2A2723; /* strong neutral */
+  --surface-variant: #2A2723;
+  --raised-bg: #2A2723;                 /* the chosen row of the side menu, the chosen tab: raised, with a hairline and --shadow-card */
+  --surface-bright: var(--outline-variant);
+  --bg-hover: rgba(255,240,215,.05);    /* a hovered area: see-through, so it shows on the page, a well and a card */
+
+  /* ── Text ──────────────────────────────────────────────────── */
+  --on-surface: #EEEAE3;
+  --on-surface-variant: #B4AEA4;
+  --on-background: var(--on-surface);
+  --outline: #A59F94;                   /* quiet text; --muted is the same */
+
+  /* ── Lines ─────────────────────────────────────────────────── */
+  --ghost-border: #2A2723;              /* decoration: card, chip and panel edges, dividers */
+  --outline-variant: #3E3A34;           /* decoration: button line */
+  --input-border: #867F73;              /* 3:1 on every surface: inputs, checkboxes, toggles */
+
+  /* ── Highlight: the one colour a person can change ─────────────
+     Violet here and in `.light`; the others are in the [data-accent] blocks below. Only these five values change. */
+  --hl-fill: #6F60DC;
+  --hl-fill-hover: #6456C6;
+  --hl-soft: #1F1B36;
+  --hl-text: #C3BBFA;
+  --hl-ring: #C3BBFA;
+  /* Fill under white text. In dark the fill is close to the palest surface, so it also carries a line inside its edge. */
+  --accent-fill: var(--hl-fill);
+  --accent-hover: var(--hl-fill-hover);
+  --accent-fill-line: rgba(255,255,255,.2);
+  --on-primary-container: #FFFFFF;
+  /* Text, links and icons that are links. Never a fill: it is pale in dark. */
+  --primary: var(--hl-text);
+  --accent: var(--hl-text);
+  --on-primary: var(--surface-lowest);
+  /* A chosen filter, option, or row on a white list. */
+  --bg-active: var(--hl-soft);
+  --accent-subtle: var(--hl-soft);
+  --accent-muted: var(--hl-soft);
+  --accent-light: var(--hl-soft);
+  /* The focus ring, and the edge of a selected or checked control. */
+  --primary-container: var(--hl-ring);
+  --input-focus: var(--hl-ring);
+  /* A chosen row of a list or a floating list, and the selected row of the task table: a fill, never a bar on one edge.
+     A little stronger than --bg-active, so it reads on a card too; opaque, so a pinned column still hides what scrolls. */
+  --bg-chosen: color-mix(in srgb, var(--primary-container) 12%, var(--bg-active));
+  /* The selected day of the calendar: a soft wash of the highlight over the page. Today keeps its filled disc. */
+  --day-chosen-bg: color-mix(in srgb, var(--primary-container) 12%, var(--surface));
+
+  /* ── Status ─────────────────────────────────────────────────
+     Text and soft fill. These never follow the highlight. A status always shows its icon and its word too. */
+  --status-neutral-fg: #B4AEA4;         /* backlog, to do, P2, P3 */
+  --status-neutral-bg: #211F1C;
+  --status-progress-fg: #8FBCE6;        /* in progress */
+  --status-progress-bg: #14202B;
+  --status-review-fg: #E2B567;          /* in review, waiting on you, P1 */
+  --status-review-bg: #2A210B;
+  --status-done-fg: #7CC593;            /* done, running */
+  --status-done-bg: #132318;
+  --status-blocked-fg: #EE8A73;         /* blocked, overdue, error, P0 */
+  --status-blocked-bg: #311913;
+  --danger-fill: #C2452E;               /* a destructive button, a count badge: white text sits on it */
+
+  /* Older names for the same five. */
+  --status-red: var(--status-blocked-fg);
+  --status-amber: var(--status-review-fg);
+  --status-orange: var(--status-review-fg);
+  --status-yellow: var(--status-review-fg);
+  --status-green: var(--status-done-fg);
+  --status-blue: var(--status-progress-fg);
+  --status-gray: var(--status-neutral-fg);
+  --status-purple: var(--status-neutral-fg); /* purple, teal and pink have no fixed meaning */
+  --status-teal: var(--status-neutral-fg);
+  --status-pink: var(--status-neutral-fg);
+  --danger: var(--status-blocked-fg);
+  --danger-container: var(--status-blocked-bg);
+  --danger-subtle: var(--status-blocked-bg);
+  --error: var(--status-blocked-fg);
+  --error-container: var(--status-blocked-bg);
+  --on-error-container: var(--status-blocked-fg);
+  --warning: var(--status-review-fg);
+  --warning-container: var(--status-review-bg);
+  --warning-subtle: var(--status-review-bg);
+  --success: var(--status-done-fg);
+  --success-container: var(--status-done-bg);
+  --tertiary: var(--status-review-fg);
+  --tertiary-container: var(--status-review-bg);
+  --secondary: var(--on-surface-variant);
+  --secondary-container: var(--surface-container-high);
+  --on-secondary: var(--on-surface);
+
+  /* ── Edits in documents ────────────────────────────────────── */
+  --diff-ins-fg: #8FD7A6;
+  --diff-ins-bg: #122718;
+  --diff-del-fg: #F2A08C;
+  --diff-del-bg: #311913;
+  --conflict-fg: var(--status-review-fg);
+  --agent-edit-bg: #2E2A21;
+  --agent-edit-bar: #B4AEA4;
+  --agent-edit-label-fg: var(--on-surface);
+  --agent-edit-label-bg: var(--agent-edit-bg);
+  /* The 1px line all round a box from an agent (the suggestion banner and card): the bar's colour, softened. */
+  --agent-edit-line: color-mix(in srgb, var(--agent-edit-bar) 35%, transparent);
   --callout-info: var(--primary);
   --callout-warn: var(--status-amber);
   --callout-error: var(--danger);
 
-  /* ── Surface Hierarchy ("No-Line Rule") ────────────────────── */
-  --surface-lowest: #0E0E10;
-  --surface-dim: #131315;
-  --surface: #131315;
-  --surface-container-low: #1C1B1D;
-  --surface-container: #201F22;
-  --surface-container-high: #2A2A2C;
-  --surface-container-highest: #353437;
-  --surface-variant: #353437;
-  --surface-bright: #39393B;
+  /* ── Code, on --surface-container-low ──────────────────────── */
+  --code-comment: #A59F94;
+  --code-keyword: #C9A3E6;
+  --code-string: #98C379;
+  --code-number: #D19A66;
+  --code-type: #E6C07B;
+  --code-function: #7DB5EC;
+  --code-name: #E8838B;
+  --code-pattern: #6CC0CB;
 
-  /* ── Text ──────────────────────────────────────────────────── */
-  --on-surface: #E5E1E4;
-  --on-surface-variant: #C9C4D5;
-  --on-background: #E5E1E4;
-  --outline: #928F9F;
-  --outline-variant: #474553;
+  /* ── People and agents ─────────────────────────────────────── */
+  --agent-square-bg: #322D24;
+  --agent-square-fg: var(--on-surface);
+  --defty-square-bg: #DCD5C8;
+  --defty-square-fg: #1B1A18;
+  --person-tint-1-bg: #4A3B25;
+  --person-tint-1-fg: #F0DDBF;
+  --person-tint-2-bg: #263D30;
+  --person-tint-2-fg: #BFE0CC;
+  --person-tint-3-bg: #37304F;
+  --person-tint-3-fg: #D6CEF5;
+  --person-tint-4-bg: #4C2C24;
+  --person-tint-4-fg: #F4C9BE;
+  --person-tint-5-bg: #25384C;
+  --person-tint-5-fg: #C2D9F0;
+  --person-tint-6-bg: #403A1C;
+  --person-tint-6-fg: #E8DEA8;
 
-  /* ── Primary — Muted Violet ────────────────────────────────── */
-  --primary: #C8BFFF;
-  /* As on master (164). White text does not sit on this: a fill under white text is --accent-fill. */
-  --primary-container: #9080FA;
-  --primary-fixed: #E5DEFF;
-  --primary-fixed-dim: #C8BFFF;
-  --on-primary: #2D0E94;
-  --on-primary-container: #FFFFFF;
+  /* ── Shadows: these three, and no other ────────────────────── */
+  --shadow-card: 0 1px 2px rgba(0,0,0,.35), 0 4px 14px rgba(0,0,0,.18);
+  --shadow-pop: 0 10px 30px rgba(0,0,0,.45);
+  --shadow-dialog: 0 24px 60px rgba(0,0,0,.6);
+  --shadow-sm: var(--shadow-card);
+  --shadow-md: var(--shadow-pop);
+  --shadow-lg: var(--shadow-pop);
+  --glass-shadow: var(--shadow-pop);
 
-  /* ── Secondary ─────────────────────────────────────────────── */
-  --secondary: #C8C0F6;
-  --secondary-container: #494371;
-  --on-secondary: #302A56;
+  /* ── Corners ───────────────────────────────────────────────── */
+  --radius-sm: 6px;    /* record keys, priority, small agent squares, code */
+  --radius-md: 10px;   /* inputs, menus, rows, agent squares */
+  --radius-lg: 10px;
+  --radius-xl: 16px;   /* cards */
+  --radius-2xl: 18px;  /* the panel, dialogs, the message box */
 
-  /* ── Tertiary — Warm Amber ─────────────────────────────────── */
-  --tertiary: #F9BD45;
-  --tertiary-container: #BC8708;
-
-  /* ── Error ──────────────────────────────────────────────────── */
-  --error: #FFB4AB;
-  --error-container: #93000A;
-
-  /* ── Status ─────────────────────────────────────────────────── */
-  --status-red: #E5484D;
-  --status-amber: #F5A623;
-  --status-green: #30A46C;
-  --status-blue: #3B82F6;
-  --status-gray: #5C5C5F;
-  --status-orange: #F97316;
-  --status-purple: #8B5CF6;
-  --status-yellow: #FACC15;
-  --status-teal: #14B8A6;
-  --status-pink: #EC4899;
-
-  /* ── Typography ─────────────────────────────────────────────── */
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  /* ── Type ──────────────────────────────────────────────────── */
+  --font-sans: 'Instrument Sans', 'Instrument Sans Fallback', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: 'Literata Variable', Georgia, 'Times New Roman', serif; /* page, place and document titles only */
   --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
   --font-heading: var(--font-sans);
   --font-body: var(--font-sans);
 
-  /* ── Motion ─────────────────────────────────────────────────── */
+  /* ── Motion: 120 to 200 ms, only on what moves ─────────────── */
   --transition-snappy: 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  /* Micro animations: press, hover and toggles; menus, tabs and panels; screens and sheets. 0 under reduced motion. */
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --motion-slow: 240ms;
+  --ease-enter: cubic-bezier(0.2, 0, 0, 1);   /* a standard ease-out: arrives quickly, settles softly, never overshoots */
+  --ease-leave: cubic-bezier(0.4, 0, 1, 1);   /* quicker away */
+  --motion-rise: 6px;                         /* how far a new screen, toast or message rises as it fades in */
 
-  /* ── Radius — architectural, not bubbly ─────────────────────── */
-  --radius-sm: 0.125rem;
-  --radius-md: 0.25rem;
-  --radius-lg: 0.5rem;
-  --radius-xl: 0.75rem;
-
-  /* ── Glassmorphism ──────────────────────────────────────────── */
-  --glass-bg: rgba(53, 52, 55, 0.7);
-  --glass-blur: blur(12px);
-  --glass-shadow: 0px 8px 24px rgba(0, 0, 0, 0.4);
-
-  /* ── Ghost border (accessibility only) ──────────────────────── */
-  --ghost-border: rgba(71, 69, 83, 0.1);
-
-  /* ═══ LEGACY ALIASES — backwards compat during migration ═══ */
+  /* ── Names by use ──────────────────────────────────────────── */
   --background: var(--surface);
   --foreground: var(--on-surface);
   --foreground-secondary: var(--on-surface-variant);
   --text-primary: var(--on-surface);
   --text-secondary: var(--on-surface-variant);
+  /* Small secondary text on a chosen row or option (below): halfway between the secondary ink and the main one. Made
+     here, from the page's own inks, so a chosen row can re-point --on-surface-variant to it without a cycle. */
+  --quiet-on-chosen: color-mix(in srgb, var(--on-surface) 50%, var(--on-surface-variant));
   --text-tertiary: var(--outline);
   --text-inverse: var(--on-primary-container);
-  /* As on master (164): the accent is --primary-container in both themes, #9080FA here (5.88:1 as text on
-     --surface). A fill under white text uses --accent-fill (164 P11), never this. */
-  --accent: var(--primary-container);
-  --accent-light: var(--accent-subtle);
-  --accent-hover: #9D8FF7;
-  /* Fill behind white text (buttons, active pills, badges): 5.3:1 against
-     white. --accent stays as is; it is also text on dark surfaces (164 P11). */
-  --accent-fill: #6756E0;
-  --accent-muted: rgba(144, 128, 250, 0.15);
-  --accent-subtle: rgba(144, 128, 250, 0.12); /* V21: the accent text on it 4.39 -> 4.60:1 */
   --muted: var(--outline);
+  --muted-bg: var(--surface-container-high);
   --card-bg: var(--surface-container);
+  --glass-bg: var(--surface-container);
+  --glass-blur: none;
   --surface-alias: var(--surface-container-low);
   --border: var(--ghost-border);
   --border-default: var(--ghost-border);
-  --border-strong: rgba(71, 69, 83, 0.2);
-  --input-bg: var(--surface-container-low);
-  --input-border: var(--outline-variant);
-  --input-focus: rgba(144, 128, 250, 0.3);
+  --border-strong: var(--outline-variant);
+  --input-bg: var(--surface-container);
+  --bg-primary: var(--surface);
   --bg-base: var(--surface);
   --bg-surface: var(--surface-container-low);
   --bg-elevated: var(--surface-container);
   --bg-overlay: var(--surface-container-high);
-  --bg-hover: rgba(255,255,255,0.03);
-  --bg-active: rgba(144, 128, 250, 0.12);
-  --sidebar-bg: var(--surface-container-low);
+  --hover-tint: var(--bg-hover);
+  --sidebar-bg: var(--surface-lowest);
   --sidebar-border: transparent;
   --sidebar-hover: var(--bg-hover);
   --sidebar-active: var(--bg-active);
-  --hover-tint: var(--bg-hover);
-  --danger: var(--status-red);
-  /* V21 follow-up: a red fill under white text (count badges, delete buttons): 4.74:1. --danger stays the
-     red for text, which needs the lighter #E5484D on dark surfaces. */
-  --danger-fill: #D93036;
-  --danger-subtle: rgba(229,72,77,0.12);
-  --warning: var(--status-amber);
-  --warning-subtle: rgba(245,166,35,0.14);
-  --success: var(--status-green);
   --avatar-bg: var(--accent-fill);
-  --muted-bg: var(--surface-container);
-  --shadow-sm: 0 1px 2px rgba(0,0,0,0.2);
-  --shadow-md: 0 4px 12px rgba(0,0,0,0.3);
-  --shadow-lg: var(--glass-shadow);
-  --bg-primary: var(--surface);
   --pinned-bg: var(--surface-container-low);
   --pinned-divider: var(--border-default);
+  /* A quote in chat, a thread, a document or Knowledge: a soft panel, never a bar on one edge. In dark a
+     well (container-low) is about 1.05:1 on the page and cannot be seen; container-high is about 1.17:1.
+     Light and print keep the well. */
+  --quote-bg: var(--surface-container-high);
 }
 
-/* ── Light mode — minimal override ───────────────────────────── */
+/* ── Light ───────────────────────────────────────────────────── */
 .light {
-  --diff-ins-fg: #0E6B42;
-  --diff-ins-bg: rgba(22,131,86,0.10);
-  --diff-del-fg: #A3221B;
-  --diff-del-bg: rgba(179,38,30,0.08);
-  --conflict-fg: #8A5A00;
-  --agent-edit-bg: rgba(106,89,224,0.10);
-  --agent-edit-bar: #6A59E0;
-  --agent-edit-label-fg: #5B49D6;
-  --agent-edit-label-bg: rgba(106,89,224,0.12);
+  --surface-lowest: #ECE8E0;
+  --surface-dim: #ECE8E0;
+  --surface: #FBFAF7;
+  --surface-container-low: #F4F1EB;
+  --surface-container: #FFFFFF;
+  --surface-container-high: #EEEAE3;
+  --surface-container-highest: #E6E0D6;
+  --surface-variant: #E6E0D6;
+  --raised-bg: #FFFFFF;
+  --bg-hover: rgba(118,80,5,.08);
 
-  --surface-lowest: #FBFBFC;
-  --surface-dim: #F6F6F8;
-  --surface: #FFFFFF;
-  --surface-container-low: #F7F7FA;
-  --surface-container: #F1F1F5;
-  --surface-container-high: #E8E8EF;
-  --surface-container-highest: #DDDEE8;
-  --surface-variant: #E5E5EC;
-  --surface-bright: #D7D8E3;
-  --on-surface: #1C1C1E;
-  --on-surface-variant: #555560;
-  --error: #B3261E;
-  --outline: #686873; /* V21: was #7E7E8A (3.56-4.01:1) */
-  --outline-variant: #D5D5DD;
-  /* V21: --primary was #6A59E0 (selected nav 4.16:1). --primary-container is as on master (164); a fill under
-     white text is --accent-fill. */
-  --primary: #5F4EDB;
-  --primary-container: #7C6BF0;
-  --on-primary-container: #FFFFFF;
-  --accent: var(--primary-container);
-  --ghost-border: rgba(20,20,30,0.08);
-  --border-strong: rgba(20,20,30,0.14);
-  --glass-bg: rgba(255, 255, 255, 0.84);
-  --glass-shadow: 0 18px 44px rgba(20, 20, 30, 0.13);
-  --accent-hover: #6F5EEA;
-  --accent-fill: #6A59E0; /* 5.1:1 against white */
-  --accent-muted: rgba(124, 107, 240, 0.12);
-  --accent-subtle: rgba(124, 107, 240, 0.12);
-  --danger-subtle: rgba(229,72,77,0.10);
-  --warning-subtle: rgba(183,121,0,0.12);
-  --bg-hover: rgba(20,20,30,0.045);
-  --bg-active: rgba(124, 107, 240, 0.12);
-  --hover-tint: var(--bg-hover);
-  --status-red: #D93036; /* V21: white on #E5484D is 3.91:1 */
-  --status-amber: #B77900;
-  --status-green: #12704A; /* V21: was #168356 ("Online" 3.72:1) */
-  --status-orange: #C45A08;
-  --status-purple: #6B4EDB;
-  --status-yellow: #A16207;
-  --status-teal: #0F766E;
-  --status-pink: #BE185D;
-  --shadow-sm: 0 1px 2px rgba(20,20,30,0.08);
-  --shadow-md: 0 8px 20px rgba(20,20,30,0.11);
-  --shadow-lg: var(--glass-shadow);
-  --pinned-bg: var(--surface-container);
-  --pinned-divider: var(--border-default);
+  --on-surface: #24221F;
+  --on-surface-variant: #57524A;
+  --outline: #69635A;
+
+  --ghost-border: #E6E0D6;
+  --outline-variant: #D2CABC;
+  --input-border: #857E71;
+
+  --hl-fill: #5F4FD1;
+  --hl-fill-hover: #5647BC;
+  --hl-soft: #E8E5F8;
+  --hl-text: #4A3BB0;
+  --hl-ring: #5F4FD1;
+  --accent-fill-line: transparent;
+  --day-chosen-bg: color-mix(in srgb, var(--primary-container) 9%, var(--surface));
+  --quote-bg: var(--surface-container-low);
+
+  --status-neutral-fg: #57524A;
+  --status-neutral-bg: #EEEAE3;
+  --status-progress-fg: #2C5E8F;
+  --status-progress-bg: #E0EAF3;
+  --status-review-fg: #8A5812;
+  --status-review-bg: #F6E9CF;
+  --status-done-fg: #33693F;
+  --status-done-bg: #DFEEDF;
+  --status-blocked-fg: #AE3E2A;
+  --status-blocked-bg: #F9E1DB;
+  --danger-fill: #AE3E2A;
+
+  --diff-ins-fg: #1F5C38;
+  --diff-ins-bg: #DCEFE0;
+  --diff-del-fg: #93301F;
+  --diff-del-bg: #FAE0DA;
+  --agent-edit-bg: #EAE3D3;
+  --agent-edit-bar: #57524A;
+
+  --code-comment: #69635A;
+  --code-keyword: #7A3E9D;
+  --code-string: #3F6B2A;
+  --code-number: #8A4B0F;
+  --code-type: #73560B;
+  --code-function: #23609C;
+  --code-name: #A83240;
+  --code-pattern: #1B6670;
+
+  --agent-square-bg: #EAE3D3;
+  --defty-square-bg: #3B362F;
+  --defty-square-fg: #FBFAF7;
+  --person-tint-1-bg: #EBDCC8;
+  --person-tint-1-fg: #5E4420;
+  --person-tint-2-bg: #D5E4DA;
+  --person-tint-2-fg: #27503A;
+  --person-tint-3-bg: #DCD8EC;
+  --person-tint-3-fg: #463A78;
+  --person-tint-4-bg: #F0D9D3;
+  --person-tint-4-fg: #7A3324;
+  --person-tint-5-bg: #D6E1EC;
+  --person-tint-5-fg: #264C73;
+  --person-tint-6-bg: #E6E1C9;
+  --person-tint-6-fg: #544B1B;
+
+  --shadow-card: 0 1px 2px rgba(60,45,20,.06), 0 4px 14px rgba(60,45,20,.06);
+  --shadow-pop: 0 10px 30px rgba(60,45,20,.12);
+  --shadow-dialog: 0 24px 60px rgba(60,45,20,.22);
+}
+
+/* ── The other five highlights: dark, then light ─────────────────
+   `data-accent` is on <html>, beside `light` or `dark`. The light block comes second, so it wins in light. */
+:root[data-accent="moss"] {
+  --hl-fill: #45785B;
+  --hl-fill-hover: #3E6C52;
+  --hl-soft: #17231C;
+  --hl-text: #A3CCB2;
+  --hl-ring: #A3CCB2;
+}
+.light[data-accent="moss"] {
+  --hl-fill: #3D6B52;
+  --hl-fill-hover: #37604A;
+  --hl-soft: #E2ECE4;
+  --hl-text: #2E5840;
+  --hl-ring: #3D6B52;
+}
+:root[data-accent="blue"] {
+  --hl-fill: #3F72BE;
+  --hl-fill-hover: #3967AB;
+  --hl-soft: #141E2F;
+  --hl-text: #A9C5F0;
+  --hl-ring: #A9C5F0;
+}
+.light[data-accent="blue"] {
+  --hl-fill: #2F63B0;
+  --hl-fill-hover: #2A599E;
+  --hl-soft: #E1E9F5;
+  --hl-text: #244E8C;
+  --hl-ring: #2F63B0;
+}
+:root[data-accent="plum"] {
+  --hl-fill: #A0527F;
+  --hl-fill-hover: #904A72;
+  --hl-soft: #2A1923;
+  --hl-text: #E9B3D0;
+  --hl-ring: #E9B3D0;
+}
+.light[data-accent="plum"] {
+  --hl-fill: #8A3F6B;
+  --hl-fill-hover: #7C3960;
+  --hl-soft: #F4E3EC;
+  --hl-text: #70305A;
+  --hl-ring: #8A3F6B;
+}
+:root[data-accent="teal"] {
+  --hl-fill: #2C7883;
+  --hl-fill-hover: #286C76;
+  --hl-soft: #0E2124;
+  --hl-text: #93D0D8;
+  --hl-ring: #93D0D8;
+}
+.light[data-accent="teal"] {
+  --hl-fill: #1C6A73;
+  --hl-fill-hover: #195F68;
+  --hl-soft: #DAEBED;
+  --hl-text: #14525A;
+  --hl-ring: #1C6A73;
+}
+:root[data-accent="graphite"] {
+  --hl-fill: #756F65;
+  --hl-fill-hover: #69645B;
+  --hl-soft: #2F2C27;
+  --hl-text: #DAD4C9;
+  --hl-ring: #DAD4C9;
+}
+.light[data-accent="graphite"] {
+  --hl-fill: #45413B;
+  --hl-fill-hover: #3E3A35;
+  --hl-soft: #E6E0D6;
+  --hl-text: #2F2C28;
+  --hl-ring: #45413B;
+}
+
+/* An unknown address has no path the first-paint script can name. It is violet from the first paint all the same,
+   until DefaultHighlight takes the attribute off. The values are those of `:root` and `.light` above. */
+:root[data-accent]:has([data-default-highlight]) {
+  --hl-fill: #6F60DC;
+  --hl-fill-hover: #6456C6;
+  --hl-soft: #1F1B36;
+  --hl-text: #C3BBFA;
+  --hl-ring: #C3BBFA;
+}
+.light[data-accent]:has([data-default-highlight]) {
+  --hl-fill: #5F4FD1;
+  --hl-fill-hover: #5647BC;
+  --hl-soft: #E8E5F8;
+  --hl-text: #4A3BB0;
+  --hl-ring: #5F4FD1;
 }
 
 /* ── Base Styles ─────────────────────────────────────────────── */
-* {
-  transition-property: color, background-color, border-color, box-shadow, opacity;
-  transition-duration: 150ms;
-  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
-}
-
 html {
   /* Sticky app header is ~3.5rem; pad anchor jumps + scroll-into-view so
      content doesn't land hidden behind the header. */
@@ -240,12 +445,45 @@ body {
 /* ── Typography vocabulary (ported from marketing site) ───────
    Use these instead of reinventing inline `text-2xl font-semibold`
    six different ways per page. */
-.eyebrow {
-  text-transform: uppercase;
-  font-size: 0.6875rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+/* Titles: the only places for the serif. */
+.deft-page-title,
+.deft-place-title,
+.deft-doc-title {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-optical-sizing: auto;
+  letter-spacing: normal;
+}
+.deft-page-title { font-size: 1.8125rem; line-height: 2.25rem; }   /* 29/36 */
+.deft-place-title { font-size: 1.4375rem; line-height: 1.75rem; }  /* 23/28: a channel or project name */
+.deft-doc-title { font-size: 2rem; line-height: 2.375rem; }        /* 32/38 */
+
+.deft-section-title { font-size: 1rem; line-height: 1.375rem; font-weight: 600; } /* 16/22 */
+
+/* Labels and times: 12/16, in sentence case. */
+.eyebrow,
+.deft-muted-label,
+.deft-label {
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 500;
   color: var(--outline);
+}
+
+/* A record key such as BCN-17. */
+.deft-key {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  line-height: 0.875rem;
+}
+
+/* Instrument Sans has uneven digits unless asked: in a column, a counter or a time they must line up. */
+.deft-num,
+.deft-key,
+table,
+time,
+[role="gridcell"] {
+  font-variant-numeric: tabular-nums;
 }
 
 .display {
@@ -279,7 +517,7 @@ body {
 }
 .card-lift:hover {
   transform: translateY(-2px);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-card);
 }
 
 /* ── Pulse for live/in-progress status dots ───────────────────
@@ -287,9 +525,15 @@ body {
    activity rows, anywhere "this is happening now" needs to read. */
 @keyframes status-pulse {
   0%, 100% { opacity: 1; }
-  50% { opacity: 0.5; }
+  50% { opacity: 0.75; }
 }
 .status-pulse { animation: status-pulse 2s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .status-pulse { animation: none; }
+  .card-lift { transition: none; }
+  .card-lift:hover { transform: none; }
+}
 
 /* ── Pinned messages ──────────────────────────────────────────── */
 div.pinned-bar {
@@ -320,6 +564,10 @@ div.pinned-dropdown-item + div.pinned-dropdown-item {
 .no-scrollbar::-webkit-scrollbar { display: none; }
 
 /* ── Focus — sharp precision ring ────────────────────────────── */
+/* The dots of a password are Inter's: round, and evenly spaced. Only once something is typed, so a hint stays in the
+   interface face. */
+input[type="password"]:not(:placeholder-shown) { font-family: 'Inter', system-ui, sans-serif; }
+
 input:focus, textarea:focus {
   outline: none;
   /* DOCS-UI verify2 V21: a solid ring (3:1 on every surface); rgba(144,128,250,.3) was 1.61 dark, 1.33 light. */
@@ -331,6 +579,18 @@ input:focus, textarea:focus {
   outline-offset: 2px;
 }
 
+/* ── Controls ────────────────────────────────────────────────────
+   One set for the whole app. Each has rest, hover, focus, pressed and disabled; what can be chosen has a chosen state that
+   still answers to the pointer; what can wait (button, icon, pill, tab, chip, menu item) shows a ring for aria-busy="true".
+   Off is a quiet pair of colours that still reads, never half strength.
+   The focus ring keeps 2 px of air: outside the edge, or inside it where a box around the control would cut it off.
+     .deft-btn      + -primary (one per decision), -secondary, -ghost, -danger; -sm for 28 px
+     .deft-tabs     switches between views; use <SegmentedTabs>, or .deft-tab on links with aria-current
+     .deft-pill     a filter: on or off with data-active
+     .deft-chip     a tag, a reaction, a fact; .deft-count a number beside a label
+     .deft-input    inputs, text areas and selects
+     .deft-list-row a row on white; .deft-nav-row a place in the side menu
+     .deft-soft-card the one floating card; .deft-menu-surface and .deft-menu-item menus */
 .deft-pill {
   display: inline-flex;
   flex: 0 0 auto;
@@ -339,40 +599,65 @@ input:focus, textarea:focus {
   justify-content: center;
   gap: 0.375rem;
   border-radius: 999px;
-  padding: 0.375rem 0.75rem;
+  padding: 0.25rem 0.75rem;
   color: var(--text-secondary);
-  background: var(--surface-container-low);
-  border: 1px solid var(--border-default);
+  background: var(--surface-container);
+  border: 1px solid var(--outline-variant);
   font-size: 0.75rem;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  transition: opacity 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@media (pointer: coarse), (max-width: 720px) {
-  .deft-pill { min-height: 44px; }
+  font-weight: 500;
+  line-height: 1rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  /* scale: the press gives a little (motion 170); this rule is outside the layers, so it says so here. */
+  transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy), scale var(--motion-fast) var(--ease-enter);
 }
 
 .deft-pill > svg {
   flex-shrink: 0;
 }
 
-/* Pills darken on hover rather than fade: a fade lets the page show through
-   a filled pill and drops its white text below 4.5:1 (4.07:1 at 0.88). */
-.deft-pill:hover { filter: brightness(0.92); }
-
-.deft-pill[data-active="true"],
-.deft-pill-active {
-  color: #fff;
-  background: var(--accent-fill);
-  border-color: transparent;
+.deft-pill:hover:not(:where(:disabled, [aria-disabled="true"])) {
+  background: var(--bg-hover);
+  border-color: var(--input-border);
+  color: var(--on-surface);
 }
+.deft-pill:active:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-highest); }
+.deft-pill:is(:disabled, [aria-disabled="true"]) { cursor: not-allowed; }
+.deft-pill:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { color: var(--outline); background: var(--surface-container-low); border-color: var(--outline-variant); }
 
-/* V21 re-review: the hover fade (opacity .88) would composite the white text and the fill against the page and drop
-   the active pill below 4.5:1 (4.24 dark, 4.44 light), so the active pill keeps full opacity on hover. */
-.deft-pill[data-active="true"]:hover,
-.deft-pill-active:hover { opacity: 1; }
+/* A filter that is on. `!important`: some screens still set the old solid fill and white text inline, and the two must
+   never mix. It goes when the last of them has moved to SegmentedTabs or .deft-btn. */
+.deft-pill[data-active="true"] {
+  color: var(--primary) !important;
+  background: var(--bg-active) !important;
+  border-color: var(--primary-container) !important;
+  font-weight: 600;
+}
+.deft-pill[data-active="true"]:hover:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 6%, var(--bg-active)) !important; }
+.deft-pill[data-active="true"]:active:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 12%, var(--bg-active)) !important; }
+.deft-pill[data-active="true"]:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { color: var(--outline) !important; border-color: var(--outline-variant) !important; }
+
+/* The older name of the main button, on the two screens that still use it. */
+.deft-pill-active,
+.deft-pill-active:is(:hover, :active):not(:where(:disabled, [aria-disabled="true"])) {
+  color: var(--on-primary-container);
+  background: var(--accent-fill);
+  border-color: var(--accent-fill-line);
+  font-weight: 600;
+}
+.deft-pill-active:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--accent-hover); }
+.deft-pill-active:active:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--accent-hover) 88%, var(--deft-press-ink)); border-color: var(--deft-press-line); }
+
+/* A filled button gets darker when pressed. Only the fill does: in dark the line around it gets brighter, so the edge keeps
+   3:1 on every surface. */
+.deft-btn-primary, .deft-btn-danger, .deft-pill-active {
+  --deft-press-ink: var(--surface-lowest);
+  --deft-press-line: color-mix(in srgb, var(--on-primary-container) 30%, transparent);
+}
+.light :is(.deft-btn-primary, .deft-btn-danger, .deft-pill-active) {
+  --deft-press-ink: var(--on-surface);
+  --deft-press-line: var(--accent-fill-line);
+}
 
 .deft-pill-icon {
   width: 2.25rem;
@@ -382,9 +667,39 @@ input:focus, textarea:focus {
 }
 
 .deft-soft-card {
-  border-radius: 1rem;
-  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--ghost-border);
   background: var(--surface-container);
+  box-shadow: var(--shadow-card);
+}
+/* A card that is itself a link or a button. */
+a.deft-soft-card,
+button.deft-soft-card { transition: border-color var(--transition-snappy); }
+a.deft-soft-card:hover,
+button.deft-soft-card:hover { border-color: var(--input-border); }
+a.deft-soft-card:active,
+button.deft-soft-card:active { background: var(--surface-container-low); }
+button.deft-soft-card:disabled { background: var(--surface-container-low); color: var(--outline); box-shadow: none; cursor: not-allowed; }
+
+/* ── Tinted boxes (170): colour on the whole surface, a 1px line of the same colour all round, the same corner
+   everywhere. Never a bar on one edge. ─────────────────────────────────────────────────────────────────────────────
+   A calendar item: its source's pair, set as --cal-fg and --cal-bg where it is drawn (lib/calendar.ts ITEM_TINTS). The
+   line is inside the box (a shadow, not a border), so the text keeps its place; touching and overlapping events stay
+   apart in both modes. A 6px dot in --cal-fg goes before the title where the box is wide enough. */
+.deft-cal-item {
+  background: var(--cal-bg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cal-fg) 30%, transparent);
+}
+/* The month's task chip is the shared calendar task card: here it wears the task's pair, with its own 1px border. */
+.deft-cal-task > div > button {
+  background: var(--cal-bg);
+  border-color: color-mix(in srgb, var(--cal-fg) 30%, transparent);
+}
+.deft-cal-task > div > button:hover { border-color: color-mix(in srgb, var(--cal-fg) 60%, transparent); }
+/* A box from an agent: the suggestion banner and the suggestion card. Its avatar or pen says who it is from. */
+.deft-agent-note {
+  background: var(--agent-edit-bg);
+  border: 1px solid var(--agent-edit-line);
 }
 
 /* DOCS-UI polish3 P18: a change list (the phone review sheet, the approval card) on touch. The checkbox's 44 px target
@@ -397,34 +712,79 @@ input:focus, textarea:focus {
 }
 
 @layer components {
+/* A label is one line where there is room, and wraps where there is not, also one long word. The width keeps a crowded row
+   from squeezing a short label instead of the text beside it; in a grid or a column the control still fills its place. */
+.deft-btn, .deft-pill, .deft-chip { width: max-content; }
+:where(.grid, .flex-col) > :is(.deft-btn, .deft-pill, .deft-chip) { width: auto; }
 .deft-btn {
+  flex-shrink: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: center;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: .375rem;
-  min-height: 36px;
-  padding: 0 .8rem;
-  border-radius: 10px;
+  min-height: 32px;
+  padding: 6px 15px;
+  border-radius: 999px;
   font-size: 13px;
   font-weight: 500;
+  line-height: 18px;
   border: 1px solid transparent;
-  white-space: nowrap;
+  transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy);
 }
-.deft-btn-sm { min-height: 30px; }
-.deft-btn-primary { background: var(--accent-fill); color: var(--on-primary-container); font-weight: 600; }
-.deft-btn-secondary { background: var(--surface-container-high); border-color: var(--outline-variant); color: var(--on-surface); }
+.deft-btn > svg { flex-shrink: 0; }
+.deft-btn-sm { min-height: 28px; padding: 4px 11px; }
+.deft-btn-primary { background: var(--accent-fill); color: var(--on-primary-container); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent-fill-line); }
+.deft-btn-primary:hover:not(:disabled, [aria-disabled="true"]) { background: var(--accent-hover); }
+.deft-btn-secondary { background: var(--surface-container); border-color: var(--outline-variant); color: var(--on-surface); }
+.deft-btn-secondary:hover:not(:disabled, [aria-disabled="true"]) { background: var(--surface-container-low); border-color: var(--input-border); }
 .deft-btn-ghost { background: transparent; color: var(--on-surface-variant); }
-.deft-btn-danger { color: var(--danger); }
-.deft-btn:disabled, .deft-btn[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+.deft-btn-ghost:hover:not(:disabled, [aria-disabled="true"]) { background: var(--surface-container-high); color: var(--on-surface); }
+/* Deletes or removes something for good. Its label is the verb. */
+.deft-btn-danger { background: var(--danger-fill); color: var(--on-primary-container); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent-fill-line); }
+.deft-btn-danger:hover:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, var(--danger-fill) 94%, var(--deft-press-ink)); }
+.deft-btn-primary:active:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, var(--accent-hover) 88%, var(--deft-press-ink)); box-shadow: inset 0 0 0 1px var(--deft-press-line); }
+.deft-btn-danger:active:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, var(--danger-fill) 82%, var(--deft-press-ink)); box-shadow: inset 0 0 0 1px var(--deft-press-line); }
+.deft-btn-secondary:active:not(:disabled, [aria-disabled="true"]),
+.deft-btn-ghost:active:not(:disabled, [aria-disabled="true"]) { background: var(--surface-container-highest); }
+/* Off. A button that is working is off too, and keeps its own colours. */
+.deft-btn:is(:disabled, [aria-disabled="true"]) { cursor: not-allowed; }
+.deft-btn:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { background: var(--surface-container-high); border-color: transparent; color: var(--outline); box-shadow: none; }
+.deft-btn-ghost:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { background: transparent; }
 .deft-control-sm { min-height: 32px; min-width: 32px; }
 .deft-control-md { min-height: 36px; min-width: 36px; }
 .deft-control-lg { min-height: 40px; min-width: 40px; }
-/* Accessibility floor must win over utilities and desktop size modifiers. */
+/* Accessibility floor must win over utilities and desktop size modifiers. Whatever has fully round ends and words (a
+   button, a pill, a chip, a tab) is not as tall as the floor: it has its own rule below, a slimmer box with the same
+   44 px tap area. Square-cornered controls, rows and fields, and round icon buttons, stay 44 px to the eye. */
 @media (pointer: coarse), (max-width: 720px) {
-  .deft-btn, .deft-control, .deft-icon-button, .deft-pill {
+  .deft-control, .deft-icon-button, .deft-menu-item, .deft-list-row, .deft-nav-row, .deft-input {
     min-height: 44px !important;
     min-width: 44px !important;
   }
+  .deft-btn { min-width: 44px !important; } /* as wide as before, so two side by side never share a tap area */
+  /* A button with no side padding is a circle round an icon: an icon button. */
+  .deft-btn:where(.p-0, .px-0, .\!p-0, .\!px-0) { min-height: 44px !important; }
+  /* Round ends: 32 px high under a finger, and a tap over 44 by 44, from an unseen ::after that reaches past the box
+     wherever it is smaller than that. .deft-slim gives the same to a round-ended button that has none of these classes.
+     This beats a utility such as `min-h-11!`: of two !important rules the earlier cascade layer wins. */
+  .deft-pill, .deft-tab, button.deft-chip, a.deft-chip, .deft-slim, .deft-btn:not(.p-0, .px-0, .\!p-0, .\!px-0) {
+    position: relative; /* for the ::after; a utility that places the control (absolute, sticky) still wins */
+    min-height: 32px !important;
+  }
+  /* At least 36 px wide, so two narrow ones 8 px apart keep their tap areas clear of each other. */
+  .deft-pill, .deft-tab, button.deft-chip, a.deft-chip, .deft-slim:not(.deft-btn, .deft-control) { min-width: 36px !important; }
+  :is(.deft-pill, .deft-tab, button.deft-chip, a.deft-chip, .deft-slim, .deft-btn:not(.p-0, .px-0, .\!p-0, .\!px-0))::after {
+    content: '';
+    position: absolute;
+    inset: min(0px, calc(50% - 22px));
+  }
+  /* A button inside a chip (its remove "×"): small to the eye and 44 by 44 to a finger, so the chip stays a pill. */
+  .deft-chip > button { position: relative; flex: none; width: 24px !important; height: 24px !important; min-width: 24px !important; min-height: 24px !important; }
+  .deft-chip > button::after { content: ''; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; translate: -50% -50%; }
+  .deft-chip:has(> button) { height: 32px; }
   /* A row's main link (DOCS-UI verify V20): on touch the whole row (position: relative) is its target. The row's
      other buttons sit above it (position: relative; z-index: 1). On a fine pointer only the link's text is. */
   .deft-row-link::after {
@@ -436,51 +796,396 @@ input:focus, textarea:focus {
 
 .deft-icon-button {
   display: inline-flex;
-  min-width: 2.5rem;
-  min-height: 2.5rem;
+  width: fit-content; /* a column would stretch it to its own width */
+  min-width: 2rem;
+  min-height: 2rem;
   align-items: center;
   justify-content: center;
-  border-radius: 0.75rem;
+  border-radius: 999px;
   color: var(--on-surface-variant);
   background: transparent;
-  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-              color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-              opacity 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color var(--transition-snappy), color var(--transition-snappy);
+}
+/* Open: its disc stays. On (a star): the icon alone says so, so a list of them is not a column of discs. */
+.deft-icon-button[aria-expanded="true"] { background: var(--surface-container-high); }
+.deft-icon-button:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-high); color: var(--on-surface); }
+.deft-icon-button:active:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-highest); }
+.deft-icon-button:is([aria-expanded="true"], [aria-pressed="true"]) { color: var(--primary); }
+.deft-icon-button:is([aria-expanded="true"], [aria-pressed="true"]):hover:not(:where(:disabled, [aria-disabled="true"])) { color: var(--primary); }
+.deft-icon-button:is(:disabled, [aria-disabled="true"]) { cursor: not-allowed; }
+.deft-icon-button:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { color: var(--outline); }
+/* Busy: a small ring before the label, or in place of the icon. Not for an icon that is a toggle: the icon is its state,
+   and shows the new one at once. */
+:is(.deft-btn, .deft-icon-button, .deft-pill, .deft-tab, .deft-chip, .deft-menu-item)[aria-busy="true"] { cursor: progress; }
+.deft-icon-button[aria-busy="true"]:not([aria-pressed]) > svg { display: none; }
+.deft-btn[aria-busy="true"]::before,
+.deft-pill[aria-busy="true"]::before,
+.deft-tab[aria-busy="true"]::before,
+.deft-chip[aria-busy="true"]::before,
+.deft-menu-item[aria-busy="true"]::before,
+.deft-icon-button[aria-busy="true"]:not([aria-pressed])::before {
+  content: "";
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 999px;
+  animation: deft-busy 800ms linear infinite;
 }
 
-.deft-icon-button:hover {
-  background: var(--bg-hover);
+/* ── Tabs: the one switch between views ──
+   The track hugs its tabs and scrolls inside itself when they do not fit. Its 4 px edge is where a tab's focus ring
+   shows. The chosen tab is raised; the bold copy of its label (::after) holds its width, so nothing shifts. */
+.deft-tabs {
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--surface-container-high);
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+}
+.deft-tab {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 0 14px;
+  border-radius: 999px;
+  color: var(--on-surface-variant);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+  scroll-margin-inline: 4px;   /* room for the focus ring when the browser scrolls to a link */
+  transition: color var(--transition-snappy), background-color var(--transition-snappy);
+}
+.deft-tab > svg { flex-shrink: 0; }
+.deft-tab:hover:not(:where(:disabled, [aria-disabled="true"])) { color: var(--on-surface); background: var(--surface-container-highest); }
+.deft-tab:active:not(:where(:disabled, [aria-disabled="true"])) { color: var(--primary); }
+.deft-tab:focus-visible { z-index: 1; }
+.deft-tab:is([aria-selected="true"], [aria-current]:not([aria-current="false"])) {
+  background: var(--raised-bg);
   color: var(--on-surface);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px var(--ghost-border), var(--shadow-card);
+}
+.deft-tab:is([aria-selected="true"], [aria-current]:not([aria-current="false"])) > svg { color: var(--primary); }
+.deft-tab:is([aria-selected="true"], [aria-current]:not([aria-current="false"])):hover:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 6%, var(--raised-bg)); }
+.deft-tab:is([aria-selected="true"], [aria-current]:not([aria-current="false"])):active:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 12%, var(--raised-bg)); color: var(--primary); }
+.deft-tab:is(:disabled, [aria-disabled="true"]) { cursor: not-allowed; }
+.deft-tab:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { color: var(--outline); }
+.deft-tab-label { display: grid; min-width: 0; }
+.deft-tab-label > span { overflow: hidden; text-overflow: ellipsis; }
+.deft-tab-label::after { content: attr(data-label); height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+
+/* A number beside a label. */
+.deft-count {
+  display: inline-block;
+  flex: none;
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--surface-container-highest);
+  color: var(--on-surface-variant);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.deft-tab:is([aria-selected="true"], [aria-current]:not([aria-current="false"])) > .deft-count { background: var(--surface-container-high); color: var(--on-surface); }
+
+/* A tag, a fact, a reaction. Only a button or a link answers to the pointer. */
+.deft-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 9px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 999px;
+  background: var(--surface-container);
+  color: var(--on-surface-variant);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.deft-chip > svg { flex-shrink: 0; }
+button.deft-chip, a.deft-chip { justify-content: center; transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy); }
+button.deft-chip:hover:not(:where(:disabled, [aria-disabled="true"])), a.deft-chip:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--bg-hover); border-color: var(--input-border); color: var(--on-surface); }
+button.deft-chip:active:not(:where(:disabled, [aria-disabled="true"])), a.deft-chip:active:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-highest); }
+.deft-chip:is([aria-pressed="true"], [data-selected]:not([data-selected="false"])) { background: var(--bg-active); border-color: var(--primary-container); color: var(--primary); font-weight: 600; }
+:is(button, a).deft-chip:is([aria-pressed="true"], [data-selected]:not([data-selected="false"])):hover:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 6%, var(--bg-active)); border-color: var(--primary-container); color: var(--primary); }
+:is(button, a).deft-chip:is([aria-pressed="true"], [data-selected]:not([data-selected="false"])):active:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 12%, var(--bg-active)); }
+.deft-chip:is(:disabled, [aria-disabled="true"]) { cursor: not-allowed; }
+.deft-chip:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { background: var(--surface-container-low); border-color: var(--outline-variant); color: var(--outline); }
+.deft-chip:is([aria-pressed="true"], [data-selected]:not([data-selected="false"])):is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { background: var(--bg-active); }
+
+/* Inputs, text areas, selects. data-matched: a typed word that is the one asked for. */
+.deft-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-md);
+  background: var(--input-bg);
+  color: var(--on-surface);
+  font-size: 14px;
+  line-height: 21px;
+  color-scheme: dark; /* the browser's own parts: the calendar and the clock of a date or time field */
+  transition: border-color var(--transition-snappy);
+}
+.light .deft-input { color-scheme: light; }
+textarea.deft-input { padding-block: 7px; }
+.deft-input:hover:not(:where(:disabled, [aria-disabled="true"])) { border-color: var(--on-surface-variant); }
+.deft-input:active:not(:where(:disabled, [aria-disabled="true"])), .deft-input:focus-visible { border-color: var(--primary-container); }
+.deft-input[aria-invalid="true"] { border-color: var(--error); }
+.deft-input[data-matched="true"] { border-color: var(--status-done-fg); }
+.deft-input:is(:disabled, [aria-disabled="true"]) { background: var(--surface-container-low); border-color: var(--outline-variant); color: var(--outline); -webkit-text-fill-color: currentColor; opacity: 1; cursor: not-allowed; }
+
+/* A row in a list that sits on white. Chosen: a soft fill and heavier text (no bar on an edge); an outline when colours
+   are forced. */
+.deft-list-row {
+  position: relative;
+  min-height: 36px;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+  color: var(--on-surface);
+  font-size: 14px;
+  line-height: 20px;
+  transition: background-color var(--transition-snappy);
+}
+.deft-list-row:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--bg-hover); }
+.deft-list-row:active:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-high); }
+.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]) { background: var(--bg-chosen); font-weight: 600; }
+/* On the stronger chosen fill the quiet and secondary inks fall under 4.5:1 for small text, more so on the hover, focus
+   and press fills below (6% and 12% of --on-surface mixed in). Inside a chosen row or option every one of them is the
+   chosen row's quiet ink (made on :root, so this is no cycle), which keeps 4.5:1 in every state. A switched-off row
+   keeps its dim ink. */
+:is(.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]), .deft-option-chosen, .task-table-row[data-selected="true"]):not(:where(:disabled, [aria-disabled="true"])) {
+  --on-surface-variant: var(--quiet-on-chosen);
+  --text-secondary: var(--quiet-on-chosen);
+  --foreground-secondary: var(--quiet-on-chosen);
+  --outline: var(--quiet-on-chosen);
+  --text-tertiary: var(--quiet-on-chosen);
+  --muted: var(--quiet-on-chosen);
+}
+.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]):not(:where(:disabled, [aria-disabled="true"])) { color: var(--on-surface); }
+.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]):hover:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 6%, var(--bg-chosen)); }
+.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]):active:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 12%, var(--bg-chosen)); }
+.deft-list-row:is(:disabled, [aria-disabled="true"]) { color: var(--outline); cursor: not-allowed; }
+
+/* A place in the side menu. The open one is raised off the ground, with no violet fill. */
+.deft-nav-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  color: var(--on-surface-variant);
+  font-size: 13px;
+  line-height: 18px;
+  text-align: start;
+  transition: color var(--transition-snappy), background-color var(--transition-snappy);
+}
+.deft-nav-row > svg { flex-shrink: 0; }
+.deft-nav-row:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-high); color: var(--on-surface); }
+:where(.light) .deft-nav-row:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-highest); }
+.deft-nav-row:active:not(:where(:disabled, [aria-disabled="true"])) { color: var(--primary); }
+.deft-nav-row[aria-current]:not([aria-current="false"]) {
+  background: var(--raised-bg);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px var(--ghost-border), var(--shadow-card);
+}
+.deft-nav-row[aria-current]:not([aria-current="false"]):not(:where(:disabled, [aria-disabled="true"])) { color: var(--on-surface); }
+.deft-nav-row[aria-current]:not([aria-current="false"]):not(:where(:disabled, [aria-disabled="true"])) > svg { color: var(--primary); }
+.deft-nav-row[aria-current]:not([aria-current="false"]):hover:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 6%, var(--raised-bg)); }
+.deft-nav-row[aria-current]:not([aria-current="false"]):active:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 12%, var(--raised-bg)); color: var(--primary); }
+.deft-nav-row:is(:disabled, [aria-disabled="true"]) { color: var(--outline); cursor: not-allowed; }
+
+/* Behind a dialog or a sheet: the page, dimmed and not blurred. */
+.deft-scrim { background: color-mix(in srgb, var(--surface-lowest) 72%, transparent); }
+.light .deft-scrim { background: color-mix(in srgb, var(--on-surface) 40%, transparent); }
 }
 
+/* Rows fill a box that scrolls and would cut the ring off, so theirs is inside the edge: 2 px of air, then the 2 px ring.
+   A field's is outside with the same air, in place of the one of `input:focus` above, which touches it. Unlayered, as the
+   rings themselves. */
+.deft-list-row:focus-visible,
+.deft-nav-row:focus-visible { outline-offset: -4px; }
+.deft-input:focus-visible { outline: 2px solid var(--primary-container); outline-offset: 2px; box-shadow: none !important; }
+
+/* ── The room a slim control needs under a finger (170) ──────────
+   Its tap area reaches up to 6 px above and below it (the rule above), so what is around it gives that room. Unlayered,
+   to win over the rows' utilities; a gap the author made larger is left as it is. A row of pills that scrolls sideways
+   also takes 6 px above and below, or it cuts them off. */
+@media (pointer: coarse), (max-width: 720px) {
+  /* Rows that wrap, and grids: 12 px between lines, so one line's tap areas stop where the next line's begin. The chat
+     header keeps its own gap on a phone, where it must not grow. */
+  .flex-wrap:not(.gap-3, .gap-4, .gap-5, .gap-6, .gap-7, .gap-8, .gap-10, .gap-y-3, .gap-y-4, .gap-y-5, .gap-y-6, .gap-y-8, [data-chat-header]):has(> :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim), > * > :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim), > .deft-chip > button),
+  .grid:not(.gap-3, .gap-4, .gap-5, .gap-6, .gap-7, .gap-8, .gap-10, .gap-y-3, .gap-y-4, .gap-y-5, .gap-y-6, .gap-y-8):has(> :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim), > label > :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim)),
+  :is(.flex-col, .flex-col-reverse):not(.gap-3, .gap-4, .gap-5, .gap-6, .gap-7, .gap-8, .gap-10, .gap-y-3, .gap-y-4, .gap-y-5, .gap-y-6, .gap-y-8):has(> :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim) ~ :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim)) { row-gap: 12px; }
+  /* The same 12 px where a stack is spaced by margins (space-y), between two children that are a control or a row of
+     controls. A margin an author gave the later one stays. */
+  :is(.space-y-0\.5, .space-y-1, .space-y-1\.5, .space-y-2, .space-y-2\.5) > :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim, :has(> :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim))) + :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim, :has(> :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim))):not([class*="mt-"]) { margin-top: 12px; }
+  /* And under a disclosure's summary: 6 px from a 44 px one, 12 px from a slim one. */
+  details > summary + :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim, :has(> :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim))):not([class*="mt-"]) { margin-top: 6px; }
+  details > summary.deft-slim + :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim, :has(> :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim))):not([class*="mt-"]) { margin-top: 12px; }
+  /* And 8 px side by side for pills and chips, which may be narrower than 44 px: a narrow one's tap area (4 px past it
+     at most) then stops where its neighbour's begins. A button is 44 px wide already and keeps its row's own gap. */
+  .flex-wrap:not(.gap-2, .gap-2\.5, .gap-3, .gap-4, .gap-5, .gap-6, .gap-7, .gap-8, .gap-10, .gap-x-2, .gap-x-2\.5, .gap-x-3, .gap-x-4, .gap-x-5, .gap-x-6, .gap-x-8, [data-chat-header]):has(> :is(.deft-pill, button.deft-chip, a.deft-chip, .deft-slim:not(.deft-btn, .deft-control)), > * > :is(.deft-pill, button.deft-chip, a.deft-chip, .deft-slim:not(.deft-btn, .deft-control))) { column-gap: 8px; }
+  /* A chip's small remove button reaches 10 px past itself: the next control stands that far off. */
+  .flex-wrap:not(.gap-3, .gap-4, .gap-5, .gap-6, .gap-7, .gap-8, .gap-10, .gap-x-3, .gap-x-4, .gap-x-5, .gap-x-6, .gap-x-8):has(> .deft-chip > button) { column-gap: 12px; }
+  /* A reply's last row of pills keeps 6 px under it, which with what follows makes 12 px before the reactions; and what
+     comes right under a row of reactions (the thread's link) stands 6 px off it. */
+  .agent-message-blocks > :last-child:has(.deft-chip, .deft-btn) { padding-bottom: 6px; }
+  .flex-wrap:has(> button.deft-chip) + button { margin-top: 6px; }
+  /* A row that stretches its children would make one as tall as a field or a square button beside it. */
+  :is(.flex, .inline-flex, .grid, .sm\:flex, .md\:flex, .sm\:grid):not([class*="flex-col"], [class*="items-"]) > :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim):not([class*="self-"]) { align-self: center; }
+  /* A row that scrolls sideways cuts a ring off at its ends: theirs is inside the edge. */
+  .overflow-x-auto:not(.deft-tabs) :is(.deft-btn, .deft-pill, button.deft-chip, a.deft-chip, .deft-slim):focus-visible { outline-offset: -2px; }
+  @media (min-width: 721px) {
+    [data-chat-header] { row-gap: 12px; }
+  }
+  /* The tabs' track scrolls, so it is 44 px tall to hold its tabs' tap areas whole, and paints itself 40 px tall: the same
+     4 px all round as on a laptop. Two round ends and the straight part between them. */
+  .deft-tabs {
+    --track: var(--surface-container-high);
+    padding-block: 6px;
+    background:
+      radial-gradient(circle closest-side, var(--track) calc(100% - 0.5px), transparent) left center / 40px 40px no-repeat,
+      radial-gradient(circle closest-side, var(--track) calc(100% - 0.5px), transparent) right center / 40px 40px no-repeat,
+      linear-gradient(var(--track), var(--track)) center / calc(100% - 40px) 40px no-repeat;
+  }
+  /* A list that lies unseen over its pill (the chat header's alerts) takes the taps itself, over the same 44 px: the
+     ::after would be in front of it, and a tap on a label does not open its list. */
+  .deft-pill:has(> select)::after { content: none; }
+  .deft-pill > select { top: min(0px, calc(50% - 22px)); left: min(0px, calc(50% - 22px)); width: max(100%, 44px); height: max(100%, 44px); }
 }
+
+@keyframes deft-busy { to { transform: rotate(1turn); } }
 
 .deft-menu-surface {
-  border-radius: 0.875rem;
-  border: 1px solid var(--border-default);
-  background: var(--glass-bg);
-  box-shadow: var(--glass-shadow);
-  backdrop-filter: var(--glass-blur);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--ghost-border);
+  background: var(--surface-container);
+  box-shadow: var(--shadow-pop);
 }
 
 .deft-menu-item {
   min-height: 2.25rem;
-  border-radius: 0.625rem;
+  border-radius: var(--radius-md);
   color: var(--on-surface-variant);
+  overflow-wrap: anywhere;
+  transition: color var(--transition-snappy), background-color var(--transition-snappy);
 }
 
-.deft-menu-item:hover,
+.deft-menu-item:hover:not(:where(:disabled, [aria-disabled="true"])),
 .deft-menu-item:focus-visible {
   background: var(--bg-hover);
   color: var(--on-surface);
 }
+/* Inside the menu's edge, which would cut it off, with the same air as a row's. */
+.deft-menu-item:focus-visible { outline: 2px solid var(--primary-container); outline-offset: -4px; }
+.deft-menu-item:active:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-high); }
+.deft-menu-item[aria-checked="true"] { color: var(--on-surface); font-weight: 600; }
+.deft-menu-item[aria-checked="true"] svg { color: var(--primary); }
+.deft-menu-item:is(:disabled, [aria-disabled="true"]) { cursor: not-allowed; }
+.deft-menu-item:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { background: transparent; color: var(--outline); }
 
-.deft-muted-label {
-  font-size: 0.6875rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--outline);
+@media (prefers-reduced-motion: reduce) {
+  :is(.deft-btn, .deft-icon-button, .deft-pill, .deft-tab, .deft-chip, .deft-menu-item)[aria-busy="true"]::before { animation: none; }
+}
+
+/* Forced colours take fills and shadows away, so what is chosen gets a line, inside its edge, and an underline that
+   stays when the focus ring takes the line's place. */
+@media (forced-colors: active) {
+  /* The tabs' track is not painted: a picture would stay in its own colours. */
+  .deft-tabs { background-image: none; }
+  /* :where keeps these weaker than the focus rule below. */
+  .deft-pill:where([data-active="true"]),
+  .deft-slim:where([aria-pressed="true"]),
+  .deft-chip:where([aria-pressed="true"], [data-selected]:not([data-selected="false"])),
+  .deft-tab:where([aria-selected="true"], [aria-current]:not([aria-current="false"])),
+  .deft-list-row:where([data-selected]:not([data-selected="false"]), [aria-selected="true"]),
+  .deft-nav-row:where([aria-current]:not([aria-current="false"])) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+    text-decoration: underline;
+  }
+  /* An icon has no text to underline: a line under the icon itself. */
+  .deft-icon-button:is([aria-pressed="true"], [aria-expanded="true"]) > svg { border-block-end: 2px solid Highlight; }
+  :is(.deft-btn, .deft-icon-button, .deft-pill, .deft-chip, .deft-tab, .deft-menu-item, .deft-list-row, .deft-nav-row, .deft-input, .deft-slim):is(:disabled, [aria-disabled="true"]) { color: GrayText; border-color: GrayText; }
+  :is(.deft-btn, .deft-icon-button, .deft-pill, .deft-chip, .deft-tab, .deft-menu-item, .deft-list-row, .deft-nav-row, .deft-input, .deft-slim):focus-visible {
+    outline: 3px solid CanvasText;
+    outline-offset: -3px;
+  }
+}
+/* Choosing today: its disc stays, and a ring goes all round it, clear of it and in the main ink, so the cue is more than
+   a colour and apart from the header's rectangular focus ring. */
+[data-today-chosen] { outline: 2px solid var(--on-surface); outline-offset: 1px; }
+/* Forced colours drop the line a calendar item draws inside its edge (a shadow): an outline keeps touching items apart.
+   Keyboard focus is a thicker ring, so the focused item stands out from its neighbours. The chosen day (month cell,
+   week header) is a dashed outline: apart from today's solid disc and from the solid focus ring. Today, when chosen,
+   turns its disc's solid ring double, which shows while the header has keyboard focus too. */
+@media (forced-colors: active) {
+  .deft-cal-item:not(:focus-visible) { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .deft-cal-item:focus-visible { outline: 3px solid CanvasText; outline-offset: -3px; }
+  [data-day-chosen]:not(:focus-visible) { outline: 2px dashed Highlight; outline-offset: -3px; }
+  [data-today-chosen] { outline: 4px double CanvasText; outline-offset: 0; }
+}
+
+/* ── The page's panel, from 1024 px ──────────────────────────────
+   The corner is a fifth of a pixel off a true circle, which no one can see. For a true circle Chrome takes a shortcut
+   that, drawing without a graphics card on a sharp screen, leaves black corners under a page that scrolls on a solid
+   ground of its own. Keep the two values apart: grouping the page instead would put its pop-ups under the call strip. */
+@media (min-width: 1024px) {
+  .deft-page-panel { border-radius: var(--radius-2xl) / calc(var(--radius-2xl) + 0.2px); }
+}
+
+/* ── The side menu on a short screen ─────────────────────────────
+   A phone held sideways: the logo, search and the person's row leave no room for two lists that scroll apart, so they
+   scroll as one. The folded menu scrolls whole. Unlayered, to win over the lists' own sizes. */
+@media (max-height: 600px) {
+  .deft-menu-lists { overflow-y: auto; }
+  .deft-menu-lists > * { flex: none; max-height: none; overflow: visible; }
+}
+
+/* ── The chosen row of a floating list ───────────────────────────
+   The slash menu, the document link list, the Share picker: the row Enter takes. Its fill is the stronger chosen tint,
+   so it reads on a card, and the text is heavier too. No bar on an edge; an outline when colours are forced. */
+.deft-option-chosen {
+  position: relative;
+  background: var(--bg-chosen);
+  font-weight: 600;
+}
+/* A menu row's hover would replace the chosen fill: mix it in instead (the focus outline stays the menu row's). */
+:is(.deft-menu-item, .deft-control, .deft-option-chosen).deft-option-chosen:is(:hover, :focus-visible):not(:where(:disabled, [aria-disabled="true"])) {
+  background: color-mix(in srgb, var(--on-surface) 6%, var(--bg-chosen));
+}
+:is(.deft-menu-item, .deft-control, .deft-option-chosen).deft-option-chosen:active:not(:where(:disabled, [aria-disabled="true"])) {
+  background: color-mix(in srgb, var(--on-surface) 12%, var(--bg-chosen));
+}
+@media (forced-colors: active) {
+  .deft-option-chosen {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 
 /* ── Placeholder ─────────────────────────────────────────────── */
@@ -502,10 +1207,27 @@ input:focus, textarea:focus {
   100% { background-position: 200% 0; }
 }
 .skeleton {
-  background: linear-gradient(90deg, var(--surface-container) 25%, var(--surface-container-high) 50%, var(--surface-container) 75%);
-  background-size: 200% 100%;
-  animation: shimmer 1.5s ease infinite;
+  background: var(--surface-container);
   border-radius: var(--radius-md);
+}
+/* The shimmer (motion 170): a clipped highlight that moves across by translate, an idle loop that stops under reduced
+   motion. Position and clipping sit in the components layer, so a skeleton's own position utility still wins. */
+@keyframes deft-shimmer {
+  from { translate: -100% 0; }
+  to { translate: 100% 0; }
+}
+@layer components {
+  .skeleton { position: relative; overflow: hidden; }
+}
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, var(--surface-container-high), transparent);
+  translate: -100% 0;
+  animation: deft-shimmer 1.5s ease-in-out infinite;
+  animation-delay: inherit; /* a row of dots keeps its stagger */
+  pointer-events: none;
 }
 
 /* ── TipTap Editor ───────────────────────────────────────────── */
@@ -536,7 +1258,7 @@ input:focus, textarea:focus {
 .deft-editor .deft-inline-code {
   background: var(--surface-container-highest);
   color: var(--tertiary);
-  padding: 1px 5px; border-radius: var(--radius-md);
+  padding: 1px 5px; border-radius: var(--radius-sm);
   font-family: var(--font-mono); font-size: 0.75rem;
 }
 .deft-editor .deft-code-block {
@@ -546,9 +1268,13 @@ input:focus, textarea:focus {
   font-family: var(--font-mono); font-size: 0.75rem; line-height: 1.5;
   margin: 8px 0; overflow-x: auto;
 }
-.deft-editor blockquote {
-  border-left: 2px solid var(--primary-container);
-  padding-left: 12px; margin: 6px 0; color: var(--on-surface-variant);
+/* A quote: a soft rounded panel in the secondary text colour, never a bar on one edge (170). `.deft-quote` is the same
+   panel for quotes drawn outside an editor (chat's own markdown, the standup). */
+.deft-editor blockquote,
+.deft-quote {
+  background: var(--quote-bg);
+  border-radius: var(--radius-md);
+  padding: 8px 12px; margin: 6px 0; color: var(--on-surface-variant);
 }
 .deft-editor ul { list-style: disc; padding-left: 20px; margin: 4px 0; }
 .deft-editor ol { list-style: decimal; padding-left: 20px; margin: 4px 0; }
@@ -566,7 +1292,7 @@ input:focus, textarea:focus {
 }
 .deft-mention-pill {
   display: inline-block;
-  background: rgba(212,168,83,0.15);
+  background: var(--accent-subtle);
   color: var(--accent);
   padding: 1px 5px;
   border-radius: 4px;
@@ -582,14 +1308,14 @@ input:focus, textarea:focus {
 
 /* ── Agent-edit highlight (design 3.7; lib/editor/agent-highlights.ts). Declared before the suggestion classes, which
    have the same specificity, so a suggestion under review draws over it on the same block. ── */
+/* 170: the tint alone marks it (the run's label names the agent); no bar on its leading edge. */
 .deft-agent-edit {
   background-color: var(--agent-edit-bg);
-  box-shadow: -3px 0 0 var(--agent-edit-bar);
   border-radius: 2px;
   transition: background-color 0.6s ease;
 }
 /* DOCS-UI polish2 r2 (review I1): the blocks of one run (one label: the same latest edit and count) read as one group.
-   No margin inside the run, so the tint and bar have no gap; padding keeps the text's spacing. The run's own label and
+   No margin inside the run, so the tint has no gap; padding keeps the text's spacing. The run's own label and
    margins set the next run apart. */
 .deft-agent-edit[data-agent-run="start"],
 .deft-agent-edit[data-agent-run="middle"] {
@@ -604,7 +1330,7 @@ input:focus, textarea:focus {
   border-top-left-radius: 0;
   border-top-right-radius: 0;
 }
-/* DOCS-UI polish3 P15: highlighted text is inset 10 px from the bar. The tint reaches 10 px out into the page's margin
+/* DOCS-UI polish3 P15: highlighted text is inset 10 px from the tint's edge. The tint reaches 10 px out into the page's margin
    (negative margin, the same padding back), so the text stays where it is when a highlight comes or goes. Paragraphs
    and headings only: lists and quotes already inset their text. */
 .deft-editor .deft-agent-edit:is(p, h1, h2, h3) {
@@ -634,14 +1360,19 @@ input:focus, textarea:focus {
   background: var(--diff-del-bg);
   text-decoration: line-through;
   text-decoration-color: var(--diff-del-fg);
-  box-shadow: -3px 0 0 var(--diff-del-fg);
 }
 .deft-sg-old--keep { text-decoration: none; }
-.deft-sg-conflict { box-shadow: -3px 0 0 var(--conflict-fg); }
+/* A quote and a code block paint a panel of their own (.deft-editor blockquote, .deft-editor .deft-code-block), which
+   would beat the marks above: give the marks the panel's place. A suggestion draws over a direct edit (declared after
+   it). Print still clears both (the print block's !important reset). */
+.deft-editor :is(blockquote, .deft-code-block).deft-agent-edit { background-color: var(--agent-edit-bg); }
+.deft-editor :is(blockquote, .deft-code-block):is(.deft-sg-old, .deft-sg-removed) { color: var(--diff-del-fg); background: var(--diff-del-bg); }
+/* Changed since the suggestion: a 1px line all round in the conflict colour, beside the marker's words. No edge bar. */
+.deft-sg-conflict { box-shadow: inset 0 0 0 1px var(--conflict-fg); }
+/* A proposed block: its tint and its "+" mark; no edge bar. */
 .deft-sg-new {
   color: var(--diff-ins-fg);
   background: var(--diff-ins-bg);
-  box-shadow: -3px 0 0 var(--diff-ins-fg);
   padding: 3px 6px 3px 22px;
   position: relative;
   margin: 0 0 .75em;
@@ -650,14 +1381,15 @@ input:focus, textarea:focus {
   user-select: none;
 }
 .deft-sg-new::before { content: "+"; position: absolute; left: 7px; font-weight: 700; }
-.deft-sg-new--off { opacity: .45; box-shadow: none; outline: 1px dashed var(--diff-ins-fg); outline-offset: -1px; }
+/* Not ticked: the text stays readable, the ground goes and the edge is dashed. */
+.deft-sg-new--off { background: var(--surface-container-low); box-shadow: none; outline: 1px dashed var(--diff-ins-fg); outline-offset: -1px; }
 .deft-sg-new--heading { font-size: 1.15em; font-weight: 600; }
 .deft-sg-marker {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   margin: .5em 0 .2em;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 19px;
   color: var(--on-surface-variant);
@@ -701,7 +1433,7 @@ input:focus, textarea:focus {
 .message-content s { text-decoration: line-through; }
 .message-content code:not(pre code) {
   background: var(--surface-container-highest); color: var(--tertiary);
-  padding: 1px 5px; border-radius: var(--radius-md);
+  padding: 1px 5px; border-radius: var(--radius-sm);
   font-family: var(--font-mono); font-size: 0.75rem;
 }
 .message-content pre {
@@ -711,9 +1443,15 @@ input:focus, textarea:focus {
   font-family: var(--font-mono); font-size: 0.75rem; line-height: 1.5;
   margin: 8px 0; overflow-x: auto;
 }
+/* A quote: one rule, a soft rounded panel in the secondary text colour. No bar on its edge, even on a quote sent before
+   170 (its border-left was written inline, hence !important). */
 .message-content blockquote {
-  border-left: 2px solid var(--primary-container);
-  padding-left: 12px; margin: 6px 0; color: var(--on-surface-variant);
+  background: var(--quote-bg);
+  border: none !important;
+  border-radius: var(--radius-md);
+  padding: 8px 12px;
+  margin: 0.5rem 0;
+  color: var(--on-surface-variant);
 }
 .message-content ul { list-style: disc; padding-left: 20px; margin: 4px 0; }
 .message-content ol { list-style: decimal; padding-left: 20px; margin: 4px 0; }
@@ -764,8 +1502,8 @@ input:focus, textarea:focus {
   display: inline;
 }
 .message-content pre {
-  background: var(--surface-container-low, #1a1a1f);
-  border: 1px solid var(--border, #2a2a35);
+  background: var(--surface-container-low);
+  border: 1px solid var(--border);
   border-radius: 6px;
   padding: 0.75rem 1rem;
   margin: 0.5rem 0;
@@ -780,7 +1518,7 @@ input:focus, textarea:focus {
   color: inherit;
 }
 .message-content code {
-  background: var(--surface-container, #26262e);
+  background: var(--surface-container);
   padding: 0.125rem 0.35rem;
   border-radius: 4px;
   font-size: 0.85em;
@@ -797,23 +1535,17 @@ input:focus, textarea:focus {
 }
 .message-content th,
 .message-content td {
-  border: 1px solid var(--border, #2a2a35);
+  border: 1px solid var(--border);
   padding: 0.375rem 0.75rem;
   text-align: left;
   vertical-align: top;
 }
 .message-content th {
-  background: var(--surface-container-low, #1a1a1f);
+  background: var(--surface-container-low);
   font-weight: 600;
 }
 .message-content tr:nth-child(2n) td {
-  background: rgba(255, 255, 255, 0.02);
-}
-.message-content blockquote {
-  border-left: 3px solid var(--accent);
-  padding-left: 0.75rem;
-  margin: 0.5rem 0;
-  color: var(--foreground-secondary, #a0a0b0);
+  background: var(--surface-container-low);
 }
 .message-content a {
   color: var(--accent);
@@ -827,7 +1559,7 @@ input:focus, textarea:focus {
 .message-content em { font-style: italic; }
 .message-content hr {
   border: none;
-  border-top: 1px solid var(--border, #2a2a35);
+  border-top: 1px solid var(--border);
   margin: 0.75rem 0;
 }
 
@@ -837,14 +1569,14 @@ input:focus, textarea:focus {
 @media (max-width: 768px) {
   .message-content pre {
     scrollbar-width: thin;
-    scrollbar-color: var(--border, #2a2a35) transparent;
+    scrollbar-color: var(--border) transparent;
     padding-bottom: 0.75rem;
   }
   .message-content pre::-webkit-scrollbar {
     height: 4px;
   }
   .message-content pre::-webkit-scrollbar-thumb {
-    background: var(--border, #2a2a35);
+    background: var(--border);
     border-radius: 2px;
   }
 }
@@ -860,10 +1592,10 @@ input:focus, textarea:focus {
   .ProseMirror {
     font-size: 16px !important;
   }
-  /* DOCS-UI polish2 P3: the document title stays a title on a phone (at least an H2; it is above the 16 px zoom line). */
-  .deft-doc-title {
-    font-size: 1.75rem !important;
-  }
+  .deft-page-title { font-size: 1.5rem; line-height: 1.875rem; }
+  .deft-place-title { font-size: 1.25rem; line-height: 1.625rem; }
+  /* DOCS-UI polish2 P3: a document's title is a field, and stays a title on a phone (26 px, above the zoom line). */
+  .deft-doc-title { font-size: 1.625rem !important; line-height: 2rem; }
 }
 
 /* Slash menu popup positioning fix — tippy renders into body */
@@ -875,11 +1607,13 @@ input:focus, textarea:focus {
 .deft-callout {
   display: flex;
   gap: 12px;
-  padding: 12px 14px;
   margin: 12px 0;
   border-radius: 8px;
   background: var(--accent-muted);
-  border-left: 3px solid var(--accent);
+  /* A tinted box with a 1px line all round, never a bar on one edge. The padding takes back the old bar's room, so the
+     text stays where it was. */
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  padding: 11px 13px 11px 16px;
 }
 .deft-callout-emoji {
   font-size: 18px;
@@ -910,7 +1644,7 @@ input:focus, textarea:focus {
 }
 .deft-toggle-summary::before {
   content: '▶';
-  font-size: 10px;
+  font-size: 11px;
   transition: transform 120ms;
   color: var(--outline);
 }
@@ -924,20 +1658,20 @@ input:focus, textarea:focus {
   padding: 4px 0 4px 22px;
 }
 
-/* lowlight / highlight.js token colors (one-dark-ish) */
+/* lowlight / highlight.js token colors: the --code-* set of the mode. */
 .deft-code-block code { display: block; }
-.hljs-comment, .hljs-quote { color: #5c6370; font-style: italic; }
-.hljs-keyword, .hljs-selector-tag { color: #c678dd; }
-.hljs-string, .hljs-meta-string { color: #98c379; }
-.hljs-number, .hljs-literal { color: #d19a66; }
-.hljs-built_in, .hljs-class .hljs-title, .hljs-title.class_ { color: #e6c07b; }
-.hljs-function, .hljs-title.function_ { color: #61afef; }
-.hljs-variable, .hljs-attr { color: #e06c75; }
-.hljs-tag { color: #e06c75; }
-.hljs-name { color: #e06c75; }
-.hljs-attribute { color: #d19a66; }
-.hljs-regexp { color: #56b6c2; }
-.hljs-symbol, .hljs-bullet { color: #56b6c2; }
+.hljs-comment, .hljs-quote { color: var(--code-comment); font-style: italic; }
+.hljs-keyword, .hljs-selector-tag { color: var(--code-keyword); }
+.hljs-string, .hljs-meta-string { color: var(--code-string); }
+.hljs-number, .hljs-literal { color: var(--code-number); }
+.hljs-built_in, .hljs-class .hljs-title, .hljs-title.class_ { color: var(--code-type); }
+.hljs-function, .hljs-title.function_ { color: var(--code-function); }
+.hljs-variable, .hljs-attr { color: var(--code-name); }
+.hljs-tag { color: var(--code-name); }
+.hljs-name { color: var(--code-name); }
+.hljs-attribute { color: var(--code-number); }
+.hljs-regexp { color: var(--code-pattern); }
+.hljs-symbol, .hljs-bullet { color: var(--code-pattern); }
 
 /* Native task-table selects need an explicit scheme on Windows/Chrome. */
 .task-table-select {
@@ -976,11 +1710,14 @@ input:focus, textarea:focus {
 
 .task-table-row:hover:not([data-selected="true"]),
 .task-table-row:focus-visible:not([data-selected="true"]) {
-  --task-row-bg: var(--hover-tint);
+  /* Solid: a pinned column must hide what scrolls under it. */
+  --task-row-bg: color-mix(in srgb, var(--on-surface) 5%, var(--surface));
 }
 
-.task-table-row[data-selected="true"] > td:first-child {
-  box-shadow: inset 3px 0 0 var(--accent);
+/* The selected row: the whole row takes the chosen fill (opaque, so the pinned title column still hides what scrolls
+   under it). No bar on its first cell. */
+.task-table-row[data-selected="true"] {
+  --task-row-bg: var(--bg-chosen);
 }
 
 .task-table-frozen-title {
@@ -1002,6 +1739,7 @@ input:focus, textarea:focus {
 
 @media print {
   :root,
+  :root[data-accent],
   .light,
   .dark {
     --background: #ffffff;
@@ -1018,9 +1756,64 @@ input:focus, textarea:focus {
     --outline: #6b7280;
     --outline-variant: #d1d5db;
     --border: #d1d5db;
-    --primary: #1d4ed8;
-    --primary-container: #dbeafe;
-    --on-primary-container: #1e3a8a;
+    --surface-variant: #e2e8f0;
+    --quote-bg: var(--surface-container-low);
+    /* Everything below: the light set, whatever is on screen. */
+    --surface-dim: #ECE8E0;
+    --raised-bg: #FFFFFF;
+    --bg-hover: rgba(118,80,5,.08);
+    --ghost-border: #E6E0D6;
+    --border-default: #E6E0D6;
+    --input-border: #857E71;
+    --accent-fill-line: transparent;
+    --hl-fill: #5F4FD1;
+    --hl-fill-hover: #5647BC;
+    --hl-soft: #E8E5F8;
+    --hl-text: #4A3BB0;
+    --hl-ring: #5F4FD1;
+    --status-neutral-fg: #57524A;
+    --status-neutral-bg: #EEEAE3;
+    --status-progress-fg: #2C5E8F;
+    --status-progress-bg: #E0EAF3;
+    --status-review-fg: #8A5812;
+    --status-review-bg: #F6E9CF;
+    --status-done-fg: #33693F;
+    --status-done-bg: #DFEEDF;
+    --status-blocked-fg: #AE3E2A;
+    --status-blocked-bg: #F9E1DB;
+    --danger-fill: #AE3E2A;
+    --diff-ins-fg: #1F5C38;
+    --diff-ins-bg: #DCEFE0;
+    --diff-del-fg: #93301F;
+    --diff-del-bg: #FAE0DA;
+    --agent-edit-bg: #EAE3D3;
+    --agent-edit-bar: #57524A;
+    --code-comment: #69635A;
+    --code-keyword: #7A3E9D;
+    --code-string: #3F6B2A;
+    --code-number: #8A4B0F;
+    --code-type: #73560B;
+    --code-function: #23609C;
+    --code-name: #A83240;
+    --code-pattern: #1B6670;
+    --agent-square-bg: #EAE3D3;
+    --defty-square-bg: #3B362F;
+    --defty-square-fg: #FBFAF7;
+    --person-tint-1-bg: #EBDCC8;
+    --person-tint-1-fg: #5E4420;
+    --person-tint-2-bg: #D5E4DA;
+    --person-tint-2-fg: #27503A;
+    --person-tint-3-bg: #DCD8EC;
+    --person-tint-3-fg: #463A78;
+    --person-tint-4-bg: #F0D9D3;
+    --person-tint-4-fg: #7A3324;
+    --person-tint-5-bg: #D6E1EC;
+    --person-tint-5-fg: #264C73;
+    --person-tint-6-bg: #E6E1C9;
+    --person-tint-6-fg: #544B1B;
+    --shadow-card: 0 1px 2px rgba(60,45,20,.06), 0 4px 14px rgba(60,45,20,.06);
+    --shadow-pop: 0 10px 30px rgba(60,45,20,.12);
+    --shadow-dialog: 0 24px 60px rgba(60,45,20,.22);
   }
 
   html,
@@ -1047,6 +1840,13 @@ input:focus, textarea:focus {
     overflow: visible !important;
     position: static !important;
     background: #ffffff !important;
+  }
+
+  /* The panel's inset, corner and shadow belong to the screen. */
+  [data-print-shell-main] {
+    margin: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
   }
 
   /* The print layout removes the page gutter. Keep decimal markers inside the page. */
@@ -1114,3 +1914,83 @@ input:focus, textarea:focus {
     text-decoration: underline !important;
   }
 }
+
+/* ── Motion (170) ──────────────────────────────────────────────
+   Quiet and quick: the tokens on :root (--motion-fast 120 ms, --motion-base 180 ms, --motion-slow 240 ms, --ease-enter,
+   --ease-leave, --motion-rise). Only transform and opacity move (colours fade on small controls), so nothing else on the
+   page shifts, and nothing overshoots. What opens animates in; what closes goes at once, so it is never clickable or
+   focusable after it has gone and the focus moves as before. Screens, the tab pill and the side menu are moved from
+   lib/motion.ts, which reads these same tokens. Under reduced motion one rule, at the end, stops all of it. */
+@keyframes deft-fade-in { from { opacity: 0; } }
+@keyframes deft-pop-in { from { opacity: 0; scale: 0.96; } }
+@keyframes deft-rise-in { from { opacity: 0; translate: 0 var(--motion-rise); } }
+@keyframes deft-sheet-in { from { translate: 0 100%; } }
+
+/* Menus, popovers and dropdowns grow from their button's side (AnchoredOverlay sets --motion-origin). */
+.deft-menu-surface {
+  animation: deft-pop-in var(--motion-base) var(--ease-enter);
+  transform-origin: var(--motion-origin, top center);
+}
+/* Dialogs fade and grow a little; a sheet on a phone slides up; the dimmed page behind them fades. */
+.deft-motion-dialog { animation: deft-pop-in var(--motion-base) var(--ease-enter); }
+.deft-motion-sheet { animation: deft-sheet-in var(--motion-slow) var(--ease-enter); }
+.deft-scrim { animation: deft-fade-in var(--motion-fast) var(--ease-enter); }
+/* A toast rises into the column. (A chat message that arrives while it is watched rises once, from lib/motion.ts.) */
+.deft-motion-rise { animation: deft-rise-in var(--motion-base) var(--ease-enter); }
+/* The Notifications panel is a sheet on a phone: it slides up as the other sheets do. On a desktop it grows from the bell. */
+@media (width < 48rem) and (prefers-reduced-motion: no-preference) {
+  .deft-menu-surface.deft-motion-panel { animation: deft-sheet-in var(--motion-slow) var(--ease-enter); }
+}
+
+@layer components {
+/* Press feedback. The colours keep their own fade. */
+:is(.deft-btn, .deft-icon-button, .deft-pill) {
+  transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy), scale var(--motion-fast) var(--ease-enter);
+}
+:is(.deft-btn, .deft-icon-button, .deft-pill):active:not(:where(:disabled, [aria-disabled="true"])) { scale: 0.98; }
+
+/* A switch: the thumb slides, the track's colour fades. */
+.deft-switch { transition: background-color var(--motion-fast) var(--ease-enter), border-color var(--motion-fast) var(--ease-enter); }
+.deft-switch-thumb { transition: transform var(--motion-fast) var(--ease-enter); }
+
+/* A checkbox, a radio and a chosen colour: the box or ring fills and the tick or dot grows in. */
+.deft-check-box { transition: background-color var(--motion-fast) var(--ease-enter), border-color var(--motion-fast) var(--ease-enter); }
+.deft-check-mark { transition: opacity var(--motion-fast) var(--ease-enter), scale var(--motion-fast) var(--ease-enter); }
+.deft-check-mark[data-on="false"] { opacity: 0; scale: 0.6; }
+}
+
+/* Segmented tabs and the board's statuses: at rest the chosen one draws its own raised pill. While the track has
+   data-sliding, one indicator carries the pill from the old choice to the new (lib/motion.ts), and the chosen one lends it
+   its fill; its fill changes at once then, so the hand-over never shows two pills. Outside the layers, because the tab
+   rules and the utilities they must beat are. The track isolates, so the indicator sits under the choices' text. */
+.deft-tabs:has(> .deft-tab-indicator) { position: relative; isolation: isolate; }
+.deft-tab-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  border-radius: 999px;
+  background: var(--indicator-bg, var(--raised-bg));
+  box-shadow: var(--indicator-shadow, 0 0 0 1px var(--ghost-border), var(--shadow-card));
+  opacity: 0;
+  pointer-events: none;
+}
+.deft-tabs[data-sliding] > .deft-tab-indicator { opacity: 1; }
+/* data-settling is the frame of the hand-over: the chosen fill comes back solid, not faded in from transparent. */
+.deft-tabs:is([data-sliding], [data-settling]) > :is(.deft-tab, button) { transition: color var(--transition-snappy); }
+.deft-tabs[data-sliding] > :is(.deft-tab, button):is([aria-selected="true"], [aria-pressed="true"], [aria-current]:not([aria-current="false"])) { background: transparent; box-shadow: none; }
+
+/* Reduced motion: the one central rule. Every duration is 0 and every motion above is off; JS reads the same 0. */
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion-fast: 0ms; --motion-base: 0ms; --motion-slow: 0ms; --motion-rise: 0px; }
+  .deft-menu-surface, .deft-motion-panel, .deft-scrim, .deft-motion-dialog, .deft-motion-sheet, .deft-motion-rise, .skeleton::after, .animate-pulse { animation: none; }
+  .skeleton::after { display: none; }
+  :is(.deft-btn, .deft-icon-button, .deft-pill):active:not(:where(:disabled, [aria-disabled="true"])) { scale: none; }
+  .deft-tab-indicator { display: none; }
+}
+/* Reduced motion: a spinner stands still (170 retest). Every spinner in the app is an `.animate-spin` icon or the busy
+   ring above; still, it is a static icon, and what holds it keeps its aria-busy or its status words. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-spin { animation: none; }
+}
+/* ── End of motion (170) ─────────────────────────────────────── */

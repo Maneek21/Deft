@@ -7,7 +7,7 @@ import { NativeMentionContent } from '@/components/native-mention-content';
 
 import { formatChatInline } from '@/lib/chat-links';
 
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
@@ -15,30 +15,53 @@ import { runThreadSlashCommand, THREAD_SLASH_COMMANDS } from '@/lib/quick-action
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
+import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
+import { KnowledgeBadge, MessageEndDot } from './knowledge-dot';
+import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel } from '@/lib/knowledge-dot';
+import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
+import { MenuKeys } from './message-tools';
 import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, shownFor } from '@/lib/chat-read-while-open';
-import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { spaceJoined, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { useAuth } from '@/lib/auth-context';
 import { chatDraftKey } from '@/lib/chat-drafts';
-import { X, Smile, ArrowLeft, FileText } from 'lucide-react';
+import { X, Smile, ArrowLeft, FileText, MoreHorizontal, BookOpen } from 'lucide-react';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { RichComposer } from './rich-composer';
 import { UploadProgress, useFileUpload } from './file-upload';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
+import { useToast } from './toast';
+import { useKeepAtEnd } from '@/hooks/use-keep-at-end';
+import { NoticeSlot } from '@/components/notification-toasts';
 import { AgentActionCard, type AgentAction } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
+import { roomActions, useRoomPendingApprovals, useRoomReceipts } from '@/hooks/use-room-receipts';
+import { markRoomApprovalsStale } from '@/lib/room-approvals-read';
 import { AgentMessageBlocks, type AgentMessageBlocksProps } from './agent-message-blocks';
 import { resolveAgentCitationLink } from '@/lib/agent-citations';
-import useSWR, { mutate as swrMutate } from 'swr';
+import { mutate as swrMutate } from 'swr';
 import { inlineApprovalDisplayContent } from '@/lib/agent-approval-copy';
 import { ConversationReads, mergeMessagesById } from '@/lib/chat-history-merge';
 import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib/chat-message-events';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor } from './documents/document-card';
 import { useChatContext } from '@/lib/chat-context';
+import { PersonAvatar } from './person-avatar';
+import { usePanelFillsScreen } from './side-panel-place';
+import { AIBadge } from './ai-badge';
+import { AgentStateNote } from './agent-state-note';
+import { CALL_ROOM } from '@/lib/bottom-dock';
+import { useAgentStates, useAgentUserIds } from '@/hooks/use-agent-states';
+import { isAgentEmployeeAction, isDrawnChatMessage, placeActions, placementKey, type PlacedAction } from '@/lib/approval-place';
+import { useSteadyReading } from '@/hooks/use-steady-reading';
+import { useHeldPlacement } from '@/hooks/use-held-placement';
+import { useCommitPlacedUnder, useReservedReplies } from '@/hooks/use-reserved-replies';
+import { messageSender, type SenderKind } from '@/lib/message-sender';
+import { MESSAGE_TEXT } from './message-text';
+import { AnchoredOverlay, useOverlayDismiss } from './overlay-primitives';
 import { adoptFetchedThreadParent, applyThreadParentEvent, refreshThreadParent, type ScopedMessageEvent } from '@/lib/thread-parent';
+import { noteEmployeeIds, settledAgentNotes, type NoteRoom, type ThreadNoteIds } from '@/lib/settled-agent-note';
 
 type Reaction = {
   emoji: string;
@@ -61,6 +84,7 @@ type Message = {
   user_id: string;
   user_name: string;
   user_avatar: string | null;
+  user_kind?: SenderKind;
   is_deleted: boolean;
   edited_at: string | null;
   created_at: string;
@@ -117,20 +141,20 @@ function ThreadMessageFiles({ files, onImageClick, onImageRevoked }: {
           file={file}
           onOpen={onImageClick}
           onRevoke={onImageRevoked}
-          buttonClassName="rounded-lg overflow-hidden"
+          buttonClassName="rounded-[var(--radius-md)] overflow-hidden"
           className="max-w-full max-h-[300px] object-cover"
         />
       ) : (
         <ProtectedDownload
           key={file.id}
           file={file}
-          className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg no-underline"
-          style={{ background: 'var(--surface-container)', color: 'var(--on-surface)' }}
+          className="flex max-w-full items-center gap-2.5 px-3 py-2.5 rounded-[var(--radius-md)] no-underline transition-colors hover:bg-[var(--bg-hover)]"
+          style={{ border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}
         >
           <FileText size={18} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
           <div className="min-w-0">
             <p className="text-[13px] font-medium truncate max-w-[200px]">{file.name}</p>
-            <p className="text-[11px]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
+            <p className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>
               {formatAttachmentSize(file.size)}
             </p>
           </div>
@@ -148,13 +172,6 @@ async function apiErrorMessage(res: Response, fallback: string) {
 }
 
 // formatTime imported as formatMessageTime from @/lib/time
-
-function avatarColor(name: string) {
-  const colors = ['#7C6B4F', '#5B7A6B', '#6B5D7A', '#7A5B5B', '#5B6B7A', '#7A6B5B'];
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) hash = name.charCodeAt(i) + ((hash << 5) - hash);
-  return colors[Math.abs(hash) % colors.length];
-}
 
 const SHORTCODE_TO_EMOJI: Record<string, string> = {
   thumbsup: '👍', thumbsdown: '👎', heart: '❤️', tada: '🎉', fire: '🔥',
@@ -196,13 +213,14 @@ function renderSimpleMarkdown(text: string, resolveHref?: (href: string) => stri
     }
 
     const h2Match = trimmed.match(/^## (.+)$/);
-    if (h2Match) { htmlParts.push(`<h2 style="font-size:15px;font-weight:600;margin:12px 0 6px">${inlineFormat(h2Match[1]!)}</h2>`); continue; }
+    if (h2Match) { htmlParts.push(`<h2 style="font-size:14px;font-weight:600;margin:12px 0 6px">${inlineFormat(h2Match[1]!)}</h2>`); continue; }
     const h3Match = trimmed.match(/^### (.+)$/);
     if (h3Match) { htmlParts.push(`<h3 style="font-size:14px;font-weight:600;margin:10px 0 4px">${inlineFormat(h3Match[1]!)}</h3>`); continue; }
 
     if (trimmed.startsWith('> ')) {
       const quoteContent = lines.map(l => l.replace(/^> ?/, '')).join('<br/>');
-      htmlParts.push(`<blockquote style="border-left:3px solid var(--primary-container);padding-left:12px;margin:6px 0;color:var(--on-surface-variant)">${inlineFormat(quoteContent)}</blockquote>`);
+      // A soft panel (.deft-quote in globals.css), never a bar on one edge.
+      htmlParts.push(`<blockquote class="deft-quote">${inlineFormat(quoteContent)}</blockquote>`);
       continue;
     }
 
@@ -213,7 +231,7 @@ function renderSimpleMarkdown(text: string, resolveHref?: (href: string) => stri
   return htmlParts.join('');
 }
 
-function renderContent(content: string, broadcasts: boolean, metadata?: Message['metadata']) {
+function renderContent(content: string, broadcasts: boolean, asTyped: boolean, metadata?: Message['metadata']) {
   if (!content) return null;
 
   // Detect HTML content (from TipTap)
@@ -226,13 +244,13 @@ function renderContent(content: string, broadcasts: boolean, metadata?: Message[
     // Process mentions within HTML
     const processed = content
       .replace(/&lt;@([^|]+)\|([^&]+)&gt;/g,
-        '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(144,128,250,0.15);color:var(--primary)">@$2</span>')
+        '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>')
       .replace(/<@([^|]+)\|([^>]+)>/g,
-        '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(144,128,250,0.15);color:var(--primary)">@$2</span>');
+        '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>');
     return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts}
+  return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts} asTyped={asTyped}
     linkifyTasks={shouldLinkifyTaskReferences(metadata)}
     resolveHref={metadata?.is_agent_reply ? href => resolveAgentCitationLink(href, metadata.citations) : undefined} />
   </div>;
@@ -242,9 +260,9 @@ export function shouldLinkifyTaskReferences(metadata?: Message['metadata']): boo
   return metadata?.is_agent_reply !== true;
 }
 
-export function ThreadMessageContent({ content, metadata, broadcasts = true }: Pick<Message, 'content' | 'metadata'> & { broadcasts?: boolean }) {
+export function ThreadMessageContent({ content, metadata, broadcasts = true, asTyped = false }: Pick<Message, 'content' | 'metadata'> & { broadcasts?: boolean; asTyped?: boolean }) {
   return <>
-    {renderContent(content, broadcasts, metadata)}
+    {renderContent(content, broadcasts, asTyped, metadata)}
     <AgentMessageBlocks
       blocks={metadata?.agent_blocks}
       citations={metadata?.citations}
@@ -262,11 +280,19 @@ type Props = {
   /** The chat's name and whether it is a DM, for the posting prompt under a document card the viewer posts here. */
   spaceName: string;
   isDm: boolean;
+  /**
+   * The conversation's verified one-to-one agent and the agent ids its notes
+   * name (SpaceChat's, lib/settled-agent-note.ts). Not `isDm`, which group DMs
+   * share. Without it every note stays as the server wrote it.
+   */
+  noteRoom?: NoteRoom | null;
+  /** Told the agent ids this thread's notes name, and null when the thread closes, so the conversation weighs them too. */
+  onNoteIds?: (ids: ThreadNoteIds | null) => void;
   broadcasts: boolean;
   onClose: () => void;
 };
 
-export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcasts, onClose }: Props) {
+export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom = null, onNoteIds, broadcasts, onClose }: Props) {
   const messageId = parentMessage.id;
   // The shown parent follows live edits, deletes and reactions, each thread
   // read and each new copy the caller passes; another thread replaces it.
@@ -281,6 +307,18 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const router = useRouter();
   const [replies, setReplies] = useState<Message[]>([]);
+  // The green dot (170), read as the channel reads it: the thread's own messages, so a reply captured as Knowledge shows it too.
+  const knowledgeMessageIds = useMemo(() => [shownParent, ...replies].filter((m) => !m.is_deleted).map((m) => m.id), [shownParent, replies]);
+  const { marks: knowledgeMarks, refresh: refreshKnowledgeDots } = useMessageKnowledge(spaceId, knowledgeMessageIds);
+  // A message's "…" menu: Save to Knowledge, as in the channel.
+  const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
+  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
+  const deftyUserId = org?.defty_user_id ?? null;
+  const connectedAgentShown = [shownParent, ...replies].some((message) => {
+    const sender = messageSender(message, deftyUserId);
+    return sender.isAgent && !sender.isDefty;
+  });
+  const agentStates = useAgentStates(connectedAgentShown);
   // An open picture belongs to its thread: another thread never shows it.
   const [lightbox, setLightbox] = useState<{ threadId: string; src: string } | null>(null);
   const lightboxSrc = lightbox?.threadId === messageId ? lightbox.src : null;
@@ -289,7 +327,12 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   const [loading, setLoading] = useState(true);
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
   const repliesEndRef = useRef<HTMLDivElement>(null);
-  const [isMobile, setIsMobile] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const listContentRef = useRef<HTMLDivElement>(null);
+  // As in the channel: the thread stays at its newest reply while approvals and pictures arrive.
+  const listEnd = useKeepAtEnd(listRef, listContentRef);
+  const isMobile = usePanelFillsScreen();
   const [pendingFiles, setPendingFiles] = useState<{ id: string; url: string; name: string; type: string; size: number }[]>([]);
   const activeMessageIdRef = useRef(messageId);
   activeMessageIdRef.current = messageId;
@@ -299,39 +342,33 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   // The poster's prompts (reply id -> documents) under a card `/note` posted here, as in the chat (F13), and the
   // notice that says it was posted. Keyed by reply, so a prompt shows only under its own card.
   const [postingPrompts, setPostingPrompts] = useState<Record<string, string[]>>({});
-  const [noteToast, setNoteToast] = useState<string | null>(null);
+  const toast = useToast();
+
+  const { decide, retainedFor: retainedFailures } = useRetainedApprovalFailures();
+  // Q06: read as the channel reads it (hooks/use-room-receipts.ts).
+  const { key: pendingBySpaceKey, data: pendingByMessage, error: pendingActionsError } = useRoomPendingApprovals(spaceId, { fallbackData: {} });
+  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
+  // A "Sent to…"/"Queued for…" note asked inside this thread settles as in the conversation: the agent's own later
+  // reply, file or approval request in this thread (lib/settled-agent-note.ts). Every reply here is in this thread.
+  const roomAgent = noteRoom?.spaceId === spaceId ? noteRoom : null;
+  const settledNotes = useMemo(() => settledAgentNotes({
+    messages: replies.map((reply) => ({ ...reply, parent_id: messageId })),
+    agent: roomAgent?.agent ?? null,
+    deftyUserId,
+    actionsFor: (id) => roomActions(pendingByMessage?.[id], receiptsFor(id), retainedFailures(id)),
+    otherNoteEmployeeIds: roomAgent?.noteEmployeeIds ?? [],
+  }), [replies, messageId, roomAgent, deftyUserId, pendingByMessage, receiptsFor, retainedFailures]);
+  // This thread's note agent ids go back to the conversation; a closed thread takes them away again.
+  const threadNoteEmployeeIds = useMemo(() => noteEmployeeIds(replies, deftyUserId), [replies, deftyUserId]);
+  const threadNoteKey = threadNoteEmployeeIds.join(',');
+  const onNoteIdsRef = useRef(onNoteIds);
+  useEffect(() => { onNoteIdsRef.current = onNoteIds; }, [onNoteIds]);
   useEffect(() => {
-    if (noteToast) { const t = setTimeout(() => setNoteToast(null), 3000); return () => clearTimeout(t); }
-  }, [noteToast]);
-
-  const { retain: retainFailure, retainedFor: retainedFailures } = useRetainedApprovalFailures();
-  const pendingBySpaceKey = spaceId
-    ? `/api/agent/actions/pending-by-space?space_id=${spaceId}`
-    : null;
-
-  const { data: pendingByMessage, error: pendingActionsError } = useSWR(
-    pendingBySpaceKey,
-    async (url: string) => {
-      const res = await roomPendingApprovalsRequest(url);
-      if (!res.ok) throw new Error(`Unable to load pending actions (${res.status})`);
-      const list: Array<AgentAction & { message_id: string }> = await res.json();
-      const map: Record<string, AgentAction[]> = {};
-      for (const action of list) {
-        if (!action.message_id) continue;
-        (map[action.message_id] ??= []).push(action);
-      }
-      return map;
-    },
-    { refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS, fallbackData: {} },
-  );
-  useRoomPendingApprovalsRefresh(pendingBySpaceKey);
-
-  useEffect(() => {
-    const check = () => setIsMobile(window.innerWidth < 768);
-    check();
-    window.addEventListener('resize', check);
-    return () => window.removeEventListener('resize', check);
-  }, []);
+    onNoteIdsRef.current?.({ spaceId, threadId: messageId, noteEmployeeIds: threadNoteEmployeeIds });
+    return () => onNoteIdsRef.current?.(null);
+    // threadNoteKey stands for threadNoteEmployeeIds, which is a new array on every reply.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spaceId, messageId, threadNoteKey]);
 
   const closeThread = useCallback(() => {
     router.replace(spaceId ? `/chat?space=${spaceId}` : '/chat');
@@ -359,8 +396,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   }, [messageId, router, spaceId]);
 
   const scrollToBottom = useCallback(() => {
+    listEnd.toEnd();
     repliesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, []);
+  }, [listEnd]);
 
   const [loadError, setLoadError] = useState(false);
   const [loadRetrying, setLoadRetrying] = useState(false);
@@ -402,9 +440,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     threadReadsRef.current.dispose();
     const reads = new ConversationReads<MessageEvent<Message>>(() => {
       void api.post(`/api/messages/${messageId}/thread-read`).catch(() => {});
+      listEnd.open(true);
       // A later read of this same thread must not cancel its opening scroll.
       setTimeout(() => {
-        if (!cancelled && activeMessageIdRef.current === messageId) scrollToBottom();
+        if (!cancelled && activeMessageIdRef.current === messageId && listEnd.staying) scrollToBottom();
       }, 100);
     });
     threadReadsRef.current = reads;
@@ -441,7 +480,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     }
     void load();
     return () => { cancelled = true; reads.dispose(); };
-  }, [messageId, scrollToBottom]);
+  }, [messageId, scrollToBottom, listEnd]);
 
   // Retry a failed replies read without resetting the thread: shown replies,
   // the draft and pending attachments stay, and a successful read is merged in.
@@ -617,14 +656,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     };
   }, [messageId, user?.id]);
 
-  // Escape to close; an open picture closes first.
-  useEffect(() => {
-    function handleKey(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !lightboxSrc) closeThread();
-    }
-    document.addEventListener('keydown', handleKey);
-    return () => document.removeEventListener('keydown', handleKey);
-  }, [closeThread, lightboxSrc]);
+  // Escape closes the thread; a menu, a dialog or a picture open above it closes first.
+  useOverlayDismiss({ open: true, onClose: closeThread, refs: [panelRef], closeOnOutside: false, closeOnEscape: !lightboxSrc });
 
   const handleRichSend = async (html: string, _text: string) => {
     const requestMessageId = messageId;
@@ -692,86 +725,177 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     }
   };
 
-  const renderPendingActions = (msgId: string) => {
-    const liveActions = pendingByMessage?.[msgId] ?? [];
-    const actions = [...liveActions, ...retainedFailures(msgId, liveActions)];
-    if (actions.length === 0) return null;
+  const refreshApprovals = () => {
+    // Fresh lists: a read already out (a poll) may be from before the decision (lib/room-approvals-read.ts).
+    if (receiptsKey) { markRoomApprovalsStale(receiptsKey); swrMutate(receiptsKey); }
+    if (pendingBySpaceKey) { markRoomApprovalsStale(pendingBySpaceKey); swrMutate(pendingBySpaceKey); }
+    // An approved Knowledge card shows its dot at once, as in the channel.
+    refreshKnowledgeDots();
+  };
+  // A reply's cards, receipts and kept failures sit under the proposing agent's own later reply in this thread once
+  // there is one (lib/approval-place.ts); the parent keeps its own. A decision still names the message asked in.
+  // Which user each agent is, so a card asked in this thread sits under the agent's own reply (170, piece 32); read as
+  // soon as the room has an agent's action, so the first live answer does not show the card above it first.
+  const roomHasAgentActions = Object.values(pendingByMessage ?? {}).some((list) => list.some(isAgentEmployeeAction))
+    || replies.some((reply) => roomActions(undefined, receiptsFor(reply.id), retainedFailures(reply.id)).some(isAgentEmployeeAction));
+  const agentUserIds = useAgentUserIds(connectedAgentShown || roomHasAgentActions);
+  // Only replies drawn and not deleted: a held card never stays under a reply that is gone.
+  const shownReplyIds = useMemo(() => new Set(replies
+    .filter((reply) => !reply.is_deleted && isDrawnChatMessage(reply as { metadata?: unknown }))
+    .map((reply) => reply.id)), [replies]);
+  // Every action the replies' lists hold now; a card that has gone keeps only the reply it was drawn under (round 4).
+  const listedReplyActionIds = useMemo(() => new Set(replies.flatMap((reply) =>
+    roomActions(pendingByMessage?.[reply.id], receiptsFor(reply.id), retainedFailures(reply.id)).map((action) => action.id))),
+  [replies, pendingByMessage, receiptsFor, retainedFailures]);
+  const { reserved: reservedReplyIds, commit: commitPlacedUnder } = useReservedReplies(listedReplyActionIds, shownReplyIds);
+  const placedNextReplyActions = useMemo(() => placeActions({
+    messages: replies.map((reply) => ({ ...reply, parent_id: messageId })),
+    actionsFor: (id) => roomActions(pendingByMessage?.[id], receiptsFor(id), retainedFailures(id)),
+    agentUserIds,
+    // The parent draws its own, also when a reply names one of them.
+    shownElsewhere: new Set([messageId]),
+    reserved: reservedReplyIds,
+  }), [replies, messageId, agentUserIds, pendingByMessage, receiptsFor, retainedFailures, reservedReplyIds]);
+  // A card the person is using stays where it is until they put it down (hooks/use-held-placement.ts).
+  const { placed: placedReplyActions, reportInUse } = useHeldPlacement(placedNextReplyActions, listRef, shownReplyIds);
+  useCommitPlacedUnder(commitPlacedUnder, placedReplyActions, listedReplyActionIds, shownReplyIds);
+  // A card that moves to the agent's reply leaves what the person is reading where it was.
+  useSteadyReading(listRef, listEnd, placementKey(placedReplyActions), '[data-thread-reply]', 'data-thread-reply');
+  const renderPendingActions = (msgId: string, isParent: boolean) => {
+    const placed: readonly PlacedAction<AgentAction>[] = isParent
+      ? roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId)).map((action) => ({ sourceId: msgId, action }))
+      : placedReplyActions.get(msgId) ?? [];
+    if (placed.length === 0) return null;
     return (
       <div className="mt-3 space-y-2">
-        {actions.map((action) => (
-          <AgentActionCard
-            key={action.id}
-            action={action}
-            variant="compact"
-            onApprove={async () => {
-              const res = await api.post(`/api/agent/actions/${action.id}/approve`, {});
-              if (!res.ok) throw new Error(await apiErrorMessage(res, `Approve failed (${res.status})`));
-              const body = await res.json().catch(() => ({ status: 'approved' }));
-              retainFailure(msgId, action, body);
-              if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-              return body;
-            }}
-            onReject={async () => {
-              const res = await api.post(`/api/agent/actions/${action.id}/reject`, {});
-              if (!res.ok) throw new Error(await apiErrorMessage(res, `Reject failed (${res.status})`));
-              const body = await res.json().catch(() => ({ status: 'rejected' }));
-              if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-              return body;
-            }}
-          />
+        {placed.map(({ sourceId, action }) => (
+          <Fragment key={action.id}>
+            {/* Where this card, receipt or kept failure sits, and the message it was asked in; never shown. */}
+            <span hidden data-approval-place={action.id} data-approval-source={sourceId} />
+            <AgentActionCard
+              action={action}
+              variant="compact"
+              onApprove={() => decide(sourceId, action, 'approve', refreshApprovals)}
+              onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
+              keepIn={sourceId}
+              onInUse={(inUse) => reportInUse(action.id, inUse)}
+            />
+          </Fragment>
         ))}
       </div>
     );
   };
 
+  const saveToKnowledge = async (msg: Message, hasFiles: boolean) => {
+    const res = await api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg));
+    if (res.ok) {
+      refreshKnowledgeDots();
+      toast({ message: knowledgeSavedNotice(hasFiles) });
+    }
+    else toast({ message: 'Failed to save knowledge', tone: 'error' });
+  };
+
   const renderMessage = (msg: Message, isParent = false) => {
-    const color = avatarColor(msg.user_name || '');
+    const sender = messageSender(msg, deftyUserId);
+    const settledNote = isParent ? undefined : settledNotes.get(msg.id);
     const legacyContent = parseLegacyFileMarkers(msg.content);
     const displayContent = inlineApprovalDisplayContent(msg, legacyContent.text, pendingByMessage);
     const messageFiles = [...(msg.files ?? []), ...legacyContent.files];
+    const hasFiles = Boolean(msg.file_ids?.length || messageFiles.length);
+    const knowledgeMark = msg.is_deleted ? null : knowledgeMarks[msg.id];
     return (
-      <div className={`flex gap-3 ${isParent ? 'py-3' : 'py-2'}`}>
+      <div data-knowledge-row="" className={`flex gap-3 ${isParent ? 'py-3' : 'py-2'}`}>
         <div className="flex-shrink-0">
-          {msg.user_avatar ? (
-            <img src={msg.user_avatar} className="w-9 h-9 rounded-full" alt={msg.user_name} />
-          ) : (
-            <div
-              className="w-9 h-9 rounded-full flex items-center justify-center text-[12px] font-medium text-white"
-              style={{ background: color }}
-            >
-              {msg.user_name?.charAt(0).toUpperCase()}
-            </div>
-          )}
+          <PersonAvatar name={msg.user_name} avatarUrl={msg.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={32} fontSize={12} />
         </div>
-        <div className="flex-1 min-w-0">
-          <div className="flex items-baseline gap-2">
+        <div className="relative flex-1 min-w-0">
+          {!msg.is_deleted && (
+            <>
+              {/* The "…" has the top corner; the words go round it. The corner is the same with a green dot
+                  (a badge on the "…" by touch or on a phone), so a capture moves no word. */}
+              <span aria-hidden="true" data-thread-room="" className="float-right h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11" />
+              <button
+                type="button"
+                className="deft-icon-button absolute right-0 top-0 z-[1]"
+                style={{ color: 'var(--outline)' }}
+                aria-label={knowledgeActionsLabel('More message actions', knowledgeMark)}
+                aria-expanded={moreMenuId === msg.id}
+                title="More"
+                onClick={(event) => {
+                  if (moreMenuId === msg.id) setMoreMenuId(null);
+                  else {
+                    moreButtonRef.current = event.currentTarget;
+                    setMoreMenuId(msg.id);
+                  }
+                }}
+              >
+                <MoreHorizontal size={16} strokeWidth={1.5} aria-hidden />
+                {/* 4px from the corner: clear of the icon in a 32px button (a narrow window with a mouse) and a 44px one. */}
+                <KnowledgeBadge mark={knowledgeMark} className="right-1 top-1 hidden max-md:block pointer-coarse:block" />
+              </button>
+              {moreMenuId === msg.id && (
+                <AnchoredOverlay open onClose={() => setMoreMenuId(null)} anchorRef={moreButtonRef} viewportRef={listRef} width={236} role="menu" ariaLabel="More message actions">
+                  <MenuKeys returnRef={moreButtonRef} onLeave={() => setMoreMenuId(null)}>
+                    {knowledgeMark && (
+                      <a role="menuitem" href={knowledgeHref(knowledgeMark.slug)} onClick={() => setMoreMenuId(null)}
+                        className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                        <span aria-hidden className="flex h-4 w-4 flex-shrink-0 items-center justify-center">
+                          <span className="block h-2 w-2 rounded-full" style={{ background: 'var(--success)' }} />
+                        </span>
+                        <span className="min-w-0 truncate">{knowledgeOpenLabel(knowledgeMark)}</span>
+                      </a>
+                    )}
+                    <button type="button" role="menuitem" onClick={() => {
+                      void saveToKnowledge(msg, hasFiles);
+                      setMoreMenuId(null);
+                    }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                      <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {knowledgeSaveLabel(hasFiles)}
+                    </button>
+                  </MenuKeys>
+                </AnchoredOverlay>
+              )}
+            </>
+          )}
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
             <span
-              className="text-[13px] font-medium"
+              className="min-w-0 break-words text-[14px] font-semibold leading-[21px]"
               style={{ color: 'var(--on-surface)' }}
             >
               {msg.user_name}
             </span>
-            <span className="text-[11px]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
-              {formatMessageTime(msg.created_at)}
+            {sender.isAgent && <AIBadge />}
+            {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
+            {/* The time, and with a mouse the dot of a message whose end takes none: they wrap together. */}
+            <span className="inline-flex items-baseline whitespace-nowrap">
+              <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>
+                {formatMessageTime(msg.created_at)}
+              </span>
+              <span data-knowledge-time="" className="ml-2 inline-flex self-center empty:hidden max-md:hidden pointer-coarse:hidden" />
             </span>
           </div>
           {msg.is_deleted ? (
-            <p className="text-[13px] italic mt-0.5" style={{ color: 'var(--muted)' }}>
+            <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>
               This message was deleted
             </p>
           ) : (
             <>
               <div
-                className="text-[13px] break-words mt-0.5"
-                style={{ color: 'var(--text-primary)', lineHeight: '20px' }}
+                data-knowledge-words=""
+                className={MESSAGE_TEXT}
+                style={{ color: 'var(--on-surface)' }}
               >
-                <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} />
+                {settledNote
+                  // Settled: the agent answered. Its words, muted, in the note's own row.
+                  ? <span data-agent-note="settled" style={{ color: 'var(--outline)' }}>{settledNote}</span>
+                  : <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} asTyped={sender.kind === 'human'} />}
                 {msg.edited_at && (
-                  <span className="text-[10px] ml-1.5" style={{ color: 'var(--muted)' }}>
+                  <span className="text-[12px] ml-1.5" style={{ color: 'var(--outline)' }}>
                     (edited)
                   </span>
                 )}
               </div>
+              {/* With a mouse the dot follows the last word (or stands by the time); by touch it is the badge on the "…". */}
+              <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${displayContent}`} />
 
               <ThreadMessageFiles files={messageFiles} onImageClick={(src) => setLightbox({ threadId: messageId, src })}
                 // A picture that leaves the thread (its reply deleted or edited) closes its preview.
@@ -788,38 +912,35 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
                   return next;
                 })} />
 
-              {renderPendingActions(msg.id)}
+              {renderPendingActions(msg.id, isParent)}
 
               {/* Reactions */}
               {msg.reactions && msg.reactions.length > 0 && (
-                <div className="flex flex-wrap gap-1 mt-1.5">
+                <div className="flex flex-wrap gap-1.5 mt-1.5">
                   {msg.reactions.map((reaction) => {
                     const userReacted = user ? reaction.users.includes(user.id) : false;
                     return (
                       <button
                         key={reaction.emoji}
                         onClick={() => toggleReaction(msg.id, reaction.emoji)}
-                        className="flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px]"
-                        style={{
-                          background: userReacted ? 'var(--accent-fill)' : 'var(--surface-container-highest)',
-                          color: userReacted ? '#fff' : 'var(--on-surface)',
-                          transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
-                        }}
+                        type="button"
+                        aria-pressed={userReacted}
+                        className="deft-chip justify-center"
                       >
                         <span>{displayEmoji(reaction.emoji)}</span>
-                        <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
-                          {reaction.count}
-                        </span>
+                        <span className="deft-num">{reaction.count}</span>
                       </button>
                     );
                   })}
                   <div className="relative">
                     <button
                       onClick={() => setEmojiPickerMsgId(emojiPickerMsgId === msg.id ? null : msg.id)}
-                      className="flex items-center justify-center w-9 h-9 md:w-6 md:h-6 rounded-md"
-                      style={{ background: 'var(--surface-container-highest)', color: 'var(--outline)' }}
+                      type="button"
+                      aria-label="Add reaction"
+                      aria-expanded={emojiPickerMsgId === msg.id}
+                      className="deft-chip h-6 justify-center"
                     >
-                      <Smile size={12} strokeWidth={1.5} />
+                      <Smile size={14} strokeWidth={1.7} aria-hidden />
                     </button>
                     {emojiPickerMsgId === msg.id && (
                       <EmojiPicker
@@ -839,6 +960,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
 
   return (
     <div
+      ref={panelRef}
       onClick={(event) => navigateMessageLink(event, href => {
         // A channel-message link owns the destination URL. Close the overlay
         // first so a full-screen mobile thread cannot cover that message.
@@ -849,43 +971,45 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
         ? "fixed inset-0 z-50 flex flex-col"
         : "w-[400px] h-full flex flex-col flex-shrink-0"
       }
-      style={{ background: 'var(--surface)', borderLeft: isMobile ? undefined : '1px solid var(--border)' }}
+      style={{ background: 'var(--surface)', borderLeft: isMobile ? undefined : '1px solid var(--ghost-border)' }}
     >
-      {/* Header */}
+      {/* Header; notification cards stand under it (components/notification-toasts.tsx). */}
       <div
-        className="px-4 h-[48px] flex items-center justify-between flex-shrink-0"
-        style={isMobile ? { borderBottom: '1px solid var(--border, var(--ghost-border))' } : undefined}
+        data-room-header=""
+        className="flex min-h-[48px] flex-shrink-0 items-center justify-between px-4"
+        style={{ borderBottom: '1px solid var(--ghost-border)' }}
       >
         <div className="flex items-center gap-2">
           {isMobile && (
             <button
+              type="button"
               onClick={closeThread}
-              className="flex items-center justify-center min-h-[44px] min-w-[44px] rounded-md mr-1"
-              style={{ color: 'var(--muted)' }}
+              aria-label="Back to the chat"
+              className="deft-icon-button -ml-2"
             >
               <ArrowLeft size={18} strokeWidth={1.5} />
             </button>
           )}
-          <h3
-            className="text-[14px] font-semibold"
-            style={{ color: 'var(--text-primary)' }}
-          >
-            Thread
-          </h3>
+          <h3 className="deft-section-title">Thread</h3>
         </div>
         {!isMobile && (
           <button
+            type="button"
             onClick={closeThread}
-            className="flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:p-1 rounded-md"
-            style={{ color: 'var(--muted)' }}
+            aria-label="Close thread"
+            className="deft-icon-button -mr-2"
           >
-            <X size={16} strokeWidth={1.5} />
+            <X size={18} strokeWidth={1.7} />
           </button>
         )}
       </div>
 
+      {/* Notification cards take their room here, under the header, at every width (components/notification-toasts.tsx). */}
+      <NoticeSlot listRef={listRef} />
+
       {/* Content */}
-      <div className="flex-1 overflow-y-auto px-4">
+      <div ref={listRef} className="flex-1 overflow-y-auto px-4">
+        <div ref={listContentRef}>
         {loading ? (
           <div className="flex items-center justify-center py-12">
             <div className="flex gap-1.5">
@@ -898,7 +1022,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
           <>
             {/* Parent message */}
             {shownParent && (
-              <div style={{ paddingBottom: '12px', marginBottom: '4px', background: 'var(--surface-container-low)', borderRadius: 'var(--radius-lg)', padding: '12px' }}>
+              <div className="mb-1 mt-3 rounded-[var(--radius-md)] px-3" style={{ background: 'var(--surface-container-low)' }}>
                 {renderMessage(shownParent, true)}
               </div>
             )}
@@ -906,10 +1030,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
             {/* Reply count */}
             {replies.length > 0 && (
               <div className="flex items-center justify-center py-3">
-                <span
-                  className="text-[11px] font-semibold uppercase"
-                  style={{ color: 'var(--outline)', letterSpacing: '0.05em', fontFamily: 'var(--font-mono)' }}
-                >
+                <span className="deft-num text-[12px] font-semibold" style={{ color: 'var(--outline)' }}>
                   {replies.length} {replies.length === 1 ? 'reply' : 'replies'}
                 </span>
               </div>
@@ -930,17 +1051,18 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
 
             {/* Replies */}
             {replies.map((reply) => (
-              <div key={reply.id}>{renderMessage(reply)}</div>
+              <div key={reply.id} data-thread-reply={reply.id}>{renderMessage(reply)}</div>
             ))}
-            <div ref={repliesEndRef} />
+            <div ref={repliesEndRef} className={CALL_ROOM} />
           </>
         )}
+        </div>
       </div>
-
-      {visibleDeftyWork(deftyWork, spaceId, messageId).length > 0 && <DeftyWorkingIndicator />}
 
       {/* Composer */}
       <div className="flex-shrink-0">
+        {/* In here, so that the call and the notices keep off it too (lib/bottom-dock.ts). */}
+        {visibleDeftyWork(deftyWork, spaceId, messageId).length > 0 && <DeftyWorkingIndicator />}
         <input
           ref={fileInputRef}
           type="file"
@@ -949,7 +1071,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
           onChange={handleFileSelect}
         />
         <UploadProgress progress={uploadProgress} uploading={false} error={uploadError} onDismissError={() => setUploadError(null)} />
-        {reactionError && <div role="alert" className="px-4 py-1.5 text-[12px]" style={{ color: 'var(--danger)' }}>{reactionError}</div>}
+        {reactionError && <div role="alert" className="px-4 py-1.5 text-[13px]" style={{ color: 'var(--danger)' }}>{reactionError}</div>}
         <RichComposer
           key={messageId}
           draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId, messageId)}
@@ -977,7 +1099,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
                 // while the socket is down; the later socket event adds nothing.
                 applyLive({ type: 'new', message });
                 setPostingPrompts((current) => ({ ...current, [replyId]: [documentId] }));
-                setNoteToast(`Document "${args.trim() || 'Untitled'}" posted`);
+                toast({ message: `Document "${args.trim() || 'Untitled'}" posted` });
                 setTimeout(scrollToBottom, 50);
               },
             });
@@ -985,11 +1107,6 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
           slashCommandsOnly={THREAD_SLASH_COMMANDS}
         />
       </div>
-      {noteToast && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg text-[12px] font-medium bg-[var(--foreground)] text-[var(--background)]" role="status">
-          {noteToast}
-        </div>
-      )}
       {lightboxSrc && <Lightbox src={lightboxSrc} alt="Image preview" onClose={() => setLightbox(null)} />}
     </div>
   );

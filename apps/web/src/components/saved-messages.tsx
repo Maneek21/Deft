@@ -1,11 +1,15 @@
 'use client';
-import { useState, useEffect } from 'react';
-import { createPortal } from 'react-dom';
+import { useCallback, useState, useEffect } from 'react';
 import { api } from '@/lib/api';
+import { tryChatWrite } from '@/lib/chat-write';
 import { formatShortDate } from '@/lib/time';
-import { Bookmark, X, Hash } from 'lucide-react';
+import { Bookmark, X, Hash, Paperclip } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { stripHtml } from '@/lib/strip-html';
+import { savedFilesLabel, type SavedFile } from '@/lib/saved-message-files';
+import { ChatLoadError } from './chat-load-error';
+import { EmptyState } from './empty-state';
+import { AppDialog } from './overlay-primitives';
 
 type SavedMessage = {
   id: string;
@@ -15,26 +19,31 @@ type SavedMessage = {
   message_created_at: string;
   author_name: string;
   space_name: string;
+  files?: SavedFile[];
   created_at: string;
 };
 
 export function SavedMessages({ onClose }: { onClose: () => void }) {
   const [items, setItems] = useState<SavedMessage[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [removeFailed, setRemoveFailed] = useState(false);
   const router = useRouter();
 
-  useEffect(() => {
-    api.get('/api/bookmarks').then(async res => {
-      if (res.ok) setItems(await res.json());
-      setLoading(false);
-    });
+  const load = useCallback(async () => {
+    setLoading(true);
+    const res = await api.get('/api/bookmarks').catch(() => null);
+    const saved = res?.ok ? await res.json().catch(() => null) : null;
+    setLoadFailed(!saved);
+    if (saved) setItems(saved);
+    setLoading(false);
   }, []);
+  useEffect(() => { void load(); }, [load]);
 
   const handleRemove = async (messageId: string) => {
-    const res = await api.delete(`/api/bookmarks/${messageId}`);
-    if (res.ok) {
-      setItems(prev => prev.filter(i => i.message_id !== messageId));
-    }
+    const { done } = await tryChatWrite(() => api.delete(`/api/bookmarks/${messageId}`));
+    setRemoveFailed(!done);
+    if (done) setItems(prev => prev.filter(i => i.message_id !== messageId));
   };
 
   const handleJump = (item: SavedMessage) => {
@@ -42,91 +51,66 @@ export function SavedMessages({ onClose }: { onClose: () => void }) {
     onClose();
   };
 
-  return createPortal(
-    <div className="fixed inset-0 z-[100] flex items-center justify-center"
-      style={{ background: 'rgba(0,0,0,0.5)', backdropFilter: 'blur(4px)' }}
-      onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="w-[calc(100vw-2rem)] max-w-[480px] max-h-[90vh] flex flex-col rounded-xl overflow-hidden"
-        style={{ background: 'var(--surface-container)', boxShadow: 'var(--glass-shadow)' }}>
-
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 flex-shrink-0"
-          style={{ borderBottom: '1px solid var(--ghost-border)' }}>
-          <div className="flex items-center gap-2">
-            <Bookmark size={16} strokeWidth={1.5} style={{ color: 'var(--primary)' }} />
-            <h2 className="text-[0.9375rem] font-semibold" style={{ color: 'var(--on-surface)' }}>
-              Saved Items
-            </h2>
-            {items.length > 0 && (
-              <span className="text-[0.6875rem] px-1.5 py-0.5 rounded-full"
-                style={{ background: 'var(--surface-container-high)', color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
-                {items.length}
-              </span>
-            )}
-          </div>
-          <button onClick={onClose} className="p-2 md:p-1 rounded-md min-w-[36px] min-h-[36px] flex items-center justify-center" style={{ color: 'var(--outline)' }}>
-            <X size={16} strokeWidth={1.5} />
-          </button>
-        </div>
-
-        {/* Content */}
-        <div className="flex-1 overflow-y-auto">
-          {loading ? (
-            <div className="p-8 text-center text-[0.8125rem]" style={{ color: 'var(--outline)' }}>
-              Loading...
-            </div>
-          ) : items.length === 0 ? (
-            <div className="p-8 text-center">
-              <Bookmark size={32} strokeWidth={1} style={{ color: 'var(--outline)', margin: '0 auto 12px' }} />
-              <p className="text-[0.8125rem]" style={{ color: 'var(--outline)' }}>
-                No saved messages yet
-              </p>
-              <p className="text-[0.75rem] mt-1" style={{ color: 'var(--outline)' }}>
-                Hover over a message and click the bookmark icon to save it here.
-              </p>
-            </div>
-          ) : (
-            items.map(item => {
+  return (
+    <AppDialog
+      onClose={onClose}
+      title="Saved messages"
+      description={items.length > 0 ? `${items.length} ${items.length === 1 ? 'message' : 'messages'}` : undefined}
+      width={480}
+      headerActions={(
+        <button type="button" onClick={onClose} aria-label="Close" className="deft-icon-button">
+          <X size={16} strokeWidth={1.5} />
+        </button>
+      )}
+    >
+      {loading ? (
+        <p className="py-12 text-center text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>
+      ) : loadFailed ? (
+        <ChatLoadError message="Could not load your saved messages." onRetry={() => { void load(); }} />
+      ) : items.length === 0 ? (
+        <EmptyState
+          icon={<Bookmark size={20} strokeWidth={1.5} />}
+          title="No saved messages yet"
+          description="Hover over a message and click the bookmark icon to save it here."
+        />
+      ) : (
+        <>
+          {removeFailed && <p role="alert" className="mb-2 text-[13px]" style={{ color: 'var(--danger)' }}>Couldn&apos;t remove the message. Try again.</p>}
+          <ul className="-mx-3">
+            {items.map(item => {
               const text = stripHtml(item.message_content).replace(/\[\[file:[^\]]+\]\]/g, '').trim();
               return (
-                <div key={item.id}
-                  className="px-5 py-3 flex gap-3 group cursor-pointer"
-                  style={{ borderBottom: '1px solid var(--ghost-border)' }}
-                  onClick={() => handleJump(item)}>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 mb-0.5">
-                      <span className="text-[0.75rem] font-medium" style={{ color: 'var(--on-surface)' }}>
-                        {item.author_name}
+                <li key={item.id} className="flex items-start gap-1">
+                  <button type="button" onClick={() => handleJump(item)} className="deft-list-row min-w-0 flex-1 text-left">
+                    <span className="flex min-w-0 items-baseline gap-2">
+                      <span className="truncate text-[13px] font-semibold">{item.author_name}</span>
+                      <span className="flex min-w-0 items-center gap-0.5 text-[12px] leading-4" style={{ color: 'var(--outline)' }}>
+                        <Hash size={12} strokeWidth={1.5} aria-hidden="true" className="flex-shrink-0" />
+                        <span className="truncate">{item.space_name}</span>
                       </span>
-                      <span className="flex items-center gap-1 text-[0.6875rem]" style={{ color: 'var(--outline)' }}>
-                        <Hash size={9} strokeWidth={2} />
-                        {item.space_name}
-                      </span>
-                      <span className="text-[0.6875rem]"
-                        style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
+                      <span className="deft-num flex-shrink-0 text-[12px] leading-4" style={{ color: 'var(--outline)' }}>
                         {formatShortDate(item.message_created_at)}
                       </span>
-                    </div>
-                    <p className="text-[0.8125rem] leading-relaxed truncate"
-                      style={{ color: 'var(--on-surface-variant)' }}>
-                      {text.slice(0, 200)}{text.length > 200 ? '...' : ''}
-                    </p>
-                  </div>
-                  <button
-                    onClick={(e) => { e.stopPropagation(); handleRemove(item.message_id); }}
-                    className="flex-shrink-0 p-1.5 rounded-md opacity-0 group-hover:opacity-100 self-start"
-                    style={{ color: 'var(--outline)' }}
-                    title="Remove from saved"
-                  >
+                    </span>
+                    <span className="line-clamp-2 text-[14px] leading-5 [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
+                      {text.slice(0, 200)}{text.length > 200 ? '…' : ''}
+                    </span>
+                    {item.files && item.files.length > 0 && (
+                      <span className="mt-0.5 flex min-w-0 items-center gap-1 text-[12px] leading-4" style={{ color: 'var(--on-surface-variant)' }}>
+                        <Paperclip size={12} strokeWidth={1.5} aria-hidden="true" className="flex-shrink-0" />
+                        <span className="truncate">{savedFilesLabel(item.files)}</span>
+                      </span>
+                    )}
+                  </button>
+                  <button type="button" onClick={() => { void handleRemove(item.message_id); }} aria-label="Remove from saved" title="Remove from saved" className="deft-icon-button mt-1 flex-shrink-0">
                     <X size={14} strokeWidth={1.5} />
                   </button>
-                </div>
+                </li>
               );
-            })
-          )}
-        </div>
-      </div>
-    </div>,
-    document.body
+            })}
+          </ul>
+        </>
+      )}
+    </AppDialog>
   );
 }

@@ -4,12 +4,14 @@ import { eq, and, desc, sql, lt, gte, inArray, count } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { roomReadMarker } from '../lib/room-read-marker.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
+import { withActionReceipts } from '../lib/agent-action-receipts.js';
+import { withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
 import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
-import { mentionPreviewStarts } from '../lib/mention-preview-text.js';
+import { messagePreviewTexts } from '../lib/message-preview-text.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { calendarDayInZone, dueDaySql, eventOnDaysSql, getDayBoundaries, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
@@ -26,6 +28,46 @@ function isWorkspaceMember(role: string | undefined): boolean {
 
 /** How much of a chat's last message the Unread card shows. */
 const UNREAD_PREVIEW_LENGTH = 80;
+
+/**
+ * How many of Home's top-level reads run at once. The ordinary pool holds four connections: of those, one may be held
+ * by a listener that stays open and one is left for other callers. What one read does inside itself is as it was:
+ * the approval facts and the mention names have side-by-side lookups of their own.
+ */
+const HOME_READ_CONCURRENCY = 2;
+
+/**
+ * Runs independent reads in their order, on `start` lanes to begin with. A read that finds there is something to read
+ * calls `widen`, and from then on up to `limit` run at a time. Each result is given under its read's name. After one
+ * fails no further read starts; those already running finish, and then the first failure is thrown.
+ */
+async function readTogether<T extends Record<string, () => Promise<unknown>>>(
+  start: number, limit: number, reads: (widen: () => void) => T,
+): Promise<{ [K in keyof T]: Awaited<ReturnType<T[K]>> }> {
+  const results: Record<string, unknown> = {};
+  const failures: unknown[] = [];
+  const lanes: Array<Promise<void>> = [];
+  let next = 0;
+  const lane = async (): Promise<void> => {
+    while (failures.length === 0 && next < queue.length) {
+      const [name, read] = queue[next++]!;
+      try {
+        results[name] = await read();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+  };
+  const widen = () => {
+    while (lanes.length < limit) lanes.push(lane());
+  };
+  const queue = Object.entries<() => Promise<unknown>>(reads(widen));
+  while (lanes.length < start) lanes.push(lane());
+  // By index: a lane may be added while an earlier one is waited for. A lane never rejects.
+  for (let at = 0; at < lanes.length; at += 1) await lanes[at];
+  if (failures.length > 0) throw failures[0];
+  return results as { [K in keyof T]: Awaited<ReturnType<T[K]>> };
+}
 
 export const dashboardRoutes = new Hono();
 
@@ -49,85 +91,10 @@ dashboardRoutes.get('/', async (c) => {
     const tomorrow = calendarDayInZone(viewerTz, 1, now);
     const weekLastDay = calendarDayInZone(viewerTz, 7, now);
 
-    // 1. Tasks due today (assigned to me)
-    const dueToday = await db.select({
-      id: tasks.id, number: tasks.number, title: tasks.title,
-      status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
-      project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
-    })
-      .from(tasks)
-      .innerJoin(projects, eq(tasks.project_id, projects.id))
-      .where(and(
-        eq(tasks.assignee_id, user.id),
-        eq(tasks.is_deleted, false),
-        eq(tasks.org_id, user.org_id),
-        eq(projects.is_deleted, false),
-        eq(projects.is_archived, false),
-        sql`${dueDaySql} = ${today}::date`,
-        sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-      ))
-      .orderBy(tasks.priority);
-
-    // 2. Tasks due this week (assigned to me, excluding today)
-    const dueThisWeek = await db.select({
-      id: tasks.id, number: tasks.number, title: tasks.title,
-      status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
-      project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
-    })
-      .from(tasks)
-      .innerJoin(projects, eq(tasks.project_id, projects.id))
-      .where(and(
-        eq(tasks.assignee_id, user.id),
-        eq(tasks.is_deleted, false),
-        eq(tasks.org_id, user.org_id),
-        eq(projects.is_deleted, false),
-        eq(projects.is_archived, false),
-        sql`${dueDaySql} between ${tomorrow}::date and ${weekLastDay}::date`,
-        sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-      ))
-      .orderBy(tasks.due_date, tasks.priority);
-
-    // 3. Overdue tasks (assigned to me)
-    const overdue = await db.select({
-      id: tasks.id, number: tasks.number, title: tasks.title,
-      status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
-      project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
-    })
-      .from(tasks)
-      .innerJoin(projects, eq(tasks.project_id, projects.id))
-      .where(and(
-        eq(tasks.assignee_id, user.id),
-        eq(tasks.is_deleted, false),
-        eq(tasks.org_id, user.org_id),
-        eq(projects.is_deleted, false),
-        eq(projects.is_archived, false),
-        overdueSql(today),
-        sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-      ))
-      .orderBy(tasks.priority);
-
-    // 4. In-progress tasks (assigned to me)
-    const inProgress = await db.select({
-      id: tasks.id, number: tasks.number, title: tasks.title,
-      status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
-      updated_at: tasks.updated_at,
-      project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
-    })
-      .from(tasks)
-      .innerJoin(projects, eq(tasks.project_id, projects.id))
-      .where(and(
-        eq(tasks.assignee_id, user.id),
-        eq(tasks.status, 'in_progress'),
-        eq(tasks.is_deleted, false),
-        eq(tasks.org_id, user.org_id),
-        eq(projects.is_deleted, false),
-        eq(projects.is_archived, false),
-      ))
-      .orderBy(tasks.priority);
-
-    // 4b. My Work — all non-terminal tasks where caller is the primary
-    //     assignee OR listed as an additional assignee (Phase 0.3). This is
-    //     the source-of-truth aggregation for the dashboard kanban.
+    // My Work — all non-terminal tasks where caller is the primary assignee OR listed as an additional assignee
+    // (Phase 0.3). This is the source-of-truth aggregation for the dashboard kanban. It is read first, alone: the four
+    // lists of the person's own tasks below are each a part of it, by the same conditions, so without a task of their
+    // own in it they are not asked for.
     const myWork = await db.select({
       id: tasks.id, number: tasks.number, title: tasks.title,
       status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
@@ -145,272 +112,396 @@ dashboardRoutes.get('/', async (c) => {
         sql`(${tasks.assignee_id} = ${user.id} OR ${tasks.id} IN (SELECT ${taskAssignees.task_id} FROM ${taskAssignees} WHERE ${taskAssignees.user_id} = ${user.id}))`,
       ))
       .orderBy(tasks.priority, tasks.due_date);
+    const hasOwnTask = myWork.some((task) => task.assignee_id === user.id);
 
-    // 5. Spaces with unread — get user's spaces and last_read info
-    const userSpaces = await db.select({
-      space_id: spaceMembers.space_id,
-      last_read_at: spaceMembers.last_read_at,
-      space_name: spaces.name,
-      space_type: spaces.type,
-    })
-      .from(spaceMembers)
-      .innerJoin(spaces, eq(spaceMembers.space_id, spaces.id))
-      .where(and(
-        eq(spaceMembers.user_id, user.id),
-        eq(spaces.org_id, user.org_id),
-        eq(spaces.is_archived, false),
-      ));
-
-    // For each space, count messages after last_read_at and get last message
-    const unreadSpaces = [];
-    for (const s of userSpaces) {
-      const [countResult] = await db.select({
-        count: sql<number>`count(*)::int`,
+    // The other reads do not depend on each other; each gives the same rows whatever order they finish in. With
+    // nothing in My Work they run one at a time until one finds chats or projects: a second connection would only wait
+    // beside the first while there is nothing to read.
+    const {
+      dueToday, dueThisWeek, overdue, inProgress, unread,
+      activity, projectStats, notifCount, recentAgentActivity, recentDecisions, standup, calendarEvents,
+    } = await readTogether(myWork.length > 0 ? HOME_READ_CONCURRENCY : 1, HOME_READ_CONCURRENCY, (widen) => ({
+      // 1. Tasks due today (assigned to me)
+      dueToday: async () => hasOwnTask ? await db.select({
+        id: tasks.id, number: tasks.number, title: tasks.title,
+        status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
+        project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
       })
-        .from(messages)
+        .from(tasks)
+        .innerJoin(projects, eq(tasks.project_id, projects.id))
         .where(and(
-          eq(messages.space_id, s.space_id),
-          sql`${messages.created_at} > ${roomReadMarker(user.id)}`,
-          eq(messages.is_deleted, false),
-          sql`${messages.user_id} != ${user.id}`,
-          sql`${messages.parent_id} IS NULL`,
-        ));
+          eq(tasks.assignee_id, user.id),
+          eq(tasks.is_deleted, false),
+          eq(tasks.org_id, user.org_id),
+          eq(projects.is_deleted, false),
+          eq(projects.is_archived, false),
+          sql`${dueDaySql} = ${today}::date`,
+          sql`${tasks.status} NOT IN ('done', 'cancelled')`,
+        ))
+        .orderBy(tasks.priority) : [],
+      // 2. Tasks due this week (assigned to me, excluding today)
+      dueThisWeek: async () => hasOwnTask ? await db.select({
+        id: tasks.id, number: tasks.number, title: tasks.title,
+        status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
+        project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
+      })
+        .from(tasks)
+        .innerJoin(projects, eq(tasks.project_id, projects.id))
+        .where(and(
+          eq(tasks.assignee_id, user.id),
+          eq(tasks.is_deleted, false),
+          eq(tasks.org_id, user.org_id),
+          eq(projects.is_deleted, false),
+          eq(projects.is_archived, false),
+          sql`${dueDaySql} between ${tomorrow}::date and ${weekLastDay}::date`,
+          sql`${tasks.status} NOT IN ('done', 'cancelled')`,
+        ))
+        .orderBy(tasks.due_date, tasks.priority) : [],
+      // 3. Overdue tasks (assigned to me)
+      overdue: async () => hasOwnTask ? await db.select({
+        id: tasks.id, number: tasks.number, title: tasks.title,
+        status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
+        project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
+      })
+        .from(tasks)
+        .innerJoin(projects, eq(tasks.project_id, projects.id))
+        .where(and(
+          eq(tasks.assignee_id, user.id),
+          eq(tasks.is_deleted, false),
+          eq(tasks.org_id, user.org_id),
+          eq(projects.is_deleted, false),
+          eq(projects.is_archived, false),
+          overdueSql(today),
+          sql`${tasks.status} NOT IN ('done', 'cancelled')`,
+        ))
+        .orderBy(tasks.priority) : [],
+      // 4. In-progress tasks (assigned to me)
+      inProgress: async () => hasOwnTask ? await db.select({
+        id: tasks.id, number: tasks.number, title: tasks.title,
+        status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
+        updated_at: tasks.updated_at,
+        project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
+      })
+        .from(tasks)
+        .innerJoin(projects, eq(tasks.project_id, projects.id))
+        .where(and(
+          eq(tasks.assignee_id, user.id),
+          eq(tasks.status, 'in_progress'),
+          eq(tasks.is_deleted, false),
+          eq(tasks.org_id, user.org_id),
+          eq(projects.is_deleted, false),
+          eq(projects.is_archived, false),
+        ))
+        .orderBy(tasks.priority) : [],
+      unread: async () => {
+        // 5. Spaces with unread — get user's spaces and last_read info
+        const userSpaces = await db.select({
+          space_id: spaceMembers.space_id,
+          last_read_at: spaceMembers.last_read_at,
+          space_name: spaces.name,
+          space_type: spaces.type,
+        })
+          .from(spaceMembers)
+          .innerJoin(spaces, eq(spaceMembers.space_id, spaces.id))
+          .where(and(
+            eq(spaceMembers.user_id, user.id),
+            eq(spaces.org_id, user.org_id),
+            eq(spaces.is_archived, false),
+          ));
+        if (userSpaces.length > 0) widen();
 
-      const unreadCount = countResult?.count || 0;
-      if (unreadCount > 0) {
-        const [lastMsg] = await db.select({
+        // One statement for the chats with unread ones: each one's count and its last message. A chat with nothing
+        // unread has no row. The chats' ids go as one value, so the statement is the same at any number of chats.
+        const topLevel = and(eq(messages.is_deleted, false), sql`${messages.parent_id} IS NULL`);
+        const unreadToMe = sql`${messages.created_at} > ${roomReadMarker(user.id)} and ${messages.user_id} != ${user.id}`;
+        const counted = db.$with('counted').as(db.select({
+          space_id: messages.space_id,
+          count: sql<number>`(count(*) filter (where ${unreadToMe}))::int`.as('unread_count'),
+          last_at: sql`max(${messages.created_at})`.as('last_at'),
+        })
+          .from(messages)
+          .where(and(
+            sql`${messages.space_id} = any(${sql.param(userSpaces.map((s) => s.space_id))}::text[])`,
+            topLevel,
+          ))
+          .groupBy(messages.space_id));
+        // The last message: the newest, and of messages with one time the one with the highest id. Every chat's is
+        // read by this rule, on the card or not, since all of them share one lookup of mention names below.
+        // `last_at` is the newest time, given so that only the messages of that time are looked at.
+        const latest = db.select({
           content: messages.content,
           user_name: users.name,
           created_at: messages.created_at,
         })
           .from(messages)
           .innerJoin(users, eq(messages.user_id, users.id))
-          .where(and(
-            eq(messages.space_id, s.space_id),
-            eq(messages.is_deleted, false),
-            sql`${messages.parent_id} IS NULL`,
-          ))
-          .orderBy(desc(messages.created_at))
-          .limit(1);
-
-        unreadSpaces.push({
-          space_id: s.space_id,
-          space_name: s.space_name,
-          space_type: s.space_type,
-          unread_count: unreadCount,
-          last_message: lastMsg?.content ?? null,
-          last_message_by: lastMsg?.user_name || null,
-          last_message_at: lastMsg?.created_at || null,
+          .where(and(eq(messages.space_id, counted.space_id), eq(messages.created_at, counted.last_at), topLevel))
+          .orderBy(desc(messages.created_at), desc(messages.id))
+          .limit(1)
+          .as('latest');
+        const found = userSpaces.length > 0
+          ? await db.with(counted)
+              .select({
+                space_id: counted.space_id,
+                count: counted.count,
+                content: latest.content,
+                user_name: latest.user_name,
+                created_at: latest.created_at,
+              })
+              .from(counted)
+              .innerJoinLateral(latest, sql`true`)
+              .where(sql`${counted.count} > 0`)
+          : [];
+        const foundOf = new Map(found.map((row) => [row.space_id, row]));
+        // In the order of the person's chats, which is what equal times keep after the sort below.
+        const unreadSpaces = userSpaces.flatMap((s) => {
+          const last = foundOf.get(s.space_id);
+          if (!last) return [];
+          return [{
+            space_id: s.space_id,
+            space_name: s.space_name,
+            space_type: s.space_type,
+            unread_count: last.count,
+            last_message: last.content as string | null,
+            last_message_by: last.user_name || null,
+            last_message_at: last.created_at as Date | null,
+          }];
         });
-      }
-    }
-    // The card previews the start of each last message. A mention is stored as
-    // `[[deft:kind:id]]`: it is sent as the name this reader may be told, or its
-    // kind, as in the Inbox, and the length is counted after naming, so a stored
-    // token is never cut in half (lib/mention-preview-text.ts).
-    const unreadPreviews = await mentionPreviewStarts(
-      { orgId: user.org_id, userId: user.id }, unreadSpaces.map((space) => space.last_message), UNREAD_PREVIEW_LENGTH,
-    );
-    unreadSpaces.forEach((space, at) => { space.last_message = unreadPreviews[at] || null; });
-    unreadSpaces.sort((a, b) => {
-      const ta = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
-      const tb = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
-      return tb - ta;
-    });
+        // The card previews each last message as plain text, the same text a push
+        // alert carries (lib/message-preview-text.ts): the whole message is read
+        // first (HTML once, Markdown marks out, each mention named as this reader
+        // may be told, or its kind, as in the Inbox), then cut on whole characters,
+        // with "…" only when cut. A cut never lands in markup, so the card shows the
+        // text as it is.
+        const unreadPreviews = await messagePreviewTexts(
+          { orgId: user.org_id, userId: user.id }, unreadSpaces.map((space) => space.last_message), UNREAD_PREVIEW_LENGTH,
+        );
+        unreadSpaces.forEach((space, at) => { space.last_message = unreadPreviews[at] || null; });
+        unreadSpaces.sort((a, b) => {
+          const ta = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
+          const tb = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
+          return tb - ta;
+        });
 
-    // 6. Recent activity (last 15 items relevant to me)
-    const recentActivity = await db.select({
-      id: taskActivity.id,
-      action: taskActivity.action,
-      field: taskActivity.field,
-      old_value: taskActivity.old_value,
-      new_value: taskActivity.new_value,
-      created_at: taskActivity.created_at,
-      user_name: users.name,
-      task_id: taskActivity.task_id,
-    })
-      .from(taskActivity)
-      .leftJoin(users, eq(taskActivity.user_id, users.id))
-      .innerJoin(tasks, eq(taskActivity.task_id, tasks.id))
-      .innerJoin(projects, eq(tasks.project_id, projects.id))
-      .where(and(
-        eq(tasks.org_id, user.org_id),
-        eq(tasks.is_deleted, false),
-        eq(projects.is_deleted, false),
-        eq(projects.is_archived, false),
-        visibleTaskCondition(user.id),
-      ))
-      .orderBy(desc(taskActivity.created_at))
-      .limit(15);
-
-    // Add task info to activity
-    const actTaskIds = [...new Set(recentActivity.map(a => a.task_id))];
-    const actTasks = actTaskIds.length > 0
-      ? await db.select({
-          id: tasks.id, number: tasks.number, title: tasks.title,
-          project_prefix: projects.prefix,
+        // In a direct message the card draws the other one, so it is told what that is: an agent or a person.
+        const directIds = unreadSpaces.filter((space) => space.space_type === 'dm').map((space) => space.space_id);
+        const others = directIds.length > 0
+          ? await db.select({ space_id: spaceMembers.space_id, kind: users.kind })
+              .from(spaceMembers)
+              .innerJoin(users, eq(spaceMembers.user_id, users.id))
+              .where(and(sql`${spaceMembers.space_id} = any(${sql.param(directIds)}::text[])`, sql`${spaceMembers.user_id} != ${user.id}`))
+          : [];
+        const directKind = new Map(others.map((other) => [other.space_id, other.kind]));
+        return { unreadSpaces, directKind };
+      },
+      activity: async () => {
+        // 6. Recent activity (last 15 items relevant to me)
+        const recentActivity = await db.select({
+          id: taskActivity.id,
+          action: taskActivity.action,
+          field: taskActivity.field,
+          old_value: taskActivity.old_value,
+          new_value: taskActivity.new_value,
+          created_at: taskActivity.created_at,
+          user_name: users.name,
+          user_kind: users.kind,
+          task_id: taskActivity.task_id,
         })
-          .from(tasks)
+          .from(taskActivity)
+          .leftJoin(users, eq(taskActivity.user_id, users.id))
+          .innerJoin(tasks, eq(taskActivity.task_id, tasks.id))
           .innerJoin(projects, eq(tasks.project_id, projects.id))
           .where(and(
-            inArray(tasks.id, actTaskIds),
+            eq(tasks.org_id, user.org_id),
+            eq(tasks.is_deleted, false),
             eq(projects.is_deleted, false),
             eq(projects.is_archived, false),
+            visibleTaskCondition(user.id),
           ))
-      : [];
-    const taskMap = new Map(actTasks.map(t => [t.id, t]));
+          .orderBy(desc(taskActivity.created_at))
+          .limit(15);
 
-    const activity = recentActivity.map(a => ({
-      ...a,
-      task_number: taskMap.get(a.task_id)?.number,
-      task_title: taskMap.get(a.task_id)?.title,
-      task_prefix: taskMap.get(a.task_id)?.project_prefix,
-    }));
+        // Add task info to activity
+        const actTaskIds = [...new Set(recentActivity.map(a => a.task_id))];
+        const actTasks = actTaskIds.length > 0
+          ? await db.select({
+              id: tasks.id, number: tasks.number, title: tasks.title,
+              project_prefix: projects.prefix,
+            })
+              .from(tasks)
+              .innerJoin(projects, eq(tasks.project_id, projects.id))
+              .where(and(
+                inArray(tasks.id, actTaskIds),
+                eq(projects.is_deleted, false),
+                eq(projects.is_archived, false),
+              ))
+          : [];
+        const taskMap = new Map(actTasks.map(t => [t.id, t]));
 
-    // 7. My projects with stats. A guest is not shown a project's task
-    // counter: it counts tasks hidden from them too (lib/task-visibility.ts).
-    const guestViewer = (await peopleViewer(user.org_id, user.id)).guest;
-    const myProjects = await db.select({
-      id: projects.id,
-      name: projects.name,
-      prefix: projects.prefix,
-      color: projects.color,
-      icon: projects.icon,
-      task_counter: guestViewer ? sql<number | null>`NULL::int` : projects.task_counter,
-    })
-      .from(projects)
-      .where(and(
-        eq(projects.org_id, user.org_id),
-        eq(projects.is_archived, false),
-        eq(projects.is_deleted, false),
-        // A guest sees only connected projects (lib/project-visibility.ts).
-        visibleProjectSql(user.id),
-      ));
+        return recentActivity.map(a => ({
+          ...a,
+          task_number: taskMap.get(a.task_id)?.number,
+          task_title: taskMap.get(a.task_id)?.title,
+          task_prefix: taskMap.get(a.task_id)?.project_prefix,
+        }));
+      },
+      projectStats: async () => {
+        // 7. My projects with stats. A guest is not shown a project's task
+        // counter: it counts tasks hidden from them too (lib/task-visibility.ts).
+        const guestViewer = (await peopleViewer(user.org_id, user.id)).guest;
+        const myProjects = await db.select({
+          id: projects.id,
+          name: projects.name,
+          prefix: projects.prefix,
+          color: projects.color,
+          icon: projects.icon,
+          task_counter: guestViewer ? sql<number | null>`NULL::int` : projects.task_counter,
+        })
+          .from(projects)
+          .where(and(
+            eq(projects.org_id, user.org_id),
+            eq(projects.is_archived, false),
+            eq(projects.is_deleted, false),
+            // A guest sees only connected projects (lib/project-visibility.ts).
+            visibleProjectSql(user.id),
+          ));
+        if (myProjects.length > 0) widen();
 
-    const projectStats = [];
-    for (const p of myProjects) {
-      const [total] = await db.select({ count: sql<number>`count(*)::int` })
-        .from(tasks).where(and(eq(tasks.project_id, p.id), eq(tasks.is_deleted, false), visibleTaskSql(user.id)));
-      const [done] = await db.select({ count: sql<number>`count(*)::int` })
-        .from(tasks).where(and(eq(tasks.project_id, p.id), eq(tasks.is_deleted, false), eq(tasks.status, 'done'), visibleTaskSql(user.id)));
-      const [myCount] = await db.select({ count: sql<number>`count(*)::int` })
-        .from(tasks).where(and(eq(tasks.project_id, p.id), eq(tasks.is_deleted, false), eq(tasks.assignee_id, user.id)));
-
-      projectStats.push({
-        ...p,
-        total_tasks: total?.count || 0,
-        done_tasks: done?.count || 0,
-        my_tasks: myCount?.count || 0,
-      });
-    }
-
-    // 8. Unread notification count
-    // Count only notifications whose current source the reader can still see,
-    // by the notification list's own rule (lib/native-mention-visibility.ts):
-    // a guest's count leaves out notices of tasks hidden from them, and
-    // nobody's counts a notice of a chat, message, wiki page or drive they can
-    // no longer read.
-    const [notifCount] = await db.select({ count: sql<number>`count(*)::int` })
-      .from(notifications)
-      .where(and(eq(notifications.org_id, user.org_id), eq(notifications.user_id, user.id), eq(notifications.is_read, false),
-        nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`)));
-
-    // 8b. Recent/pending agent activity for the cockpit surface. This keeps
-    // the dashboard useful even when the frontend only renders a subset.
-    const recentAgentActivity = await db.select({
-      id: agentActions.id,
-      action: agentActions.action,
-      source: agentActions.source,
-      approval_tier: agentActions.approval_tier,
-      approval_status: agentActions.approval_status,
-      created_at: agentActions.created_at,
-      executed_at: agentActions.executed_at,
-      error: agentActions.error,
-      source_space_id: sql<string | null>`COALESCE(${agentActions.params}->>'source_space_id',${agentActions.params}->>'origin_space_id',${agentActions.params}->>'space_id')`,
-      source_message_id: sql<string | null>`${agentActions.params}->>'source_message_id'`,
-      employee_name: agentEmployees.name,
-      employee_slug: agentEmployees.slug,
-      content_visible: actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }),
-    })
-      .from(agentActions)
-      .leftJoin(agentEmployees, eq(agentActions.agent_employee_id, agentEmployees.id))
-      .where(and(
-        eq(agentActions.org_id, user.org_id),
-        visibleCaptureActionSql(user),
-        visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }),
-      ))
-      .orderBy(desc(agentActions.created_at))
-      .limit(12)
-      .then((rows) => withViewerCanReview(user, rows.map(redactActionContent)));
-
-    const recentDecisions = await db.select({
-      id: wikiPages.id,
-      title: wikiPages.title,
-      slug: wikiPages.slug,
-      summary: wikiPages.summary,
-      updated_at: wikiPages.updated_at,
-    })
-      .from(wikiPages)
-      .where(and(
-        eq(wikiPages.org_id, user.org_id),
-        eq(wikiPages.is_deleted, false),
-        eq(wikiPages.type, 'decision'),
-        visibleWikiPageCondition(user.id, user.org_id),
-      ))
-      .orderBy(desc(wikiPages.updated_at))
-      .limit(5);
-
-    // 9. Today's standup
-    // The org standup is withheld from guests, matching POST /standup (S4-e).
-    let standup: { summary: string; date: string; generator?: string; model?: string | null } | null = null;
-    if (isWorkspaceMember(user.role)) {
-      try {
-        const [todayStandup] = await db
-          .select({ summary: standups.summary, date: standups.date, raw_data: standups.raw_data, generated_by: standups.generated_by })
-          .from(standups)
-          .where(
-            and(
-              eq(standups.org_id, user.org_id),
-              gte(standups.date, todayStart),
-              lt(standups.date, todayEnd),
-            ),
-          )
-          .orderBy(desc(standups.created_at))
-          .limit(1);
-
-        if (todayStandup && standupReadableBy(todayStandup, user)) {
-          const rawData = todayStandup.raw_data as Record<string, unknown> | null;
-          standup = {
-            summary: todayStandup.summary,
-            date: todayStandup.date.toISOString(),
-            generator: typeof rawData?.generator === 'string' ? rawData.generator : undefined,
-            model: typeof rawData?.model === 'string' ? rawData.model : null,
-          };
-        }
-      } catch {}
-    }
-
-    // 10. Calendar events for today. Includes native events, imported ICS
-    // feeds, and legacy Google calendar rows.
-    let calendarEvents: any[] = [];
-    try {
-      calendarEvents = await db.select({
-        id: events.id, title: events.title, url: events.url,
-        timestamp: events.timestamp, metadata: events.metadata,
+        // One statement for all of them. Total and done count the tasks this person may see; mine counts their own.
+        const counts = myProjects.length > 0
+          ? await db.select({
+              project_id: tasks.project_id,
+              total: sql<number>`(count(*) filter (where ${visibleTaskSql(user.id)}))::int`,
+              done: sql<number>`(count(*) filter (where ${tasks.status} = 'done' and ${visibleTaskSql(user.id)}))::int`,
+              mine: sql<number>`(count(*) filter (where ${tasks.assignee_id} = ${user.id}))::int`,
+            })
+              .from(tasks)
+              .where(and(
+                sql`${tasks.project_id} = any(${sql.param(myProjects.map((p) => p.id))}::text[])`,
+                eq(tasks.is_deleted, false),
+              ))
+              .groupBy(tasks.project_id)
+          : [];
+        const countsOf = new Map(counts.map((row) => [row.project_id, row]));
+        return myProjects.map((p) => ({
+          ...p,
+          total_tasks: countsOf.get(p.id)?.total || 0,
+          done_tasks: countsOf.get(p.id)?.done || 0,
+          my_tasks: countsOf.get(p.id)?.mine || 0,
+        }));
+      },
+      // 8. Unread notification count
+      // Count only notifications whose current source the reader can still see,
+      // by the notification list's own rule (lib/native-mention-visibility.ts):
+      // a guest's count leaves out notices of tasks hidden from them, and
+      // nobody's counts a notice of a chat, message, wiki page or drive they can
+      // no longer read.
+      notifCount: () => db.select({ count: sql<number>`count(*)::int` })
+        .from(notifications)
+        .where(and(eq(notifications.org_id, user.org_id), eq(notifications.user_id, user.id), eq(notifications.is_read, false),
+          nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))),
+      // 8b. Recent/pending agent activity for the cockpit surface. This keeps
+      // the dashboard useful even when the frontend only renders a subset.
+      recentAgentActivity: async () => {
+        const rows = await db.select({
+          id: agentActions.id,
+          action: agentActions.action,
+          source: agentActions.source,
+          approval_tier: agentActions.approval_tier,
+          approval_status: agentActions.approval_status,
+          created_at: agentActions.created_at,
+          executed_at: agentActions.executed_at,
+          error: agentActions.error,
+          source_space_id: sql<string | null>`COALESCE(${agentActions.params}->>'source_space_id',${agentActions.params}->>'origin_space_id',${agentActions.params}->>'space_id')`,
+          source_message_id: sql<string | null>`${agentActions.params}->>'source_message_id'`,
+          employee_name: agentEmployees.name,
+          employee_slug: agentEmployees.slug,
+          content_visible: actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }),
+        })
+          .from(agentActions)
+          .leftJoin(agentEmployees, eq(agentActions.agent_employee_id, agentEmployees.id))
+          .where(and(
+            eq(agentActions.org_id, user.org_id),
+            visibleCaptureActionSql(user),
+            visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }),
+          ))
+          .orderBy(desc(agentActions.created_at))
+          .limit(12);
+        const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent)));
+        return shown;
+      },
+      recentDecisions: () => db.select({
+        id: wikiPages.id,
+        title: wikiPages.title,
+        slug: wikiPages.slug,
+        summary: wikiPages.summary,
+        updated_at: wikiPages.updated_at,
       })
-        .from(events)
+        .from(wikiPages)
         .where(and(
-          liveHumanCalendarEventCondition(user.org_id, user.id),
-          inArray(events.source, ['native', 'ics', 'google_calendar']),
-          eq(events.event_type, 'calendar_event'),
-          eventOnDaysSql({ start: todayStart, end: todayEnd, from: today, to: today }),
-          sql`${events.metadata}->'email_invitation'->>'schema_version' IS DISTINCT FROM 'deft.email_calendar_event.v1'`,
+          eq(wikiPages.org_id, user.org_id),
+          eq(wikiPages.is_deleted, false),
+          eq(wikiPages.type, 'decision'),
+          visibleWikiPageCondition(user.id, user.org_id),
         ))
-        .orderBy(events.timestamp)
-        .limit(10);
-      const invitationOccurrences=await readEmailCalendarOccurrences(db,{org_id:user.org_id,owner_user_id:user.id,from:todayStart,to:todayEnd});
-      calendarEvents=[...calendarEvents,...invitationOccurrences].sort((a,b)=>new Date(a.timestamp).getTime()-new Date(b.timestamp).getTime()).slice(0,10);
-    } catch {}
+        .orderBy(desc(wikiPages.updated_at))
+        .limit(5),
+      // 9. Today's standup
+      // The org standup is withheld from guests, matching POST /standup (S4-e).
+      standup: async (): Promise<{ summary: string; date: string; generator?: string; model?: string | null } | null> => {
+        if (!isWorkspaceMember(user.role)) return null;
+        try {
+          const [todayStandup] = await db
+            .select({ summary: standups.summary, date: standups.date, raw_data: standups.raw_data, generated_by: standups.generated_by })
+            .from(standups)
+            .where(
+              and(
+                eq(standups.org_id, user.org_id),
+                gte(standups.date, todayStart),
+                lt(standups.date, todayEnd),
+              ),
+            )
+            .orderBy(desc(standups.created_at))
+            .limit(1);
+
+          if (todayStandup && standupReadableBy(todayStandup, user)) {
+            const rawData = todayStandup.raw_data as Record<string, unknown> | null;
+            return {
+              summary: todayStandup.summary,
+              date: todayStandup.date.toISOString(),
+              generator: typeof rawData?.generator === 'string' ? rawData.generator : undefined,
+              model: typeof rawData?.model === 'string' ? rawData.model : null,
+            };
+          }
+        } catch {}
+        return null;
+      },
+      // 10. Calendar events for today. Includes native events, imported ICS
+      // feeds, and legacy Google calendar rows.
+      calendarEvents: async () => {
+        let calendarEvents: any[] = [];
+        try {
+          calendarEvents = await db.select({
+            id: events.id, title: events.title, url: events.url,
+            timestamp: events.timestamp, metadata: events.metadata,
+          })
+            .from(events)
+            .where(and(
+              liveHumanCalendarEventCondition(user.org_id, user.id),
+              inArray(events.source, ['native', 'ics', 'google_calendar']),
+              eq(events.event_type, 'calendar_event'),
+              eventOnDaysSql({ start: todayStart, end: todayEnd, from: today, to: today }),
+              sql`${events.metadata}->'email_invitation'->>'schema_version' IS DISTINCT FROM 'deft.email_calendar_event.v1'`,
+            ))
+            .orderBy(events.timestamp)
+            .limit(10);
+          const invitationOccurrences=await readEmailCalendarOccurrences(db,{org_id:user.org_id,owner_user_id:user.id,from:todayStart,to:todayEnd});
+          calendarEvents=[...calendarEvents,...invitationOccurrences].sort((a,b)=>new Date(a.timestamp).getTime()-new Date(b.timestamp).getTime()).slice(0,10);
+        } catch {}
+        return calendarEvents;
+      },
+    }));
+    const { unreadSpaces, directKind } = unread;
 
     const pendingAgentActions = recentAgentActivity.filter((a) => a.viewer_can_review);
     // Rejection and expiry reasons share error; only executed approved actions can fail execution.
@@ -467,10 +558,10 @@ dashboardRoutes.get('/', async (c) => {
       overdue,
       in_progress: inProgress,
       my_work: myWork,
-      unread_spaces: unreadSpaces.slice(0, 8),
+      unread_spaces: unreadSpaces.slice(0, 8).map((space) => ({ ...space, dm_kind: directKind.get(space.space_id) })),
       recent_activity: activity,
       projects: projectStats,
-      unread_notifications: notifCount?.count || 0,
+      unread_notifications: notifCount[0]?.count || 0,
       calendar_events: calendarEvents,
       agent_activity: recentAgentActivity,
       recent_decisions: recentDecisions,
@@ -690,6 +781,7 @@ dashboardRoutes.get('/agent-activity', async (c) => {
       id: agentActions.id,
       user_id: agentActions.user_id,
       action: agentActions.action,
+      source: agentActions.source,
       params: agentActions.params,
       result: agentActions.result,
       approval_status: agentActions.approval_status,
@@ -717,7 +809,8 @@ dashboardRoutes.get('/agent-activity', async (c) => {
     return shown;
   });
 
-  return c.json(await withViewerCanReview(user, recentActions.map(redactActionContent)));
+  const shownActions = await withApprovalReviewFacts(user, recentActions.map(redactActionContent));
+  return c.json(await withActionReceipts(user, await withViewerCanReview(user, shownActions)));
 });
 
 /**

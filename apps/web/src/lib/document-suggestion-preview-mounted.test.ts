@@ -1,3 +1,4 @@
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
@@ -6,6 +7,7 @@ import path from 'node:path';
 import * as Y from 'yjs';
 import { jsonToYDoc, yDocToJson } from '@deft/doc-schema';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { tapSize } from '../../test/mounted/tap-area';
 
 // A suggested edit shown in place in the real, mounted live editor (DOCS-UI
 // U5, plan review P2; U6 adds the page cases). Chromium runs the editor
@@ -244,7 +246,7 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
     const until = new Date(CLOCK_START.getTime() + 30 * 60_000).toISOString();
     const doc = serverDoc([{ blockIds: ['b', 'f'], agentUserId: 'u-defty', askerUserId: 'u-sam', until }]);
     const outbound: Uint8Array[] = [];
-    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 900 } });
     await context.clock.install({ time: CLOCK_START });
     const tab = await context.newPage();
     tab.setDefaultTimeout(8000);
@@ -301,7 +303,7 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
       probe.remove();
       return out;
     }, [declaration, property]);
-    /** A block's tint and left bar, once any transition (the highlight's 0.6 s) has ended. */
+    /** A block's tint and its box-shadow (since 170 no edge bar; a conflict's 1px line all round), once any transition (the highlight's 0.6 s) has ended. */
     const look = async (id: string) => {
       await tab.waitForTimeout(800);
       return tab.locator(`.ProseMirror > [data-id="${id}"]`).evaluate((el: Element) => {
@@ -309,11 +311,12 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
         return { background: style.backgroundColor, bar: style.boxShadow };
       });
     };
-    /** The highlight's, a suggestion's and a conflict's tint and bar in the theme on the page now. */
+    /** The highlight's, a suggestion's and a conflict's look in the theme on the page now: a tint, and (170) no edge bar;
+     *  a conflict is a 1px line all round. */
     const tokens = async () => {
-      const AGENT = { background: await computed('background-color: var(--agent-edit-bg)', 'backgroundColor'), bar: await computed('box-shadow: -3px 0 0 var(--agent-edit-bar)', 'boxShadow') };
-      const OLD = { background: await computed('background-color: var(--diff-del-bg)', 'backgroundColor'), bar: await computed('box-shadow: -3px 0 0 var(--diff-del-fg)', 'boxShadow') };
-      const CONFLICT_BAR = await computed('box-shadow: -3px 0 0 var(--conflict-fg)', 'boxShadow');
+      const AGENT = { background: await computed('background-color: var(--agent-edit-bg)', 'backgroundColor'), bar: 'none' };
+      const OLD = { background: await computed('background-color: var(--diff-del-bg)', 'backgroundColor'), bar: 'none' };
+      const CONFLICT_BAR = await computed('box-shadow: inset 0 0 0 1px var(--conflict-fg)', 'boxShadow');
       assert.notEqual(AGENT.background, OLD.background);
       assert.notEqual(AGENT.bar, CONFLICT_BAR);
       return { AGENT, OLD, CONFLICT_BAR };
@@ -565,7 +568,9 @@ type PageServer = {
   rejects: number;
 };
 
-async function openPage(browser: any, css: string, js: string, url: string, viewport: { width: number; height: number }, mobile = false) {
+async function openPage(browser: any, css: string, js: string, url: string, viewport: { width: number; height: number }, mobile = false,
+  /** GET …/suggestions, in place of the server's `mine`; may wait. */
+  list?: () => Promise<Reply>) {
   const doc = serverDoc();
   const outbound: Uint8Array[] = [];
   const server: PageServer = {
@@ -573,7 +578,7 @@ async function openPage(browser: any, css: string, js: string, url: string, view
     apply: () => ({ status: 500, body: { error: 'Not expected', code: 'INTERNAL_ERROR' } }),
     reviewGets: {}, applies: [], rejects: 0,
   };
-  const context = await browser.newContext({ viewport, ...(mobile ? { hasTouch: true, isMobile: true } : {}) });
+  const context = await browser.newContext({ reducedMotion: 'reduce', viewport, ...(mobile ? { hasTouch: true, isMobile: true } : {}) });
   await context.clock.install({ time: CLOCK_START });
   const tab = await context.newPage();
   tab.setDefaultTimeout(8000);
@@ -594,7 +599,7 @@ async function openPage(browser: any, css: string, js: string, url: string, view
     if (target.pathname === '/api/members' && method === 'GET') {
       return send({ status: 200, body: [{ id: 'viewer', name: 'Viewer', kind: 'human' }, { id: 'u-defty', name: 'Defty', kind: 'agent' }] });
     }
-    if (target.pathname === '/api/documents/doc1/suggestions' && method === 'GET') return send({ status: 200, body: { mine: server.mine, others: [] } });
+    if (target.pathname === '/api/documents/doc1/suggestions' && method === 'GET') return send(list ? await list() : { status: 200, body: { mine: server.mine, others: [] } });
     const one = /^\/api\/documents\/doc1\/suggestions\/([^/]+)$/.exec(target.pathname);
     if (one && method === 'GET') {
       server.reviewGets[one[1]!] = (server.reviewGets[one[1]!] ?? 0) + 1;
@@ -896,6 +901,34 @@ test('mounted page (U6): the review beside the document shares its selection wit
   }
 });
 
+test('mounted page (170): opened from a link, the review names its agent only once the list of suggestions is in or has failed', async () => {
+  const css = await pageStyles();
+  const js = await pageBundle();
+  const browser = await launchBrowser();
+  try {
+    const cases: Array<[Reply, RegExp]> = [
+      [{ status: 200, body: { mine: [MINE_S1], others: [] } }, /^From Defty · \S/],
+      [{ status: 500, body: { error: 'Server error', code: 'INTERNAL_ERROR' } }, /^From an agent · \S/],
+    ];
+    for (const [answer, line] of cases) {
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const { context, tab, errors } = await openPage(browser, css, js, '/d/doc1?review=s1', { width: 390, height: 844 }, true, async () => { await held; return answer; });
+      const bar = tab.getByRole('region', { name: 'Suggested changes' });
+      await bar.getByText('3 of 3').waitFor();
+      assert.equal(await bar.locator('[data-suggestion-byline]').count(), 0, 'nobody is named yet');
+      release();
+      const byline = bar.locator('[data-suggestion-byline]');
+      await byline.waitFor();
+      assert.match(await byline.innerText(), line);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test('mounted page (U6 e): on a phone, a bar with "{n} of {m} changes", "List" in a bottom sheet, 44 px targets and nothing sideways', async () => {
   const css = await pageStyles();
   const js = await pageBundle();
@@ -910,6 +943,9 @@ test('mounted page (U6 e): on a phone, a bar with "{n} of {m} changes", "List" i
     await tab.locator('.deft-sg-marker').nth(2).waitFor();
     assert.equal(await tab.locator('aside[aria-label="Suggested changes"]').count(), 0);
     assert.match(await bar.innerText(), /3 of 3 changes/);
+    // 170: who suggested it and when, as beside the document on a desktop.
+    const said = await bar.locator('[data-suggestion-byline]').innerText();
+    assert.match(said, /^From Defty · \S/);
     assert.match((await tab.locator('main').getAttribute('class')) ?? '', /\bpb-24\b/, 'the page leaves room for the bar');
     await same('phone: open', 0, initial);
 
@@ -926,7 +962,8 @@ test('mounted page (U6 e): on a phone, a bar with "{n} of {m} changes", "List" i
       const boxes = [{ name: 'count', box: await count.boundingBox() }];
       for (const name of ['List', primaryName, 'Close review']) {
         const box = await bar.getByRole('button', { name }).boundingBox();
-        assert.ok(box && box.width >= 44 && box.height >= 44, `${step}: ${name} is at least 44×44 (${JSON.stringify(box)})`);
+        const size = await tapSize(bar.getByRole('button', { name }));
+        assert.ok(box && size.width >= 44 && size.height >= 44, `${step}: ${name} takes at least 44×44 (${JSON.stringify(box)})`);
         boxes.push({ name, box });
       }
       for (const { name, box } of boxes) {
@@ -946,6 +983,7 @@ test('mounted page (U6 e): on a phone, a bar with "{n} of {m} changes", "List" i
     const sheet = tab.getByRole('dialog', { name: 'Suggested changes' });
     await sheet.waitFor();
     assert.equal(await sheet.getByRole('button', { name: 'Reject' }).count(), 1);
+    assert.equal(await sheet.locator('[data-suggestion-byline]').innerText(), said, 'the list says it too');
     // Polish2 D3: the sheet's footer has the desktop panel's pair, the primary first and then Reject, both on screen
     // and 44 px, so Accept isn't left on the bar behind the open sheet.
     const sheetPair = async (step: string, primaryName: string) => {
@@ -953,7 +991,8 @@ test('mounted page (U6 e): on a phone, a bar with "{n} of {m} changes", "List" i
       const reject = await sheet.getByRole('button', { name: 'Reject', exact: true }).boundingBox();
       assert.ok(accept && reject, `${step}: ${primaryName} and Reject are in the sheet`);
       for (const [name, box] of [[primaryName, accept], ['Reject', reject]] as const) {
-        assert.ok(box.width >= 44 && box.height >= 44 && box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844,
+        const size = await tapSize(sheet.getByRole('button', { name, exact: true }));
+        assert.ok(size.width >= 44 && size.height >= 44 && box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844,
           `${step}: ${name} is on screen and 44 px (${JSON.stringify(box)})`);
       }
       assert.ok(accept.x + accept.width <= reject.x + 0.5 && Math.abs(accept.y - reject.y) <= 1, `${step}: ${primaryName} comes first, beside Reject`);

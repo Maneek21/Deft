@@ -1,6 +1,7 @@
 import { calmPausedRefusal } from './paused-notice';
+import { requestSignal } from './request-signal';
 import { noteApiResponse } from './error-telemetry';
-import { clearAllChatDrafts } from './chat-drafts';
+import { clearSessionLocalData } from './session-local-data';
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 const SESSION_REFRESH_EXEMPT_PATHS = new Set([
   '/api/auth/login',
@@ -133,30 +134,6 @@ export function refreshBackoffDelayMs(attempt: number, retryAfterMs: number, ran
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** A fresh timeout for one request, still cancelled by the caller's own signal. */
-function requestSignal(callerSignal: AbortSignal | null | undefined, timeoutMs: number): { signal: AbortSignal; cleanup?: () => void } {
-  const timeout = AbortSignal.timeout(timeoutMs);
-  if (!callerSignal) return { signal: timeout };
-  if (typeof AbortSignal.any === 'function') return { signal: AbortSignal.any([callerSignal, timeout]) };
-  // Older browsers need explicit cleanup even when neither signal aborts.
-  const combined = new AbortController();
-  if (callerSignal.aborted) {
-    combined.abort(callerSignal.reason);
-    return { signal: combined.signal };
-  }
-  const onCaller = () => combined.abort(callerSignal.reason);
-  const onTimeout = () => combined.abort(timeout.reason);
-  callerSignal.addEventListener('abort', onCaller, { once: true });
-  timeout.addEventListener('abort', onTimeout, { once: true });
-  return {
-    signal: combined.signal,
-    cleanup() {
-      callerSignal.removeEventListener('abort', onCaller);
-      timeout.removeEventListener('abort', onTimeout);
-    },
-  };
-}
-
 function webSessionIdentity(token: string | null): string | null {
   if (!token) return null;
   try {
@@ -281,8 +258,12 @@ class ApiClient {
 
   constructor() {
     if (typeof window !== 'undefined') {
-      this.accessToken = localStorage.getItem('deft-access-token');
-      this.refreshToken = localStorage.getItem('deft-refresh-token');
+      try {
+        this.accessToken = localStorage.getItem('deft-access-token');
+        this.refreshToken = localStorage.getItem('deft-refresh-token');
+      } catch {
+        // Storage is refused: the app still starts, signed out.
+      }
     }
   }
 
@@ -298,8 +279,8 @@ class ApiClient {
     this.refreshToken = null;
     localStorage.removeItem('deft-access-token');
     localStorage.removeItem('deft-refresh-token');
-    // Every sign-out, sign-in and session end passes here: kept chat drafts go too.
-    clearAllChatDrafts();
+    // Every sign-out, sign-in and session end passes here: what was kept for that person goes too.
+    clearSessionLocalData();
   }
 
   getAccessToken() {

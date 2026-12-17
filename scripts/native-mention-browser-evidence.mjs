@@ -1,6 +1,7 @@
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { reportSignInFailure, signInError, waitForHydration } from './lib/browser-sign-in.mjs';
 import assert from 'node:assert/strict';
 const fixturePath = process.env.DEFT_MENTION_FIXTURE_PATH;
 const output = process.env.DEFT_MENTION_EVIDENCE_DIR;
@@ -24,18 +25,31 @@ page.on('websocket', socket => {
 });
 const shot = async name => { await page.screenshot({ path: path.join(output, name + '.png'), fullPage: true }); results.push(name); };
 const signIn = async (targetPage, email) => {
-  await targetPage.goto(base + '/login', { waitUntil: 'domcontentloaded' });
-  // The SSR form is visible before React attaches its submit handler.
-  await targetPage.waitForFunction(() => document.documentElement.hasAttribute('data-deft-browser-features'));
-  await targetPage.locator('#login-email').fill(email);
-  await targetPage.locator('#login-password').fill(fixture.password);
-  const [response] = await Promise.all([
-    targetPage.waitForResponse(response => response.request().method() === 'POST'
-      && new URL(response.url()).pathname === '/api/auth/login'),
-    targetPage.getByRole('button', { name: /Sign [Ii]n/ }).click(),
-  ]);
-  assert(response.ok(), 'The browser signs in through the authenticated API');
-  await targetPage.waitForURL(url => !url.pathname.includes('login'));
+  // One failure boundary for the whole sign-in: a failure is reported with
+  // form facts and a masked screenshot, and rethrown without its message.
+  let stage = 'open';
+  try {
+    await targetPage.goto(base + '/login', { waitUntil: 'domcontentloaded' });
+    // The SSR form is visible before React attaches its submit handler.
+    stage = 'hydration';
+    await waitForHydration(targetPage, 30_000);
+    stage = 'fill';
+    await targetPage.locator('#login-email').fill(email);
+    await targetPage.locator('#login-password').fill(fixture.password);
+    stage = 'submit';
+    const [response] = await Promise.all([
+      targetPage.waitForResponse(response => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/api/auth/login'),
+      targetPage.getByRole('button', { name: /Sign [Ii]n/ }).click(),
+    ]);
+    stage = 'response';
+    assert(response.ok(), 'The browser signs in through the authenticated API');
+    stage = 'redirect';
+    await targetPage.waitForURL(url => !url.pathname.includes('login'));
+  } catch (error) {
+    await reportSignInFailure(targetPage, path.join(output, 'sign-in-failure.png'));
+    throw signInError(stage, error);
+  }
 };
 const choose = async (editor, query, label) => {
   await editor.pressSequentially('@' + query, { delay: 90 });
@@ -139,10 +153,10 @@ try {
     'A task description has no Notify mentions button: saving tells the people tagged');
   await page.waitForTimeout(9000);
   await shot('06-task-description-published');
-  await page.getByRole('button', { name: /References/ }).click();
+  await page.getByRole('tab', { name: /References/ }).click();
   await page.getByText(/Mentioned in ·/).waitFor();
   await shot('07-task-backlinks');
-  await page.getByRole('button', { name: /^Comments/ }).click();
+  await page.getByRole('tab', { name: /^Comments/ }).click();
   const comment = page.locator('[contenteditable=true]').first();
   await comment.fill('Comment review by ');
   await choose(comment, 'Sam', /^Sam$/);

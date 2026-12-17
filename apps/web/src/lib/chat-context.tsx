@@ -4,12 +4,15 @@ import { createContext, useContext } from 'react';
 import type { ActiveHuddleInfo, HuddleClientError } from './huddle-types';
 import type { NotificationLevels } from './notification-levels';
 import type { LostSpaceLedger } from './space-access';
+import type { SenderKind } from './message-sender';
 
 type Space = {
   id: string;
   name: string;
   type: string;
   can_rename?: boolean;
+  /** The reader made this channel or group message, and can take people out of it. */
+  can_remove_members?: boolean;
   description: string | null;
   topic: string | null;
   is_default: boolean;
@@ -26,6 +29,7 @@ type ThreadMessage = {
   user_id: string;
   user_name: string;
   user_avatar: string | null;
+  user_kind?: SenderKind;
   is_deleted: boolean;
   edited_at: string | null;
   created_at: string;
@@ -58,6 +62,8 @@ type ChatContextType = {
   threadMessage: ThreadMessage | null;
   setThreadMessage: (msg: ThreadMessage | null) => void;
   unreadCounts: Map<string, number>;
+  /** False until unreadCounts holds the server's answer (an empty map before that says nothing). Absent: a provider that does not track it, taken as loaded. */
+  unreadCountsLoaded?: boolean;
   mentionCounts: Map<string, number>;
   markSpaceRead: (spaceId: string, through?: string) => void;
   refreshSpaces: () => void;

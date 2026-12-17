@@ -19,6 +19,7 @@ import { AppRunSecretRepository } from '../src/lib/app-run-secret-repository.js'
 import { AppRunSecretService } from '../src/lib/app-run-secrets.js';
 import { AppRunService } from '../src/lib/app-run-service.js';
 import { parseEnvironmentAppRunKeyrings } from '../src/lib/app-run-keyrings.js';
+import { appRunKeyringsCoveringSharedDatabase } from './fixtures/app-run-test-keyrings.js';
 import { durabilityDatabaseUrl, setupDurabilityFixture, type DurabilityFixture } from './fixtures/agent-action-durability-fixture.js';
 
 const canRun = Boolean(durabilityDatabaseUrl);
@@ -36,12 +37,13 @@ let resolver: PostgresAppRunApprovalResolver;
 let clockOffsetMs = 0;
 const roles = new Map<string, string>();
 const keyBytes = (seed: number) => Buffer.alloc(32, seed).toString('base64');
-const keys = parseEnvironmentAppRunKeyrings(JSON.stringify({
+let keys: ReturnType<typeof parseEnvironmentAppRunKeyrings> | undefined;
+const ownKeyrings = JSON.stringify({
   schema_version: APP_RUN_CONTRACT_VERSIONS.keyring,
   run_encryption: { current: 'flags-enc', keys: { 'flags-enc': keyBytes(21) } },
   receipt_signing: { current: 'flags-sig', keys: { 'flags-sig': keyBytes(22) } },
   fingerprint: { current: 'flags-fp', keys: { 'flags-fp': keyBytes(23) } },
-}));
+});
 const policy = { risk_class: 'external_write', review_requirement: 'always', review_scope: 'per_invocation', retry_class: 'unsafe_or_unknown' } as const;
 
 async function addUser(role: string, kind: 'human' | 'agent' = 'human'): Promise<string> {
@@ -83,6 +85,8 @@ before(async () => {
   await f.client.query(`INSERT INTO capability_provider_snapshots (id, org_id, provider_kind, provider_instance_id,
       adapter_contract_version, snapshot_digest, safe_snapshot, captured_at) VALUES ($1, $2, 'mcp', $3, $4, $5, $6::jsonb, $7)`,
   [snapshotId, f.orgId, providerId, snapshot.adapter_contract_version, snapshot.snapshot_digest, JSON.stringify(snapshot), snapshot.captured_at]);
+  // Hold every key version the shared database already references: each submit checks them all.
+  keys = parseEnvironmentAppRunKeyrings(await appRunKeyringsCoveringSharedDatabase(ownKeyrings, 'approval-review'));
   const repository = new PostgresAppRunRepository();
   const secrets = new AppRunSecretService(keys);
   service = new AppRunService(repository, new AppRunSecretRepository(secrets), secrets, keys, { async authorize() { return true; } });
@@ -107,7 +111,7 @@ after(async () => {
     await f.client.query(`DELETE FROM ${table} WHERE org_id = $1`, [f.orgId]).catch(() => undefined);
   }
   await f.teardown();
-  keys.destroy();
+  keys?.destroy();
 });
 
 /** A pending MCP App Run requested by the requester and run by the employee, with its approval. */

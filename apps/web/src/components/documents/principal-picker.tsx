@@ -16,6 +16,7 @@ import { useEffect, useId, useMemo, useRef, useState, type JSX, type KeyboardEve
 import useSWR from 'swr';
 import { Hash, X } from 'lucide-react';
 import { PersonAvatar } from '@/components/person-avatar';
+import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 import { fetchScopedJson, membersKey, spacesKey, type SessionScope } from './document-keys';
 
 export type PrincipalCandidate = { type: 'user' | 'space'; id: string; label: string };
@@ -52,9 +53,11 @@ export function PrincipalPicker({ scope, selfId, excludeSelf, exclude, picked, o
   const [query, setQuery] = useState(initialQuery);
   const [active, setActive] = useState(0);
   const [focusAfter, setFocusAfter] = useState<'chip' | 'input' | null>(null);
+  const deftyUserId = useDeftyUserId();
   const inputRef = useRef<HTMLInputElement>(null);
   const chipRef = useRef<HTMLButtonElement>(null);
   const listId = useId();
+  const listRef = useRef<HTMLUListElement>(null);
 
   const avatars = useMemo(() => new Map((Array.isArray(members.data) ? members.data : []).map((m) => [m.id, m])), [members.data]);
 
@@ -86,6 +89,9 @@ export function PrincipalPicker({ scope, selfId, excludeSelf, exclude, picked, o
   const optionId = (index: number) => `${listId}-option-${index}`;
   const current = candidates.length > 0 ? Math.min(active, candidates.length - 1) : -1;
 
+  // The arrow keys can reach a match the list has scrolled away.
+  useEffect(() => { listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [current]);
+
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (candidates.length === 0) return;
@@ -104,13 +110,13 @@ export function PrincipalPicker({ scope, selfId, excludeSelf, exclude, picked, o
     }
   };
 
-  const field = { background: 'var(--surface)', border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' } as const;
+  const field = { background: 'var(--surface)', border: '1px solid var(--input-border)', color: 'var(--on-surface)' } as const;
 
   if (picked) {
     const person = picked.type === 'user' ? avatars.get(picked.id) : undefined;
     return (
       <div className="flex min-w-0 items-center gap-2 rounded-[10px] pl-2.5 text-[13px]" style={field}>
-        {picked.type === 'space' ? <HashTile size={24} /> : <PersonAvatar name={picked.label} avatarUrl={person?.avatar_url ?? null} kind={person?.kind ?? null} size={24} />}
+        {picked.type === 'space' ? <HashTile size={24} /> : <PersonAvatar name={picked.label} avatarUrl={person?.avatar_url ?? null} kind={person?.kind ?? null} isDefty={picked.id === deftyUserId} size={24} />}
         <span className="min-w-0 flex-1 truncate">{picked.label}</span>
         <button ref={chipRef} type="button" onClick={() => { onPick(null); setFocusAfter('input'); }} aria-label="Choose someone else"
           className="deft-control deft-control-md inline-flex items-center justify-center rounded-[10px]" style={{ color: 'var(--on-surface-variant)' }}>
@@ -139,8 +145,8 @@ export function PrincipalPicker({ scope, selfId, excludeSelf, exclude, picked, o
         style={field}
       />
       {expanded && (
-        <ul id={listId} role="listbox" aria-label="Matches" className="flex max-h-56 min-w-0 flex-col overflow-y-auto rounded-[10px] p-1"
-          style={{ background: 'var(--surface-container-low)', border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}>
+        <ul ref={listRef} id={listId} role="listbox" aria-label="Matches" className="flex max-h-56 min-w-0 flex-col overflow-y-auto rounded-[10px] p-1"
+          style={{ background: 'var(--surface-container)', border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}>
           {candidates.map((candidate, index) => {
             const person = candidate.type === 'user' ? avatars.get(candidate.id) : undefined;
             return (
@@ -153,14 +159,13 @@ export function PrincipalPicker({ scope, selfId, excludeSelf, exclude, picked, o
                 onMouseDown={(event) => event.preventDefault()}
                 onMouseEnter={() => setActive(index)}
                 onClick={() => pick(candidate)}
-                className="deft-control deft-control-md flex min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2 text-[13px]"
-                style={index === current ? { background: 'var(--bg-hover, var(--surface-container-high))' } : undefined}
+                className={`deft-control deft-control-md flex min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2 text-[13px] ${index === current ? 'deft-option-chosen' : ''}`}
               >
                 {candidate.type === 'space'
                   ? <HashTile size={24} />
-                  : <PersonAvatar name={candidate.label} avatarUrl={person?.avatar_url ?? null} kind={person?.kind ?? null} size={24} />}
+                  : <PersonAvatar name={candidate.label} avatarUrl={person?.avatar_url ?? null} kind={person?.kind ?? null} isDefty={candidate.id === deftyUserId} size={24} />}
                 <span data-principal-name="true" className="min-w-0 flex-1 truncate">{candidate.label}</span>
-                <span className="flex-shrink-0 text-[12px]" style={{ color: 'var(--outline)' }}>{candidate.type === 'space' ? 'Chat' : 'Person'}</span>
+                <span className="flex-shrink-0 text-[12px] font-normal" style={{ color: 'var(--outline)' }}>{candidate.type === 'space' ? 'Chat' : 'Person'}</span>
               </li>
             );
           })}

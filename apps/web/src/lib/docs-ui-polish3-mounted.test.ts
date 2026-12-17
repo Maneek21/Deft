@@ -1,3 +1,4 @@
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
@@ -48,7 +49,7 @@ import { DocumentHeader } from './src/components/documents/document-header';
 const noop = () => {};
 createRoot(document.getElementById('root')).render(
   <div style={{ width: window.__width || '100%' }}>
-    <DocumentHeader title={window.__title} breadcrumb={window.__crumbs} role="edit" guest={false} driveKind="open" presence={[]} status={null} isTemplate={false}
+    <DocumentHeader title={window.__title} breadcrumb={window.__crumbs} titleInBar={window.__inBar !== false} role="edit" guest={false} driveKind="open" presence={[]} status={null} isTemplate={false}
       onHistory={noop} onShare={noop} onCopyLink={noop} onMove={noop} onToggleTemplate={noop} onDelete={noop} />
   </div>);`;
 
@@ -67,17 +68,20 @@ test('polish3 D6: with a long title the parent crumb keeps a readable width (who
     for (const theme of ['dark', 'light'] as const) {
       for (const phone of [true, false]) {
         for (const { parent, whole } of cases) {
-          const context = await browser.newContext(phone
+          const context = await browser.newContext({ reducedMotion: 'reduce', ...(phone
             ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }
-            : { viewport: { width: 1280, height: 800 } });
+            : { viewport: { width: 1280, height: 800 } }) });
           const tab = await context.newPage();
           const errors: string[] = [];
           tab.on('pageerror', (e: Error) => errors.push(e.message));
           await tab.setContent(appHtml({ theme, css }));
-          await tab.evaluate(({ title, crumbs }: { title: string; crumbs: unknown }) => {
+          // 170: on a phone the place is named while the title is on the page. Once the title is in the bar the place is an
+          // arrow (document-page-mounted.test.ts, "on a phone with three people here").
+          await tab.evaluate(({ title, crumbs, inBar }: { title: string; crumbs: unknown; inBar: boolean }) => {
             (window as any).__title = title;
             (window as any).__crumbs = crumbs;
-          }, { title: LONG_TITLE, crumbs: [{ type: 'drive', id: 'd1', title: parent }, { type: 'document', id: 'doc1', title: LONG_TITLE }] });
+            (window as any).__inBar = inBar;
+          }, { title: LONG_TITLE, crumbs: [{ type: 'drive', id: 'd1', title: parent }, { type: 'document', id: 'doc1', title: LONG_TITLE }], inBar: !phone });
           await tab.addScriptTag({ content: js });
           const nav = tab.getByRole('navigation', { name: 'Breadcrumb' });
           const link = nav.getByRole('link', { name: parent });
@@ -105,7 +109,7 @@ test('polish3 D6: with a long title the parent crumb keeps a readable width (who
           // The title still gets the rest of the line and truncates; nothing scrolls sideways.
           const current: { shown: number; needed: number } = await nav.locator('[aria-current="page"]')
             .evaluate((el: HTMLElement): { shown: number; needed: number } => ({ shown: el.clientWidth, needed: el.scrollWidth }));
-          assert.ok(current.shown >= 40, `${where}: the title keeps room (${JSON.stringify(current)})`);
+          if (!phone) assert.ok(current.shown >= 40, `${where}: the title keeps room (${JSON.stringify(current)})`);
           assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${where}: no sideways scroll`);
           assert.deepEqual(errors, []);
           await context.close();
@@ -151,9 +155,9 @@ test('polish3 P15: highlighted text is inset from the bar without moving; a head
     for (const theme of ['dark', 'light'] as const) {
       for (const width of [1280, 390]) {
         const mount = async (highlights: unknown[]) => {
-          const context = await browser.newContext(width === 390
+          const context = await browser.newContext({ reducedMotion: 'reduce', ...(width === 390
             ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }
-            : { viewport: { width: 1280, height: 800 } });
+            : { viewport: { width: 1280, height: 800 } }) });
           const tab = await context.newPage();
           const errors: string[] = [];
           tab.on('pageerror', (e: Error) => errors.push(e.message));
@@ -239,9 +243,9 @@ test('polish3 P18: on a phone a change list\'s checkbox box lines up with the te
   try {
     for (const phone of [true, false]) {
       for (const density of ['comfortable', 'compact'] as const) {
-        const context = await browser.newContext(phone
+        const context = await browser.newContext({ reducedMotion: 'reduce', ...(phone
           ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }
-          : { viewport: { width: 1280, height: 800 } });
+          : { viewport: { width: 1280, height: 800 } }) });
         const tab = await context.newPage();
         const errors: string[] = [];
         tab.on('pageerror', (e: Error) => errors.push(e.message));
@@ -288,7 +292,7 @@ test('polish3 r1 (I1): a deep path at 1280 keeps the title readable and collapse
         ...Array.from({ length: depth - 1 }, (_, i) => ({ type: i % 2 ? 'document' : 'folder', id: `a${i}`, title: `Long ancestor number ${i + 1} with a name` })),
         { type: 'document', id: 'doc1', title: 'Checkout redesign retry policy' },
       ];
-      const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 800 } });
       const tab = await context.newPage();
       const errors: string[] = [];
       tab.on('pageerror', (e: Error) => errors.push(e.message));

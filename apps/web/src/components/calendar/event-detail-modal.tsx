@@ -1,10 +1,10 @@
 'use client';
 
-import { useState, useContext, useMemo, useRef } from 'react';
+import { useState, useContext, useMemo } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import useSWR from 'swr';
-import { CalEvent, eventDayKey, getEventSourceColor, getEventSourceLabel, isAllDayEvent } from '@/lib/calendar';
+import { CalEvent, eventDayKey, getEventTint, getEventSourceLabel, isAllDayEvent } from '@/lib/calendar';
 import { formatCalendarDateLong, formatEventTime, formatFullDateLong } from '@/lib/time';
 import { AutomationText } from '@/components/automation-text';
 import { api } from '@/lib/api';
@@ -20,7 +20,10 @@ import { fetchScopedJson, membersKey } from '@/components/documents/document-key
 import { MenuSelect } from '@/components/controls/menu-select';
 import { Callout } from '@/components/controls/callout';
 import { PersonAvatar } from '@/components/person-avatar';
-import { useOverlayDismiss } from '@/components/overlay-primitives';
+import { AIBadge } from '@/components/ai-badge';
+import { AppDialog } from '@/components/overlay-primitives';
+import ConfirmDialog from '@/components/confirm-dialog';
+import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 import {
   X, MapPin, ExternalLink, Users, Video, FileText, FilePlus,
   Clock, Edit2, Trash2,
@@ -31,12 +34,12 @@ type ResponseStatus = keyof typeof RESPONSE_LABEL;
 const responseOf = (status: unknown): ResponseStatus =>
   typeof status === 'string' && Object.prototype.hasOwnProperty.call(RESPONSE_LABEL, status) ? status as ResponseStatus : 'needsAction';
 
-/** The pill's colours per response, from tokens (both themes). */
-const RESPONSE_TONE: Record<ResponseStatus, string> = {
-  accepted: 'var(--status-green)',
-  declined: 'var(--status-red)',
-  tentative: 'var(--status-yellow)',
-  needsAction: 'var(--text-tertiary)',
+/** The pill's text and soft fill per response: the fixed status pairs, readable in both modes. */
+const RESPONSE_TONE: Record<ResponseStatus, 'done' | 'blocked' | 'review' | 'neutral'> = {
+  accepted: 'done',
+  declined: 'blocked',
+  tentative: 'review',
+  needsAction: 'neutral',
 };
 
 /** A member as GET /api/members gives it: the people the viewer may see, with the emails a guest may not see masked (null). */
@@ -53,7 +56,10 @@ export function EventDetailModal({
   onUpdated?: () => void;
 }) {
   const [showEdit, setShowEdit] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const deftyUserId = useDeftyUserId();
   const [deleting, setDeleting] = useState(false);
+  const [deleteFailed, setDeleteFailed] = useState(false);
   const router = useRouter();
   const notes = meetingNotesAction(event);
   const [creatingNotes, setCreatingNotes] = useState(false);
@@ -73,7 +79,7 @@ export function EventDetailModal({
   const isNative = event.source === 'native';
   // Only the event's own user can change it; an attendee sees it read-only.
   const canEdit = isNative && event.viewer_is_owner !== false;
-  const sourceColor = getEventSourceColor(event.source);
+  const tint = getEventTint(event.source);
   const sourceLabel = getEventSourceLabel(event);
   const meta = event.metadata || {};
   const startTime = formatEventTime(meta.start || event.timestamp);
@@ -85,7 +91,8 @@ export function EventDetailModal({
   // U15 (rule C4): attendees are named only from the viewer's own GET
   // /api/members, which lists the people the viewer may see and masks the
   // emails a guest may not see; a member without an email can't match.
-  const scope = useContext(AuthContext)?.sessionCacheScope ?? null;
+  const auth = useContext(AuthContext);
+  const scope = auth?.sessionCacheScope ?? null;
   const members = useSWR<VisibleMember[]>(attendees.length > 0 ? membersKey(scope) : null, fetchScopedJson, { revalidateOnFocus: false });
   const memberByEmail = useMemo(() => {
     const byEmail = new Map<string, VisibleMember & { name: string }>();
@@ -98,17 +105,17 @@ export function EventDetailModal({
   }, [members.data]);
   const nameByEmail = useMemo(() => new Map<string, string>([...memberByEmail].map(([email, member]): [string, string] => [email, member.name])), [memberByEmail]);
 
-  // Escape goes through the overlay stack (U8), so with the drive menu open it closes the menu, not the event.
-  const panelRef = useRef<HTMLDivElement>(null);
-  useOverlayDismiss({ open: true, onClose, refs: [panelRef], closeOnOutside: false });
-
   const handleDelete = async () => {
-    if (!confirm('Delete this event?')) return;
+    setConfirmingDelete(false);
     setDeleting(true);
+    setDeleteFailed(false);
     try {
       const res = await api.delete(`/api/events/${event.id}`);
       if (res.ok) onDeleted?.();
-    } catch {} finally { setDeleting(false); }
+      else setDeleteFailed(true);
+    } catch {
+      setDeleteFailed(true);
+    } finally { setDeleting(false); }
   };
 
   // One creation at a time; on success the notes open, so the button stays busy until the page changes.
@@ -136,43 +143,61 @@ export function EventDetailModal({
   }
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center"
-      style={{ background: 'rgba(0, 0, 0, 0.5)' }}
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={panelRef} role="dialog" aria-label={event.title}
-        className="w-[calc(100vw-2rem)] max-w-[480px] rounded-xl overflow-hidden max-h-[80vh] overflow-y-auto"
-        style={{ background: 'var(--card-bg, var(--surface-container-low))', border: '1px solid var(--border-default)', boxShadow: '0 25px 50px -12px rgba(0,0,0,.25)' }}>
-
-        {/* Header */}
-        <div className="px-5 py-4 flex items-start justify-between gap-3"
-          style={{ borderBottom: '1px solid var(--border-default)' }}>
-          <div className="flex items-start gap-3 min-w-0">
-            <div className="w-3 h-3 rounded-full mt-1 flex-shrink-0"
-              style={{ background: sourceColor }} />
-            <div className="min-w-0">
-              <h2 className="text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                {event.title}
-              </h2>
-              <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-tertiary)' }}>
-                {sourceLabel}
-              </p>
-            </div>
-          </div>
-          <button type="button" onClick={onClose} aria-label="Close" className="deft-icon-button -mr-2 -mt-2 flex-shrink-0">
+    <>
+      <AppDialog
+        onClose={onClose}
+        title={event.title}
+        width={480}
+        headerActions={
+          <button type="button" onClick={onClose} aria-label="Close" className="deft-icon-button -mr-2 flex-shrink-0">
             <X size={16} aria-hidden="true" />
           </button>
-        </div>
+        }
+        footer={(event.url || canEdit) ? (
+          // Footer: the source link, then Edit and Delete, secondary to the Meeting notes row.
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3"
+            style={{ borderTop: '1px solid var(--ghost-border)' }}>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5">
+              {event.url && (
+                <a href={event.url} target="_blank" rel="noopener noreferrer"
+                  className="deft-control flex items-center gap-1.5 text-[12px] hover:underline"
+                  style={{ color: 'var(--primary)' }}>
+                  <ExternalLink size={12} aria-hidden="true" />
+                  Open source event
+                </a>
+              )}
+            </div>
+            {canEdit && (
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => setShowEdit(true)} className="deft-btn deft-btn-secondary deft-btn-sm">
+                  <Edit2 size={12} aria-hidden="true" />
+                  Edit
+                </button>
+                <button type="button" onClick={() => setConfirmingDelete(true)} disabled={deleting} aria-busy={deleting || undefined}
+                  className="deft-btn deft-btn-ghost deft-btn-sm text-[var(--danger)]">
+                  <Trash2 size={12} aria-hidden="true" />
+                  {deleting ? 'Deleting...' : 'Delete'}
+                </button>
+              </div>
+            )}
+          </div>
+        ) : undefined}
+      >
+        <div className="space-y-4 break-words">
+          {/* Where the event comes from */}
+          <p className="deft-label -mt-2 flex items-center gap-2">
+            <span aria-hidden="true" className="h-2.5 w-2.5 flex-shrink-0 rounded-full" style={{ background: tint.fg }} />
+            {sourceLabel}
+          </p>
 
-        {/* Content */}
-        <div className="p-5 space-y-4">
           {/* Time */}
           <div className="flex items-center gap-2.5">
-            <Clock size={14} style={{ color: 'var(--text-tertiary)' }} />
+            <Clock size={14} aria-hidden="true" style={{ color: 'var(--outline)' }} />
             <div>
-              <p className="text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>
+              <p className="text-[13px] font-medium leading-[18px]" style={{ color: 'var(--on-surface)' }}>
                 {dateLabel}
               </p>
-              <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              <p className="deft-num text-[12px] leading-4" style={{ color: 'var(--on-surface-variant)' }}>
                 {allDay ? 'All day' : `${startTime}${endTime ? ` – ${endTime}` : ''}`}
               </p>
             </div>
@@ -181,17 +206,17 @@ export function EventDetailModal({
           {/* Location */}
           {meta.location && (
             <div className="flex items-center gap-2.5">
-              <MapPin size={14} style={{ color: 'var(--text-tertiary)' }} />
-              <p className="text-[12px]" style={{ color: 'var(--text-primary)' }}>{meta.location}</p>
+              <MapPin size={14} aria-hidden="true" className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
+              <p className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface)' }}>{meta.location}</p>
             </div>
           )}
 
           {/* Google Meet */}
           {meta.hangoutLink && (
             <div className="flex items-center gap-2.5">
-              <Video size={14} style={{ color: 'var(--accent)' }} />
+              <Video size={14} aria-hidden="true" style={{ color: 'var(--primary)' }} />
               <a href={meta.hangoutLink} target="_blank" rel="noopener noreferrer"
-                className="text-[12px] hover:underline" style={{ color: 'var(--accent)' }}>
+                className="deft-control inline-flex items-center text-[13px] hover:underline" style={{ color: 'var(--primary)' }}>
                 Join Google Meet
               </a>
             </div>
@@ -201,8 +226,8 @@ export function EventDetailModal({
           {attendees.length > 0 && (
             <div>
               <div className="flex items-center gap-2 mb-2">
-                <Users size={14} style={{ color: 'var(--text-tertiary)' }} />
-                <span className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                <Users size={14} aria-hidden="true" style={{ color: 'var(--outline)' }} />
+                <span className="text-[12px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>
                   {attendeeCountLabel(attendees.length)}
                 </span>
               </div>
@@ -212,12 +237,13 @@ export function EventDetailModal({
                   const response = responseOf(a.responseStatus);
                   return (
                     <li key={`${a.email ?? ''}-${i}`} data-testid="event-attendee" className="flex min-w-0 items-center gap-2">
-                      {member && <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} size={20} />}
-                      <span className="min-w-0 truncate text-[12px]" style={{ color: 'var(--text-primary)' }}>
+                      {member && <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} isDefty={member.id === deftyUserId} size={20} />}
+                      <span className="min-w-0 truncate text-[13px]" style={{ color: 'var(--on-surface)' }}>
                         {attendeeLabel(a, nameByEmail)}
                       </span>
-                      <span className="flex-shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
-                        style={{ color: RESPONSE_TONE[response], background: `color-mix(in srgb, ${RESPONSE_TONE[response]} 14%, transparent)` }}>
+                      {member?.kind === 'agent' && <AIBadge />}
+                      <span className="flex-shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                        style={{ color: `var(--status-${RESPONSE_TONE[response]}-fg)`, background: `var(--status-${RESPONSE_TONE[response]}-bg)` }}>
                         {RESPONSE_LABEL[response]}
                       </span>
                     </li>
@@ -229,14 +255,13 @@ export function EventDetailModal({
 
           {/* Meeting prep brief */}
           {briefText && (
-            <div className="rounded-lg p-3"
-              style={{ background: 'var(--accent-muted, rgba(99,102,241,0.08))', border: '1px solid var(--accent-muted, rgba(99,102,241,0.15))' }}>
-              <div className="flex items-center gap-1.5 mb-2">
-                <FileText size={12} style={{ color: 'var(--accent)' }} />
-                <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--accent)' }}>
-                  Meeting Prep
+            <div className="rounded-[var(--radius-md)] p-3 text-[13px]" style={{ background: 'var(--surface-container-low)' }}>
+              <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                <FileText size={12} aria-hidden="true" style={{ color: 'var(--on-surface-variant)' }} />
+                <span className="text-[12px] font-semibold" style={{ color: 'var(--on-surface)' }}>
+                  Meeting prep
                 </span>
-                <span className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
+                <span className="text-[11px]" style={{ color: 'var(--outline)' }}>
                   {briefGenerator === 'fallback' ? 'Basic summary' : 'AI synthesis'}
                 </span>
               </div>
@@ -248,93 +273,76 @@ export function EventDetailModal({
           {/* Description */}
           {event.body && (
             <div>
-              <p className="text-[11px] font-semibold mb-1" style={{ color: 'var(--text-tertiary)' }}>Description</p>
-              <p className="text-[12px] leading-relaxed whitespace-pre-wrap"
-                style={{ color: 'var(--text-secondary)' }}>
+              <p className="deft-label mb-1">Description</p>
+              <p className="text-[13px] leading-relaxed whitespace-pre-wrap"
+                style={{ color: 'var(--on-surface-variant)' }}>
                 {event.body}
               </p>
             </div>
           )}
-        </div>
 
-        {/* Meeting notes (U15): its own section between the body and the footer, the event's main action. */}
-        {notes && (
-          <section aria-label="Meeting notes" className="px-5 py-3 space-y-2"
-            style={{ borderTop: '1px solid var(--border-default)' }}>
-            <div className="eyebrow">Meeting notes</div>
-            {notes.kind === 'open' && (
-              <Link href={notes.href} title={notes.title} aria-label={`${notes.label}: ${notes.title || 'Untitled'}`}
-                data-testid="meeting-notes-linked"
-                className="flex min-h-[44px] w-full min-w-0 items-center gap-3 rounded-[10px] border p-2 hover:opacity-90"
-                style={{ borderColor: 'var(--border-default)', background: 'var(--surface-container)' }}>
-                <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
-                  style={{ background: 'var(--surface-container-high)', color: 'var(--accent)' }}>
-                  <FileText size={16} />
-                </span>
-                <span className="min-w-0 flex-1 truncate text-[13px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {notes.title || 'Untitled'}
-                </span>
-                <span className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Open</span>
-              </Link>
-            )}
-            {notes.kind === 'create' && (
-              <div data-testid="meeting-notes-create" className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center">
-                <button type="button" onClick={handleCreateNotes} disabled={creatingNotes}
-                  className="deft-btn deft-btn-primary w-full sm:w-auto">
-                  <FilePlus size={14} aria-hidden="true" />
-                  {creatingNotes ? 'Creating notes…' : showDrivePicker ? notes.label : `${notes.label} in ${MY_DRIVE}`}
-                </button>
-                {showDrivePicker && (
-                  <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
-                    <span className="shrink-0 text-[13px]" style={{ color: 'var(--text-secondary)' }}>in</span>
-                    <div className="flex min-w-0 flex-1 sm:max-w-[14rem] [&>button]:min-w-0 [&>button]:flex-1 [&>button>span]:truncate">
-                      <MenuSelect
-                        ariaLabel="Drive for the meeting notes"
-                        size="md"
-                        value={notesDrive?.id ?? ''}
-                        options={driveOptions}
-                        onChange={(value) => setPickedDrive(value || null)}
-                        disabled={creatingNotes}
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-            {notesError && <Callout tone="error" urgent>{notesError}</Callout>}
-          </section>
-        )}
-
-        {/* Footer: the source link, then Edit and Delete, secondary to the Meeting notes row. */}
-        {(event.url || canEdit) && (
-          <div className="px-5 py-3 flex flex-wrap items-center justify-between gap-2"
-            style={{ borderTop: '1px solid var(--border-default)' }}>
-            <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5">
-              {event.url && (
-                <a href={event.url} target="_blank" rel="noopener noreferrer"
-                  className="flex items-center gap-1.5 text-[11px] hover:underline"
-                  style={{ color: 'var(--accent)' }}>
-                  <ExternalLink size={11} />
-                  Open source event
-                </a>
+          {/* Meeting notes (U15): its own section between the body and the footer, the event's main action. */}
+          {notes && (
+            <section aria-label="Meeting notes" className="space-y-2 pt-3"
+              style={{ borderTop: '1px solid var(--ghost-border)' }}>
+              <div className="deft-label">Meeting notes</div>
+              {notes.kind === 'open' && (
+                <Link href={notes.href} title={notes.title} aria-label={`${notes.label}: ${notes.title || 'Untitled'}`}
+                  data-testid="meeting-notes-linked"
+                  className="flex min-h-[44px] w-full min-w-0 items-center gap-3 rounded-[var(--radius-md)] border p-2 transition hover:brightness-95"
+                  style={{ borderColor: 'var(--ghost-border)', background: 'var(--surface-container)' }}>
+                  <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)]"
+                    style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
+                    <FileText size={16} />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>
+                    {notes.title || 'Untitled'}
+                  </span>
+                  <span className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Open</span>
+                </Link>
               )}
-            </div>
-            {canEdit && (
-              <div className="flex items-center gap-2">
-                <button type="button" onClick={() => setShowEdit(true)} className="deft-btn deft-btn-secondary deft-btn-sm">
-                  <Edit2 size={12} aria-hidden="true" />
-                  Edit
-                </button>
-                <button type="button" onClick={handleDelete} disabled={deleting} className="deft-btn deft-btn-secondary deft-btn-sm"
-                  style={{ color: 'var(--danger)' }}>
-                  <Trash2 size={12} aria-hidden="true" />
-                  {deleting ? 'Deleting...' : 'Delete'}
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
+              {notes.kind === 'create' && (
+                <div data-testid="meeting-notes-create" className="flex flex-col items-stretch gap-2 max-[720px]:gap-y-3 pointer-coarse:gap-y-3 sm:flex-row sm:items-center">
+                  <button type="button" onClick={handleCreateNotes} disabled={creatingNotes} aria-busy={creatingNotes || undefined}
+                    className="deft-btn deft-btn-primary w-full sm:w-auto">
+                    <FilePlus size={14} aria-hidden="true" />
+                    {creatingNotes ? 'Creating notes…' : showDrivePicker ? notes.label : `${notes.label} in ${MY_DRIVE}`}
+                  </button>
+                  {showDrivePicker && (
+                    <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
+                      <span className="shrink-0 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>in</span>
+                      <div className="flex min-w-0 flex-1 sm:max-w-[14rem] [&>button]:min-w-0 [&>button]:flex-1 [&>button>span]:truncate">
+                        <MenuSelect
+                          ariaLabel="Drive for the meeting notes"
+                          size="md"
+                          value={notesDrive?.id ?? ''}
+                          options={driveOptions}
+                          onChange={(value) => setPickedDrive(value || null)}
+                          disabled={creatingNotes}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+              {notesError && <Callout tone="error" urgent>{notesError}</Callout>}
+            </section>
+          )}
+
+          {deleteFailed && <Callout tone="error" urgent>Couldn&apos;t delete the event.</Callout>}
+        </div>
+      </AppDialog>
+
+      {confirmingDelete && (
+        <ConfirmDialog
+          title="Delete this event?"
+          message={event.title}
+          confirmLabel="Delete"
+          danger
+          onConfirm={() => { void handleDelete(); }}
+          onCancel={() => setConfirmingDelete(false)}
+        />
+      )}
+    </>
   );
 }

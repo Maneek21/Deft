@@ -39,14 +39,13 @@ function UndoEditButton({ edit, numbered }: { edit: DocumentEditUndoRef; numbere
         type="button"
         onClick={() => { void undo(); }}
         disabled={state.busy || state.done}
-        className="inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium disabled:opacity-60"
-        style={{ background: 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--border)' }}
+        className="deft-btn deft-btn-secondary deft-btn-sm"
       >
-        <Undo2 size={12} strokeWidth={1.7} />
+        <Undo2 size={14} strokeWidth={1.7} aria-hidden />
         {state.busy ? 'Undoing…' : numbered === null ? 'Undo edit' : `Undo edit ${numbered}`}
       </button>
       {state.message && (
-        <span role="status" className="text-[11px]" style={{ color: state.done ? 'var(--on-surface-variant)' : 'var(--status-red)' }}>{state.message}</span>
+        <span role="status" className="text-[12px]" style={{ color: state.done ? 'var(--on-surface-variant)' : 'var(--danger)' }}>{state.message}</span>
       )}
     </span>
   );
@@ -61,16 +60,16 @@ function ToolUseChip({ block }: { block: Extract<AgentBlock, { type: 'tool_use' 
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="px-2 py-1 rounded-full text-[11px] font-medium inline-flex items-center gap-1"
-        style={{ background: 'var(--accent-subtle)', color: 'var(--accent)' }}
+        aria-expanded={open}
+        className="deft-chip max-w-full"
       >
-        {open ? <ChevronDown size={12} strokeWidth={1.5} /> : <ChevronRight size={12} strokeWidth={1.5} />}
-        💬 {label}
+        {open ? <ChevronDown size={12} strokeWidth={1.7} aria-hidden /> : <ChevronRight size={12} strokeWidth={1.7} aria-hidden />}
+        {label}
       </button>
       {open && block.input && (
         <pre
-          className="mt-1.5 ml-2 text-[10px] font-mono whitespace-pre-wrap p-2 rounded overflow-auto"
-          style={{ color: 'var(--text-secondary)', background: 'var(--surface-container)', maxWidth: '100%' }}
+          className="mt-1.5 max-w-full overflow-auto whitespace-pre-wrap rounded-[var(--radius-sm)] p-2 font-mono text-[11px]"
+          style={{ color: 'var(--on-surface-variant)', background: 'var(--surface-container-high)' }}
         >
           {JSON.stringify(block.input, null, 2)}
         </pre>
@@ -113,7 +112,7 @@ export function AgentMessageBlocks({
 
       {/* Tool-use chips with collapsible input */}
       {toolUses.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 mt-2.5">
+        <div className="flex flex-wrap gap-1.5 mt-2.5 max-[720px]:mt-3 pointer-coarse:mt-3">
           {toolUses.map((b) => (
             <ToolUseChip key={b.id} block={b} />
           ))}
@@ -123,21 +122,21 @@ export function AgentMessageBlocks({
       {/* Citations footer */}
       {hasCitations && (
         <div className="mt-2.5" aria-label="Sources">
-          <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide" style={{ color: 'var(--on-surface-variant)' }}>Sources</div>
+          <div className="deft-label mb-1">Sources</div>
           <div className="flex flex-wrap gap-1.5">
             {(showAllCitations ? citationSources : citationSources.slice(0, 5)).map((c) => {
               const href = c.href;
               const label = c.title.length > 40 ? c.title.slice(0, 40) + '...' : c.title;
-              const className = "px-2 py-0.5 rounded-full text-[11px] font-medium hover:opacity-80 transition-opacity focus-visible:outline-2 focus-visible:outline-offset-2";
-              const style = { background: 'var(--bg-active)', color: 'var(--text-secondary)' };
+              const className = "deft-chip max-w-full";
               const key = `${c.id}:${href ?? ''}`;
+              // A finger's pill is one line: the title is cut at its end by the box, which leaves the tap area whole.
               return href
-                ? <a key={key} href={href} title={c.title} className={className} style={style}>{label}</a>
-                : <span key={key} title={c.title} className={className} style={style}>{label}</span>;
+                ? <a key={key} href={href} title={c.title} aria-label={label === c.title ? undefined : c.title} className={className}><span className="min-w-0 max-[720px]:truncate pointer-coarse:truncate">{label}</span></a>
+                : <span key={key} title={c.title} className={className}>{label}</span>;
             })}
             {citationSources.length > 5 && (
               <button type="button" onClick={() => setShowAllCitations(value => !value)} aria-expanded={showAllCitations}
-                className="px-2 py-0.5 rounded-md text-[10px]" style={{ color: 'var(--text-secondary)' }}>
+                className="deft-btn deft-btn-ghost deft-btn-sm deft-slim">
                 {showAllCitations ? 'Show fewer sources' : `+${citationSources.length - 5} more`}
               </button>
             )}
@@ -147,7 +146,7 @@ export function AgentMessageBlocks({
 
       {/* Model + tokens detail expander */}
       {showTokensFooter && (
-        <div className="mt-1 text-[10px]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
+        <div className="deft-num mt-1 text-[11px]" style={{ color: 'var(--outline)' }}>
           {model && model.replace('claude-', '').replace(/-\d+$/, '')}
           {model && (tokens_in != null || tokens_out != null) && ' · '}
           {(tokens_in != null || tokens_out != null) && `${(tokens_in ?? 0) + (tokens_out ?? 0)} tokens`}

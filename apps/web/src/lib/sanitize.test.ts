@@ -100,7 +100,7 @@ function renderDashboardMarkdown(text: string): string {
     .replace(/^- (.+)$/gm, '<li>$1</li>')
     .replace(/^\d+\. (.+)$/gm, '<li>$1</li>')
     .replace(/((?:<li>.*<\/li>\n?)+)/g, '<ul style="list-style:disc;padding-left:20px;margin:4px 0">$1</ul>')
-    .replace(/^> (.+)$/gm, '<blockquote style="border-left:3px solid var(--accent);padding-left:12px;margin:6px 0">$1</blockquote>')
+    .replace(/^> (.+)$/gm, '<blockquote class="deft-quote">$1</blockquote>')
     .replace(/\n\n/g, '</p><p>')
     .replace(/\n/g, '<br/>');
   if (!html.startsWith('<')) html = '<p>' + html + '</p>';
@@ -134,7 +134,7 @@ function renderChatMarkdown(text: string): string {
     if (h3Match) { htmlParts.push(`<h3 style="font-size:14px;font-weight:600;margin:10px 0 4px">${inlineFormat(h3Match[1]!)}</h3>`); continue; }
     if (trimmed.startsWith('> ')) {
       const quoteContent = lines.map(l => l.replace(/^> ?/, '')).join('<br/>');
-      htmlParts.push(`<blockquote style="border-left:3px solid var(--primary-container);padding-left:12px;margin:6px 0;color:var(--on-surface-variant)">${inlineFormat(quoteContent)}</blockquote>`);
+      htmlParts.push(`<blockquote class="deft-quote">${inlineFormat(quoteContent)}</blockquote>`);
       continue;
     }
     htmlParts.push(`<p style="margin:0 0 8px 0">${lines.map(l => inlineFormat(l)).join('<br/>')}</p>`);
@@ -173,9 +173,9 @@ test('agent chats omit broadcast suggestions and highlighting while channels kee
 function decorateThreadHtml(text: string): string {
   return text
     .replace(/&lt;@([^|]+)\|([^&]+)&gt;/g,
-      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(144,128,250,0.15);color:var(--primary)">@$2</span>')
+      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>')
     .replace(/<@([^|]+)\|([^>]+)>/g,
-      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(144,128,250,0.15);color:var(--primary)">@$2</span>');
+      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>');
 }
 
 // ── Output of existing renderers is unchanged ───────────────────────────
@@ -227,7 +227,9 @@ test('the chat renderers keep every presentation declaration they write', () => 
   const root = parse(html);
   assert.equal(root.querySelector('h2')!.getAttribute('style'), 'font-size:15px;font-weight:600;margin:12px 0 6px');
   assert.equal(root.querySelector('pre')!.getAttribute('style'), 'background:var(--surface-container-low);border-radius:6px;padding:12px 16px;font-family:var(--font-mono);font-size:0.75rem;line-height:1.5;margin:8px 0;overflow-x:auto');
-  assert.equal(root.querySelector('blockquote')!.getAttribute('style'), 'border-left:3px solid var(--primary-container);padding-left:12px;margin:6px 0;color:var(--on-surface-variant)');
+  // 170: a quote is the shared soft panel (.deft-quote), with no bar on its edge.
+  assert.equal(root.querySelector('blockquote')!.getAttribute('class'), 'deft-quote');
+  assert.equal(root.querySelector('blockquote')!.getAttribute('style'), null);
 });
 
 // ── Links ───────────────────────────────────────────────────────────────

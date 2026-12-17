@@ -1,9 +1,11 @@
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { tapSize } from '../../test/mounted/tap-area';
 
 // The Meeting notes row in the real event detail modal, mounted in Chromium
 // (plan Task M9, carry-forward 3; fix round 1, T5; U15). Component harness:
@@ -106,7 +108,7 @@ type Options = { event?: typeof EVENT; members?: unknown[]; touch?: boolean; wid
 
 async function open(browser: any, options: Options = {}) {
   const width = options.width ?? 390;
-  const context = await browser.newContext({
+  const context = await browser.newContext({ reducedMotion: 'reduce',
     viewport: { width, height: 844 },
     ...(options.touch ? { hasTouch: true, isMobile: true } : {}),
   });
@@ -200,10 +202,11 @@ test('U15 (a, b): no native select in the dialog; at 390×844 with touch the but
     const button = row.getByRole('button', { name: 'Start meeting notes', exact: true });
     const rowBox = (await row.boundingBox())!;
     const buttonBox = (await button.boundingBox())!;
-    assert.ok(buttonBox.height >= 44, `the button is 44 px tall (${JSON.stringify(buttonBox)})`);
+    assert.ok((await tapSize(button)).height >= 44, `the button takes 44 px of height (${JSON.stringify(buttonBox)})`);
     assert.ok(Math.abs(buttonBox.width - rowBox.width) <= 1, `the button is as wide as the row (${buttonBox.width} vs ${rowBox.width})`);
     const pickerBox = (await row.getByRole('button', PICKER).boundingBox())!;
-    assert.ok(pickerBox.width >= 44 && pickerBox.height >= 44, `the picker is at least 44×44 (${JSON.stringify(pickerBox)})`);
+    const picker = await tapSize(row.getByRole('button', PICKER));
+    assert.ok(picker.width >= 44 && picker.height >= 44, `the picker takes at least 44×44 (${JSON.stringify(pickerBox)})`);
     assert.ok(pickerBox.y >= buttonBox.y + buttonBox.height, '"in [drive]" sits under the button');
     // Fix round 1: the close button is the shared icon button, 44×44 here.
     const closeBox = (await dialog.getByRole('button', { name: 'Close', exact: true }).boundingBox())!;

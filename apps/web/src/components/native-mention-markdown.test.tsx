@@ -34,6 +34,14 @@ test('native reference tokens keep the same atom wrapper as the HTML renderer', 
   assert.match(html, new RegExp('<span data-deft-ref-kind="person" data-deft-ref-id="' + id + '">'));
 });
 
+test('a person\'s empty lines stay as many as typed; an answer\'s paragraphs stay paragraphs', () => {
+  const content = 'One\ntwo\n\n\nthree\n\n- a\n- b\n\nfour';
+  const render = (asTyped: boolean) => renderToStaticMarkup(<NativeMentionMarkdown chat asTyped={asTyped} content={content} />).replace(/<br\/>/g, '|');
+  // No line break is written after a <br>: where line breaks are kept it would be a second one.
+  assert.equal(render(false), '<p>One|two</p>\n<p>three</p>\n<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n<p>four</p>');
+  assert.equal(render(true), '<p>One|two|||three||</p>\n<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n<p>|four</p>');
+});
+
 test('ordinary chat soft newlines remain visible without altering code', () => {
   const html = renderToStaticMarkup(<NativeMentionMarkdown chat content={'First line\nSecond line\n\n```text\nFirst\nSecond\n```'} />);
   assert.match(html, /First line<br\/?>\s*Second line/);

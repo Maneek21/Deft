@@ -39,6 +39,7 @@ import { Building, Hash, Link2, Lock, User } from 'lucide-react';
 import { api } from '@/lib/api';
 import { AppDialog } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
+import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 import { MenuSelect } from '@/components/controls/menu-select';
 import { Checkbox } from '@/components/controls/checkbox';
 import { Callout } from '@/components/controls/callout';
@@ -59,6 +60,8 @@ type Share = {
   id: string; principal_type: 'user' | 'space'; principal_id: string | null; role: ShareRole | 'full';
   name: string | null; shared_by: string | null; created_at: string;
 };
+/** A chat whose folder this document sits under (GET /shares's folder_links): names the viewer can't see are null. */
+type FolderLinkAccess = { space_id: string | null; space_name: string | null; role: ShareRole; folder_name: string | null };
 type Member = { id: string; name: string | null; kind?: string; avatar_url?: string | null };
 type DriveMember = { id: string; principal_type: 'user' | 'space'; principal_id: string; role: string; name: string | null };
 
@@ -135,7 +138,8 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   selfId: string | null;
   onClose: () => void;
 }) {
-  const shares = useSWR<{ shares: Share[] }>(documentSharesKey(scope, documentId), fetchScopedJson);
+  const shares = useSWR<{ shares: Share[]; folder_links?: FolderLinkAccess[] }>(documentSharesKey(scope, documentId), fetchScopedJson);
+  const folderLinks = shares.data?.folder_links ?? [];
   const members = useSWR<Member[]>(membersKey(scope), fetchScopedJson);
   const drives = useSWR<{ drives: DriveListItem[] }>(drivesListKey(scope), fetchScopedJson);
   // B3: requests for access waiting on someone with edit. A failed read shows nothing.
@@ -144,6 +148,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   const liveRequests = Array.isArray(requestList) ? requestList : [];
   const closedRequests = useClosedAccessRequests(scope);
   const droppedRequests = closedRequests.droppedFrom('', liveRequests.map((request) => request.id));
+  const deftyUserId = useDeftyUserId();
   const [picked, setPicked] = useState<PrincipalCandidate | null>(null);
   const [role, setRole] = useState<ShareRole>('view');
   const [subpages, setSubpages] = useState(true);
@@ -260,7 +265,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
     <div className="flex min-w-0 flex-col gap-2">
       {note && (
         <p role={note.tone === 'error' ? 'alert' : 'status'} className={note.quiet ? 'sr-only' : 'text-[12px]'}
-          style={{ color: note.tone === 'error' ? 'var(--danger)' : 'var(--on-surface-variant)' }}>
+          style={{ color: note.tone === 'error' ? 'var(--error)' : 'var(--on-surface-variant)' }}>
           {note.text}
         </p>
       )}
@@ -277,7 +282,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   return (
     <AppDialog onClose={onClose} title={shareDialogTitle(title)} titleHint={title.trim() || 'Untitled'} width={520} footer={footer}>
       <div className="flex min-w-0 flex-col gap-4">
-        <div className="flex min-w-0 flex-col gap-1">
+        <div className="flex min-w-0 flex-col gap-1 max-[720px]:gap-3 pointer-coarse:gap-3">
           <div className="flex min-w-0 flex-wrap items-start gap-2">
             <div className="min-w-0 flex-[1_1_240px]">
               <PrincipalPicker scope={scope} selfId={selfId} excludeSelf={true} exclude={taken} picked={picked} onPick={setPicked} />
@@ -349,9 +354,9 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
               )}
             </div>
             {access.roleText
-              ? <span className="flex-shrink-0 text-[12.5px]" style={muted}>{access.roleText}</span>
+              ? <span className="flex-shrink-0 text-[13px]" style={muted}>{access.roleText}</span>
               : access.manageHref && (
-                <Link href={access.manageHref} className="deft-control deft-control-sm inline-flex flex-shrink-0 items-center justify-center rounded-[10px] px-2 text-[12.5px]" style={{ color: 'var(--primary)' }}>
+                <Link href={access.manageHref} className="deft-control deft-control-sm inline-flex flex-shrink-0 items-center justify-center rounded-md px-2 text-[13px]" style={{ color: 'var(--primary)' }}>
                   Manage
                 </Link>
               )}
@@ -365,7 +370,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
               ) : (
                 <ul aria-label="Drive members" className="flex min-w-0 flex-col">
                   {driveMembers.data.members.map((member) => (
-                    <li key={member.id} className="flex min-w-0 items-center gap-2 py-1 text-[12.5px]">
+                    <li key={member.id} className="flex min-w-0 items-center gap-2 py-1 text-[13px]">
                       <span className="min-w-0 flex-1 truncate" style={{ color: member.name ? 'var(--on-surface)' : 'var(--on-surface-variant)' }}>{driveMemberLabel(member)}</span>
                       {member.role in ROLE_LABEL && <span className="flex-shrink-0 text-[12px]" style={muted}>{ROLE_LABEL[member.role as keyof typeof ROLE_LABEL]}</span>}
                     </li>
@@ -385,9 +390,29 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
               <div className="skeleton h-9 w-full" />
               <div className="skeleton h-9 w-full" />
             </div>
-          ) : shares.data.shares.length === 0 ? (
+          ) : shares.data.shares.length === 0 && folderLinks.length === 0 ? (
             <p className="text-[13px]" style={muted}>Not shared beyond the drive yet.</p>
           ) : (
+            <>
+            {folderLinks.length > 0 && (
+              <ul aria-label="Chats with this document’s folder" className="flex min-w-0 flex-col">
+                {folderLinks.map((link, index) => (
+                  <li key={link.space_id ?? `hidden-${index}`} data-testid="share-folder-link" className="flex min-w-0 items-center gap-3 py-1.5">
+                    <Tile size={28}><Hash size={14} /></Tile>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13px]" style={{ color: link.space_name ? 'var(--on-surface)' : 'var(--on-surface-variant)' }}>
+                        {link.space_name ? `#${link.space_name.replace(/^#+/, '')}` : 'A chat you can’t see'}
+                      </div>
+                      <div className="truncate text-[12px]" style={muted}>
+                        {link.folder_name ? `Through the folder “${link.folder_name}”` : 'Through a folder this document is in'}
+                      </div>
+                    </div>
+                    <span className="flex-shrink-0 text-[13px]" style={muted}>{ROLE_LABEL[link.role]}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {shares.data.shares.length > 0 && (
             <ul aria-label="Shares" className="flex min-w-0 flex-col">
               {shares.data.shares.map((item, index) => {
                 const label = shareLabel(item);
@@ -399,14 +424,14 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
                     {item.principal_type === 'space'
                       ? <Tile size={28}><Hash size={14} /></Tile>
                       : item.name
-                        ? <PersonAvatar name={item.name} avatarUrl={person?.avatar_url ?? null} kind={person?.kind ?? null} size={28} />
+                        ? <PersonAvatar name={item.name} avatarUrl={person?.avatar_url ?? null} kind={person?.kind ?? null} isDefty={Boolean(person) && person?.id === deftyUserId} size={28} />
                         : <Tile size={28}><User size={14} /></Tile>}
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13px]" style={{ color: item.name ? 'var(--on-surface)' : 'var(--on-surface-variant)' }}>{label}</div>
                       <div className="truncate text-[12px]" style={muted}>{sharer ? `Shared by ${sharer} · ${when}` : `Shared ${when}`}</div>
                     </div>
                     {item.role === 'full' ? (
-                      <span className="flex-shrink-0 text-[12.5px]" style={muted}>{ROLE_LABEL.full}</span>
+                      <span className="flex-shrink-0 text-[13px]" style={muted}>{ROLE_LABEL.full}</span>
                     ) : (
                       <MenuSelect<ShareRole>
                         value={item.role}
@@ -423,6 +448,8 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
                 );
               })}
             </ul>
+            )}
+            </>
           )}
         </section>
       </div>

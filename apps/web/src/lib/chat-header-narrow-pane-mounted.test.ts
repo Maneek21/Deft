@@ -34,9 +34,9 @@ import { SpaceChatHeader } from './src/components/space-chat-header';
 function Harness() {
   const c = window.__config;
   const [level, setLevel] = useState(c.level);
-  return <div className="px-3 md:px-5" style={{ width: c.width || '100%' }}>
+  return <div className={c.pane ? '@container' : 'px-3 md:px-5'} style={c.pane ? { width: c.pane, padding: '0 20px' } : { width: c.width || '100%' }}>
     <SpaceChatHeader isDm={c.dm} name={c.name} topic="A very long fictional observatory topic repeated until the available space is exhausted"
-      activeTab="chat" onTab={() => {}} pinCount={123} memberCount={4567}
+      activeTab="chat" onTab={() => {}} pinCount={c.pins ?? 123} memberCount={c.pane ? 6 : 4567}
       onMembers={() => { window.__members = (window.__members || 0) + 1; }}
       notifyLevel={level} onNotifyLevel={next => { setLevel(next); window.__chosen = next; }}
       huddle={c.huddle ? <button className="deft-pill" aria-label="Fictional active huddle"><Mic size={13} /><span className="hidden md:inline">In Huddle</span></button> : null}
@@ -44,6 +44,38 @@ function Harness() {
   </div>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);`;
+
+test('on a tablet held upright, beside the menu, the name of a channel can be read, with pins too, and no control runs off the side', async () => {
+  const css = await appStyles(['src/components/space-chat-header.tsx']);
+  const js = await bundle(HEADER_HARNESS);
+  const browser = await launch();
+  try {
+    const long = 'fictional-observatory-planning-and-instrumentation-for-a-very-long-season';
+    for (const [pins, name] of [[0, 'beacon-2-launch'], [1, 'beacon-2-launch'], [0, long], [123, long]] as const) {
+      const page = await browser.newPage({ viewport: { width: 768, height: 1024 }, hasTouch: true, isMobile: true });
+      await page.setContent(appHtml({ theme: 'light', css }));
+      await page.evaluate((own: object) => { (window as any).__config = { pane: '528px', level: 'all', huddle: true, ...own }; }, { pins, name });
+      await page.addScriptTag({ content: js });
+      const row = page.locator('[data-chat-header]');
+      await row.waitFor();
+      const at = await row.evaluate((el: HTMLElement) => {
+        const head = el.getBoundingClientRect();
+        const tops = [...el.querySelectorAll('button, label')].map((node) => node.getBoundingClientRect()).filter((box) => box.width > 0);
+        return {
+          name: el.querySelector('h2')!.getBoundingClientRect().width, height: head.height, over: el.scrollWidth - el.clientWidth,
+          right: Math.max(...tops.map((box) => box.right)) - head.right,
+        };
+      });
+      assert.ok(at.name >= 40, `${pins} pins: the name has ${at.name} px`);
+      // The controls are 32 px pills under a finger (170): one row without pins, two with them.
+      if (pins === 0) assert.ok(at.height <= 68, `one row, ${at.height} px high`);
+      else assert.ok(at.height > 88 && at.height <= 124, `${pins} pins: two rows, ${at.height} px high`);
+      // An icon pill's unseen tap area reaches 4 px past the last one, into the pane's padding; nothing seen runs off.
+      assert.ok(at.over <= 4 && at.right <= 1, `${pins} pins: nothing runs off the side: ${at.over} px, ${at.right} px`);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
 
 test('a 560px desktop pane keeps every control inside one 48px row with long names, counts and a huddle', async (t) => {
   const css = await appStyles(['src/components/space-chat-header.tsx']);
@@ -81,7 +113,7 @@ test('a 560px desktop pane keeps every control inside one 48px row with long nam
               `control ${i} must be whole horizontally: ${JSON.stringify(box)}`);
             assert.ok(box.y >= bounds!.y - 0.5 && box.y + box.height <= bounds!.y + bounds!.height + 0.5, `control ${i} stays on the 48px row`);
           }
-          assert.equal(await page.getByRole('button', { name: 'More channel actions' }).isVisible(), false);
+          assert.equal(await page.getByRole('button', { name: 'More space actions' }).isVisible(), false);
           assert.deepEqual(errors, []);
         } finally { await context.close(); }
       });

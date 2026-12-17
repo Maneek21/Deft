@@ -123,7 +123,7 @@ test('016 mounted: a failed later page stops the automatic paging and Try again 
     await f.tab.waitForTimeout(1500);
     assert.equal(f.state.secondPageRequests, 1, 'the failed page is requested once, not in a loop');
     assert.ok(f.state.firstPageRequests <= 2, `first page requested ${f.state.firstPageRequests} times`);
-    await f.tab.getByText('Inbox page failed').waitFor();
+    await f.tab.getByText('Could not load your notifications.').waitFor();
     assert.equal(await f.tab.getByText('The approval you opened has closed').count(), 0, 'a failed load is not reported as a closed approval');
 
     f.state.secondPageFails = false;

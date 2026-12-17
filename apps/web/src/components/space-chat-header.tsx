@@ -2,13 +2,14 @@
 
 // The chat header (DOCS-UI polish2 D1): the channel name, the Chat and Docs
 // tabs and the channel's actions.
-// - On a desktop (md and up) it is one row, as before: the name, the topic, the
-//   tabs, then pins, members, the notification level, the huddle slot, Catch Up
-//   and Knowledge.
-// - On a phone nothing may clip. One row: the name and three 44 px icon
-//   actions: Catch up, Knowledge and "More". More holds the views first (Chat
-//   and Docs, the current one checked), then Members and the notification
-//   level; there is no tab row. While Docs is open a small "Docs" chip follows
+// - On a desktop (md and up) it is one row: the name with the topic, or else the
+//   description, on a quiet line under it (170; not in a narrow pane), the tabs, then pins, members, the
+//   notification level, the huddle slot, Catch up and Knowledge.
+// - On a phone nothing may clip. One row: the name, the huddle and two
+//   44 px icon actions: Catch up and "More". More starts with the topic and the
+//   description, then holds the views (Chat
+//   and Docs, the current one checked), then Members, Knowledge and the
+//   notification level; there is no tab row. While Docs is open a small "Docs" chip follows
 //   the name, and tapping it goes back to Chat.
 // The notification level (#769) is how this channel notifies this person: All
 // messages, Mentions only (direct mentions, plus @all, @here and @channel), or
@@ -18,13 +19,15 @@
 // `.deft-pill` sets its own display (globals.css, outside the Tailwind layers),
 // so `hidden` on the pill itself never hid it.
 
-import { useRef, useState, type ReactNode } from 'react';
-import { AtSign, Bell, BellOff, BookOpen, Hash, MoreHorizontal, Pin, Sparkles, Users } from 'lucide-react';
+import { useRef, useState, type ReactNode, type RefObject } from 'react';
+import { AtSign, Bell, BellOff, BookOpen, Hash, History, MoreHorizontal, Pin, Users } from 'lucide-react';
 import { AppMenu } from './overlay-primitives';
+import { SegmentedTabs } from './segmented-tabs';
 
 export type ChatTab = 'chat' | 'docs';
 export type NotifyLevel = 'all' | 'mentions' | 'nothing';
 
+const TABS = [{ id: 'chat', label: 'Chat' }, { id: 'docs', label: 'Docs' }] as const;
 const NOTIFY_LEVELS: ReadonlyArray<readonly [NotifyLevel, string]> = [['all', 'All messages'], ['mentions', 'Mentions only'], ['nothing', 'Mute']];
 // The desktop pill's icon is the level.
 const LEVEL_ICONS = { all: [Bell, 'bell'], mentions: [AtSign, 'at-sign'], nothing: [BellOff, 'bell-off'] } as const;
@@ -42,6 +45,10 @@ export type SpaceChatHeaderProps = {
   activeTab: ChatTab;
   onTab: (tab: ChatTab) => void;
   pinCount: number;
+  /** The pins' count opens and closes the pinned list. */
+  pinsOpen: boolean;
+  onTogglePins: () => void;
+  pinsRef?: RefObject<HTMLButtonElement | null>;
   /** The space's own member count; null while it loads, so no stale or 0 count shows. */
   memberCount: number | null;
   onMembers: () => void;
@@ -57,106 +64,96 @@ export type SpaceChatHeaderProps = {
 };
 
 export function SpaceChatHeader({
-  isDm, name, renameInput, onStartRename, topic, spaceDescription, activeTab, onTab, pinCount, memberCount, onMembers, notifyLevel, onNotifyLevel, huddle,
+  isDm, name, renameInput, onStartRename, topic, spaceDescription, activeTab, onTab, pinCount, pinsOpen, onTogglePins, pinsRef, memberCount, onMembers, notifyLevel, onNotifyLevel, huddle,
   recapLoading, onCatchUp, showKnowledge, onToggleKnowledge,
 }: SpaceChatHeaderProps) {
   const moreRef = useRef<HTMLButtonElement>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const isMuted = notifyLevel === 'nothing';
   const [LevelIcon, levelIcon] = LEVEL_ICONS[notifyLevel];
-  const alerts = `${isDm ? 'Alerts' : 'Channel alerts'}: ${NOTIFY_LEVELS.find(([level]) => level === notifyLevel)?.[1]}`;
+  const alerts = `${isDm ? 'Alerts' : 'Space alerts'}: ${NOTIFY_LEVELS.find(([level]) => level === notifyLevel)?.[1]}`;
+  // One quiet line says what the channel is for: its topic, or else its description. What is not shown is read by pointing
+  // at the line, and on a phone in More.
+  const about = isDm ? [] : [topic, spaceDescription].filter((line, index, lines): line is string => Boolean(line) && lines.indexOf(line) === index);
   return (
-    <>
-      {/* Row 1: channel name + topic + tabs (desktop) + actions. On a phone the views are in More. */}
-      <div data-chat-header="" className="@container relative flex min-h-[48px] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 py-1 md:h-[48px] md:flex-nowrap md:py-0">
-        {!isDm && <Hash size={15} strokeWidth={1.5} className="flex-shrink-0" style={{ color: 'var(--on-surface-variant)' }} />}
+      /* The name with the quiet line under it, the tabs (desktop) and the actions. On a phone the views are in More. Where a
+         panel leaves a tablet less room than one row needs, the actions go to a second one. A tablet held upright has just
+         enough for one row: there the gaps close up and the name is smaller, so that it can still be read.
+         With pins, under a finger, there is not: the actions go to the second row, and a long name leaves room for the tabs. */
+      <div data-chat-header="" className={`@container relative flex min-h-[48px] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 py-1 md:flex-nowrap md:gap-x-4 md:py-1.5 md:@min-[480px]:@max-[560px]:gap-x-2 md:@max-[480px]:flex-wrap ${pinCount > 0 ? 'md:pointer-coarse:@min-[480px]:@max-[560px]:flex-wrap' : ''}`}>
         {/* The name takes what is left of the first row on a phone, and its own width on a desktop. */}
-        <div className="flex min-w-0 flex-1 basis-0 items-center md:flex-initial md:basis-auto">
-          {renameInput ?? (
-            // Polish2 r1 (review M3): a name too long for the row is cut short, so its tooltip carries the whole name, then
-            // the rename hint.
-            <h2
-              className={`min-w-0 truncate text-[14px] font-semibold${onStartRename ? ' cursor-pointer' : ''}`}
-              style={{ color: 'var(--on-surface)' }}
-              onDoubleClick={onStartRename}
-              title={onStartRename ? `${name}\nDouble-click to rename` : name}
-            >
-              {name}
-            </h2>
-          )}
-          {/* Phone, in Docs: the chip that goes back to Chat. A wrapper hides it on a desktop (a .deft-pill sets its own
-              display). */}
-          {activeTab === 'docs' && (
-            <span className="ml-1.5 flex flex-shrink-0 md:hidden">
-              <button
-                type="button"
-                onClick={() => onTab('chat')}
-                aria-label="Back to chat"
-                title="Back to chat"
-                data-docs-chip=""
-                className="deft-pill"
-                style={{ background: 'var(--accent-muted)', color: 'var(--primary)' }}
+        <div className={`flex min-w-0 flex-1 basis-0 flex-col md:flex-initial md:basis-auto ${pinCount > 0 ? 'md:pointer-coarse:@min-[480px]:@max-[560px]:max-w-[65%]' : ''}`}>
+          <div className="flex min-w-0 items-center">
+            {!isDm && <Hash size={18} strokeWidth={1.5} aria-hidden="true" className="mr-1 flex-shrink-0" style={{ color: 'var(--outline)' }} />}
+            {renameInput ?? (
+              // Polish2 r1 (review M3): a name too long for the row is cut short, so its tooltip carries the whole name,
+              // then the rename hint.
+              <h2
+                className={`deft-place-title md:@min-[480px]:@max-[560px]:text-[1.0625rem]! min-w-0 truncate${onStartRename ? ' cursor-pointer' : ''}`}
+                style={{ color: 'var(--on-surface)' }}
+                onDoubleClick={onStartRename}
+                title={onStartRename ? `${name}\nDouble-click to rename` : name}
               >
-                Docs
-              </button>
-            </span>
+                {name}
+              </h2>
+            )}
+            {/* Phone, in Docs: the chip that goes back to Chat. A wrapper hides it on a desktop (a .deft-pill sets its own
+                display). */}
+            {activeTab === 'docs' && (
+              <span className="ml-1.5 flex flex-shrink-0 md:hidden">
+                <button
+                  type="button"
+                  onClick={() => onTab('chat')}
+                  aria-label="Back to chat"
+                  title="Back to chat"
+                  data-docs-chip=""
+                  data-active="true"
+                  className="deft-pill"
+                >
+                  Docs
+                </button>
+              </span>
+            )}
+          </div>
+          {/* Cut short; left out on a phone and in a narrow pane. */}
+          {about.length > 0 && (
+            <p className="hidden max-w-[420px] truncate text-[12px] leading-[16px] md:@min-[640px]:block" style={{ color: 'var(--outline)' }} title={about.join('\n')}>
+              {about[0]}
+            </p>
           )}
         </div>
-
-        {/* Topic (truncated) */}
-        {topic && !isDm && (
-          <div className="hidden min-w-0 items-center md:@min-[640px]:flex">
-            <span className="text-[11px] mx-1" style={{ color: 'var(--outline)' }}>|</span>
-            <span className="text-[12px] truncate max-w-[200px] md:max-w-[300px]"
-              style={{ color: 'var(--on-surface-variant)' }}
-              title={topic}>
-              {topic}
-            </span>
-          </div>
-        )}
 
         {/* Chat and Docs tabs (F13): inline on a desktop; on a phone they are in "More". */}
-        <div role="tablist" aria-label="Chat and documents" data-chat-tabs=""
-          className="hidden flex-shrink-0 items-center gap-1.5 md:flex">
-          {(['chat', 'docs'] as const).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === tab}
-              data-active={activeTab === tab}
-              onClick={() => onTab(tab)}
-              className="deft-pill ml-1 flex-shrink-0"
-              // The selected tab is the shared active pill (white on --primary-container); the other keeps its colour.
-              style={activeTab === tab ? undefined : { color: 'var(--on-surface-variant)' }}
-            >
-              {tab === 'chat' ? 'Chat' : 'Docs'}
-            </button>
-          ))}
+        <div data-chat-tabs="" className="hidden flex-shrink-0 md:block">
+          <SegmentedTabs label="Chat and documents" items={TABS} value={activeTab} onChange={onTab} />
         </div>
 
-        {/* Spacer (desktop: the name keeps its own width) */}
-        <div className="hidden flex-1 md:block" />
+        {/* Spacer (desktop: the name keeps its own width); where the pins need a second row, the break before it. */}
+        <div className={`hidden flex-1 md:block ${pinCount > 0 ? 'md:pointer-fine:@min-[480px]:@max-[560px]:hidden md:pointer-coarse:@min-[480px]:@max-[560px]:basis-full' : 'md:@min-[480px]:@max-[560px]:hidden'}`} />
 
         {/* Pins, members and the notification level: desktop only; on a phone they are in "More". */}
-        <div data-desktop-actions="" className="hidden flex-shrink-0 items-center gap-1.5 md:flex">
+        <div data-desktop-actions="" className="hidden flex-shrink-0 items-center gap-1.5 md:flex md:@min-[480px]:@max-[560px]:ml-auto">
           {pinCount > 0 && (
-            <button className="deft-pill items-center gap-1"
+            <button ref={pinsRef} type="button" className="deft-pill tabular-nums"
+              onClick={onTogglePins}
+              aria-expanded={pinsOpen}
+              aria-label={`${pinCount} pinned ${pinCount === 1 ? 'message' : 'messages'}`}
               style={{ color: 'var(--on-surface-variant)' }}
-              title={`${pinCount} pinned messages`}>
-              <Pin size={12} strokeWidth={1.5} />
+              title={`${pinCount} pinned ${pinCount === 1 ? 'message' : 'messages'}`}>
+              <Pin size={14} strokeWidth={1.5} />
               <span>{pinCount}</span>
             </button>
           )}
 
           {/* Member count */}
           <button
+            type="button"
             onClick={onMembers}
-            className="deft-pill items-center gap-1"
+            className="deft-pill tabular-nums"
             style={{ color: 'var(--on-surface-variant)' }}
             title="View members"
           >
-            <Users size={13} strokeWidth={1.5} />
+            <Users size={14} strokeWidth={1.5} />
             <span className="min-w-[1ch]">{memberCount ?? ''}</span>
           </button>
 
@@ -178,36 +175,39 @@ export function SpaceChatHeader({
         </div>
 
         {/* The Knowledge panel can leave a narrow chat even on desktop. Keep the
-            huddle and Catch Up icons and accessible names, as on a phone. */}
+            huddle and Catch up icons and accessible names, as on a phone. */}
         <div className="flex flex-shrink-0 items-center gap-1.5 @max-[640px]:[&>button>span]:hidden">
           {huddle}
 
-          {/* Catch Up */}
+          {/* Catch up */}
           <button
+            type="button"
             onClick={onCatchUp}
             aria-label="Catch up on this space"
-            title="Catch Up"
+            title="Catch up"
             className="deft-pill"
-            style={{ background: 'var(--accent-muted)', color: 'var(--primary)' }}
+            style={{ color: 'var(--on-surface-variant)' }}
             disabled={recapLoading}
+            aria-busy={recapLoading}
           >
-            <Sparkles size={14} strokeWidth={1.7} className={recapLoading ? 'animate-pulse' : ''} />
-            <span className="hidden md:inline">{recapLoading ? 'Reading...' : 'Catch Up'}</span>
+            <History size={14} strokeWidth={1.5} />
+            <span className="hidden md:inline">{recapLoading ? 'Reading…' : 'Catch up'}</span>
           </button>
 
-          {/* Knowledge */}
-          <button
-            onClick={onToggleKnowledge}
-            aria-label={showKnowledge ? 'Close knowledge panel' : 'Open knowledge panel'}
-            className="deft-pill deft-pill-icon"
-            style={{
-              color: showKnowledge ? 'var(--primary)' : 'var(--on-surface-variant)',
-              background: showKnowledge ? 'var(--accent-muted)' : undefined,
-            }}
-            title="Knowledge"
-          >
-            <BookOpen size={14} strokeWidth={1.5} />
-          </button>
+          {/* Knowledge: in "More" on a phone, where the name needs the room (a wrapper hides it, as for the pills above) */}
+          <div className="hidden md:block">
+            <button
+              type="button"
+              onClick={onToggleKnowledge}
+              aria-label={showKnowledge ? 'Close knowledge panel' : 'Open knowledge panel'}
+              className="deft-pill deft-pill-icon"
+              data-active={showKnowledge}
+              style={{ color: 'var(--on-surface-variant)' }}
+              title="Knowledge"
+            >
+              <BookOpen size={14} strokeWidth={1.5} />
+            </button>
+          </div>
 
           {/* More (phone only): the views, then members and the notification level */}
           <div className="md:hidden">
@@ -215,7 +215,7 @@ export function SpaceChatHeader({
               ref={moreRef}
               type="button"
               onClick={() => setMoreOpen((open) => !open)}
-              aria-label="More channel actions"
+              aria-label="More space actions"
               aria-haspopup="menu"
               aria-expanded={moreOpen}
               className="deft-pill deft-pill-icon"
@@ -227,11 +227,17 @@ export function SpaceChatHeader({
               open={moreOpen}
               onClose={() => setMoreOpen(false)}
               anchorRef={moreRef}
-              ariaLabel="Channel actions"
+              ariaLabel="Space actions"
+              header={about.length > 0 ? (
+                <div className="space-y-1 text-[12px] leading-[16px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
+                  {about.map((line) => <p key={line}>{line}</p>)}
+                </div>
+              ) : undefined}
               items={[
                 { label: 'Chat', checked: activeTab === 'chat', onSelect: () => onTab('chat') },
                 { label: 'Docs', checked: activeTab === 'docs', onSelect: () => onTab('docs') },
                 { label: memberCount === null ? 'Members' : `Members (${memberCount})`, icon: <Users size={14} strokeWidth={1.5} />, onSelect: onMembers, separatorBefore: true },
+                { label: showKnowledge ? 'Close knowledge panel' : 'Open knowledge panel', icon: <BookOpen size={14} strokeWidth={1.5} />, onSelect: onToggleKnowledge },
                 ...NOTIFY_LEVELS.map(([level, label], index) => ({
                   label, checked: notifyLevel === level, separatorBefore: index === 0, onSelect: () => onNotifyLevel(level),
                 })),
@@ -240,16 +246,5 @@ export function SpaceChatHeader({
           </div>
         </div>
       </div>
-
-      {/* Row 2: Description (collapsible, only if exists) */}
-      {spaceDescription && !isDm && (
-        <div className="pb-2 -mt-1">
-          <p className="text-[11px] truncate" style={{ color: 'var(--outline)' }}
-            title={spaceDescription}>
-            {spaceDescription}
-          </p>
-        </div>
-      )}
-    </>
   );
 }

@@ -2,6 +2,7 @@
  * Pure dashboard helpers (no React / browser side effects) so every rule can be
  * tested directly under node:test without DOM mocks.
  */
+import { TASK_STATUS_VISUALS } from '@/lib/task-visuals';
 import type { DashboardCore, HealthCard, Task } from './facade';
 import type { BreakpointLayoutEntry, DashboardLayout, WidgetPlacement } from './widget-types';
 
@@ -10,6 +11,62 @@ export type MyWorkStatus = (typeof MY_WORK_STATUSES)[number];
 
 export function isGuestRole(role?: string | null): boolean {
   return role === 'guest';
+}
+
+/**
+ * Home's unread summary from the very counts the Chat badge adds up (the app
+ * layout's per-space counts from /api/spaces/unread, kept live by the socket),
+ * so the two never disagree (Q18). The dashboard's own list is only its eight
+ * busiest spaces, so a sum of it fell short of the badge.
+ */
+export function unreadSummary(counts: ReadonlyMap<string, number>): { total: number; spaces: number } {
+  let total = 0;
+  let spaces = 0;
+  for (const count of counts.values()) {
+    if (count > 0) { total += count; spaces += 1; }
+  }
+  return { total, spaces };
+}
+
+/** What Home says of the open items in Notifications' Needs you lane (Q17). */
+export function laneWaitingText(open: number): string {
+  return open === 1 ? 'One item is waiting in Notifications.' : `${open} items are waiting in Notifications.`;
+}
+
+/**
+ * Whether Home may say "A clear slate today": only when every count it rests
+ * on was read and is zero. A count that is loading, failed or was left out of
+ * an answer is not a zero (Q17, Q18), and neither is an approval queue still
+ * loading or refused.
+ */
+export function isClearSlate(state: {
+  badge: number;
+  badgeKnown: boolean;
+  /** Open items in the Needs you lane; null while not known. */
+  laneOpen: number | null;
+  /** Whether the Chat badge's unread counts have been read. */
+  unreadKnown: boolean;
+  approvalsLoading: boolean;
+  approvalsFailed: boolean;
+  approvalsDenied: boolean;
+  activityUnsure: boolean;
+  agentError: boolean;
+}): boolean {
+  return state.badgeKnown && state.badge === 0 && state.laneOpen === 0 && state.unreadKnown
+    && !state.approvalsLoading && !state.approvalsFailed && !state.approvalsDenied
+    && !state.activityUnsure && !state.agentError;
+}
+
+/**
+ * Whether Home offers New task (Q16). A member with no project still lands
+ * somewhere useful: Tasks offers Create project. A guest can't create a
+ * project (Tasks says so and offers nothing), so a guest is offered New task
+ * only once Home knows they have a project to add it to. `projects` is the
+ * dashboard's list, read with the same visibility rule as Tasks' own list.
+ */
+export function canOfferNewTask(isGuest: boolean, projects: readonly unknown[] | null | undefined): boolean {
+  if (!isGuest) return true;
+  return (projects?.length ?? 0) > 0;
 }
 
 /**
@@ -69,6 +126,15 @@ export function findFirstFreeSlot(
   return { x: 0, y: maxY };
 }
 
+/**
+ * The dashboard is loaded once, and the approvals queue is asked again every few seconds. A request the queue no
+ * longer holds was decided, here or elsewhere, so its row goes. `ids` is null until the queue has answered.
+ */
+export function withoutDecided(core: DashboardCore | null, ids: readonly string[] | null | undefined): DashboardCore | null {
+  if (!core?.attention || !ids) return core;
+  return { ...core, attention: core.attention.filter((item) => item.kind !== 'agent_approval' || !item.action_id || ids.includes(item.action_id)) };
+}
+
 /** Whether an approval the viewer can review is waiting (attention kind agent_approval). */
 /**
  * Approvals waiting for the viewer: the reviewer-gated pending queue (the
@@ -93,9 +159,11 @@ export function heroLedeState(
   core: DashboardCore | null,
   coreError: string | null,
   pendingApprovals = 0,
+  /** The Chat badge's total (unreadSummary); without it, the dashboard's own list. */
+  unreadTotal?: number,
 ): 'error' | 'empty' | 'summary' {
   if (coreError || !core) return 'error';
-  const totalUnread = core.unread_spaces.reduce((s, u) => s + u.unread_count, 0);
+  const totalUnread = unreadTotal ?? core.unread_spaces.reduce((s, u) => s + u.unread_count, 0);
   if (
     core.due_today.length === 0 &&
     core.in_progress.length === 0 &&
@@ -326,7 +394,7 @@ export function buildDashboardNudges(
       detail: 'Open your tasks in review.',
       kind: 'link',
       href: '/tasks?view=my&status=in_review',
-      accent: 'var(--accent)',
+      accent: TASK_STATUS_VISUALS.in_review.fg,
     });
   }
   if (core.projects.some((p) => p.total_tasks > 0 && p.done_tasks / p.total_tasks > 0.8)) {
