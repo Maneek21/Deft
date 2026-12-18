@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { Hono } from 'hono';
 
@@ -27,6 +28,8 @@ import {
   createMcpRateLimiter,
 } from '../src/middleware/rate-limit.js';
 import {
+  MCP_PROFILE_CAPABILITIES,
+  MCP_RECOVERY_HINTS,
   SUPPORTED_MCP_PROFILES,
   buildPersonalMcpDiagnostics,
 } from '../src/routes/mcp-access.js';
@@ -270,6 +273,17 @@ test('buildPersonalMcpDiagnostics includes canonical + RFC 9728 URLs and strips 
   assert.deepEqual(diagnostics, {
     canonical_mcp_url: 'https://deft.example.com/api/mcp/v1',
     focused_core_url: 'https://deft.example.com/api/mcp/v1?profile=core',
+    profile_urls: {
+      core: 'https://deft.example.com/api/mcp/v1?profile=core',
+      work: 'https://deft.example.com/api/mcp/v1?profile=work',
+      full: 'https://deft.example.com/api/mcp/v1?profile=full',
+    },
+    profile_capabilities: MCP_PROFILE_CAPABILITIES.map((entry) => ({
+      ...entry,
+      includes: [...entry.includes],
+      omits: [...entry.omits],
+    })),
+    recovery_hints: [...MCP_RECOVERY_HINTS],
     protected_resource_metadata_url: 'https://deft.example.com/.well-known/oauth-protected-resource',
     path_protected_resource_metadata_url: 'https://deft.example.com/.well-known/oauth-protected-resource/api/mcp/v1',
     active_token_count: 2,
@@ -278,6 +292,39 @@ test('buildPersonalMcpDiagnostics includes canonical + RFC 9728 URLs and strips 
     supported_profiles: [...SUPPORTED_MCP_PROFILES],
   });
   assert.deepEqual(diagnostics.supported_profiles, ['core', 'work', 'full']);
+
+  const byProfile = new Map(diagnostics.profile_capabilities.map((entry) => [entry.profile, entry]));
+  assert.deepEqual([...byProfile.keys()], ['core', 'work', 'full']);
+
+  // Core and work explicitly explain omission of approval decisions and binary Drive uploads.
+  for (const compactProfile of ['core', 'work'] as const) {
+    const omitsText = byProfile.get(compactProfile)!.omits.join(' ');
+    assert.match(omitsText, /\?profile=full/);
+    assert.match(omitsText, /approve:actions/);
+    assert.match(omitsText, /approval_approve/);
+    assert.match(omitsText, /approval_reject/);
+    assert.match(omitsText, /write:workspace/);
+    assert.match(omitsText, /drive_upload_prepare/);
+    assert.match(omitsText, /drive_upload_finalize/);
+  }
+
+  // Full explicitly explains approval decisions + approve:actions and Drive uploads + write:workspace.
+  const fullIncludesText = byProfile.get('full')!.includes.join(' ');
+  assert.match(fullIncludesText, /approve:actions/);
+  assert.match(fullIncludesText, /approval_approve/);
+  assert.match(fullIncludesText, /approval_reject/);
+  assert.match(fullIncludesText, /write:workspace/);
+  assert.match(fullIncludesText, /drive_upload_prepare/);
+  assert.match(fullIncludesText, /drive_upload_finalize/);
+
+  // Recovery hints cover approvals, Drive uploads, 401/403 re-issuance, and 405 Streamable HTTP POST.
+  const recoveryText = diagnostics.recovery_hints.join('\n');
+  assert.match(recoveryText, /\?profile=full.*approve:actions|approve:actions.*\?profile=full/);
+  assert.match(recoveryText, /\?profile=full.*write:workspace|write:workspace.*\?profile=full/);
+  assert.match(recoveryText, /401/);
+  assert.match(recoveryText, /403/);
+  assert.match(recoveryText, /405/);
+  assert.match(recoveryText, /POST/);
 
   const serialized = JSON.stringify(diagnostics);
   assert.ok(!serialized.includes(secretToken));
@@ -293,6 +340,11 @@ test('buildPersonalMcpDiagnostics includes canonical + RFC 9728 URLs and strips 
     activeGrants: [],
   });
   assert.equal(emptyDiagnostics.canonical_mcp_url, 'https://deft.example.com/subpath/api/mcp/v1');
+  assert.deepEqual(emptyDiagnostics.profile_urls, {
+    core: 'https://deft.example.com/subpath/api/mcp/v1?profile=core',
+    work: 'https://deft.example.com/subpath/api/mcp/v1?profile=work',
+    full: 'https://deft.example.com/subpath/api/mcp/v1?profile=full',
+  });
   assert.equal(emptyDiagnostics.protected_resource_metadata_url, 'https://deft.example.com/subpath/.well-known/oauth-protected-resource');
   assert.ok(!JSON.stringify(emptyDiagnostics).includes('secret-pass'));
   assert.ok(!JSON.stringify(emptyDiagnostics).includes('token=leak'));
@@ -307,7 +359,37 @@ test('buildPersonalMcpDiagnostics includes canonical + RFC 9728 URLs and strips 
   assert.ok(!JSON.stringify(malformedDiagnostics).includes('token=bad'));
   assert.ok(!JSON.stringify(malformedDiagnostics).includes('#frag'));
   assert.match(malformedDiagnostics.canonical_mcp_url, /^http:\/\/localhost:\d+\/api\/mcp\/v1$/);
+  assert.match(malformedDiagnostics.profile_urls.core, /^http:\/\/localhost:\d+\/api\/mcp\/v1\?profile=core$/);
+  assert.match(malformedDiagnostics.profile_urls.work, /^http:\/\/localhost:\d+\/api\/mcp\/v1\?profile=work$/);
+  assert.match(malformedDiagnostics.profile_urls.full, /^http:\/\/localhost:\d+\/api\/mcp\/v1\?profile=full$/);
   assert.equal(emptyDiagnostics.active_token_count, 0);
   assert.equal(emptyDiagnostics.active_oauth_grant_count, 0);
   assert.equal(emptyDiagnostics.last_used_at, null);
+});
+
+test('Personal AI connections settings page preserves Deft UI hygiene and surfaces profile clarity guidance', () => {
+  const pageUrl = new URL('../../web/src/app/(app)/settings/mcp-access/page.tsx', import.meta.url);
+  const source = readFileSync(pageUrl, 'utf8');
+
+  // Strict UI hygiene: no raw Tailwind palette utilities, no #hex literals, no blocking browser dialogs.
+  const rawTailwindColorPattern = /\b(?:bg|text|border|ring|fill|stroke|from|via|to|divide|outline|shadow)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}\b/g;
+  assert.deepEqual(source.match(rawTailwindColorPattern) ?? [], []);
+
+  const hexColorPattern = /#[0-9a-fA-F]{3,8}\b/g;
+  assert.deepEqual(source.match(hexColorPattern) ?? [], []);
+
+  const blockingDialogPattern = /\bwindow\.(?:confirm|alert|prompt)\s*\(/g;
+  assert.deepEqual(source.match(blockingDialogPattern) ?? [], []);
+
+  // Visible profile clarity, copyable Full profile URL, and approval / Drive upload guidance.
+  assert.match(source, /\?profile=full/);
+  assert.match(source, /Full profile URL/);
+  assert.match(source, /approve:actions/);
+  assert.match(source, /approval_approve/);
+  assert.match(source, /approval_reject/);
+  assert.match(source, /write:workspace/);
+  assert.match(source, /drive_upload_prepare/);
+  assert.match(source, /drive_upload_finalize/);
+  assert.match(source, /profile_capabilities/);
+  assert.match(source, /recovery_hints/);
 });

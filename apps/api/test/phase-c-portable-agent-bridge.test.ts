@@ -13,6 +13,7 @@ import {
   redactSecrets,
   runCli,
   type AgentChannelEvent,
+  type DeftAgentBridgeWorkerState,
   type FetchLike,
   type UnresolvedHandoffRecord,
 } from '../../../packages/agent-bridge/dist/index.js';
@@ -42,6 +43,7 @@ interface RecordedRequest {
 interface FakeServerOptions {
   token?: string;
   initialEvents?: Array<Partial<AgentChannelEvent> & { id: string; kind: string }>;
+  onConnect?: (req: RecordedRequest, callIndex: number) => Response | Promise<Response> | null;
   onStatus?: (req: RecordedRequest, callIndex: number) => Response | null;
   onAck?: (req: RecordedRequest, callIndex: number) => Response | null;
   onReply?: (req: RecordedRequest, callIndex: number, commitReply: () => Response) => Response | Promise<Response> | null;
@@ -78,6 +80,7 @@ function createFakeAgentChannelServer(options: FakeServerOptions = {}) {
   const runtimeAttempts = new Map<string, { eventId: string; status: string }>();
   const replyIdempotency = new Map<string, { eventId: string; messageId: string; content: string }>();
   const postedReplies: Array<{ eventId: string; content: string; idempotencyKey: string; outcome: string }> = [];
+  let connectCalls = 0;
   let pollCalls = 0;
   let ackCalls = 0;
   let statusCalls = 0;
@@ -112,6 +115,20 @@ function createFakeAgentChannelServer(options: FakeServerOptions = {}) {
     }
     if (paused) {
       return jsonResponse({ error: 'Agent employee is inactive, deleted, or missing', code: 'FORBIDDEN' }, 403);
+    }
+
+    if (method === 'GET' && routePath === '/connect') {
+      connectCalls += 1;
+      if (options.onConnect) {
+        const custom = await options.onConnect(recorded, connectCalls);
+        if (custom) return custom;
+      }
+      return jsonResponse({
+        ok: true,
+        protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
+        capabilities: [...AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES],
+        adapter_mode: 'supervised_runtime',
+      });
     }
 
     if (method === 'GET' && routePath === '/events') {
@@ -1417,4 +1434,267 @@ test('worker clamps requested leaseMs to the 600,000 ms server maximum', async (
   });
   await worker.runOnce();
   assert.deepEqual(seenLeaseParams, ['600000']);
+});
+
+test('connectOnStart retries transient /connect failures with exponential backoff before polling /events', async () => {
+  const connectAttemptTimestamps: number[] = [];
+  let connectAttempts = 0;
+  let workerRef: DeftAgentBridgeWorker | null = null;
+
+  const server = createFakeAgentChannelServer({
+    initialEvents: [
+      {
+        id: 'evt-after-connect-1',
+        kind: 'message.created',
+        space_id: 'space-eng',
+        payload: { content: 'Arrived after handshake succeeded' },
+      },
+    ],
+    onConnect: (_req, callIndex) => {
+      connectAttempts = callIndex;
+      connectAttemptTimestamps.push(Date.now());
+      if (callIndex === 1) {
+        return jsonResponse({ error: 'Upstream unavailable', code: 'SERVICE_UNAVAILABLE' }, 503);
+      }
+      if (callIndex === 2) {
+        throw new TypeError('fetch failed: ECONNREFUSED');
+      }
+      if (callIndex === 3) {
+        return jsonResponse({ error: 'Too many requests', code: 'RATE_LIMITED' }, 429);
+      }
+      return null;
+    },
+  });
+
+  const client = new DeftAgentBridgeClient({
+    channelUrl: BASE_URL,
+    channelToken: EXPECTED_TOKEN,
+    workerId: 'portable-worker-connect-retry',
+    fetchImpl: server.fetchImpl,
+  });
+
+  const states: DeftAgentBridgeWorkerState[] = [];
+  const errorPhases: string[] = [];
+
+  const worker = new DeftAgentBridgeWorker({
+    client,
+    connectOnStart: true,
+    pollIntervalMs: 15,
+    connectRetryBaseDelayMs: 20,
+    maxConnectBackoffMs: 200,
+    onStateChange: (state) => {
+      states.push(state);
+    },
+    onError: (_err, ctx) => {
+      errorPhases.push(ctx.phase);
+    },
+    handler: async () => {
+      setTimeout(() => {
+        void workerRef?.stop();
+      }, 5);
+      return { content: 'Handled after reconnect', outcome: 'completed' };
+    },
+  });
+  workerRef = worker;
+
+  await worker.start();
+
+  assert.equal(connectAttempts, 4, 'Expected 3 failed /connect attempts followed by 1 successful handshake');
+  assert.deepEqual(errorPhases, ['connect', 'connect', 'connect']);
+  assert.deepEqual(states, ['connecting', 'running', 'stopped']);
+  assert.equal(worker.state, 'stopped');
+  assert.equal(worker.reconnectRequiredError, null);
+  assert.equal(worker.isRunning, false);
+
+  const firstEventsIndex = server.requests.findIndex((r) => r.method === 'GET' && r.path === '/events');
+  const lastConnectIndex = server.requests.map((r) => r.path).lastIndexOf('/connect');
+  assert.ok(firstEventsIndex > lastConnectIndex, 'Worker must NOT call /events before /connect succeeds');
+  assert.equal(
+    server.requests.slice(0, lastConnectIndex + 1).every((r) => r.path === '/connect'),
+    true,
+    'Every request before successful handshake must be /connect',
+  );
+
+  // Verify exponential backoff increased between connect attempts (20ms -> 40ms -> 80ms).
+  const gap1 = connectAttemptTimestamps[1]! - connectAttemptTimestamps[0]!;
+  const gap2 = connectAttemptTimestamps[2]! - connectAttemptTimestamps[1]!;
+  const gap3 = connectAttemptTimestamps[3]! - connectAttemptTimestamps[2]!;
+  assert.ok(gap1 >= 10, `Expected first backoff delay >= 10ms, got ${gap1}ms`);
+  assert.ok(gap3 >= gap1, `Expected exponential backoff to grow (gap1=${gap1}ms, gap2=${gap2}ms, gap3=${gap3}ms)`);
+  assert.equal(server.postedReplies.length, 1);
+  assert.equal(server.events[0]?.status, 'completed');
+});
+
+test('stop() aborts /connect retry backoff immediately without polling /events', async () => {
+  const server = createFakeAgentChannelServer({
+    onConnect: () => jsonResponse({ error: 'Temporary outage', code: 'SERVICE_UNAVAILABLE' }, 503),
+  });
+
+  const client = new DeftAgentBridgeClient({
+    channelUrl: BASE_URL,
+    channelToken: EXPECTED_TOKEN,
+    workerId: 'portable-worker-connect-abort',
+    fetchImpl: server.fetchImpl,
+  });
+
+  const states: DeftAgentBridgeWorkerState[] = [];
+  const worker = new DeftAgentBridgeWorker({
+    client,
+    connectOnStart: true,
+    connectRetryBaseDelayMs: 5_000,
+    maxConnectBackoffMs: 30_000,
+    onStateChange: (state) => states.push(state),
+    handler: async () => ({ content: 'unused' }),
+  });
+
+  const started = Date.now();
+  const loopPromise = worker.start();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  await worker.stop();
+  await loopPromise;
+  const elapsed = Date.now() - started;
+
+  assert.ok(elapsed < 500, `Expected stop() to interrupt /connect backoff immediately, took ${elapsed}ms`);
+  const connectReqs = server.requests.filter((r) => r.method === 'GET' && r.path === '/connect');
+  const eventReqs = server.requests.filter((r) => r.method === 'GET' && r.path === '/events');
+  assert.equal(connectReqs.length, 1, 'Must not retry /connect after stop()');
+  assert.equal(eventReqs.length, 0, 'Must never poll /events when /connect did not succeed');
+  assert.deepEqual(states, ['connecting', 'stopped']);
+  assert.equal(worker.state, 'stopped');
+  assert.equal(worker.isRunning, false);
+});
+
+test('terminal 401 and 403 on /connect transition to reconnect_required with zero /events calls and idempotent stop()', async () => {
+  for (const status of [401, 403] as const) {
+    const server = createFakeAgentChannelServer({});
+    if (status === 401) {
+      server.setRevoked(true);
+    } else {
+      server.setPaused(true);
+    }
+
+    const client = new DeftAgentBridgeClient({
+      channelUrl: BASE_URL,
+      channelToken: EXPECTED_TOKEN,
+      workerId: `portable-worker-connect-${status}`,
+      fetchImpl: server.fetchImpl,
+    });
+
+    const stateTransitions: Array<{ state: DeftAgentBridgeWorkerState; error?: unknown }> = [];
+    const errors: Array<{ error: unknown; phase: string }> = [];
+
+    const worker = new DeftAgentBridgeWorker({
+      client,
+      connectOnStart: true,
+      connectRetryBaseDelayMs: 10,
+      pollIntervalMs: 10,
+      onStateChange: (state, error) => stateTransitions.push({ state, error }),
+      onError: (error, ctx) => errors.push({ error, phase: ctx.phase }),
+      handler: async () => ({ content: 'should never run' }),
+    });
+
+    await worker.start();
+
+    const connectReqs = server.requests.filter((r) => r.method === 'GET' && r.path === '/connect');
+    const eventReqs = server.requests.filter((r) => r.method === 'GET' && r.path === '/events');
+    assert.equal(connectReqs.length, 1, `HTTP ${status} on /connect must not retry`);
+    assert.equal(eventReqs.length, 0, `HTTP ${status} on /connect must never call /events`);
+
+    assert.equal(worker.state, 'reconnect_required');
+    assert.equal(worker.isReconnectRequired, true);
+    assert.equal(worker.isRunning, false);
+    assert.ok(worker.reconnectRequiredError instanceof DeftAgentBridgeError);
+    assert.equal(worker.reconnectRequiredError.status, status);
+
+    assert.equal(stateTransitions.length, 2);
+    assert.equal(stateTransitions[0]?.state, 'connecting');
+    assert.equal(stateTransitions[1]?.state, 'reconnect_required');
+    assert.equal(stateTransitions[1]?.error, worker.reconnectRequiredError);
+
+    assert.equal(errors.length, 1, `onError must fire exactly once for HTTP ${status} on /connect`);
+    assert.equal(errors[0]?.phase, 'connect');
+    assert.equal(errors[0]?.error, worker.reconnectRequiredError);
+
+    // Calling stop() repeatedly from reconnect_required must remain idempotent and preserve state.
+    await worker.stop();
+    await worker.stop();
+    assert.equal(worker.state, 'reconnect_required');
+    assert.equal(worker.isRunning, false);
+    assert.equal(worker.reconnectRequiredError?.status, status);
+    assert.equal(stateTransitions.length, 2, 'stop() from reconnect_required must not emit duplicate state transitions');
+    assert.equal(errors.length, 1, 'stop() from reconnect_required must not emit duplicate errors');
+  }
+});
+
+test('terminal 401 and 403 during /events polling stop the loop and transition to reconnect_required', async () => {
+  for (const status of [401, 403] as const) {
+    let pollAttempt = 0;
+    const server = createFakeAgentChannelServer({
+      onEventsPoll: (callIndex) => {
+        pollAttempt = callIndex;
+        // Succeed on first empty poll, then revoke token or pause employee before second poll.
+        if (callIndex === 1) {
+          if (status === 401) {
+            server.setRevoked(true);
+          } else {
+            server.setPaused(true);
+          }
+        }
+      },
+    });
+
+    const client = new DeftAgentBridgeClient({
+      channelUrl: BASE_URL,
+      channelToken: EXPECTED_TOKEN,
+      workerId: `portable-worker-poll-${status}`,
+      fetchImpl: server.fetchImpl,
+    });
+
+    const stateTransitions: Array<{ state: DeftAgentBridgeWorkerState; error?: unknown }> = [];
+    const errors: Array<{ error: unknown; phase: string }> = [];
+
+    const worker = new DeftAgentBridgeWorker({
+      client,
+      connectOnStart: true,
+      pollIntervalMs: 10,
+      maxPollBackoffMs: 50,
+      onStateChange: (state, error) => stateTransitions.push({ state, error }),
+      onError: (error, ctx) => errors.push({ error, phase: ctx.phase }),
+      handler: async () => ({ content: 'should never run' }),
+    });
+
+    await worker.start();
+
+    assert.equal(pollAttempt, 1, 'Only the first /events poll should succeed before auth refusal');
+    const eventReqs = server.requests.filter((r) => r.method === 'GET' && r.path === '/events');
+    assert.equal(eventReqs.length, 2, `Worker must stop immediately after HTTP ${status} on /events without retrying`);
+
+    assert.equal(worker.state, 'reconnect_required');
+    assert.equal(worker.isReconnectRequired, true);
+    assert.equal(worker.isRunning, false);
+    assert.ok(worker.reconnectRequiredError instanceof DeftAgentBridgeError);
+    assert.equal(worker.reconnectRequiredError.status, status);
+
+    assert.deepEqual(
+      stateTransitions.map((entry) => entry.state),
+      ['connecting', 'running', 'reconnect_required'],
+    );
+    assert.equal(stateTransitions[2]?.error, worker.reconnectRequiredError);
+
+    assert.equal(errors.length, 1, `onError must fire exactly once for HTTP ${status} on /events`);
+    assert.equal(errors[0]?.phase, 'poll');
+    assert.equal(errors[0]?.error, worker.reconnectRequiredError);
+
+    // Wait briefly to confirm no background poll timers keep firing after exiting into reconnect_required.
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const eventReqsAfterWait = server.requests.filter((r) => r.method === 'GET' && r.path === '/events');
+    assert.equal(eventReqsAfterWait.length, 2);
+
+    await worker.stop();
+    await worker.stop();
+    assert.equal(worker.state, 'reconnect_required');
+    assert.equal(worker.reconnectRequiredError?.status, status);
+    assert.equal(stateTransitions.length, 3);
+    assert.equal(errors.length, 1);
+  }
 });

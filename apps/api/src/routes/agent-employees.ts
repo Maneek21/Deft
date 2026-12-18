@@ -1,6 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, sql, or, isNull, asc, gte, lt, inArray, notInArray } from 'drizzle-orm';
+import { eq, and, desc, sql, or, isNull, isNotNull, asc, gte, lt, inArray, notInArray } from 'drizzle-orm';
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
@@ -3382,7 +3382,159 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
   }
 });
 
-// ─── Block 3.1 — POST /:id/clone  → duplicates an employee ────────────
+const CHANNEL_TEST_CHALLENGE_TTL_MS = 10 * 60 * 1000;
+const CHANNEL_TEST_ACTIVE_STATUSES = ['pending', 'delivered', 'acknowledged', 'running'] as const;
+const channelTestStartSchema = z.object({
+  force: z.boolean().optional().default(false),
+});
+
+function isReusableChannelTestEvent(
+  candidate: typeof agentChannelEvents.$inferSelect,
+  operatorUserId: string,
+  nowMs: number,
+): { spaceId: string; nonce: string } | null {
+  if (candidate.source_kind !== 'certification' || candidate.kind !== 'certification.challenge') {
+    return null;
+  }
+  if (!CHANNEL_TEST_ACTIVE_STATUSES.includes(candidate.status as (typeof CHANNEL_TEST_ACTIVE_STATUSES)[number])) {
+    return null;
+  }
+  if (typeof candidate.idempotency_key !== 'string' || !candidate.idempotency_key.startsWith('channel-certification:')) {
+    return null;
+  }
+  const payload = candidate.payload && typeof candidate.payload === 'object'
+    ? candidate.payload as Record<string, unknown>
+    : {};
+  const requestedBy =
+    typeof payload.requested_by_user_id === 'string'
+      ? payload.requested_by_user_id
+      : typeof payload.operator_user_id === 'string'
+        ? payload.operator_user_id
+        : typeof candidate.actor_user_id === 'string'
+          ? candidate.actor_user_id
+          : null;
+  if (requestedBy !== operatorUserId) return null;
+
+  const expiresAtMs = payload.expires_at instanceof Date
+    ? payload.expires_at.getTime()
+    : typeof payload.expires_at === 'string'
+      ? Date.parse(payload.expires_at)
+      : Number.NaN;
+  if (Number.isFinite(expiresAtMs)) {
+    if (expiresAtMs <= nowMs) return null;
+  } else {
+    const createdAtMs = candidate.created_at instanceof Date
+      ? candidate.created_at.getTime()
+      : typeof candidate.created_at === 'string'
+        ? Date.parse(candidate.created_at)
+        : Number.NaN;
+    if (!Number.isFinite(createdAtMs) || createdAtMs + CHANNEL_TEST_CHALLENGE_TTL_MS <= nowMs) {
+      return null;
+    }
+  }
+
+  const spaceId = typeof candidate.space_id === 'string' ? candidate.space_id.trim() : '';
+  const nonce =
+    (typeof payload.nonce === 'string' && payload.nonce.trim())
+    || (typeof payload.expected_reply_contains === 'string' && payload.expected_reply_contains.trim())
+    || '';
+  if (!spaceId || !nonce) return null;
+  return { spaceId, nonce };
+}
+
+async function findActiveChannelTestEvent(
+  executor: Pick<typeof db, 'select'>,
+  params: {
+    orgId: string;
+    employeeId: string;
+    operatorUserId: string;
+    agentUserId: string;
+    nowMs: number;
+  },
+) {
+  const candidates = await executor
+    .select()
+    .from(agentChannelEvents)
+    .where(and(
+      eq(agentChannelEvents.org_id, params.orgId),
+      eq(agentChannelEvents.agent_employee_id, params.employeeId),
+      eq(agentChannelEvents.source_kind, 'certification'),
+      eq(agentChannelEvents.kind, 'certification.challenge'),
+      inArray(agentChannelEvents.status, [...CHANNEL_TEST_ACTIVE_STATUSES]),
+      isNotNull(agentChannelEvents.space_id),
+      sql`${agentChannelEvents.idempotency_key} LIKE 'channel-certification:%'`,
+      sql`EXISTS (
+        SELECT 1 FROM ${spaces} s
+        WHERE s.id = ${agentChannelEvents.space_id}
+          AND s.org_id = ${params.orgId}
+          AND s.type = 'agent_conversation'
+          AND s.is_archived = false
+          AND EXISTS (
+            SELECT 1 FROM ${spaceMembers} sm
+            WHERE sm.space_id = s.id
+              AND sm.user_id = ${params.operatorUserId}
+          )
+          AND EXISTS (
+            SELECT 1 FROM ${spaceMembers} sm
+            WHERE sm.space_id = s.id
+              AND sm.user_id = ${params.agentUserId}
+          )
+      )`,
+    ))
+    .orderBy(desc(agentChannelEvents.created_at))
+    .limit(20);
+
+  for (const candidate of candidates) {
+    const reusable = isReusableChannelTestEvent(candidate, params.operatorUserId, params.nowMs);
+    if (reusable) {
+      return { event: candidate, spaceId: reusable.spaceId, nonce: reusable.nonce };
+    }
+  }
+  return null;
+}
+
+async function findExistingPrivateChannelTestSpace(
+  executor: Pick<typeof db, 'select'>,
+  params: {
+    orgId: string;
+    operatorUserId: string;
+    agentUserId: string;
+    title: string;
+  },
+) {
+  const [existing] = await executor
+    .select({ id: spaces.id })
+    .from(spaces)
+    .where(and(
+      eq(spaces.org_id, params.orgId),
+      eq(spaces.type, 'agent_conversation'),
+      eq(spaces.is_archived, false),
+      eq(spaces.created_by, params.operatorUserId),
+      or(
+        eq(spaces.name, params.title),
+        sql`${spaces.name} LIKE '% channel test'`,
+      ),
+      sql`EXISTS (
+        SELECT 1 FROM ${spaceMembers} sm
+        WHERE sm.space_id = ${spaces.id}
+          AND sm.user_id = ${params.operatorUserId}
+      )`,
+      sql`EXISTS (
+        SELECT 1 FROM ${spaceMembers} sm
+        WHERE sm.space_id = ${spaces.id}
+          AND sm.user_id = ${params.agentUserId}
+      )`,
+      sql`NOT EXISTS (
+        SELECT 1 FROM ${spaceMembers} sm
+        WHERE sm.space_id = ${spaces.id}
+          AND sm.user_id NOT IN (${params.operatorUserId}, ${params.agentUserId})
+      )`,
+    ))
+    .orderBy(desc(spaces.created_at))
+    .limit(1);
+  return existing ?? null;
+}
+
 agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
   try {
     const authorizationError = await requireOwnerOrAdmin(c);
@@ -3391,6 +3543,13 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
     const user = c.get('user');
     const id = c.req.param('id');
 
+    const rawBody = await c.req.json().catch(() => ({}));
+    const parsedBody = channelTestStartSchema.safeParse(rawBody && typeof rawBody === 'object' ? rawBody : {});
+    if (!parsedBody.success) {
+      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsedBody.error.flatten() }, 400);
+    }
+    const force = parsedBody.data.force;
+
     const [employee] = await db
       .select()
       .from(agentEmployees)
@@ -3398,21 +3557,52 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
 
-    const nonce = `deft-channel-${employee.slug}-${crypto.randomBytes(4).toString('hex')}`;
-    const conversationId = crypto.randomUUID();
+    const channelTestTitle = `${employee.name} channel test`;
     // A test event wakes the agent: the choke point decides, and the reply
-    // lands in a private conversation scoped to the initiating operator and
-    // this employee so /api/agent-channel/v1/reply has a real destination.
+    // lands in a reusable private conversation scoped to the initiating
+    // operator and this employee so /api/agent-channel/v1/reply has a real destination.
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, async (tx) => {
-      await ensureAgentConversationSpace({
-        executor: tx,
+      const nowMs = Date.now();
+      if (!force) {
+        const existingChallenge = await findActiveChannelTestEvent(tx, {
+          orgId: user.org_id,
+          employeeId: employee.id,
+          operatorUserId: user.id,
+          agentUserId: employee.user_id,
+          nowMs,
+        });
+        if (existingChallenge) {
+          return {
+            event: existingChallenge.event,
+            created: false,
+            reused: true as const,
+            nonce: existingChallenge.nonce,
+            conversationId: existingChallenge.spaceId,
+          };
+        }
+      }
+
+      const existingSpace = await findExistingPrivateChannelTestSpace(tx, {
         orgId: user.org_id,
-        userId: user.id,
+        operatorUserId: user.id,
         agentUserId: employee.user_id,
-        conversationId,
-        title: `${employee.name} channel test`,
+        title: channelTestTitle,
       });
-      return publishAgentChannelEvent({
+      const conversationId = existingSpace?.id ?? crypto.randomUUID();
+      if (!existingSpace) {
+        await ensureAgentConversationSpace({
+          executor: tx,
+          orgId: user.org_id,
+          userId: user.id,
+          agentUserId: employee.user_id,
+          conversationId,
+          title: channelTestTitle,
+        });
+      }
+
+      const nonce = `deft-channel-${employee.slug}-${crypto.randomBytes(4).toString('hex')}`;
+      const expiresAt = new Date(nowMs + CHANNEL_TEST_CHALLENGE_TTL_MS).toISOString();
+      const published = await publishAgentChannelEvent({
         executor: tx,
         orgId: user.org_id,
         employeeId: employee.id,
@@ -3428,17 +3618,28 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
           is_dm: true,
           parent_id: null,
           space_id: conversationId,
+          requested_by_user_id: user.id,
+          expires_at: expiresAt,
           instruction: 'Acknowledge this event, then reply through /api/agent-channel/v1/reply with the nonce in the message.',
           expected_reply_contains: nonce,
         },
       });
+      return {
+        event: published.event,
+        created: published.created,
+        reused: false as const,
+        nonce,
+        conversationId,
+      };
     });
     if (!managed.ok) return managementRefused(c, managed);
-    const { event, created } = managed.value;
+    const { event, created, reused, nonce, conversationId } = managed.value;
 
     return c.json({
       ok: true,
       created,
+      reused,
+      event_id: event?.id ?? null,
       event,
       nonce,
       conversation_id: conversationId,
@@ -3450,7 +3651,7 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
         `POST /ack with event_id ${event?.id ?? '<event-id>'}.`,
         `POST /reply with the same event_id and content containing ${nonce}.`,
       ],
-    }, 201);
+    }, reused ? 200 : 201);
   } catch (err) {
     console.error('Failed to start channel test:');
     return c.json({ error: 'Failed to start channel test', code: 'INTERNAL_ERROR' }, 500);

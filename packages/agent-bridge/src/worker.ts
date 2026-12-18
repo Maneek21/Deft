@@ -48,18 +48,28 @@ export type AgentBridgeEventHandler = (
   ctx: AgentBridgeHandlerContext,
 ) => Promise<AgentBridgeHandlerResult | void> | AgentBridgeHandlerResult | void;
 
+export type DeftAgentBridgeWorkerState =
+  | 'idle'
+  | 'connecting'
+  | 'running'
+  | 'reconnect_required'
+  | 'stopped';
+
 export interface DeftAgentBridgeWorkerOptions {
   client: DeftAgentBridgeClient;
   handler: AgentBridgeEventHandler;
   leaseMs?: number;
   pollIntervalMs?: number;
   maxPollBackoffMs?: number;
+  connectRetryBaseDelayMs?: number;
+  maxConnectBackoffMs?: number;
   pollLimit?: number;
   replyMaxAttempts?: number;
   replyRetryBaseDelayMs?: number;
   maxUnresolvedHandoffs?: number;
   connectOnStart?: boolean;
   onError?: (error: unknown, context: { phase: string; eventId?: string }) => void;
+  onStateChange?: (state: DeftAgentBridgeWorkerState, error?: unknown) => void;
   onLeaseRenewed?: (eventId: string) => void;
   onUnresolvedHandoff?: (record: UnresolvedHandoffRecord) => void;
 }
@@ -105,6 +115,18 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError';
 }
 
+export function isAuthRefusalError(error: unknown): error is DeftAgentBridgeError {
+  return error instanceof DeftAgentBridgeError && (error.status === 401 || error.status === 403);
+}
+
+function computeExponentialBackoffMs(baseDelayMs: number, maxBackoffMs: number, attempt: number): number {
+  if (baseDelayMs <= 0 || maxBackoffMs <= 0) {
+    return 0;
+  }
+  const exponent = Math.min(attempt, 30);
+  return Math.min(maxBackoffMs, baseDelayMs * (2 ** exponent));
+}
+
 interface QueuedEventKeeper {
   stop: () => Promise<void>;
   isCutOff: () => boolean;
@@ -118,18 +140,23 @@ export class DeftAgentBridgeWorker {
   readonly #leaseMs: number;
   readonly #pollIntervalMs: number;
   readonly #maxPollBackoffMs: number;
+  readonly #connectRetryBaseDelayMs: number;
+  readonly #maxConnectBackoffMs: number;
   readonly #pollLimit: number;
   readonly #replyMaxAttempts: number;
   readonly #replyRetryBaseDelayMs: number;
   readonly #maxUnresolvedHandoffs: number;
   readonly #connectOnStart: boolean;
   readonly #onError?: (error: unknown, context: { phase: string; eventId?: string }) => void;
+  readonly #onStateChange?: (state: DeftAgentBridgeWorkerState, error?: unknown) => void;
   readonly #onLeaseRenewed?: (eventId: string) => void;
   readonly #onUnresolvedHandoff?: (record: UnresolvedHandoffRecord) => void;
 
   readonly #unresolvedHandoffs = new Map<string, UnresolvedHandoffRecord>();
 
   #running = false;
+  #state: DeftAgentBridgeWorkerState = 'idle';
+  #reconnectRequiredError: DeftAgentBridgeError | null = null;
   #stopController: AbortController | null = null;
   #loopPromise: Promise<void> | null = null;
 
@@ -140,20 +167,35 @@ export class DeftAgentBridgeWorker {
       1,
       Math.min(options.leaseMs ?? AGENT_CHANNEL_DEFAULT_LEASE_MS, AGENT_CHANNEL_MAX_LEASE_MS),
     );
-    this.#pollIntervalMs = options.pollIntervalMs ?? 1_000;
-    this.#maxPollBackoffMs = options.maxPollBackoffMs ?? 30_000;
+    this.#pollIntervalMs = Math.max(0, options.pollIntervalMs ?? 1_000);
+    this.#maxPollBackoffMs = Math.max(0, options.maxPollBackoffMs ?? 30_000);
+    this.#connectRetryBaseDelayMs = Math.max(0, options.connectRetryBaseDelayMs ?? this.#pollIntervalMs);
+    this.#maxConnectBackoffMs = Math.max(0, options.maxConnectBackoffMs ?? this.#maxPollBackoffMs);
     this.#pollLimit = Math.max(1, options.pollLimit ?? 1);
     this.#replyMaxAttempts = Math.max(1, options.replyMaxAttempts ?? 3);
     this.#replyRetryBaseDelayMs = Math.max(0, options.replyRetryBaseDelayMs ?? 100);
     this.#maxUnresolvedHandoffs = Math.max(1, options.maxUnresolvedHandoffs ?? 500);
     this.#connectOnStart = options.connectOnStart ?? false;
     this.#onError = options.onError;
+    this.#onStateChange = options.onStateChange;
     this.#onLeaseRenewed = options.onLeaseRenewed;
     this.#onUnresolvedHandoff = options.onUnresolvedHandoff;
   }
 
   get isRunning(): boolean {
     return this.#running;
+  }
+
+  get state(): DeftAgentBridgeWorkerState {
+    return this.#state;
+  }
+
+  get isReconnectRequired(): boolean {
+    return this.#state === 'reconnect_required';
+  }
+
+  get reconnectRequiredError(): DeftAgentBridgeError | null {
+    return this.#reconnectRequiredError;
   }
 
   get unresolvedHandoffCount(): number {
@@ -169,9 +211,20 @@ export class DeftAgentBridgeWorker {
       return this.#loopPromise;
     }
     this.#running = true;
-    this.#stopController = new AbortController();
-    this.#loopPromise = this.#runLoop(this.#stopController.signal);
-    return this.#loopPromise;
+    this.#reconnectRequiredError = null;
+    const controller = new AbortController();
+    this.#stopController = controller;
+    this.#setState(this.#connectOnStart ? 'connecting' : 'running');
+    const loopPromise = this.#runLoop(controller.signal).finally(() => {
+      if (this.#loopPromise === loopPromise) {
+        this.#loopPromise = null;
+      }
+      if (this.#stopController === controller) {
+        this.#stopController = null;
+      }
+    });
+    this.#loopPromise = loopPromise;
+    return loopPromise;
   }
 
   async stop(): Promise<void> {
@@ -179,11 +232,32 @@ export class DeftAgentBridgeWorker {
     if (this.#stopController && !this.#stopController.signal.aborted) {
       this.#stopController.abort(new Error('Worker stopped'));
     }
-    if (this.#loopPromise) {
-      await this.#loopPromise.catch(() => {});
-      this.#loopPromise = null;
+    const pendingLoop = this.#loopPromise;
+    if (pendingLoop) {
+      await pendingLoop.catch(() => {});
+      if (this.#loopPromise === pendingLoop) {
+        this.#loopPromise = null;
+      }
     }
     this.#stopController = null;
+  }
+
+  #setState(next: DeftAgentBridgeWorkerState, error?: unknown): void {
+    if (this.#state === next) {
+      return;
+    }
+    this.#state = next;
+    this.#onStateChange?.(next, error);
+  }
+
+  #enterReconnectRequired(error: DeftAgentBridgeError, phase: 'connect' | 'poll'): void {
+    if (this.#state === 'reconnect_required') {
+      return;
+    }
+    this.#running = false;
+    this.#reconnectRequiredError = error;
+    this.#setState('reconnect_required', error);
+    this.#onError?.(error, { phase });
   }
 
   async runOnce(signal?: AbortSignal): Promise<number> {
@@ -780,36 +854,72 @@ export class DeftAgentBridgeWorker {
   }
 
   async #runLoop(signal: AbortSignal): Promise<void> {
-    if (this.#connectOnStart) {
-      try {
-        await this.#client.connect({ signal });
-      } catch (error) {
-        if (!signal.aborted) {
-          this.#onError?.(error, { phase: 'connect' });
+    try {
+      if (this.#connectOnStart) {
+        let connectErrors = 0;
+        let connected = false;
+
+        while (this.#running && !signal.aborted) {
+          try {
+            await this.#client.connect({ signal });
+            connected = true;
+            break;
+          } catch (error) {
+            if (!this.#running || signal.aborted) {
+              return;
+            }
+            if (isAuthRefusalError(error)) {
+              this.#enterReconnectRequired(error, 'connect');
+              return;
+            }
+            this.#onError?.(error, { phase: 'connect' });
+            const backoffMs = computeExponentialBackoffMs(
+              this.#connectRetryBaseDelayMs,
+              this.#maxConnectBackoffMs,
+              connectErrors,
+            );
+            connectErrors += 1;
+            await delayWithSignal(backoffMs, signal);
+          }
+        }
+
+        if (!connected || !this.#running || signal.aborted) {
+          return;
+        }
+        this.#setState('running');
+      }
+
+      let consecutiveErrors = 0;
+
+      while (this.#running && !signal.aborted) {
+        try {
+          const count = await this.runOnce(signal);
+          consecutiveErrors = 0;
+          if (count === 0 && this.#running && !signal.aborted) {
+            await delayWithSignal(this.#pollIntervalMs, signal);
+          }
+        } catch (error) {
+          if (!this.#running || signal.aborted) {
+            break;
+          }
+          if (isAuthRefusalError(error)) {
+            this.#enterReconnectRequired(error, 'poll');
+            return;
+          }
+          this.#onError?.(error, { phase: 'poll' });
+          const backoffMs = computeExponentialBackoffMs(
+            this.#pollIntervalMs,
+            this.#maxPollBackoffMs,
+            consecutiveErrors,
+          );
+          consecutiveErrors += 1;
+          await delayWithSignal(backoffMs, signal);
         }
       }
-    }
-
-    let consecutiveErrors = 0;
-
-    while (this.#running && !signal.aborted) {
-      try {
-        const count = await this.runOnce(signal);
-        consecutiveErrors = 0;
-        if (count === 0 && this.#running && !signal.aborted) {
-          await delayWithSignal(this.#pollIntervalMs, signal);
-        }
-      } catch (error) {
-        if (!this.#running || signal.aborted) {
-          break;
-        }
-        this.#onError?.(error, { phase: 'poll' });
-        const backoffMs = Math.min(
-          this.#maxPollBackoffMs,
-          this.#pollIntervalMs * (2 ** consecutiveErrors),
-        );
-        consecutiveErrors += 1;
-        await delayWithSignal(backoffMs, signal);
+    } finally {
+      this.#running = false;
+      if (this.#state !== 'reconnect_required') {
+        this.#setState('stopped');
       }
     }
   }

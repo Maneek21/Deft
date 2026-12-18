@@ -280,9 +280,24 @@ type McpAccessHistory = {
   revoked_grants: RevokedOAuthGrant[];
 };
 
+type McpProfileCapability = {
+  profile: string;
+  label: string;
+  summary: string;
+  includes: string[];
+  omits: string[];
+};
+
 type PersonalMcpDiagnostics = {
   canonical_mcp_url: string;
   focused_core_url: string;
+  profile_urls?: {
+    core: string;
+    work: string;
+    full: string;
+  };
+  profile_capabilities?: McpProfileCapability[];
+  recovery_hints?: string[];
   protected_resource_metadata_url: string;
   path_protected_resource_metadata_url: string;
   active_token_count: number;
@@ -823,12 +838,28 @@ export default function McpAccessPage() {
   }, [endpointForConfig, selectedClient, tokenForConfig]);
 
   const tokenSetupClient = selectedClientOption.setupKind === 'token' || selectedClientOption.setupKind === 'advanced';
+  const resolvedProfileUrls = useMemo(() => {
+    const baseUrl = diagnostics?.canonical_mcp_url || endpointForConfig;
+    return {
+      core: diagnostics?.profile_urls?.core ?? `${baseUrl}?profile=core`,
+      work: diagnostics?.profile_urls?.work ?? `${baseUrl}?profile=work`,
+      full: diagnostics?.profile_urls?.full ?? `${baseUrl}?profile=full`,
+    };
+  }, [diagnostics, endpointForConfig]);
   const supportDiagnosticsJson = useMemo(() => {
     if (!diagnostics) return null;
+    const profileUrls = diagnostics.profile_urls ?? {
+      core: diagnostics.focused_core_url,
+      work: `${diagnostics.canonical_mcp_url}?profile=work`,
+      full: `${diagnostics.canonical_mcp_url}?profile=full`,
+    };
     return JSON.stringify(
       {
         canonical_mcp_url: diagnostics.canonical_mcp_url,
         focused_core_url: diagnostics.focused_core_url,
+        profile_urls: profileUrls,
+        profile_capabilities: diagnostics.profile_capabilities ?? [],
+        recovery_hints: diagnostics.recovery_hints ?? [],
         protected_resource_metadata_url: diagnostics.protected_resource_metadata_url,
         path_protected_resource_metadata_url: diagnostics.path_protected_resource_metadata_url,
         active_token_count: diagnostics.active_token_count,
@@ -1519,6 +1550,43 @@ export default function McpAccessPage() {
                   >
                     {selectedSnippet.value}
                   </pre>
+                  <div
+                    className="space-y-3 rounded-xl border p-4 text-xs leading-5"
+                    style={{
+                      borderColor: 'var(--outline-variant)',
+                      background: 'var(--surface-container-low)',
+                      color: 'var(--on-surface)',
+                    }}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <h4 className="font-semibold">Need approvals or Drive file uploads? Use Full profile</h4>
+                        <p className="mt-1" style={muted}>
+                          Compact profiles (<code>?profile=core</code> and <code>?profile=work</code>) intentionally omit
+                          approval tools and binary Drive file uploads to keep everyday catalogs small.
+                        </p>
+                      </div>
+                      <CopyControl
+                        label="Full profile URL"
+                        value={resolvedProfileUrls.full}
+                        copied={copied}
+                        onCopy={copy}
+                      />
+                    </div>
+                    <code className="block break-all font-mono text-xs" style={muted}>
+                      {resolvedProfileUrls.full}
+                    </code>
+                    <ul className="list-disc space-y-1 pl-4" style={muted}>
+                      <li>
+                        Approval decisions (<code>approval_approve</code> / <code>approval_reject</code>) require{' '}
+                        <code>?profile=full</code> and the <code>approve:actions</code> scope.
+                      </li>
+                      <li>
+                        Binary Drive file uploads (<code>drive_upload_prepare</code> / <code>drive_upload_finalize</code>)
+                        require <code>?profile=full</code> and the <code>write:workspace</code> scope.
+                      </li>
+                    </ul>
+                  </div>
                 </div>
                 {!tokenSaved && (
                   <p className="text-sm" style={muted}>
@@ -1779,9 +1847,26 @@ export default function McpAccessPage() {
                       <dt className="font-medium">Canonical MCP URL</dt>
                       <dd className="mt-1 break-all font-mono" style={muted}>{diagnostics.canonical_mcp_url}</dd>
                     </div>
-                    <div className="sm:col-span-2">
-                      <dt className="font-medium">Focused core URL</dt>
-                      <dd className="mt-1 break-all font-mono" style={muted}>{diagnostics.focused_core_url}</dd>
+                    <div className="sm:col-span-2 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <dt className="font-medium">Full profile URL (approvals, Drive uploads, all granted tools)</dt>
+                        <dd className="mt-1 break-all font-mono" style={muted}>{resolvedProfileUrls.full}</dd>
+                      </div>
+                      <CopyControl label="Full profile URL" value={resolvedProfileUrls.full} copied={copied} onCopy={copy} />
+                    </div>
+                    <div className="sm:col-span-2 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <dt className="font-medium">Work profile URL (collaboration)</dt>
+                        <dd className="mt-1 break-all font-mono" style={muted}>{resolvedProfileUrls.work}</dd>
+                      </div>
+                      <CopyControl label="Work profile URL" value={resolvedProfileUrls.work} copied={copied} onCopy={copy} />
+                    </div>
+                    <div className="sm:col-span-2 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <dt className="font-medium">Focused core URL (everyday)</dt>
+                        <dd className="mt-1 break-all font-mono" style={muted}>{resolvedProfileUrls.core}</dd>
+                      </div>
+                      <CopyControl label="Core profile URL" value={resolvedProfileUrls.core} copied={copied} onCopy={copy} />
                     </div>
                     <div className="sm:col-span-2">
                       <dt className="font-medium">Protected resource metadata</dt>
@@ -1808,6 +1893,74 @@ export default function McpAccessPage() {
                       <dd className="mt-1 font-mono" style={muted}>{diagnostics.supported_profiles.join(', ')}</dd>
                     </div>
                   </dl>
+                  {diagnostics.profile_capabilities && diagnostics.profile_capabilities.length > 0 && (
+                    <div
+                      className="space-y-3 rounded-xl border p-4 text-xs"
+                      style={{
+                        borderColor: 'var(--outline-variant)',
+                        background: 'var(--surface-container-low)',
+                        color: 'var(--on-surface)',
+                      }}
+                    >
+                      <div>
+                        <h3 className="text-xs font-semibold">Profile toolsets</h3>
+                        <p className="mt-1 leading-5" style={muted}>
+                          Profiles narrow the tool list shown to your client without expanding permissions. Approval
+                          decisions and binary Drive file uploads are available only on <code>?profile=full</code>.
+                        </p>
+                      </div>
+                      <div className="grid gap-3 md:grid-cols-3">
+                        {diagnostics.profile_capabilities.map((cap) => (
+                          <div
+                            key={cap.profile}
+                            className="space-y-2 rounded-lg border p-3"
+                            style={{ borderColor: 'var(--ghost-border)', background: 'var(--surface-container)' }}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold">{cap.label}</span>
+                              <code className="text-[11px]" style={{ color: 'var(--primary)' }}>
+                                ?profile={cap.profile}
+                              </code>
+                            </div>
+                            <p className="leading-5" style={muted}>{cap.summary}</p>
+                            <div>
+                              <span className="font-medium">Includes</span>
+                              <ul className="mt-1 list-disc space-y-1 pl-4 leading-5" style={muted}>
+                                {cap.includes.map((item) => (
+                                  <li key={item}>{item}</li>
+                                ))}
+                              </ul>
+                            </div>
+                            <div>
+                              <span className="font-medium">Intentionally omits</span>
+                              <ul className="mt-1 list-disc space-y-1 pl-4 leading-5" style={muted}>
+                                {cap.omits.map((item) => (
+                                  <li key={item}>{item}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {diagnostics.recovery_hints && diagnostics.recovery_hints.length > 0 && (
+                    <div
+                      className="space-y-2 rounded-xl border p-4 text-xs"
+                      style={{
+                        borderColor: 'var(--outline-variant)',
+                        background: 'var(--surface-container-low)',
+                        color: 'var(--on-surface)',
+                      }}
+                    >
+                      <h3 className="text-xs font-semibold">Troubleshooting and recovery</h3>
+                      <ul className="list-disc space-y-1.5 pl-4 leading-5" style={muted}>
+                        {diagnostics.recovery_hints.map((hint) => (
+                          <li key={hint}>{hint}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </>
               )}
             </div>

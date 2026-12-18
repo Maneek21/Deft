@@ -36,10 +36,12 @@ export {
 
 export {
   DeftAgentBridgeWorker,
+  isAuthRefusalError,
   type AgentBridgeEventHandler,
   type AgentBridgeHandlerContext,
   type AgentBridgeHandlerResult,
   type DeftAgentBridgeWorkerOptions,
+  type DeftAgentBridgeWorkerState,
   type UnresolvedHandoffRecord,
   type WorkerResult,
 } from './worker.js';

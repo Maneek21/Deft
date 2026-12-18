@@ -30,15 +30,88 @@ const ALLOWED_SCOPES = [
 
 export const SUPPORTED_MCP_PROFILES = ['core', 'work', 'full'] as const;
 
+export type McpProfileName = (typeof SUPPORTED_MCP_PROFILES)[number];
+
+export type McpProfileUrls = Record<McpProfileName, string>;
+
+export type McpProfileCapability = {
+  profile: McpProfileName;
+  label: string;
+  summary: string;
+  includes: readonly string[];
+  omits: readonly string[];
+};
+
+export const MCP_PROFILE_CAPABILITIES: readonly McpProfileCapability[] = [
+  {
+    profile: 'core',
+    label: 'Core (focused everyday)',
+    summary: 'Compact everyday catalog for search, tasks, chat, reading Drive documents, wiki recall, calendar list, people, and inbox.',
+    includes: [
+      'Workspace search, fetch, and context',
+      'Task lookup, creation, updates, status transitions, and comments',
+      'Chat spaces, threads, and sending messages',
+      'Drive document search, reading, comments, and wiki recall',
+      'Calendar list, member lookup, and inbox list',
+    ],
+    omits: [
+      'Document creation or editing, notes, spreadsheets, and calendar writes',
+      'Approval review and approval decisions (approval_approve / approval_reject require ?profile=full and approve:actions)',
+      'Binary Drive file uploads (drive_upload_prepare / drive_upload_finalize require ?profile=full and write:workspace)',
+      'Installed Apps and workspace administration tools',
+    ],
+  },
+  {
+    profile: 'work',
+    label: 'Work (collaboration)',
+    summary: 'Everything in Core plus Drive document and spreadsheet editing, personal notes, memory writes, calendar event changes, bulk task updates, and attention digest.',
+    includes: [
+      'All Core tools',
+      'Drive listing, document creation and editing, spreadsheets, and personal notes',
+      'Wiki memory writes, calendar event creation and updates, and inbox mark-read',
+      'Project progress, bulk task updates, teams, and attention digest',
+    ],
+    omits: [
+      'Approval review and approval decisions (approval_approve / approval_reject require ?profile=full and approve:actions)',
+      'Binary Drive file uploads (drive_upload_prepare / drive_upload_finalize require ?profile=full and write:workspace)',
+      'Installed Apps and workspace administration tools',
+    ],
+  },
+  {
+    profile: 'full',
+    label: 'Full (complete catalog)',
+    summary: 'Complete catalog for every granted permission, including approval decisions, binary Drive file uploads, attention triage, installed Apps, and workspace administration.',
+    includes: [
+      'All Core and Work tools',
+      'Approval review (read:workspace) and approval decisions (approval_approve / approval_reject require approve:actions)',
+      'Binary Drive file uploads (drive_upload_prepare / drive_upload_finalize require write:workspace)',
+      'Attention triage, installed Apps, and workspace administration',
+    ],
+    omits: [
+      'Tools whose required permission scope is not granted on the token or OAuth connection',
+    ],
+  },
+];
+
+export const MCP_RECOVERY_HINTS: readonly string[] = [
+  'Missing approval tools (approval_approve / approval_reject): connect using ?profile=full (or the default MCP URL without a narrower profile) and ensure your token or OAuth connection includes the approve:actions scope.',
+  'Missing binary Drive file upload tools (drive_upload_prepare / drive_upload_finalize): connect using ?profile=full and ensure your token or OAuth connection includes the write:workspace scope.',
+  'HTTP 401 or 403 errors: your token may be revoked or missing a required scope. Issue a fresh personal token with the needed permissions, or reconnect your OAuth app and refresh its tool list.',
+  'HTTP 405 Method Not Allowed: this stateless Streamable HTTP MCP endpoint accepts JSON-RPC over POST with Content-Type: application/json only (GET event streams and DELETE session teardown are not offered).',
+];
+
 export type PersonalMcpDiagnostics = {
   canonical_mcp_url: string;
   focused_core_url: string;
+  profile_urls: McpProfileUrls;
+  profile_capabilities: readonly McpProfileCapability[];
+  recovery_hints: readonly string[];
   protected_resource_metadata_url: string;
   path_protected_resource_metadata_url: string;
   active_token_count: number;
   active_oauth_grant_count: number;
   last_used_at: string | null;
-  supported_profiles: readonly ('core' | 'work' | 'full')[];
+  supported_profiles: readonly McpProfileName[];
 };
 
 const createTokenSchema = z.object({
@@ -84,6 +157,11 @@ export function buildPersonalMcpDiagnostics(params: {
 }): PersonalMcpDiagnostics {
   const base = publicBaseUrl(params.baseUrl);
   const canonicalMcpUrl = `${base}/api/mcp/v1`;
+  const profileUrls: McpProfileUrls = {
+    core: `${canonicalMcpUrl}?profile=core`,
+    work: `${canonicalMcpUrl}?profile=work`,
+    full: `${canonicalMcpUrl}?profile=full`,
+  };
   let latestMs: number | null = null;
   for (const item of [...params.activeTokens, ...params.activeGrants]) {
     const ms = toTimestampMs(item.last_used_at);
@@ -93,7 +171,14 @@ export function buildPersonalMcpDiagnostics(params: {
   }
   return {
     canonical_mcp_url: canonicalMcpUrl,
-    focused_core_url: `${canonicalMcpUrl}?profile=core`,
+    focused_core_url: profileUrls.core,
+    profile_urls: profileUrls,
+    profile_capabilities: MCP_PROFILE_CAPABILITIES.map((entry) => ({
+      ...entry,
+      includes: [...entry.includes],
+      omits: [...entry.omits],
+    })),
+    recovery_hints: [...MCP_RECOVERY_HINTS],
     protected_resource_metadata_url: `${base}/.well-known/oauth-protected-resource`,
     path_protected_resource_metadata_url: `${base}/.well-known/oauth-protected-resource/api/mcp/v1`,
     active_token_count: params.activeTokens.length,
