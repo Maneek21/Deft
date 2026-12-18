@@ -110,7 +110,7 @@ function extractCandidateGroupHandles(content: string): string[] {
     new Set(
       Array.from(content.matchAll(GROUP_HANDLE_RE))
         .map((match) => match[2]?.toLowerCase())
-        .filter((handle): handle is string => Boolean(handle) && !BROADCAST_HANDLES.includes(handle)),
+        .filter((handle): handle is string => typeof handle === 'string' && handle.length > 0 && !BROADCAST_HANDLES.includes(handle)),
     ),
   );
 }
@@ -271,14 +271,16 @@ export async function resolveEmployeeThreadFollowTarget(
     return { followEmployeeId: null, reason: 'unsupported_space_type' };
   }
 
-  let actorIsAgent = params.actorIsAgent;
-  if (actorIsAgent === undefined) {
+  let actorIsAgent: boolean;
+  if (params.actorIsAgent === undefined) {
     const [actor] = await db
       .select({ kind: users.kind, is_agent: users.is_agent })
       .from(users)
       .where(eq(users.id, params.actorUserId))
       .limit(1);
     actorIsAgent = !actor || actor.kind !== 'human' || actor.is_agent === true;
+  } else {
+    actorIsAgent = params.actorIsAgent;
   }
   if (actorIsAgent) {
     return { followEmployeeId: null, reason: 'bot_origin_suppressed' };

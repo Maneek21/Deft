@@ -444,7 +444,7 @@ export async function updateComment(userId: string, orgId: string, documentId: s
       replyId: null,
       actorUserId: userId,
       text: newText,
-      blockId: anchorMeta.blockId,
+      blockId: editResult.blockId ?? null,
       anchorQuote: anchorMeta.anchorQuote,
       anchorPosition: anchorMeta.anchorPosition,
       mentionedUserIds: editResult.notices.mentioned,

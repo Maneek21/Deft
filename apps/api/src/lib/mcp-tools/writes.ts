@@ -832,7 +832,7 @@ export async function executeTaskUpdate(
         ctx.channel_event_id ? currentAgentChannelEventAuthoritySql(sql`${ctx.channel_event_id}`) : sql`true`))
       .returning();
     let notices: AgentMentionResult = {};
-    const [row] = typeof update.description === 'string'
+    const updatedRows = typeof update.description === 'string'
       ? await db.transaction(async tx => {
         const [before] = await tx.select({ description: tasks.description }).from(tasks)
           .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id))).for('update');
@@ -843,7 +843,9 @@ export async function executeTaskUpdate(
         }]);
         return saved;
       })
-      : Object.keys(update).length > 0 ? await write(db) : [existingTask];
+      : Object.keys(update).length > 0 ? await write(db) : null;
+    const updatedRow = updatedRows ? updatedRows[0] : null;
+    const row = updatedRows ? updatedRow : existingTask;
 
     if (!row) return errorResult(`task_update: task ${args.task_id} not found`);
 
@@ -881,9 +883,9 @@ export async function executeTaskUpdate(
       );
     }
 
-    if (update.status && update.status !== existingTask.status) {
+    if (updatedRow && update.status && update.status !== existingTask.status) {
       await spawnNextRecurringTaskIfNeeded({
-        task: row,
+        task: updatedRow,
         nextStatus: update.status,
         actorUserId: shadowUserId,
       });
