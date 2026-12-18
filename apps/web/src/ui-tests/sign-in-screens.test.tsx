@@ -127,7 +127,7 @@ test('L-122: setup offers Cancel only where it was given a way back', () => {
 
 test('every permission the server offers has its own box, a name added later included', () => {
   const server = serverScopes('REMOTE_MCP_AUTHORIZATION_SCOPES');
-  assert.equal(server.length, 16);
+  assert.equal(server.length, 17);
   const offered = [...server, 'admin:later'];
   const groups = scopeGroups(offered);
   assert.deepEqual([...groups.read, ...groups.actions, ...groups.session].sort(), [...offered].sort(), 'each in one group');

@@ -84,7 +84,7 @@ const CLIENT_OPTIONS: ClientOption[] = [
     name: 'Claude Desktop (Remote custom connector)',
     fit: 'Remote OAuth connector',
     detail:
-      'Add Deft as a custom connector in Claude settings. Remote connectors connect from Anthropic infrastructure, so Deft must be reachable over HTTPS.',
+      'Add Deft as a custom connector in your Claude account settings. Remote connectors connect from Anthropic infrastructure, so Deft must be reachable over HTTPS.',
     setupKind: 'oauth',
     defaultPreset: 'read',
     tokenName: 'Claude Desktop',
@@ -886,13 +886,13 @@ export default function McpAccessPage() {
     ? [
         'In Claude, open Settings or Customize -> Connectors. Do not paste MCP JSON or tokens into a chat.',
         'Add a custom connector using the Connector URL below. Remote connectors connect from Anthropic infrastructure, so a local-only URL will not be reachable.',
-        'Click Connect in Claude. Review the permissions in Deft and grant only the read or write scopes you want. A personal connector acts as you from Claude and does not create an inbound @claude listener inside Deft.',
+        'Click Connect in Claude. Review the permissions in Deft: it starts read-only unless you also grant write permissions. A personal connector acts as you from Claude and does not create an inbound @claude listener inside Deft.',
         'Enable the connector in a Claude chat, verify a private read, and reconnect from Deft if you revoke or change scopes.',
       ]
     : [
         'In ChatGPT web, open Plugins (or custom MCP connectors where permitted by your account and workspace policy; older accounts may still show Developer Mode under Settings -> Apps -> Create). Never paste an access token into chat.',
         'Use the Connector URL below with OAuth authentication. Deft publishes RFC 9728 discovery metadata automatically.',
-        'Run tool discovery and review permissions in Deft. If no write scopes are requested, Deft starts read-only. Enable only the approved tools your account policy supports.',
+        'Run tool discovery and review permissions in Deft. If no write permissions are requested, Deft starts read-only. Enable only the approved tools your account policy supports.',
         'Start a new chat to test a read and, if permitted, a constrained write. A personal ChatGPT connector does not create an inbound @chatgpt listener inside Deft; test ChatGPT desktop Codex host separately.',
       ];
   const claudeConnectorFields = [

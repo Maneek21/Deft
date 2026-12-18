@@ -185,14 +185,14 @@ export function buildMentionPickerModel(params: {
   };
 }
 
-function agentAvailabilityLabel(agent: Member, isDefty: boolean): string {
-  if (isDefty) return 'Built-in';
+function agentAvailabilityLabel(agent: Member, isDefty: boolean): string | null {
+  if (isDefty) return null;
   if (agent.agent_is_active === false) return 'Paused';
   if (agent.agent_wake_mode === 'manual') return 'Manual pickup';
   if (agent.agent_wake_mode === 'external_chat' || agent.agent_wake_mode === 'webhook' || agent.agent_wake_mode === 'polling') {
     return 'Listener';
   }
-  return 'Agent';
+  return null;
 }
 
 type Props = {
@@ -522,7 +522,9 @@ export function MentionAutocomplete({
               )}
             </span>
             <span className="ml-auto flex items-center gap-1.5 flex-shrink-0">
-              <span className="text-[11px] font-normal" style={{ color: 'var(--outline)' }}>{availability}</span>
+              {availability && (
+                <span className="text-[11px] font-normal" style={{ color: 'var(--outline)' }}>{availability}</span>
+              )}
               <AIBadge />
             </span>
           </button>
@@ -565,7 +567,7 @@ export function MentionAutocomplete({
                   </span>
                 </span>
                 <span
-                  className="ml-auto flex-shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                  className="ml-auto flex-shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium"
                   title={route.unavailable_reason ?? undefined}
                   style={{
                     background: 'var(--surface-container-high)',

@@ -26,33 +26,35 @@ export interface WorkRecordHandoffPanelProps {
   className?: string;
 }
 
+const SUCCESS_OP_BADGE_STYLE: CSSProperties = {
+  background: 'var(--success-container)',
+  color: 'var(--success)',
+  borderColor: 'var(--ghost-border)',
+};
+
+const NEUTRAL_OP_BADGE_STYLE: CSSProperties = {
+  background: 'var(--surface-container-high)',
+  color: 'var(--on-surface-variant)',
+  borderColor: 'var(--ghost-border)',
+};
+
+const DANGER_OP_BADGE_STYLE: CSSProperties = {
+  background: 'var(--danger-subtle)',
+  color: 'var(--danger)',
+  borderColor: 'var(--danger)',
+};
+
+const WARNING_OP_BADGE_STYLE: CSSProperties = {
+  background: 'var(--warning-subtle)',
+  color: 'var(--warning)',
+  borderColor: 'var(--warning)',
+};
+
 function opStateStyle(state: WorkRecordExternalOpState): CSSProperties {
-  if (state === 'resolved' || state === 'verified') {
-    return {
-      background: 'var(--success-container)',
-      color: 'var(--success)',
-      borderColor: 'var(--ghost-border)',
-    };
-  }
-  if (state === 'cancelled') {
-    return {
-      background: 'var(--status-neutral-bg)',
-      color: 'var(--status-neutral-fg)',
-      borderColor: 'var(--ghost-border)',
-    };
-  }
-  if (state === 'ambiguous' || state === 'unresolved') {
-    return {
-      background: 'var(--danger-subtle)',
-      color: 'var(--danger)',
-      borderColor: 'var(--status-blocked-fg)',
-    };
-  }
-  return {
-    background: 'var(--warning-subtle)',
-    color: 'var(--warning)',
-    borderColor: 'var(--status-review-fg)',
-  };
+  if (state === 'resolved' || state === 'verified') return SUCCESS_OP_BADGE_STYLE;
+  if (state === 'cancelled') return NEUTRAL_OP_BADGE_STYLE;
+  if (state === 'ambiguous' || state === 'unresolved') return DANGER_OP_BADGE_STYLE;
+  return WARNING_OP_BADGE_STYLE;
 }
 
 function formatOpStateLabel(state: WorkRecordExternalOpState): string {

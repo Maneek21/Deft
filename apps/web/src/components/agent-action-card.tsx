@@ -781,6 +781,7 @@ export function AgentActionCard({
       result: localResult ?? action.result,
     });
     const externalBusy = isBusy || verifyingExternal;
+    const externalErrorText = localError ? approvalErrorText(localError) : null;
     return (
       <div className="mt-2.5 grid w-full min-w-0 max-w-[460px] gap-2 sm:max-w-[540px]">
         <ExternalDecisionCard
@@ -790,9 +791,9 @@ export function AgentActionCard({
           onReject={reviewControls.reject ? () => { void handleReject(); } : undefined}
           onVerify={() => { void handleVerifyExternalDecision(); }}
         />
-        {localError && (
+        {externalErrorText && (
           <Callout tone="error" urgent>
-            <span className="break-words [overflow-wrap:anywhere]">{approvalErrorText(localError)}</span>
+            <span className="break-words [overflow-wrap:anywhere]">{externalErrorText}</span>
           </Callout>
         )}
       </div>
