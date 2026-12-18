@@ -127,17 +127,47 @@ mock.module('../src/lib/ensure-agent-conversation-space.js', {
   },
 });
 
+class MockAgentManagementRefused extends Error {
+  constructor(readonly refusal: { status: 403 | 404; error: string; code: 'FORBIDDEN' | 'NOT_FOUND' }) {
+    super(refusal.error);
+  }
+}
+
 mock.module('../src/lib/agent-management.js', {
   namedExports: {
     AgentSetGrew: class AgentSetGrew extends Error {},
-    agentManagementView: () => ({}),
-    manageAgent: async (_actor: unknown, _employeeId: string, fn: (tx: unknown) => Promise<unknown>) => {
-      const value = await fn({ __tx: true });
-      return { ok: true, value };
+    PROTECTED_AGENT_REFUSAL: 'Only the owner can manage an agent that is or was an owner or admin',
+    authorizeAgentManagement: async (_tx: unknown, _actor: unknown, employeeId: string) => ({
+      employeeId,
+      userId: AGENT_USER_ID,
+      protected: false,
+    }),
+    agentManagementView: async () => ({ owner_only: false, can_manage: true }),
+    manageAgent: async (_actor: unknown, employeeId: string, fn: (tx: unknown, agent: unknown) => Promise<unknown>) => {
+      try {
+        const agent = { employeeId, userId: AGENT_USER_ID, protected: false };
+        const value = await fn({ __tx: true }, agent);
+        return { ok: true, value, agent };
+      } catch (err) {
+        if (err instanceof MockAgentManagementRefused) return { ok: false, ...err.refusal };
+        throw err;
+      }
     },
     manageAgents: async () => ({ ok: true, value: null }),
-    managementFor: async () => ({ ok: true }),
+    manageAgentIfBound: async (_actor: unknown, _employeeId: string | null | undefined, fn: (tx: unknown, agent: null) => Promise<unknown>) => {
+      try {
+        const value = await fn({ __tx: true }, null);
+        return { ok: true, value, agent: null };
+      } catch (err) {
+        if (err instanceof MockAgentManagementRefused) return { ok: false, ...err.refusal };
+        throw err;
+      }
+    },
+    managementFor: () => ({ owner_only: false, can_manage: true }),
     ownerOnlyAgentUsers: async () => new Set<string>(),
+    refuseAgentManagement: (refusal: { status: 403 | 404; error: string; code: 'FORBIDDEN' | 'NOT_FOUND' }): never => {
+      throw new MockAgentManagementRefused(refusal);
+    },
   },
 });
 

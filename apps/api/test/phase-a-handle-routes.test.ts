@@ -1,5 +1,8 @@
 import { describe, test, mock, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
 import {
   agentEmployees,
@@ -33,6 +36,7 @@ type MockDbState = {
   enqueuedJobs: Array<{ queue: string; name: string; data: unknown; opts: unknown }>;
   persistedReplies: Array<Record<string, unknown>>;
   agentLlmCalls: number;
+  threadFollowLatestDefty: { createdAt: Date; metadata: Record<string, unknown> } | null;
 };
 
 const state: MockDbState = {
@@ -48,6 +52,7 @@ const state: MockDbState = {
   enqueuedJobs: [],
   persistedReplies: [],
   agentLlmCalls: 0,
+  threadFollowLatestDefty: null,
 };
 
 function resetState() {
@@ -63,6 +68,7 @@ function resetState() {
   state.enqueuedJobs = [];
   state.persistedReplies = [];
   state.agentLlmCalls = 0;
+  state.threadFollowLatestDefty = null;
 }
 
 function makeQueryResult(rows: unknown[]) {
@@ -109,10 +115,36 @@ const mockDb = {
         if (fields && 'created_at' in fields) {
           return makeQueryResult([{ created_at: new Date('2026-04-20T00:00:00Z'), content: state.triggerContent }]);
         }
+        if (state.threadFollowLatestDefty) {
+          if (fields && 'kind' in fields && 'isAgent' in fields && 'spaceType' in fields) {
+            return makeQueryResult([{
+              createdAt: new Date(state.threadFollowLatestDefty.createdAt.getTime() + 60_000),
+              kind: 'human',
+              isAgent: false,
+              spaceType: state.spaceType,
+            }]);
+          }
+          if (fields && 'userId' in fields && 'createdAt' in fields) {
+            return makeQueryResult([{
+              userId: DEFTY_ID,
+              createdAt: state.threadFollowLatestDefty.createdAt,
+              metadata: state.threadFollowLatestDefty.metadata,
+            }]);
+          }
+          if (fields && 'metadata' in fields) {
+            return makeQueryResult([{ metadata: state.threadFollowLatestDefty.metadata }]);
+          }
+          if (fields && 'id' in fields) {
+            return makeQueryResult([{ id: 'msg-parent-1' }]);
+          }
+        }
         return makeQueryResult([]);
       }
       return makeQueryResult([]);
     },
+  }),
+  selectDistinct: () => ({
+    from: () => makeQueryResult([]),
   }),
   update: (table: unknown) => ({
     set: (values: Record<string, unknown>) => ({
@@ -898,6 +930,273 @@ describe('Phase A — Handle Routes Backend + Execution', () => {
           false,
         );
       });
+    });
+  });
+
+  describe('5. Thread model continuity across untagged follow-ups, multi-handle disambiguation, and UI attribution', () => {
+    test('untagged follow-up in a @claude (Anthropic) thread inside an OpenAI-default workspace stays on Anthropic', async () => {
+      await withEnvKeys({}, false, async () => {
+        const claudeRoute: ModelRoute = { provider: 'anthropic', model: 'claude-sonnet-4-5' };
+        const openaiDefault: ModelRoute = { provider: 'openai', model: 'gpt-5' };
+        state.aiConfig = {
+          api_keys: {
+            openai: encrypt('org-openai-key'),
+            anthropic: encrypt('org-anthropic-key'),
+          },
+          ai_models: { reason: openaiDefault },
+          handle_routes: { claude: claudeRoute },
+        };
+        state.spaceType = 'public';
+        state.threadFollowLatestDefty = {
+          createdAt: new Date(Date.now() - 60_000),
+          metadata: {
+            is_agent_reply: true,
+            routed_handle: 'claude',
+            routed_model: 'Defty · claude-sonnet-4-5',
+          },
+        };
+
+        const followInput = {
+          orgId: ORG_ID,
+          userId: USER_ID,
+          spaceId: SPACE_ID,
+          parentId: 'msg-parent-1',
+          content: 'Can you expand bullet 2?',
+          mentionedUserIds: [],
+        };
+        const plan = await planDeftyWake(followInput);
+        assert.equal(plan.explicit, false);
+        assert.equal(plan.followSpaceType, 'public');
+        assert.equal(plan.providerReady, true);
+        assert.equal(plan.routedHandle, 'claude');
+        assert.equal(plan.modelRouteOverride?.provider, 'anthropic');
+        assert.equal(plan.modelRouteOverride?.model, 'claude-sonnet-4-5');
+        assert.equal(plan.providerReason?.provider, 'anthropic');
+
+        const outcome = await enqueueDeftyWake(mockDb as never, plan, { ...followInput, messageId: 'msg-follow-1' });
+        assert.equal(outcome.woke, true);
+        assert.equal(outcome.providerReady, true);
+        assert.equal(outcome.routedHandle, 'claude');
+        assert.deepEqual(outcome.modelRouteOverride, claudeRoute);
+        assert.equal(state.enqueuedJobs.length, 1);
+
+        const jobData = state.enqueuedJobs[0]!.data as Record<string, unknown>;
+        assert.equal(jobData.followed, true);
+        assert.equal(jobData.routedHandle, 'claude');
+        assert.deepEqual(jobData.modelRouteOverride, claudeRoute);
+      });
+    });
+
+    test('untagged follow-up in a @chatgpt (OpenAI) thread inside an Anthropic-default workspace stays on OpenAI', async () => {
+      await withEnvKeys({}, false, async () => {
+        const gptRoute: ModelRoute = { provider: 'openai', model: 'gpt-5' };
+        const anthropicDefault: ModelRoute = { provider: 'anthropic', model: 'claude-sonnet-4-5' };
+        state.aiConfig = {
+          api_keys: {
+            anthropic: encrypt('org-anthropic-key'),
+            openai: encrypt('org-openai-key'),
+          },
+          ai_models: { reason: anthropicDefault },
+          handle_routes: { chatgpt: gptRoute },
+        };
+        state.spaceType = 'private';
+        state.threadFollowLatestDefty = {
+          createdAt: new Date(Date.now() - 60_000),
+          metadata: {
+            is_agent_reply: true,
+            routed_handle: 'chatgpt',
+            routed_model: 'Defty · gpt-5',
+          },
+        };
+
+        const followInput = {
+          orgId: ORG_ID,
+          userId: USER_ID,
+          spaceId: SPACE_ID,
+          parentId: 'msg-parent-2',
+          content: 'Turn that into a checklist.',
+          mentionedUserIds: [],
+        };
+        const plan = await planDeftyWake(followInput);
+        assert.equal(plan.explicit, false);
+        assert.equal(plan.followSpaceType, 'private');
+        assert.equal(plan.providerReady, true);
+        assert.equal(plan.routedHandle, 'chatgpt');
+        assert.equal(plan.modelRouteOverride?.provider, 'openai');
+        assert.equal(plan.modelRouteOverride?.model, 'gpt-5');
+        assert.equal(plan.providerReason?.provider, 'openai');
+
+        const outcome = await enqueueDeftyWake(mockDb as never, plan, { ...followInput, messageId: 'msg-follow-2' });
+        assert.equal(outcome.woke, true);
+        assert.equal(outcome.providerReady, true);
+        assert.equal(outcome.routedHandle, 'chatgpt');
+        assert.deepEqual(outcome.modelRouteOverride, gptRoute);
+        assert.equal(state.enqueuedJobs.length, 1);
+
+        const jobData = state.enqueuedJobs[0]!.data as Record<string, unknown>;
+        assert.equal(jobData.followed, true);
+        assert.equal(jobData.routedHandle, 'chatgpt');
+        assert.deepEqual(jobData.modelRouteOverride, gptRoute);
+      });
+    });
+
+    test('untagged follow-up in a @claude thread fails closed with honest notice when @claude is removed or handle routes are disabled', async () => {
+      await withEnvKeys({}, false, async () => {
+        const openaiDefault: ModelRoute = { provider: 'openai', model: 'gpt-5' };
+        state.aiConfig = {
+          api_keys: {
+            openai: encrypt('org-openai-key'),
+            anthropic: encrypt('org-anthropic-key'),
+          },
+          ai_models: { reason: openaiDefault },
+          handle_routes: {}, // @claude was removed after turn 1
+        };
+        state.spaceType = 'public';
+        state.threadFollowLatestDefty = {
+          createdAt: new Date(Date.now() - 60_000),
+          metadata: {
+            is_agent_reply: true,
+            routed_handle: 'claude',
+            routed_model: 'Defty · claude-sonnet-4-5',
+          },
+        };
+
+        const followInput = {
+          orgId: ORG_ID,
+          userId: USER_ID,
+          spaceId: SPACE_ID,
+          parentId: 'msg-parent-3',
+          content: 'What about Q3?',
+          mentionedUserIds: [],
+        };
+
+        // Case A: @claude removed from workspace config -> MUST NOT switch to OpenAI default.
+        const removedPlan = await planDeftyWake(followInput);
+        assert.equal(removedPlan.followSpaceType, 'public');
+        assert.equal(removedPlan.providerReady, false);
+        assert.equal(removedPlan.routedHandle, 'claude');
+        assert.match(removedPlan.providerReasonMessage ?? '', /@claude/i);
+        assert.match(removedPlan.providerReasonMessage ?? '', /no longer configured/i);
+
+        const removedOutcome = await enqueueDeftyWake(mockDb as never, removedPlan, { ...followInput, messageId: 'msg-follow-3a' });
+        assert.equal(removedOutcome.woke, true);
+        assert.equal(removedOutcome.providerReady, false);
+        assert.equal(removedOutcome.routedHandle, 'claude');
+        assert.equal(state.enqueuedJobs.length, 0);
+
+        await finishDeftyWake(removedOutcome, { ...followInput, messageId: 'msg-follow-3a' });
+        assert.equal(state.insertedMessages.length, 1);
+        assert.match(String(state.insertedMessages[0]!.content), /@claude/);
+        assert.match(String(state.insertedMessages[0]!.content), /no longer configured/i);
+
+        // Case B: @claude still configured, but DEFT_HANDLE_ROUTE_ALIASES=false -> MUST NOT switch to OpenAI default.
+        state.aiConfig = {
+          ...state.aiConfig,
+          handle_routes: { claude: { provider: 'anthropic', model: 'claude-sonnet-4-5' } },
+        };
+        const prevFlag = process.env.DEFT_HANDLE_ROUTE_ALIASES;
+        process.env.DEFT_HANDLE_ROUTE_ALIASES = 'false';
+        try {
+          const disabledPlan = await planDeftyWake(followInput);
+          assert.equal(disabledPlan.followSpaceType, 'public');
+          assert.equal(disabledPlan.providerReady, false);
+          assert.equal(disabledPlan.routedHandle, 'claude');
+          assert.match(disabledPlan.providerReasonMessage ?? '', /@claude/i);
+          assert.match(disabledPlan.providerReasonMessage ?? '', /currently disabled/i);
+
+          const disabledOutcome = await enqueueDeftyWake(mockDb as never, disabledPlan, { ...followInput, messageId: 'msg-follow-3b' });
+          assert.equal(disabledOutcome.woke, true);
+          assert.equal(disabledOutcome.providerReady, false);
+          assert.equal(disabledOutcome.routedHandle, 'claude');
+          assert.equal(state.enqueuedJobs.length, 0);
+
+          await finishDeftyWake(disabledOutcome, { ...followInput, messageId: 'msg-follow-3b' });
+          assert.equal(state.insertedMessages.length, 2);
+          assert.match(String(state.insertedMessages[1]!.content), /@claude/);
+          assert.match(String(state.insertedMessages[1]!.content), /currently disabled/i);
+        } finally {
+          if (prevFlag === undefined) delete process.env.DEFT_HANDLE_ROUTE_ALIASES;
+          else process.env.DEFT_HANDLE_ROUTE_ALIASES = prevFlag;
+        }
+      });
+    });
+
+    test('multi-handle messages (@claude @chatgpt and @chatgpt @claude) return AMBIGUOUS_AGENT_MENTION instead of silently picking the first handle', async () => {
+      await withEnvKeys({}, false, async () => {
+        const claudeRoute: ModelRoute = { provider: 'anthropic', model: 'claude-sonnet-4-5' };
+        const gptRoute: ModelRoute = { provider: 'openai', model: 'gpt-5' };
+        state.aiConfig = {
+          api_keys: {
+            anthropic: encrypt('org-anthropic-key'),
+            openai: encrypt('org-openai-key'),
+          },
+          handle_routes: {
+            claude: claudeRoute,
+            chatgpt: gptRoute,
+          },
+        };
+
+        const claudeFirst = await normalizeChatMentions(ORG_ID, '@claude @chatgpt compare these approaches');
+        assert.equal(claudeFirst.ok, false);
+        if (!claudeFirst.ok) {
+          assert.equal(claudeFirst.code, 'AMBIGUOUS_AGENT_MENTION');
+          assert.equal(
+            claudeFirst.error,
+            'This message mentions multiple workspace AI handles (@claude, @chatgpt). Mention one handle per message so Deft routes it to the model you intend.',
+          );
+        }
+
+        const chatgptFirst = await normalizeChatMentions(ORG_ID, '@chatgpt @claude compare these approaches');
+        assert.equal(chatgptFirst.ok, false);
+        if (!chatgptFirst.ok) {
+          assert.equal(chatgptFirst.code, 'AMBIGUOUS_AGENT_MENTION');
+          assert.equal(
+            chatgptFirst.error,
+            'This message mentions multiple workspace AI handles (@chatgpt, @claude). Mention one handle per message so Deft routes it to the model you intend.',
+          );
+        }
+
+        // Repeating the SAME handle twice in one message is unambiguous and still routes cleanly.
+        const repeatedSingle = await normalizeChatMentions(ORG_ID, '@claude check part 1, then @claude check part 2');
+        assert.equal(repeatedSingle.ok, true);
+        if (repeatedSingle.ok) {
+          assert.deepEqual(repeatedSingle.matchedRoutes, [{ handle: 'claude', route: claudeRoute }]);
+        }
+
+        // Calling planDeftyWake directly on an unnormalized multi-handle string must also NOT pick the first handle.
+        const directPlan = await planDeftyWake({
+          orgId: ORG_ID,
+          userId: USER_ID,
+          spaceId: SPACE_ID,
+          content: '@claude @chatgpt compare these approaches',
+          mentionedUserIds: [],
+        });
+        assert.equal(directPlan.explicit, false);
+        assert.equal(directPlan.routedHandle, undefined);
+        assert.equal(directPlan.modelRouteOverride, undefined);
+      });
+    });
+
+    test('web chat message component renders routed_handle / routed_model attribution with semantic tokens and zero raw colors', () => {
+      const here = dirname(fileURLToPath(import.meta.url));
+      const chatComponentSource = readFileSync(
+        resolve(here, '..', '..', 'web', 'src', 'components', 'space-chat.tsx'),
+        'utf8',
+      );
+      assert.match(chatComponentSource, /routed_handle/);
+      assert.match(chatComponentSource, /routed_model/);
+      assert.match(chatComponentSource, /via @\$\{rawHandle\}/);
+      assert.match(chatComponentSource, /data-defty-route-attribution/);
+
+      const badgeMatch = chatComponentSource.match(/data-defty-route-attribution[\s\S]*?<\/span>/);
+      assert.ok(badgeMatch, 'expected route attribution pill markup in space-chat.tsx');
+      const badgeSnippet = badgeMatch[0];
+      assert.match(badgeSnippet, /var\(--surface-container-high\)/);
+      assert.match(badgeSnippet, /var\(--on-surface-variant\)/);
+      assert.doesNotMatch(
+        badgeSnippet,
+        /#[0-9a-fA-F]{3,8}\b|\b(?:bg|text|border)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|white|black)(?:-\d{2,3})?\b/,
+      );
     });
   });
 });

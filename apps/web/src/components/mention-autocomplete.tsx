@@ -9,7 +9,7 @@ import { PersonAvatar } from './person-avatar';
 import { AIBadge } from './ai-badge';
 import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 
-type Member = {
+export type MentionMember = {
   id: string;
   name: string;
   avatar_url: string | null;
@@ -20,9 +20,170 @@ type Member = {
   agent_runtime_kind?: string | null;
 };
 
+type Member = MentionMember;
+
 type ApiMember = Omit<Member, 'avatar_url'> & { avatar_url?: string | null; avatar?: string | null };
 
+export type WorkspaceHandleRouteSummary = {
+  handle: string;
+  provider: string;
+  model: string | null;
+  label: string;
+  available: boolean;
+  unavailable_reason?: string | null;
+  defty_user_id: string | null;
+};
+
 const COMMON_UNBOUND_AI_HANDLES = ['claude', 'chatgpt'] as const;
+
+function formatProviderLabel(provider: string): string {
+  switch (provider.trim().toLowerCase()) {
+    case 'anthropic':
+      return 'Anthropic';
+    case 'openai':
+      return 'OpenAI';
+    case 'openrouter':
+      return 'OpenRouter';
+    case 'ollama':
+      return 'Ollama';
+    default:
+      return provider;
+  }
+}
+
+export function workspaceRouteSubtitle(route: WorkspaceHandleRouteSummary): string {
+  const providerLabel = formatProviderLabel(route.provider);
+  const model = route.model?.trim();
+  return model ? `${providerLabel} · ${model}` : route.label || providerLabel;
+}
+
+export function workspaceRouteAvailabilityLabel(route: WorkspaceHandleRouteSummary): string {
+  if (route.available) return 'Ready';
+  if (route.unavailable_reason?.toLowerCase().includes('ollama')) return 'Needs URL';
+  if (route.unavailable_reason?.toLowerCase().includes('unavailable')) return 'Unavailable';
+  return 'Needs key';
+}
+
+export type MentionPickerModel = {
+  humans: MentionMember[];
+  agents: MentionMember[];
+  workspaceRoutes: WorkspaceHandleRouteSummary[];
+  matchingGroups: MentionGroup[];
+  specialOptions: Array<{ id: 'here' | 'all'; name: 'here' | 'all' }>;
+  unboundAiHandle: (typeof COMMON_UNBOUND_AI_HANDLES)[number] | null;
+  allOptions: MentionSelection[];
+};
+
+/**
+ * Pure option-builder for the mention picker. Guarantees the picker agrees with
+ * workspace `@handle` routing precedence:
+ * 1. Human members and active agent employees always take precedence over any
+ *    configured workspace handle route with the same handle.
+ * 2. Configured workspace handle routes appear as selectable options (never as
+ *    "not set up" warnings) outside `peopleOnly` contexts.
+ * 3. Unconfigured `@claude`/`@chatgpt` handles still show honest setup guidance.
+ */
+export function buildMentionPickerModel(params: {
+  query: string;
+  members: MentionMember[];
+  groups?: MentionGroup[];
+  handleRoutes?: WorkspaceHandleRouteSummary[];
+  peopleOnly?: boolean;
+  noBroadcast?: boolean;
+}): MentionPickerModel {
+  const lowerQuery = params.query.toLowerCase();
+  const peopleOnly = Boolean(params.peopleOnly);
+  const noBroadcast = Boolean(params.noBroadcast);
+
+  const filtered = params.members.filter((m) =>
+    m.name.toLowerCase().includes(lowerQuery)
+    || (m.agent_slug?.toLowerCase().includes(lowerQuery) ?? false),
+  );
+
+  // Partition by kind: humans first, agents second (incl. Defty + BYOA), workspace routes, groups, special last.
+  const humans = filtered.filter((m) => m.kind !== 'agent');
+  const agents = filtered.filter((m) => m.kind === 'agent');
+
+  const collidingHandles = new Set<string>();
+  for (const member of params.members) {
+    if (member.kind !== 'agent') {
+      const nameKey = member.name.trim().toLowerCase();
+      if (nameKey) collidingHandles.add(nameKey);
+    } else if (member.agent_is_active !== false) {
+      const nameKey = member.name.trim().toLowerCase();
+      if (nameKey) collidingHandles.add(nameKey);
+      const slugKey = member.agent_slug?.trim().toLowerCase();
+      if (slugKey) collidingHandles.add(slugKey);
+    }
+  }
+
+  const seenRouteHandles = new Set<string>();
+  const configuredRouteHandles = new Set<string>();
+  const workspaceRoutes: WorkspaceHandleRouteSummary[] = [];
+
+  if (!peopleOnly && Array.isArray(params.handleRoutes)) {
+    for (const route of params.handleRoutes) {
+      const handle = route.handle?.trim().toLowerCase();
+      if (!handle || seenRouteHandles.has(handle)) continue;
+      seenRouteHandles.add(handle);
+      configuredRouteHandles.add(handle);
+      if (collidingHandles.has(handle)) continue;
+
+      const subtitle = workspaceRouteSubtitle(route).toLowerCase();
+      const matches =
+        handle.includes(lowerQuery)
+        || route.label.toLowerCase().includes(lowerQuery)
+        || route.provider.toLowerCase().includes(lowerQuery)
+        || subtitle.includes(lowerQuery);
+      if (matches) {
+        workspaceRoutes.push({ ...route, handle });
+      }
+    }
+  }
+
+  const matchingGroups = peopleOnly ? [] : matchingMentionGroups(params.groups ?? [], params.query);
+
+  const unboundAiHandle = !peopleOnly && lowerQuery.length >= 3
+    ? COMMON_UNBOUND_AI_HANDLES.find(
+      (handle) =>
+        handle.startsWith(lowerQuery)
+        && !configuredRouteHandles.has(handle)
+        && !params.members.some(
+          (m) => m.name.trim().toLowerCase() === handle || m.agent_slug?.trim().toLowerCase() === handle,
+        ),
+    ) ?? null
+    : null;
+
+  const specialOptions = peopleOnly
+    ? []
+    : broadcastMentionOptions(params.query, { directMessage: noBroadcast })
+      .map((name) => ({ id: name, name }));
+
+  // Workspace handle routes insert plain `@handle ` (via the group selection shape
+  // handled by `mentionSelectionContent`), so the composer draft stays readable
+  // and `normalizeChatMentions` routes the handle server-side without fake UUIDs.
+  const allOptions: MentionSelection[] = [
+    ...[...humans, ...agents].map((member) => ({ type: 'person' as const, id: member.id, name: member.name })),
+    ...workspaceRoutes.map((route) => ({
+      type: 'group' as const,
+      id: `route:${route.handle}`,
+      name: route.label,
+      handle: route.handle,
+    })),
+    ...matchingGroups.map((group) => ({ ...group, type: 'group' as const })),
+    ...specialOptions.map((option) => ({ ...option, type: 'person' as const })),
+  ];
+
+  return {
+    humans,
+    agents,
+    workspaceRoutes,
+    matchingGroups,
+    specialOptions,
+    unboundAiHandle,
+    allOptions,
+  };
+}
 
 function agentAvailabilityLabel(agent: Member, isDefty: boolean): string {
   if (isDefty) return 'Built-in';
@@ -53,6 +214,10 @@ type Props = {
    * room, always inside the visible part of the composer's scrolling sheet (see mentionListPlacement).
    */
   placement?: 'above' | 'below' | 'auto';
+  /** Optional pre-seeded data (used by server-rendered tests; normal clients fetch live). */
+  initialMembers?: MentionMember[];
+  initialGroups?: MentionGroup[];
+  initialHandleRoutes?: WorkspaceHandleRouteSummary[];
 };
 
 /** The gap between the composer and the list (mt-1 or mb-1), and the list's tallest (max-h-[240px]). */
@@ -119,10 +284,22 @@ function normalizeMembers(list: ApiMember[]): Member[] {
 const optionClass = (current: boolean) =>
   `deft-menu-item flex w-full items-center gap-2.5 px-2 py-1 text-left text-[13px] !text-[var(--on-surface)]${current ? ' deft-option-chosen' : ''}`;
 
-export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountChange, peopleOnly = false, noBroadcast = false, placement = 'above' }: Props) {
+export function MentionAutocomplete({
+  query,
+  onSelect,
+  onClose,
+  onOptionCountChange,
+  peopleOnly = false,
+  noBroadcast = false,
+  placement = 'above',
+  initialMembers,
+  initialGroups,
+  initialHandleRoutes,
+}: Props) {
   const deftyUserId = useDeftyUserId();
-  const [members, setMembers] = useState<Member[]>([]);
-  const [groups, setGroups] = useState<MentionGroup[]>([]);
+  const [members, setMembers] = useState<Member[]>(() => initialMembers ?? []);
+  const [groups, setGroups] = useState<MentionGroup[]>(() => (peopleOnly ? [] : (initialGroups ?? [])));
+  const [handleRoutes, setHandleRoutes] = useState<WorkspaceHandleRouteSummary[]>(() => (peopleOnly ? [] : (initialHandleRoutes ?? [])));
   const sessionRef = useRef(api.getAccessToken());
   const [selectedIndex, setSelectedIndex] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
@@ -134,6 +311,9 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
     const session = api.getAccessToken();
     sessionRef.current = session;
     const current = () => active && isSameWebSession(session, api.getAccessToken());
+    if (peopleOnly) {
+      setHandleRoutes([]);
+    }
     async function load() {
       try {
         const res = await api.get('/api/members');
@@ -141,7 +321,12 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
           const data = await res.json();
           const list: ApiMember[] = data.members || data || [];
           const normalized = normalizeMembers(list);
-          if (current()) setMembers(normalized);
+          if (current()) {
+            setMembers(normalized);
+            if (!peopleOnly && Array.isArray(data?.handle_routes)) {
+              setHandleRoutes(data.handle_routes);
+            }
+          }
         }
       } catch {
         // ignore
@@ -158,40 +343,43 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
         // Member selection remains available when group discovery fails.
       }
     }
+    async function loadHandleRoutes() {
+      try {
+        const res = await api.get('/api/members/handle-routes');
+        if (res.ok) {
+          const data = await res.json();
+          if (current() && Array.isArray(data?.handle_routes)) {
+            setHandleRoutes(data.handle_routes);
+          }
+        }
+      } catch {
+        // Member selection remains available when workspace route discovery fails.
+      }
+    }
     void load();
-    if (!peopleOnly) void loadGroups();
+    if (!peopleOnly) {
+      void loadGroups();
+      void loadHandleRoutes();
+    }
     return () => { active = false; };
   }, [peopleOnly]);
 
-  const lowerQuery = query.toLowerCase();
-  const filtered = members.filter((m) =>
-    m.name.toLowerCase().includes(lowerQuery)
-    || (m.agent_slug?.toLowerCase().includes(lowerQuery) ?? false)
-  );
-
-  // Partition by kind: humans first, agents second (incl. Defty + BYOA), special last.
-  const humans = filtered.filter((m) => m.kind !== 'agent');
-  const agents = filtered.filter((m) => m.kind === 'agent');
-  const matchingGroups = peopleOnly ? [] : matchingMentionGroups(groups, query);
-
-  const unboundAiHandle = lowerQuery.length >= 3
-    ? COMMON_UNBOUND_AI_HANDLES.find(
-      (handle) =>
-        handle.startsWith(lowerQuery)
-        && !filtered.some(
-          (m) => m.name.toLowerCase() === handle || m.agent_slug?.toLowerCase() === handle,
-        ),
-    ) ?? null
-    : null;
-
-  const specialOptions = peopleOnly ? [] : broadcastMentionOptions(query, { directMessage: noBroadcast })
-    .map((name) => ({ id: name, name }));
-
-  const allOptions: MentionSelection[] = [
-    ...[...humans, ...agents].map((member) => ({ type: 'person' as const, id: member.id, name: member.name })),
-    ...matchingGroups.map((group) => ({ ...group, type: 'group' as const })),
-    ...specialOptions.map((option) => ({ ...option, type: 'person' as const })),
-  ];
+  const {
+    humans,
+    agents,
+    workspaceRoutes,
+    matchingGroups,
+    specialOptions,
+    unboundAiHandle,
+    allOptions,
+  } = buildMentionPickerModel({
+    query,
+    members,
+    groups,
+    handleRoutes,
+    peopleOnly,
+    noBroadcast,
+  });
   const select = useCallback((selection: MentionSelection) => {
     if (isSameWebSession(sessionRef.current, api.getAccessToken())) onSelect(selection);
     else onClose();
@@ -309,7 +497,7 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
           <span className="min-w-0 truncate">{member.name}</span>
         </button>
       ))}
-      {agents.length > 0 && humans.length > 0 && (
+      {(agents.length > 0 || workspaceRoutes.length > 0) && humans.length > 0 && (
         <div className="mx-2 my-1 h-px" style={{ background: 'var(--ghost-border)' }} />
       )}
       {agents.map((agent, i) => {
@@ -340,6 +528,57 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
           </button>
         );
       })}
+      {workspaceRoutes.length > 0 && (
+        <>
+          {agents.length > 0 && (
+            <div className="mx-2 my-1 h-px" style={{ background: 'var(--ghost-border)' }} />
+          )}
+          <div
+            className="px-2 pt-1 pb-0.5 text-[11px] font-medium"
+            style={{ color: 'var(--on-surface-variant)' }}
+          >
+            Workspace AI routes
+          </div>
+          {workspaceRoutes.map((route, i) => {
+            const idx = humans.length + agents.length + i;
+            const subtitle = workspaceRouteSubtitle(route);
+            const availability = workspaceRouteAvailabilityLabel(route);
+            return (
+              <button
+                key={`route:${route.handle}`}
+                data-workspace-route={route.handle}
+                onClick={() => select({ type: 'group', id: `route:${route.handle}`, name: route.label, handle: route.handle })}
+                type="button"
+                className={optionClass(selectedIndex === idx)}
+                onMouseEnter={() => setSelectedIndex(idx)}
+              >
+                <div
+                  className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full"
+                  style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}
+                >
+                  <AtSign size={12} strokeWidth={1.5} aria-hidden="true" />
+                </div>
+                <span className="min-w-0">
+                  <span className="block truncate">@{route.handle}</span>
+                  <span className="block truncate text-[11px] font-normal leading-4" style={{ color: 'var(--outline)' }}>
+                    {subtitle}
+                  </span>
+                </span>
+                <span
+                  className="ml-auto flex-shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                  title={route.unavailable_reason ?? undefined}
+                  style={{
+                    background: 'var(--surface-container-high)',
+                    color: route.available ? 'var(--primary)' : 'var(--on-surface-variant)',
+                  }}
+                >
+                  {availability}
+                </span>
+              </button>
+            );
+          })}
+        </>
+      )}
       {unboundAiHandle && (
         <div
           className="mx-1 my-1 rounded-md px-2 py-1.5 text-[12px] leading-snug"
@@ -362,7 +601,7 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
         </div>
       )}
       {matchingGroups.map((group, i) => {
-        const idx = humans.length + agents.length + i;
+        const idx = humans.length + agents.length + workspaceRoutes.length + i;
         return (
           <button key={`group:${group.id}`} onClick={() => select({ ...group, type: 'group' })}
             type="button"
@@ -374,11 +613,11 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
           </button>
         );
       })}
-      {specialOptions.length > 0 && (humans.length > 0 || agents.length > 0 || matchingGroups.length > 0) && (
+      {specialOptions.length > 0 && (humans.length > 0 || agents.length > 0 || workspaceRoutes.length > 0 || matchingGroups.length > 0) && (
         <div className="mx-2 my-1 h-px" style={{ background: 'var(--ghost-border)' }} />
       )}
       {specialOptions.map((opt, i) => {
-        const idx = humans.length + agents.length + matchingGroups.length + i;
+        const idx = humans.length + agents.length + workspaceRoutes.length + matchingGroups.length + i;
         return (
           <button
             key={opt.id}

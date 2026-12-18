@@ -20,8 +20,11 @@ import {
   agentChannelEvents,
   agentEmployees,
   messages,
+  projects,
   taskComments,
+  tasks,
 } from '@deft/db/schema';
+import { markdownToJson } from '@deft/doc-schema';
 import {
   extractBearer,
   McpAuthError,
@@ -48,6 +51,13 @@ import {
 import { emitTaskAgentProgress } from '../socket.js';
 import { executeSendMessage, executeTaskUpdate, verifyParentMessageMatches } from '../lib/mcp-tools/writes.js';
 import { employeeCanAccessSpace } from '../lib/mcp-tools/employee-space-access.js';
+import { employeeCanAccessProject } from '../lib/mcp-tools/employee-project-access.js';
+import { visibleTaskSql } from '../lib/task-visibility.js';
+import {
+  verifyDocumentCommentReplyAnchor,
+  type DocumentCommentAnchorPosition,
+} from '../lib/agent-document-comment-dispatch.js';
+import { CommentRefusal, replyToComment } from '../lib/document-comments.js';
 import { threadRootId } from '../lib/thread-root.js';
 import { chargeEmployeeChatPostOncePerAttempt, checkEmployeeChatPost } from '../lib/employee-chat-post-guard.js';
 import { currentAgentChannelEventAuthoritySql, currentEmployeeMessageAuthoritySql } from '../lib/agent-channel-authority.js';
@@ -86,7 +96,13 @@ async function finalizeReplyResponse(c: Context, principal: AgentChannelPrincipa
     ? await c.res.clone().json().catch(() => null) as Record<string, unknown> | null
     : null;
   const hasResult = Boolean(body && typeof body === 'object' && 'result' in body);
-  const replyId = hasResult ? replyMessageId(body!.result) : null;
+  const replyTarget = body && typeof body === 'object'
+    ? (body.reply_target ?? body.transport_target ?? null)
+    : null;
+  const isChatReplyResult = replyTarget !== 'task_comment'
+    && replyTarget !== 'document_comment_reply'
+    && replyTarget !== 'notification_ack';
+  const replyId = hasResult && isChatReplyResult ? replyMessageId(body!.result) : null;
   if (eventIds.length === 0) {
     if (hasResult) c.res = c.json({ ...body, result: replyIdsOnly(body!.result) }, c.res.status as 200);
     return;
@@ -273,7 +289,7 @@ function replyIdsOnly(stored: unknown): unknown {
   if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return stored ?? null;
   const reply = stored as Record<string, unknown>;
   const kept: Record<string, unknown> = { content: null, deleted: true };
-  for (const key of ['id', 'message_id', 'comment_id', 'task_id', 'space_id', 'parent_id', 'user_id', 'created_at']) {
+  for (const key of ['id', 'message_id', 'comment_id', 'reply_id', 'document_id', 'task_id', 'space_id', 'parent_id', 'user_id', 'created_at']) {
     if (key in reply) kept[key] = reply[key];
   }
   return kept;
@@ -925,7 +941,7 @@ agentChannelRoutes.post('/reply', async (c) => {
   // A "Post messages only" employee posts through send_message only; it has
   // no events to answer (lib/agent-posting-only.ts).
   const [replier] = await db
-    .select({ id: agentEmployees.id })
+    .select({ id: agentEmployees.id, user_id: agentEmployees.user_id })
     .from(agentEmployees)
     .where(and(
       eq(agentEmployees.id, principal.employee_id),
@@ -936,6 +952,10 @@ agentChannelRoutes.post('/reply', async (c) => {
   if (!replier) {
     return errorResponse(c, 403, 'FORBIDDEN', 'This employee can only post messages with send_message');
   }
+  const employeeUserId = replier.user_id
+    ?? principal.employee_user_id
+    ?? (principal as { user_id?: string | null }).user_id
+    ?? null;
 
   const event = await getEventForPrincipal(parsed.data.event_id, principal, c);
   if (!event) {
@@ -953,13 +973,53 @@ agentChannelRoutes.post('/reply', async (c) => {
   const autonomousTaskReply = autonomousReply
     && event.source_kind === 'task'
     && Boolean(event.source_id);
+  const supervisedTaskReply = !autonomousReply
+    && event.source_kind === 'task'
+    && Boolean(event.source_id);
+  const taskReply = autonomousTaskReply || supervisedTaskReply;
+  const documentCommentReply = event.source_kind === 'document_comment'
+    && Boolean(event.source_id);
   const autonomousNotificationReply = autonomousReply
     && event.kind === 'approval.resolved'
     && !event.space_id
-    && !autonomousTaskReply;
-  if (!event.space_id && !autonomousTaskReply && !autonomousNotificationReply) {
+    && !autonomousTaskReply
+    && !documentCommentReply;
+  if (!event.space_id && !taskReply && !documentCommentReply && !autonomousNotificationReply) {
     return errorResponse(c, 409, 'NO_REPLY_TARGET', 'Channel event has no Deft reply target');
   }
+  const payload = (event.payload ?? {}) as Record<string, unknown>;
+  const documentCommentTarget = documentCommentReply
+    ? {
+        documentId: typeof payload.document_id === 'string' && payload.document_id.trim().length > 0
+          ? payload.document_id.trim()
+          : null,
+        commentId: typeof payload.comment_id === 'string' && payload.comment_id.trim().length > 0
+          ? payload.comment_id.trim()
+          : (event.source_id ?? null),
+        blockId: typeof payload.block_id === 'string' && payload.block_id.trim().length > 0
+          ? payload.block_id
+          : null,
+        anchorQuote: typeof payload.anchor_quote === 'string' && payload.anchor_quote.trim().length > 0
+          ? payload.anchor_quote
+          : null,
+        anchorPosition: payload.anchor_position && typeof payload.anchor_position === 'object' && !Array.isArray(payload.anchor_position)
+          ? payload.anchor_position as DocumentCommentAnchorPosition
+          : null,
+        documentRevision: typeof payload.document_revision === 'number' && Number.isFinite(payload.document_revision)
+          ? payload.document_revision
+          : null,
+      }
+    : null;
+  if (documentCommentReply && (!documentCommentTarget?.documentId || !documentCommentTarget.commentId)) {
+    return errorResponse(c, 409, 'NO_REPLY_TARGET', 'Document comment event has no valid document reply target');
+  }
+  const replyTarget = taskReply
+    ? 'task_comment' as const
+    : documentCommentReply
+      ? 'document_comment_reply' as const
+      : autonomousNotificationReply
+        ? 'notification_ack' as const
+        : 'chat_message' as const;
 
   // Certification, task work, and targetless notifications each have one
   // immutable final reply slot per channel event. The server owns that key so
@@ -967,7 +1027,7 @@ agentChannelRoutes.post('/reply', async (c) => {
   // the durable final effect.
   const idempotencyKey = event.source_kind === 'certification'
     ? `certification-reply:${event.id}:final`
-    : autonomousTaskReply || autonomousNotificationReply
+    : autonomousTaskReply || autonomousNotificationReply || (autonomousReply && documentCommentReply)
       ? `autonomous-reply:${event.id}:final`
       : parsed.data.idempotency_key
         ?? `reply:${event.id}:${Buffer.from(parsed.data.content).toString('base64url').slice(0, 64)}`;
@@ -976,14 +1036,13 @@ agentChannelRoutes.post('/reply', async (c) => {
       .update([principal.org_id, principal.employee_id, event.id, idempotencyKey].join('\0'))
       .digest('hex')}`
     : null;
-  const payload = (event.payload ?? {}) as Record<string, unknown>;
   const isTopLevelDm = payload.is_dm === true && !payload.parent_id;
   const hasExplicitThreadId = Object.prototype.hasOwnProperty.call(parsed.data, 'thread_id');
   const requestedParentId = hasExplicitThreadId
     ? (parsed.data.thread_id ?? null)
     : (isTopLevelDm ? null : (event.thread_id ?? event.source_id ?? null));
   // A reply to a reply goes in that reply's thread, as everywhere in chat.
-  const parentId = requestedParentId
+  const parentId = !taskReply && !documentCommentReply && !autonomousNotificationReply && requestedParentId
     ? await threadRootId(requestedParentId, principal.org_id)
     : null;
   const requestJson = {
@@ -992,11 +1051,7 @@ agentChannelRoutes.post('/reply', async (c) => {
     thread_id: parentId,
     outcome: autonomousReply ? null : parsed.data.outcome,
     adapter_mode: autonomousReply ? 'autonomous_platform' : 'supervised_runtime',
-    reply_target: autonomousTaskReply
-      ? 'task_comment'
-      : autonomousNotificationReply
-        ? 'notification_ack'
-        : 'chat_message',
+    reply_target: replyTarget,
     summary: parsed.data.summary ?? null,
     runtime_session_key: parsed.data.runtime_session_key ?? null,
     runtime_request_key: parsed.data.runtime_request_key ?? null,
@@ -1178,11 +1233,7 @@ agentChannelRoutes.post('/reply', async (c) => {
     const storedRequest = attempt.request_json && typeof attempt.request_json === 'object'
       ? attempt.request_json as Record<string, unknown>
       : {};
-    const expectedTarget = autonomousTaskReply
-      ? 'task_comment'
-      : autonomousNotificationReply
-        ? 'notification_ack'
-        : 'chat_message';
+    const expectedTarget = replyTarget;
     if (
       storedRequest.event_id !== event.id
       || storedRequest.adapter_mode !== 'autonomous_platform'
@@ -1201,7 +1252,7 @@ agentChannelRoutes.post('/reply', async (c) => {
     if (!storedContent) {
       return { error: 'The stored autonomous reply has no original content to reconcile' };
     }
-    if (autonomousNotificationReply) return null;
+    if (autonomousNotificationReply || documentCommentReply) return null;
 
     const [employeeIdentity] = await db
       .select({ user_id: agentEmployees.user_id })
@@ -1464,7 +1515,7 @@ agentChannelRoutes.post('/reply', async (c) => {
         transportReply: 'sent',
       });
     }
-    return c.json({ ok: true, idempotent: true, result: existingAttempt.response_json });
+    return c.json({ ok: true, idempotent: true, reply_target: replyTarget, result: existingAttempt.response_json, event });
   }
   if (!autonomousReply && (!parsed.data.claim_token || !hasActiveAgentChannelClaim(event, parsed.data.claim_token))) {
     return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim is missing, expired, or owned by another worker');
@@ -1480,7 +1531,7 @@ agentChannelRoutes.post('/reply', async (c) => {
   // charge is refused. The channel has no approval queue, so an unhealthy
   // employee is refused. These are 4xx: the bundled bridge retries only 429
   // and 5xx (it settles the event failed).
-  const chatReply = !autonomousTaskReply && !autonomousNotificationReply;
+  const chatReply = !taskReply && !documentCommentReply && !autonomousNotificationReply;
   const replyWillExecute = !existingAttempt
     || (existingAttempt.status === 'failed' && (autonomousReply || event.source_kind === 'certification'))
     || (existingAttempt.status !== 'failed' && autonomousReply && attemptCanReconcile(existingAttempt));
@@ -1512,6 +1563,67 @@ agentChannelRoutes.post('/reply', async (c) => {
       onUnhealthy: 'refuse',
     });
     if (!guard.ok) return errorResponse(c, guard.status, guard.code, guard.message);
+  }
+  if (supervisedTaskReply && replyWillExecute) {
+    if (!employeeUserId) {
+      return errorResponse(c, 403, 'FORBIDDEN', 'Agent employee identity is unavailable');
+    }
+    const [targetTask] = await db
+      .select({
+        id: tasks.id,
+        project_id: tasks.project_id,
+        visible: visibleTaskSql(employeeUserId),
+      })
+      .from(tasks)
+      .innerJoin(projects, and(
+        eq(projects.id, tasks.project_id),
+        eq(projects.org_id, tasks.org_id),
+      ))
+      .where(and(
+        eq(tasks.id, event.source_id!),
+        eq(tasks.org_id, principal.org_id),
+        eq(tasks.is_deleted, false),
+        eq(projects.is_deleted, false),
+      ))
+      .limit(1);
+    if (!targetTask) {
+      return errorResponse(c, 404, 'NOT_FOUND', 'Task not found');
+    }
+    if (!targetTask.visible) {
+      return errorResponse(c, 403, 'FORBIDDEN', 'This agent employee cannot access the channel event task');
+    }
+    const canAccessProject = await employeeCanAccessProject({
+      org_id: principal.org_id,
+      employee_id: principal.employee_id,
+    }, targetTask.project_id);
+    if (!canAccessProject) {
+      return errorResponse(c, 403, 'FORBIDDEN', 'This agent employee cannot access the channel event task project');
+    }
+  }
+  if (documentCommentReply && replyWillExecute) {
+    if (!employeeUserId) {
+      return errorResponse(c, 403, 'FORBIDDEN', 'Agent employee identity is unavailable');
+    }
+    const anchorCheck = await verifyDocumentCommentReplyAnchor({
+      orgId: principal.org_id,
+      documentId: documentCommentTarget!.documentId!,
+      commentId: documentCommentTarget!.commentId!,
+      employeeUserId,
+      requiredRole: 'comment',
+      expectedBlockId: documentCommentTarget!.blockId,
+      expectedAnchorQuote: documentCommentTarget!.anchorQuote,
+      expectedAnchorPosition: documentCommentTarget!.anchorPosition,
+      expectedDocumentRevision: documentCommentTarget!.documentRevision,
+    });
+    if (!anchorCheck.ok) {
+      if (anchorCheck.reason === 'access_revoked') {
+        return errorResponse(c, 403, 'DOCUMENT_ACCESS_REVOKED', anchorCheck.detail);
+      }
+      if (anchorCheck.reason === 'comment_missing') {
+        return errorResponse(c, 404, 'COMMENT_NOT_FOUND', anchorCheck.detail);
+      }
+      return errorResponse(c, 409, 'ANCHOR_STALE', anchorCheck.detail);
+    }
   }
   // The row this request's claim replaced (null for a fresh insert), so a
   // claim whose charge is refused can be released exactly.
@@ -1682,7 +1794,7 @@ agentChannelRoutes.post('/reply', async (c) => {
           transportReply: 'sent',
         });
       }
-      return c.json({ ok: true, idempotent: true, result: latestAttempt.response_json });
+      return c.json({ ok: true, idempotent: true, reply_target: replyTarget, result: latestAttempt.response_json, event });
     }
     if (latestAttempt?.status === 'failed') {
       claimedFrom = latestAttempt;
@@ -1805,25 +1917,77 @@ agentChannelRoutes.post('/reply', async (c) => {
     channel_event_id: event.id,
   };
   if (!(await getEventForPrincipal(event.id, principal, c))) return errorResponse(c, 404, 'NOT_FOUND', 'Channel event not found');
-  const result = autonomousNotificationReply
-    ? {
-        content: [{ type: 'text' as const, text: JSON.stringify({ acknowledged: true, event_id: event.id }) }],
-        isError: false,
-      }
-    : autonomousTaskReply
-      ? await executeTaskUpdate({
+  let documentCommentRefusal: { status: 400 | 403 | 404; code: string; message: string } | null = null;
+  let result: { content?: Array<{ type: string; text: string }>; isError?: boolean };
+  if (autonomousNotificationReply) {
+    result = {
+      content: [{ type: 'text', text: JSON.stringify({ acknowledged: true, event_id: event.id }) }],
+      isError: false,
+    };
+  } else if (taskReply) {
+    result = await executeTaskUpdate({
       caller_employee_slug: principal.employee_slug,
       task_id: event.source_id!,
       patch: { comment: executionContent },
-      }, toolContext, { commentId: autonomousReplyEffectId ?? undefined })
-      : await executeSendMessage({
-        orgId: principal.org_id,
-        spaceId: event.space_id!,
-        content: executionContent,
-        parentId: executionThreadId,
-        ctx: toolContext,
-        messageId: certificationMessageId ?? autonomousReplyEffectId ?? undefined,
-      });
+    }, toolContext, { commentId: autonomousReplyEffectId ?? undefined });
+  } else if (documentCommentReply) {
+    try {
+      const bodyJson = markdownToJson(executionContent) as Parameters<typeof replyToComment>[4];
+      const created = await replyToComment(
+        employeeUserId!,
+        principal.org_id,
+        documentCommentTarget!.documentId!,
+        documentCommentTarget!.commentId!,
+        bodyJson,
+      );
+      result = {
+        isError: false,
+        content: [{
+          type: 'text',
+          text: JSON.stringify({
+            document_id: documentCommentTarget!.documentId!,
+            comment_id: documentCommentTarget!.commentId!,
+            reply_id: created.id,
+            user_id: employeeUserId!,
+            created_at: new Date().toISOString(),
+          }),
+        }],
+      };
+    } catch (err) {
+      if (err instanceof CommentRefusal) {
+        documentCommentRefusal = {
+          status: err.status,
+          code: err.code,
+          message: err.message,
+        };
+        result = {
+          isError: true,
+          content: [{
+            type: 'text',
+            text: JSON.stringify({ error: err.message, code: err.code }),
+          }],
+        };
+      } else {
+        const message = err instanceof Error ? err.message : String(err);
+        result = {
+          isError: true,
+          content: [{
+            type: 'text',
+            text: JSON.stringify({ error: message, code: 'DOCUMENT_COMMENT_REPLY_FAILED' }),
+          }],
+        };
+      }
+    }
+  } else {
+    result = await executeSendMessage({
+      orgId: principal.org_id,
+      spaceId: event.space_id!,
+      content: executionContent,
+      parentId: executionThreadId,
+      ctx: toolContext,
+      messageId: certificationMessageId ?? autonomousReplyEffectId ?? undefined,
+    });
+  }
 
   const text = result.content?.[0]?.text ?? '{}';
   let responseJson: Record<string, unknown>;
@@ -1899,14 +2063,10 @@ agentChannelRoutes.post('/reply', async (c) => {
       reconciled: Boolean(durableCertificationReply || (durableAutonomousReply && 'reply' in durableAutonomousReply)),
       adapter_mode: 'autonomous_platform',
       transport_reply: replyFailed ? 'failed' : 'sent',
-      transport_target: autonomousTaskReply
-        ? 'task_comment'
-        : autonomousNotificationReply
-          ? 'notification_ack'
-          : 'chat_message',
+      transport_target: replyTarget,
       business_outcome: event.work_outcome ?? null,
       result: responseJson,
-    }, replyFailed ? 500 : 200);
+    }, replyFailed ? (documentCommentRefusal?.status ?? 500) : 200);
   }
 
   const reportedOutcome = replyFailed ? 'failed' : parsed.data.outcome;
@@ -1921,6 +2081,7 @@ agentChannelRoutes.post('/reply', async (c) => {
     replyFailed ? text : null,
   );
   const outcomeAt = new Date();
+  let settledEvent = event;
   if (Object.keys(lifecyclePatch).length > 0) {
     const [settled] = await db
       .update(agentChannelEvents)
@@ -1937,10 +2098,11 @@ agentChannelRoutes.post('/reply', async (c) => {
         currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
         eq(agentChannelEvents.claim_token, parsed.data.claim_token!),
       ))
-      .returning({ id: agentChannelEvents.id });
+      .returning();
     if (!settled) {
       return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim changed before the reply could settle');
     }
+    settledEvent = settled;
   }
 
   await db.update(agentEmployees)
@@ -1977,12 +2139,28 @@ agentChannelRoutes.post('/reply', async (c) => {
     });
   }
 
+  if (replyFailed && documentCommentRefusal) {
+    return c.json({
+      ok: false,
+      error: documentCommentRefusal.message,
+      code: documentCommentRefusal.code,
+      idempotent: false,
+      reconciled: false,
+      outcome: reportedOutcome,
+      reply_target: replyTarget,
+      result: responseJson,
+      event: settledEvent,
+    }, documentCommentRefusal.status);
+  }
+
   return c.json({
     ok: !replyFailed,
     idempotent: false,
     reconciled: Boolean(durableCertificationReply),
     outcome: reportedOutcome,
+    reply_target: replyTarget,
     result: responseJson,
+    event: settledEvent,
   }, replyFailed ? 500 : 200);
 });
 

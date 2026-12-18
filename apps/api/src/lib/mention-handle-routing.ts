@@ -205,7 +205,23 @@ export function normalizeWorkspaceHandleMentions(params: {
     return `<@${params.deftyUserId}|Defty>`;
   });
 
-  return { content: normalized, matchedRoutes };
+  return {
+    content: matchedRoutes.length > 1 ? params.content : normalized,
+    matchedRoutes,
+  };
+}
+
+/**
+ * Formats an explicit disambiguation error when a single chat message addresses
+ * multiple distinct workspace AI handles (e.g. `@claude` and `@chatgpt`).
+ */
+export function formatAmbiguousHandleRouteError(handles: readonly string[]): string {
+  const formatted = Array.from(
+    new Set(handles.map((handle) => handle.trim().replace(/^@+/, '').toLowerCase()).filter(Boolean)),
+  )
+    .map((handle) => `@${handle}`)
+    .join(', ');
+  return `This message mentions multiple workspace AI handles (${formatted}). Mention one handle per message so Deft routes it to the model you intend.`;
 }
 
 /**

@@ -94,6 +94,8 @@ type Message = {
   metadata?: AgentMessageBlocksProps & {
     is_agent_reply?: boolean;
     agent_blocks?: AgentMessageBlocksProps['blocks'];
+    routed_handle?: string | null;
+    routed_model?: string | null;
     /** Documents posted with the message (F13): ids only, each reader's card is read for them. */
     documents?: Array<{ id: string }>;
   };
@@ -254,6 +256,19 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, m
     linkifyTasks={shouldLinkifyTaskReferences(metadata)}
     resolveHref={metadata?.is_agent_reply ? href => resolveAgentCitationLink(href, metadata.citations) : undefined} />
   </div>;
+}
+
+export function formatThreadRouteAttribution(meta: Record<string, unknown> | null | undefined): string | null {
+  if (!meta) return null;
+  const rawHandle = typeof meta.routed_handle === 'string'
+    ? meta.routed_handle.trim().replace(/^@+/, '').toLowerCase()
+    : '';
+  const rawModel = typeof meta.routed_model === 'string' ? meta.routed_model.trim() : '';
+  const cleanModel = rawModel.replace(/^Defty\s*·\s*/i, '').trim();
+  if (rawHandle && cleanModel) return `via @${rawHandle} · ${cleanModel}`;
+  if (rawHandle) return `via @${rawHandle}`;
+  if (cleanModel) return cleanModel;
+  return null;
 }
 
 export function shouldLinkifyTaskReferences(metadata?: Message['metadata']): boolean {
@@ -864,6 +879,22 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
               {msg.user_name}
             </span>
             {sender.isAgent && <AIBadge />}
+            {(() => {
+              const routeAttribution = (sender.isDefty || msg.metadata?.is_agent_reply === true)
+                ? formatThreadRouteAttribution(msg.metadata as Record<string, unknown> | undefined)
+                : null;
+              if (!routeAttribution) return null;
+              return (
+                <span
+                  data-defty-route-attribution=""
+                  className="inline-flex max-w-full items-center truncate rounded-full px-1.5 text-[11px] font-medium leading-4"
+                  style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}
+                  title={routeAttribution}
+                >
+                  {routeAttribution}
+                </span>
+              );
+            })()}
             {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
             {/* The time, and with a mouse the dot of a message whose end takes none: they wrap together. */}
             <span className="inline-flex items-baseline whitespace-nowrap">

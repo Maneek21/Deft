@@ -24,10 +24,19 @@ import {
   type ModelRoute,
   type ResolvedReasonProvider,
 } from './org-ai-config.js';
-import { formatProviderUnavailableReply, normalizeWorkspaceHandleMentions } from './mention-handle-routing.js';
+import {
+  formatAmbiguousHandleRouteError,
+  formatProviderUnavailableReply,
+  normalizeWorkspaceHandleMentions,
+} from './mention-handle-routing.js';
 import { isHandleRouteAliasesEnabled } from './agent-rollout-flags.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
-import { hasExplicitNonDeftyHandleMention, loadThreadFollowContext, shouldFollowThread } from './defty-thread-follow.js';
+import {
+  hasExplicitNonDeftyHandleMention,
+  loadThreadFollowContext,
+  resolveThreadRoutedHandle,
+  shouldFollowThread,
+} from './defty-thread-follow.js';
 import { isPrivateDeftySpace } from './app-private-defty-message-guard.js';
 import { isAgentSilentNotice } from './message-notice.js';
 import { claimDeftyReplySlot } from './defty-reply-guard.js';
@@ -187,6 +196,13 @@ export async function normalizeChatMentions(orgId: string, content: string): Pro
             humanNames: competingHumanNames,
             deftyUserId,
           });
+          if (routed.matchedRoutes.length > 1) {
+            return {
+              ok: false,
+              code: 'AMBIGUOUS_AGENT_MENTION',
+              error: formatAmbiguousHandleRouteError(routed.matchedRoutes.map((entry) => entry.handle)),
+            };
+          }
           normalizedContent = routed.content;
           matchedRoutes = routed.matchedRoutes;
         }
@@ -257,6 +273,7 @@ async function detectWorkspaceHandleRouteInContent(
     humanNames: competingHumanNames,
     deftyUserId,
   });
+  if (routed.matchedRoutes.length !== 1) return null;
   return routed.matchedRoutes[0] ?? null;
 }
 
@@ -399,6 +416,48 @@ export async function planDeftyWake(input: DeftyWakeInput): Promise<DeftyWakePla
     // Resolved now, outside the message transaction: step 2 must not take a
     // second pooled connection while the transaction holds one (four
     // concurrent follow-ups would otherwise exhaust the ordinary pool).
+    let threadRoutedHandle: string | null = null;
+    try {
+      threadRoutedHandle = await resolveThreadRoutedHandle(input.orgId, input.spaceId, input.parentId);
+    } catch {
+      return none;
+    }
+
+    if (threadRoutedHandle) {
+      if (!handleAliasesEnabled) {
+        const defaultProvider = await resolveReasonProvider(input.orgId);
+        return {
+          ...none,
+          followSpaceType: spaceRow.type,
+          providerReason: defaultProvider,
+          providerReady: false,
+          routedHandle: threadRoutedHandle,
+          providerReasonMessage: `Workspace handle routes are currently disabled, so I did not continue this @${threadRoutedHandle} thread by switching to the workspace default model. Mention @defty if you want the workspace default model.`,
+        };
+      }
+
+      const orgAiConfig = await getOrgAIConfig(input.orgId).catch(() => null);
+      const handleRoutes = normalizeHandleRouteMap(orgAiConfig?.handle_routes);
+      const route = handleRoutes[threadRoutedHandle];
+      if (!route) {
+        const defaultProvider = await resolveReasonProvider(input.orgId);
+        return {
+          ...none,
+          followSpaceType: spaceRow.type,
+          providerReason: defaultProvider,
+          providerReady: false,
+          routedHandle: threadRoutedHandle,
+          providerReasonMessage: `The @${threadRoutedHandle} route is no longer configured in this workspace, so I did not switch to the workspace default model automatically. Mention @defty explicitly if you want the workspace default model.`,
+        };
+      }
+
+      return {
+        ...none,
+        followSpaceType: spaceRow.type,
+        ...(await resolveDeftyProvider(input.orgId, { handle: threadRoutedHandle, route })),
+      };
+    }
+
     return { ...none, followSpaceType: spaceRow.type, ...(await resolveDeftyProvider(input.orgId)) };
   }
   return { explicit, followSpaceType: null, ...(await resolveDeftyProvider(input.orgId, matchedRoute)) };
@@ -488,9 +547,18 @@ export async function enqueueDeftyWake(
           orgName: plan.orgName,
           content: input.content,
           followed: true,
+          ...(plan.routedHandle ? { routedHandle: plan.routedHandle } : {}),
+          ...(plan.modelRouteOverride ? { modelRouteOverride: plan.modelRouteOverride } : {}),
         }, savepoint);
       }
-      return { woke: true, providerReason: plan.providerReason, providerReady: plan.providerReady };
+      return {
+        woke: true,
+        providerReason: plan.providerReason,
+        providerReady: plan.providerReady,
+        ...(plan.providerReasonMessage ? { providerReasonMessage: plan.providerReasonMessage } : {}),
+        ...(plan.routedHandle ? { routedHandle: plan.routedHandle } : {}),
+        ...(plan.modelRouteOverride ? { modelRouteOverride: plan.modelRouteOverride } : {}),
+      };
     });
   } catch (err) {
     console.error('Failed to enqueue agent reply (thread follow):');
@@ -529,6 +597,9 @@ export function formatRoutedHandleUnavailableReply(params: {
   model?: string | null;
   reason?: string | null;
 }): string {
+  if (params.reason && /no longer configured|currently disabled/i.test(params.reason)) {
+    return `I cannot continue as @${params.handle}. ${params.reason}`;
+  }
   const isAdmin = params.role === 'owner' || params.role === 'admin';
   const providerLabel = PROVIDER_DISPLAY_NAMES[params.provider] ?? params.provider;
   const missingCredential = params.provider === 'ollama' ? 'Ollama endpoint' : `${providerLabel} API key`;
@@ -594,7 +665,12 @@ async function postProviderUnavailableReply(
       kind: 'defty_provider_unavailable',
       provider: providerReason.provider,
       model: providerReason.model,
-      ...(routedHandle ? { routed_handle: routedHandle, routed_model: `Defty · ${providerReason.model}` } : {}),
+      ...(routedHandle ? {
+        routed_handle: routedHandle,
+        ...(providerReasonMessage && /no longer configured|currently disabled/i.test(providerReasonMessage)
+          ? {}
+          : { routed_model: `Defty · ${providerReason.model}` }),
+      } : {}),
     } as never,
   }).returning();
 

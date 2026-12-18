@@ -737,7 +737,7 @@ describe('Phase C / WP4 — Unified Manual + Channel v2 Work Lease', () => {
     // Make the stored lease expire strictly after Date.now() as well so pollPendingWork/fetchUnread
     // (which call loadActiveLeasedWorkRefs with default new Date()) observe the live lease.
     const liveEvent = state.events.get('evt-race-1')!;
-    liveEvent.lease_expires_at = new Date(Date.now() + 120_000);
+    liveEvent.lease_expires_at = new Date(Math.max(Date.now(), state.nowMs) + 120_000);
 
     // pollPendingWork skips both leased actions and reports skipped_active_leases: 2
     const pollPayload = parseToolPayload(await pollPendingWork({}, toolCtx));
@@ -819,6 +819,7 @@ describe('Phase C / WP4 — Unified Manual + Channel v2 Work Lease', () => {
       eventId: 'evt-expire-1',
       claimToken: claimA.claimToken,
       reason: 'stale worker attempt',
+      now: new Date(state.nowMs),
     });
     assert.deepEqual(staleCancel, { ok: false, reason: 'claim_mismatch' });
     assert.equal(state.events.get('evt-expire-1')?.status, 'delivered');
@@ -1363,7 +1364,7 @@ describe('Phase C / WP4 — Unified Manual + Channel v2 Work Lease', () => {
         evt.claim_owner = 'channel-v2-concurrent';
         evt.claim_token = 'tok-channel-v2-won';
         evt.claimed_at = new Date(state.nowMs);
-        evt.lease_expires_at = new Date(state.nowMs + 120_000);
+        evt.lease_expires_at = new Date(Math.max(Date.now(), state.nowMs) + 120_000);
       }
     };
 
@@ -1480,7 +1481,7 @@ describe('Phase C / WP4 — Unified Manual + Channel v2 Work Lease', () => {
     assert.equal(state.events.get('evt-expired-cancel-1')?.status, 'delivered');
 
     // cancelWorkLease also surfaces rejection for an expired lease
-    state.events.get('evt-expired-cancel-1')!.lease_expires_at = new Date(Date.now() - 5_000);
+    state.events.get('evt-expired-cancel-1')!.lease_expires_at = new Date(Math.min(Date.now(), state.nowMs) - 5_000);
     const expiredHelperCancel = await cancelWorkLease(
       {
         event_id: 'evt-expired-cancel-1',
