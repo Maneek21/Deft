@@ -288,13 +288,16 @@ export async function resolveMentionedUserIds(content: string, orgId: string): P
  * Defty: a Defty mention (structured or legacy alias), or any post in a DM /
  * agent_conversation space Defty belongs to. Implicit thread-follow is decided
  * inside the insert transaction (enqueueDeftyWake). */
-async function resolveExplicitDeftyWake(params: {
+type ExplicitDeftyWakeSource = 'mention' | 'dm' | null;
+
+/** Step-1 wake test: explicit Defty mention or Defty DM/agent_conversation membership. */
+async function resolveExplicitDeftyWakeSource(params: {
   orgId: string;
   userId: string;
   spaceId: string;
   content: string;
   mentionedUserIds: string[];
-}): Promise<boolean> {
+}): Promise<ExplicitDeftyWakeSource> {
   if (params.mentionedUserIds.length > 0) {
     const deftyMatch = await db
       .select({ id: users.id })
@@ -304,11 +307,11 @@ async function resolveExplicitDeftyWake(params: {
         eq(users.email, DEFTY_EMAIL),
       ))
       .limit(1);
-    if (deftyMatch.length > 0) return true;
+    if (deftyMatch.length > 0) return 'mention';
   }
   // Backwards-compat fallback: legacy `<@agent|Deft>` and freeform `@defty`/`@deft`/`@agent` still trigger Defty;
   // an email address or hyphenated custom handle (`@agent-sales`) does not.
-  if (/(^|[^\p{L}\p{M}\p{N}_-])@(agent|defty|deft)(?![\p{L}\p{M}\p{N}_-])|<@agent\|Defty?>/iu.test(params.content)) return true;
+  if (/(^|[^\p{L}\p{M}\p{N}_-])@(agent|defty|deft)(?![\p{L}\p{M}\p{N}_-])|<@agent\|Defty?>/iu.test(params.content)) return 'mention';
   const [spaceRow] = await db.select({ type: spaces.type })
     .from(spaces).where(and(eq(spaces.id, params.spaceId), eq(spaces.org_id, params.orgId))).limit(1);
   if (spaceRow && (spaceRow.type === 'dm' || spaceRow.type === 'agent_conversation')) {
@@ -318,10 +321,10 @@ async function resolveExplicitDeftyWake(params: {
         .from(spaceMembers)
         .where(and(eq(spaceMembers.space_id, params.spaceId), eq(spaceMembers.user_id, deftyUserId)))
         .limit(1);
-      if (deftyMember) return true;
+      if (deftyMember) return 'dm';
     }
   }
-  return false;
+  return null;
 }
 
 export type DeftyWakeInput = {
@@ -383,6 +386,58 @@ async function resolveDeftyProvider(
   return { providerReason, providerReady, orgName };
 }
 
+async function resolveThreadRoutedWakePlan(
+  input: DeftyWakeInput,
+  handleAliasesEnabled: boolean,
+  base: { explicit: boolean; followSpaceType: string | null },
+  none: DeftyWakePlan,
+): Promise<DeftyWakePlan | 'no_thread_route'> {
+  if (!input.parentId) return 'no_thread_route';
+  let threadRoutedHandle: string | null = null;
+  try {
+    threadRoutedHandle = await resolveThreadRoutedHandle(input.orgId, input.spaceId, input.parentId);
+  } catch {
+    return none;
+  }
+  if (!threadRoutedHandle) return 'no_thread_route';
+
+  if (!handleAliasesEnabled) {
+    const defaultProvider = await resolveReasonProvider(input.orgId);
+    return {
+      ...none,
+      explicit: base.explicit,
+      followSpaceType: base.followSpaceType,
+      providerReason: defaultProvider,
+      providerReady: false,
+      routedHandle: threadRoutedHandle,
+      providerReasonMessage: `Workspace handle routes are currently disabled, so I did not continue this @${threadRoutedHandle} thread by switching to the workspace default model. Mention @defty if you want the workspace default model.`,
+    };
+  }
+
+  const orgAiConfig = await getOrgAIConfig(input.orgId).catch(() => null);
+  const handleRoutes = normalizeHandleRouteMap(orgAiConfig?.handle_routes);
+  const route = handleRoutes[threadRoutedHandle];
+  if (!route) {
+    const defaultProvider = await resolveReasonProvider(input.orgId);
+    return {
+      ...none,
+      explicit: base.explicit,
+      followSpaceType: base.followSpaceType,
+      providerReason: defaultProvider,
+      providerReady: false,
+      routedHandle: threadRoutedHandle,
+      providerReasonMessage: `The @${threadRoutedHandle} route is no longer configured in this workspace, so I did not switch to the workspace default model automatically. Mention @defty explicitly if you want the workspace default model.`,
+    };
+  }
+
+  return {
+    ...none,
+    explicit: base.explicit,
+    followSpaceType: base.followSpaceType,
+    ...(await resolveDeftyProvider(input.orgId, { handle: threadRoutedHandle, route })),
+  };
+}
+
 /**
  * Step 1, before the insert. Defty dispatch is gated on the org having a usable
  * reasoning provider — not specifically Anthropic; the key usually lives in org
@@ -402,7 +457,10 @@ export async function planDeftyWake(input: DeftyWakeInput): Promise<DeftyWakePla
       ? { handle: input.routedHandle.trim().toLowerCase(), route: input.modelRouteOverride }
       : await detectWorkspaceHandleRouteInContent(input.orgId, input.content);
 
-  const explicit = Boolean(matchedRoute) || (await resolveExplicitDeftyWake(input));
+  const explicitSource: ExplicitDeftyWakeSource = matchedRoute
+    ? 'mention'
+    : await resolveExplicitDeftyWakeSource(input);
+  const explicit = explicitSource !== null;
   if (!explicit) {
     if (!input.parentId) return none;
     // A message explicitly addressing another @handle (such as @claude or @chatgpt
@@ -416,50 +474,30 @@ export async function planDeftyWake(input: DeftyWakeInput): Promise<DeftyWakePla
     // Resolved now, outside the message transaction: step 2 must not take a
     // second pooled connection while the transaction holds one (four
     // concurrent follow-ups would otherwise exhaust the ordinary pool).
-    let threadRoutedHandle: string | null = null;
-    try {
-      threadRoutedHandle = await resolveThreadRoutedHandle(input.orgId, input.spaceId, input.parentId);
-    } catch {
-      return none;
-    }
-
-    if (threadRoutedHandle) {
-      if (!handleAliasesEnabled) {
-        const defaultProvider = await resolveReasonProvider(input.orgId);
-        return {
-          ...none,
-          followSpaceType: spaceRow.type,
-          providerReason: defaultProvider,
-          providerReady: false,
-          routedHandle: threadRoutedHandle,
-          providerReasonMessage: `Workspace handle routes are currently disabled, so I did not continue this @${threadRoutedHandle} thread by switching to the workspace default model. Mention @defty if you want the workspace default model.`,
-        };
-      }
-
-      const orgAiConfig = await getOrgAIConfig(input.orgId).catch(() => null);
-      const handleRoutes = normalizeHandleRouteMap(orgAiConfig?.handle_routes);
-      const route = handleRoutes[threadRoutedHandle];
-      if (!route) {
-        const defaultProvider = await resolveReasonProvider(input.orgId);
-        return {
-          ...none,
-          followSpaceType: spaceRow.type,
-          providerReason: defaultProvider,
-          providerReady: false,
-          routedHandle: threadRoutedHandle,
-          providerReasonMessage: `The @${threadRoutedHandle} route is no longer configured in this workspace, so I did not switch to the workspace default model automatically. Mention @defty explicitly if you want the workspace default model.`,
-        };
-      }
-
-      return {
-        ...none,
-        followSpaceType: spaceRow.type,
-        ...(await resolveDeftyProvider(input.orgId, { handle: threadRoutedHandle, route })),
-      };
-    }
+    const threadPlan = await resolveThreadRoutedWakePlan(
+      input,
+      handleAliasesEnabled,
+      { explicit: false, followSpaceType: spaceRow.type },
+      none,
+    );
+    if (threadPlan !== 'no_thread_route') return threadPlan;
 
     return { ...none, followSpaceType: spaceRow.type, ...(await resolveDeftyProvider(input.orgId)) };
   }
+
+  // Untagged threaded replies in a Defty DM / agent_conversation must preserve
+  // the thread's routed workspace handle (and fail closed if that route was
+  // removed or disabled) instead of silently switching to the default provider.
+  if (!matchedRoute && explicitSource === 'dm' && input.parentId) {
+    const dmThreadPlan = await resolveThreadRoutedWakePlan(
+      input,
+      handleAliasesEnabled,
+      { explicit: true, followSpaceType: null },
+      none,
+    );
+    if (dmThreadPlan !== 'no_thread_route') return dmThreadPlan;
+  }
+
   return { explicit, followSpaceType: null, ...(await resolveDeftyProvider(input.orgId, matchedRoute)) };
 }
 

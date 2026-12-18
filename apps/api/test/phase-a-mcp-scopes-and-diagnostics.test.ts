@@ -385,6 +385,7 @@ test('Personal AI connections settings page preserves Deft UI hygiene and surfac
   assert.match(source, /\?profile=full/);
   assert.match(source, /Full profile URL/);
   assert.match(source, /approve:actions/);
+  assert.match(source, /or legacy[\s\S]*write:workspace/);
   assert.match(source, /approval_approve/);
   assert.match(source, /approval_reject/);
   assert.match(source, /write:workspace/);

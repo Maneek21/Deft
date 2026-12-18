@@ -3463,6 +3463,15 @@ async function findActiveChannelTestEvent(
       inArray(agentChannelEvents.status, [...CHANNEL_TEST_ACTIVE_STATUSES]),
       isNotNull(agentChannelEvents.space_id),
       sql`${agentChannelEvents.idempotency_key} LIKE 'channel-certification:%'`,
+      sql`(
+        ${agentChannelEvents.payload}->>'requested_by_user_id' = ${params.operatorUserId}
+        OR ${agentChannelEvents.payload}->>'operator_user_id' = ${params.operatorUserId}
+        OR (
+          ${agentChannelEvents.payload}->>'requested_by_user_id' IS NULL
+          AND ${agentChannelEvents.payload}->>'operator_user_id' IS NULL
+          AND ${agentChannelEvents.actor_user_id} = ${params.operatorUserId}
+        )
+      )`,
       sql`EXISTS (
         SELECT 1 FROM ${spaces} s
         WHERE s.id = ${agentChannelEvents.space_id}
@@ -3478,6 +3487,11 @@ async function findActiveChannelTestEvent(
             SELECT 1 FROM ${spaceMembers} sm
             WHERE sm.space_id = s.id
               AND sm.user_id = ${params.agentUserId}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ${spaceMembers} sm
+            WHERE sm.space_id = s.id
+              AND sm.user_id NOT IN (${params.operatorUserId}, ${params.agentUserId})
           )
       )`,
     ))

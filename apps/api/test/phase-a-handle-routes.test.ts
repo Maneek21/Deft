@@ -9,6 +9,7 @@ import {
   messages,
   orgMembers,
   orgs,
+  spaceMembers,
   spaces,
   users,
 } from '@deft/db/schema';
@@ -110,6 +111,12 @@ const mockDb = {
       }
       if (table === spaces) {
         return makeQueryResult([{ type: state.spaceType, name: state.spaceName }]);
+      }
+      if (table === spaceMembers) {
+        if (state.spaceType === 'dm' || state.spaceType === 'agent_conversation') {
+          return makeQueryResult([{ user_id: DEFTY_ID }]);
+        }
+        return makeQueryResult([]);
       }
       if (table === messages) {
         if (fields && 'created_at' in fields) {
@@ -1118,6 +1125,84 @@ describe('Phase A — Handle Routes Backend + Execution', () => {
           if (prevFlag === undefined) delete process.env.DEFT_HANDLE_ROUTE_ALIASES;
           else process.env.DEFT_HANDLE_ROUTE_ALIASES = prevFlag;
         }
+      });
+    });
+
+    test('untagged threaded reply inside a Defty DM preserves @claude route and fails closed if removed or disabled', async () => {
+      await withEnvKeys({}, false, async () => {
+        const claudeRoute: ModelRoute = { provider: 'anthropic', model: 'claude-sonnet-4-5' };
+        state.spaceType = 'dm';
+        state.aiConfig = {
+          provider: 'openai',
+          models: { reason: 'gpt-5' },
+          api_keys: {
+            openai: encrypt('org-openai-key'),
+            anthropic: encrypt('org-anthropic-key'),
+          },
+          handle_routes: { claude: claudeRoute },
+        };
+        state.threadFollowLatestDefty = {
+          createdAt: new Date('2026-04-20T12:00:00Z'),
+          metadata: { is_agent_reply: true, routed_handle: 'claude', routed_model: 'Defty · claude-sonnet-4-5' },
+        };
+
+        const dmFollowInput = {
+          orgId: ORG_ID,
+          userId: USER_ID,
+          spaceId: SPACE_ID,
+          parentId: 'msg-dm-root-1',
+          content: 'Continue that in a table',
+          mentionedUserIds: [] as string[],
+        };
+
+        // Active @claude route in DM thread stays on Anthropic (never switches to OpenAI default).
+        const dmPlan = await planDeftyWake(dmFollowInput);
+        assert.equal(dmPlan.explicit, true);
+        assert.equal(dmPlan.providerReady, true);
+        assert.equal(dmPlan.routedHandle, 'claude');
+        assert.deepEqual(dmPlan.modelRouteOverride, claudeRoute);
+        assert.equal(dmPlan.providerReason?.provider, 'anthropic');
+
+        const dmOutcome = await enqueueDeftyWake(mockDb as never, dmPlan, { ...dmFollowInput, messageId: 'msg-dm-follow-1' });
+        assert.equal(dmOutcome.woke, true);
+        assert.equal(dmOutcome.providerReady, true);
+        assert.equal(state.enqueuedJobs.length, 1);
+        assert.equal((state.enqueuedJobs[0]!.data as Record<string, unknown>).routedHandle, 'claude');
+        assert.deepEqual((state.enqueuedJobs[0]!.data as Record<string, unknown>).modelRouteOverride, claudeRoute);
+
+        // Removing @claude route fails closed in DM thread instead of silently switching to OpenAI.
+        state.aiConfig = { ...state.aiConfig, handle_routes: {} };
+        const removedDmPlan = await planDeftyWake(dmFollowInput);
+        assert.equal(removedDmPlan.explicit, true);
+        assert.equal(removedDmPlan.providerReady, false);
+        assert.equal(removedDmPlan.routedHandle, 'claude');
+        assert.match(removedDmPlan.providerReasonMessage ?? '', /no longer configured/i);
+
+        // Disabling DEFT_HANDLE_ROUTE_ALIASES also fails closed in DM thread.
+        state.aiConfig = { ...state.aiConfig, handle_routes: { claude: claudeRoute } };
+        const prevFlag = process.env.DEFT_HANDLE_ROUTE_ALIASES;
+        process.env.DEFT_HANDLE_ROUTE_ALIASES = 'false';
+        try {
+          const disabledDmPlan = await planDeftyWake(dmFollowInput);
+          assert.equal(disabledDmPlan.explicit, true);
+          assert.equal(disabledDmPlan.providerReady, false);
+          assert.equal(disabledDmPlan.routedHandle, 'claude');
+          assert.match(disabledDmPlan.providerReasonMessage ?? '', /currently disabled/i);
+        } finally {
+          if (prevFlag === undefined) delete process.env.DEFT_HANDLE_ROUTE_ALIASES;
+          else process.env.DEFT_HANDLE_ROUTE_ALIASES = prevFlag;
+        }
+
+        // Explicit @defty in the same DM thread intentionally routes to the default workspace model.
+        const explicitDefaultPlan = await planDeftyWake({
+          ...dmFollowInput,
+          content: '@defty use the workspace default now',
+          mentionedUserIds: [DEFTY_ID],
+        });
+        assert.equal(explicitDefaultPlan.explicit, true);
+        assert.equal(explicitDefaultPlan.providerReady, true);
+        assert.equal(explicitDefaultPlan.routedHandle, undefined);
+        assert.equal(explicitDefaultPlan.providerReason?.provider, 'openai');
       });
     });
 

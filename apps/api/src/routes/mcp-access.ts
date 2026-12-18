@@ -56,7 +56,7 @@ export const MCP_PROFILE_CAPABILITIES: readonly McpProfileCapability[] = [
     ],
     omits: [
       'Document creation or editing, notes, spreadsheets, and calendar writes',
-      'Approval review and approval decisions (approval_approve / approval_reject require ?profile=full and approve:actions)',
+      'Approval review and approval decisions (approval_approve / approval_reject require ?profile=full and approve:actions or legacy write:workspace)',
       'Binary Drive file uploads (drive_upload_prepare / drive_upload_finalize require ?profile=full and write:workspace)',
       'Installed Apps and workspace administration tools',
     ],
@@ -72,7 +72,7 @@ export const MCP_PROFILE_CAPABILITIES: readonly McpProfileCapability[] = [
       'Project progress, bulk task updates, teams, and attention digest',
     ],
     omits: [
-      'Approval review and approval decisions (approval_approve / approval_reject require ?profile=full and approve:actions)',
+      'Approval review and approval decisions (approval_approve / approval_reject require ?profile=full and approve:actions or legacy write:workspace)',
       'Binary Drive file uploads (drive_upload_prepare / drive_upload_finalize require ?profile=full and write:workspace)',
       'Installed Apps and workspace administration tools',
     ],
@@ -83,7 +83,7 @@ export const MCP_PROFILE_CAPABILITIES: readonly McpProfileCapability[] = [
     summary: 'Complete catalog for every granted permission, including approval decisions, binary Drive file uploads, attention triage, installed Apps, and workspace administration.',
     includes: [
       'All Core and Work tools',
-      'Approval review (read:workspace) and approval decisions (approval_approve / approval_reject require approve:actions)',
+      'Approval review (read:workspace) and approval decisions (approval_approve / approval_reject require approve:actions or legacy write:workspace)',
       'Binary Drive file uploads (drive_upload_prepare / drive_upload_finalize require write:workspace)',
       'Attention triage, installed Apps, and workspace administration',
     ],
@@ -94,7 +94,7 @@ export const MCP_PROFILE_CAPABILITIES: readonly McpProfileCapability[] = [
 ];
 
 export const MCP_RECOVERY_HINTS: readonly string[] = [
-  'Missing approval tools (approval_approve / approval_reject): connect using ?profile=full (or the default MCP URL without a narrower profile) and ensure your token or OAuth connection includes the approve:actions scope.',
+  'Missing approval tools (approval_approve / approval_reject): connect using ?profile=full (or the default MCP URL without a narrower profile) and ensure your token or OAuth connection includes approve:actions (or legacy write:workspace).',
   'Missing binary Drive file upload tools (drive_upload_prepare / drive_upload_finalize): connect using ?profile=full and ensure your token or OAuth connection includes the write:workspace scope.',
   'HTTP 401 or 403 errors: your token may be revoked or missing a required scope. Issue a fresh personal token with the needed permissions, or reconnect your OAuth app and refresh its tool list.',
   'HTTP 405 Method Not Allowed: this stateless Streamable HTTP MCP endpoint accepts JSON-RPC over POST with Content-Type: application/json only (GET event streams and DELETE session teardown are not offered).',

@@ -69,12 +69,12 @@ test('buildAccessPresetRequest constructs exact payloads for private, team, and 
   const privateDryRun = buildAccessPresetRequest({
     preset: 'private',
     allowedTeamIds: ['team-eng'],
-    allowedUserIds: ['user-ben'],
+    allowedUserIds: [' user-ben ', 'user-ben'],
     dryRun: true,
   });
   assert.deepEqual(privateDryRun, {
     preset: 'private',
-    allowed_user_ids: [],
+    allowed_user_ids: ['user-ben'],
     allowed_team_ids: [],
     dry_run: true,
   });
@@ -294,6 +294,25 @@ test('AccessPresetSection SSR renders all three presets, team audience pickers, 
   // Action buttons
   assert.match(teamHtml, /Preview changes/);
   assert.match(teamHtml, /Save sharing preset/);
+
+  // Editable Private agent exposes individually allowed people so existing grants are never silently stripped
+  const privateEditableHtml = renderToStaticMarkup(
+    createElement(AccessPresetSection, {
+      employeeName: 'Personal Assistant',
+      canManage: true,
+      accessProfile: { ...SCOPED_PRIVATE_PROFILE, allowed_user_ids: ['user-ben'] },
+      legacyDefaultWorkspace: false,
+      preset: 'private',
+      selectedTeamIds: new Set(),
+      selectedUserIds: new Set(['user-ben']),
+      teams: TEAMS,
+      members: MEMBERS,
+      preview: null,
+    }),
+  );
+  assert.match(privateEditableHtml, /data-private-audience-picker="true"/);
+  assert.match(privateEditableHtml, /Individually allowed people \(1\)/);
+  assert.match(privateEditableHtml, /Ben Park/);
 
   // Scoped private agent without legacy broad access omits the legacy warning and renders read-only for non-managers
   const readOnlyScopedHtml = renderToStaticMarkup(

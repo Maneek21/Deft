@@ -195,10 +195,18 @@ export function buildAccessPresetRequest(params: {
   dryRun: boolean;
 }): AccessPresetRequestBody {
   const dry_run = Boolean(params.dryRun);
-  if (params.preset === 'private' || params.preset === 'workspace') {
+  if (params.preset === 'workspace') {
     return {
-      preset: params.preset,
+      preset: 'workspace',
       allowed_user_ids: [],
+      allowed_team_ids: [],
+      dry_run,
+    };
+  }
+  if (params.preset === 'private') {
+    return {
+      preset: 'private',
+      allowed_user_ids: normalizeUniqueIds(params.allowedUserIds),
       allowed_team_ids: [],
       dry_run,
     };
@@ -520,11 +528,12 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
             })}
           </fieldset>
 
-          {preset === 'team' && (
+          {(preset === 'team' || preset === 'private') && (
             <div
               className="mt-3 min-w-0 rounded-xl p-3"
               style={{ border: '1px solid var(--border)', background: 'var(--surface-container-low)' }}
-              data-team-audience-picker="true"
+              data-team-audience-picker={preset === 'team' ? 'true' : undefined}
+              data-private-audience-picker={preset === 'private' ? 'true' : undefined}
             >
               {audienceLoadError && (
                 <div className="mb-3 flex items-start gap-2 rounded-lg p-2.5 text-xs" style={ERROR_BOX}>
@@ -532,40 +541,49 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
                   <span>{audienceLoadError}</span>
                 </div>
               )}
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                <div className="min-w-0">
-                  <div className="mb-1.5 text-xs font-medium text-[var(--on-surface)]">
-                    Allowed teams ({selectedTeamIds.size})
+              <div className={preset === 'team' ? 'grid grid-cols-1 gap-3 md:grid-cols-2' : 'space-y-2'}>
+                {preset === 'team' && (
+                  <div className="min-w-0">
+                    <div className="mb-1.5 text-xs font-medium text-[var(--on-surface)]">
+                      Allowed teams ({selectedTeamIds.size})
+                    </div>
+                    {teams.length === 0 ? (
+                      <p className="text-xs" style={MUTED}>No active teams in this workspace.</p>
+                    ) : (
+                      <ul className="max-h-52 space-y-1 overflow-y-auto pr-1">
+                        {teams.map((team) => (
+                          <li key={team.id}>
+                            <label className="deft-control deft-control-sm flex cursor-pointer items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={selectedTeamIds.has(team.id)}
+                                onChange={() => onToggleTeam?.(team.id)}
+                              />
+                              <span className="min-w-0 flex-1 truncate text-[var(--on-surface)]">{team.name}</span>
+                              {typeof team.member_count === 'number' && (
+                                <span className="shrink-0 text-xs" style={MUTED}>
+                                  {pluralize(team.member_count, 'member', 'members')}
+                                </span>
+                              )}
+                            </label>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
-                  {teams.length === 0 ? (
-                    <p className="text-xs" style={MUTED}>No active teams in this workspace.</p>
-                  ) : (
-                    <ul className="max-h-52 space-y-1 overflow-y-auto pr-1">
-                      {teams.map((team) => (
-                        <li key={team.id}>
-                          <label className="deft-control deft-control-sm flex cursor-pointer items-center gap-2">
-                            <input
-                              type="checkbox"
-                              checked={selectedTeamIds.has(team.id)}
-                              onChange={() => onToggleTeam?.(team.id)}
-                            />
-                            <span className="min-w-0 flex-1 truncate text-[var(--on-surface)]">{team.name}</span>
-                            {typeof team.member_count === 'number' && (
-                              <span className="shrink-0 text-xs" style={MUTED}>
-                                {pluralize(team.member_count, 'member', 'members')}
-                              </span>
-                            )}
-                          </label>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
+                )}
 
                 <div className="min-w-0">
                   <div className="mb-1.5 text-xs font-medium text-[var(--on-surface)]">
-                    Allowed people ({selectedUserIds.size})
+                    {preset === 'private'
+                      ? `Individually allowed people (${selectedUserIds.size})`
+                      : `Allowed people (${selectedUserIds.size})`}
                   </div>
+                  {preset === 'private' && (
+                    <p className="mb-2 text-xs" style={MUTED}>
+                      Private grants access to the owner only unless specific people remain checked below.
+                    </p>
+                  )}
                   {humanMembers.length === 0 ? (
                     <p className="text-xs" style={MUTED}>No active workspace people available.</p>
                   ) : (
@@ -592,7 +610,7 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
                 </div>
               </div>
 
-              {selectedTeamIds.size === 0 && selectedUserIds.size === 0 && (
+              {preset === 'team' && selectedTeamIds.size === 0 && selectedUserIds.size === 0 && (
                 <p className="mt-2.5 text-xs" style={MUTED}>
                   With no teams or people selected, only the agent owner can invoke it.
                 </p>

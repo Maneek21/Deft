@@ -1579,7 +1579,8 @@ export default function McpAccessPage() {
                     <ul className="list-disc space-y-1 pl-4" style={muted}>
                       <li>
                         Approval decisions (<code>approval_approve</code> / <code>approval_reject</code>) require{' '}
-                        <code>?profile=full</code> and the <code>approve:actions</code> scope.
+                        <code>?profile=full</code> and the <code>approve:actions</code> scope (or legacy{' '}
+                        <code>write:workspace</code>).
                       </li>
                       <li>
                         Binary Drive file uploads (<code>drive_upload_prepare</code> / <code>drive_upload_finalize</code>)
