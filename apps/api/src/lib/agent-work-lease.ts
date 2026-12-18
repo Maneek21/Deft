@@ -1,0 +1,566 @@
+/**
+ * Unified Work Lease Coordination (Phase C / WP4).
+ *
+ * Coordinates lease claims across Agent Channel v2 (`agent_channel_events`)
+ * and manual MCP pull surfaces (`poll_pending_work` / `fetch_unread`) against
+ * the same canonical `agent_channel_events` lease row so a Channel v2 listener
+ * and a manual MCP poller can never double-claim or double-execute the same
+ * unit of work.
+ *
+ * All lease claims and renewals fail closed when the employee is paused,
+ * deleted, switched to posting-only, or loses source authority.
+ */
+import { randomUUID } from 'node:crypto';
+import { and, eq, gt, inArray, isNotNull, sql } from 'drizzle-orm';
+import { agentChannelEvents, agentEmployees } from '@deft/db/schema';
+import { db } from './db.js';
+import { currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
+import { isPostMessagesOnly, postingOnlyColumnSql } from './agent-posting-only.js';
+
+export const UNIFIED_WORK_LEASE_DEFAULT_MS = 120_000;
+export const UNIFIED_WORK_LEASE_MIN_MS = 30_000;
+export const UNIFIED_WORK_LEASE_MAX_MS = 600_000;
+
+export const ACTIVE_CHANNEL_LEASE_STATUSES = ['delivered', 'acknowledged'] as const;
+
+export type ChannelLeaseLike = {
+  status?: string | null;
+  claim_token?: string | null;
+  lease_expires_at?: Date | string | null;
+};
+
+export type ChannelWorkItemLike = {
+  id?: string | null;
+  channel_event_id?: string | null;
+  event_id?: string | null;
+  action_id?: string | null;
+  message_id?: string | null;
+};
+
+export type ActiveLeasedWorkRefs = {
+  eventIds: Set<string>;
+  actionIds: Set<string>;
+  messageIds: Set<string>;
+};
+
+export type ClaimUnifiedWorkLeaseInput = {
+  orgId: string;
+  employeeId: string;
+  eventId: string;
+  workerId: string;
+  leaseMs?: number;
+  now?: Date;
+};
+
+export type ClaimUnifiedWorkLeaseResult =
+  | {
+      ok: true;
+      eventId: string;
+      claimToken: string;
+      leaseExpiresAt: Date;
+    }
+  | {
+      ok: false;
+      reason: 'already_claimed' | 'not_found_or_unauthorized' | 'employee_inactive';
+    };
+
+export type RenewUnifiedWorkLeaseInput = {
+  orgId: string;
+  employeeId: string;
+  eventId: string;
+  claimToken: string;
+  leaseMs?: number;
+  now?: Date;
+};
+
+export type RenewUnifiedWorkLeaseResult =
+  | {
+      ok: true;
+      eventId: string;
+      claimToken: string;
+      leaseExpiresAt: Date;
+    }
+  | {
+      ok: false;
+      reason: 'employee_inactive' | 'claim_mismatch' | 'lease_expired' | 'not_found_or_unauthorized';
+    };
+
+export type CancelUnifiedWorkLeaseInput = {
+  orgId: string;
+  employeeId: string;
+  eventId: string;
+  claimToken: string;
+  reason?: string | null;
+};
+
+export type CancelUnifiedWorkLeaseResult =
+  | {
+      ok: true;
+      eventId: string;
+      status: 'cancelled';
+      reason: string | null;
+    }
+  | {
+      ok: false;
+      reason: 'claim_mismatch' | 'already_terminal' | 'not_found';
+    };
+
+function boundedLeaseMs(value?: number): number {
+  if (!Number.isFinite(value)) return UNIFIED_WORK_LEASE_DEFAULT_MS;
+  return Math.min(Math.max(Math.trunc(value!), UNIFIED_WORK_LEASE_MIN_MS), UNIFIED_WORK_LEASE_MAX_MS);
+}
+
+function resultRows(result: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(result)) return result as Array<Record<string, unknown>>;
+  if (result && typeof result === 'object' && 'rows' in result) {
+    const rows = (result as { rows?: unknown }).rows;
+    return Array.isArray(rows) ? (rows as Array<Record<string, unknown>>) : [];
+  }
+  return [];
+}
+
+function toValidDate(value: unknown): Date | null {
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value : null;
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = new Date(value);
+    return Number.isFinite(parsed.getTime()) ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * Pure predicate: true iff the channel event currently holds an active,
+ * non-expired lease in `'delivered'` or `'acknowledged'` state.
+ */
+export function isChannelLeaseActive(
+  event: ChannelLeaseLike | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!event) return false;
+  if (event.status !== 'delivered' && event.status !== 'acknowledged') {
+    return false;
+  }
+  if (typeof event.claim_token !== 'string' || event.claim_token.trim().length === 0) {
+    return false;
+  }
+  const expiresAt = toValidDate(event.lease_expires_at);
+  if (!expiresAt) return false;
+  return expiresAt.getTime() > nowMs;
+}
+
+/**
+ * Pure filter: removes any pending action, message, or event work item whose
+ * backing channel event, action, or message is currently leased by an active
+ * worker.
+ */
+export function filterUnclaimedChannelWork<T>(
+  items: T[],
+  activeLeasedEventIds: ReadonlySet<string>,
+  activeLeasedActionIds: ReadonlySet<string>,
+  activeLeasedMessageIds?: ReadonlySet<string>,
+): T[] {
+  if (
+    activeLeasedEventIds.size === 0
+    && activeLeasedActionIds.size === 0
+    && (!activeLeasedMessageIds || activeLeasedMessageIds.size === 0)
+  ) {
+    return items.slice();
+  }
+
+  return items.filter((item) => {
+    if (!item || typeof item !== 'object') return true;
+    const candidate = item as ChannelWorkItemLike;
+
+    if (typeof candidate.channel_event_id === 'string' && activeLeasedEventIds.has(candidate.channel_event_id)) {
+      return false;
+    }
+    if (typeof candidate.event_id === 'string' && activeLeasedEventIds.has(candidate.event_id)) {
+      return false;
+    }
+    if (typeof candidate.action_id === 'string' && activeLeasedActionIds.has(candidate.action_id)) {
+      return false;
+    }
+    if (activeLeasedMessageIds && typeof candidate.message_id === 'string' && activeLeasedMessageIds.has(candidate.message_id)) {
+      return false;
+    }
+    if (typeof candidate.id === 'string') {
+      if (activeLeasedEventIds.has(candidate.id)) return false;
+      if (activeLeasedActionIds.has(candidate.id)) return false;
+      if (activeLeasedMessageIds && activeLeasedMessageIds.has(candidate.id)) return false;
+    }
+    return true;
+  });
+}
+
+async function isEmployeeEligibleForWorkLease(orgId: string, employeeId: string): Promise<boolean> {
+  const [employee] = await db
+    .select({
+      id: agentEmployees.id,
+      is_active: agentEmployees.is_active,
+      is_deleted: agentEmployees.is_deleted,
+      disabled_tools: agentEmployees.disabled_tools,
+    })
+    .from(agentEmployees)
+    .where(
+      and(
+        eq(agentEmployees.id, employeeId),
+        eq(agentEmployees.org_id, orgId),
+      ),
+    )
+    .limit(1);
+
+  if (!employee) return false;
+  if (!employee.is_active || employee.is_deleted) return false;
+  if (isPostMessagesOnly(employee.disabled_tools)) return false;
+  return true;
+}
+
+/**
+ * Atomically claims an unclaimed or lease-expired `agent_channel_events` row.
+ * Fails closed when the employee is paused, deleted, posting-only, or lacks
+ * current authority on the underlying event source.
+ */
+export async function claimUnifiedWorkLease(
+  params: ClaimUnifiedWorkLeaseInput,
+): Promise<ClaimUnifiedWorkLeaseResult> {
+  const workerId = params.workerId.trim().slice(0, 200);
+  if (!workerId) {
+    throw new Error('Unified work lease workerId is required');
+  }
+
+  const eligible = await isEmployeeEligibleForWorkLease(params.orgId, params.employeeId);
+  if (!eligible) {
+    return { ok: false, reason: 'employee_inactive' };
+  }
+
+  const leaseMs = boundedLeaseMs(params.leaseMs);
+  const claimToken = randomUUID();
+  const nowMs = params.now ? params.now.getTime() : Date.now();
+
+  const result = await db.execute(sql`
+    UPDATE agent_channel_events AS event
+    SET status = CASE WHEN event.status = 'pending' THEN 'delivered' ELSE event.status END,
+        delivered_at = COALESCE(event.delivered_at, now()),
+        delivery_count = event.delivery_count + 1,
+        claim_owner = ${workerId},
+        claim_token = ${claimToken},
+        claimed_at = now(),
+        lease_expires_at = now() + (${leaseMs} * interval '1 millisecond'),
+        updated_at = now()
+    WHERE event.id = ${params.eventId}
+      AND event.org_id = ${params.orgId}
+      AND event.agent_employee_id = ${params.employeeId}
+      AND event.status IN ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')
+      AND (event.claim_token IS NULL OR event.lease_expires_at IS NULL OR event.lease_expires_at <= now())
+      AND EXISTS (
+        SELECT 1
+        FROM agent_employees AS emp
+        WHERE emp.id = event.agent_employee_id
+          AND emp.org_id = event.org_id
+          AND emp.is_active = true
+          AND emp.is_deleted = false
+          AND NOT ${postingOnlyColumnSql(sql`emp.disabled_tools`)}
+      )
+      AND ${currentAgentChannelEventAuthoritySql(sql`event.id`)}
+    RETURNING event.id, event.claim_token, event.lease_expires_at
+  `);
+
+  const claimed = resultRows(result)[0];
+  if (claimed) {
+    const leaseExpiresAt = toValidDate(claimed.lease_expires_at) ?? new Date(nowMs + leaseMs);
+    return {
+      ok: true,
+      eventId: String(claimed.id),
+      claimToken: String(claimed.claim_token),
+      leaseExpiresAt,
+    };
+  }
+
+  // Re-check employee eligibility in case it changed concurrently.
+  if (!(await isEmployeeEligibleForWorkLease(params.orgId, params.employeeId))) {
+    return { ok: false, reason: 'employee_inactive' };
+  }
+
+  const [existing] = await db
+    .select({
+      id: agentChannelEvents.id,
+      status: agentChannelEvents.status,
+      claim_token: agentChannelEvents.claim_token,
+      lease_expires_at: agentChannelEvents.lease_expires_at,
+      authorized: currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
+    })
+    .from(agentChannelEvents)
+    .where(
+      and(
+        eq(agentChannelEvents.id, params.eventId),
+        eq(agentChannelEvents.org_id, params.orgId),
+        eq(agentChannelEvents.agent_employee_id, params.employeeId),
+      ),
+    )
+    .limit(1);
+
+  if (!existing || !existing.authorized) {
+    return { ok: false, reason: 'not_found_or_unauthorized' };
+  }
+
+  const expiresAt = toValidDate(existing.lease_expires_at);
+  if (
+    ['delivered', 'acknowledged', 'running', 'approval_pending'].includes(existing.status)
+    && typeof existing.claim_token === 'string'
+    && existing.claim_token.trim().length > 0
+    && expiresAt
+    && expiresAt.getTime() > nowMs
+  ) {
+    return { ok: false, reason: 'already_claimed' };
+  }
+
+  return { ok: false, reason: 'not_found_or_unauthorized' };
+}
+
+/**
+ * Extends an active work lease ONLY while the employee remains active,
+ * non-deleted, non-posting-only, source-authorized, and the fencing
+ * `claimToken` matches. Fails closed immediately on pause/delete/revocation.
+ */
+export async function renewUnifiedWorkLease(
+  params: RenewUnifiedWorkLeaseInput,
+): Promise<RenewUnifiedWorkLeaseResult> {
+  const claimToken = typeof params.claimToken === 'string' ? params.claimToken.trim() : '';
+  if (!claimToken) {
+    return { ok: false, reason: 'claim_mismatch' };
+  }
+
+  const eligible = await isEmployeeEligibleForWorkLease(params.orgId, params.employeeId);
+  if (!eligible) {
+    return { ok: false, reason: 'employee_inactive' };
+  }
+
+  const leaseMs = boundedLeaseMs(params.leaseMs);
+  const nowMs = params.now ? params.now.getTime() : Date.now();
+
+  const result = await db.execute(sql`
+    UPDATE agent_channel_events AS event
+    SET lease_expires_at = now() + (${leaseMs} * interval '1 millisecond'),
+        updated_at = now()
+    WHERE event.id = ${params.eventId}
+      AND event.org_id = ${params.orgId}
+      AND event.agent_employee_id = ${params.employeeId}
+      AND event.status IN ('delivered', 'acknowledged', 'running', 'approval_pending')
+      AND event.claim_token = ${claimToken}
+      AND event.lease_expires_at > now()
+      AND EXISTS (
+        SELECT 1
+        FROM agent_employees AS emp
+        WHERE emp.id = event.agent_employee_id
+          AND emp.org_id = event.org_id
+          AND emp.is_active = true
+          AND emp.is_deleted = false
+          AND NOT ${postingOnlyColumnSql(sql`emp.disabled_tools`)}
+      )
+      AND ${currentAgentChannelEventAuthoritySql(sql`event.id`)}
+    RETURNING event.id, event.claim_token, event.lease_expires_at
+  `);
+
+  const renewed = resultRows(result)[0];
+  if (renewed) {
+    const leaseExpiresAt = toValidDate(renewed.lease_expires_at) ?? new Date(nowMs + leaseMs);
+    return {
+      ok: true,
+      eventId: String(renewed.id),
+      claimToken: String(renewed.claim_token),
+      leaseExpiresAt,
+    };
+  }
+
+  if (!(await isEmployeeEligibleForWorkLease(params.orgId, params.employeeId))) {
+    return { ok: false, reason: 'employee_inactive' };
+  }
+
+  const [existing] = await db
+    .select({
+      id: agentChannelEvents.id,
+      status: agentChannelEvents.status,
+      claim_token: agentChannelEvents.claim_token,
+      lease_expires_at: agentChannelEvents.lease_expires_at,
+      authorized: currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
+    })
+    .from(agentChannelEvents)
+    .where(
+      and(
+        eq(agentChannelEvents.id, params.eventId),
+        eq(agentChannelEvents.org_id, params.orgId),
+        eq(agentChannelEvents.agent_employee_id, params.employeeId),
+      ),
+    )
+    .limit(1);
+
+  if (!existing || !existing.authorized) {
+    return { ok: false, reason: 'not_found_or_unauthorized' };
+  }
+  if (existing.claim_token !== claimToken) {
+    return { ok: false, reason: 'claim_mismatch' };
+  }
+  const expiresAt = toValidDate(existing.lease_expires_at);
+  if (!expiresAt || expiresAt.getTime() <= nowMs) {
+    return { ok: false, reason: 'lease_expired' };
+  }
+  return { ok: false, reason: 'not_found_or_unauthorized' };
+}
+
+/**
+ * Explicitly cancels a claimed job (`status = 'cancelled'`) and clears the
+ * lease columns (`claim_token`, `claim_owner`, `claimed_at`, `lease_expires_at`)
+ * in compliance with `agent_channel_event_claim_shape_check`.
+ */
+export async function cancelUnifiedWorkLease(
+  params: CancelUnifiedWorkLeaseInput,
+): Promise<CancelUnifiedWorkLeaseResult> {
+  const claimToken = typeof params.claimToken === 'string' ? params.claimToken.trim() : '';
+  if (!claimToken) {
+    return { ok: false, reason: 'claim_mismatch' };
+  }
+  const reason = typeof params.reason === 'string' && params.reason.trim().length > 0
+    ? params.reason.trim().slice(0, 1000)
+    : null;
+
+  const result = await db.execute(sql`
+    UPDATE agent_channel_events AS event
+    SET status = 'cancelled',
+        work_outcome = 'cancelled',
+        outcome_detail = COALESCE(${reason}, event.outcome_detail),
+        outcome_at = now(),
+        completed_at = COALESCE(event.completed_at, now()),
+        claim_token = NULL,
+        claim_owner = NULL,
+        claimed_at = NULL,
+        lease_expires_at = NULL,
+        updated_at = now()
+    WHERE event.id = ${params.eventId}
+      AND event.org_id = ${params.orgId}
+      AND event.agent_employee_id = ${params.employeeId}
+      AND event.status NOT IN ('completed', 'failed', 'cancelled')
+      AND event.claim_token = ${claimToken}
+    RETURNING event.id, event.status, event.outcome_detail
+  `);
+
+  const cancelled = resultRows(result)[0];
+  if (cancelled) {
+    return {
+      ok: true,
+      eventId: String(cancelled.id),
+      status: 'cancelled',
+      reason,
+    };
+  }
+
+  const [existing] = await db
+    .select({
+      id: agentChannelEvents.id,
+      status: agentChannelEvents.status,
+      claim_token: agentChannelEvents.claim_token,
+    })
+    .from(agentChannelEvents)
+    .where(
+      and(
+        eq(agentChannelEvents.id, params.eventId),
+        eq(agentChannelEvents.org_id, params.orgId),
+        eq(agentChannelEvents.agent_employee_id, params.employeeId),
+      ),
+    )
+    .limit(1);
+
+  if (!existing) {
+    return { ok: false, reason: 'not_found' };
+  }
+  if (['completed', 'failed', 'cancelled'].includes(existing.status)) {
+    return { ok: false, reason: 'already_terminal' };
+  }
+  return { ok: false, reason: 'claim_mismatch' };
+}
+
+function addNonEmptyString(target: Set<string>, value: unknown): void {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.length > 0) target.add(trimmed);
+  }
+}
+
+/**
+ * Queries active leased `agent_channel_events` rows (`lease_expires_at > now`,
+ * `claim_token IS NOT NULL`, `status IN ('delivered', 'acknowledged')`) and
+ * returns the leased event, action, and message IDs so manual MCP pull tools
+ * skip work currently owned by a live Channel v2 worker.
+ */
+export async function loadActiveLeasedWorkRefs(
+  orgId: string,
+  employeeId: string,
+  now: Date = new Date(),
+): Promise<ActiveLeasedWorkRefs> {
+  const eventIds = new Set<string>();
+  const actionIds = new Set<string>();
+  const messageIds = new Set<string>();
+
+  const rows = await db
+    .select({
+      id: agentChannelEvents.id,
+      kind: agentChannelEvents.kind,
+      source_kind: agentChannelEvents.source_kind,
+      source_id: agentChannelEvents.source_id,
+      status: agentChannelEvents.status,
+      claim_token: agentChannelEvents.claim_token,
+      lease_expires_at: agentChannelEvents.lease_expires_at,
+      idempotency_key: agentChannelEvents.idempotency_key,
+      payload: agentChannelEvents.payload,
+    })
+    .from(agentChannelEvents)
+    .where(
+      and(
+        eq(agentChannelEvents.org_id, orgId),
+        eq(agentChannelEvents.agent_employee_id, employeeId),
+        inArray(agentChannelEvents.status, [...ACTIVE_CHANNEL_LEASE_STATUSES]),
+        isNotNull(agentChannelEvents.claim_token),
+        gt(agentChannelEvents.lease_expires_at, now),
+      ),
+    );
+
+  const nowMs = now.getTime();
+  for (const row of rows) {
+    if (!isChannelLeaseActive(row, nowMs)) continue;
+
+    addNonEmptyString(eventIds, row.id);
+
+    if (row.source_kind === 'message' || row.kind === 'message.created') {
+      addNonEmptyString(messageIds, row.source_id);
+    }
+    if (
+      row.source_kind === 'action'
+      || row.source_kind === 'agent_action'
+      || row.kind === 'approval.resolved'
+    ) {
+      addNonEmptyString(actionIds, row.source_id);
+    }
+
+    if (
+      row.kind === 'approval.resolved'
+      && typeof row.idempotency_key === 'string'
+      && row.idempotency_key.startsWith('approval.resolved:')
+    ) {
+      const rest = row.idempotency_key.slice('approval.resolved:'.length);
+      const lastColon = rest.lastIndexOf(':');
+      if (lastColon > 0) {
+        addNonEmptyString(actionIds, rest.slice(0, lastColon));
+      }
+    }
+
+    if (row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload)) {
+      const payload = row.payload as Record<string, unknown>;
+      addNonEmptyString(messageIds, payload.message_id);
+      addNonEmptyString(actionIds, payload.action_id);
+      addNonEmptyString(actionIds, payload.agent_action_id);
+    }
+  }
+
+  return { eventIds, actionIds, messageIds };
+}

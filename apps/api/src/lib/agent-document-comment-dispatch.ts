@@ -18,6 +18,7 @@ import {
 } from './agent-posting-only.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { liveDocumentState } from './agent-document-write-tools.js';
+import { canActorInvokeEmployee } from './agent-access-policy.js';
 
 export const DOCUMENT_COMMENT_EVENT_KIND = 'document.commented' as const;
 export const DOCUMENT_COMMENT_SOURCE_KIND = 'document_comment' as const;
@@ -43,6 +44,9 @@ export type CandidateDocumentCommentEmployee = {
   runtime_kind: string;
   disabled_tools: readonly string[] | null;
   is_byoa?: boolean | null;
+  created_by?: string | null;
+  heartbeat_overrides?: unknown;
+  project_ids?: readonly string[] | null;
 };
 
 export type DocumentCommentDispatchExecutor = Pick<typeof db, 'select' | 'insert' | 'execute'>;
@@ -68,6 +72,7 @@ export type DocumentCommentDispatchSkipReason =
   | 'deleted'
   | 'posting_only'
   | 'not_mentioned'
+  | 'invoke_not_allowed'
   | 'no_document_access';
 
 export type DispatchedDocumentCommentAgent = {
@@ -106,6 +111,7 @@ export type DispatchMentionedAgentsOnDocumentCommentDeps = {
   publishChannelEvent?: (
     input: PublishAgentChannelEventInput,
   ) => Promise<{ event: unknown; created: boolean }>;
+  canInvokeEmployee?: typeof canActorInvokeEmployee;
 };
 
 export type DocumentCommentThreadSnapshot = {
@@ -251,6 +257,9 @@ async function loadCandidateEmployeesFromDb(
       runtime_kind: agentEmployees.runtime_kind,
       disabled_tools: agentEmployees.disabled_tools,
       is_byoa: agentEmployees.is_byoa,
+      created_by: agentEmployees.created_by,
+      heartbeat_overrides: agentEmployees.heartbeat_overrides,
+      project_ids: agentEmployees.project_ids,
     })
     .from(agentEmployees)
     .where(and(
@@ -312,6 +321,7 @@ export async function dispatchMentionedAgentsOnDocumentComment(
   const loadCandidates = deps.loadCandidateEmployees ?? loadCandidateEmployeesFromDb;
   const getRole = deps.getDocumentRole ?? documentRoleFor;
   const publishEvent = deps.publishChannelEvent ?? publishAgentChannelEvent;
+  const checkInvoke = deps.canInvokeEmployee ?? canActorInvokeEmployee;
 
   const candidates = await loadCandidates(params.orgId, targetUserIds, params.executor);
   const dispatched: DispatchedDocumentCommentAgent[] = [];
@@ -345,6 +355,13 @@ export async function dispatchMentionedAgentsOnDocumentComment(
     }
     if (isPostMessagesOnly(employee.disabled_tools)) {
       skipped.push({ employeeId: employee.id, userId: employee.user_id, reason: 'posting_only' });
+      continue;
+    }
+
+    // Enforce private/team invoke-ACL across document comments as well as chat.
+    // eslint-disable-next-line no-await-in-loop
+    if (!(await checkInvoke(params.orgId, employee, params.actorUserId))) {
+      skipped.push({ employeeId: employee.id, userId: employee.user_id, reason: 'invoke_not_allowed' });
       continue;
     }
 

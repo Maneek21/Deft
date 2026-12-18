@@ -52,6 +52,10 @@ import {
   upsertAttentionItem,
   type AttentionDraft,
 } from '../attention.js';
+import {
+  filterUnclaimedChannelWork,
+  loadActiveLeasedWorkRefs,
+} from '../agent-work-lease.js';
 
 // ─── Cooperative knowledge ────────────────────────────────────────────────
 
@@ -554,6 +558,7 @@ export async function pollPendingWork(
     .select({
       id: agentActions.id,
       user_id: agentActions.user_id,
+      channel_event_id: agentActions.channel_event_id,
       action: agentActions.action,
       params: agentActions.params,
       status: agentActions.approval_status,
@@ -573,6 +578,13 @@ export async function pollPendingWork(
     )
     .orderBy(desc(agentActions.created_at))
     .limit(25);
+  const leased = await loadActiveLeasedWorkRefs(ctx.org_id, ctx.employee_id);
+  const unclaimedPending = filterUnclaimedChannelWork(
+    pending,
+    leased.eventIds,
+    leased.actionIds,
+  );
+  const skippedActiveLeases = pending.length - unclaimedPending.length;
   // M7 fix round 5: a draft's text reaches only its requester. The employee
   // reads as its own user (none found: as nobody), so a person's draft is
   // "Document draft, N bytes".
@@ -584,10 +596,11 @@ export async function pollPendingWork(
   const reader = employee?.user_id ?? '';
 
   return textResult({
-    pending_actions: pending.map((row) => {
-      const { user_id: _requester, ...shown } = documentTextParamsForViewer(row, reader);
+    pending_actions: unclaimedPending.map((row) => {
+      const { user_id: _requester, channel_event_id: _channelEventId, ...shown } = documentTextParamsForViewer(row, reader);
       return shown;
     }),
+    skipped_active_leases: skippedActiveLeases,
   });
 }
 

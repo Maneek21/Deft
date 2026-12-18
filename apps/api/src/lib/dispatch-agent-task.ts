@@ -31,10 +31,11 @@ import { visibleTaskSql } from './task-visibility.js';
 import { parseMentions } from './mentions.js';
 import { removeLegacyMentionTokens } from './legacy-mention-tokens.js';
 import { normalizePlainAgentMentions } from './agent-mention-normalization.js';
+import { canActorInvokeEmployee } from './agent-access-policy.js';
 
 export type AgentTaskDispatchResult =
   | { queued: true; employeeId: string }
-  | { queued: false; reason: 'not_agent' | 'posting_only' | 'project_not_allowed' | 'enqueue_failed' };
+  | { queued: false; reason: 'not_agent' | 'posting_only' | 'project_not_allowed' | 'invoke_not_allowed' | 'enqueue_failed' };
 
 export async function dispatchAgentEmployeeTask(params: {
   taskId: string;
@@ -65,11 +66,19 @@ export async function dispatchAgentEmployeeTask(params: {
     if (assigneeUser?.is_agent && assigneeUser?.agent_employee_id) {
       // A "Post messages only" employee gets no task work (lib/agent-posting-only.ts).
       const [employee] = await db
-        .select({ disabled_tools: agentEmployees.disabled_tools })
+        .select({
+          disabled_tools: agentEmployees.disabled_tools,
+          created_by: agentEmployees.created_by,
+          heartbeat_overrides: agentEmployees.heartbeat_overrides,
+          project_ids: agentEmployees.project_ids,
+        })
         .from(agentEmployees)
         .where(and(eq(agentEmployees.id, assigneeUser.agent_employee_id), eq(agentEmployees.org_id, orgId)))
         .limit(1);
       if (isPostMessagesOnly(employee?.disabled_tools)) return { queued: false, reason: 'posting_only' };
+      if (employee && assignedBy && !(await canActorInvokeEmployee(orgId, employee, assignedBy))) {
+        return { queued: false, reason: 'invoke_not_allowed' };
+      }
       const [task] = await db
         .select({ project_id: tasks.project_id })
         .from(tasks)
@@ -300,6 +309,9 @@ export async function publishTaskCommentMentionsForEmployees(
         is_deleted: agentEmployees.is_deleted,
         runtime_kind: agentEmployees.runtime_kind,
         disabled_tools: agentEmployees.disabled_tools,
+        created_by: agentEmployees.created_by,
+        heartbeat_overrides: agentEmployees.heartbeat_overrides,
+        project_ids: agentEmployees.project_ids,
       })
       .from(agentEmployees)
       .where(and(
@@ -334,6 +346,9 @@ export async function publishTaskCommentMentionsForEmployees(
 
     for (const employee of eligibleEmployees) {
       try {
+        if (!(await canActorInvokeEmployee(params.orgId, employee, params.actorUserId))) {
+          continue;
+        }
         const canAccessProject = await employeeCanAccessProject({
           org_id: params.orgId,
           employee_id: employee.id,

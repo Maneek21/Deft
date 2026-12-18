@@ -1,5 +1,6 @@
 import { and, eq, ne } from 'drizzle-orm';
 import { agentEmployees, spaceMembers, spaces } from '@deft/db/schema';
+import { canActorInvokeEmployee } from './agent-access-policy.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { db } from './db.js';
 import { hasExplicitChatMention, resolveEmployeeThreadFollowTarget } from './employee-thread-follow.js';
@@ -89,6 +90,8 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
       .select({
         id: agentEmployees.id,
         user_id: agentEmployees.user_id,
+        created_by: agentEmployees.created_by,
+        heartbeat_overrides: agentEmployees.heartbeat_overrides,
       })
       .from(agentEmployees)
       .where(and(
@@ -98,11 +101,17 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
         ne(agentEmployees.runtime_kind, 'defty_system'),
         employeeNotPostingOnlyCondition(),
       ));
-    const targets = employees.filter((employee) => (
+    const candidates = employees.filter((employee) => (
       targetUserIds.has(employee.user_id)
       && (!accessibleUserIds || accessibleUserIds.has(employee.user_id))
     ));
-    return { employeeIds: targets.map((employee) => employee.id), isDirect, followed: false };
+    const allowedIds: string[] = [];
+    for (const employee of candidates) {
+      if (await canActorInvokeEmployee(params.orgId, employee, params.actorUserId)) {
+        allowedIds.push(employee.id);
+      }
+    }
+    return { employeeIds: allowedIds, isDirect, followed: false };
   }
 
   // 3) Implicit single-employee thread follow-up for unaddressed thread replies.
@@ -121,7 +130,28 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
       accessibleUserIds,
     });
     if (follow.followEmployeeId) {
-      return { employeeIds: [follow.followEmployeeId], isDirect: false, followed: true };
+      const employeeRows = await db
+        .select({
+          id: agentEmployees.id,
+          user_id: agentEmployees.user_id,
+          created_by: agentEmployees.created_by,
+          heartbeat_overrides: agentEmployees.heartbeat_overrides,
+        })
+        .from(agentEmployees)
+        .where(and(
+          eq(agentEmployees.id, follow.followEmployeeId),
+          eq(agentEmployees.org_id, params.orgId),
+          eq(agentEmployees.is_active, true),
+          eq(agentEmployees.is_deleted, false),
+        ))
+        .limit(1);
+      const followedEmployee = employeeRows.find((row) => row.id === follow.followEmployeeId) ?? employeeRows[0];
+      if (
+        followedEmployee
+        && await canActorInvokeEmployee(params.orgId, followedEmployee, params.actorUserId)
+      ) {
+        return { employeeIds: [follow.followEmployeeId], isDirect: false, followed: true };
+      }
     }
   }
 

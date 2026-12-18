@@ -18,6 +18,10 @@ import { boundMentionAttention } from './mention-attention.js';
 import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
 import { roomReadMarker } from '../room-read-marker.js';
+import {
+  filterUnclaimedChannelWork,
+  loadActiveLeasedWorkRefs,
+} from '../agent-work-lease.js';
 
 /**
  * Phase 12 review fix: before returning any thread content, verify the
@@ -183,6 +187,7 @@ export async function fetchUnread(
     }
 
     const shadowUserId = emp.user_id;
+    const leased = await loadActiveLeasedWorkRefs(ctx.org_id, ctx.employee_id);
 
     // Unread chat messages (spaces the shadow user is a member of, newer than
     // last_read_at, excluding the caller's own posts).
@@ -220,13 +225,20 @@ export async function fetchUnread(
       .orderBy(desc(messages.created_at))
       .limit(limit);
 
-    // Exclude the caller's own shadow-user posts.
+    // Exclude the caller's own shadow-user posts and any messages currently
+    // claimed by an active Agent Channel v2 lease.
     const visibleUnreadRows = unreadRows.filter((r) => r.user_id !== shadowUserId);
+    const unclaimedUnreadRows = filterUnclaimedChannelWork(
+      visibleUnreadRows,
+      leased.eventIds,
+      leased.actionIds,
+      leased.messageIds,
+    );
     const attachmentsByMessage = await manifestsByMessageId({
-      messageIds: visibleUnreadRows.map((row) => row.id),
+      messageIds: unclaimedUnreadRows.map((row) => row.id),
       orgId: ctx.org_id,
     });
-    const unreadMessages = visibleUnreadRows.map((r) => ({
+    const unreadMessages = unclaimedUnreadRows.map((r) => ({
         id: r.id,
         space_id: r.space_id,
         user_id: r.user_id,
@@ -244,6 +256,8 @@ export async function fetchUnread(
       .select({
         id: agentActions.id,
         user_id: agentActions.user_id,
+        channel_event_id: agentActions.channel_event_id,
+        message_id: agentActions.message_id,
         action: agentActions.action,
         params: agentActions.params,
         approval_tier: agentActions.approval_tier,
@@ -264,16 +278,32 @@ export async function fetchUnread(
       .orderBy(desc(agentActions.created_at))
       .limit(25);
 
+    const unclaimedActionRows = filterUnclaimedChannelWork(
+      actionRows,
+      leased.eventIds,
+      leased.actionIds,
+      leased.messageIds,
+    );
+    const skippedActiveLeases =
+      (visibleUnreadRows.length - unclaimedUnreadRows.length)
+      + (actionRows.length - unclaimedActionRows.length);
+
     return textResult({
       unread_messages: unreadMessages,
       // M7 fix round 5: a draft's text reaches only its requester. The
       // employee reads as its own user, so it sees the text of its own
       // drafts only; a person's draft is "Document draft, N bytes".
-      pending_actions: actionRows.map((row) => {
-        const { user_id: _requester, ...shown } = documentTextParamsForViewer(row, shadowUserId);
+      pending_actions: unclaimedActionRows.map((row) => {
+        const {
+          user_id: _requester,
+          channel_event_id: _channelEventId,
+          message_id: _messageId,
+          ...shown
+        } = documentTextParamsForViewer(row, shadowUserId);
         return shown;
       }),
       mention_attention: await boundMentionAttention(ctx),
+      skipped_active_leases: skippedActiveLeases,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

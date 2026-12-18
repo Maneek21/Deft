@@ -1,0 +1,40 @@
+export {
+  AGENT_CHANNEL_DEFAULT_LEASE_MS,
+  AGENT_CHANNEL_PROTOCOL_VERSION,
+  AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES,
+  DEFAULT_ADAPTER_VERSION,
+  DeftAgentBridgeClient,
+  DeftAgentBridgeError,
+  isClaimOrAuthCutoffError,
+  isTransientBridgeError,
+  type AckEventOptions,
+  type AckEventResponse,
+  type AgentChannelAckState,
+  type AgentChannelEvent,
+  type AgentChannelReplyOutcome,
+  type AgentChannelStatusState,
+  type ConnectResponse,
+  type DeftAgentBridgeClientOptions,
+  type FetchLike,
+  type PollEventsOptions,
+  type PollEventsResponse,
+  type PrivateProbeResult,
+  type ReconcileRuntimeAttemptOptions,
+  type ReconcileUncertainHandoffOptions,
+  type RenewLeaseOptions,
+  type ReplyEventOptions,
+  type ReplyEventResponse,
+  type ReportStatusOptions,
+  type ReportStatusResponse,
+  type RunPrivateProbeOptions,
+} from './client.js';
+
+export {
+  DeftAgentBridgeWorker,
+  type AgentBridgeEventHandler,
+  type AgentBridgeHandlerContext,
+  type AgentBridgeHandlerResult,
+  type DeftAgentBridgeWorkerOptions,
+} from './worker.js';
+
+export { runCli, type CliIo } from './cli.js';

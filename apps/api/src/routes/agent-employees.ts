@@ -5,7 +5,14 @@ import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
 import { heldDocumentScopesInTx, isDocumentScope, readDocumentAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
-import { AgentSetGrew, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, type AgentManagementRefusal } from '../lib/agent-management.js';
+import { AgentSetGrew, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, type AgentManagementRefusal } from '../lib/agent-management.js';
+import {
+  AGENT_ACCESS_PRESETS,
+  describeAgentOperatorProfile,
+  mergeAccessPolicyIntoHeartbeatOverrides,
+  previewAccessPresetTransition,
+  type AgentAccessPolicy,
+} from '../lib/agent-access-policy.js';
 import { POST_MESSAGES_ONLY_MARKER, isPostMessagesOnly, unknownReservedDisabledTool } from '../lib/agent-posting-only.js';
 import { lockMembership, recordMembershipChange } from '../lib/membership-guard.js';
 import { accessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
@@ -45,6 +52,7 @@ import {
   agentWebhooks,
   mcpTokens,
   projects,
+  teams,
   mcpConnections,
   moduleInstallations,
   wikiMemorySyncs,
@@ -168,7 +176,11 @@ agentEmployeeRoutes.get('/', async (c) => {
       // Whether the fleet page shows Pause, Resume and Delete to this viewer.
       .then(async (rows) => {
         const ownerOnly = rows.length > 0 ? await ownerOnlyAgentUsers(user.org_id) : new Set<string>();
-        return rows.map((row) => ({ ...employeeForViewer(row, user), management: managementFor(user.role, ownerOnly.has(row.user_id)) }));
+        return rows.map((row) => ({
+          ...employeeForViewer(row, user),
+          management: managementFor(user.role, ownerOnly.has(row.user_id)),
+          access_profile: describeAgentOperatorProfile(row),
+        }));
       });
 
     if (!wantsStats || employees.length === 0) {
@@ -586,7 +598,11 @@ agentEmployeeRoutes.get('/:id', async (c) => {
 
     // Whether the settings page shows management controls to this viewer.
     const management = await agentManagementView({ userId: user.id, orgId: user.org_id, role: user.role }, employee.user_id);
-    return c.json({ ...employeeForViewer(employee, user), management });
+    return c.json({
+      ...employeeForViewer(employee, user),
+      management,
+      access_profile: describeAgentOperatorProfile(employee),
+    });
   } catch (err) {
     console.error('Failed to get agent employee:');
     return c.json({ error: 'Failed to get agent employee', code: 'INTERNAL_ERROR' }, 500);
@@ -3929,6 +3945,183 @@ agentEmployeeRoutes.patch('/:id/document-access', async (c) => {
   } catch (err) {
     console.error('Failed to change agent document access:');
     return c.json({ error: 'Failed to change document access', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+const accessPresetSchema = z.object({
+  preset: z.enum(AGENT_ACCESS_PRESETS),
+  allowed_user_ids: z.array(z.string().min(1)).optional(),
+  allowed_team_ids: z.array(z.string().min(1)).optional(),
+  project_ids: z.array(z.string().min(1)).nullable().optional(),
+  dry_run: z.boolean().optional(),
+});
+
+async function validateAccessPresetReferences(params: {
+  orgId: string;
+  allowedUserIds?: string[];
+  allowedTeamIds?: string[];
+  projectIds?: string[] | null;
+  executor?: Pick<typeof db, 'select'>;
+}): Promise<string | null> {
+  const executor = params.executor ?? db;
+
+  const allowedUserIds = [...new Set(params.allowedUserIds ?? [])];
+  if (allowedUserIds.length > 0) {
+    const rows = await executor
+      .select({ user_id: orgMembers.user_id })
+      .from(orgMembers)
+      .where(and(
+        eq(orgMembers.org_id, params.orgId),
+        eq(orgMembers.is_active, true),
+        inArray(orgMembers.user_id, allowedUserIds),
+      ));
+    if (rows.length !== allowedUserIds.length) {
+      return 'Every allowed_user_id must belong to an active member of this organization';
+    }
+  }
+
+  const allowedTeamIds = [...new Set(params.allowedTeamIds ?? [])];
+  if (allowedTeamIds.length > 0) {
+    const rows = await executor
+      .select({ id: teams.id })
+      .from(teams)
+      .where(and(
+        eq(teams.org_id, params.orgId),
+        eq(teams.is_archived, false),
+        inArray(teams.id, allowedTeamIds),
+      ));
+    if (rows.length !== allowedTeamIds.length) {
+      return 'Every allowed_team_id must reference an active team in this organization';
+    }
+  }
+
+  const projectIds = [...new Set(params.projectIds ?? [])];
+  if (projectIds.length > 0) {
+    const rows = await executor
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(
+        eq(projects.org_id, params.orgId),
+        eq(projects.is_archived, false),
+        eq(projects.is_deleted, false),
+        inArray(projects.id, projectIds),
+      ));
+    if (rows.length !== projectIds.length) {
+      return 'Every project_id must reference an active project in this organization';
+    }
+  }
+
+  return null;
+}
+
+// PUT /api/agent-employees/:id/access-preset — update shared agent invoke preset
+// (private / team / workspace) with optional dry_run diff preview. Preserves
+// existing heartbeat_overrides keys (checklist, cadence_minutes) and never
+// silently widens project_ids or space_ids when omitted.
+agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
+  try {
+    const authorizationError = await requireOwnerOrAdmin(c);
+    if (authorizationError) return authorizationError;
+
+    const user = c.get('user');
+    const id = c.req.param('id');
+    const parsed = accessPresetSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
+    }
+
+    const data = parsed.data;
+    const nextPolicy: AgentAccessPolicy = {
+      preset: data.preset,
+      allowed_user_ids: data.allowed_user_ids,
+      allowed_team_ids: data.allowed_team_ids,
+    };
+
+    if (data.dry_run) {
+      const [existing] = await db
+        .select()
+        .from(agentEmployees)
+        .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false)))
+        .limit(1);
+      if (!existing) {
+        return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
+      }
+      const invalidReference = await validateAccessPresetReferences({
+        orgId: user.org_id,
+        allowedUserIds: data.allowed_user_ids,
+        allowedTeamIds: data.allowed_team_ids,
+        projectIds: data.project_ids,
+        executor: db,
+      });
+      if (invalidReference) {
+        return c.json({ error: invalidReference, code: 'VALIDATION_ERROR' }, 400);
+      }
+      const preview = previewAccessPresetTransition(existing, nextPolicy, data.project_ids);
+      return c.json({ dry_run: true, preview });
+    }
+
+    let managed: Awaited<ReturnType<typeof manageAgent<{
+      updated: typeof agentEmployees.$inferSelect;
+      preview: ReturnType<typeof previewAccessPresetTransition>;
+    }>>>;
+    try {
+      managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+        const [current] = await tx
+          .select()
+          .from(agentEmployees)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false)))
+          .limit(1);
+        if (!current) {
+          refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+        }
+
+        const invalidReference = await validateAccessPresetReferences({
+          orgId: user.org_id,
+          allowedUserIds: data.allowed_user_ids,
+          allowedTeamIds: data.allowed_team_ids,
+          projectIds: data.project_ids,
+          executor: tx,
+        });
+        if (invalidReference) throw new SettingRefused(invalidReference);
+
+        const preview = previewAccessPresetTransition(current, nextPolicy, data.project_ids);
+        const mergedOverrides = mergeAccessPolicyIntoHeartbeatOverrides(current.heartbeat_overrides, nextPolicy);
+        const updates: Partial<typeof agentEmployees.$inferInsert> = {
+          heartbeat_overrides: mergedOverrides,
+        };
+        if (data.project_ids !== undefined) {
+          updates.project_ids = data.project_ids === null ? null : [...new Set(data.project_ids)];
+        }
+
+        const [updated] = await tx
+          .update(agentEmployees)
+          .set(updates)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
+          .returning();
+
+        return {
+          updated: updated ?? { ...current, ...updates },
+          preview,
+        };
+      });
+    } catch (err) {
+      if (err instanceof SettingRefused) return c.json({ error: err.message, code: 'VALIDATION_ERROR' }, 400);
+      throw err;
+    }
+
+    if (!managed.ok) return managementRefused(c, managed);
+    if (data.project_ids !== undefined) {
+      invalidatePlatformContextCacheFor(id);
+    }
+
+    return c.json({
+      ok: true,
+      access_profile: describeAgentOperatorProfile(managed.value.updated),
+      preview: managed.value.preview,
+    });
+  } catch (err) {
+    console.error('Failed to update agent access preset:');
+    return c.json({ error: 'Failed to update agent access preset', code: 'INTERNAL_ERROR' }, 500);
   }
 });
 
