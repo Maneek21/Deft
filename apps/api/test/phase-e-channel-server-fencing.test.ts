@@ -47,7 +47,6 @@ type StoredChannelEvent = {
 
 let tokenRevoked = false;
 let employeePausedOrPostingOnly = false;
-let simulatedNowMs = Date.now();
 const eventsById = new Map<string, StoredChannelEvent>();
 const sentMessages: Array<{ spaceId: string; content: string; parentId?: string | null }> = [];
 const replyAttemptsByKey = new Map<string, { id: string; event_id: string; status: string; response_json?: unknown }>();
@@ -55,14 +54,13 @@ const replyAttemptsByKey = new Map<string, { id: string; event_id: string; statu
 function resetServerState() {
   tokenRevoked = false;
   employeePausedOrPostingOnly = false;
-  simulatedNowMs = Date.now();
   eventsById.clear();
   sentMessages.length = 0;
   replyAttemptsByKey.clear();
 }
 
 function seedChannelEvent(overrides: Partial<StoredChannelEvent> = {}): StoredChannelEvent {
-  const now = new Date(simulatedNowMs);
+  const now = new Date();
   const event: StoredChannelEvent = {
     id: overrides.id ?? 'evt-prod-1',
     org_id: ORG_ID,
@@ -93,18 +91,6 @@ function seedChannelEvent(overrides: Partial<StoredChannelEvent> = {}): StoredCh
   };
   eventsById.set(event.id, event);
   return event;
-}
-
-/**
- * Production claim-fencing rule matching apps/api/src/lib/agent-channel.ts:hasActiveAgentChannelClaim.
- */
-function realHasActiveAgentChannelClaim(
-  event: Pick<StoredChannelEvent, 'claim_token' | 'lease_expires_at'>,
-  claimToken: string | null | undefined,
-): boolean {
-  if (!claimToken || !event.claim_token || event.claim_token !== claimToken) return false;
-  if (!event.lease_expires_at) return false;
-  return event.lease_expires_at.getTime() > simulatedNowMs;
 }
 
 function makeTableSelectChain(cols?: Record<string, unknown>) {
@@ -168,7 +154,7 @@ const mockDb = {
         idempotency_key: String(vals?.idempotency_key ?? vals?.runtime_request_key ?? ''),
         status: 'started',
         request_json: vals?.request_json ?? {},
-        updated_at: new Date(simulatedNowMs),
+        updated_at: new Date(),
       });
       return {
         onConflictDoNothing: () => {
@@ -216,7 +202,7 @@ const mockDb = {
             if (typeof patch.work_outcome === 'string' || patch.work_outcome === null) {
               target.work_outcome = patch.work_outcome;
             }
-            target.updated_at = new Date(simulatedNowMs);
+            target.updated_at = new Date();
           }
           return {
             returning: () => Promise.resolve(target ? [{ ...target }] : []),
@@ -262,6 +248,11 @@ mock.module('../src/lib/db.js', {
     closeDb: async () => undefined,
   },
 });
+
+// Import the REAL production hasActiveAgentChannelClaim implementation (unmocked!)
+// so claim validation uses the exact production code path.
+const realAgentChannelModule = await import('../src/lib/agent-channel.js?real=1');
+const realProductionHasActiveAgentChannelClaim = realAgentChannelModule.hasActiveAgentChannelClaim;
 
 mock.module('../src/lib/agent-channel.js', {
   namedExports: {
@@ -322,25 +313,23 @@ mock.module('../src/lib/agent-channel.js', {
         token_id: 'tok-live-1',
       };
     },
-    hasActiveAgentChannelClaim: (
-      event: Pick<StoredChannelEvent, 'claim_token' | 'lease_expires_at'>,
-      claimToken: string | null | undefined,
-    ) => realHasActiveAgentChannelClaim(event, claimToken),
+    hasActiveAgentChannelClaim: realProductionHasActiveAgentChannelClaim,
     listPendingChannelEvents: async (params: { workerId: string; leaseMs?: number; limit?: number }) => {
       if (employeePausedOrPostingOnly) return [];
+      const nowMs = Date.now();
       const claimed: StoredChannelEvent[] = [];
       for (const evt of eventsById.values()) {
         if (['completed', 'failed', 'cancelled'].includes(evt.status)) continue;
-        const isLeased = Boolean(evt.claim_token && evt.lease_expires_at && evt.lease_expires_at.getTime() > simulatedNowMs);
+        const isLeased = Boolean(evt.claim_token && evt.lease_expires_at && evt.lease_expires_at.getTime() > nowMs);
         if (isLeased) continue;
         const leaseMs = Math.min(Math.max(params.leaseMs ?? 120_000, 1), 600_000);
         evt.status = evt.status === 'pending' ? 'delivered' : evt.status;
         evt.claim_owner = params.workerId;
         evt.claim_token = `tok-${params.workerId}-${crypto.randomUUID().slice(0, 8)}`;
-        evt.claimed_at = new Date(simulatedNowMs);
-        evt.lease_expires_at = new Date(simulatedNowMs + leaseMs);
+        evt.claimed_at = new Date(nowMs);
+        evt.lease_expires_at = new Date(nowMs + leaseMs);
         evt.delivery_count += 1;
-        evt.delivered_at = evt.delivered_at ?? new Date(simulatedNowMs);
+        evt.delivered_at = evt.delivered_at ?? new Date(nowMs);
         lastSelectedEventId = evt.id;
         claimed.push({ ...evt });
         if (claimed.length >= (params.limit ?? 1)) break;
@@ -350,10 +339,11 @@ mock.module('../src/lib/agent-channel.js', {
     renewAgentChannelEventLease: async (params: { eventId: string; claimToken: string; leaseMs?: number }) => {
       const evt = eventsById.get(params.eventId);
       if (!evt || employeePausedOrPostingOnly) return null;
-      if (!realHasActiveAgentChannelClaim(evt, params.claimToken)) return null;
+      if (!realProductionHasActiveAgentChannelClaim(evt, params.claimToken)) return null;
+      const nowMs = Date.now();
       const leaseMs = Math.min(Math.max(params.leaseMs ?? 120_000, 1), 600_000);
-      evt.lease_expires_at = new Date(simulatedNowMs + leaseMs);
-      evt.updated_at = new Date(simulatedNowMs);
+      evt.lease_expires_at = new Date(nowMs + leaseMs);
+      evt.updated_at = new Date(nowMs);
       return { ...evt };
     },
     touchAgentChannelConnection: async () => ({ id: 'conn-1', status: 'connected' }),
@@ -376,7 +366,7 @@ mock.module('../src/lib/mcp-tools/writes.js', {
             user_id: AGENT_USER_ID,
             content: args.content,
             parent_id: args.parentId ?? null,
-            created_at: new Date(simulatedNowMs).toISOString(),
+            created_at: new Date().toISOString(),
           }),
         }],
       };
@@ -434,7 +424,7 @@ function makeAppFetch(app: Hono): FetchLike {
 }
 
 describe('Phase E — Production Agent Channel v2 Server Fencing & Revocation Enforcement', () => {
-  test('production agentChannelRoutes enforces 409 STALE_CLAIM fencing between independent bridge workers so only the active lease commits a reply', async () => {
+  test('two real DeftAgentBridgeWorker instances against production agentChannelRoutes + real hasActiveAgentChannelClaim enforce 409 STALE_CLAIM fencing so only active Worker B commits a reply', async () => {
     resetServerState();
     seedChannelEvent({ id: 'evt-fence-prod-1' });
     const app = createProductionChannelApp();
@@ -453,54 +443,83 @@ describe('Phase E — Production Agent Channel v2 Server Fencing & Revocation En
       fetchImpl: appFetch,
     });
 
-    // 1) Worker A polls and claims the event via real GET /api/agent-channel/v1/events
-    const polledA = await clientA.pollEvents({ limit: 1, leaseMs: 30_000 });
-    assert.equal(polledA.events.length, 1);
-    const claimTokenA = polledA.events[0]!.claim_token!;
-    assert.ok(claimTokenA.startsWith('tok-worker-a-'));
-
-    // 2) Worker A acknowledges via real POST /api/agent-channel/v1/ack
-    const ackA = await clientA.ackEvent({
-      eventId: 'evt-fence-prod-1',
-      claimToken: claimTokenA,
-      state: 'received',
-      leaseMs: 30_000,
+    let workerAEntered!: () => void;
+    const workerAEnteredPromise = new Promise<void>((resolve) => {
+      workerAEntered = resolve;
     });
-    assert.equal(ackA.ok, true);
+    let workerAClaimToken = '';
+    let workerAAborted = false;
+    const workerAErrors: Array<{ phase: string; status?: number; code?: string }> = [];
 
-    // 3) Lease expires and Worker B takes over via real GET /api/agent-channel/v1/events
-    simulatedNowMs += 45_000;
-    const polledB = await clientB.pollEvents({ limit: 1, leaseMs: 60_000 });
-    assert.equal(polledB.events.length, 1);
-    const claimTokenB = polledB.events[0]!.claim_token!;
-    assert.notEqual(claimTokenB, claimTokenA);
+    const workerA = new DeftAgentBridgeWorker({
+      client: clientA,
+      leaseMs: 120,
+      replyMaxAttempts: 2,
+      replyRetryBaseDelayMs: 5,
+      onError: (err: any, ctx) => {
+        workerAErrors.push({ phase: ctx.phase, status: err?.status, code: err?.code });
+      },
+      handler: async (event, ctx) => {
+        workerAClaimToken = event.claim_token ?? '';
+        workerAEntered();
+        await new Promise<void>((resolve) => {
+          if (ctx.signal.aborted) {
+            workerAAborted = true;
+            resolve();
+            return;
+          }
+          ctx.signal.addEventListener('abort', () => {
+            workerAAborted = true;
+            resolve();
+          }, { once: true });
+          setTimeout(resolve, 600);
+        });
+        return { content: 'Stale reply from worker-a that MUST NOT land', outcome: 'completed' };
+      },
+    });
 
-    // 4) Stale Worker A attempts to renew via real POST /status -> production server rejects 409 STALE_CLAIM
-    await assert.rejects(
-      () => clientA.renewLease({ eventId: 'evt-fence-prod-1', claimToken: claimTokenA, leaseMs: 60_000 }),
-      (err: any) => err?.status === 409 && err?.code === 'STALE_CLAIM',
+    const workerB = new DeftAgentBridgeWorker({
+      client: clientB,
+      leaseMs: 60_000,
+      replyMaxAttempts: 2,
+      replyRetryBaseDelayMs: 5,
+      handler: async () => ({
+        content: 'Authoritative reply from worker-b',
+        outcome: 'completed',
+      }),
+    });
+
+    // 1) Start Worker A; it polls GET /events, acks POST /ack, and begins executing its handler.
+    const workerARun = workerA.runOnce();
+    await workerAEnteredPromise;
+    assert.ok(workerAClaimToken.startsWith('tok-worker-a-'));
+
+    // 2) Expire Worker A's stored lease and have real Worker B take over via GET /events -> POST /ack -> POST /reply!
+    const stored = eventsById.get('evt-fence-prod-1')!;
+    stored.lease_expires_at = new Date(Date.now() - 1_000);
+    const workerBCount = await workerB.runOnce();
+    assert.equal(workerBCount, 1);
+
+    // 3) Wait for Worker A to hit real POST /status -> 409 STALE_CLAIM from production agentChannelRoutes and abort.
+    await workerARun;
+    assert.equal(workerAAborted, true, 'Worker A ctx.signal must abort on 409 STALE_CLAIM from production /status');
+    assert.ok(
+      workerAErrors.some((e) => e.status === 409 && e.code === 'STALE_CLAIM'),
+      `Expected production 409 STALE_CLAIM error on Worker A, got ${JSON.stringify(workerAErrors)}`,
     );
 
-    // 5) Stale Worker A attempts to post reply directly via real POST /reply -> production server rejects 409 STALE_CLAIM!
+    // 4) Direct stale reply attempt by Worker A is ALSO fenced by real hasActiveAgentChannelClaim in POST /reply!
     await assert.rejects(
       () => clientA.replyEvent({
         eventId: 'evt-fence-prod-1',
-        claimToken: claimTokenA,
-        content: 'Stale reply from worker-a that MUST NOT land',
-        idempotencyKey: 'reply:evt-fence-prod-1:worker-a',
+        claimToken: workerAClaimToken,
+        content: 'Late stale reply from worker-a',
+        idempotencyKey: 'reply:evt-fence-prod-1:worker-a-late',
       }),
       (err: any) => err?.status === 409 && err?.code === 'STALE_CLAIM',
     );
-    assert.equal(sentMessages.length, 0, 'Stale worker-a must not write any message');
 
-    // 6) Active Worker B replies via real POST /reply -> succeeds and writes exactly ONE durable reply
-    const replyB = await clientB.replyEvent({
-      eventId: 'evt-fence-prod-1',
-      claimToken: claimTokenB,
-      content: 'Authoritative reply from worker-b',
-      idempotencyKey: 'reply:evt-fence-prod-1:worker-b',
-    });
-    assert.equal(replyB.ok, true);
+    // 5) Exactly ONE durable message committed — from active Worker B.
     assert.equal(sentMessages.length, 1);
     assert.equal(sentMessages[0]?.content, 'Authoritative reply from worker-b');
   });

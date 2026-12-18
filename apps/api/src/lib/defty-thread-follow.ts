@@ -24,7 +24,9 @@ export function hasExplicitNonDeftyHandleMention(content: string): boolean {
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`[^`]*`/g, ' ');
   const plain = removeLegacyMentionTokens(withoutCode);
-  const re = /(^|[^\p{L}\p{M}\p{N}_.-])@([a-z0-9][a-z0-9_-]*)(?![\p{L}\p{M}\p{N}_.-])/giu;
+  // Exclude email addresses (prefix char or `.domain` label after handle),
+  // while matching sentence-ending punctuation like "Please check this @claude.".
+  const re = /(^|[^\p{L}\p{M}\p{N}_.-])@([a-z0-9][a-z0-9_-]*)(?![\p{L}\p{M}\p{N}_-])(?!\.[a-z0-9])/giu;
   for (const match of plain.matchAll(re)) {
     const token = (match[2] ?? '').toLowerCase();
     if (!token || DEFTY_HANDLE_TOKENS.has(token)) continue;

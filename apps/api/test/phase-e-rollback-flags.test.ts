@@ -742,10 +742,12 @@ describe('Independent rollback rehearsals (disable one route while keeping the o
     const now = new Date('2026-06-01T12:05:00.000Z');
     const recentDeftyAt = new Date('2026-06-01T12:04:00.000Z');
 
-    // Plain @claude / @chatgpt addresses another handle (outside code/emails); @defty / @agent do not.
+    // Plain @claude / @chatgpt addresses another handle (including sentence-final punctuation); @defty / @agent / emails / code do not.
     assert.equal(hasExplicitNonDeftyHandleMention('@claude please review this brief'), true);
+    assert.equal(hasExplicitNonDeftyHandleMention('Please check this @claude.'), true);
     assert.equal(hasExplicitNonDeftyHandleMention('hey @chatgpt summarize this'), true);
     assert.equal(hasExplicitNonDeftyHandleMention('@defty please help'), false);
+    assert.equal(hasExplicitNonDeftyHandleMention('Please check this @defty.'), false);
     assert.equal(hasExplicitNonDeftyHandleMention('email ops@claude.ai about it'), false);
     assert.equal(hasExplicitNonDeftyHandleMention('check `@claude` in code'), false);
 
@@ -778,7 +780,7 @@ describe('Independent rollback rehearsals (disable one route while keeping the o
         );
         assert.equal(unaddressedFollow, true);
 
-        // Explicitly addressing @claude when handle aliases are disabled MUST NOT wake Defty via implicit follow-up!
+        // Explicitly addressing @claude (including sentence-final "@claude.") when handle aliases are disabled MUST NOT wake Defty via implicit follow-up!
         const disabledAliasFollow = await shouldFollowThread(
           {
             orgId: 'org_acme',
@@ -793,6 +795,21 @@ describe('Independent rollback rehearsals (disable one route while keeping the o
           { loadContext, now: () => now },
         );
         assert.equal(disabledAliasFollow, false);
+
+        const trailingPeriodFollow = await shouldFollowThread(
+          {
+            orgId: 'org_acme',
+            spaceId: 'space_gen',
+            triggerMessageId: 'msg_4',
+            spaceType: 'public',
+            parentId: 'msg_1',
+            authorId: 'user_alex',
+            content: 'Please check this @claude.',
+            mentionsHuman: false,
+          },
+          { loadContext, now: () => now },
+        );
+        assert.equal(trailingPeriodFollow, false);
 
         // Verify defty-wake.ts gates handle-route processing with isHandleRouteAliasesEnabled()
         // BEFORE calling ensureDeftyMembership and suppresses implicit follow-up in planDeftyWake.
