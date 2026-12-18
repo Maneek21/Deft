@@ -45,6 +45,8 @@ export type { ModelRoute } from '@deft/shared';
 export type OrgAIConfigStored = {
   api_keys?: Partial<Record<LLMProvider, string>>; // values are encrypted
   ai_models?: Partial<Record<LLMTask, ModelRoute>>;
+  /** Optional admin-configured workspace handle routes (e.g., claude, chatgpt) routed through Defty. */
+  handle_routes?: Record<string, ModelRoute>;
   ollama_url?: string;
   /** Stored key ID and refusal ID, separated by a colon. Older notices have only the key ID. */
   refused_keys?: Partial<Record<KeyedAiProvider, string>>;
@@ -53,12 +55,14 @@ export type OrgAIConfigStored = {
 export type OrgAIConfigRuntime = {
   api_keys?: Partial<Record<LLMProvider, string>>; // values are PLAIN
   ai_models?: Partial<Record<LLMTask, ModelRoute>>;
+  handle_routes?: Record<string, ModelRoute>;
   ollama_url?: string;
 };
 
 export type OrgAIConfigMasked = {
   api_keys: Record<LLMProvider, { configured: boolean; mask: string | null }>;
   ai_models: Partial<Record<LLMTask, ModelRoute>>;
+  handle_routes: Record<string, ModelRoute>;
   ollama_url: string | null;
   /** True when the env has a usable fallback for that provider. */
   env_fallback: Record<LLMProvider, boolean>;
@@ -129,6 +133,7 @@ export function decodeOrgAIConfig(stored: OrgAIConfigStored): OrgAIConfigRuntime
   return {
     api_keys,
     ai_models: stored.ai_models,
+    handle_routes: stored.handle_routes,
     ollama_url: stored.ollama_url,
   };
 }
@@ -445,6 +450,7 @@ export async function getOrgAIConfigMasked(orgId: string): Promise<OrgAIConfigMa
   return {
     api_keys,
     ai_models: stored.ai_models ?? {},
+    handle_routes: stored.handle_routes ?? {},
     ollama_url: stored.ollama_url ?? null,
     env_fallback: {
       anthropic: Boolean(env.ANTHROPIC_API_KEY?.trim()),

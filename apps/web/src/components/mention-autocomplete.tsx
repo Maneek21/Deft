@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useState, useRef, useCallback, type CSSProperties } from 'react';
+import Link from 'next/link';
 import { api, isSameWebSession } from '@/lib/api';
 import { broadcastMentionOptions, matchingMentionGroups, type MentionGroup, type MentionSelection } from '@/lib/mention-suggestions';
 import { AtSign, Users } from 'lucide-react';
@@ -13,9 +14,25 @@ type Member = {
   name: string;
   avatar_url: string | null;
   kind?: 'human' | 'agent' | 'system';
+  agent_slug?: string | null;
+  agent_wake_mode?: string | null;
+  agent_is_active?: boolean | null;
+  agent_runtime_kind?: string | null;
 };
 
 type ApiMember = Omit<Member, 'avatar_url'> & { avatar_url?: string | null; avatar?: string | null };
+
+const COMMON_UNBOUND_AI_HANDLES = ['claude', 'chatgpt'] as const;
+
+function agentAvailabilityLabel(agent: Member, isDefty: boolean): string {
+  if (isDefty) return 'Built-in';
+  if (agent.agent_is_active === false) return 'Paused';
+  if (agent.agent_wake_mode === 'manual') return 'Manual pickup';
+  if (agent.agent_wake_mode === 'external_chat' || agent.agent_wake_mode === 'webhook' || agent.agent_wake_mode === 'polling') {
+    return 'Listener';
+  }
+  return 'Agent';
+}
 
 type Props = {
   query: string;
@@ -91,6 +108,10 @@ function normalizeMembers(list: ApiMember[]): Member[] {
     name: member.name,
     avatar_url: member.avatar_url ?? member.avatar ?? null,
     kind: member.kind,
+    agent_slug: member.agent_slug ?? null,
+    agent_wake_mode: member.agent_wake_mode ?? null,
+    agent_is_active: member.agent_is_active ?? null,
+    agent_runtime_kind: member.agent_runtime_kind ?? null,
   }));
 }
 
@@ -145,12 +166,23 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
   const lowerQuery = query.toLowerCase();
   const filtered = members.filter((m) =>
     m.name.toLowerCase().includes(lowerQuery)
+    || (m.agent_slug?.toLowerCase().includes(lowerQuery) ?? false)
   );
 
   // Partition by kind: humans first, agents second (incl. Defty + BYOA), special last.
   const humans = filtered.filter((m) => m.kind !== 'agent');
   const agents = filtered.filter((m) => m.kind === 'agent');
   const matchingGroups = peopleOnly ? [] : matchingMentionGroups(groups, query);
+
+  const unboundAiHandle = lowerQuery.length >= 3
+    ? COMMON_UNBOUND_AI_HANDLES.find(
+      (handle) =>
+        handle.startsWith(lowerQuery)
+        && !filtered.some(
+          (m) => m.name.toLowerCase() === handle || m.agent_slug?.toLowerCase() === handle,
+        ),
+    ) ?? null
+    : null;
 
   const specialOptions = peopleOnly ? [] : broadcastMentionOptions(query, { directMessage: noBroadcast })
     .map((name) => ({ id: name, name }));
@@ -251,7 +283,7 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [onClose]);
 
-  if (allOptions.length === 0) return null;
+  if (allOptions.length === 0 && !unboundAiHandle) return null;
 
   return (
     <div
@@ -282,6 +314,8 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
       )}
       {agents.map((agent, i) => {
         const idx = humans.length + i;
+        const isDefty = agent.id === deftyUserId;
+        const availability = agentAvailabilityLabel(agent, isDefty);
         return (
           <button
             key={agent.id}
@@ -290,12 +324,43 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
             className={optionClass(selectedIndex === idx)}
             onMouseEnter={() => setSelectedIndex(idx)}
           >
-            <PersonAvatar name={agent.name} avatarUrl={agent.avatar_url} kind={agent.kind} isDefty={agent.id === deftyUserId} size={24} fontSize={10} />
-            <span className="min-w-0 truncate">{agent.name}</span>
-            <AIBadge className="ml-auto" />
+            <PersonAvatar name={agent.name} avatarUrl={agent.avatar_url} kind={agent.kind} isDefty={isDefty} size={24} fontSize={10} />
+            <span className="min-w-0">
+              <span className="block truncate">{agent.name}</span>
+              {agent.agent_slug && agent.agent_slug.toLowerCase() !== agent.name.toLowerCase() && (
+                <span className="block truncate text-[11px] font-normal leading-4" style={{ color: 'var(--outline)' }}>
+                  @{agent.agent_slug}
+                </span>
+              )}
+            </span>
+            <span className="ml-auto flex items-center gap-1.5 flex-shrink-0">
+              <span className="text-[11px] font-normal" style={{ color: 'var(--outline)' }}>{availability}</span>
+              <AIBadge />
+            </span>
           </button>
         );
       })}
+      {unboundAiHandle && (
+        <div
+          className="mx-1 my-1 rounded-md px-2 py-1.5 text-[12px] leading-snug"
+          style={{ background: 'var(--surface-container)', color: 'var(--on-surface-variant)' }}
+        >
+          <p className="font-medium" style={{ color: 'var(--on-surface)' }}>
+            @{unboundAiHandle} is not set up to answer inside Deft
+          </p>
+          <p className="mt-0.5 text-[11px]">
+            Use Deft from your own app via{' '}
+            <Link href="/settings/mcp-access" className="underline" onClick={onClose}>
+              Personal AI connections
+            </Link>{' '}
+            (does not listen for @mentions here), or ask an admin in{' '}
+            <Link href="/settings/ai" className="underline" onClick={onClose}>
+              Settings &rarr; AI
+            </Link>
+            .
+          </p>
+        </div>
+      )}
       {matchingGroups.map((group, i) => {
         const idx = humans.length + agents.length + i;
         return (

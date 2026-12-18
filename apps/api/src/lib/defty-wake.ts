@@ -17,7 +17,8 @@ import { db } from './db.js';
 import { DEFTY_EMAIL, ensureDeftyMembership } from './ensure-defty-membership.js';
 import { BROADCAST_HANDLES, parseMentions } from './mentions.js';
 import { hasCanonicalDeftyMention, removeLegacyMentionTokens } from './legacy-mention-tokens.js';
-import { resolveReasonProvider, type ResolvedReasonProvider } from './org-ai-config.js';
+import { getOrgAIConfig, resolveReasonProvider, type ResolvedReasonProvider } from './org-ai-config.js';
+import { formatProviderUnavailableReply, normalizeWorkspaceHandleMentions } from './mention-handle-routing.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
 import { loadThreadFollowContext, shouldFollowThread } from './defty-thread-follow.js';
 import { isPrivateDeftySpace } from './app-private-defty-message-guard.js';
@@ -127,16 +128,43 @@ export async function normalizeChatMentions(orgId: string, content: string): Pro
         eq(orgMembers.is_active, true),
         eq(users.kind, 'human'),
       ));
+    const activeEmployees = agentIdentities.flatMap((agent) => agent.userId ? [{
+      userId: agent.userId,
+      name: agent.name,
+      slug: agent.slug,
+    }] : []);
+    const competingHumanNames = humanNames.map((human) => human.name);
     const plainAgentMentions = normalizePlainAgentMentions(
       normalizedContent,
-      agentIdentities.flatMap((agent) => agent.userId ? [{
-        userId: agent.userId,
-        name: agent.name,
-        slug: agent.slug,
-      }] : []),
-      humanNames.map((human) => human.name),
+      activeEmployees,
+      competingHumanNames,
     );
     normalizedContent = plainAgentMentions.content;
+
+    // Optional admin-configured workspace handle routes (e.g. @claude, @chatgpt)
+    // resolve via Defty only when explicitly configured and collision-free.
+    // Unbound handles remain plain text with zero silent substitution.
+    const remainingPlain = removeLegacyMentionTokens(normalizedContent);
+    if (/(^|[^a-z0-9_])@[a-z0-9_-]/i.test(remainingPlain)) {
+      const orgAiConfig = await getOrgAIConfig(orgId).catch(() => null);
+      const handleRoutes = orgAiConfig?.handle_routes;
+      if (handleRoutes && Object.keys(handleRoutes).length > 0) {
+        const hasConfiguredToken = Object.keys(handleRoutes).some((key) =>
+          new RegExp(`(^|[^a-z0-9_])@${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9_-])`, 'i').test(remainingPlain),
+        );
+        if (hasConfiguredToken) {
+          const deftyUserId = await ensureDeftyMembership(orgId);
+          const routed = normalizeWorkspaceHandleMentions({
+            content: normalizedContent,
+            workspaceHandleRoutes: handleRoutes,
+            activeEmployees,
+            humanNames: competingHumanNames,
+            deftyUserId,
+          });
+          normalizedContent = routed.content;
+        }
+      }
+    }
   }
   return { ok: true, content: normalizedContent };
 }
@@ -348,6 +376,14 @@ async function postProviderUnavailableReply(
     .from(spaces)
     .where(eq(spaces.id, input.spaceId))
     .limit(1);
+  const [senderMembership] = await db.select({ role: orgMembers.role })
+    .from(orgMembers)
+    .where(and(
+      eq(orgMembers.org_id, input.orgId),
+      eq(orgMembers.user_id, input.userId),
+      eq(orgMembers.is_active, true),
+    ))
+    .limit(1);
   const isDmLike = spaceRow?.type === 'dm' || spaceRow?.type === 'group_dm' || spaceRow?.type === 'agent_conversation';
   const replyParentId = isDmLike ? (input.parentId ?? null) : (input.parentId || input.messageId);
   const deftyUserId = await ensureDeftyMembership(input.orgId);
@@ -355,7 +391,11 @@ async function postProviderUnavailableReply(
     org_id: input.orgId,
     space_id: input.spaceId,
     user_id: deftyUserId,
-    content: `I need a usable reasoning model before I can answer. The current Defty reasoning route resolves to ${providerReason.provider}, but no usable ${providerReason.provider === 'ollama' ? 'Ollama endpoint' : 'API key'} is configured. Ask an admin to configure a reasoning provider in Settings > AI.`,
+    content: formatProviderUnavailableReply({
+      role: senderMembership?.role ?? null,
+      provider: providerReason.provider,
+      model: providerReason.model,
+    }),
     parent_id: replyParentId,
     metadata: {
       is_agent_reply: true,

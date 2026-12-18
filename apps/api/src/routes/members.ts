@@ -870,9 +870,21 @@ memberRoutes.get('/', async (c) => {
       status_text: users.status_text,
       status_expires_at: users.status_expires_at,
       role: orgMembers.role,
+      agent_slug: agentEmployees.slug,
+      agent_wake_mode: agentEmployees.wake_mode,
+      agent_is_active: agentEmployees.is_active,
+      agent_runtime_kind: agentEmployees.runtime_kind,
     })
       .from(orgMembers)
       .innerJoin(users, eq(orgMembers.user_id, users.id))
+      .leftJoin(
+        agentEmployees,
+        and(
+          eq(agentEmployees.user_id, users.id),
+          eq(agentEmployees.org_id, user.org_id),
+          eq(agentEmployees.is_deleted, false),
+        ),
+      )
       .where(
         and(
           eq(orgMembers.org_id, user.org_id),
