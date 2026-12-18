@@ -84,6 +84,7 @@ export interface PollEventsOptions {
   limit?: number;
   leaseMs?: number;
   cursor?: string | null;
+  kind?: 'certification.challenge';
   signal?: AbortSignal;
 }
 
@@ -161,6 +162,8 @@ export interface ReportStatusResponse {
   state: AgentChannelStatusState;
   detail: string | null;
   connection?: Record<string, unknown> | null;
+  lease_expires_at?: string | null;
+  event?: Partial<AgentChannelEvent>;
 }
 
 export interface ReconcileUncertainHandoffOptions {
@@ -178,6 +181,18 @@ export interface ReconcileRuntimeAttemptOptions {
   runtimeRequestKey: string;
   signal?: AbortSignal;
 }
+
+export type ReconcileOptions = ReconcileRuntimeAttemptOptions;
+
+export interface ReconcileRuntimeAttemptResponse {
+  ok: boolean;
+  runtime_request_key: string;
+  attempt_started_at?: string;
+  has_durable_effects: boolean;
+  effects?: Record<string, unknown>;
+}
+
+export type ReconcileResponse = ReconcileRuntimeAttemptResponse;
 
 export interface RunPrivateProbeOptions {
   timeoutMs?: number;
@@ -203,17 +218,51 @@ export interface DeftAgentBridgeClientOptions {
   fetchImpl?: FetchLike;
 }
 
+export function redactSecrets(text: string, extraSecret?: string): string {
+  let output = text;
+  if (extraSecret && extraSecret.length > 0) {
+    output = output.split(extraSecret).join('[REDACTED]');
+  }
+  output = output.replace(
+    /\bBearer\s+(?!token\b|tokens\b|header\b|headers\b|auth\b|authentication\b)[^\s"'`<>]+/gi,
+    'Bearer [REDACTED]',
+  );
+  output = output.replace(/deft_ch_[A-Za-z0-9_-]+/g, '[REDACTED]');
+  return output;
+}
+
+export function redactValue(value: unknown, extraSecret?: string, seen = new WeakSet<object>()): unknown {
+  if (typeof value === 'string') {
+    return redactSecrets(value, extraSecret);
+  }
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (seen.has(value)) {
+    return '[Circular]';
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => redactValue(item, extraSecret, seen));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] = redactValue(v, extraSecret, seen);
+  }
+  return out;
+}
+
 export class DeftAgentBridgeError extends Error {
   readonly status: number;
   readonly code: string;
   readonly body: unknown;
 
   constructor(message: string, status: number, code: string, body?: unknown) {
-    super(message);
+    super(redactSecrets(message));
     this.name = 'DeftAgentBridgeError';
     this.status = status;
-    this.code = code;
-    this.body = body ?? null;
+    this.code = redactSecrets(code);
+    this.body = body === undefined ? null : redactValue(body);
   }
 }
 
@@ -226,12 +275,18 @@ export function isClaimOrAuthCutoffError(error: unknown): boolean {
 
 export function isTransientBridgeError(error: unknown): boolean {
   if (error instanceof DeftAgentBridgeError) {
+    if (error.code === 'INVALID_RESPONSE') return false;
+    if (error.status === 409 && error.code === 'IDEMPOTENCY_IN_PROGRESS') return true;
     return error.status === 429 || error.status >= 500;
   }
   if (error instanceof Error && error.name === 'AbortError') {
     return false;
   }
   return error instanceof Error;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function compactObject(input: Record<string, unknown>): Record<string, unknown> {
@@ -255,7 +310,6 @@ function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
       signal?.removeEventListener('abort', onAbort);
       resolve();
     }, ms);
-    timer.unref?.();
     const onAbort = () => {
       clearTimeout(timer);
       reject(signal?.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
@@ -298,6 +352,10 @@ export class DeftAgentBridgeClient {
     }
   }
 
+  redact(text: string): string {
+    return redactSecrets(text, this.#channelToken);
+  }
+
   async connect(options?: { signal?: AbortSignal }): Promise<ConnectResponse> {
     const query = new URLSearchParams({
       worker_id: this.workerId,
@@ -308,7 +366,18 @@ export class DeftAgentBridgeClient {
     if (this.callerEmployeeSlug) {
       query.set('caller_employee_slug', this.callerEmployeeSlug);
     }
-    return this.#requestJson<ConnectResponse>('GET', `/connect?${query.toString()}`, undefined, options?.signal);
+    return this.#requestJson<ConnectResponse>(
+      'GET',
+      `/connect?${query.toString()}`,
+      undefined,
+      options?.signal,
+      (data) => {
+        if (data.ok !== true || typeof data.protocol_version !== 'string' || !Array.isArray(data.capabilities)) {
+          return 'expected { ok: true, protocol_version: string, capabilities: array }';
+        }
+        return null;
+      },
+    );
   }
 
   async pollEvents(options?: PollEventsOptions): Promise<PollEventsResponse> {
@@ -327,10 +396,24 @@ export class DeftAgentBridgeClient {
     if (options?.cursor) {
       query.set('cursor', options.cursor);
     }
+    if (options?.kind) {
+      query.set('kind', options.kind);
+    }
     if (this.callerEmployeeSlug) {
       query.set('caller_employee_slug', this.callerEmployeeSlug);
     }
-    return this.#requestJson<PollEventsResponse>('GET', `/events?${query.toString()}`, undefined, options?.signal);
+    return this.#requestJson<PollEventsResponse>(
+      'GET',
+      `/events?${query.toString()}`,
+      undefined,
+      options?.signal,
+      (data) => {
+        if (data.ok !== true || !Array.isArray(data.events)) {
+          return 'expected { ok: true, events: array }';
+        }
+        return null;
+      },
+    );
   }
 
   async ackEvent(options: AckEventOptions): Promise<AckEventResponse> {
@@ -346,7 +429,18 @@ export class DeftAgentBridgeClient {
       error: options.error,
       caller_employee_slug: this.callerEmployeeSlug,
     });
-    return this.#requestJson<AckEventResponse>('POST', '/ack', body, options.signal);
+    return this.#requestJson<AckEventResponse>(
+      'POST',
+      '/ack',
+      body,
+      options.signal,
+      (data) => {
+        if (data.ok !== true || !isRecord(data.event)) {
+          return 'expected { ok: true, event: object }';
+        }
+        return null;
+      },
+    );
   }
 
   /**
@@ -379,7 +473,18 @@ export class DeftAgentBridgeClient {
       runtime_response_id: options.runtimeResponseId,
       caller_employee_slug: this.callerEmployeeSlug,
     });
-    return this.#requestJson<ReplyEventResponse>('POST', '/reply', body, options.signal);
+    return this.#requestJson<ReplyEventResponse>(
+      'POST',
+      '/reply',
+      body,
+      options.signal,
+      (data) => {
+        if (data.ok !== true) {
+          return 'expected { ok: true }';
+        }
+        return null;
+      },
+    );
   }
 
   async reportStatus(options: ReportStatusOptions): Promise<ReportStatusResponse> {
@@ -392,17 +497,43 @@ export class DeftAgentBridgeClient {
       worker_id: options.workerId ?? this.workerId,
       caller_employee_slug: this.callerEmployeeSlug,
     });
-    return this.#requestJson<ReportStatusResponse>('POST', '/status', body, options.signal);
+    return this.#requestJson<ReportStatusResponse>(
+      'POST',
+      '/status',
+      body,
+      options.signal,
+      (data) => {
+        if (data.ok !== true) {
+          return 'expected { ok: true }';
+        }
+        return null;
+      },
+    );
   }
 
-  async reconcileRuntimeAttempt(options: ReconcileRuntimeAttemptOptions): Promise<Record<string, unknown>> {
+  async reconcile(options: ReconcileRuntimeAttemptOptions): Promise<ReconcileRuntimeAttemptResponse> {
     const body = compactObject({
       event_id: options.eventId,
       claim_token: options.claimToken,
       runtime_request_key: options.runtimeRequestKey,
       caller_employee_slug: this.callerEmployeeSlug,
     });
-    return this.#requestJson<Record<string, unknown>>('POST', '/reconcile', body, options.signal);
+    return this.#requestJson<ReconcileRuntimeAttemptResponse>(
+      'POST',
+      '/reconcile',
+      body,
+      options.signal,
+      (data) => {
+        if (data.ok !== true || typeof data.has_durable_effects !== 'boolean') {
+          return 'expected { ok: true, has_durable_effects: boolean }';
+        }
+        return null;
+      },
+    );
+  }
+
+  async reconcileRuntimeAttempt(options: ReconcileRuntimeAttemptOptions): Promise<ReconcileRuntimeAttemptResponse> {
+    return this.reconcile(options);
   }
 
   async reconcileUncertainHandoff(options: ReconcileUncertainHandoffOptions): Promise<AckEventResponse> {
@@ -429,8 +560,9 @@ export class DeftAgentBridgeClient {
       }
 
       const polled = await this.pollEvents({
-        limit: 10,
+        limit: 1,
         leaseMs,
+        kind: 'certification.challenge',
         signal: options?.signal,
       });
 
@@ -449,7 +581,7 @@ export class DeftAgentBridgeClient {
             'Certification challenge event did not include a claim_token',
             500,
             'MISSING_CLAIM_TOKEN',
-            challenge,
+            redactValue(challenge, this.#channelToken),
           );
         }
 
@@ -497,7 +629,9 @@ export class DeftAgentBridgeClient {
     path: string,
     body?: Record<string, unknown>,
     signal?: AbortSignal,
+    validate?: (data: Record<string, unknown>) => string | null,
   ): Promise<T> {
+    const endpoint = path.split('?')[0] ?? path;
     const url = `${this.channelUrl}${path}`;
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.#channelToken}`,
@@ -509,22 +643,85 @@ export class DeftAgentBridgeClient {
       serializedBody = JSON.stringify(body);
     }
 
-    const response = await this.#fetchImpl(url, {
-      method,
-      headers,
-      body: serializedBody,
-      signal,
-    });
+    let response: Response;
+    try {
+      response = await this.#fetchImpl(url, {
+        method,
+        headers,
+        body: serializedBody,
+        signal,
+      });
+    } catch (error) {
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      const sanitizedMessage = this.redact(rawMessage);
+      if (error instanceof Error && error.name === 'AbortError') {
+        const abortErr = new Error(sanitizedMessage);
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      throw new Error(sanitizedMessage);
+    }
 
-    const parsed = await response.json().catch(() => null) as Record<string, unknown> | null;
+    let rawText = '';
+    try {
+      rawText = await response.text();
+    } catch (error) {
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      throw new DeftAgentBridgeError(
+        this.redact(`Agent Channel ${method} ${endpoint} failed reading response body: ${rawMessage}`),
+        response.status || 502,
+        'INVALID_RESPONSE',
+        null,
+      );
+    }
+
+    let parsed: unknown = null;
+    let jsonValid = false;
+    if (rawText.trim().length > 0) {
+      try {
+        parsed = JSON.parse(rawText);
+        jsonValid = true;
+      } catch {
+        jsonValid = false;
+      }
+    }
+
     if (!response.ok) {
-      const code = typeof parsed?.code === 'string' && parsed.code.trim().length > 0
-        ? parsed.code
+      const parsedObj = isRecord(parsed) ? parsed : null;
+      const rawCode = typeof parsedObj?.code === 'string' && parsedObj.code.trim().length > 0
+        ? parsedObj.code
         : `HTTP_${response.status}`;
-      const message = typeof parsed?.error === 'string' && parsed.error.trim().length > 0
-        ? parsed.error
-        : `Agent Channel ${method} ${path.split('?')[0]} failed with HTTP ${response.status}`;
-      throw new DeftAgentBridgeError(message, response.status, code, parsed);
+      const rawMessage = typeof parsedObj?.error === 'string' && parsedObj.error.trim().length > 0
+        ? parsedObj.error
+        : `Agent Channel ${method} ${endpoint} failed with HTTP ${response.status}`;
+      const redactedBody = redactValue(jsonValid ? parsed : (rawText || null), this.#channelToken);
+      throw new DeftAgentBridgeError(
+        this.redact(rawMessage),
+        response.status,
+        this.redact(rawCode),
+        redactedBody,
+      );
+    }
+
+    if (!jsonValid || !isRecord(parsed)) {
+      throw new DeftAgentBridgeError(
+        this.redact(`Agent Channel ${method} ${endpoint} returned malformed JSON response`),
+        response.status,
+        'INVALID_RESPONSE',
+        redactValue(jsonValid ? parsed : (rawText || null), this.#channelToken),
+      );
+    }
+
+    if (validate) {
+      const validationError = validate(parsed);
+      if (validationError) {
+        throw new DeftAgentBridgeError(
+          this.redact(`Agent Channel ${method} ${endpoint} returned invalid response shape: ${validationError}`),
+          response.status,
+          'INVALID_RESPONSE',
+          redactValue(parsed, this.#channelToken),
+        );
+      }
     }
 
     return parsed as T;

@@ -21,7 +21,29 @@ export const UNIFIED_WORK_LEASE_DEFAULT_MS = 120_000;
 export const UNIFIED_WORK_LEASE_MIN_MS = 30_000;
 export const UNIFIED_WORK_LEASE_MAX_MS = 600_000;
 
-export const ACTIVE_CHANNEL_LEASE_STATUSES = ['delivered', 'acknowledged'] as const;
+export const ACTIVE_LEASE_EVENT_STATUSES = [
+  'delivered',
+  'acknowledged',
+  'running',
+  'approval_pending',
+] as const;
+
+/** @deprecated Use `ACTIVE_LEASE_EVENT_STATUSES`. */
+export const ACTIVE_CHANNEL_LEASE_STATUSES = ACTIVE_LEASE_EVENT_STATUSES;
+
+const ACTIVE_LEASE_EVENT_STATUS_SET: ReadonlySet<string> = new Set(ACTIVE_LEASE_EVENT_STATUSES);
+
+const CLAIMABLE_LEASE_EVENT_STATUSES = ['pending', ...ACTIVE_LEASE_EVENT_STATUSES] as const;
+
+const activeLeaseStatusSqlList = sql.join(
+  ACTIVE_LEASE_EVENT_STATUSES.map((status) => sql.raw(`'${status}'`)),
+  sql`, `,
+);
+
+const claimableLeaseStatusSqlList = sql.join(
+  CLAIMABLE_LEASE_EVENT_STATUSES.map((status) => sql.raw(`'${status}'`)),
+  sql`, `,
+);
 
 export type ChannelLeaseLike = {
   status?: string | null;
@@ -91,6 +113,7 @@ export type CancelUnifiedWorkLeaseInput = {
   eventId: string;
   claimToken: string;
   reason?: string | null;
+  now?: Date;
 };
 
 export type CancelUnifiedWorkLeaseResult =
@@ -102,7 +125,7 @@ export type CancelUnifiedWorkLeaseResult =
     }
   | {
       ok: false;
-      reason: 'claim_mismatch' | 'already_terminal' | 'not_found';
+      reason: 'claim_mismatch' | 'lease_expired_or_mismatch' | 'already_terminal' | 'not_found';
     };
 
 function boundedLeaseMs(value?: number): number {
@@ -132,14 +155,15 @@ function toValidDate(value: unknown): Date | null {
 
 /**
  * Pure predicate: true iff the channel event currently holds an active,
- * non-expired lease in `'delivered'` or `'acknowledged'` state.
+ * non-expired lease in one of `ACTIVE_LEASE_EVENT_STATUSES`
+ * (`'delivered'`, `'acknowledged'`, `'running'`, `'approval_pending'`).
  */
 export function isChannelLeaseActive(
   event: ChannelLeaseLike | null | undefined,
   nowMs: number = Date.now(),
 ): boolean {
   if (!event) return false;
-  if (event.status !== 'delivered' && event.status !== 'acknowledged') {
+  if (typeof event.status !== 'string' || !ACTIVE_LEASE_EVENT_STATUS_SET.has(event.status)) {
     return false;
   }
   if (typeof event.claim_token !== 'string' || event.claim_token.trim().length === 0) {
@@ -252,7 +276,7 @@ export async function claimUnifiedWorkLease(
     WHERE event.id = ${params.eventId}
       AND event.org_id = ${params.orgId}
       AND event.agent_employee_id = ${params.employeeId}
-      AND event.status IN ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')
+      AND event.status IN (${claimableLeaseStatusSqlList})
       AND (event.claim_token IS NULL OR event.lease_expires_at IS NULL OR event.lease_expires_at <= now())
       AND EXISTS (
         SELECT 1
@@ -305,14 +329,7 @@ export async function claimUnifiedWorkLease(
     return { ok: false, reason: 'not_found_or_unauthorized' };
   }
 
-  const expiresAt = toValidDate(existing.lease_expires_at);
-  if (
-    ['delivered', 'acknowledged', 'running', 'approval_pending'].includes(existing.status)
-    && typeof existing.claim_token === 'string'
-    && existing.claim_token.trim().length > 0
-    && expiresAt
-    && expiresAt.getTime() > nowMs
-  ) {
+  if (isChannelLeaseActive(existing, nowMs)) {
     return { ok: false, reason: 'already_claimed' };
   }
 
@@ -347,7 +364,7 @@ export async function renewUnifiedWorkLease(
     WHERE event.id = ${params.eventId}
       AND event.org_id = ${params.orgId}
       AND event.agent_employee_id = ${params.employeeId}
-      AND event.status IN ('delivered', 'acknowledged', 'running', 'approval_pending')
+      AND event.status IN (${activeLeaseStatusSqlList})
       AND event.claim_token = ${claimToken}
       AND event.lease_expires_at > now()
       AND EXISTS (
@@ -399,6 +416,9 @@ export async function renewUnifiedWorkLease(
   if (!existing || !existing.authorized) {
     return { ok: false, reason: 'not_found_or_unauthorized' };
   }
+  if (!ACTIVE_LEASE_EVENT_STATUS_SET.has(existing.status)) {
+    return { ok: false, reason: 'not_found_or_unauthorized' };
+  }
   if (existing.claim_token !== claimToken) {
     return { ok: false, reason: 'claim_mismatch' };
   }
@@ -419,30 +439,33 @@ export async function cancelUnifiedWorkLease(
 ): Promise<CancelUnifiedWorkLeaseResult> {
   const claimToken = typeof params.claimToken === 'string' ? params.claimToken.trim() : '';
   if (!claimToken) {
-    return { ok: false, reason: 'claim_mismatch' };
+    return { ok: false, reason: 'lease_expired_or_mismatch' };
   }
   const reason = typeof params.reason === 'string' && params.reason.trim().length > 0
     ? params.reason.trim().slice(0, 1000)
     : null;
+  const now = params.now ?? new Date();
+  const nowMs = now.getTime();
 
   const result = await db.execute(sql`
-    UPDATE agent_channel_events AS event
+    UPDATE agent_channel_events
     SET status = 'cancelled',
         work_outcome = 'cancelled',
-        outcome_detail = COALESCE(${reason}, event.outcome_detail),
+        outcome_detail = COALESCE(${reason}, agent_channel_events.outcome_detail),
         outcome_at = now(),
-        completed_at = COALESCE(event.completed_at, now()),
+        completed_at = COALESCE(agent_channel_events.completed_at, now()),
         claim_token = NULL,
         claim_owner = NULL,
         claimed_at = NULL,
         lease_expires_at = NULL,
         updated_at = now()
-    WHERE event.id = ${params.eventId}
-      AND event.org_id = ${params.orgId}
-      AND event.agent_employee_id = ${params.employeeId}
-      AND event.status NOT IN ('completed', 'failed', 'cancelled')
-      AND event.claim_token = ${claimToken}
-    RETURNING event.id, event.status, event.outcome_detail
+    WHERE agent_channel_events.id = ${params.eventId}
+      AND agent_channel_events.org_id = ${params.orgId}
+      AND agent_channel_events.agent_employee_id = ${params.employeeId}
+      AND ${inArray(agentChannelEvents.status, [...ACTIVE_LEASE_EVENT_STATUSES])}
+      AND agent_channel_events.claim_token = ${claimToken}
+      AND ${gt(agentChannelEvents.lease_expires_at, now)}
+    RETURNING agent_channel_events.id, agent_channel_events.status, agent_channel_events.outcome_detail
   `);
 
   const cancelled = resultRows(result)[0];
@@ -460,6 +483,7 @@ export async function cancelUnifiedWorkLease(
       id: agentChannelEvents.id,
       status: agentChannelEvents.status,
       claim_token: agentChannelEvents.claim_token,
+      lease_expires_at: agentChannelEvents.lease_expires_at,
     })
     .from(agentChannelEvents)
     .where(
@@ -477,7 +501,13 @@ export async function cancelUnifiedWorkLease(
   if (['completed', 'failed', 'cancelled'].includes(existing.status)) {
     return { ok: false, reason: 'already_terminal' };
   }
-  return { ok: false, reason: 'claim_mismatch' };
+  if (!isChannelLeaseActive(existing, nowMs)) {
+    return { ok: false, reason: 'lease_expired_or_mismatch' };
+  }
+  if (existing.claim_token !== claimToken) {
+    return { ok: false, reason: 'claim_mismatch' };
+  }
+  return { ok: false, reason: 'lease_expired_or_mismatch' };
 }
 
 function addNonEmptyString(target: Set<string>, value: unknown): void {
@@ -489,7 +519,7 @@ function addNonEmptyString(target: Set<string>, value: unknown): void {
 
 /**
  * Queries active leased `agent_channel_events` rows (`lease_expires_at > now`,
- * `claim_token IS NOT NULL`, `status IN ('delivered', 'acknowledged')`) and
+ * `claim_token IS NOT NULL`, `status IN ACTIVE_LEASE_EVENT_STATUSES`) and
  * returns the leased event, action, and message IDs so manual MCP pull tools
  * skip work currently owned by a live Channel v2 worker.
  */
@@ -519,7 +549,7 @@ export async function loadActiveLeasedWorkRefs(
       and(
         eq(agentChannelEvents.org_id, orgId),
         eq(agentChannelEvents.agent_employee_id, employeeId),
-        inArray(agentChannelEvents.status, [...ACTIVE_CHANNEL_LEASE_STATUSES]),
+        inArray(agentChannelEvents.status, [...ACTIVE_LEASE_EVENT_STATUSES]),
         isNotNull(agentChannelEvents.claim_token),
         gt(agentChannelEvents.lease_expires_at, now),
       ),
@@ -559,6 +589,7 @@ export async function loadActiveLeasedWorkRefs(
       addNonEmptyString(messageIds, payload.message_id);
       addNonEmptyString(actionIds, payload.action_id);
       addNonEmptyString(actionIds, payload.agent_action_id);
+      addNonEmptyString(actionIds, payload.pending_action_id);
     }
   }
 

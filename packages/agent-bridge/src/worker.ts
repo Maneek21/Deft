@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   AGENT_CHANNEL_DEFAULT_LEASE_MS,
   DeftAgentBridgeClient,
+  DeftAgentBridgeError,
   isClaimOrAuthCutoffError,
   isTransientBridgeError,
   type AgentChannelEvent,
@@ -16,11 +17,30 @@ export interface AgentBridgeHandlerContext {
 
 export interface AgentBridgeHandlerResult {
   replyContent?: string;
-  outcome?: 'completed' | 'needs_human' | 'blocked' | 'failed';
+  content?: string;
+  skipReply?: boolean;
+  outcome?: AgentChannelReplyOutcome;
   summary?: string;
+  detail?: string;
   threadId?: string | null;
   runtimeSessionKey?: string;
   runtimeResponseId?: string;
+}
+
+export type WorkerResult = AgentBridgeHandlerResult;
+
+export interface UnresolvedHandoffRecord {
+  eventId: string;
+  replyContent: string;
+  idempotencyKey: string;
+  outcome: AgentChannelReplyOutcome;
+  summary?: string;
+  threadId?: string | null;
+  hasExplicitThreadId: boolean;
+  runtimeSessionKey?: string;
+  runtimeResponseId?: string;
+  createdAt: number;
+  lastError: string;
 }
 
 export type AgentBridgeEventHandler = (
@@ -37,9 +57,11 @@ export interface DeftAgentBridgeWorkerOptions {
   pollLimit?: number;
   replyMaxAttempts?: number;
   replyRetryBaseDelayMs?: number;
+  maxUnresolvedHandoffs?: number;
   connectOnStart?: boolean;
   onError?: (error: unknown, context: { phase: string; eventId?: string }) => void;
   onLeaseRenewed?: (eventId: string) => void;
+  onUnresolvedHandoff?: (record: UnresolvedHandoffRecord) => void;
 }
 
 function deterministicKey(prefix: string, eventId: string, claimToken: string): string {
@@ -48,6 +70,16 @@ function deterministicKey(prefix: string, eventId: string, claimToken: string): 
     .digest('hex')
     .slice(0, 32);
   return `${prefix}:${eventId.slice(0, 96)}:${digest}`;
+}
+
+function parseLeaseExpiresAtMs(value: string | null | undefined, fallbackMs: number): number {
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  return fallbackMs;
 }
 
 function delayWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
@@ -61,13 +93,21 @@ function delayWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
       signal?.removeEventListener('abort', onAbort);
       resolve();
     }, ms);
-    timer.unref?.();
     const onAbort = () => {
       clearTimeout(timer);
       resolve();
     };
     signal?.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError';
+}
+
+interface QueuedEventKeeper {
+  stop: () => Promise<void>;
+  isCutOff: () => boolean;
 }
 
 export class DeftAgentBridgeWorker {
@@ -79,9 +119,13 @@ export class DeftAgentBridgeWorker {
   readonly #pollLimit: number;
   readonly #replyMaxAttempts: number;
   readonly #replyRetryBaseDelayMs: number;
+  readonly #maxUnresolvedHandoffs: number;
   readonly #connectOnStart: boolean;
   readonly #onError?: (error: unknown, context: { phase: string; eventId?: string }) => void;
   readonly #onLeaseRenewed?: (eventId: string) => void;
+  readonly #onUnresolvedHandoff?: (record: UnresolvedHandoffRecord) => void;
+
+  readonly #unresolvedHandoffs = new Map<string, UnresolvedHandoffRecord>();
 
   #running = false;
   #stopController: AbortController | null = null;
@@ -93,16 +137,26 @@ export class DeftAgentBridgeWorker {
     this.#leaseMs = options.leaseMs ?? AGENT_CHANNEL_DEFAULT_LEASE_MS;
     this.#pollIntervalMs = options.pollIntervalMs ?? 1_000;
     this.#maxPollBackoffMs = options.maxPollBackoffMs ?? 30_000;
-    this.#pollLimit = options.pollLimit ?? 1;
+    this.#pollLimit = Math.max(1, options.pollLimit ?? 1);
     this.#replyMaxAttempts = Math.max(1, options.replyMaxAttempts ?? 3);
     this.#replyRetryBaseDelayMs = Math.max(0, options.replyRetryBaseDelayMs ?? 100);
+    this.#maxUnresolvedHandoffs = Math.max(1, options.maxUnresolvedHandoffs ?? 500);
     this.#connectOnStart = options.connectOnStart ?? false;
     this.#onError = options.onError;
     this.#onLeaseRenewed = options.onLeaseRenewed;
+    this.#onUnresolvedHandoff = options.onUnresolvedHandoff;
   }
 
   get isRunning(): boolean {
     return this.#running;
+  }
+
+  get unresolvedHandoffCount(): number {
+    return this.#unresolvedHandoffs.size;
+  }
+
+  getUnresolvedHandoff(eventId: string): UnresolvedHandoffRecord | undefined {
+    return this.#unresolvedHandoffs.get(eventId);
   }
 
   start(): Promise<void> {
@@ -133,11 +187,133 @@ export class DeftAgentBridgeWorker {
       leaseMs: this.#leaseMs,
       signal,
     });
-    for (const event of polled.events) {
-      if (signal?.aborted) break;
-      await this.processEvent(event, signal);
+    if (polled.events.length <= 1) {
+      for (const event of polled.events) {
+        if (signal?.aborted) break;
+        await this.processEvent(event, signal);
+      }
+      return polled.events.length;
     }
+
+    // Maintain background lease renewals for queued events in a multi-event batch
+    // so no waiting event's lease expires unattended while earlier events run.
+    const queuedKeepers = new Map<string, QueuedEventKeeper>();
+    for (let i = 1; i < polled.events.length; i += 1) {
+      const queuedEvent = polled.events[i];
+      if (queuedEvent?.claim_token) {
+        queuedKeepers.set(queuedEvent.id, this.#startQueuedEventLeaseKeeper(queuedEvent, signal));
+      }
+    }
+
+    try {
+      for (const event of polled.events) {
+        if (signal?.aborted) break;
+        const keeper = queuedKeepers.get(event.id);
+        if (keeper) {
+          queuedKeepers.delete(event.id);
+          await keeper.stop();
+          if (keeper.isCutOff()) {
+            continue;
+          }
+        }
+        await this.processEvent(event, signal);
+      }
+    } finally {
+      for (const keeper of queuedKeepers.values()) {
+        await keeper.stop();
+      }
+      queuedKeepers.clear();
+    }
+
     return polled.events.length;
+  }
+
+  #startQueuedEventLeaseKeeper(event: AgentChannelEvent, outerSignal?: AbortSignal): QueuedEventKeeper {
+    const claimToken = event.claim_token!;
+    const renewIntervalMs = Math.max(10, Math.floor(this.#leaseMs / 2));
+    const keeperAbort = new AbortController();
+    let active = true;
+    let cutOff = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let inFlight: Promise<void> | null = null;
+
+    const onOuterAbort = () => {
+      active = false;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (!keeperAbort.signal.aborted) {
+        keeperAbort.abort(outerSignal?.reason ?? new Error('Worker stopped'));
+      }
+    };
+    if (outerSignal) {
+      if (outerSignal.aborted) {
+        onOuterAbort();
+      } else {
+        outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+      }
+    }
+
+    const schedule = () => {
+      if (!active || keeperAbort.signal.aborted) return;
+      timer = setTimeout(() => {
+        timer = null;
+        if (!active || keeperAbort.signal.aborted) return;
+        const renewStartedAt = Date.now();
+        inFlight = (async () => {
+          try {
+            const resp = await this.#client.renewLease({
+              eventId: event.id,
+              claimToken,
+              leaseMs: this.#leaseMs,
+              detail: 'Queued in bridge batch',
+              signal: keeperAbort.signal,
+            });
+            const nextExpiryMs = parseLeaseExpiresAtMs(
+              resp.lease_expires_at ?? resp.event?.lease_expires_at,
+              renewStartedAt + this.#leaseMs,
+            );
+            event.lease_expires_at = new Date(nextExpiryMs).toISOString();
+            this.#onLeaseRenewed?.(event.id);
+          } catch (error) {
+            if (!active || keeperAbort.signal.aborted || isAbortError(error)) {
+              return;
+            }
+            if (isClaimOrAuthCutoffError(error)) {
+              cutOff = true;
+              active = false;
+              this.#onError?.(error, { phase: 'queued_lease_renew_cutoff', eventId: event.id });
+              return;
+            }
+            this.#onError?.(error, { phase: 'queued_lease_renew', eventId: event.id });
+          } finally {
+            inFlight = null;
+          }
+          schedule();
+        })();
+      }, renewIntervalMs);
+    };
+
+    schedule();
+
+    return {
+      stop: async () => {
+        active = false;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        outerSignal?.removeEventListener('abort', onOuterAbort);
+        if (!keeperAbort.signal.aborted) {
+          keeperAbort.abort(new Error('Dequeued for processing'));
+        }
+        if (inFlight) {
+          await inFlight.catch(() => {});
+        }
+      },
+      isCutOff: () => cutOff,
+    };
   }
 
   async processEvent(event: AgentChannelEvent, outerSignal?: AbortSignal): Promise<void> {
@@ -155,8 +331,10 @@ export class DeftAgentBridgeWorker {
       ? `certification-reply:${event.id}:final`
       : deterministicKey('reply', event.id, claimToken);
 
+    const ackStartedAt = Date.now();
+    let leaseExpiresAtMs = parseLeaseExpiresAtMs(event.lease_expires_at, ackStartedAt + this.#leaseMs);
     try {
-      await this.#client.ackEvent({
+      const ackResponse = await this.#client.ackEvent({
         eventId: event.id,
         claimToken,
         state: 'received',
@@ -165,6 +343,10 @@ export class DeftAgentBridgeWorker {
         detail: 'Event claimed by agent bridge worker',
         signal: outerSignal,
       });
+      leaseExpiresAtMs = parseLeaseExpiresAtMs(
+        ackResponse.event?.lease_expires_at,
+        ackStartedAt + this.#leaseMs,
+      );
     } catch (error) {
       this.#onError?.(error, { phase: 'ack_received', eventId: event.id });
       return;
@@ -187,54 +369,96 @@ export class DeftAgentBridgeWorker {
 
     const renewIntervalMs = Math.max(10, Math.floor(this.#leaseMs / 2));
     let leaseTimer: ReturnType<typeof setTimeout> | null = null;
+    let expiryTimer: ReturnType<typeof setTimeout> | null = null;
     let leaseLoopActive = true;
 
-    const clearLeaseTimer = () => {
+    const clearLeaseTimers = () => {
       leaseLoopActive = false;
       if (leaseTimer !== null) {
         clearTimeout(leaseTimer);
         leaseTimer = null;
       }
+      if (expiryTimer !== null) {
+        clearTimeout(expiryTimer);
+        expiryTimer = null;
+      }
     };
 
-    const scheduleLeaseRenewal = () => {
+    const refreshExpiryWatchdog = () => {
+      if (expiryTimer !== null) {
+        clearTimeout(expiryTimer);
+        expiryTimer = null;
+      }
       if (!leaseLoopActive || executionAbort.signal.aborted) return;
+      const remainingMs = Math.max(0, leaseExpiresAtMs - Date.now());
+      expiryTimer = setTimeout(() => {
+        expiryTimer = null;
+        if (!leaseLoopActive || executionAbort.signal.aborted) return;
+        const expiredError = new DeftAgentBridgeError(
+          `Confirmed lease expired for event ${event.id} before renewal succeeded`,
+          409,
+          'LEASE_EXPIRED',
+        );
+        cutoffError = expiredError;
+        clearLeaseTimers();
+        if (!executionAbort.signal.aborted) {
+          executionAbort.abort(expiredError);
+        }
+        this.#onError?.(expiredError, { phase: 'lease_expired', eventId: event.id });
+      }, remainingMs);
+    };
+
+    const scheduleLeaseRenewal = (delayOverrideMs?: number) => {
+      if (!leaseLoopActive || executionAbort.signal.aborted) return;
+      const nextDelayMs = delayOverrideMs ?? renewIntervalMs;
       leaseTimer = setTimeout(() => {
+        leaseTimer = null;
         void (async () => {
           if (!leaseLoopActive || executionAbort.signal.aborted) return;
+          const renewStartedAt = Date.now();
+          let nextDelay: number | undefined;
           try {
-            await this.#client.renewLease({
+            const renewResponse = await this.#client.renewLease({
               eventId: event.id,
               claimToken,
               leaseMs: this.#leaseMs,
               signal: executionAbort.signal,
             });
+            leaseExpiresAtMs = parseLeaseExpiresAtMs(
+              renewResponse.lease_expires_at ?? renewResponse.event?.lease_expires_at,
+              renewStartedAt + this.#leaseMs,
+            );
+            refreshExpiryWatchdog();
             this.#onLeaseRenewed?.(event.id);
           } catch (error) {
+            if (executionAbort.signal.aborted || isAbortError(error)) {
+              return;
+            }
             if (isClaimOrAuthCutoffError(error)) {
               cutoffError = error;
-              clearLeaseTimer();
+              clearLeaseTimers();
               if (!executionAbort.signal.aborted) {
                 executionAbort.abort(error);
               }
               this.#onError?.(error, { phase: 'lease_renew_cutoff', eventId: event.id });
               return;
             }
-            if (!executionAbort.signal.aborted) {
-              this.#onError?.(error, { phase: 'lease_renew', eventId: event.id });
-            }
+            this.#onError?.(error, { phase: 'lease_renew', eventId: event.id });
+            const timeLeftMs = Math.max(0, leaseExpiresAtMs - Date.now());
+            nextDelay = Math.max(10, Math.min(renewIntervalMs, Math.floor(timeLeftMs / 2)));
           }
-          scheduleLeaseRenewal();
+          scheduleLeaseRenewal(nextDelay);
         })();
-      }, renewIntervalMs);
-      leaseTimer.unref?.();
+      }, nextDelayMs);
     };
 
+    refreshExpiryWatchdog();
     scheduleLeaseRenewal();
 
     const reportProgress = async (detail: string): Promise<void> => {
+      const progressStartedAt = Date.now();
       try {
-        await this.#client.reportStatus({
+        const statusResponse = await this.#client.reportStatus({
           state: 'working',
           eventId: event.id,
           claimToken,
@@ -242,10 +466,15 @@ export class DeftAgentBridgeWorker {
           detail,
           signal: executionAbort.signal,
         });
+        leaseExpiresAtMs = parseLeaseExpiresAtMs(
+          statusResponse.lease_expires_at ?? statusResponse.event?.lease_expires_at,
+          progressStartedAt + this.#leaseMs,
+        );
+        refreshExpiryWatchdog();
       } catch (error) {
         if (isClaimOrAuthCutoffError(error)) {
           cutoffError = error;
-          clearLeaseTimer();
+          clearLeaseTimers();
           if (!executionAbort.signal.aborted) {
             executionAbort.abort(error);
           }
@@ -255,6 +484,31 @@ export class DeftAgentBridgeWorker {
     };
 
     try {
+      // If a previous delivery already executed the handler for this event but
+      // could not complete reply handoff or confirm durable effects, replay the
+      // retained reply directly on redelivery without re-invoking the handler.
+      const pendingHandoff = this.#unresolvedHandoffs.get(event.id);
+      if (pendingHandoff) {
+        if (cutoffError || executionAbort.signal.aborted) {
+          return;
+        }
+        await this.#deliverReplyWithRecovery({
+          event,
+          claimToken,
+          replyContent: pendingHandoff.replyContent,
+          idempotencyKey: pendingHandoff.idempotencyKey,
+          outcome: pendingHandoff.outcome,
+          summary: pendingHandoff.summary,
+          threadId: pendingHandoff.threadId,
+          hasExplicitThreadId: pendingHandoff.hasExplicitThreadId,
+          runtimeRequestKey,
+          runtimeSessionKey: pendingHandoff.runtimeSessionKey,
+          runtimeResponseId: pendingHandoff.runtimeResponseId,
+          signal: executionAbort.signal,
+        });
+        return;
+      }
+
       let handlerResult: AgentBridgeHandlerResult | void;
       try {
         handlerResult = await this.#handler(event, {
@@ -263,19 +517,21 @@ export class DeftAgentBridgeWorker {
           reportProgress,
         });
       } catch (handlerError) {
-        clearLeaseTimer();
+        clearLeaseTimers();
         if (cutoffError || executionAbort.signal.aborted) {
           return;
         }
         this.#onError?.(handlerError, { phase: 'handler', eventId: event.id });
-        const message = handlerError instanceof Error ? handlerError.message : String(handlerError);
+        const rawMessage = handlerError instanceof Error ? handlerError.message : String(handlerError);
+        const safeMessage = this.#client.redact(rawMessage).slice(0, 4000);
         try {
           await this.#client.ackEvent({
             eventId: event.id,
             claimToken,
             state: 'failed',
             runtimeRequestKey,
-            error: message.slice(0, 4000),
+            error: safeMessage,
+            signal: executionAbort.signal,
           });
         } catch (ackError) {
           this.#onError?.(ackError, { phase: 'ack_failed', eventId: event.id });
@@ -288,7 +544,10 @@ export class DeftAgentBridgeWorker {
       }
 
       const outcome: AgentChannelReplyOutcome = handlerResult?.outcome ?? 'completed';
-      const replyContent = handlerResult?.replyContent?.trim();
+      const replyContent = handlerResult?.skipReply
+        ? undefined
+        : (handlerResult?.replyContent ?? handlerResult?.content)?.trim();
+      const detail = handlerResult?.detail ?? handlerResult?.summary;
 
       if (replyContent) {
         await this.#deliverReplyWithRecovery({
@@ -297,12 +556,13 @@ export class DeftAgentBridgeWorker {
           replyContent,
           idempotencyKey: replyIdempotencyKey,
           outcome,
-          summary: handlerResult?.summary,
+          summary: detail,
           threadId: handlerResult?.threadId,
           hasExplicitThreadId: Boolean(handlerResult && Object.prototype.hasOwnProperty.call(handlerResult, 'threadId')),
           runtimeRequestKey,
           runtimeSessionKey: handlerResult?.runtimeSessionKey,
           runtimeResponseId: handlerResult?.runtimeResponseId,
+          signal: executionAbort.signal,
         });
       } else {
         try {
@@ -313,16 +573,58 @@ export class DeftAgentBridgeWorker {
             runtimeRequestKey,
             runtimeSessionKey: handlerResult?.runtimeSessionKey,
             runtimeResponseId: handlerResult?.runtimeResponseId,
-            detail: handlerResult?.summary,
+            detail,
+            signal: executionAbort.signal,
           });
         } catch (ackError) {
           this.#onError?.(ackError, { phase: 'ack_terminal', eventId: event.id });
         }
       }
     } finally {
-      clearLeaseTimer();
+      clearLeaseTimers();
       outerSignal?.removeEventListener('abort', onOuterAbort);
     }
+  }
+
+  #retainUnresolvedHandoff(
+    params: {
+      event: AgentChannelEvent;
+      replyContent: string;
+      idempotencyKey: string;
+      outcome: AgentChannelReplyOutcome;
+      summary?: string;
+      threadId?: string | null;
+      hasExplicitThreadId: boolean;
+      runtimeSessionKey?: string;
+      runtimeResponseId?: string;
+    },
+    error: unknown,
+  ): UnresolvedHandoffRecord {
+    const rawError = error instanceof Error ? error.message : String(error ?? 'Unknown error');
+    const record: UnresolvedHandoffRecord = {
+      eventId: params.event.id,
+      replyContent: params.replyContent,
+      idempotencyKey: params.idempotencyKey,
+      outcome: params.outcome,
+      summary: params.summary,
+      threadId: params.threadId,
+      hasExplicitThreadId: params.hasExplicitThreadId,
+      runtimeSessionKey: params.runtimeSessionKey,
+      runtimeResponseId: params.runtimeResponseId,
+      createdAt: Date.now(),
+      lastError: this.#client.redact(rawError),
+    };
+    if (this.#unresolvedHandoffs.has(params.event.id)) {
+      this.#unresolvedHandoffs.delete(params.event.id);
+    }
+    while (this.#unresolvedHandoffs.size >= this.#maxUnresolvedHandoffs) {
+      const oldestKey = this.#unresolvedHandoffs.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.#unresolvedHandoffs.delete(oldestKey);
+    }
+    this.#unresolvedHandoffs.set(params.event.id, record);
+    this.#onUnresolvedHandoff?.(record);
+    return record;
   }
 
   async #deliverReplyWithRecovery(params: {
@@ -337,10 +639,16 @@ export class DeftAgentBridgeWorker {
     runtimeRequestKey: string;
     runtimeSessionKey?: string;
     runtimeResponseId?: string;
+    signal: AbortSignal;
   }): Promise<void> {
     let lastError: unknown = null;
 
     for (let attempt = 1; attempt <= this.#replyMaxAttempts; attempt += 1) {
+      if (params.signal.aborted) {
+        this.#retainUnresolvedHandoff(params, params.signal.reason ?? lastError ?? new Error('Aborted before reply'));
+        return;
+      }
+
       try {
         await this.#client.replyEvent({
           eventId: params.event.id,
@@ -353,37 +661,116 @@ export class DeftAgentBridgeWorker {
           runtimeRequestKey: params.runtimeRequestKey,
           runtimeSessionKey: params.runtimeSessionKey,
           runtimeResponseId: params.runtimeResponseId,
+          signal: params.signal,
         });
+        this.#unresolvedHandoffs.delete(params.event.id);
         return;
       } catch (error) {
         lastError = error;
-        if (isClaimOrAuthCutoffError(error) || !isTransientBridgeError(error)) {
+        if (params.signal.aborted || isAbortError(error)) {
+          this.#retainUnresolvedHandoff(params, error);
+          return;
+        }
+        if (isClaimOrAuthCutoffError(error)) {
+          if (error instanceof DeftAgentBridgeError && error.status === 409 && error.code === 'STALE_CLAIM') {
+            this.#retainUnresolvedHandoff(params, error);
+          }
+          this.#onError?.(error, { phase: 'reply', eventId: params.event.id });
+          return;
+        }
+        const isIdempotencyInProgress = error instanceof DeftAgentBridgeError
+          && error.status === 409
+          && error.code === 'IDEMPOTENCY_IN_PROGRESS';
+        if (!isIdempotencyInProgress && !isTransientBridgeError(error)) {
           this.#onError?.(error, { phase: 'reply', eventId: params.event.id });
           return;
         }
         this.#onError?.(error, { phase: 'reply_retry', eventId: params.event.id });
         if (attempt < this.#replyMaxAttempts) {
           const backoffMs = this.#replyRetryBaseDelayMs * (2 ** (attempt - 1));
-          await delayWithSignal(backoffMs);
+          await delayWithSignal(backoffMs, params.signal);
+          if (params.signal.aborted) {
+            this.#retainUnresolvedHandoff(params, params.signal.reason ?? error);
+            return;
+          }
         }
       }
     }
 
+    if (params.signal.aborted) {
+      this.#retainUnresolvedHandoff(params, params.signal.reason ?? lastError ?? new Error('Aborted before reconcile'));
+      return;
+    }
+
     // All transient /reply retries were exhausted after the handler already ran
-    // with `runtimeRequestKey`: reconcile uncertain handoff instead of re-running.
+    // with `runtimeRequestKey`: check POST /reconcile first so we only record
+    // `work_completed_handoff_uncertain` when durable effects exist (or when an
+    // older server does not expose /reconcile and accepts the ack directly).
+    const submitUncertainHandoff = async (): Promise<void> => {
+      if (params.signal.aborted) {
+        this.#retainUnresolvedHandoff(params, params.signal.reason ?? lastError);
+        return;
+      }
+      try {
+        await this.#client.reconcileUncertainHandoff({
+          eventId: params.event.id,
+          claimToken: params.claimToken,
+          runtimeRequestKey: params.runtimeRequestKey,
+          runtimeSessionKey: params.runtimeSessionKey,
+          detail: params.summary
+            ?? `Reply handoff uncertain after ${this.#replyMaxAttempts} attempts: ${
+              this.#client.redact(lastError instanceof Error ? lastError.message : String(lastError))
+            }`,
+          signal: params.signal,
+        });
+        this.#unresolvedHandoffs.delete(params.event.id);
+      } catch (ackError) {
+        if (params.signal.aborted || isAbortError(ackError)) {
+          this.#retainUnresolvedHandoff(params, ackError);
+          return;
+        }
+        if (ackError instanceof DeftAgentBridgeError && ackError.status === 409 && ackError.code === 'NO_DURABLE_EFFECTS') {
+          this.#retainUnresolvedHandoff(params, ackError);
+          this.#onError?.(ackError, { phase: 'unresolved_handoff', eventId: params.event.id });
+          return;
+        }
+        this.#retainUnresolvedHandoff(params, ackError);
+        this.#onError?.(ackError, { phase: 'reconcile_uncertain_handoff', eventId: params.event.id });
+      }
+    };
+
     try {
-      await this.#client.reconcileUncertainHandoff({
+      const reconciliation = await this.#client.reconcile({
         eventId: params.event.id,
         claimToken: params.claimToken,
         runtimeRequestKey: params.runtimeRequestKey,
-        runtimeSessionKey: params.runtimeSessionKey,
-        detail: params.summary
-          ?? `Reply handoff uncertain after ${this.#replyMaxAttempts} attempts: ${
-            lastError instanceof Error ? lastError.message : String(lastError)
-          }`,
+        signal: params.signal,
       });
+
+      if (reconciliation.has_durable_effects) {
+        await submitUncertainHandoff();
+        return;
+      }
+
+      const noDurableEffectsError = new DeftAgentBridgeError(
+        `Reply handoff unresolved for event ${params.event.id} and no durable Deft effects were recorded`,
+        409,
+        'NO_DURABLE_EFFECTS',
+        reconciliation,
+      );
+      this.#retainUnresolvedHandoff(params, noDurableEffectsError);
+      this.#onError?.(noDurableEffectsError, { phase: 'unresolved_handoff', eventId: params.event.id });
     } catch (reconcileError) {
-      this.#onError?.(reconcileError, { phase: 'reconcile_uncertain_handoff', eventId: params.event.id });
+      if (params.signal.aborted || isAbortError(reconcileError)) {
+        this.#retainUnresolvedHandoff(params, reconcileError);
+        return;
+      }
+      if (reconcileError instanceof DeftAgentBridgeError && reconcileError.status === 404) {
+        await submitUncertainHandoff();
+        return;
+      }
+      this.#retainUnresolvedHandoff(params, reconcileError);
+      this.#onError?.(reconcileError, { phase: 'unresolved_handoff', eventId: params.event.id });
     }
   }
 

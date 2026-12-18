@@ -18,10 +18,12 @@ export type NormalizedAgentAccessPolicy = {
 };
 
 export type ResolvedAgentAccessPolicy = NormalizedAgentAccessPolicy & {
-  /** True when heartbeat_overrides.access_policy was absent/invalid and fell back to legacy 'workspace'. */
+  /** True when heartbeat_overrides.access_policy was absent and fell back to legacy 'workspace'. */
   is_default_legacy: boolean;
   /** True when the employee has no project_ids restriction (broad workspace project access). */
   legacy_broad_project_access: boolean;
+  /** True when an explicit heartbeat_overrides.access_policy was malformed and failed closed to 'private'. */
+  is_malformed_policy?: boolean;
 };
 
 export type AgentPickupMode = 'paused' | 'manual_pickup' | 'listener';
@@ -117,15 +119,15 @@ export function normalizeAgentAccessPolicy(policy: AgentAccessPolicy): Normalize
  * Reads and normalizes `access_policy` stored under `agent_employees.heartbeat_overrides.access_policy`.
  * Legacy employees without an explicit `access_policy` default to `'workspace'` so existing team agents
  * never silently break, while flagging `legacy_broad_project_access` when `project_ids` is unset/empty.
+ * Malformed explicit `access_policy` values fail closed to `'private'` with `is_malformed_policy: true`.
  */
 export function readAgentAccessPolicy(
   employee: Pick<AgentAccessEmployeeShape, 'heartbeat_overrides' | 'project_ids'>,
 ): ResolvedAgentAccessPolicy {
   const legacyBroad = hasBroadProjectAccess(employee.project_ids);
-  const overrides = isPlainRecord(employee.heartbeat_overrides) ? employee.heartbeat_overrides : null;
-  const raw = overrides && isPlainRecord(overrides.access_policy) ? overrides.access_policy : null;
+  const rawOverrides = employee.heartbeat_overrides;
 
-  if (!raw || !isAgentAccessPreset(raw.preset)) {
+  if (rawOverrides === undefined || rawOverrides === null) {
     return {
       preset: 'workspace',
       allowed_user_ids: [],
@@ -135,10 +137,43 @@ export function readAgentAccessPolicy(
     };
   }
 
+  if (!isPlainRecord(rawOverrides)) {
+    return {
+      preset: 'private',
+      allowed_user_ids: [],
+      allowed_team_ids: [],
+      is_default_legacy: false,
+      legacy_broad_project_access: legacyBroad,
+      is_malformed_policy: true,
+    };
+  }
+
+  const rawPolicy = rawOverrides.access_policy;
+  if (rawPolicy === undefined || rawPolicy === null) {
+    return {
+      preset: 'workspace',
+      allowed_user_ids: [],
+      allowed_team_ids: [],
+      is_default_legacy: true,
+      legacy_broad_project_access: legacyBroad,
+    };
+  }
+
+  if (!isPlainRecord(rawPolicy) || !isAgentAccessPreset(rawPolicy.preset)) {
+    return {
+      preset: 'private',
+      allowed_user_ids: [],
+      allowed_team_ids: [],
+      is_default_legacy: false,
+      legacy_broad_project_access: legacyBroad,
+      is_malformed_policy: true,
+    };
+  }
+
   const normalized = normalizeAgentAccessPolicy({
-    preset: raw.preset,
-    allowed_user_ids: Array.isArray(raw.allowed_user_ids) ? (raw.allowed_user_ids as string[]) : undefined,
-    allowed_team_ids: Array.isArray(raw.allowed_team_ids) ? (raw.allowed_team_ids as string[]) : undefined,
+    preset: rawPolicy.preset,
+    allowed_user_ids: Array.isArray(rawPolicy.allowed_user_ids) ? (rawPolicy.allowed_user_ids as string[]) : undefined,
+    allowed_team_ids: Array.isArray(rawPolicy.allowed_team_ids) ? (rawPolicy.allowed_team_ids as string[]) : undefined,
   });
 
   return {

@@ -9,6 +9,7 @@ import {
   projects,
   spaceMembers,
   spaces,
+  tasks,
   teamMembers,
   teams,
   userGroups,
@@ -72,6 +73,21 @@ type MockUserRow = {
   email: string;
   kind: 'human' | 'agent' | 'system';
   is_agent: boolean;
+  agent_employee_id?: string | null;
+};
+
+type MockTaskRow = {
+  id: string;
+  org_id: string;
+  project_id: string;
+  project_prefix: string | null;
+  number: number;
+  title: string;
+  description: string | null;
+  status: string;
+  priority: string;
+  assignee_id: string | null;
+  is_deleted: boolean;
 };
 
 type MockMessageRow = {
@@ -88,13 +104,17 @@ type MockState = {
   teams: Array<{ id: string; org_id: string; is_archived: boolean }>;
   teamMembers: Array<{ org_id: string; team_id: string; user_id: string }>;
   projects: Array<{ id: string; org_id: string; is_archived: boolean; is_deleted: boolean }>;
+  tasks: MockTaskRow[];
   usersById: Map<string, MockUserRow>;
   employees: MockEmployee[];
   threadMessages: MockMessageRow[];
   throwOnTeamLookup: boolean;
   enqueuedJobs: Array<{ queue: string; name: string; data: unknown; opts: unknown }>;
+  publishedChannelEvents: Array<Record<string, unknown>>;
   employeeUpdates: Array<{ id: string; set: Record<string, unknown> }>;
   manageAgentCalls: number;
+  txEmployeeSelects: number;
+  onBeforeManageAgentWork: (() => void) | null;
   invalidatedContextEmployeeIds: string[];
 };
 
@@ -105,13 +125,17 @@ const state: MockState = {
   teams: [],
   teamMembers: [],
   projects: [],
+  tasks: [],
   usersById: new Map(),
   employees: [],
   threadMessages: [],
   throwOnTeamLookup: false,
   enqueuedJobs: [],
+  publishedChannelEvents: [],
   employeeUpdates: [],
   manageAgentCalls: 0,
+  txEmployeeSelects: 0,
+  onBeforeManageAgentWork: null,
   invalidatedContextEmployeeIds: [],
 };
 
@@ -148,14 +172,29 @@ function resetState() {
     { id: PROJ_WEB_ID, org_id: ORG_ID, is_archived: false, is_deleted: false },
     { id: PROJ_OTHER_ORG_ID, org_id: OTHER_ORG_ID, is_archived: false, is_deleted: false },
   ];
+  state.tasks = [
+    {
+      id: 'task-private-1',
+      org_id: ORG_ID,
+      project_id: PROJ_CORE_ID,
+      project_prefix: 'CORE',
+      number: 7,
+      title: 'Private agent assigned task',
+      description: 'Handle owner-scoped workflow',
+      status: 'in_progress',
+      priority: 'p1',
+      assignee_id: PRIVATE_EMP_USER_ID,
+      is_deleted: false,
+    },
+  ];
   state.usersById = new Map<string, MockUserRow>([
     [OWNER_ALICE_ID, { id: OWNER_ALICE_ID, name: 'Alice Owner', email: 'alice@acme.test', kind: 'human', is_agent: false }],
     [ADMIN_CAROL_ID, { id: ADMIN_CAROL_ID, name: 'Carol Admin', email: 'carol@acme.test', kind: 'human', is_agent: false }],
     [MEMBER_BOB_ID, { id: MEMBER_BOB_ID, name: 'Bob Eng', email: 'bob@acme.test', kind: 'human', is_agent: false }],
     [MEMBER_DAVE_ID, { id: MEMBER_DAVE_ID, name: 'Dave Other', email: 'dave@acme.test', kind: 'human', is_agent: false }],
-    [PRIVATE_EMP_USER_ID, { id: PRIVATE_EMP_USER_ID, name: 'Alice Private Bot', email: 'priv@agent.local', kind: 'agent', is_agent: true }],
-    [TEAM_EMP_USER_ID, { id: TEAM_EMP_USER_ID, name: 'Eng Team Bot', email: 'team@agent.local', kind: 'agent', is_agent: true }],
-    [WORKSPACE_EMP_USER_ID, { id: WORKSPACE_EMP_USER_ID, name: 'Workspace Bot', email: 'ws@agent.local', kind: 'agent', is_agent: true }],
+    [PRIVATE_EMP_USER_ID, { id: PRIVATE_EMP_USER_ID, name: 'Alice Private Bot', email: 'priv@agent.local', kind: 'agent', is_agent: true, agent_employee_id: PRIVATE_EMP_ID }],
+    [TEAM_EMP_USER_ID, { id: TEAM_EMP_USER_ID, name: 'Eng Team Bot', email: 'team@agent.local', kind: 'agent', is_agent: true, agent_employee_id: TEAM_EMP_ID }],
+    [WORKSPACE_EMP_USER_ID, { id: WORKSPACE_EMP_USER_ID, name: 'Workspace Bot', email: 'ws@agent.local', kind: 'agent', is_agent: true, agent_employee_id: WORKSPACE_EMP_ID }],
   ]);
   state.employees = [
     {
@@ -238,8 +277,11 @@ function resetState() {
   state.threadMessages = [];
   state.throwOnTeamLookup = false;
   state.enqueuedJobs = [];
+  state.publishedChannelEvents = [];
   state.employeeUpdates = [];
   state.manageAgentCalls = 0;
+  state.txEmployeeSelects = 0;
+  state.onBeforeManageAgentWork = null;
   state.invalidatedContextEmployeeIds = [];
 }
 
@@ -289,7 +331,7 @@ function makeQueryResult(rows: unknown[]) {
   return promise;
 }
 
-function buildMockExecutor() {
+function buildMockExecutor(isTx = false) {
   return {
     select: (fields?: Record<string, unknown>) => ({
       from: (table: unknown) => {
@@ -307,8 +349,31 @@ function buildMockExecutor() {
             where: (cond: unknown) => {
               const ids = extractBoundStrings(cond);
               const found = ids.map((id) => state.usersById.get(id)).filter((u): u is MockUserRow => Boolean(u));
-              return makeQueryResult(found.map((u) => ({ kind: u.kind, is_agent: u.is_agent })));
+              return makeQueryResult(found.map((u) => ({
+                id: u.id,
+                name: u.name,
+                kind: u.kind,
+                is_agent: u.is_agent,
+                agent_employee_id: u.agent_employee_id ?? null,
+              })));
             },
+          };
+        }
+        if (table === tasks) {
+          const handleTaskWhere = (cond: unknown) => {
+            const bound = new Set(extractBoundStrings(cond));
+            const matched = state.tasks.filter(
+              (t) => !t.is_deleted && bound.has(t.id) && bound.has(t.org_id),
+            );
+            return makeQueryResult(matched.map((t) => ({
+              id: t.id,
+              project_id: t.project_id,
+              project_prefix: t.project_prefix,
+            })));
+          };
+          return {
+            innerJoin: () => ({ where: handleTaskWhere }),
+            where: handleTaskWhere,
           };
         }
         if (table === messages) {
@@ -390,16 +455,22 @@ function buildMockExecutor() {
           };
         }
         if (table === agentEmployees) {
+          if (isTx) state.txEmployeeSelects += 1;
           return {
             where: (cond: unknown) => {
               const bound = new Set(extractBoundStrings(cond));
               const activeOnly = Boolean(fields && 'created_by' in fields && !('is_active' in fields));
+              const singleEmployeeByIdQuery = Boolean(fields && 'disabled_tools' in fields && !('id' in fields));
               const rows = state.employees.filter((emp) => {
                 if (emp.is_deleted) return false;
                 if (bound.has(emp.org_id) === false) return false;
+                if (singleEmployeeByIdQuery && !bound.has(emp.id)) return false;
                 // If an employee ID was explicitly bound, filter to it.
                 const matchesSpecificId = state.employees.some((e) => bound.has(e.id));
                 if (matchesSpecificId && !bound.has(emp.id)) return false;
+                // If an employee user_id was explicitly bound, filter to it.
+                const matchesSpecificUserId = state.employees.some((e) => bound.has(e.user_id));
+                if (matchesSpecificUserId && !bound.has(emp.user_id)) return false;
                 if (activeOnly) {
                   return (
                     emp.is_active
@@ -434,8 +505,8 @@ function buildMockExecutor() {
   };
 }
 
-const mockDb = buildMockExecutor();
-const mockTx = buildMockExecutor();
+const mockDb = buildMockExecutor(false);
+const mockTx = buildMockExecutor(true);
 
 class MockRefused extends Error {
   constructor(readonly refusal: { status: 403 | 404; error: string; code: 'FORBIDDEN' | 'NOT_FOUND' }) {
@@ -526,6 +597,9 @@ mock.module(new URL('../src/lib/agent-management.ts', import.meta.url).href, {
         return { ok: false as const, status: 404 as const, error: 'Agent employee not found', code: 'NOT_FOUND' as const };
       }
       try {
+        if (state.onBeforeManageAgentWork) {
+          state.onBeforeManageAgentWork();
+        }
         const value = await work(mockTx, { employeeId: emp.id, userId: emp.user_id, protected: false });
         return { ok: true as const, value, agent: { employeeId: emp.id, userId: emp.user_id, protected: false } };
       } catch (err) {
@@ -550,6 +624,27 @@ mock.module(new URL('../src/lib/mcp-tools/context.ts', import.meta.url).href, {
   },
 });
 
+mock.module(new URL('../src/lib/agent-channel.ts', import.meta.url).href, {
+  namedExports: {
+    AGENT_CHANNEL_PROTOCOL_VERSION: '1.0',
+    AGENT_CHANNEL_CAPABILITIES: [],
+    AGENT_CHANNEL_AUTONOMOUS_REQUIRED_RUNTIME_CAPABILITIES: [],
+    DEFT_RELEASE_VERSION: '0.0.0-test',
+    channelEventTextAudienceSql: () => sql`true`,
+    issueAgentChannelToken: async () => ({ token: 'tok', prefix: 'tok' }),
+    publishAgentChannelEvent: async (input: Record<string, unknown>) => {
+      state.publishedChannelEvents.push(input);
+      return { event: { id: `evt-${state.publishedChannelEvents.length}`, ...input }, created: true };
+    },
+  },
+});
+
+mock.module(new URL('../src/lib/job-scheduler.ts', import.meta.url).href, {
+  namedExports: {
+    rescheduleHeartbeat: async () => {},
+  },
+});
+
 const {
   canActorInvokeEmployee,
   canUserInvokeAgent,
@@ -561,6 +656,10 @@ const {
 const { dispatchAgentEmployeeMessage, resolveAgentEmployeeMessageTargets } = await import(
   '../src/lib/dispatch-agent-message.js'
 );
+const {
+  dispatchAgentEmployeeTask,
+  publishTaskChannelEventForAssignee,
+} = await import('../src/lib/dispatch-agent-task.js');
 const { agentEmployeeRoutes } = await import('../src/routes/agent-employees.js');
 
 function buildRouteApp(actor: { id: string; org_id: string; role: 'owner' | 'admin' | 'member' }) {
@@ -1041,6 +1140,208 @@ describe('Phase C / WP4 — Shared Agent Access Presets, Invoke-ACL & Unified Op
       });
       assert.equal(badProjectRes.status, 400);
       assert.equal(state.employeeUpdates.length, 0);
+    });
+  });
+
+  describe('Astra 6.3 policy & dispatch regressions', () => {
+    test('publishTaskChannelEventForAssignee blocks unauthorized or missing actor on private assignee and allows owner or explicitly allowed user', async () => {
+      const privEmp = state.employees.find((e) => e.id === PRIVATE_EMP_ID)!;
+      privEmp.heartbeat_overrides = {
+        checklist: ['Check personal notes'],
+        cadence_minutes: 15,
+        access_policy: {
+          preset: 'private',
+          allowed_user_ids: [MEMBER_BOB_ID],
+          allowed_team_ids: [],
+        },
+      };
+      const task = {
+        id: 'task-private-1',
+        project_id: PROJ_CORE_ID,
+        number: 7,
+        title: 'Private agent assigned task',
+        description: 'Handle owner-scoped workflow',
+        status: 'in_progress',
+        priority: 'p1',
+        assignee_id: PRIVATE_EMP_USER_ID,
+      };
+
+      // Unauthorized admin (not owner, not in allowed_user_ids) MUST NOT wake private assignee
+      await publishTaskChannelEventForAssignee({
+        orgId: ORG_ID,
+        task,
+        actorUserId: ADMIN_CAROL_ID,
+        kind: 'task.commented',
+        idempotencyKey: 'comment:c-unauth',
+        payload: { comment_id: 'c-unauth', content: 'ping' },
+      });
+      assert.equal(state.publishedChannelEvents.length, 0);
+
+      // Blank/whitespace actorUserId fails closed
+      await publishTaskChannelEventForAssignee({
+        orgId: ORG_ID,
+        task,
+        actorUserId: '   ',
+        kind: 'task.commented',
+        idempotencyKey: 'comment:c-blank',
+        payload: { comment_id: 'c-blank', content: 'ping' },
+      });
+      assert.equal(state.publishedChannelEvents.length, 0);
+
+      // Owner IS allowed
+      await publishTaskChannelEventForAssignee({
+        orgId: ORG_ID,
+        task,
+        actorUserId: OWNER_ALICE_ID,
+        kind: 'task.commented',
+        idempotencyKey: 'comment:c-owner',
+        payload: { comment_id: 'c-owner', content: 'status check' },
+      });
+      assert.equal(state.publishedChannelEvents.length, 1);
+      assert.equal(state.publishedChannelEvents[0]!.employeeId, PRIVATE_EMP_ID);
+      assert.equal(state.publishedChannelEvents[0]!.actorUserId, OWNER_ALICE_ID);
+
+      // Explicitly allowed user IS allowed
+      await publishTaskChannelEventForAssignee({
+        orgId: ORG_ID,
+        task,
+        actorUserId: MEMBER_BOB_ID,
+        kind: 'task.status_changed',
+        idempotencyKey: 'status:s-bob',
+        payload: { old_status: 'todo', new_status: 'in_progress' },
+      });
+      assert.equal(state.publishedChannelEvents.length, 2);
+      assert.equal(state.publishedChannelEvents[1]!.employeeId, PRIVATE_EMP_ID);
+      assert.equal(state.publishedChannelEvents[1]!.actorUserId, MEMBER_BOB_ID);
+    });
+
+    test('dispatchAgentEmployeeTask fails closed when assignedBy is blank, unauthorized on private employee, or employee row is missing', async () => {
+      // Blank assignedBy -> invoke_not_allowed
+      const blankRes = await dispatchAgentEmployeeTask({
+        taskId: 'task-private-1',
+        orgId: ORG_ID,
+        assigneeUserId: PRIVATE_EMP_USER_ID,
+        assignedBy: '   ',
+      });
+      assert.deepEqual(blankRes, { queued: false, reason: 'invoke_not_allowed' });
+      assert.equal(state.enqueuedJobs.length, 0);
+
+      // Unauthorized actor (admin Carol) on private employee -> invoke_not_allowed
+      const unauthRes = await dispatchAgentEmployeeTask({
+        taskId: 'task-private-1',
+        orgId: ORG_ID,
+        assigneeUserId: PRIVATE_EMP_USER_ID,
+        assignedBy: ADMIN_CAROL_ID,
+      });
+      assert.deepEqual(unauthRes, { queued: false, reason: 'invoke_not_allowed' });
+      assert.equal(state.enqueuedJobs.length, 0);
+
+      // Shadow user pointing to missing employee row -> not_agent (fail closed)
+      state.usersById.set('user-orphan-agent', {
+        id: 'user-orphan-agent',
+        name: 'Orphan Bot',
+        email: 'orphan@agent.local',
+        kind: 'agent',
+        is_agent: true,
+        agent_employee_id: 'emp-does-not-exist',
+      });
+      const missingEmpRes = await dispatchAgentEmployeeTask({
+        taskId: 'task-private-1',
+        orgId: ORG_ID,
+        assigneeUserId: 'user-orphan-agent',
+        assignedBy: OWNER_ALICE_ID,
+      });
+      assert.deepEqual(missingEmpRes, { queued: false, reason: 'not_agent' });
+      assert.equal(state.enqueuedJobs.length, 0);
+
+      // Owner assigning private employee -> queued
+      const ownerRes = await dispatchAgentEmployeeTask({
+        taskId: 'task-private-1',
+        orgId: ORG_ID,
+        assigneeUserId: PRIVATE_EMP_USER_ID,
+        assignedBy: OWNER_ALICE_ID,
+      });
+      assert.deepEqual(ownerRes, { queued: true, employeeId: PRIVATE_EMP_ID });
+      assert.equal(state.enqueuedJobs.length, 1);
+    });
+
+    test('PATCH /:id with heartbeat_cadence_minutes reads and merges heartbeat_overrides inside manageAgent (tx) without clobbering concurrent access_policy commit', async () => {
+      const app = buildRouteApp({ id: OWNER_ALICE_ID, org_id: ORG_ID, role: 'owner' });
+
+      // Simulate a concurrent PUT /:id/access-preset commit landing right after PATCH reads `existing`
+      // from `db` and right before manageAgent runs its locked `tx` callback.
+      state.onBeforeManageAgentWork = () => {
+        const target = state.employees.find((e) => e.id === PRIVATE_EMP_ID)!;
+        target.heartbeat_overrides = {
+          ...(target.heartbeat_overrides ?? {}),
+          access_policy: {
+            preset: 'team',
+            allowed_user_ids: [MEMBER_BOB_ID],
+            allowed_team_ids: [TEAM_ENG_ID],
+          },
+        };
+      };
+
+      const res = await app.request(`/api/agent-employees/${PRIVATE_EMP_ID}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ heartbeat_cadence_minutes: 45 }),
+      });
+      assert.equal(res.status, 200);
+      assert.equal(state.manageAgentCalls, 1);
+      assert.equal(state.txEmployeeSelects, 1, 'must re-read locked heartbeat_overrides inside manageAgent tx');
+
+      const persisted = state.employees.find((e) => e.id === PRIVATE_EMP_ID)!;
+      assert.deepEqual(persisted.heartbeat_overrides, {
+        checklist: ['Check personal notes'],
+        cadence_minutes: 45,
+        access_policy: {
+          preset: 'team',
+          allowed_user_ids: [MEMBER_BOB_ID],
+          allowed_team_ids: [TEAM_ENG_ID],
+        },
+      });
+    });
+
+    test('readAgentAccessPolicy keeps absent access_policy as legacy workspace, but fails closed to private on malformed explicit access_policy', () => {
+      const absentOverrides = readAgentAccessPolicy({ heartbeat_overrides: null, project_ids: [PROJ_CORE_ID] });
+      assert.equal(absentOverrides.preset, 'workspace');
+      assert.equal(absentOverrides.is_default_legacy, true);
+      assert.equal(absentOverrides.is_malformed_policy, undefined);
+
+      const nullPolicy = readAgentAccessPolicy({
+        heartbeat_overrides: { checklist: ['Standup'], access_policy: null },
+        project_ids: [PROJ_CORE_ID],
+      });
+      assert.equal(nullPolicy.preset, 'workspace');
+      assert.equal(nullPolicy.is_default_legacy, true);
+      assert.equal(nullPolicy.is_malformed_policy, undefined);
+
+      const bogusPreset = readAgentAccessPolicy({
+        heartbeat_overrides: { access_policy: { preset: 'bogus' } },
+        project_ids: [PROJ_CORE_ID],
+      });
+      assert.deepEqual(bogusPreset, {
+        preset: 'private',
+        allowed_user_ids: [],
+        allowed_team_ids: [],
+        is_default_legacy: false,
+        legacy_broad_project_access: false,
+        is_malformed_policy: true,
+      });
+
+      const stringPolicy = readAgentAccessPolicy({
+        heartbeat_overrides: { access_policy: 'corrupt' },
+        project_ids: null,
+      });
+      assert.deepEqual(stringPolicy, {
+        preset: 'private',
+        allowed_user_ids: [],
+        allowed_team_ids: [],
+        is_default_legacy: false,
+        legacy_broad_project_access: true,
+        is_malformed_policy: true,
+      });
     });
   });
 });

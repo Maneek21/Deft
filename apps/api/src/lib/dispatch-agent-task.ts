@@ -75,8 +75,10 @@ export async function dispatchAgentEmployeeTask(params: {
         .from(agentEmployees)
         .where(and(eq(agentEmployees.id, assigneeUser.agent_employee_id), eq(agentEmployees.org_id, orgId)))
         .limit(1);
-      if (isPostMessagesOnly(employee?.disabled_tools)) return { queued: false, reason: 'posting_only' };
-      if (employee && assignedBy && !(await canActorInvokeEmployee(orgId, employee, assignedBy))) {
+      if (!employee) return { queued: false, reason: 'not_agent' };
+      if (isPostMessagesOnly(employee.disabled_tools)) return { queued: false, reason: 'posting_only' };
+      const actorUserId = assignedBy?.trim();
+      if (!actorUserId || !(await canActorInvokeEmployee(orgId, employee, actorUserId))) {
         return { queued: false, reason: 'invoke_not_allowed' };
       }
       const [task] = await db
@@ -424,7 +426,9 @@ export async function publishTaskChannelEventForAssignee(params: {
   /** Skip publishing if the assignee user was already notified (e.g. via explicit comment mention). */
   skipUserIds?: readonly string[] | ReadonlySet<string>;
 }): Promise<void> {
-  if (!params.task.assignee_id || params.task.assignee_id === params.actorUserId) return;
+  const actorUserId = params.actorUserId?.trim();
+  if (!actorUserId) return;
+  if (!params.task.assignee_id || params.task.assignee_id === actorUserId) return;
   if (containsId(params.skipUserIds, params.task.assignee_id)) return;
 
   try {
@@ -453,6 +457,9 @@ export async function publishTaskChannelEventForAssignee(params: {
         is_deleted: agentEmployees.is_deleted,
         runtime_kind: agentEmployees.runtime_kind,
         disabled_tools: agentEmployees.disabled_tools,
+        created_by: agentEmployees.created_by,
+        heartbeat_overrides: agentEmployees.heartbeat_overrides,
+        project_ids: agentEmployees.project_ids,
       })
       .from(agentEmployees)
       .where(and(
@@ -466,7 +473,7 @@ export async function publishTaskChannelEventForAssignee(params: {
       .limit(1);
     if (
       !employee
-      || employee.user_id === params.actorUserId
+      || employee.user_id === actorUserId
       || employee.is_active === false
       || employee.is_deleted === true
       || employee.runtime_kind === DEFTY_SYSTEM_RUNTIME_KIND
@@ -476,13 +483,17 @@ export async function publishTaskChannelEventForAssignee(params: {
       return;
     }
 
+    if (!(await canActorInvokeEmployee(params.orgId, employee, actorUserId))) {
+      return;
+    }
+
     const prefix = params.projectPrefix === undefined
       ? activeTask.project_prefix
       : params.projectPrefix;
     const [actor] = await db
       .select({ name: users.name })
       .from(users)
-      .where(eq(users.id, params.actorUserId))
+      .where(eq(users.id, actorUserId))
       .limit(1);
 
     await publishAgentChannelEvent({
@@ -491,7 +502,7 @@ export async function publishTaskChannelEventForAssignee(params: {
       kind: params.kind,
       sourceKind: 'task',
       sourceId: params.task.id,
-      actorUserId: params.actorUserId,
+      actorUserId,
       idempotencyKey: `${params.kind}:${params.idempotencyKey}:employee:${employee.id}`,
       payload: {
         task_id: params.task.id,
@@ -502,7 +513,7 @@ export async function publishTaskChannelEventForAssignee(params: {
         status: params.task.status,
         priority: params.task.priority,
         assignee_user_id: params.task.assignee_id,
-        actor_user_id: params.actorUserId,
+        actor_user_id: actorUserId,
         actor_name: actor?.name ?? null,
         ...params.payload,
       },

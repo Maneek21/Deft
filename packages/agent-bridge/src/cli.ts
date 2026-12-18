@@ -1,7 +1,9 @@
+#!/usr/bin/env node
 import { pathToFileURL } from 'node:url';
 import {
   AGENT_CHANNEL_DEFAULT_LEASE_MS,
   DeftAgentBridgeClient,
+  redactSecrets,
   type AgentChannelEvent,
   type FetchLike,
 } from './client.js';
@@ -11,6 +13,7 @@ export interface CliIo {
   stdout: (line: string) => void;
   stderr: (line: string) => void;
   fetchImpl?: FetchLike;
+  signal?: AbortSignal;
 }
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
@@ -64,19 +67,22 @@ export async function runCli(
     stderr: (line) => process.stderr.write(`${line}\n`),
   },
 ): Promise<number> {
+  const channelToken = env.DEFT_CHANNEL_TOKEN?.trim();
+  const safeStdout = (line: string) => io.stdout(redactSecrets(line, channelToken));
+  const safeStderr = (line: string) => io.stderr(redactSecrets(line, channelToken));
+
   const isHelp = argv.includes('--help') || argv.includes('-h');
   const isProbe = argv.includes('--probe');
   const isEcho = argv.includes('--echo');
 
   if (isHelp || (!isProbe && !isEcho) || (isProbe && isEcho)) {
-    (isHelp ? io.stdout : io.stderr)(USAGE);
+    (isHelp ? safeStdout : safeStderr)(USAGE);
     return isHelp ? 0 : 2;
   }
 
   const channelUrl = env.DEFT_CHANNEL_URL?.trim();
-  const channelToken = env.DEFT_CHANNEL_TOKEN?.trim();
   if (!channelUrl || !channelToken) {
-    io.stderr('Error: DEFT_CHANNEL_URL and DEFT_CHANNEL_TOKEN environment variables are required.');
+    safeStderr('Error: DEFT_CHANNEL_URL and DEFT_CHANNEL_TOKEN environment variables are required.');
     return 2;
   }
 
@@ -97,12 +103,13 @@ export async function runCli(
         timeoutMs: probeTimeoutMs,
         pollIntervalMs: Math.min(pollIntervalMs, 250),
         leaseMs,
+        signal: io.signal,
       });
-      io.stdout(JSON.stringify(result));
+      safeStdout(JSON.stringify(result));
       return 0;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      io.stderr(`Probe failed: ${message}`);
+      safeStderr(`Probe failed: ${message}`);
       return 1;
     }
   }
@@ -113,6 +120,14 @@ export async function runCli(
     pollIntervalMs,
     handler: async (event, ctx) => {
       if (ctx.signal.aborted) return;
+      const hasReplyTarget = typeof event.space_id === 'string' && event.space_id.trim().length > 0;
+      if (!hasReplyTarget) {
+        return {
+          skipReply: true,
+          outcome: 'completed',
+          detail: `Acknowledged targetless event ${event.kind} (${event.id})`,
+        };
+      }
       return {
         replyContent: extractEchoContent(event),
         outcome: 'completed',
@@ -121,7 +136,7 @@ export async function runCli(
     },
     onError: (error, context) => {
       const message = error instanceof Error ? error.message : String(error);
-      io.stderr(`[deft-agent-bridge] ${context.phase}${context.eventId ? ` (${context.eventId})` : ''}: ${message}`);
+      safeStderr(`[deft-agent-bridge] ${context.phase}${context.eventId ? ` (${context.eventId})` : ''}: ${message}`);
     },
   });
 
@@ -130,14 +145,22 @@ export async function runCli(
   };
   process.once('SIGINT', handleShutdown);
   process.once('SIGTERM', handleShutdown);
+  if (io.signal) {
+    if (io.signal.aborted) {
+      handleShutdown();
+    } else {
+      io.signal.addEventListener('abort', handleShutdown, { once: true });
+    }
+  }
 
-  io.stdout(`Starting @deft/agent-bridge echo worker (${client.workerId}) against ${client.channelUrl}`);
+  safeStdout(`Starting @deft/agent-bridge echo worker (${client.workerId}) against ${client.channelUrl}`);
   try {
     await worker.start();
     return 0;
   } finally {
     process.removeListener('SIGINT', handleShutdown);
     process.removeListener('SIGTERM', handleShutdown);
+    io.signal?.removeEventListener('abort', handleShutdown);
   }
 }
 

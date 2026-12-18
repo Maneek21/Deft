@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import {
   AGENT_CHANNEL_PROTOCOL_VERSION,
   AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES,
   DeftAgentBridgeClient,
+  DeftAgentBridgeError,
   DeftAgentBridgeWorker,
+  redactSecrets,
   runCli,
   type AgentChannelEvent,
   type FetchLike,
-} from '../../../packages/agent-bridge/src/index.js';
+  type UnresolvedHandoffRecord,
+} from '../../../packages/agent-bridge/dist/index.js';
 
 const EXPECTED_TOKEN = 'deft_ch_test_secret_token_do_not_log_987654321';
 const BASE_URL = 'https://deft.local/api/agent-channel/v1';
@@ -37,7 +43,9 @@ interface FakeServerOptions {
   token?: string;
   initialEvents?: Array<Partial<AgentChannelEvent> & { id: string; kind: string }>;
   onStatus?: (req: RecordedRequest, callIndex: number) => Response | null;
+  onAck?: (req: RecordedRequest, callIndex: number) => Response | null;
   onReply?: (req: RecordedRequest, callIndex: number, commitReply: () => Response) => Response | Promise<Response> | null;
+  onReconcile?: (req: RecordedRequest, callIndex: number) => Response | null;
   onEventsPoll?: (callIndex: number, events: AgentChannelEvent[]) => void;
 }
 
@@ -55,7 +63,7 @@ function createFakeAgentChannelServer(options: FakeServerOptions = {}) {
     kind: item.kind,
     source_kind: item.source_kind ?? 'message',
     source_id: item.source_id ?? `src-${item.id}`,
-    space_id: item.space_id ?? 'space-1',
+    space_id: item.space_id !== undefined ? item.space_id : 'space-1',
     thread_id: item.thread_id ?? null,
     payload: item.payload ?? {},
     status: item.status ?? 'pending',
@@ -71,8 +79,10 @@ function createFakeAgentChannelServer(options: FakeServerOptions = {}) {
   const replyIdempotency = new Map<string, { eventId: string; messageId: string; content: string }>();
   const postedReplies: Array<{ eventId: string; content: string; idempotencyKey: string; outcome: string }> = [];
   let pollCalls = 0;
+  let ackCalls = 0;
   let statusCalls = 0;
   let replyCalls = 0;
+  let reconcileCalls = 0;
   let leaseRenewals = 0;
   let revoked = false;
   let paused = false;
@@ -92,9 +102,9 @@ function createFakeAgentChannelServer(options: FakeServerOptions = {}) {
       : null;
 
     assert.ok(url.pathname.startsWith('/api/agent-channel/v1/'), `Unexpected path: ${url.pathname}`);
-    const path = url.pathname.slice('/api/agent-channel/v1'.length);
+    const routePath = url.pathname.slice('/api/agent-channel/v1'.length);
     const query = Object.fromEntries(url.searchParams.entries());
-    const recorded: RecordedRequest = { method, path, query, body, authorization };
+    const recorded: RecordedRequest = { method, path: routePath, query, body, authorization };
     requests.push(recorded);
 
     if (revoked || authorization !== `Bearer ${validToken}`) {
@@ -104,7 +114,7 @@ function createFakeAgentChannelServer(options: FakeServerOptions = {}) {
       return jsonResponse({ error: 'Agent employee is inactive, deleted, or missing', code: 'FORBIDDEN' }, 403);
     }
 
-    if (method === 'GET' && path === '/events') {
+    if (method === 'GET' && routePath === '/events') {
       pollCalls += 1;
       const protocolVersion = query.protocol_version ?? '';
       const adapterVersion = query.adapter_version ?? '';
@@ -123,6 +133,9 @@ function createFakeAgentChannelServer(options: FakeServerOptions = {}) {
       if (!workerId) {
         return jsonResponse({ error: 'worker_id is required', code: 'VALIDATION_ERROR' }, 400);
       }
+      if (query.kind && query.kind !== 'certification.challenge') {
+        return jsonResponse({ error: 'Unsupported kind filter', code: 'VALIDATION_ERROR' }, 400);
+      }
 
       options.onEventsPoll?.(pollCalls, events);
 
@@ -134,6 +147,7 @@ function createFakeAgentChannelServer(options: FakeServerOptions = {}) {
 
       for (const ev of events) {
         if (claimed.length >= limit) break;
+        if (query.kind && ev.kind !== query.kind) continue;
         const leaseExpired = !ev.lease_expires_at || Date.parse(ev.lease_expires_at) <= now;
         const claimableStatus = ['pending', 'delivered', 'acknowledged', 'running', 'approval_pending'].includes(ev.status);
         if (claimableStatus && (!ev.claim_token || leaseExpired)) {
@@ -157,7 +171,11 @@ function createFakeAgentChannelServer(options: FakeServerOptions = {}) {
       });
     }
 
-    if (method === 'POST' && path === '/ack') {
+    if (method === 'POST' && routePath === '/ack') {
+      ackCalls += 1;
+      const ackOverride = options.onAck?.(recorded, ackCalls);
+      if (ackOverride) return ackOverride;
+
       const eventId = String(body?.event_id ?? '');
       const claimToken = String(body?.claim_token ?? '');
       const state = String(body?.state ?? 'received');
@@ -198,7 +216,14 @@ function createFakeAgentChannelServer(options: FakeServerOptions = {}) {
       return jsonResponse({ ok: true, event: { ...event } });
     }
 
-    if (method === 'POST' && path === '/status') {
+    if (method === 'POST' && routePath === '/reconcile') {
+      reconcileCalls += 1;
+      const override = options.onReconcile?.(recorded, reconcileCalls);
+      if (override) return override;
+      return jsonResponse({ error: 'Unhandled route POST /reconcile', code: 'NOT_FOUND' }, 404);
+    }
+
+    if (method === 'POST' && routePath === '/status') {
       statusCalls += 1;
       for (const key of Object.keys(body ?? {})) {
         if (!ALLOWED_STATUS_KEYS.has(key)) {
@@ -231,7 +256,7 @@ function createFakeAgentChannelServer(options: FakeServerOptions = {}) {
       });
     }
 
-    if (method === 'POST' && path === '/reply') {
+    if (method === 'POST' && routePath === '/reply') {
       replyCalls += 1;
       const commitReply = (): Response => {
         const eventId = String(body?.event_id ?? '');
@@ -240,6 +265,9 @@ function createFakeAgentChannelServer(options: FakeServerOptions = {}) {
         const outcome = String(body?.outcome ?? 'completed');
         const event = events.find((e) => e.id === eventId);
         if (!event) return jsonResponse({ error: 'Channel event not found', code: 'NOT_FOUND' }, 404);
+        if (!event.space_id) {
+          return jsonResponse({ error: 'Channel event has no Deft reply target', code: 'NO_REPLY_TARGET' }, 409);
+        }
 
         const idempotencyKey = event.source_kind === 'certification'
           ? `certification-reply:${event.id}:final`
@@ -280,7 +308,7 @@ function createFakeAgentChannelServer(options: FakeServerOptions = {}) {
       return commitReply();
     }
 
-    return jsonResponse({ error: `Unhandled route ${method} ${path}`, code: 'NOT_FOUND' }, 404);
+    return jsonResponse({ error: `Unhandled route ${method} ${routePath}`, code: 'NOT_FOUND' }, 404);
   };
 
   return {
@@ -300,6 +328,34 @@ function createFakeAgentChannelServer(options: FakeServerOptions = {}) {
     },
   };
 }
+
+test('compiled dist/ ESM entrypoint, package exports/bin, shebang, and referenced lifecycle timers', async () => {
+  const thisDir = path.dirname(fileURLToPath(import.meta.url));
+  const pkgRoot = path.resolve(thisDir, '../../../packages/agent-bridge');
+  const pkgJson = JSON.parse(await readFile(path.join(pkgRoot, 'package.json'), 'utf8')) as {
+    main: string;
+    types: string;
+    exports: Record<string, { types: string; import: string }>;
+    bin: Record<string, string>;
+    files: string[];
+  };
+
+  assert.equal(pkgJson.main, './dist/index.js');
+  assert.equal(pkgJson.types, './dist/index.d.ts');
+  assert.deepEqual(pkgJson.exports['.'], { types: './dist/index.d.ts', import: './dist/index.js' });
+  assert.deepEqual(pkgJson.exports['./cli'], { types: './dist/cli.d.ts', import: './dist/cli.js' });
+  assert.equal(pkgJson.bin['deft-agent-bridge'], './dist/cli.js');
+  assert.ok(pkgJson.files.includes('dist'));
+
+  const distCli = await readFile(path.join(pkgRoot, 'dist/cli.js'), 'utf8');
+  assert.ok(distCli.startsWith('#!/usr/bin/env node'), 'dist/cli.js must begin with #!/usr/bin/env node shebang');
+
+  // Verify no lifecycle timers are unref()d so standalone Node processes stay alive during polling/handling.
+  const distClient = await readFile(path.join(pkgRoot, 'dist/client.js'), 'utf8');
+  const distWorker = await readFile(path.join(pkgRoot, 'dist/worker.js'), 'utf8');
+  assert.equal(distClient.includes('.unref('), false, 'client.js must not call .unref() on lifecycle timers');
+  assert.equal(distWorker.includes('.unref('), false, 'worker.js must not call .unref() on lifecycle timers');
+});
 
 test('full poll -> ack -> handler -> reply happy path speaks exact deft.agent_channel.v2 wire contract', async () => {
   const server = createFakeAgentChannelServer({
@@ -347,6 +403,7 @@ test('full poll -> ack -> handler -> reply happy path speaks exact deft.agent_ch
   assert.ok(pollReq);
   assert.equal(pollReq.query.protocol_version, AGENT_CHANNEL_PROTOCOL_VERSION);
   assert.equal(pollReq.query.worker_id, 'portable-worker-1');
+  assert.equal(pollReq.query.limit, '1', 'Default pollLimit must be 1');
   assert.ok(pollReq.query.adapter_version.length > 0);
   const declaredCaps = pollReq.query.capabilities.split(',');
   for (const required of AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES) {
@@ -414,6 +471,57 @@ test('long-running job automatically renews its lease at least once before compl
   assert.ok(renewedEvents.length >= 2);
   assert.equal(server.postedReplies.length, 1);
   assert.equal(server.events[0]?.status, 'completed');
+});
+
+test('expiry watchdog aborts ctx.signal when transient renewal errors exceed confirmed lease expiry', async () => {
+  const server = createFakeAgentChannelServer({
+    initialEvents: [
+      {
+        id: 'evt-expire-watchdog-1',
+        kind: 'message.created',
+        payload: { content: 'Renewal keeps returning 503 until lease expires' },
+      },
+    ],
+    onStatus: () => jsonResponse({ error: 'Temporary outage', code: 'SERVICE_UNAVAILABLE' }, 503),
+  });
+
+  const client = new DeftAgentBridgeClient({
+    channelUrl: BASE_URL,
+    channelToken: EXPECTED_TOKEN,
+    workerId: 'portable-worker-watchdog',
+    fetchImpl: server.fetchImpl,
+  });
+
+  const phases: string[] = [];
+  let abortReason: unknown = null;
+  let elapsedMs = 0;
+
+  const worker = new DeftAgentBridgeWorker({
+    client,
+    leaseMs: 70,
+    onError: (_err, ctx) => phases.push(ctx.phase),
+    handler: async (_event, ctx) => {
+      const started = Date.now();
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 2_000);
+        ctx.signal.addEventListener('abort', () => {
+          abortReason = ctx.signal.reason;
+          elapsedMs = Date.now() - started;
+          clearTimeout(timer);
+          resolve();
+        }, { once: true });
+      });
+      return { replyContent: 'Must never be posted after lease expiry' };
+    },
+  });
+
+  await worker.runOnce();
+
+  assert.ok(abortReason instanceof DeftAgentBridgeError, 'Expected DeftAgentBridgeError lease-expired abort reason');
+  assert.equal(abortReason.code, 'LEASE_EXPIRED');
+  assert.ok(elapsedMs < 400, `Expected watchdog abort near lease expiry, took ${elapsedMs}ms`);
+  assert.ok(phases.includes('lease_expired'), 'Expected lease_expired error phase');
+  assert.equal(server.postedReplies.length, 0, 'Worker must NOT post /reply after confirmed lease expired');
 });
 
 test('409 STALE_CLAIM during lease renewal aborts ctx.signal immediately and skips reply', async () => {
@@ -567,17 +675,122 @@ test('lost-response network error on /reply retries idempotently without re-invo
   assert.equal(server.events[0]?.status, 'completed');
 });
 
-test('persistent 5xx on /reply falls back to work_completed_handoff_uncertain reconciliation without re-running handler', async () => {
+test('409 IDEMPOTENCY_IN_PROGRESS on /reply is retried idempotently without re-running handler', async () => {
+  const seenKeys: string[] = [];
+  const server = createFakeAgentChannelServer({
+    initialEvents: [
+      {
+        id: 'evt-idemp-in-progress-1',
+        kind: 'message.created',
+        payload: { content: 'Concurrent reply in progress' },
+      },
+    ],
+    onReply: (req, callIndex, commitReply) => {
+      seenKeys.push(String(req.body?.idempotency_key ?? ''));
+      if (callIndex === 1) {
+        return jsonResponse({
+          error: 'The reply attempt is currently in progress; retry shortly',
+          code: 'IDEMPOTENCY_IN_PROGRESS',
+        }, 409);
+      }
+      return commitReply();
+    },
+  });
+
+  const client = new DeftAgentBridgeClient({
+    channelUrl: BASE_URL,
+    channelToken: EXPECTED_TOKEN,
+    workerId: 'portable-worker-in-progress',
+    fetchImpl: server.fetchImpl,
+  });
+
+  let handlerInvocations = 0;
+  const worker = new DeftAgentBridgeWorker({
+    client,
+    leaseMs: 1_000,
+    replyMaxAttempts: 3,
+    replyRetryBaseDelayMs: 10,
+    handler: async () => {
+      handlerInvocations += 1;
+      return { replyContent: 'Completed after in-progress retry', outcome: 'completed' };
+    },
+  });
+
+  await worker.runOnce();
+
+  assert.equal(handlerInvocations, 1, 'Handler must run exactly once on 409 IDEMPOTENCY_IN_PROGRESS');
+  assert.equal(seenKeys.length, 2, 'Worker must retry /reply after 409 IDEMPOTENCY_IN_PROGRESS');
+  assert.equal(seenKeys[0], seenKeys[1], 'Retry must use the exact same idempotency_key');
+  assert.equal(server.postedReplies.length, 1);
+  assert.equal(server.events[0]?.status, 'completed');
+});
+
+test('abort signal stops /reply retries immediately without calling /reconcile or uncertain handoff', async () => {
+  const abortController = new AbortController();
+  const server = createFakeAgentChannelServer({
+    initialEvents: [
+      {
+        id: 'evt-abort-reply-retry-1',
+        kind: 'message.created',
+        payload: { content: 'Abort during reply retry backoff' },
+      },
+    ],
+    onReply: (_req, callIndex) => {
+      if (callIndex === 1) {
+        setTimeout(() => abortController.abort(new Error('Shutdown requested')), 15);
+      }
+      return jsonResponse({ error: 'Upstream unavailable', code: 'INTERNAL_ERROR' }, 503);
+    },
+  });
+
+  const client = new DeftAgentBridgeClient({
+    channelUrl: BASE_URL,
+    channelToken: EXPECTED_TOKEN,
+    workerId: 'portable-worker-abort-retry',
+    fetchImpl: server.fetchImpl,
+  });
+
+  const worker = new DeftAgentBridgeWorker({
+    client,
+    leaseMs: 5_000,
+    replyMaxAttempts: 5,
+    replyRetryBaseDelayMs: 500,
+    handler: async () => ({ replyContent: 'Done before shutdown', outcome: 'completed' }),
+  });
+
+  const started = Date.now();
+  await worker.runOnce(abortController.signal);
+  const elapsed = Date.now() - started;
+
+  assert.ok(elapsed < 350, `Expected immediate abort during reply retry backoff, took ${elapsed}ms`);
+  const replyReqs = server.requests.filter((r) => r.method === 'POST' && r.path === '/reply');
+  const reconcileReqs = server.requests.filter((r) => r.method === 'POST' && r.path === '/reconcile');
+  const uncertainAcks = server.requests.filter(
+    (r) => r.method === 'POST' && r.path === '/ack' && r.body?.state === 'work_completed_handoff_uncertain',
+  );
+  assert.equal(replyReqs.length, 1, 'Must not continue /reply retries after abort');
+  assert.equal(reconcileReqs.length, 0, 'Must not call /reconcile after abort');
+  assert.equal(uncertainAcks.length, 0, 'Must not call uncertain handoff ack after abort');
+});
+
+test('persistent 5xx on /reply checks /reconcile and marks work_completed_handoff_uncertain when durable effects exist', async () => {
   const server = createFakeAgentChannelServer({
     initialEvents: [
       {
         id: 'evt-uncertain-1',
         kind: 'task.assigned',
         source_kind: 'task',
+        space_id: 'space-eng',
         payload: { title: 'External write with failing reply transport' },
       },
     ],
     onReply: () => jsonResponse({ error: 'Upstream gateway timeout', code: 'INTERNAL_ERROR' }, 503),
+    onReconcile: (req) => jsonResponse({
+      ok: true,
+      runtime_request_key: String(req.body?.runtime_request_key ?? ''),
+      has_durable_effects: true,
+      effects: { agent_actions: { count: 1, ids: ['act-1'] } },
+    }),
   });
 
   const client = new DeftAgentBridgeClient({
@@ -609,21 +822,230 @@ test('persistent 5xx on /reply falls back to work_completed_handoff_uncertain re
   await worker.runOnce();
 
   assert.equal(handlerInvocations, 1, 'Handler must run exactly once even when /reply keeps returning 503');
+  const reconcileReq = server.requests.find((r) => r.method === 'POST' && r.path === '/reconcile');
+  assert.ok(reconcileReq, 'Worker must call POST /reconcile before submitting uncertain handoff');
+  assert.equal(reconcileReq.body?.runtime_request_key, capturedRequestKey);
+
   const uncertainAck = server.requests.find(
     (r) => r.method === 'POST' && r.path === '/ack' && r.body?.state === 'work_completed_handoff_uncertain',
   );
-  assert.ok(uncertainAck, 'Worker must reconcile uncertain handoff via POST /ack');
+  assert.ok(uncertainAck, 'Worker must reconcile uncertain handoff via POST /ack when durable effects exist');
   assert.equal(uncertainAck.body?.event_id, 'evt-uncertain-1');
   assert.equal(uncertainAck.body?.runtime_request_key, capturedRequestKey);
   assert.equal(server.runtimeAttempts.get(capturedRequestKey)?.status, 'work_completed_handoff_uncertain');
+  assert.equal(worker.unresolvedHandoffCount, 0);
 });
 
-test('runPrivateProbe and CLI --probe complete certification.challenge nonce round-trip cleanly without logging token', async () => {
+test('POST /reconcile with has_durable_effects=false retains unresolved handoff and replays on redelivery without re-running handler', async () => {
+  let failReplies = true;
+  const seenKeys: string[] = [];
+
+  const server = createFakeAgentChannelServer({
+    initialEvents: [
+      {
+        id: 'evt-no-durable-1',
+        kind: 'message.created',
+        space_id: 'space-eng',
+        payload: { content: 'Answer without prior Deft mutations' },
+      },
+    ],
+    onReply: (req, _callIndex, commitReply) => {
+      seenKeys.push(String(req.body?.idempotency_key ?? ''));
+      if (failReplies) {
+        return jsonResponse({ error: 'Temporary 503', code: 'INTERNAL_ERROR' }, 503);
+      }
+      return commitReply();
+    },
+    onReconcile: (req) => jsonResponse({
+      ok: true,
+      runtime_request_key: String(req.body?.runtime_request_key ?? ''),
+      has_durable_effects: false,
+      effects: {},
+    }),
+  });
+
+  const client = new DeftAgentBridgeClient({
+    channelUrl: BASE_URL,
+    channelToken: EXPECTED_TOKEN,
+    workerId: 'portable-worker-unresolved',
+    fetchImpl: server.fetchImpl,
+  });
+
+  let handlerInvocations = 0;
+  const unresolvedRecords: UnresolvedHandoffRecord[] = [];
+  const errorPhases: string[] = [];
+
+  const worker = new DeftAgentBridgeWorker({
+    client,
+    leaseMs: 1_000,
+    replyMaxAttempts: 2,
+    replyRetryBaseDelayMs: 5,
+    onUnresolvedHandoff: (rec) => unresolvedRecords.push(rec),
+    onError: (_err, ctx) => errorPhases.push(ctx.phase),
+    handler: async () => {
+      handlerInvocations += 1;
+      return { replyContent: 'Computed answer once', outcome: 'completed' };
+    },
+  });
+
+  await worker.runOnce();
+
+  assert.equal(handlerInvocations, 1);
+  const uncertainAck = server.requests.find(
+    (r) => r.method === 'POST' && r.path === '/ack' && r.body?.state === 'work_completed_handoff_uncertain',
+  );
+  assert.equal(uncertainAck, undefined, 'Must NOT submit work_completed_handoff_uncertain when has_durable_effects=false');
+  assert.equal(worker.unresolvedHandoffCount, 1);
+  assert.equal(unresolvedRecords.length, 1);
+  assert.equal(unresolvedRecords[0]?.eventId, 'evt-no-durable-1');
+  assert.ok(errorPhases.includes('unresolved_handoff'));
+  assert.notEqual(server.events[0]?.status, 'completed', 'Event must NOT be falsely marked complete');
+
+  // Simulate lease expiry + redelivery when transport recovers: worker must replay without re-running handler.
+  failReplies = false;
+  server.events[0]!.lease_expires_at = new Date(Date.now() - 10).toISOString();
+
+  await worker.runOnce();
+
+  assert.equal(handlerInvocations, 1, 'Redelivery must replay retained reply WITHOUT re-invoking handler');
+  assert.equal(seenKeys.length, 3);
+  assert.equal(seenKeys[0], seenKeys[2], 'Redelivery replay must reuse the original idempotency_key');
+  assert.equal(server.postedReplies.length, 1);
+  assert.equal(server.postedReplies[0]?.content, 'Computed answer once');
+  assert.equal(server.events[0]?.status, 'completed');
+  assert.equal(worker.unresolvedHandoffCount, 0);
+});
+
+test('404 /reconcile fallback handles 409 NO_DURABLE_EFFECTS gracefully and replays on redelivery', async () => {
+  let failReplies = true;
+  const server = createFakeAgentChannelServer({
+    initialEvents: [
+      {
+        id: 'evt-legacy-409-1',
+        kind: 'message.created',
+        space_id: 'space-eng',
+        payload: { content: 'Legacy server without /reconcile' },
+      },
+    ],
+    onReply: (_req, _callIndex, commitReply) => {
+      if (failReplies) {
+        return jsonResponse({ error: 'Upstream timeout', code: 'INTERNAL_ERROR' }, 503);
+      }
+      return commitReply();
+    },
+    onAck: (req) => {
+      if (req.body?.state === 'work_completed_handoff_uncertain') {
+        return jsonResponse({
+          error: 'No durable Deft effects support an uncertain-completed outcome',
+          code: 'NO_DURABLE_EFFECTS',
+        }, 409);
+      }
+      return null;
+    },
+  });
+
+  const client = new DeftAgentBridgeClient({
+    channelUrl: BASE_URL,
+    channelToken: EXPECTED_TOKEN,
+    workerId: 'portable-worker-legacy-409',
+    fetchImpl: server.fetchImpl,
+  });
+
+  let handlerInvocations = 0;
+  const errorPhases: string[] = [];
+  const worker = new DeftAgentBridgeWorker({
+    client,
+    leaseMs: 1_000,
+    replyMaxAttempts: 2,
+    replyRetryBaseDelayMs: 5,
+    onError: (_err, ctx) => errorPhases.push(ctx.phase),
+    handler: async () => {
+      handlerInvocations += 1;
+      return { replyContent: 'Legacy recovery reply', outcome: 'completed' };
+    },
+  });
+
+  await worker.runOnce();
+
+  assert.equal(handlerInvocations, 1);
+  assert.ok(errorPhases.includes('unresolved_handoff'));
+  assert.equal(worker.unresolvedHandoffCount, 1);
+
+  failReplies = false;
+  server.events[0]!.lease_expires_at = new Date(Date.now() - 10).toISOString();
+  await worker.runOnce();
+
+  assert.equal(handlerInvocations, 1, 'Redelivery must replay without re-running handler after 409 NO_DURABLE_EFFECTS');
+  assert.equal(server.postedReplies.length, 1);
+  assert.equal(server.events[0]?.status, 'completed');
+  assert.equal(worker.unresolvedHandoffCount, 0);
+});
+
+test('CLI --echo settles targetless events (space_id: null) via terminal POST /ack instead of POST /reply', async () => {
+  const stopController = new AbortController();
+  const server = createFakeAgentChannelServer({
+    initialEvents: [
+      {
+        id: 'evt-targetless-task-1',
+        kind: 'task.assigned',
+        source_kind: 'task',
+        space_id: null,
+        payload: { title: 'Supervised task with no chat space' },
+      },
+    ],
+    onAck: (req) => {
+      if (req.body?.state === 'completed') {
+        setTimeout(() => stopController.abort(), 5);
+      }
+      return null;
+    },
+  });
+
+  const stdoutLines: string[] = [];
+  const stderrLines: string[] = [];
+  const exitCode = await runCli(
+    ['--echo'],
+    {
+      DEFT_CHANNEL_URL: BASE_URL,
+      DEFT_CHANNEL_TOKEN: EXPECTED_TOKEN,
+      DEFT_LEASE_MS: '1000',
+      DEFT_POLL_INTERVAL_MS: '20',
+    },
+    {
+      stdout: (line) => stdoutLines.push(line),
+      stderr: (line) => stderrLines.push(line),
+      fetchImpl: server.fetchImpl,
+      signal: stopController.signal,
+    },
+  );
+
+  assert.equal(exitCode, 0);
+  assert.equal(stderrLines.length, 0, `Unexpected stderr: ${stderrLines.join('\n')}`);
+  const replyReqs = server.requests.filter((r) => r.method === 'POST' && r.path === '/reply');
+  assert.equal(replyReqs.length, 0, 'Targetless events must NOT call POST /reply');
+  const completedAck = server.requests.find(
+    (r) => r.method === 'POST' && r.path === '/ack' && r.body?.state === 'completed',
+  );
+  assert.ok(completedAck, 'Targetless event in --echo must settle via terminal POST /ack state=completed');
+  assert.equal(completedAck.body?.event_id, 'evt-targetless-task-1');
+  assert.equal(server.events[0]?.status, 'completed');
+});
+
+test('runPrivateProbe sends kind=certification.challenge&limit=1 and never claims unrelated workspace events', async () => {
   const nonce = 'cert-nonce-a1b2c3d4e5';
   const server = createFakeAgentChannelServer({
+    initialEvents: [
+      {
+        id: 'evt-ordinary-msg-1',
+        kind: 'message.created',
+        source_kind: 'message',
+        space_id: 'space-general',
+        payload: { content: 'Do NOT claim me during probe!' },
+      },
+    ],
     onEventsPoll: (callIndex, events) => {
       // Deliver the challenge on the second poll to verify polling loop behavior.
-      if (callIndex === 2 && events.length === 0) {
+      if (callIndex === 2 && !events.some((e) => e.kind === 'certification.challenge')) {
         events.push({
           id: 'evt-cert-1',
           kind: 'certification.challenge',
@@ -661,7 +1083,17 @@ test('runPrivateProbe and CLI --probe complete certification.challenge nonce rou
   assert.equal(probe.replyResult.ok, true);
   assert.equal(server.postedReplies.length, 1);
   assert.ok(server.postedReplies[0]?.content.includes(nonce));
-  assert.equal(server.events[0]?.status, 'completed');
+
+  const pollReqs = server.requests.filter((r) => r.method === 'GET' && r.path === '/events');
+  assert.ok(pollReqs.length >= 2);
+  for (const req of pollReqs) {
+    assert.equal(req.query.kind, 'certification.challenge', 'Probe must pass kind=certification.challenge');
+    assert.equal(req.query.limit, '1', 'Probe must pass limit=1');
+  }
+  const ordinaryEvent = server.events.find((e) => e.id === 'evt-ordinary-msg-1');
+  assert.equal(ordinaryEvent?.status, 'pending', 'Ordinary workspace event must remain unclaimed by probe');
+  assert.equal(ordinaryEvent?.claim_token, null);
+  assert.equal(ordinaryEvent?.delivery_count, 0);
 
   // Also verify CLI --probe path and guarantee channel token never hits stdout/stderr.
   const cliNonce = 'cert-nonce-cli-999';
@@ -700,4 +1132,193 @@ test('runPrivateProbe and CLI --probe complete certification.challenge nonce rou
   assert.equal(parsed.nonce, cliNonce);
   assert.equal(stdoutLines.join('\n').includes(EXPECTED_TOKEN), false);
   assert.equal(stderrLines.join('\n').includes(EXPECTED_TOKEN), false);
+});
+
+test('token redaction scrubs channelToken, Bearer headers, and deft_ch_* from error bodies, fetch errors, and CLI output', async () => {
+  const customToken = 'custom_non_prefix_secret_xyz_999';
+
+  assert.equal(
+    redactSecrets(`Authorization: Bearer ${customToken} token=${EXPECTED_TOKEN}`, customToken).includes(customToken),
+    false,
+  );
+  assert.equal(
+    redactSecrets(`Authorization: Bearer ${customToken} token=${EXPECTED_TOKEN}`, customToken).includes(EXPECTED_TOKEN),
+    false,
+  );
+
+  // 1. Server error body echoing token
+  const errorBodyClient = new DeftAgentBridgeClient({
+    channelUrl: BASE_URL,
+    channelToken: customToken,
+    fetchImpl: async () => jsonResponse({
+      error: `Rejected Authorization: Bearer ${customToken} and ${EXPECTED_TOKEN}`,
+      code: 'UNAUTHORIZED',
+      debug: { header: `Bearer ${customToken}`, raw: customToken, other: EXPECTED_TOKEN },
+    }, 401),
+  });
+
+  await assert.rejects(
+    () => errorBodyClient.connect(),
+    (error: unknown) => {
+      assert.ok(error instanceof DeftAgentBridgeError);
+      assert.equal(error.message.includes(customToken), false, 'Error message must redact channelToken');
+      assert.equal(error.message.includes(EXPECTED_TOKEN), false, 'Error message must redact deft_ch_* token');
+      const serializedBody = JSON.stringify(error.body);
+      assert.equal(serializedBody.includes(customToken), false, 'Error body must redact channelToken');
+      assert.equal(serializedBody.includes(EXPECTED_TOKEN), false, 'Error body must redact deft_ch_* token');
+      return true;
+    },
+  );
+
+  // 2. Fetch exception echoing token
+  const fetchThrowClient = new DeftAgentBridgeClient({
+    channelUrl: BASE_URL,
+    channelToken: customToken,
+    fetchImpl: async () => {
+      throw new TypeError(`Proxy failed sending Bearer ${customToken} / ${EXPECTED_TOKEN}`);
+    },
+  });
+
+  await assert.rejects(
+    () => fetchThrowClient.pollEvents(),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message.includes(customToken), false, 'Fetch error must redact channelToken');
+      assert.equal(error.message.includes(EXPECTED_TOKEN), false, 'Fetch error must redact deft_ch_* token');
+      return true;
+    },
+  );
+
+  // 3. CLI output redaction on error
+  const stdoutLines: string[] = [];
+  const stderrLines: string[] = [];
+  const code = await runCli(
+    ['--probe'],
+    {
+      DEFT_CHANNEL_URL: BASE_URL,
+      DEFT_CHANNEL_TOKEN: customToken,
+      DEFT_PROBE_TIMEOUT_MS: '500',
+    },
+    {
+      stdout: (line) => stdoutLines.push(line),
+      stderr: (line) => stderrLines.push(line),
+      fetchImpl: async () => jsonResponse({
+        error: `Leaked Bearer ${customToken} ${EXPECTED_TOKEN}`,
+        code: 'UNAUTHORIZED',
+      }, 401),
+    },
+  );
+
+  assert.equal(code, 1);
+  const allOutput = [...stdoutLines, ...stderrLines].join('\n');
+  assert.equal(allOutput.includes(customToken), false, 'CLI output must never contain channelToken');
+  assert.equal(allOutput.includes(EXPECTED_TOKEN), false, 'CLI output must never contain deft_ch_* token');
+});
+
+test('malformed JSON and invalid { ok: false } server responses throw INVALID_RESPONSE', async () => {
+  const malformedClient = new DeftAgentBridgeClient({
+    channelUrl: BASE_URL,
+    channelToken: EXPECTED_TOKEN,
+    fetchImpl: async () => new Response('<html>bad gateway</html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html' },
+    }),
+  });
+
+  await assert.rejects(
+    () => malformedClient.pollEvents(),
+    (error: unknown) => error instanceof DeftAgentBridgeError && error.code === 'INVALID_RESPONSE',
+  );
+
+  const okFalseClient = new DeftAgentBridgeClient({
+    channelUrl: BASE_URL,
+    channelToken: EXPECTED_TOKEN,
+    fetchImpl: async () => jsonResponse({ ok: false, events: [] }, 200),
+  });
+
+  await assert.rejects(
+    () => okFalseClient.pollEvents(),
+    (error: unknown) => error instanceof DeftAgentBridgeError && error.code === 'INVALID_RESPONSE',
+  );
+  await assert.rejects(
+    () => okFalseClient.ackEvent({ eventId: 'e1', claimToken: 'c1' }),
+    (error: unknown) => error instanceof DeftAgentBridgeError && error.code === 'INVALID_RESPONSE',
+  );
+  await assert.rejects(
+    () => okFalseClient.reportStatus({ state: 'idle' }),
+    (error: unknown) => error instanceof DeftAgentBridgeError && error.code === 'INVALID_RESPONSE',
+  );
+  await assert.rejects(
+    () => okFalseClient.replyEvent({ eventId: 'e1', claimToken: 'c1', content: 'hi' }),
+    (error: unknown) => error instanceof DeftAgentBridgeError && error.code === 'INVALID_RESPONSE',
+  );
+  await assert.rejects(
+    () => okFalseClient.reconcile({ eventId: 'e1', claimToken: 'c1', runtimeRequestKey: 'rk1' }),
+    (error: unknown) => error instanceof DeftAgentBridgeError && error.code === 'INVALID_RESPONSE',
+  );
+
+  const missingEventsArrayClient = new DeftAgentBridgeClient({
+    channelUrl: BASE_URL,
+    channelToken: EXPECTED_TOKEN,
+    fetchImpl: async () => jsonResponse({ ok: true, events: 'not-an-array' }, 200),
+  });
+  await assert.rejects(
+    () => missingEventsArrayClient.pollEvents(),
+    (error: unknown) => error instanceof DeftAgentBridgeError && error.code === 'INVALID_RESPONSE',
+  );
+});
+
+test('batch pollLimit > 1 renews queued event leases in background while earlier event runs', async () => {
+  const server = createFakeAgentChannelServer({
+    initialEvents: [
+      {
+        id: 'evt-batch-1',
+        kind: 'message.created',
+        space_id: 'space-eng',
+        payload: { content: 'First slow event' },
+      },
+      {
+        id: 'evt-batch-2',
+        kind: 'message.created',
+        space_id: 'space-eng',
+        payload: { content: 'Second queued event' },
+      },
+    ],
+  });
+
+  const client = new DeftAgentBridgeClient({
+    channelUrl: BASE_URL,
+    channelToken: EXPECTED_TOKEN,
+    workerId: 'portable-worker-batch',
+    fetchImpl: server.fetchImpl,
+  });
+
+  const renewedByEvent = new Map<string, number>();
+  const worker = new DeftAgentBridgeWorker({
+    client,
+    leaseMs: 80,
+    pollLimit: 2,
+    onLeaseRenewed: (eventId) => {
+      renewedByEvent.set(eventId, (renewedByEvent.get(eventId) ?? 0) + 1);
+    },
+    handler: async (event) => {
+      if (event.id === 'evt-batch-1') {
+        await new Promise((resolve) => setTimeout(resolve, 130));
+      }
+      return {
+        content: `Processed ${event.id}`,
+        outcome: 'completed',
+      };
+    },
+  });
+
+  const count = await worker.runOnce();
+  assert.equal(count, 2);
+  assert.ok(
+    (renewedByEvent.get('evt-batch-2') ?? 0) >= 1,
+    'Queued event evt-batch-2 must have its lease renewed while evt-batch-1 executes',
+  );
+  assert.equal(server.postedReplies.length, 2);
+  assert.equal(server.events[0]?.status, 'completed');
+  assert.equal(server.events[1]?.status, 'completed');
 });

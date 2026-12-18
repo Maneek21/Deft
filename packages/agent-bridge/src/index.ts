@@ -7,6 +7,8 @@ export {
   DeftAgentBridgeError,
   isClaimOrAuthCutoffError,
   isTransientBridgeError,
+  redactSecrets,
+  redactValue,
   type AckEventOptions,
   type AckEventResponse,
   type AgentChannelAckState,
@@ -19,7 +21,10 @@ export {
   type PollEventsOptions,
   type PollEventsResponse,
   type PrivateProbeResult,
+  type ReconcileOptions,
+  type ReconcileResponse,
   type ReconcileRuntimeAttemptOptions,
+  type ReconcileRuntimeAttemptResponse,
   type ReconcileUncertainHandoffOptions,
   type RenewLeaseOptions,
   type ReplyEventOptions,
@@ -35,6 +40,8 @@ export {
   type AgentBridgeHandlerContext,
   type AgentBridgeHandlerResult,
   type DeftAgentBridgeWorkerOptions,
+  type UnresolvedHandoffRecord,
+  type WorkerResult,
 } from './worker.js';
 
 export { runCli, type CliIo } from './cli.js';

@@ -2321,14 +2321,10 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
 
     // Task 8.3 — cadence override. Write both the top-level column (so the
     // heartbeat due-filter SQL picks it up) AND mirror into the overrides
-    // blob (so the prompt builder + scheduler can find it there).
+    // blob (merged inside manageAgent on the locked row so concurrent
+    // heartbeat_overrides updates such as access-preset are never clobbered).
     if (parsed.data.heartbeat_cadence_minutes !== undefined) {
       updates.heartbeat_interval_min = parsed.data.heartbeat_cadence_minutes;
-      const prev = (existing.heartbeat_overrides ?? {}) as Record<string, unknown>;
-      updates.heartbeat_overrides = {
-        ...prev,
-        cadence_minutes: parsed.data.heartbeat_cadence_minutes,
-      };
     }
 
     // Task 8.5 — "mark healthy" clears the circuit breaker. Column names
@@ -2356,11 +2352,27 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
 
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
       let row = existing;
-      if (Object.keys(updates).length > 0) {
+      const txUpdates: Record<string, any> = { ...updates };
+      if (parsed.data.heartbeat_cadence_minutes !== undefined) {
+        const [current] = await tx
+          .select({ heartbeat_overrides: agentEmployees.heartbeat_overrides })
+          .from(agentEmployees)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
+          .limit(1);
+        const currentOverrides =
+          current?.heartbeat_overrides && typeof current.heartbeat_overrides === 'object' && !Array.isArray(current.heartbeat_overrides)
+            ? (current.heartbeat_overrides as Record<string, unknown>)
+            : {};
+        txUpdates.heartbeat_overrides = {
+          ...currentOverrides,
+          cadence_minutes: parsed.data.heartbeat_cadence_minutes,
+        };
+      }
+      if (Object.keys(txUpdates).length > 0) {
         const [changed] = await tx
           .update(agentEmployees)
-          .set(updates)
-          .where(eq(agentEmployees.id, id))
+          .set(txUpdates)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
           .returning();
         if (changed) row = changed;
       }
@@ -2369,7 +2381,7 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
         const [healthy] = await tx
           .update(agentEmployees)
           .set({ unhealthy: false, unhealthy_reason: null })
-          .where(eq(agentEmployees.id, id))
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
           .returning();
         if (healthy) row = healthy;
       }

@@ -87,6 +87,7 @@ const state = {
   actions: [] as FakeAction[],
   messages: [] as FakeMessage[],
   executedSql: [] as string[],
+  onBeforeClaim: null as ((eventId: string) => void) | null,
 };
 
 function isEmployeeEligible(emp: FakeEmployee | undefined): boolean {
@@ -103,6 +104,7 @@ function resetState() {
   state.actions = [];
   state.messages = [];
   state.executedSql = [];
+  state.onBeforeClaim = null;
 
   state.employees.set(EMPLOYEE_ID, {
     id: EMPLOYEE_ID,
@@ -146,7 +148,21 @@ function compileWhere(whereClause: SQL | undefined): { sql: string; params: unkn
   return dialect.sqlToQuery(whereClause);
 }
 
-function resolveSelect(tableName: string, whereClause: SQL | undefined): unknown[] {
+function extractBoundList(placeholderList: string, params: unknown[]): Set<string> {
+  const values = new Set<string>();
+  for (const match of placeholderList.matchAll(/\$(\d+)/g)) {
+    const idx = Number(match[1]) - 1;
+    const val = params[idx];
+    if (typeof val === 'string') values.add(val);
+  }
+  return values;
+}
+
+function resolveSelect(
+  tableName: string,
+  whereClause: SQL | undefined,
+  fields?: Record<string, unknown>,
+): unknown[] {
   const compiled = compileWhere(whereClause);
 
   if (tableName === 'agent_employees') {
@@ -172,10 +188,14 @@ function resolveSelect(tableName: string, whereClause: SQL | undefined): unknown
         : typeof dateParam === 'string'
           ? Date.parse(dateParam)
           : state.nowMs;
+      const statusMatch = /"agent_channel_events"\."status"\s+in\s*\(([^)]+)\)/i.exec(compiled.sql);
+      const allowedStatuses = statusMatch
+        ? extractBoundList(statusMatch[1]!, compiled.params)
+        : new Set<string>();
       return Array.from(state.events.values()).filter((evt) => (
         compiled.params.includes(evt.org_id)
         && compiled.params.includes(evt.agent_employee_id)
-        && (evt.status === 'delivered' || evt.status === 'acknowledged')
+        && allowedStatuses.has(evt.status)
         && evt.claim_token !== null
         && evt.lease_expires_at !== null
         && evt.lease_expires_at.getTime() > cutoffMs
@@ -197,23 +217,87 @@ function resolveSelect(tableName: string, whereClause: SQL | undefined): unknown
   }
 
   if (tableName === 'agent_actions') {
-    return state.actions.filter((act) => act.org_id === ORG_ID && act.agent_employee_id === EMPLOYEE_ID);
+    let rows = state.actions
+      .filter((act) => act.org_id === ORG_ID && act.agent_employee_id === EMPLOYEE_ID)
+      .slice()
+      .sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
+
+    const exclusions: Array<{ col: keyof FakeAction; values: Set<string>; allowNull: boolean }> = [];
+    const inclusions: Array<{ col: keyof FakeAction; values: Set<string> }> = [];
+    const colRegex = /"agent_actions"\."(id|channel_event_id|message_id)"\s+(not\s+)?in\s*\(([^)]+)\)/gi;
+    for (const match of compiled.sql.matchAll(colRegex)) {
+      const col = match[1] as keyof FakeAction;
+      const isNot = Boolean(match[2]);
+      const values = extractBoundList(match[3]!, compiled.params);
+      if (isNot) {
+        const allowNull = compiled.sql.includes(`"agent_actions"."${col}" is null`);
+        exclusions.push({ col, values, allowNull });
+      } else {
+        inclusions.push({ col, values });
+      }
+    }
+
+    if (exclusions.length > 0) {
+      rows = rows.filter((act) =>
+        exclusions.every(({ col, values, allowNull }) => {
+          const val = act[col];
+          if (val === null || val === undefined) return allowNull || col === 'id';
+          return !values.has(String(val));
+        }),
+      );
+    }
+    if (inclusions.length > 0) {
+      rows = rows.filter((act) =>
+        inclusions.some(({ col, values }) => {
+          const val = act[col];
+          return typeof val === 'string' && values.has(val);
+        }),
+      );
+    }
+
+    if (fields && 'count' in fields) {
+      return [{ count: rows.length }];
+    }
+    return rows;
   }
 
   if (tableName === 'messages') {
-    return state.messages.filter((msg) => msg.org_id === ORG_ID);
+    let rows = state.messages
+      .filter((msg) => msg.org_id === ORG_ID)
+      .slice()
+      .sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
+
+    const neUserMatch = /"messages"\."user_id"\s*<>\s*\$(\d+)/i.exec(compiled.sql);
+    if (neUserMatch) {
+      const excludedUserId = compiled.params[Number(neUserMatch[1]) - 1];
+      if (typeof excludedUserId === 'string') {
+        rows = rows.filter((msg) => msg.user_id !== excludedUserId);
+      }
+    }
+
+    const idInMatch = /"messages"\."id"\s+(not\s+)?in\s*\(([^)]+)\)/i.exec(compiled.sql);
+    if (idInMatch) {
+      const isNot = Boolean(idInMatch[1]);
+      const values = extractBoundList(idInMatch[2]!, compiled.params);
+      rows = rows.filter((msg) => (isNot ? !values.has(msg.id) : values.has(msg.id)));
+    }
+
+    if (fields && 'count' in fields) {
+      return [{ count: rows.length }];
+    }
+    return rows;
   }
 
   return [];
 }
 
-function makeSelectChain() {
+function makeSelectChain(fields?: Record<string, unknown>) {
   let tableName = '';
   let whereClause: SQL | undefined;
   let limitVal: number | undefined;
 
   const run = () => {
-    const rows = resolveSelect(tableName, whereClause);
+    const rows = resolveSelect(tableName, whereClause, fields);
     return typeof limitVal === 'number' ? rows.slice(0, limitVal) : rows;
   };
 
@@ -242,7 +326,7 @@ function makeSelectChain() {
 }
 
 const mockDb = {
-  select: () => makeSelectChain(),
+  select: (fields?: Record<string, unknown>) => makeSelectChain(fields),
   execute: async (query: SQL) => {
     const compiled = dialect.sqlToQuery(query);
     state.executedSql.push(compiled.sql);
@@ -257,6 +341,7 @@ const mockDb = {
         string,
         string,
       ];
+      state.onBeforeClaim?.(eventId);
       const evt = state.events.get(eventId);
       const emp = state.employees.get(employeeId);
       if (
@@ -337,27 +422,40 @@ const mockDb = {
       };
     }
 
-    // 3. Cancel unified lease
+    // 3. Cancel unified lease (requires LIVE active lease in ACTIVE_LEASE_EVENT_STATUSES with lease_expires_at > now)
     if (compiled.sql.includes("SET status = 'cancelled'")) {
-      const [reason, eventId, orgId, employeeId, claimToken] = compiled.params as [
-        string | null,
-        string,
-        string,
-        string,
-        string,
-      ];
+      const params = compiled.params;
+      const reason = params[0] as string | null;
+      const eventId = params[1] as string;
+      const orgId = params[2] as string;
+      const employeeId = params[3] as string;
+      const statusMatch = /"agent_channel_events"\."status"\s+in\s*\(([^)]+)\)/i.exec(compiled.sql);
+      const allowedStatuses = statusMatch
+        ? extractBoundList(statusMatch[1]!, params)
+        : new Set<string>();
+      const claimToken = params[params.length - 2] as string;
+      const nowParam = params[params.length - 1];
+      const cutoffMs = nowParam instanceof Date
+        ? nowParam.getTime()
+        : typeof nowParam === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(nowParam)
+          ? Date.parse(nowParam)
+          : state.nowMs;
+
       const evt = state.events.get(eventId);
       if (!evt || evt.org_id !== orgId || evt.agent_employee_id !== employeeId) {
         return { rows: [] };
       }
-      if (['completed', 'failed', 'cancelled'].includes(evt.status)) {
+      if (!allowedStatuses.has(evt.status)) {
         return { rows: [] };
       }
       if (evt.claim_token !== claimToken) {
         return { rows: [] };
       }
+      if (!evt.lease_expires_at || evt.lease_expires_at.getTime() <= cutoffMs) {
+        return { rows: [] };
+      }
 
-      const nowDate = new Date(state.nowMs);
+      const nowDate = new Date(cutoffMs);
       evt.status = 'cancelled';
       evt.work_outcome = 'cancelled';
       evt.outcome_detail = reason ?? evt.outcome_detail;
@@ -396,6 +494,7 @@ mock.module('../src/lib/db.js', {
 });
 
 const {
+  ACTIVE_LEASE_EVENT_STATUSES,
   isChannelLeaseActive,
   filterUnclaimedChannelWork,
   claimUnifiedWorkLease,
@@ -404,7 +503,7 @@ const {
   loadActiveLeasedWorkRefs,
 } = await import('../src/lib/agent-work-lease.js');
 
-const { pollPendingWork } = await import('../src/lib/mcp-tools/cooperative.js');
+const { pollPendingWork, renewWorkLease, cancelWorkLease } = await import('../src/lib/mcp-tools/cooperative.js');
 const { fetchUnread } = await import('../src/lib/mcp-tools/messages.js');
 
 function parseToolPayload(result: { content: Array<{ type: string; text?: string }>; isError?: boolean }) {
@@ -839,12 +938,14 @@ describe('Phase C / WP4 — Unified Manual + Channel v2 Work Lease', () => {
     assert.equal(claim.ok, true);
     if (!claim.ok) throw new Error('expected claim to succeed');
 
+    // Cancelled event cannot be re-claimed after valid live cancel
     const cancelled = await cancelUnifiedWorkLease({
       orgId: ORG_ID,
       employeeId: EMPLOYEE_ID,
       eventId: 'evt-cancel-1',
       claimToken: claim.claimToken,
       reason: 'operator cancelled job',
+      now: new Date(state.nowMs),
     });
     assert.deepEqual(cancelled, {
       ok: true,
@@ -870,6 +971,7 @@ describe('Phase C / WP4 — Unified Manual + Channel v2 Work Lease', () => {
       employeeId: EMPLOYEE_ID,
       eventId: 'evt-cancel-1',
       claimToken: claim.claimToken,
+      now: new Date(state.nowMs),
     });
     assert.deepEqual(secondCancel, { ok: false, reason: 'already_terminal' });
 
@@ -882,5 +984,599 @@ describe('Phase C / WP4 — Unified Manual + Channel v2 Work Lease', () => {
       now: new Date(state.nowMs),
     });
     assert.deepEqual(reclaim, { ok: false, reason: 'not_found_or_unauthorized' });
+  });
+
+  test('Finding 1: ACTIVE_LEASE_EVENT_STATUSES covers running & approval_pending across all lease checks and pull tools', async () => {
+    assert.deepEqual(ACTIVE_LEASE_EVENT_STATUSES, [
+      'delivered',
+      'acknowledged',
+      'running',
+      'approval_pending',
+    ]);
+
+    const futureLease = new Date(Math.max(Date.now(), state.nowMs) + 120_000);
+    const createdAt = new Date(state.nowMs);
+
+    // isChannelLeaseActive recognizes running and approval_pending
+    for (const status of ['running', 'approval_pending'] as const) {
+      assert.equal(
+        isChannelLeaseActive({ status, claim_token: `tok-${status}`, lease_expires_at: futureLease }, state.nowMs),
+        true,
+        `expected status=${status} to be active`,
+      );
+    }
+
+    seedEvent({
+      id: 'evt-running-1',
+      kind: 'message.created',
+      source_kind: 'message',
+      source_id: 'msg-running-1',
+      status: 'running',
+      claim_owner: 'channel-v2-worker',
+      claim_token: 'tok-running-1',
+      claimed_at: createdAt,
+      lease_expires_at: futureLease,
+      payload: { message_id: 'msg-running-1', action_id: 'act-running-1' },
+    });
+    seedEvent({
+      id: 'evt-approval-1',
+      kind: 'message.created',
+      source_kind: 'message',
+      source_id: 'msg-approval-1',
+      status: 'approval_pending',
+      claim_owner: 'channel-v2-worker',
+      claim_token: 'tok-approval-1',
+      claimed_at: createdAt,
+      lease_expires_at: futureLease,
+      payload: { message_id: 'msg-approval-1', action_id: 'act-approval-1' },
+    });
+
+    // Active leases in running & approval_pending reject concurrent claims
+    assert.deepEqual(
+      await claimUnifiedWorkLease({
+        orgId: ORG_ID,
+        employeeId: EMPLOYEE_ID,
+        eventId: 'evt-running-1',
+        workerId: 'worker-b',
+        now: new Date(state.nowMs),
+      }),
+      { ok: false, reason: 'already_claimed' },
+    );
+    assert.deepEqual(
+      await claimUnifiedWorkLease({
+        orgId: ORG_ID,
+        employeeId: EMPLOYEE_ID,
+        eventId: 'evt-approval-1',
+        workerId: 'worker-b',
+        now: new Date(state.nowMs),
+      }),
+      { ok: false, reason: 'already_claimed' },
+    );
+
+    // Renew succeeds on both running and approval_pending
+    const renewedRunning = await renewUnifiedWorkLease({
+      orgId: ORG_ID,
+      employeeId: EMPLOYEE_ID,
+      eventId: 'evt-running-1',
+      claimToken: 'tok-running-1',
+      leaseMs: 90_000,
+      now: new Date(state.nowMs),
+    });
+    assert.equal(renewedRunning.ok, true);
+    state.events.get('evt-running-1')!.lease_expires_at = new Date(Math.max(Date.now(), state.nowMs) + 120_000);
+
+    const renewedApproval = await renewUnifiedWorkLease({
+      orgId: ORG_ID,
+      employeeId: EMPLOYEE_ID,
+      eventId: 'evt-approval-1',
+      claimToken: 'tok-approval-1',
+      leaseMs: 90_000,
+      now: new Date(state.nowMs),
+    });
+    assert.equal(renewedApproval.ok, true);
+    state.events.get('evt-approval-1')!.lease_expires_at = new Date(Math.max(Date.now(), state.nowMs) + 120_000);
+
+    // Seed matching messages + actions + one unclaimed item
+    state.messages.push(
+      {
+        id: 'msg-running-1',
+        org_id: ORG_ID,
+        space_id: SPACE_ID,
+        user_id: HUMAN_USER_ID,
+        user_name: 'Alice',
+        content: 'In running state',
+        parent_id: null,
+        space_type: 'public',
+        created_at: new Date(state.nowMs + 2_000),
+      },
+      {
+        id: 'msg-approval-1',
+        org_id: ORG_ID,
+        space_id: SPACE_ID,
+        user_id: HUMAN_USER_ID,
+        user_name: 'Alice',
+        content: 'In approval_pending state',
+        parent_id: null,
+        space_type: 'public',
+        created_at: new Date(state.nowMs + 1_000),
+      },
+      {
+        id: 'msg-free-r1',
+        org_id: ORG_ID,
+        space_id: SPACE_ID,
+        user_id: HUMAN_USER_ID,
+        user_name: 'Alice',
+        content: 'Unclaimed message',
+        parent_id: null,
+        space_type: 'public',
+        created_at: createdAt,
+      },
+    );
+    state.actions.push(
+      {
+        id: 'act-running-1',
+        org_id: ORG_ID,
+        agent_employee_id: EMPLOYEE_ID,
+        user_id: HUMAN_USER_ID,
+        channel_event_id: 'evt-running-1',
+        message_id: 'msg-running-1',
+        action: 'task_create',
+        params: { title: 'Running action' },
+        status: 'pending',
+        approval_tier: 'full',
+        created_at: new Date(state.nowMs + 2_000),
+      },
+      {
+        id: 'act-approval-1',
+        org_id: ORG_ID,
+        agent_employee_id: EMPLOYEE_ID,
+        user_id: HUMAN_USER_ID,
+        channel_event_id: 'evt-approval-1',
+        message_id: 'msg-approval-1',
+        action: 'task_create',
+        params: { title: 'Approval pending action' },
+        status: 'pending',
+        approval_tier: 'full',
+        created_at: new Date(state.nowMs + 1_000),
+      },
+      {
+        id: 'act-free-r1',
+        org_id: ORG_ID,
+        agent_employee_id: EMPLOYEE_ID,
+        user_id: HUMAN_USER_ID,
+        channel_event_id: null,
+        message_id: 'msg-free-r1',
+        action: 'task_create',
+        params: { title: 'Free action' },
+        status: 'pending',
+        approval_tier: 'full',
+        created_at: createdAt,
+      },
+    );
+
+    const pollPayload = parseToolPayload(await pollPendingWork({}, toolCtx));
+    assert.deepEqual(pollPayload.pending_actions.map((a: { id: string }) => a.id), ['act-free-r1']);
+    assert.equal(pollPayload.skipped_active_leases, 2);
+
+    const unreadPayload = parseToolPayload(await fetchUnread({ caller_employee_slug: EMPLOYEE_SLUG }, toolCtx));
+    assert.deepEqual(unreadPayload.unread_messages.map((m: { id: string }) => m.id), ['msg-free-r1']);
+    assert.deepEqual(unreadPayload.pending_actions.map((a: { id: string }) => a.id), ['act-free-r1']);
+    assert.equal(unreadPayload.skipped_active_leases, 4);
+
+    // Cancel succeeds on live running and approval_pending leases
+    const cancelledRunning = await cancelUnifiedWorkLease({
+      orgId: ORG_ID,
+      employeeId: EMPLOYEE_ID,
+      eventId: 'evt-running-1',
+      claimToken: 'tok-running-1',
+      reason: 'cancelled running',
+      now: new Date(state.nowMs),
+    });
+    assert.equal(cancelledRunning.ok, true);
+
+    const cancelledApproval = await cancelUnifiedWorkLease({
+      orgId: ORG_ID,
+      employeeId: EMPLOYEE_ID,
+      eventId: 'evt-approval-1',
+      claimToken: 'tok-approval-1',
+      reason: 'cancelled approval_pending',
+      now: new Date(state.nowMs),
+    });
+    assert.equal(cancelledApproval.ok, true);
+
+    // Expired lease in running status CAN be reclaimed by claimUnifiedWorkLease
+    seedEvent({
+      id: 'evt-expired-running',
+      status: 'running',
+      claim_owner: 'dead-worker',
+      claim_token: 'tok-dead',
+      claimed_at: new Date(state.nowMs - 120_000),
+      lease_expires_at: new Date(state.nowMs - 1_000),
+    });
+    const reclaimed = await claimUnifiedWorkLease({
+      orgId: ORG_ID,
+      employeeId: EMPLOYEE_ID,
+      eventId: 'evt-expired-running',
+      workerId: 'worker-takeover',
+      leaseMs: 60_000,
+      now: new Date(state.nowMs),
+    });
+    assert.equal(reclaimed.ok, true);
+  });
+
+  test('Finding 2: leased chat action linked via payload.pending_action_id and agent_actions.message_id is excluded by pollPendingWork', async () => {
+    const liveExpiry = new Date(Math.max(Date.now(), state.nowMs) + 120_000);
+    const createdAt = new Date(state.nowMs);
+
+    // Event 1 links via payload.pending_action_id (as published by agent-employee-message.ts)
+    seedEvent({
+      id: 'evt-chat-pending-action',
+      kind: 'message.created',
+      source_kind: 'message',
+      source_id: 'msg-chat-1',
+      status: 'running',
+      claim_owner: 'channel-v2-worker',
+      claim_token: 'tok-chat-1',
+      claimed_at: createdAt,
+      lease_expires_at: liveExpiry,
+      payload: {
+        message_id: 'msg-chat-1',
+        pending_action_id: 'act-linked-via-pending-action-id',
+      },
+    });
+
+    // Event 2 links only via source_kind='message' / source_id -> matched by agent_actions.message_id
+    seedEvent({
+      id: 'evt-chat-source-msg',
+      kind: 'message.created',
+      source_kind: 'message',
+      source_id: 'msg-chat-2',
+      status: 'delivered',
+      claim_owner: 'channel-v2-worker',
+      claim_token: 'tok-chat-2',
+      claimed_at: createdAt,
+      lease_expires_at: liveExpiry,
+      payload: {},
+    });
+
+    const refs = await loadActiveLeasedWorkRefs(ORG_ID, EMPLOYEE_ID, new Date(state.nowMs));
+    assert.equal(refs.actionIds.has('act-linked-via-pending-action-id'), true);
+    assert.equal(refs.messageIds.has('msg-chat-1'), true);
+    assert.equal(refs.messageIds.has('msg-chat-2'), true);
+
+    state.actions.push(
+      {
+        id: 'act-linked-via-pending-action-id',
+        org_id: ORG_ID,
+        agent_employee_id: EMPLOYEE_ID,
+        user_id: HUMAN_USER_ID,
+        channel_event_id: null,
+        message_id: null,
+        action: 'chat_mention',
+        params: { content: 'Mention 1' },
+        status: 'pending',
+        approval_tier: 'auto',
+        created_at: new Date(state.nowMs + 2_000),
+      },
+      {
+        id: 'act-linked-via-message-id',
+        org_id: ORG_ID,
+        agent_employee_id: EMPLOYEE_ID,
+        user_id: HUMAN_USER_ID,
+        channel_event_id: null,
+        message_id: 'msg-chat-2',
+        action: 'chat_mention',
+        params: { content: 'Mention 2' },
+        status: 'pending',
+        approval_tier: 'auto',
+        created_at: new Date(state.nowMs + 1_000),
+      },
+      {
+        id: 'act-unclaimed-chat',
+        org_id: ORG_ID,
+        agent_employee_id: EMPLOYEE_ID,
+        user_id: HUMAN_USER_ID,
+        channel_event_id: null,
+        message_id: 'msg-chat-free',
+        action: 'chat_mention',
+        params: { content: 'Unclaimed mention' },
+        status: 'pending',
+        approval_tier: 'auto',
+        created_at: createdAt,
+      },
+    );
+
+    const pollPayload = parseToolPayload(await pollPendingWork({}, toolCtx));
+    assert.deepEqual(
+      pollPayload.pending_actions.map((a: { id: string }) => a.id),
+      ['act-unclaimed-chat'],
+    );
+    assert.equal(pollPayload.skipped_active_leases, 2);
+    // Internal helper fields are stripped from returned items
+    assert.equal('channel_event_id' in pollPayload.pending_actions[0], false);
+    assert.equal('message_id' in pollPayload.pending_actions[0], false);
+    assert.equal('user_id' in pollPayload.pending_actions[0], false);
+  });
+
+  test('Finding 3: pollPendingWork atomically claims unclaimed channel_event_id items and excludes concurrent race losers', async () => {
+    const createdAt = new Date(state.nowMs);
+    seedEvent({
+      id: 'evt-manual-claim-1',
+      status: 'pending',
+      source_kind: 'task',
+      source_id: 'task-1',
+    });
+    seedEvent({
+      id: 'evt-race-lost-1',
+      status: 'pending',
+      source_kind: 'task',
+      source_id: 'task-2',
+    });
+
+    state.actions.push(
+      {
+        id: 'act-claim-win',
+        org_id: ORG_ID,
+        agent_employee_id: EMPLOYEE_ID,
+        user_id: HUMAN_USER_ID,
+        channel_event_id: 'evt-manual-claim-1',
+        message_id: null,
+        action: 'task_update',
+        params: { title: 'Manual poll wins lease' },
+        status: 'pending',
+        approval_tier: 'full',
+        created_at: new Date(state.nowMs + 2_000),
+      },
+      {
+        id: 'act-claim-lose',
+        org_id: ORG_ID,
+        agent_employee_id: EMPLOYEE_ID,
+        user_id: HUMAN_USER_ID,
+        channel_event_id: 'evt-race-lost-1',
+        message_id: null,
+        action: 'task_update',
+        params: { title: 'Concurrent Channel v2 wins lease' },
+        status: 'pending',
+        approval_tier: 'full',
+        created_at: new Date(state.nowMs + 1_000),
+      },
+      {
+        id: 'act-no-event',
+        org_id: ORG_ID,
+        agent_employee_id: EMPLOYEE_ID,
+        user_id: HUMAN_USER_ID,
+        channel_event_id: null,
+        message_id: null,
+        action: 'task_create',
+        params: { title: 'Non-channel action' },
+        status: 'pending',
+        approval_tier: 'full',
+        created_at: createdAt,
+      },
+    );
+
+    // Simulate a concurrent Channel v2 worker claiming evt-race-lost-1 right before pollPendingWork claims it
+    state.onBeforeClaim = (eventId: string) => {
+      if (eventId === 'evt-race-lost-1') {
+        const evt = state.events.get('evt-race-lost-1')!;
+        evt.status = 'delivered';
+        evt.claim_owner = 'channel-v2-concurrent';
+        evt.claim_token = 'tok-channel-v2-won';
+        evt.claimed_at = new Date(state.nowMs);
+        evt.lease_expires_at = new Date(state.nowMs + 120_000);
+      }
+    };
+
+    const pollPayload = parseToolPayload(await pollPendingWork({}, toolCtx));
+    assert.deepEqual(
+      pollPayload.pending_actions.map((a: { id: string }) => a.id),
+      ['act-claim-win', 'act-no-event'],
+    );
+    assert.equal(pollPayload.skipped_active_leases, 1);
+
+    // Winner item carries real fenced lease token & lease_expires_at; internal channel_event_id omitted
+    const wonItem = pollPayload.pending_actions[0];
+    const claimedEvt = state.events.get('evt-manual-claim-1')!;
+    assert.equal(claimedEvt.status, 'delivered');
+    assert.equal(claimedEvt.claim_owner, `mcp-manual:${EMPLOYEE_ID}`);
+    assert.equal(wonItem.claim_token, claimedEvt.claim_token);
+    assert.equal(wonItem.lease_expires_at, claimedEvt.lease_expires_at?.toISOString());
+    assert.equal('channel_event_id' in wonItem, false);
+
+    // Non-channel item has no claim_token
+    assert.equal('claim_token' in pollPayload.pending_actions[1], false);
+
+    // Subsequent Channel v2 claim on evt-manual-claim-1 fails closed with already_claimed
+    const secondClaim = await claimUnifiedWorkLease({
+      orgId: ORG_ID,
+      employeeId: EMPLOYEE_ID,
+      eventId: 'evt-manual-claim-1',
+      workerId: 'channel-v2-late',
+      now: new Date(state.nowMs),
+    });
+    assert.deepEqual(secondClaim, { ok: false, reason: 'already_claimed' });
+  });
+
+  test('Finding 3 & 4: renewWorkLease/cancelWorkLease delegate cleanly and cancelUnifiedWorkLease rejects expired claim_token', async () => {
+    // Use real-clock future expiry so helpers using default now() observe the live lease
+    state.nowMs = Date.now();
+    seedEvent({ id: 'evt-helper-1', source_id: 'msg-helper-1' });
+
+    const claim = await claimUnifiedWorkLease({
+      orgId: ORG_ID,
+      employeeId: EMPLOYEE_ID,
+      eventId: 'evt-helper-1',
+      workerId: `mcp-manual:${EMPLOYEE_ID}`,
+      leaseMs: 60_000,
+      now: new Date(state.nowMs),
+    });
+    assert.equal(claim.ok, true);
+    if (!claim.ok) throw new Error('expected claim to succeed');
+
+    // renewWorkLease delegates to renewUnifiedWorkLease and extends the lease
+    const renewRes = parseToolPayload(
+      await renewWorkLease(toolCtx, {
+        event_id: 'evt-helper-1',
+        claim_token: claim.claimToken,
+        lease_ms: 90_000,
+      }),
+    );
+    assert.equal(renewRes.ok, true);
+    assert.equal(renewRes.event_id, 'evt-helper-1');
+    assert.equal(renewRes.claim_token, claim.claimToken);
+    assert.ok(typeof renewRes.lease_expires_at === 'string' && renewRes.lease_expires_at.length > 0);
+
+    // Validation error when required fields missing
+    const missingArgsRenew = await renewWorkLease(toolCtx, { event_id: 'evt-helper-1' });
+    assert.equal(missingArgsRenew.isError, true);
+
+    // cancelWorkLease delegates to cancelUnifiedWorkLease on a live lease
+    const cancelRes = parseToolPayload(
+      await cancelWorkLease(toolCtx, {
+        event_id: 'evt-helper-1',
+        claim_token: claim.claimToken,
+        reason: 'manual worker abort',
+      }),
+    );
+    assert.deepEqual(cancelRes, {
+      ok: true,
+      event_id: 'evt-helper-1',
+      status: 'cancelled',
+      reason: 'manual worker abort',
+    });
+
+    // Finding 4: expired claim_token MUST be rejected even before another worker reclaims!
+    seedEvent({ id: 'evt-expired-cancel-1', source_id: 'msg-exp-cancel-1' });
+    const expClaim = await claimUnifiedWorkLease({
+      orgId: ORG_ID,
+      employeeId: EMPLOYEE_ID,
+      eventId: 'evt-expired-cancel-1',
+      workerId: 'worker-stale',
+      leaseMs: 30_000,
+      now: new Date(state.nowMs),
+    });
+    assert.equal(expClaim.ok, true);
+    if (!expClaim.ok) throw new Error('expected expClaim to succeed');
+
+    // Move clock past expiry WITHOUT any other worker reclaiming the row
+    state.nowMs += 35_000;
+    const expiredCancel = await cancelUnifiedWorkLease({
+      orgId: ORG_ID,
+      employeeId: EMPLOYEE_ID,
+      eventId: 'evt-expired-cancel-1',
+      claimToken: expClaim.claimToken,
+      reason: 'late cancel after lease expiry',
+      now: new Date(state.nowMs),
+    });
+    assert.deepEqual(expiredCancel, { ok: false, reason: 'lease_expired_or_mismatch' });
+    // Event must NOT have been cancelled
+    assert.equal(state.events.get('evt-expired-cancel-1')?.status, 'delivered');
+
+    // cancelWorkLease also surfaces rejection for an expired lease
+    state.events.get('evt-expired-cancel-1')!.lease_expires_at = new Date(Date.now() - 5_000);
+    const expiredHelperCancel = await cancelWorkLease(toolCtx, {
+      event_id: 'evt-expired-cancel-1',
+      claim_token: expClaim.claimToken,
+      reason: 'late cancel via helper',
+    });
+    assert.equal(expiredHelperCancel.isError, true);
+    assert.match(expiredHelperCancel.content[0]?.text ?? '', /lease_expired_or_mismatch/);
+  });
+
+  test('Finding 5: pagination applies active-lease exclusions BEFORE limit so newer leased rows never hide older available work', async () => {
+    const liveExpiry = new Date(Math.max(Date.now(), state.nowMs) + 120_000);
+    const baseTime = state.nowMs;
+
+    // 3 NEWEST items are actively leased; 2 OLDER items are unclaimed and available.
+    for (let i = 1; i <= 3; i += 1) {
+      seedEvent({
+        id: `evt-new-leased-${i}`,
+        kind: 'message.created',
+        source_kind: 'message',
+        source_id: `msg-new-leased-${i}`,
+        status: i === 1 ? 'running' : i === 2 ? 'approval_pending' : 'delivered',
+        claim_owner: 'channel-v2-worker',
+        claim_token: `tok-new-${i}`,
+        claimed_at: new Date(baseTime + i * 1_000),
+        lease_expires_at: liveExpiry,
+        payload: {
+          message_id: `msg-new-leased-${i}`,
+          pending_action_id: `act-new-leased-${i}`,
+        },
+      });
+      state.messages.push({
+        id: `msg-new-leased-${i}`,
+        org_id: ORG_ID,
+        space_id: SPACE_ID,
+        user_id: HUMAN_USER_ID,
+        user_name: 'Alice',
+        content: `Newer leased message ${i}`,
+        parent_id: null,
+        space_type: 'public',
+        created_at: new Date(baseTime + 10_000 + i * 1_000),
+      });
+      state.actions.push({
+        id: `act-new-leased-${i}`,
+        org_id: ORG_ID,
+        agent_employee_id: EMPLOYEE_ID,
+        user_id: HUMAN_USER_ID,
+        channel_event_id: `evt-new-leased-${i}`,
+        message_id: `msg-new-leased-${i}`,
+        action: 'chat_mention',
+        params: { title: `Newer leased action ${i}` },
+        status: 'pending',
+        approval_tier: 'auto',
+        created_at: new Date(baseTime + 10_000 + i * 1_000),
+      });
+    }
+
+    for (let i = 1; i <= 2; i += 1) {
+      state.messages.push({
+        id: `msg-older-free-${i}`,
+        org_id: ORG_ID,
+        space_id: SPACE_ID,
+        user_id: HUMAN_USER_ID,
+        user_name: 'Alice',
+        content: `Older available message ${i}`,
+        parent_id: null,
+        space_type: 'public',
+        created_at: new Date(baseTime + i * 1_000),
+      });
+      state.actions.push({
+        id: `act-older-free-${i}`,
+        org_id: ORG_ID,
+        agent_employee_id: EMPLOYEE_ID,
+        user_id: HUMAN_USER_ID,
+        channel_event_id: null,
+        message_id: `msg-older-free-${i}`,
+        action: 'task_create',
+        params: { title: `Older available action ${i}` },
+        status: 'pending',
+        approval_tier: 'full',
+        created_at: new Date(baseTime + i * 1_000),
+      });
+    }
+
+    // With limit=2, pollPendingWork MUST return the 2 older available actions (not empty!)
+    const pollPayload = parseToolPayload(await pollPendingWork({ limit: 2 }, toolCtx));
+    assert.deepEqual(
+      pollPayload.pending_actions.map((a: { id: string }) => a.id),
+      ['act-older-free-2', 'act-older-free-1'],
+    );
+    assert.equal(pollPayload.skipped_active_leases, 3);
+
+    // With limit=2, fetchUnread MUST return both older available messages AND older available actions
+    const unreadPayload = parseToolPayload(
+      await fetchUnread({ caller_employee_slug: EMPLOYEE_SLUG, limit: 2 }, toolCtx),
+    );
+    assert.deepEqual(
+      unreadPayload.unread_messages.map((m: { id: string }) => m.id),
+      ['msg-older-free-2', 'msg-older-free-1'],
+    );
+    assert.deepEqual(
+      unreadPayload.pending_actions.map((a: { id: string }) => a.id),
+      ['act-older-free-2', 'act-older-free-1'],
+    );
+    assert.equal(unreadPayload.skipped_active_leases, 6);
   });
 });

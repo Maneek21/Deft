@@ -540,6 +540,7 @@ export async function listPendingChannelEvents(params: {
   workerId: string;
   leaseMs?: number;
   adapterMode?: AgentChannelAdapterMode;
+  onlyKind?: 'certification.challenge';
 }) {
   const limit = Math.min(Math.max(params.limit ?? 25, 1), 100);
   const workerId = params.workerId.trim().slice(0, 200);
@@ -565,6 +566,9 @@ export async function listPendingChannelEvents(params: {
   const claimToken = crypto.randomUUID();
   const cursorFilter = afterCreatedAt
     ? sql`AND ${gt(agentChannelEvents.created_at, afterCreatedAt)}`
+    : sql``;
+  const kindFilter = params.onlyKind === 'certification.challenge'
+    ? sql`AND kind = ${params.onlyKind}`
     : sql``;
   const stateFilter = params.adapterMode === 'autonomous_platform'
     ? sql`AND status IN ('pending', 'delivered')`
@@ -606,6 +610,7 @@ export async function listPendingChannelEvents(params: {
             )
         )
         ${stateFilter}
+        ${kindFilter}
         AND (claim_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= now())
         ${cursorFilter}
       ORDER BY created_at ASC, id ASC

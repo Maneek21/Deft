@@ -619,6 +619,11 @@ agentChannelRoutes.get('/events', async (c) => {
   }
   const leaseMs = Number.parseInt(c.req.query('lease_ms') ?? String(AGENT_CHANNEL_DEFAULT_LEASE_MS), 10);
   const afterEventId = c.req.query('cursor') ?? c.req.query('after_event_id') ?? null;
+  const rawKind = c.req.query('kind')?.trim();
+  if (rawKind && rawKind !== 'certification.challenge') {
+    return errorResponse(c, 400, 'VALIDATION_ERROR', 'Unsupported kind filter; only certification.challenge is supported');
+  }
+  const onlyKind = rawKind === 'certification.challenge' ? 'certification.challenge' as const : undefined;
   const events = await listPendingChannelEvents({
     principal,
     limit: Number.isFinite(limit) ? limit : 25,
@@ -626,6 +631,7 @@ agentChannelRoutes.get('/events', async (c) => {
     workerId,
     leaseMs: Number.isFinite(leaseMs) ? leaseMs : AGENT_CHANNEL_DEFAULT_LEASE_MS,
     adapterMode: compatibility.adapterMode,
+    onlyKind,
   });
   responseAuthority.set(c, { principal, eventIds: events.map((event) => event.id), list: true });
   const lastEventId = events.at(-1)?.id ?? null;

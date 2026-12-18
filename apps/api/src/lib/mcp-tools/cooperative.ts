@@ -28,7 +28,7 @@
  * self-hosted surface consistent with the native agent's action log.
  */
 import { createHash } from 'node:crypto';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm';
 import { actionPlanRoomsReadableSql } from '../plan-room-access.js';
 import { db } from '../db.js';
 import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
@@ -53,8 +53,11 @@ import {
   type AttentionDraft,
 } from '../attention.js';
 import {
+  cancelUnifiedWorkLease,
+  claimUnifiedWorkLease,
   filterUnclaimedChannelWork,
   loadActiveLeasedWorkRefs,
+  renewUnifiedWorkLease,
 } from '../agent-work-lease.js';
 
 // ─── Cooperative knowledge ────────────────────────────────────────────────
@@ -550,15 +553,65 @@ export async function requestHumanApproval(
 }
 
 export async function pollPendingWork(
-  _args: unknown,
+  args: { limit?: number } | unknown,
   ctx: ToolContext,
 ): Promise<ToolResult> {
   console.warn('[mcp] poll_pending_work is deprecated; use fetch_unread (returns both unread messages + pending actions)');
+  const requestedLimit =
+    args && typeof args === 'object' && 'limit' in args && typeof (args as { limit?: unknown }).limit === 'number'
+      ? (args as { limit: number }).limit
+      : 25;
+  const limit = Math.min(Math.max(1, Number.isFinite(requestedLimit) ? Math.trunc(requestedLimit) : 25), 100);
+
+  // Load active leases FIRST so SQL exclusion runs before pagination limit
+  // and newer leased items never hide older available work.
+  const leased = await loadActiveLeasedWorkRefs(ctx.org_id, ctx.employee_id);
+  const leasedActionIds = [...leased.actionIds];
+  const leasedEventIds = [...leased.eventIds];
+  const leasedMessageIds = [...leased.messageIds];
+
+  const baseWhere = and(
+    eq(agentActions.org_id, ctx.org_id),
+    eq(agentActions.agent_employee_id, ctx.employee_id),
+    eq(agentActions.approval_status, 'pending'),
+    currentAgentActionSourceAuthoritySql(),
+    // A step of a plan whose creator lost one of its rooms is not
+    // offered (DFX3), as a person no longer sees it.
+    actionPlanRoomsReadableSql(),
+  );
+
+  const leaseExclusionConditions = [
+    ...(leasedActionIds.length > 0 ? [notInArray(agentActions.id, leasedActionIds)] : []),
+    ...(leasedEventIds.length > 0
+      ? [or(isNull(agentActions.channel_event_id), notInArray(agentActions.channel_event_id, leasedEventIds))]
+      : []),
+    ...(leasedMessageIds.length > 0
+      ? [or(isNull(agentActions.message_id), notInArray(agentActions.message_id, leasedMessageIds))]
+      : []),
+  ];
+
+  const leaseMatchConditions = [
+    ...(leasedActionIds.length > 0 ? [inArray(agentActions.id, leasedActionIds)] : []),
+    ...(leasedEventIds.length > 0 ? [inArray(agentActions.channel_event_id, leasedEventIds)] : []),
+    ...(leasedMessageIds.length > 0 ? [inArray(agentActions.message_id, leasedMessageIds)] : []),
+  ];
+
+  let sqlSkippedActiveLeases = 0;
+  if (leaseMatchConditions.length > 0) {
+    const [skippedRow] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(agentActions)
+      .where(and(baseWhere, or(...leaseMatchConditions)));
+    sqlSkippedActiveLeases = Number(skippedRow?.count ?? 0);
+  }
+
+  const fetchLimit = Math.min(limit + 10, 100);
   const pending = await db
     .select({
       id: agentActions.id,
       user_id: agentActions.user_id,
       channel_event_id: agentActions.channel_event_id,
+      message_id: agentActions.message_id,
       action: agentActions.action,
       params: agentActions.params,
       status: agentActions.approval_status,
@@ -566,25 +619,72 @@ export async function pollPendingWork(
     })
     .from(agentActions)
     .where(
-      and(
-        eq(agentActions.org_id, ctx.org_id),
-        eq(agentActions.agent_employee_id, ctx.employee_id),
-        eq(agentActions.approval_status, 'pending'),
-        currentAgentActionSourceAuthoritySql(),
-        // A step of a plan whose creator lost one of its rooms is not
-        // offered (DFX3), as a person no longer sees it.
-        actionPlanRoomsReadableSql(),
-      ),
+      leaseExclusionConditions.length > 0
+        ? and(baseWhere, ...leaseExclusionConditions)
+        : baseWhere,
     )
     .orderBy(desc(agentActions.created_at))
-    .limit(25);
-  const leased = await loadActiveLeasedWorkRefs(ctx.org_id, ctx.employee_id);
+    .limit(fetchLimit);
+
   const unclaimedPending = filterUnclaimedChannelWork(
     pending,
     leased.eventIds,
     leased.actionIds,
+    leased.messageIds,
   );
-  const skippedActiveLeases = pending.length - unclaimedPending.length;
+  const jsSkippedActiveLeases = pending.length - unclaimedPending.length;
+
+  // Atomically claim unclaimed channel events tied to returned pending actions
+  // so manual pollers hold a real fenced lease and cannot race with Channel v2.
+  type ClaimedPendingRow = (typeof unclaimedPending)[number] & {
+    claim_token?: string;
+    lease_expires_at?: string;
+  };
+  const claimedPending: ClaimedPendingRow[] = [];
+  const claimedByEventId = new Map<string, { claimToken: string; leaseExpiresAt: Date }>();
+  let raceSkippedActiveLeases = 0;
+
+  for (const row of unclaimedPending) {
+    if (claimedPending.length >= limit) break;
+    const eventId = typeof row.channel_event_id === 'string' ? row.channel_event_id.trim() : '';
+    if (!eventId) {
+      claimedPending.push(row);
+      continue;
+    }
+    const existingClaim = claimedByEventId.get(eventId);
+    if (existingClaim) {
+      claimedPending.push({
+        ...row,
+        claim_token: existingClaim.claimToken,
+        lease_expires_at: existingClaim.leaseExpiresAt.toISOString(),
+      });
+      continue;
+    }
+    const claim = await claimUnifiedWorkLease({
+      orgId: ctx.org_id,
+      employeeId: ctx.employee_id,
+      eventId,
+      workerId: `mcp-manual:${ctx.employee_id}`,
+    });
+    if (!claim.ok) {
+      raceSkippedActiveLeases += 1;
+      continue;
+    }
+    claimedByEventId.set(eventId, {
+      claimToken: claim.claimToken,
+      leaseExpiresAt: claim.leaseExpiresAt,
+    });
+    claimedPending.push({
+      ...row,
+      claim_token: claim.claimToken,
+      lease_expires_at: claim.leaseExpiresAt.toISOString(),
+    });
+  }
+
+  const page = claimedPending.slice(0, limit);
+  const skippedActiveLeases =
+    sqlSkippedActiveLeases + jsSkippedActiveLeases + raceSkippedActiveLeases;
+
   // M7 fix round 5: a draft's text reaches only its requester. The employee
   // reads as its own user (none found: as nobody), so a person's draft is
   // "Document draft, N bytes".
@@ -596,11 +696,89 @@ export async function pollPendingWork(
   const reader = employee?.user_id ?? '';
 
   return textResult({
-    pending_actions: unclaimedPending.map((row) => {
-      const { user_id: _requester, channel_event_id: _channelEventId, ...shown } = documentTextParamsForViewer(row, reader);
+    pending_actions: page.map((row) => {
+      const {
+        user_id: _requester,
+        channel_event_id: _channelEventId,
+        message_id: _messageId,
+        ...shown
+      } = documentTextParamsForViewer(row, reader);
       return shown;
     }),
     skipped_active_leases: skippedActiveLeases,
+  });
+}
+
+export type RenewWorkLeaseArgs = {
+  event_id?: string;
+  claim_token?: string;
+  lease_ms?: number;
+};
+
+/**
+ * MCP-callable helper to extend a fenced unified work lease previously claimed
+ * via `poll_pending_work` or Agent Channel v2.
+ */
+export async function renewWorkLease(
+  ctx: ToolContext,
+  args: RenewWorkLeaseArgs,
+): Promise<ToolResult> {
+  const eventId = typeof args?.event_id === 'string' ? args.event_id.trim() : '';
+  const claimToken = typeof args?.claim_token === 'string' ? args.claim_token.trim() : '';
+  if (!eventId || !claimToken) {
+    return errorResult('event_id and claim_token are required');
+  }
+  const result = await renewUnifiedWorkLease({
+    orgId: ctx.org_id,
+    employeeId: ctx.employee_id,
+    eventId,
+    claimToken,
+    leaseMs: args.lease_ms,
+  });
+  if (!result.ok) {
+    return errorResult(`work lease renewal rejected: ${result.reason}`);
+  }
+  return textResult({
+    ok: true,
+    event_id: result.eventId,
+    claim_token: result.claimToken,
+    lease_expires_at: result.leaseExpiresAt.toISOString(),
+  });
+}
+
+export type CancelWorkLeaseArgs = {
+  event_id?: string;
+  claim_token?: string;
+  reason?: string | null;
+};
+
+/**
+ * MCP-callable helper to explicitly cancel a live fenced unified work lease.
+ */
+export async function cancelWorkLease(
+  ctx: ToolContext,
+  args: CancelWorkLeaseArgs,
+): Promise<ToolResult> {
+  const eventId = typeof args?.event_id === 'string' ? args.event_id.trim() : '';
+  const claimToken = typeof args?.claim_token === 'string' ? args.claim_token.trim() : '';
+  if (!eventId || !claimToken) {
+    return errorResult('event_id and claim_token are required');
+  }
+  const result = await cancelUnifiedWorkLease({
+    orgId: ctx.org_id,
+    employeeId: ctx.employee_id,
+    eventId,
+    claimToken,
+    reason: args.reason,
+  });
+  if (!result.ok) {
+    return errorResult(`work lease cancellation rejected: ${result.reason}`);
+  }
+  return textResult({
+    ok: true,
+    event_id: result.eventId,
+    status: result.status,
+    reason: result.reason,
   });
 }
 
