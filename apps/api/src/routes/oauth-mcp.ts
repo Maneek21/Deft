@@ -116,15 +116,29 @@ oauthPublicRoutes.use('/register', oauthRegisterIpLimiter, oauthRegisterGlobalLi
 oauthPublicRoutes.use('/token', oauthTokenIpLimiter, oauthTokenGlobalLimiter);
 oauthPublicRoutes.use('/revoke', oauthTokenIpLimiter, oauthTokenGlobalLimiter);
 
-oauthWellKnownRoutes.get('/oauth-protected-resource', (c) => {
+function protectedResourceMetadataPayload(resourceOverride?: string) {
   const urls = metadataUrls();
-  return c.json({
-    resource: urls.resource,
+  return {
+    resource: resourceOverride ?? urls.resource,
     authorization_servers: [urls.issuer],
     scopes_supported: REMOTE_MCP_SCOPES,
     resource_documentation: `${urls.issuer}/docs/self-hosting#mcp-access`,
     token_endpoint_auth_methods_supported: ['none'],
-  });
+  };
+}
+
+oauthWellKnownRoutes.get('/oauth-protected-resource', (c) => {
+  return c.json(protectedResourceMetadataPayload());
+});
+
+// RFC 9728 path-specific protected resource metadata discovery for MCP endpoints.
+oauthWellKnownRoutes.get('/oauth-protected-resource/api/mcp/v1', (c) => {
+  return c.json(protectedResourceMetadataPayload());
+});
+
+oauthWellKnownRoutes.get('/oauth-protected-resource/api/mcp/hermes/v1', (c) => {
+  const urls = metadataUrls();
+  return c.json(protectedResourceMetadataPayload(`${urls.issuer}/api/mcp/hermes/v1`));
 });
 
 oauthWellKnownRoutes.get('/oauth-authorization-server', (c) => {

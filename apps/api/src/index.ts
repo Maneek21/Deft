@@ -182,7 +182,15 @@ const corsPolicy = cors({
   ],
   allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   // Retry-After: the web app waits as a 429 asks (lib/api.ts refresh back-off).
-  exposeHeaders: ['Content-Disposition', 'X-Content-Type-Options', 'X-Deft-Error-Reference', 'Retry-After'],
+  // WWW-Authenticate & Mcp-Session-Id: allow MCP clients to inspect OAuth challenges and headers.
+  exposeHeaders: [
+    'Content-Disposition',
+    'X-Content-Type-Options',
+    'X-Deft-Error-Reference',
+    'Retry-After',
+    'WWW-Authenticate',
+    'Mcp-Session-Id',
+  ],
 });
 
 // Task 4 (private-alpha): security headers. Browsers loading API responses

@@ -40,7 +40,7 @@ const SCOPE_LABELS: Record<string, string> = {
   'write:wiki': 'Create and update wiki pages and save workspace memory. Guests cannot save workspace memory.',
   'write:calendar': 'Create, update, and cancel native calendar events',
   'write:modules': 'Create, update and archive App records. Bulk creation needs approval in Deft.',
-  'write:workspace': 'Create, edit and trash Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents.',
+  'write:workspace': 'Create, edit and trash Drive documents (edits may become suggestions), manage inbox and projects, approve or reject pending agent actions (approval_approve / approval_reject), and change agent employee states.',
   offline_access: 'Include offline_access in the permissions sent to the app. Clearing this box does not prevent renewal.',
 };
 

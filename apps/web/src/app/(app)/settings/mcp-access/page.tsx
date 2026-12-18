@@ -34,7 +34,18 @@ const APP_SCOPES = ['read:apps', 'invoke:apps', 'read:app-runs'];
 const APP_WORK_SCOPES = ['read:modules', 'write:modules', 'read:tasks', 'write:tasks', ...APP_SCOPES];
 const AVAILABLE_SCOPES = [...ALL_SCOPES, ...APP_SCOPES, 'read:app-private-resources'];
 
-type ClientId = 'codex' | 'claude-code' | 'claude-desktop' | 'remote-web' | 'headless' | 'custom' | 'agent-employee';
+type ClientId =
+  | 'remote-web'
+  | 'chatgpt-desktop'
+  | 'claude-desktop'
+  | 'cursor-grok-editor'
+  | 'grok-terminal'
+  | 't3-code'
+  | 'codex'
+  | 'claude-code'
+  | 'headless'
+  | 'custom'
+  | 'agent-employee';
 type AccessPreset = 'read' | 'work' | 'apps' | 'operate' | 'custom';
 
 type ClientOption = {
@@ -49,9 +60,69 @@ type ClientOption = {
 
 const CLIENT_OPTIONS: ClientOption[] = [
   {
+    id: 'remote-web',
+    name: 'ChatGPT web (Hosted plugin)',
+    fit: 'OAuth connector · Plan-dependent',
+    detail:
+      'Connect Deft in ChatGPT Plugins / Custom MCP when your account and workspace policy permit it. Some plans only allow search and read.',
+    setupKind: 'oauth',
+    defaultPreset: 'read',
+    tokenName: 'ChatGPT web',
+  },
+  {
+    id: 'chatgpt-desktop',
+    name: 'ChatGPT desktop (Codex host)',
+    fit: 'Streamable HTTP · Desktop host',
+    detail:
+      'Add Deft under Settings -> MCP servers -> Add server -> Streamable HTTP on the Codex host. Qualifying this surface does not qualify ordinary ChatGPT chat.',
+    setupKind: 'token',
+    defaultPreset: 'work',
+    tokenName: 'ChatGPT desktop (Codex host)',
+  },
+  {
+    id: 'claude-desktop',
+    name: 'Claude Desktop (Remote custom connector)',
+    fit: 'Remote OAuth connector',
+    detail:
+      'Add Deft as a custom connector in Claude settings. Remote connectors connect from Anthropic infrastructure, so Deft must be reachable over HTTPS.',
+    setupKind: 'oauth',
+    defaultPreset: 'read',
+    tokenName: 'Claude Desktop',
+  },
+  {
+    id: 'cursor-grok-editor',
+    name: 'Cursor / Grok Build (Agents Window)',
+    fit: 'Streamable HTTP · Editor',
+    detail:
+      'Add Deft as a URL-based Streamable HTTP MCP server in editor settings or user-level mcp.json. Keep credentials out of checked-in project files.',
+    setupKind: 'token',
+    defaultPreset: 'work',
+    tokenName: 'Cursor / Grok Build editor',
+  },
+  {
+    id: 'grok-terminal',
+    name: 'Grok Build (Terminal UI)',
+    fit: 'Streamable HTTP · CLI',
+    detail:
+      'Configure Deft as an HTTP MCP server in the Grok Build terminal CLI using its protected credential store. Kept separate from editor settings.',
+    setupKind: 'token',
+    defaultPreset: 'work',
+    tokenName: 'Grok Build terminal',
+  },
+  {
+    id: 't3-code',
+    name: 'T3 Code',
+    fit: 'Settings -> Tools',
+    detail:
+      'Configure Deft in T3 Code Settings -> Tools for the target environment and provider. Verify both MCP gateway on and off per provider.',
+    setupKind: 'token',
+    defaultPreset: 'work',
+    tokenName: 'T3 Code',
+  },
+  {
     id: 'codex',
-    name: 'Codex',
-    fit: 'Recommended token setup',
+    name: 'Codex CLI',
+    fit: 'Token setup',
     detail:
       'Review messages and tasks. With write access, update wiki pages and post replies as yourself.',
     setupKind: 'token',
@@ -66,26 +137,6 @@ const CLIENT_OPTIONS: ClientOption[] = [
     setupKind: 'token',
     defaultPreset: 'work',
     tokenName: 'Claude Code',
-  },
-  {
-    id: 'claude-desktop',
-    name: 'Claude / Claude Desktop',
-    fit: 'Remote OAuth connector',
-    detail:
-      'Add Deft in Claude settings if your account allows custom connectors. Review the permissions in Deft when you connect.',
-    setupKind: 'oauth',
-    defaultPreset: 'read',
-    tokenName: 'Claude connector',
-  },
-  {
-    id: 'remote-web',
-    name: 'ChatGPT / hosted AI apps',
-    fit: 'Plan-dependent access',
-    detail:
-      'Check whether your account and workspace allow custom apps and write actions. Some accounts can only search and read.',
-    setupKind: 'oauth',
-    defaultPreset: 'read',
-    tokenName: 'Remote AI app',
   },
   {
     id: 'headless',
@@ -327,7 +378,16 @@ function clientById(id: ClientId) {
 }
 
 function clientIcon(id: ClientId) {
-  if (id === 'codex' || id === 'claude-code') return <Code2 size={16} />;
+  if (
+    id === 'codex'
+    || id === 'claude-code'
+    || id === 'chatgpt-desktop'
+    || id === 'cursor-grok-editor'
+    || id === 'grok-terminal'
+    || id === 't3-code'
+  ) {
+    return <Code2 size={16} />;
+  }
   if (id === 'claude-desktop' || id === 'remote-web') return <Globe2 size={16} />;
   if (id === 'headless' || id === 'custom') return <Wrench size={16} />;
   return <Bot size={16} />;
@@ -653,6 +713,70 @@ export default function McpAccessPage() {
   const tokenForConfig = newToken ?? '<paste-token-here>';
 
   const selectedSnippet = useMemo(() => {
+    const coreEndpoint = `${endpointForConfig}?profile=core`;
+    if (selectedClient === 'chatgpt-desktop') {
+      return {
+        title: 'ChatGPT desktop (Codex host) Streamable HTTP',
+        detail:
+          'Open Settings -> MCP servers -> Add server -> Streamable HTTP on the Codex host, then restart after saving. This does not create an inbound @mention listener inside Deft.',
+        value: [
+          `Name: Deft`,
+          `Transport: Streamable HTTP`,
+          `URL: ${endpointForConfig}`,
+          `Focused toolset URL (optional): ${coreEndpoint}`,
+          `Header: Authorization: Bearer ${tokenForConfig}`,
+        ].join('\n'),
+      };
+    }
+    if (selectedClient === 'cursor-grok-editor') {
+      return {
+        title: 'Cursor / Grok Build user-level mcp.json',
+        detail:
+          'Add this to your user-level mcp.json (never commit credentials into a repository). Use ?profile=core if you prefer a compact everyday tool list.',
+        value: JSON.stringify(
+          {
+            mcpServers: {
+              deft: {
+                url: coreEndpoint,
+                headers: {
+                  Authorization: `Bearer ${tokenForConfig}`,
+                },
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      };
+    }
+    if (selectedClient === 'grok-terminal') {
+      return {
+        title: 'Grok Build Terminal UI HTTP MCP config',
+        detail:
+          'Configure this in the Grok Build CLI user profile with its protected credential store rather than editor settings.',
+        value: [
+          `# Store token in your terminal environment or secret store, never in git`,
+          `Server name: deft`,
+          `Transport: streamable-http`,
+          `URL: ${coreEndpoint}`,
+          `Header: Authorization: Bearer ${tokenForConfig}`,
+        ].join('\n'),
+      };
+    }
+    if (selectedClient === 't3-code') {
+      return {
+        title: 'T3 Code Settings -> Tools entry',
+        detail:
+          'Add Deft under Settings -> Tools for your target environment. Test a fresh session on your selected provider; saving the tool entry alone does not verify provider invocation.',
+        value: [
+          `Server name: deft`,
+          `Transport: Streamable HTTP`,
+          `URL: ${endpointForConfig}`,
+          `Focused toolset URL (optional): ${coreEndpoint}`,
+          `Header: Authorization: Bearer ${tokenForConfig}`,
+        ].join('\n'),
+      };
+    }
     if (selectedClient === 'codex') {
       return {
         title: 'Codex config',
@@ -674,8 +798,12 @@ export default function McpAccessPage() {
     }
     return {
       title: 'Raw endpoint and bearer header',
-      detail: 'Use this when your client asks for the MCP URL and authorization header separately.',
-      value: [`MCP URL: ${endpointForConfig}`, `Authorization: Bearer ${tokenForConfig}`].join('\n'),
+      detail: 'Use this when your client asks for the MCP URL and authorization header separately. Append ?profile=core for a compact everyday toolset.',
+      value: [
+        `MCP URL: ${endpointForConfig}`,
+        `Focused toolset URL (optional): ${coreEndpoint}`,
+        `Authorization: Bearer ${tokenForConfig}`,
+      ].join('\n'),
     };
   }, [endpointForConfig, selectedClient, tokenForConfig]);
 
@@ -694,15 +822,15 @@ export default function McpAccessPage() {
   const remoteSteps = isClaudeConnector
     ? [
         'In Claude, open Settings or Customize -> Connectors. Do not paste MCP JSON or tokens into a chat.',
-        'Add a custom connector and use the Connector URL below.',
-        'Click Connect in Claude. Check the read permissions in Deft and select only the write permissions you need. If Claude requests read-only access, reconnect with a request for write access.',
-        'Enable the connector for the chat where Claude should use Deft tools.',
+        'Add a custom connector using the Connector URL below. Remote connectors connect from Anthropic infrastructure, so a local-only URL will not be reachable.',
+        'Click Connect in Claude. Review the permissions in Deft and grant only the read or write scopes you want. A personal connector acts as you from Claude and does not create an inbound @claude listener inside Deft.',
+        'Enable the connector in a Claude chat, verify a private read, and reconnect from Deft if you revoke or change scopes.',
       ]
     : [
-        'In ChatGPT web, enable developer mode for an eligible account, then open Settings -> Apps -> Create.',
-        'Use the Connector URL below and choose OAuth authentication. Deft publishes the discovery metadata automatically.',
-        'Click Scan Tools and review permissions in Deft. If the app specifies no permissions, Deft starts read-only. Choose write permissions only if your account supports actions.',
-        "Enable the draft app in a new chat and test a read. If you allowed writes, review any confirmation before making a change.",
+        'In ChatGPT web, open Plugins (or custom MCP connectors where permitted by your account and workspace policy; older accounts may still show Developer Mode under Settings -> Apps -> Create). Never paste an access token into chat.',
+        'Use the Connector URL below with OAuth authentication. Deft publishes RFC 9728 discovery metadata automatically.',
+        'Run tool discovery and review permissions in Deft. If no write scopes are requested, Deft starts read-only. Enable only the approved tools your account policy supports.',
+        'Start a new chat to test a read and, if permitted, a constrained write. A personal ChatGPT connector does not create an inbound @chatgpt listener inside Deft; test ChatGPT desktop Codex host separately.',
       ];
   const claudeConnectorFields = [
     {
