@@ -96,12 +96,12 @@ test('formatPinnedTargetDetails formats full and partial target pins', () => {
 
   assert.deepEqual(
     formatPinnedTargetDetails({
-      targetRef: 'gmail:draft/88',
+      targetRef: 'jira:OPS-88',
       targetVersion: null,
       audienceHash: '   ',
       commitSha: undefined,
     }),
-    [{ label: 'Target', value: 'gmail:draft/88' }],
+    [{ label: 'Target', value: 'jira:OPS-88' }],
   );
 
   assert.deepEqual(

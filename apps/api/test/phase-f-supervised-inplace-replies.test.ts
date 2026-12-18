@@ -373,7 +373,7 @@ mock.module('../src/lib/db.js', {
 });
 
 // Use the REAL production hasActiveAgentChannelClaim implementation (unmocked!)
-const realAgentChannelModule = await import('../src/lib/agent-channel.js?real=1');
+const realAgentChannelModule = await import('../src/lib/agent-channel.ts');
 const realProductionHasActiveAgentChannelClaim = realAgentChannelModule.hasActiveAgentChannelClaim;
 
 mock.module('../src/lib/agent-channel.js', {

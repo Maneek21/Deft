@@ -251,7 +251,7 @@ mock.module('../src/lib/db.js', {
 
 // Import the REAL production hasActiveAgentChannelClaim implementation (unmocked!)
 // so claim validation uses the exact production code path.
-const realAgentChannelModule = await import('../src/lib/agent-channel.js?real=1');
+const realAgentChannelModule = await import('../src/lib/agent-channel.ts');
 const realProductionHasActiveAgentChannelClaim = realAgentChannelModule.hasActiveAgentChannelClaim;
 
 mock.module('../src/lib/agent-channel.js', {
