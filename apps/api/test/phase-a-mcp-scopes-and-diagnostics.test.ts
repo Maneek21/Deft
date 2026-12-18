@@ -297,6 +297,16 @@ test('buildPersonalMcpDiagnostics includes canonical + RFC 9728 URLs and strips 
   assert.ok(!JSON.stringify(emptyDiagnostics).includes('secret-pass'));
   assert.ok(!JSON.stringify(emptyDiagnostics).includes('token=leak'));
   assert.ok(!JSON.stringify(emptyDiagnostics).includes('#frag'));
+
+  const malformedDiagnostics = buildPersonalMcpDiagnostics({
+    baseUrl: 'not a url user:leaked-secret@host?token=bad#frag',
+    activeTokens: [],
+    activeGrants: [],
+  });
+  assert.ok(!JSON.stringify(malformedDiagnostics).includes('leaked-secret'));
+  assert.ok(!JSON.stringify(malformedDiagnostics).includes('token=bad'));
+  assert.ok(!JSON.stringify(malformedDiagnostics).includes('#frag'));
+  assert.match(malformedDiagnostics.canonical_mcp_url, /^http:\/\/localhost:\d+\/api\/mcp\/v1$/);
   assert.equal(emptyDiagnostics.active_token_count, 0);
   assert.equal(emptyDiagnostics.active_oauth_grant_count, 0);
   assert.equal(emptyDiagnostics.last_used_at, null);
