@@ -131,7 +131,7 @@ Paste one title per line to preview several tasks before creating them.
 
 Deft separates transient conversation from durable concepts, entities, decisions, resources, procedures, preferences, and facts. Agents can ask for org-wide or channel-specific context instead of reading an undifferentiated transcript.
 
-![The Knowledge graph connects deployment instructions with on-call procedures and incident write-ups](docs/assets/repository/knowledge.png)
+![The Knowledge graph links an incident review to recovery, rollback and the on-call rotation](docs/assets/repository/knowledge.png)
 
 ### Drive keeps files and documents together
 
@@ -143,7 +143,7 @@ Use **Drive** to find recent documents, spreadsheets and files. Filter by type o
 
 <p>
   <img src="docs/assets/repository/chat-phone.png" width="300" alt="The team makes dinner plans in chat on a phone in light mode" />
-  <img src="docs/assets/repository/knowledge-phone.png" width="300" alt="The Knowledge graph with incident write-ups selected on a phone in dark mode" />
+  <img src="docs/assets/repository/knowledge-phone.png" width="300" alt="The Knowledge graph with Incident review selected on a phone in dark mode" />
 </p>
 
 ### Connect the AI app you already use
