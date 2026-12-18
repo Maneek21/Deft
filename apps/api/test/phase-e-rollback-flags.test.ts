@@ -29,6 +29,10 @@ import {
   resolveEmployeeThreadFollowTarget,
 } from '../src/lib/employee-thread-follow.js';
 import {
+  hasExplicitNonDeftyHandleMention,
+  shouldFollowThread,
+} from '../src/lib/defty-thread-follow.js';
+import {
   authorizeExternalDecision,
   createExternalDecisionProposal,
   createInMemoryExternalDecisionStore,
@@ -730,6 +734,88 @@ describe('Independent rollback rehearsals (disable one route while keeping the o
           followEmployeeId: 'emp_studio',
           reason: 'single_employee_thread',
         });
+      },
+    );
+  });
+
+  test('regression: disabled handle aliases suppress implicit Defty thread follow-up and gate before ensureDeftyMembership', async () => {
+    const now = new Date('2026-06-01T12:05:00.000Z');
+    const recentDeftyAt = new Date('2026-06-01T12:04:00.000Z');
+
+    // Plain @claude / @chatgpt addresses another handle (outside code/emails); @defty / @agent do not.
+    assert.equal(hasExplicitNonDeftyHandleMention('@claude please review this brief'), true);
+    assert.equal(hasExplicitNonDeftyHandleMention('hey @chatgpt summarize this'), true);
+    assert.equal(hasExplicitNonDeftyHandleMention('@defty please help'), false);
+    assert.equal(hasExplicitNonDeftyHandleMention('email ops@claude.ai about it'), false);
+    assert.equal(hasExplicitNonDeftyHandleMention('check `@claude` in code'), false);
+
+    await withEnv(
+      {
+        DEFT_HANDLE_ROUTE_ALIASES: 'false',
+      },
+      async () => {
+        const loadContext = async () => ({
+          deftyUserId: 'user_defty',
+          authorIsHuman: true,
+          latest: { userId: 'user_defty', createdAt: recentDeftyAt },
+          pending: null,
+          participantFirstNames: ['Alex'],
+        });
+
+        // Unaddressed follow-up inside a recent Defty thread still follows normally.
+        const unaddressedFollow = await shouldFollowThread(
+          {
+            orgId: 'org_acme',
+            spaceId: 'space_gen',
+            triggerMessageId: 'msg_2',
+            spaceType: 'public',
+            parentId: 'msg_1',
+            authorId: 'user_alex',
+            content: 'Can you expand bullet 2?',
+            mentionsHuman: false,
+          },
+          { loadContext, now: () => now },
+        );
+        assert.equal(unaddressedFollow, true);
+
+        // Explicitly addressing @claude when handle aliases are disabled MUST NOT wake Defty via implicit follow-up!
+        const disabledAliasFollow = await shouldFollowThread(
+          {
+            orgId: 'org_acme',
+            spaceId: 'space_gen',
+            triggerMessageId: 'msg_3',
+            spaceType: 'public',
+            parentId: 'msg_1',
+            authorId: 'user_alex',
+            content: '@claude can you check this instead?',
+            mentionsHuman: false,
+          },
+          { loadContext, now: () => now },
+        );
+        assert.equal(disabledAliasFollow, false);
+
+        // Verify defty-wake.ts gates handle-route processing with isHandleRouteAliasesEnabled()
+        // BEFORE calling ensureDeftyMembership and suppresses implicit follow-up in planDeftyWake.
+        const fs = await import('node:fs');
+        const deftyWakeSource = fs.readFileSync(
+          new URL('../src/lib/defty-wake.ts', import.meta.url),
+          'utf8',
+        );
+        assert.match(
+          deftyWakeSource,
+          /if\s*\(\s*isHandleRouteAliasesEnabled\(\)\s*&&/,
+          'normalizeChatMentions must gate handle-route resolution before getOrgAIConfig / ensureDeftyMembership',
+        );
+        assert.match(
+          deftyWakeSource,
+          /async function detectWorkspaceHandleRouteInContent[\s\S]*?if\s*\(!isHandleRouteAliasesEnabled\(\)\)\s*return null;/,
+          'detectWorkspaceHandleRouteInContent must short-circuit when handle aliases are disabled',
+        );
+        assert.match(
+          deftyWakeSource,
+          /if\s*\(hasExplicitNonDeftyHandleMention\(input\.content\)\)\s*return none;/,
+          'planDeftyWake must suppress implicit thread follow-up for explicitly addressed non-Defty handles',
+        );
       },
     );
   });

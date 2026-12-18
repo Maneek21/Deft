@@ -25,8 +25,9 @@ import {
   type ResolvedReasonProvider,
 } from './org-ai-config.js';
 import { formatProviderUnavailableReply, normalizeWorkspaceHandleMentions } from './mention-handle-routing.js';
+import { isHandleRouteAliasesEnabled } from './agent-rollout-flags.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
-import { loadThreadFollowContext, shouldFollowThread } from './defty-thread-follow.js';
+import { hasExplicitNonDeftyHandleMention, loadThreadFollowContext, shouldFollowThread } from './defty-thread-follow.js';
 import { isPrivateDeftySpace } from './app-private-defty-message-guard.js';
 import { isAgentSilentNotice } from './message-notice.js';
 import { claimDeftyReplySlot } from './defty-reply-guard.js';
@@ -166,10 +167,11 @@ export async function normalizeChatMentions(orgId: string, content: string): Pro
     normalizedContent = plainAgentMentions.content;
 
     // Optional admin-configured workspace handle routes (e.g. @claude, @chatgpt)
-    // resolve via Defty only when explicitly configured and collision-free.
-    // Unbound handles remain plain text with zero silent substitution.
+    // resolve via Defty only when the rollout flag is enabled, explicitly
+    // configured, and collision-free. Unbound or disabled handles remain plain
+    // text with zero silent substitution and never call ensureDeftyMembership.
     const remainingPlain = removeLegacyMentionTokens(normalizedContent);
-    if (/(^|[^a-z0-9_])@[a-z0-9_-]/i.test(remainingPlain)) {
+    if (isHandleRouteAliasesEnabled() && /(^|[^a-z0-9_])@[a-z0-9_-]/i.test(remainingPlain)) {
       const orgAiConfig = await getOrgAIConfig(orgId).catch(() => null);
       const handleRoutes = normalizeHandleRouteMap(orgAiConfig?.handle_routes);
       if (Object.keys(handleRoutes).length > 0) {
@@ -207,6 +209,7 @@ async function detectWorkspaceHandleRouteInContent(
   orgId: string,
   content: string,
 ): Promise<MatchedWorkspaceHandleRoute | null> {
+  if (!isHandleRouteAliasesEnabled()) return null;
   const plainMentionScan = removeLegacyMentionTokens(content);
   if (!/(^|[^a-z0-9_])@[a-z0-9_-]/i.test(plainMentionScan)) return null;
   const orgAiConfig = await getOrgAIConfig(orgId).catch(() => null);
@@ -375,13 +378,20 @@ export async function planDeftyWake(input: DeftyWakeInput): Promise<DeftyWakePla
   if (isAgentSilentNotice(input.notice)) return none;
   if (await isPrivateDeftySpace(input.orgId, input.spaceId)) return none;
 
-  const matchedRoute: MatchedWorkspaceHandleRoute | null = input.routedHandle && input.modelRouteOverride
-    ? { handle: input.routedHandle.trim().toLowerCase(), route: input.modelRouteOverride }
-    : await detectWorkspaceHandleRouteInContent(input.orgId, input.content);
+  const handleAliasesEnabled = isHandleRouteAliasesEnabled();
+  const matchedRoute: MatchedWorkspaceHandleRoute | null = !handleAliasesEnabled
+    ? null
+    : input.routedHandle && input.modelRouteOverride
+      ? { handle: input.routedHandle.trim().toLowerCase(), route: input.modelRouteOverride }
+      : await detectWorkspaceHandleRouteInContent(input.orgId, input.content);
 
   const explicit = Boolean(matchedRoute) || (await resolveExplicitDeftyWake(input));
   if (!explicit) {
     if (!input.parentId) return none;
+    // A message explicitly addressing another @handle (such as @claude or @chatgpt
+    // when handle aliases are disabled or unbound) must never wake Defty through
+    // implicit thread follow-up.
+    if (hasExplicitNonDeftyHandleMention(input.content)) return none;
     const [spaceRow] = await db.select({ type: spaces.type })
       .from(spaces).where(and(eq(spaces.id, input.spaceId), eq(spaces.org_id, input.orgId))).limit(1);
     const followable = spaceRow && (spaceRow.type === 'public' || spaceRow.type === 'private' || spaceRow.type === 'group_dm');

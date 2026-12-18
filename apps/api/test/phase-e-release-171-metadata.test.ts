@@ -159,13 +159,18 @@ describe('Release v0.3.0-preview.171 metadata, changelog, and compatibility matr
     assert.match(matrix, /WWW-Authenticate/);
     assert.match(matrix, /Mcp-Session-Id/);
     assert.match(matrix, /approve:actions/);
+    assert.match(matrix, /read:workspace/);
+    assert.match(matrix, /write:workspace/);
 
     for (const flag of ROLLBACK_FLAGS) {
       assert.ok(matrix.includes(flag), `Matrix missing rollback flag ${flag}`);
     }
   });
 
-  test('public release notes and compatibility matrix contain no internal planning paths or restricted keywords', () => {
+  // Intentionally scoped to the new v0.3.0-preview.171 release artifacts
+  // (the 0.3.0-preview.171 CHANGELOG entry and docs/mcp-client-compatibility-matrix.md),
+  // leaving historical pre-171 changelog entries unmodified.
+  test('new v0.3.0-preview.171 release entry and compatibility matrix contain no internal planning paths or restricted keywords', () => {
     const changelogSection171 = extractRelease171ChangelogSection(readRepoFile('CHANGELOG.md'));
     const matrix = readRepoFile('docs', 'mcp-client-compatibility-matrix.md');
 

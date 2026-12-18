@@ -28,7 +28,7 @@ The following server behaviours are verified automatically for `/api/mcp/v1` acr
 - **RFC 9728 protected-resource metadata:** `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/api/mcp/v1`, and `/.well-known/oauth-protected-resource/api/mcp/hermes/v1` publish consistent authorization server metadata and `token_endpoint_auth_methods_supported: ["none"]`.
 - **CORS header exposure:** `Access-Control-Expose-Headers` includes `WWW-Authenticate` and `Mcp-Session-Id` so remote browser and desktop clients can inspect OAuth challenges and session headers.
 - **Focused toolset profiles (`?profile=core|work|full`):** Narrows the advertised tool catalog to compact presets (`core` or `work`) or the full catalog (`full`), containing only registered human tools and never widening a token's granted scopes (a read-only grant never exposes write tools in any profile).
-- **Separate approval review scope (`approve:actions`):** Reviewing or deciding pending approvals requires the explicit `approve:actions` scope, kept separate from general read and write scopes.
+- **Approval review permissions (`approve:actions`):** Listing and reading pending approvals is permitted with `read:workspace`. Deciding (approving or rejecting) pending approvals requires `approve:actions` (with backward compatibility for existing `write:workspace` grants); a read-only `read:workspace` token cannot decide approvals.
 - **Bearer & `401` rate-limiting:** Unauthenticated or invalid bearer probes are rate-limited cleanly with standard retry guidance.
 - **Credential-free diagnostics:** Diagnostic endpoints and error responses never echo bearer tokens, secrets, or raw authorization headers.
 
@@ -38,7 +38,7 @@ Before moving any client route above from `Pending live HTTPS test` to `Verified
 
 1. **Clean profile & upgrade profile:** Verify both a fresh client connection (clean profile) and an existing pre-`0.3.0-preview.171` connection upgraded in place (upgrade profile). For T3 Code, verify both MCP gateway **on** and MCP gateway **off** per target provider.
 2. **Identity verification:** Confirm the connected session resolves to the exact Deft member who created the grant and respects that member's space, project, and document visibility.
-3. **Constrained read-only refusal:** Connect with a read-only grant (without write or `approve:actions` scopes) and confirm write and approval tools are withheld and refused if called directly.
+3. **Constrained read-only refusal:** Connect with a read-only grant (`read:workspace` only, without `write:workspace` or `approve:actions`) and confirm workspace write and approval-decision tools are withheld and refused if called directly (while read-only approval listing remains permitted under `read:workspace`).
 4. **Single-effect write verification:** Connect with write permission and execute one bounded write (for example, creating a task or posting a message) and verify exactly one workspace mutation occurs with no duplicate side effects.
 5. **Refresh, revocation, and reconnect:** Verify OAuth token refresh (where supported), immediate refusal after revoking the connection in **Settings → Personal AI connections**, and clean recovery after re-authorizing.
 6. **Dated evidence capture:** Record client app version, OS/host, test date, profile (`core` / `work` / `full`), and pass/fail notes per route before updating the table above.
