@@ -10,6 +10,30 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171] — 2026-12-18 (prerelease)
+
+This release expands how people work with AI inside Deft across everyday chat mentions, direct Personal MCP connections, shared workspace agents, and portable external work records.
+No database migration is required when upgrading from `0.3.0-preview.170`.
+
+### Before you upgrade
+
+- **No new database migrations.** `DEFT_SCHEMA_HEAD` remains `0.3.0-preview.170.1`, so `pnpm db:upgrade` is a no-op from `0.3.0-preview.170`.
+- **Independent rollback switches.** Four environment variables default to enabled (`true`) and can be set to `false` independently without interrupting ordinary chat, tasks, or existing approvals:
+  - `DEFT_MCP_COMPACT_PROFILES` — narrows Personal MCP tool discovery when clients pass `?profile=core` or `?profile=work`.
+  - `DEFT_HANDLE_ROUTE_ALIASES` — routes explicit `@claude` and `@chatgpt` workspace mention handles.
+  - `DEFT_AGENT_THREAD_FOLLOW` — enables targeted single-employee follow-up replies inside an existing thread.
+  - `DEFT_EXTERNAL_DECISION_CARDS` — enables 4-state voluntary external decision cards.
+- **Personal MCP connections.** `/api/mcp/v1` now adds a dedicated `approve:actions` scope for reviewing pending approvals, supports optional `?profile=core|work|full` tool narrowing without ever expanding token permissions, returns `405 Method Not Allowed` with `Allow: POST` for non-POST requests, serves RFC 9728 protected-resource metadata on root and path-specific routes, and keeps diagnostics credential-free.
+- **Live external client qualification.** Automated tests verify the Deft server contract for `/api/mcp/v1` and `deft.agent_channel.v2`. Live external HTTPS qualification across hosted and desktop MCP clients is tracked separately in [docs/mcp-client-compatibility-matrix.md](docs/mcp-client-compatibility-matrix.md).
+
+### Agents & MCP
+
+- **Everyday `@defty`, `@claude`, and `@chatgpt` mention routing.** Configure explicit workspace handle routes in **Settings → AI**, with collision safety when a workspace member shares a handle and zero silent provider substitution when a requested route is unavailable.
+- **Direct Personal MCP setup guidance.** **Settings → Personal AI connections** includes direct setup guidance for ChatGPT web, ChatGPT desktop, Claude Desktop, Cursor / Grok Build Agents Window, Grok Build Terminal UI, and T3 Code, with an explicit disclosure that a personal MCP connection never creates an inbound `@mention` listener and separate `approve:actions` review permissions.
+- **Work in place.** Shared agents support targeted single-employee thread follow-ups, non-assignee task comment mentions, anchored document comment mentions with live access checks, and signed versioned Drive uploads kept outside model context.
+- **Shared agent governance and reliability.** Choose Private, Team, or Workspace invoke access presets with non-widening previews; coordinate manual and Channel v2 runs through unified work leases; keep channel-test replies private; track repeat-assignment revisions; keep recurring task completion consistent across REST, MCP, and reviewed writes; and connect external runtimes with the provider-neutral `@deft/agent-bridge` package.
+- **Compact work records and external decisions.** Carry compact work records across tools, run portable takeover with live source permission re-checks, and track 4-state voluntary external decisions (`Accepted`, `Authorized`, `Reported`, `Verified`) with automatic drift and expiry invalidation plus unconditional external-control disclosure.
+
 ## [0.3.0-preview.170] — 2026-12-17 (prerelease)
 
 Deft has a new look from sign-in through Home, Chat, Tasks, Calendar, Drive and Settings.

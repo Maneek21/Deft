@@ -3,6 +3,7 @@ import { agentEmployees, messages, spaceMembers, spaces, userGroups, users } fro
 import { db } from './db.js';
 import { DEFTY_EMAIL, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { isPostMessagesOnly } from './agent-posting-only.js';
+import { isAgentThreadFollowEnabled } from './agent-rollout-flags.js';
 import { BROADCAST_HANDLES, parseMentions } from './mentions.js';
 import { isAgentSilentNotice } from './message-notice.js';
 import { toPlainText } from './plain-text.js';
@@ -24,7 +25,8 @@ export type EmployeeThreadFollowReason =
   | 'directed_away'
   | 'no_employee_in_thread'
   | 'mixed_agents'
-  | 'employee_unavailable';
+  | 'employee_unavailable'
+  | 'thread_follow_disabled';
 
 export type EmployeeThreadFollowDecision = {
   followEmployeeId: string | null;
@@ -128,6 +130,9 @@ function extractCandidateGroupHandles(content: string): string[] {
 export function decideEmployeeThreadFollow(
   input: DecideEmployeeThreadFollowInput,
 ): EmployeeThreadFollowDecision {
+  if (!isAgentThreadFollowEnabled()) {
+    return { followEmployeeId: null, reason: 'thread_follow_disabled' };
+  }
   if (!input.parentId) {
     return { followEmployeeId: null, reason: 'not_a_thread' };
   }
@@ -229,6 +234,9 @@ export function decideEmployeeThreadFollow(
 export async function resolveEmployeeThreadFollowTarget(
   params: ResolveEmployeeThreadFollowParams,
 ): Promise<EmployeeThreadFollowDecision> {
+  if (!isAgentThreadFollowEnabled()) {
+    return { followEmployeeId: null, reason: 'thread_follow_disabled' };
+  }
   if (!params.parentId) {
     return { followEmployeeId: null, reason: 'not_a_thread' };
   }

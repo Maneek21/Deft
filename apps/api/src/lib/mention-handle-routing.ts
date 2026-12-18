@@ -1,5 +1,6 @@
 import type { ModelRoute } from '@deft/shared';
 import type { AgentMentionIdentity } from './agent-mention-normalization.js';
+import { isHandleRouteAliasesEnabled } from './agent-rollout-flags.js';
 import { BROADCAST_HANDLES } from './mentions.js';
 
 const HANDLE_TOKEN = /^[a-z0-9_-]+$/;
@@ -94,7 +95,9 @@ export function resolveMentionHandleDestination(params: {
     aliasesForEmployee(emp).includes(handle),
   );
 
-  const explicitRoute = params.workspaceHandleRoutes?.[handle];
+  const explicitRoute = isHandleRouteAliasesEnabled()
+    ? params.workspaceHandleRoutes?.[handle]
+    : undefined;
   const isDeftyAlias = DEFTY_ALIASES.has(handle);
 
   // Build candidate list for ambiguity detection.
@@ -173,6 +176,9 @@ export function normalizeWorkspaceHandleMentions(params: {
   humanNames: string[];
   deftyUserId: string;
 }): { content: string; matchedRoutes: Array<{ handle: string; route: ModelRoute }> } {
+  if (!isHandleRouteAliasesEnabled()) {
+    return { content: params.content, matchedRoutes: [] };
+  }
   const routes = params.workspaceHandleRoutes;
   if (!routes || Object.keys(routes).length === 0) {
     return { content: params.content, matchedRoutes: [] };

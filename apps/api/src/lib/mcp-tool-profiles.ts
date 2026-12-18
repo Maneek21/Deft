@@ -7,9 +7,17 @@
  * discovery and `tools/call` time.
  */
 
+import { isMcpCompactProfilesEnabled, type RolloutFlagEnv } from './agent-rollout-flags.js';
+
 export type McpToolProfile = 'core' | 'work' | 'full';
 
-export function parseMcpToolProfile(value: string | undefined | null): McpToolProfile {
+export function parseMcpToolProfile(
+  value: string | undefined | null,
+  env: RolloutFlagEnv = process.env,
+): McpToolProfile {
+  if (!isMcpCompactProfilesEnabled(env)) {
+    return 'full';
+  }
   const normalized = (value ?? '').trim().toLowerCase();
   if (normalized === 'core') return 'core';
   if (normalized === 'work') return 'work';
@@ -84,8 +92,9 @@ export const WORK_HUMAN_TOOL_NAMES = new Set<string>([
 export function filterHumanCatalogByProfile<T extends { name?: unknown }>(
   tools: T[],
   profile: McpToolProfile,
+  env: RolloutFlagEnv = process.env,
 ): T[] {
-  if (profile === 'full') return tools;
+  if (!isMcpCompactProfilesEnabled(env) || profile === 'full') return tools;
   const allow = profile === 'core' ? CORE_HUMAN_TOOL_NAMES : WORK_HUMAN_TOOL_NAMES;
   return tools.filter((tool) => typeof tool.name === 'string' && allow.has(tool.name));
 }

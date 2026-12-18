@@ -14,6 +14,7 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import type { SQL } from 'drizzle-orm';
 import { z } from 'zod';
+import { isExternalDecisionCardsEnabled } from './agent-rollout-flags.js';
 import { errorResult, textResult, type ToolContext, type ToolResult } from './mcp-tools/types.js';
 
 export const EXTERNAL_DECISION_ACTION = 'external_decision' as const;
@@ -1118,8 +1119,14 @@ export type CreateExternalDecisionResult =
     }
   | {
       ok: false;
-      code: 'VALIDATION_ERROR' | 'DECISION_EXPIRED' | 'INVALID_EXPIRY' | 'EMPLOYEE_NOT_FOUND';
+      code:
+        | 'VALIDATION_ERROR'
+        | 'DECISION_EXPIRED'
+        | 'INVALID_EXPIRY'
+        | 'EMPLOYEE_NOT_FOUND'
+        | 'FEATURE_DISABLED';
       error: string;
+      reason?: string;
     };
 
 export async function createExternalDecisionProposal(
@@ -1134,6 +1141,15 @@ export async function createExternalDecisionProposal(
   },
   deps?: ExternalDecisionDeps,
 ): Promise<CreateExternalDecisionResult> {
+  if (!isExternalDecisionCardsEnabled()) {
+    const message = 'External decision cards are disabled by workspace operator configuration.';
+    return {
+      ok: false,
+      code: 'FEATURE_DISABLED',
+      error: message,
+      reason: message,
+    };
+  }
   const parsed = RequestExternalDecisionSchema.safeParse(input.proposal);
   if (!parsed.success) {
     const firstIssue = parsed.error.issues[0];
