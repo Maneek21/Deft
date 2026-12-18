@@ -448,4 +448,24 @@ test('production call sites import and render ExternalDecisionCard and WorkRecor
     /\/api\/work-records\/\$\{encodeURIComponent\(record\.work_record_id\)\}\/external-ops\/\$\{encodeURIComponent\(opId\)\}\/reconcile/,
     'task-detail.tsx must wire onReconcileOp to the external-op reconcile endpoint',
   );
+  assert.match(
+    taskDetailSource,
+    /expected_version:\s*record\.version/,
+    'task-detail.tsx must forward record.version as expected_version on handoff mutations',
+  );
+
+  // Verify redacted handoff_history (revoked_source_ids: [], revoked_source_count: 2) still surfaces count cleanly.
+  const redactedModel = workRecordHandoffModelFromApi({
+    work_record_id: 'wr-redacted-1',
+    version: 4,
+    goal: 'Send launch notes',
+    status: 'handed_off',
+    owner_kind: 'human',
+    owner_label: 'Alex',
+    permitted_sources: [],
+    outputs: [],
+    unresolved_external_ops: [],
+    handoff_history: [{ revoked_source_ids: [], revoked_source_count: 2 }],
+  });
+  assert.equal(summarizeWorkRecordHandoff(redactedModel).revokedCount, 2);
 });

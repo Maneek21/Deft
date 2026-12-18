@@ -106,6 +106,7 @@ export interface WorkRecordHandoffModel {
   ownerLabel: string;
   permittedSources: WorkRecordSourceRef[];
   revokedSourceIds: string[];
+  revokedSourceCount?: number;
   outputs: WorkRecordOutputRef[];
   unresolvedExternalOps: WorkRecordExternalOp[];
 }
@@ -159,10 +160,12 @@ export interface ApiWorkRecordExternalOp {
 
 export interface ApiWorkRecordHandoffEntry {
   revoked_source_ids?: string[] | null;
+  revoked_source_count?: number | null;
 }
 
 export interface ApiWorkRecord {
   work_record_id: string;
+  version?: number;
   goal: string;
   status?: string | null;
   owner_kind: 'employee' | 'human' | string;
@@ -370,10 +373,15 @@ export function externalDecisionViewModelFromAgentAction(
 
 export function workRecordHandoffModelFromApi(record: ApiWorkRecord): WorkRecordHandoffModel {
   const revokedIds = new Set<string>();
+  let redactedRevokedCount = 0;
   for (const entry of record.handoff_history ?? []) {
-    for (const id of entry?.revoked_source_ids ?? []) {
+    const ids = entry?.revoked_source_ids ?? [];
+    for (const id of ids) {
       const cleaned = asNonEmptyString(id);
       if (cleaned) revokedIds.add(cleaned);
+    }
+    if (ids.length === 0 && typeof entry?.revoked_source_count === 'number' && entry.revoked_source_count > 0) {
+      redactedRevokedCount += entry.revoked_source_count;
     }
   }
 
@@ -395,6 +403,7 @@ export function workRecordHandoffModelFromApi(record: ApiWorkRecord): WorkRecord
       revoked: revokedIds.has(source.id),
     })),
     revokedSourceIds: [...revokedIds],
+    revokedSourceCount: Math.max(revokedIds.size, redactedRevokedCount),
     outputs: (record.outputs ?? []).map((output) => ({
       id: output.id,
       label: asNonEmptyString(output.summary) ?? `${output.kind}:${output.id}`,
@@ -566,6 +575,6 @@ export function summarizeWorkRecordHandoff(
     unresolvedCount,
     requiresReconciliation,
     warningBanner: requiresReconciliation ? WORK_RECORD_RECONCILIATION_WARNING : null,
-    revokedCount: revokedIds.size,
+    revokedCount: Math.max(revokedIds.size, record.revokedSourceCount ?? 0),
   };
 }

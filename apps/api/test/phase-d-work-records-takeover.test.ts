@@ -910,12 +910,17 @@ describe('MCP tool handlers', () => {
     );
     assert.equal(getRes.isError, false);
     const parsed = JSON.parse(getRes.content[0]!.text) as {
-      work_record: { permitted_sources: WorkRecordSource[] };
-      revoked_source_ids: string[];
+      work_record: {
+        permitted_sources: WorkRecordSource[];
+        handoff_history: Array<{ revoked_source_ids: string[]; revoked_source_count?: number }>;
+      };
+      revoked_source_count: number;
+      revoked_source_ids?: unknown;
       requires_external_reconciliation: boolean;
     };
     assert.deepEqual(parsed.work_record.permitted_sources.map((s) => s.id), ['task-1']);
-    assert.deepEqual(parsed.revoked_source_ids, ['doc-secret']);
+    assert.equal(parsed.revoked_source_count, 1);
+    assert.equal('revoked_source_ids' in parsed, false);
     assert.equal(parsed.requires_external_reconciliation, true);
 
     // Backup worker cannot directly overwrite Primary Worker's record without takeover.
@@ -1271,11 +1276,17 @@ describe('Phase D Astra 6.3 security & correctness regressions (B3, M1, M2, M3, 
     // Response is projected to initiator Bob (ONLY task-1), NOT recipient EMP_B's wider doc-secret!
     assert.deepEqual(takeoverBody.work_record.permitted_sources.map((s) => s.id), ['task-1']);
     assert.deepEqual(takeoverBody.permitted_sources.map((s) => s.id), ['task-1']);
-    // Revoked source metadata (labels/revisions) is omitted; only revoked_source_count is returned.
+    // Revoked source metadata (labels/revisions) AND raw revoked_source_ids are omitted from viewer projections.
     assert.equal(takeoverBody.revoked_source_count, 1);
     assert.equal('revoked_sources' in takeoverBody, false);
     assert.equal(takeoverText.includes('Confidential M&A Plan'), false);
     assert.equal(takeoverText.includes('Board-Only Compensation Memo'), false);
+    assert.equal(takeoverText.includes('doc-only-a'), false);
+    const projectedHistory = (takeoverBody.work_record as {
+      handoff_history?: Array<{ revoked_source_ids: string[]; revoked_source_count?: number }>;
+    }).handoff_history;
+    assert.deepEqual(projectedHistory?.[0]?.revoked_source_ids, []);
+    assert.equal(projectedHistory?.[0]?.revoked_source_count, 1);
 
     // Internally, stored record retains EMP_B's permitted_sources (including doc-secret) and audit revoked_source_ids.
     const storedAfterTakeover = await getWorkRecord(ORG_A, 'rec-b3-1', h.deps);

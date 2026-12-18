@@ -113,6 +113,7 @@ export const workRecordHandoffEntrySchema = z.object({
   at: z.string().min(1),
   reason: z.string().max(1000).nullable().optional(),
   revoked_source_ids: z.array(z.string()),
+  revoked_source_count: z.number().int().nonnegative().optional(),
   unresolved_ops_carried: z.number().int().nonnegative(),
 });
 export type WorkRecordHandoffEntry = z.infer<typeof workRecordHandoffEntrySchema>;
@@ -456,7 +457,11 @@ async function defaultListRecordRows(
     })
     .from(agentCooperativeLog)
     .where(and(...predicates))
-    .orderBy(desc(agentCooperativeLog.created_at), desc(agentCooperativeLog.updated_at))
+    .orderBy(
+      desc(agentCooperativeLog.created_at),
+      desc(agentCooperativeLog.updated_at),
+      desc(agentCooperativeLog.id),
+    )
     .limit(limit)
     .offset(offset);
 
@@ -1102,7 +1107,8 @@ export async function listWorkRecords(
   filtered.sort(
     (a, b) =>
       Date.parse(b.created_at) - Date.parse(a.created_at)
-      || Date.parse(b.updated_at) - Date.parse(a.updated_at),
+      || Date.parse(b.updated_at) - Date.parse(a.updated_at)
+      || b.work_record_id.localeCompare(a.work_record_id),
   );
   return usingDefaultListRows
     ? filtered.slice(0, limit)
@@ -1126,6 +1132,17 @@ export async function projectWorkRecordForViewer(
   return {
     ...record,
     permitted_sources: permittedSources,
+    // Keep revoked_source_ids in internal audit history; redact raw IDs from viewer projections.
+    handoff_history: record.handoff_history.map((entry) => ({
+      ...entry,
+      revoked_source_ids: [],
+      revoked_source_count: Math.max(
+        typeof (entry as { revoked_source_count?: unknown }).revoked_source_count === 'number'
+          ? (entry as { revoked_source_count: number }).revoked_source_count
+          : 0,
+        entry.revoked_source_ids.length,
+      ),
+    })),
   };
 }
 
@@ -1834,7 +1851,7 @@ export async function getWorkRecordTool(
 
     return textResult({
       work_record: projectedRecord,
-      revoked_source_ids: revokedSourceIds,
+      revoked_source_count: revokedSourceIds.length,
       requires_external_reconciliation: hasUnresolvedExternalOps(record.unresolved_external_ops),
     });
   } catch (err) {

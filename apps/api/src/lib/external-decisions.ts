@@ -421,7 +421,7 @@ export function evaluateExternalDecisionFreshness(input: {
 
   const snapshot = input.liveSnapshot;
   if (!snapshot) {
-    if (pinnedFields.length > 0 && input.requireLiveSnapshot === true) {
+    if (input.requireLiveSnapshot === true) {
       return {
         fresh: false,
         code: 'SNAPSHOT_REQUIRED',
@@ -429,7 +429,7 @@ export function evaluateExternalDecisionFreshness(input: {
         reason: 'Live target snapshot is required to verify pinned coordinates',
         drift: {
           field: 'live_snapshot',
-          expected: pinnedFields.join(','),
+          expected: pinnedFields.length > 0 ? pinnedFields.join(',') : 'target_ref',
           actual: null,
         },
       };
@@ -438,6 +438,21 @@ export function evaluateExternalDecisionFreshness(input: {
       fresh: true,
       verification_mode: 'expiry_only_unverified',
       ...(pinnedFields.length > 0 ? { unverified_pins: pinnedFields } : {}),
+    };
+  }
+
+  // Target-ref-only decisions must verify target_ref in the supplied snapshot (never fail open on {}).
+  if (pinnedTargetRef !== null && pinnedFields.length === 0 && snapshot.target_ref === undefined) {
+    return {
+      fresh: false,
+      code: 'TARGET_REF_DRIFT',
+      state: 'invalidated',
+      reason: `Pinned target_ref "${pinnedTargetRef}" is missing from the live snapshot.`,
+      drift: {
+        field: 'target_ref',
+        expected: pinnedTargetRef,
+        actual: null,
+      },
     };
   }
 

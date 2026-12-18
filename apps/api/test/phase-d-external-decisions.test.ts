@@ -1684,3 +1684,41 @@ test('m1 & m2: proposal raises attention once, rejection appends history, attent
     ((repSchema.inputSchema as { required: string[] }).required).includes('caller_employee_slug'),
   );
 });
+
+test('M4 strict freshness: target-ref-only decisions require snapshot under requireLiveSnapshot and reject empty {} snapshot', () => {
+  const now = new Date('2026-06-01T12:00:00.000Z');
+  const expiresAt = new Date('2026-06-01T15:00:00.000Z');
+
+  // Target-ref-only decision without snapshot fails closed when requireLiveSnapshot is true.
+  const missingStrict = evaluateExternalDecisionFreshness({
+    pinned: { target_ref: 'github:acme/web#pull/99' },
+    liveSnapshot: null,
+    expiresAt,
+    now,
+    requireLiveSnapshot: true,
+  });
+  assert.equal(missingStrict.fresh, false);
+  assert.equal(missingStrict.code, 'SNAPSHOT_REQUIRED');
+
+  // Empty {} snapshot cannot produce snapshot_verified for a target-ref-only decision.
+  const emptySnapshot = evaluateExternalDecisionFreshness({
+    pinned: { target_ref: 'github:acme/web#pull/99' },
+    liveSnapshot: {},
+    expiresAt,
+    now,
+    requireLiveSnapshot: true,
+  });
+  assert.equal(emptySnapshot.fresh, false);
+  assert.equal(emptySnapshot.code, 'TARGET_REF_DRIFT');
+
+  // Matching target_ref verifies cleanly.
+  const matchingSnapshot = evaluateExternalDecisionFreshness({
+    pinned: { target_ref: 'github:acme/web#pull/99' },
+    liveSnapshot: { target_ref: 'github:acme/web#pull/99' },
+    expiresAt,
+    now,
+    requireLiveSnapshot: true,
+  });
+  assert.equal(matchingSnapshot.fresh, true);
+  assert.equal(matchingSnapshot.verification_mode, 'snapshot_verified');
+});

@@ -786,6 +786,7 @@ function TaskWorkRecordHandoffSection({
         {
           next_owner_kind: 'human',
           next_owner_id: currentUserId,
+          ...(typeof record.version === 'number' ? { expected_version: record.version } : {}),
         },
       );
       if (!res.ok) {
@@ -824,7 +825,10 @@ function TaskWorkRecordHandoffSection({
     try {
       const res = await api.post(
         `/api/work-records/${encodeURIComponent(record.work_record_id)}/external-ops/${encodeURIComponent(opId)}/reconcile`,
-        { state },
+        {
+          state,
+          ...(typeof record.version === 'number' ? { expected_version: record.version } : {}),
+        },
       );
       if (!res.ok) {
         const body = await res.json().catch(() => null) as { error?: unknown } | null;
