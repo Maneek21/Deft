@@ -275,6 +275,7 @@ export function isClaimOrAuthCutoffError(error: unknown): boolean {
 
 export function isTransientBridgeError(error: unknown): boolean {
   if (error instanceof DeftAgentBridgeError) {
+    if (error.code === 'RESPONSE_READ_ERROR') return true;
     if (error.code === 'INVALID_RESPONSE') return false;
     if (error.status === 409 && error.code === 'IDEMPOTENCY_IN_PROGRESS') return true;
     return error.status === 429 || error.status >= 500;
@@ -410,6 +411,17 @@ export class DeftAgentBridgeClient {
       (data) => {
         if (data.ok !== true || !Array.isArray(data.events)) {
           return 'expected { ok: true, events: array }';
+        }
+        for (const item of data.events) {
+          if (
+            !isRecord(item)
+            || typeof item.id !== 'string'
+            || item.id.trim().length === 0
+            || typeof item.kind !== 'string'
+            || typeof item.status !== 'string'
+          ) {
+            return 'expected each event in events array to be an object with non-empty string id, kind, and status';
+          }
         }
         return null;
       },
@@ -670,7 +682,7 @@ export class DeftAgentBridgeClient {
       throw new DeftAgentBridgeError(
         this.redact(`Agent Channel ${method} ${endpoint} failed reading response body: ${rawMessage}`),
         response.status || 502,
-        'INVALID_RESPONSE',
+        'RESPONSE_READ_ERROR',
         null,
       );
     }

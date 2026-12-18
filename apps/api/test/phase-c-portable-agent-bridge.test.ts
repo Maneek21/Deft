@@ -1322,3 +1322,99 @@ test('batch pollLimit > 1 renews queued event leases in background while earlier
   assert.equal(server.events[0]?.status, 'completed');
   assert.equal(server.events[1]?.status, 'completed');
 });
+
+test('truncated response body read failure on /reply is retried as transient without re-running handler', async () => {
+  let replyCalls = 0;
+  let handlerCalls = 0;
+  const server = createFakeAgentChannelServer({
+    initialEvents: [
+      {
+        id: 'evt-truncated-reply-1',
+        kind: 'message.created',
+        space_id: 'space-eng',
+        payload: { content: 'Truncated body test' },
+      },
+    ],
+    onReply: (_req, callIndex) => {
+      replyCalls = callIndex;
+      if (callIndex === 1) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => {
+            throw new Error('socket hang up while reading body');
+          },
+        } as unknown as Response;
+      }
+      return undefined;
+    },
+  });
+
+  const client = new DeftAgentBridgeClient({
+    channelUrl: BASE_URL,
+    channelToken: EXPECTED_TOKEN,
+    workerId: 'portable-worker-truncated',
+    fetchImpl: server.fetchImpl,
+  });
+
+  const worker = new DeftAgentBridgeWorker({
+    client,
+    leaseMs: 5_000,
+    replyMaxAttempts: 3,
+    replyRetryBaseDelayMs: 5,
+    handler: async () => {
+      handlerCalls += 1;
+      return { content: 'Delivered cleanly after truncated first read', outcome: 'completed' };
+    },
+  });
+
+  await worker.runOnce();
+  assert.equal(handlerCalls, 1, 'Handler must not re-run after truncated reply response');
+  assert.equal(replyCalls, 2, 'Client must retry /reply after RESPONSE_READ_ERROR');
+  assert.equal(server.postedReplies.length, 1);
+  assert.equal(server.events[0]?.status, 'completed');
+});
+
+test('pollEvents rejects malformed event entries such as { ok: true, events: [null] } with INVALID_RESPONSE', async () => {
+  const client = new DeftAgentBridgeClient({
+    channelUrl: BASE_URL,
+    channelToken: EXPECTED_TOKEN,
+    workerId: 'portable-worker-bad-entry',
+    fetchImpl: async () => jsonResponse({ ok: true, events: [null] }),
+  });
+
+  await assert.rejects(
+    () => client.pollEvents(),
+    (error: unknown) => (
+      error instanceof DeftAgentBridgeError
+      && error.code === 'INVALID_RESPONSE'
+    ),
+  );
+});
+
+test('worker clamps requested leaseMs to the 600,000 ms server maximum', async () => {
+  const seenLeaseParams: string[] = [];
+  const server = createFakeAgentChannelServer({
+    initialEvents: [],
+  });
+  const wrappedFetch: typeof fetch = async (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input.toString());
+    if (url.pathname.endsWith('/events')) {
+      seenLeaseParams.push(url.searchParams.get('lease_ms') ?? '');
+    }
+    return server.fetchImpl(input, init);
+  };
+  const client = new DeftAgentBridgeClient({
+    channelUrl: BASE_URL,
+    channelToken: EXPECTED_TOKEN,
+    workerId: 'portable-worker-clamp',
+    fetchImpl: wrappedFetch,
+  });
+  const worker = new DeftAgentBridgeWorker({
+    client,
+    leaseMs: 9_999_999,
+    handler: async () => ({ content: 'ok' }),
+  });
+  await worker.runOnce();
+  assert.deepEqual(seenLeaseParams, ['600000']);
+});

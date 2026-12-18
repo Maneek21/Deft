@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   AGENT_CHANNEL_DEFAULT_LEASE_MS,
   DeftAgentBridgeClient,
@@ -168,9 +169,13 @@ function isMainModule(): boolean {
   const entry = process.argv[1];
   if (!entry) return false;
   try {
-    return import.meta.url === pathToFileURL(entry).href;
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(entry);
   } catch {
-    return false;
+    try {
+      return import.meta.url === pathToFileURL(entry).href;
+    } catch {
+      return false;
+    }
   }
 }
 

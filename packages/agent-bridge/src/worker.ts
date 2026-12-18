@@ -110,6 +110,8 @@ interface QueuedEventKeeper {
   isCutOff: () => boolean;
 }
 
+export const AGENT_CHANNEL_MAX_LEASE_MS = 600_000;
+
 export class DeftAgentBridgeWorker {
   readonly #client: DeftAgentBridgeClient;
   readonly #handler: AgentBridgeEventHandler;
@@ -134,7 +136,10 @@ export class DeftAgentBridgeWorker {
   constructor(options: DeftAgentBridgeWorkerOptions) {
     this.#client = options.client;
     this.#handler = options.handler;
-    this.#leaseMs = options.leaseMs ?? AGENT_CHANNEL_DEFAULT_LEASE_MS;
+    this.#leaseMs = Math.max(
+      1,
+      Math.min(options.leaseMs ?? AGENT_CHANNEL_DEFAULT_LEASE_MS, AGENT_CHANNEL_MAX_LEASE_MS),
+    );
     this.#pollIntervalMs = options.pollIntervalMs ?? 1_000;
     this.#maxPollBackoffMs = options.maxPollBackoffMs ?? 30_000;
     this.#pollLimit = Math.max(1, options.pollLimit ?? 1);

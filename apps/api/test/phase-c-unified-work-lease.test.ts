@@ -1374,17 +1374,18 @@ describe('Phase C / WP4 — Unified Manual + Channel v2 Work Lease', () => {
     );
     assert.equal(pollPayload.skipped_active_leases, 1);
 
-    // Winner item carries real fenced lease token & lease_expires_at; internal channel_event_id omitted
+    // Winner item carries real fenced lease token, lease_expires_at, AND channel_event_id for renew/cancel
     const wonItem = pollPayload.pending_actions[0];
     const claimedEvt = state.events.get('evt-manual-claim-1')!;
     assert.equal(claimedEvt.status, 'delivered');
     assert.equal(claimedEvt.claim_owner, `mcp-manual:${EMPLOYEE_ID}`);
     assert.equal(wonItem.claim_token, claimedEvt.claim_token);
     assert.equal(wonItem.lease_expires_at, claimedEvt.lease_expires_at?.toISOString());
-    assert.equal('channel_event_id' in wonItem, false);
+    assert.equal(wonItem.channel_event_id, 'evt-manual-claim-1');
 
-    // Non-channel item has no claim_token
+    // Non-channel item has no claim_token or channel_event_id
     assert.equal('claim_token' in pollPayload.pending_actions[1], false);
+    assert.equal('channel_event_id' in pollPayload.pending_actions[1], false);
 
     // Subsequent Channel v2 claim on evt-manual-claim-1 fails closed with already_claimed
     const secondClaim = await claimUnifiedWorkLease({
@@ -1413,13 +1414,16 @@ describe('Phase C / WP4 — Unified Manual + Channel v2 Work Lease', () => {
     assert.equal(claim.ok, true);
     if (!claim.ok) throw new Error('expected claim to succeed');
 
-    // renewWorkLease delegates to renewUnifiedWorkLease and extends the lease
+    // renewWorkLease delegates to renewUnifiedWorkLease using MCP ToolHandler (args, ctx) signature
     const renewRes = parseToolPayload(
-      await renewWorkLease(toolCtx, {
-        event_id: 'evt-helper-1',
-        claim_token: claim.claimToken,
-        lease_ms: 90_000,
-      }),
+      await renewWorkLease(
+        {
+          event_id: 'evt-helper-1',
+          claim_token: claim.claimToken,
+          lease_ms: 90_000,
+        },
+        toolCtx,
+      ),
     );
     assert.equal(renewRes.ok, true);
     assert.equal(renewRes.event_id, 'evt-helper-1');
@@ -1427,16 +1431,19 @@ describe('Phase C / WP4 — Unified Manual + Channel v2 Work Lease', () => {
     assert.ok(typeof renewRes.lease_expires_at === 'string' && renewRes.lease_expires_at.length > 0);
 
     // Validation error when required fields missing
-    const missingArgsRenew = await renewWorkLease(toolCtx, { event_id: 'evt-helper-1' });
+    const missingArgsRenew = await renewWorkLease({ event_id: 'evt-helper-1' }, toolCtx);
     assert.equal(missingArgsRenew.isError, true);
 
     // cancelWorkLease delegates to cancelUnifiedWorkLease on a live lease
     const cancelRes = parseToolPayload(
-      await cancelWorkLease(toolCtx, {
-        event_id: 'evt-helper-1',
-        claim_token: claim.claimToken,
-        reason: 'manual worker abort',
-      }),
+      await cancelWorkLease(
+        {
+          event_id: 'evt-helper-1',
+          claim_token: claim.claimToken,
+          reason: 'manual worker abort',
+        },
+        toolCtx,
+      ),
     );
     assert.deepEqual(cancelRes, {
       ok: true,
@@ -1474,13 +1481,25 @@ describe('Phase C / WP4 — Unified Manual + Channel v2 Work Lease', () => {
 
     // cancelWorkLease also surfaces rejection for an expired lease
     state.events.get('evt-expired-cancel-1')!.lease_expires_at = new Date(Date.now() - 5_000);
-    const expiredHelperCancel = await cancelWorkLease(toolCtx, {
-      event_id: 'evt-expired-cancel-1',
-      claim_token: expClaim.claimToken,
-      reason: 'late cancel via helper',
-    });
+    const expiredHelperCancel = await cancelWorkLease(
+      {
+        event_id: 'evt-expired-cancel-1',
+        claim_token: expClaim.claimToken,
+        reason: 'late cancel via helper',
+      },
+      toolCtx,
+    );
     assert.equal(expiredHelperCancel.isError, true);
     assert.match(expiredHelperCancel.content[0]?.text ?? '', /lease_expired_or_mismatch/);
+
+    // Verify both renew_work_lease and cancel_work_lease are wired in the MCP tool registry & schemas
+    const mcpIndexSource = await import('node:fs').then((fs) =>
+      fs.readFileSync(new URL('../src/lib/mcp-tools/index.ts', import.meta.url), 'utf8'),
+    );
+    assert.match(mcpIndexSource, /renew_work_lease:\s*renewWorkLease/);
+    assert.match(mcpIndexSource, /cancel_work_lease:\s*cancelWorkLease/);
+    assert.match(mcpIndexSource, /name:\s*'renew_work_lease'/);
+    assert.match(mcpIndexSource, /name:\s*'cancel_work_lease'/);
   });
 
   test('Finding 5: pagination applies active-lease exclusions BEFORE limit so newer leased rows never hide older available work', async () => {

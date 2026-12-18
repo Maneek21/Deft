@@ -1309,13 +1309,27 @@ describe('Phase C / WP4 — Shared Agent Access Presets, Invoke-ACL & Unified Op
       assert.equal(absentOverrides.is_default_legacy, true);
       assert.equal(absentOverrides.is_malformed_policy, undefined);
 
+      const omittedPolicy = readAgentAccessPolicy({
+        heartbeat_overrides: { checklist: ['Standup'] },
+        project_ids: [PROJ_CORE_ID],
+      });
+      assert.equal(omittedPolicy.preset, 'workspace');
+      assert.equal(omittedPolicy.is_default_legacy, true);
+      assert.equal(omittedPolicy.is_malformed_policy, undefined);
+
+      // Explicit access_policy: null is malformed and fails closed to private
       const nullPolicy = readAgentAccessPolicy({
         heartbeat_overrides: { checklist: ['Standup'], access_policy: null },
         project_ids: [PROJ_CORE_ID],
       });
-      assert.equal(nullPolicy.preset, 'workspace');
-      assert.equal(nullPolicy.is_default_legacy, true);
-      assert.equal(nullPolicy.is_malformed_policy, undefined);
+      assert.deepEqual(nullPolicy, {
+        preset: 'private',
+        allowed_user_ids: [],
+        allowed_team_ids: [],
+        is_default_legacy: false,
+        legacy_broad_project_access: false,
+        is_malformed_policy: true,
+      });
 
       const bogusPreset = readAgentAccessPolicy({
         heartbeat_overrides: { access_policy: { preset: 'bogus' } },

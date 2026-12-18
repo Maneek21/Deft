@@ -48,6 +48,8 @@ import {
   recordActionAttempt,
   requestHumanApproval,
   pollPendingWork,
+  renewWorkLease,
+  cancelWorkLease,
   pingAlive,
 } from './cooperative.js';
 import {
@@ -147,6 +149,8 @@ export const READ_ONLY_TOOLS: Record<string, ToolHandler> = {
   // (they query pending work or bump a timestamp) so they live with the
   // always-available reads.
   poll_pending_work: pollPendingWork as ToolHandler,
+  renew_work_lease: renewWorkLease as ToolHandler,
+  cancel_work_lease: cancelWorkLease as ToolHandler,
   ping_alive: pingAlive as ToolHandler,
   fetch_unread: fetchUnread as ToolHandler,
   native_mentions_search: agentNativeMentionsSearch,
@@ -1236,6 +1240,38 @@ export const toolSchemas: ToolSchema[] = [
       type: 'object',
       properties: { ...CALLER_SLUG_PROP },
       required: ['caller_employee_slug'],
+    },
+  },
+  {
+    name: 'renew_work_lease',
+    description:
+      'Extend an active fenced work lease previously claimed via `poll_pending_work` or Agent Channel v2.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...CALLER_SLUG_PROP,
+        event_id: { type: 'string', description: 'Channel event ID returned on the claimed work item.' },
+        claim_token: { type: 'string', description: 'Active claim token returned when the work item was claimed.' },
+        lease_ms: { type: 'number', minimum: 30000, maximum: 600000, description: 'Optional requested lease duration in milliseconds.' },
+      },
+      required: ['caller_employee_slug', 'event_id', 'claim_token'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'cancel_work_lease',
+    description:
+      'Cancel an active fenced work lease and clear its claim columns so no stale worker holds it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...CALLER_SLUG_PROP,
+        event_id: { type: 'string', description: 'Channel event ID returned on the claimed work item.' },
+        claim_token: { type: 'string', description: 'Active claim token returned when the work item was claimed.' },
+        reason: { type: 'string', description: 'Optional cancellation reason.' },
+      },
+      required: ['caller_employee_slug', 'event_id', 'claim_token'],
+      additionalProperties: false,
     },
   },
   {

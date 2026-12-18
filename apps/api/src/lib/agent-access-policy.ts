@@ -149,7 +149,7 @@ export function readAgentAccessPolicy(
   }
 
   const rawPolicy = rawOverrides.access_policy;
-  if (rawPolicy === undefined || rawPolicy === null) {
+  if (rawPolicy === undefined) {
     return {
       preset: 'workspace',
       allowed_user_ids: [],

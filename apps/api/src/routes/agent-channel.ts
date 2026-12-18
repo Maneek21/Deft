@@ -2004,6 +2004,7 @@ agentChannelRoutes.post('/status', async (c) => {
       ? 'degraded'
       : 'connected';
 
+  let renewedLeaseExpiresAt: Date | null = null;
   if (parsed.data.event_id) {
     const event = await getEventForPrincipal(parsed.data.event_id, principal, c);
     if (!event) return errorResponse(c, 404, 'NOT_FOUND', 'Agent Channel event not found');
@@ -2025,6 +2026,7 @@ agentChannelRoutes.post('/status', async (c) => {
       if (!renewed) {
         return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim is missing, expired, or owned by another worker');
       }
+      renewedLeaseExpiresAt = renewed.lease_expires_at ?? null;
       const lifecyclePatch = buildAgentChannelLifecyclePatch(event, signal);
       if (Object.keys(lifecyclePatch).length > 0) {
         await db
@@ -2056,6 +2058,7 @@ agentChannelRoutes.post('/status', async (c) => {
     ok: true,
     state: parsed.data.state,
     detail: parsed.data.detail ?? null,
+    lease_expires_at: renewedLeaseExpiresAt ? renewedLeaseExpiresAt.toISOString() : null,
     connection,
   });
 });

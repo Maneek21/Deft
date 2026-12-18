@@ -699,11 +699,13 @@ export async function pollPendingWork(
     pending_actions: page.map((row) => {
       const {
         user_id: _requester,
-        channel_event_id: _channelEventId,
+        channel_event_id: channelEventId,
         message_id: _messageId,
         ...shown
       } = documentTextParamsForViewer(row, reader);
-      return shown;
+      return row.claim_token && channelEventId
+        ? { ...shown, channel_event_id: channelEventId }
+        : shown;
     }),
     skipped_active_leases: skippedActiveLeases,
   });
@@ -720,8 +722,8 @@ export type RenewWorkLeaseArgs = {
  * via `poll_pending_work` or Agent Channel v2.
  */
 export async function renewWorkLease(
-  ctx: ToolContext,
   args: RenewWorkLeaseArgs,
+  ctx: ToolContext,
 ): Promise<ToolResult> {
   const eventId = typeof args?.event_id === 'string' ? args.event_id.trim() : '';
   const claimToken = typeof args?.claim_token === 'string' ? args.claim_token.trim() : '';
@@ -756,8 +758,8 @@ export type CancelWorkLeaseArgs = {
  * MCP-callable helper to explicitly cancel a live fenced unified work lease.
  */
 export async function cancelWorkLease(
-  ctx: ToolContext,
   args: CancelWorkLeaseArgs,
+  ctx: ToolContext,
 ): Promise<ToolResult> {
   const eventId = typeof args?.event_id === 'string' ? args.event_id.trim() : '';
   const claimToken = typeof args?.claim_token === 'string' ? args.claim_token.trim() : '';
