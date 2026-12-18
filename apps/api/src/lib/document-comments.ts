@@ -416,7 +416,7 @@ export async function replyToComment(userId: string, orgId: string, documentId: 
 export async function updateComment(userId: string, orgId: string, documentId: string, commentId: string,
   input: z.infer<typeof updateCommentSchema>): Promise<void> {
   const newText = input.body_json !== undefined ? bodyText(input.body_json) : null;
-  const notices = await db.transaction(async (tx) => {
+  const editResult = await db.transaction(async (tx) => {
     await requireRole(tx, userId, orgId, documentId, 'comment');
     const thread = await threadForWrite(tx, orgId, documentId, commentId);
     if (input.body_json !== undefined && thread.author_user_id !== userId) {
@@ -429,11 +429,27 @@ export async function updateComment(userId: string, orgId: string, documentId: s
       updated_at: new Date(),
     }).where(and(eq(documentComments.id, commentId), eq(documentComments.org_id, orgId)));
     // Fix round 1: an edited body tells the people it newly mentions (document_mention only, as creation does).
-    if (newText === null) return null;
-    return queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId, replyId: null, text: newText, previousText: thread.body_text },
+    if (newText === null) return { notices: null, blockId: thread.block_id, anchor: thread.anchor };
+    const notices = await queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId, replyId: null, text: newText, previousText: thread.body_text },
       `edit:${commentId}:${randomUUID()}`);
+    return { notices, blockId: thread.block_id, anchor: thread.anchor };
   });
-  await tryCommentNotices(notices);
+  await tryCommentNotices(editResult.notices);
+  if (newText !== null && editResult.notices?.mentioned.length) {
+    const anchorMeta = extractDocumentCommentAnchorMetadata(editResult.blockId, editResult.anchor);
+    await tryDispatchMentionedAgentsOnDocumentComment({
+      orgId,
+      documentId,
+      commentId,
+      replyId: null,
+      actorUserId: userId,
+      text: newText,
+      blockId: anchorMeta.blockId,
+      anchorQuote: anchorMeta.anchorQuote,
+      anchorPosition: anchorMeta.anchorPosition,
+      mentionedUserIds: editResult.notices.mentioned,
+    });
+  }
 }
 
 /** Soft-deletes a thread: its author (who can still comment) or someone with full access. */

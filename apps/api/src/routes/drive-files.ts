@@ -53,6 +53,12 @@ import { verifyWebAccess } from '../lib/web-sessions.js';
 import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
 
 export const driveFileRoutes = new Hono();
+export const mcpDriveUploadRoutes = new Hono();
+
+mcpDriveUploadRoutes.use('*', async (c, next) => {
+  if (!driveFilesEnabled()) return c.json({ error: 'Drive files are not enabled', code: 'DRIVE_FILES_DISABLED' }, 404);
+  await next();
+});
 
 const READ_SNAPSHOT: PgTransactionConfig = { isolationLevel: 'repeatable read', accessMode: 'read only' };
 /** The largest text preview answered (the processor stores at most this much text). */
@@ -240,21 +246,13 @@ driveFileRoutes.post('/:id/versions', async (c) => {
   });
 });
 
-// PUT /api/drive-files/mcp-upload/:uploadId: stage raw binary bytes for an MCP
-// Drive upload outside model context (prepared by `drive_upload_prepare`,
-// committed by `drive_upload_finalize`).
-//
-// Auth note: `/api/drive-files` is mounted behind the API request gate and
-// `authMiddleware` in `src/index.ts`. Callers (curl / host workers) send:
-//   PUT /api/drive-files/mcp-upload/<upload_id>
-//   Authorization: Bearer <web_jwt>
-//   X-Deft-Upload-Token: <upload_token>    (preferred; `?token=` also accepted, never logged)
-//   Content-Type: <mime_type>
-//   Content-Length: <size_bytes>
-// Both the HMAC-signed upload ticket AND the authenticated user (when present
-// on `c.get('user')`) are verified before bytes are staged under `withUploadSlot`.
-driveFileRoutes.put('/mcp-upload/:uploadId', async (c) => {
-  const uploadId = c.req.param('uploadId');
+// Shared handler for direct out-of-band binary staging of MCP Drive uploads.
+// Mounted pre-auth at `/api/mcp-drive-upload/:uploadId` (so MCP-only clients
+// without a web JWT can upload using the single-use HMAC-SHA256
+// X-Deft-Upload-Token) and at `/api/drive-files/mcp-upload/:uploadId` for
+// backwards compatibility.
+async function handleMcpDriveUploadPut(c: Context) {
+  const uploadId = c.req.param('uploadId') ?? '';
   const token = c.req.header('X-Deft-Upload-Token')?.trim() || c.req.query('token')?.trim() || '';
   if (!token) {
     return c.json({ error: 'X-Deft-Upload-Token header is required', code: 'MISSING_UPLOAD_TOKEN' }, 401);
@@ -296,7 +294,10 @@ driveFileRoutes.put('/mcp-upload/:uploadId', async (c) => {
   };
   if (!slotUserId) return runReceive();
   return withUploadSlot(c, runReceive, slotUserId);
-});
+}
+
+mcpDriveUploadRoutes.put('/:uploadId', handleMcpDriveUploadPut);
+driveFileRoutes.put('/mcp-upload/:uploadId', handleMcpDriveUploadPut);
 
 // ---------------------------------------------------------------------------
 // Reading

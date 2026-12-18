@@ -285,6 +285,19 @@ export function createMcpDriveUploadService(
 ): McpDriveUploadService {
   const deps: McpDriveUploadDeps = { ...defaultDeps(), ...overrides };
   const tickets = new Map<string, UploadTicket>();
+  let sweepTimer: ReturnType<typeof setInterval> | null = null;
+
+  function ensureSweepTimer(): void {
+    if (sweepTimer) return;
+    sweepTimer = setInterval(() => {
+      sweepExpired(deps.now());
+      if (tickets.size === 0 && sweepTimer) {
+        clearInterval(sweepTimer);
+        sweepTimer = null;
+      }
+    }, Math.min(deps.ttlMs, 60_000));
+    sweepTimer.unref?.();
+  }
 
   function discardTicketStaged(ticket: UploadTicket): void {
     if (!ticket.stagedUpload) return;
@@ -403,8 +416,9 @@ export function createMcpDriveUploadService(
       };
 
       tickets.set(uploadId, ticket);
+      ensureSweepTimer();
       const uploadToken = signTicket(ticket, deps.signingSecret());
-      const uploadUrl = `${deps.apiBaseUrl()}/api/drive-files/mcp-upload/${uploadId}`;
+      const uploadUrl = `${deps.apiBaseUrl()}/api/mcp-drive-upload/${uploadId}`;
 
       return {
         upload_id: uploadId,
@@ -421,7 +435,7 @@ export function createMcpDriveUploadService(
         size_bytes: sizeBytes,
         mode,
         auth_note:
-          'Upload raw binary bytes directly via HTTP PUT to upload_url with X-Deft-Upload-Token (and Authorization: Bearer <web_jwt> when routed through the session-gated /api/drive-files mount), then call drive_upload_finalize.',
+          'Upload raw binary bytes directly via HTTP PUT to upload_url with the single-use X-Deft-Upload-Token header (no web JWT required), then call drive_upload_finalize.',
       };
     },
 
@@ -456,6 +470,12 @@ export function createMcpDriveUploadService(
         );
       }
 
+      // Check single-use/in-flight state BEFORE expiry so an expired PUT can
+      // never discard bytes currently being received or finalized.
+      if (ticket.state !== 'pending') {
+        throw new McpDriveUploadError(409, 'UPLOAD_ALREADY_USED', 'Upload ticket has already been used');
+      }
+
       const nowMs = deps.now();
       if (nowMs > ticket.expiresAt) {
         discardTicketStaged(ticket);
@@ -463,8 +483,16 @@ export function createMcpDriveUploadService(
         throw new McpDriveUploadError(410, 'UPLOAD_EXPIRED', 'Upload ticket has expired');
       }
 
-      if (ticket.state !== 'pending') {
-        throw new McpDriveUploadError(409, 'UPLOAD_ALREADY_USED', 'Upload ticket has already been used');
+      // Enforce prepared MIME type when Content-Type is sent.
+      if (typeof contentType === 'string' && contentType.trim()) {
+        const incomingMime = contentType.slice(0, 200).split(';', 1)[0]!.trim().toLowerCase();
+        if (incomingMime && incomingMime !== ticket.mimeType) {
+          throw new McpDriveUploadError(
+            415,
+            'MIME_TYPE_MISMATCH',
+            `Content-Type "${incomingMime}" does not match prepared mime_type "${ticket.mimeType}"`,
+          );
+        }
       }
 
       if (options.declaredLength !== undefined && options.declaredLength !== null) {
@@ -506,8 +534,7 @@ export function createMcpDriveUploadService(
       ticket.state = 'receiving';
       const filenameHint = ticket.name ?? 'upload.bin';
       const storageKey = deps.driveFileStorageKey(filenameHint);
-      const rawContentType = (contentType || ticket.mimeType || '').slice(0, 200);
-      const declaredMimeType = rawContentType.split(';', 1)[0]!.trim().toLowerCase() || ticket.mimeType;
+      const declaredMimeType = ticket.mimeType;
 
       try {
         const streamed = await deps.writeDriveFileStream(
@@ -580,15 +607,14 @@ export function createMcpDriveUploadService(
         );
       }
 
-      // Idempotent replay of an already-finalized upload returns the finalized file metadata.
-      if (ticket.state === 'finalized' && ticket.finalizedFile) {
-        return {
-          finalized: true,
-          idempotent_replay: true,
-          mode: ticket.mode,
-          upload_id: ticket.uploadId,
-          file: ticket.finalizedFile,
-        };
+      // Check in-flight finalization BEFORE expiry so a late retry after
+      // expiry cannot discard bytes while finalization is awaiting persistence.
+      if (ticket.state === 'finalizing') {
+        throw new McpDriveUploadError(
+          409,
+          'UPLOAD_FINALIZING',
+          'Upload is currently being finalized; retry shortly',
+        );
       }
 
       const nowMs = deps.now();
@@ -598,18 +624,28 @@ export function createMcpDriveUploadService(
         throw new McpDriveUploadError(410, 'UPLOAD_EXPIRED', 'Upload ticket has expired');
       }
 
+      // Idempotent replay of an already-finalized upload re-verifies live
+      // Drive access before returning cached file metadata.
+      if (ticket.state === 'finalized' && ticket.finalizedFile) {
+        if (ticket.mode === 'create') {
+          await deps.precheckUpload(params.actor, ticket.driveId!, ticket.folderId);
+        } else {
+          await deps.precheckNewVersion(params.actor, ticket.fileId!);
+        }
+        return {
+          finalized: true,
+          idempotent_replay: true,
+          mode: ticket.mode,
+          upload_id: ticket.uploadId,
+          file: ticket.finalizedFile,
+        };
+      }
+
       if (ticket.state === 'pending' || ticket.state === 'receiving') {
         throw new McpDriveUploadError(
           409,
           'UPLOAD_NOT_RECEIVED',
           'Binary payload has not been uploaded to upload_url yet',
-        );
-      }
-      if (ticket.state === 'finalizing') {
-        throw new McpDriveUploadError(
-          409,
-          'UPLOAD_FINALIZING',
-          'Upload is currently being finalized; retry shortly',
         );
       }
       if (ticket.state !== 'uploaded' || !ticket.stagedUpload) {
@@ -667,6 +703,10 @@ export function createMcpDriveUploadService(
     },
 
     clear(): void {
+      if (sweepTimer) {
+        clearInterval(sweepTimer);
+        sweepTimer = null;
+      }
       for (const ticket of tickets.values()) discardTicketStaged(ticket);
       tickets.clear();
     },

@@ -549,9 +549,18 @@ describe('Phase B / WP3 anchored document comment agent mentions', () => {
       },
     );
 
-    // Ensure canBeToldInTx remains strictly human-only and createComment/replyToComment wire agent dispatch.
+    // Ensure canBeToldInTx remains strictly human-only and createComment/replyToComment/updateComment wire agent dispatch.
     assert.match(documentCommentsSource, /async function canBeToldInTx[\s\S]*?eq\(users\.kind,\s*'human'\)/);
     assert.match(documentCommentsSource, /export async function createComment[\s\S]*?tryDispatchMentionedAgentsOnDocumentComment/);
     assert.match(documentCommentsSource, /export async function replyToComment[\s\S]*?tryDispatchMentionedAgentsOnDocumentComment/);
+    assert.match(documentCommentsSource, /export async function updateComment[\s\S]*?tryDispatchMentionedAgentsOnDocumentComment/);
+
+    // Verify agent-channel-authority.ts enforces live document visibility for queued document.commented events.
+    const authoritySource = readFileSync(
+      resolve(here, '..', 'src', 'lib', 'agent-channel-authority.ts'),
+      'utf8',
+    );
+    assert.match(authoritySource, /chain\.kind = 'document\.commented'/);
+    assert.match(authoritySource, /visibleDocumentIdSql\(/);
   });
 });

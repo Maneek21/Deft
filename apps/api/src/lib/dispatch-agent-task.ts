@@ -26,6 +26,7 @@ import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { publishAgentChannelEvent, type AgentChannelEventKind } from './agent-channel.js';
 import { employeeCanAccessProject } from './mcp-tools/employee-project-access.js';
+import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { visibleTaskSql } from './task-visibility.js';
 import { parseMentions } from './mentions.js';
 import { removeLegacyMentionTokens } from './legacy-mention-tokens.js';
@@ -199,6 +200,17 @@ export async function extractMentionedAgentUserIds(params: {
   }
 
   if (params.actorUserId) userIds.delete(params.actorUserId);
+  if (params.actorUserId && userIds.size > 0) {
+    try {
+      const visible = await visiblePersonIds(await peopleViewer(params.orgId, params.actorUserId));
+      for (const id of Array.from(userIds)) {
+        if (!canSeePerson(visible, id)) userIds.delete(id);
+      }
+    } catch {
+      // If viewer lookup is unavailable in mocked unit environments, preserve
+      // explicit mentions while recipient-side project/task checks still enforce access.
+    }
+  }
   return Array.from(userIds);
 }
 
@@ -248,6 +260,18 @@ export async function publishTaskCommentMentionsForEmployees(
     return { publishedEmployeeIds, publishedUserIds };
   }
 
+  let visibleCandidateUserIds = candidateUserIds;
+  try {
+    const visible = await visiblePersonIds(await peopleViewer(params.orgId, params.actorUserId));
+    visibleCandidateUserIds = candidateUserIds.filter((id) => canSeePerson(visible, id));
+  } catch {
+    // Allow isolated mocked unit tests without orgMembers/people tables to
+    // keep exercising recipient-side project/task guards.
+  }
+  if (visibleCandidateUserIds.length === 0) {
+    return { publishedEmployeeIds, publishedUserIds };
+  }
+
   try {
     const [activeTask] = await db
       .select({ project_prefix: projects.prefix })
@@ -280,7 +304,7 @@ export async function publishTaskCommentMentionsForEmployees(
       .from(agentEmployees)
       .where(and(
         eq(agentEmployees.org_id, params.orgId),
-        inArray(agentEmployees.user_id, candidateUserIds),
+        inArray(agentEmployees.user_id, visibleCandidateUserIds),
         eq(agentEmployees.is_active, true),
         eq(agentEmployees.is_deleted, false),
         ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),

@@ -59,7 +59,7 @@ import { managerRoutes } from './routes/manager.js';
 import { clipRoutes } from './routes/clips.js';
 import { dailyNoteRoutes } from './routes/daily-notes.js';
 import { driveRoutes } from './routes/drives.js';
-import { driveFileRoutes } from './routes/drive-files.js';
+import { driveFileRoutes, mcpDriveUploadRoutes } from './routes/drive-files.js';
 import { docFolderRoutes } from './routes/doc-folders.js';
 import { linkedDocumentRoutes } from './routes/linked-documents.js';
 import { documentRoutes, documentSettingsRoutes, documentTemplateRoutes } from './routes/documents.js';
@@ -330,6 +330,10 @@ app.route('/api/app-data', appDataRoutes);
 app.route('/api/app-integration-tools',appIntegrationToolRoutes);
 app.route('/api/app-resource-observations', appResourceObservationRoutes);
 app.route('/api/app-data', appDataActionRoutes);
+// Pre-session ticket-authenticated binary staging for MCP Drive uploads
+// (HMAC-SHA256 single-use X-Deft-Upload-Token issued by drive_upload_prepare).
+app.use('/api/mcp-drive-upload/*', uploadLimiter);
+app.route('/api/mcp-drive-upload', mcpDriveUploadRoutes);
 app.use('/api/*', authMiddleware);
 app.use('/api/*', defaultLimiter);
 app.use('/api/agent/*', agentLimiter);

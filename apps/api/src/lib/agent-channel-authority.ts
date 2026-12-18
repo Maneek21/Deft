@@ -2,6 +2,7 @@ import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { actionRequesterIdSql } from './agent-action-requester.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { postingOnlyColumnSql, postingOnlySpaceRuleSql } from './agent-posting-only.js';
+import { visibleDocumentIdSql } from './document-access-sql.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
 
 /** Current room authority, resolved from canonical rows rather than event payloads. */
@@ -99,6 +100,18 @@ export function currentAgentChannelEventAuthoritySql(eventId: SQLWrapper, reader
               and ${taskVisibleToSql(sql`employee.user_id`)}
               and ${readerUserId ? taskVisibleToSql(readerUserId) : sql`true`}
           ) else true end)
+          and (case when chain.kind = 'document.commented' or chain.source_kind = 'document_comment' then
+            chain.source_kind = 'document_comment' and chain.source_id is not null
+            and exists (
+              select 1 from document_comments doc_comment
+              join agent_employees doc_employee on doc_employee.id = chain.agent_employee_id and doc_employee.org_id = chain.org_id
+              where doc_comment.id = chain.source_id
+                and doc_comment.org_id = chain.org_id
+                and doc_comment.is_deleted = false
+                and ${visibleDocumentIdSql(sql`doc_employee.user_id`, sql`chain.org_id`, sql`doc_comment.document_id`, 'view')}
+                and ${readerUserId ? visibleDocumentIdSql(readerUserId, sql`chain.org_id`, sql`doc_comment.document_id`, 'view') : sql`true`}
+            )
+          else true end)
           and (case when chain.kind = 'approval.resolved' then exists (
             select 1 from agent_actions action
             where chain.idempotency_key = 'approval.resolved:' || action.id::text || ':' || action.approval_status

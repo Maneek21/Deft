@@ -28,7 +28,7 @@ import {
   humanDriveUploadPrepare,
 } from '../src/lib/mcp-tools/human/domains/files.js';
 import type { HumanToolContext } from '../src/lib/mcp-tools/human/shared.js';
-import { driveFileRoutes } from '../src/routes/drive-files.js';
+import { driveFileRoutes, mcpDriveUploadRoutes } from '../src/routes/drive-files.js';
 import type { AuthUser } from '../src/middleware/auth.js';
 
 const PDF_BYTES = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n', 'utf8');
@@ -191,7 +191,7 @@ test('prepare -> receive -> finalize creates a new Drive file and supports idemp
   assert.equal(prepared.method, 'PUT');
   assert.equal(prepared.mode, 'create');
   assert.equal(prepared.max_bytes, MAX_ATTACHMENT_BYTES);
-  assert.equal(prepared.upload_url, `https://api.deft.test/api/drive-files/mcp-upload/${prepared.upload_id}`);
+  assert.equal(prepared.upload_url, `https://api.deft.test/api/mcp-drive-upload/${prepared.upload_id}`);
   assert.equal(prepared.headers['X-Deft-Upload-Token'], prepared.upload_token);
   assert.equal(h.precheckUploadCalls, 1);
 
@@ -618,6 +618,124 @@ test('HTTP PUT /api/drive-files/mcp-upload/:uploadId stages bytes outside model 
     assert.equal(finalized.finalized, true);
     assert.equal(finalized.file.name, 'deck.pdf');
     assert.equal(h.createCalls.length, 1);
+  } finally {
+    setDefaultMcpDriveUploadServiceForTest(null);
+  }
+});
+
+test('pre-auth /api/mcp-drive-upload/:uploadId works for MCP-only clients without a web JWT and enforces MIME + finalize-time access + expiry-during-finalize safety', async () => {
+  let allowUpload = true;
+  const h = createHarness({
+    precheckUpload: async () => {
+      if (!allowUpload) throw new DriveFileRefusal(403, 'FORBIDDEN', 'Drive access revoked');
+    },
+  });
+  setDefaultMcpDriveUploadServiceForTest(h.service);
+
+  try {
+    const aliceCtx: HumanToolContext = {
+      org_id: 'org_1',
+      user_id: 'user_alice',
+      role: 'member',
+      scopes: ['write:workspace'],
+    };
+
+    const prepRes = await humanDriveUploadPrepare({
+      mode: 'create',
+      drive_id: 'drive_1',
+      name: 'hero.pdf',
+      mime_type: 'application/pdf',
+      size_bytes: PDF_BYTES.byteLength,
+      expected_sha256: sha256Hex(PDF_BYTES),
+    }, aliceCtx);
+    assert.equal(prepRes.isError, false);
+    const prepared = JSON.parse(prepRes.content[0]!.text) as { upload_id: string; upload_token: string };
+
+    // Pre-auth mount: NO web session / c.get('user') present at all!
+    const app = new Hono();
+    app.route('/api/mcp-drive-upload', mcpDriveUploadRoutes);
+
+    // Mismatched Content-Type -> 415 MIME_TYPE_MISMATCH
+    const wrongMime = await app.fetch(new Request(`http://api.test/api/mcp-drive-upload/${prepared.upload_id}`, {
+      method: 'PUT',
+      headers: {
+        'X-Deft-Upload-Token': prepared.upload_token,
+        'Content-Type': 'text/plain',
+        'Content-Length': String(PDF_BYTES.byteLength),
+      },
+      body: PDF_BYTES,
+    }));
+    assert.equal(wrongMime.status, 415);
+
+    // Matching Content-Type + X-Deft-Upload-Token with NO web JWT -> 200 staged
+    const okPut = await app.fetch(new Request(`http://api.test/api/mcp-drive-upload/${prepared.upload_id}`, {
+      method: 'PUT',
+      headers: {
+        'X-Deft-Upload-Token': prepared.upload_token,
+        'Content-Type': 'application/pdf',
+        'Content-Length': String(PDF_BYTES.byteLength),
+      },
+      body: PDF_BYTES,
+    }));
+    assert.equal(okPut.status, 200);
+
+    // Finalize once -> succeeds
+    const finRes = await humanDriveUploadFinalize({ upload_id: prepared.upload_id }, aliceCtx);
+    assert.equal(finRes.isError, false);
+
+    // Finalized replay after access revocation must fail closed (re-verifies Drive access!)
+    allowUpload = false;
+    const replayAfterRevoke = await humanDriveUploadFinalize({ upload_id: prepared.upload_id }, aliceCtx);
+    assert.equal(replayAfterRevoke.isError, true);
+
+    // Expiry during in-flight finalization must NOT discard staged bytes.
+    let nowMs = 2_000_000;
+    let releaseCreate!: () => void;
+    const createGate = new Promise<void>((r) => { releaseCreate = r; });
+    const discardedKeys: string[] = [];
+    const raceService = createMcpDriveUploadService({
+      driveFilesEnabled: () => true,
+      signingSecret: () => 'test-secret-race',
+      apiBaseUrl: () => 'https://api.deft.test',
+      ttlMs: 1_000,
+      now: () => nowMs,
+      precheckUpload: async () => undefined,
+      precheckNewVersion: async () => undefined,
+      driveFileStorageKey: () => 'staged-race-key',
+      writeDriveFileStream: async () => ({
+        size: PDF_BYTES.byteLength,
+        head: PDF_BYTES.subarray(0, ATTACHMENT_HEAD_BYTES),
+        contentSha256: `sha256:${sha256Hex(PDF_BYTES)}`,
+      }),
+      discardDriveFile: async (k) => { discardedKeys.push(k); },
+      processAttachmentHead: () => ({ status: 'ready', detectedMimeType: 'application/pdf' }) as any,
+      driveFileProcessing: () => ({ status: 'ready', detectedMimeType: 'application/pdf' }) as any,
+      createDriveFile: async () => {
+        await createGate;
+        return makeDriveFileShape({ name: 'race.pdf' });
+      },
+    });
+    const racePrep = await raceService.prepare({
+      actor: { id: 'u1', org_id: 'o1' },
+      mode: 'create',
+      drive_id: 'd1',
+      name: 'race.pdf',
+      mime_type: 'application/pdf',
+      size_bytes: PDF_BYTES.byteLength,
+    });
+    await raceService.receive(racePrep.upload_id, racePrep.upload_token, PDF_BYTES, 'application/pdf');
+    const firstFinalize = raceService.finalize({ actor: { id: 'u1', org_id: 'o1' }, upload_id: racePrep.upload_id });
+    // Advance clock past expiry while finalize is awaiting createDriveFile!
+    nowMs += 5_000;
+    await assert.rejects(
+      raceService.finalize({ actor: { id: 'u1', org_id: 'o1' }, upload_id: racePrep.upload_id }),
+      (err: unknown) => err instanceof McpDriveUploadError && err.code === 'UPLOAD_FINALIZING',
+    );
+    assert.equal(discardedKeys.length, 0, 'expired retry during finalizing must never discard staged bytes');
+    releaseCreate();
+    const raceDone = await firstFinalize;
+    assert.equal(raceDone.finalized, true);
+    raceService.clear();
   } finally {
     setDefaultMcpDriveUploadServiceForTest(null);
   }
