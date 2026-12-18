@@ -12,6 +12,7 @@
  * triggering any external side effect from Deft.
  */
 import { createHash, createHmac, randomUUID } from 'node:crypto';
+import type { SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { errorResult, textResult, type ToolContext, type ToolResult } from './mcp-tools/types.js';
 
@@ -55,17 +56,39 @@ export type ExternalDecisionDriftCode =
   | 'TARGET_REF_DRIFT'
   | 'VERSION_DRIFT'
   | 'AUDIENCE_DRIFT'
-  | 'COMMIT_DRIFT';
+  | 'COMMIT_DRIFT'
+  | 'SNAPSHOT_REQUIRED';
+
+export type ExternalDecisionPinnedField = 'target_version' | 'audience_hash' | 'commit_sha';
+
+export type ExternalDecisionFreshnessVerificationMode =
+  | 'snapshot_verified'
+  | 'expiry_only_unverified';
+
+export type ExternalDecisionSnapshotSource =
+  | 'agent_self_reported'
+  | 'authoritative_snapshot'
+  | 'none';
 
 export type ExternalDecisionFreshnessResult =
-  | { fresh: true }
+  | {
+      fresh: true;
+      verification_mode: ExternalDecisionFreshnessVerificationMode;
+      unverified_pins?: ExternalDecisionPinnedField[];
+    }
   | {
       fresh: false;
       code: ExternalDecisionDriftCode;
       state: 'expired' | 'invalidated';
       reason: string;
       drift: {
-        field: 'expires_at' | 'target_ref' | 'target_version' | 'audience_hash' | 'commit_sha';
+        field:
+          | 'expires_at'
+          | 'target_ref'
+          | 'target_version'
+          | 'audience_hash'
+          | 'commit_sha'
+          | 'live_snapshot';
         expected: string | null;
         actual: string | null;
       };
@@ -112,6 +135,8 @@ export type ExternalDecisionResult = {
   authorized_at?: string;
   authorized_by_user_id?: string;
   authorization_digest?: string;
+  freshness_verification_mode?: ExternalDecisionFreshnessVerificationMode;
+  unverified_pins?: ExternalDecisionPinnedField[];
   rejected_at?: string;
   rejected_by_user_id?: string;
   rejection_reason?: string | null;
@@ -124,6 +149,8 @@ export type ExternalDecisionResult = {
   outcome_status?: ExternalDecisionOutcomeStatus;
   report_idempotency_key?: string | null;
   report_detail?: string | null;
+  reported_snapshot_source?: ExternalDecisionSnapshotSource;
+  report_freshness_verification_mode?: ExternalDecisionFreshnessVerificationMode;
   external_id?: string | null;
   external_url?: string | null;
   verified: boolean;
@@ -314,6 +341,18 @@ function buildRuntimeRequestKey(idempotencyKey: string): string {
   return `external_decision:${idempotencyKey}`;
 }
 
+export function deriveExternalDecisionId(
+  orgId: string,
+  employeeId: string,
+  runtimeRequestKey: string,
+): string {
+  const digest = createHash('sha256')
+    .update(`${orgId}\0${employeeId}\0${runtimeRequestKey}`)
+    .digest('hex')
+    .slice(0, 32);
+  return `extdec_${digest}`;
+}
+
 export function computeExternalAuthorizationDigest(input: {
   actionId: string;
   orgId: string;
@@ -349,6 +388,7 @@ export function computeExternalAuthorizationDigest(input: {
 export function evaluateExternalDecisionFreshness(input: {
   pinned: ExternalDecisionPinnedTarget;
   liveSnapshot?: ExternalDecisionLiveSnapshot | null;
+  requireLiveSnapshot?: boolean;
   expiresAt: Date | string;
   now?: Date;
 }): ExternalDecisionFreshnessResult {
@@ -369,15 +409,37 @@ export function evaluateExternalDecisionFreshness(input: {
     };
   }
 
-  const snapshot = input.liveSnapshot;
-  if (!snapshot) {
-    return { fresh: true };
-  }
-
   const pinnedTargetRef = normalizeCoord(input.pinned.target_ref);
   const pinnedVersion = normalizeCoord(input.pinned.target_version);
   const pinnedAudience = normalizeCoord(input.pinned.audience_hash);
   const pinnedCommit = normalizeCoord(input.pinned.commit_sha);
+
+  const pinnedFields: ExternalDecisionPinnedField[] = [];
+  if (pinnedVersion !== null) pinnedFields.push('target_version');
+  if (pinnedAudience !== null) pinnedFields.push('audience_hash');
+  if (pinnedCommit !== null) pinnedFields.push('commit_sha');
+
+  const snapshot = input.liveSnapshot;
+  if (!snapshot) {
+    if (pinnedFields.length > 0 && input.requireLiveSnapshot === true) {
+      return {
+        fresh: false,
+        code: 'SNAPSHOT_REQUIRED',
+        state: 'invalidated',
+        reason: 'Live target snapshot is required to verify pinned coordinates',
+        drift: {
+          field: 'live_snapshot',
+          expected: pinnedFields.join(','),
+          actual: null,
+        },
+      };
+    }
+    return {
+      fresh: true,
+      verification_mode: 'expiry_only_unverified',
+      ...(pinnedFields.length > 0 ? { unverified_pins: pinnedFields } : {}),
+    };
+  }
 
   // Check target_ref if supplied in the live snapshot.
   if (snapshot.target_ref !== undefined) {
@@ -492,8 +554,13 @@ export function evaluateExternalDecisionFreshness(input: {
     };
   }
 
-  return { fresh: true };
+  return { fresh: true, verification_mode: 'snapshot_verified' };
 }
+
+export type InsertExternalDecisionResult = {
+  row: ExternalDecisionRow;
+  inserted: boolean;
+};
 
 export interface ExternalDecisionStore {
   resolveEmployeeOwnerUserId(orgId: string, employeeId: string): Promise<string | null>;
@@ -513,7 +580,7 @@ export interface ExternalDecisionStore {
     params: ExternalDecisionParams;
     result: ExternalDecisionResult;
     now: Date;
-  }): Promise<ExternalDecisionRow>;
+  }): Promise<InsertExternalDecisionResult>;
   getById(orgId: string, decisionId: string): Promise<ExternalDecisionRow | null>;
   listOpenByTargetRef(orgId: string, targetRef: string): Promise<ExternalDecisionRow[]>;
   updateDecision(input: {
@@ -521,6 +588,8 @@ export interface ExternalDecisionStore {
     decisionId: string;
     expectedApprovalStatuses?: ExternalDecisionApprovalStatus[];
     expectedStates?: ExternalDecisionState[];
+    extraWhere?: SQL[];
+    assertBeforeCommit?: () => Promise<boolean> | boolean;
     patch: {
       approval_status?: ExternalDecisionApprovalStatus;
       approved_at?: Date | null;
@@ -557,6 +626,7 @@ export type ExternalDecisionDeps = {
     pinned: ExternalDecisionPinnedTarget;
   }) => Promise<ExternalDecisionLiveSnapshot | null | undefined>;
   publishChannelEvent?: (event: ExternalDecisionChannelNotification) => Promise<void>;
+  raiseAttention?: (row: ExternalDecisionRow) => Promise<void>;
 };
 
 let cachedDefaultStore: ExternalDecisionStore | null = null;
@@ -600,9 +670,10 @@ function createPostgresExternalDecisionStore(): ExternalDecisionStore {
     },
 
     async insertDecision(input) {
-      const [{ db }, { agentActions }] = await Promise.all([
+      const [{ db }, { agentActions }, { and, eq }] = await Promise.all([
         import('./db.js'),
         import('@deft/db/schema'),
+        import('drizzle-orm'),
       ]);
       const [row] = await db
         .insert(agentActions)
@@ -623,8 +694,26 @@ function createPostgresExternalDecisionStore(): ExternalDecisionStore {
           created_at: input.now,
           updated_at: input.now,
         })
+        .onConflictDoNothing({ target: agentActions.id })
         .returning();
-      return row as unknown as ExternalDecisionRow;
+      if (row) {
+        return { row: row as unknown as ExternalDecisionRow, inserted: true };
+      }
+      const [existing] = await db
+        .select()
+        .from(agentActions)
+        .where(
+          and(
+            eq(agentActions.org_id, input.org_id),
+            eq(agentActions.id, input.id),
+            eq(agentActions.action, EXTERNAL_DECISION_ACTION),
+          ),
+        )
+        .limit(1);
+      if (!existing) {
+        throw new Error(`External decision insert conflict for ${input.id} could not re-select existing row.`);
+      }
+      return { row: existing as unknown as ExternalDecisionRow, inserted: false };
     },
 
     async getById(orgId, decisionId) {
@@ -668,12 +757,16 @@ function createPostgresExternalDecisionStore(): ExternalDecisionStore {
     },
 
     async updateDecision(input) {
+      if (input.assertBeforeCommit) {
+        const ok = await input.assertBeforeCommit();
+        if (!ok) return null;
+      }
       const [{ db }, { agentActions }, { and, eq, inArray, sql }] = await Promise.all([
         import('./db.js'),
         import('@deft/db/schema'),
         import('drizzle-orm'),
       ]);
-      const conditions = [
+      const conditions: SQL[] = [
         eq(agentActions.org_id, input.orgId),
         eq(agentActions.id, input.decisionId),
         eq(agentActions.action, EXTERNAL_DECISION_ACTION),
@@ -688,6 +781,9 @@ function createPostgresExternalDecisionStore(): ExternalDecisionStore {
             sql`, `,
           )})`,
         );
+      }
+      if (input.extraWhere && input.extraWhere.length > 0) {
+        conditions.push(...input.extraWhere);
       }
       const [row] = await db
         .update(agentActions)
@@ -746,11 +842,32 @@ async function emitChannelNotification(
   }
 }
 
+async function raiseExternalDecisionAttention(
+  row: ExternalDecisionRow,
+  deps?: ExternalDecisionDeps,
+): Promise<void> {
+  try {
+    if (deps?.raiseAttention) {
+      await deps.raiseAttention(row);
+      return;
+    }
+    if (deps?.store) {
+      // Injected unit-test store without an attention hook skips DB attention sync.
+      return;
+    }
+    const { syncApprovalToAttention } = await import('./attention.js');
+    await syncApprovalToAttention(row as any);
+  } catch {
+    // Attention creation is best-effort and never rolls back proposal creation.
+  }
+}
+
 /**
  * In-memory store implementing `ExternalDecisionStore` for zero-DB unit tests.
  */
 export function createInMemoryExternalDecisionStore(options?: {
   employeeOwners?: Record<string, string>;
+  evaluateExtraWhere?: (row: ExternalDecisionRow, extraWhere: SQL[]) => boolean;
 }): ExternalDecisionStore & { rows: Map<string, ExternalDecisionRow> } {
   const rows = new Map<string, ExternalDecisionRow>();
   const owners = new Map<string, string>(Object.entries(options?.employeeOwners ?? {}));
@@ -784,6 +901,13 @@ export function createInMemoryExternalDecisionStore(options?: {
       return null;
     },
     async insertDecision(input) {
+      const existing = rows.get(input.id);
+      if (existing) {
+        if (existing.org_id !== input.org_id) {
+          throw new Error(`External decision ID collision across orgs for ${input.id}.`);
+        }
+        return { row: cloneRow(existing), inserted: false };
+      }
       const row: ExternalDecisionRow = {
         id: input.id,
         org_id: input.org_id,
@@ -806,7 +930,7 @@ export function createInMemoryExternalDecisionStore(options?: {
         updated_at: new Date(input.now.getTime()),
       };
       rows.set(row.id, row);
-      return cloneRow(row);
+      return { row: cloneRow(row), inserted: true };
     },
     async getById(orgId, decisionId) {
       const row = rows.get(decisionId);
@@ -830,6 +954,10 @@ export function createInMemoryExternalDecisionStore(options?: {
       return matched;
     },
     async updateDecision(input) {
+      if (input.assertBeforeCommit) {
+        const ok = await input.assertBeforeCommit();
+        if (!ok) return null;
+      }
       const existing = rows.get(input.decisionId);
       if (!existing || existing.org_id !== input.orgId || existing.action !== EXTERNAL_DECISION_ACTION) {
         return null;
@@ -846,6 +974,14 @@ export function createInMemoryExternalDecisionStore(options?: {
         if (!existingState || !input.expectedStates.includes(existingState)) {
           return null;
         }
+      }
+      if (
+        input.extraWhere
+        && input.extraWhere.length > 0
+        && options?.evaluateExtraWhere
+        && !options.evaluateExtraWhere(cloneRow(existing), input.extraWhere)
+      ) {
+        return null;
       }
       const next: ExternalDecisionRow = {
         ...existing,
@@ -1103,8 +1239,13 @@ export async function createExternalDecisionProposal(
     ],
   };
 
-  const inserted = await store.insertDecision({
-    id: deps?.generateId?.() ?? randomUUID(),
+  const decisionId =
+    idempotencyKey && scopedRequestKey
+      ? deriveExternalDecisionId(input.orgId, input.employeeId, scopedRequestKey)
+      : (deps?.generateId?.() ?? randomUUID());
+
+  const { row: inserted, inserted: wasInserted } = await store.insertDecision({
+    id: decisionId,
     org_id: input.orgId,
     user_id: userId,
     agent_employee_id: input.employeeId,
@@ -1116,17 +1257,31 @@ export async function createExternalDecisionProposal(
     now,
   });
 
+  if (wasInserted) {
+    await raiseExternalDecisionAttention(inserted, deps);
+  }
+
   const view = toExternalDecisionView(inserted);
   return {
     ok: true,
-    created: true,
-    replayed: false,
-    state: 'accepted',
+    created: wasInserted,
+    replayed: !wasInserted,
+    state: view.state,
     decision: view,
   };
 }
 
 // ─── State 2: Authorized (or Rejected / Invalidated / Expired) ────────────────
+
+export type AuthorizeExternalDecisionErrorCode =
+  | ExternalDecisionDriftCode
+  | 'DECISION_NOT_FOUND'
+  | 'DECISION_INVALIDATED'
+  | 'DECISION_REJECTED'
+  | 'ALREADY_AUTHORIZED'
+  | 'ALREADY_REPORTED'
+  | 'ALREADY_VERIFIED'
+  | 'CONFLICT';
 
 export type AuthorizeExternalDecisionResult =
   | {
@@ -1137,15 +1292,7 @@ export type AuthorizeExternalDecisionResult =
     }
   | {
       ok: false;
-      code:
-        | ExternalDecisionDriftCode
-        | 'DECISION_NOT_FOUND'
-        | 'DECISION_INVALIDATED'
-        | 'DECISION_REJECTED'
-        | 'ALREADY_AUTHORIZED'
-        | 'ALREADY_REPORTED'
-        | 'ALREADY_VERIFIED'
-        | 'CONFLICT';
+      code: AuthorizeExternalDecisionErrorCode;
       state?: ExternalDecisionState;
       reason: string;
       decision?: ExternalDecisionView;
@@ -1157,7 +1304,10 @@ export async function authorizeExternalDecision(
     decisionId: string;
     actorUserId: string;
     liveSnapshot?: ExternalDecisionLiveSnapshot | null;
+    requireLiveSnapshot?: boolean;
     note?: string;
+    extraWhere?: SQL[];
+    assertBeforeCommit?: () => Promise<boolean> | boolean;
   },
   deps?: ExternalDecisionDeps,
 ): Promise<AuthorizeExternalDecisionResult> {
@@ -1249,6 +1399,7 @@ export async function authorizeExternalDecision(
   const freshness = evaluateExternalDecisionFreshness({
     pinned: current.pinned,
     liveSnapshot,
+    requireLiveSnapshot: input.requireLiveSnapshot,
     expiresAt: params.expires_at,
     now,
   });
@@ -1279,6 +1430,8 @@ export async function authorizeExternalDecision(
       decisionId: row.id,
       expectedApprovalStatuses: ['pending'],
       expectedStates: ['accepted'],
+      ...(input.extraWhere ? { extraWhere: input.extraWhere } : {}),
+      ...(input.assertBeforeCommit ? { assertBeforeCommit: input.assertBeforeCommit } : {}),
       patch: {
         approval_status: 'expired',
         error: freshness.reason,
@@ -1286,6 +1439,17 @@ export async function authorizeExternalDecision(
         updated_at: now,
       },
     });
+
+    if (!updated && ((input.extraWhere && input.extraWhere.length > 0) || input.assertBeforeCommit)) {
+      const latest = await store.getById(input.orgId, row.id);
+      const latestView = latest ? toExternalDecisionView(latest) : undefined;
+      return {
+        ok: false,
+        code: 'CONFLICT',
+        ...(latestView ? { state: latestView.state, decision: latestView } : {}),
+        reason: 'External decision authorization predicate no longer satisfied.',
+      };
+    }
 
     const finalRow = updated ?? (await store.getById(input.orgId, row.id)) ?? row;
     const finalView = toExternalDecisionView(finalRow);
@@ -1336,6 +1500,10 @@ export async function authorizeExternalDecision(
     authorized_at: nowIso,
     authorized_by_user_id: input.actorUserId,
     authorization_digest: authorizationDigest,
+    freshness_verification_mode: freshness.verification_mode,
+    ...(freshness.unverified_pins && freshness.unverified_pins.length > 0
+      ? { unverified_pins: freshness.unverified_pins }
+      : {}),
     verified: false,
     history: [
       ...current.history,
@@ -1353,6 +1521,8 @@ export async function authorizeExternalDecision(
     decisionId: row.id,
     expectedApprovalStatuses: ['pending'],
     expectedStates: ['accepted'],
+    ...(input.extraWhere ? { extraWhere: input.extraWhere } : {}),
+    ...(input.assertBeforeCommit ? { assertBeforeCommit: input.assertBeforeCommit } : {}),
     patch: {
       approval_status: 'approved',
       approved_at: now,
@@ -1388,11 +1558,15 @@ export async function authorizeExternalDecision(
           decision_id: row.id,
           state: 'authorized',
           authorization_digest: authorizationDigest,
+          freshness_verification_mode: freshness.verification_mode,
+          ...(freshness.unverified_pins && freshness.unverified_pins.length > 0
+            ? { unverified_pins: freshness.unverified_pins }
+            : {}),
           pinned: current.pinned,
           expires_at: params.expires_at,
           disclosure: EXTERNAL_DECISION_DISCLOSURE,
         },
-        idempotencyKey: `external_decision:${row.id}:authorized`,
+        idempotencyKey: `approval.resolved:${row.id}:approved`,
       },
       deps,
     );
@@ -1517,7 +1691,7 @@ export async function rejectExternalDecision(
           reason: cleanReason,
           disclosure: EXTERNAL_DECISION_DISCLOSURE,
         },
-        idempotencyKey: `external_decision:${row.id}:rejected`,
+        idempotencyKey: `approval.resolved:${row.id}:rejected`,
       },
       deps,
     );
@@ -1714,6 +1888,7 @@ export async function reportExternalDecisionOutcome(
     orgId: string;
     employeeId: string;
     employeeSlug?: string;
+    requireLiveSnapshot?: boolean;
     report: ReportExternalOutcomeInput | Record<string, unknown>;
   },
   deps?: ExternalDecisionDeps,
@@ -1829,22 +2004,26 @@ export async function reportExternalDecisionOutcome(
   const now = deps?.now?.() ?? new Date();
   const nowIso = now.toISOString();
 
-  const liveSnapshot =
-    data.live_snapshot !== undefined
-      ? data.live_snapshot
-      : deps?.loadLiveSnapshot
-        ? await deps.loadLiveSnapshot({
-            orgId: input.orgId,
-            decisionId: row.id,
-            externalSystem: params.external_system,
-            externalOperation: params.external_operation,
-            pinned: current.pinned,
-          })
-        : undefined;
+  let liveSnapshot: ExternalDecisionLiveSnapshot | null | undefined;
+  let reportedSnapshotSource: ExternalDecisionSnapshotSource = 'none';
+  if (data.live_snapshot !== undefined) {
+    liveSnapshot = data.live_snapshot;
+    reportedSnapshotSource = 'agent_self_reported';
+  } else if (deps?.loadLiveSnapshot) {
+    liveSnapshot = await deps.loadLiveSnapshot({
+      orgId: input.orgId,
+      decisionId: row.id,
+      externalSystem: params.external_system,
+      externalOperation: params.external_operation,
+      pinned: current.pinned,
+    });
+    reportedSnapshotSource = liveSnapshot ? 'authoritative_snapshot' : 'none';
+  }
 
   const freshness = evaluateExternalDecisionFreshness({
     pinned: current.pinned,
     liveSnapshot,
+    requireLiveSnapshot: input.requireLiveSnapshot,
     expiresAt: params.expires_at,
     now,
   });
@@ -1907,6 +2086,8 @@ export async function reportExternalDecisionOutcome(
     outcome_status: data.outcome_status,
     report_idempotency_key: data.idempotency_key ?? null,
     report_detail: data.detail ?? null,
+    reported_snapshot_source: reportedSnapshotSource,
+    report_freshness_verification_mode: freshness.verification_mode,
     external_id: data.external_id ?? null,
     external_url: data.external_url ?? null,
     history: [
@@ -2188,6 +2369,7 @@ export async function reportExternalOutcomeTool(
     verified: false,
     disclosure: EXTERNAL_DECISION_DISCLOSURE,
     outcome_status: outcome.decision.result.outcome_status,
+    reported_snapshot_source: outcome.decision.result.reported_snapshot_source ?? 'none',
     external_id: outcome.decision.result.external_id ?? null,
     external_url: outcome.decision.result.external_url ?? null,
     reported_at: outcome.decision.result.reported_at ?? null,
@@ -2292,7 +2474,7 @@ export const EXTERNAL_DECISION_TOOL_SCHEMAS: ExternalDecisionToolSchema[] = [
           description: 'Optional structured context displayed with the review card.',
         },
       },
-      required: ['external_system', 'external_operation', 'summary', 'target_ref', 'expires_at'],
+      required: ['caller_employee_slug', 'external_system', 'external_operation', 'summary', 'target_ref', 'expires_at'],
       additionalProperties: false,
     },
   },
@@ -2346,7 +2528,7 @@ export const EXTERNAL_DECISION_TOOL_SCHEMAS: ExternalDecisionToolSchema[] = [
           description: 'Optional deterministic key so repeated outcome reports replay cleanly without duplicating history.',
         },
       },
-      required: ['decision_id', 'outcome_status'],
+      required: ['caller_employee_slug', 'decision_id', 'outcome_status'],
       additionalProperties: false,
     },
   },

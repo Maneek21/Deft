@@ -133,7 +133,6 @@ export function ExternalDecisionCard({
   const stateInfo = describeExternalDecisionState(decision.state);
   const steps = buildExternalDecisionStepper(decision.state);
   const pinnedDetails = formatPinnedTargetDetails(decision.pinned);
-  const disclosureText = decision.disclosure?.trim() || EXTERNAL_DECISION_DISCLOSURE;
   const expiresLabel = formatTimestamp(decision.expiresAt) ?? decision.expiresAt;
   const reportedLabel = formatTimestamp(decision.reportedAt);
   const verifiedLabel = formatTimestamp(decision.verifiedAt);
@@ -197,7 +196,7 @@ export function ExternalDecisionCard({
 
       <div className="mt-3" data-external-decision-disclosure="">
         <Callout tone="info" icon={<ShieldAlert size={16} aria-hidden="true" />}>
-          <p className="leading-5">{disclosureText}</p>
+          <p className="leading-5">{EXTERNAL_DECISION_DISCLOSURE}</p>
         </Callout>
       </div>
 

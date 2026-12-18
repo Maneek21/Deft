@@ -6,6 +6,10 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { sql } from 'drizzle-orm';
 import {
   EXTERNAL_DECISION_ACTION,
   EXTERNAL_DECISION_DISCLOSURE,
@@ -16,6 +20,7 @@ import {
   computeExternalAuthorizationDigest,
   createExternalDecisionProposal,
   createInMemoryExternalDecisionStore,
+  deriveExternalDecisionId,
   evaluateExternalDecisionFreshness,
   invalidateExternalDecisionsForTarget,
   rejectExternalDecision,
@@ -25,8 +30,13 @@ import {
   verifyExternalDecisionOutcome,
   type ExternalDecisionChannelNotification,
   type ExternalDecisionDeps,
+  type ExternalDecisionRow,
 } from '../src/lib/external-decisions.js';
+import { isInterruptedApproval } from '../src/lib/agent-action-execution-lease.js';
+import { shouldSkipGenericApprovalResolution } from '../src/lib/agent-approval-resolver.js';
 import type { ToolContext } from '../src/lib/mcp-tools/types.js';
+
+const libDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/lib');
 
 function makeClock(initialIso = '2026-06-01T12:00:00.000Z') {
   let current = new Date(initialIso);
@@ -1080,6 +1090,597 @@ test('validation and schemas: requires pinning coordinate or explicit opt-in, re
   assert.equal(EXTERNAL_DECISION_TOOL_SCHEMAS.length, 2);
   for (const schema of EXTERNAL_DECISION_TOOL_SCHEMAS) {
     const props = (schema.inputSchema as { properties: Record<string, unknown> }).properties;
+    const required = (schema.inputSchema as { required: string[] }).required;
     assert.ok('caller_employee_slug' in props, `${schema.name} must include caller_employee_slug`);
+    assert.ok(
+      required.includes('caller_employee_slug'),
+      `${schema.name} must require caller_employee_slug in inputSchema.required`,
+    );
   }
+});
+
+// ─── 6. Phase D review regression suite (B1, B2, M3, M4, M6, m1, m2) ────────
+
+test('B1: isInterruptedApproval returns false for approved external_decision with executed_at=null under legacy and resolver modes', () => {
+  const approvedExternalDecision = {
+    approval_status: 'approved' as const,
+    executed_at: null,
+    app_run_id: null,
+    action: EXTERNAL_DECISION_ACTION,
+    approved_by_user_id: 'user_reviewer',
+    result: { state: 'authorized', authorization_digest: 'sha256:abc' },
+  };
+
+  assert.equal(isInterruptedApproval(approvedExternalDecision, 'legacy'), false);
+  assert.equal(isInterruptedApproval(approvedExternalDecision, 'resolver'), false);
+
+  // Control: an ordinary approved action without executed_at IS still detected as interrupted.
+  const interruptedTask = {
+    approval_status: 'approved' as const,
+    executed_at: null,
+    app_run_id: null,
+    action: 'create_task',
+    approved_by_user_id: 'user_reviewer',
+    result: { lifecycle_state: 'executing' },
+  };
+  assert.equal(isInterruptedApproval(interruptedTask, 'legacy'), true);
+  assert.equal(isInterruptedApproval(interruptedTask, 'resolver'), true);
+
+  // Verify repeated approval in agent-approval-resolver returns decidedElsewhere without triggering interruption recovery.
+  const leaseSource = fs.readFileSync(path.join(libDir, 'agent-action-execution-lease.ts'), 'utf8');
+  assert.match(leaseSource, /RELEASE_RECORDED_ELSEWHERE[\s\S]*EXTERNAL_DECISION_ACTION/);
+  const resolverSource = fs.readFileSync(path.join(libDir, 'agent-approval-resolver.ts'), 'utf8');
+  assert.match(
+    resolverSource,
+    /if \(isInterruptedApproval\(row, 'resolver'\)\)[\s\S]*if \(row\.approval_status === 'approved' && !resumesApprovedModule\)[\s\S]*decidedElsewhere: true/,
+  );
+});
+
+test('B2: authorizeExternalDecision enforces atomic extraWhere predicates and resolver forwards reviewerGuard + decisionSource', async () => {
+  const clock = makeClock('2026-06-01T12:00:00.000Z');
+  let allowCommit = false;
+  let capturedExtraWhereCount = 0;
+  const store = createInMemoryExternalDecisionStore({
+    employeeOwners: { emp_marketing: 'user_owner' },
+    evaluateExtraWhere: (_row, extraWhere) => {
+      capturedExtraWhereCount = extraWhere.length;
+      return allowCommit;
+    },
+  });
+  const channelEvents: ExternalDecisionChannelNotification[] = [];
+  const deps: ExternalDecisionDeps = {
+    store,
+    now: clock.now,
+    signingSecret: 'secret',
+    publishChannelEvent: async (ev) => {
+      channelEvents.push(ev);
+    },
+  };
+
+  const created = await createExternalDecisionProposal(
+    {
+      orgId: 'org_acme',
+      employeeId: 'emp_marketing',
+      employeeSlug: 'marketing-agent',
+      proposal: {
+        external_system: 'github',
+        external_operation: 'merge_pull_request',
+        summary: 'Merge PR #700',
+        target_ref: 'github:acme/core#700',
+        commit_sha: 'abc123',
+        expires_at: '2026-06-01T15:00:00.000Z',
+      },
+    },
+    deps,
+  );
+  assert.equal(created.ok, true);
+
+  const guardPredicate = sql`true`;
+  const sourcePredicate = sql`true`;
+
+  // When atomic extraWhere predicate fails, authorization returns CONFLICT and leaves row pending.
+  const denied = await authorizeExternalDecision(
+    {
+      orgId: 'org_acme',
+      decisionId: created.decision.decision_id,
+      actorUserId: 'user_reviewer',
+      liveSnapshot: { target_ref: 'github:acme/core#700', commit_sha: 'abc123' },
+      extraWhere: [guardPredicate, sourcePredicate],
+    },
+    deps,
+  );
+  assert.equal(denied.ok, false);
+  assert.equal(denied.code, 'CONFLICT');
+  assert.equal(capturedExtraWhereCount, 2);
+  assert.equal(store.rows.get(created.decision.decision_id)?.approval_status, 'pending');
+  assert.equal(channelEvents.length, 0);
+
+  // Even a drifted snapshot must NOT mutate the row when extraWhere fails.
+  const deniedDrift = await authorizeExternalDecision(
+    {
+      orgId: 'org_acme',
+      decisionId: created.decision.decision_id,
+      actorUserId: 'user_reviewer',
+      liveSnapshot: { target_ref: 'github:acme/core#700', commit_sha: 'drifted999' },
+      extraWhere: [guardPredicate, sourcePredicate],
+    },
+    deps,
+  );
+  assert.equal(deniedDrift.ok, false);
+  assert.equal(deniedDrift.code, 'CONFLICT');
+  assert.equal(store.rows.get(created.decision.decision_id)?.approval_status, 'pending');
+
+  // Once predicate passes, authorization commits cleanly.
+  allowCommit = true;
+  const approved = await authorizeExternalDecision(
+    {
+      orgId: 'org_acme',
+      decisionId: created.decision.decision_id,
+      actorUserId: 'user_reviewer',
+      liveSnapshot: { target_ref: 'github:acme/core#700', commit_sha: 'abc123' },
+      extraWhere: [guardPredicate, sourcePredicate],
+    },
+    deps,
+  );
+  assert.equal(approved.ok, true);
+  assert.equal(approved.state, 'authorized');
+  assert.equal(store.rows.get(created.decision.decision_id)?.approval_status, 'approved');
+
+  // Verify resolver invokes reviewerRecheckPoint('before_decision', actionId), forwards reviewerGuard + decisionSource,
+  // and distinguishes decidedElsewhere vs lost authority (NOT_AUTHORIZED) on CONFLICT.
+  const resolverSource = fs.readFileSync(path.join(libDir, 'agent-approval-resolver.ts'), 'utf8');
+  const extBlockMatch = resolverSource.match(
+    /if \(row\.action === EXTERNAL_DECISION_ACTION\) \{[\s\S]*?return \{ status: 'approved', result: authResult\.decision \};\s*\}/,
+  );
+  assert.ok(extBlockMatch, 'expected EXTERNAL_DECISION_ACTION branch in approveActionLocked');
+  const extBlock = extBlockMatch[0];
+  assert.match(extBlock, /await reviewerRecheckPoint\('before_decision', actionId\)/);
+  assert.match(extBlock, /reviewerGuard/);
+  assert.match(extBlock, /decisionSource/);
+  assert.match(extBlock, /extraWhere/);
+  assert.match(extBlock, /authResult\.code === 'CONFLICT'/);
+  assert.match(extBlock, /decidedElsewhere: true/);
+  assert.match(extBlock, /code: 'NOT_AUTHORIZED'/);
+});
+
+test('M3: concurrent createExternalDecisionProposal with identical idempotency_key derives deterministic extdec_* ID and never duplicates', async () => {
+  const clock = makeClock('2026-06-01T12:00:00.000Z');
+  const backingStore = createInMemoryExternalDecisionStore({
+    employeeOwners: { emp_marketing: 'user_owner' },
+  });
+  const raisedAttentionIds: string[] = [];
+
+  // Simulate a real race where both concurrent callers observe null from findByRuntimeRequestKey
+  // before either reaches insertDecision.
+  let findCalls = 0;
+  const racingStore = {
+    ...backingStore,
+    async findByRuntimeRequestKey() {
+      findCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return null;
+    },
+  };
+
+  const deps: ExternalDecisionDeps = {
+    store: racingStore,
+    now: clock.now,
+    raiseAttention: async (row: ExternalDecisionRow) => {
+      raisedAttentionIds.push(row.id);
+    },
+  };
+
+  const input = {
+    orgId: 'org_acme',
+    employeeId: 'emp_marketing',
+    employeeSlug: 'marketing-agent',
+    proposal: {
+      external_system: 'mailchimp',
+      external_operation: 'send_campaign',
+      summary: 'Send launch email',
+      target_ref: 'mailchimp:camp_race',
+      target_version: 'v1',
+      expires_at: '2026-06-01T15:00:00.000Z',
+      idempotency_key: 'race-key-123',
+    },
+  };
+
+  const [first, second] = await Promise.all([
+    createExternalDecisionProposal(input, deps),
+    createExternalDecisionProposal(input, deps),
+  ]);
+
+  const expectedId = deriveExternalDecisionId(
+    'org_acme',
+    'emp_marketing',
+    'external_decision:race-key-123',
+  );
+  assert.match(expectedId, /^extdec_[a-f0-9]{32}$/);
+  assert.equal(findCalls, 2);
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  assert.equal(first.decision.decision_id, expectedId);
+  assert.equal(second.decision.decision_id, expectedId);
+  assert.equal(backingStore.rows.size, 1);
+
+  const createdCount = [first, second].filter((r) => r.ok && r.created).length;
+  const replayedCount = [first, second].filter((r) => r.ok && r.replayed).length;
+  assert.equal(createdCount, 1);
+  assert.equal(replayedCount, 1);
+  assert.deepEqual(raisedAttentionIds, [expectedId]);
+
+  // Verify Postgres insertDecision uses onConflictDoNothing on agentActions.id.
+  const extSource = fs.readFileSync(path.join(libDir, 'external-decisions.ts'), 'utf8');
+  assert.match(extSource, /\.onConflictDoNothing\(\{ target: agentActions\.id \}\)/);
+});
+
+test('M4: freshness distinguishes snapshot_verified vs expiry_only_unverified, fails closed on requireLiveSnapshot, and labels reported_snapshot_source', async () => {
+  const now = new Date('2026-06-01T12:00:00.000Z');
+  const expiresAt = '2026-06-01T15:00:00.000Z';
+  const pinned = {
+    target_ref: 'hubspot:camp_55',
+    target_version: 'v2',
+    audience_hash: 'sha256:aud_55',
+  };
+
+  // 1. Live snapshot present and matching -> snapshot_verified.
+  const verifiedFresh = evaluateExternalDecisionFreshness({
+    pinned,
+    liveSnapshot: {
+      target_ref: 'hubspot:camp_55',
+      target_version: 'v2',
+      audience_hash: 'sha256:aud_55',
+    },
+    expiresAt,
+    now,
+  });
+  assert.equal(verifiedFresh.fresh, true);
+  assert.equal(verifiedFresh.verification_mode, 'snapshot_verified');
+  assert.equal(verifiedFresh.unverified_pins, undefined);
+
+  // 2. Live snapshot absent without requireLiveSnapshot -> expiry_only_unverified + unverified_pins.
+  const unverifiedFresh = evaluateExternalDecisionFreshness({
+    pinned,
+    liveSnapshot: null,
+    expiresAt,
+    now,
+  });
+  assert.equal(unverifiedFresh.fresh, true);
+  assert.equal(unverifiedFresh.verification_mode, 'expiry_only_unverified');
+  assert.deepEqual(unverifiedFresh.unverified_pins, ['target_version', 'audience_hash']);
+
+  // 3. Live snapshot absent with requireLiveSnapshot: true -> fail closed SNAPSHOT_REQUIRED.
+  const requiredMissing = evaluateExternalDecisionFreshness({
+    pinned,
+    liveSnapshot: undefined,
+    requireLiveSnapshot: true,
+    expiresAt,
+    now,
+  });
+  assert.equal(requiredMissing.fresh, false);
+  assert.equal(requiredMissing.code, 'SNAPSHOT_REQUIRED');
+  assert.equal(requiredMissing.state, 'invalidated');
+  assert.equal(
+    requiredMissing.reason,
+    'Live target snapshot is required to verify pinned coordinates',
+  );
+
+  // 4. End-to-end persistence of freshness_verification_mode, unverified_pins, and reported_snapshot_source.
+  const { deps } = makeHarness('2026-06-01T12:00:00.000Z');
+
+  // Decision A: authorized without snapshot -> persists expiry_only_unverified + unverified_pins,
+  // then reported without snapshot -> reported_snapshot_source: 'none'.
+  const decA = await createExternalDecisionProposal(
+    {
+      orgId: 'org_acme',
+      employeeId: 'emp_marketing',
+      employeeSlug: 'marketing-agent',
+      proposal: {
+        external_system: 'hubspot',
+        external_operation: 'send_campaign',
+        summary: 'Send v2',
+        target_ref: 'hubspot:camp_55',
+        target_version: 'v2',
+        audience_hash: 'sha256:aud_55',
+        expires_at: expiresAt,
+      },
+    },
+    deps,
+  );
+  assert.equal(decA.ok, true);
+
+  const authA = await authorizeExternalDecision(
+    {
+      orgId: 'org_acme',
+      decisionId: decA.decision.decision_id,
+      actorUserId: 'user_reviewer',
+    },
+    deps,
+  );
+  assert.equal(authA.ok, true);
+  assert.equal(authA.decision.result.freshness_verification_mode, 'expiry_only_unverified');
+  assert.deepEqual(authA.decision.result.unverified_pins, ['target_version', 'audience_hash']);
+
+  const repNone = await reportExternalDecisionOutcome(
+    {
+      orgId: 'org_acme',
+      employeeId: 'emp_marketing',
+      report: {
+        decision_id: decA.decision.decision_id,
+        outcome_status: 'reported',
+      },
+    },
+    deps,
+  );
+  assert.equal(repNone.ok, true);
+  assert.equal(repNone.decision.result.reported_snapshot_source, 'none');
+
+  // Decision B: authorized with snapshot -> snapshot_verified,
+  // reported with agent live_snapshot -> reported_snapshot_source: 'agent_self_reported'.
+  const decB = await createExternalDecisionProposal(
+    {
+      orgId: 'org_acme',
+      employeeId: 'emp_marketing',
+      employeeSlug: 'marketing-agent',
+      proposal: {
+        external_system: 'hubspot',
+        external_operation: 'send_campaign',
+        summary: 'Send v2 B',
+        target_ref: 'hubspot:camp_56',
+        target_version: 'v2',
+        expires_at: expiresAt,
+      },
+    },
+    deps,
+  );
+  assert.equal(decB.ok, true);
+  const authB = await authorizeExternalDecision(
+    {
+      orgId: 'org_acme',
+      decisionId: decB.decision.decision_id,
+      actorUserId: 'user_reviewer',
+      liveSnapshot: { target_ref: 'hubspot:camp_56', target_version: 'v2' },
+    },
+    deps,
+  );
+  assert.equal(authB.ok, true);
+  assert.equal(authB.decision.result.freshness_verification_mode, 'snapshot_verified');
+  assert.equal(authB.decision.result.unverified_pins, undefined);
+
+  const repSelf = await reportExternalDecisionOutcome(
+    {
+      orgId: 'org_acme',
+      employeeId: 'emp_marketing',
+      report: {
+        decision_id: decB.decision.decision_id,
+        outcome_status: 'reported',
+        live_snapshot: { target_ref: 'hubspot:camp_56', target_version: 'v2' },
+      },
+    },
+    deps,
+  );
+  assert.equal(repSelf.ok, true);
+  assert.equal(repSelf.decision.result.reported_snapshot_source, 'agent_self_reported');
+
+  // Decision C: reported via deps.loadLiveSnapshot -> reported_snapshot_source: 'authoritative_snapshot'.
+  const decC = await createExternalDecisionProposal(
+    {
+      orgId: 'org_acme',
+      employeeId: 'emp_marketing',
+      employeeSlug: 'marketing-agent',
+      proposal: {
+        external_system: 'hubspot',
+        external_operation: 'send_campaign',
+        summary: 'Send v2 C',
+        target_ref: 'hubspot:camp_57',
+        target_version: 'v2',
+        expires_at: expiresAt,
+      },
+    },
+    deps,
+  );
+  assert.equal(decC.ok, true);
+  const authC = await authorizeExternalDecision(
+    {
+      orgId: 'org_acme',
+      decisionId: decC.decision.decision_id,
+      actorUserId: 'user_reviewer',
+    },
+    deps,
+  );
+  assert.equal(authC.ok, true);
+  const repAuth = await reportExternalDecisionOutcome(
+    {
+      orgId: 'org_acme',
+      employeeId: 'emp_marketing',
+      report: {
+        decision_id: decC.decision.decision_id,
+        outcome_status: 'reported',
+      },
+    },
+    {
+      ...deps,
+      loadLiveSnapshot: async () => ({ target_ref: 'hubspot:camp_57', target_version: 'v2' }),
+    },
+  );
+  assert.equal(repAuth.ok, true);
+  assert.equal(repAuth.decision.result.reported_snapshot_source, 'authoritative_snapshot');
+});
+
+test('M6: canonical approval.resolved idempotency keys and publishApprovalResolution skips approved external_decision', async () => {
+  const { channelEvents, deps } = makeHarness();
+
+  const decApprove = await createExternalDecisionProposal(
+    {
+      orgId: 'org_acme',
+      employeeId: 'emp_marketing',
+      employeeSlug: 'marketing-agent',
+      proposal: {
+        external_system: 'github',
+        external_operation: 'merge_pull_request',
+        summary: 'Merge PR #801',
+        target_ref: 'github:acme/core#801',
+        commit_sha: '1111aaaa',
+        expires_at: '2026-06-01T15:00:00.000Z',
+      },
+    },
+    deps,
+  );
+  assert.equal(decApprove.ok, true);
+
+  const auth = await authorizeExternalDecision(
+    {
+      orgId: 'org_acme',
+      decisionId: decApprove.decision.decision_id,
+      actorUserId: 'user_reviewer',
+      liveSnapshot: { target_ref: 'github:acme/core#801', commit_sha: '1111aaaa' },
+    },
+    deps,
+  );
+  assert.equal(auth.ok, true);
+  assert.equal(channelEvents.length, 1);
+  assert.equal(
+    channelEvents[0]?.idempotencyKey,
+    `approval.resolved:${decApprove.decision.decision_id}:approved`,
+  );
+
+  const decReject = await createExternalDecisionProposal(
+    {
+      orgId: 'org_acme',
+      employeeId: 'emp_marketing',
+      employeeSlug: 'marketing-agent',
+      proposal: {
+        external_system: 'github',
+        external_operation: 'merge_pull_request',
+        summary: 'Merge PR #802',
+        target_ref: 'github:acme/core#802',
+        commit_sha: '2222bbbb',
+        expires_at: '2026-06-01T15:00:00.000Z',
+      },
+    },
+    deps,
+  );
+  assert.equal(decReject.ok, true);
+
+  const rej = await rejectExternalDecision(
+    {
+      orgId: 'org_acme',
+      decisionId: decReject.decision.decision_id,
+      actorUserId: 'user_reviewer',
+      reason: 'Hold until QA signs off',
+    },
+    deps,
+  );
+  assert.equal(rej.ok, true);
+  assert.equal(channelEvents.length, 2);
+  assert.equal(
+    channelEvents[1]?.idempotencyKey,
+    `approval.resolved:${decReject.decision.decision_id}:rejected`,
+  );
+
+  // publishApprovalResolution skips approved external_decision (preventing duplicate event)
+  // while still running for rejected external_decision and ordinary approved actions.
+  assert.equal(
+    shouldSkipGenericApprovalResolution({
+      action: EXTERNAL_DECISION_ACTION,
+      approval_status: 'approved',
+    }),
+    true,
+  );
+  assert.equal(
+    shouldSkipGenericApprovalResolution({
+      action: EXTERNAL_DECISION_ACTION,
+      approval_status: 'rejected',
+    }),
+    false,
+  );
+  assert.equal(
+    shouldSkipGenericApprovalResolution({
+      action: 'task_create',
+      approval_status: 'approved',
+    }),
+    false,
+  );
+});
+
+test('m1 & m2: proposal raises attention once, rejection appends history, attention-maintenance honors expires_at, and MCP schemas require caller_employee_slug', async () => {
+  const { deps } = makeHarness();
+  const attentionRows: ExternalDecisionRow[] = [];
+  const depsWithAttention: ExternalDecisionDeps = {
+    ...deps,
+    raiseAttention: async (row) => {
+      attentionRows.push(row);
+    },
+  };
+
+  // Creating a proposal raises attention; replaying with same idempotency_key does not raise a second time.
+  const proposal = {
+    external_system: 'stripe',
+    external_operation: 'refund_charge',
+    summary: 'Refund ch_123',
+    target_ref: 'stripe:ch_123',
+    target_version: 'v1',
+    expires_at: '2026-06-01T15:00:00.000Z',
+    idempotency_key: 'refund-ch-123',
+  };
+  const created = await createExternalDecisionProposal(
+    {
+      orgId: 'org_acme',
+      employeeId: 'emp_marketing',
+      employeeSlug: 'marketing-agent',
+      proposal,
+    },
+    depsWithAttention,
+  );
+  const replayed = await createExternalDecisionProposal(
+    {
+      orgId: 'org_acme',
+      employeeId: 'emp_marketing',
+      employeeSlug: 'marketing-agent',
+      proposal,
+    },
+    depsWithAttention,
+  );
+  assert.equal(created.ok, true);
+  assert.equal(replayed.ok, true);
+  assert.equal(replayed.replayed, true);
+  assert.equal(attentionRows.length, 1);
+  assert.equal(attentionRows[0]?.id, created.decision.decision_id);
+
+  // Verify default Postgres attention sync path exists in external-decisions.ts.
+  const extSource = fs.readFileSync(path.join(libDir, 'external-decisions.ts'), 'utf8');
+  assert.match(extSource, /import\('\.\/attention\.js'\)/);
+  assert.match(extSource, /syncApprovalToAttention/);
+
+  // Verify agent-approval-resolver preserves and appends result.history on rejectAction.
+  const resolverSource = fs.readFileSync(path.join(libDir, 'agent-approval-resolver.ts'), 'utf8');
+  assert.match(
+    resolverSource,
+    /rejectedExternalResult[\s\S]*existingHistory[\s\S]*state: 'rejected'[\s\S]*history:\s*\[/,
+  );
+
+  // Verify attention-maintenance excludes EXTERNAL_DECISION_ACTION from generic 24h expiry
+  // and runs a dedicated expires_at pass that synchronizes result.state = 'expired' and expired_at.
+  const maintenanceSource = fs.readFileSync(path.join(libDir, 'attention-maintenance.ts'), 'utf8');
+  assert.match(
+    maintenanceSource,
+    /notInArray\(agentActions\.action,\s*\[\s*\.\.\.MODULE_WRITE_ACTION_NAMES,\s*DOCUMENT_EDIT_ACTION,\s*EXTERNAL_DECISION_ACTION,?\s*\]\)/,
+  );
+  assert.match(maintenanceSource, /eq\(agentActions\.action,\s*EXTERNAL_DECISION_ACTION\)/);
+  assert.match(maintenanceSource, /params\}->>'expires_at'/);
+  assert.match(maintenanceSource, /'state',\s*'expired'/);
+  assert.match(maintenanceSource, /'expired_at'/);
+  assert.match(maintenanceSource, /expiredExternalDecisions/);
+
+  // m2: verify both MCP tool schemas include caller_employee_slug in required.
+  const reqSchema = EXTERNAL_DECISION_TOOL_SCHEMAS.find((s) => s.name === 'request_external_decision');
+  const repSchema = EXTERNAL_DECISION_TOOL_SCHEMAS.find((s) => s.name === 'report_external_outcome');
+  assert.ok(reqSchema);
+  assert.ok(repSchema);
+  assert.ok(
+    ((reqSchema.inputSchema as { required: string[] }).required).includes('caller_employee_slug'),
+  );
+  assert.ok(
+    ((repSchema.inputSchema as { required: string[] }).required).includes('caller_employee_slug'),
+  );
 });

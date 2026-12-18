@@ -62,6 +62,7 @@ import { forcedApprovalFailure } from './test-failure-switches.js';
 import { isTerminalRefusalResult, wikiProposalRefusal, wikiProposalRefusalCode } from './wiki-proposal-target.js';
 import { CONNECTED_TOOL_UNAVAILABLE_ERROR } from './connected-tool-access.js';
 import { isDraftTextAction, scrubDocumentDraftItems } from './document-draft-params.js';
+import { EXTERNAL_DECISION_ACTION } from './external-decisions.js';
 import { MODULE_OPERATION_DEFINITIONS, MODULE_OPERATION_NAMES } from '@deft/shared/modules';
 
 export type AgentActionRow = typeof agentActions.$inferSelect;
@@ -78,7 +79,11 @@ const RESOLVER_RESUMABLE_ACTIONS: ReadonlySet<string> = new Set(
   MODULE_OPERATION_NAMES.filter((operation) => MODULE_OPERATION_DEFINITIONS[operation].mode === 'write'),
 );
 
-const RELEASE_RECORDED_ELSEWHERE: ReadonlySet<string> = new Set(['app_run_invoke', 'app_record_mirror_nominate']);
+const RELEASE_RECORDED_ELSEWHERE: ReadonlySet<string> = new Set([
+  'app_run_invoke',
+  'app_record_mirror_nominate',
+  EXTERNAL_DECISION_ACTION,
+]);
 
 export const approvalLeaseKey = (actionId: string) => `agent-approval:${actionId}`;
 

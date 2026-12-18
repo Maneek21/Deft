@@ -24,6 +24,16 @@ import { isPostMessagesOnly } from './agent-posting-only.js';
 import { errorResult, textResult, type ToolContext, type ToolResult } from './mcp-tools/types.js';
 
 export const WORK_RECORD_TYPE = 'work_record_v1' as const;
+export const DEFAULT_WORK_RECORD_LIST_LIMIT = 50;
+export const MAX_WORK_RECORD_LIST_LIMIT = 100;
+
+export function deriveWorkRecordRowId(orgId: string, workRecordId: string): string {
+  const digest = crypto
+    .createHash('sha256')
+    .update(`${WORK_RECORD_TYPE}:${orgId}:${workRecordId}`)
+    .digest('hex');
+  return `wr_${digest.slice(0, 32)}`;
+}
 
 export const WORK_RECORD_ANCHOR_KINDS = ['task', 'document', 'space', 'thread'] as const;
 export type WorkRecordAnchorKind = (typeof WORK_RECORD_ANCHOR_KINDS)[number];
@@ -168,13 +178,33 @@ export type ResolvedEmployeeOwner = {
   isDeleted: boolean;
 };
 
+export type ListRecordRowsOptions = {
+  anchor_kind?: WorkRecordAnchorKind;
+  anchor_id?: string;
+  owner_kind?: WorkRecordOwnerKind;
+  owner_id?: string;
+  status?: WorkRecordStatus;
+  has_unresolved_external_ops?: boolean;
+  limit?: number;
+  offset?: number;
+};
+
+export type UpdateRecordExpectedOwner = {
+  ownerKind?: WorkRecordOwnerKind;
+  ownerId?: string;
+};
+
 export type WorkRecordDeps = {
   now?: () => Date;
   generateId?: () => string;
   findRecordRow?: (orgId: string, workRecordId: string) => Promise<StoredWorkRecordRow | null>;
-  listRecordRows?: (orgId: string) => Promise<StoredWorkRecordRow[]>;
-  insertRecordRow?: (row: StoredWorkRecordRow) => Promise<void>;
-  updateRecordRow?: (row: StoredWorkRecordRow, expectedVersion: number) => Promise<boolean>;
+  listRecordRows?: (orgId: string, options?: ListRecordRowsOptions) => Promise<StoredWorkRecordRow[]>;
+  insertRecordRow?: (row: StoredWorkRecordRow) => Promise<boolean | void>;
+  updateRecordRow?: (
+    row: StoredWorkRecordRow,
+    expectedVersion: number,
+    expectedOwner?: UpdateRecordExpectedOwner,
+  ) => Promise<boolean>;
   findHumanMember?: (orgId: string, userId: string) => Promise<ResolvedHumanOwner | null>;
   findEmployee?: (orgId: string, employeeId: string) => Promise<ResolvedEmployeeOwner | null>;
   canActorInvokeEmployee?: (
@@ -223,6 +253,7 @@ export type UpsertWorkRecordInput = {
   owner_label?: string | null;
   log_employee_id?: string;
   permitted_sources?: WorkRecordSource[];
+  replace_permitted_sources?: boolean;
   outputs?: WorkRecordOutputInput[];
   unresolved_external_ops?: WorkRecordExternalOpInput[];
   expected_version?: number;
@@ -241,6 +272,8 @@ export type ListWorkRecordsFilters = {
   owner_id?: string;
   status?: WorkRecordStatus;
   has_unresolved_external_ops?: boolean;
+  limit?: number;
+  offset?: number;
 };
 
 export type VerifySourceAccessResult = {
@@ -256,6 +289,8 @@ export type TakeoverWorkRecordInput = {
   initiated_by_user_id: string;
   reason?: string | null;
   expected_version?: number;
+  expected_owner_kind?: WorkRecordOwnerKind;
+  expected_owner_id?: string;
 };
 
 export type TakeoverWorkRecordResult = {
@@ -273,6 +308,8 @@ export type ReconcileWorkRecordExternalOpInput = {
   external_id?: string | null;
   detail?: string | null;
   expected_version?: number;
+  expected_owner_kind?: WorkRecordOwnerKind;
+  expected_owner_id?: string;
 };
 
 export type ReconcileWorkRecordExternalOpResult = {
@@ -360,7 +397,56 @@ async function defaultFindRecordRow(
   return parseStoredRow(row);
 }
 
-async function defaultListRecordRows(orgId: string): Promise<StoredWorkRecordRow[]> {
+function normalizePagination(
+  limit?: number,
+  offset?: number,
+): { limit: number; offset: number } {
+  const rawLimit = typeof limit === 'number' && Number.isFinite(limit)
+    ? Math.trunc(limit)
+    : DEFAULT_WORK_RECORD_LIST_LIMIT;
+  const clampedLimit = Math.min(Math.max(rawLimit, 1), MAX_WORK_RECORD_LIST_LIMIT);
+  const rawOffset = typeof offset === 'number' && Number.isFinite(offset)
+    ? Math.trunc(offset)
+    : 0;
+  const clampedOffset = Math.max(rawOffset, 0);
+  return { limit: clampedLimit, offset: clampedOffset };
+}
+
+async function defaultListRecordRows(
+  orgId: string,
+  options?: ListRecordRowsOptions,
+): Promise<StoredWorkRecordRow[]> {
+  const { limit, offset } = normalizePagination(options?.limit, options?.offset);
+  const predicates = [
+    eq(agentCooperativeLog.org_id, orgId),
+    eq(agentCooperativeLog.kind, 'milestone'),
+    sql`${agentCooperativeLog.metadata}->>'record_type' = ${WORK_RECORD_TYPE}`,
+  ];
+  if (options?.anchor_kind) {
+    predicates.push(sql`${agentCooperativeLog.metadata}->>'anchor_kind' = ${options.anchor_kind}`);
+  }
+  if (options?.anchor_id) {
+    predicates.push(sql`${agentCooperativeLog.metadata}->>'anchor_id' = ${options.anchor_id}`);
+  }
+  if (options?.owner_kind) {
+    predicates.push(sql`${agentCooperativeLog.metadata}->>'owner_kind' = ${options.owner_kind}`);
+  }
+  if (options?.owner_id) {
+    predicates.push(sql`${agentCooperativeLog.metadata}->>'owner_id' = ${options.owner_id}`);
+  }
+  if (options?.status) {
+    predicates.push(sql`${agentCooperativeLog.metadata}->>'status' = ${options.status}`);
+  }
+  if (options?.has_unresolved_external_ops === true) {
+    predicates.push(
+      sql`EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(${agentCooperativeLog.metadata}->'unresolved_external_ops', '[]'::jsonb)) AS op WHERE op->>'state' IN ('submitted_unconfirmed', 'uncertain'))`,
+    );
+  } else if (options?.has_unresolved_external_ops === false) {
+    predicates.push(
+      sql`NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(${agentCooperativeLog.metadata}->'unresolved_external_ops', '[]'::jsonb)) AS op WHERE op->>'state' IN ('submitted_unconfirmed', 'uncertain'))`,
+    );
+  }
+
   const rows = await db
     .select({
       id: agentCooperativeLog.id,
@@ -369,12 +455,10 @@ async function defaultListRecordRows(orgId: string): Promise<StoredWorkRecordRow
       metadata: agentCooperativeLog.metadata,
     })
     .from(agentCooperativeLog)
-    .where(and(
-      eq(agentCooperativeLog.org_id, orgId),
-      eq(agentCooperativeLog.kind, 'milestone'),
-      sql`${agentCooperativeLog.metadata}->>'record_type' = ${WORK_RECORD_TYPE}`,
-    ))
-    .orderBy(desc(agentCooperativeLog.updated_at));
+    .where(and(...predicates))
+    .orderBy(desc(agentCooperativeLog.created_at), desc(agentCooperativeLog.updated_at))
+    .limit(limit)
+    .offset(offset);
 
   const seen = new Set<string>();
   const result: StoredWorkRecordRow[] = [];
@@ -388,23 +472,43 @@ async function defaultListRecordRows(orgId: string): Promise<StoredWorkRecordRow
   return result;
 }
 
-async function defaultInsertRecordRow(row: StoredWorkRecordRow): Promise<void> {
-  await db.insert(agentCooperativeLog).values({
-    id: row.rowId,
-    org_id: row.orgId,
-    employee_id: row.logEmployeeId,
-    kind: 'milestone',
-    summary: row.record.goal,
-    metadata: buildMetadata(row),
-    created_at: new Date(row.record.created_at),
-    updated_at: new Date(row.record.updated_at),
-  });
+async function defaultInsertRecordRow(row: StoredWorkRecordRow): Promise<boolean> {
+  const deterministicRowId = deriveWorkRecordRowId(row.orgId, row.record.work_record_id);
+  const inserted = await db
+    .insert(agentCooperativeLog)
+    .values({
+      id: deterministicRowId,
+      org_id: row.orgId,
+      employee_id: row.logEmployeeId,
+      kind: 'milestone',
+      summary: row.record.goal,
+      metadata: buildMetadata({ ...row, rowId: deterministicRowId }),
+      created_at: new Date(row.record.created_at),
+      updated_at: new Date(row.record.updated_at),
+    })
+    .onConflictDoNothing({ target: agentCooperativeLog.id })
+    .returning({ id: agentCooperativeLog.id });
+
+  return inserted.length > 0;
 }
 
 async function defaultUpdateRecordRow(
   row: StoredWorkRecordRow,
   expectedVersion: number,
+  expectedOwner?: UpdateRecordExpectedOwner,
 ): Promise<boolean> {
+  const predicates = [
+    eq(agentCooperativeLog.id, row.rowId),
+    eq(agentCooperativeLog.org_id, row.orgId),
+    sql`(${agentCooperativeLog.metadata}->>'version')::int = ${expectedVersion}`,
+  ];
+  if (expectedOwner?.ownerKind !== undefined) {
+    predicates.push(sql`${agentCooperativeLog.metadata}->>'owner_kind' = ${expectedOwner.ownerKind}`);
+  }
+  if (expectedOwner?.ownerId !== undefined) {
+    predicates.push(sql`${agentCooperativeLog.metadata}->>'owner_id' = ${expectedOwner.ownerId}`);
+  }
+
   const updated = await db
     .update(agentCooperativeLog)
     .set({
@@ -413,11 +517,7 @@ async function defaultUpdateRecordRow(
       metadata: buildMetadata(row),
       updated_at: new Date(row.record.updated_at),
     })
-    .where(and(
-      eq(agentCooperativeLog.id, row.rowId),
-      eq(agentCooperativeLog.org_id, row.orgId),
-      sql`(${agentCooperativeLog.metadata}->>'version')::int = ${expectedVersion}`,
-    ))
+    .where(and(...predicates))
     .returning({ id: agentCooperativeLog.id });
 
   return updated.length > 0;
@@ -762,10 +862,24 @@ const upsertInputSchema = z.object({
   owner_label: z.string().max(300).nullable().optional(),
   log_employee_id: boundedTextIdSchema.optional(),
   permitted_sources: z.array(workRecordSourceSchema).optional(),
+  replace_permitted_sources: z.boolean().optional(),
   outputs: z.array(workRecordOutputInputSchema).optional(),
   unresolved_external_ops: z.array(workRecordExternalOpInputSchema).optional(),
   expected_version: z.number().int().positive().optional(),
 });
+
+async function canPrincipalSeeWorkRecordAnchor(
+  orgId: string,
+  ownerKind: WorkRecordOwnerKind,
+  ownerId: string,
+  anchor: Pick<WorkRecordV1, 'anchor_kind' | 'anchor_id'>,
+  deps: WorkRecordDeps,
+): Promise<boolean> {
+  if (ownerKind === 'human') {
+    return canUserSeeWorkRecordAnchor(orgId, ownerId, anchor, deps);
+  }
+  return canEmployeeSeeWorkRecordAnchor(orgId, ownerId, anchor, deps);
+}
 
 export async function upsertWorkRecord(
   input: UpsertWorkRecordInput,
@@ -784,11 +898,48 @@ export async function upsertWorkRecord(
   const existingRow = await d.findRecordRow(data.org_id, workRecordId);
 
   if (existingRow) {
+    const canSeeExistingAnchor = await canPrincipalSeeWorkRecordAnchor(
+      data.org_id,
+      data.owner_kind,
+      data.owner_id,
+      existingRow.record,
+      d,
+    );
+    if (!canSeeExistingAnchor) {
+      throw new WorkRecordError(
+        403,
+        'anchor_access_denied',
+        'Owner does not have live access to the work record anchor',
+      );
+    }
+
+    if (
+      data.anchor_kind !== existingRow.record.anchor_kind
+      || data.anchor_id !== existingRow.record.anchor_id
+    ) {
+      const canSeeNewAnchor = await canPrincipalSeeWorkRecordAnchor(
+        data.org_id,
+        data.owner_kind,
+        data.owner_id,
+        { anchor_kind: data.anchor_kind, anchor_id: data.anchor_id },
+        d,
+      );
+      if (!canSeeNewAnchor) {
+        throw new WorkRecordError(
+          403,
+          'anchor_access_denied',
+          'Owner does not have live access to the target anchor',
+        );
+      }
+    }
+
     if (data.expected_version !== undefined && existingRow.record.version !== data.expected_version) {
       throw new WorkRecordError(409, 'version_conflict', 'Work record was updated concurrently');
     }
 
-    const mergedSources = mergePermittedSources(existingRow.record.permitted_sources, data.permitted_sources);
+    const mergedSources = data.replace_permitted_sources
+      ? mergePermittedSources([], data.permitted_sources)
+      : mergePermittedSources(existingRow.record.permitted_sources, data.permitted_sources);
     const mergedOutputs = mergeOutputs(existingRow.record.outputs, data.outputs, nowIso);
     const mergedOps = mergeExternalOps(existingRow.record.unresolved_external_ops, data.unresolved_external_ops, nowIso);
     const unresolved = hasUnresolvedExternalOps(mergedOps);
@@ -820,6 +971,10 @@ export async function upsertWorkRecord(
         record: nextRecord,
       },
       existingRow.record.version,
+      {
+        ownerKind: existingRow.record.owner_kind,
+        ownerId: existingRow.record.owner_id,
+      },
     );
     if (!updated) {
       throw new WorkRecordError(409, 'version_conflict', 'Work record was updated concurrently');
@@ -830,6 +985,21 @@ export async function upsertWorkRecord(
       created: false,
       requires_external_reconciliation: unresolved,
     };
+  }
+
+  const canSeeTargetAnchor = await canPrincipalSeeWorkRecordAnchor(
+    data.org_id,
+    data.owner_kind,
+    data.owner_id,
+    { anchor_kind: data.anchor_kind, anchor_id: data.anchor_id },
+    d,
+  );
+  if (!canSeeTargetAnchor) {
+    throw new WorkRecordError(
+      403,
+      'anchor_access_denied',
+      'Owner does not have live access to the target anchor',
+    );
   }
 
   const logEmployeeId = data.log_employee_id ?? (data.owner_kind === 'employee' ? data.owner_id : undefined);
@@ -865,12 +1035,15 @@ export async function upsertWorkRecord(
     updated_at: nowIso,
   };
 
-  await d.insertRecordRow({
-    rowId: d.generateId(),
+  const inserted = await d.insertRecordRow({
+    rowId: deriveWorkRecordRowId(data.org_id, workRecordId),
     orgId: data.org_id,
     logEmployeeId,
     record: newRecord,
   });
+  if (inserted === false) {
+    throw new WorkRecordError(409, 'version_conflict', 'Work record was created concurrently');
+  }
 
   return {
     record: newRecord,
@@ -897,7 +1070,18 @@ export async function listWorkRecords(
 ): Promise<WorkRecordV1[]> {
   if (!orgId) return [];
   const d = resolveDeps(deps);
-  const rows = await d.listRecordRows(orgId);
+  const { limit, offset } = normalizePagination(filters?.limit, filters?.offset);
+  const usingDefaultListRows = !deps?.listRecordRows || deps.listRecordRows === defaultListRecordRows;
+  const rows = await d.listRecordRows(orgId, {
+    anchor_kind: filters?.anchor_kind,
+    anchor_id: filters?.anchor_id,
+    owner_kind: filters?.owner_kind,
+    owner_id: filters?.owner_id,
+    status: filters?.status,
+    has_unresolved_external_ops: filters?.has_unresolved_external_ops,
+    limit,
+    offset,
+  });
 
   const filtered: WorkRecordV1[] = [];
   for (const row of rows) {
@@ -915,8 +1099,96 @@ export async function listWorkRecords(
     filtered.push(rec);
   }
 
-  filtered.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
-  return filtered;
+  filtered.sort(
+    (a, b) =>
+      Date.parse(b.created_at) - Date.parse(a.created_at)
+      || Date.parse(b.updated_at) - Date.parse(a.updated_at),
+  );
+  return usingDefaultListRows
+    ? filtered.slice(0, limit)
+    : filtered.slice(offset, offset + limit);
+}
+
+export async function projectWorkRecordForViewer(
+  orgId: string,
+  viewerKind: WorkRecordOwnerKind,
+  viewerId: string,
+  record: WorkRecordV1,
+  deps?: WorkRecordDeps,
+): Promise<WorkRecordV1> {
+  const { permittedSources } = await verifyWorkRecordSourceAccess(
+    orgId,
+    viewerKind,
+    viewerId,
+    record.permitted_sources,
+    deps,
+  );
+  return {
+    ...record,
+    permitted_sources: permittedSources,
+  };
+}
+
+export function createRequestScopedWorkRecordDeps(deps?: WorkRecordDeps): WorkRecordDeps {
+  const base = resolveDeps(deps);
+  const humanCache = new Map<string, Promise<ResolvedHumanOwner | null>>();
+  const employeeCache = new Map<string, Promise<ResolvedEmployeeOwner | null>>();
+  const accessCache = new Map<string, Promise<boolean>>();
+
+  const cachedAccess = (key: string, fn: () => Promise<boolean>): Promise<boolean> => {
+    const existing = accessCache.get(key);
+    if (existing) return existing;
+    const pending = Promise.resolve()
+      .then(fn)
+      .catch(() => false);
+    accessCache.set(key, pending);
+    return pending;
+  };
+
+  return {
+    ...base,
+    findHumanMember: (orgId, userId) => {
+      const key = `${orgId}:${userId}`;
+      const existing = humanCache.get(key);
+      if (existing) return existing;
+      const pending = base.findHumanMember(orgId, userId);
+      humanCache.set(key, pending);
+      return pending;
+    },
+    findEmployee: (orgId, employeeId) => {
+      const key = `${orgId}:${employeeId}`;
+      const existing = employeeCache.get(key);
+      if (existing) return existing;
+      const pending = base.findEmployee(orgId, employeeId);
+      employeeCache.set(key, pending);
+      return pending;
+    },
+    checkTaskAccess: (params) =>
+      cachedAccess(
+        `task:${params.orgId}:${params.ownerKind}:${params.ownerId}:${params.userId}:${params.taskId}`,
+        () => base.checkTaskAccess(params),
+      ),
+    checkDocumentAccess: (params) =>
+      cachedAccess(
+        `document:${params.orgId}:${params.userId}:${params.documentId}`,
+        () => base.checkDocumentAccess(params),
+      ),
+    checkSpaceAccess: (params) =>
+      cachedAccess(
+        `space:${params.orgId}:${params.userId}:${params.spaceId}`,
+        () => base.checkSpaceAccess(params),
+      ),
+    checkDriveFileAccess: (params) =>
+      cachedAccess(
+        `drive_file:${params.orgId}:${params.userId}:${params.driveFileId}`,
+        () => base.checkDriveFileAccess(params),
+      ),
+    checkThreadAccess: (params) =>
+      cachedAccess(
+        `thread:${params.orgId}:${params.userId}:${params.threadId}`,
+        () => base.checkThreadAccess(params),
+      ),
+  };
 }
 
 export async function verifyWorkRecordSourceAccess(
@@ -1018,13 +1290,10 @@ export async function verifyWorkRecordSourceAccess(
 export async function canUserSeeWorkRecordAnchor(
   orgId: string,
   userId: string,
-  record: Pick<WorkRecordV1, 'anchor_kind' | 'anchor_id' | 'owner_kind' | 'owner_id'>,
+  record: Pick<WorkRecordV1, 'anchor_kind' | 'anchor_id'>,
   deps?: WorkRecordDeps,
 ): Promise<boolean> {
   if (!orgId || !userId) return false;
-  if (record.owner_kind === 'human' && record.owner_id === userId) {
-    return true;
-  }
 
   const d = resolveDeps(deps);
   try {
@@ -1070,13 +1339,10 @@ export async function canUserSeeWorkRecordAnchor(
 export async function canEmployeeSeeWorkRecordAnchor(
   orgId: string,
   employeeId: string,
-  record: Pick<WorkRecordV1, 'anchor_kind' | 'anchor_id' | 'owner_kind' | 'owner_id'>,
+  record: Pick<WorkRecordV1, 'anchor_kind' | 'anchor_id'>,
   deps?: WorkRecordDeps,
 ): Promise<boolean> {
   if (!orgId || !employeeId) return false;
-  if (record.owner_kind === 'employee' && record.owner_id === employeeId) {
-    return true;
-  }
 
   const d = resolveDeps(deps);
   try {
@@ -1185,7 +1451,11 @@ export async function takeoverWorkRecord(
     throw new WorkRecordError(404, 'work_record_not_found', 'Work record not found');
   }
 
-  if (input.expected_version !== undefined && existingRow.record.version !== input.expected_version) {
+  if (
+    (input.expected_version !== undefined && existingRow.record.version !== input.expected_version)
+    || (input.expected_owner_kind !== undefined && existingRow.record.owner_kind !== input.expected_owner_kind)
+    || (input.expected_owner_id !== undefined && existingRow.record.owner_id !== input.expected_owner_id)
+  ) {
     throw new WorkRecordError(409, 'version_conflict', 'Work record was updated concurrently');
   }
 
@@ -1245,6 +1515,21 @@ export async function takeoverWorkRecord(
     nextLogEmployeeId = employee.employeeId;
   }
 
+  const recipientCanSeeAnchor = await canPrincipalSeeWorkRecordAnchor(
+    input.org_id,
+    input.next_owner_kind,
+    input.next_owner_id,
+    existingRow.record,
+    d,
+  );
+  if (!recipientCanSeeAnchor) {
+    throw new WorkRecordError(
+      403,
+      'recipient_anchor_access_denied',
+      'Recipient does not have live access to the work record anchor',
+    );
+  }
+
   const { permittedSources, revokedSources } = await verifyWorkRecordSourceAccess(
     input.org_id,
     input.next_owner_kind,
@@ -1295,7 +1580,11 @@ export async function takeoverWorkRecord(
       logEmployeeId: nextLogEmployeeId,
       record: nextRecord,
     },
-    existingRow.record.version,
+    input.expected_version ?? existingRow.record.version,
+    {
+      ownerKind: input.expected_owner_kind ?? existingRow.record.owner_kind,
+      ownerId: input.expected_owner_id ?? existingRow.record.owner_id,
+    },
   );
 
   if (!updated) {
@@ -1320,7 +1609,11 @@ export async function reconcileWorkRecordExternalOp(
     throw new WorkRecordError(404, 'work_record_not_found', 'Work record not found');
   }
 
-  if (input.expected_version !== undefined && existingRow.record.version !== input.expected_version) {
+  if (
+    (input.expected_version !== undefined && existingRow.record.version !== input.expected_version)
+    || (input.expected_owner_kind !== undefined && existingRow.record.owner_kind !== input.expected_owner_kind)
+    || (input.expected_owner_id !== undefined && existingRow.record.owner_id !== input.expected_owner_id)
+  ) {
     throw new WorkRecordError(409, 'version_conflict', 'Work record was updated concurrently');
   }
 
@@ -1384,7 +1677,11 @@ export async function reconcileWorkRecordExternalOp(
       logEmployeeId: existingRow.logEmployeeId,
       record: nextRecord,
     },
-    existingRow.record.version,
+    input.expected_version ?? existingRow.record.version,
+    {
+      ownerKind: input.expected_owner_kind ?? existingRow.record.owner_kind,
+      ownerId: input.expected_owner_id ?? existingRow.record.owner_id,
+    },
   );
 
   if (!updated) {
@@ -1429,8 +1726,9 @@ export async function upsertWorkRecordTool(
 
   try {
     const d = resolveDeps(deps);
+    let existing: StoredWorkRecordRow | null = null;
     if (parsed.data.work_record_id) {
-      const existing = await d.findRecordRow(ctx.org_id, parsed.data.work_record_id);
+      existing = await d.findRecordRow(ctx.org_id, parsed.data.work_record_id);
       if (
         existing
         && (existing.record.owner_kind !== 'employee' || existing.record.owner_id !== ctx.employee_id)
@@ -1439,19 +1737,18 @@ export async function upsertWorkRecordTool(
       }
     }
 
-    let verifiedSources: WorkRecordSource[] | undefined;
-    if (parsed.data.permitted_sources && parsed.data.permitted_sources.length > 0) {
-      const check = await verifyWorkRecordSourceAccess(
-        ctx.org_id,
-        'employee',
-        ctx.employee_id,
-        parsed.data.permitted_sources,
-        d,
-      );
-      verifiedSources = check.permittedSources;
-    } else if (parsed.data.permitted_sources) {
-      verifiedSources = [];
-    }
+    // Re-verify ALL permitted_sources (both previously stored and incoming) against live employee permissions.
+    const candidateSources = mergePermittedSources(
+      existing?.record.permitted_sources ?? [],
+      parsed.data.permitted_sources,
+    );
+    const { permittedSources: verifiedSources } = await verifyWorkRecordSourceAccess(
+      ctx.org_id,
+      'employee',
+      ctx.employee_id,
+      candidateSources,
+      d,
+    );
 
     const employee = await d.findEmployee(ctx.org_id, ctx.employee_id).catch(() => null);
     const result = await upsertWorkRecord(
@@ -1467,15 +1764,24 @@ export async function upsertWorkRecordTool(
         owner_label: employee?.label ?? ctx.employee_slug,
         log_employee_id: ctx.employee_id,
         permitted_sources: verifiedSources,
+        replace_permitted_sources: true,
         outputs: parsed.data.outputs,
         unresolved_external_ops: parsed.data.unresolved_external_ops,
-        expected_version: parsed.data.expected_version,
+        expected_version: parsed.data.expected_version ?? existing?.record.version,
       },
       d,
     );
 
+    const projectedRecord = await projectWorkRecordForViewer(
+      ctx.org_id,
+      'employee',
+      ctx.employee_id,
+      result.record,
+      d,
+    );
+
     return textResult({
-      work_record: result.record,
+      work_record: projectedRecord,
       created: result.created,
       requires_external_reconciliation: result.requires_external_reconciliation,
     });
@@ -1514,20 +1820,21 @@ export async function getWorkRecordTool(
       return errorResult('Work record not found');
     }
 
-    const { permittedSources, revokedSources } = await verifyWorkRecordSourceAccess(
+    const projectedRecord = await projectWorkRecordForViewer(
       ctx.org_id,
       'employee',
       ctx.employee_id,
-      record.permitted_sources,
+      record,
       d,
     );
+    const keptKeys = new Set(projectedRecord.permitted_sources.map((s) => `${s.kind}:${s.id}`));
+    const revokedSourceIds = record.permitted_sources
+      .filter((s) => !keptKeys.has(`${s.kind}:${s.id}`))
+      .map((s) => s.id);
 
     return textResult({
-      work_record: {
-        ...record,
-        permitted_sources: permittedSources,
-      },
-      revoked_source_ids: revokedSources.map((s) => s.id),
+      work_record: projectedRecord,
+      revoked_source_ids: revokedSourceIds,
       requires_external_reconciliation: hasUnresolvedExternalOps(record.unresolved_external_ops),
     });
   } catch (err) {

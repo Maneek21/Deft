@@ -146,6 +146,7 @@ import {
 import {
   EXTERNAL_DECISION_ACTION,
   authorizeExternalDecision,
+  type AuthorizeExternalDecisionErrorCode,
 } from './external-decisions.js';
 import { getAppRunRuntime } from './app-run-runtime.js';
 import type { PostgresAppRunApprovalResolver } from './app-run-approval-adapter.js';
@@ -227,6 +228,17 @@ function recordValue(value: unknown): Record<string, unknown> {
     : {};
 }
 
+export function shouldSkipGenericApprovalResolution(row: {
+  action: string;
+  approval_status: string;
+}): boolean {
+  return (
+    row.action === APP_RUN_APPROVAL_ACTION
+    || (row.action === EXTERNAL_DECISION_ACTION && row.approval_status === 'approved')
+    || !['approved', 'rejected'].includes(row.approval_status)
+  );
+}
+
 async function publishApprovalResolution(actionId: string, actorUserId: string): Promise<void> {
   try {
     const [row] = await db
@@ -246,11 +258,7 @@ async function publishApprovalResolution(actionId: string, actorUserId: string):
       .from(agentActions)
       .where(eq(agentActions.id, actionId))
       .limit(1);
-    if (
-      !row?.agent_employee_id
-      || row.action === APP_RUN_APPROVAL_ACTION
-      || !['approved', 'rejected'].includes(row.approval_status)
-    ) return;
+    if (!row?.agent_employee_id || shouldSkipGenericApprovalResolution(row)) return;
 
     const [employee] = await db
       .select({ runtime_kind: agentEmployees.runtime_kind })
@@ -696,7 +704,11 @@ export type ApprovalResolverError =
   | { status: 'error'; code: SuggestionApprovalCode; message: string }
   /** Someone other than the asker, who can open the document, on a document
    *  edit suggestion: only the asker reviews it (403 on every path). */
-  | { status: 'error'; code: 'NOT_REQUESTER'; message: string };
+  | { status: 'error'; code: 'NOT_REQUESTER'; message: string }
+  /** Reviewer or source authority predicate failed at atomic commit time. */
+  | { status: 'error'; code: 'NOT_AUTHORIZED'; message: string }
+  /** Typed voluntary external-decision refusal (drift, expiry, snapshot, conflict). */
+  | { status: 'error'; code: AuthorizeExternalDecisionErrorCode; message: string };
 
 /**
  * `decidedElsewhere` is set when the row was already settled or another
@@ -804,7 +816,11 @@ async function callerMayReceiveResult(
 /** Results that say nothing about the action beyond its absence or a refusal. */
 function carriesNoActionContent(result: ApprovalResolverResult): boolean {
   return result.status === 'error'
-    && (result.code === 'NOT_FOUND' || result.code === 'FORBIDDEN' || result.code === 'LEASE_LOST' || result.code === 'NOT_REQUESTER');
+    && (result.code === 'NOT_FOUND'
+      || result.code === 'FORBIDDEN'
+      || result.code === 'LEASE_LOST'
+      || result.code === 'NOT_REQUESTER'
+      || result.code === 'NOT_AUTHORIZED');
 }
 
 /**
@@ -1387,12 +1403,73 @@ async function approveActionLocked(
   // Deft never executes the external account call itself; authorization re-checks
   // pinned target coordinates and expiry before issuing the authorization digest.
   if (row.action === EXTERNAL_DECISION_ACTION) {
+    await reviewerRecheckPoint('before_decision', actionId);
+    const extraWhere: SQL[] = [
+      ...(reviewerGuard ? [reviewerGuard] : []),
+      ...(decisionSource ? [decisionSource] : []),
+    ];
     const authResult = await authorizeExternalDecision({
       orgId: row.org_id,
       decisionId: row.id,
       actorUserId: approverUserId,
+      extraWhere,
     });
     if (!authResult.ok) {
+      if (authResult.code === 'CONFLICT') {
+        const [winner] = await db
+          .select()
+          .from(agentActions)
+          .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, row.org_id)))
+          .limit(1);
+        if (winner?.approval_status === 'approved') {
+          return {
+            status: 'approved',
+            decidedElsewhere: true,
+            message: 'already approved (lost race)',
+            result: winner.result ?? undefined,
+          };
+        }
+        if (winner?.approval_status === 'rejected') {
+          return {
+            status: 'rejected',
+            decidedElsewhere: true,
+            message: 'already rejected (lost race)',
+          };
+        }
+        if (winner?.approval_status === 'expired') {
+          return {
+            status: 'error',
+            code: 'NOT_FOUND',
+            message: `action ${actionId} has expired`,
+          };
+        }
+        if (winner?.approval_status === 'pending') {
+          if (reviewerGuard) {
+            const [stillReviewer] = await db
+              .select({ id: agentActions.id })
+              .from(agentActions)
+              .where(and(eq(agentActions.id, actionId), reviewerGuard))
+              .limit(1);
+            if (!stillReviewer) {
+              return {
+                status: 'error',
+                code: 'NOT_AUTHORIZED',
+                message: 'only the reviewer of this action may decide it',
+              };
+            }
+          }
+          return {
+            status: 'error',
+            code: 'NOT_AUTHORIZED',
+            message: 'The action source is no longer available',
+          };
+        }
+        return {
+          status: 'error',
+          code: 'INVALID_STATE',
+          message: `action ${actionId} is no longer pending`,
+        };
+      }
       return { status: 'error', code: authResult.code, message: authResult.reason };
     }
     await resolveAttentionBySource({
@@ -1400,6 +1477,7 @@ async function approveActionLocked(
       sourceType: 'agent_action',
       sourceId: row.id,
       resolution: 'approved',
+      actorUserId: approverUserId,
     }).catch(() => {});
     return { status: 'approved', result: authResult.decision };
   }
@@ -2170,13 +2248,28 @@ async function rejectActionOnce(
       ? sanitizeModuleTaskLinkActionParamsForHistory(row.params)
       : null;
   const rejectedExternalResult = row.action === EXTERNAL_DECISION_ACTION
-    ? {
-        ...recordValue(row.result),
-        state: 'rejected',
-        rejected_by_user_id: rejecterUserId,
-        rejected_at: new Date().toISOString(),
-        rejection_reason: rejectionReason,
-      }
+    ? (() => {
+        const existing = recordValue(row.result);
+        const existingHistory = Array.isArray(existing.history) ? existing.history : [];
+        const rejectedAt = new Date().toISOString();
+        return {
+          ...existing,
+          state: 'rejected',
+          verified: false,
+          rejected_by_user_id: rejecterUserId,
+          rejected_at: rejectedAt,
+          rejection_reason: rejectionReason,
+          history: [
+            ...existingHistory,
+            {
+              state: 'rejected',
+              at: rejectedAt,
+              actor: { kind: 'user', id: rejecterUserId },
+              ...(rejectionReason ? { detail: rejectionReason } : {}),
+            },
+          ],
+        };
+      })()
     : null;
   await reviewerRecheckPoint('before_decision', actionId);
   const updated = await db.transaction(async (tx) => {

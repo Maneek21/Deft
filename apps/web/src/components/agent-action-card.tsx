@@ -15,6 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { ReceiptViewer } from './receipt-viewer';
+import { ExternalDecisionCard } from './external-decision-card';
 import { AppRunInspector } from './apps/app-run-inspector';
 import { RuntimeAppInputReview, type RuntimeReviewIdentity } from './runtime-app-input-review';
 import { NativeAppInputReview, type NativeReviewIdentity } from './native-app-input-review';
@@ -38,6 +39,7 @@ import { useChatContext } from '@/lib/chat-context';
 import { loadTaskReviewLabels, namesDeftTasks, taskIdFields, taskReviewDisplayParams, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
 import { humanizeToolName } from '@/lib/tool-display';
 import { stripHtml } from '@/lib/strip-html';
+import { externalDecisionViewModelFromAgentAction } from '@/lib/external-decision-ui';
 import {
   approvalAudience,
   approvalErrorText,
@@ -341,6 +343,7 @@ export function AgentActionCard({
   const serverStatus = getAgentActionDisplayStatus(action);
   const [localStatus, setLocalStatus] = useAgentActionLocalStatus(serverStatus);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [verifyingExternal, setVerifyingExternal] = useState(false);
   // DOCS-UI U7: "Accept {n} of {m}" from the suggestion card settles the card as accepted in part.
   const [partialAccept, setPartialAccept] = useState<{ actionId: string; applied: number; total: number } | null>(null);
   const [localResult, setLocalResult] = useState<unknown>(null);
@@ -483,7 +486,7 @@ export function AgentActionCard({
   // In use: a decision out, or made here and not yet in the server's list; a review or confirm step open on a waiting
   // card; details open on it (only the waiting card draws them, so details left open never hold a receipt); a receipt
   // or run opened. A chat that moves cards holds this one where it is until then (hooks/use-held-placement.ts).
-  const inUse = localStatus !== null || (showDetails && resolvedStatus === 'pending') || showReceipt || showAppRunInspector
+  const inUse = localStatus !== null || verifyingExternal || (showDetails && resolvedStatus === 'pending') || showReceipt || showAppRunInspector
     || (serverStatus === 'pending' && (confirming || openedFor === action.id));
   const reportInUse = useEffectEvent((value: boolean) => onInUse?.(value));
   useEffect(() => { reportInUse(inUse); }, [inUse]);
@@ -578,6 +581,7 @@ export function AgentActionCard({
   const press = restUnread ? 'none' : approvalPress({ view, content: contentState, level: fresh ? stricterLevel(approvalLevel(action), approvalLevel(fresh)) : approvalLevel(action), unnamed: content.unnamed });
   // An agent's suggested document edit (M9; DOCS-UI U7): DocumentSuggestionCard while it is pending, the review's words once settled.
   const isDocumentEdit = action.action === 'edit_document';
+  const isExternalDecision = action.action === 'external_decision';
   const documentEditIds = isDocumentEdit && typeof action.params.document_id === 'string' && typeof action.params.suggestion_id === 'string'
     ? { documentId: action.params.document_id as string, suggestionId: action.params.suggestion_id as string } : null;
   const documentEditPartial = isDocumentEdit && partialAccept?.actionId === action.id && partialAccept.applied < partialAccept.total
@@ -733,6 +737,66 @@ export function AgentActionCard({
     } finally {
       deciding.current = false;
     }
+  }
+
+  async function handleVerifyExternalDecision() {
+    if (deciding.current || isBusy || verifyingExternal) return;
+    deciding.current = true;
+    setVerifyingExternal(true);
+    setLocalError(null);
+    try {
+      const response = await api.post(
+        `/api/work-records/external-decisions/${encodeURIComponent(action.id)}/verify`,
+        { verification_source: 'operator_ui' },
+      );
+      const payload = await response.json().catch(() => null) as {
+        error?: unknown;
+        decision?: { result?: unknown };
+        result?: unknown;
+      } | null;
+      if (!response.ok) {
+        setLocalError(
+          typeof payload?.error === 'string' && payload.error.trim()
+            ? payload.error
+            : 'Could not verify this external decision. Try again.',
+        );
+        return;
+      }
+      setLocalResult(payload?.decision?.result ?? payload?.decision ?? payload?.result ?? payload);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Could not verify this external decision. Try again.');
+    } finally {
+      setVerifyingExternal(false);
+      deciding.current = false;
+    }
+  }
+
+  if (isExternalDecision) {
+    const externalDecision = externalDecisionViewModelFromAgentAction({
+      ...action,
+      approval_status:
+        localStatus === 'approved' || localStatus === 'rejected' || localStatus === 'expired'
+          ? localStatus
+          : action.approval_status,
+      result: localResult ?? action.result,
+    });
+    const externalBusy = isBusy || verifyingExternal;
+    return (
+      <div className="mt-2.5 grid w-full min-w-0 max-w-[460px] gap-2 sm:max-w-[540px]">
+        <ExternalDecisionCard
+          decision={externalDecision}
+          busy={externalBusy}
+          onAuthorize={reviewControls.approve ? () => { void handleApprove(); } : undefined}
+          onReject={reviewControls.reject ? () => { void handleReject(); } : undefined}
+          onVerify={() => { void handleVerifyExternalDecision(); }}
+        />
+        {localError && (
+          <Callout tone="error" urgent>
+            <span className="break-words [overflow-wrap:anywhere]">{approvalErrorText(localError)}</span>
+          </Callout>
+        )}
+      </div>
+    );
   }
 
   // DOCS-UI U7: a pending suggested edit is DocumentSuggestionCard in both variants, also while its Accept all or Reject is

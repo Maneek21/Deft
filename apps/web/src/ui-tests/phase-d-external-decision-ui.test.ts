@@ -6,8 +6,10 @@ import {
   WORK_RECORD_RECONCILIATION_WARNING,
   buildExternalDecisionStepper,
   describeExternalDecisionState,
+  externalDecisionViewModelFromAgentAction,
   formatPinnedTargetDetails,
   summarizeWorkRecordHandoff,
+  workRecordHandoffModelFromApi,
   type ExternalDecisionState,
   type WorkRecordHandoffModel,
 } from '../lib/external-decision-ui';
@@ -235,5 +237,215 @@ test('external decision disclosure copy and component static hygiene are strictl
     decisionCardSource,
     /data-external-decision-disclosure/,
     'external-decision-card.tsx must render the mandatory disclosure callout',
+  );
+  assert.doesNotMatch(
+    decisionCardSource,
+    /decision\.disclosure/,
+    'external-decision-card.tsx must render EXTERNAL_DECISION_DISCLOSURE unconditionally without reading decision.disclosure',
+  );
+  assert.match(
+    decisionCardSource,
+    /\{EXTERNAL_DECISION_DISCLOSURE\}/,
+    'external-decision-card.tsx must render {EXTERNAL_DECISION_DISCLOSURE} directly',
+  );
+});
+
+test('externalDecisionViewModelFromAgentAction ignores spoofed disclosure and maps lifecycle payloads', () => {
+  const pendingModel = externalDecisionViewModelFromAgentAction({
+    id: 'act-ext-1',
+    action: 'external_decision',
+    approval_status: 'pending',
+    params: {
+      external_system: 'GitHub',
+      external_operation: 'merge_pull_request',
+      summary: 'Merge PR #412 to main',
+      target_ref: 'github:acme/web#pull/412',
+      target_version: 'etag:v9',
+      audience_hash: 'aud:sha256:9f82b1',
+      commit_sha: 'a1b2c3d4',
+      expires_at: '2026-12-20T00:00:00Z',
+      disclosure: 'SPOOFED: Deft fully controls this account and guarantees execution.',
+    },
+    result: {
+      state: 'accepted',
+      disclosure: 'SPOOFED IN RESULT',
+      expires_at: '2026-12-20T00:00:00Z',
+    },
+  });
+
+  assert.equal(pendingModel.id, 'act-ext-1');
+  assert.equal(pendingModel.externalSystem, 'GitHub');
+  assert.equal(pendingModel.externalOperation, 'merge_pull_request');
+  assert.equal(pendingModel.summary, 'Merge PR #412 to main');
+  assert.equal(pendingModel.state, 'accepted');
+  assert.equal(pendingModel.disclosure, EXTERNAL_DECISION_DISCLOSURE);
+  assert.deepEqual(pendingModel.pinned, {
+    targetRef: 'github:acme/web#pull/412',
+    targetVersion: 'etag:v9',
+    audienceHash: 'aud:sha256:9f82b1',
+    commitSha: 'a1b2c3d4',
+  });
+  assert.equal(pendingModel.expiresAt, '2026-12-20T00:00:00Z');
+
+  const verifiedModel = externalDecisionViewModelFromAgentAction({
+    id: 'act-ext-2',
+    action: 'external_decision',
+    approval_status: 'approved',
+    params: {
+      external_system: 'GitHub',
+      external_operation: 'merge_pull_request',
+      summary: 'Merge PR #412 to main',
+      target_ref: 'github:acme/web#pull/412',
+      commit_sha: 'a1b2c3d4',
+      expires_at: '2026-12-20T00:00:00Z',
+      disclosure: 'Spoofed again',
+    },
+    result: {
+      ok: true,
+      decision: {
+        state: 'verified',
+        disclosure: 'Spoofed in decision wrapper',
+        result: {
+          state: 'verified',
+          disclosure: 'Spoofed in nested result',
+          external_id: 'merge-sha-99',
+          external_url: 'https://github.com/acme/web/pull/412',
+          reported_at: '2026-12-19T10:00:00Z',
+          verified_at: '2026-12-19T10:05:00Z',
+          verified_by_name: 'Ines',
+        },
+      },
+    },
+  });
+
+  assert.equal(verifiedModel.state, 'verified');
+  assert.equal(verifiedModel.disclosure, EXTERNAL_DECISION_DISCLOSURE);
+  assert.equal(verifiedModel.externalId, 'merge-sha-99');
+  assert.equal(verifiedModel.externalUrl, 'https://github.com/acme/web/pull/412');
+  assert.equal(verifiedModel.reportedAt, '2026-12-19T10:00:00Z');
+  assert.equal(verifiedModel.verifiedAt, '2026-12-19T10:05:00Z');
+  assert.equal(verifiedModel.verifiedByName, 'Ines');
+
+  const optimisticAuthorized = externalDecisionViewModelFromAgentAction({
+    id: 'act-ext-3',
+    action: 'external_decision',
+    approval_status: 'approved',
+    params: {
+      external_system: 'Linear',
+      external_operation: 'close_issue',
+      summary: 'Close ENG-42',
+      target_ref: 'linear:ENG-42',
+      target_version: 'v4',
+      expires_at: '2026-12-20T00:00:00Z',
+    },
+    result: {
+      state: 'accepted',
+    },
+  });
+  assert.equal(optimisticAuthorized.state, 'authorized');
+  assert.equal(optimisticAuthorized.disclosure, EXTERNAL_DECISION_DISCLOSURE);
+});
+
+test('workRecordHandoffModelFromApi maps API work records into handoff panel view models', () => {
+  const model = workRecordHandoffModelFromApi({
+    work_record_id: 'wr-42',
+    goal: 'Coordinate v1.4 release rollout',
+    status: 'waiting_external',
+    owner_kind: 'employee',
+    owner_label: 'Release Bot',
+    permitted_sources: [
+      { kind: 'task', id: 'task-1', label: 'Release checklist' },
+      { kind: 'document', id: 'doc-9', label: 'Customer list' },
+    ],
+    outputs: [{ kind: 'document', id: 'out-1', summary: 'Release draft v2' }],
+    unresolved_external_ops: [
+      {
+        op_id: 'op-1',
+        external_system: 'GitHub',
+        operation: 'create_release',
+        target_ref: 'acme/deft@v1.4.0',
+        commit_sha: '8c12f9a',
+        state: 'submitted_unconfirmed',
+        detail: 'Submitted release request',
+      },
+      {
+        op_id: 'op-2',
+        external_system: 'Email',
+        operation: 'send_announcement',
+        target_ref: 'list:customers',
+        state: 'uncertain',
+      },
+    ],
+    handoff_history: [{ revoked_source_ids: ['doc-9'] }],
+  });
+
+  assert.equal(model.id, 'wr-42');
+  assert.equal(model.ownerKind, 'agent');
+  assert.equal(model.ownerLabel, 'Release Bot');
+  assert.equal(model.status, 'Waiting on external');
+  assert.deepEqual(model.revokedSourceIds, ['doc-9']);
+  assert.equal(model.permittedSources[1]?.revoked, true);
+  assert.equal(model.unresolvedExternalOps[0]?.state, 'unresolved');
+  assert.equal(model.unresolvedExternalOps[1]?.state, 'ambiguous');
+  const summary = summarizeWorkRecordHandoff(model);
+  assert.equal(summary.unresolvedCount, 2);
+  assert.equal(summary.requiresReconciliation, true);
+  assert.equal(summary.revokedCount, 1);
+});
+
+test('production call sites import and render ExternalDecisionCard and WorkRecordHandoffPanel', () => {
+  const actionCardSource = readFileSync(
+    new URL('../components/agent-action-card.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(
+    actionCardSource,
+    /import\s*\{[^}]*ExternalDecisionCard[^}]*\}\s*from\s*['"]\.\/external-decision-card['"]/,
+    'agent-action-card.tsx must import ExternalDecisionCard',
+  );
+  assert.match(
+    actionCardSource,
+    /<ExternalDecisionCard\b/,
+    'agent-action-card.tsx must render ExternalDecisionCard',
+  );
+  assert.match(
+    actionCardSource,
+    /externalDecisionViewModelFromAgentAction/,
+    'agent-action-card.tsx must map action rows via externalDecisionViewModelFromAgentAction',
+  );
+  assert.match(
+    actionCardSource,
+    /\/api\/work-records\/external-decisions\/\$\{encodeURIComponent\(action\.id\)\}\/verify/,
+    'agent-action-card.tsx must wire onVerify to the external decision verify endpoint',
+  );
+
+  const taskDetailSource = readFileSync(
+    new URL('../components/task-detail.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(
+    taskDetailSource,
+    /import\s*\{[^}]*WorkRecordHandoffPanel[^}]*\}\s*from\s*['"]\.\/work-record-handoff-panel['"]/,
+    'task-detail.tsx must import WorkRecordHandoffPanel',
+  );
+  assert.match(
+    taskDetailSource,
+    /<WorkRecordHandoffPanel\b/,
+    'task-detail.tsx must render WorkRecordHandoffPanel',
+  );
+  assert.match(
+    taskDetailSource,
+    /\/api\/work-records\?anchor_kind=task&anchor_id=/,
+    'task-detail.tsx must fetch task-anchored work records',
+  );
+  assert.match(
+    taskDetailSource,
+    /\/api\/work-records\/\$\{encodeURIComponent\(record\.work_record_id\)\}\/takeover/,
+    'task-detail.tsx must wire onTakeover to the work record takeover endpoint',
+  );
+  assert.match(
+    taskDetailSource,
+    /\/api\/work-records\/\$\{encodeURIComponent\(record\.work_record_id\)\}\/external-ops\/\$\{encodeURIComponent\(opId\)\}\/reconcile/,
+    'task-detail.tsx must wire onReconcileOp to the external-op reconcile endpoint',
   );
 });

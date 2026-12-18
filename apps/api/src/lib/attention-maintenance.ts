@@ -10,6 +10,7 @@ import { terminalizePendingModuleActions } from './module-action-terminalization
 import { cancelLostRoomActions } from './lost-room-action-cancellation.js';
 import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION } from './document-comments.js';
 import { DOCUMENT_EDIT_ACTION } from './document-suggestions.js';
+import { EXTERNAL_DECISION_ACTION } from './external-decisions.js';
 import { isDraftTextAction, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from './document-draft-params.js';
 
 export const APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
@@ -53,6 +54,8 @@ export async function maintainAttentionSystem(
 
   // A document edit suggestion keeps its action for 14 days and expires with
   // it in its own daily job (lib/document-suggestions.ts), never here.
+  // Voluntary external decisions use their own `params.expires_at` window
+  // (up to 7 days) and synchronize `result.state` in the dedicated pass below.
   const expired = await db.transaction(async (tx) => {
     const rows = await tx
       .update(agentActions)
@@ -61,7 +64,11 @@ export async function maintainAttentionSystem(
       .where(and(
         eq(agentActions.approval_status, 'pending'),
         lt(agentActions.created_at, cutoff),
-        notInArray(agentActions.action, [...MODULE_WRITE_ACTION_NAMES, DOCUMENT_EDIT_ACTION]),
+        notInArray(agentActions.action, [
+          ...MODULE_WRITE_ACTION_NAMES,
+          DOCUMENT_EDIT_ACTION,
+          EXTERNAL_DECISION_ACTION,
+        ]),
       ))
       .returning({
         id: agentActions.id,
@@ -78,6 +85,66 @@ export async function maintainAttentionSystem(
     return rows;
   });
 
+  // Voluntary external decisions expire at their own pinned `params->>'expires_at'`
+  // timestamp (falling back to the generic 24h cutoff only when missing/invalid)
+  // and synchronize `result.state` + `result.expired_at` in the same UPDATE.
+  const nowIso = now.toISOString();
+  const expiredExternalHistoryEntry = JSON.stringify([
+    {
+      state: 'expired',
+      at: nowIso,
+      actor: { kind: 'system', id: 'attention_maintenance' },
+      code: 'DECISION_EXPIRED',
+      detail: 'External decision expired.',
+    },
+  ]);
+  const expiredExternalDecisions = await db
+    .update(agentActions)
+    .set({
+      approval_status: 'expired',
+      error: 'External decision expired.',
+      updated_at: now,
+      result: sql`
+        COALESCE(${agentActions.result}, '{}'::jsonb)
+        || jsonb_build_object(
+          'state', 'expired',
+          'expired_at', ${nowIso}::text,
+          'invalidation_code', 'DECISION_EXPIRED',
+          'invalidation_reason', 'External decision expired.',
+          'verified', false,
+          'history',
+            CASE
+              WHEN jsonb_typeof(COALESCE(${agentActions.result}->'history', '[]'::jsonb)) = 'array'
+                THEN COALESCE(${agentActions.result}->'history', '[]'::jsonb) || ${expiredExternalHistoryEntry}::jsonb
+              ELSE ${expiredExternalHistoryEntry}::jsonb
+            END
+        )
+      `,
+    })
+    .where(and(
+      eq(agentActions.approval_status, 'pending'),
+      eq(agentActions.action, EXTERNAL_DECISION_ACTION),
+      sql`(
+        (
+          ${agentActions.params}->>'expires_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+          AND (${agentActions.params}->>'expires_at')::timestamptz <= ${nowIso}::timestamptz
+        )
+        OR (
+          (
+            ${agentActions.params}->>'expires_at' IS NULL
+            OR NOT (${agentActions.params}->>'expires_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}')
+          )
+          AND ${agentActions.created_at} < ${cutoff}
+        )
+      )`,
+    ))
+    .returning({
+      id: agentActions.id,
+      org_id: agentActions.org_id,
+      action: agentActions.action,
+      params: agentActions.params,
+    });
+
   const byOrg = new Map<string, Array<{ id: string; params: unknown }>>();
   for (const action of expired) {
     const actions = byOrg.get(action.org_id) ?? [];
@@ -88,7 +155,7 @@ export async function maintainAttentionSystem(
     await markWorkIntentsExpiredForActions({ orgId, actions });
   }
 
-  for (const action of expired) {
+  for (const action of [...expired, ...expiredExternalDecisions]) {
     await resolveAttentionBySource({
       orgId: action.org_id,
       sourceType: 'agent_action',
@@ -144,7 +211,7 @@ export async function maintainAttentionSystem(
     .returning({ id: attentionItems.id });
 
   return {
-    expired: expired.length + expiredModuleActionCount,
+    expired: expired.length + expiredModuleActionCount + expiredExternalDecisions.length,
     unsnoozed: dueSnoozes.length,
     redacted: redacted.length,
     cleaned: cleaned.length,

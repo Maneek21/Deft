@@ -7,6 +7,8 @@ import {
   type ExternalDecisionDeps,
 } from '../lib/external-decisions.js';
 import {
+  DEFAULT_WORK_RECORD_LIST_LIMIT,
+  MAX_WORK_RECORD_LIST_LIMIT,
   WORK_RECORD_ANCHOR_KINDS,
   WORK_RECORD_OWNER_KINDS,
   WORK_RECORD_STATUSES,
@@ -14,12 +16,13 @@ import {
   canUserReconcileWorkRecord,
   canUserSeeWorkRecordAnchor,
   countUnresolvedExternalOps,
+  createRequestScopedWorkRecordDeps,
   getWorkRecord,
   hasUnresolvedExternalOps,
   listWorkRecords,
+  projectWorkRecordForViewer,
   reconcileWorkRecordExternalOp,
   takeoverWorkRecord,
-  verifyWorkRecordSourceAccess,
   type WorkRecordDeps,
   type WorkRecordV1,
 } from '../lib/agent-work-records.js';
@@ -31,6 +34,8 @@ const listQuerySchema = z.object({
   owner_id: boundedTextIdSchema.optional(),
   status: z.enum(WORK_RECORD_STATUSES).optional(),
   has_unresolved_external_ops: z.enum(['true', 'false']).optional(),
+  limit: z.coerce.number().int().min(1).max(MAX_WORK_RECORD_LIST_LIMIT).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
 });
 
 const takeoverBodySchema = z.object({
@@ -99,15 +104,49 @@ export function createWorkRecordRoutes(
       return c.json({ error: 'Invalid verification payload', code: 'VALIDATION_ERROR' }, 400);
     }
 
-    const isAdminOrOwner = auth.user.role === 'owner' || auth.user.role === 'admin';
+    let liveMember: { role: string; isActive: boolean } | null = null;
+    try {
+      if (deps?.findHumanMember) {
+        const member = await deps.findHumanMember(auth.user.org_id, auth.user.id);
+        if (member) {
+          liveMember = { role: member.role, isActive: member.isActive };
+        }
+      } else {
+        const [{ db }, { orgMembers }, { and, eq }] = await Promise.all([
+          import('../lib/db.js'),
+          import('@deft/db/schema'),
+          import('drizzle-orm'),
+        ]);
+        const [member] = await db
+          .select({ role: orgMembers.role, is_active: orgMembers.is_active })
+          .from(orgMembers)
+          .where(and(eq(orgMembers.org_id, auth.user.org_id), eq(orgMembers.user_id, auth.user.id)))
+          .limit(1);
+        if (member) {
+          liveMember = { role: member.role, isActive: member.is_active };
+        }
+      }
+    } catch {
+      liveMember = null;
+    }
+
+    if (!liveMember || !liveMember.isActive) {
+      return c.json(
+        {
+          error: 'Only active workspace owners, admins, or the original reviewer may verify this external outcome',
+          code: 'FORBIDDEN',
+        },
+        403,
+      );
+    }
+
+    const isAdminOrOwner = liveMember.role === 'owner' || liveMember.role === 'admin';
     if (!isAdminOrOwner) {
       const store = externalDecisionDeps?.store;
       let allowed = false;
       if (store) {
         const existing = await store.getById(auth.user.org_id, decisionId);
-        allowed = Boolean(
-          existing && (existing.approved_by_user_id === auth.user.id || existing.user_id === auth.user.id),
-        );
+        allowed = Boolean(existing && existing.approved_by_user_id === auth.user.id);
       } else {
         const [{ db }, { agentActions }, { and, eq }] = await Promise.all([
           import('../lib/db.js'),
@@ -115,16 +154,20 @@ export function createWorkRecordRoutes(
           import('drizzle-orm'),
         ]);
         const [existing] = await db
-          .select({ user_id: agentActions.user_id, approved_by_user_id: agentActions.approved_by_user_id })
+          .select({ approved_by_user_id: agentActions.approved_by_user_id })
           .from(agentActions)
           .where(and(eq(agentActions.org_id, auth.user.org_id), eq(agentActions.id, decisionId)))
           .limit(1);
-        allowed = Boolean(
-          existing && (existing.approved_by_user_id === auth.user.id || existing.user_id === auth.user.id),
-        );
+        allowed = Boolean(existing && existing.approved_by_user_id === auth.user.id);
       }
       if (!allowed) {
-        return c.json({ error: 'Only workspace owners, admins, or the original reviewer may verify this external outcome', code: 'FORBIDDEN' }, 403);
+        return c.json(
+          {
+            error: 'Only active workspace owners, admins, or the original reviewer may verify this external outcome',
+            code: 'FORBIDDEN',
+          },
+          403,
+        );
       }
     }
 
@@ -160,6 +203,8 @@ export function createWorkRecordRoutes(
       owner_id: c.req.query('owner_id') || undefined,
       status: c.req.query('status') || undefined,
       has_unresolved_external_ops: c.req.query('has_unresolved_external_ops') || undefined,
+      limit: c.req.query('limit') || undefined,
+      offset: c.req.query('offset') || undefined,
     };
 
     const parsed = listQuerySchema.safeParse(rawQuery);
@@ -171,6 +216,8 @@ export function createWorkRecordRoutes(
     }
 
     try {
+      const limit = parsed.data.limit ?? DEFAULT_WORK_RECORD_LIST_LIMIT;
+      const offset = parsed.data.offset ?? 0;
       const filters = {
         anchor_kind: parsed.data.anchor_kind,
         anchor_id: parsed.data.anchor_id,
@@ -180,9 +227,12 @@ export function createWorkRecordRoutes(
         has_unresolved_external_ops: parsed.data.has_unresolved_external_ops === undefined
           ? undefined
           : parsed.data.has_unresolved_external_ops === 'true',
+        limit,
+        offset,
       };
 
       const records = await listWorkRecords(auth.user.org_id, filters, deps);
+      const requestDeps = createRequestScopedWorkRecordDeps(deps);
       const visibleRecords: Array<WorkRecordV1 & {
         requires_external_reconciliation: boolean;
         unresolved_external_op_count: number;
@@ -193,27 +243,26 @@ export function createWorkRecordRoutes(
           auth.user.org_id,
           auth.user.id,
           record,
-          deps,
+          requestDeps,
         );
         if (!canSeeAnchor) continue;
 
-        const { permittedSources } = await verifyWorkRecordSourceAccess(
+        const projectedRecord = await projectWorkRecordForViewer(
           auth.user.org_id,
           'human',
           auth.user.id,
-          record.permitted_sources,
-          deps,
+          record,
+          requestDeps,
         );
 
         visibleRecords.push({
-          ...record,
-          permitted_sources: permittedSources,
-          requires_external_reconciliation: hasUnresolvedExternalOps(record.unresolved_external_ops),
-          unresolved_external_op_count: countUnresolvedExternalOps(record.unresolved_external_ops),
+          ...projectedRecord,
+          requires_external_reconciliation: hasUnresolvedExternalOps(projectedRecord.unresolved_external_ops),
+          unresolved_external_op_count: countUnresolvedExternalOps(projectedRecord.unresolved_external_ops),
         });
       }
 
-      return c.json({ work_records: visibleRecords });
+      return c.json({ work_records: visibleRecords, limit, offset });
     } catch (err) {
       return handleWorkRecordError(c, err);
     }
@@ -234,31 +283,29 @@ export function createWorkRecordRoutes(
         return c.json({ error: 'Work record not found', code: 'WORK_RECORD_NOT_FOUND' }, 404);
       }
 
+      const requestDeps = createRequestScopedWorkRecordDeps(deps);
       const canSeeAnchor = await canUserSeeWorkRecordAnchor(
         auth.user.org_id,
         auth.user.id,
         record,
-        deps,
+        requestDeps,
       );
       if (!canSeeAnchor) {
         return c.json({ error: 'Work record not found', code: 'WORK_RECORD_NOT_FOUND' }, 404);
       }
 
-      const { permittedSources } = await verifyWorkRecordSourceAccess(
+      const projectedRecord = await projectWorkRecordForViewer(
         auth.user.org_id,
         'human',
         auth.user.id,
-        record.permitted_sources,
-        deps,
+        record,
+        requestDeps,
       );
 
       return c.json({
-        work_record: {
-          ...record,
-          permitted_sources: permittedSources,
-        },
-        requires_external_reconciliation: hasUnresolvedExternalOps(record.unresolved_external_ops),
-        unresolved_external_op_count: countUnresolvedExternalOps(record.unresolved_external_ops),
+        work_record: projectedRecord,
+        requires_external_reconciliation: hasUnresolvedExternalOps(projectedRecord.unresolved_external_ops),
+        unresolved_external_op_count: countUnresolvedExternalOps(projectedRecord.unresolved_external_ops),
       });
     } catch (err) {
       return handleWorkRecordError(c, err);
@@ -318,15 +365,25 @@ export function createWorkRecordRoutes(
           next_owner_id: parsed.data.next_owner_id,
           initiated_by_user_id: auth.user.id,
           reason: parsed.data.reason,
-          expected_version: parsed.data.expected_version,
+          expected_version: parsed.data.expected_version ?? existing.version,
+          expected_owner_kind: existing.owner_kind,
+          expected_owner_id: existing.owner_id,
         },
         deps,
       );
 
+      const projectedRecord = await projectWorkRecordForViewer(
+        auth.user.org_id,
+        'human',
+        auth.user.id,
+        result.record,
+        deps,
+      );
+
       return c.json({
-        work_record: result.record,
-        permitted_sources: result.permitted_sources,
-        revoked_sources: result.revoked_sources,
+        work_record: projectedRecord,
+        permitted_sources: projectedRecord.permitted_sources,
+        revoked_source_count: result.revoked_sources.length,
         requires_external_reconciliation: result.requires_external_reconciliation,
       });
     } catch (err) {
@@ -387,13 +444,23 @@ export function createWorkRecordRoutes(
           state: parsed.data.state,
           external_id: parsed.data.external_id,
           detail: parsed.data.detail,
-          expected_version: parsed.data.expected_version,
+          expected_version: parsed.data.expected_version ?? existing.version,
+          expected_owner_kind: existing.owner_kind,
+          expected_owner_id: existing.owner_id,
         },
         deps,
       );
 
+      const projectedRecord = await projectWorkRecordForViewer(
+        auth.user.org_id,
+        'human',
+        auth.user.id,
+        result.record,
+        deps,
+      );
+
       return c.json({
-        work_record: result.record,
+        work_record: projectedRecord,
         op: result.op,
         idempotent_replay: result.idempotent_replay,
         requires_external_reconciliation: result.requires_external_reconciliation,

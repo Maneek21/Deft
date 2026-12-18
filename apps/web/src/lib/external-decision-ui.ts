@@ -117,6 +117,302 @@ export interface WorkRecordHandoffSummary {
   revokedCount: number;
 }
 
+export interface ExternalDecisionAgentActionInput {
+  id: string;
+  action?: string;
+  params?: Record<string, unknown> | null;
+  result?: unknown;
+  status?: string | null;
+  approval_status?: string | null;
+  error?: string | null;
+  created_at?: string | null;
+}
+
+export interface ApiWorkRecordSource {
+  kind: string;
+  id: string;
+  revision?: string | number | null;
+  label?: string | null;
+}
+
+export interface ApiWorkRecordOutput {
+  kind: string;
+  id: string;
+  revision?: string | number | null;
+  summary?: string | null;
+  created_at?: string | null;
+}
+
+export interface ApiWorkRecordExternalOp {
+  op_id: string;
+  external_system: string;
+  operation?: string | null;
+  target_ref: string;
+  target_version?: string | null;
+  audience_hash?: string | null;
+  commit_sha?: string | null;
+  state: string;
+  external_id?: string | null;
+  detail?: string | null;
+  updated_at?: string | null;
+}
+
+export interface ApiWorkRecordHandoffEntry {
+  revoked_source_ids?: string[] | null;
+}
+
+export interface ApiWorkRecord {
+  work_record_id: string;
+  goal: string;
+  status?: string | null;
+  owner_kind: 'employee' | 'human' | string;
+  owner_id?: string | null;
+  owner_label?: string | null;
+  permitted_sources?: ApiWorkRecordSource[] | null;
+  outputs?: ApiWorkRecordOutput[] | null;
+  unresolved_external_ops?: ApiWorkRecordExternalOp[] | null;
+  handoff_history?: ApiWorkRecordHandoffEntry[] | null;
+}
+
+const VALID_DECISION_STATES: ReadonlySet<ExternalDecisionState> = new Set([
+  'accepted',
+  'authorized',
+  'reported',
+  'verified',
+  'invalidated',
+  'expired',
+  'rejected',
+]);
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+function asNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function asExternalDecisionState(value: unknown): ExternalDecisionState | null {
+  if (typeof value !== 'string') return null;
+  return VALID_DECISION_STATES.has(value as ExternalDecisionState)
+    ? (value as ExternalDecisionState)
+    : null;
+}
+
+function normalizeWorkRecordOpState(state: string): WorkRecordExternalOpState {
+  switch (state) {
+    case 'pending':
+    case 'accepted':
+    case 'authorized':
+    case 'reported':
+    case 'ambiguous':
+    case 'unresolved':
+    case 'resolved':
+    case 'verified':
+    case 'cancelled':
+      return state;
+    case 'uncertain':
+      return 'ambiguous';
+    case 'submitted_unconfirmed':
+    default:
+      return 'unresolved';
+  }
+}
+
+function formatWorkRecordStatus(status?: string | null): string | undefined {
+  const cleaned = asNonEmptyString(status);
+  if (!cleaned) return undefined;
+  switch (cleaned) {
+    case 'active':
+      return 'Active';
+    case 'waiting_external':
+      return 'Waiting on external';
+    case 'completed':
+      return 'Completed';
+    case 'handed_off':
+      return 'Handed off';
+    case 'cancelled':
+      return 'Cancelled';
+    default:
+      return cleaned.replaceAll('_', ' ');
+  }
+}
+
+export function externalDecisionViewModelFromAgentAction(
+  action: ExternalDecisionAgentActionInput,
+): ExternalDecisionViewModel {
+  const params = asRecord(action.params) ?? {};
+  const rawResult = asRecord(action.result);
+  const decisionWrapper = asRecord(rawResult?.decision);
+  const nestedResult = asRecord(decisionWrapper?.result) ?? asRecord(rawResult?.result);
+  const resultObj = nestedResult ?? decisionWrapper ?? rawResult;
+
+  const rawState =
+    asExternalDecisionState(resultObj?.state) ??
+    asExternalDecisionState(decisionWrapper?.state) ??
+    asExternalDecisionState(rawResult?.state);
+
+  const actionStatus = asNonEmptyString(action.approval_status) ?? asNonEmptyString(action.status);
+  let state: ExternalDecisionState;
+  if (rawState && rawState !== 'accepted') {
+    state = rawState;
+  } else if (actionStatus === 'rejected') {
+    state = 'rejected';
+  } else if (actionStatus === 'expired') {
+    state = 'expired';
+  } else if (actionStatus === 'approved') {
+    state = 'authorized';
+  } else {
+    state = rawState ?? 'accepted';
+  }
+
+  const pinnedObj =
+    asRecord(resultObj?.pinned) ??
+    asRecord(decisionWrapper?.pinned) ??
+    asRecord(rawResult?.pinned);
+
+  const targetRef =
+    asNonEmptyString(pinnedObj?.target_ref) ??
+    asNonEmptyString(pinnedObj?.targetRef) ??
+    asNonEmptyString(params.target_ref) ??
+    asNonEmptyString(params.targetRef) ??
+    'Unspecified target';
+
+  const targetVersion =
+    asNonEmptyString(pinnedObj?.target_version) ??
+    asNonEmptyString(pinnedObj?.targetVersion) ??
+    asNonEmptyString(params.target_version) ??
+    asNonEmptyString(params.targetVersion);
+
+  const audienceHash =
+    asNonEmptyString(pinnedObj?.audience_hash) ??
+    asNonEmptyString(pinnedObj?.audienceHash) ??
+    asNonEmptyString(params.audience_hash) ??
+    asNonEmptyString(params.audienceHash);
+
+  const commitSha =
+    asNonEmptyString(pinnedObj?.commit_sha) ??
+    asNonEmptyString(pinnedObj?.commitSha) ??
+    asNonEmptyString(params.commit_sha) ??
+    asNonEmptyString(params.commitSha);
+
+  const externalSystem =
+    asNonEmptyString(params.external_system) ??
+    asNonEmptyString(params.externalSystem) ??
+    asNonEmptyString(decisionWrapper?.external_system) ??
+    asNonEmptyString(rawResult?.external_system) ??
+    'External system';
+
+  const externalOperation =
+    asNonEmptyString(params.external_operation) ??
+    asNonEmptyString(params.externalOperation) ??
+    asNonEmptyString(decisionWrapper?.external_operation) ??
+    asNonEmptyString(rawResult?.external_operation) ??
+    'external_action';
+
+  const summary =
+    asNonEmptyString(params.summary) ??
+    asNonEmptyString(decisionWrapper?.summary) ??
+    asNonEmptyString(rawResult?.summary) ??
+    'External action decision';
+
+  const expiresAt =
+    asNonEmptyString(resultObj?.expires_at) ??
+    asNonEmptyString(decisionWrapper?.expires_at) ??
+    asNonEmptyString(rawResult?.expires_at) ??
+    asNonEmptyString(params.expires_at) ??
+    asNonEmptyString(params.expiresAt) ??
+    asNonEmptyString(action.created_at) ??
+    '';
+
+  const invalidationReason =
+    asNonEmptyString(resultObj?.invalidation_reason) ??
+    asNonEmptyString(resultObj?.rejection_reason) ??
+    asNonEmptyString(action.error);
+
+  const externalId =
+    asNonEmptyString(resultObj?.external_id) ?? asNonEmptyString(resultObj?.externalId);
+  const externalUrl =
+    asNonEmptyString(resultObj?.external_url) ?? asNonEmptyString(resultObj?.externalUrl);
+  const reportedAt =
+    asNonEmptyString(resultObj?.reported_at) ?? asNonEmptyString(resultObj?.reportedAt);
+  const verifiedAt =
+    asNonEmptyString(resultObj?.verified_at) ?? asNonEmptyString(resultObj?.verifiedAt);
+  const verifiedByName =
+    asNonEmptyString(resultObj?.verified_by_name) ?? asNonEmptyString(resultObj?.verifiedByName);
+
+  return {
+    id: action.id,
+    externalSystem,
+    externalOperation,
+    summary,
+    state,
+    // Always pin the trusted disclosure copy — never allow untrusted params/result to override it.
+    disclosure: EXTERNAL_DECISION_DISCLOSURE,
+    pinned: {
+      targetRef,
+      targetVersion,
+      audienceHash,
+      commitSha,
+    },
+    expiresAt,
+    invalidationReason,
+    externalId,
+    externalUrl,
+    reportedAt,
+    verifiedAt,
+    verifiedByName,
+  };
+}
+
+export function workRecordHandoffModelFromApi(record: ApiWorkRecord): WorkRecordHandoffModel {
+  const revokedIds = new Set<string>();
+  for (const entry of record.handoff_history ?? []) {
+    for (const id of entry?.revoked_source_ids ?? []) {
+      const cleaned = asNonEmptyString(id);
+      if (cleaned) revokedIds.add(cleaned);
+    }
+  }
+
+  const ownerKind: WorkRecordOwnerKind = record.owner_kind === 'human' ? 'human' : 'agent';
+  const ownerLabel =
+    asNonEmptyString(record.owner_label) ??
+    (ownerKind === 'agent' ? 'Agent employee' : 'Member');
+
+  return {
+    id: record.work_record_id,
+    goal: asNonEmptyString(record.goal) ?? 'Work record',
+    status: formatWorkRecordStatus(record.status),
+    ownerKind,
+    ownerLabel,
+    permittedSources: (record.permitted_sources ?? []).map((source) => ({
+      id: source.id,
+      label: asNonEmptyString(source.label) ?? `${source.kind}:${source.id}`,
+      kind: source.kind,
+      revoked: revokedIds.has(source.id),
+    })),
+    revokedSourceIds: [...revokedIds],
+    outputs: (record.outputs ?? []).map((output) => ({
+      id: output.id,
+      label: asNonEmptyString(output.summary) ?? `${output.kind}:${output.id}`,
+      kind: output.kind,
+    })),
+    unresolvedExternalOps: (record.unresolved_external_ops ?? []).map((op) => ({
+      id: op.op_id,
+      externalSystem: asNonEmptyString(op.external_system) ?? 'External system',
+      externalOperation: asNonEmptyString(op.operation) ?? undefined,
+      targetRef: asNonEmptyString(op.target_ref) ?? 'Unspecified target',
+      targetVersion: asNonEmptyString(op.target_version),
+      commitSha: asNonEmptyString(op.commit_sha),
+      state: normalizeWorkRecordOpState(op.state),
+      summary: asNonEmptyString(op.detail),
+    })),
+  };
+}
+
 const ORDERED_STAGES: ReadonlyArray<{ key: ExternalDecisionStepKey; label: string }> = [
   { key: 'accepted', label: 'Accepted' },
   { key: 'authorized', label: 'Authorized' },

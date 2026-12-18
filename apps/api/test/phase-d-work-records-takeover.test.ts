@@ -12,9 +12,13 @@ import { Hono } from 'hono';
 import {
   WORK_RECORD_TOOL_SCHEMAS,
   WorkRecordError,
+  canEmployeeSeeWorkRecordAnchor,
+  canUserSeeWorkRecordAnchor,
+  deriveWorkRecordRowId,
   getWorkRecord,
   getWorkRecordTool,
   listWorkRecords,
+  projectWorkRecordForViewer,
   reconcileWorkRecordExternalOp,
   takeoverWorkRecord,
   upsertWorkRecord,
@@ -26,6 +30,13 @@ import {
   type WorkRecordDeps,
   type WorkRecordSource,
 } from '../src/lib/agent-work-records.js';
+import {
+  authorizeExternalDecision,
+  createExternalDecisionProposal,
+  createInMemoryExternalDecisionStore,
+  reportExternalDecisionOutcome,
+  type ExternalDecisionDeps,
+} from '../src/lib/external-decisions.js';
 import { createWorkRecordRoutes } from '../src/routes/work-records.js';
 import { canUserInvokeAgent, readAgentAccessPolicy } from '../src/lib/agent-access-policy.js';
 import { POST_MESSAGES_ONLY_MARKER } from '../src/lib/agent-posting-only.js';
@@ -233,12 +244,22 @@ function createHarness(): TestHarness {
       return result;
     },
     insertRecordRow: async (row) => {
+      for (const existing of harness.rows.values()) {
+        if (existing.rowId === row.rowId) return false;
+      }
       harness.rows.set(keyOf(row.orgId, row.record.work_record_id), structuredClone(row));
+      return true;
     },
-    updateRecordRow: async (row, expectedVersion) => {
+    updateRecordRow: async (row, expectedVersion, expectedOwner) => {
       const mapKey = keyOf(row.orgId, row.record.work_record_id);
       const existing = harness.rows.get(mapKey);
       if (!existing || existing.record.version !== expectedVersion) return false;
+      if (expectedOwner?.ownerKind !== undefined && existing.record.owner_kind !== expectedOwner.ownerKind) {
+        return false;
+      }
+      if (expectedOwner?.ownerId !== undefined && existing.record.owner_id !== expectedOwner.ownerId) {
+        return false;
+      }
       harness.rows.set(mapKey, structuredClone(row));
       return true;
     },
@@ -294,6 +315,7 @@ function createHarness(): TestHarness {
 function buildAuthedApp(
   deps: WorkRecordDeps,
   getUser: () => { id: string; org_id: string; role?: string } | null,
+  externalDecisionDeps?: ExternalDecisionDeps,
 ): Hono {
   const app = new Hono();
   app.use('/api/work-records/*', async (c, next) => {
@@ -309,7 +331,7 @@ function buildAuthedApp(
     }
     await next();
   });
-  app.route('/api/work-records', createWorkRecordRoutes(deps));
+  app.route('/api/work-records', createWorkRecordRoutes(deps, externalDecisionDeps));
   return app;
 }
 
@@ -1071,15 +1093,18 @@ describe('REST work-records routes', () => {
     });
     assert.equal(selfTakeover.status, 200);
     const body = (await selfTakeover.json()) as {
-      work_record: { owner_kind: string; owner_id: string };
+      work_record: { owner_kind: string; owner_id: string; permitted_sources: WorkRecordSource[] };
       permitted_sources: WorkRecordSource[];
-      revoked_sources: WorkRecordSource[];
+      revoked_source_count: number;
+      revoked_sources?: unknown;
       requires_external_reconciliation: boolean;
     };
     assert.equal(body.work_record.owner_kind, 'human');
     assert.equal(body.work_record.owner_id, USER_BOB);
     assert.deepEqual(body.permitted_sources.map((s) => s.id).sort(), ['doc-shared', 'task-1']);
-    assert.deepEqual(body.revoked_sources.map((s) => s.id), ['doc-secret']);
+    assert.deepEqual(body.work_record.permitted_sources.map((s) => s.id).sort(), ['doc-shared', 'task-1']);
+    assert.equal(body.revoked_source_count, 1);
+    assert.equal(body.revoked_sources, undefined);
     assert.equal(body.requires_external_reconciliation, true);
 
     // Admin Carol CAN assign takeover to another org member (Alice).
@@ -1168,5 +1193,735 @@ describe('REST work-records routes', () => {
       },
     );
     assert.equal(crossOrg.status, 404);
+  });
+});
+
+describe('Phase D Astra 6.3 security & correctness regressions (B3, M1, M2, M3, M5, m3)', () => {
+  let h: TestHarness;
+
+  beforeEach(() => {
+    h = createHarness();
+  });
+
+  test('B3: takeover/reconcile responses project to caller permissions, omit revoked source metadata, and upsertWorkRecordTool strips newly revoked stored sources', async () => {
+    // Grant EMP_B access to doc-secret (wider than Bob!), while leaving doc-only-a exclusive to EMP_A.
+    h.documentAccess.get(keyOf(ORG_A, 'doc-secret'))!.add(EMP_B_USER);
+    h.documentAccess.set(keyOf(ORG_A, 'doc-only-a'), new Set([EMP_A_USER, USER_ALICE]));
+
+    await upsertWorkRecord(
+      {
+        org_id: ORG_A,
+        work_record_id: 'rec-b3-1',
+        anchor_kind: 'task',
+        anchor_id: 'task-1',
+        goal: 'Coordinate confidential launch',
+        owner_kind: 'employee',
+        owner_id: EMP_A,
+        permitted_sources: [
+          { kind: 'task', id: 'task-1', label: 'Public launch task', revision: 1 },
+          { kind: 'document', id: 'doc-secret', label: 'Confidential M&A Plan', revision: 7 },
+          { kind: 'document', id: 'doc-only-a', label: 'Board-Only Compensation Memo', revision: 3 },
+        ],
+        unresolved_external_ops: [
+          {
+            op_id: 'op-b3-1',
+            external_system: 'email',
+            operation: 'send_update',
+            target_ref: 'partners@acme.test',
+            state: 'submitted_unconfirmed',
+            idempotency_key: 'email:b3:1',
+          },
+        ],
+      },
+      h.deps,
+    );
+
+    // Direct projectWorkRecordForViewer strips inaccessible sources for Bob.
+    const rawRec = await getWorkRecord(ORG_A, 'rec-b3-1', h.deps);
+    assert.ok(rawRec);
+    const projectedForBob = await projectWorkRecordForViewer(ORG_A, 'human', USER_BOB, rawRec, h.deps);
+    assert.deepEqual(projectedForBob.permitted_sources.map((s) => s.id), ['task-1']);
+
+    let currentUser: { id: string; org_id: string; role?: string } | null = {
+      id: USER_BOB,
+      org_id: ORG_A,
+      role: 'member',
+    };
+    const app = buildAuthedApp(h.deps, () => currentUser);
+
+    // Bob hands off EMP_A -> EMP_B (who HAS wider access to doc-secret, while losing doc-only-a).
+    const takeoverRes = await app.request('/api/work-records/rec-b3-1/takeover', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        next_owner_kind: 'employee',
+        next_owner_id: EMP_B,
+        reason: 'Switching to backup worker',
+      }),
+    });
+    assert.equal(takeoverRes.status, 200);
+    const takeoverText = await takeoverRes.text();
+    const takeoverBody = JSON.parse(takeoverText) as {
+      work_record: { permitted_sources: WorkRecordSource[] };
+      permitted_sources: WorkRecordSource[];
+      revoked_source_count: number;
+      revoked_sources?: unknown;
+    };
+
+    // Response is projected to initiator Bob (ONLY task-1), NOT recipient EMP_B's wider doc-secret!
+    assert.deepEqual(takeoverBody.work_record.permitted_sources.map((s) => s.id), ['task-1']);
+    assert.deepEqual(takeoverBody.permitted_sources.map((s) => s.id), ['task-1']);
+    // Revoked source metadata (labels/revisions) is omitted; only revoked_source_count is returned.
+    assert.equal(takeoverBody.revoked_source_count, 1);
+    assert.equal('revoked_sources' in takeoverBody, false);
+    assert.equal(takeoverText.includes('Confidential M&A Plan'), false);
+    assert.equal(takeoverText.includes('Board-Only Compensation Memo'), false);
+
+    // Internally, stored record retains EMP_B's permitted_sources (including doc-secret) and audit revoked_source_ids.
+    const storedAfterTakeover = await getWorkRecord(ORG_A, 'rec-b3-1', h.deps);
+    assert.deepEqual(
+      storedAfterTakeover?.permitted_sources.map((s) => s.id).sort(),
+      ['doc-secret', 'task-1'],
+    );
+    assert.deepEqual(storedAfterTakeover?.handoff_history[0]?.revoked_source_ids, ['doc-only-a']);
+
+    // Reconcile as Bob projects returned work_record to Bob's permissions (doc-secret stripped from response).
+    const reconcileRes = await app.request('/api/work-records/rec-b3-1/external-ops/op-b3-1/reconcile', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ state: 'resolved', external_id: 'smtp-b3' }),
+    });
+    assert.equal(reconcileRes.status, 200);
+    const reconcileText = await reconcileRes.text();
+    const reconcileBody = JSON.parse(reconcileText) as {
+      work_record: { permitted_sources: WorkRecordSource[] };
+    };
+    assert.deepEqual(reconcileBody.work_record.permitted_sources.map((s) => s.id), ['task-1']);
+    assert.equal(reconcileText.includes('Confidential M&A Plan'), false);
+
+    // Now revoke EMP_B's live access to doc-secret and call upsertWorkRecordTool without passing permitted_sources.
+    h.documentAccess.get(keyOf(ORG_A, 'doc-secret'))!.delete(EMP_B_USER);
+    const ctxB: ToolContext = {
+      org_id: ORG_A,
+      employee_id: EMP_B,
+      employee_slug: 'backup-worker',
+      trust_level: 'standard',
+    };
+    const upsertRes = await upsertWorkRecordTool(
+      {
+        work_record_id: 'rec-b3-1',
+        anchor_kind: 'task',
+        anchor_id: 'task-1',
+        goal: 'Continue after doc-secret revocation',
+      },
+      ctxB,
+      h.deps,
+    );
+    assert.equal(upsertRes.isError, false);
+    const upsertBody = JSON.parse(upsertRes.content[0]!.text) as {
+      work_record: { permitted_sources: WorkRecordSource[] };
+    };
+    assert.deepEqual(upsertBody.work_record.permitted_sources.map((s) => s.id), ['task-1']);
+
+    // Persisted row in storage ALSO has doc-secret stripped.
+    const storedAfterUpsert = await getWorkRecord(ORG_A, 'rec-b3-1', h.deps);
+    assert.deepEqual(storedAfterUpsert?.permitted_sources.map((s) => s.id), ['task-1']);
+  });
+
+  test('M1: enforces live anchor visibility for owners, rejects takeover to recipients lacking anchor access, and blocks re-anchoring to inaccessible targets', async () => {
+    await upsertWorkRecord(
+      {
+        org_id: ORG_A,
+        work_record_id: 'rec-m1-human',
+        anchor_kind: 'task',
+        anchor_id: 'task-1',
+        goal: 'Owned by Bob on task-1',
+        owner_kind: 'human',
+        owner_id: USER_BOB,
+        log_employee_id: EMP_A,
+      },
+      h.deps,
+    );
+
+    // Revoke Bob's access to task-1 even though Bob IS the current human owner.
+    h.taskAccess.get(keyOf(ORG_A, 'task-1'))!.delete(USER_BOB);
+    const humanRecord = (await getWorkRecord(ORG_A, 'rec-m1-human', h.deps))!;
+    assert.equal(await canUserSeeWorkRecordAnchor(ORG_A, USER_BOB, humanRecord, h.deps), false);
+
+    const app = buildAuthedApp(h.deps, () => ({ id: USER_BOB, org_id: ORG_A, role: 'member' }));
+    const deniedGet = await app.request('/api/work-records/rec-m1-human');
+    assert.equal(deniedGet.status, 404);
+
+    // Bob cannot update the record once anchor access is lost.
+    await assert.rejects(
+      () =>
+        upsertWorkRecord(
+          {
+            org_id: ORG_A,
+            work_record_id: 'rec-m1-human',
+            anchor_kind: 'task',
+            anchor_id: 'task-1',
+            goal: 'Should fail after anchor revocation',
+            owner_kind: 'human',
+            owner_id: USER_BOB,
+          },
+          h.deps,
+        ),
+      (err: unknown) => {
+        assert.ok(err instanceof WorkRecordError);
+        assert.equal(err.status, 403);
+        assert.equal(err.code, 'anchor_access_denied');
+        return true;
+      },
+    );
+
+    // Employee owner who loses anchor access is denied read and MCP update.
+    await upsertWorkRecord(
+      {
+        org_id: ORG_A,
+        work_record_id: 'rec-m1-emp',
+        anchor_kind: 'task',
+        anchor_id: 'task-restricted',
+        goal: 'Restricted executive task',
+        owner_kind: 'employee',
+        owner_id: EMP_A,
+      },
+      h.deps,
+    );
+
+    // Takeover to recipient lacking anchor access (EMP_B or USER_BOB cannot see task-restricted) -> 403 recipient_anchor_access_denied.
+    await assert.rejects(
+      () =>
+        takeoverWorkRecord(
+          {
+            org_id: ORG_A,
+            work_record_id: 'rec-m1-emp',
+            next_owner_kind: 'employee',
+            next_owner_id: EMP_B,
+            initiated_by_user_id: USER_ALICE,
+          },
+          h.deps,
+        ),
+      (err: unknown) => {
+        assert.ok(err instanceof WorkRecordError);
+        assert.equal(err.status, 403);
+        assert.equal(err.code, 'recipient_anchor_access_denied');
+        return true;
+      },
+    );
+
+    await assert.rejects(
+      () =>
+        takeoverWorkRecord(
+          {
+            org_id: ORG_A,
+            work_record_id: 'rec-m1-emp',
+            next_owner_kind: 'human',
+            next_owner_id: USER_BOB,
+            initiated_by_user_id: USER_ALICE,
+          },
+          h.deps,
+        ),
+      (err: unknown) => {
+        assert.ok(err instanceof WorkRecordError);
+        assert.equal(err.status, 403);
+        assert.equal(err.code, 'recipient_anchor_access_denied');
+        return true;
+      },
+    );
+
+    // MCP upsert cannot re-anchor an accessible record to an inaccessible document/task.
+    const ctxB: ToolContext = {
+      org_id: ORG_A,
+      employee_id: EMP_B,
+      employee_slug: 'backup-worker',
+      trust_level: 'standard',
+    };
+    const createOk = await upsertWorkRecordTool(
+      {
+        work_record_id: 'rec-m1-reanchor',
+        anchor_kind: 'document',
+        anchor_id: 'doc-shared',
+        goal: 'Start on shared doc',
+      },
+      ctxB,
+      h.deps,
+    );
+    assert.equal(createOk.isError, false);
+
+    const deniedReanchor = await upsertWorkRecordTool(
+      {
+        work_record_id: 'rec-m1-reanchor',
+        anchor_kind: 'document',
+        anchor_id: 'doc-secret',
+        goal: 'Try re-anchoring to secret doc',
+      },
+      ctxB,
+      h.deps,
+    );
+    assert.equal(deniedReanchor.isError, true);
+
+    // Revoke EMP_A's access to task-restricted -> EMP_A (even as owner) is denied read & update.
+    h.taskAccess.get(keyOf(ORG_A, 'task-restricted'))!.delete(EMP_A_USER);
+    const empRecord = (await getWorkRecord(ORG_A, 'rec-m1-emp', h.deps))!;
+    assert.equal(await canEmployeeSeeWorkRecordAnchor(ORG_A, EMP_A, empRecord, h.deps), false);
+
+    const ctxA: ToolContext = {
+      org_id: ORG_A,
+      employee_id: EMP_A,
+      employee_slug: 'primary-worker',
+      trust_level: 'standard',
+    };
+    const deniedRead = await getWorkRecordTool({ work_record_id: 'rec-m1-emp' }, ctxA, h.deps);
+    assert.equal(deniedRead.isError, true);
+
+    const deniedUpdate = await upsertWorkRecordTool(
+      {
+        work_record_id: 'rec-m1-emp',
+        anchor_kind: 'task',
+        anchor_id: 'task-1',
+        goal: 'Attempt to escape lost anchor by re-anchoring',
+      },
+      ctxA,
+      h.deps,
+    );
+    assert.equal(deniedUpdate.isError, true);
+  });
+
+  test('M2: omitted expected_version in HTTP takeover and reconcile still binds to existing version and owner, returning 409 on concurrent ownership change', async () => {
+    await upsertWorkRecord(
+      {
+        org_id: ORG_A,
+        work_record_id: 'rec-m2-race',
+        anchor_kind: 'task',
+        anchor_id: 'task-1',
+        goal: 'Race test record',
+        owner_kind: 'employee',
+        owner_id: EMP_A,
+        unresolved_external_ops: [
+          {
+            op_id: 'op-m2-1',
+            external_system: 'email',
+            operation: 'send_email',
+            target_ref: 'ops@acme.test',
+            state: 'submitted_unconfirmed',
+            idempotency_key: 'email:m2:1',
+          },
+        ],
+      },
+      h.deps,
+    );
+
+    // Inject a concurrent ownership transfer right after the HTTP route's initial read.
+    let findCallsForTakeover = 0;
+    const baseFind = h.deps.findRecordRow!;
+    const racingTakeoverDeps: WorkRecordDeps = {
+      ...h.deps,
+      findRecordRow: async (orgId, workRecordId) => {
+        findCallsForTakeover += 1;
+        if (findCallsForTakeover === 2 && workRecordId === 'rec-m2-race') {
+          // Concurrent takeover to Alice's private employee occurs between route check and service write!
+          await takeoverWorkRecord(
+            {
+              org_id: ORG_A,
+              work_record_id: 'rec-m2-race',
+              next_owner_kind: 'employee',
+              next_owner_id: EMP_PRIVATE,
+              initiated_by_user_id: USER_ALICE,
+            },
+            h.deps,
+          );
+        }
+        return baseFind(orgId, workRecordId);
+      },
+    };
+
+    const takeoverApp = buildAuthedApp(racingTakeoverDeps, () => ({
+      id: USER_BOB,
+      org_id: ORG_A,
+      role: 'member',
+    }));
+
+    // Bob omits expected_version, yet the concurrent takeover MUST be rejected with 409 version_conflict.
+    const conflictedTakeover = await takeoverApp.request('/api/work-records/rec-m2-race/takeover', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        next_owner_kind: 'human',
+        next_owner_id: USER_BOB,
+      }),
+    });
+    assert.equal(conflictedTakeover.status, 409);
+    assert.equal(((await conflictedTakeover.json()) as { code: string }).code, 'version_conflict');
+    assert.equal((await getWorkRecord(ORG_A, 'rec-m2-race', h.deps))?.owner_id, EMP_PRIVATE);
+
+    // Now reset record ownership back to EMP_A and test reconcile race with omitted expected_version.
+    await takeoverWorkRecord(
+      {
+        org_id: ORG_A,
+        work_record_id: 'rec-m2-race',
+        next_owner_kind: 'employee',
+        next_owner_id: EMP_A,
+        initiated_by_user_id: USER_ALICE,
+      },
+      h.deps,
+    );
+
+    let findCallsForReconcile = 0;
+    const racingReconcileDeps: WorkRecordDeps = {
+      ...h.deps,
+      findRecordRow: async (orgId, workRecordId) => {
+        findCallsForReconcile += 1;
+        if (findCallsForReconcile === 2 && workRecordId === 'rec-m2-race') {
+          await takeoverWorkRecord(
+            {
+              org_id: ORG_A,
+              work_record_id: 'rec-m2-race',
+              next_owner_kind: 'employee',
+              next_owner_id: EMP_PRIVATE,
+              initiated_by_user_id: USER_ALICE,
+            },
+            h.deps,
+          );
+        }
+        return baseFind(orgId, workRecordId);
+      },
+    };
+
+    const reconcileApp = buildAuthedApp(racingReconcileDeps, () => ({
+      id: USER_BOB,
+      org_id: ORG_A,
+      role: 'member',
+    }));
+
+    // Bob had authority on EMP_A, omits expected_version, and concurrent handoff moved record to EMP_PRIVATE -> 409!
+    const conflictedReconcile = await reconcileApp.request(
+      '/api/work-records/rec-m2-race/external-ops/op-m2-1/reconcile',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ state: 'resolved', external_id: 'smtp-race' }),
+      },
+    );
+    assert.equal(conflictedReconcile.status, 409);
+    assert.equal(((await conflictedReconcile.json()) as { code: string }).code, 'version_conflict');
+    assert.equal(
+      (await getWorkRecord(ORG_A, 'rec-m2-race', h.deps))?.unresolved_external_ops[0]?.state,
+      'submitted_unconfirmed',
+    );
+  });
+
+  test('M3: deterministic scoped row id prevents duplicate work-record creation on concurrent upsert', async () => {
+    const idA1 = deriveWorkRecordRowId(ORG_A, 'rec-concurrent');
+    const idA2 = deriveWorkRecordRowId(ORG_A, 'rec-concurrent');
+    const idB1 = deriveWorkRecordRowId(ORG_B, 'rec-concurrent');
+    assert.equal(idA1, idA2);
+    assert.notEqual(idA1, idB1);
+    assert.match(idA1, /^wr_[0-9a-f]{32}$/);
+
+    // Synchronize two concurrent upserts so both observe findRecordRow === null before inserting.
+    let arrived = 0;
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+
+    const concurrentDeps: WorkRecordDeps = {
+      ...h.deps,
+      findRecordRow: async (orgId, workRecordId) => {
+        const res = await h.deps.findRecordRow!(orgId, workRecordId);
+        arrived += 1;
+        if (arrived === 2) {
+          releaseBarrier();
+        }
+        await barrier;
+        return res;
+      },
+    };
+
+    const results = await Promise.allSettled([
+      upsertWorkRecord(
+        {
+          org_id: ORG_A,
+          work_record_id: 'rec-concurrent',
+          anchor_kind: 'task',
+          anchor_id: 'task-1',
+          goal: 'First concurrent writer',
+          owner_kind: 'employee',
+          owner_id: EMP_A,
+        },
+        concurrentDeps,
+      ),
+      upsertWorkRecord(
+        {
+          org_id: ORG_A,
+          work_record_id: 'rec-concurrent',
+          anchor_kind: 'task',
+          anchor_id: 'task-1',
+          goal: 'Second concurrent writer',
+          owner_kind: 'employee',
+          owner_id: EMP_A,
+        },
+        concurrentDeps,
+      ),
+    ]);
+
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected');
+    assert.equal(fulfilled.length, 1);
+    assert.equal(rejected.length, 1);
+    assert.ok(rejected[0]!.reason instanceof WorkRecordError);
+    assert.equal((rejected[0]!.reason as WorkRecordError).status, 409);
+    assert.equal((rejected[0]!.reason as WorkRecordError).code, 'version_conflict');
+    assert.equal(h.rows.size, 1);
+    assert.equal(h.rows.get(keyOf(ORG_A, 'rec-concurrent'))?.rowId, idA1);
+  });
+
+  test('M5: POST /external-decisions/:decisionId/verify rejects employee creator and demoted/deactivated users, allowing only active owner/admin or approved_by_user_id', async () => {
+    const USER_CREATOR = 'user-creator-member';
+    const USER_APPROVER = 'user-approver-member';
+    const USER_DEMOTED = 'user-demoted-member';
+    const USER_DEACTIVATED = 'user-deactivated-owner';
+
+    h.humans.set(keyOf(ORG_A, USER_CREATOR), {
+      userId: USER_CREATOR,
+      label: 'Creator Member',
+      role: 'member',
+      isActive: true,
+    });
+    h.humans.set(keyOf(ORG_A, USER_APPROVER), {
+      userId: USER_APPROVER,
+      label: 'Approver Member',
+      role: 'member',
+      isActive: true,
+    });
+    h.humans.set(keyOf(ORG_A, USER_DEMOTED), {
+      userId: USER_DEMOTED,
+      label: 'Demoted Admin',
+      role: 'member', // Live org_members role is now member even if JWT says admin!
+      isActive: true,
+    });
+    h.humans.set(keyOf(ORG_A, USER_DEACTIVATED), {
+      userId: USER_DEACTIVATED,
+      label: 'Deactivated Owner',
+      role: 'owner',
+      isActive: false,
+    });
+
+    const store = createInMemoryExternalDecisionStore({
+      [EMP_A]: USER_CREATOR,
+    });
+    const now = () => new Date('2026-12-18T16:00:00.000Z');
+    const externalDeps: ExternalDecisionDeps = {
+      store,
+      now,
+      generateId: () => 'dec-m5-1',
+      signingSecret: 'test-m5-secret',
+      publishChannelEvent: async () => {},
+    };
+
+    const createReportedDecision = async (keySuffix: string): Promise<string> => {
+      const created = await createExternalDecisionProposal(
+        {
+          orgId: ORG_A,
+          employeeId: EMP_A,
+          employeeSlug: 'primary-worker',
+          proposal: {
+            external_system: 'email',
+            external_operation: 'send_release',
+            summary: 'Send release note',
+            target_ref: 'email:release:1',
+            target_version: 'v1',
+            expires_at: '2026-12-18T18:00:00.000Z',
+            idempotency_key: `key-${keySuffix}`,
+          },
+        },
+        externalDeps,
+      );
+      assert.equal(created.ok, true);
+      const decisionId = created.decision.decision_id;
+
+      const authRes = await authorizeExternalDecision(
+        {
+          orgId: ORG_A,
+          decisionId,
+          actorUserId: USER_APPROVER,
+          liveSnapshot: {
+            target_ref: 'email:release:1',
+            target_version: 'v1',
+          },
+        },
+        externalDeps,
+      );
+      assert.equal(authRes.ok, true);
+
+      const reportRes = await reportExternalDecisionOutcome(
+        {
+          orgId: ORG_A,
+          employeeId: EMP_A,
+          report: {
+            decision_id: decisionId,
+            outcome_status: 'reported',
+            external_id: 'ext-1',
+          },
+        },
+        externalDeps,
+      );
+      assert.equal(reportRes.ok, true);
+      return decisionId;
+    };
+
+    const decisionId1 = await createReportedDecision('dec-m5-1');
+    const decisionId2 = await createReportedDecision('dec-m5-2');
+
+    let currentUser: { id: string; org_id: string; role?: string } | null = null;
+    const app = buildAuthedApp(h.deps, () => currentUser, externalDeps);
+
+    const verifyPayload = JSON.stringify({
+      verification_source: 'provider_webhook',
+      verification_note: 'Confirmed delivered',
+    });
+
+    // 1. Employee creator (existing.user_id) who was NOT the approver -> 403 FORBIDDEN!
+    currentUser = { id: USER_CREATOR, org_id: ORG_A, role: 'member' };
+    const creatorAttempt = await app.request(`/api/work-records/external-decisions/${decisionId1}/verify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: verifyPayload,
+    });
+    assert.equal(creatorAttempt.status, 403);
+
+    // 2. Demoted user carrying stale JWT role='admin' -> 403 FORBIDDEN!
+    currentUser = { id: USER_DEMOTED, org_id: ORG_A, role: 'admin' };
+    const demotedAttempt = await app.request(`/api/work-records/external-decisions/${decisionId1}/verify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: verifyPayload,
+    });
+    assert.equal(demotedAttempt.status, 403);
+
+    // 3. Deactivated owner -> 403 FORBIDDEN!
+    currentUser = { id: USER_DEACTIVATED, org_id: ORG_A, role: 'owner' };
+    const deactivatedAttempt = await app.request(`/api/work-records/external-decisions/${decisionId1}/verify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: verifyPayload,
+    });
+    assert.equal(deactivatedAttempt.status, 403);
+
+    // 4. Actual approver (approved_by_user_id) who is an active member -> 200 OK!
+    currentUser = { id: USER_APPROVER, org_id: ORG_A, role: 'member' };
+    const approverAttempt = await app.request(`/api/work-records/external-decisions/${decisionId1}/verify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: verifyPayload,
+    });
+    assert.equal(approverAttempt.status, 200);
+
+    // 5. Active workspace admin -> 200 OK!
+    currentUser = { id: USER_CAROL, org_id: ORG_A, role: 'admin' };
+    const adminAttempt = await app.request(`/api/work-records/external-decisions/${decisionId2}/verify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: verifyPayload,
+    });
+    assert.equal(adminAttempt.status, 200);
+  });
+
+  test('m3: GET /api/work-records enforces bounded limit/offset pagination and deduplicates repeated source permission lookups per request', async () => {
+    for (const id of ['rec-m3-1', 'rec-m3-2', 'rec-m3-3']) {
+      await upsertWorkRecord(
+        {
+          org_id: ORG_A,
+          work_record_id: id,
+          anchor_kind: 'task',
+          anchor_id: 'task-1',
+          goal: `Work record ${id}`,
+          owner_kind: 'employee',
+          owner_id: EMP_A,
+          permitted_sources: [
+            { kind: 'task', id: 'task-1' },
+            { kind: 'document', id: 'doc-shared' },
+            { kind: 'space', id: 'space-shared' },
+            { kind: 'drive_file', id: 'file-public' },
+          ],
+        },
+        h.deps,
+      );
+    }
+
+    const counters = {
+      findHumanMember: 0,
+      checkTaskAccess: 0,
+      checkDocumentAccess: 0,
+      checkSpaceAccess: 0,
+      checkDriveFileAccess: 0,
+    };
+
+    const countingDeps: WorkRecordDeps = {
+      ...h.deps,
+      findHumanMember: async (orgId, userId) => {
+        counters.findHumanMember += 1;
+        return h.deps.findHumanMember!(orgId, userId);
+      },
+      checkTaskAccess: async (params) => {
+        counters.checkTaskAccess += 1;
+        return h.deps.checkTaskAccess!(params);
+      },
+      checkDocumentAccess: async (params) => {
+        counters.checkDocumentAccess += 1;
+        return h.deps.checkDocumentAccess!(params);
+      },
+      checkSpaceAccess: async (params) => {
+        counters.checkSpaceAccess += 1;
+        return h.deps.checkSpaceAccess!(params);
+      },
+      checkDriveFileAccess: async (params) => {
+        counters.checkDriveFileAccess += 1;
+        return h.deps.checkDriveFileAccess!(params);
+      },
+    };
+
+    const app = buildAuthedApp(countingDeps, () => ({
+      id: USER_BOB,
+      org_id: ORG_A,
+      role: 'member',
+    }));
+
+    // Out-of-bounds pagination rejected with 400.
+    assert.equal((await app.request('/api/work-records?limit=101')).status, 400);
+    assert.equal((await app.request('/api/work-records?limit=0')).status, 400);
+    assert.equal((await app.request('/api/work-records?offset=-1')).status, 400);
+
+    // Bounded pagination: limit=1&offset=0 returns newest record only; offset=1 returns second newest.
+    const page1 = await app.request('/api/work-records?limit=1&offset=0');
+    assert.equal(page1.status, 200);
+    const page1Body = (await page1.json()) as { work_records: Array<{ work_record_id: string }> };
+    assert.deepEqual(page1Body.work_records.map((r) => r.work_record_id), ['rec-m3-3']);
+
+    const page2 = await app.request('/api/work-records?limit=1&offset=1');
+    assert.equal(page2.status, 200);
+    const page2Body = (await page2.json()) as { work_records: Array<{ work_record_id: string }> };
+    assert.deepEqual(page2Body.work_records.map((r) => r.work_record_id), ['rec-m3-2']);
+
+    // Reset counters and fetch all 3 records in one request; repeated kind:id checks must be deduplicated to 1 each.
+    counters.findHumanMember = 0;
+    counters.checkTaskAccess = 0;
+    counters.checkDocumentAccess = 0;
+    counters.checkSpaceAccess = 0;
+    counters.checkDriveFileAccess = 0;
+
+    const allRes = await app.request('/api/work-records?limit=10&offset=0');
+    assert.equal(allRes.status, 200);
+    const allBody = (await allRes.json()) as { work_records: Array<{ work_record_id: string }> };
+    assert.deepEqual(
+      allBody.work_records.map((r) => r.work_record_id),
+      ['rec-m3-3', 'rec-m3-2', 'rec-m3-1'],
+    );
+    assert.equal(counters.findHumanMember, 1);
+    assert.equal(counters.checkTaskAccess, 1);
+    assert.equal(counters.checkDocumentAccess, 1);
+    assert.equal(counters.checkSpaceAccess, 1);
+    assert.equal(counters.checkDriveFileAccess, 1);
   });
 });
