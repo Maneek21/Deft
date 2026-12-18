@@ -85,10 +85,15 @@ export async function checkAiKey(provider: KeyedAiProvider, key: string): Promis
  */
 export function usesCustomAiAddress(
   provider: KeyedAiProvider,
-  config: { ai_models?: OrgAIConfigStored['ai_models']; embed?: { base_url?: string | null } },
+  config: {
+    ai_models?: OrgAIConfigStored['ai_models'];
+    handle_routes?: OrgAIConfigStored['handle_routes'];
+    embed?: { base_url?: string | null };
+  },
 ): boolean {
   if (isHostedMode()) return false;
   if (Object.values(config.ai_models ?? {}).some((route) => route?.provider === provider && isCustomAiProviderAddress(provider, route.baseUrl))) return true;
+  if (Object.values(config.handle_routes ?? {}).some((route) => route?.provider === provider && isCustomAiProviderAddress(provider, route.baseUrl))) return true;
   if (provider === 'openai') return isCustomAiProviderAddress('openai', config.embed?.base_url);
   return provider === 'anthropic' && isCustomAiProviderAddress('anthropic', process.env.ANTHROPIC_BASE_URL);
 }

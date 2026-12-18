@@ -205,6 +205,39 @@ test('MCP rate limiter gives shared-IP bearer clients independent budgets while 
   const blocked = await bruteForceApp.fetch(new Request('http://api.test/api/mcp/v1', { method: 'POST', headers: { Authorization: 'Bearer random_guess_3' } }));
   assert.equal(blocked.status, 429);
   assert.equal(authAttempts, 2);
+
+  // Concurrent pre-auth IP cap: parallel rotated bearer requests beyond maxConcurrentPerIp
+  // are rejected with 429 before entering auth work.
+  let releasePending!: () => void;
+  const gate = new Promise<void>((resolve) => { releasePending = resolve; });
+  const concurrentLimiter = createMcpRateLimiter({
+    limit: 50,
+    failedAuthIpLimit: 50,
+    maxConcurrentPerIp: 2,
+    windowMs: 60_000,
+    resolveIp: () => '203.0.113.77',
+  });
+  const concurrentApp = new Hono();
+  concurrentApp.use('/api/mcp/v1/*', concurrentLimiter);
+  let concurrentEntered = 0;
+  concurrentApp.post('/api/mcp/v1', async (c) => {
+    concurrentEntered += 1;
+    await gate;
+    return c.json({ ok: true }, 200);
+  });
+
+  const p1 = concurrentApp.fetch(new Request('http://api.test/api/mcp/v1', { method: 'POST', headers: { Authorization: 'Bearer parallel_1' } }));
+  const p2 = concurrentApp.fetch(new Request('http://api.test/api/mcp/v1', { method: 'POST', headers: { Authorization: 'Bearer parallel_2' } }));
+  // Give the first two microtasks a chance to enter the handler.
+  await Promise.resolve();
+  const p3 = concurrentApp.fetch(new Request('http://api.test/api/mcp/v1', { method: 'POST', headers: { Authorization: 'Bearer parallel_3' } }));
+  const res3 = await p3;
+  assert.equal(res3.status, 429, '3rd concurrent request from same IP should hit maxConcurrentPerIp');
+  assert.equal(concurrentEntered, 2);
+  releasePending();
+  const [res1, res2] = await Promise.all([p1, p2]);
+  assert.equal(res1.status, 200);
+  assert.equal(res2.status, 200);
 });
 
 test('buildPersonalMcpDiagnostics includes canonical + RFC 9728 URLs and strips all credential material', () => {
@@ -255,10 +288,15 @@ test('buildPersonalMcpDiagnostics includes canonical + RFC 9728 URLs and strips 
   assert.ok(!serialized.includes('authorization'));
 
   const emptyDiagnostics = buildPersonalMcpDiagnostics({
-    baseUrl: 'https://deft.example.com',
+    baseUrl: 'https://user:secret-pass@deft.example.com/subpath/?token=leak#frag',
     activeTokens: [],
     activeGrants: [],
   });
+  assert.equal(emptyDiagnostics.canonical_mcp_url, 'https://deft.example.com/subpath/api/mcp/v1');
+  assert.equal(emptyDiagnostics.protected_resource_metadata_url, 'https://deft.example.com/subpath/.well-known/oauth-protected-resource');
+  assert.ok(!JSON.stringify(emptyDiagnostics).includes('secret-pass'));
+  assert.ok(!JSON.stringify(emptyDiagnostics).includes('token=leak'));
+  assert.ok(!JSON.stringify(emptyDiagnostics).includes('#frag'));
   assert.equal(emptyDiagnostics.active_token_count, 0);
   assert.equal(emptyDiagnostics.active_oauth_grant_count, 0);
   assert.equal(emptyDiagnostics.last_used_at, null);

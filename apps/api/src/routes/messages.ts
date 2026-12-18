@@ -510,9 +510,13 @@ messageRoutes.post('/:spaceId', async (c) => {
     // openai / openrouter / ollama), and the key usually lives in org config,
     // not env. Gating on Anthropic here silently dropped Defty whenever the
     // org ran on OpenAI/etc. with no Anthropic key.
+    const matchedWorkspaceRoute = normalized.matchedRoutes?.[0];
     const deftyWakeInput = {
       orgId: user.org_id, userId: user.id, spaceId, content: normalizedContent, mentionedUserIds,
       parentId: parsed.data.parent_id ?? null, notice,
+      ...(matchedWorkspaceRoute
+        ? { routedHandle: matchedWorkspaceRoute.handle, modelRouteOverride: matchedWorkspaceRoute.route }
+        : {}),
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
 

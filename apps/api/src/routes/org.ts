@@ -202,11 +202,20 @@ async function checkNewAiKeys(
     if (route === null) delete ai_models[task];
     else if (route) ai_models[task] = route;
   }
+  const handle_routes = { ...stored.handle_routes };
+  if (data.handle_routes) {
+    for (const [rawHandle, route] of Object.entries(data.handle_routes)) {
+      const handle = rawHandle.trim().toLowerCase();
+      if (!handle) continue;
+      if (route === null) delete handle_routes[handle];
+      else if (route) handle_routes[handle] = route;
+    }
+  }
   const embed = data.embed?.base_url === undefined ? stored.embed : { base_url: data.embed.base_url };
   // A key for an address of their own is not sent to the standard provider, so it stays unchecked.
   const results = await Promise.all(fresh.map(async ({ provider, key }) => ({
     provider,
-    check: usesCustomAiAddress(provider, { ai_models, embed }) ? 'unchecked' as const : await checkAiKey(provider, key),
+    check: usesCustomAiAddress(provider, { ai_models, handle_routes, embed }) ? 'unchecked' as const : await checkAiKey(provider, key),
   })));
   for (const { provider, check } of results) {
     if (check === 'refused' || check === 'malformed') return { refused: aiKeyNotSavedMessage(provider, check), notice: null };

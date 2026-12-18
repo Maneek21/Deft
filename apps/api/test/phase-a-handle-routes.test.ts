@@ -660,6 +660,8 @@ describe('Phase A — Handle Routes Backend + Execution', () => {
           spaceId: SPACE_ID,
           content: normalized.content,
           mentionedUserIds: [DEFTY_ID],
+          routedHandle: normalized.matchedRoutes?.[0]?.handle,
+          modelRouteOverride: normalized.matchedRoutes?.[0]?.route,
         };
         const plan = await planDeftyWake(wakeInput);
         assert.equal(plan.explicit, true);
@@ -699,6 +701,8 @@ describe('Phase A — Handle Routes Backend + Execution', () => {
           spaceId: SPACE_ID,
           content: normalized.content,
           mentionedUserIds: [DEFTY_ID],
+          routedHandle: normalized.matchedRoutes?.[0]?.handle,
+          modelRouteOverride: normalized.matchedRoutes?.[0]?.route,
         };
         const plan = await planDeftyWake(wakeInput);
         assert.equal(plan.explicit, true);
@@ -807,6 +811,93 @@ describe('Phase A — Handle Routes Backend + Execution', () => {
       assert.match(memberUnavailable, /@chatgpt/);
       assert.match(memberUnavailable, /Ask a workspace admin/);
       assert.match(memberUnavailable, /Personal AI connections/);
+    });
+
+    test('concurrent @claude and @chatgpt messages with identical text never cross-talk and hyphenated @agent-sales is not partially rewritten', async () => {
+      await withEnvKeys({}, false, async () => {
+        const claudeRoute: ModelRoute = { provider: 'anthropic', model: 'claude-sonnet-4-5' };
+        const gptRoute: ModelRoute = { provider: 'openai', model: 'gpt-5' };
+        const salesRoute: ModelRoute = { provider: 'openai', model: 'gpt-5-mini' };
+        state.aiConfig = {
+          api_keys: {
+            anthropic: encrypt('org-anthropic-key'),
+            openai: encrypt('org-openai-key'),
+          },
+          handle_routes: {
+            claude: claudeRoute,
+            chatgpt: gptRoute,
+            'agent-sales': salesRoute,
+          },
+        };
+
+        const [normClaude, normChatgpt, normDefty, normSales] = await Promise.all([
+          normalizeChatMentions(ORG_ID, '@claude hello'),
+          normalizeChatMentions(ORG_ID, '@chatgpt hello'),
+          normalizeChatMentions(ORG_ID, '@defty hello'),
+          normalizeChatMentions(ORG_ID, '@agent-sales hello'),
+        ]);
+
+        assert.equal(normClaude.ok, true);
+        assert.equal(normChatgpt.ok, true);
+        assert.equal(normDefty.ok, true);
+        assert.equal(normSales.ok, true);
+        if (!normClaude.ok || !normChatgpt.ok || !normDefty.ok || !normSales.ok) return;
+
+        // Every message gets its exact own route even when normalized content is identical.
+        assert.equal(normSales.content, `<@${DEFTY_ID}|Defty> hello`, '@agent-sales must not be partially rewritten as <@defty|Defty>-sales');
+        assert.equal(normSales.matchedRoutes?.[0]?.handle, 'agent-sales');
+
+        const [planClaude, planChatgpt, planDefty, planSales] = await Promise.all([
+          planDeftyWake({
+            orgId: ORG_ID, userId: USER_ID, spaceId: SPACE_ID,
+            content: normClaude.content, mentionedUserIds: [DEFTY_ID],
+            routedHandle: normClaude.matchedRoutes?.[0]?.handle,
+            modelRouteOverride: normClaude.matchedRoutes?.[0]?.route,
+          }),
+          planDeftyWake({
+            orgId: ORG_ID, userId: USER_ID, spaceId: SPACE_ID,
+            content: normChatgpt.content, mentionedUserIds: [DEFTY_ID],
+            routedHandle: normChatgpt.matchedRoutes?.[0]?.handle,
+            modelRouteOverride: normChatgpt.matchedRoutes?.[0]?.route,
+          }),
+          planDeftyWake({
+            orgId: ORG_ID, userId: USER_ID, spaceId: SPACE_ID,
+            content: normDefty.content, mentionedUserIds: [DEFTY_ID],
+          }),
+          planDeftyWake({
+            orgId: ORG_ID, userId: USER_ID, spaceId: SPACE_ID,
+            content: normSales.content, mentionedUserIds: [DEFTY_ID],
+            routedHandle: normSales.matchedRoutes?.[0]?.handle,
+            modelRouteOverride: normSales.matchedRoutes?.[0]?.route,
+          }),
+        ]);
+
+        assert.equal(planClaude.routedHandle, 'claude');
+        assert.deepEqual(planClaude.modelRouteOverride, claudeRoute);
+        assert.equal(planChatgpt.routedHandle, 'chatgpt');
+        assert.deepEqual(planChatgpt.modelRouteOverride, gptRoute);
+        assert.equal(planDefty.routedHandle, undefined);
+        assert.equal(planSales.routedHandle, 'agent-sales');
+        assert.deepEqual(planSales.modelRouteOverride, salesRoute);
+      });
+    });
+
+    test('usesCustomAiAddress detects custom endpoints configured exclusively through handle_routes', async () => {
+      const { usesCustomAiAddress } = await import('../src/lib/ai-key-check.js');
+      await withEnvKeys({}, false, async () => {
+        assert.equal(
+          usesCustomAiAddress('openai', {
+            handle_routes: { chatgpt: { provider: 'openai', model: 'gpt-5', baseUrl: 'https://proxy.example.internal/v1' } },
+          }),
+          true,
+        );
+        assert.equal(
+          usesCustomAiAddress('openai', {
+            handle_routes: { chatgpt: { provider: 'openai', model: 'gpt-5' } },
+          }),
+          false,
+        );
+      });
     });
   });
 });

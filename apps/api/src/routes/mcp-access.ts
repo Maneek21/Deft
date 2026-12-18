@@ -51,7 +51,13 @@ function publicBaseUrl(overrideBaseUrl?: string): string {
     || process.env.DEFT_PUBLIC_URL?.trim()
     || process.env.NEXT_PUBLIC_API_URL?.trim()
     || `http://localhost:${process.env.API_PORT || '3001'}`;
-  return raw.replace(/\/+$/, '');
+  try {
+    const parsed = new URL(raw);
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return raw.replace(/\/+$/, '');
+  }
 }
 
 function endpointUrl(): string {

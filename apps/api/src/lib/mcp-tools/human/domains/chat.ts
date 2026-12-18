@@ -110,9 +110,13 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
     if (!normalized.ok) return errorResult(`message_post: ${normalized.error}`);
     const content = normalized.content;
     // A08: wake Defty under exactly the web route's conditions (lib/defty-wake.ts).
+    const matchedWorkspaceRoute = normalized.matchedRoutes?.[0];
     const deftyWakeInput = {
       orgId: ctx.org_id, userId: ctx.user_id, spaceId, content, parentId,
       mentionedUserIds: await resolveMentionedUserIds(content, ctx.org_id),
+      ...(matchedWorkspaceRoute
+        ? { routedHandle: matchedWorkspaceRoute.handle, modelRouteOverride: matchedWorkspaceRoute.route }
+        : {}),
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
@@ -217,9 +221,13 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
     }
 
     // A08: wake Defty under exactly the web route's conditions (lib/defty-wake.ts).
+    const matchedWorkspaceRoute = normalized.matchedRoutes?.[0];
     const deftyWakeInput = {
       orgId: ctx.org_id, userId: ctx.user_id, spaceId: spaceId!, content, parentId,
       mentionedUserIds: await resolveMentionedUserIds(content, ctx.org_id),
+      ...(matchedWorkspaceRoute
+        ? { routedHandle: matchedWorkspaceRoute.handle, modelRouteOverride: matchedWorkspaceRoute.route }
+        : {}),
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;

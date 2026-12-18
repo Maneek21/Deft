@@ -52,62 +52,6 @@ export type MatchedWorkspaceHandleRoute = {
   route: ModelRoute;
 };
 
-const HANDLE_ROUTE_HANDOFF_TTL_MS = 30_000;
-const HANDLE_ROUTE_HANDOFF_MAX_ENTRIES = 500;
-type HandleRouteHandoffEntry = {
-  matched: MatchedWorkspaceHandleRoute;
-  expiresAt: number;
-};
-const recentNormalizedHandleRoutes = new Map<string, HandleRouteHandoffEntry[]>();
-
-function handleRouteHandoffKey(orgId: string, content: string): string {
-  return `${orgId}\0${content}`;
-}
-
-function pruneExpiredHandleRouteHandoffs(now = Date.now()): void {
-  for (const [key, entries] of recentNormalizedHandleRoutes) {
-    const active = entries.filter((entry) => entry.expiresAt > now);
-    if (active.length === 0) recentNormalizedHandleRoutes.delete(key);
-    else if (active.length !== entries.length) recentNormalizedHandleRoutes.set(key, active);
-  }
-}
-
-function recordNormalizedHandleRoute(
-  orgId: string,
-  normalizedContent: string,
-  matched: MatchedWorkspaceHandleRoute,
-): void {
-  const now = Date.now();
-  if (recentNormalizedHandleRoutes.size >= HANDLE_ROUTE_HANDOFF_MAX_ENTRIES) {
-    pruneExpiredHandleRouteHandoffs(now);
-    while (recentNormalizedHandleRoutes.size >= HANDLE_ROUTE_HANDOFF_MAX_ENTRIES) {
-      const oldestKey = recentNormalizedHandleRoutes.keys().next().value;
-      if (!oldestKey) break;
-      recentNormalizedHandleRoutes.delete(oldestKey);
-    }
-  }
-  const key = handleRouteHandoffKey(orgId, normalizedContent);
-  const existing = (recentNormalizedHandleRoutes.get(key) ?? []).filter((entry) => entry.expiresAt > now);
-  existing.push({ matched, expiresAt: now + HANDLE_ROUTE_HANDOFF_TTL_MS });
-  recentNormalizedHandleRoutes.set(key, existing);
-}
-
-function clearNormalizedHandleRoute(orgId: string, normalizedContent: string): void {
-  recentNormalizedHandleRoutes.delete(handleRouteHandoffKey(orgId, normalizedContent));
-}
-
-function consumeNormalizedHandleRoute(orgId: string, content: string): MatchedWorkspaceHandleRoute | null {
-  const key = handleRouteHandoffKey(orgId, content);
-  const entries = recentNormalizedHandleRoutes.get(key);
-  if (!entries || entries.length === 0) return null;
-  const now = Date.now();
-  const active = entries.filter((entry) => entry.expiresAt > now);
-  const next = active.shift() ?? null;
-  if (active.length === 0) recentNormalizedHandleRoutes.delete(key);
-  else recentNormalizedHandleRoutes.set(key, active);
-  return next?.matched ?? null;
-}
-
 function normalizeHandleRouteMap(routes: Record<string, ModelRoute> | undefined): Record<string, ModelRoute> {
   if (!routes) return {};
   const normalized: Record<string, ModelRoute> = {};
@@ -173,11 +117,11 @@ export async function normalizeChatMentions(orgId: string, content: string): Pro
   let normalizedContent = content;
   let matchedRoutes: MatchedWorkspaceHandleRoute[] = [];
   if (!hasCanonicalDeftyMention(normalizedContent)) {
-    const hasLegacyAgent = /(^|[^\p{L}\p{M}\p{N}_])@(defty|deft|agent)\b/iu.test(normalizedContent);
+    const hasLegacyAgent = /(^|[^\p{L}\p{M}\p{N}_-])@(defty|deft|agent)(?![\p{L}\p{M}\p{N}_-])/iu.test(normalizedContent);
     if (hasLegacyAgent) {
       const deftyUserId = await ensureDeftyMembership(orgId);
       normalizedContent = normalizedContent.replace(
-        /(^|[^\p{L}\p{M}\p{N}_])@(defty|deft|agent)\b/giu,
+        /(^|[^\p{L}\p{M}\p{N}_-])@(defty|deft|agent)(?![\p{L}\p{M}\p{N}_-])/giu,
         (_match, prefix) => `${prefix}<@${deftyUserId}|Defty>`,
       );
     }
@@ -246,11 +190,6 @@ export async function normalizeChatMentions(orgId: string, content: string): Pro
         }
       }
     }
-  }
-  if (matchedRoutes.length > 0) {
-    recordNormalizedHandleRoute(orgId, normalizedContent, matchedRoutes[0]!);
-  } else if (hasCanonicalDeftyMention(normalizedContent)) {
-    clearNormalizedHandleRoute(orgId, normalizedContent);
   }
   return {
     ok: true,
@@ -348,8 +287,8 @@ async function resolveExplicitDeftyWake(params: {
     if (deftyMatch.length > 0) return true;
   }
   // Backwards-compat fallback: legacy `<@agent|Deft>` and freeform `@defty`/`@deft`/`@agent` still trigger Defty;
-  // an email address at such a name does not.
-  if (/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b|<@agent\|Defty?>/iu.test(params.content)) return true;
+  // an email address or hyphenated custom handle (`@agent-sales`) does not.
+  if (/(^|[^\p{L}\p{M}\p{N}_-])@(agent|defty|deft)(?![\p{L}\p{M}\p{N}_-])|<@agent\|Defty?>/iu.test(params.content)) return true;
   const [spaceRow] = await db.select({ type: spaces.type })
     .from(spaces).where(and(eq(spaces.id, params.spaceId), eq(spaces.org_id, params.orgId))).limit(1);
   if (spaceRow && (spaceRow.type === 'dm' || spaceRow.type === 'agent_conversation')) {
@@ -436,14 +375,11 @@ export async function planDeftyWake(input: DeftyWakeInput): Promise<DeftyWakePla
   if (isAgentSilentNotice(input.notice)) return none;
   if (await isPrivateDeftySpace(input.orgId, input.spaceId)) return none;
 
-  let matchedRoute: MatchedWorkspaceHandleRoute | null = input.routedHandle && input.modelRouteOverride
+  const matchedRoute: MatchedWorkspaceHandleRoute | null = input.routedHandle && input.modelRouteOverride
     ? { handle: input.routedHandle.trim().toLowerCase(), route: input.modelRouteOverride }
     : await detectWorkspaceHandleRouteInContent(input.orgId, input.content);
 
   const explicit = Boolean(matchedRoute) || (await resolveExplicitDeftyWake(input));
-  if (!matchedRoute && explicit) {
-    matchedRoute = consumeNormalizedHandleRoute(input.orgId, input.content);
-  }
   if (!explicit) {
     if (!input.parentId) return none;
     const [spaceRow] = await db.select({ type: spaces.type })

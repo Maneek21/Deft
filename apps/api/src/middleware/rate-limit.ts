@@ -258,6 +258,7 @@ export const mcpRateLimitKey = createMcpRateLimitKey();
 export interface McpRateLimiterOptions {
   limit?: number;
   failedAuthIpLimit?: number;
+  maxConcurrentPerIp?: number;
   windowMs?: number;
   maxBuckets?: number;
   now?: () => number;
@@ -266,18 +267,21 @@ export interface McpRateLimiterOptions {
 
 // Authenticated MCP requests carrying a Bearer token are keyed per hashed
 // bearer token for shared-egress fairness, while unauthenticated requests
-// remain strictly IP-keyed. Failed authentication responses (HTTP 401) are
-// also capped per IP before reaching auth so callers cannot bypass pre-auth
-// brute-force / bcrypt CPU protection by rotating random bearer strings.
+// remain strictly IP-keyed. Failed authentication responses (HTTP 401) AND
+// concurrent in-flight requests are capped per IP before reaching auth so
+// callers cannot bypass pre-auth brute-force / bcrypt CPU protection by
+// rotating random bearer strings sequentially or concurrently.
 export function createMcpRateLimiter(options: McpRateLimiterOptions = {}): MiddlewareHandler {
   const windowMs = resolvePositiveOption(options.windowMs, 60 * 1000);
   const clientLimit = resolvePositiveOption(options.limit, MCP_LIMIT_PER_MINUTE);
   const failedAuthIpLimit = resolvePositiveOption(options.failedAuthIpLimit, MCP_FAILED_AUTH_IP_LIMIT_PER_MINUTE);
+  const maxConcurrentPerIp = resolvePositiveOption(options.maxConcurrentPerIp, isProduction ? 16 : 64);
   const maxBuckets = resolvePositiveOption(options.maxBuckets, 10_000);
   const now = options.now ?? Date.now;
   const resolveIp = options.resolveIp ?? ipKey;
   const keyGenerator = createMcpRateLimitKey(resolveIp);
   const failedByIp = new Map<string, FixedWindowBucket>();
+  const inFlightByIp = new Map<string, number>();
 
   const clientLimiter = rateLimiter({
     windowMs,
@@ -305,12 +309,27 @@ export function createMcpRateLimiter(options: McpRateLimiterOptions = {}): Middl
         }, 429);
       }
     }
-    const response = await clientLimiter(c, next);
-    if (response instanceof Response) {
-      return response;
+    const activeForIp = inFlightByIp.get(clientIp) ?? 0;
+    if (activeForIp >= maxConcurrentPerIp) {
+      c.header('Retry-After', '1');
+      return c.json({
+        error: 'MCP rate limit hit. Retry shortly.',
+        code: 'MCP_RATE_LIMITED',
+      }, 429);
     }
-    if (c.res.status === 401) {
-      incrementFixedWindowBucket(failedByIp, clientIp, now(), windowMs, maxBuckets);
+    inFlightByIp.set(clientIp, activeForIp + 1);
+    try {
+      const response = await clientLimiter(c, next);
+      if (response instanceof Response) {
+        return response;
+      }
+      if (c.res.status === 401) {
+        incrementFixedWindowBucket(failedByIp, clientIp, now(), windowMs, maxBuckets);
+      }
+    } finally {
+      const remaining = (inFlightByIp.get(clientIp) ?? 1) - 1;
+      if (remaining <= 0) inFlightByIp.delete(clientIp);
+      else inFlightByIp.set(clientIp, remaining);
     }
   });
 }
