@@ -136,6 +136,8 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
       orgId: ctx.org_id,
       actorUserId: ctx.user_id,
       content,
+      mentionedUserIds: deftyWakeInput.mentionedUserIds,
+      parentId,
     });
     return textResult({ id: row!.id });
   });
@@ -248,6 +250,8 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       orgId: ctx.org_id,
       actorUserId: ctx.user_id,
       content,
+      mentionedUserIds: deftyWakeInput.mentionedUserIds,
+      parentId,
     });
 
     return textResult({

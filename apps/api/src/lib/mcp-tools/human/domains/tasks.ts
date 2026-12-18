@@ -15,7 +15,12 @@ import { isTaskStatus, taskPriorityError, type TaskStatus } from '../../../task-
 import { queryCompactTasks, type CompactTaskQuery } from '../../../task-compact-query.js';
 import { readableSpaceSql } from '../../../space-membership.js';
 import { resolveProjectTargetFromRows } from '../../../resolve-project-target.js';
-import { dispatchAgentEmployeeTask, publishTaskChannelEventForAssignee } from '../../../dispatch-agent-task.js';
+import {
+  dispatchAgentEmployeeTask,
+  extractMentionedAgentUserIds,
+  publishTaskChannelEventForAssignee,
+  publishTaskCommentMentionsForEmployees,
+} from '../../../dispatch-agent-task.js';
 import { spawnNextRecurringTaskIfNeeded } from '../../../task-recurrence-service.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
@@ -567,12 +572,30 @@ export async function humanCommentOnTask(args: { task_id?: string; content?: str
       return inserted;
     });
     await db.insert(taskActivity).values({ org_id: ctx.org_id, task_id: taskId, user_id: ctx.user_id, action: 'commented' });
+    const mentionedAgentUserIds = await extractMentionedAgentUserIds({
+      orgId: ctx.org_id,
+      content,
+      actorUserId: ctx.user_id,
+    });
+    const mentionDispatch = await publishTaskCommentMentionsForEmployees({
+      orgId: ctx.org_id,
+      task,
+      commentId: comment!.id,
+      content,
+      mentionedUserIds: mentionedAgentUserIds,
+      actorUserId: ctx.user_id,
+      extraPayload: {
+        commenter_id: ctx.user_id,
+      },
+    });
     await publishTaskChannelEventForAssignee({
       orgId: ctx.org_id,
       task,
       actorUserId: ctx.user_id,
       kind: 'task.commented',
       idempotencyKey: `comment:${comment!.id}`,
+      skipEmployeeIds: mentionDispatch.publishedEmployeeIds,
+      skipUserIds: mentionDispatch.publishedUserIds,
       payload: {
         comment_id: comment!.id,
         commenter_id: ctx.user_id,

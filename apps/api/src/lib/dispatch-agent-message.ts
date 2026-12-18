@@ -1,7 +1,8 @@
-import { and, eq, inArray, ne } from 'drizzle-orm';
+import { and, eq, ne } from 'drizzle-orm';
 import { agentEmployees, spaceMembers, spaces } from '@deft/db/schema';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { db } from './db.js';
+import { hasExplicitChatMention, resolveEmployeeThreadFollowTarget } from './employee-thread-follow.js';
 import { parseMentions } from './mentions.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
 import { isAgentSilentNotice } from './message-notice.js';
@@ -9,6 +10,7 @@ import { isAgentSilentNotice } from './message-notice.js';
 export type AgentMessageDispatchResult = {
   queuedEmployeeIds: string[];
   isDirect: boolean;
+  followed?: boolean;
 };
 
 /** The BYOA employees a message wakes, resolved without reading the message
@@ -16,9 +18,10 @@ export type AgentMessageDispatchResult = {
 export type AgentEmployeeMessageTargets = {
   employeeIds: string[];
   isDirect: boolean;
+  followed?: boolean;
 };
 
-type TargetParams = {
+export type TargetParams = {
   spaceId: string;
   orgId: string;
   actorUserId: string;
@@ -26,44 +29,45 @@ type TargetParams = {
   mentionedUserIds?: string[];
   /** A notice the post records (message-notice.ts): it wakes no employee. */
   notice?: string | null;
+  /** Thread root message ID when the post is a thread reply. */
+  parentId?: string | null;
+  /** True when the message author is an agent/bot (suppresses implicit follow-up). */
+  actorIsAgent?: boolean;
+  /** Optional message ID when called after insert (excluded from prior thread messages). */
+  messageId?: string;
 };
 
 /**
- * Resolve which active BYOA employees a post wakes: structured mentions (the
- * caller has already run normalizeChatMentions) of an employee who can see the space, plus every non-author
- * employee member of a dm / agent_conversation. A notice (`/note`'s card)
- * wakes nobody. Throws on database errors.
+ * Resolve which active BYOA employees a post wakes:
+ *  1) Explicit mentions ALWAYS win (if any user/agent/broadcast is explicitly
+ *     mentioned, implicit thread-follow is never invoked).
+ *  2) Direct DM / `agent_conversation` wakes every non-author employee member.
+ *  3) Otherwise, for thread replies (`parentId` set), implicit single-employee
+ *     thread follow-up wakes the sole active BYOA employee in the thread.
+ *
+ * A notice (`/note`'s card) wakes nobody. Throws on database errors.
  */
 export async function resolveAgentEmployeeMessageTargets(params: TargetParams): Promise<AgentEmployeeMessageTargets> {
-  if (isAgentSilentNotice(params.notice)) return { employeeIds: [], isDirect: false };
+  if (isAgentSilentNotice(params.notice)) return { employeeIds: [], isDirect: false, followed: false };
   const [space] = await db
     .select({ type: spaces.type })
     .from(spaces)
     .where(and(eq(spaces.id, params.spaceId), eq(spaces.org_id, params.orgId)))
     .limit(1);
-  if (!space) return { employeeIds: [], isDirect: false };
-
-  const employees = await db
-    .select({
-      id: agentEmployees.id,
-      user_id: agentEmployees.user_id,
-    })
-    .from(agentEmployees)
-    .where(and(
-      eq(agentEmployees.org_id, params.orgId),
-      eq(agentEmployees.is_active, true),
-      eq(agentEmployees.is_deleted, false),
-      ne(agentEmployees.runtime_kind, 'defty_system'),
-      employeeNotPostingOnlyCondition(),
-    ));
+  if (!space) return { employeeIds: [], isDirect: false, followed: false };
 
   const targetUserIds = new Set<string>([
     ...(params.mentionedUserIds ?? []),
     ...parseMentions(params.content).userIds,
   ]);
+  const hasExplicitMention = hasExplicitChatMention({
+    content: params.content,
+    mentionedUserIds: params.mentionedUserIds,
+  });
   const isDirect = space.type === 'dm' || space.type === 'agent_conversation';
+
   let accessibleUserIds: Set<string> | null = null;
-  if (space.type !== 'public') {
+  if (space.type !== 'public' && (hasExplicitMention || isDirect || Boolean(params.parentId))) {
     const members = await db
       .select({ user_id: spaceMembers.user_id })
       .from(spaceMembers)
@@ -76,13 +80,52 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
     }
   }
 
-  const targets = targetUserIds.size === 0
-    ? []
-    : employees.filter((employee) => (
-        targetUserIds.has(employee.user_id)
-        && (!accessibleUserIds || accessibleUserIds.has(employee.user_id))
+  // 1) Explicit mentions ALWAYS win; 2) Direct DM / agent_conversation stays unchanged.
+  if (hasExplicitMention || isDirect) {
+    if (targetUserIds.size === 0) {
+      return { employeeIds: [], isDirect, followed: false };
+    }
+    const employees = await db
+      .select({
+        id: agentEmployees.id,
+        user_id: agentEmployees.user_id,
+      })
+      .from(agentEmployees)
+      .where(and(
+        eq(agentEmployees.org_id, params.orgId),
+        eq(agentEmployees.is_active, true),
+        eq(agentEmployees.is_deleted, false),
+        ne(agentEmployees.runtime_kind, 'defty_system'),
+        employeeNotPostingOnlyCondition(),
       ));
-  return { employeeIds: targets.map((employee) => employee.id), isDirect };
+    const targets = employees.filter((employee) => (
+      targetUserIds.has(employee.user_id)
+      && (!accessibleUserIds || accessibleUserIds.has(employee.user_id))
+    ));
+    return { employeeIds: targets.map((employee) => employee.id), isDirect, followed: false };
+  }
+
+  // 3) Implicit single-employee thread follow-up for unaddressed thread replies.
+  if (params.parentId) {
+    const follow = await resolveEmployeeThreadFollowTarget({
+      orgId: params.orgId,
+      spaceId: params.spaceId,
+      parentId: params.parentId,
+      actorUserId: params.actorUserId,
+      actorIsAgent: params.actorIsAgent,
+      content: params.content,
+      mentionedUserIds: params.mentionedUserIds,
+      notice: params.notice,
+      excludeMessageId: params.messageId,
+      spaceType: space.type,
+      accessibleUserIds,
+    });
+    if (follow.followEmployeeId) {
+      return { employeeIds: [follow.followEmployeeId], isDirect: false, followed: true };
+    }
+  }
+
+  return { employeeIds: [], isDirect: false, followed: false };
 }
 
 /**
@@ -104,6 +147,7 @@ export async function enqueueAgentEmployeeMessageJobs(
       orgId: params.orgId,
       employeeId,
       isDM: targets.isDirect,
+      ...(targets.followed ? { followed: true } : {}),
     }, {
       orgId: params.orgId,
       dedupeKey: `agent-employee-message:${params.messageId}:${employeeId}`,
@@ -128,10 +172,14 @@ export async function dispatchAgentEmployeeMessage(params: TargetParams & {
   try {
     const targets = await resolveAgentEmployeeMessageTargets(params);
     await enqueueAgentEmployeeMessageJobs(targets, params, params.executor);
-    return { queuedEmployeeIds: targets.employeeIds, isDirect: targets.isDirect };
+    return {
+      queuedEmployeeIds: targets.employeeIds,
+      isDirect: targets.isDirect,
+      followed: targets.followed ?? false,
+    };
   } catch (err) {
     if (params.throwOnFailure) throw err;
     console.error('[dispatch-agent-message] enqueue failed:');
-    return { queuedEmployeeIds: [], isDirect: false };
+    return { queuedEmployeeIds: [], isDirect: false, followed: false };
   }
 }

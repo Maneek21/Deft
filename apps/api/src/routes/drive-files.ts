@@ -41,6 +41,11 @@ import {
   restoreDriveFile, starDriveFile, trashDriveFile, unstarDriveFile, updateDriveFile, type StoredUpload,
 } from '../lib/drive-files.js';
 import { driveFilesEnabled } from '../lib/drive-files-flag.js';
+import {
+  McpDriveUploadError,
+  peekMcpDriveUploadSlotUserId,
+  receiveMcpDriveUpload,
+} from '../lib/mcp-drive-upload.js';
 import { pdfViewerEnabled } from '../lib/pdf-viewer-flag.js';
 import { logRouteFailure } from '../lib/log-metadata.js';
 import { answeringRouteTemplate } from '../lib/telemetry/route-templates.js';
@@ -186,8 +191,8 @@ async function receive<T>(c: Context, header: { size: number; name: string; type
 }
 
 /** Runs `work` holding one of the caller's upload slots (429 when they or the server have too many running). */
-async function withUploadSlot(c: Context, work: () => Promise<Response>): Promise<Response> {
-  const release = takeDriveUploadSlot(c.get('user').id);
+async function withUploadSlot(c: Context, work: () => Promise<Response>, userId?: string): Promise<Response> {
+  const release = takeDriveUploadSlot(userId ?? c.get('user').id);
   if (!release) {
     c.header('Retry-After', '5');
     return refuse(c, { status: 429, code: 'TOO_MANY_UPLOADS', message: 'Too many uploads are running. Wait for one to finish.' });
@@ -233,6 +238,64 @@ driveFileRoutes.post('/:id/versions', async (c) => {
       return failed(c, error, 'upload the new version');
     }
   });
+});
+
+// PUT /api/drive-files/mcp-upload/:uploadId: stage raw binary bytes for an MCP
+// Drive upload outside model context (prepared by `drive_upload_prepare`,
+// committed by `drive_upload_finalize`).
+//
+// Auth note: `/api/drive-files` is mounted behind the API request gate and
+// `authMiddleware` in `src/index.ts`. Callers (curl / host workers) send:
+//   PUT /api/drive-files/mcp-upload/<upload_id>
+//   Authorization: Bearer <web_jwt>
+//   X-Deft-Upload-Token: <upload_token>    (preferred; `?token=` also accepted, never logged)
+//   Content-Type: <mime_type>
+//   Content-Length: <size_bytes>
+// Both the HMAC-signed upload ticket AND the authenticated user (when present
+// on `c.get('user')`) are verified before bytes are staged under `withUploadSlot`.
+driveFileRoutes.put('/mcp-upload/:uploadId', async (c) => {
+  const uploadId = c.req.param('uploadId');
+  const token = c.req.header('X-Deft-Upload-Token')?.trim() || c.req.query('token')?.trim() || '';
+  if (!token) {
+    return c.json({ error: 'X-Deft-Upload-Token header is required', code: 'MISSING_UPLOAD_TOKEN' }, 401);
+  }
+  const rawLength = c.req.header('Content-Length');
+  let declaredLength: number | null = null;
+  if (rawLength !== undefined) {
+    if (!/^\d{1,12}$/.test(rawLength.trim())) {
+      return refuse(c, { status: 411, code: 'LENGTH_REQUIRED', message: 'Send a valid Content-Length header' });
+    }
+    declaredLength = Number(rawLength.trim());
+    if (declaredLength > MAX_ATTACHMENT_BYTES) {
+      return refuse(c, { status: 413, code: 'FILE_TOO_LARGE', message: `A file can be at most ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB` });
+    }
+  }
+  const authenticatedUser = c.get('user') ?? null;
+  const slotUserId = authenticatedUser?.id ?? peekMcpDriveUploadSlotUserId(uploadId, token);
+  const runReceive = async (): Promise<Response> => {
+    try {
+      const body = c.req.raw.body ?? new ReadableStream<Uint8Array>({ start: (controller) => controller.close() });
+      const staged = await receiveMcpDriveUpload(
+        uploadId,
+        token,
+        body,
+        c.req.header('Content-Type') ?? undefined,
+        {
+          declaredLength,
+          signal: c.req.raw.signal,
+          authenticatedUser,
+        },
+      );
+      return c.json({ upload: staged }, 200);
+    } catch (error) {
+      if (error instanceof McpDriveUploadError) {
+        return c.json({ error: error.message, code: error.code }, error.status);
+      }
+      return failed(c, error, 'stage the MCP upload');
+    }
+  };
+  if (!slotUserId) return runReceive();
+  return withUploadSlot(c, runReceive, slotUserId);
 });
 
 // ---------------------------------------------------------------------------

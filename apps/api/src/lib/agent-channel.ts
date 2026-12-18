@@ -194,6 +194,7 @@ export type AgentChannelEventKind =
   | 'task.assigned'
   | 'task.commented'
   | 'task.status_changed'
+  | 'document.commented'
   | 'approval.resolved'
   | 'certification.challenge'
   | 'heartbeat.tick'

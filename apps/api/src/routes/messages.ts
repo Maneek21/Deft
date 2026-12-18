@@ -535,6 +535,7 @@ messageRoutes.post('/:spaceId', async (c) => {
       content: normalizedContent,
       mentionedUserIds,
       notice,
+      parentId: parsed.data.parent_id ?? null,
     });
 
     let messageAttachments: MessageAttachment[] = [];

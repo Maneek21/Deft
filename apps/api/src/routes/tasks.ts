@@ -26,7 +26,12 @@ import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { allowedNextStatuses, isValidTransition } from '../lib/task-status-machine.js';
 import { getProjectResolvedConfig } from '../lib/project-resolved-config.js';
 import { detectBlocksCycle } from '../lib/task-dependency.js';
-import { dispatchAgentEmployeeTask, publishTaskChannelEventForAssignee } from '../lib/dispatch-agent-task.js';
+import {
+  dispatchAgentEmployeeTask,
+  extractMentionedAgentUserIds,
+  publishTaskChannelEventForAssignee,
+  publishTaskCommentMentionsForEmployees,
+} from '../lib/dispatch-agent-task.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
 import { resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
@@ -260,10 +265,10 @@ async function dispatchMentionNotifications(params: {
   taskPrefix: string;
   taskNumber: number;
   surface: 'description' | 'comment';
-}) {
+}): Promise<string[]> {
   const { content, taskId, orgId, authorId, authorName, taskPrefix, taskNumber, surface } = params;
   const mentionedIds = await resolveMentions(content, orgId, authorId);
-  if (mentionedIds.length === 0) return;
+  if (mentionedIds.length === 0) return [];
 
   const taskRef = `${taskPrefix}-${taskNumber}`;
   const link = `/tasks?task=${taskRef}`;
@@ -292,6 +297,7 @@ async function dispatchMentionNotifications(params: {
       console.error('Failed to create mention notification:');
     }
   }
+  return mentionedIds;
 }
 
 /**
@@ -1480,6 +1486,8 @@ taskRoutes.post('/:id/comments', async (c) => {
 
     // Notify task assignee about the comment (if not the commenter) and
     // dispatch `mention` notifications for any @-mentions in the body.
+    let commentProjectPrefix: string | null | undefined;
+    let resolvedPlainMentionIds: string[] = [];
     try {
       const [commentedTask] = await db.select({ assignee_id: tasks.assignee_id, number: tasks.number, title: tasks.title, project_id: tasks.project_id })
         .from(tasks).where(eq(tasks.id, taskId)).limit(1);
@@ -1487,6 +1495,7 @@ taskRoutes.post('/:id/comments', async (c) => {
         .from(projects)
         .where(eq(projects.id, commentedTask?.project_id ?? ''))
         .limit(1);
+      commentProjectPrefix = proj?.prefix ?? null;
       const prefix = proj?.prefix || '';
       const number = commentedTask?.number ?? 0;
       const taskId_str = `${prefix}-${number}`;
@@ -1508,7 +1517,7 @@ taskRoutes.post('/:id/comments', async (c) => {
 
       // Task 6.4 — mention notifications for this comment.
       if (commentedTask) {
-        await dispatchMentionNotifications({
+        resolvedPlainMentionIds = await dispatchMentionNotifications({
           content: parsed.data.content,
           taskId,
           orgId: user.org_id,
@@ -1523,12 +1532,35 @@ taskRoutes.post('/:id/comments', async (c) => {
       console.error('Comment notification error:');
     }
 
+    const mentionedAgentUserIds = await extractMentionedAgentUserIds({
+      orgId: user.org_id,
+      content: parsed.data.content,
+      actorUserId: user.id,
+      extraUserIds: resolvedPlainMentionIds,
+    });
+    const mentionDispatch = await publishTaskCommentMentionsForEmployees({
+      orgId: user.org_id,
+      task,
+      commentId: comment!.id,
+      content: parsed.data.content,
+      mentionedUserIds: mentionedAgentUserIds,
+      actorUserId: user.id,
+      projectPrefix: commentProjectPrefix,
+      extraPayload: {
+        commenter_id: user.id,
+        commenter_name: userData?.name ?? null,
+      },
+    });
+
     await publishTaskChannelEventForAssignee({
       orgId: user.org_id,
       task,
       actorUserId: user.id,
       kind: 'task.commented',
       idempotencyKey: `comment:${comment!.id}`,
+      projectPrefix: commentProjectPrefix,
+      skipEmployeeIds: mentionDispatch.publishedEmployeeIds,
+      skipUserIds: mentionDispatch.publishedUserIds,
       payload: {
         comment_id: comment!.id,
         commenter_id: user.id,
