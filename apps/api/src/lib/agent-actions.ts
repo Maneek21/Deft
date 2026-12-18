@@ -43,6 +43,7 @@ import { assertScheduleRoom } from './workspace-limits.js';
 import { resolveSpaceTarget } from './resolve-space-target.js';
 import { createTaskBundle, loadCommittedTaskBundleRows, summarizeCreatedTaskBundle } from './task-bundle.js';
 import { bulkUpdateTasks, BulkTaskUpdateError } from './task-bulk-update.js';
+import { spawnNextRecurringTaskIfNeeded } from './task-recurrence-service.js';
 import { isTaskPriority, isTaskStatus, TASK_STATUS_MESSAGE } from './task-priority.js';
 import {
   agentToolPolicyError,
@@ -2237,6 +2238,13 @@ export async function executeAction(
 
         const oldStatus = existing.status;
         await db.update(tasks).set({ status: params.new_status }).where(eq(tasks.id, taskId));
+        if (params.new_status !== oldStatus) {
+          await spawnNextRecurringTaskIfNeeded({
+            task: existing,
+            nextStatus: params.new_status,
+            actorUserId: userId,
+          });
+        }
 
         await db.insert(taskActivity).values({
           org_id: orgId,

@@ -1298,7 +1298,7 @@ function buildCertificationPrompt(
   return [
     `You are ${employee.name}, a BYOA employee in Deft.`,
     prefixNote,
-    `Use caller_employee_slug exactly as "${employee.slug}" on every Deft MCP tool call.`,
+    `Your employee identity ("${employee.slug}") is bound automatically by Deft from your MCP bearer token.`,
     `Call these tools now: ${toolNames.join(', ')}.`,
     `When ${runtimeToolName(runtimeKind, 'task_query')} returns a task, confirm it includes allowed_next_statuses; do not mutate the task.`,
     `When ${runtimeToolName(runtimeKind, 'module_list')} returns an enabled module, call ${runtimeToolName(runtimeKind, 'module_schema_get')} for it and inspect the exact create/update input schemas and collection examples; do not create or update a record. An empty module list is valid.`,
@@ -1454,7 +1454,7 @@ export function buildRuntimeSetup(
     setup_steps: [
       'Connect the runtime to the Deft MCP endpoint with its bearer token.',
       'Connect the runtime to the Deft Agent Channel endpoint with its channel token for live message/task delivery.',
-      'Pass caller_employee_slug on every Deft MCP tool call.',
+      'Deft binds your employee identity automatically from the employee MCP bearer token.',
       'Use memory_recall for Deft wiki context; wiki_search is accepted as a compatibility alias.',
       'Run certification before assigning real work.',
     ],
@@ -1464,7 +1464,7 @@ export function buildRuntimeSetup(
     certification_prompt: certificationPrompt,
     troubleshooting: [
       'If the MCP endpoint is reachable but certification is pending, check whether the runtime actually called the required tools.',
-      'If every call fails with caller slug errors, verify caller_employee_slug matches the employee slug exactly.',
+      'If calls fail with authentication errors, verify you are using this employee\'s own MCP bearer token.',
       'Use memory_recall for wiki context; wiki_search exists only for compatibility with older/native wording.',
     ],
   };
@@ -1478,7 +1478,7 @@ function certificationInstructions(
   const required = setup.tool_call_names.join(', ');
   return [
     `Connect the runtime to ${mcpEndpointUrl()} with its bearer token.`,
-    `Use caller_employee_slug exactly as "${employee.slug}" on every tool call.`,
+    `Deft automatically binds your employee identity ("${employee.slug}") from this employee's MCP bearer token.`,
     `Run these Deft MCP tools: ${required}.`,
     `Include this exact challenge nonce in record_conversation_turn and record_decision: ${nonce}.`,
     'For task_query, search for any active task or request a small list, and confirm returned tasks expose allowed_next_statuses. Do not mutate task state during certification.',
@@ -3371,23 +3371,40 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
 
     const nonce = `deft-channel-${employee.slug}-${crypto.randomBytes(4).toString('hex')}`;
-    // A test event wakes the agent: the choke point decides.
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, (tx) => publishAgentChannelEvent({
-      executor: tx,
-      orgId: user.org_id,
-      employeeId: employee.id,
-      kind: 'certification.challenge',
-      sourceKind: 'certification',
-      sourceId: id,
-      actorUserId: user.id,
-      idempotencyKey: `channel-certification:${nonce}`,
-      payload: {
-        nonce,
-        employee_slug: employee.slug,
-        instruction: 'Acknowledge this event, then reply through /api/agent-channel/v1/reply with the nonce in the message.',
-        expected_reply_contains: nonce,
-      },
-    }));
+    const conversationId = crypto.randomUUID();
+    // A test event wakes the agent: the choke point decides, and the reply
+    // lands in a private conversation scoped to the initiating operator and
+    // this employee so /api/agent-channel/v1/reply has a real destination.
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, async (tx) => {
+      await ensureAgentConversationSpace({
+        executor: tx,
+        orgId: user.org_id,
+        userId: user.id,
+        agentUserId: employee.user_id,
+        conversationId,
+        title: `${employee.name} channel test`,
+      });
+      return publishAgentChannelEvent({
+        executor: tx,
+        orgId: user.org_id,
+        employeeId: employee.id,
+        kind: 'certification.challenge',
+        sourceKind: 'certification',
+        sourceId: conversationId,
+        spaceId: conversationId,
+        actorUserId: user.id,
+        idempotencyKey: `channel-certification:${nonce}`,
+        payload: {
+          nonce,
+          employee_slug: employee.slug,
+          is_dm: true,
+          parent_id: null,
+          space_id: conversationId,
+          instruction: 'Acknowledge this event, then reply through /api/agent-channel/v1/reply with the nonce in the message.',
+          expected_reply_contains: nonce,
+        },
+      });
+    });
     if (!managed.ok) return managementRefused(c, managed);
     const { event, created } = managed.value;
 
@@ -3396,6 +3413,8 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
       created,
       event,
       nonce,
+      conversation_id: conversationId,
+      space_id: conversationId,
       channel_endpoint_url: agentChannelEndpointUrl(),
       instructions: [
         `Connect with Authorization: Bearer <channel-token> at ${agentChannelEndpointUrl()}.`,

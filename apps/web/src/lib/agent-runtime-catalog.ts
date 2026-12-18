@@ -31,7 +31,7 @@ export const AGENT_RUNTIMES: AgentRuntime[] = [
     transports: ['MCP streamable HTTP'],
     setupNotes: [
       'Add Deft as an MCP server in the Codex runtime.',
-      'Tell the runtime its Deft caller slug after connection.',
+      'Connect with this employee\'s MCP bearer token; Deft binds its identity automatically.',
       'Use memory_recall for Deft wiki context; wiki_search is accepted as a compatibility alias.',
       'Run certification from the Developer tab before assigning work.',
     ],
@@ -58,7 +58,7 @@ export const AGENT_RUNTIMES: AgentRuntime[] = [
     ],
     certificationTools: ['platform_context', 'task_query', 'ping_alive', 'record_conversation_turn', 'record_decision'],
     caveats: [
-      'OpenClaw may need explicit instruction to include caller_employee_slug on every tool call.',
+      'Deft binds employee identity automatically from the employee MCP bearer token; keep one token per employee.',
       'Do not ask OpenClaw to rewrite its SOUL/identity during onboarding unless the customer wants that.',
     ],
     ownsIdentity: true,
@@ -121,7 +121,7 @@ export const AGENT_RUNTIMES: AgentRuntime[] = [
     transports: ['MCP streamable HTTP'],
     setupNotes: [
       'Connect to Deft MCP over HTTP with the bearer token.',
-      'Pass caller_employee_slug on each tool call.',
+      'Deft binds your employee identity automatically from the employee MCP bearer token.',
       'Use memory_recall for Deft wiki context; wiki_search is accepted as a compatibility alias.',
       'Run certification before adding the employee to real workflows.',
     ],

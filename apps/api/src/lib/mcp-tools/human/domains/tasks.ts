@@ -16,6 +16,7 @@ import { queryCompactTasks, type CompactTaskQuery } from '../../../task-compact-
 import { readableSpaceSql } from '../../../space-membership.js';
 import { resolveProjectTargetFromRows } from '../../../resolve-project-target.js';
 import { dispatchAgentEmployeeTask, publishTaskChannelEventForAssignee } from '../../../dispatch-agent-task.js';
+import { spawnNextRecurringTaskIfNeeded } from '../../../task-recurrence-service.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
 import { projectLifecycleRefusal, projectLifecycleWriteCondition } from '../../../project-lifecycle.js';
@@ -449,6 +450,13 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
         new_value: entry.new_value,
       })));
     }
+    if (typeof updates.status === 'string' && updates.status !== existingTask.status) {
+      await spawnNextRecurringTaskIfNeeded({
+        task,
+        nextStatus: updates.status,
+        actorUserId: ctx.user_id,
+      });
+    }
     const assigneeChanged = 'assignee_id' in updates && updates.assignee_id !== existingTask.assignee_id;
     if (assigneeChanged && task.assignee_id) {
       await dispatchAgentEmployeeTask({
@@ -505,6 +513,11 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
       field: 'status',
       old_value: existingTask.status,
       new_value: status,
+    });
+    await spawnNextRecurringTaskIfNeeded({
+      task,
+      nextStatus: status,
+      actorUserId: ctx.user_id,
     });
     await publishTaskChannelEventForAssignee({
       orgId: ctx.org_id,

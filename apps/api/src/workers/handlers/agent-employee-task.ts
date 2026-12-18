@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { logId } from '../../lib/log-metadata.js';
 // Handler: agent-employee-task — processes task assignments to agent employees.
 //
@@ -24,10 +25,33 @@ interface AgentEmployeeTaskData {
   orgId: string;
   employeeId: string;
   assignedBy: string;
+  assignmentRevisionId?: string;
+  occurrenceId?: string;
+}
+
+function nonEmptyId(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+export function buildTaskAssignmentIdempotencyKey(params: {
+  taskId: string;
+  employeeId: string;
+  assignmentRevisionId: string;
+}): string {
+  return `task:${params.taskId}:assigned:${params.employeeId}:rev:${params.assignmentRevisionId}`;
 }
 
 export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
-  const { taskId, orgId, employeeId, assignedBy } = job.data as AgentEmployeeTaskData;
+  const {
+    taskId,
+    orgId,
+    employeeId,
+    assignedBy,
+    assignmentRevisionId: rawRevisionId,
+    occurrenceId: rawOccurrenceId,
+  } = job.data as AgentEmployeeTaskData;
+  const assignmentRevisionId = nonEmptyId(rawRevisionId) ?? nonEmptyId(job.id) ?? crypto.randomUUID();
+  const occurrenceId = nonEmptyId(rawOccurrenceId) ?? taskId;
 
   console.log(`[agent-employee-task] Queueing task ${logId(taskId)} for employee ${logId(employeeId)}`);
 
@@ -56,6 +80,7 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
     description: tasks.description,
     priority: tasks.priority,
     status: tasks.status,
+    recurrence_source_id: tasks.recurrence_source_id,
   })
     .from(tasks)
     .innerJoin(projects, and(
@@ -82,38 +107,16 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
     return;
   }
 
-  // 3. Queue an agent_actions fallback and publish a live Agent Channel
-  // event. The assigning user is recorded for the handoff audit trail.
+  // 3. Publish the durable Agent Channel event keyed by assignment revision so
+  // a new assignment to the same employee always delivers while a retry of the
+  // same job deduplicates cleanly without creating duplicate actions/activity.
   try {
-    const [actionRow] = await db.insert(agentActions).values({
-      org_id: orgId,
-      user_id: assignedBy,
-      agent_employee_id: employeeId,
-      source: 'task_assignment',
-      action: 'task_assigned',
-      params: {
-        task_id: task.id,
-        title: task.title,
-        description: task.description ?? null,
-        priority: task.priority,
-        status: task.status,
-      },
-      approval_tier: 'auto',
-      approval_status: 'pending',
-    }).returning({ id: agentActions.id });
-
-    await db.insert(taskActivity).values({
-      org_id: orgId,
-      task_id: task.id,
-      user_id: assignedBy,
-      action: 'agent_handoff_queued',
-      field: 'assignee_id',
-      old_value: null,
-      new_value: employee.user_id,
-      agent_action_id: actionRow?.id ?? null,
-      acting_agent_employee_id: employeeId,
+    const candidateActionId = crypto.randomUUID();
+    const idempotencyKey = buildTaskAssignmentIdempotencyKey({
+      taskId: task.id,
+      employeeId,
+      assignmentRevisionId,
     });
-
     const published = await publishAgentChannelEvent({
       orgId,
       employeeId,
@@ -121,7 +124,7 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
       sourceKind: 'task',
       sourceId: task.id,
       actorUserId: assignedBy,
-      idempotencyKey: `task:${task.id}:assigned:${employeeId}`,
+      idempotencyKey,
       payload: {
         task_id: task.id,
         title: task.title,
@@ -130,24 +133,75 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
         status: task.status,
         assigned_by: assignedBy,
         assignee_user_id: employee.user_id,
-        pending_action_id: actionRow?.id ?? null,
+        pending_action_id: candidateActionId,
+        assignment_revision_id: assignmentRevisionId,
+        occurrence_id: occurrenceId,
+        recurrence_source_id: task.recurrence_source_id ?? null,
       },
     });
-    // Pull clients must resolve task authority through a canonical event,
-    // including an idempotent publication replay. An unbound intermediate or
-    // legacy task_assigned row stays hidden; params are never authorization.
-    if (actionRow?.id && published.event?.id
+    const validChannelEvent = Boolean(
+      published.event?.id
       && published.event.org_id === orgId
       && published.event.agent_employee_id === employeeId
       && published.event.source_kind === 'task'
       && published.event.source_id === task.id
-      && published.event.kind === 'task.assigned') {
-      await db.update(agentActions).set({ channel_event_id: published.event.id }).where(and(
-        eq(agentActions.id, actionRow.id),
-        eq(agentActions.org_id, orgId),
-        eq(agentActions.agent_employee_id, employeeId),
-        eq(agentActions.action, 'task_assigned'),
-      ));
+      && published.event.kind === 'task.assigned',
+    );
+    if (!validChannelEvent || !published.event) {
+      return;
+    }
+
+    let existingAction: { id: string } | undefined;
+    if (!published.created) {
+      [existingAction] = await db.select({ id: agentActions.id })
+        .from(agentActions)
+        .where(and(
+          eq(agentActions.org_id, orgId),
+          eq(agentActions.agent_employee_id, employeeId),
+          eq(agentActions.channel_event_id, published.event.id),
+          eq(agentActions.action, 'task_assigned'),
+        ))
+        .limit(1);
+    }
+
+    if (!existingAction) {
+      const eventPayload = published.event.payload && typeof published.event.payload === 'object'
+        ? published.event.payload as Record<string, unknown>
+        : {};
+      const actionId = nonEmptyId(eventPayload.pending_action_id) ?? candidateActionId;
+      const [actionRow] = await db.insert(agentActions).values({
+        id: actionId,
+        org_id: orgId,
+        user_id: assignedBy,
+        agent_employee_id: employeeId,
+        channel_event_id: published.event.id,
+        source: 'task_assignment',
+        action: 'task_assigned',
+        params: {
+          task_id: task.id,
+          title: task.title,
+          description: task.description ?? null,
+          priority: task.priority,
+          status: task.status,
+          assignment_revision_id: assignmentRevisionId,
+          occurrence_id: occurrenceId,
+          recurrence_source_id: task.recurrence_source_id ?? null,
+        },
+        approval_tier: 'auto',
+        approval_status: 'pending',
+      }).returning({ id: agentActions.id });
+
+      await db.insert(taskActivity).values({
+        org_id: orgId,
+        task_id: task.id,
+        user_id: assignedBy,
+        action: 'agent_handoff_queued',
+        field: 'assignee_id',
+        old_value: null,
+        new_value: employee.user_id,
+        agent_action_id: actionRow?.id ?? null,
+        acting_agent_employee_id: employeeId,
+      });
     }
   } catch (err) {
     console.error(`[agent-employee-task] failed to queue task ${logId(taskId)} for ${logId(employeeId)}:`

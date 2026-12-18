@@ -16,6 +16,7 @@ import { logId } from './log-metadata.js';
  * Best-effort: errors are logged, never thrown — a failed enqueue must
  * not roll back the task write.
  */
+import crypto from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { db } from './db.js';
 import { agentEmployees, projects, tasks, users } from '@deft/db/schema';
@@ -35,8 +36,15 @@ export async function dispatchAgentEmployeeTask(params: {
   assignedBy: string;
   /** Same key, same assignment: a repeated dispatch enqueues nothing new. */
   dedupeKey?: string;
+  /** Distinguishes a new assignment to the same employee from a retry of an existing job. */
+  assignmentRevisionId?: string;
+  /** Stable identifier for this task occurrence (defaults to taskId). */
+  occurrenceId?: string;
 }): Promise<AgentTaskDispatchResult> {
   const { taskId, orgId, assigneeUserId, assignedBy } = params;
+  const assignmentRevisionId = params.assignmentRevisionId?.trim()
+    || (params.dedupeKey?.trim() ? `dedupe:${params.dedupeKey.trim()}` : crypto.randomUUID());
+  const occurrenceId = params.occurrenceId?.trim() || taskId;
   try {
     const [assigneeUser] = await db
       .select({
@@ -80,6 +88,8 @@ export async function dispatchAgentEmployeeTask(params: {
         orgId,
         employeeId: assigneeUser.agent_employee_id,
         assignedBy,
+        assignmentRevisionId,
+        occurrenceId,
       }, params.dedupeKey ? { dedupeKey: params.dedupeKey } : undefined);
       return { queued: true, employeeId: assigneeUser.agent_employee_id };
     }

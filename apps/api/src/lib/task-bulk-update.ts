@@ -13,6 +13,7 @@ import { taskPrioritySchema, taskStatusSchema } from './task-priority.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import { resolveAssignableAssigneeId } from './resolve-assignee.js';
+import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded } from './task-recurrence-service.js';
 import { isValidTransition } from './task-status-machine.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { emitToUser, emitOrgTaskEvent } from '../socket.js';
@@ -74,6 +75,9 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     due_date: tasks.due_date,
     start_date: tasks.start_date,
     estimation: tasks.estimation,
+    recurrence: tasks.recurrence,
+    created_by: tasks.created_by,
+    metadata: tasks.metadata,
   })
     .from(tasks)
     .innerJoin(projects, eq(tasks.project_id, projects.id))
@@ -204,6 +208,18 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     }
     if (activityRows.length) await tx.insert(taskActivity).values(activityRows);
   });
+
+  if (isRecurrenceTerminalStatus(updates.status)) {
+    for (const task of targetTasks) {
+      if (task.recurrence && task.status !== updates.status) {
+        await spawnNextRecurringTaskIfNeeded({
+          task,
+          nextStatus: updates.status,
+          actorUserId: actor.userId,
+        });
+      }
+    }
+  }
 
   const assignedIds = targetTasks
     .filter((task) => updates.assignee_id !== undefined && task.assignee_id !== nextAssigneeId)

@@ -43,7 +43,7 @@ import {
 } from '../lib/task-table-query.js';
 import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../lib/task-bulk-update.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
-import { computeNextRecurrenceDate } from '../lib/task-recurrence.js';
+import { restrictionForCopy, spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
 
@@ -202,19 +202,8 @@ async function getVisibleTaskForOrg(taskId: string, orgId: string, userId: strin
  * grant for a guest, so a guest watcher who may not see the original is not
  * named on the copy). Undefined for a task that is not restricted.
  */
-async function restrictionForCopy(task: { id: string; created_by: string | null; metadata: unknown }) {
-  if (!taskRestrictionMetadata(task.metadata)) return undefined;
-  const [coAssignees, watchers] = await Promise.all([
-    db.select({ user_id: taskAssignees.user_id }).from(taskAssignees).where(eq(taskAssignees.task_id, task.id)),
-    db.select({ user_id: taskWatchers.user_id }).from(taskWatchers).where(eq(taskWatchers.task_id, task.id)),
-  ]);
-  const seeingWatchers: string[] = [];
-  for (const { user_id: watcher } of watchers) {
-    const [seen] = await db.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.id, task.id), visibleTaskSql(watcher))).limit(1);
-    if (seen) seeingWatchers.push(watcher);
-  }
-  return taskRestrictionMetadata(task.metadata, [task.created_by, ...coAssignees.map((row) => row.user_id), ...seeingWatchers]);
-}
+// restrictionForCopy is shared via lib/task-recurrence-service.ts so REST,
+// MCP, reviewed agent writes, and bulk updates clone recurring tasks identically.
 
 /**
  * True when `parentId` may be a subtask's parent for `userId`: a live task of
@@ -2390,76 +2379,11 @@ taskRoutes.patch('/:id', async (c) => {
     }
 
     // After the task update is committed, check for recurring task
-    if (updateData.status && ['done', 'cancelled'].includes(updateData.status) && updatedTask?.recurrence) {
-      // A restricted task's next occurrence is hidden from the same people.
-      const restriction = await restrictionForCopy(updatedTask);
-      await db.transaction(async (tx) => {
-        // The updated task, locked: closing it twice at once, or closing it,
-        // reopening it and closing it again, makes one next occurrence.
-        const [recurringTask] = await tx.select().from(tasks).where(eq(tasks.id, taskId)).for('no key update');
-        if (!recurringTask?.recurrence) return;
-        const seriesId = recurringTask.recurrence_source_id || recurringTask.id;
-        const series = and(
-          eq(tasks.org_id, recurringTask.org_id),
-          or(eq(tasks.id, seriesId), eq(tasks.recurrence_source_id, seriesId)),
-        );
-        // Read in SQL: a JavaScript date drops the stored microseconds.
-        const madeAt = sql`(SELECT made.created_at FROM tasks made WHERE made.id = ${taskId})`;
-        const [later] = await tx.select({ id: tasks.id }).from(tasks)
-          .where(and(series, sql`${tasks.created_at} > ${madeAt}`, eq(tasks.is_deleted, false)))
-          .limit(1);
-        if (later) return;
-        // The next due date
-        const baseDue = recurringTask.due_date || new Date();
-        const [previous] = await tx.select({ due_date: tasks.due_date }).from(tasks)
-          .where(and(series, sql`${tasks.created_at} < ${madeAt}`, lt(tasks.due_date, baseDue)))
-          .orderBy(desc(tasks.created_at)).limit(1);
-        const nextDue = computeNextRecurrenceDate(new Date(baseDue), recurringTask.recurrence, previous?.due_date);
-
-        const nextNumber = await reserveNextTaskNumber({
-          projectId: recurringTask.project_id,
-          orgId: recurringTask.org_id,
-          executor: tx,
-        });
-
-        // Task 4.12 — clone-gap fix. The previous implementation only
-        // cloned scalar fields; we now also propagate parent_task_id and
-        // the full label set so the next occurrence inherits its full
-        // classification.
-        const [clone] = await tx.insert(tasks).values({
-          org_id: recurringTask.org_id,
-          project_id: recurringTask.project_id,
-          number: nextNumber,
-          title: recurringTask.title,
-          description: recurringTask.description,
-          status: 'todo',
-          priority: recurringTask.priority,
-          assignee_id: recurringTask.assignee_id,
-          due_date: nextDue,
-          estimation: recurringTask.estimation,
-          parent_task_id: recurringTask.parent_task_id,
-          recurrence: recurringTask.recurrence,
-          recurrence_source_id: seriesId,
-          created_by: user.id,
-          metadata: restriction,
-        }).returning({ id: tasks.id });
-
-        // Clone labels via the (task_id, label_id) composite PK. The
-        // onConflictDoNothing is defensive — duplicates should be
-        // impossible for a brand-new clone, but we'd rather no-op than
-        // 500 if the surrounding flow is ever retried.
-        if (clone) {
-          const sourceLabels = await tx.select({ label_id: taskLabels.label_id })
-            .from(taskLabels)
-            .where(eq(taskLabels.task_id, recurringTask.id));
-          if (sourceLabels.length > 0) {
-            await tx.insert(taskLabels)
-              .values(sourceLabels.map((l) => ({ task_id: clone.id, label_id: l.label_id })))
-              .onConflictDoNothing();
-          }
-        }
-
-        // reserveNextTaskNumber already advanced the project task counter.
+    if (updatedTask) {
+      await spawnNextRecurringTaskIfNeeded({
+        task: updatedTask,
+        nextStatus: updateData.status,
+        actorUserId: user.id,
       });
     }
 

@@ -57,6 +57,7 @@ import {
 } from '../employee-chat-post-guard.js';
 import { getProjectResolvedConfig } from '../project-resolved-config.js';
 import { allowedNextStatuses, isValidTransition } from '../task-status-machine.js';
+import { spawnNextRecurringTaskIfNeeded } from '../task-recurrence-service.js';
 import { enqueue, QUEUE_NAMES } from '../queues.js';
 import { resolveAssigneeWithMatches } from '../resolve-assignee.js';
 import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../task-bundle.js';
@@ -881,6 +882,12 @@ export async function executeTaskUpdate(
     }
 
     if (update.status && update.status !== existingTask.status) {
+      await spawnNextRecurringTaskIfNeeded({
+        task: row,
+        nextStatus: update.status,
+        actorUserId: shadowUserId,
+      });
+
       try {
         const matchingRules = await db
           .select({ id: workflowRules.id, trigger_config: workflowRules.trigger_config })
