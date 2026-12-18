@@ -8,9 +8,11 @@ import {
   getOrgAIConfigMasked,
   getReasonProviderReadiness,
   setOrgAPIKey,
+  setOrgHandleRoute,
   setOrgModelRoute,
   setOrgOllamaUrl,
   hasAnyAIProvider,
+  validateHandleRouteName,
   KEYED_AI_PROVIDERS,
   type LLMProvider,
   type LLMTask,
@@ -114,6 +116,22 @@ const updateSchema = z.object({
       extract: ModelRouteSchema.nullable().optional(),
     })
     .optional(),
+  handle_routes: z
+    .record(z.string().min(1).max(40), ModelRouteSchema.nullable())
+    .optional()
+    .superRefine((routes, ctx) => {
+      if (!routes) return;
+      for (const handle of Object.keys(routes)) {
+        const validation = validateHandleRouteName(handle);
+        if (!validation.ok) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [handle],
+            message: validation.reason,
+          });
+        }
+      }
+    }),
   ollama_url: z.string().nullable().optional(),
   embed: z
     .object({
@@ -142,6 +160,11 @@ function refusedAiAddress(data: z.infer<typeof updateSchema>): string | null {
   for (const t of TASKS) {
     const route = data.ai_models?.[t];
     if (route) decisions.push(aiProviderAddress(route.provider, route.baseUrl));
+  }
+  if (data.handle_routes) {
+    for (const route of Object.values(data.handle_routes)) {
+      if (route) decisions.push(aiProviderAddress(route.provider, route.baseUrl));
+    }
   }
   if (typeof data.embed?.base_url === 'string' && data.embed.base_url.trim()) {
     decisions.push(aiProviderAddress('openai', data.embed.base_url));
@@ -225,6 +248,13 @@ orgRoutes.put('/ai-config', async (c) => {
       const route = parsed.data.ai_models[t];
       if (route === undefined) continue; // not present in request — leave alone
       await setOrgModelRoute(user.org_id, t, route);
+    }
+  }
+
+  // Apply handle_routes updates. null = clear that handle route.
+  if (parsed.data.handle_routes) {
+    for (const [handle, route] of Object.entries(parsed.data.handle_routes)) {
+      await setOrgHandleRoute(user.org_id, handle, route);
     }
   }
 

@@ -17,7 +17,13 @@ import { db } from './db.js';
 import { DEFTY_EMAIL, ensureDeftyMembership } from './ensure-defty-membership.js';
 import { BROADCAST_HANDLES, parseMentions } from './mentions.js';
 import { hasCanonicalDeftyMention, removeLegacyMentionTokens } from './legacy-mention-tokens.js';
-import { getOrgAIConfig, resolveReasonProvider, type ResolvedReasonProvider } from './org-ai-config.js';
+import {
+  getOrgAIConfig,
+  resolveHandleRouteProvider,
+  resolveReasonProvider,
+  type ModelRoute,
+  type ResolvedReasonProvider,
+} from './org-ai-config.js';
 import { formatProviderUnavailableReply, normalizeWorkspaceHandleMentions } from './mention-handle-routing.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
 import { loadThreadFollowContext, shouldFollowThread } from './defty-thread-follow.js';
@@ -37,7 +43,80 @@ export type AgentReplyJobData = {
   orgName: string;
   content: string;
   followed?: true;
+  routedHandle?: string;
+  modelRouteOverride?: ModelRoute;
 };
+
+export type MatchedWorkspaceHandleRoute = {
+  handle: string;
+  route: ModelRoute;
+};
+
+const HANDLE_ROUTE_HANDOFF_TTL_MS = 30_000;
+const HANDLE_ROUTE_HANDOFF_MAX_ENTRIES = 500;
+type HandleRouteHandoffEntry = {
+  matched: MatchedWorkspaceHandleRoute;
+  expiresAt: number;
+};
+const recentNormalizedHandleRoutes = new Map<string, HandleRouteHandoffEntry[]>();
+
+function handleRouteHandoffKey(orgId: string, content: string): string {
+  return `${orgId}\0${content}`;
+}
+
+function pruneExpiredHandleRouteHandoffs(now = Date.now()): void {
+  for (const [key, entries] of recentNormalizedHandleRoutes) {
+    const active = entries.filter((entry) => entry.expiresAt > now);
+    if (active.length === 0) recentNormalizedHandleRoutes.delete(key);
+    else if (active.length !== entries.length) recentNormalizedHandleRoutes.set(key, active);
+  }
+}
+
+function recordNormalizedHandleRoute(
+  orgId: string,
+  normalizedContent: string,
+  matched: MatchedWorkspaceHandleRoute,
+): void {
+  const now = Date.now();
+  if (recentNormalizedHandleRoutes.size >= HANDLE_ROUTE_HANDOFF_MAX_ENTRIES) {
+    pruneExpiredHandleRouteHandoffs(now);
+    while (recentNormalizedHandleRoutes.size >= HANDLE_ROUTE_HANDOFF_MAX_ENTRIES) {
+      const oldestKey = recentNormalizedHandleRoutes.keys().next().value;
+      if (!oldestKey) break;
+      recentNormalizedHandleRoutes.delete(oldestKey);
+    }
+  }
+  const key = handleRouteHandoffKey(orgId, normalizedContent);
+  const existing = (recentNormalizedHandleRoutes.get(key) ?? []).filter((entry) => entry.expiresAt > now);
+  existing.push({ matched, expiresAt: now + HANDLE_ROUTE_HANDOFF_TTL_MS });
+  recentNormalizedHandleRoutes.set(key, existing);
+}
+
+function clearNormalizedHandleRoute(orgId: string, normalizedContent: string): void {
+  recentNormalizedHandleRoutes.delete(handleRouteHandoffKey(orgId, normalizedContent));
+}
+
+function consumeNormalizedHandleRoute(orgId: string, content: string): MatchedWorkspaceHandleRoute | null {
+  const key = handleRouteHandoffKey(orgId, content);
+  const entries = recentNormalizedHandleRoutes.get(key);
+  if (!entries || entries.length === 0) return null;
+  const now = Date.now();
+  const active = entries.filter((entry) => entry.expiresAt > now);
+  const next = active.shift() ?? null;
+  if (active.length === 0) recentNormalizedHandleRoutes.delete(key);
+  else recentNormalizedHandleRoutes.set(key, active);
+  return next?.matched ?? null;
+}
+
+function normalizeHandleRouteMap(routes: Record<string, ModelRoute> | undefined): Record<string, ModelRoute> {
+  if (!routes) return {};
+  const normalized: Record<string, ModelRoute> = {};
+  for (const [key, value] of Object.entries(routes)) {
+    const clean = key.trim().toLowerCase();
+    if (clean && value) normalized[clean] = value;
+  }
+  return normalized;
+}
 
 /** One agent-reply job per trigger message. The dedupe key is derived from the
  * message id, so a retried or replayed enqueue is absorbed by the queue's
@@ -79,7 +158,7 @@ async function resolveGroupMentionUserIds(content: string, orgId: string): Promi
 }
 
 export type NormalizedChatContent =
-  | { ok: true; content: string }
+  | { ok: true; content: string; matchedRoutes?: MatchedWorkspaceHandleRoute[] }
   | { ok: false; error: string; code: 'AMBIGUOUS_AGENT_MENTION' };
 
 /**
@@ -92,6 +171,7 @@ export type NormalizedChatContent =
  */
 export async function normalizeChatMentions(orgId: string, content: string): Promise<NormalizedChatContent> {
   let normalizedContent = content;
+  let matchedRoutes: MatchedWorkspaceHandleRoute[] = [];
   if (!hasCanonicalDeftyMention(normalizedContent)) {
     const hasLegacyAgent = /(^|[^\p{L}\p{M}\p{N}_])@(defty|deft|agent)\b/iu.test(normalizedContent);
     if (hasLegacyAgent) {
@@ -147,8 +227,8 @@ export async function normalizeChatMentions(orgId: string, content: string): Pro
     const remainingPlain = removeLegacyMentionTokens(normalizedContent);
     if (/(^|[^a-z0-9_])@[a-z0-9_-]/i.test(remainingPlain)) {
       const orgAiConfig = await getOrgAIConfig(orgId).catch(() => null);
-      const handleRoutes = orgAiConfig?.handle_routes;
-      if (handleRoutes && Object.keys(handleRoutes).length > 0) {
+      const handleRoutes = normalizeHandleRouteMap(orgAiConfig?.handle_routes);
+      if (Object.keys(handleRoutes).length > 0) {
         const hasConfiguredToken = Object.keys(handleRoutes).some((key) =>
           new RegExp(`(^|[^a-z0-9_])@${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9_-])`, 'i').test(remainingPlain),
         );
@@ -162,11 +242,80 @@ export async function normalizeChatMentions(orgId: string, content: string): Pro
             deftyUserId,
           });
           normalizedContent = routed.content;
+          matchedRoutes = routed.matchedRoutes;
         }
       }
     }
   }
-  return { ok: true, content: normalizedContent };
+  if (matchedRoutes.length > 0) {
+    recordNormalizedHandleRoute(orgId, normalizedContent, matchedRoutes[0]!);
+  } else if (hasCanonicalDeftyMention(normalizedContent)) {
+    clearNormalizedHandleRoute(orgId, normalizedContent);
+  }
+  return {
+    ok: true,
+    content: normalizedContent,
+    ...(matchedRoutes.length > 0 ? { matchedRoutes } : {}),
+  };
+}
+
+/**
+ * Detects an explicitly configured, collision-free workspace handle route
+ * directly from plain message text when `planDeftyWake` is invoked without
+ * prior `normalizeChatMentions` rewriting.
+ */
+async function detectWorkspaceHandleRouteInContent(
+  orgId: string,
+  content: string,
+): Promise<MatchedWorkspaceHandleRoute | null> {
+  const plainMentionScan = removeLegacyMentionTokens(content);
+  if (!/(^|[^a-z0-9_])@[a-z0-9_-]/i.test(plainMentionScan)) return null;
+  const orgAiConfig = await getOrgAIConfig(orgId).catch(() => null);
+  const handleRoutes = normalizeHandleRouteMap(orgAiConfig?.handle_routes);
+  if (Object.keys(handleRoutes).length === 0) return null;
+  const hasConfiguredToken = Object.keys(handleRoutes).some((key) =>
+    new RegExp(`(^|[^a-z0-9_])@${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9_-])`, 'i').test(plainMentionScan),
+  );
+  if (!hasConfiguredToken) return null;
+
+  const [agentIdentities, humanNames] = await Promise.all([
+    db
+      .select({
+        userId: agentEmployees.user_id,
+        name: agentEmployees.name,
+        slug: agentEmployees.slug,
+      })
+      .from(agentEmployees)
+      .innerJoin(users, eq(agentEmployees.user_id, users.id))
+      .where(and(
+        eq(agentEmployees.org_id, orgId),
+        eq(agentEmployees.is_active, true),
+      )),
+    db
+      .select({ name: users.name })
+      .from(orgMembers)
+      .innerJoin(users, eq(users.id, orgMembers.user_id))
+      .where(and(
+        eq(orgMembers.org_id, orgId),
+        eq(orgMembers.is_active, true),
+        eq(users.kind, 'human'),
+      )),
+  ]);
+  const activeEmployees = agentIdentities.flatMap((agent) => agent.userId ? [{
+    userId: agent.userId,
+    name: agent.name,
+    slug: agent.slug,
+  }] : []);
+  const competingHumanNames = humanNames.map((human) => human.name);
+  const deftyUserId = await ensureDeftyMembership(orgId);
+  const routed = normalizeWorkspaceHandleMentions({
+    content,
+    workspaceHandleRoutes: handleRoutes,
+    activeEmployees,
+    humanNames: competingHumanNames,
+    deftyUserId,
+  });
+  return routed.matchedRoutes[0] ?? null;
 }
 
 /** Direct `<@id|Name>` mentions plus active members of mentioned `@group` handles. */
@@ -226,6 +375,9 @@ export type DeftyWakeInput = {
   parentId?: string | null;
   /** A notice the post records (message-notice.ts): Defty never wakes for one. */
   notice?: string | null;
+  /** Optional explicit workspace handle route override (e.g. from normalizeChatMentions). */
+  routedHandle?: string;
+  modelRouteOverride?: ModelRoute;
 };
 
 export type DeftyWakePlan = {
@@ -234,12 +386,36 @@ export type DeftyWakePlan = {
   followSpaceType: string | null;
   providerReason: ResolvedReasonProvider | null;
   providerReady: boolean;
+  providerReasonMessage?: string;
   orgName: string;
+  routedHandle?: string;
+  modelRouteOverride?: ModelRoute;
 };
 
-async function resolveDeftyProvider(orgId: string) {
+async function resolveDeftyProvider(
+  orgId: string,
+  matchedRoute?: MatchedWorkspaceHandleRoute | null,
+) {
+  if (matchedRoute) {
+    const resolved = await resolveHandleRouteProvider(orgId, matchedRoute.handle, matchedRoute.route);
+    const providerReady = resolved.ready;
+    let orgName = 'Unknown';
+    if (providerReady) {
+      const [org] = await db.select({ name: orgs.name }).from(orgs).where(eq(orgs.id, orgId)).limit(1);
+      orgName = org?.name ?? 'Unknown';
+    }
+    return {
+      providerReason: resolved,
+      providerReady,
+      providerReasonMessage: resolved.reason,
+      orgName,
+      routedHandle: matchedRoute.handle,
+      modelRouteOverride: matchedRoute.route,
+    };
+  }
   const providerReason = await resolveReasonProvider(orgId);
-  const providerReady = Boolean(providerReason.apiKey) || providerReason.provider === 'ollama';
+  const providerReady = Boolean(providerReason.apiKey)
+    || (providerReason.provider === 'ollama' && Boolean(providerReason.baseUrl?.trim()));
   let orgName = 'Unknown';
   if (providerReady) {
     const [org] = await db.select({ name: orgs.name }).from(orgs).where(eq(orgs.id, orgId)).limit(1);
@@ -259,7 +435,15 @@ export async function planDeftyWake(input: DeftyWakeInput): Promise<DeftyWakePla
   // A notice (`/note`'s card) records what someone did; it asks Defty nothing, in a DM, by mention or in a thread.
   if (isAgentSilentNotice(input.notice)) return none;
   if (await isPrivateDeftySpace(input.orgId, input.spaceId)) return none;
-  const explicit = await resolveExplicitDeftyWake(input);
+
+  let matchedRoute: MatchedWorkspaceHandleRoute | null = input.routedHandle && input.modelRouteOverride
+    ? { handle: input.routedHandle.trim().toLowerCase(), route: input.modelRouteOverride }
+    : await detectWorkspaceHandleRouteInContent(input.orgId, input.content);
+
+  const explicit = Boolean(matchedRoute) || (await resolveExplicitDeftyWake(input));
+  if (!matchedRoute && explicit) {
+    matchedRoute = consumeNormalizedHandleRoute(input.orgId, input.content);
+  }
   if (!explicit) {
     if (!input.parentId) return none;
     const [spaceRow] = await db.select({ type: spaces.type })
@@ -271,7 +455,7 @@ export async function planDeftyWake(input: DeftyWakeInput): Promise<DeftyWakePla
     // concurrent follow-ups would otherwise exhaust the ordinary pool).
     return { ...none, followSpaceType: spaceRow.type, ...(await resolveDeftyProvider(input.orgId)) };
   }
-  return { explicit, followSpaceType: null, ...(await resolveDeftyProvider(input.orgId)) };
+  return { explicit, followSpaceType: null, ...(await resolveDeftyProvider(input.orgId, matchedRoute)) };
 }
 
 type WakeTransaction = CoreDatabaseTransaction;
@@ -281,6 +465,9 @@ export type DeftyWakeOutcome = {
   woke: boolean;
   providerReason: ResolvedReasonProvider | null;
   providerReady: boolean;
+  providerReasonMessage?: string;
+  routedHandle?: string;
+  modelRouteOverride?: ModelRoute;
 };
 
 /**
@@ -314,9 +501,18 @@ export async function enqueueDeftyWake(
         userId: input.userId,
         orgName: plan.orgName,
         content: input.content,
+        ...(plan.routedHandle ? { routedHandle: plan.routedHandle } : {}),
+        ...(plan.modelRouteOverride ? { modelRouteOverride: plan.modelRouteOverride } : {}),
       }, tx);
     }
-    return { woke: true, providerReason: plan.providerReason, providerReady: plan.providerReady };
+    return {
+      woke: true,
+      providerReason: plan.providerReason,
+      providerReady: plan.providerReady,
+      ...(plan.providerReasonMessage ? { providerReasonMessage: plan.providerReasonMessage } : {}),
+      ...(plan.routedHandle ? { routedHandle: plan.routedHandle } : {}),
+      ...(plan.modelRouteOverride ? { modelRouteOverride: plan.modelRouteOverride } : {}),
+    };
   }
   const none: DeftyWakeOutcome = { woke: false, providerReason: null, providerReady: false };
   const parentId = input.parentId;
@@ -363,14 +559,55 @@ export async function finishDeftyWake(
   input: DeftyWakeInput & { messageId: string },
 ): Promise<void> {
   if (!outcome?.woke || outcome.providerReady || !outcome.providerReason) return;
-  await postProviderUnavailableReply(outcome.providerReason, input).catch((err) => {
+  await postProviderUnavailableReply(
+    outcome.providerReason,
+    input,
+    outcome.routedHandle,
+    outcome.providerReasonMessage,
+  ).catch(() => {
     console.error('Failed to post Defty provider-unavailable reply:');
   });
+}
+
+const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
+  anthropic: 'Anthropic',
+  openai: 'OpenAI',
+  openrouter: 'OpenRouter',
+  ollama: 'Ollama',
+};
+
+export function formatRoutedHandleUnavailableReply(params: {
+  role: string | null | undefined;
+  handle: string;
+  provider: string;
+  model?: string | null;
+  reason?: string | null;
+}): string {
+  const isAdmin = params.role === 'owner' || params.role === 'admin';
+  const providerLabel = PROVIDER_DISPLAY_NAMES[params.provider] ?? params.provider;
+  const missingCredential = params.provider === 'ollama' ? 'Ollama endpoint' : `${providerLabel} API key`;
+  const detail = params.reason && /hosted Deft|custom address/i.test(params.reason)
+    ? params.reason
+    : `The @${params.handle} route targets ${providerLabel}${params.model ? ` (${params.model})` : ''}, but no usable ${missingCredential} is configured.`;
+  if (isAdmin) {
+    return [
+      `I cannot answer as @${params.handle} yet.`,
+      detail,
+      `Configure ${providerLabel} in Settings -> AI, or use Deft from your own AI app via Settings -> Personal AI connections.`,
+    ].join(' ');
+  }
+  return [
+    `I cannot answer as @${params.handle} yet.`,
+    detail,
+    `Ask a workspace admin to configure ${providerLabel} in Settings -> AI, or connect your own AI app via Settings -> Personal AI connections.`,
+  ].join(' ');
 }
 
 async function postProviderUnavailableReply(
   providerReason: ResolvedReasonProvider,
   input: DeftyWakeInput & { messageId: string },
+  routedHandle?: string,
+  providerReasonMessage?: string,
 ): Promise<void> {
   const [spaceRow] = await db.select({ type: spaces.type })
     .from(spaces)
@@ -387,21 +624,31 @@ async function postProviderUnavailableReply(
   const isDmLike = spaceRow?.type === 'dm' || spaceRow?.type === 'group_dm' || spaceRow?.type === 'agent_conversation';
   const replyParentId = isDmLike ? (input.parentId ?? null) : (input.parentId || input.messageId);
   const deftyUserId = await ensureDeftyMembership(input.orgId);
+  const content = routedHandle
+    ? formatRoutedHandleUnavailableReply({
+      role: senderMembership?.role ?? null,
+      handle: routedHandle,
+      provider: providerReason.provider,
+      model: providerReason.model,
+      reason: providerReasonMessage,
+    })
+    : formatProviderUnavailableReply({
+      role: senderMembership?.role ?? null,
+      provider: providerReason.provider,
+      model: providerReason.model,
+    });
   const [agentMessage] = await db.insert(messages).values({
     org_id: input.orgId,
     space_id: input.spaceId,
     user_id: deftyUserId,
-    content: formatProviderUnavailableReply({
-      role: senderMembership?.role ?? null,
-      provider: providerReason.provider,
-      model: providerReason.model,
-    }),
+    content,
     parent_id: replyParentId,
     metadata: {
       is_agent_reply: true,
       kind: 'defty_provider_unavailable',
       provider: providerReason.provider,
       model: providerReason.model,
+      ...(routedHandle ? { routed_handle: routedHandle, routed_model: `Defty · ${providerReason.model}` } : {}),
     } as never,
   }).returning();
 

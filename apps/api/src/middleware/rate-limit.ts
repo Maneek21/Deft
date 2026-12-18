@@ -87,6 +87,10 @@ const MCP_LIMIT_PER_MINUTE = positiveIntFromEnv(
   'DEFT_MCP_RATE_LIMIT_PER_MINUTE',
   isProduction ? 120 : 600,
 );
+const MCP_FAILED_AUTH_IP_LIMIT_PER_MINUTE = positiveIntFromEnv(
+  'DEFT_MCP_FAILED_AUTH_IP_RATE_LIMIT_PER_MINUTE',
+  isProduction ? 60 : 600,
+);
 const UPLOAD_LIMIT_PER_MINUTE = positiveIntFromEnv(
   'DEFT_UPLOAD_RATE_LIMIT_PER_MINUTE',
   isProduction ? 20 : 120,
@@ -227,19 +231,91 @@ export const agentChannelLimiter = withAuditBypass(rateLimiter({
   }, 429),
 }));
 
-// MCP bearer authentication may require bcrypt verification for legacy
-// employee tokens. Apply an IP budget before authentication so callers cannot
-// bypass the CPU guard by rotating random bearer strings.
-export const mcpLimiter = withAuditBypass(rateLimiter({
-  windowMs: 60 * 1000,
-  limit: MCP_LIMIT_PER_MINUTE,
-  standardHeaders: 'draft-7',
-  keyGenerator: ipKey,
-  handler: (c) => c.json({
-    error: 'MCP rate limit hit. Retry shortly.',
-    code: 'MCP_RATE_LIMITED',
-  }, 429),
-}));
+/**
+ * Derive the per-client rate-limit key for MCP requests:
+ * - Requests carrying a Bearer token are keyed by a SHA-256 hash of the bearer
+ *   token so distinct users behind a shared cloud egress IP (e.g. ChatGPT or
+ *   Anthropic connectors) do not trip each other's rate-limit budget.
+ * - Unauthenticated requests (missing or non-Bearer Authorization header) are
+ *   strictly keyed by the resolved client IP.
+ */
+export function createMcpRateLimitKey(
+  resolveIp: (c: Context) => string | Promise<string> = ipKey,
+): (c: Context) => Promise<string> {
+  return async (c: Context): Promise<string> => {
+    const authorization = c.req.header('authorization')?.trim();
+    const bearerMatch = authorization ? /^Bearer\s+(.+)$/i.exec(authorization) : null;
+    const token = bearerMatch?.[1]?.trim();
+    if (token) {
+      return `bearer:${createHash('sha256').update(token).digest('hex')}`;
+    }
+    return `ip:${await resolveIp(c)}`;
+  };
+}
+
+export const mcpRateLimitKey = createMcpRateLimitKey();
+
+export interface McpRateLimiterOptions {
+  limit?: number;
+  failedAuthIpLimit?: number;
+  windowMs?: number;
+  maxBuckets?: number;
+  now?: () => number;
+  resolveIp?: (c: Context) => string | Promise<string>;
+}
+
+// Authenticated MCP requests carrying a Bearer token are keyed per hashed
+// bearer token for shared-egress fairness, while unauthenticated requests
+// remain strictly IP-keyed. Failed authentication responses (HTTP 401) are
+// also capped per IP before reaching auth so callers cannot bypass pre-auth
+// brute-force / bcrypt CPU protection by rotating random bearer strings.
+export function createMcpRateLimiter(options: McpRateLimiterOptions = {}): MiddlewareHandler {
+  const windowMs = resolvePositiveOption(options.windowMs, 60 * 1000);
+  const clientLimit = resolvePositiveOption(options.limit, MCP_LIMIT_PER_MINUTE);
+  const failedAuthIpLimit = resolvePositiveOption(options.failedAuthIpLimit, MCP_FAILED_AUTH_IP_LIMIT_PER_MINUTE);
+  const maxBuckets = resolvePositiveOption(options.maxBuckets, 10_000);
+  const now = options.now ?? Date.now;
+  const resolveIp = options.resolveIp ?? ipKey;
+  const keyGenerator = createMcpRateLimitKey(resolveIp);
+  const failedByIp = new Map<string, FixedWindowBucket>();
+
+  const clientLimiter = rateLimiter({
+    windowMs,
+    limit: clientLimit,
+    standardHeaders: 'draft-7',
+    keyGenerator,
+    handler: (c) => c.json({
+      error: 'MCP rate limit hit. Retry shortly.',
+      code: 'MCP_RATE_LIMITED',
+    }, 429),
+  });
+
+  return withAuditBypass(async (c, next) => {
+    const clientIp = await resolveIp(c);
+    const currentNow = now();
+    const existing = failedByIp.get(clientIp);
+    if (existing) {
+      if (currentNow < existing.windowStart || currentNow - existing.windowStart >= windowMs) {
+        failedByIp.delete(clientIp);
+      } else if (existing.count >= failedAuthIpLimit) {
+        c.header('Retry-After', String(Math.max(1, Math.ceil((existing.windowStart + windowMs - currentNow) / 1000))));
+        return c.json({
+          error: 'MCP rate limit hit. Retry shortly.',
+          code: 'MCP_RATE_LIMITED',
+        }, 429);
+      }
+    }
+    const response = await clientLimiter(c, next);
+    if (response instanceof Response) {
+      return response;
+    }
+    if (c.res.status === 401) {
+      incrementFixedWindowBucket(failedByIp, clientIp, now(), windowMs, maxBuckets);
+    }
+  });
+}
+
+export const mcpLimiter = createMcpRateLimiter();
 
 // Per-user for uploads. 20/min lets a normal user paste a doc with images;
 // stops scripted abuse.

@@ -1,12 +1,13 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { ModelRouteSchema, type ModelRoute } from '@deft/shared';
 import { api } from '@/lib/api';
 import { loadAiConfig } from '@/lib/ai-config-load';
 import { useAuth } from '@/lib/auth-context';
 import { SettingsSectionNav } from '@/components/settings-section-nav';
-import { Database, Eye, EyeOff, KeyRound, Loader2, Mic, RotateCcw, Save, Server, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { AtSign, Database, Eye, EyeOff, KeyRound, Loader2, Mic, Plus, RotateCcw, Save, Server, SlidersHorizontal, Trash2 } from 'lucide-react';
 
 type Provider = 'anthropic' | 'openai' | 'openrouter' | 'ollama';
 type Task = 'classify' | 'summarize' | 'reason' | 'extract';
@@ -28,6 +29,7 @@ type TranscriptionConfig = {
 type AIConfig = {
   api_keys: Record<Provider, { configured: boolean; mask: string | null }>;
   ai_models: Partial<Record<Task, ModelRoute>>;
+  handle_routes?: Record<string, ModelRoute>;
   ollama_url: string | null;
   env_fallback: Record<Provider, boolean>;
   has_provider: boolean;
@@ -67,6 +69,65 @@ const PROVIDER_LABELS: Record<Provider, string> = {
   ollama: 'Ollama',
 };
 
+const COMMON_HANDLES: {
+  handle: string;
+  description: string;
+  defaultProvider: Provider;
+  placeholderModel: string;
+}[] = [
+  {
+    handle: 'claude',
+    description: 'Route @claude mentions in chat through Defty using an Anthropic or compatible workspace model.',
+    defaultProvider: 'anthropic',
+    placeholderModel: 'e.g. claude-sonnet-4-6',
+  },
+  {
+    handle: 'chatgpt',
+    description: 'Route @chatgpt mentions in chat through Defty using an OpenAI or compatible workspace model.',
+    defaultProvider: 'openai',
+    placeholderModel: 'e.g. gpt-5.2',
+  },
+];
+
+const RESERVED_HANDLES = new Set(['defty', 'deft', 'agent', 'here', 'all', 'everyone', 'channel']);
+const HANDLE_ROUTE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+
+function placeholderModelForProvider(provider: Provider): string {
+  switch (provider) {
+    case 'anthropic':
+      return 'e.g. claude-sonnet-4-6';
+    case 'openai':
+      return 'e.g. gpt-5.2';
+    case 'openrouter':
+      return 'e.g. anthropic/claude-sonnet-5.5';
+    case 'ollama':
+      return 'e.g. llama3.1';
+  }
+}
+
+function validateCustomHandle(raw: string): { ok: true; handle: string } | { ok: false; error: string } {
+  const cleaned = raw.trim().replace(/^@+/, '');
+  if (!cleaned) return { ok: false, error: 'Handle is required.' };
+  if (!HANDLE_ROUTE_PATTERN.test(cleaned)) {
+    return { ok: false, error: 'Use 1–40 lowercase letters, digits, hyphens, or underscores starting with a letter or digit.' };
+  }
+  if (RESERVED_HANDLES.has(cleaned)) {
+    return { ok: false, error: `@${cleaned} is reserved and cannot be used as a handle route.` };
+  }
+  return { ok: true, handle: cleaned };
+}
+
+function isHandleProviderReady(cfg: AIConfig, route: ModelRoute): boolean {
+  if (route.provider === 'ollama') {
+    if (cfg.hosted) return false;
+    return Boolean(cfg.ollama_url?.trim() || cfg.env_fallback.ollama || route.baseUrl?.trim());
+  }
+  if (isCustomRouteAddress(route.provider, route.baseUrl)) {
+    return !cfg.hosted && Boolean(cfg.api_keys[route.provider]?.configured);
+  }
+  return Boolean(cfg.api_keys[route.provider]?.configured || cfg.env_fallback[route.provider]);
+}
+
 function onPageReasonText(reason: string): string {
   return reason.replace(/Add one in Settings → AI\.$/, 'Add one under Providers.');
 }
@@ -83,7 +144,7 @@ export default function AISettingsPage() {
   const [cfg, setCfg] = useState<AIConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>('');
-  const [section, setSection] = useState<'providers' | 'models' | 'search' | 'voice'>('providers');
+  const [section, setSection] = useState<'providers' | 'models' | 'handles' | 'search' | 'voice'>('providers');
 
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
 
@@ -218,7 +279,13 @@ export default function AISettingsPage() {
 
         <SettingsSectionNav
           label="AI configuration sections"
-          sections={[{ id: 'providers', label: 'Providers' }, { id: 'models', label: 'Model routing' }, { id: 'search', label: 'Search' }, { id: 'voice', label: 'Voice' }]}
+          sections={[
+            { id: 'providers', label: 'Providers' },
+            { id: 'models', label: 'Model routing' },
+            { id: 'handles', label: 'Handle routes' },
+            { id: 'search', label: 'Search' },
+            { id: 'voice', label: 'Voice' },
+          ]}
           value={section}
           onChange={setSection}
         />
@@ -256,6 +323,19 @@ export default function AISettingsPage() {
               <ModelRouteCard key={t.id} task={t.id} label={t.label} description={t.description} cfg={cfg} onSaved={refresh} />
             ))}
           </div>
+        </section>
+
+        <section hidden={section !== 'handles'} className="mb-8">
+          <h3
+            className="text-sm font-semibold mb-1"
+            style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
+          >
+            Workspace @handle routes
+          </h3>
+          <p className="text-sm mb-3 leading-relaxed" style={{ color: 'var(--muted)' }}>
+            Configure explicit chat handles like @claude or @chatgpt to answer through a selected workspace model.
+          </p>
+          <HandleRoutesSection cfg={cfg} onSaved={refresh} />
         </section>
 
         <section hidden={section !== 'search'} className="mb-8">
@@ -981,6 +1061,504 @@ function TranscriptionSection({ cfg, onSaved }: { cfg: AIConfig; onSaved: () => 
             {saving ? '...' : 'Save'}
           </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+function HandleRoutesSection({ cfg, onSaved }: { cfg: AIConfig; onSaved: () => Promise<void> }) {
+  const handleRoutes = cfg.handle_routes ?? {};
+  const commonSet = new Set(COMMON_HANDLES.map((item) => item.handle));
+  const customHandles = Object.entries(handleRoutes)
+    .filter(([handle, route]) => !commonSet.has(handle) && Boolean(route))
+    .sort(([a], [b]) => a.localeCompare(b));
+
+  return (
+    <div className="space-y-3">
+      <div
+        className="deft-soft-card p-4 text-sm leading-relaxed space-y-2"
+        style={{ color: 'var(--foreground-secondary)' }}
+      >
+        <p>
+          Workspace handle routes answer through Defty using the selected model and workspace provider key. They do not
+          connect to a person&apos;s ChatGPT or Claude subscription, history, or connectors.
+        </p>
+        <p>
+          If a team member or connected agent employee already owns a handle, Deft never commandeers it — active agents
+          take priority and human name collisions ask the sender to choose.
+        </p>
+        <p>
+          To use Deft from your own external AI app without workspace keys, use{' '}
+          <Link href="/settings/mcp-access" className="underline font-medium" style={{ color: 'var(--accent)' }}>
+            Personal AI connections (MCP)
+          </Link>
+          .
+        </p>
+      </div>
+
+      <div className="space-y-2">
+        {COMMON_HANDLES.map((item) => (
+          <HandleRouteCard
+            key={item.handle}
+            handle={item.handle}
+            description={item.description}
+            defaultProvider={item.defaultProvider}
+            placeholderModel={item.placeholderModel}
+            current={handleRoutes[item.handle]}
+            cfg={cfg}
+            onSaved={onSaved}
+          />
+        ))}
+        {customHandles.map(([handle, route]) => (
+          <HandleRouteCard
+            key={handle}
+            handle={handle}
+            description="Custom workspace handle route."
+            defaultProvider={route.provider}
+            placeholderModel={placeholderModelForProvider(route.provider)}
+            current={route}
+            cfg={cfg}
+            onSaved={onSaved}
+          />
+        ))}
+      </div>
+
+      <AddCustomHandleCard cfg={cfg} onSaved={onSaved} />
+    </div>
+  );
+}
+
+function HandleRouteCard({
+  handle,
+  description,
+  defaultProvider,
+  placeholderModel,
+  current,
+  cfg,
+  onSaved,
+}: {
+  handle: string;
+  description: string;
+  defaultProvider: Provider;
+  placeholderModel: string;
+  current?: ModelRoute;
+  cfg: AIConfig;
+  onSaved: () => Promise<void>;
+}) {
+  const safeInitialProvider = (): Provider => {
+    const candidate = current?.provider ?? defaultProvider;
+    return cfg.hosted && candidate === 'ollama' ? 'anthropic' : candidate;
+  };
+
+  const [editing, setEditing] = useState(false);
+  const [provider, setProvider] = useState<Provider>(safeInitialProvider);
+  const [model, setModel] = useState<string>(current?.model ?? '');
+  const [baseUrl, setBaseUrl] = useState<string>(current?.baseUrl ?? '');
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  const save = async () => {
+    if (!model.trim()) {
+      setErr('Model name required');
+      return;
+    }
+    const route = ModelRouteSchema.safeParse({
+      provider,
+      model: model.trim(),
+      ...(!cfg.hosted && baseUrl.trim() ? { baseUrl: baseUrl.trim() } : {}),
+    });
+    if (!route.success) {
+      setErr(route.error.issues[0]?.message ?? 'Invalid model route.');
+      return;
+    }
+    setSaving(true);
+    setErr('');
+    try {
+      const r = await api.put('/api/org/ai-config', {
+        handle_routes: { [handle]: route.data },
+      });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        throw new Error(j.error || 'Save failed');
+      }
+      setEditing(false);
+      await onSaved();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const clear = async () => {
+    setSaving(true);
+    setErr('');
+    try {
+      const r = await api.put('/api/org/ai-config', {
+        handle_routes: { [handle]: null },
+      });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        throw new Error(j.error || 'Clear failed');
+      }
+      setEditing(false);
+      await onSaved();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const customKeyMissing = Boolean(
+    !cfg.hosted &&
+    current &&
+    isCustomRouteAddress(current.provider, current.baseUrl) &&
+    !cfg.api_keys[current.provider]?.configured,
+  );
+  const providerMissing = Boolean(current && !customKeyMissing && !isHandleProviderReady(cfg, current));
+
+  return (
+    <div className="deft-soft-card p-4">
+      <div className="flex items-start gap-3">
+        <div
+          className="w-8 h-8 rounded-[10px] flex items-center justify-center flex-shrink-0"
+          style={{ background: 'var(--surface)', color: 'var(--foreground-secondary)' }}
+        >
+          <AtSign size={14} />
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <p className="text-sm font-medium font-mono" style={{ color: 'var(--foreground)' }}>
+              @{handle}
+            </p>
+            {current ? (
+              <span
+                className="deft-chip"
+                style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' }}
+              >
+                Configured
+              </span>
+            ) : (
+              <span className="deft-chip">Not configured</span>
+            )}
+          </div>
+          <p className="text-sm mt-0.5 leading-snug" style={{ color: 'var(--muted)' }}>
+            {description}
+          </p>
+          <p
+            className="text-[11px] mt-1 font-mono break-words"
+            style={{ color: current ? 'var(--foreground-secondary)' : 'var(--muted)' }}
+          >
+            {current
+              ? `${PROVIDER_LABELS[current.provider] ?? current.provider} · ${current.model}${current.baseUrl ? ` · ${current.baseUrl}` : ''}`
+              : `Not routed — @${handle} will not trigger a workspace model`}
+          </p>
+          {customKeyMissing && current ? (
+            <p className="text-xs mt-1 leading-snug" style={{ color: 'var(--status-review-fg)' }}>
+              This {PROVIDER_LABELS[current.provider]} route uses a custom address, so it needs a workspace API key. Add one under Providers.
+            </p>
+          ) : providerMissing && current ? (
+            <p className="text-xs mt-1 leading-snug" style={{ color: 'var(--status-review-fg)' }}>
+              {current.provider === 'ollama' && cfg.hosted
+                ? 'Ollama is not available on hosted Deft. Choose Anthropic, OpenAI, or OpenRouter.'
+                : `No ${PROVIDER_LABELS[current.provider]} ${current.provider === 'ollama' ? 'server URL' : 'API key'} is configured yet. Add one under Providers so @${handle} can answer.`}
+            </p>
+          ) : null}
+          {!editing && err && (
+            <div
+              role="alert"
+              className="mt-2 rounded-[10px] bg-[var(--danger-subtle)] px-3 py-2 text-sm text-[var(--on-surface)]"
+            >
+              {err}
+            </div>
+          )}
+        </div>
+        {!editing && (
+          <div className="flex gap-2 flex-shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setEditing(true);
+                setProvider(safeInitialProvider());
+                setModel(current?.model ?? '');
+                setBaseUrl(current?.baseUrl ?? '');
+                setErr('');
+              }}
+              className="deft-btn deft-btn-secondary"
+            >
+              {current ? 'Edit' : 'Set'}
+            </button>
+            {current && (
+              <button
+                type="button"
+                onClick={clear}
+                disabled={saving}
+                title={`Clear @${handle} route`}
+                aria-label={`Clear @${handle} route`}
+                className="deft-icon-button"
+              >
+                <Trash2 size={12} />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {editing && (
+        <div className="mt-3">
+          {err && (
+            <div
+              role="alert"
+              className="mb-2 rounded-[10px] bg-[var(--danger-subtle)] px-3 py-2 text-sm text-[var(--on-surface)]"
+            >
+              {err}
+            </div>
+          )}
+          <div className="flex gap-2 flex-wrap">
+            <select
+              value={provider}
+              aria-label={`@${handle} provider`}
+              onChange={(e) => setProvider(e.target.value as Provider)}
+              className="deft-input w-auto"
+            >
+              <option value="anthropic">{PROVIDER_LABELS.anthropic}</option>
+              <option value="openai">{PROVIDER_LABELS.openai}</option>
+              <option value="openrouter">{PROVIDER_LABELS.openrouter}</option>
+              {!cfg.hosted && <option value="ollama">{PROVIDER_LABELS.ollama}</option>}
+            </select>
+            <input
+              type="text"
+              value={model}
+              aria-label={`@${handle} model`}
+              onChange={(e) => setModel(e.target.value)}
+              placeholder={provider === defaultProvider ? placeholderModel : placeholderModelForProvider(provider)}
+              className="deft-input flex-1 min-w-[200px] font-mono"
+            />
+            <button
+              type="button"
+              onClick={save}
+              disabled={saving}
+              className="deft-btn deft-btn-primary"
+            >
+              <Save size={12} />
+              {saving ? '...' : 'Save'}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setEditing(false); setErr(''); }}
+              className="deft-btn deft-btn-secondary"
+            >
+              Cancel
+            </button>
+            {current && (
+              <button
+                type="button"
+                onClick={clear}
+                disabled={saving}
+                className="deft-btn deft-btn-ghost text-[var(--danger)] hover:!text-[var(--danger)]"
+              >
+                <Trash2 size={12} />
+                Clear
+              </button>
+            )}
+          </div>
+          {!cfg.hosted && (
+            <div className="mt-3">
+              <label className="text-sm block" style={{ color: 'var(--foreground-secondary)' }}>
+                Custom endpoint
+                <input
+                  aria-label={`@${handle} custom endpoint`}
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder="Provider default"
+                  className="deft-input mt-1 w-full min-w-0 font-mono"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AddCustomHandleCard({ cfg, onSaved }: { cfg: AIConfig; onSaved: () => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [rawHandle, setRawHandle] = useState('');
+  const [provider, setProvider] = useState<Provider>('anthropic');
+  const [model, setModel] = useState('');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  const resetForm = () => {
+    setRawHandle('');
+    setProvider('anthropic');
+    setModel('');
+    setBaseUrl('');
+    setErr('');
+    setOpen(false);
+  };
+
+  const save = async () => {
+    const validatedHandle = validateCustomHandle(rawHandle);
+    if (!validatedHandle.ok) {
+      setErr(validatedHandle.error);
+      return;
+    }
+    if (!model.trim()) {
+      setErr('Model name required');
+      return;
+    }
+    const route = ModelRouteSchema.safeParse({
+      provider,
+      model: model.trim(),
+      ...(!cfg.hosted && baseUrl.trim() ? { baseUrl: baseUrl.trim() } : {}),
+    });
+    if (!route.success) {
+      setErr(route.error.issues[0]?.message ?? 'Invalid model route.');
+      return;
+    }
+    setSaving(true);
+    setErr('');
+    try {
+      const r = await api.put('/api/org/ai-config', {
+        handle_routes: { [validatedHandle.handle]: route.data },
+      });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        throw new Error(j.error || 'Save failed');
+      }
+      resetForm();
+      await onSaved();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!open) {
+    return (
+      <div>
+        <button
+          type="button"
+          onClick={() => { setOpen(true); setErr(''); }}
+          className="deft-btn deft-btn-secondary"
+        >
+          <Plus size={13} />
+          Add custom handle
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="deft-soft-card p-4 space-y-3">
+      <div>
+        <p className="text-sm font-medium" style={{ color: 'var(--foreground)' }}>
+          Add custom handle route
+        </p>
+        <p className="text-xs mt-0.5 leading-snug" style={{ color: 'var(--muted)' }}>
+          1–40 lowercase letters, digits, hyphens, or underscores starting with a letter or digit. Reserved handles (@defty, @deft, @agent, @here, @all, @everyone, @channel) cannot be routed.
+        </p>
+      </div>
+
+      {err && (
+        <div
+          role="alert"
+          className="rounded-[10px] bg-[var(--danger-subtle)] px-3 py-2 text-sm text-[var(--on-surface)]"
+        >
+          {err}
+        </div>
+      )}
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="text-sm" style={{ color: 'var(--foreground-secondary)' }}>
+          Handle
+          <div className="relative mt-1">
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm font-mono"
+              style={{ color: 'var(--muted)' }}
+            >
+              @
+            </span>
+            <input
+              type="text"
+              aria-label="Custom handle"
+              value={rawHandle}
+              onChange={(e) => setRawHandle(e.target.value)}
+              maxLength={41}
+              placeholder="e.g. gemini"
+              autoFocus
+              className="deft-input w-full pl-7 font-mono"
+            />
+          </div>
+        </label>
+
+        <label className="text-sm" style={{ color: 'var(--foreground-secondary)' }}>
+          Provider
+          <select
+            value={provider}
+            aria-label="Custom handle provider"
+            onChange={(e) => setProvider(e.target.value as Provider)}
+            className="deft-input mt-1 w-full"
+          >
+            <option value="anthropic">{PROVIDER_LABELS.anthropic}</option>
+            <option value="openai">{PROVIDER_LABELS.openai}</option>
+            <option value="openrouter">{PROVIDER_LABELS.openrouter}</option>
+            {!cfg.hosted && <option value="ollama">{PROVIDER_LABELS.ollama}</option>}
+          </select>
+        </label>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="text-sm" style={{ color: 'var(--foreground-secondary)' }}>
+          Model
+          <input
+            type="text"
+            aria-label="Custom handle model"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder={placeholderModelForProvider(provider)}
+            className="deft-input mt-1 w-full font-mono"
+          />
+        </label>
+
+        {!cfg.hosted && (
+          <label className="text-sm" style={{ color: 'var(--foreground-secondary)' }}>
+            Custom endpoint
+            <input
+              type="text"
+              aria-label="Custom handle custom endpoint"
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder="Provider default"
+              className="deft-input mt-1 w-full font-mono"
+            />
+          </label>
+        )}
+      </div>
+
+      <div className="flex flex-wrap gap-2 justify-end pt-1">
+        <button
+          type="button"
+          onClick={resetForm}
+          className="deft-btn deft-btn-secondary"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={save}
+          disabled={saving}
+          className="deft-btn deft-btn-primary"
+        >
+          <Save size={12} />
+          {saving ? '...' : 'Save route'}
+        </button>
       </div>
     </div>
   );

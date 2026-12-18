@@ -32,7 +32,7 @@ const COLLABORATE_SCOPES = [...READ_SCOPES, 'write:tasks', 'write:messages', 'wr
 const ALL_SCOPES = [...READ_SCOPES, ...WRITE_SCOPES];
 const APP_SCOPES = ['read:apps', 'invoke:apps', 'read:app-runs'];
 const APP_WORK_SCOPES = ['read:modules', 'write:modules', 'read:tasks', 'write:tasks', ...APP_SCOPES];
-const AVAILABLE_SCOPES = [...ALL_SCOPES, ...APP_SCOPES, 'read:app-private-resources'];
+const AVAILABLE_SCOPES = [...ALL_SCOPES, 'approve:actions', ...APP_SCOPES, 'read:app-private-resources'];
 
 type ClientId =
   | 'remote-web'
@@ -280,6 +280,17 @@ type McpAccessHistory = {
   revoked_grants: RevokedOAuthGrant[];
 };
 
+type PersonalMcpDiagnostics = {
+  canonical_mcp_url: string;
+  focused_core_url: string;
+  protected_resource_metadata_url: string;
+  path_protected_resource_metadata_url: string;
+  active_token_count: number;
+  active_oauth_grant_count: number;
+  last_used_at: string | null;
+  supported_profiles: string[];
+};
+
 function formatDate(value: string | null | undefined) {
   return value ? new Date(value).toLocaleString() : 'never';
 }
@@ -457,6 +468,7 @@ function permissionLabel(scope: string, guest: boolean | null) {
     'write:calendar': 'Create, update and cancel your Deft events',
     'write:modules': 'Create, update and archive App records. Bulk record creation needs approval in Deft.',
     'write:workspace': 'Create, trash and edit Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents.',
+    'approve:actions': 'Approve or reject pending agent actions in Deft',
     'read:apps': 'List and inspect App actions. Inspecting actions for specific records also needs read:modules.',
     'invoke:apps': 'Run record actions with read:modules, propose batches for review with read:apps or cancel unsent work in your batches with read:app-runs.',
     'read:app-runs': 'Read authorized App runs, results and your own batch status.',
@@ -527,6 +539,8 @@ export default function McpAccessPage() {
   const [remote, setRemote] = useState<RemoteReadiness | null>(null);
   const [grants, setGrants] = useState<OAuthGrant[]>([]);
   const [history, setHistory] = useState<McpAccessHistory | null>(null);
+  const [diagnostics, setDiagnostics] = useState<PersonalMcpDiagnostics | null>(null);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [endpoint, setEndpoint] = useState('');
@@ -609,6 +623,7 @@ export default function McpAccessPage() {
       setGuest(typeof flag === 'boolean' ? flag : null);
       setTokens(tokenResult.value.tokens ?? []);
       setEndpoint(tokenResult.value.mcp_endpoint_url ?? '');
+      setDiagnostics(tokenResult.value.diagnostics ?? null);
     }
     setRemote(readinessResult.status === 'fulfilled' ? readinessResult.value : null);
     if (grantResult.status === 'fulfilled') setGrants(grantResult.value.grants ?? []);
@@ -808,6 +823,23 @@ export default function McpAccessPage() {
   }, [endpointForConfig, selectedClient, tokenForConfig]);
 
   const tokenSetupClient = selectedClientOption.setupKind === 'token' || selectedClientOption.setupKind === 'advanced';
+  const supportDiagnosticsJson = useMemo(() => {
+    if (!diagnostics) return null;
+    return JSON.stringify(
+      {
+        canonical_mcp_url: diagnostics.canonical_mcp_url,
+        focused_core_url: diagnostics.focused_core_url,
+        protected_resource_metadata_url: diagnostics.protected_resource_metadata_url,
+        path_protected_resource_metadata_url: diagnostics.path_protected_resource_metadata_url,
+        active_token_count: diagnostics.active_token_count,
+        active_oauth_grant_count: diagnostics.active_oauth_grant_count,
+        last_used_at: diagnostics.last_used_at,
+        supported_profiles: diagnostics.supported_profiles,
+      },
+      null,
+      2,
+    );
+  }, [diagnostics]);
   const issuedConnection = tokens.find((token) => token.id === issuedTokenId);
   const historyCount = (history?.revoked_tokens.length ?? 0) + (history?.revoked_grants.length ?? 0);
   const remoteRows: Array<[string, string | undefined]> = [
@@ -1700,6 +1732,87 @@ export default function McpAccessPage() {
             </div>
           </section>
         )}
+
+        <section className="border-t pt-5" style={border}>
+          <button
+            type="button"
+            aria-expanded={diagnosticsOpen}
+            onClick={() => setDiagnosticsOpen(!diagnosticsOpen)}
+            className="flex w-full items-center justify-between gap-3 py-2 text-left"
+          >
+            <span>
+              <span className="block text-sm font-semibold">Connection diagnostics</span>
+              <span className="mt-1 block text-xs" style={muted}>
+                Credential-free endpoints, metadata URLs, and connection summary for support.
+              </span>
+            </span>
+            <ChevronDown size={16} className={diagnosticsOpen ? 'rotate-180' : ''} />
+          </button>
+          {diagnosticsOpen && (
+            <div className="mt-4 space-y-4">
+              {!diagnostics ? (
+                <p role="status" className="text-sm" style={muted}>
+                  {loading ? 'Loading diagnostics…' : 'Connection diagnostics are unavailable. Use Refresh to retry.'}
+                </p>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-xs leading-5" style={muted}>
+                      Safe to share with support — contains no tokens, secrets, or authorization headers.
+                    </p>
+                    {supportDiagnosticsJson && (
+                      <button
+                        type="button"
+                        aria-label="Copy diagnostics for support"
+                        onClick={() => void copy('connection diagnostics', supportDiagnosticsJson)}
+                        className="deft-btn deft-btn-secondary deft-btn-sm shrink-0"
+                      >
+                        {copied === 'connection diagnostics' ? <Check size={14} /> : <Copy size={14} />}
+                        <span role="status">
+                          {copied === 'connection diagnostics' ? 'Copied' : 'Copy for support'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                  <dl className="grid gap-3 rounded-xl border p-4 text-xs sm:grid-cols-2" style={{ ...border, background: 'var(--surface-container-low)' }}>
+                    <div className="sm:col-span-2">
+                      <dt className="font-medium">Canonical MCP URL</dt>
+                      <dd className="mt-1 break-all font-mono" style={muted}>{diagnostics.canonical_mcp_url}</dd>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <dt className="font-medium">Focused core URL</dt>
+                      <dd className="mt-1 break-all font-mono" style={muted}>{diagnostics.focused_core_url}</dd>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <dt className="font-medium">Protected resource metadata</dt>
+                      <dd className="mt-1 break-all font-mono" style={muted}>{diagnostics.protected_resource_metadata_url}</dd>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <dt className="font-medium">Path-specific protected resource metadata</dt>
+                      <dd className="mt-1 break-all font-mono" style={muted}>{diagnostics.path_protected_resource_metadata_url}</dd>
+                    </div>
+                    <div>
+                      <dt className="font-medium">Active personal tokens</dt>
+                      <dd className="mt-1" style={muted}>{diagnostics.active_token_count}</dd>
+                    </div>
+                    <div>
+                      <dt className="font-medium">Active OAuth grants</dt>
+                      <dd className="mt-1" style={muted}>{diagnostics.active_oauth_grant_count}</dd>
+                    </div>
+                    <div>
+                      <dt className="font-medium">Last used</dt>
+                      <dd className="mt-1" style={muted}>{formatDate(diagnostics.last_used_at)}</dd>
+                    </div>
+                    <div>
+                      <dt className="font-medium">Supported profiles</dt>
+                      <dd className="mt-1 font-mono" style={muted}>{diagnostics.supported_profiles.join(', ')}</dd>
+                    </div>
+                  </dl>
+                </>
+              )}
+            </div>
+          )}
+        </section>
 
         <section className="border-t pt-5" style={border}>
           <button

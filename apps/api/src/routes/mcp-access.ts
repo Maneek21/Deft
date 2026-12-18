@@ -24,17 +24,91 @@ const ALLOWED_SCOPES = [
   'write:calendar',
   'write:modules',
   'write:workspace',
+  'approve:actions',
   'invoke:apps',
 ] as const;
+
+export const SUPPORTED_MCP_PROFILES = ['core', 'work', 'full'] as const;
+
+export type PersonalMcpDiagnostics = {
+  canonical_mcp_url: string;
+  focused_core_url: string;
+  protected_resource_metadata_url: string;
+  path_protected_resource_metadata_url: string;
+  active_token_count: number;
+  active_oauth_grant_count: number;
+  last_used_at: string | null;
+  supported_profiles: readonly ('core' | 'work' | 'full')[];
+};
 
 const createTokenSchema = z.object({
   name: z.string().min(1).max(120).default('Personal AI client'),
   scopes: z.array(z.enum(ALLOWED_SCOPES)).min(1).max(ALLOWED_SCOPES.length),
 });
 
+function publicBaseUrl(overrideBaseUrl?: string): string {
+  const raw = overrideBaseUrl?.trim()
+    || process.env.DEFT_PUBLIC_URL?.trim()
+    || process.env.NEXT_PUBLIC_API_URL?.trim()
+    || `http://localhost:${process.env.API_PORT || '3001'}`;
+  return raw.replace(/\/+$/, '');
+}
+
 function endpointUrl(): string {
-  const base = process.env.NEXT_PUBLIC_API_URL || `http://localhost:${process.env.API_PORT || '3001'}`;
-  return `${base.replace(/\/$/, '')}/api/mcp/v1`;
+  return `${publicBaseUrl()}/api/mcp/v1`;
+}
+
+function toTimestampMs(value: Date | string | null | undefined): number | null {
+  if (!value) return null;
+  const ms = value instanceof Date ? value.getTime() : Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Build a strictly credential-free diagnostics summary for Personal MCP.
+ * Raw tokens, token prefixes, secrets, and authorization headers are never
+ * included in the returned object.
+ */
+export function buildPersonalMcpDiagnostics(params: {
+  baseUrl?: string;
+  activeTokens: ReadonlyArray<{ last_used_at?: Date | string | null }>;
+  activeGrants: ReadonlyArray<{ last_used_at?: Date | string | null }>;
+}): PersonalMcpDiagnostics {
+  const base = publicBaseUrl(params.baseUrl);
+  const canonicalMcpUrl = `${base}/api/mcp/v1`;
+  let latestMs: number | null = null;
+  for (const item of [...params.activeTokens, ...params.activeGrants]) {
+    const ms = toTimestampMs(item.last_used_at);
+    if (ms !== null && (latestMs === null || ms > latestMs)) {
+      latestMs = ms;
+    }
+  }
+  return {
+    canonical_mcp_url: canonicalMcpUrl,
+    focused_core_url: `${canonicalMcpUrl}?profile=core`,
+    protected_resource_metadata_url: `${base}/.well-known/oauth-protected-resource`,
+    path_protected_resource_metadata_url: `${base}/.well-known/oauth-protected-resource/api/mcp/v1`,
+    active_token_count: params.activeTokens.length,
+    active_oauth_grant_count: params.activeGrants.length,
+    last_used_at: latestMs !== null ? new Date(latestMs).toISOString() : null,
+    supported_profiles: [...SUPPORTED_MCP_PROFILES],
+  };
+}
+
+async function activeOAuthGrantsSummary(orgId: string, userId: string) {
+  return db
+    .select({
+      id: oauthGrants.id,
+      last_used_at: sql<Date | string | null>`max(${oauthAccessTokens.last_used_at})`,
+    })
+    .from(oauthGrants)
+    .leftJoin(oauthAccessTokens, eq(oauthAccessTokens.grant_id, oauthGrants.id))
+    .where(and(
+      eq(oauthGrants.org_id, orgId),
+      eq(oauthGrants.user_id, userId),
+      isNull(oauthGrants.revoked_at),
+    ))
+    .groupBy(oauthGrants.id);
 }
 
 async function recentActionsForPersonalToken(orgId: string, userId: string, tokenId: string, limit = 8) {
@@ -78,23 +152,26 @@ async function recentActionsForGrant(orgId: string, userId: string, clientId: st
 
 mcpAccessRoutes.get('/tokens', async (c) => {
   const user = c.get('user');
-  const rows = await db
-    .select({
-      id: mcpTokens.id,
-      name: mcpTokens.name,
-      token_prefix: mcpTokens.token_prefix,
-      scopes: mcpTokens.scopes,
-      last_used_at: mcpTokens.last_used_at,
-      created_at: mcpTokens.created_at,
-    })
-    .from(mcpTokens)
-    .where(and(
-      eq(mcpTokens.org_id, user.org_id),
-      eq(mcpTokens.user_id, user.id),
-      eq(mcpTokens.principal_kind, 'human'),
-      isNull(mcpTokens.revoked_at),
-    ))
-    .orderBy(desc(mcpTokens.created_at));
+  const [rows, activeGrants] = await Promise.all([
+    db
+      .select({
+        id: mcpTokens.id,
+        name: mcpTokens.name,
+        token_prefix: mcpTokens.token_prefix,
+        scopes: mcpTokens.scopes,
+        last_used_at: mcpTokens.last_used_at,
+        created_at: mcpTokens.created_at,
+      })
+      .from(mcpTokens)
+      .where(and(
+        eq(mcpTokens.org_id, user.org_id),
+        eq(mcpTokens.user_id, user.id),
+        eq(mcpTokens.principal_kind, 'human'),
+        isNull(mcpTokens.revoked_at),
+      ))
+      .orderBy(desc(mcpTokens.created_at)),
+    activeOAuthGrantsSummary(user.org_id, user.id),
+  ]);
 
   const tokens = await Promise.all(rows.map(async (token) => {
     const recentActions = await recentActionsForPersonalToken(user.org_id, user.id, token.id);
@@ -103,7 +180,36 @@ mcpAccessRoutes.get('/tokens', async (c) => {
 
   const isGuest = user.role === 'guest' ? true
     : user.role === 'owner' || user.role === 'admin' || user.role === 'member' ? false : null;
-  return c.json({ tokens, is_guest: isGuest, mcp_endpoint_url: endpointUrl(), allowed_scopes: ALLOWED_SCOPES });
+  const diagnostics = buildPersonalMcpDiagnostics({
+    activeTokens: rows,
+    activeGrants,
+  });
+  return c.json({
+    tokens,
+    is_guest: isGuest,
+    mcp_endpoint_url: endpointUrl(),
+    allowed_scopes: ALLOWED_SCOPES,
+    diagnostics,
+  });
+});
+
+mcpAccessRoutes.get('/diagnostics', async (c) => {
+  const user = c.get('user');
+  const [activeTokens, activeGrants] = await Promise.all([
+    db
+      .select({ last_used_at: mcpTokens.last_used_at })
+      .from(mcpTokens)
+      .where(and(
+        eq(mcpTokens.org_id, user.org_id),
+        eq(mcpTokens.user_id, user.id),
+        eq(mcpTokens.principal_kind, 'human'),
+        isNull(mcpTokens.revoked_at),
+      )),
+    activeOAuthGrantsSummary(user.org_id, user.id),
+  ]);
+  return c.json({
+    diagnostics: buildPersonalMcpDiagnostics({ activeTokens, activeGrants }),
+  });
 });
 
 mcpAccessRoutes.get('/history', async (c) => {

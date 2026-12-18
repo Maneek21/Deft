@@ -46,6 +46,7 @@ export const REMOTE_MCP_WRITE_SCOPES = [
   'write:calendar',
   'write:modules',
   'write:workspace',
+  'approve:actions',
 ] as const;
 
 // App actions and App Runs are deliberately additive. These scopes are
@@ -520,6 +521,7 @@ export function metadataUrls() {
     registrationEndpoint: `${issuer}/oauth/register`,
     revocationEndpoint: `${issuer}/oauth/revoke`,
     protectedResourceMetadata: `${issuer}/.well-known/oauth-protected-resource`,
+    pathProtectedResourceMetadata: `${issuer}/.well-known/oauth-protected-resource/api/mcp/v1`,
     authorizationServerMetadata: `${issuer}/.well-known/oauth-authorization-server`,
   };
 }

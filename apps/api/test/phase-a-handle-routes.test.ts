@@ -1,0 +1,812 @@
+import { describe, test, mock, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { Hono } from 'hono';
+import {
+  agentEmployees,
+  messages,
+  orgMembers,
+  orgs,
+  spaces,
+  users,
+} from '@deft/db/schema';
+import { encrypt } from '../src/lib/encryption.js';
+import { env } from '../src/lib/env.js';
+import { HOSTED_AI_ADDRESS_REFUSED } from '../src/lib/ai-provider-address.js';
+import type { ModelRoute } from '@deft/shared';
+
+const ORG_ID = 'org-phase-a';
+const USER_ID = 'user-alice';
+const SPACE_ID = 'space-general';
+const DEFTY_ID = 'user-defty';
+const TRIGGER_MSG_ID = 'msg-trigger-1';
+
+type MockDbState = {
+  aiConfig: Record<string, unknown>;
+  orgName: string;
+  memberRole: 'owner' | 'admin' | 'member';
+  spaceType: 'public' | 'private' | 'dm' | 'group_dm' | 'agent_conversation';
+  spaceName: string;
+  triggerContent: string;
+  employees: Array<{ userId: string; name: string; slug: string }>;
+  humanNames: Array<{ name: string }>;
+  insertedMessages: Array<Record<string, unknown>>;
+  enqueuedJobs: Array<{ queue: string; name: string; data: unknown; opts: unknown }>;
+  persistedReplies: Array<Record<string, unknown>>;
+  agentLlmCalls: number;
+};
+
+const state: MockDbState = {
+  aiConfig: {},
+  orgName: 'Acme Corp',
+  memberRole: 'owner',
+  spaceType: 'public',
+  spaceName: 'general',
+  triggerContent: `<@${DEFTY_ID}|Defty> summarize the sprint`,
+  employees: [],
+  humanNames: [{ name: 'Alice' }],
+  insertedMessages: [],
+  enqueuedJobs: [],
+  persistedReplies: [],
+  agentLlmCalls: 0,
+};
+
+function resetState() {
+  state.aiConfig = {};
+  state.orgName = 'Acme Corp';
+  state.memberRole = 'owner';
+  state.spaceType = 'public';
+  state.spaceName = 'general';
+  state.triggerContent = `<@${DEFTY_ID}|Defty> summarize the sprint`;
+  state.employees = [];
+  state.humanNames = [{ name: 'Alice' }];
+  state.insertedMessages = [];
+  state.enqueuedJobs = [];
+  state.persistedReplies = [];
+  state.agentLlmCalls = 0;
+}
+
+function makeQueryResult(rows: unknown[]) {
+  const promise = Promise.resolve(rows) as Promise<unknown[]> & {
+    innerJoin: (...args: unknown[]) => ReturnType<typeof makeQueryResult>;
+    leftJoin: (...args: unknown[]) => ReturnType<typeof makeQueryResult>;
+    where: (...args: unknown[]) => ReturnType<typeof makeQueryResult>;
+    orderBy: (...args: unknown[]) => ReturnType<typeof makeQueryResult>;
+    limit: (...args: unknown[]) => Promise<unknown[]>;
+  };
+  promise.innerJoin = () => makeQueryResult(rows);
+  promise.leftJoin = () => makeQueryResult(rows);
+  promise.where = () => makeQueryResult(rows);
+  promise.orderBy = () => makeQueryResult(rows);
+  promise.limit = () => Promise.resolve(rows);
+  return promise;
+}
+
+const mockDb = {
+  select: (fields?: Record<string, unknown>) => ({
+    from: (table: unknown) => {
+      if (table === orgs) {
+        return makeQueryResult([{ ai_config: state.aiConfig, name: state.orgName }]);
+      }
+      if (table === orgMembers) {
+        if (fields && 'name' in fields) {
+          return makeQueryResult(state.humanNames);
+        }
+        return makeQueryResult([{ role: state.memberRole }]);
+      }
+      if (table === agentEmployees) {
+        return makeQueryResult(state.employees);
+      }
+      if (table === users) {
+        if (fields && 'name' in fields) {
+          return makeQueryResult([{ name: 'Alice' }]);
+        }
+        return makeQueryResult([{ id: DEFTY_ID }]);
+      }
+      if (table === spaces) {
+        return makeQueryResult([{ type: state.spaceType, name: state.spaceName }]);
+      }
+      if (table === messages) {
+        if (fields && 'created_at' in fields) {
+          return makeQueryResult([{ created_at: new Date('2026-04-20T00:00:00Z'), content: state.triggerContent }]);
+        }
+        return makeQueryResult([]);
+      }
+      return makeQueryResult([]);
+    },
+  }),
+  update: (table: unknown) => ({
+    set: (values: Record<string, unknown>) => ({
+      where: () => {
+        if (table === orgs && 'ai_config' in values) {
+          state.aiConfig = values.ai_config as Record<string, unknown>;
+        }
+        return Promise.resolve([]);
+      },
+    }),
+  }),
+  insert: (table: unknown) => ({
+    values: (values: Record<string, unknown>) => ({
+      returning: () => {
+        const row = { id: `inserted-${state.insertedMessages.length + 1}`, ...values };
+        if (table === messages) state.insertedMessages.push(row);
+        return Promise.resolve([row]);
+      },
+    }),
+  }),
+  execute: async () => ({ rows: [], rowCount: 0 }),
+  transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(mockDb),
+};
+
+// Mock DB and side-effect modules BEFORE importing the modules under test.
+// Zero real Postgres connection is ever opened.
+mock.module(new URL('../src/lib/db.ts', import.meta.url).href, {
+  namedExports: {
+    db: mockDb,
+    closeDb: async () => undefined,
+    createQueueWakeListenerConnector: () => async () => { throw new Error('mock'); },
+    connectQueueWakeListener: async () => { throw new Error('mock'); },
+    adaptQueueWakeListener: () => ({}),
+    ordinaryPoolUsage: () => ({ max: 4, total: 0, idle: 0, waiting: 0 }),
+    withDbAdvisoryLock: async <T>(_key: string, run: () => Promise<T>) => run(),
+    ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS: 3_000,
+    withDbAdvisoryLease: async <T>(_key: string, _opts: unknown, run: (lease: { lost: boolean }) => Promise<T>) => ({
+      acquired: true,
+      value: await run({ lost: false }),
+    }),
+    writeUnderDbAdvisoryLease: async <T>(_lease: unknown, write: (tx: unknown) => Promise<T>) => ({
+      held: true,
+      value: await write(mockDb),
+    }),
+  },
+});
+
+mock.module(new URL('../src/lib/queues.ts', import.meta.url).href, {
+  namedExports: {
+    QUEUE_NAMES: { AGENT_JOBS: 'agent-jobs', SCHEDULED_JOBS: 'scheduled-jobs' },
+    RetryLaterJobError: class RetryLaterJobError extends Error {
+      constructor(message: string, readonly delayMs: number) {
+        super(message);
+      }
+    },
+    jobPriorityRank: () => 0,
+    enqueue: async (queue: string, name: string, data: unknown, opts?: unknown) => {
+      state.enqueuedJobs.push({ queue, name, data, opts });
+    },
+    enqueueOrRearmFailed: async (queue: string, name: string, data: unknown, opts?: unknown) => {
+      state.enqueuedJobs.push({ queue, name, data, opts });
+    },
+    dequeueJob: async () => null,
+    renewJobLease: async () => true,
+    completeJob: async () => undefined,
+    failJob: async () => undefined,
+    deferJob: async () => undefined,
+    ensureCronJob: async () => undefined,
+    cleanupStaleJobs: async () => 0,
+    pruneFinishedJobs: async () => 0,
+  },
+});
+
+mock.module(new URL('../src/lib/ensure-defty-membership.ts', import.meta.url).href, {
+  namedExports: {
+    DEFTY_EMAIL: 'deft-agent@system.local',
+    DEFTY_NAME: 'Defty',
+    DEFTY_SYSTEM_EMPLOYEE_SLUG: 'defty',
+    DEFTY_SYSTEM_RUNTIME_KIND: 'defty_system',
+    ensureDeftyMembership: async () => DEFTY_ID,
+    ensureDeftyEmployee: async () => ({ id: 'emp-defty', user_id: DEFTY_ID }),
+    ensureDeftyEmployeeRow: async () => true,
+    backfillDeftyEmployeeRows: async () => 0,
+    ensureDeftyDm: async () => 'space-dm-defty',
+  },
+});
+
+mock.module(new URL('../src/lib/app-private-defty-message-guard.ts', import.meta.url).href, {
+  namedExports: {
+    isPrivateDeftySpace: async () => false,
+    hasReservedPrivateDeftyMetadata: () => false,
+  },
+});
+
+mock.module(new URL('../src/socket.ts', import.meta.url).href, {
+  namedExports: {
+    getIO: () => null,
+    emitTaskAgentProgress: () => undefined,
+    emitOrgTaskEvent: () => undefined,
+    emitToUser: () => undefined,
+    emitToVisiblePeople: () => undefined,
+    emitSpaceAccessLost: () => undefined,
+    emitSpaceMemberAdded: () => undefined,
+    getOnlineUserIds: () => [],
+    getUserStatus: () => 'offline',
+    captureRealtimeAccessGeneration: () => 0,
+    isRealtimeAccessGenerationCurrent: () => true,
+    bumpRealtimeAccessGeneration: () => 1,
+    revokeRealtimeAccess: async () => undefined,
+    evictActiveHuddleParticipants: async () => 0,
+    getHuddleSpaceAccess: async () => null,
+    getAccessibleHuddleSpaceIds: async () => new Set(),
+    getAuthorizedHuddleRecipientIds: async () => new Set(),
+    setupSocket: () => null,
+  },
+});
+
+mock.module(new URL('../src/lib/agent-llm.ts', import.meta.url).href, {
+  namedExports: {
+    isOpenAIReasoningModel: () => false,
+    createAgentMessage: async () => {
+      state.agentLlmCalls += 1;
+      return {
+        content: [{ type: 'text', text: 'ok' }],
+        model: 'mock-model',
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 },
+      };
+    },
+  },
+});
+
+mock.module(new URL('../src/lib/defty-reply-guard.ts', import.meta.url).href, {
+  namedExports: {
+    findExistingDeftyReply: async () => null,
+    claimDeftyReplySlot: async () => null,
+    assertDeliveryOwnedBeforeCommit: async () => undefined,
+    throwIfDeliveryLost: () => undefined,
+    isDatabaseWaitTimeout: () => false,
+    isDatabaseError: () => false,
+    DeftyDeliveryLostError: class DeftyDeliveryLostError extends Error {},
+  },
+});
+
+mock.module(new URL('../src/lib/defty-audience.ts', import.meta.url).href, {
+  namedExports: {
+    conversationReadersQuery: () => undefined,
+    deftyConversationAudience: async () => null,
+    sharedAudience: () => null,
+    answersAsDefty: async () => true,
+    withLeftOutLine: (text: string) => text,
+    LEFT_OUT_LINE: '',
+    DOCUMENT_HELD_READS: new Set(),
+    projectVisibleToAudience: async () => true,
+    projectVisibleToAudienceSql: () => undefined,
+    roomReadableByAudience: async () => true,
+    roomReadableByAudienceSql: () => undefined,
+    roomReadableBySql: () => undefined,
+    documentVisibleToAudienceSql: () => undefined,
+    documentsVisibleToAudience: async () => new Set(),
+    wikiPageVisibleToAudienceSql: () => undefined,
+    taskVisibleToAudienceSql: () => undefined,
+    tasksVisibleToAudience: async () => new Set(),
+    wikiPagesVisibleToAudience: async () => new Set(),
+    AUDIENCE_HELD_READS: new Set(),
+    SHARED_CONVERSATION_EDIT_REFUSAL: '',
+    SHARED_CONVERSATION_REFUSAL: '',
+    SHARED_CONVERSATION_READ_UNAVAILABLE: '',
+    SHARED_CONVERSATION_TOOLS: new Set(),
+    sharedConversationToolUnavailable: () => '',
+  },
+});
+
+mock.module(new URL('../src/lib/defty-pending-action.ts', import.meta.url).href, {
+  namedExports: {
+    parsePendingDeftyDraft: () => null,
+    loadPendingDeftyDraft: async () => null,
+    pendingDeftyDraftContext: () => '',
+    projectPendingDeftyMetadataForOutbound: <T>(m: T) => m,
+  },
+});
+
+mock.module(new URL('../src/lib/agent-message-attachments.ts', import.meta.url).href, {
+  namedExports: {
+    fileRecordToUntrustedAgentSection: async () => null,
+    getMessageTextAttachments: async () => [],
+    getMessageAttachmentContext: async () => [],
+  },
+});
+
+mock.module(new URL('../src/lib/agent-message-run-details.ts', import.meta.url).href, {
+  namedExports: {
+    pendingActionMarkers: <T>(v: T) => v,
+    hasAgentRunDetails: () => false,
+    agentRunDetailAudience: async () => new Set(),
+    openableDocumentTitlesQuery: () => undefined,
+    emitCurrentMessageToSpaceViewers: async () => undefined,
+    emitMessageToSpaceViewers: async () => undefined,
+    projectAgentMessageMetadata: <T>(m: T) => m,
+    projectMessagesForViewer: async <T>(_v: unknown, rows: T[]) => rows,
+  },
+});
+
+mock.module(new URL('../src/lib/agent-action-proposals.ts', import.meta.url).href, {
+  namedExports: {
+    compileDeftyActionDraft: async () => null,
+    getActionCompilerTools: () => [],
+    getActionCompilerToolsForPrompt: () => [],
+    validateCompiledIntentAlignment: () => ({ ok: true }),
+    resolveCompiledIntentOutcome: () => null,
+    formatDeftyTaskCandidates: () => '',
+    normalizeCompiledToolCalls: (v: unknown) => v,
+    reconcilePersistedProposalContent: (c: string) => c,
+    pendingEditLinkCondition: () => undefined,
+    ensureModuleWriteIdempotencyKeys: (actions: unknown[]) => actions,
+    formatDeftyApprovalReply: () => null,
+    hasUnrequestedWikiPlaceholder: () => false,
+    persistAgentReplyWithActions: async (params: Record<string, unknown>) => {
+      state.persistedReplies.push(params);
+      return {
+        replayed: false,
+        message: {
+          id: 'msg-reply-persisted',
+          org_id: params.orgId,
+          space_id: params.spaceId,
+          user_id: params.agentUserId,
+          content: params.content,
+          parent_id: params.parentId,
+          metadata: params.metadata,
+        },
+      };
+    },
+    reconcileProposalTextBlocks: (v: unknown) => v,
+    sanitizeAgentReplyActionMetadata: (m: unknown) => m,
+    validateRegisteredProposalAction: () => ({ ok: true }),
+  },
+});
+
+const {
+  setOrgHandleRoute,
+  getOrgAIConfig,
+  resolveReasonProvider,
+  resolveReasonProviderFromConfig,
+  resolveHandleRouteProvider,
+} = await import('../src/lib/org-ai-config.js');
+const { orgRoutes } = await import('../src/routes/org.js');
+const {
+  normalizeChatMentions,
+  planDeftyWake,
+  enqueueDeftyWake,
+  finishDeftyWake,
+  formatRoutedHandleUnavailableReply,
+} = await import('../src/lib/defty-wake.js');
+const { runAgentQuery } = await import('../src/lib/agent-runner.js');
+const {
+  handleAgentReply,
+  buildRoutedReplyMetadata,
+  deftyReplyForProviderError,
+} = await import('../src/workers/handlers/agent-reply.js');
+
+function withEnvKeys(
+  values: Partial<Record<'ANTHROPIC_API_KEY' | 'OPENAI_API_KEY' | 'OPENROUTER_API_KEY' | 'OLLAMA_URL', string>>,
+  hosted: boolean,
+  run: () => Promise<void> | void,
+) {
+  const prev = {
+    ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY,
+    OPENAI_API_KEY: env.OPENAI_API_KEY,
+    OPENROUTER_API_KEY: env.OPENROUTER_API_KEY,
+    OLLAMA_URL: env.OLLAMA_URL,
+    PROCESS_OLLAMA_URL: process.env.OLLAMA_URL,
+    DEFT_HOSTED: process.env.DEFT_HOSTED,
+  };
+  env.ANTHROPIC_API_KEY = values.ANTHROPIC_API_KEY ?? '';
+  env.OPENAI_API_KEY = values.OPENAI_API_KEY ?? '';
+  env.OPENROUTER_API_KEY = values.OPENROUTER_API_KEY ?? '';
+  env.OLLAMA_URL = values.OLLAMA_URL ?? '';
+  if (values.OLLAMA_URL) process.env.OLLAMA_URL = values.OLLAMA_URL;
+  else delete process.env.OLLAMA_URL;
+  if (hosted) process.env.DEFT_HOSTED = 'true';
+  else delete process.env.DEFT_HOSTED;
+
+  const restore = () => {
+    env.ANTHROPIC_API_KEY = prev.ANTHROPIC_API_KEY;
+    env.OPENAI_API_KEY = prev.OPENAI_API_KEY;
+    env.OPENROUTER_API_KEY = prev.OPENROUTER_API_KEY;
+    env.OLLAMA_URL = prev.OLLAMA_URL;
+    if (prev.PROCESS_OLLAMA_URL === undefined) delete process.env.OLLAMA_URL;
+    else process.env.OLLAMA_URL = prev.PROCESS_OLLAMA_URL;
+    if (prev.DEFT_HOSTED === undefined) delete process.env.DEFT_HOSTED;
+    else process.env.DEFT_HOSTED = prev.DEFT_HOSTED;
+  };
+
+  try {
+    const out = run();
+    if (out && typeof (out as Promise<void>).then === 'function') {
+      return (out as Promise<void>).finally(restore);
+    }
+    restore();
+    return out;
+  } catch (err) {
+    restore();
+    throw err;
+  }
+}
+
+function buildOrgApp(role: 'owner' | 'admin' | 'member' = 'owner') {
+  state.memberRole = role;
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user' as never, { id: USER_ID, org_id: ORG_ID, role } as never);
+    await next();
+  });
+  app.route('/api/org', orgRoutes);
+  return app;
+}
+
+describe('Phase A — Handle Routes Backend + Execution', () => {
+  beforeEach(() => {
+    resetState();
+  });
+
+  describe('1. setOrgHandleRoute normalization, clearing, and reserved/broadcast rejection', () => {
+    test('normalizes handle to lowercase/trimmed, stores under orgs.ai_config.handle_routes, and deletes on null', async () => {
+      const claudeRoute: ModelRoute = { provider: 'anthropic', model: 'claude-sonnet-4-5' };
+      const gptRoute: ModelRoute = { provider: 'openai', model: 'gpt-5' };
+
+      await setOrgHandleRoute(ORG_ID, '  Claude  ', claudeRoute);
+      await setOrgHandleRoute(ORG_ID, 'ChatGPT_1', gptRoute);
+
+      const cfg = await getOrgAIConfig(ORG_ID);
+      assert.deepEqual(cfg.handle_routes, {
+        claude: claudeRoute,
+        chatgpt_1: gptRoute,
+      });
+
+      // Clearing deletes only the specified handle key.
+      await setOrgHandleRoute(ORG_ID, 'CLAUDE', null);
+      const afterClear = await getOrgAIConfig(ORG_ID);
+      assert.deepEqual(afterClear.handle_routes, {
+        chatgpt_1: gptRoute,
+      });
+      assert.equal('claude' in (afterClear.handle_routes ?? {}), false);
+    });
+
+    test('rejects broadcast handles (here/all/everyone/channel), reserved handles (defty/deft/agent), and malformed handles', async () => {
+      const route: ModelRoute = { provider: 'openai', model: 'gpt-5' };
+      for (const bad of ['here', 'ALL', 'everyone', 'channel', 'defty', 'Deft', 'AGENT', '', '   ', '-bad', '_bad', '@claude', 'bad handle', 'a'.repeat(41)]) {
+        await assert.rejects(
+          setOrgHandleRoute(ORG_ID, bad, route),
+          /reserved|must be 1-40/i,
+          `expected "${bad}" to be rejected`,
+        );
+      }
+      assert.deepEqual(state.aiConfig, {});
+    });
+  });
+
+  describe('2. resolveReasonProvider / resolveHandleRouteProvider with explicit routeOverride fail closed', () => {
+    test('never silently falls back to Anthropic when OpenAI routeOverride has no OpenAI key', async () => {
+      await withEnvKeys({ ANTHROPIC_API_KEY: 'env-anthropic-key' }, false, async () => {
+        state.aiConfig = {
+          api_keys: { anthropic: encrypt('org-anthropic-key') },
+          ai_models: { reason: { provider: 'anthropic', model: 'claude-sonnet-4-5' } },
+        };
+
+        const routeOverride: ModelRoute = { provider: 'openai', model: 'gpt-5' };
+
+        // Pure config helper fails closed on target provider.
+        const fromConfig = resolveReasonProviderFromConfig(
+          { api_keys: { anthropic: 'org-anthropic-key' }, ai_models: { reason: { provider: 'anthropic', model: 'claude-sonnet-4-5' } } },
+          routeOverride,
+        );
+        assert.equal(fromConfig.provider, 'openai');
+        assert.equal(fromConfig.model, 'gpt-5');
+        assert.equal(fromConfig.apiKey, '');
+
+        // Async resolveReasonProvider with routeOverride fails closed too.
+        const resolved = await resolveReasonProvider(ORG_ID, routeOverride);
+        assert.equal(resolved.provider, 'openai');
+        assert.equal(resolved.model, 'gpt-5');
+        assert.equal(resolved.apiKey, '');
+
+        // resolveHandleRouteProvider returns ready=false and apiKey='' with no fallback.
+        const handleResolved = await resolveHandleRouteProvider(ORG_ID, 'chatgpt', routeOverride);
+        assert.equal(handleResolved.ready, false);
+        assert.equal(handleResolved.provider, 'openai');
+        assert.equal(handleResolved.model, 'gpt-5');
+        assert.equal(handleResolved.apiKey, '');
+        assert.equal(handleResolved.handle, 'chatgpt');
+
+        // runAgentQuery also fails closed before ever calling createAgentMessage.
+        await assert.rejects(
+          runAgentQuery({
+            content: 'hello',
+            orgId: ORG_ID,
+            userId: USER_ID,
+            orgName: 'Acme',
+            routedHandle: 'chatgpt',
+            modelRouteOverride: routeOverride,
+          }),
+          /@chatgpt route openai API key not configured/i,
+        );
+        assert.equal(state.agentLlmCalls, 0);
+      });
+    });
+
+    test('fails closed in hosted mode when handle route uses Ollama or a custom baseUrl', async () => {
+      await withEnvKeys({ OPENAI_API_KEY: 'env-openai-key' }, true, async () => {
+        state.aiConfig = {
+          api_keys: { openai: encrypt('org-openai-key') },
+          ollama_url: 'http://10.0.0.5:11434',
+        };
+
+        const customRoute: ModelRoute = { provider: 'openai', model: 'gpt-5', baseUrl: 'http://internal.lan/v1' };
+        const customResolved = await resolveHandleRouteProvider(ORG_ID, 'chatgpt', customRoute);
+        assert.equal(customResolved.ready, false);
+        assert.equal(customResolved.apiKey, '');
+        assert.equal(customResolved.baseUrl, undefined);
+        assert.match(customResolved.reason ?? '', /hosted Deft/i);
+
+        const ollamaRoute: ModelRoute = { provider: 'ollama', model: 'llama3.1' };
+        const ollamaResolved = await resolveHandleRouteProvider(ORG_ID, 'local', ollamaRoute);
+        assert.equal(ollamaResolved.ready, false);
+        assert.equal(ollamaResolved.apiKey, '');
+        assert.equal(ollamaResolved.baseUrl, undefined);
+        assert.match(ollamaResolved.reason ?? '', /hosted Deft/i);
+      });
+    });
+  });
+
+  describe('3. PUT /api/org/ai-config validation & hosted address policy on handle_routes', () => {
+    test('saves valid handle_routes, normalizes handle keys, and clears on null', async () => {
+      await withEnvKeys({}, false, async () => {
+        const app = buildOrgApp('owner');
+        const res = await app.request('/api/org/ai-config', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            handle_routes: {
+              Claude: { provider: 'anthropic', model: 'claude-sonnet-4-5' },
+              chatgpt: { provider: 'openai', model: 'gpt-5' },
+            },
+          }),
+        });
+        assert.equal(res.status, 200);
+        const body = (await res.json()) as { handle_routes: Record<string, ModelRoute> };
+        assert.deepEqual(body.handle_routes, {
+          claude: { provider: 'anthropic', model: 'claude-sonnet-4-5' },
+          chatgpt: { provider: 'openai', model: 'gpt-5' },
+        });
+
+        const clearRes = await app.request('/api/org/ai-config', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            handle_routes: {
+              chatgpt: null,
+            },
+          }),
+        });
+        assert.equal(clearRes.status, 200);
+        const cleared = (await clearRes.json()) as { handle_routes: Record<string, ModelRoute> };
+        assert.deepEqual(cleared.handle_routes, {
+          claude: { provider: 'anthropic', model: 'claude-sonnet-4-5' },
+        });
+      });
+    });
+
+    test('rejects reserved, broadcast, and invalid handle names with 400 VALIDATION_ERROR without mutating config', async () => {
+      await withEnvKeys({}, false, async () => {
+        const app = buildOrgApp('admin');
+        for (const badHandle of ['defty', 'deft', 'agent', 'here', 'all', 'everyone', '-bad', 'bad name']) {
+          const res = await app.request('/api/org/ai-config', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              handle_routes: {
+                [badHandle]: { provider: 'openai', model: 'gpt-5' },
+              },
+            }),
+          });
+          assert.equal(res.status, 400, `expected 400 for "${badHandle}"`);
+          const body = (await res.json()) as { code: string };
+          assert.equal(body.code, 'VALIDATION_ERROR');
+        }
+        assert.deepEqual(state.aiConfig, {});
+      });
+    });
+
+    test('enforces hosted address policy on handle_routes identically to ai_models', async () => {
+      await withEnvKeys({}, true, async () => {
+        const app = buildOrgApp('owner');
+        const customRes = await app.request('/api/org/ai-config', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            handle_routes: {
+              chatgpt: { provider: 'openai', model: 'gpt-5', baseUrl: 'http://169.254.169.254/v1' },
+            },
+          }),
+        });
+        assert.equal(customRes.status, 400);
+        const customBody = (await customRes.json()) as { code: string; error: string };
+        assert.equal(customBody.code, HOSTED_AI_ADDRESS_REFUSED);
+        assert.match(customBody.error, /hosted Deft/i);
+
+        const ollamaRes = await app.request('/api/org/ai-config', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            handle_routes: {
+              local: { provider: 'ollama', model: 'llama3.1' },
+            },
+          }),
+        });
+        assert.equal(ollamaRes.status, 400);
+        const ollamaBody = (await ollamaRes.json()) as { code: string };
+        assert.equal(ollamaBody.code, HOSTED_AI_ADDRESS_REFUSED);
+
+        // Nothing written on refused requests.
+        assert.deepEqual(state.aiConfig, {});
+      });
+    });
+  });
+
+  describe('4. routedHandle + modelRouteOverride threading into AgentReplyJobData and reply metadata', () => {
+    test('threads routedHandle and modelRouteOverride from normalizeChatMentions -> planDeftyWake -> enqueueAgentReply', async () => {
+      await withEnvKeys({}, false, async () => {
+        const claudeRoute: ModelRoute = { provider: 'anthropic', model: 'claude-sonnet-4-5' };
+        state.aiConfig = {
+          api_keys: { anthropic: encrypt('org-anthropic-key') },
+          handle_routes: { claude: claudeRoute },
+        };
+
+        const normalized = await normalizeChatMentions(ORG_ID, 'Hey @claude summarize this thread');
+        assert.equal(normalized.ok, true);
+        if (!normalized.ok) return;
+        assert.equal(normalized.content, `Hey <@${DEFTY_ID}|Defty> summarize this thread`);
+        assert.deepEqual(normalized.matchedRoutes, [{ handle: 'claude', route: claudeRoute }]);
+
+        const wakeInput = {
+          orgId: ORG_ID,
+          userId: USER_ID,
+          spaceId: SPACE_ID,
+          content: normalized.content,
+          mentionedUserIds: [DEFTY_ID],
+        };
+        const plan = await planDeftyWake(wakeInput);
+        assert.equal(plan.explicit, true);
+        assert.equal(plan.providerReady, true);
+        assert.equal(plan.routedHandle, 'claude');
+        assert.deepEqual(plan.modelRouteOverride, claudeRoute);
+
+        const outcome = await enqueueDeftyWake(mockDb as never, plan, { ...wakeInput, messageId: TRIGGER_MSG_ID });
+        assert.equal(outcome.woke, true);
+        assert.equal(outcome.providerReady, true);
+        assert.equal(state.enqueuedJobs.length, 1);
+
+        const job = state.enqueuedJobs[0]!;
+        assert.equal(job.name, 'agent-reply');
+        const jobData = job.data as Record<string, unknown>;
+        assert.equal(jobData.routedHandle, 'claude');
+        assert.deepEqual(jobData.modelRouteOverride, claudeRoute);
+      });
+    });
+
+    test('replies honestly when @chatgpt maps to OpenAI with no OpenAI key (even when Anthropic key exists)', async () => {
+      await withEnvKeys({ ANTHROPIC_API_KEY: 'env-anthropic-key' }, false, async () => {
+        const gptRoute: ModelRoute = { provider: 'openai', model: 'gpt-5' };
+        state.aiConfig = {
+          api_keys: { anthropic: encrypt('org-anthropic-key') },
+          handle_routes: { chatgpt: gptRoute },
+        };
+        state.memberRole = 'owner';
+
+        const normalized = await normalizeChatMentions(ORG_ID, '@chatgpt draft a summary');
+        assert.equal(normalized.ok, true);
+        if (!normalized.ok) return;
+
+        const wakeInput = {
+          orgId: ORG_ID,
+          userId: USER_ID,
+          spaceId: SPACE_ID,
+          content: normalized.content,
+          mentionedUserIds: [DEFTY_ID],
+        };
+        const plan = await planDeftyWake(wakeInput);
+        assert.equal(plan.explicit, true);
+        assert.equal(plan.providerReady, false);
+        assert.equal(plan.routedHandle, 'chatgpt');
+        assert.equal(plan.providerReason?.provider, 'openai');
+        assert.equal(plan.providerReason?.apiKey, '');
+
+        const outcome = await enqueueDeftyWake(mockDb as never, plan, { ...wakeInput, messageId: TRIGGER_MSG_ID });
+        assert.equal(outcome.woke, true);
+        assert.equal(outcome.providerReady, false);
+        // Must NOT enqueue an agent-reply job that would fall back to Anthropic.
+        assert.equal(state.enqueuedJobs.length, 0);
+
+        await finishDeftyWake(outcome, { ...wakeInput, messageId: TRIGGER_MSG_ID });
+        assert.equal(state.insertedMessages.length, 1);
+        const reply = state.insertedMessages[0]!;
+        assert.match(String(reply.content), /@chatgpt/);
+        assert.match(String(reply.content), /OpenAI/);
+        assert.match(String(reply.content), /no usable OpenAI API key/i);
+        assert.equal((reply.metadata as Record<string, unknown>).routed_handle, 'chatgpt');
+        assert.equal((reply.metadata as Record<string, unknown>).routed_model, 'Defty · gpt-5');
+      });
+    });
+
+    test('handleAgentReply passes routedHandle + modelRouteOverride to runQuery and stamps reply metadata', async () => {
+      const claudeRoute: ModelRoute = { provider: 'anthropic', model: 'claude-sonnet-4-5' };
+      state.spaceType = 'dm';
+      state.triggerContent = `<@${DEFTY_ID}|Defty> what is on my plate?`;
+
+      let capturedRunParams: Record<string, unknown> | null = null;
+      await handleAgentReply(
+        {
+          id: 'job-1',
+          name: 'agent-reply',
+          data: {
+            orgId: ORG_ID,
+            spaceId: SPACE_ID,
+            messageId: TRIGGER_MSG_ID,
+            userId: USER_ID,
+            orgName: 'Acme Corp',
+            content: state.triggerContent,
+            routedHandle: 'claude',
+            modelRouteOverride: claudeRoute,
+          },
+        } as never,
+        {
+          io: null,
+          runQuery: (async (params: Record<string, unknown>) => {
+            capturedRunParams = params;
+            return {
+              text: 'Here is your summary.',
+              citations: [],
+              pendingActions: [],
+              executedActions: [],
+              model: 'claude-sonnet-4-5',
+              tokensIn: 120,
+              tokensOut: 45,
+              assistantBlocks: [{ type: 'text', text: 'Here is your summary.' }],
+              metrics: { total_ms: 50, retrieval_ms: 5, reasoning_ms: 45, iterations: 1 },
+            };
+          }) as never,
+        },
+      );
+
+      assert.ok(capturedRunParams, 'expected runQuery to be invoked');
+      assert.equal((capturedRunParams as Record<string, unknown>).routedHandle, 'claude');
+      assert.deepEqual((capturedRunParams as Record<string, unknown>).modelRouteOverride, claudeRoute);
+
+      assert.equal(state.persistedReplies.length, 1);
+      const metadata = state.persistedReplies[0]!.metadata as Record<string, unknown>;
+      assert.equal(metadata.routed_handle, 'claude');
+      assert.equal(metadata.routed_model, 'Defty · claude-sonnet-4-5');
+      assert.equal(metadata.model, 'claude-sonnet-4-5');
+    });
+
+    test('helper unit checks: buildRoutedReplyMetadata, deftyReplyForProviderError, formatRoutedHandleUnavailableReply', () => {
+      assert.deepEqual(
+        buildRoutedReplyMetadata({ routedHandle: 'Claude', model: 'claude-sonnet-4-5' }),
+        { routed_handle: 'claude', routed_model: 'Defty · claude-sonnet-4-5' },
+      );
+      assert.deepEqual(
+        buildRoutedReplyMetadata({
+          routedHandle: 'chatgpt',
+          model: 'agent-unconfigured',
+          modelRouteOverride: { provider: 'openai', model: 'gpt-5' },
+        }),
+        { routed_handle: 'chatgpt', routed_model: 'Defty · gpt-5' },
+      );
+      assert.deepEqual(buildRoutedReplyMetadata({ model: 'claude-sonnet-4-5' }), {});
+
+      const errReply = deftyReplyForProviderError(
+        new Error('@chatgpt route openai API key not configured (org or env)'),
+        { routedHandle: 'chatgpt', modelRouteOverride: { provider: 'openai', model: 'gpt-5' } },
+      );
+      assert.match(errReply, /@chatgpt/);
+      assert.match(errReply, /openai API key/i);
+      assert.match(errReply, /Settings → AI/);
+
+      const memberUnavailable = formatRoutedHandleUnavailableReply({
+        role: 'member',
+        handle: 'chatgpt',
+        provider: 'openai',
+        model: 'gpt-5',
+      });
+      assert.match(memberUnavailable, /@chatgpt/);
+      assert.match(memberUnavailable, /Ask a workspace admin/);
+      assert.match(memberUnavailable, /Personal AI connections/);
+    });
+  });
+});

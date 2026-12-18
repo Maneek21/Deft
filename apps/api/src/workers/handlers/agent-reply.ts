@@ -62,6 +62,7 @@ import { documentRoleFor, driveRoleFor, roleAtLeast } from '../../lib/document-a
 import { COMMENT_ON_DOCUMENT_ACTION } from '../../lib/document-comments.js';
 import { syncApprovalToAttention } from '../../lib/attention.js';
 import { loadActionReviewers } from '../../lib/agent-action-requester.js';
+import type { ModelRoute } from '@deft/shared';
 
 export async function withAgentWorkingSignal<T>(input: {
   spaceId: string; threadId: string | null; agentUserId: string;
@@ -76,11 +77,38 @@ export async function withAgentWorkingSignal<T>(input: {
   try { return await process(); } finally { emit('finished'); }
 }
 
-export function deftyReplyForProviderError(error: unknown): string {
+export function buildRoutedReplyMetadata(params: {
+  routedHandle?: string;
+  model?: string;
+  modelRouteOverride?: ModelRoute;
+}): { routed_handle: string; routed_model: string } | Record<string, never> {
+  const handle = params.routedHandle?.trim().toLowerCase();
+  if (!handle) return {};
+  const fallbackModel = params.modelRouteOverride?.model?.trim();
+  const resolvedModel = params.model
+    && !['agent-unconfigured', 'agent-error', 'deterministic-discussion-fallback'].includes(params.model)
+    ? params.model
+    : (fallbackModel || params.model || 'unknown');
+  return {
+    routed_handle: handle,
+    routed_model: `Defty · ${resolvedModel}`,
+  };
+}
+
+export function deftyReplyForProviderError(
+  error: unknown,
+  routed?: { routedHandle?: string; modelRouteOverride?: ModelRoute },
+): string {
   const message = error instanceof Error ? error.message : String(error);
-  return /(?:API key not configured|no usable reasoning provider|no.*provider.*configured)/i.test(message)
-    ? 'AI is not configured for this workspace. Ask a workspace admin to configure a provider in Settings → AI.'
-    : 'I could not complete this lookup. Please retry. This failure does not mean the requested records are missing.';
+  if (/(?:API key not configured|no usable reasoning provider|no.*provider.*configured)/i.test(message)) {
+    if (routed?.routedHandle) {
+      const provider = routed.modelRouteOverride?.provider;
+      const credential = provider === 'ollama' ? 'Ollama endpoint' : `${provider ?? 'provider'} API key`;
+      return `The @${routed.routedHandle} route has no usable ${credential} configured. Ask a workspace admin to configure a provider in Settings → AI.`;
+    }
+    return 'AI is not configured for this workspace. Ask a workspace admin to configure a provider in Settings → AI.';
+  }
+  return 'I could not complete this lookup. Please retry. This failure does not mean the requested records are missing.';
 }
 
 type AgentReplyDependencies = {
@@ -1659,6 +1687,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     userId,
     orgName,
     followed = false,
+    routedHandle,
+    modelRouteOverride,
   } = job.data as {
     orgId: string;
     spaceId: string;
@@ -1668,6 +1698,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     orgName: string;
     content: string;
     followed?: boolean;
+    routedHandle?: string;
+    modelRouteOverride?: ModelRoute;
   };
 
   console.log(`[agent-reply] Processing agent reply for message ${logId(messageId)} in space ${logId(spaceId)}`);
@@ -1867,8 +1899,14 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       otherMemberName = other?.name;
     }
 
-    // Strip the @agent/@deft mention from the content for a cleaner prompt
-    const cleanContent = content.replace(/<@[^|]*\|Defty?>/gi, '').replace(/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b/giu, '$1').trim();
+    // Strip the @agent/@deft (and any explicit routed @handle) mention from the content for a cleaner prompt
+    const baseCleanContent = content.replace(/<@[^|]*\|Defty?>/gi, '').replace(/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b/giu, '$1');
+    const cleanContent = (routedHandle
+      ? baseCleanContent.replace(
+        new RegExp(`(^|[^a-z0-9_])@${routedHandle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9_-])`, 'gi'),
+        '$1',
+      )
+      : baseCleanContent).trim();
     const roomContext = space.type === 'public' || space.type === 'private' || space.type === 'group_dm'
       ? await buildRoomContextPackWithSources({ orgId, spaceId, threadParentId: parentId ?? null, triggerMessageId: messageId, requesterId: userId, audience })
       : null;
@@ -2084,6 +2122,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
               } : undefined,
               abortSignal: abort.signal,
               maxIterations: undefined,
+              ...(routedHandle ? { routedHandle } : {}),
+              ...(modelRouteOverride ? { modelRouteOverride } : {}),
             })),
             new Promise<never>((_, reject) => {
               const rejectAborted = () => reject(abort.signal.reason instanceof Error
@@ -2127,9 +2167,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     } catch (err) {
       runFailed = true;
       if (!wantsDiscussionTask || discussionSourceMessages.length === 0) {
+        const errorReply = deftyReplyForProviderError(err, { routedHandle, modelRouteOverride });
         result = {
-          text: deftyReplyForProviderError(err),
-          pendingActions: [], executedActions: [], assistantBlocks: [], model: /Settings → AI/.test(deftyReplyForProviderError(err)) ? 'agent-unconfigured' : 'agent-error',
+          text: errorReply,
+          pendingActions: [], executedActions: [], assistantBlocks: [], model: /Settings → AI/.test(errorReply) ? 'agent-unconfigured' : 'agent-error',
           tokensIn: 0, tokensOut: 0, citations: [],
           metrics: { total_ms: 0, retrieval_ms: 0, reasoning_ms: 0, iterations: 0 },
         };
@@ -2466,9 +2507,15 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // Phase 2 — populate agent_blocks / model / tokens so <AgentMessageBlocks/>
     // can render tool chips, citations footer, and the model+tokens detail
     // (parity with the agent-stream-loop path).
+    const routedReplyMetadata = buildRoutedReplyMetadata({
+      routedHandle,
+      model: result.model,
+      modelRouteOverride,
+    });
     const replyMetadata = {
       is_agent_reply: true,
       reply_to_message_id: messageId,
+      ...routedReplyMetadata,
       // The no-project answer asks nothing, so the next message is not an answer to it.
       defty_pending: !noProjectAnswer && !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && (hasWriteIntent || wantsDiscussionTask) && (compiledActionDraft?.clarification || targetClarificationMessage || writeIntentClarificationMessage)
         ? {
@@ -2545,7 +2592,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         const editsNow = await chatEditsOfTrigger(orgId, userId, [requestMessageId, messageId]);
         // M9 carry-forward 4: the edits that went straight in, as references (the line in the text is for reading only).
         const changedEdits = directDocumentEditRefs(editsNow.executed);
-        const changedMetadata = { is_agent_reply: true, reply_to_message_id: messageId, model: result.model,
+        const changedMetadata = { is_agent_reply: true, reply_to_message_id: messageId, ...routedReplyMetadata, model: result.model,
           ...(changedEdits.length > 0 ? { document_edits: changedEdits } : {}) };
         const audienceChanged = await db.transaction(async (tx) => {
           const existing = await replyGuard(tx);
