@@ -207,8 +207,8 @@ export async function extractMentionedAgentUserIds(params: {
         if (!canSeePerson(visible, id)) userIds.delete(id);
       }
     } catch {
-      // If viewer lookup is unavailable in mocked unit environments, preserve
-      // explicit mentions while recipient-side project/task checks still enforce access.
+      // Fail closed if actor people-visibility cannot be verified.
+      return [];
     }
   }
   return Array.from(userIds);
@@ -260,13 +260,13 @@ export async function publishTaskCommentMentionsForEmployees(
     return { publishedEmployeeIds, publishedUserIds };
   }
 
-  let visibleCandidateUserIds = candidateUserIds;
+  let visibleCandidateUserIds: string[];
   try {
     const visible = await visiblePersonIds(await peopleViewer(params.orgId, params.actorUserId));
     visibleCandidateUserIds = candidateUserIds.filter((id) => canSeePerson(visible, id));
   } catch {
-    // Allow isolated mocked unit tests without orgMembers/people tables to
-    // keep exercising recipient-side project/task guards.
+    // Fail closed if actor people-visibility cannot be verified.
+    return { publishedEmployeeIds, publishedUserIds };
   }
   if (visibleCandidateUserIds.length === 0) {
     return { publishedEmployeeIds, publishedUserIds };

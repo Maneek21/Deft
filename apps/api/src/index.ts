@@ -145,6 +145,7 @@ import {
   agentChannelLimiter,
   mcpLimiter,
   registerUploadLimits,
+  uploadLimiter,
   defaultLimiter,
   webhookLimiter,
   channelHookIpLimiter,

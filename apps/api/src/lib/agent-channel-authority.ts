@@ -109,7 +109,7 @@ export function currentAgentChannelEventAuthoritySql(eventId: SQLWrapper, reader
                 and doc_comment.org_id = chain.org_id
                 and doc_comment.is_deleted = false
                 and ${visibleDocumentIdSql(sql`doc_employee.user_id`, sql`chain.org_id`, sql`doc_comment.document_id`, 'view')}
-                and ${readerUserId ? visibleDocumentIdSql(readerUserId, sql`chain.org_id`, sql`doc_comment.document_id`, 'view') : sql`true`}
+                and ${readerUserId ? visibleDocumentIdSql(sql`${readerUserId}`, sql`chain.org_id`, sql`doc_comment.document_id`, 'view') : sql`true`}
             )
           else true end)
           and (case when chain.kind = 'approval.resolved' then exists (

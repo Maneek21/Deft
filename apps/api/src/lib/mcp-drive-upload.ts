@@ -607,8 +607,15 @@ export function createMcpDriveUploadService(
         );
       }
 
-      // Check in-flight finalization BEFORE expiry so a late retry after
-      // expiry cannot discard bytes while finalization is awaiting persistence.
+      // Check in-flight upload/finalization BEFORE expiry so a late retry after
+      // expiry cannot discard bytes while receive() or finalize() is in flight.
+      if (ticket.state === 'receiving') {
+        throw new McpDriveUploadError(
+          409,
+          'UPLOAD_NOT_RECEIVED',
+          'Binary payload is currently being uploaded to upload_url; retry shortly',
+        );
+      }
       if (ticket.state === 'finalizing') {
         throw new McpDriveUploadError(
           409,
@@ -641,7 +648,7 @@ export function createMcpDriveUploadService(
         };
       }
 
-      if (ticket.state === 'pending' || ticket.state === 'receiving') {
+      if (ticket.state === 'pending') {
         throw new McpDriveUploadError(
           409,
           'UPLOAD_NOT_RECEIVED',

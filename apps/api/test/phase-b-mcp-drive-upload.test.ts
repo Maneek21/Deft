@@ -736,6 +736,13 @@ test('pre-auth /api/mcp-drive-upload/:uploadId works for MCP-only clients withou
     const raceDone = await firstFinalize;
     assert.equal(raceDone.finalized, true);
     raceService.clear();
+
+    // Verify request-gate exempts PUT /api/mcp-drive-upload/:uploadId so MCP-only clients are not blocked by session auth.
+    const { SESSION_EXEMPT_ROUTES, matchesTemplate } = await import('../src/middleware/request-gate.js');
+    const exempt = SESSION_EXEMPT_ROUTES.some(
+      (entry) => (!entry.methods || entry.methods.includes('PUT')) && matchesTemplate(entry.path, `/api/mcp-drive-upload/${prepared.upload_id}`),
+    );
+    assert.equal(exempt, true, 'PUT /api/mcp-drive-upload/:uploadId must be listed in SESSION_EXEMPT_ROUTES');
   } finally {
     setDefaultMcpDriveUploadServiceForTest(null);
   }

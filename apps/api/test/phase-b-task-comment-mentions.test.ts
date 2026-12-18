@@ -229,6 +229,20 @@ mock.module('../src/lib/queues.js', {
   },
 });
 
+let visiblePersonFilter: Set<string> | null = null;
+let failPeopleVisibilityLookup = false;
+
+mock.module('../src/lib/people-visibility.js', {
+  namedExports: {
+    peopleViewer: async (_orgId: string, userId: string) => {
+      if (failPeopleVisibilityLookup) throw new Error('people visibility lookup unavailable');
+      return { userId, isGuest: visiblePersonFilter !== null };
+    },
+    visiblePersonIds: async () => visiblePersonFilter,
+    canSeePerson: (visible: Set<string> | null, userId: string) => visible === null || visible.has(userId),
+  },
+});
+
 mock.module('../src/lib/mcp-tools/employee-project-access.js', {
   namedExports: {
     employeeCanAccessProject: async (ctx: { org_id: string; employee_id: string }, projectId: string) => {
@@ -554,5 +568,56 @@ describe('Phase B WP3 — Non-assignee task comment agent mentions', () => {
 
     assert.deepEqual(new Set(ids), new Set([EMP_REVIEWER.user_id, EMP_ASSIGNEE.user_id]));
     assert.equal(ids.includes(HUMAN_ACTOR_ID), false, 'actor must be excluded');
+  });
+
+  test('guest actor cannot mention or wake hidden employees and visibility lookup failure fails closed', async () => {
+    employeeRowsReturnedBySelect = [EMP_REVIEWER, EMP_ASSIGNEE];
+    allowedProjectEmployeeIds = new Set([EMP_REVIEWER.id, EMP_ASSIGNEE.id]);
+    taskVisibleForEmployeeUserIds = new Set([EMP_REVIEWER.user_id, EMP_ASSIGNEE.user_id]);
+
+    try {
+      // Guest can only see EMP_ASSIGNEE, NOT EMP_REVIEWER
+      visiblePersonFilter = new Set([EMP_ASSIGNEE.user_id]);
+      const extracted = await extractMentionedAgentUserIds({
+        orgId: ORG_ID,
+        content: 'Hey @reviewer and @builder please check',
+        actorUserId: HUMAN_ACTOR_ID,
+      });
+      assert.deepEqual(extracted, [EMP_ASSIGNEE.user_id]);
+
+      const dispatched = await publishTaskCommentMentionsForEmployees({
+        orgId: ORG_ID,
+        task: makeTask(HUMAN_ASSIGNEE_ID),
+        commentId: COMMENT_ID,
+        content: 'Hey @reviewer',
+        mentionedUserIds: [EMP_REVIEWER.user_id],
+        actorUserId: HUMAN_ACTOR_ID,
+      });
+      assert.deepEqual(dispatched.publishedEmployeeIds, []);
+      assert.equal(publishedCalls.length, 0);
+
+      // Lookup error must fail closed (never fall through to unfiltered mentions)
+      failPeopleVisibilityLookup = true;
+      const failedExtract = await extractMentionedAgentUserIds({
+        orgId: ORG_ID,
+        content: 'Hey @builder',
+        actorUserId: HUMAN_ACTOR_ID,
+      });
+      assert.deepEqual(failedExtract, []);
+
+      const failedDispatch = await publishTaskCommentMentionsForEmployees({
+        orgId: ORG_ID,
+        task: makeTask(HUMAN_ASSIGNEE_ID),
+        commentId: COMMENT_ID,
+        content: 'Hey @builder',
+        mentionedUserIds: [EMP_ASSIGNEE.user_id],
+        actorUserId: HUMAN_ACTOR_ID,
+      });
+      assert.deepEqual(failedDispatch.publishedEmployeeIds, []);
+      assert.equal(publishedCalls.length, 0);
+    } finally {
+      visiblePersonFilter = null;
+      failPeopleVisibilityLookup = false;
+    }
   });
 });
