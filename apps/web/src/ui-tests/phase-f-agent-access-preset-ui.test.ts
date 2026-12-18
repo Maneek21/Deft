@@ -264,7 +264,7 @@ test('AccessPresetSection SSR renders all three presets, team audience pickers, 
   // Three preset choices
   assert.match(teamHtml, /Who can use this agent/);
   assert.match(teamHtml, /data-preset-option="private"/);
-  assert.match(teamHtml, /Private \(only me\)/);
+  assert.match(teamHtml, /Only the owner and individually selected people can invoke this agent\./);
   assert.match(teamHtml, /data-preset-option="team"/);
   assert.match(teamHtml, /Team \(selected teams &amp; people\)/);
   assert.match(teamHtml, /data-preset-option="workspace"/);

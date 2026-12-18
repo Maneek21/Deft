@@ -132,9 +132,9 @@ export type AccessPresetOption = {
 export const AGENT_ACCESS_PRESET_OPTIONS: readonly AccessPresetOption[] = [
   {
     value: 'private',
-    label: 'Private (only me)',
+    label: 'Private',
     shortLabel: 'Private',
-    description: 'Only the agent owner can invoke this agent.',
+    description: 'Only the owner and individually selected people can invoke this agent.',
   },
   {
     value: 'team',
