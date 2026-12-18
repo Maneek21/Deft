@@ -87,6 +87,7 @@ import { metricsRoutes, requireMetricsBearer } from './routes/metrics.js';
 import { skillsRoutes } from './routes/skills.js';
 import { taskTemplateRoutes } from './routes/task-templates.js';
 import { workIntentRoutes } from './routes/work-intents.js';
+import { workRecordRoutes } from './routes/work-records.js';
 import { moduleRoutes } from './routes/modules.js';
 import { resourceRoutes } from './routes/resources.js';
 import { appRoutes } from './routes/apps.js';
@@ -416,6 +417,7 @@ app.route('/api/projects', taskTemplateRoutes);
 // Task 3 — /api/task-templates list + detail (read-only catalog)
 app.route('/api/task-templates', taskTemplateRoutes);
 app.route('/api/work-intents', workIntentRoutes);
+app.route('/api/work-records', workRecordRoutes);
 app.route('/api/modules', moduleRoutes);
 if (APPS_ENABLED) {
   app.route('/api/resources', resourceRoutes);

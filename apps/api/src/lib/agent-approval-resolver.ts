@@ -143,6 +143,10 @@ import { COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets } from './docum
 import {
   APP_RUN_APPROVAL_ACTION,
 } from './app-run-approval-adapter.js';
+import {
+  EXTERNAL_DECISION_ACTION,
+  authorizeExternalDecision,
+} from './external-decisions.js';
 import { getAppRunRuntime } from './app-run-runtime.js';
 import type { PostgresAppRunApprovalResolver } from './app-run-approval-adapter.js';
 import type { AppRunReviewRow } from './app-run-approval-review.js';
@@ -203,12 +207,12 @@ export { sanitizeModuleActionParamsForReceipt };
  * and budgets; this predicate only owns the human approval handoff. */
 export function isApprovalResolverAction(action: string): boolean {
   // DOCUMENT_EDIT_ACTION: an agent's document edit suggestion (M6), which only its asker decides, here.
-  return action === 'email_send' || action === 'app_record_mirror_nominate' || action === APP_RUN_APPROVAL_ACTION || action === DOCUMENT_EDIT_ACTION || MCP_ACTION_KINDS.has(action);
+  return action === 'email_send' || action === 'app_record_mirror_nominate' || action === APP_RUN_APPROVAL_ACTION || action === DOCUMENT_EDIT_ACTION || action === EXTERNAL_DECISION_ACTION || MCP_ACTION_KINDS.has(action);
 }
 
 /** The action names `isApprovalResolverAction` accepts, for SQL filters. */
 export const APPROVAL_RESOLVER_ACTION_NAMES: readonly string[] = Object.freeze([
-  'email_send', 'app_record_mirror_nominate', APP_RUN_APPROVAL_ACTION, DOCUMENT_EDIT_ACTION, ...MCP_ACTION_KINDS,
+  'email_send', 'app_record_mirror_nominate', APP_RUN_APPROVAL_ACTION, DOCUMENT_EDIT_ACTION, EXTERNAL_DECISION_ACTION, ...MCP_ACTION_KINDS,
 ]);
 
 const MODULE_MUTATION_ACTIONS: ReadonlySet<string> = new Set(
@@ -1379,6 +1383,27 @@ async function approveActionLocked(
     return resolveRecordMirrorNominationAction(row, approverUserId, options);
   }
 
+  // Voluntary 4-state external decisions (accepted -> authorized -> reported -> verified).
+  // Deft never executes the external account call itself; authorization re-checks
+  // pinned target coordinates and expiry before issuing the authorization digest.
+  if (row.action === EXTERNAL_DECISION_ACTION) {
+    const authResult = await authorizeExternalDecision({
+      orgId: row.org_id,
+      decisionId: row.id,
+      actorUserId: approverUserId,
+    });
+    if (!authResult.ok) {
+      return { status: 'error', code: authResult.code, message: authResult.reason };
+    }
+    await resolveAttentionBySource({
+      orgId: row.org_id,
+      sourceType: 'agent_action',
+      sourceId: row.id,
+      resolution: 'approved',
+    }).catch(() => {});
+    return { status: 'approved', result: authResult.decision };
+  }
+
   // Retained native proposals remain audit records, never replacement sends.
   if(row.source==='native_email'||row.action==='email_send')return {status:'error',code:'UNSUPPORTED_ACTION',message:'The built-in mailbox action is retired'};
   // write_canvas is retired (CONN-A1): a row queued before it was is refused, and nothing is written.
@@ -2144,6 +2169,15 @@ async function rejectActionOnce(
     : isModuleTaskLink
       ? sanitizeModuleTaskLinkActionParamsForHistory(row.params)
       : null;
+  const rejectedExternalResult = row.action === EXTERNAL_DECISION_ACTION
+    ? {
+        ...recordValue(row.result),
+        state: 'rejected',
+        rejected_by_user_id: rejecterUserId,
+        rejected_at: new Date().toISOString(),
+        rejection_reason: rejectionReason,
+      }
+    : null;
   await reviewerRecheckPoint('before_decision', actionId);
   const updated = await db.transaction(async (tx) => {
     const [claimed] = await tx
@@ -2152,6 +2186,7 @@ async function rejectActionOnce(
         approval_status: 'rejected',
         error: rejectionReason,
         ...(rejectedParams ? { params: rejectedParams } : {}),
+        ...(rejectedExternalResult ? { result: rejectedExternalResult } : {}),
       })
       .where(and(
         eq(agentActions.id, actionId),

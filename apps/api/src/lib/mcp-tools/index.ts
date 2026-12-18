@@ -53,6 +53,16 @@ import {
   pingAlive,
 } from './cooperative.js';
 import {
+  upsertWorkRecordTool,
+  getWorkRecordTool,
+  WORK_RECORD_TOOL_SCHEMAS,
+} from '../agent-work-records.js';
+import {
+  requestExternalDecisionTool,
+  reportExternalOutcomeTool,
+  EXTERNAL_DECISION_TOOL_SCHEMAS,
+} from '../external-decisions.js';
+import {
   MODULE_MCP_READ_TOOLS,
   MODULE_MCP_TOOL_SCHEMAS,
   MODULE_MCP_WRITE_TOOLS,
@@ -163,6 +173,7 @@ export const READ_ONLY_TOOLS: Record<string, ToolHandler> = {
   document_get: employeeDocumentGet as ToolHandler,
   sheet_read_range: employeeSheetReadRange as ToolHandler,
   drive_list: employeeDriveList as ToolHandler,
+  work_record_get: getWorkRecordTool as ToolHandler,
 };
 
 export const TOOL_ALIASES: Record<string, string> = {
@@ -201,6 +212,10 @@ const unguardedWriteTools: Record<string, ToolHandler> = {
   record_action_attempt: recordActionAttempt as ToolHandler,
   // Request for human approval — queues an agent_actions row.
   request_human_approval: requestHumanApproval as ToolHandler,
+  // Portable work records & voluntary 4-state external decisions.
+  work_record_upsert: upsertWorkRecordTool as ToolHandler,
+  request_external_decision: requestExternalDecisionTool as ToolHandler,
+  report_external_outcome: reportExternalOutcomeTool as ToolHandler,
 };
 
 // Validate before handlers can create pending approval records.
@@ -1285,6 +1300,8 @@ export const toolSchemas: ToolSchema[] = [
       required: ['caller_employee_slug'],
     },
   },
+  ...WORK_RECORD_TOOL_SCHEMAS,
+  ...EXTERNAL_DECISION_TOOL_SCHEMAS,
   ...APP_ACTION_OPERATION_NAMES.map((name): ToolSchema => {
     const inputSchema = APP_ACTION_OPERATION_JSON_SCHEMAS[name] as {
       type: string;
