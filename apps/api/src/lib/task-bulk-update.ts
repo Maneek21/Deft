@@ -198,23 +198,59 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   if (updates.start_date !== undefined) updateData.start_date = nextStartDate ?? null;
   if (updates.estimation !== undefined) updateData.estimation = updates.estimation;
 
-  const assigneeChangedTasks = updates.assignee_id !== undefined
+  const candidateAssigneeChangedTasks = updates.assignee_id !== undefined
     ? targetTasks.filter((task) => task.assignee_id !== nextAssigneeId)
     : [];
-  const assigneeChangedIds = new Set(assigneeChangedTasks.map((task) => task.id));
+  const candidateAssigneeChangedIds = new Set(candidateAssigneeChangedTasks.map((task) => task.id));
   const assignmentRevisionByTaskId = new Map<string, string>();
-  for (const task of assigneeChangedTasks) {
-    assignmentRevisionByTaskId.set(task.id, globalThis.crypto.randomUUID());
-  }
+  let actualAssigneeChangedTasks: typeof targetTasks = [];
+  let actualAssigneeChangedIds = new Set<string>();
+  let finalActivityRows = activityRows;
+  let finalUpdatedIds = updatedIds;
 
   await db.transaction(async (tx) => {
-    const nonAssigneeCanonicalIds = [...canonicalChangedIds].filter((id) => !assigneeChangedIds.has(id));
+    if (candidateAssigneeChangedIds.size > 0) {
+      // Lock and re-read live owners inside the transaction so an overlapping
+      // same-owner edit never advances the revision or queues a redundant job.
+      const lockQuery = tx
+        .select({ id: tasks.id, assignee_id: tasks.assignee_id })
+        .from(tasks)
+        .where(and(
+          inArray(tasks.id, [...candidateAssigneeChangedIds]),
+          eq(tasks.org_id, actor.orgId),
+          eq(tasks.is_deleted, false),
+        ));
+      const lockedRows = typeof (lockQuery as { for?: unknown }).for === 'function'
+        ? await (lockQuery as { for: (mode: 'update') => Promise<Array<{ id: string; assignee_id: string | null }>> }).for('update')
+        : await lockQuery;
+      const liveAssigneeById = new Map(lockedRows.map((row) => [row.id, row.assignee_id]));
+      actualAssigneeChangedTasks = candidateAssigneeChangedTasks.filter((task) => {
+        const liveAssignee = liveAssigneeById.has(task.id) ? liveAssigneeById.get(task.id) : task.assignee_id;
+        return liveAssignee !== nextAssigneeId;
+      });
+      actualAssigneeChangedIds = new Set(actualAssigneeChangedTasks.map((task) => task.id));
+      for (const task of actualAssigneeChangedTasks) {
+        assignmentRevisionByTaskId.set(task.id, globalThis.crypto.randomUUID());
+      }
+      finalActivityRows = activityRows.filter((row) => !(
+        row.action === 'assigned'
+        && row.field === 'assignee_id'
+        && !actualAssigneeChangedIds.has(row.task_id)
+      ));
+      finalUpdatedIds = [...new Set(finalActivityRows.map((row) => row.task_id))];
+    }
+
+    const nonAssigneeCanonicalIds = [...new Set(
+      finalActivityRows
+        .filter((row) => row.field !== 'labels' && !actualAssigneeChangedIds.has(row.task_id))
+        .map((row) => row.task_id),
+    )];
     if (nonAssigneeCanonicalIds.length) {
       const nonAssigneeUpdate = { ...updateData };
       delete nonAssigneeUpdate.assignee_id;
       await tx.update(tasks).set(nonAssigneeUpdate).where(inArray(tasks.id, nonAssigneeCanonicalIds));
     }
-    for (const task of assigneeChangedTasks) {
+    for (const task of actualAssigneeChangedTasks) {
       const revisionId = assignmentRevisionByTaskId.get(task.id)!;
       // Update ONLY the internal assignment revision keys against the live DB
       // row so concurrent custom-field edits saved after the initial read are
@@ -226,22 +262,26 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
         })
         .where(eq(tasks.id, task.id));
     }
-    if (!canonicalChangedIds.size) {
-      await tx.update(tasks).set({ updated_at: new Date() }).where(inArray(tasks.id, updatedIds));
+    if (!nonAssigneeCanonicalIds.length && !actualAssigneeChangedTasks.length && finalUpdatedIds.length) {
+      await tx.update(tasks).set({ updated_at: new Date() }).where(inArray(tasks.id, finalUpdatedIds));
     }
     if (labelAdds.length) await tx.insert(taskLabels).values(labelAdds).onConflictDoNothing();
     for (const row of labelRemoves) {
       await tx.delete(taskLabels).where(and(eq(taskLabels.task_id, row.task_id), eq(taskLabels.label_id, row.label_id)));
     }
-    if (updates.assignee_id !== undefined && nextAssigneeId && assigneeChangedIds.size) {
-      await tx.delete(taskAssignees).where(and(inArray(taskAssignees.task_id, [...assigneeChangedIds]), eq(taskAssignees.user_id, nextAssigneeId)));
+    if (updates.assignee_id !== undefined && nextAssigneeId && actualAssigneeChangedIds.size) {
+      await tx.delete(taskAssignees).where(and(inArray(taskAssignees.task_id, [...actualAssigneeChangedIds]), eq(taskAssignees.user_id, nextAssigneeId)));
     }
-    if (activityRows.length) await tx.insert(taskActivity).values(activityRows);
+    if (finalActivityRows.length) await tx.insert(taskActivity).values(finalActivityRows);
   });
 
+  if (!finalUpdatedIds.length) {
+    return { success: true, requested: taskIds.length, updated: 0, updated_ids: [], fields: [] };
+  }
+
   const agentDispatchNotices: Array<{ task_id: string; queued: false; reason: string; message: string }> = [];
-  if (nextAssigneeId && assigneeChangedTasks.length) {
-    for (const task of assigneeChangedTasks) {
+  if (nextAssigneeId && actualAssigneeChangedTasks.length) {
+    for (const task of actualAssigneeChangedTasks) {
       const dispatch = await dispatchAgentEmployeeTask({
         taskId: task.id,
         orgId: actor.orgId,
@@ -280,9 +320,7 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     }
   }
 
-  const assignedIds = targetTasks
-    .filter((task) => updates.assignee_id !== undefined && task.assignee_id !== nextAssigneeId)
-    .map((task) => task.id);
+  const assignedIds = [...actualAssigneeChangedIds];
   if (nextAssigneeId && nextAssigneeId !== actor.userId && assignedIds.length >= 3) {
     try {
       const notification = await createNotificationIfAllowed({
@@ -300,13 +338,13 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     }
   }
 
-  emitOrgTaskEvent(actor.orgId, 'task:bulk_updated', { task_ids: updatedIds, changed_fields: Object.entries(updates).filter(([, value]) => value !== undefined).map(([field]) => field) });
+  emitOrgTaskEvent(actor.orgId, 'task:bulk_updated', { task_ids: finalUpdatedIds, changed_fields: Object.entries(updates).filter(([, value]) => value !== undefined).map(([field]) => field) });
   return {
     success: true,
     requested: taskIds.length,
-    updated: updatedIds.length,
-    updated_ids: updatedIds,
-    fields: [...new Set(activityRows.map((row) => row.field).filter(Boolean))],
+    updated: finalUpdatedIds.length,
+    updated_ids: finalUpdatedIds,
+    fields: [...new Set(finalActivityRows.map((row) => row.field).filter(Boolean))],
     ...(agentDispatchNotices.length ? { agent_dispatch_notices: agentDispatchNotices } : {}),
   };
 }

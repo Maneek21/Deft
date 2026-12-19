@@ -730,14 +730,18 @@ describe('WP0 repeat task assignment vs job retry', () => {
       'src/lib/mcp-tools/writes.ts',
       'src/workers/handlers/workflow-execute.ts',
       'src/routes/agent.ts',
-      'src/routes/members.ts',
     ]) {
       assert.match(
         readFileSync(resolve(apiRoot, writerFile), 'utf8'),
-        /buildTaskAssignmentRevisionMetadataSql/,
-        `${writerFile} must advance _agent_assignment_revision_id atomically on owner change`,
+        /buildConditionalTaskAssignmentRevisionMetadataSql/,
+        `${writerFile} must advance _agent_assignment_revision_id conditionally against live assignee_id`,
       );
     }
+    assert.match(
+      readFileSync(resolve(apiRoot, 'src/routes/members.ts'), 'utf8'),
+      /buildTaskAssignmentRevisionMetadataSql/,
+      'src/routes/members.ts must advance _agent_assignment_revision_id atomically on ownership handoff',
+    );
     assert.match(
       readFileSync(resolve(apiRoot, 'src/lib/mcp-tools/writes.ts'), 'utf8'),
       /assignment_revision_id:\s*_rev/,
@@ -748,5 +752,552 @@ describe('WP0 repeat task assignment vs job retry', () => {
       /assignment_revision_id:\s*_rev/,
       'native action create_task must strip internal assignment_revision_id from public subtasks',
     );
+  });
+
+  test('overlapping same-owner edits preserve live revisions across saved-only and dispatching writers', async () => {
+    const {
+      buildConditionalTaskAssignmentRevisionMetadataSql,
+      TASK_ASSIGNMENT_REVISION_METADATA_KEY,
+    } = await import('../src/lib/task-assignment-revision.js');
+    const revTools = await import('../src/lib/task-assignment-revision.js');
+    const priorityTools = await import('../src/lib/task-priority.js');
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    const orm = await import('drizzle-orm');
+    const schema = await import('@deft/db/schema');
+    const { existsSync, readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const ts = (await import('typescript')).default;
+
+    const dialect = new PgDialect();
+    const compileSql = (clause: any) => dialect.sqlToQuery(clause);
+
+    // 1. Verify exact Postgres SQL emitted for both string and null target assignees
+    const qStr = compileSql(buildConditionalTaskAssignmentRevisionMetadataSql(AGENT_USER_ID, 'rev-next-1'));
+    assert.equal(
+      qStr.sql.replaceAll('"', ''),
+      "CASE WHEN tasks.assignee_id IS DISTINCT FROM $1::text THEN jsonb_set(COALESCE(tasks.metadata, '{}'::jsonb) - '_agent_dispatch_notice', '{_agent_assignment_revision_id}', to_jsonb($2::text), true) ELSE tasks.metadata END",
+    );
+    assert.deepEqual(qStr.params, [AGENT_USER_ID, 'rev-next-1']);
+
+    const qNull = compileSql(buildConditionalTaskAssignmentRevisionMetadataSql(null, 'rev-next-null'));
+    assert.equal(
+      qNull.sql.replaceAll('"', ''),
+      "CASE WHEN tasks.assignee_id IS DISTINCT FROM $1::text THEN jsonb_set(COALESCE(tasks.metadata, '{}'::jsonb) - '_agent_dispatch_notice', '{_agent_assignment_revision_id}', to_jsonb($2::text), true) ELSE tasks.metadata END",
+    );
+    assert.deepEqual(qNull.params, [null, 'rev-next-null']);
+
+    // Strict Postgres metadata expression evaluator matching real Drizzle output
+    function applyMetadataSql(
+      expr: any,
+      liveRow: { assignee_id: string | null; metadata: Record<string, unknown> | null },
+    ): Record<string, unknown> | null {
+      if (!expr?.queryChunks) return expr;
+      const q = compileSql(expr);
+      const norm = q.sql.replaceAll('"', '');
+      const base = liveRow.metadata ? { ...liveRow.metadata } : {};
+      if (
+        norm
+        === "CASE WHEN tasks.assignee_id IS DISTINCT FROM $1::text THEN jsonb_set(COALESCE(tasks.metadata, '{}'::jsonb) - '_agent_dispatch_notice', '{_agent_assignment_revision_id}', to_jsonb($2::text), true) ELSE tasks.metadata END"
+      ) {
+        const [targetAssignee, nextRev] = q.params as [string | null, string];
+        if ((liveRow.assignee_id ?? null) === (targetAssignee ?? null)) {
+          return liveRow.metadata;
+        }
+        const next: Record<string, unknown> = { ...base, [TASK_ASSIGNMENT_REVISION_METADATA_KEY]: nextRev };
+        delete next._agent_dispatch_notice;
+        return next;
+      }
+      if (
+        norm
+        === "jsonb_set(COALESCE(tasks.metadata, '{}'::jsonb) - '_agent_dispatch_notice', '{_agent_assignment_revision_id}', to_jsonb($1::text), true)"
+      ) {
+        const [nextRev] = q.params as [string];
+        const next: Record<string, unknown> = { ...base, [TASK_ASSIGNMENT_REVISION_METADATA_KEY]: nextRev };
+        delete next._agent_dispatch_notice;
+        return next;
+      }
+      throw new Error(`Unexpected metadata SQL expression: ${norm}`);
+    }
+
+    const apiRoot = existsSync(resolve(process.cwd(), 'src/lib/task-bulk-update.ts'))
+      ? process.cwd()
+      : resolve(process.cwd(), '..');
+    const sourceFor = (relPath: string, prefix: string) => {
+      const src = readFileSync(resolve(apiRoot, 'src', relPath), 'utf8');
+      const ast = ts.createSourceFile(relPath, src, ts.ScriptTarget.ES2022, true);
+      const stmt = ast.statements.find((s) => s.getText(ast).startsWith(prefix));
+      assert.ok(stmt, `Expected statement starting with ${prefix} in ${relPath}`);
+      return stmt.getText(ast).replace(/^export /, '');
+    };
+    const bind = (source: string, scope: Record<string, unknown>, expr: string) => {
+      const compiled = ts.transpileModule(source, {
+        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+      }).outputText;
+      return new Function(...Object.keys(scope), `${compiled}; return ${expr}`)(...Object.values(scope));
+    };
+
+    const noop = () => null;
+    const key = TASK_ASSIGNMENT_REVISION_METADATA_KEY;
+
+    // 2. Saved-only writers: workflow assign_to & employee MCP task_update
+    //    When a human assigns AGENT_USER_ID between the initial read and the write,
+    //    the conditional SQL leaves the human's revision intact and custom fields untouched.
+    const workflowCode = [
+      'async function isActiveMember',
+      'async function assertActiveMember',
+      'export async function handleWorkflowExecute',
+    ].map((p) => sourceFor('workers/handlers/workflow-execute.ts', p)).join('\n');
+    const employeeCode = [
+      'async function loadAccessibleTaskForEmployee',
+      'export async function executeTaskUpdate',
+    ].map((p) => sourceFor('lib/mcp-tools/writes.ts', p)).join('\n')
+      .replaceAll("await import('../../socket.js')", '({ emitOrgTaskEvent: () => {} })');
+
+    for (const savedPath of ['workflow', 'employee_mcp'] as const) {
+      resetState();
+      let liveRow: Record<string, any> = {
+        id: TASK_ID,
+        org_id: ORG_ID,
+        project_id: PROJECT_ID,
+        assignee_id: HUMAN_USER_ID,
+        status: 'todo',
+        priority: 'p2',
+        title: 'Before',
+        description: '',
+        number: 1,
+        due_date: null,
+        metadata: null,
+        updated_at: new Date(),
+      };
+      let humanDispatched = false;
+      const runHumanOverlap = async () => {
+        if (humanDispatched) return;
+        humanDispatched = true;
+        configureDispatchSelects();
+        await dispatchAgentEmployeeTask({
+          taskId: TASK_ID,
+          orgId: ORG_ID,
+          assigneeUserId: AGENT_USER_ID,
+          assignedBy: HUMAN_USER_ID,
+          assignmentRevisionId: 'rev-human-live',
+        });
+        liveRow = {
+          ...liveRow,
+          assignee_id: AGENT_USER_ID,
+          metadata: { size: 'M', [key]: 'rev-human-live' },
+        };
+        persistedTaskMetadata = liveRow.metadata;
+      };
+
+      let selectMemberCalls = 0;
+      const mockDb = {
+        select: () => {
+          let table: unknown;
+          const q: any = {
+            from: (t: unknown) => { table = t; return q; },
+            where: () => q,
+            innerJoin: () => q,
+            limit: async () => {
+              if (table === schema.tasks) return [structuredClone(liveRow)];
+              if (table === schema.workflowRules) {
+                return [{
+                  id: 'wf-1',
+                  org_id: ORG_ID,
+                  is_active: true,
+                  created_by: HUMAN_USER_ID,
+                  action_type: 'composite',
+                  action_config: { actions: [{ kind: 'assign_to', user_id: AGENT_USER_ID }] },
+                }];
+              }
+              if (table === schema.orgMembers) {
+                selectMemberCalls += 1;
+                if (selectMemberCalls === 1) await runHumanOverlap();
+                return [{ id: 'om-1', role: 'member' }];
+              }
+              return [];
+            },
+          };
+          return q;
+        },
+        update: () => ({
+          set: (patch: Record<string, any>) => ({
+            where: () => {
+              const nextMeta = 'metadata' in patch
+                ? applyMetadataSql(patch.metadata, { assignee_id: liveRow.assignee_id, metadata: liveRow.metadata })
+                : liveRow.metadata;
+              liveRow = { ...liveRow, ...patch, metadata: nextMeta };
+              persistedTaskMetadata = liveRow.metadata;
+              return { returning: async () => [structuredClone(liveRow)] };
+            },
+          }),
+        }),
+        insert: () => ({ values: async () => [] }),
+      };
+
+      const scope = {
+        ...schema,
+        ...revTools,
+        ...priorityTools,
+        ...orm,
+        db: mockDb,
+        jobOrgId: (j: any) => j.data.org_id,
+        logId: (v: unknown) => v,
+        logNumber: (v: unknown) => v,
+        unrestrictedTaskCondition: () => orm.sql.raw('true'),
+        visibleTaskSql: () => orm.sql.raw('true'),
+        visibleTaskCondition: () => orm.sql.raw('true'),
+        employeeUserId: async () => 'user-planner',
+        loadEmployeeProjectAccess: async () => ({ resolved: true, userId: 'user-planner', unrestricted: true }),
+        employeeProjectAccessAllows: () => true,
+        resolveAssigneeWithMatches: async (id: string) => {
+          await runHumanOverlap();
+          return { ok: true, value: { id, name: id } };
+        },
+        getProjectResolvedConfig: noop,
+        allowedNextStatuses: () => [],
+        saveAgentMentions: async () => ({}),
+        employeeMentionWriteError: noop,
+        invalidatePlatformContextCacheFor: noop,
+        textResult: (r: unknown) => r,
+        errorResult: (m: string) => { throw new Error(m); },
+        currentAgentChannelEventAuthoritySql: () => orm.sql.raw('true'),
+        isTaskCommentTooLong: () => false,
+        TASK_COMMENT_TOO_LONG_ERROR: 'too long',
+        parseDueDate: () => null,
+      };
+
+      if (savedPath === 'workflow') {
+        const wf = bind(workflowCode, scope, 'handleWorkflowExecute');
+        await wf({ data: { org_id: ORG_ID, task_id: TASK_ID, actor_user_id: HUMAN_USER_ID, workflow_id: 'wf-1' } });
+      } else {
+        const emp = bind(employeeCode, scope, 'executeTaskUpdate');
+        await emp(
+          { caller_employee_slug: 'planner', task_id: TASK_ID, patch: { assignee_id: AGENT_USER_ID, title: 'Board update' } },
+          { org_id: ORG_ID, employee_id: 'employee-planner', trust_level: 'autonomous' },
+          { skipReceipt: true, actionId: 'act-1' },
+        );
+      }
+
+      assert.equal(humanDispatched, true, `${savedPath}: overlap must trigger`);
+      assert.equal(liveRow.assignee_id, AGENT_USER_ID);
+      assert.equal(liveRow.metadata?.[key], 'rev-human-live', `${savedPath}: live human revision must survive same-owner overlap`);
+      assert.equal(liveRow.metadata?.size, 'M', `${savedPath}: custom metadata must survive`);
+
+      // Queued human job must still deliver cleanly (1 event, 1 fallback, 1 progress)
+      configureWorkerSelects([], { assignee_id: AGENT_USER_ID, status: 'todo', metadata: liveRow.metadata });
+      await handleAgentEmployeeTask({ id: 'job-overlap', name: 'agent-employee-task', data: enqueuedJobs[0]!.data });
+      assert.equal(channelEventsByKey.size, 1, `${savedPath}: human job must publish 1 event`);
+      assert.equal(insertedAgentActions.length, 1, `${savedPath}: human job must create 1 fallback`);
+    }
+
+    // 3. Composite workflow rule: [Studio, Studio] advances once; [Studio, Ana] advances twice
+    for (const [owners, expectedAdvances] of [
+      [[AGENT_USER_ID, AGENT_USER_ID], 1],
+      [[AGENT_USER_ID, HUMAN_USER_ID], 2],
+    ] as const) {
+      let liveRow: Record<string, any> = {
+        id: TASK_ID,
+        org_id: ORG_ID,
+        assignee_id: HUMAN_USER_ID,
+        metadata: { [key]: 'rev-start' },
+      };
+      let advances = 0;
+      const mockDb = {
+        select: () => {
+          let table: unknown;
+          const q: any = {
+            from: (t: unknown) => { table = t; return q; },
+            where: () => q,
+            limit: async () => {
+              if (table === schema.tasks) return [structuredClone(liveRow)];
+              if (table === schema.workflowRules) {
+                return [{
+                  id: 'wf-comp',
+                  org_id: ORG_ID,
+                  is_active: true,
+                  created_by: HUMAN_USER_ID,
+                  action_type: 'composite',
+                  action_config: { actions: owners.map((user_id) => ({ kind: 'assign_to', user_id })) },
+                }];
+              }
+              if (table === schema.orgMembers) return [{ id: 'om-1', role: 'member' }];
+              return [];
+            },
+          };
+          return q;
+        },
+        update: () => ({
+          set: (patch: Record<string, any>) => ({
+            where: () => {
+              const beforeRev = liveRow.metadata?.[key];
+              const nextMeta = applyMetadataSql(patch.metadata, { assignee_id: liveRow.assignee_id, metadata: liveRow.metadata });
+              liveRow = { ...liveRow, ...patch, metadata: nextMeta };
+              if (liveRow.metadata?.[key] !== beforeRev) advances += 1;
+              return { returning: async () => [{ id: TASK_ID }] };
+            },
+          }),
+        }),
+        insert: () => ({ values: async () => [] }),
+      };
+      const wf = bind(workflowCode, {
+        ...schema, ...revTools, ...orm, db: mockDb,
+        jobOrgId: (j: any) => j.data.org_id, logId: (v: unknown) => v, logNumber: (v: unknown) => v,
+        unrestrictedTaskCondition: () => orm.sql.raw('true'), visibleTaskSql: () => orm.sql.raw('true'),
+        isTaskCommentTooLong: () => false, TASK_COMMENT_TOO_LONG_ERROR: 'too long',
+      }, 'handleWorkflowExecute');
+      await wf({ data: { org_id: ORG_ID, task_id: TASK_ID, actor_user_id: HUMAN_USER_ID, workflow_id: 'wf-comp' } });
+      assert.equal(advances, expectedAdvances, `composite workflow ${owners.join('->')} should advance ${expectedAdvances}x`);
+    }
+
+    // 3b. Unassignment (AGENT_USER_ID -> null) advances revision, clears notice, preserves custom fields
+    {
+      let liveRow: Record<string, any> = {
+        id: TASK_ID,
+        org_id: ORG_ID,
+        project_id: PROJECT_ID,
+        assignee_id: AGENT_USER_ID,
+        status: 'todo',
+        priority: 'p2',
+        title: 'Assigned task',
+        description: '',
+        due_date: null,
+        metadata: { size: 'M', [key]: 'rev-before-clear', _agent_dispatch_notice: { queued: false, reason: 'enqueue_failed', message: 'old' } },
+      };
+      const mockDb = {
+        select: () => {
+          const q: any = { from: () => q, innerJoin: () => q, where: () => q, limit: async () => [structuredClone(liveRow)] };
+          return q;
+        },
+        update: () => ({
+          set: (patch: Record<string, any>) => ({
+            where: () => {
+              const nextMeta = applyMetadataSql(patch.metadata, { assignee_id: liveRow.assignee_id, metadata: liveRow.metadata });
+              liveRow = { ...liveRow, ...patch, metadata: nextMeta };
+              return { returning: async () => [structuredClone(liveRow)] };
+            },
+          }),
+        }),
+        insert: () => ({ values: async () => [] }),
+      };
+      const emp = bind(employeeCode, {
+        ...schema, ...revTools, ...priorityTools, ...orm, db: mockDb,
+        employeeUserId: async () => 'user-planner',
+        loadEmployeeProjectAccess: async () => ({ resolved: true, userId: 'user-planner', unrestricted: true }),
+        employeeProjectAccessAllows: () => true,
+        getProjectResolvedConfig: noop, allowedNextStatuses: () => [],
+        saveAgentMentions: async () => ({}), employeeMentionWriteError: noop,
+        invalidatePlatformContextCacheFor: noop, textResult: (r: unknown) => r,
+        errorResult: (m: string) => { throw new Error(m); },
+        visibleTaskCondition: () => orm.sql.raw('true'),
+        currentAgentChannelEventAuthoritySql: () => orm.sql.raw('true'),
+        isTaskCommentTooLong: () => false, TASK_COMMENT_TOO_LONG_ERROR: 'too long',
+        parseDueDate: () => null,
+      }, 'executeTaskUpdate');
+      await emp(
+        { caller_employee_slug: 'planner', task_id: TASK_ID, patch: { assignee_id: null } },
+        { org_id: ORG_ID, employee_id: 'employee-planner', trust_level: 'autonomous' },
+        { skipReceipt: true, actionId: 'act-clear' },
+      );
+      assert.equal(liveRow.assignee_id, null);
+      assert.notEqual(liveRow.metadata?.[key], 'rev-before-clear');
+      assert.ok(liveRow.metadata?.[key]);
+      assert.equal(liveRow.metadata?._agent_dispatch_notice, undefined);
+      assert.equal(liveRow.metadata?.size, 'M');
+    }
+
+    // 3c. Undo assign_task: same live owner preserves revision + notice; different/null owner advances + clears notice
+    {
+      const rawAgentRoute = readFileSync(resolve(apiRoot, 'src/routes/agent.ts'), 'utf8');
+      const undoStart = rawAgentRoute.indexOf("case 'assign_task': {", rawAgentRoute.indexOf("agentRoutes.post('/actions/:id/undo'"));
+      const undoCode = rawAgentRoute.slice(undoStart, rawAgentRoute.indexOf("case 'post_message':", undoStart));
+      for (const mode of ['same', 'change', 'clear'] as const) {
+        const liveMeta = { size: 'L', [key]: 'rev-undo-before', _agent_dispatch_notice: { queued: false, reason: 'enqueue_failed', message: 'retry' } };
+        let liveRow = { assignee_id: HUMAN_USER_ID as string | null, metadata: structuredClone(liveMeta) as Record<string, unknown> | null };
+        const prev = mode === 'same' ? HUMAN_USER_ID : mode === 'clear' ? null : AGENT_USER_ID;
+        const tx = {
+          update: () => ({
+            set: (patch: Record<string, any>) => ({
+              where: () => {
+                liveRow = {
+                  assignee_id: patch.assignee_id,
+                  metadata: applyMetadataSql(patch.metadata, liveRow),
+                };
+                return { returning: async () => [{ id: TASK_ID }] };
+              },
+            }),
+          }),
+          insert: () => ({ values: async () => [] }),
+        };
+        await bind(`async function run(){ switch('assign_task') { ${undoCode} } }`, {
+          ...schema, ...revTools, ...orm, tx,
+          logUndo: noop, emitOrgTaskEvent: noop,
+          user: { org_id: ORG_ID, id: 'user-reviewer' }, targetId: TASK_ID,
+          beforeState: { assignee_id: prev }, afterState: { assignee_id: HUMAN_USER_ID },
+        }, 'run')();
+        assert.equal(liveRow.assignee_id, prev);
+        assert.equal(liveRow.metadata?.size, 'L');
+        if (mode === 'same') {
+          assert.equal(liveRow.metadata?.[key], 'rev-undo-before');
+          assert.ok(liveRow.metadata?._agent_dispatch_notice);
+        } else {
+          assert.notEqual(liveRow.metadata?.[key], 'rev-undo-before');
+          assert.equal(liveRow.metadata?._agent_dispatch_notice, undefined);
+        }
+      }
+    }
+
+    // 4. Dispatching writers (personal MCP, bulk update, native assign_task):
+    //    When a concurrent human assigns AGENT_USER_ID between read and lock,
+    //    the writer locks the live row with FOR UPDATE, sees the same owner,
+    //    skips revision update and skips dispatch — preserving the original job!
+    const humanUpdateCode = sourceFor('lib/mcp-tools/human/domains/tasks.ts', 'export async function humanTaskUpdate');
+    const bulkCode = `${sourceFor('lib/task-bulk-update.ts', 'function parseDate')}\n${sourceFor('lib/task-bulk-update.ts', 'export async function bulkUpdateTasks')}`;
+    const actionsRaw = readFileSync(resolve(apiRoot, 'src/lib/agent-actions.ts'), 'utf8');
+    const assignStart = actionsRaw.indexOf("case 'assign_task': {", actionsRaw.indexOf('export async function executeAction('));
+    const assignBranch = actionsRaw.slice(assignStart, actionsRaw.indexOf("case 'post_message':", assignStart));
+
+    for (const dispatchPath of ['personal_mcp', 'bulk', 'native_assign_task'] as const) {
+      resetState();
+      let liveRow: Record<string, any> = {
+        id: TASK_ID,
+        org_id: ORG_ID,
+        project_id: PROJECT_ID,
+        assignee_id: HUMAN_USER_ID,
+        status: 'todo',
+        priority: 'p2',
+        title: 'Task',
+        description: '',
+        due_date: null,
+        start_date: null,
+        estimation: null,
+        number: 1,
+        metadata: null,
+        updated_at: new Date(),
+      };
+      let overlapRan = false;
+      let secondDispatchCalled = false;
+      let forUpdateLockCalls = 0;
+
+      const triggerHumanAssign = async () => {
+        if (overlapRan) return;
+        overlapRan = true;
+        configureDispatchSelects();
+        await dispatchAgentEmployeeTask({
+          taskId: TASK_ID,
+          orgId: ORG_ID,
+          assigneeUserId: AGENT_USER_ID,
+          assignedBy: HUMAN_USER_ID,
+          assignmentRevisionId: 'rev-human-queued',
+        });
+        liveRow = {
+          ...liveRow,
+          assignee_id: AGENT_USER_ID,
+          metadata: { size: 'M', [key]: 'rev-human-queued' },
+        };
+        persistedTaskMetadata = liveRow.metadata;
+      };
+
+      const mockDb: any = {
+        transaction: async (fn: (tx: any) => Promise<any>) => fn(mockDb),
+        select: () => {
+          let table: unknown;
+          const rows = () => (
+            table === schema.orgMembers ? [{ id: 'om-1' }]
+              : table === schema.projects ? [{ prefix: 'DE', name: 'Design' }]
+                : table === schema.users ? [{ name: 'Studio' }]
+                  : [structuredClone(liveRow)]
+          );
+          const q: any = {
+            from: (t: unknown) => { table = t; return q; },
+            where: () => q,
+            innerJoin: () => q,
+            limit: async () => rows(),
+            for: async (mode: string) => {
+              if (mode === 'update') forUpdateLockCalls += 1;
+              return rows();
+            },
+            then: (yes: any, no: any) => Promise.resolve(rows()).then(yes, no),
+          };
+          return q;
+        },
+        update: (table: unknown) => ({
+          set: (patch: Record<string, any>) => ({
+            where: () => {
+              if (table === schema.tasks) {
+                const nextMeta = 'metadata' in patch
+                  ? applyMetadataSql(patch.metadata, { assignee_id: liveRow.assignee_id, metadata: liveRow.metadata })
+                  : liveRow.metadata;
+                liveRow = { ...liveRow, ...patch, metadata: nextMeta };
+                persistedTaskMetadata = liveRow.metadata;
+              }
+              return {
+                returning: async () => [structuredClone(liveRow)],
+                then: (yes: any, no: any) => Promise.resolve([]).then(yes, no),
+              };
+            },
+          }),
+        }),
+        delete: () => ({ where: async () => [] }),
+        insert: () => ({ values: () => ({ returning: async () => [], then: (yes: any, no: any) => Promise.resolve([]).then(yes, no) }) }),
+      };
+
+      const dispatchScope = {
+        ...schema,
+        ...revTools,
+        db: mockDb,
+        eq: noop,
+        and: noop,
+        inArray: noop,
+        requireScope: noop,
+        bulkTaskUpdateSchema: { safeParse: (d: unknown) => ({ success: true, data: d }) },
+        withIdempotency: async (_k: string, _a: unknown, _c: unknown, fn: () => Promise<unknown>) => fn(),
+        userCanSeeTask: async () => true,
+        peopleViewer: async () => { await triggerHumanAssign(); return {}; },
+        personVisibleSql: noop,
+        visibleTaskCondition: noop,
+        resolveAssignableAssigneeId: async (id: string) => { await triggerHumanAssign(); return { id }; },
+        resolveAssigneeWithMatches: async () => { await triggerHumanAssign(); return { ok: true, value: { id: AGENT_USER_ID, name: 'Studio' } }; },
+        withoutHiddenParent: async (r: unknown) => r,
+        textResult: (r: unknown) => r,
+        errorResult: (m: string) => { throw new Error(m); },
+        spawnNextRecurringTaskIfNeeded: noop,
+        publishTaskChannelEventForAssignee: noop,
+        isRecurrenceTerminalStatus: () => false,
+        emitOrgTaskEvent: noop,
+        getIO: noop,
+        logAuditEvent: noop,
+        orgId: ORG_ID,
+        userId: HUMAN_USER_ID,
+        actionId: 'act-assign',
+        agentEmployeeId: null,
+        dispatchAgentEmployeeTask: async () => {
+          secondDispatchCalled = true;
+          throw new Error('redundant dispatch should never be called on same-owner overlap');
+        },
+      };
+
+      if (dispatchPath === 'personal_mcp') {
+        const mcpUpdate = bind(humanUpdateCode, dispatchScope, 'humanTaskUpdate');
+        await mcpUpdate({ task_id: TASK_ID, patch: { assignee_id: AGENT_USER_ID } }, { org_id: ORG_ID, user_id: HUMAN_USER_ID });
+      } else if (dispatchPath === 'bulk') {
+        const bulk = bind(bulkCode, dispatchScope, 'bulkUpdateTasks');
+        await bulk({ task_ids: [TASK_ID], updates: { assignee_id: AGENT_USER_ID } }, { orgId: ORG_ID, userId: HUMAN_USER_ID });
+      } else {
+        const assign = bind(`async function run(params){ switch('assign_task') { ${assignBranch} } }`, dispatchScope, 'run');
+        const res = await assign({ resolved_task_id: TASK_ID, assignee_name: 'Studio' });
+        assert.equal(res.success, true);
+      }
+
+      assert.equal(overlapRan, true, `${dispatchPath}: overlap hook must execute`);
+      assert.equal(forUpdateLockCalls, 1, `${dispatchPath}: must lock live row with FOR UPDATE`);
+      assert.equal(secondDispatchCalled, false, `${dispatchPath}: must skip redundant dispatch on same-owner overlap`);
+      assert.equal(liveRow.metadata?.[key], 'rev-human-queued', `${dispatchPath}: original revision must stay intact`);
+      assert.equal(enqueuedJobs.length, 1, `${dispatchPath}: only the human's original job should exist`);
+
+      configureWorkerSelects([], { assignee_id: AGENT_USER_ID, status: 'todo', metadata: liveRow.metadata });
+      await handleAgentEmployeeTask({ id: 'job-dispatch-overlap', name: 'agent-employee-task', data: enqueuedJobs[0]!.data });
+      assert.equal(channelEventsByKey.size, 1, `${dispatchPath}: human job must publish 1 event`);
+      assert.equal(insertedAgentActions.length, 1, `${dispatchPath}: human job must create 1 fallback`);
+    }
   });
 });

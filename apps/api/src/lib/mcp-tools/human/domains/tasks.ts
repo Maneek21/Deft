@@ -431,16 +431,58 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
     // Nothing left to change (only the current assignee was re-sent): write
     // nothing, so updated_at never moves and no concurrent edit is undone.
     if (Object.keys(updates).length === 0) return textResult(await withoutHiddenParent(existingTask, ctx.org_id, ctx.user_id));
-    const assigneeChanged = 'assignee_id' in updates && updates.assignee_id !== existingTask.assignee_id;
-    const nextAssignmentRevisionId = assigneeChanged ? globalThis.crypto.randomUUID() : null;
-    if (nextAssignmentRevisionId) {
-      // Update ONLY the internal assignment revision keys on the live row's
-      // JSONB metadata so concurrent custom-field edits committed between read
-      // and write are never overwritten.
-      updates.metadata = buildTaskAssignmentRevisionMetadataSql(nextAssignmentRevisionId);
+    const assigneeRequested = 'assignee_id' in updates;
+    let assigneeChanged = false;
+    let previousAssigneeId: string | null = existingTask.assignee_id ?? null;
+    let nextAssignmentRevisionId: string | null = null;
+    let wroteTaskUpdate = false;
+    let task: typeof tasks.$inferSelect | undefined;
+    if (assigneeRequested) {
+      const txResult = await db.transaction(async (tx) => {
+        const lockQuery = tx
+          .select()
+          .from(tasks)
+          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
+        const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
+          ? await (lockQuery as { for: (mode: 'update') => Promise<Array<typeof tasks.$inferSelect>> }).for('update')
+          : await lockQuery;
+        if (!locked) return { task: undefined, wrote: false };
+        previousAssigneeId = locked.assignee_id ?? null;
+        if (updates.assignee_id === locked.assignee_id) {
+          // A concurrent writer already set this exact owner: drop assignee_id
+          // so we preserve the live assignment revision and queued work.
+          delete updates.assignee_id;
+          if (Object.keys(updates).length === 0) {
+            return { task: locked, wrote: false };
+          }
+        } else {
+          assigneeChanged = true;
+          nextAssignmentRevisionId = globalThis.crypto.randomUUID();
+          // Update ONLY the internal assignment revision keys on the live row's
+          // JSONB metadata so concurrent custom-field edits committed between
+          // read and write are never overwritten.
+          updates.metadata = buildTaskAssignmentRevisionMetadataSql(nextAssignmentRevisionId);
+        }
+        const [updated] = await tx
+          .update(tasks)
+          .set(updates)
+          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
+          .returning();
+        return { task: updated, wrote: true };
+      });
+      task = txResult.task;
+      wroteTaskUpdate = txResult.wrote;
+    } else {
+      const [updated] = await db
+        .update(tasks)
+        .set(updates)
+        .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
+        .returning();
+      task = updated;
+      wroteTaskUpdate = Boolean(updated);
     }
-    const [task] = await db.update(tasks).set(updates).where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false))).returning();
     if (!task) return errorResult('task_update: task not found');
+    if (!wroteTaskUpdate) return textResult(await withoutHiddenParent(task, ctx.org_id, ctx.user_id));
     const activityEntries: Array<{ action: string; field: string; old_value: string | null; new_value: string | null }> = [];
     if (typeof updates.status === 'string' && updates.status !== existingTask.status) {
       activityEntries.push({ action: 'status_changed', field: 'status', old_value: existingTask.status, new_value: updates.status });
@@ -448,8 +490,8 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
     if (typeof updates.priority === 'string' && updates.priority !== existingTask.priority) {
       activityEntries.push({ action: 'priority_changed', field: 'priority', old_value: existingTask.priority, new_value: updates.priority });
     }
-    if ('assignee_id' in updates && updates.assignee_id !== existingTask.assignee_id) {
-      activityEntries.push({ action: 'assigned', field: 'assignee_id', old_value: existingTask.assignee_id ?? null, new_value: (updates.assignee_id as string | null) ?? null });
+    if (assigneeChanged) {
+      activityEntries.push({ action: 'assigned', field: 'assignee_id', old_value: previousAssigneeId, new_value: (updates.assignee_id as string | null) ?? null });
     }
     if (typeof updates.title === 'string' && updates.title !== existingTask.title) {
       activityEntries.push({ action: 'title_changed', field: 'title', old_value: existingTask.title, new_value: updates.title });

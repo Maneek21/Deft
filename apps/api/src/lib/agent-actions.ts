@@ -2447,16 +2447,31 @@ export async function executeAction(
         const newAssigneeId = resolved.value.id;
         const newAssigneeName = resolved.value.name;
 
-        const oldAssigneeId = existing.assignee_id;
-        const assigneeChanged = newAssigneeId !== oldAssigneeId;
-        const nextAssignmentRevisionId = assigneeChanged ? globalThis.crypto.randomUUID() : null;
-
-        await db.update(tasks).set({
-          assignee_id: newAssigneeId,
-          ...(nextAssignmentRevisionId
-            ? { metadata: buildTaskAssignmentRevisionMetadataSql(nextAssignmentRevisionId) }
-            : {}),
-        }).where(eq(tasks.id, taskId));
+        let oldAssigneeId: string | null = existing.assignee_id;
+        let assigneeChanged = false;
+        let nextAssignmentRevisionId: string | null = null;
+        await db.transaction(async (tx) => {
+          const lockQuery = tx
+            .select({ assignee_id: tasks.assignee_id })
+            .from(tasks)
+            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId)));
+          const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
+            ? await (lockQuery as { for: (mode: 'update') => Promise<Array<{ assignee_id: string | null }>> }).for('update')
+            : await lockQuery;
+          if (!locked) return;
+          oldAssigneeId = locked.assignee_id;
+          if (newAssigneeId === locked.assignee_id) {
+            // Concurrent writer already assigned this exact owner: leave the
+            // live revision and any queued work untouched.
+            return;
+          }
+          assigneeChanged = true;
+          nextAssignmentRevisionId = globalThis.crypto.randomUUID();
+          await tx.update(tasks).set({
+            assignee_id: newAssigneeId,
+            metadata: buildTaskAssignmentRevisionMetadataSql(nextAssignmentRevisionId),
+          }).where(eq(tasks.id, taskId));
+        });
 
         // Resolve names for activity log
         let oldAssigneeName: string | null = null;
@@ -2466,17 +2481,19 @@ export async function executeAction(
           oldAssigneeName = oldUser?.name || null;
         }
 
-        await db.insert(taskActivity).values({
-          org_id: orgId,
-          task_id: taskId,
-          user_id: userId,
-          action: 'field_changed',
-          field: 'assignee',
-          old_value: oldAssigneeName,
-          new_value: newAssigneeName,
-          agent_action_id: actionId,
-          acting_agent_employee_id: agentEmployeeId,
-        });
+        if (assigneeChanged) {
+          await db.insert(taskActivity).values({
+            org_id: orgId,
+            task_id: taskId,
+            user_id: userId,
+            action: 'field_changed',
+            field: 'assignee',
+            old_value: oldAssigneeName,
+            new_value: newAssigneeName,
+            agent_action_id: actionId,
+            acting_agent_employee_id: agentEmployeeId,
+          });
+        }
 
         await db
           .update(agentActions)
@@ -2488,13 +2505,15 @@ export async function executeAction(
           })
           .where(eq(agentActions.id, actionId));
 
-        const io = getIO();
-        if (io) {
-          io.to(`org:${orgId}`).emit('task:updated', {
-            id: taskId,
-            assignee_id: newAssigneeId,
-            assignee_name: newAssigneeName,
-          });
+        if (assigneeChanged) {
+          const io = getIO();
+          if (io) {
+            io.to(`org:${orgId}`).emit('task:updated', {
+              id: taskId,
+              assignee_id: newAssigneeId,
+              assignee_name: newAssigneeName,
+            });
+          }
         }
 
         await logAuditEvent({

@@ -25,7 +25,7 @@ import { db } from '../db.js';
 import { saveAgentMentions, type AgentMentionResult } from '../native-mentions.js';
 import { employeeMentionWriteError } from './native-mention-write-guard.js';
 import { agentMentionWriteRefs } from '../native-mention-agent-writes.js';
-import { buildTaskAssignmentRevisionMetadataSql } from '../task-assignment-revision.js';
+import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../task-assignment-revision.js';
 import {
   tasks,
   taskComments,
@@ -775,12 +775,15 @@ export async function executeTaskUpdate(
       }
       if (assigneeId !== existingTask.assignee_id) {
         update.assignee_id = assigneeId;
-        // Advance the assignment revision atomically on every real owner change
-        // (including unassignment) so superseded delayed jobs or unclaimed
-        // channel events cannot execute if the task later returns to the prior
-        // agent. Employee MCP writes intentionally remain saved-only (no
-        // automatic agent-to-agent task dispatch loop).
-        update.metadata = buildTaskAssignmentRevisionMetadataSql(globalThis.crypto.randomUUID());
+        // Advance the assignment revision atomically ONLY if the live DB row's
+        // current assignee_id is distinct from `assigneeId` (including NULL), so
+        // an overlapping human assignment to the same agent is never invalidated.
+        // Employee MCP writes intentionally remain saved-only (no automatic
+        // agent-to-agent task dispatch loop).
+        update.metadata = buildConditionalTaskAssignmentRevisionMetadataSql(
+          assigneeId,
+          globalThis.crypto.randomUUID(),
+        );
         activityEntries.push({
           action: 'assigned',
           field: 'assignee_id',

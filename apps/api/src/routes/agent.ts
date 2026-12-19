@@ -14,7 +14,7 @@ import { appHttpFailure } from './app-http-errors.js';
 import { randomUUID } from 'node:crypto';
 import { eq, and, asc, desc, gte, sql, inArray, isNotNull, isNull, notInArray, getTableColumns } from 'drizzle-orm';
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
-import { buildTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
+import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS, db, type DbAdvisoryLease } from '../lib/db.js';
 import {
   agentActions,
@@ -2142,13 +2142,13 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
 
         case 'assign_task': {
           const oldAssigneeId = beforeState?.assignee_id ?? null;
-          const undoChangesAssignee = oldAssigneeId !== (afterState?.assignee_id ?? null);
           await tx.update(tasks).set({
             assignee_id: oldAssigneeId,
             updated_at: new Date(),
-            ...(undoChangesAssignee
-              ? { metadata: buildTaskAssignmentRevisionMetadataSql(globalThis.crypto.randomUUID()) }
-              : {}),
+            metadata: buildConditionalTaskAssignmentRevisionMetadataSql(
+              oldAssigneeId,
+              globalThis.crypto.randomUUID(),
+            ),
           })
             .where(and(eq(tasks.id, targetId), eq(tasks.org_id, user.org_id)));
           await tx.insert(taskActivity).values({

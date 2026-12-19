@@ -132,6 +132,20 @@ export function buildTaskAssignmentRevisionMetadataSql(revisionId: string) {
   return sql`jsonb_set(COALESCE(${tasks.metadata}, '{}'::jsonb) - '_agent_dispatch_notice', '{_agent_assignment_revision_id}', to_jsonb(${revisionId}::text), true)`;
 }
 
+/**
+ * Conditional key-scoped JSONB update that advances `_agent_assignment_revision_id`
+ * (and clears `_agent_dispatch_notice`) ONLY when the live database row's
+ * current `assignee_id` is distinct from `nextAssigneeId` (including NULL).
+ * Prevents overlapping saved-only writes or repeated workflow actions from
+ * invalidating a concurrent human assignment to the same owner.
+ */
+export function buildConditionalTaskAssignmentRevisionMetadataSql(
+  nextAssigneeId: string | null,
+  revisionId: string,
+) {
+  return sql`CASE WHEN ${tasks.assignee_id} IS DISTINCT FROM ${nextAssigneeId}::text THEN jsonb_set(COALESCE(${tasks.metadata}, '{}'::jsonb) - '_agent_dispatch_notice', '{_agent_assignment_revision_id}', to_jsonb(${revisionId}::text), true) ELSE ${tasks.metadata} END`;
+}
+
 export function buildTaskDispatchNoticeMetadataSql(notice: PersistedAgentDispatchNotice) {
   return sql`jsonb_set(COALESCE(${tasks.metadata}, '{}'::jsonb), '{_agent_dispatch_notice}', ${JSON.stringify(notice)}::jsonb, true)`;
 }
