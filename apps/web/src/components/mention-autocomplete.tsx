@@ -19,6 +19,7 @@ export type MentionMember = {
   agent_wake_mode?: string | null;
   agent_is_active?: boolean | null;
   agent_runtime_kind?: string | null;
+  agent_channel_connected?: boolean | null;
 };
 
 type Member = MentionMember;
@@ -119,7 +120,9 @@ function agentAvailabilityLabel(agent: Member, isDefty: boolean): string | null 
   if (agent.agent_is_active === false) return 'Paused';
   if (agent.agent_wake_mode === 'manual') return 'Manual pickup';
   if (agent.agent_wake_mode === 'external_chat' || agent.agent_wake_mode === 'webhook' || agent.agent_wake_mode === 'polling') {
-    return 'Listener';
+    if (agent.agent_channel_connected === true) return 'Listener';
+    if (agent.agent_channel_connected === false) return 'Offline';
+    return 'Not connected';
   }
   return null;
 }

@@ -57,7 +57,11 @@ export const AGENT_CHANNEL_MAX_LEASE_MS = 600_000;
 
 async function loadActiveAgentChannelTask(orgId: string, taskId: string) {
   const [task] = await db
-    .select({ project_id: tasks.project_id })
+    .select({
+      project_id: tasks.project_id,
+      assignee_id: tasks.assignee_id,
+      status: tasks.status,
+    })
     .from(tasks)
     .innerJoin(projects, and(
       eq(projects.id, tasks.project_id),
@@ -331,6 +335,17 @@ export async function publishAgentChannelEvent(input: PublishAgentChannelEventIn
       employee_id: input.employeeId,
     }, task.project_id))) {
       return { event: null, created: false };
+    }
+    if (input.kind === 'task.assigned') {
+      if (task.status === 'done' || task.status === 'cancelled') {
+        return { event: null, created: false };
+      }
+      const expectedAssigneeUserId = typeof input.payload?.assignee_user_id === 'string'
+        ? input.payload.assignee_user_id.trim()
+        : '';
+      if (expectedAssigneeUserId && task.assignee_id !== expectedAssigneeUserId) {
+        return { event: null, created: false };
+      }
     }
   }
 

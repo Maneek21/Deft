@@ -31,6 +31,7 @@ import { visibleTaskSql } from './task-visibility.js';
 import { parseMentions } from './mentions.js';
 import { removeLegacyMentionTokens } from './legacy-mention-tokens.js';
 import { normalizePlainAgentMentions } from './agent-mention-normalization.js';
+import { readAgentHandleAliases } from './mention-handle-routing.js';
 import { canActorInvokeEmployee } from './agent-access-policy.js';
 
 export type AgentTaskDispatchResult =
@@ -174,6 +175,7 @@ export async function extractMentionedAgentUserIds(params: {
           userId: agentEmployees.user_id,
           name: agentEmployees.name,
           slug: agentEmployees.slug,
+          heartbeatOverrides: agentEmployees.heartbeat_overrides,
         })
         .from(agentEmployees)
         .where(and(
@@ -194,7 +196,14 @@ export async function extractMentionedAgentUserIds(params: {
             eq(users.kind, 'human'),
           ));
         const activeEmployees = agentIdentities.flatMap((agent) => (
-          agent.userId ? [{ userId: agent.userId, name: agent.name, slug: agent.slug }] : []
+          agent.userId
+            ? [{
+                userId: agent.userId,
+                name: agent.name,
+                slug: agent.slug,
+                handleAliases: readAgentHandleAliases(agent.heartbeatOverrides),
+              }]
+            : []
         ));
         const plainResolution = normalizePlainAgentMentions(
           plainMentionScan,

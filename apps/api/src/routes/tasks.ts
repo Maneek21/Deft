@@ -1872,13 +1872,49 @@ taskRoutes.get('/project/:projectId', async (c) => {
  */
 const INVALID_SOURCE_MESSAGE = { error: 'source_message_id must reference a visible message', code: 'VALIDATION_ERROR' } as const;
 
+function formatAgentDispatchNotice(
+  result: Awaited<ReturnType<typeof dispatchAgentEmployeeTask>> | null | undefined,
+): { queued: false; reason: string; message: string } | null {
+  if (!result || result.queued || result.reason === 'not_agent') return null;
+  switch (result.reason) {
+    case 'invoke_not_allowed':
+      return {
+        queued: false,
+        reason: result.reason,
+        message: 'Assignment saved, but this agent is private or restricted for your account so no work was queued.',
+      };
+    case 'project_not_allowed':
+      return {
+        queued: false,
+        reason: result.reason,
+        message: 'Assignment saved, but this agent does not have access to this project so no work was queued.',
+      };
+    case 'posting_only':
+      return {
+        queued: false,
+        reason: result.reason,
+        message: 'Assignment saved, but this agent is configured for posting messages only and cannot accept task work.',
+      };
+    default:
+      return {
+        queued: false,
+        reason: result.reason,
+        message: 'Assignment saved, but queuing work for this agent failed. Use Check now or re-assign to retry.',
+      };
+  }
+}
+
 async function createTaskForProject(
   data: z.infer<typeof createTaskSchema>,
   projectId: string,
   orgId: string,
   userId: string,
   requestKey?: string,
-): Promise<{ task: Record<string, any>; project: { prefix: string; name: string } }> {
+): Promise<{
+  task: Record<string, any>;
+  project: { prefix: string; name: string };
+  agentDispatchNotice?: ReturnType<typeof formatAgentDispatchNotice>;
+}> {
   // Verify project belongs to org
   const [project] = await db.select()
     .from(projects)
@@ -1948,8 +1984,9 @@ async function createTaskForProject(
   }
 
   // If assignee is an agent employee, wake them up to work the task.
+  let agentDispatch: Awaited<ReturnType<typeof dispatchAgentEmployeeTask>> | null = null;
   if (task!.assignee_id) {
-    await dispatchAgentEmployeeTask({
+    agentDispatch = await dispatchAgentEmployeeTask({
       taskId: task!.id,
       orgId,
       assigneeUserId: task!.assignee_id,
@@ -1971,7 +2008,8 @@ async function createTaskForProject(
     }
   }
 
-  return { task: task!, project };
+  const agentDispatchNotice = formatAgentDispatchNotice(agentDispatch);
+  return { task: task!, project, agentDispatchNotice };
 }
 
 // POST /api/tasks — root endpoint for REST discoverability.
@@ -2001,8 +2039,13 @@ taskRoutes.post('/', async (c) => {
     const { project_id: projectId, ...taskData } = parsed.data;
 
     try {
-      const { task, project } = await createTaskForProject(taskData, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')));
-      return c.json({ ...task, project_prefix: project.prefix, project_name: project.name }, 201);
+      const { task, project, agentDispatchNotice } = await createTaskForProject(taskData, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')));
+      return c.json({
+        ...task,
+        project_prefix: project.prefix,
+        project_name: project.name,
+        ...(agentDispatchNotice ? { agent_dispatch_notice: agentDispatchNotice } : {}),
+      }, 201);
     } catch (err: any) {
       if (err?.code === 'NOT_FOUND') {
         return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
@@ -2039,8 +2082,13 @@ taskRoutes.post('/project/:projectId', async (c) => {
     }
 
     try {
-      const { task, project } = await createTaskForProject(parsed.data, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')));
-      return c.json({ ...task, project_prefix: project.prefix, project_name: project.name }, 201);
+      const { task, project, agentDispatchNotice } = await createTaskForProject(parsed.data, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')));
+      return c.json({
+        ...task,
+        project_prefix: project.prefix,
+        project_name: project.name,
+        ...(agentDispatchNotice ? { agent_dispatch_notice: agentDispatchNotice } : {}),
+      }, 201);
     } catch (err: any) {
       if (err?.code === 'NOT_FOUND') {
         return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
@@ -2429,6 +2477,7 @@ taskRoutes.patch('/:id', async (c) => {
       .limit(1);
 
     // Notify assignee (if changed)
+    let agentDispatchOnUpdate: Awaited<ReturnType<typeof dispatchAgentEmployeeTask>> | null = null;
     if (parsed.data.assignee_id !== undefined) {
       const newAssignee = updateData.assignee_id;
       if (newAssignee && newAssignee !== user.id) {
@@ -2452,7 +2501,7 @@ taskRoutes.patch('/:id', async (c) => {
 
       // If the new assignee is an AI agent, enqueue the agent worker
       if (newAssignee) {
-        await dispatchAgentEmployeeTask({
+        agentDispatchOnUpdate = await dispatchAgentEmployeeTask({
           taskId,
           orgId: user.org_id,
           assigneeUserId: newAssignee,
@@ -2570,10 +2619,12 @@ taskRoutes.patch('/:id', async (c) => {
       }
     }
 
+    const agentDispatchNoticeOnUpdate = formatAgentDispatchNotice(agentDispatchOnUpdate);
     return c.json({
       ...(await withoutHiddenParent(updatedTask, user.org_id, user.id)),
       project_prefix: project?.prefix ?? null,
       project_name: project?.name ?? null,
+      ...(agentDispatchNoticeOnUpdate ? { agent_dispatch_notice: agentDispatchNoticeOnUpdate } : {}),
     });
   } catch (err) {
     console.error('Failed to update task:');

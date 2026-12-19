@@ -778,19 +778,33 @@ export default function McpAccessPage() {
     diagnostics?.focused_core_url ||
     diagnostics?.profile_urls?.core ||
     `${endpointForConfig}${endpointForConfig.includes('?') ? '&' : '?'}profile=core`;
+  const fullEndpointForConfig =
+    diagnostics?.profile_urls?.full ||
+    `${endpointForConfig}${endpointForConfig.includes('?') ? '&' : '?'}profile=full`;
+  const needsFullSetupProfile =
+    accessPreset === 'apps' ||
+    accessPreset === 'operate' ||
+    selectedScopes.includes('read:apps') ||
+    selectedScopes.includes('invoke:apps') ||
+    selectedScopes.includes('approve:actions');
+  const setupProfile: 'core' | 'full' = needsFullSetupProfile ? 'full' : 'core';
+  const setupEndpointForConfig = setupProfile === 'full' ? fullEndpointForConfig : coreEndpointForConfig;
   const tokenForConfig = newToken ?? '<paste-token-here>';
 
   const selectedSnippet = useMemo(() => {
-    const coreEndpoint = coreEndpointForConfig;
+    const setupUrl = setupEndpointForConfig;
+    const profileNote =
+      setupProfile === 'full'
+        ? 'Uses ?profile=full so Installed Apps, approvals, and Drive upload tools match your selected permissions.'
+        : 'Uses compact ?profile=core by default; full and work URLs are in Connection diagnostics below.';
     if (selectedClient === 'chatgpt-desktop') {
       return {
         title: 'ChatGPT desktop (Codex host) Streamable HTTP',
-        detail:
-          'Open Settings -> MCP servers -> Add server -> Streamable HTTP on the Codex host, then restart after saving. Uses compact ?profile=core by default; full and work URLs are in Connection diagnostics below.',
+        detail: `Open Settings -> MCP servers -> Add server -> Streamable HTTP on the Codex host, then restart after saving. ${profileNote}`,
         value: [
           `Name: Deft`,
           `Transport: Streamable HTTP`,
-          `URL: ${coreEndpoint}`,
+          `URL: ${setupUrl}`,
           `Header: Authorization: Bearer ${tokenForConfig}`,
         ].join('\n'),
       };
@@ -798,13 +812,12 @@ export default function McpAccessPage() {
     if (selectedClient === 'cursor-grok-editor') {
       return {
         title: 'Cursor / Grok Build user-level mcp.json',
-        detail:
-          'Add this to your user-level mcp.json (never commit credentials into a repository). Uses compact ?profile=core by default so the tool list stays fast and focused.',
+        detail: `Add this to your user-level mcp.json (never commit credentials into a repository). ${profileNote}`,
         value: JSON.stringify(
           {
             mcpServers: {
               deft: {
-                url: coreEndpoint,
+                url: setupUrl,
                 headers: {
                   Authorization: `Bearer ${tokenForConfig}`,
                 },
@@ -819,13 +832,12 @@ export default function McpAccessPage() {
     if (selectedClient === 'grok-terminal') {
       return {
         title: 'Grok Build Terminal UI HTTP MCP config',
-        detail:
-          'Configure this in the Grok Build CLI user profile with its protected credential store rather than editor settings.',
+        detail: `Configure this in the Grok Build CLI user profile with its protected credential store rather than editor settings. ${profileNote}`,
         value: [
           `# Store token in your terminal environment or secret store, never in git`,
           `Server name: deft`,
           `Transport: streamable-http`,
-          `URL: ${coreEndpoint}`,
+          `URL: ${setupUrl}`,
           `Header: Authorization: Bearer ${tokenForConfig}`,
         ].join('\n'),
       };
@@ -833,12 +845,11 @@ export default function McpAccessPage() {
     if (selectedClient === 't3-code') {
       return {
         title: 'T3 Code Settings -> Tools entry',
-        detail:
-          'Add Deft under Settings -> Tools for your target environment using the compact ?profile=core URL. Test a fresh session on your selected provider.',
+        detail: `Add Deft under Settings -> Tools for your target environment. ${profileNote} Test a fresh session on your selected provider.`,
         value: [
           `Server name: deft`,
           `Transport: Streamable HTTP`,
-          `URL: ${coreEndpoint}`,
+          `URL: ${setupUrl}`,
           `Header: Authorization: Bearer ${tokenForConfig}`,
         ].join('\n'),
       };
@@ -846,10 +857,10 @@ export default function McpAccessPage() {
     if (selectedClient === 'codex') {
       return {
         title: 'Codex config',
-        detail: 'Paste this into your Codex MCP server config. Uses compact ?profile=core by default.',
+        detail: `Paste this into your Codex MCP server config. ${profileNote}`,
         value: [
           '[mcp_servers.deft]',
-          `url = "${coreEndpoint}"`,
+          `url = "${setupUrl}"`,
           `http_headers = { Authorization = "Bearer ${tokenForConfig}" }`,
         ].join('\n'),
       };
@@ -857,21 +868,19 @@ export default function McpAccessPage() {
     if (selectedClient === 'claude-code') {
       return {
         title: 'Claude Code CLI',
-        detail:
-          'Run this in a terminal, then use /mcp in Claude Code to verify the connection. Uses compact ?profile=core by default; do not paste the token into a Claude chat.',
-        value: `claude mcp add --transport http --scope user --header "Authorization: Bearer ${tokenForConfig}" deft "${coreEndpoint}"`,
+        detail: `Run this in a terminal, then use /mcp in Claude Code to verify the connection. ${profileNote} Do not paste the token into a Claude chat.`,
+        value: `claude mcp add --transport http --scope user --header "Authorization: Bearer ${tokenForConfig}" deft "${setupUrl}"`,
       };
     }
     return {
-      title: 'Compact MCP endpoint and bearer header',
-      detail:
-        'Use this when your client asks for the MCP URL and authorization header separately. Uses compact ?profile=core by default; switch to ?profile=work or ?profile=full in Connection diagnostics below.',
+      title: setupProfile === 'full' ? 'Full MCP endpoint and bearer header' : 'Compact MCP endpoint and bearer header',
+      detail: `Use this when your client asks for the MCP URL and authorization header separately. ${profileNote}`,
       value: [
-        `MCP URL: ${coreEndpoint}`,
+        `MCP URL: ${setupUrl}`,
         `Authorization: Bearer ${tokenForConfig}`,
       ].join('\n'),
     };
-  }, [coreEndpointForConfig, selectedClient, tokenForConfig]);
+  }, [selectedClient, setupEndpointForConfig, setupProfile, tokenForConfig]);
 
   const tokenSetupClient = selectedClientOption.setupKind === 'token' || selectedClientOption.setupKind === 'advanced';
   const resolvedProfileUrls = useMemo(() => {
@@ -931,9 +940,11 @@ export default function McpAccessPage() {
         'Run tool discovery and review permissions in Deft. If no write permissions are requested, Deft starts read-only. Enable only the approved tools your account policy supports.',
         'Start a new chat to test a read and, if permitted, a constrained write. A personal ChatGPT connector does not create an inbound @chatgpt listener inside Deft; test ChatGPT desktop Codex host separately.',
       ];
-  const remoteCoreEndpointUrl = remote?.mcp_endpoint_url
-    ? `${remote.mcp_endpoint_url}${remote.mcp_endpoint_url.includes('?') ? '&' : '?'}profile=core`
-    : diagnostics?.focused_core_url;
+  const remoteSetupEndpointUrl = remote?.mcp_endpoint_url
+    ? `${remote.mcp_endpoint_url}${remote.mcp_endpoint_url.includes('?') ? '&' : '?'}profile=${setupProfile}`
+    : setupProfile === 'full'
+      ? diagnostics?.profile_urls?.full
+      : diagnostics?.focused_core_url;
   const claudeConnectorFields = [
     {
       label: 'Name',
@@ -943,9 +954,12 @@ export default function McpAccessPage() {
     },
     {
       label: 'Remote MCP server URL',
-      value: remoteCoreEndpointUrl ?? (loading ? 'Loading connector URL...' : 'Connector URL unavailable'),
-      copyValue: remoteCoreEndpointUrl,
-      help: "Paste this compact (?profile=core) URL into Claude's required URL field. Need ?profile=work or ?profile=full? Expand Connection diagnostics & advanced URLs below.",
+      value: remoteSetupEndpointUrl ?? (loading ? 'Loading connector URL...' : 'Connector URL unavailable'),
+      copyValue: remoteSetupEndpointUrl,
+      help:
+        setupProfile === 'full'
+          ? "Paste this full (?profile=full) URL into Claude's required URL field so Installed Apps and approval tools are available."
+          : "Paste this compact (?profile=core) URL into Claude's required URL field. Need ?profile=work or ?profile=full? Expand Connection diagnostics & advanced URLs below.",
     },
     {
       label: 'OAuth Client ID (optional)',
@@ -1726,22 +1740,36 @@ export default function McpAccessPage() {
                 ) : (
                   <div className="min-w-0 rounded-xl border p-4" style={border}>
                     <div className="flex items-center justify-between gap-3">
-                      <h3 className="text-sm font-medium">Connector URL (compact core profile)</h3>
-                      {remoteCoreEndpointUrl && (
+                      <h3 className="text-sm font-medium">
+                        {setupProfile === 'full'
+                          ? 'Connector URL (full profile for Installed Apps & approvals)'
+                          : 'Connector URL (compact core profile)'}
+                      </h3>
+                      {remoteSetupEndpointUrl && (
                         <CopyControl
                           label="Connector URL"
-                          value={remoteCoreEndpointUrl}
+                          value={remoteSetupEndpointUrl}
                           copied={copied}
                           onCopy={copy}
                         />
                       )}
                     </div>
                     <p className="mt-3 break-all text-sm" style={muted}>
-                      {remoteCoreEndpointUrl ?? 'Unavailable'}
+                      {remoteSetupEndpointUrl ?? 'Unavailable'}
                     </p>
                     <p className="mt-2 text-xs leading-5" style={muted}>
-                      Uses <code>?profile=core</code> for a fast everyday tool catalog. Need <code>?profile=work</code> or{' '}
-                      <code>?profile=full</code>? Expand Connection diagnostics &amp; advanced URLs below.
+                      {setupProfile === 'full' ? (
+                        <>
+                          Uses <code>?profile=full</code> so Installed Apps, approvals, and Drive upload tools match your
+                          selected permissions. Compact <code>?profile=core</code> and <code>?profile=work</code> URLs are
+                          in Connection diagnostics &amp; advanced URLs below.
+                        </>
+                      ) : (
+                        <>
+                          Uses <code>?profile=core</code> for a fast everyday tool catalog. Need <code>?profile=work</code>{' '}
+                          or <code>?profile=full</code>? Expand Connection diagnostics &amp; advanced URLs below.
+                        </>
+                      )}
                     </p>
                   </div>
                 )}

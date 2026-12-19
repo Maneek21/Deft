@@ -20,8 +20,8 @@ export type AgentRuntime = {
 export const AGENT_RUNTIMES: AgentRuntime[] = [
   {
     id: 'claude_code',
-    name: 'Claude (Claude Code / Agent SDK)',
-    description: 'Run @claude on your own Claude Code or Agent SDK runtime via @deft/agent-bridge.',
+    name: 'Claude (Claude Code / Agent SDK · Bridge template)',
+    description: 'Template for connecting your own Claude Code or Agent SDK worker via DeftAgentBridgeWorker (@deft/agent-bridge).',
     defaultName: 'Claude',
     defaultRole: 'custom',
     defaultJobTitle: 'Claude Runtime Agent',
@@ -36,14 +36,15 @@ export const AGENT_RUNTIMES: AgentRuntime[] = [
     ],
     certificationTools: ['platform_context', 'task_query', 'ping_alive', 'record_conversation_turn', 'record_decision'],
     caveats: [
+      'Developer template: requires running a custom DeftAgentBridgeWorker handler that calls Claude Code or the Claude Agent SDK; the included CLI ships --probe and --echo diagnostics only.',
       'Runs on your own Claude Code or Agent SDK plan — Deft never requires workspace API keys for this agent.',
     ],
     ownsIdentity: true,
   },
   {
     id: 'codex',
-    name: 'ChatGPT / Codex (Codex CLI / OpenAI runtime)',
-    description: 'Connect Codex CLI or an OpenAI runtime via @deft/agent-bridge so it replies as itself in Deft.',
+    name: 'ChatGPT / Codex (Codex CLI · Bridge template)',
+    description: 'Template for connecting your own Codex CLI or OpenAI runtime worker via DeftAgentBridgeWorker (@deft/agent-bridge).',
     defaultName: 'ChatGPT',
     defaultRole: 'custom',
     defaultJobTitle: 'Codex Runtime Agent',
@@ -57,7 +58,10 @@ export const AGENT_RUNTIMES: AgentRuntime[] = [
       'Deft binds this agent’s identity automatically from its credentials — run certification from the Developer tab before assigning team work.',
     ],
     certificationTools: ['platform_context', 'task_query', 'ping_alive', 'record_conversation_turn', 'record_decision'],
-    caveats: ['Codex owns its own system instructions and model credentials; Deft stores the agent record, sharing scope, and trust policy only.'],
+    caveats: [
+      'Developer template: requires running a custom DeftAgentBridgeWorker handler (or attaching Deft MCP directly in Codex CLI); the included CLI ships --probe and --echo diagnostics only.',
+      'Codex owns its own system instructions and model credentials; Deft stores the agent record, sharing scope, and trust policy only.',
+    ],
     ownsIdentity: true,
   },
   {

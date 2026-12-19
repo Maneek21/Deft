@@ -881,6 +881,31 @@ describe('Defty Handle-Routes Removal & Mention Routing Invariants', () => {
       state.humanNames = [{ name: 'Alice' }, { name: 'Claude' }];
       const collidingAlias = await normalizeChatMentions(ORG_ID, 'Please check @claude on PR #42');
       assert.equal(collidingAlias, 'Please check @claude on PR #42');
+
+      // 4. Inside a Defty DM / agent_conversation, unbound @claude / @chatgpt does NOT wake Defty,
+      // while ordinary unaddressed DM messages still wake Defty.
+      state.humanNames = [{ name: 'Alice' }];
+      state.employees = [];
+      for (const spaceType of ['dm', 'agent_conversation'] as const) {
+        state.spaceType = spaceType;
+        const unboundDm = await planDeftyWake({
+          orgId: ORG_ID,
+          userId: USER_ID,
+          spaceId: SPACE_ID,
+          content: '@claude please summarise',
+          mentionedUserIds: [],
+        });
+        assert.equal(unboundDm.explicit, false, `${spaceType} must not wake Defty on unbound @claude`);
+
+        const normalDm = await planDeftyWake({
+          orgId: ORG_ID,
+          userId: USER_ID,
+          spaceId: SPACE_ID,
+          content: 'can you review?',
+          mentionedUserIds: [],
+        });
+        assert.equal(normalDm.explicit, true, `${spaceType} must still wake Defty on unaddressed messages`);
+      }
     });
   });
 });

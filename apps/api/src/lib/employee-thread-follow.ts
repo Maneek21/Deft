@@ -5,6 +5,7 @@ import { DEFTY_EMAIL, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { isPostMessagesOnly } from './agent-posting-only.js';
 import { isAgentThreadFollowEnabled } from './agent-rollout-flags.js';
 import { BROADCAST_HANDLES, parseMentions } from './mentions.js';
+import { hasExplicitNonDeftyHandleMention } from './defty-thread-follow.js';
 import { isAgentSilentNotice } from './message-notice.js';
 import { toPlainText } from './plain-text.js';
 
@@ -102,6 +103,7 @@ export function hasExplicitChatMention(params: {
   if (parsed.userIds.length > 0 || parsed.here || parsed.all) return true;
   if (STRUCTURED_MENTION_RE.test(params.content)) return true;
   if (LEGACY_DEFTY_MENTION_RE.test(params.content)) return true;
+  if (hasExplicitNonDeftyHandleMention(params.content)) return true;
   return false;
 }
 

@@ -596,6 +596,24 @@ describe('Phase B / WP3 — BYOA Single-Employee Thread Follow-Up', () => {
       });
     });
 
+    test('unbound plain @claude or @chatgpt handle suppresses implicit employee thread follow', async () => {
+      for (const content of ['@claude summarize this thread', 'Please summarize @chatgpt.']) {
+        const targets = await resolveAgentEmployeeMessageTargets({
+          orgId: ORG_ID,
+          spaceId: SPACE_ID,
+          actorUserId: HUMAN_ALICE_ID,
+          content,
+          mentionedUserIds: [],
+          parentId: PARENT_ID,
+        });
+        assert.deepEqual(targets, {
+          employeeIds: [],
+          isDirect: false,
+          followed: false,
+        });
+      }
+    });
+
     test('explicit @group mention suppresses implicit agent follow even when mentionedUserIds is omitted', async () => {
       state.groupHandles = ['backend'];
 

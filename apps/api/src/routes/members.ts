@@ -12,6 +12,7 @@ import {
   spaces,
   spaceMembers,
   agentEmployees,
+  agentChannelConnections,
   agentChannelTokens,
   mcpTokens,
   invites,
@@ -876,6 +877,8 @@ memberRoutes.get('/', async (c) => {
       agent_is_active: agentEmployees.is_active,
       agent_runtime_kind: agentEmployees.runtime_kind,
       agent_heartbeat_overrides: agentEmployees.heartbeat_overrides,
+      agent_channel_status: agentChannelConnections.status,
+      agent_channel_last_seen_at: agentChannelConnections.last_seen_at,
     })
       .from(orgMembers)
       .innerJoin(users, eq(orgMembers.user_id, users.id))
@@ -885,6 +888,13 @@ memberRoutes.get('/', async (c) => {
           eq(agentEmployees.user_id, users.id),
           eq(agentEmployees.org_id, user.org_id),
           eq(agentEmployees.is_deleted, false),
+        ),
+      )
+      .leftJoin(
+        agentChannelConnections,
+        and(
+          eq(agentChannelConnections.agent_employee_id, agentEmployees.id),
+          eq(agentChannelConnections.org_id, user.org_id),
         ),
       )
       .where(
@@ -898,14 +908,26 @@ memberRoutes.get('/', async (c) => {
 
     // Clear expired statuses
     const now = new Date();
-    const result = members.map(({ agent_heartbeat_overrides, ...member }) => {
+    const channelConnectedWindowMs = 5 * 60_000;
+    const result = members.map(({ agent_heartbeat_overrides, agent_channel_status, agent_channel_last_seen_at, ...member }) => {
       // is_defty is read before a guest's view hides the email address.
       const agentHandleAliases = readAgentHandleAliases(agent_heartbeat_overrides);
+      const isEmployeeAgent = Boolean(member.agent_slug);
+      const lastSeenMs = agent_channel_last_seen_at ? new Date(agent_channel_last_seen_at).getTime() : 0;
+      const agentChannelConnected = isEmployeeAgent
+        ? Boolean(
+            agent_channel_status === 'connected'
+            && Number.isFinite(lastSeenMs)
+            && lastSeenMs > 0
+            && (now.getTime() - lastSeenMs) <= channelConnectedWindowMs,
+          )
+        : undefined;
       const m = {
         ...member,
         email: emailFor(viewer, member.id, member.email),
         is_defty: member.email === DEFTY_EMAIL,
         ...(agentHandleAliases.length > 0 ? { agent_handle_aliases: agentHandleAliases } : {}),
+        ...(agentChannelConnected !== undefined ? { agent_channel_connected: agentChannelConnected } : {}),
       };
       if (m.status_expires_at && new Date(m.status_expires_at) < now) {
         // Auto-clear expired status (fire-and-forget DB update)

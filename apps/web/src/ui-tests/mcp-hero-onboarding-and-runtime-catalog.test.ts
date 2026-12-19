@@ -184,8 +184,25 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
     'Full profile URL copy control should stay hidden inside diagnostics during quick setup',
   );
 
-  // Back to Step 0 and pick Claude Desktop -> OAuth connector URL defaults to ?profile=core
+  // Step 1 -> Installed Apps preset automatically switches quick setup URL to ?profile=full so CRM/Apps tools match Step 3's verification prompt
   await clickExact('Back');
+  const appsPresetBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+    b.textContent?.includes('Installed Apps'),
+  );
+  if (appsPresetBtn) {
+    await act(async () => appsPresetBtn.click());
+    await clickExact('Continue to connect');
+    const appsPre = document.querySelector('pre[aria-label="Claude Code CLI"]');
+    assert.ok(appsPre, 'Claude Code CLI snippet rendered for Installed Apps preset');
+    assert.match(appsPre.textContent ?? '', /\?profile=full/, 'Installed Apps preset must emit ?profile=full so app/module tools are exposed');
+    await clickExact('Back');
+    const collabBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Collaborate'),
+    );
+    if (collabBtn) await act(async () => collabBtn.click());
+  }
+
+  // Back to Step 0 and pick Claude Desktop -> OAuth connector URL defaults to ?profile=core
   await clickExact('Back');
   const claudeDesktopBtn = Array.from(document.querySelectorAll('button')).find((b) =>
     b.textContent?.startsWith('Claude Desktop'),
@@ -252,7 +269,8 @@ test('Connect an agent defaults to claude_code, puts OpenClaw and Hermes under a
   // Verify default selected runtime is Claude (claude_code) and Default sharing: Private is disclosed
   const selectedRuntimeButton = document.querySelector('button[aria-pressed="true"]');
   assert.ok(selectedRuntimeButton);
-  assert.match(selectedRuntimeButton.textContent ?? '', /Claude \(Claude Code \/ Agent SDK\)/);
+  assert.match(selectedRuntimeButton.textContent ?? '', /Claude \(Claude Code \/ Agent SDK/);
+  assert.match(selectedRuntimeButton.textContent ?? '', /Bridge template/);
   assert.match(document.body.textContent ?? '', /Default sharing: Private/);
   assert.doesNotMatch(document.body.textContent ?? '', /Claude Desktop/);
   assert.doesNotMatch(document.body.textContent ?? '', /Coming later/);

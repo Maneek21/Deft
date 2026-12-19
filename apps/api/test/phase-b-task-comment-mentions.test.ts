@@ -160,7 +160,12 @@ function makeSelectChain(fields: Record<string, unknown> | undefined) {
       if (fields && 'slug' in fields && 'userId' in fields) {
         return employeeRowsReturnedBySelect
           .filter((e) => e.is_active && !e.is_deleted && e.runtime_kind !== DEFTY_SYSTEM_RUNTIME_KIND && !e.disabled_tools.includes(POST_MESSAGES_ONLY_MARKER))
-          .map((e) => ({ userId: e.user_id, name: e.name, slug: e.slug }));
+          .map((e) => ({
+            userId: e.user_id,
+            name: e.name,
+            slug: e.slug,
+            heartbeatOverrides: (e as Record<string, unknown>).heartbeat_overrides ?? (e as Record<string, unknown>).heartbeatOverrides,
+          }));
       }
       return employeeRowsReturnedBySelect;
     }
@@ -619,5 +624,20 @@ describe('Phase B WP3 — Non-assignee task comment agent mentions', () => {
       visiblePersonFilter = null;
       failPeopleVisibilityLookup = false;
     }
+  });
+
+  test('extractMentionedAgentUserIds resolves persisted heartbeat_overrides.handle_aliases on task comments', async () => {
+    employeeRowsReturnedBySelect = [
+      {
+        ...EMP_REVIEWER,
+        heartbeatOverrides: { handle_aliases: ['claude'] },
+      } as any,
+    ];
+    const ids = await extractMentionedAgentUserIds({
+      orgId: ORG_ID,
+      content: '@claude check this please',
+      actorUserId: HUMAN_ACTOR_ID,
+    });
+    assert.deepEqual(ids, [EMP_REVIEWER.user_id]);
   });
 });

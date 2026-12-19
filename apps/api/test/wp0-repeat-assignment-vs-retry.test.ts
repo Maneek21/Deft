@@ -18,6 +18,8 @@ const emittedProgress: Array<Record<string, unknown>> = [];
 
 let selectResponder: () => unknown[] = () => [];
 
+let publishShouldThrow: Error | null = null;
+
 function resetState() {
   channelEventsByKey.clear();
   publishedInputs.length = 0;
@@ -25,6 +27,7 @@ function resetState() {
   insertedTaskActivities.length = 0;
   enqueuedJobs.length = 0;
   emittedProgress.length = 0;
+  publishShouldThrow = null;
 }
 
 function makeSelectChain(rows: unknown[]) {
@@ -114,6 +117,7 @@ mock.module('../src/socket.js', {
 mock.module('../src/lib/agent-channel.js', {
   namedExports: {
     publishAgentChannelEvent: async (input: Record<string, unknown>) => {
+      if (publishShouldThrow) throw publishShouldThrow;
       publishedInputs.push(input);
       const key = `${input.orgId}:${input.employeeId}:${input.idempotencyKey}`;
       const existing = channelEventsByKey.get(key);
@@ -150,7 +154,10 @@ function configureDispatchSelects() {
   selectResponder = () => queue.shift() ?? [];
 }
 
-function configureWorkerSelects(existingActionForChannelEvent: Record<string, unknown>[] = []) {
+function configureWorkerSelects(
+  existingActionForChannelEvent: Record<string, unknown>[] = [],
+  taskOverrides: Partial<{ assignee_id: string | null; status: string }> = {},
+) {
   const queue = [
     [{ id: EMPLOYEE_ID, org_id: ORG_ID, user_id: AGENT_USER_ID, name: 'Studio', is_active: true, is_deleted: false }],
     [{
@@ -159,7 +166,8 @@ function configureWorkerSelects(existingActionForChannelEvent: Record<string, un
       title: 'Newsletter creative',
       description: 'Revise crop',
       priority: 'p1',
-      status: 'todo',
+      status: taskOverrides.status ?? 'todo',
+      assignee_id: taskOverrides.assignee_id !== undefined ? taskOverrides.assignee_id : AGENT_USER_ID,
       recurrence_source_id: SERIES_ID,
     }],
     existingActionForChannelEvent,
@@ -307,5 +315,61 @@ describe('WP0 repeat task assignment vs job retry', () => {
     } as any);
     assert.equal(channelEventsByKey.size, 2);
     assert.equal(insertedAgentActions.length, 2);
+  });
+
+  test('publish failure rethrows for retry without emitting false Task queued progress, and stale reassigned or done tasks are skipped', async () => {
+    // 1. Publish error must rethrow and emit ZERO progress signals
+    resetState();
+    publishShouldThrow = new Error('transient channel db timeout');
+    configureWorkerSelects();
+    await assert.rejects(
+      () => handleAgentEmployeeTask({
+        id: 'job-err-1',
+        name: 'agent-employee-task',
+        data: { taskId: TASK_ID, orgId: ORG_ID, employeeId: EMPLOYEE_ID, assignedBy: HUMAN_USER_ID, assignmentRevisionId: 'rev-err-1' },
+      } as any),
+      /transient channel db timeout/,
+    );
+    assert.equal(channelEventsByKey.size, 0);
+    assert.equal(insertedAgentActions.length, 0);
+    assert.equal(emittedProgress.length, 0, 'must NOT emit Task queued when publish fails');
+
+    // 2. Retry succeeds cleanly with same assignmentRevisionId
+    publishShouldThrow = null;
+    configureWorkerSelects();
+    await handleAgentEmployeeTask({
+      id: 'job-err-1',
+      name: 'agent-employee-task',
+      data: { taskId: TASK_ID, orgId: ORG_ID, employeeId: EMPLOYEE_ID, assignedBy: HUMAN_USER_ID, assignmentRevisionId: 'rev-err-1' },
+    } as any);
+    assert.equal(channelEventsByKey.size, 1);
+    assert.equal(insertedAgentActions.length, 1);
+    assert.equal(emittedProgress.length, 1);
+
+    // 3. Reassigned to human before worker runs -> skipped cleanly
+    resetState();
+    configureWorkerSelects([], { assignee_id: HUMAN_USER_ID, status: 'todo' });
+    await handleAgentEmployeeTask({
+      id: 'job-stale-assignee',
+      name: 'agent-employee-task',
+      data: { taskId: TASK_ID, orgId: ORG_ID, employeeId: EMPLOYEE_ID, assignedBy: HUMAN_USER_ID, assignmentRevisionId: 'rev-stale-1' },
+    } as any);
+    assert.equal(channelEventsByKey.size, 0);
+    assert.equal(insertedAgentActions.length, 0);
+    assert.equal(emittedProgress.length, 0);
+
+    // 4. Task already done/cancelled before worker runs -> skipped cleanly
+    for (const terminalStatus of ['done', 'cancelled']) {
+      resetState();
+      configureWorkerSelects([], { assignee_id: AGENT_USER_ID, status: terminalStatus });
+      await handleAgentEmployeeTask({
+        id: `job-stale-${terminalStatus}`,
+        name: 'agent-employee-task',
+        data: { taskId: TASK_ID, orgId: ORG_ID, employeeId: EMPLOYEE_ID, assignedBy: HUMAN_USER_ID, assignmentRevisionId: `rev-${terminalStatus}` },
+      } as any);
+      assert.equal(channelEventsByKey.size, 0, `status=${terminalStatus} must not publish`);
+      assert.equal(insertedAgentActions.length, 0);
+      assert.equal(emittedProgress.length, 0);
+    }
   });
 });

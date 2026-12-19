@@ -33,6 +33,17 @@ test('connected agent employees with slug claude/chatgpt or handle_aliases match
       agent_slug: 'claude',
       agent_wake_mode: 'external_chat',
       agent_is_active: true,
+      agent_channel_connected: true,
+    },
+    {
+      id: 'u-agent-offline',
+      name: 'Offline Worker',
+      avatar_url: null,
+      kind: 'agent',
+      agent_slug: 'offline-bot',
+      agent_wake_mode: 'polling',
+      agent_is_active: true,
+      agent_channel_connected: false,
     },
     {
       id: 'u-agent-codex',
@@ -66,6 +77,16 @@ test('connected agent employees with slug claude/chatgpt or handle_aliases match
   assert.match(claudeHtml, /Listener/);
   assert.doesNotMatch(claudeHtml, /Workspace AI routes/);
   assert.doesNotMatch(claudeHtml, /isn(?:&#x27;|')t connected as a workspace agent yet/);
+
+  const offlineHtml = renderToStaticMarkup(createElement(MentionAutocomplete, {
+    query: 'offline',
+    initialMembers: membersWithConnectedAgents,
+    onSelect() {},
+    onClose() {},
+  }));
+  assert.match(offlineHtml, /Offline Worker/);
+  assert.match(offlineHtml, /Offline/);
+  assert.doesNotMatch(offlineHtml, /Listener/);
 
   const chatgptModel = buildMentionPickerModel({
     query: 'chat',

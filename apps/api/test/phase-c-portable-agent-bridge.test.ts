@@ -64,7 +64,7 @@ function createFakeAgentChannelServer(options: FakeServerOptions = {}) {
     id: item.id,
     kind: item.kind,
     source_kind: item.source_kind ?? 'message',
-    source_id: item.source_id ?? `src-${item.id}`,
+    source_id: item.source_id !== undefined ? item.source_id : `src-${item.id}`,
     space_id: item.space_id !== undefined ? item.space_id : 'space-1',
     thread_id: item.thread_id ?? null,
     payload: item.payload ?? {},
@@ -282,7 +282,11 @@ function createFakeAgentChannelServer(options: FakeServerOptions = {}) {
         const outcome = String(body?.outcome ?? 'completed');
         const event = events.find((e) => e.id === eventId);
         if (!event) return jsonResponse({ error: 'Channel event not found', code: 'NOT_FOUND' }, 404);
-        if (!event.space_id) {
+        const hasInPlaceTarget =
+          (event.source_kind === 'task' || event.source_kind === 'document_comment')
+          && typeof event.source_id === 'string'
+          && event.source_id.trim().length > 0;
+        if (!event.space_id && !hasInPlaceTarget) {
           return jsonResponse({ error: 'Channel event has no Deft reply target', code: 'NO_REPLY_TARGET' }, 409);
         }
 
@@ -998,16 +1002,17 @@ test('404 /reconcile fallback handles 409 NO_DURABLE_EFFECTS gracefully and repl
   assert.equal(worker.unresolvedHandoffCount, 0);
 });
 
-test('CLI --echo settles targetless events (space_id: null) via terminal POST /ack instead of POST /reply', async () => {
+test('CLI --echo settles truly targetless events (space_id: null, source_id: null) via terminal POST /ack instead of POST /reply', async () => {
   const stopController = new AbortController();
   const server = createFakeAgentChannelServer({
     initialEvents: [
       {
         id: 'evt-targetless-task-1',
-        kind: 'task.assigned',
-        source_kind: 'task',
+        kind: 'system.notice',
+        source_kind: 'system',
+        source_id: null,
         space_id: null,
-        payload: { title: 'Supervised task with no chat space' },
+        payload: { title: 'Targetless notification with no chat space or task/doc anchor' },
       },
     ],
     onAck: (req) => {
@@ -1046,6 +1051,53 @@ test('CLI --echo settles targetless events (space_id: null) via terminal POST /a
   assert.ok(completedAck, 'Targetless event in --echo must settle via terminal POST /ack state=completed');
   assert.equal(completedAck.body?.event_id, 'evt-targetless-task-1');
   assert.equal(server.events[0]?.status, 'completed');
+});
+
+test('CLI --echo posts POST /reply for task and document_comment events that carry source_id', async () => {
+  for (const scenario of [
+    { id: 'evt-task-assigned-1', kind: 'task.assigned', source_kind: 'task', source_id: 'task-101' },
+    { id: 'evt-task-commented-1', kind: 'task.commented', source_kind: 'task', source_id: 'task-101' },
+    { id: 'evt-doc-commented-1', kind: 'document.commented', source_kind: 'document_comment', source_id: 'doc-comment-55' },
+  ]) {
+    const stopController = new AbortController();
+    const server = createFakeAgentChannelServer({
+      initialEvents: [
+        {
+          id: scenario.id,
+          kind: scenario.kind,
+          source_kind: scenario.source_kind,
+          source_id: scenario.source_id,
+          space_id: null,
+          payload: { title: `Event ${scenario.kind}` },
+        },
+      ],
+      onReply: () => {
+        setTimeout(() => stopController.abort(), 5);
+        return null;
+      },
+    });
+
+    const exitCode = await runCli(
+      ['--echo'],
+      {
+        DEFT_CHANNEL_URL: BASE_URL,
+        DEFT_CHANNEL_TOKEN: EXPECTED_TOKEN,
+        DEFT_LEASE_MS: '1000',
+        DEFT_POLL_INTERVAL_MS: '20',
+      },
+      {
+        stdout: () => {},
+        stderr: () => {},
+        fetchImpl: server.fetchImpl,
+        signal: stopController.signal,
+      },
+    );
+
+    assert.equal(exitCode, 0);
+    const replyReqs = server.requests.filter((r) => r.method === 'POST' && r.path === '/reply');
+    assert.equal(replyReqs.length, 1, `--echo must call POST /reply for ${scenario.kind} with source_id`);
+    assert.equal(replyReqs[0]!.body?.event_id, scenario.id);
+  }
 });
 
 test('runPrivateProbe sends kind=certification.challenge&limit=1 and never claims unrelated workspace events', async () => {

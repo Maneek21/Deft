@@ -1543,6 +1543,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
         merged.assignee_name = member?.name || agent?.name || null;
         merged.assignee_avatar = member?.avatar_url || agent?.avatar_url || null;
         merged.assignee_kind = agent ? 'agent' : member?.kind ?? null;
+        const noticeMsg = typeof apiResult?.agent_dispatch_notice?.message === 'string'
+          ? apiResult.agent_dispatch_notice.message
+          : null;
+        setAgentHandoffMessage(noticeMsg);
       }
       applyChange(merged);
     }

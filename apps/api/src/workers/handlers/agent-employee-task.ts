@@ -72,7 +72,7 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
     return;
   }
 
-  // 2. Load task
+  // 2. Load task (including current assignee_id and status to prevent stale dispatch)
   const [task] = await db.select({
     id: tasks.id,
     project_id: tasks.project_id,
@@ -80,6 +80,7 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
     description: tasks.description,
     priority: tasks.priority,
     status: tasks.status,
+    assignee_id: tasks.assignee_id,
     recurrence_source_id: tasks.recurrence_source_id,
   })
     .from(tasks)
@@ -97,6 +98,16 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
 
   if (!task) {
     console.warn(`[agent-employee-task] Task ${logId(taskId)} not found, skipping`);
+    return;
+  }
+
+  // Prevent stale delayed assignments from firing after reassignment or completion.
+  if (task.assignee_id !== employee.user_id) {
+    console.warn(`[agent-employee-task] Task ${logId(taskId)} is no longer assigned to ${logId(employeeId)}, skipping stale job`);
+    return;
+  }
+  if (task.status === 'done' || task.status === 'cancelled') {
+    console.warn(`[agent-employee-task] Task ${logId(taskId)} is already ${task.status}, skipping stale assignment`);
     return;
   }
 
@@ -204,13 +215,12 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
       });
     }
   } catch (err) {
-    console.error(`[agent-employee-task] failed to queue task ${logId(taskId)} for ${logId(employeeId)}:`
-    );
+    console.error(`[agent-employee-task] failed to queue task ${logId(taskId)} for ${logId(employeeId)}:`);
+    throw err;
   }
 
-  // 4. Best-effort progress signal so the task-detail strip shows the
-  // hand-off; the BYOA agent will emit its own progress events when it
-  // wakes up and acts on the queued row.
+  // 4. Progress signal is emitted ONLY after the durable channel event and
+  // fallback action have been written cleanly.
   emitTaskAgentProgress(orgId, {
     task_id: taskId,
     agent_employee_id: employeeId,

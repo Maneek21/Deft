@@ -46,8 +46,8 @@ const USAGE = [
   'Usage: deft-agent-bridge [--probe | --echo]',
   '',
   'Modes:',
-  '  --probe   Poll for a certification.challenge event, ack it, and reply with its nonce.',
-  '  --echo    Run a reference verification worker that echoes incoming events.',
+  '  --probe   Poll for a certification.challenge event only (safe on live employees), ack it, and reply with its nonce.',
+  '  --echo    Run a reference verification worker that echoes incoming chat, task, and document-comment events (for test employees only).',
   '',
   'Required environment variables:',
   '  DEFT_CHANNEL_URL    Base URL of the Deft Agent Channel v1 endpoint (e.g. https://host/api/agent-channel/v1)',
@@ -121,8 +121,12 @@ export async function runCli(
     pollIntervalMs,
     handler: async (event, ctx) => {
       if (ctx.signal.aborted) return;
-      const hasReplyTarget = typeof event.space_id === 'string' && event.space_id.trim().length > 0;
-      if (!hasReplyTarget) {
+      const hasChatTarget = typeof event.space_id === 'string' && event.space_id.trim().length > 0;
+      const hasInPlaceTarget =
+        (event.source_kind === 'task' || event.source_kind === 'document_comment')
+        && typeof event.source_id === 'string'
+        && event.source_id.trim().length > 0;
+      if (!hasChatTarget && !hasInPlaceTarget) {
         return {
           skipReply: true,
           outcome: 'completed',

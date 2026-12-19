@@ -284,8 +284,8 @@ test('Connect an agent defaults to Claude, omits retired runtimes, and groups Op
   const page = await show('app/(app)/settings/agent-employees/create/page.tsx', {
     api: (_method, at) => at === '/api/agent-employees/templates' ? { body: [] } : undefined,
   });
-  await page.until('the runtimes', () => page.text().includes('Claude (Claude Code / Agent SDK)'));
-  assert.ok(page.button(/Claude \(Claude Code \/ Agent SDK\)/), 'Claude runtime is a primary button');
+  await page.until('the runtimes', () => page.text().includes('Claude (Claude Code / Agent SDK · Bridge template)'));
+  assert.ok(page.button(/Claude \(Claude Code \/ Agent SDK · Bridge template\)/), 'Claude runtime is a primary button');
   assert.ok(page.button(/ChatGPT \/ Codex/), 'Codex runtime is a primary button');
   assert.ok(page.button(/Custom Agent/), 'Custom Agent runtime is a primary button');
   assert.equal(page.text().includes('I want Deft to manage the runtime'), false);
