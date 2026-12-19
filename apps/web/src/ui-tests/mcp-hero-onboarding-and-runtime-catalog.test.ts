@@ -186,21 +186,31 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
 
   // Step 1 -> Installed Apps preset automatically switches quick setup URL to ?profile=full so CRM/Apps tools match Step 3's verification prompt
   await clickExact('Back');
-  const appsPresetBtn = Array.from(document.querySelectorAll('button')).find((b) =>
-    b.textContent?.includes('Installed Apps'),
+  const setAccessLevelSelect = async (value: 'work' | 'apps') => {
+    const select = document.querySelector('select') as HTMLSelectElement | null;
+    assert.ok(select, 'Step 1 Access level <select> must exist');
+    const option = select.querySelector(`option[value="${value}"]`);
+    assert.ok(option, `Step 1 Access level <select> must contain option "${value}"`);
+    await act(async () => {
+      const descriptor = Object.getOwnPropertyDescriptor(
+        window.HTMLSelectElement.prototype,
+        'value',
+      );
+      descriptor?.set?.call(select, value);
+      select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    });
+  };
+  await setAccessLevelSelect('apps');
+  await clickExact('Continue to connect');
+  const appsPre = document.querySelector('pre[aria-label="Claude Code CLI"]');
+  assert.ok(appsPre, 'Claude Code CLI snippet rendered for Installed Apps preset');
+  assert.match(
+    appsPre.textContent ?? '',
+    /\?profile=full/,
+    'Installed Apps preset must emit ?profile=full so app/module tools are exposed',
   );
-  if (appsPresetBtn) {
-    await act(async () => appsPresetBtn.click());
-    await clickExact('Continue to connect');
-    const appsPre = document.querySelector('pre[aria-label="Claude Code CLI"]');
-    assert.ok(appsPre, 'Claude Code CLI snippet rendered for Installed Apps preset');
-    assert.match(appsPre.textContent ?? '', /\?profile=full/, 'Installed Apps preset must emit ?profile=full so app/module tools are exposed');
-    await clickExact('Back');
-    const collabBtn = Array.from(document.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Collaborate'),
-    );
-    if (collabBtn) await act(async () => collabBtn.click());
-  }
+  await clickExact('Back');
+  await setAccessLevelSelect('work');
 
   // Back to Step 0 and pick Claude Desktop -> OAuth connector URL defaults to ?profile=core
   await clickExact('Back');
